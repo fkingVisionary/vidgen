@@ -48,8 +48,9 @@ import { SAMPLE_RATE } from './loudness.ts';
  *
  * A rule with `syllables` (LIVELY_MOUTH_RULE, Say What?'s narrator, SW-031)
  * follows the syllables instead: open on a loud nucleus, closed at a deep dip
- * between two, at every join between words and on every bilabial. MOUTH_RULE
- * has none, and its levels are what they were (mouth.test.ts).
+ * between two, at a join between words where the voice falls (at every join
+ * with words alone) and on every bilabial. MOUTH_RULE has none, and its
+ * levels are what they were (mouth.test.ts).
  *
  * An episode's frame render skips a connective segment by a hash of its data,
  * not of this code. A change here that a viewer could see needs a bump of
@@ -111,8 +112,16 @@ export interface SyllableRule {
   openKeep: number;
   /** The dip between two syllables closes the mouth when it falls to this fraction of the quieter nucleus or lower. */
   closeDepth: number;
-  /** With word timings: every join between two words closes the mouth, however little the voice falls there. */
+  /** With word timings: a join between two words closes the mouth (without joinDepth, however little the voice falls). */
   closeAtJoins: boolean;
+  /**
+   * With closeAtJoins and the characters timed: a join closes the mouth only on its frames, and the frame either side,
+   * where the voice falls to this fraction of the quieter of the two words' loudest frames or lower. Where the voice runs
+   * on through the join (a vowel into a vowel, an l, r, w or n), the mouth goes on as the syllables have it; the timed
+   * bilabials close it wherever they fall. With words alone every join still closes: it is where a word's m, b or p
+   * would be. Absent: every join closes.
+   */
+  joinDepth?: number;
 }
 
 export const MOUTH_RULE: Readonly<MouthRule> = {
@@ -157,12 +166,21 @@ export const MOUTH_RULE: Readonly<MouthRule> = {
  * the shapes are timed on the sound with no lead: with the timings on the clock the narration is heard on, no lead
  * closes on every heard bilabial (one frame: 92%, two: 60–72%), and the frame grid already shows each shape up to a
  * frame before its sound.
+ *
+ * LIPS-1 (joinDepth 0.6): on story 1's real narration (an ElevenLabs voice, 7:54) a join between words is timed as the
+ * space between them (80 ms at the median), and on a quarter of the joins the voice runs on at more than 0.6 of the
+ * quieter word's loudest frame. Closing every join held the mouth shut on 35% of the loud frames there (29% with words
+ * alone). With the characters timed, a join now closes only where the voice falls: shut on 16% of the loud frames
+ * (characters spread evenly over each word, the takes' own not being to hand), open or half on 91% of the loudest
+ * syllables (73% before), every word-initial m, b and p still closed. On the tuning speech: open 32–35%, half 17–20%,
+ * 6.3–6.6 changes a second, open on 86–96% of the nuclei, closed at 84–88% of the joins and on every bilabial, shut on
+ * 2.7–5.1% of the loud frames (4.4–7.8% before). With words alone every join still closes, as before.
  */
 export const LIVELY_MOUTH_RULE: Readonly<MouthRule> = {
   ...MOUTH_RULE,
   maxOpenFrames: 5,
   leadFrames: 0,
-  syllables: { nucleus: 0.22, prominence: 1.25, openFrom: 0.45, openKeep: 0.7, closeDepth: 0.3, closeAtJoins: true },
+  syllables: { nucleus: 0.22, prominence: 1.25, openFrom: 0.45, openKeep: 0.7, closeDepth: 0.3, closeAtJoins: true, joinDepth: 0.6 },
 };
 
 export interface LoudnessEnvelope {
@@ -249,6 +267,8 @@ interface FrameCues {
   bilabial: boolean[];
   /** An open vowel (a, o; not oo) is heard. */
   openVowel: boolean[];
+  /** The provider timed the narration's characters (its bilabials are known, not guessed from the joins). */
+  timedCharacters: boolean;
 }
 
 /** The frames whose centre lies in [a, b), or the one frame holding (a + b) / 2 when none does. */
@@ -268,6 +288,7 @@ function cuesFor(timings: MouthTimings, frames: number, frameMs: number): FrameC
     gap: new Array<boolean>(frames).fill(false),
     bilabial: new Array<boolean>(frames).fill(false),
     openVowel: new Array<boolean>(frames).fill(false),
+    timedCharacters: false,
   };
   const words = [...timings.words].filter((w) => w.endMs >= w.startMs).sort((a, b) => a.startMs - b.startMs);
   for (const w of words) for (const f of framesOver(w.startMs, w.endMs, frameMs, frames)) cues.inWord[f] = true;
@@ -278,6 +299,7 @@ function cuesFor(timings: MouthTimings, frames: number, frameMs: number): FrameC
   }
   const c = timings.characters;
   if (c) {
+    cues.timedCharacters = c.chars.some((ch) => /^\p{L}$/u.test(ch));
     // The spoken letters, word by word; markup ([tag], <tag>) is skipped.
     const spoken = (ms: number) => words.some((w) => ms >= w.startMs && ms <= w.endMs);
     let word: number[] = [];
@@ -581,9 +603,43 @@ function syllableTargets(levels: Uint8Array, strong: Uint8Array, s: number, e: n
     if (sm[d]! <= syl.closeDepth * Math.min(sm[a]!, sm[b]!)) close(s + d);
   }
   if (cues) {
+    // The joins between two words: every one, or (joinDepth) where the voice falls there.
+    if (syl.closeAtJoins) {
+      for (const [a, b] of runsIn(cues.gap, s, e)) {
+        if (!cues.gap[a]) continue;
+        const depth = cues.timedCharacters ? syl.joinDepth : undefined;
+        if (depth === undefined) {
+          for (let f = a; f < b; f++) close(f);
+          continue;
+        }
+        const loudest = (from: number, step: number) => {
+          let top = 0;
+          for (let f = from; f >= s && f < e && cues.inWord[f] && !cues.gap[f]; f += step) top = Math.max(top, voiced[f] ? x[f]! : 0);
+          return top;
+        };
+        const quieter = Math.min(loudest(a - 1, -1), loudest(b, 1));
+        const at = (f: number) => (voiced[f] ? x[f]! : 0);
+        // A join with no word heard on one side (the stretch's edge) closes as before.
+        if (quieter <= 0) {
+          for (let f = a; f < b; f++) close(f);
+          continue;
+        }
+        let shut = false;
+        for (let f = a; f < b; f++) {
+          if (at(f) > depth * quieter) continue;
+          close(f);
+          shut = true;
+        }
+        // The timings a frame off the sound: the voice's lowest frame beside the join, when it falls far enough.
+        if (!shut) {
+          let low = -1;
+          for (const f of [a - 1, b]) if (f >= s && f < e && (low < 0 || at(f) < at(low))) low = f;
+          if (low >= 0 && at(low) <= depth * quieter) close(low);
+        }
+      }
+    }
     for (let f = s; f < e; f++) {
-      // Every join between two words; every bilabial, which the holds always keep.
-      if (syl.closeAtJoins && cues.gap[f]) close(f);
+      // Every bilabial, which the holds always keep.
       if (cues.bilabial[f]) {
         close(f);
         strong[f] = 2;

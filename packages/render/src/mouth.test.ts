@@ -455,9 +455,15 @@ function tuningStats(v: TuningVoice, levels: Uint8Array, lead: number) {
     joins++;
     if (levels.subarray(frameOf((as + ae) / 2) - lead + 1, frameOf((bs + be) / 2) - lead).some((l) => l === CLOSED)) joinsClosed++;
   }
+  // The voice at 70% of its reference (the loudest tenth of its voiced frames) or louder: frames shown shut.
+  const amps = v.amp.map((a) => a / 1e5);
+  const voicedAmps = amps.filter((a) => a > 1e-4).sort((a, b) => a - b);
+  const ref = voicedAmps[Math.floor(0.9 * (voicedAmps.length - 1))]!;
+  const loud = amps.flatMap((a, f) => (a >= 0.7 * ref && f < levels.length ? [levels[f]!] : []));
   return {
     open: count[OPEN]! / talking,
     half: count[HALF]! / talking,
+    loudShut: loud.filter((l) => l === CLOSED || l === R).length / loud.length,
     changesPerSec: changes / (talking / 30),
     minRun: Math.min(...talkRuns.map(([, , n]) => n)),
     nucleiOpen: vowels.filter(([, a, b]) => shown(a, b).some((l) => l === OPEN)).length / vowels.length,
@@ -494,7 +500,7 @@ describe('the lively rule (SW-031): the mouth follows the syllables', () => {
   const lively = (v: TuningVoice, characters: boolean, rule: Readonly<MouthRule> = LIVELY_MOUTH_RULE) =>
     timedMouthLevels(tuningEnvelope(v), shiftTimings(tuningTimings(v, characters), v.heardLateMs), v.frames, rule);
 
-  it('opens on most nuclei and on about a third of the talking frames, closes between words and on every timed bilabial, changes 6 to 8 times a second, never under the hold', () => {
+  it('opens on most nuclei and on about a third of the talking frames, closes at most joins between words and on every timed bilabial, changes 6 to 8 times a second, never under the hold', () => {
     for (const v of TUNING.voices) {
       const st = tuningStats(v, lively(v, true), LIVELY_MOUTH_RULE.leadFrames);
       expect(st.open, v.voice).toBeGreaterThan(0.28);
@@ -502,11 +508,34 @@ describe('the lively rule (SW-031): the mouth follows the syllables', () => {
       expect(st.changesPerSec, v.voice).toBeGreaterThanOrEqual(6);
       expect(st.changesPerSec, v.voice).toBeLessThanOrEqual(8);
       expect(st.minRun, v.voice).toBeGreaterThanOrEqual(LIVELY_MOUTH_RULE.minHoldFrames);
-      expect(st.nucleiOpen, v.voice).toBeGreaterThan(0.8);
-      expect(st.joinsClosed, v.voice).toBeGreaterThan(0.85);
+      expect(st.nucleiOpen, v.voice).toBeGreaterThan(0.85);
+      expect(st.joinsClosed, v.voice).toBeGreaterThan(0.8);
       expect(st.bilabialsClosed, v.voice).toBe(1);
       expect(st.mouthOff, v.voice).toBe(0);
+      // LIPS-1: shut on few of the loud frames (4.4-7.8% when every join closed).
+      expect(st.loudShut, v.voice).toBeLessThan(0.055);
     }
+  });
+
+  it('closes at a join between words where the voice falls, not where it runs on (LIPS-1); with words alone, at every join', () => {
+    // Two words heard from frame 12: the first over frames 12-23, the second over 24-35, a join at frame 24 (800 ms).
+    const words = [
+      { startMs: 400, endMs: 800 },
+      { startMs: 800, endMs: 1200 },
+    ];
+    const characters = { chars: [...'aha', ' ', ...'aha'], startMs: [400, 533, 667, 800, 800, 933, 1067], endMs: [533, 667, 800, 800, 933, 1067, 1200] };
+    const shape = (join: number) => [...silence(12), ...steady(5, 0.5), 0.8, 1, 1, 1, 0.8, 0.6, join, join, 0.6, 0.8, 1, 1, 1, 0.8, ...steady(5, 0.5), ...silence(30)];
+    const levelsAtJoin = (join: number, chars: boolean) =>
+      at(timedMouthLevels(envelope(shape(join)), { words, characters: chars ? characters : null }, 72, LIVELY_MOUTH_RULE), 22, 27);
+    expect(LIVELY_MOUTH_RULE.syllables!.joinDepth).toBe(0.6);
+    // The voice runs on through the join (no lower than 0.6 of either word's loudest frame): no closure there.
+    expect(levelsAtJoin(0.7, true)).not.toContain(CLOSED);
+    // It falls there: closed.
+    expect(levelsAtJoin(0.2, true)).toContain(CLOSED);
+    // Words alone (no bilabials known): every join closes, however loud.
+    expect(levelsAtJoin(0.7, false)).toContain(CLOSED);
+    // The restrained rule is untouched by it.
+    expect(MOUTH_RULE.syllables).toBeUndefined();
   });
 
   it("keeps the restrained rule's hold and rest: three frames, rest exactly where loudness alone rests", () => {

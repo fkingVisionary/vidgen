@@ -5415,3 +5415,34 @@ KI-632). Reversible with one setting.
   made by the first staging and the drawings, where the work continues.
 -  **Cost.** Saves the round's pictures, its re-staging calls and the second look of the re-staged scenes, and about
   75 minutes of a story's render. No new spend.
+
+## SW-130: The narrator's mouth closes at a join between words only where the voice falls
+
+Date: 2026-12-19. Status: in code, not yet deployed (LIPS-1; KI-871). Reversible: remove `joinDepth` from
+`LIVELY_MOUTH_RULE`.
+
+-  **What was asked.** The owner asked for another pass making sure the narrator's lips match the words of the
+  voice-over.
+-  **What was measured.** Story 1's narration (the joined ElevenLabs file production made, 7:54, its word timings)
+  went through the render's own timing path: placed after the title card, metered, the lively mouth with the MP3's
+  priming. The timings sit on the sound: a word after a pause starts 23 ms after its timing at the median (the
+  priming is 25 ms), and the mouth's openness follows the loudness best with no lag. The mouth rests in 92% of the
+  long pauses, is shut in every short one, moves in 0.3% of the silent frames, and closes on every word-initial m, b
+  and p. The fault: it was shut on 35% of the frames where the voice is loud. The rule closed every join between two
+  words, and ElevenLabs times a join as the space between them (80 ms at the median); on a quarter of the joins the
+  voice runs on through that space at more than 0.6 of the quieter word's loudest frame.
+-  **What is decided.** With the voice's characters timed (a story's narration has them), a join closes the mouth
+  only on its frames, or the frame beside it, where the voice falls to 0.6 of the quieter word's loudest frame or
+  lower (`joinDepth: 0.6`). The timed m, b and p close it wherever they fall, as before. With words alone every join
+  still closes: without the characters a join is where a word's m, b or p would be. The three states, the drawings,
+  the holds, the rest and the timing are unchanged.
+-  **Result.** Story 1: shut on 16% of the loud frames, open or half on 91% of the loudest syllables (73% before),
+  every word-initial m, b and p still closed, 5.8 changes a second (5.0 before). The takes' own character timings are
+  not kept locally, so these used characters spread evenly over each word. The tuning speech (SW-031): shut on
+  2.7-5.1% of the loud frames (4.4-7.8% before), open 32-35%, 6.3-6.6 changes a second, open on 86-96% of the
+  nuclei, closed at 84-88% of the joins (87-91% before) and on every bilabial.
+-  **Episodes.** An episode's connective segments with the lively mouth talk with the same rule, so
+  `FRAME_RENDER_VERSION` moves to `episode-frame.7` and they are drawn again at the next assembly (no spend).
+-  **Not done.** More mouth shapes (an "oo" or an "ee") would need new mouth drawings; they are the owner's to approve
+  and are not part of this.
+-  **Cost.** None.

@@ -75,8 +75,13 @@ import { frameAt, frameMs } from './tools.ts';
  * narrator has no modes, so its picture is episode-frame.5's to the pixel (the 16:9 pixel goldens prove it); the
  * version moves with the code that draws it. The segments episode-frame.5 named move to it; a segment with none of
  * them keeps episode-frame.3 or .2.
+ *
+ * episode-frame.7 (LIPS-1, the lively mouth at joins): with the voice's characters timed, LIVELY_MOUTH_RULE closes
+ * the narrator's mouth at a join between two words only where the voice falls there (joinDepth, mouth.ts), not at
+ * every join. A segment of a channel with the lively mouth can talk differently. The segments episode-frame.6 named
+ * move to it; a segment with none of them keeps episode-frame.3 or .2.
  */
-export const FRAME_RENDER_VERSION = 'episode-frame.6';
+export const FRAME_RENDER_VERSION = 'episode-frame.7';
 
 /** The version of a segment SCENE-2 does not touch that shows a clip or a still rendered again without a story's narrator: its picture is episode-frame.3's to the pixel. */
 export const NARRATED_FRAME_RENDER_VERSION = 'episode-frame.3';

@@ -87,8 +87,9 @@ four states and art (no new drawings). `LIVELY_MOUTH_RULE` in `mouth.ts`:
 
 - Each syllable is a peak of the narration's loudness (its nucleus). The mouth opens on a loud nucleus and is half open
   on a quiet one.
-- It closes at the dip between two syllables when the voice falls far enough there, at every join between two words,
-  and on every m, b and p the character timings show (a closure the holds always keep).
+- It closes at the dip between two syllables when the voice falls far enough there, at a join between two words where
+  the voice falls to 0.6 of the quieter word's loudest frame (LIPS-1, SW-130; at every join with words alone), and on
+  every m, b and p the character timings show (a closure the holds always keep).
 - The holds (three frames), the edges and the rest are the restrained rule's. There is no lead: the timings are moved
   onto the clock the narration is heard on instead (below).
 
@@ -110,6 +111,16 @@ joined, placed after the title card, metered. It is `packages/render/test/fixtur
 
 With words only (a storyboard's render, whose narration does not carry the characters yet) the lively rule gives open
 32–34%, 6.3–6.6 changes a second and open on 84–93% of the nuclei. It closes on 66–76% of the bilabials.
+
+**Joins where the voice runs on (LIPS-1, SW-130).** The table is the rule as SW-031 made it, closing every join. On
+story 1's real narration (an ElevenLabs voice, 7:54, through the render's own timing path) a join is timed as the space
+between two words (80 ms at the median), and on a quarter of the joins the voice runs on through it. Closing every join
+held the mouth shut on 35% of the frames where the voice is loud. With the characters timed, a join now closes only
+where the voice falls there: on story 1, shut on 16% of the loud frames and open or half on 91% of the loudest
+syllables (73% before), every word-initial m, b and p still closed. On the tuning speech: open 32–35%, half 17–20%,
+6.3–6.6 changes a second, open on 86–96% of the nuclei, closed at 84–88% of the joins and on every bilabial, shut on
+2.7–5.1% of the loud frames (4.4–7.8% before). The timings sat on the sound (a word after a pause starts 23 ms after
+its timing at the median, the MP3's 25 ms priming), and the mouth follows the loudness with no lag.
 
 **Timed on the sound.** A narration joined from MP3 takes is heard 23.9–25.1 ms after the clock its words are timed on.
 The join drops each take's gapless header, so the decoder plays the encoder's and its own priming: 1105 samples,

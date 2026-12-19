@@ -648,11 +648,12 @@ describe('the lively mouth through the changes (NARR-1, on the tuning speech)', 
       const shown = framesOf(t);
       const drawn = Uint8Array.from(shown.map((s) => drawnLevel(s.face)));
       expect([...drawn], v.voice).toEqual([...levels]);
-      // The lively mouth's character (brand/say-what/mascot/mouths/README.md), measured on the mouth drawn.
+      // The lively mouth's character (brand/say-what/mascot/mouths/README.md), measured on the mouth drawn: open on
+      // 32-35% of the talking frames since LIPS-1 (a join closes only where the voice falls), 32-34% before.
       const st = stats(drawn, bilabials);
       expect(st, v.voice).toEqual(stats(levels, bilabials));
       expect(Math.round(st.open * 100), v.voice).toBeGreaterThanOrEqual(32);
-      expect(Math.round(st.open * 100), v.voice).toBeLessThanOrEqual(34);
+      expect(Math.round(st.open * 100), v.voice).toBeLessThanOrEqual(35);
       expect(+st.changesPerSec.toFixed(1), v.voice).toBeGreaterThanOrEqual(6.2);
       expect(+st.changesPerSec.toFixed(1), v.voice).toBeLessThanOrEqual(6.6);
       expect(st.bilabialsClosed, v.voice).toBe(1);

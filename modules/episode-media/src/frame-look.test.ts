@@ -87,6 +87,9 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * KI-852 (SW-114: his moves keep clear of the picture's cuts): narrator-modes.ts gained momentMoves, the span of each
  * move modeFrames draws for a moment, which the planner reads to keep his moves off the cuts. modeFrames is unchanged
  * and nothing that draws calls it: every frame is drawn where it was. A new digest, the same version.
+ * episode-frame.7 (LIPS-1): mouth.ts's lively rule closes the narrator's mouth at a join between two words only where
+ * the voice falls there, when the voice's characters are timed. A connective segment of a channel with the lively
+ * mouth talks with it, so its mouth can differ: the version moves (presenter-spec.ts).
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -127,7 +130,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.6', digest: 'e1c2947fd5f17b2d47cabc74cf87c197fdd8e359defb23dd03a7679da0c0e8bf' };
+const RECORDED = { version: 'episode-frame.7', digest: '1a94ee71d8044da916fee4e39cee78930910aa6338e953321c48f2c8899d39a9' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');
