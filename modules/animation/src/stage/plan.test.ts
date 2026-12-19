@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { SET_REFERENCES, SPRITE_REFERENCES, aiCallUsd, choreographyOutputTokens, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, type RenderInputs } from './inputs.ts';
 import { directReviewCalls } from './direct-review.ts';
-import { FIX_RESERVE_USD, SOUND_RESERVE_USD, fixReserveUsd, heldForSounds, narrationArgs, roomFor, soundReserveUsd, withinCeiling, type SpendUse } from './job.ts';
+import { FIX_RESERVE_USD, SOUND_RESERVE_USD, fixReserveUsd, heldForSounds, narrationArgs, roomFor, runStep, runSteps, soundReserveUsd, withinCeiling, type SpendUse } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
@@ -775,6 +775,18 @@ describe("the channel's image model and the render's ceiling", () => {
     expect(direct.aiUsd! - batched.aiUsd!).toBeCloseTo(call, 5);
     expect({ ...batched, aiUsd: 0, totalUsd: 0 }).toEqual({ ...direct, aiUsd: 0, totalUsd: 0 });
     expect(estimateRender(inputs, withBatch(1), 'Test')).toEqual(direct);
+  });
+
+  it('gives every run of a re-staging round its own checkpoint step, so a restart reuses them all (KI-875)', () => {
+    // Story 1's fifth render re-staged in 22 runs; only the first four had a step in the render's checkpoint.
+    const steps = runSteps('restage', 107);
+    expect(steps).toHaveLength(22);
+    expect(steps.slice(0, 5)).toEqual(['restage', 'restage.2', 'restage.3', 'restage.4', 'restage.5']);
+    expect(steps.at(-1)).toBe(runStep('restage', 21));
+    expect(runStep('precheck', 0)).toBe('precheck');
+    expect(runSteps('precheck', 5)).toEqual(['precheck']);
+    expect(runSteps('precheck', 6)).toEqual(['precheck', 'precheck.2']);
+    expect(runSteps('precheck', 0)).toEqual(['precheck']);
   });
 
   it("counts the director's reads and the most re-staging it may ask for where its review is on (DIRECT-REVIEW, SW-133)", () => {

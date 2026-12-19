@@ -198,6 +198,14 @@ export interface AnimationRenderConfig {
 /** The render's row while its job waits for the next worker after a restart (a deploy): it carries on where it stopped. */
 export const INTERRUPTED_NOTE = 'Interrupted by a restart: it carries on where it stopped';
 
+/** The checkpoint step of a re-staging round's `i`th run (0-based): `name`, then `name.2`, `name.3`, … */
+export const runStep = (name: string, i: number): string => (i ? `${name}.${i + 1}` : name);
+/**
+ * Every step a re-staging round named `name` may save for `shots` shots, one per run of the choreographer's size, for
+ * the render's checkpoint (KI-875). A step missing from the checkpoint's order was dropped when the next step was
+ * saved: a restart paid for its run again, and computed every step after it again.
+ */
+export const runSteps = (name: string, shots: number): string[] => Array.from({ length: Math.max(1, Math.ceil(shots / CHOREOGRAPHY_SHOTS_PER_CALL)) }, (_, i) => runStep(name, i));
 
 export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD, lookRestage: false, directReview: false };
 
@@ -414,7 +422,8 @@ class RenderRun {
     // The channel's staging rules (SW-031): people in every shot, no floating words, props grounded; checked before the
     // render, a shot that breaks one re-staged once (the 'precheck' calls). Every other render is what it was.
     const staging = stagingRules(inputs.guide.content.profile);
-    const prechecks = staging ? ['precheck', 'precheck.2', 'precheck.3', 'precheck.4'] : [];
+    // Every run of a re-staging round has its own step, as many as the story's shots can make (KI-875).
+    const prechecks = staging ? runSteps('precheck', inputs.shots.length) : [];
     // A guide with an era policy (ERA-1): its prompts take the time and place from the story; every other render's version is what it was.
     const era = !!inputs.guide.content.profile.editorial.commissioning.era;
     // A guide whose honesty labels are spoken (SW-039): no legend or fiction tag, and the look judge is told so; every other render's version is what it was.
@@ -442,7 +451,7 @@ class RenderRun {
     // before anything is drawn; its reads and the scenes it sends back are saved after the first staging. Such a
     // render's saved progress is its own; every other render's version is what it was.
     const reviewed = !!cfg.directReview && !!staging;
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -2927,8 +2936,7 @@ class RenderRun {
     // In runs of at most CHOREOGRAPHY_SHOTS_PER_CALL shots (one call for all of them was cut off at the output budget).
     const runs: { section: string; shots: typeof shots; fixes: typeof fixes; step: string }[] = [];
     for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
-      const n = i / CHOREOGRAPHY_SHOTS_PER_CALL;
-      const name = n ? `${step}.${n + 1}` : step;
+      const name = runStep(step, i / CHOREOGRAPHY_SHOTS_PER_CALL);
       runs.push({ section: name, shots: shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL), fixes, step: name });
     }
     // The answers as they stood before the round: a shot that keeps the staging it had keeps its answer's pops (for the
