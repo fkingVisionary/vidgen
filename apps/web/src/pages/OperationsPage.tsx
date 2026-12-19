@@ -304,7 +304,7 @@ function RecentEpisodes({ data }: { data: StudioOperationsView }) {
 export function OperationsPage() {
   const { mode, workspace, user } = useStudioSession();
   const query = useStudioOperations();
-  const inaccessible = mode === 'accounts' && (!user || user.role === 'REVIEWER');
+  const inaccessible = mode === 'accounts' && user?.role !== 'OWNER' && user?.role !== 'PRODUCER';
   if (inaccessible) return <p>Only owners and producers can view operations.</p>;
   const data = query.error instanceof ApiError && [401, 403].includes(query.error.status) ? undefined : query.data;
   return (

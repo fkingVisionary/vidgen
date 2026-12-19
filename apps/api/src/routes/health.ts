@@ -23,7 +23,7 @@ export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promi
       withTimeout(c.connectivity.done, 3_000).catch(() => c.connectivity.current()),
     ]);
     const member = studioUser(req);
-    if (c.env.STUDIO_AUTH === 'accounts' && (!member || member.role === 'REVIEWER')) {
+    if (c.env.STUDIO_AUTH === 'accounts' && (member?.role !== 'OWNER' && member?.role !== 'PRODUCER')) {
       // The platform only needs readiness. Keep diagnostics within the production team.
       return reply.code(database === 'ok' ? 200 : 503).send({ status: database === 'ok' ? 'ok' : 'degraded' });
     }

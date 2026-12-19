@@ -268,7 +268,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
       headers: { ...(method === 'GET' ? {} : { 'x-studio-action': '1' }), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
-    path.startsWith('/api/studio/reviews') ? undefined : readDisplay(),
+    path.startsWith('/api/studio/reviews') || path.startsWith('/api/billing') ? undefined : readDisplay(),
   ]);
   const data = await res.json().catch(() => null);
   if (!res.ok) {

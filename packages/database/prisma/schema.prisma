@@ -3625,6 +3625,8 @@ model StudioBinding {
   kind        String
   accounts    Boolean  @default(false)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  billingMode String? @map("billing_mode")
+  stripeTestPrices String? @map("stripe_test_prices")
   @@map("studio_binding")
 }
 
@@ -3647,6 +3649,11 @@ model StudioMember {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   sessions     StudioSession[]
   reviews      StudioReview[]
+  billingProfile BillingProfile?
+  billingLots BillingLot[]
+  billingReservations BillingReservation[]
+  billingReceipts BillingReceipt[]
+  orders BillingOrder[]
   @@map("studio_members")
 }
 
@@ -3719,4 +3726,206 @@ model StudioDelivery {
   @@index([cutId, withdrawnAt])
   @@index([renderId, withdrawnAt])
   @@map("studio_deliveries")
+}
+
+/// Client self-service state. Financial records are retained separately from identity fields.
+model BillingProfile {
+  memberId            String    @id @map("member_id") @db.Uuid
+  deletionRequestedAt DateTime? @map("deletion_requested_at") @db.Timestamptz(3)
+  closingAt           DateTime? @map("closing_at") @db.Timestamptz(3)
+  closedAt            DateTime? @map("closed_at") @db.Timestamptz(3)
+  closedBy            String?   @map("closed_by") @db.Uuid
+  sandboxStatus       String    @default("none") @map("sandbox_status")
+  sandboxPeriodEnd    DateTime? @map("sandbox_period_end") @db.Timestamptz(3)
+  member              StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  @@map("billing_profiles")
+}
+
+/// Store the original sandbox action. A repeated browser request cannot issue a second deposit.
+model BillingSimulation {
+  id         String   @id @db.Uuid
+  actorId    String   @map("actor_id") @db.Uuid
+  memberId   String   @map("member_id") @db.Uuid
+  action     String
+  receiptId  String?  @map("receipt_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@map("billing_simulations")
+}
+
+/// Customer credit denominated in whole US cents. Face value and original expiry are immutable.
+model BillingLot {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  memberId    String    @map("member_id") @db.Uuid
+  paymentId   String    @unique @map("payment_id")
+  amountCents Int       @map("amount_cents")
+  expiresAt   DateTime? @map("expires_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  member      StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  allocations BillingAllocation[]
+  receipts    BillingReceipt[]
+
+  @@index([memberId, expiresAt])
+  @@map("billing_lots")
+}
+
+/// The order keeps its original allocation, including after settlement or release.
+model BillingReservation {
+  orderId     String    @id @map("order_id")
+  memberId    String    @map("member_id") @db.Uuid
+  amountCents Int       @map("amount_cents")
+  status      String    @default("RESERVED")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedAt    DateTime? @map("closed_at") @db.Timestamptz(3)
+  member      StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  allocations BillingAllocation[]
+  receipts    BillingReceipt[]
+
+  @@index([memberId, status])
+  @@map("billing_reservations")
+}
+
+model BillingAllocation {
+  orderId     String   @map("order_id")
+  lotId       String   @map("lot_id") @db.Uuid
+  amountCents Int      @map("amount_cents")
+  order       BillingReservation @relation(fields: [orderId], references: [orderId], onDelete: Restrict)
+  lot         BillingLot @relation(fields: [lotId], references: [id], onDelete: Restrict)
+
+  @@id([orderId, lotId])
+  @@index([lotId])
+  @@map("billing_allocations")
+}
+
+/// Append-only. Amounts are positive magnitudes, with the direction given by kind.
+model BillingReceipt {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  memberId     String   @map("member_id") @db.Uuid
+  operationKey String   @unique @map("operation_key")
+  kind         String
+  amountCents  Int      @map("amount_cents")
+  lotId        String?  @map("lot_id") @db.Uuid
+  orderId      String?  @map("order_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  member       StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  lot          BillingLot? @relation(fields: [lotId], references: [id], onDelete: Restrict)
+  order        BillingReservation? @relation(fields: [orderId], references: [orderId], onDelete: Restrict)
+  events       BillingEvent[]
+
+  @@index([memberId, createdAt])
+  @@index([lotId, kind])
+  @@map("billing_receipts")
+}
+
+/// Multiple processor event IDs can describe a single economic transaction.
+model BillingEvent {
+  eventId     String   @id @map("event_id")
+  receiptId   String   @map("receipt_id") @db.Uuid
+  receivedAt  DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+  receipt     BillingReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+
+  @@index([receiptId])
+  @@map("billing_events")
+}
+
+/// Stripe test-mode identities. Member records are deactivated and anonymised, never deleted.
+model StripeTestCustomer {
+  memberId   String   @id @map("member_id") @db.Uuid
+  customerId String   @unique @map("customer_id")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@map("stripe_test_customers")
+}
+
+/// A locally authorised offer. Only server-created checkouts can fund an account.
+model StripeTestCheckout {
+  requestId         String    @id @map("request_id") @db.Uuid
+  memberId          String    @map("member_id") @db.Uuid
+  kind              String
+  sessionId         String?   @unique @map("session_id")
+  checkoutExpiresAt DateTime  @map("checkout_expires_at") @db.Timestamptz(3)
+  subscriptionId    String?   @unique @map("subscription_id")
+  status            String?
+  periodEnd         DateTime? @map("period_end") @db.Timestamptz(3)
+  cancelAtPeriodEnd Boolean   @default(false) @map("cancel_at_period_end")
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  @@index([memberId, kind, createdAt])
+  @@map("stripe_test_checkouts")
+}
+
+/// Deduplication receipts only. Webhook payloads and payment details never go into the event log.
+model StripeTestEvent {
+  id          String   @id
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(3)
+  @@map("stripe_test_events")
+}
+
+model BillingOrder {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  memberId            String    @map("member_id") @db.Uuid
+  kind                String
+  brief               String
+  targetSeconds       Int       @map("target_seconds")
+  style               String
+  status              String    @default("REQUESTED")
+  quoteVersion        Int       @default(0) @map("quote_version")
+  priceCents          Int?      @map("price_cents")
+  creditCents         Int       @default(0) @map("credit_cents")
+  sampleOrderId       String?   @map("sample_order_id") @db.Uuid
+  creditedSampleId    String?   @unique @map("credited_sample_id") @db.Uuid
+  revisionLimit       Int       @default(0) @map("revision_limit")
+  revisionsUsed       Int       @default(0) @map("revisions_used")
+  deliveryDays        Int?      @map("delivery_days")
+  expiresAt           DateTime? @map("expires_at") @db.Timestamptz(3)
+  acceptedAt          DateTime? @map("accepted_at") @db.Timestamptz(3)
+  startedAt           DateTime? @map("started_at") @db.Timestamptz(3)
+  previewVersion      Int?      @map("preview_version")
+  approvedVersion     Int?      @map("approved_version")
+  revisionNotes       String?   @map("revision_notes")
+  deliveredAt         DateTime? @map("delivered_at") @db.Timestamptz(3)
+  cancelledAt         DateTime? @map("cancelled_at") @db.Timestamptz(3)
+  reason              String?
+  supportMinutes      Int       @default(0) @map("support_minutes")
+  operatorCostCents   Int       @default(0) @map("operator_cost_cents")
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  member StudioMember @relation(fields: [memberId], references: [id], onDelete: Restrict)
+  events              BillingOrderEvent[]
+  deliveries          BillingDelivery[]
+
+  @@index([memberId, createdAt])
+  @@index([status, updatedAt])
+  @@map("billing_orders")
+}
+
+model BillingOrderEvent {
+  id        String       @id @default(uuid(7)) @db.Uuid
+  orderId   String       @map("order_id") @db.Uuid
+  actorId   String       @map("actor_id") @db.Uuid
+  action    String
+  details   Json         @default("{}")
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  order     BillingOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@map("billing_order_events")
+}
+
+/// Immutable record of exactly what the owner shared for one private order revision.
+model BillingDelivery {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  orderId   String   @map("order_id") @db.Uuid
+  version   Int
+  kind      String
+  sourceId  String   @map("source_id") @db.Uuid
+  assetId   String   @map("asset_id") @db.Uuid
+  checksum  String
+  sizeBytes BigInt   @map("size_bytes")
+  snapshot  Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  order     BillingOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, version])
+  @@index([assetId])
+  @@map("billing_deliveries")
 }

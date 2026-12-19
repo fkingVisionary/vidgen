@@ -6,6 +6,19 @@ import { EnvError, parseEnv, providerSelection, providerSettings, visualPricingS
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5432/db' };
 
 describe('parseEnv', () => {
+  it('defaults to one prepaid slot and manual quotes and rejects incomplete or fractional pricing', () => {
+    const env = parseEnv(base);
+    expect(env.STUDIO_BILLING).toBe('off');
+    expect(env.STUDIO_ORDER_LIMIT).toBe(1);
+    expect(env.STUDIO_STANDARD_OFFER).toBeUndefined();
+    const offer = { style: 'Flat', sampleCents: 1800, episodeCents: 30000, episodeMinutes: 25, revisionLimit: 1, deliveryDays: 7 };
+    expect(parseEnv({ ...base, STUDIO_STANDARD_OFFER: JSON.stringify(offer) }).STUDIO_STANDARD_OFFER).toEqual(offer);
+    for (const value of ['{', '{}', JSON.stringify({ ...offer, sampleCents: 0.5 }), JSON.stringify({ ...offer, episodeMinutes: 121 })]) {
+      expect(() => parseEnv({ ...base, STUDIO_STANDARD_OFFER: value })).toThrow(/STUDIO_STANDARD_OFFER/);
+    }
+    expect(() => parseEnv({ ...base, STUDIO_ORDER_LIMIT: '0' })).toThrow(/STUDIO_ORDER_LIMIT/);
+  });
+
   it('uses one shared lane by default and validates the dedicated worker before startup', () => {
     expect(parseEnv(base).WORKER_LANE).toBe('all');
     expect(parseEnv({ ...base, WORKER_LANE: 'production' }).WORKER_LANE).toBe('production');

@@ -3,18 +3,19 @@ import { createContext, useContext, useEffect, useState, type FormEvent, type Re
 import { primary, secondary } from './components/ui.ts';
 import { PRODUCT_NAME } from './product.ts';
 
-export type StudioRole = 'OWNER' | 'PRODUCER' | 'REVIEWER';
+export type StudioRole = 'OWNER' | 'PRODUCER' | 'REVIEWER' | 'CLIENT';
 export type StudioUser = { id: string; email: string; name: string; role: StudioRole };
 export interface StudioSessionView {
   mode: 'legacy' | 'accounts';
-  workspace: { id: string; name: string; kind: 'owner' | 'customer' };
+  workspace: { id: string; name: string; kind: 'owner' | 'customer'; billing?: 'off' | 'sandbox' | 'stripe_test' };
   user: StudioUser | null;
 }
 
-export const roleName: Record<StudioRole, string> = { OWNER: 'Owner', PRODUCER: 'Producer', REVIEWER: 'Reviewer' };
+export const roleName: Record<StudioRole, string> = { OWNER: 'Owner', PRODUCER: 'Producer', REVIEWER: 'Reviewer', CLIENT: 'Client' };
 export const roleDescription: Record<StudioRole, string> = {
   OWNER: 'Manage the team, run productions, connect channels and publish videos.',
   PRODUCER: 'Run productions and manage operations. Only owners can manage access, connect channels or publish.',
+  CLIENT: 'Request a quote, fund orders, review your own work and download approved versions.',
   REVIEWER: 'Watch assigned cuts and leave timecoded notes. No access to production or publishing controls.',
 };
 
@@ -31,6 +32,8 @@ export const useStudioSession = () => useContext(SessionContext);
 function validSession(session: StudioSessionView) {
   if (typeof session.workspace?.name !== 'string' || typeof session.workspace.id !== 'string') return false;
   if (session.workspace.kind !== 'owner' && session.workspace.kind !== 'customer') return false;
+  if (session.user?.role === 'CLIENT' && (session.workspace.kind !== 'customer' ||
+    !['sandbox', 'stripe_test'].includes(session.workspace.billing ?? ''))) return false;
   if (session.mode === 'legacy') return session.user === null && session.workspace.kind === 'owner';
   const user = session.user;
   return session.mode === 'accounts' && (user === null || (

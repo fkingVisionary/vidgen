@@ -92,6 +92,10 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   });
 
   await studioAuth(app, c);
+  if (c.env.STUDIO_BILLING !== 'off') {
+    const { billingRoutes } = await import('./billing.ts');
+    await billingRoutes(app, c);
+  }
   await studioOperationsRoutes(app, c);
   await studioReviewRoutes(app, c);
 

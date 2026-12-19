@@ -15,12 +15,15 @@ const panel = 'min-w-0 space-y-4 rounded-xl border border-stone-200 bg-white p-4
 const field = 'mt-1 block min-h-11 w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 text-base font-normal focus:outline-slate-600';
 const label = 'text-sm font-medium text-stone-800';
 
-function RolePicker({ role, onChange }: { role: StudioRole; onChange: (role: StudioRole) => void }) {
+function RolePicker({ role, onChange, inviting }: { role: StudioRole; onChange: (role: StudioRole) => void; inviting?: boolean }) {
+  const { workspace } = useStudioSession();
+  const clients = workspace.billing === 'sandbox' || workspace.billing === 'stripe_test';
   return (
     <div className="space-y-2">
       <label className={label}>
         Role
         <select className={field} value={role} onChange={(event) => onChange(event.target.value as StudioRole)}>
+          {inviting && clients && <option value="CLIENT">Client · orders and billing only</option>}
           <option value="REVIEWER">Reviewer</option>
           <option value="PRODUCER">Producer</option>
           <option value="OWNER">Owner</option>
@@ -100,7 +103,7 @@ function InvitePerson({ invites, refresh }: { invites: Invitation[]; refresh: ()
             setCopied(false);
           }} />
         </label>
-        <RolePicker role={role} onChange={setRole} />
+        <RolePicker role={role} onChange={setRole} inviting />
         {error && <p role="alert" className="text-sm break-words text-red-700">{error}</p>}
         {pending && <p className="text-sm text-amber-900">A new link will cancel the previous invitation to this email.</p>}
         <button type="submit" className={`${primary} min-h-11 w-full`}>{busy ? 'Creating…' : pending ? 'Replace invitation link' : 'Create invitation link'}</button>
@@ -157,9 +160,9 @@ function MemberRow({ member, self, refresh }: { member: Member; self: boolean; r
               <button className={`${secondary} min-h-11`} onClick={() => setConfirm(false)}>Back</button>
             </div>
           </> : <>
-            <RolePicker role={role} onChange={setRole} />
+            {member.role !== 'CLIENT' && <RolePicker role={role} onChange={setRole} />}
             <div className="flex flex-wrap gap-3">
-              <button className={`${primary} min-h-11`} disabled={role === member.role} onClick={() => update({ role })}>Save role</button>
+              {member.role !== 'CLIENT' && <button className={`${primary} min-h-11`} disabled={role === member.role} onClick={() => update({ role })}>Save role</button>}
               <button className={`${member.active ? danger : secondary} min-h-11`} onClick={() => setConfirm(true)}>{member.active ? 'Disable access' : 'Restore access'}</button>
             </div>
           </>}

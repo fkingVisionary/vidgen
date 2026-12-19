@@ -48,6 +48,7 @@ Drain old binaries before enabling accounts. Old binaries do not enforce the new
 | Owner | Manage members, assign reviews, run production, change caps and automation, approve delivery, connect and publish. Platform diagnostics and model trials are excluded from customer instances. |
 | Producer | Run production within the workspace, incur provider costs, read Operations, assign reviews and download approved masters. No owner controls, publication or export approval. |
 | Reviewer | Watch assigned versions and leave timecoded notes. No production board, raw media library or spend controls. A review stream can be copied by someone able to view it. |
+| Client | In a customer studio with test billing enabled, manage their own quotes, orders, approved files, balance and account. Only the owner can operate the client desk. |
 
 ## Worker layout and recovery
 
@@ -74,4 +75,4 @@ The default embedded worker continues to handle the whole studio. For a separate
    Set `REMOTION_BROWSER_EXECUTABLE` to a local compatible Chromium binary for the last test. The mock rehearsal uses a scripted publishing client. No release is triggered by this workflow.
 5. For rollback stop all affected services, preserve changes since backup and restore the matching database, storage and configuration in isolation. Confirm ownership, media, costs and pending publications before restarting one scheduler. Do not point an older shared-login build at an accounts database.
 
-Before a paid pilot, verify a real second-brand delivery, reserved provider quota and end-to-end recovery outside production. Reconcile the next three actual episode reports. Billing, credit reservations, refunds, customer provisioning, retention analytics and closed-browser push are separate work.
+Before a paid pilot, verify a real second-brand delivery, reserved provider quota and end-to-end recovery outside production. Reconcile the next three actual episode reports. Follow the [prepaid studio guide](PREPAID_STUDIO.md) to rehearse orders and refunds with test funds. Live payments, automated studio provisioning and closed-browser push are separate work.

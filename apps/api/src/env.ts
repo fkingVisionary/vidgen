@@ -10,6 +10,21 @@ const opt = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === '' ? 
 
 const ProviderName = opt(z.string().trim().toLowerCase().default('mock'));
 
+const StandardOffer = z.string().transform((value, ctx) => {
+  try { return JSON.parse(value) as unknown; }
+  catch {
+    ctx.addIssue({ code: 'custom', message: 'Expected a JSON object describing the studio format.' });
+    return z.NEVER;
+  }
+}).pipe(z.strictObject({
+  style: z.string().trim().min(1).max(500).refine(value => !value.includes('\0')),
+  sampleCents: z.int().positive().max(9_999_999),
+  episodeCents: z.int().positive().max(9_999_999),
+  episodeMinutes: z.int().min(1).max(120),
+  revisionLimit: z.int().min(0).max(50),
+  deliveryDays: z.int().min(1).max(365),
+}));
+
 /** The settings that hold the user's visual prices; each becomes the source of the rates it sets. */
 const PRICE_SETTINGS = ['VISUAL_PRICE_OVERRIDES', 'ARCHIVAL_USD_PER_ITEM'] as const;
 type PriceSetting = (typeof PRICE_SETTINGS)[number];
@@ -58,6 +73,17 @@ export const EnvSchema = z
     DASHBOARD_PASSWORD: opt(z.string().optional()),
 
     // One private database per studio. No request can override its routing.
+    // Billing is optional and confined to test funds in dedicated customer studios.
+    STUDIO_BILLING: opt(z.enum(['off', 'sandbox', 'stripe_test']).default('off')),
+    STUDIO_STANDARD_OFFER: opt(StandardOffer.optional()),
+    STUDIO_ORDER_LIMIT: opt(z.coerce.number().int().min(1).max(1000).default(1)),
+    STUDIO_PUBLIC_URL: opt(z.url().optional()),
+    STRIPE_TEST_SECRET_KEY: opt(z.string().regex(/^sk_test_[a-zA-Z0-9]+$/).optional()),
+    STRIPE_TEST_WEBHOOK_SECRET: opt(z.string().regex(/^whsec_[a-zA-Z0-9_]+$/).optional()),
+    STRIPE_TEST_TOPUP_PRICE_ID: opt(z.string().regex(/^price_[a-zA-Z0-9_]+$/).optional()),
+    STRIPE_TEST_MONTHLY_PRICE_ID: opt(z.string().regex(/^price_[a-zA-Z0-9_]+$/).optional()),
+    STRIPE_TEST_TOPUP_CENTS: opt(z.coerce.number().int().min(50).max(99_999_999).optional()),
+    STRIPE_TEST_MONTHLY_CENTS: opt(z.coerce.number().int().min(50).max(99_999_999).optional()),
     STUDIO_KIND: opt(z.enum(['owner', 'customer']).default('owner')),
     STUDIO_ID: opt(z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).default('owner')),
     STUDIO_NAME: opt(z.string().trim().min(1).max(80).default('Studio')),
@@ -260,6 +286,24 @@ export const EnvSchema = z
     }
     if (env.NODE_ENV === 'production' && env.WORKER_LANE === 'preview' && env.AI_PROVIDER === 'mock') {
       ctx.addIssue({ code: 'custom', path: ['AI_PROVIDER'], message: 'The preview worker requires the real animation renderer' });
+    }
+    if (env.STUDIO_BILLING !== 'off' && (env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts')) {
+      ctx.addIssue({ code: 'custom', path: ['STUDIO_BILLING'], message: 'Billing requires a dedicated customer studio using individual accounts.' });
+    }
+    if (env.STUDIO_BILLING === 'stripe_test') {
+      const required = ['STUDIO_PUBLIC_URL', 'STRIPE_TEST_SECRET_KEY', 'STRIPE_TEST_WEBHOOK_SECRET', 'STRIPE_TEST_TOPUP_PRICE_ID',
+        'STRIPE_TEST_MONTHLY_PRICE_ID', 'STRIPE_TEST_TOPUP_CENTS', 'STRIPE_TEST_MONTHLY_CENTS'] as const;
+      for (const key of required) if (!env[key]) ctx.addIssue({ code: 'custom', path: [key], message: 'Required in Stripe test mode' });
+      if (env.STRIPE_TEST_TOPUP_PRICE_ID === env.STRIPE_TEST_MONTHLY_PRICE_ID) {
+        ctx.addIssue({ code: 'custom', path: ['STRIPE_TEST_MONTHLY_PRICE_ID'], message: 'Monthly and one-time prices must differ.' });
+      }
+      if (env.STUDIO_PUBLIC_URL) {
+        const url = URL.parse(env.STUDIO_PUBLIC_URL);
+        const local = env.NODE_ENV !== 'production' && url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+        if (!url || (!local && url.protocol !== 'https:') || url.origin !== env.STUDIO_PUBLIC_URL) {
+          ctx.addIssue({ code: 'custom', path: ['STUDIO_PUBLIC_URL'], message: 'Use an HTTPS origin without credentials, paths or a trailing slash.' });
+        }
+      }
     }
     if (env.STUDIO_KIND === 'customer' && (env.STUDIO_ID === 'owner' || env.STUDIO_AUTH !== 'accounts')) {
       ctx.addIssue({ code: 'custom', path: ['STUDIO_ID'], message: 'Customer studios require a unique STUDIO_ID and STUDIO_AUTH=accounts' });

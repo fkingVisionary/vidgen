@@ -7,14 +7,14 @@ import { registerBasicAuth } from './auth.ts';
 import type { AppContainer } from './container.ts';
 import { inviteLifetime, tokenHash } from './studio-binding.ts';
 
-const Role = z.enum(['OWNER', 'PRODUCER', 'REVIEWER']);
+const Role = z.enum(['OWNER', 'PRODUCER', 'REVIEWER', 'CLIENT']);
 const Email = z.email().max(254).toLowerCase();
 const Password = z.string().min(12).max(128);
 const Login = z.strictObject({ email: Email, password: Password });
 const Accept = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/), name: z.string().trim().min(1).max(80), password: Password });
 const Invite = z.strictObject({ email: Email, role: Role });
 const Change = z.strictObject({ role: Role.optional(), active: z.boolean().optional() }).refine(x => Object.keys(x).length > 0);
-const Id = z.object({ id: z.uuid() });
+const Id = z.object({ id: z.uuid().toLowerCase() });
 const Member = z.object({ id: z.uuid(), email: Email, name: z.string(), role: Role });
 type Member = z.infer<typeof Member>;
 type Request = FastifyRequest & { studioUser?: Member; actor?: string };
@@ -64,9 +64,23 @@ function loginGuard() {
   };
 }
 
+const sensitiveGuard = loginGuard();
+
+/** Repeat authentication for sensitive self-service actions without creating a second session. */
+export async function confirmStudioPassword(c: AppContainer, req: FastifyRequest, password: string) {
+  const user = studioUser(req);
+  if (!user) throw denied();
+  await sensitiveGuard(req, user.id, async () => {
+    const member = await c.db.studioMember.findUnique({ where: { id: user.id } });
+    if (!await verify(Password.parse(password), member)) throw new DomainError('Check your password and try again.', 403, 'PASSWORD_REQUIRED');
+  });
+}
+
 // Use Fastify's matched route patterns, never a client-supplied path or role.
 function canAccess(role: Member['role'], method: string, route: string) {
   if (role === 'OWNER') return true;
+  if (route === '/api/billing' || route.startsWith('/api/billing/')) return role === 'CLIENT';
+  if (role === 'CLIENT') return route === '/api/studio/logout';
   if (route === '/api/studio/logout' || route === '/api/studio/reviews' || route.startsWith('/api/studio/reviews/')) return true;
   if (role === 'REVIEWER') return false;
   if (route.startsWith('/api/studio/')) return route === '/api/studio/operations';
@@ -78,7 +92,7 @@ function canAccess(role: Member['role'], method: string, route: string) {
 
 export async function studioAuth(app: FastifyInstance, c: AppContainer) {
   const { db, env } = c;
-  const workspace = { id: env.STUDIO_ID, name: env.STUDIO_NAME, kind: env.STUDIO_KIND };
+  const workspace = { id: env.STUDIO_ID, name: env.STUDIO_NAME, kind: env.STUDIO_KIND, billing: env.STUDIO_BILLING };
   const mode = env.STUDIO_AUTH;
   const root = '/api/studio';
   if (mode === 'legacy') {
@@ -97,6 +111,8 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     const route = req.routeOptions.url;
     if (!route?.startsWith('/api/')) return;
     reply.header('cache-control', 'private, no-store');
+    // The only cookie-free payment endpoint authenticates the exact raw body in its own handler.
+    if (env.STUDIO_BILLING === 'stripe_test' && route === '/api/billing/stripe/webhook' && req.method === 'POST') return;
     if (!['GET', 'HEAD'].includes(req.method) && (req.headers['x-studio-action'] !== '1' || req.headers['sec-fetch-site'] === 'cross-site')) throw denied();
     if (route === root + '/login' || route === root + '/accept') return;
     const raw = sessionToken(req);
@@ -106,6 +122,10 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     }) : null;
     if (session?.member.active && session.expiresAt.getTime() > Date.now()) {
       const user = Member.parse(session.member);
+      if (user.role === 'CLIENT' && env.STUDIO_BILLING === 'off' && route !== root + '/logout') {
+        if (route === root + '/session' || route === '/api/health') return;
+        throw denied();
+      }
       (req as Request).studioUser = user;
       (req as Request).actor = 'member:' + user.id;
       if (route !== '/api/health' && route !== root + '/session' && !canAccess(user.role, req.method, route)) throw denied();
@@ -149,6 +169,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     return guard(req, input.email, async () => {
       const member = await db.studioMember.findUnique({ where: { email: input.email } });
       if (!await verify(input.password, member)) throw new DomainError('Email or password is incorrect.', 401, 'INVALID_LOGIN');
+      if (member?.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
       return start(reply, Member.parse(member));
     });
   });
@@ -167,6 +188,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
         const [invite] = await tx.$queryRaw<{ email: string; role: string }[]>`
           DELETE FROM studio_invites WHERE token_hash = ${tokenHash(input.token)} AND expires_at > NOW()
           RETURNING email, role`;
+        if (invite?.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
         if (!invite) throw new ConflictError('This invitation is no longer valid. Ask the studio owner for a new link.');
         return tx.studioMember.create({ data: { ...invite, name: input.name, passwordHash } });
       });
@@ -175,7 +197,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
   });
   app.get(root + '/team', async () => {
     const [members, invites] = await Promise.all([
-      db.studioMember.findMany({ select: { id: true, email: true, name: true, role: true, active: true }, orderBy: { createdAt: 'asc' } }),
+      db.studioMember.findMany({ where: { OR: [{ billingProfile: null }, { billingProfile: { closedAt: null } }] }, select: { id: true, email: true, name: true, role: true, active: true }, orderBy: { createdAt: 'asc' } }),
       db.studioInvite.findMany({ where: { expiresAt: { gt: new Date() } }, select: { id: true, email: true, role: true, expiresAt: true }, orderBy: { createdAt: 'desc' } }),
     ]);
     return { members, invites };
@@ -189,6 +211,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
   });
   app.post(root + '/invites', async req => {
     const input = Invite.parse(req.body);
+    if (input.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
     return teamChange(req, async (tx, actor) => {
       if (await tx.studioMember.count({ where: { email: input.email } })) throw new ConflictError('That email already belongs to this team.');
       const raw = token();
@@ -209,6 +232,10 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       if (id === actor) throw new ConflictError('Another owner must change your own access.');
       const member = await tx.studioMember.findUnique({ where: { id } });
       if (!member) throw new DomainError('No such member.', 404, 'NOT_FOUND');
+      if (patch.role && patch.role !== member.role && (member.role === 'CLIENT' || patch.role === 'CLIENT')) {
+        throw new ConflictError('Client accounts are separate from staff accounts. Invite a new email instead.');
+      }
+      if (member.role === 'CLIENT' && (await tx.billingProfile.findUnique({ where: { memberId: id } }))?.closedAt) throw denied();
       if ((patch.active ?? member.active) === member.active && (patch.role ?? member.role) === member.role) return;
       await tx.studioMember.update({ where: { id }, data: patch });
       await tx.studioSession.deleteMany({ where: { memberId: id } });

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode, Suspense, lazy, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
+import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router';
 import { StudioSession, useStudioSession } from './studio-account.tsx';
 import { Layout, PageLoading } from './components/Layout.tsx';
 import './index.css';
@@ -21,6 +21,8 @@ const loadChannels = () => import('./pages/ChannelsPage.tsx');
 
 const OperationsPage = page(() => import('./pages/OperationsPage.tsx'), 'OperationsPage');
 const TeamPage = page(() => import('./pages/TeamPage.tsx'), 'TeamPage');
+const OrdersPage = page(() => import('./pages/OrdersPage.tsx'), 'OrdersPage');
+const BillingPage = page(() => import('./pages/BillingPage.tsx'), 'BillingPage');
 const ReviewPage = page(() => import('./pages/ReviewPage.tsx'), 'ReviewPage');
 const InboxPage = page(loadInbox, 'InboxPage');
 const MakingPage = page(loadMaking, 'MakingPage');
@@ -61,6 +63,31 @@ const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, ref
 
 function StudioRoutes() {
   const { user, workspace, logout } = useStudioSession();
+  const billing = workspace.billing === 'sandbox' || workspace.billing === 'stripe_test';
+  if (user?.role === 'CLIENT') return (
+    <div className="mx-auto min-h-dvh max-w-5xl space-y-5 px-4 py-4 sm:px-7">
+      <header className="space-y-2 border-b border-stone-200">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0"><strong className="block truncate text-lg">{workspace.name}</strong>
+            <span className="block truncate text-xs text-stone-500">{user.email}</span></div>
+          <button type="button" onClick={logout} className="min-h-11 shrink-0 px-2 text-sm font-semibold">Sign out</button>
+        </div>
+        <nav aria-label="Client workspace" className="flex items-center gap-5">
+          {['orders', 'billing'].map(path => <NavLink key={path} to={'/' + path} className={({ isActive }) =>
+            'inline-flex min-h-11 items-center border-b-2 text-sm font-semibold ' + (isActive ? 'border-stone-900' : 'border-transparent text-stone-500')
+          }>{path === 'orders' ? 'Orders' : 'Billing'}</NavLink>)}
+          <span className="ml-auto text-xs text-amber-800">Test funds</span>
+        </nav>
+      </header>
+      <main><Suspense fallback={<PageLoading />}>
+        <Routes>
+          <Route path="/orders" element={<OrdersPage />} />
+          <Route path="/billing" element={<BillingPage />} />
+          <Route path="*" element={<Navigate to="/billing" replace />} />
+        </Routes>
+      </Suspense></main>
+    </div>
+  );
   if (user?.role === 'REVIEWER') return (
     <div className="mx-auto max-w-5xl space-y-5 p-4">
       <header className="flex items-center justify-between gap-4 border-b border-stone-200 pb-3">
@@ -85,6 +112,8 @@ function StudioRoutes() {
         {/* New video (SW-028): the sheet, and an episode's page while its stories are picked and once it is made. */}
         <Route path="/new" element={<NewVideoPage />} />
         <Route path="/episodes/:id" element={<EpisodePage />} />
+        {billing && user?.role === 'OWNER' && <Route path="/orders" element={<OrdersPage />} />}
+        {billing && user?.role === 'OWNER' && <Route path="/billing" element={<BillingPage />} />}
         <Route path="/operations" element={<OperationsPage />} />
         {user?.role === 'OWNER' && <Route path="/team" element={<TeamPage />} />}
         <Route path="/reviews" element={<ReviewPage />} />

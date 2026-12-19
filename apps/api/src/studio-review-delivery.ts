@@ -24,8 +24,8 @@ const Approve = z.strictObject({
 type Container = Pick<AppContainer, 'db' | 'providers' | 'env'>;
 type Target = { cutId: string | null; renderId: string | null };
 type Source = { master: StudioMaster; key: string };
-const assetSelect = { id: true, storageKey: true, sizeBytes: true, checksumSha256: true, durationMs: true, isMock: true } satisfies Prisma.MediaAssetSelect;
-const unavailable = () => new ConflictError('This master changed or is unavailable. Refresh to check the latest version.');
+export const assetSelect = { id: true, storageKey: true, sizeBytes: true, checksumSha256: true, durationMs: true, isMock: true } satisfies Prisma.MediaAssetSelect;
+export const unavailable = () => new ConflictError('This master changed or is unavailable. Refresh to check the latest version.');
 
 function authorize(c: Container, req: FastifyRequest, ownerOnly = false) {
   const role = c.env.STUDIO_AUTH === 'legacy' ? 'OWNER' : studioUser(req)?.role;
@@ -51,7 +51,7 @@ function matches(source: Source | undefined, expected: { assetId: string; checks
 }
 
 /** Every approval and download checks the specific version again. Revisions never inherit approval. */
-async function eligible(db: Tx, targets?: Target[]) {
+export async function eligible(db: Tx, targets?: Target[]) {
   if (targets?.length === 0) return new Map<string, Source>();
   const cutIds = targets?.flatMap((t) => t.cutId ? [t.cutId] : []);
   const renderIds = targets?.flatMap((t) => t.renderId ? [t.renderId] : []);
