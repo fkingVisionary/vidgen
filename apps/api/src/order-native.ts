@@ -11,7 +11,7 @@ export type NativeProgress = { state: 'running' } | { state: 'held'; reason: str
 const held = (reason: string): NativeProgress => ({ state: 'held', reason });
 const actor = 'order-production';
 
-function unavailable(c: AppContainer) {
+export function nativeSetupProblem(c: AppContainer) {
   const { env, providers, realStages } = c;
   if (env.STUDIO_FULFILLMENT !== 'native' || env.STUDIO_KIND !== 'customer' || env.STUDIO_AUTH !== 'accounts'
     || env.STUDIO_BILLING !== 'sandbox' || !env.AUTOPILOT_ENABLED || !c.autopilot.enabled) {
@@ -26,7 +26,7 @@ function unavailable(c: AppContainer) {
 
 /** Caller commits the returned link with the order transition, then notifies the queue. No remote work in this transaction. */
 export async function launchNativeOrder(c: AppContainer, tx: Tx, input: Commission, options: Launch) {
-  const problem = unavailable(c);
+  const problem = nativeSetupProblem(c);
   if (problem) throw new ConflictError(problem);
   if (input.kind === 'SAMPLE') throw new ConflictError('A commissioned 30-second excerpt needs a studio editor. Channel demos use fixed stories.');
   const { revision, channelSlug, budgetCents } = options;
@@ -173,7 +173,7 @@ async function inspect(db: Tx, projectId: string, jobId: string | null): Promise
 /** Recover a lost post-job nudge using the existing per-project Autopilot lease.
  * The caller still checks the bytes and grants a private preview. This function never shares or publishes. */
 export async function pollNativeOrder(c: AppContainer, projectId: string, jobId: string): Promise<NativeProgress> {
-  const problem = unavailable(c);
+  const problem = nativeSetupProblem(c);
   if (problem) return held(problem);
   const before = await inspect(c.db, projectId, jobId);
   if (before) return before;

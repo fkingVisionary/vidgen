@@ -114,6 +114,7 @@ export interface StudioOffer {
 }
 
 export interface BillingOrdersView {
+  intakeClosed?: boolean;
   adaptive?: boolean;
   nativeSamples?: boolean;
   automation?: 'native' | 'rehearsal';
@@ -121,4 +122,23 @@ export interface BillingOrdersView {
   standardOffer?: StudioOffer;
   orders: BillingOrder[];
   metrics: BillingMetrics | null;
+}
+
+/** Owner-only snapshot. The public project list exposes only intakeClosed. */
+export interface StudioHealthView {
+  checkedAt: string;
+  intake: { closed: boolean; version: number };
+  mode: 'off' | 'rehearsal' | 'native';
+  paused: boolean;
+  slots: { used: number; limit: number };
+  capacity: { usedCents: number; committedCents: number; freeCents: number; limitCents: number; activeOrders: number } | null;
+  audit: {
+    checkedAccounts: number;
+    checkedOrders: number;
+    issueCount: number;
+    issues: { code: string; orderId: string | null; message: string }[];
+  };
+  checks: { label: string; state: 'ok' | 'warning' | 'blocked'; message: string }[];
+  attentionCount: number;
+  attention: { orderId: string; code: string; urgent: boolean; message: string }[];
 }

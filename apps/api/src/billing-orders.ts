@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { requireIntake, studioHealth } from './order-health.ts';
 import type { BillingMetrics, BillingOrder, BillingOrderStatus, BillingOrdersView } from '@docengine/core';
 import { Prisma, type BillingOrder as OrderRow, type Job, type Tx } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
@@ -18,11 +20,14 @@ const DAY = 86_400_000;
 const MAX_CENTS = 9_999_999;
 const Id = z.object({ id: z.uuid().toLowerCase() });
 const text = (limit: number) => z.string().trim().min(1).max(limit).refine(value => !value.includes('\0'));
+const requestKey = z.uuid().toLowerCase().optional();
 const CustomOrder = z.strictObject({
+  requestId: requestKey,
   creative: Creative.optional(),
   kind: z.enum(['SAMPLE', 'EPISODE']), brief: text(5_000), style: text(500), targetSeconds: z.int().min(1).max(7_200),
 }).refine(x => x.kind !== 'SAMPLE' || x.targetSeconds === 30, { path: ['targetSeconds'], message: 'Samples are 30 seconds.' });
 const NewOrder = z.union([CustomOrder, z.strictObject({
+  requestId: requestKey,
   creative: Creative.optional(),
   kind: z.enum(['SAMPLE', 'EPISODE']), brief: text(5_000), standard: z.literal(true),
 })]).refine(o => o.kind !== 'SAMPLE' || (o.creative?.script.length ?? 0) <= 700, 'Keep the sample script within 700 characters.');
@@ -50,7 +55,7 @@ function actor(req: FastifyRequest, role?: User['role']): User {
 }
 
 function view(row: Stored, user: User): BillingOrder {
-  const { member: buyer, creditedSampleId: _, fulfillmentMode: _mode, forecast: _estimate, creative, sceneEdits, ...o } = row;
+  const { requestId: _key, requestDigest: _digest, member: buyer, creditedSampleId: _, fulfillmentMode: _mode, forecast: _estimate, creative, sceneEdits, ...o } = row;
   const deliveryUrl = o.status === 'DELIVERED' && o.approvedVersion ? `${root}/${o.id}/delivery/${o.approvedVersion}` : null;
   return {
     ...o, kind: o.kind as BillingOrder['kind'], status: o.status as BillingOrderStatus, memberEmail: buyer.email,
@@ -173,12 +178,29 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     });
     const automation = c.env.STUDIO_FULFILLMENT === 'off' ? undefined : c.env.STUDIO_FULFILLMENT;
     const owner = user.role === 'OWNER';
-    const paused = automation && owner ? (await db.studioBinding.findUniqueOrThrow({ where: { slot: 1 } })).productionPaused : undefined;
+    const binding = await db.studioBinding.findUniqueOrThrow({ where: { slot: 1 } });
+    const paused = automation && owner ? binding.productionPaused : undefined;
     const monthly = owner && automation ? await monthSpend(db) : undefined;
     const batch = owner ? await economics(db, c.env, rows) : undefined;
     return { orders: await Promise.all(rows.map(o => present(o, user, monthly, batch))), metrics: owner ? metrics(rows) : null,
       adaptive: c.env.STUDIO_PRICING === 'adaptive' || undefined, nativeSamples: c.env.STUDIO_NATIVE_SAMPLES || undefined,
-      standardOffer: c.env.STUDIO_STANDARD_OFFER, automation, paused };
+      standardOffer: c.env.STUDIO_STANDARD_OFFER, automation, paused, intakeClosed: binding.intakeClosed || undefined };
+  });
+  app.get(root + '/health', async req => {
+    actor(req, 'OWNER');
+    return studioHealth(c);
+  });
+  app.post(root + '/intake', async req => {
+    const user = actor(req, 'OWNER');
+    const { closed, version } = z.strictObject({ closed: z.boolean(), version: z.int().nonnegative() }).parse(req.body);
+    // One owner cannot silently undo a later decision from a different session.
+    const changed = await db.studioBinding.updateMany({
+      where: { slot: 1, kind: 'customer', workspaceId: c.env.STUDIO_ID, intakeVersion: version, intakeClosed: !closed },
+      data: { intakeClosed: closed, intakeVersion: { increment: 1 } },
+    });
+    if (!changed.count) throw new ConflictError('Intake changed. Refresh the status before trying again.');
+    req.log.info({ actor: user.id, closed, version: version + 1 }, 'Studio intake changed');
+    return { closed, version: version + 1 };
   });
   // Kits are a convenience for the next brief. Every accepted order carries
   // its own snapshot, so editing a kit can never alter work in progress.
@@ -254,10 +276,22 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   });
   app.post(root, async (req, reply) => {
     const user = actor(req, 'CLIENT');
-    const input = NewOrder.parse(req.body);
+    const { requestId, ...input } = NewOrder.parse(req.body);
+    // Hash the validated, normalised schema fields, independent of JSON key order.
+    const requestDigest = requestId ? createHash('sha256').update(JSON.stringify(input)).digest('hex') : null;
     const saved = await db.$transaction(async tx => {
       await lockMember(tx, user.id);
       await checkProfile(tx, user.id);
+      if (requestId) {
+        const existing = await tx.billingOrder.findUnique({
+          where: { memberId_requestId: { memberId: user.id, requestId } }, include: member,
+        });
+        if (existing) {
+          if (requestDigest !== existing.requestDigest) throw new ConflictError('This submission belongs to a different brief. Review your existing projects.');
+          return existing;
+        }
+      }
+      await requireIntake(tx, c);
       const current = await now(tx);
       const recent = await tx.billingOrder.count({ where: { memberId: user.id, createdAt: { gte: new Date(+current - DAY) } } });
       // An expired quote remains available for re-quoting, but cannot be accepted or block a new brief.
@@ -278,7 +312,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
         kind, brief, creative, style: offer!.style, targetSeconds: kind === 'SAMPLE' ? 30 : offer!.episodeMinutes * 60,
       };
       const order = await tx.billingOrder.create({
-        data: { ...format, memberId: user.id, events: { create: { actorId: user.id, action: 'REQUESTED' } } }, include: member,
+        data: { ...format, requestId, requestDigest, memberId: user.id, events: { create: { actorId: user.id, action: 'REQUESTED' } } }, include: member,
       });
       const base = offer ? (kind === 'SAMPLE' ? offer.sampleCents : offer.episodeCents) : 0;
       // Standard episodes carry the same sample allowance for EVERY buyer.
@@ -341,6 +375,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       // Acceptance is the only transition into paid work. Serialize across buyers,
       // including fully discounted orders, before allocating the final open slot.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-capacity', 0))`;
+      await requireIntake(tx, c, o);
       const active = await tx.billingOrder.count({ where: { acceptedAt: { not: null }, status: { notIn: ['CANCELLED', 'DELIVERED'] } } });
       if (active >= c.env.STUDIO_ORDER_LIMIT) throw new ConflictError('The studio is at capacity. No funds were reserved. Try again later.');
       const acceptedAt = await now(tx);

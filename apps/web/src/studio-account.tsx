@@ -1,3 +1,5 @@
+import { bindBillingMember } from './api.ts';
+import { clearBriefDrafts } from './studio-wizard-drafts.ts';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { primary, secondary } from './components/ui.ts';
@@ -174,7 +176,12 @@ export function StudioSession({ children }: { children: ReactNode }) {
     window.addEventListener('hashchange', takeInvite);
     let current = true;
     accountRequest<StudioSessionView>('session').then(
-      (view) => { if (current) setSession(view); },
+      (view) => {
+        if (!current) return;
+        bindBillingMember(view.user?.id);
+        if (!view.user) clearBriefDrafts();
+        setSession(view);
+      },
       (err: Error) => { if (current) setError(err.message); },
     );
     return () => {
@@ -189,6 +196,7 @@ export function StudioSession({ children }: { children: ReactNode }) {
     function reset() {
       if (!current) return;
       current = false;
+      clearBriefDrafts();
       client.clear();
       window.location.reload();
     }
@@ -212,6 +220,8 @@ export function StudioSession({ children }: { children: ReactNode }) {
   }, [client, session, busy]);
 
   function signIn(view: StudioSessionView) {
+    bindBillingMember(view.user?.id);
+    clearBriefDrafts();
     client.clear();
     setToken(null);
     setSession(view);
@@ -223,7 +233,9 @@ export function StudioSession({ children }: { children: ReactNode }) {
     setError('');
     try {
       await accountRequest<void>('logout', 'POST', {});
+      clearBriefDrafts();
       client.clear();
+      bindBillingMember();
       setSession({ ...session, user: null });
       window.history.replaceState(null, '', '/');
     } catch (err) {

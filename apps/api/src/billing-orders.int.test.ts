@@ -58,6 +58,7 @@ beforeEach(async () => {
     if (e instanceof ZodError) return reply.code(400).send({ error: 'VALIDATION_ERROR' });
     return reply.code(500).send({ error: String(e) });
   });
+  await db.studioBinding.create({ data: { workspaceId: env.STUDIO_ID, kind: 'customer', accounts: true, billingMode: 'sandbox' } });
   await studioAuth(app, c);
   await billingOrderRoutes(app, c);
   [buyer, other, owner] = await Promise.all([identity('CLIENT'), identity('CLIENT'), identity('OWNER')]);

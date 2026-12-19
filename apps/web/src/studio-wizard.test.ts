@@ -59,6 +59,15 @@ describe('guided video brief', () => {
     expect(custom).not.toContain('instant quote');
   });
 
+  it('allows draft editing with a clear explanation while intake is closed', () => {
+    const paused = render({ intakeClosed: true });
+    expect(paused).toContain('New orders are paused');
+    expect(paused).toContain('Video brief');
+    expect(paused).toContain('Continue');
+    expect(paused).not.toContain('<fieldset disabled=');
+    expect(render()).not.toContain('New orders are paused');
+  });
+
   it('reuses an order kit without silently replacing it with the saved preference', () => {
     const html = render({ initialKit: { ...defaultKit, name: 'Coast Club', look: 'paper' }, initialStep: 'brand' });
     expect(html).toContain('value="Coast Club"');

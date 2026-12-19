@@ -18,6 +18,7 @@ import { buildApp } from './app.ts';
 import { creditPayment, reserveOrder } from './billing-ledger.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
+import { requireIntake } from './order-health.ts';
 import { runOrderProduction } from './order-fulfillment.ts';
 import { launchNativeOrder, pollNativeOrder, verifyNativeSelection } from './order-native.ts';
 import { tokenHash } from './studio-binding.ts';
@@ -99,6 +100,33 @@ async function rendered() {
 }
 
 describe('native single-film commissions', () => {
+  it('blocks new native commitments during a worker outage, production pause or invalid channel without calling a provider', async () => {
+    const { order, channelId } = await setup();
+    await db.studioBinding.create({ data: {
+      slot: 1, workspaceId: c.env.STUDIO_ID, kind: 'customer', accounts: true, billingMode: 'sandbox', fulfillmentMode: 'native',
+    } });
+    const checks = { storage: 'ok' as const, voice: 'ok' as const, storageDetail: null, voiceDetail: null };
+    c.connectivity = { current: () => checks, done: Promise.resolve(checks) };
+    const check = () => db.$transaction(tx => requireIntake(tx, c, order));
+    await expect(check()).rejects.toThrow(/temporarily unavailable/);
+    const now = new Date();
+    await db.studioHeartbeat.createMany({ data: ['worker', 'scheduler'].map(role => ({ id: role, role, startedAt: now, seenAt: now })) });
+    await expect(check()).resolves.toBeUndefined();
+    for (const patch of [{ style: 'Changed' }, { targetSeconds: 600 }, { kind: 'SAMPLE' }]) {
+      await expect(db.$transaction(tx => requireIntake(tx, c, { ...order, ...patch }))).rejects.toThrow(/format has changed/);
+    }
+    c.connectivity.current = () => ({ ...checks, voice: 'error' });
+    await expect(check()).rejects.toThrow(/temporarily unavailable/);
+    c.connectivity.current = () => checks;
+    await db.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: true } });
+    await expect(check()).rejects.toThrow(/temporarily unavailable/);
+    await db.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: false } });
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L0' } });
+    await expect(check()).rejects.toThrow(/temporarily unavailable/);
+    expect(await db.orderSpend.count()).toBe(0);
+    expect(await db.providerCall.count()).toBe(0);
+  });
+
   it('moves a funded native master through real media QA and private HTTP approval', async () => {
     const { order, run, asset, render, ai } = await rendered();
     const memberId = order.memberId;

@@ -7,6 +7,8 @@ reservations, test subscriptions and account closure. Billing is disabled by def
 The [order automation guide](docs/ORDER_AUTOMATION.md) covers the customer project builder,
 cost forecasts, optional adaptive quotes, personalised samples, single-film production,
 spending limits, private downloads and owner reporting.
+Run a [local studio rehearsal](docs/STUDIO_REHEARSAL.md) after building to test buyer
+and owner flows with simulated credit, temporary storage and no external generation.
 
 AI-assisted production system for premium historical & economic documentaries
 (10–15 minutes, YouTube). Research → story → script → narration → storyboard →

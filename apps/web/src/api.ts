@@ -261,11 +261,23 @@ function readDisplay(): Promise<void> {
   return displayRead;
 }
 
+// The cookie can switch in a second tab before the next session poll.
+// Tell billing routes which account this tab is displaying. The server
+// continues to derive every permission from the authenticated session.
+let billingMember: string | undefined;
+export function bindBillingMember(id?: string) {
+  billingMember = id;
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const [res] = await Promise.all([
     fetch(path, {
       method,
-      headers: { ...(method === 'GET' ? {} : { 'x-studio-action': '1' }), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      headers: {
+        ...(method === 'GET' ? {} : { 'x-studio-action': '1' }),
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(billingMember && path.startsWith('/api/billing') ? { 'x-studio-member': billingMember } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
     path.startsWith('/api/studio/reviews') || path.startsWith('/api/billing') ? undefined : readDisplay(),

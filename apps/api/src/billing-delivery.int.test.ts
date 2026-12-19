@@ -26,6 +26,7 @@ async function setup(kind = 'EPISODE', standardOffer?: string) {
     DATABASE_URL: process.env.TEST_DATABASE_URL!, LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent',
     EPISODES_ENABLED: 'true', QA_MODEL: 'checker-model',
   });
+  await db.studioBinding.create({ data: { workspaceId: env.STUDIO_ID, kind: 'customer', accounts: true, billingMode: 'sandbox' } });
   c = createContainer(env, pino({ level: 'silent' }), { db, providers });
   app = await buildApp(c);
   const sessions: Record<string, string> = {};

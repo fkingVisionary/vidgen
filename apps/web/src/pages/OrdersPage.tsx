@@ -14,6 +14,7 @@ import { sceneTime, titleOf } from '../studio-creator.ts';
 import { CreatorProjects } from '../studio-creator-projects.tsx';
 import { SceneChanges } from '../studio-creator-changes.tsx';
 import { StudioWizard } from '../studio-wizard.tsx';
+import { StudioHealth } from '../studio-health.tsx';
 import { StudioProfit } from '../studio-profit.tsx';
 
 const button = `${primary} min-h-11`;
@@ -39,6 +40,7 @@ function useOrderWrite(done?: (order: BillingOrder) => void) {
     onSettled: () => {
       void client.invalidateQueries({ queryKey: key });
       void client.invalidateQueries({ queryKey: ['billing', workspace.id, user?.id] });
+      if (user?.role === 'OWNER') void client.invalidateQueries({ queryKey: ['studio-health', workspace.id, user.id] });
     },
   });
 }
@@ -241,7 +243,7 @@ function CancelOrder({ order, submit }: { order: BillingOrder; submit: SubmitOrd
   );
 }
 
-export function OrderDetail({ order, owner, newEpisode, paused = false }: { order: BillingOrder; owner: boolean; newEpisode: () => void; paused?: boolean }) {
+export function OrderDetail({ order, owner, newEpisode, paused = false, intakeClosed }: { intakeClosed?: boolean; order: BillingOrder; owner: boolean; newEpisode: () => void; paused?: boolean }) {
   const write = useOrderWrite();
   const player = useRef<HTMLVideoElement>(null);
   const [videoError, setVideoError] = useState(false);
@@ -303,7 +305,9 @@ export function OrderDetail({ order, owner, newEpisode, paused = false }: { orde
       {delivered && !owner && order.kind === 'SAMPLE' && <button type="button" className={other} onClick={newEpisode}>Request an episode quote</button>}
       <fieldset className="min-w-0 space-y-3" disabled={write.isPending}>
         {owner ? <OwnerTasks order={order} submit={submit} paused={paused} /> :
-          !videoError && (order.status === 'QUOTED' || order.status === 'IN_REVIEW') && <ClientChoice order={order} submit={submit} player={player} />}
+          intakeClosed && order.status === 'QUOTED'
+            ? <p role="status" className={hint}>The studio is closed to new orders. You can accept this quote if intake reopens before it expires.</p>
+            : !videoError && (order.status === 'QUOTED' || order.status === 'IN_REVIEW') && <ClientChoice order={order} submit={submit} player={player} />}
         {owner && <details className="border-t border-stone-100">
           <summary className={summary}>Internal costs and support</summary>
           <PriceForm order={order} submit={submit} support />
@@ -416,10 +420,11 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
     return (
       <div className="mx-auto max-w-[1040px]">
         <StudioWizard key={`${newKind}-${reuse?.id ?? ''}`} initialKind={newKind} standardOffer={data.standardOffer}
+          sourceOrderId={reuse?.id} intakeClosed={data.intakeClosed}
           initialKit={reuse?.creative?.kit} initialStep={reuse?.creative?.kit || params.get('step') === 'brand' ? 'brand' : undefined}
           automation={data.automation} nativeSamples={data.nativeSamples} adaptive={data.adaptive}
           cancel={() => navigate(reuse ? '/orders?project=' + encodeURIComponent(reuse.id) : '/orders')}
-          submit={(payload: object) => { if (!write.isPending) write.mutate({ path: ordersUrl, data: payload }); }}
+          submit={(payload: object) => write.mutateAsync({ path: ordersUrl, data: payload }).then(() => true, () => false)}
           pending={write.isPending} error={write.error} />
       </div>
     );
@@ -431,7 +436,7 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
       {current ? <>
         <h1 className="max-w-3xl text-3xl leading-tight font-semibold tracking-tight sm:text-4xl">{titleOf(current)}</h1>
         <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`}
-          order={current} owner={false} newEpisode={() => navigate('/orders?new=EPISODE' + (current.creative?.kit ? '&kit=' + encodeURIComponent(current.id) : ''))} />
+          order={current} owner={false} intakeClosed={data.intakeClosed} newEpisode={() => navigate('/orders?new=EPISODE' + (current.creative?.kit ? '&kit=' + encodeURIComponent(current.id) : ''))} />
       </> : <p className="creator-card p-5" role="alert">This project is unavailable in your account.</p>}
     </div>
   );
@@ -441,6 +446,7 @@ export function OrdersPage() {
   const { user, workspace } = useStudioSession();
   const owner = user?.role === 'OWNER';
   const enabled = (owner || user?.role === 'CLIENT') && (workspace.billing === 'sandbox' || workspace.billing === 'stripe_test');
+  const detail = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const list = useQuery({
     queryKey: ['billing-orders', workspace.id, user?.id],
@@ -488,13 +494,23 @@ export function OrdersPage() {
         <strong>{workspace.billing === 'sandbox' ? 'Sandbox' : 'Stripe test'}</strong> · All prices are in USD. No real payments are taken.
       </p>
       {notice}
+      <StudioHealth pick={(id) => {
+        if (!orders.some(order => order.id === id)) { void list.refetch(); setSelected(id); return; }
+        setSelected(id);
+        requestAnimationFrame(() => {
+          detail.current?.focus({ preventScroll: true });
+          detail.current?.scrollIntoView({ block: 'start' });
+        });
+      }} />
       <AutomationControl key={String(list.data?.paused)} owner={owner} paused={list.data?.paused} />
       {list.data?.metrics && <OrderMetrics metrics={list.data.metrics} />}
       {list.data && <StudioProfit orders={orders} />}
       {list.data && (current ? (
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
           <OrderList orders={orders} owner={owner} current={current.id} pick={setSelected} now={now} />
-          <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} paused={list.data.paused} newEpisode={() => {}} />
+          <div ref={detail} tabIndex={-1} className="min-w-0 scroll-mt-20">
+            <OrderDetail key={`${current.id}-${current.status}-${current.quoteVersion}-${current.previewVersion}`} order={current} owner={owner} paused={list.data.paused} newEpisode={() => {}} />
+          </div>
         </div>
       ) : <p className={`${orderCard} text-sm text-stone-600`}>No briefs yet. New requests will appear here.</p>)}
     </div>

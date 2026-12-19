@@ -5,6 +5,7 @@ import { useStudioSession } from './studio-account.tsx';
 import { formatCents, useBilling } from './studio-billing.ts';
 import { projectGroup, projectShelf, projectTiming, titleOf, type ProjectFilter } from './studio-creator.ts';
 import { needsAction, orderKind, orderLabel, overdue } from './studio-orders.ts';
+import { latestBriefLink } from './studio-wizard-drafts.ts';
 import { StyleSketch } from './studio-wizard-art.tsx';
 
 const createLink = 'inline-flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#087867] px-5 text-sm font-semibold text-white hover:bg-[#056555]';
@@ -95,13 +96,20 @@ function ProjectCard({ order, now }: { order: BillingOrder; now: number }) {
 export function CreatorProjects({ orders, data, now, lastSync }: { orders: BillingOrder[]; data: BillingOrdersView; now: number; lastSync: number }) {
   const [filter, setFilter] = useState<ProjectFilter>('all');
   const [search, setSearch] = useState('');
-  const { user } = useStudioSession();
+  const { user, workspace } = useStudioSession();
   const billing = useBilling();
   const account = billing.data?.accounts.find((account) => account.id === user?.id);
   const visible = projectShelf(orders, filter, search, now);
   const latestBrand = orders.filter((order) => order.creative?.kit).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
   const isClosing = !!account?.deletionRequestedAt;
-  if (!orders.length && !isClosing) return <EmptyStudio settings={data} />;
+  const draftUrl = !isClosing && latestBriefLink(workspace.id, user?.id, new Set(orders.filter(order => order.creative?.kit).map(order => order.id)));
+  const draftBanner = (draftUrl || data.intakeClosed) && !isClosing && (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#eaf5ef] px-5 py-3 text-sm text-[#135649]">
+      <p>{data.intakeClosed ? 'New orders are paused. You can still prepare your next brief.' : 'You have an unfinished brief in this tab.'}</p>
+      {draftUrl && <Link className="inline-flex min-h-11 items-center gap-2 font-semibold hover:underline" to={draftUrl}>Continue draft <Arrow /></Link>}
+    </div>
+  );
+  if (!orders.length && !isClosing) return <div className="space-y-5">{draftBanner}<EmptyStudio settings={data} /></div>;
   return (
     <div className="space-y-7">
       <header className="flex flex-wrap items-end justify-between gap-5">
@@ -114,6 +122,7 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
           <Link to="/orders?new=SAMPLE" className={createLink}><span aria-hidden className="text-xl leading-none font-normal">+</span>New project</Link>
         </div>}
       </header>
+      {draftBanner}
       {isClosing && <p className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">Account deletion is pending. You can still view your existing orders.</p>}
       <section className="creator-card grid grid-cols-2 gap-px overflow-hidden sm:grid-cols-4" aria-label="Filter projects">
         {modes.map(([key, name]) => {

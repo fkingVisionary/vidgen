@@ -128,6 +128,101 @@ async function preview(buyer: Account, path: string, version: number) {
 }
 
 describe('sandbox order production through the full HTTP app', () => {
+  it('deduplicates concurrent submissions per account, rejects a conflicting retry and recovers a lost response after closure', async () => {
+    const { buyer, owner } = await setup();
+    const other = await invite(owner);
+    const requestId = randomUUID();
+    const request = { ...sample, requestId };
+    const [a, b, foreign] = await Promise.all([
+      call(buyer, orders, request),
+      call(buyer, orders, { requestId, standard: true, brief: ' ' + sample.brief, kind: 'SAMPLE' }),
+      call(other, orders, request),
+    ]);
+    expect([a.statusCode, b.statusCode, foreign.statusCode]).toEqual([201, 201, 201]);
+    expect(a.json().id).toBe(b.json().id);
+    expect(a.json().id).not.toBe(foreign.json().id);
+    expect(a.body).not.toMatch(/requestId|requestDigest/);
+    expect((await call(buyer, orders, { ...request, brief: 'Another story' })).statusCode).toBe(409);
+    const closed = await call(owner, orders + '/intake', { closed: true, version: 0 });
+    expect(closed.json()).toEqual({ closed: true, version: 1 });
+    expect((await call(buyer, orders, request)).json().id).toBe(a.json().id);
+    expect(await db.billingOrderEvent.count({ where: { orderId: a.json().id } })).toBe(2);
+    expect((await call(owner, orders)).body).not.toMatch(/requestId|requestDigest/);
+    expect((await call(buyer, '/api/billing/export')).body).not.toMatch(/requestId|requestDigest/);
+    expect(await db.billingReservation.count()).toBe(0);
+  });
+
+  it('rejects stale tabs and closes intake independently of running orders and buyer approval', async () => {
+    const { buyer, owner, path } = await setup();
+    const other = await invite(owner);
+    const stale = await app.inject({ method: 'POST', url: orders, payload: sample,
+      headers: { cookie: other.cookie, 'x-studio-action': '1', 'x-studio-member': buyer.id } });
+    expect(stale.statusCode).toBe(401);
+    expect(await db.billingOrder.count()).toBe(1);
+    const target = orders + '/intake';
+    await topUp(owner, buyer);
+    const close = { closed: true, version: 0 };
+    expect((await call(buyer, target, close)).statusCode).toBe(403);
+    const competing = await Promise.all([call(owner, target, close), call(owner, target, close)]);
+    expect(competing.map(r => r.statusCode).sort()).toEqual([200, 409]);
+    expect((await call(buyer, orders)).json()).toMatchObject({ intakeClosed: true });
+    expect((await call(buyer, orders, sample)).statusCode).toBe(409);
+    expect((await call(buyer, path + '/accept', accept)).statusCode).toBe(409);
+    expect(await wallet(buyer)).toMatchObject({ availableCents: 5000, reservedCents: 0 });
+    expect(await db.orderProduction.count()).toBe(0);
+    expect((await call(owner, target, { closed: false, version: 0 })).statusCode).toBe(409);
+    expect((await call(owner, target, { closed: false, version: 1 })).json()).toEqual({ closed: false, version: 2 });
+    await order(buyer, path + '/accept', accept);
+    expect((await call(owner, target, { closed: true, version: 2 })).statusCode).toBe(200);
+    expect((await order(buyer, path + '/accept', accept)).status).toBe('RESERVED');
+    expect((await call(owner, orders + '/health')).json()).toMatchObject({
+      intake: { closed: true, version: 3 }, paused: false, slots: { used: 1 },
+      capacity: { committedCents: 900, usedCents: 0, freeCents: 9100 }, audit: { issueCount: 0 },
+    });
+    await runOrderProduction(c);
+    expect((await order(buyer, path + '/approve', { version: 1 })).status).toBe('DELIVERED');
+    expect((await call(owner, orders + '/health')).json()).toMatchObject({
+      intake: { closed: true }, slots: { used: 0 },
+      capacity: { committedCents: 0, usedCents: 40, freeCents: 9960 }, audit: { issueCount: 0 },
+    });
+    await verifyLocalOnly(1);
+  });
+
+  it('shows owner-only operational issues without copying any brief, processor or worker details', async () => {
+    const { owner, buyer, id, path } = await setup();
+    const endpoint = orders + '/health';
+    expect((await call(null, endpoint)).statusCode).toBe(401);
+    expect((await call(buyer, endpoint)).statusCode).toBe(403);
+    for (const role of ['PRODUCER', 'REVIEWER']) {
+      const invitation = await call(owner, '/api/studio/invites', { email: randomUUID() + '@example.test', role });
+      const staff = await join(invitation.json().token);
+      expect((await call(staff, endpoint)).statusCode).toBe(403);
+    }
+    await topUp(owner, buyer);
+    await order(buyer, path + '/accept', accept);
+    const report = await call(owner, endpoint);
+    expect(report.statusCode, report.body).toBe(200);
+    expect(report.headers['cache-control']).toContain('no-store');
+    expect(report.json().checks).toContainEqual(expect.objectContaining({ label: 'Worker and scheduler', state: 'blocked' }));
+    const now = new Date();
+    await db.studioHeartbeat.createMany({ data: ['worker', 'scheduler'].map(role => ({ id: role, role, seenAt: now, startedAt: now })) });
+    const where = { orderId_version: { orderId: id, version: 1 } };
+    await db.orderProduction.update({ where, data: { nextRunAt: new Date(+now - 600_000) } });
+    const delayed = (await call(owner, endpoint)).json();
+    expect(delayed.checks).toContainEqual(expect.objectContaining({ label: 'Worker and scheduler', state: 'ok' }));
+    expect(delayed.attention).toMatchObject([{ code: 'STALLED', urgent: true, orderId: id }]);
+    await db.orderProduction.update({ where, data: {
+      state: 'HELD', reason: 'Sensitive internal error', expenses: { create: {
+        operationKey: 'private key', service: 'private service', operation: 'production', model: 'private model', maximumMicros: 3000n,
+      } },
+    } });
+    const hold = await call(owner, endpoint);
+    expect(hold.json().attention).toMatchObject([{ code: 'UNSETTLED', urgent: true, orderId: id }]);
+    expect(hold.body).not.toMatch(/private|Sensitive|@example|lighthouse|maximumMicros/);
+    expect((await call(buyer, orders)).body).not.toMatch(/intakeVersion|committedCents|attentionCount|issueCount|operationKey|maximumMicros/);
+    expect(await db.billingReceipt.count()).toBe(2);
+  });
+
   it('estimates preview readiness from comparable completed runs and exposes only the stage label', async () => {
     const { buyer, owner, id, path } = await setup();
     await topUp(owner, buyer);
@@ -329,9 +424,11 @@ describe('sandbox order production through the full HTTP app', () => {
   });
 
   it('holds production above the monthly cap before rendering and allows the owner to release client funds', async () => {
-    const { buyer, owner, path } = await setup('1');
+    const { buyer, owner, path } = await setup();
     await topUp(owner, buyer);
     await order(buyer, path + '/accept', accept);
+    // A tighter limit after admission must still stop the next operation.
+    c.env.STUDIO_MONTHLY_CAP_CENTS = 1;
     await runOrderProduction(c);
     const held = await order(owner, path);
     expect(held.production).toMatchObject({ state: 'HELD', monthlyCapCents: 1, spentCents: 0, pendingCents: 0 });

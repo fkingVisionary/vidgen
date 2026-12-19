@@ -3626,6 +3626,8 @@ model StudioBinding {
   accounts    Boolean  @default(false)
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   fulfillmentMode String? @map("fulfillment_mode")
+  intakeClosed Boolean @default(false) @map("intake_closed")
+  intakeVersion Int @default(0) @map("intake_version")
   productionPaused Boolean @default(false) @map("production_paused")
   billingMode String? @map("billing_mode")
   stripeTestPrices String? @map("stripe_test_prices")
@@ -3864,6 +3866,8 @@ model StripeTestEvent {
 }
 
 model BillingOrder {
+  requestId           String?   @map("request_id") @db.Uuid
+  requestDigest       String?   @map("request_digest")
   creative            Json?
   sceneEdits          Json?     @map("scene_edits")
   forecast            Json?
@@ -3904,6 +3908,7 @@ model BillingOrder {
 
   @@index([memberId, createdAt])
   @@index([status, updatedAt])
+  @@unique([memberId, requestId])
   @@map("billing_orders")
 }
 

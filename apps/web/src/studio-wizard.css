@@ -171,3 +171,10 @@
   .studio-wizard .sw-voice { gap: 0; padding-right: 5px; }
   .studio-wizard .sw-voice button:first-child { padding: 12px; }
 }
+.studio-wizard .sw-recovery {
+  display: grid; gap: 20px; background: white; max-width: 620px; margin: 0 auto;
+  border: 1px solid var(--line); border-radius: 16px; padding: clamp(20px, 3.5vw, 36px);
+}
+.studio-wizard .sw-status { padding: 13px 16px; color: #704715; background: #fcf0da; border-radius: 10px; margin-bottom: 16px; }
+.studio-wizard .sw-saved { margin-top: 12px; justify-content: space-between; font-size: 13px; color: var(--muted); }
+.studio-wizard .sw-saved .sw-link { font-size: 13px; }

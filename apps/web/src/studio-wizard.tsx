@@ -7,11 +7,14 @@ import { formatCents } from './studio-billing.ts';
 import { ordersUrl } from './studio-orders.ts';
 import { StyleSketch } from './studio-wizard-art.tsx';
 import { cleanKit, defaultKit, kitError, looks, quotePayload, scriptLimit, stepError, validColor, voices, type Draft } from './studio-wizard-data.ts';
+import { briefKey, forgetBrief, loadBrief, rememberBrief, snapshot, type SavedBrief } from './studio-wizard-drafts.ts';
 import { Narrators, WritingAid } from './studio-wizard-tools.tsx';
 import './studio-wizard.css';
 
 export type StudioWizardProps = {
   initialKind: BillingOrderKind;
+  sourceOrderId?: string;
+  intakeClosed?: boolean;
   initialKit?: StudioKit;
   initialStep?: 'brand';
   standardOffer?: StudioOffer;
@@ -19,7 +22,7 @@ export type StudioWizardProps = {
   adaptive?: boolean;
   nativeSamples?: boolean;
   cancel: (() => void) | null;
-  submit: (data: object) => void;
+  submit: (data: object) => Promise<boolean>;
   pending: boolean;
   error: Error | null;
 };
@@ -219,13 +222,26 @@ function Summary({ draft, options }: { draft: Draft; options: StudioWizardProps 
 }
 
 export function StudioWizard(options: StudioWizardProps) {
+  const { workspace, user } = useStudioSession();
+  const key = briefKey(workspace.id, user?.role === 'CLIENT' ? user.id : undefined, options.initialKind, options.sourceOrderId);
+  return <BriefEditor key={key} storageKey={key} options={options} />;
+}
+
+function BriefEditor({ storageKey, options }: { storageKey: string; options: StudioWizardProps }) {
   const { initialKind, initialKit, initialStep, standardOffer, cancel, submit, pending, error } = options;
-  const [value, setValue] = useState<Draft>(() => ({
+  const initial = (): Draft => ({
     kind: initialKind, kit: initialKit ? cleanKit(initialKit) : defaultKit,
     brief: '', standard: !!standardOffer, minutes: String(standardOffer?.episodeMinutes ?? 30), style: '', script: '',
-  }));
-  const draft = value.standard && !standardOffer ? { ...value, standard: false } : value;
-  const [step, setStep] = useState(initialStep === 'brand' ? 1 : 0);
+  });
+  const firstStep = initialStep === 'brand' ? 1 : 0;
+  const [draft, setDraft] = useState<Draft>(initial);
+  const [step, setStep] = useState(firstStep);
+  const [recovery, setRecovery] = useState(() => loadBrief(storageKey));
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [discarding, setDiscarding] = useState(false);
+  const last = useRef<SavedBrief | null>(null);
+  const sending = useRef(false);
+  const missingOffer = draft.standard && !standardOffer;
   const [warning, setWarning] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const navigate = useRef(false);
@@ -236,13 +252,48 @@ export function StudioWizard(options: StudioWizardProps) {
     heading.current?.scrollIntoView?.({ block: 'nearest' });
   }, [step]);
 
-  function change(patch: Partial<Draft>) {
+  function save(value: Draft, next: number, sending = false) {
+    const record = snapshot(value, next, last.current, sending);
+    last.current = record;
+    setSaved(rememberBrief(storageKey, record));
+    return record;
+  }
+  function resume() {
+    const record = loadBrief(storageKey);
+    setRecovery(null);
+    if (!record) return setWarning('The saved draft has expired or was already sent.');
+    last.current = record;
+    setDraft(record.draft);
+    setStep(record.step);
+    setSaved(true);
+  }
+  function discard() {
+    forgetBrief(storageKey);
+    last.current = null;
+    setSaved(null);
+    setDiscarding(false);
+    setRecovery(null);
     setWarning('');
-    setValue(previous => ({ ...previous, ...patch }));
+    setDraft(initial());
+    setStep(firstStep);
+  }
+  function change(patch: Partial<Draft>, nextStep = step) {
+    if (pending || sending.current) return;
+    setWarning('');
+    setDiscarding(false);
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    if (JSON.stringify(next) !== JSON.stringify(initial())) save(next, nextStep);
+    else {
+      last.current = null;
+      setSaved(null);
+      forgetBrief(storageKey);
+    }
   }
   function go(next: number) {
-    if (pending) return;
+    if (pending || sending.current) return;
     setWarning('');
+    setDiscarding(false);
     if (next === 3) {
       for (let i = 0; i < 3; i++) {
         const issue = stepError(i, draft);
@@ -251,13 +302,24 @@ export function StudioWizard(options: StudioWizardProps) {
     }
     navigate.current = next !== step;
     setStep(next);
+    if (last.current) save(draft, next);
   }
-  function proceed(event: FormEvent) {
+  async function proceed(event: FormEvent) {
     event.preventDefault();
-    if (pending) return;
+    if (pending || sending.current) return;
     if (step === 3) {
+      if (options.intakeClosed || missingOffer) return;
       if ([0, 1, 2].some(i => stepError(i, draft))) return go(3);
-      submit(quotePayload(draft));
+      sending.current = true;
+      try {
+        // Save before sending, including the key used if the response is lost.
+        const { requestId } = save(draft, step, true);
+        if (requestId && await submit({ ...quotePayload(draft), requestId })) forgetBrief(storageKey, requestId);
+      } catch {
+        setWarning('Could not confirm this request. Keep the same brief and try again.');
+      } finally {
+        sending.current = false;
+      }
       return;
     }
     const issue = stepError(step, draft);
@@ -265,6 +327,23 @@ export function StudioWizard(options: StudioWizardProps) {
     go(step === 1 && !draft.brief.trim() ? 0 : step + 1);
   }
   const editor = { draft, change };
+  if (recovery) return (
+    <div className="studio-wizard">
+      <section className="sw-recovery">
+        <p className="sw-eyebrow">Saved in this tab</p>
+        <h2>Continue your draft?</h2>
+        <p>{recovery.draft.kind === 'SAMPLE' ? '30-second sample' : 'Full episode'} · {steps[recovery.step]} · {new Date(recovery.savedAt).toLocaleString()}</p>
+        <p className="sw-hint">{recovery.requestId
+          ? 'You may have already requested this quote. Resume and resend the same brief to retrieve it safely.'
+          : 'Drafts expire after 12 hours of inactivity. Signing out clears this tab’s drafts.'}</p>
+        <div className="sw-inline">
+          <button type="button" className="sw-action" disabled={pending} onClick={resume}>Resume draft</button>
+          <button type="button" className="sw-link sw-delete" disabled={pending} onClick={discard}>Discard and start over</button>
+          {cancel && <button type="button" className="sw-link" onClick={cancel}>Back to projects</button>}
+        </div>
+      </section>
+    </div>
+  );
   return (
     <form className="studio-wizard" noValidate onSubmit={proceed} aria-busy={pending}>
       <fieldset disabled={pending}>
@@ -274,8 +353,13 @@ export function StudioWizard(options: StudioWizardProps) {
               <span>{index + 1}</span>{label}
             </button>
           ))}</nav>
-          {cancel && <button type="button" className="sw-link sw-cancel" onClick={cancel}>Cancel</button>}
+          {cancel && <button type="button" className="sw-link sw-cancel" onClick={cancel}>{saved ? 'Exit' : 'Cancel'}</button>}
         </div>
+        {options.intakeClosed && <p className="sw-status" role="status">New orders are paused. You can keep editing and send your brief when the studio reopens.</p>}
+        {missingOffer && <div className="sw-status sw-inline">
+          <p>The studio format is unavailable. You can use your draft for a custom quote.</p>
+          <button type="button" className="sw-link" onClick={() => { setStep(0); change({ standard: false }, 0); }}>Switch to custom</button>
+        </div>}
         <div className="sw-layout" data-review={step === 3}>
           <div className="sw-editor">
             <p className="sw-eyebrow">Step {step + 1} of 4</p>
@@ -290,11 +374,21 @@ export function StudioWizard(options: StudioWizardProps) {
             {(warning || step === 3 && error) && <p role="alert">{warning || error?.message}</p>}
             <div className="sw-actions">
               {step > 0 && <button type="button" className="sw-link" onClick={() => go(step - 1)}>← Back</button>}
-              <button className="sw-action" type="submit">
-                {pending ? 'Sending…' : step === 3 ? draft.standard ? 'Get instant quote' : 'Send private brief' :
+              <button className="sw-action" type="submit" disabled={step === 3 && (options.intakeClosed || missingOffer)}>
+                {pending ? 'Sending…' : step === 3 && options.intakeClosed ? 'Orders paused' : step === 3 ? draft.standard ? 'Get instant quote' : 'Send private brief' :
                   step === 1 && !draft.brief.trim() ? 'Add your story →' : step === 2 ? 'Review brief →' : 'Continue →'}
               </button>
             </div>
+            {saved !== null && <div className="sw-inline sw-saved">
+              {discarding ? <>
+                <span>Delete this draft from the tab?</span>
+                <button type="button" className="sw-link sw-delete" onClick={discard}>Delete draft</button>
+                <button type="button" className="sw-link" onClick={() => setDiscarding(false)}>Keep editing</button>
+              </> : <>
+                <span role="status">{saved ? 'Saved in this tab for 12 hours' : 'Draft storage unavailable. Keep this page open.'}</span>
+                <button type="button" className="sw-link sw-delete" onClick={() => setDiscarding(true)}>Discard draft</button>
+              </>}
+            </div>}
           </div>
         </div>
       </fieldset>

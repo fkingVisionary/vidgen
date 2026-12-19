@@ -20,6 +20,30 @@ The project view shows the current production step and promised delivery date. A
 
 On a reviewable version, pause at a scene, select **Request changes**, then **Mark current time**. Add up to 12 distinct notes within the ordered runtime and summarise the request. A new version consumes one included revision. The original customer hold and lifetime production budget still apply. Only the current version can be approved.
 
+## Running the private beta
+
+For a disposable test on one computer, use the [local studio rehearsal](STUDIO_REHEARSAL.md). The launcher sets up a fresh database, a buyer with test credit and an owner. It can also run the entire approval and download check unattended. The launcher has its own limits and a shorter episode than the manual setup below.
+
+Open **Orders** as an owner to check intake, reserved slots, the monthly budget, worker status and billing. The page refreshes checks every 30 seconds while open. **Refresh checks** requests a new snapshot. The checks never invoke a generation provider, take payment or read stored video bytes.
+
+| Control | Effect on new work | Effect on existing orders |
+| --- | --- | --- |
+| Close intake | Stops new briefs and acceptance of quotes. A buyer can still edit a draft. | Production, revisions, review, approval, cancellation and downloads continue. |
+| Pause automation | Stops automatic dispatch and new spending authorizations. New native reservations stop. Rehearsal orders can still queue. | Work already sent to a provider can finish and incur cost. Inspect held orders before retrying. |
+| Close intake and pause automation | Stops both new orders and new automatic spending. | Existing commitments and charges remain visible. The buyer can still approve a ready preview. |
+
+Intake starts open. Reopening uses the version visible to the owner so a stale tab cannot override a newer decision. Quotes can expire while intake is closed. The two switches are independent.
+
+The client wizard can save an unfinished brief in this tab's session storage for up to 12 hours of inactivity. **Resume draft** restores it. Discarding, successfully sending or signing out clears the corresponding draft. Avoid shared profiles for confidential briefs. A browser that blocks storage cannot recover drafts across reloads. If the response to a submission is lost, retry the same draft without changing it. The same buyer and request ID resolve to the original order, even after intake closes. Check Projects before starting over. Changing the submitted brief creates a new request. Older API callers that omit the optional UUID `requestId` have no protection against duplicate brief creation.
+
+### Reading the owner checks
+
+- **Available** is the remaining generation budget after this UTC month's authorizations, older unresolved calls at their maximum, and the unused lifetime ceilings of accepted automated orders. The calculation includes held orders and those awaiting a buyer decision. Prior-month settled costs reduce the remaining order commitment without increasing current-month usage.
+- **Committed** falls as costs are posted. In a US$10 studio with US$2 already spent on finished work, a new US$6 commitment leaves US$2 free. After US$1 of that order renders, US$3 has been spent and US$5 remains committed. Approving at that point frees US$5. Cancelling releases unused room too. A pending provider request still counts.
+- **Orders to review** shows one action per order, prioritising unresolved charges, production holds, missing records, delays and missed worker checks. It also identifies manual quotes, work due within a day and reviews waiting three days. This is an in-app list. It sends no external notifications.
+- **Billing review** compares accepted terms, holds, settlement and release receipts, allocated credits, reversals, sample discounts and approved media records. A shortfall after a chargeback can be genuine debt. Review Billing before deciding whether to act. This read-only report keeps exact counts and shows at most 20 findings per list. It never repairs balances automatically.
+- Native acceptance checks the current offer format, the production pause, local provider configuration, cached voice and storage startup checks and recent worker and scheduler heartbeats. Episodes also need an active L1 channel with a single-film guide. The checks cannot predict provider availability during a render. Keep all processes on matching settings.
+
 ## First run with no provider spend
 
 Start with an empty test database and the account and sandbox settings in the [prepaid studio guide](PREPAID_STUDIO.md). Use a single API process with its embedded worker and all mock providers, including in-memory storage. Add these example test settings.
@@ -40,9 +64,9 @@ AUTOPILOT_ENABLED=false
 2. As the client in a separate browser profile, request a standard 30-second sample, inspect the US$18 quote and confirm the reservation. Expect US$32 available and US$18 held. A quote alone starts nothing.
 3. Resume automation. The elected worker checks for orders every 15 seconds. Watch the queue, production, checks and review steps. The rehearsal renders a test file at the requested length. Its illustrated loop and test sound are for checking the workflow only.
 4. Request a revision. Only the latest version remains reviewable. Each simulated 30-second production uses US$0.40 of the same US$9 internal budget. The buyer still has one US$18 hold.
-5. Approve the current preview. Approval settles once and enables private repeat downloads. Verify that no upload, live charge or generation request occurred. Repeat with a fresh studio and a one-cent monthly limit to check that the worker stops before rendering.
+5. Approve the current preview. Approval settles once and enables private repeat downloads. Verify that no upload, live charge or generation request occurred. Repeat with a fresh studio and a one-cent monthly limit to verify that acceptance fails and the buyer keeps their full balance. Lowering the limit after acceptance also stops the next operation that exceeds it.
 
-The first enabled fulfillment mode binds to that database. Keep every API, worker and release process on the same build, mode and limits. Drain any older processes before enabling the feature. A worker with the wrong mode must refuse startup. Use the Orders pause switch to stop new requests. An already dispatched request may still complete and cost money. In-memory storage disappears on restart and is unsuitable for retaining deliveries or sharing files across processes.
+The first enabled fulfillment mode binds to that database. Keep every API, worker and release process on the same build, mode and limits. Drain any older processes before enabling the feature. A worker with the wrong mode must refuse startup. Use **Pause automation** to stop new generation requests and **Close intake** to stop new orders. An already dispatched request may still complete and cost money. In-memory storage disappears on restart and is unsuitable for retaining deliveries or sharing files across processes.
 
 ## Native single-film pilot
 
@@ -109,9 +133,11 @@ All configured amounts use US cents. The worker uses integer millionths of a US 
 | `STUDIO_MAX_ORDER_CALLS` | Stops after 4,000 authorised operations by default across all attempts and revisions. |
 | `STUDIO_MAX_STAGE_CALLS` | Stops a stage after 2,000 authorisations by default, even for inexpensive calls. |
 
+On acceptance, a single database transaction checks the shared generation budget, reserves buyer funds, assigns a slot and queues the first production. If the order's remaining ceiling cannot fit alongside existing commitments, the whole transaction rolls back. Simultaneous buyers cannot claim the same room. The ceiling is counted once across revisions. This conservative rule can turn away an order whose expected cost is lower than its ceiling.
+
 The smallest applicable limit wins. For example, US$320 less US$18 sample credit leaves US$302. At 50% with US$20 overhead and US$10 recorded operator cost, the generation ceiling is at most US$121. A lower order or video limit wins. Revisions do not create extra room. The minimum margin is a planning target. It cannot guarantee profit.
 
-These controls bound app authorizations using the repository's supported rates. Check the rate cards and model identifiers against the actual account before any native test. Text generation reserves the full supported input window and requested output. A very low call cap may therefore block even a short prompt. Metered tokens and vendor-reported costs can reduce the reservation. Other successful calls conservatively consume their maximum. Unknown pricing, unsupported models, automatic batch submission and unguarded paid calls are blocked. If the vendor reports a cost above the bound the studio records the overage and pauses further production.
+These controls bound app authorizations using the repository's supported rates. Check the rate cards and model identifiers against the actual account before any native test. Text generation reserves the full supported input window and requested output. A very low call cap may therefore block even a short prompt. Metered tokens and vendor-reported costs can reduce the reservation. Other successful calls conservatively consume their maximum. Unknown pricing, unsupported models, automatic batch submission and unguarded paid calls are blocked. If the vendor reports a cost above the bound the studio records the overage and pauses further production. This also applies to a late overage after a maximum was recorded or an order was cancelled. A lower late report never restores funds automatically.
 
 These limits do not control a vendor's invoice, account-wide charges from other tools, storage, bandwidth, taxes, compute or other isolated studios. Set separate vendor-side quotas and budget for non-generation costs. Monitor reserved provider spend separately from customer holds.
 

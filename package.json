@@ -13,6 +13,7 @@
     "dev:api": "pnpm --filter @docengine/api dev",
     "dev:web": "pnpm --filter @docengine/web dev",
     "build": "pnpm db:generate && pnpm --filter @docengine/web build && pnpm --filter @docengine/api build",
+    "studio:rehearsal": "node scripts/studio-rehearsal.mjs",
     "start": "node apps/api/dist/server.js",
     "start:worker": "node apps/api/dist/worker.js",
     "release": "sh scripts/release.sh",

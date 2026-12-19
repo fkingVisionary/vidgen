@@ -3,6 +3,7 @@ import type { BillingOrder, OrderProduction, Tx } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
 import type { Env } from './env.ts';
 import { cents, monthSpend, productionCap, spending } from './order-budget.ts';
+import { assertOrderCapacity } from './order-capacity.ts';
 
 const stage: Record<OrderProductionView['state'], string> = {
   QUEUED: 'Waiting for a production worker.',
@@ -32,6 +33,8 @@ export async function queueProduction(tx: Tx, env: Env, order: BillingOrder) {
     orderId: order.id, version: order.revisionsUsed + 1, mode: order.fulfillmentMode,
     channelSlug: first?.channelSlug ?? env.STUDIO_ORDER_CHANNEL ?? null, capCents,
   } });
+  // Revisions keep the original commitment. A new order must fit before its hold can commit.
+  if (!first) await assertOrderCapacity(tx, env.STUDIO_MONTHLY_CAP_CENTS);
 }
 
 const publicStage: Record<string, string> = {

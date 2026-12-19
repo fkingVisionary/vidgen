@@ -28,10 +28,10 @@ export async function spending(tx: Tx, orderId: string) {
 }
 
 /** Charge each operation to its UTC authorization month. Carry unresolved risk forward until reconciled. */
-export async function monthSpend(tx: Tx) {
+export async function monthSpend(tx: Tx, at?: Date) {
   const [row] = await tx.$queryRaw<{ total: bigint }[]>`
     SELECT coalesce(sum(coalesce(spent_micros, maximum_micros)), 0)::bigint AS total FROM order_spend
-    WHERE spent_micros IS NULL OR created_at >= (date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+    WHERE spent_micros IS NULL OR created_at >= (date_trunc('month', coalesce(${at ?? null}::timestamptz, statement_timestamp()) AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
   return row!.total;
 }
 
@@ -99,10 +99,14 @@ export async function reserveSpend(c: Runtime, run: OrderProduction, authority: 
       check(current.lease === authority.lease && current.leaseUntil && current.leaseUntil > new Date(), 'Production changed workers.');
     }
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-spend', 0))`;
+    // PostgreSQL's now() is fixed at transaction start. A blocked request
+    // can acquire the budget lock in a new month. The check and receipt
+    // must use the same instant, to the precision of the persisted column.
+    const [{ at }] = await tx.$queryRaw<[{ at: Date }]>`SELECT date_trunc('milliseconds', clock_timestamp()) AS at`;
     const totals = await spending(tx, run.orderId);
     const cap = Math.min(current.capCents, productionCap(c.env, order));
     check(totals.spent + totals.pending + maximumMicros <= BigInt(cap) * CENT, 'The order limit or minimum margin would be exceeded.');
-    check((await monthSpend(tx)) + maximumMicros <= BigInt(c.env.STUDIO_MONTHLY_CAP_CENTS) * CENT, 'The studio monthly spending limit would be exceeded.');
+    check((await monthSpend(tx, at)) + maximumMicros <= BigInt(c.env.STUDIO_MONTHLY_CAP_CENTS) * CENT, 'The studio monthly spending limit would be exceeded.');
     if ('lease' in authority) check(current.leaseUntil && current.leaseUntil > new Date(), 'The production lease expired.');
     const stage = stageOf(request, operationKey, jobType);
     // Bound cheap or zero-cost correction loops as well as dollars. Count the
@@ -131,7 +135,7 @@ export async function reserveSpend(c: Runtime, run: OrderProduction, authority: 
         key = operationKey + ':recovery:' + reviewed.id;
       }
     }
-    const data = { productionId: current.id, operationKey: key, maximumMicros, stage,
+    const data = { productionId: current.id, operationKey: key, maximumMicros, stage, createdAt: at,
       operation: request.operation, model: request.model, service: request.service };
     check(!await tx.orderSpend.count({ where: { productionId: current.id, operationKey: key } }), 'This operation was already authorized. Check the previous receipt.');
     return tx.orderSpend.create({ data });
@@ -146,15 +150,22 @@ export async function postSpend(db: Database, id: string, micros: number, basis:
     // Acquire the binding lock before the shared budget lock. Commit a
     // circuit-breaker pause in the same transaction as any over-limit charge.
     const original = await tx.orderSpend.findUniqueOrThrow({ where: { id } });
-    if (spentMicros > original.maximumMicros && original.spentMicros === null) {
-      await tx.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: true } });
+    if (spentMicros > original.maximumMicros) {
+      await tx.$queryRaw`SELECT slot FROM studio_binding WHERE slot = 1 FOR UPDATE`;
     }
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('studio:order-spend', 0))`;
     const row = await tx.orderSpend.findUniqueOrThrow({ where: { id } });
-    if (row.spentMicros !== null) {
+    // A receipt may return after an owner accounted for a lost response,
+    // including after cancellation. Only raise exposure on a late overage.
+    // Never release money or re-enable the operation by correcting a receipt.
+    const overrun = spentMicros > row.maximumMicros;
+    const correction = overrun && row.spentMicros !== null && spentMicros > row.spentMicros
+      && (basis === 'VENDOR' || basis === 'METERED');
+    if (row.spentMicros !== null && !correction) {
       check(row.spentMicros === spentMicros && row.basis === basis, 'A different charge is already recorded.');
       return spentMicros > row.maximumMicros;
     }
+    if (overrun) await tx.studioBinding.update({ where: { slot: 1 }, data: { productionPaused: true } });
     await tx.orderSpend.update({ where: { id }, data: { spentMicros, basis, settledAt: new Date() } });
     return spentMicros > row.maximumMicros;
   });

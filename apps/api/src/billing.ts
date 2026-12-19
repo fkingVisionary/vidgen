@@ -148,7 +148,7 @@ async function closeClient(c: AppContainer, actorId: string, memberId: string) {
     await tx.billingOrderEvent.updateMany({ where: { order: { memberId } }, data: { details: {} } });
     await tx.billingDelivery.updateMany({ where: { order: { memberId } }, data: { snapshot: {} } });
     await tx.billingOrder.updateMany({ where: { memberId }, data: { brief: '[removed]', style: '[removed]', revisionNotes: null, reason: null,
-      creative: Prisma.DbNull, sceneEdits: Prisma.DbNull } });
+      creative: Prisma.DbNull, sceneEdits: Prisma.DbNull, requestId: null, requestDigest: null } });
     await tx.studioMember.update({ where: { id: memberId }, data: {
       email: 'closed-' + memberId + '@account.invalid', name: 'Closed account', passwordHash: 'closed', active: false, brandKit: Prisma.DbNull,
     } });

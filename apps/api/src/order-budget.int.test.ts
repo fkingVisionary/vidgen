@@ -216,6 +216,19 @@ describe('order production authorization with isolated ledger rows', () => {
     expect(await spending(db, orderId)).toEqual({ spent: 99n, pending: 0n });
   });
 
+  it('raises a reviewed maximum for a late overage after cancellation, without replaying or reducing the charge', async () => {
+    const { run, orderId } = await fundedRun();
+    const receipt = await authorize(run, 'late', 100);
+    await db.orderProduction.update({ where: { id: run.id }, data: { state: 'CANCELLED' } });
+    await db.billingOrder.update({ where: { id: orderId }, data: { status: 'CANCELLED', cancelledAt: new Date() } });
+    await postSpend(db, receipt.id, 100, 'REVIEWED_MAXIMUM');
+    await expect(postSpend(db, receipt.id, 101, 'VENDOR')).rejects.toThrow(/exceeded/);
+    expect((await db.studioBinding.findFirstOrThrow()).productionPaused).toBe(true);
+    await expect(postSpend(db, receipt.id, 99, 'VENDOR')).rejects.toThrow(/different charge/);
+    expect(await spending(db, orderId)).toEqual({ spent: 101n, pending: 0n });
+    expect(await db.orderSpend.count()).toBe(1);
+  });
+
   it('records an overrun in full and pauses unrelated buyers until reviewed', async () => {
     const [a, b] = await Promise.all([fundedRun(), fundedRun()]);
     const receipt = await authorize(a.run, 'sent', 100);

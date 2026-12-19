@@ -122,6 +122,10 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     }) : null;
     if (session?.member.active && session.expiresAt.getTime() > Date.now()) {
       const user = Member.parse(session.member);
+      const expected = req.headers['x-studio-member'];
+      if (route.startsWith('/api/billing') && expected !== undefined && expected !== user.id) {
+        return reply.code(401).send({ error: 'SESSION_CHANGED', message: 'Your studio account changed. Refresh and try again.' });
+      }
       if (user.role === 'CLIENT' && env.STUDIO_BILLING === 'off' && route !== root + '/logout') {
         if (route === root + '/session' || route === '/api/health') return;
         throw denied();
