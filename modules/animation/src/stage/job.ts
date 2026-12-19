@@ -78,7 +78,7 @@ import type { LinesMemo } from './lines.ts';
 import { LINES, edgeField, setPictureOf, type EdgeField, type SetPicture } from './tangents.ts';
 import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
-import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
+import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_MAX_TOKENS, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { drawingGapsOf, readCastGaps, type DrawingReader, type GapsDrawing, type GapsRead } from './paper-gaps.ts';
 import { GAP_READER_POOL, GAP_READER_SHARE, GAP_READER_TASK, GAP_READER_VERSION, GapReaderBudget, askGapReader, renderSpendOnTask, restOwedUsd } from './gap-reader.ts';
 import { ownersAtTheirFloors } from './owners.ts';
@@ -1407,7 +1407,7 @@ class RenderRun {
               system,
               messages: [{ role: 'user', content: 'Map the surfaces of this background.', images: [{ mimeType: 'image/png' as const, data: image, label: 'BACKGROUND' }] }],
               effort: 'low',
-              maxTokens: 2000,
+              maxTokens: SURFACES_MAX_TOKENS,
               ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
               signal: ctx.signal,
             }),

@@ -42,6 +42,13 @@ export const SURFACES_TASK = 'animation.set-surfaces';
 export const SURFACES_PROMPT_VERSION = 'animation-set-surfaces-1.0-2026-12-06';
 /** The call that also maps the large vehicles painted in a set (keepClear, STAGE-1b): the cut-out cartoon's. */
 export const SURFACES_CLEAR_PROMPT_VERSION = 'animation-set-surfaces-clear-1.4-2026-12-11';
+/**
+ * The most the reading may write (KI-869), its thinking included: the model thinks before it answers, and a busy set's
+ * answer (a building drawn cut open: its floors, its solid things, its vehicles) is long. At 2,000 one such set was cut
+ * off mid-answer in story 1's render 5 and kept no surfaces at all. Only what is written is paid for, so the room costs
+ * nothing a smaller set does not use.
+ */
+export const SURFACES_MAX_TOKENS = 8000;
 
 /** All of a painted vehicle as drawn, its blades, wings and anything sticking out of it included (KI-748). */
 const VehicleBox = z.object({ x0: z.number(), y0: z.number(), x1: z.number(), y1: z.number() }).strict();

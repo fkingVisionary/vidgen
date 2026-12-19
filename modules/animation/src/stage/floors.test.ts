@@ -12,7 +12,7 @@ import { SceneOutput } from './schemas.ts';
 import type { CastIndex } from './types.ts';
 import { FLOOR_Y } from './rules.ts';
 import { groundedSurfaces, stagingProblems, tableRiseOf, type CheckedScene } from './staging.ts';
-import { FLOORS_LINE, MAX_FLOORS, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, type Floor, type SetSurfaces, type Stand } from './surfaces.ts';
+import { FLOORS_LINE, MAX_FLOORS, SURFACES_MAX_TOKENS, SurfacesOutput, cleanSurfaces, storedSurfaces, surfacesClearSystemPrompt, type Floor, type SetSurfaces, type Stand } from './surfaces.ts';
 
 /**
  * KI-781: a stand for each floor of a set. Story 1's depot is drawn cut open: cash cages on its upper floor, the
@@ -84,6 +84,26 @@ describe("the set's reading names its other floors (KI-781)", () => {
     expect('floors' in cleanSurfaces({ floorY: 0.9, surfaces: [], keepClear: [], stand: MAIN })).toBe(false);
     // The stand keeps its own name where the reading gives one.
     expect(read([]).stand).toEqual(MAIN);
+  });
+
+  it('has room to answer for the busiest set, and to think first (KI-869: render 5 cut the depot off at 2,000)', () => {
+    // The longest answer the schema allows: every list full, every name at its longest, every number long.
+    const n = 0.123456789;
+    const name = (max: number) => 'w'.repeat(max);
+    const longest = {
+      floorY: n,
+      surfaces: Array.from({ length: 8 }, () => ({ label: name(60), y: n, x0: n, x1: n })),
+      keepClear: Array.from({ length: 4 }, () => ({ label: name(60), x0: n, x1: n, box: { x0: n, y0: n, x1: n, y1: n } })),
+      stand: { label: name(120), y: n, x0: n, x1: n, person: n },
+      floors: Array.from({ length: 6 }, () => ({ label: name(120), y: n, x0: n, x1: n, person: n })),
+      solids: Array.from({ length: 8 }, () => ({ label: name(60), y: n, x0: n, x1: n })),
+    };
+    expect(SurfacesOutput.safeParse(longest).success).toBe(true);
+    // A token is about four characters of JSON; three is the cautious count. The answer takes under a third of the
+    // room, the rest is the model's thinking before it.
+    const tokens = Math.ceil(JSON.stringify(longest, null, 2).length / 3);
+    expect(tokens).toBeLessThan(SURFACES_MAX_TOKENS / 3);
+    expect(SURFACES_MAX_TOKENS).toBeGreaterThan(2000);
   });
 });
 

@@ -25,7 +25,7 @@ import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeSprites } from '../stage/scale.ts';
 import { SEATED_POSE, personOf, placesOf } from '../stage/places.ts';
 import { assembleSpec, renderLookOf } from '../stage/spec.ts';
-import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
+import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_MAX_TOKENS, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from '../stage/surfaces.ts';
 import { needOfPath, spritePath, type CastNeed } from '../stage/types.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { surfacesFor } from '../stage/staging.ts';
@@ -576,7 +576,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
               system,
               messages: [{ role: 'user', content: 'Map the surfaces of this background.', images: [{ mimeType: 'image/png' as const, data: image, label: 'BACKGROUND' }] }],
               effort: 'low',
-              maxTokens: 2000,
+              maxTokens: SURFACES_MAX_TOKENS,
               ...(o.qaModel ? { model: o.qaModel } : {}),
               ...(signal ? { signal } : {}),
             }),
