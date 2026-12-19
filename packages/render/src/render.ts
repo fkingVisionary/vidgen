@@ -118,7 +118,34 @@ export const frameRangeProblem = (range: readonly [number, number], total: numbe
   return null;
 };
 
-export const renderVideo = async (input: RenderSpec, opts: RenderVideoOptions): Promise<RenderVideoResult> => {
+/**
+ * Remotion's page that never answered (KI-631): the browser asked the bundle's local server for the page and got nothing
+ * back. Seen twice in story 1's renders (the third, and the fifth at 20% of its video), each time failing the whole job
+ * attempt, whose retry starts the render over from its checkpoints. The same render tried again at once has always worked.
+ */
+export const NO_RESPONSE = /but got no response/;
+/** How many more times a render whose page never answered is tried, before its error goes to the job. */
+export const NO_RESPONSE_RETRIES = 2;
+
+/** `run`, tried again (up to `retries` more times, `waitMs` apart) only when its page never answered; any other error, or a cancelled render, at once. */
+export const retryNoResponse = async <T>(run: () => Promise<T>, o: { signal?: AbortSignal; retries?: number; waitMs?: number; onRetry?: (err: Error, retry: number) => void } = {}): Promise<T> => {
+  const retries = o.retries ?? NO_RESPONSE_RETRIES;
+  for (let retry = 1; ; retry++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (o.signal?.aborted || retry > retries || !(err instanceof Error) || !NO_RESPONSE.test(err.message)) throw err;
+      o.onRetry?.(err, retry);
+      await new Promise((r) => setTimeout(r, o.waitMs ?? 3000));
+      o.signal?.throwIfAborted();
+    }
+  }
+};
+
+/** The spec as a video file; a render whose page never answered is tried again (KI-631). */
+export const renderVideo = (input: RenderSpec, opts: RenderVideoOptions): Promise<RenderVideoResult> => retryNoResponse(() => renderVideoOnce(input, opts), opts.signal ? { signal: opts.signal } : {});
+
+const renderVideoOnce = async (input: RenderSpec, opts: RenderVideoOptions): Promise<RenderVideoResult> => {
   const spec = RenderSpec.parse(input);
   const range = opts.frameRange ? ([opts.frameRange[0], opts.frameRange[1]] as [number, number]) : null;
   const rangeProblem = range && frameRangeProblem(range, specFrames(spec));
@@ -189,7 +216,9 @@ export interface RenderStillsOptions {
  * no H.264), so a still is exactly what the browser drew. For pixel checks and
  * review stills. Returns the files in the order of `frames`.
  */
-export const renderStills = async (input: RenderSpec, opts: RenderStillsOptions): Promise<string[]> => {
+export const renderStills = (input: RenderSpec, opts: RenderStillsOptions): Promise<string[]> => retryNoResponse(() => renderStillsOnce(input, opts), opts.signal ? { signal: opts.signal } : {});
+
+const renderStillsOnce = async (input: RenderSpec, opts: RenderStillsOptions): Promise<string[]> => {
   const spec = RenderSpec.parse(input);
   opts.signal?.throwIfAborted();
   const bundleDir = await getBundle();
