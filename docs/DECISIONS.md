@@ -5375,3 +5375,21 @@ them). KI-759.
 
 Alternatives not taken: the border on every set (declined); a softer or thinner border (not asked for: the owner's
 answer was about any border).
+
+## SW-128: The studio as a service: video generation first, many styles
+
+Date: 2026-12-19. Status: the owner's direction for SAAS-0 ([design/SAAS.md](design/SAAS.md)); nothing is built or
+bought by it.
+
+-  **What the owner said.** "I don't think we should have to upload to their channels. Like, we should just be like
+  the video generation, at least at the beginning. Yeah, we need a bunch of different styles." On price: "I reckon we
+  could get close to like $500 a month for the subscription. Maybe with like one included video or like 30 minutes of
+  video". On charging: "we could put an upcharge per video, or we could just have the users put in their open router
+  key and then we charge like a monthly subscription".
+-  **What is decided.** At first the service makes videos and the customer downloads them; uploading to customers'
+  channels is not built (Google's app verification and audit are not needed for it). A library of styles is part of
+  the service.
+-  **What is open.** How to charge: an upcharge on each video, or customers' own keys with a monthly subscription, or
+  both (SAAS.md §5); the price (the owner's figure: about US$500 a month with one video or about 30 minutes); when to
+  start building (recommended: after the pilot is published).
+-  **Cost.** None.

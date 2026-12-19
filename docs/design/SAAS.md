@@ -6,13 +6,19 @@ people can pay us the credits plus a % or a flat rate or something per video and
 decisions it needs are in §8. Figures marked *measured* come from the ledger (`provider_calls`) and the render logs;
 the rest are estimates and say so.
 
+**The owner's direction (2026-12-19, SW-128).** At least at first we sell video generation only: the customer
+downloads the finished video and posts it where they like, so we do not upload to their channels. Customers need a
+choice of many styles. The price the owner has in mind is about US$500 a month with one video included (or about 30
+minutes of video). Two ways to charge stay open: an upcharge on each video, or customers bring their own supplier
+keys (an OpenRouter key) and pay a monthly subscription. The sections below are updated for this.
+
 ## 1. What a customer would buy
 
-A finished, researched story video for their own YouTube channel. They give a topic. The system researches it and
-cites its sources. It writes the script, narrates it, and draws an original cartoon cast and sets in the channel's
-look. It stages and animates every shot, adds music, sound effects and captions, and makes the thumbnail and
-description. The customer approves the video before it is published to their channel. Everything the pilot does for
-Say What?, sold to other channels.
+A finished, researched story video, downloaded for their own channel. They give a topic and pick a style. The system
+researches it and cites its sources. It writes the script, narrates it, and draws an original cartoon cast and sets in
+the channel's look. It stages and animates every shot, adds music, sound effects and captions, and makes the thumbnail
+and description. The customer approves the video, then downloads it with its thumbnail and description. Everything the
+pilot does for Say What?, sold to other channels in their own styles. Publishing to their channel can come later.
 
 That is not what the cheap tools sell. Their entry plans are about US$17–49 a month, and they work out at roughly
 US$0.30–2 a video. They mostly cut AI pictures or stock clips to a voice-over, often as shorts (sources at the end;
@@ -53,9 +59,9 @@ one job at a time (`WORKER_CONCURRENCY` 1). That is about 4–5 videos a day on 
 |---|---|---|---|
 | 1 | Accounts and workspaces: sign-up and log-in, a workspace that owns its channels, every page, query and file kept to its workspace, tests that no one sees another's work | large | one shared password for the whole app (`apps/api/src/auth.ts`) |
 | 2 | Billing: Stripe customers and subscriptions, a credit ledger (hold the ceiling when a job starts, charge what it spent, give back the rest), receipts, tax (GST, VAT), credit returned automatically when a render fails for our reasons | large | none |
-| 3 | Self-serve channel set-up: a choice of ready-made looks, narrators and voices, the customer's own name and logo, with checks that no one copies another channel's characters | large | Say What?'s look, mascot and guide were made by hand and approved by the owner |
+| 3 | A library of styles (SW-128: "we need a bunch of different styles"): each a ready-made look with its own drawing prompts, look judge and sample, plus narrators and voices, the customer's own name and logo, with checks that no one copies another channel's characters | large; the biggest piece of product work | one style, Say What?'s, made by hand and approved by the owner; the look is already set per channel (the profile's visual sections, Stage 2B), so a style is a preset of those sections |
 | 4 | Capacity: a fair queue across customers, drawing several pictures at once (KI-687) with the ceiling still safe, more render workers | medium to large | one job at a time; about 5 hours a video |
-| 5 | YouTube for outside users: Google's app verification for the upload permission before customers connect their channels; uploads have their own allowance of 100 a day for the whole app, and more needs Google's compliance audit | medium | each channel already connects its own YouTube account |
+| 5 | A download of the finished video, its thumbnail and its description for the customer (no upload to their channel at first, SW-128). Uploading for them, later, needs Google's app verification for the upload permission; uploads have their own allowance of 100 a day for the whole app, and more needs Google's compliance audit | small (download); medium (uploading, later) | the owner watches a 1080p copy on the phone; each channel already connects its own YouTube account |
 | 6 | Customer pages: what each video cost, what is left of their credit, failure alerts, deleting their data | medium | the owner's dashboard only |
 | 7 | Legal and business (the owner, with a lawyer): terms of service, privacy policy, who answers for what a video says, the AI disclosure YouTube asks for, a company and GST | owner | none |
 | 8 | Suppliers' terms for serving other people: ElevenLabs (commercial use comes with paid plans; serving many customers likely needs a larger plan), Runware and Seedream, Anthropic, Tavily, and the music (Lud and Schlatt's tracks carry CC BY, which allows this with the credit, KI-621) | owner, checked by me | checked for the owner's own channel only |
@@ -72,8 +78,22 @@ Take a video's cost as about US$30 (§2) and card fees as about 3%.
 - **C. A monthly plan with videos included, and extra videos at a flat price** (what most of the market, ElevenLabs
   included, does). Steady monthly income, a price the customer knows, and the ceilings make sure an included video
   never costs us more than we set. Unused videos expire or roll over for one month.
-- **D. Customers bring their own supplier keys and pay a monthly fee.** No spending risk for us, but hard for a
-  non-technical customer to set up, and we lose control of quality (a cheaper picture model, a free voice plan).
+- **D. Customers bring their own supplier keys and pay a monthly fee** (the owner's OpenRouter idea). No spending
+  risk for us, and a lower price for the customer. What it takes: today the studio calls four suppliers directly
+  (Anthropic for writing and judging, Runware for pictures, ElevenLabs for the voice and sound effects, Tavily for
+  research). OpenRouter now offers writing models with a half-price batch mode, an image service with ByteDance's
+  Seedream models, and a speech service (its pages, read 2026-12-19). So one OpenRouter key could cover most of a
+  video, once the studio can call OpenRouter and the same quality is shown on it (Seedream 5.5 and our narrator's
+  voice are to check there). Research and possibly the voice would still need keys of their own. Customers' keys are
+  stored encrypted, as the YouTube tokens already are. The risks: a key with too little credit stops a video halfway,
+  and a customer who picks cheaper models gets a worse video with our name on it.
+- **E. Both.** A managed plan (we pay the suppliers, the price includes them) and a cheaper plan for customers who
+  bring their own key. Many tools offer both.
+
+**The owner's figure: about US$500 a month with one video, or about 30 minutes, included.** At our cost today (about
+US$3–4.50 a finished minute) 30 minutes costs us about US$90–135: about 75% is left before fixed costs. Even at the
+owner's own estimate of US$10 a minute (about US$90 a video: the pilot has spent about that so far, mostly on story
+1 with its repeats and four earlier renders), 30 minutes costs US$300 and 40% is left. Render 5 gives the real figure for a clean video.
 
 What it takes to keep a healthy margin (illustration, not proposed prices): at US$30 a video, keeping 60% after costs
 needs about US$75 a video. So a plan with two videos a month would sit around US$150, and one with five around
@@ -103,19 +123,24 @@ and it gives the most predictable income.
 ## 7. In what order
 
 1. **Now (no spend, no change to production):** this design; the owner picks how to charge; render 5 measured for the
-   real cost of a video; cost cuts that keep quality (COST-3).
+   real cost of a video; cost cuts that keep quality (COST-3); the style library designed (what a style is in the
+   code, how a new one is made and judged, a first list for the owner to choose from; new art is the owner's to
+   approve and its sample renders theirs to start).
 2. **After the pilot is finished and published:** accounts and workspaces, invite-only; 2 or 3 friendly testers on
    ready-made looks, invoiced by hand. This changes the architecture, so it needs the owner's approval first.
-3. **Then:** Stripe billing with credits, self-serve sign-up, a small set of ready-made looks. Needs the owner's
-   Stripe account and the legal pages.
-4. **Then:** capacity (several pictures at once, more workers), Google's verification and audit, a public launch.
+3. **Then:** Stripe billing with credits (or keys, if D or E), self-serve sign-up, the first styles, downloads. Needs
+   the owner's Stripe account and the legal pages.
+4. **Then:** capacity (several pictures at once, more workers), a public launch. Uploading to customers' channels
+   (Google's verification and audit) only if customers ask for it.
 
 The pilot comes first. It is the proof of the quality customers would pay for, and building both at once would slow
 it down.
 
 ## 8. Decisions for the owner
 
-1. **How to charge**: A, B, C or D (§5). Recommended: C.
+1. **How to charge**: A, B, C, D or E (§5). The owner leans to about US$500 a month with one video or about 30
+   minutes included (C), and keeps the own-key subscription (D) open. Recommended: C first, D added later as E, once
+   the studio can run on OpenRouter at the same quality.
 2. **When**: start building accounts after the pilot is published (recommended), or now alongside it.
 3. **Business and legal** (§4, row 7): theirs, with a lawyer, before the first paying customer.
 
@@ -131,3 +156,8 @@ it down.
   100 a day per project, 1 unit each) and https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits
   (more than the default needs an audit; uploads from unverified projects are not held private). Read 2026-12-18.
 - ElevenLabs plans and licence: KI-633 (https://elevenlabs.io/pricing).
+- OpenRouter (read 2026-12-19, from its own pages and announcements; models and prices to check before building):
+  - https://openrouter.ai/docs/guides/features/batch-api (batch mode, typically half price, text requests)
+  - https://openrouter.ai/blog/announcements/image-api/ and https://openrouter.ai/bytedance-seed (image service, the
+    Seedream 5.0 models)
+  - https://openrouter.ai/docs/guides/overview/multimodal/llms-full.txt (speech service)
