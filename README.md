@@ -16,6 +16,8 @@ sample conversion, membership rehearsals, campaign reporting and retention.
 Use the [owner command centre](docs/STUDIO_COMMAND.md) for revenue, production alerts,
 provider stops and personal deadlines. The [offline continuity benchmark](docs/STUDIO_BENCHMARK.md)
 compares two sets of independent judge results on 18 controlled clips.
+The [full episode checks](docs/STUDIO_EPISODE.md) cover anthology exports and revisions.
+[Studio economics](docs/STUDIO_ECONOMICS.md) uses receipts to estimate costs, prices and available capacity.
 Run a [local studio rehearsal](docs/STUDIO_REHEARSAL.md) after building to test buyer
 and owner flows with simulated credit, temporary storage and no external generation.
 

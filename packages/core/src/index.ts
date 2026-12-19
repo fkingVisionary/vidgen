@@ -61,3 +61,5 @@ export * from './studio-growth.ts';
 export * from './studio-guard.ts';
 export * from './studio-command.ts';
 export * from './studio-benchmark.ts';
+export * from './studio-episode.ts';
+export * from './studio-economics.ts';

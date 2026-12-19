@@ -277,6 +277,11 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
     registerGrowth(app, c);
     registerPlans(app, c);
   }
+  app.get(root + '/economics', async req => {
+    requireRole(req, 'OWNER');
+    const { studioEconomicLedger } = await import('./studio-economics.ts');
+    return studioEconomicLedger(c);
+  });
   const { billingOrderRoutes } = await import('./billing-orders.ts');
   const { billingDeliveryRoutes } = await import('./billing-delivery.ts');
   await billingOrderRoutes(app, c);
