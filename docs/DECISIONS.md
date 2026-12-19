@@ -5469,7 +5469,7 @@ to 0.06 in `modules/animation/src/stage/flight.ts`.
 
 ## SW-132: A render keeps money from its checks for the fixes they ask for
 
-Date: 2026-12-19. Status: fixed in code, not yet deployed (FIX-WITHIN; KI-873). Reversible: set `FIX_RESERVE_USD` to 0
+Date: 2026-12-19. Status: LIVE at `fa32882` (deployed 22:37 UTC while nothing rendered; FIX-WITHIN; KI-873). Reversible: set `FIX_RESERVE_USD` to 0
 in `modules/animation/src/stage/job.ts`.
 
 -  **What was asked.** The owner, after story 1's fifth render: the render "should fix/gen etc within its boundaries
