@@ -6,7 +6,11 @@ export type StudioPlanOffer = {
   availability: 'open' | 'full' | 'blocked';
 };
 
+export type RenewalBlock = 'account' | 'studio' | 'terms' | 'capacity' | 'budget' | 'unavailable';
+
 export type StudioPlansView = {
+  reservedCents: number;
+  stoppedRenewal: { reason: RenewalBlock; tier: string; at: string } | null;
   version: number;
   status: 'none' | 'active' | 'pausing' | 'paused' | 'ending' | 'canceled' | 'past_due' | 'waitlist';
   tier: string | null;

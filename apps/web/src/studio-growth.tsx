@@ -36,7 +36,9 @@ function Bar({ label, detail, value, total }: { label: string; detail: string | 
   </div>;
 }
 
-function Capacity({ capacity: c }: Pick<GrowthReport, 'capacity'>) {
+function Capacity({ capacity: c, prevented30d: stops }: Pick<GrowthReport, 'capacity' | 'prevented30d'>) {
+  const { budget } = c;
+  const total = Object.values(stops).reduce((sum, value) => sum + value, 0);
   const held = c.committed + c.protected + c.recovery;
   const breakdown: [string, number, string][] = [
     ['Own channels', c.protected, 'bg-slate-700'], ['Recovery', c.recovery, 'bg-amber-600'],
@@ -57,8 +59,32 @@ function Capacity({ capacity: c }: Pick<GrowthReport, 'capacity'>) {
         <span className={'size-2.5 rounded-full ' + color} aria-hidden /><dt>{name}</dt><dd className="font-semibold">{n}</dd>
       </div>)}
     </dl>
+    {c.available === 1 && <p role="status">One slot remains. The smallest plan needs two, so new memberships are waitlisted.</p>}
     {held > c.total && <p role="alert" className="text-amber-900">Current commitments exceed the configured limit by {held - c.total} slots.</p>}
     <p className={hint}>One slot represents a standard episode. Membership commitments include scheduled upgrades. One-off orders and budget or pricing limits can make other slots unavailable.</p>
+    <div className="grid gap-5 border-t border-stone-200 pt-4 md:grid-cols-2">
+      <section className="min-w-0 space-y-3">
+        <h3 className="font-semibold">Monthly production budget</h3>
+        {budget ? <>
+          <Values rows={[
+            ['Sandbox cap', money(budget.limitCents)], ['Spent or pending', money(budget.usedCents)],
+            ['Committed to open work', money(budget.committedCents)], ['Uncommitted', money(budget.freeCents)],
+            ['Maximum per standard episode', c.ceilingCents === null ? 'Unavailable' : money(c.ceilingCents)],
+          ]} />
+          {c.ceilingCents !== null && Math.floor(budget.freeCents / c.ceilingCents) < c.committed &&
+            <p role="alert" className="text-amber-900">The remaining budget cannot cover all membership slots at their maximum cost. Review commitments before renewal.</p>}
+          <p className={hint}>Customer credit holds are separate. Uncommitted budget still needs to cover membership slots.</p>
+        </> : <p role="alert">Production costs could not be verified. Review open work before accepting new plans.</p>}
+      </section>
+      <section className="min-w-0 space-y-3">
+        <h3 className="font-semibold">Prevented renewals · {total} in 30 days</h3>
+        <Values rows={[
+          ['Spending limit', stops.budget], ['Production slots', stops.capacity], ['Changed terms', stops.terms],
+          ['Account restrictions', stops.account], ['Studio stopped', stops.studio], ['Offer unavailable', stops.unavailable],
+        ]} />
+        <p className={hint}>These checks paused a plan without adding credit. Requested pauses, cancellations and payment declines are excluded. Customers must confirm before restarting.</p>
+      </section>
+    </div>
   </section>;
 }
 
@@ -126,7 +152,7 @@ function Overview({ report }: { report: GrowthReport }) {
       ]} />
       <p className={hint}>Delivered revenue excludes deposits and holds. Contribution uses simulated costs before campaign spend. Use actual provider receipts to assess production margins.</p>
     </section>
-    <Capacity capacity={report.capacity} />
+    <Capacity capacity={report.capacity} prevented30d={report.prevented30d} />
     <section className={orderCard + ' lg:col-span-2'}>
       <h2 className={heading}>How much cash could we need?</h2>
       <div className="grid gap-5 md:grid-cols-3">

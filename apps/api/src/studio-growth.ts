@@ -3,7 +3,7 @@ import { DomainError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import type { AppContainer } from './container.ts';
 import type { Env } from './env.ts';
-import { planCapacity } from './studio-plans-offers.ts';
+import { ownerSupply } from './studio-plans-offers.ts';
 import { studioUser } from './studio-auth.ts';
 import { day, growthReport, type Account, type Sale } from './studio-growth-model.ts';
 
@@ -77,7 +77,7 @@ async function snapshot(tx: Tx, env: Env) {
       total: env.STUDIO_PLAN_CAPACITY, protected: env.STUDIO_PLAN_PROTECTED, recovery: env.STUDIO_PLAN_RECOVERY,
       committed: plans.filter(p => ['active', 'pausing', 'ending', 'past_due'].includes(p.status))
         .reduce((sum, p) => sum + Math.max(p.slots, p.nextSlots ?? 0), 0),
-      waitlisted: plans.filter(p => p.status === 'waitlist').length, available: enabled ? await planCapacity(tx, env) : 0,
+      waitlisted: plans.filter(p => p.status === 'waitlist').length, ...await ownerSupply(tx, env, !!enabled),
     },
     asOf: at, outstandingCents: reservations._sum.amountCents ?? 0,
     accounts: await customers(tx, at), sales: await orders(tx, new Date(+at - 30 * day), env.STUDIO_OVERHEAD_CENTS),

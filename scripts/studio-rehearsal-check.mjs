@@ -111,6 +111,9 @@ export async function checkDelivery(client, owner, signal, visitor, beta = false
   const accepted = await client(path + '/accept', { quoteVersion: quote.quoteVersion, rights: true });
   assert.equal(accepted.status, 'RESERVED');
   assert.equal((await client('/api/billing')).accounts[0].reservedCents, 1800);
+  const held = await client(plans);
+  assert.equal(held.reservedCents, 1800);
+  assert.equal(held.availableCents, remainingCents);
   const active = await status();
   assert.equal(active.slots.used, 1);
   assert.equal(active.audit.issueCount, 0);
@@ -236,6 +239,14 @@ export async function checkDelivery(client, owner, signal, visitor, beta = false
   assert.equal((await visitor(root)).orders.length, 0);
   const growth = await owner('/api/billing/growth');
   assert.equal(growth.recurring.mrrCents, creator.priceCents);
+  assert.equal(growth.capacity.budget.limitCents, 2000);
+  assert.equal(growth.capacity.budget.usedCents, 80);
+  assert.equal(growth.capacity.budget.committedCents, 0);
+  assert.equal(growth.capacity.budget.freeCents, 1920);
+  assert.equal(growth.capacity.committed, creator.slots);
+  assert.equal(Object.values(growth.prevented30d).reduce((sum, count) => sum + count, 0), 0);
+  assert.equal((await client(plans)).reservedCents, 0);
+  await assert.rejects(visitor('/api/billing/growth'), /HTTP 403/);
   assert.equal(growth.funnel.revenueCents, 1800);
   assert.equal(growth.drafts.length, 0);
   assert.ok(growth.attribution.some(row => row.dimension === 'campaign' && row.label === 'rehearsal' && row.subscriptions === 1));

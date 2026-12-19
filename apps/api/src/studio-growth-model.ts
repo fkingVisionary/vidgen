@@ -1,6 +1,8 @@
 import type { GrowthBreakdown, GrowthDraft, GrowthFunnel, GrowthHealth, GrowthReport } from '@docengine/core';
 import type { StudioPlan, StudioPlanEvent, StudioProspect } from '@docengine/database';
 
+import { renewalBlock } from './studio-renewal.ts';
+
 export const day = 86_400_000;
 export type Visit = Pick<StudioProspect, 'id' | 'email' | 'memberId' | 'contact' | 'configuredAt' | 'appliedAt'
   | 'status' | 'source' | 'segment' | 'campaign' | 'niche' | 'referral' | 'updatedAt'>;
@@ -302,10 +304,18 @@ export function growthReport(input: Input): GrowthReport {
   customers.sort((a, b) => priority[a.priority] - priority[b.priority] || a.name.localeCompare(b.name));
   drafts.sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id));
   const { funnel, attribution: breakdown } = sources.finish();
+  const prevented30d: GrowthReport['prevented30d'] = {
+    account: 0, studio: 0, terms: 0, capacity: 0, budget: 0, unavailable: 0,
+  };
+  for (const event of input.events) {
+    if (+event.createdAt < +asOf - 30 * day || event.createdAt > asOf) continue;
+    const reason = renewalBlock(event.action);
+    if (reason) prevented30d[reason]++;
+  }
   const mrrCents = active.reduce((sum, plan) => sum + plan.priceCents, 0);
   const count = (...states: string[]) => input.plans.filter(p => states.includes(p.status)).length;
   return {
-    asOf: asOf.toISOString(), capacity: input.capacity, funnel, attribution: breakdown, customers, drafts,
+    asOf: asOf.toISOString(), prevented30d, capacity: input.capacity, funnel, attribution: breakdown, customers, drafts,
     recurring: {
       mrrCents, arrCents: mrrCents * 12, active: active.length, ending: count('ending', 'pausing'),
       pastDue: count('past_due'), paused: count('paused'), cancelled: count('canceled'),

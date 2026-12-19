@@ -8,7 +8,7 @@ import { membershipValue, StudioGrowth } from './studio-growth.tsx';
 
 vi.mock('./studio-account.tsx', () => ({ useStudioSession: vi.fn() }));
 
-function render(role: StudioRole, storefront?: 'beta' | 'open', billing: 'sandbox' | 'stripe_test' = 'sandbox') {
+function render(role: StudioRole, storefront?: 'beta' | 'open', billing: 'sandbox' | 'stripe_test' = 'sandbox', available = 10) {
   vi.mocked(useStudioSession).mockReturnValue({
     mode: 'accounts', workspace: { id: 'studio', name: 'Studio', kind: 'customer', billing, storefront },
     user: { id: 'owner-id', name: 'Test', email: 'owner@example.test', role }, logout: () => {},
@@ -23,7 +23,8 @@ function render(role: StudioRole, storefront?: 'beta' | 'open', billing: 'sandbo
       averageBuyerContributionCents: null, outstandingCents: 1200, pendingCents: 1, costs30dCents: 120000,
       opening30d: 0, lost30d: 0, churnPercent: null,
     },
-    capacity: { total: 45, available: 10, protected: 2, recovery: 2, committed: 30, waitlisted: 8 },
+    prevented30d: { studio: 1, budget: 2, account: 0, terms: 1, capacity: 1, unavailable: 0 },
+    capacity: { ceilingCents: 500, budget: { limitCents: 2000, usedCents: 80, committedCents: 500, freeCents: 1420 }, total: 45, available, protected: 2, recovery: 2, committed: 30, waitlisted: 8 },
     drafts: [{ recipient: 'private@example.test' }], customers: [], attribution: [],
     projections: [{ days: 30, renewalsCents: 0, costsCents: 0, cashGapCents: 0 }],
     cohorts: [{ month: '2026-02', retained: 1, subscribers: 4 }],
@@ -41,11 +42,16 @@ describe('owner growth dashboard', () => {
     for (const mode of ['open', 'beta'] as const) {
       const html = render('OWNER', mode);
       for (const item of ['Monthly recurring revenue', 'US$500.00', 'US$6,000.00', '-US$1.99', '1 of 4 · 25.0%',
-        '10 of 45 slots available', '8 plans waiting', 'Peak shortfall', 'Retention', 'Acquisition', 'Access', 'Campaigns', mode === 'beta' ? 'Private beta' : 'Open registration']) {
+        '10 of 45 slots available', 'Prevented renewals · 5 in 30 days', 'Monthly production budget',
+        'US$14.20', 'The remaining budget cannot cover', '8 plans waiting', 'Peak shortfall', 'Retention', 'Acquisition', 'Access', 'Campaigns', mode === 'beta' ? 'Private beta' : 'Open registration']) {
         expect(html).toContain(item);
       }
       expect(html).not.toMatch(/NaN|Infinity|private@example|PRIVATE DATA|owner-id/);
     }
+  });
+
+  it('distinguishes a single spare slot from a sellable membership', () => {
+    expect(render('OWNER', 'beta', 'sandbox', 1)).toContain('The smallest plan needs two');
   });
 
   it('limits lifetime value to two years and counts the first paid month before churn', () => {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { StudioPlanOffer, StudioPlansAction, StudioPlansView } from '@docengine/core';
+import type { RenewalBlock, StudioPlansAction, StudioPlansView } from '@docengine/core';
 import type { StudioPlan, Tx } from '@docengine/database';
 import { ConflictError, DomainError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -14,6 +14,7 @@ import { assertAffordable, forecast } from './order-forecast.ts';
 import { requireSchedule } from './order-schedule.ts';
 import { requireSeriesBudget } from './order-series.ts';
 import { studioUser } from './studio-auth.ts';
+import { prevented, renewalBlock } from './studio-renewal.ts';
 import { planOffers, plansEnabled } from './studio-plans-offers.ts';
 
 export { planCapacity } from './studio-plans-offers.ts';
@@ -76,12 +77,14 @@ async function eligibility(tx: Tx, env: Env, memberId: string, plan: StudioPlan 
   const profile = client.billingProfile;
   const balance = await ledgerBalance(tx, memberId);
   let reason: string | null = null;
+  let block: 'account' | 'studio' = 'account';
   if (!client.active || client.ordersBlocked || client.role !== 'CLIENT' ||
       profile?.deletionRequestedAt || profile?.closedAt || profile?.closingAt) {
     reason = 'New funding is paused for this account.';
   } else if (!plansEnabled(env) || binding?.workspaceId !== env.STUDIO_ID || binding.kind !== 'customer' ||
              !binding.accounts || binding.billingMode !== 'sandbox' || binding.fulfillmentMode !== 'rehearsal' ||
              binding.intakeClosed || binding.productionPaused || binding.safetyStopId) {
+    block = 'studio';
     reason = 'The studio has paused intake or production. New funding is unavailable.';
   } else if (balance.owedCents) {
     reason = 'Resolve the reversed payment with the studio before adding a plan.';
@@ -89,14 +92,14 @@ async function eligibility(tx: Tx, env: Env, memberId: string, plan: StudioPlan 
     (profile.sandboxPeriodEnd && profile.sandboxPeriodEnd > at && profile.sandboxStatus !== 'canceled'))) {
     reason = 'Finish the existing sandbox allowance before starting a membership.';
   }
-  return { balance, reason };
+  return { balance, reason, block };
 }
 
 async function view(tx: Tx, env: Env, memberId: string): Promise<StudioPlansView> {
   const p = await readPlan(tx, memberId);
   const at = await now(tx);
   const { balance, reason } = await eligibility(tx, env, memberId, p, at);
-  const offers = await planOffers(tx, env, p, !!reason);
+  const { offers } = await planOffers(tx, env, p, !!reason);
   const quotes = reason ? [] : await tx.billingOrder.findMany({
     where: { memberId, status: 'QUOTED', expiresAt: { gt: at } }, orderBy: { createdAt: 'desc' }, take: 20,
     select: { id: true, quoteVersion: true, kind: true, priceCents: true, creditCents: true },
@@ -105,7 +108,16 @@ async function view(tx: Tx, env: Env, memberId: string): Promise<StudioPlansView
     where: { memberId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50,
     select: { id: true, action: true, amountCents: true, tier: true, createdAt: true },
   });
+  // A later one-off top-up must not hide why this plan stopped, even when
+  // it pushes the transition out of the most recent 50 wallet events.
+  const last = p?.status === 'paused' ? await tx.studioPlanEvent.findFirst({
+    where: { memberId, action: { not: 'topup' } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { action: true, tier: true, createdAt: true },
+  }) : null;
+  const cause = last && renewalBlock(last.action);
   return {
+    reservedCents: balance.reservedCents,
+    stoppedRenewal: cause && last?.tier ? { reason: cause, tier: last.tier, at: last.createdAt.toISOString() } : null,
     version: p?.version ?? 0, status: (p?.status as State) ?? 'none', tier: p?.tier ?? null,
     priceCents: p?.priceCents ?? 0, slots: p?.slots ?? 0, failNext: p?.failNext ?? false,
     nextTier: p?.nextTier ?? null, nextPriceCents: p?.nextPriceCents ?? null,
@@ -235,7 +247,7 @@ async function applyCommand(tx: Tx, env: Env, memberId: string, input: StudioPla
       next, failNext: !p.failNext }, event, at);
   }
   if (!('tier' in input)) throw conflict();
-  const options = await planOffers(tx, env, p, false);
+  const { offers: options } = await planOffers(tx, env, p, false);
   const choice = options.find(item => item.tier === input.tier && item.priceCents === input.amountCents);
   if (!choice || (input.action === 'waitlist' ? choice.availability !== 'full' : choice.availability !== 'open')) {
     throw unavailable();
@@ -282,12 +294,6 @@ export function registerPlans(app: FastifyInstance, c: AppContainer) {
   });
 }
 
-function renewalOffer(plan: StudioPlan, offers: StudioPlanOffer[]) {
-  const tier = plan.nextTier ?? plan.tier;
-  return offers.find(offer => offer.tier === tier && offer.availability === 'open' &&
-    offer.priceCents === (plan.nextPriceCents ?? plan.priceCents) && offer.slots === (plan.nextSlots ?? plan.slots));
-}
-
 async function renew(tx: Tx, env: Env, memberId: string) {
   const p = await readPlan(tx, memberId);
   if (!p) return false;
@@ -296,18 +302,27 @@ async function renew(tx: Tx, env: Env, memberId: string) {
   if (!due || (!retry && !['active', 'pausing', 'ending'].includes(p.status))) return false;
   const at = await lockSale(tx, memberId);
   if (due > at) return false;
-  const stop = (cancel: boolean) => transition(tx, memberId, {
+  const stop = (cancel: boolean, cause?: RenewalBlock) => transition(tx, memberId, {
     ...termsOf(p), periodEnd: null, status: cancel ? 'canceled' : 'paused',
-  }, automatic(cancel ? 'end' : 'suspend', p.tier), at);
+  }, cause ? automatic(prevented(cause), p.nextTier ?? p.tier)
+    : automatic(cancel ? 'end' : 'suspend', p.tier), at);
   if (p.status !== 'active' && !retry) {
     await stop(p.status === 'ending');
     return true;
   }
-  const { reason } = await eligibility(tx, env, memberId, p, at);
-  const choice = reason ? undefined : renewalOffer(p, await planOffers(tx, env, p, false));
+  const { reason, block } = await eligibility(tx, env, memberId, p, at);
+  if (reason) {
+    await stop(false, block);
+    return true;
+  }
+  const { offers, limit } = await planOffers(tx, env, p, false);
+  const choice = offers.find(offer => offer.tier === (p.nextTier ?? p.tier));
   if (!choice) {
-    // No silent price changes, skipped terms or billing during an incident.
-    await stop(false);
+    await stop(false, 'unavailable');
+  } else if (choice.priceCents !== (p.nextPriceCents ?? p.priceCents) || choice.slots !== (p.nextSlots ?? p.slots)) {
+    await stop(false, 'terms');
+  } else if (choice.availability !== 'open') {
+    await stop(false, limit);
   } else if (p.failNext) {
     await transition(tx, memberId, {
       ...termsOf(choice), status: 'past_due', periodEnd: p.periodEnd, failures: p.failures + 1, retryAt: new Date(+at + day),

@@ -20,11 +20,21 @@ const sale: Sale = {
   score: '5', net: 2000, cost: 1000, recent: 1000, pending: 0, revisions: 0,
 };
 const base = {
-  capacity: { total: 10, available: 7, committed: 0, protected: 1, recovery: 2, waitlisted: 0 },
+  capacity: { budget: null, ceilingCents: null, total: 10, available: 7, committed: 0, protected: 1, recovery: 2, waitlisted: 0 },
   asOf, accounts: [account], visits: [visit], sales: [sale], plans: [], events: [], campaigns: [], outstandingCents: 0,
 };
 
 describe('studio growth and retention', () => {
+  it('counts only explicit renewal stops inside the last 30 days', () => {
+    const event = (action: string, days = -1) => ({ action, createdAt: on(days), amountCents: 0, memberId: 'a' });
+    const report = growthReport({ ...base, events: [
+      event('renewal_blocked_terms', -30), event('renewal_blocked_terms', -31), event('renewal_blocked_terms', 1),
+      event('renewal_blocked_budget'), event('renewal_blocked_capacity'), event('renewal_blocked_unknown'),
+      event('suspend'), event('end'), event('failed'), event('pause'),
+    ] });
+    expect(report.prevented30d).toEqual({ terms: 1, budget: 1, capacity: 1, account: 0, studio: 0, unavailable: 0 });
+  });
+
   it('leaves unmeasurable rates unknown and projects no cash for unfunded leads', () => {
     const report = growthReport({ ...base, accounts: [], sales: [], visits: [{ ...visit, status: 'waitlisted', memberId: null }] });
     expect(report.funnel).toMatchObject({ visits: 1, waitlisted: 1, registrations: 0, cacCents: null, roiPercent: null });

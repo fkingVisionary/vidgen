@@ -1,4 +1,4 @@
-import type { BillingOrder, StudioPlansAction, StudioPlansView } from '@docengine/core';
+import type { BillingOrder, RenewalBlock, StudioPlansAction, StudioPlansView } from '@docengine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -172,9 +172,21 @@ function Plans({ view, pick }: { view: StudioPlansView; pick: PickAction }) {
   );
 }
 
-function ManagePlan({ view, pick }: { view: StudioPlansView; pick: PickAction }) {
+const stopExplanation: Record<RenewalBlock, string> = {
+  account: 'Your account was ineligible for new credit. Contact the studio if the hold continues.',
+  studio: 'The studio had stopped accepting new funding.',
+  terms: 'The price or included episodes changed. Review the current terms before resuming.',
+  capacity: 'The studio had too few production slots for this tier.',
+  budget: 'The plan exceeded the studio’s remaining production budget.',
+  unavailable: 'The studio could not verify a suitable offer.',
+};
+
+function ManagePlan({ view, pick, refresh, checking }: {
+  view: StudioPlansView; pick: PickAction; refresh: () => void; checking: boolean;
+}) {
   const { tier, status, priceCents, periodEnd, nextTier, nextPriceCents } = view;
   const recovery = planRecovery(view);
+  const stopped = status === 'paused' && view.stoppedRenewal;
   const waitlist = status === 'waitlist';
   const noPlan = status === 'none' || status === 'canceled';
   const hasPeriod = status === 'active' || status === 'pausing' || status === 'ending';
@@ -186,18 +198,30 @@ function ManagePlan({ view, pick }: { view: StudioPlansView; pick: PickAction })
       {tier && !noPlan && <div className="space-y-2">
         <p className="flex flex-wrap items-baseline justify-between gap-1 text-xl font-semibold tracking-tight">
           {tierName(tier)}
-          <span className="text-sm font-medium tracking-normal tabular-nums">{formatCents(priceCents)} / month</span>
+          <span className="text-sm font-medium tracking-normal tabular-nums">{status === 'paused' && 'Previous rate · '}{formatCents(priceCents)} / month</span>
         </p>
         {waitlist && <p className={hint}>No funds held. Return here to choose your plan once space opens.</p>}
         {hasPeriod && <p className={hint}>{status === 'pausing' ? 'Pauses' : status === 'ending' ? 'Ends' : !canRenew ? 'Renewal check' :
           nextTier && nextPriceCents !== null ? `Switches to ${tierName(nextTier)} at ${formatCents(nextPriceCents)} per month` :
             'Renews'} on {formatDate(periodEnd)}</p>}
         {status === 'active' && !canRenew && <p className={notice}>Your next plan is currently unavailable. If the same terms are unavailable at renewal, your plan will pause.</p>}
+        {stopped && <section role="status" className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm leading-relaxed text-amber-950">
+          <h3 className="font-semibold">{tierName(stopped.tier)} renewal stopped on {formatDate(stopped.at)}</h3>
+          <p>{stopExplanation[stopped.reason]} No new credit was issued. There is no automatic retry.</p>
+          <p>{formatCents(view.availableCents)} available · {formatCents(view.reservedCents)} held for orders.</p>
+          {view.reservedCents > 0 && <Link className={link} to="/orders">Review reserved orders</Link>}
+        </section>}
+        {status === 'paused' && recovery && 'amountCents' in recovery && <p className={hint}>
+          Resuming {tierName(tier)} starts a new month with {formatCents(recovery.amountCents)} in test credit after you confirm.
+        </p>}
         {status === 'paused' && !recovery && !view.blockedReason && <p className={notice}>This plan has no opening yet. Check again later or cancel.</p>}
         {status === 'past_due' && <p role="status" className={notice}>
           The test renewal failed. No new funds were added.{view.retryAt && ' Next check on ' + formatDate(view.retryAt) + '.'}
         </p>}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {status === 'paused' && <button type="button" className={secondary} disabled={checking} aria-busy={checking} onClick={refresh}>
+            Check availability
+          </button>}
           {recovery && <button type="button" className={primary} onClick={() => pick(recovery)}>
             {status === 'past_due' ? 'Retry payment' : status === 'ending' ? 'Keep plan' : 'Resume plan'}
           </button>}
@@ -252,7 +276,7 @@ function Statement({ view, account }: { view: StudioPlansView; account: BillingA
       <summary className="min-h-11 cursor-pointer py-2.5 font-semibold">Credit usage and test invoices</summary>
       <dl className="grid grid-cols-2 gap-3 rounded-xl bg-stone-50 p-3 tabular-nums">
         <div><dt className={hint}>Monthly credit left</dt><dd>{formatCents(view.monthlyAvailableCents)}</dd></div>
-        <div><dt className={hint}>Held for orders</dt><dd>{formatCents(account.reservedCents)}</dd></div>
+        <div><dt className={hint}>Held for orders</dt><dd>{formatCents(view.reservedCents)}</dd></div>
       </dl>
       <p className={hint}>Monthly credit includes any unexpired rollover. Holds include funds from all payment types.</p>
       <button type="button" className={link} onClick={() => saveText('test-statement', creditStatement(account, new Date()))}>
@@ -287,7 +311,7 @@ export function StudioMembership({ account }: { account: BillingAccount }) {
       </div>
       {feedback}
       {view.shortfalls.length > 0 && !account.deletionRequestedAt && !account.owedCents && <TopUps view={view} pick={pick} />}
-      <ManagePlan view={view} pick={pick} />
+      <ManagePlan view={view} pick={pick} checking={query.isFetching} refresh={() => void query.refetch()} />
       <Statement view={view} account={account} />
       {view.status === 'active' && <details className={section}>
         <summary className="min-h-11 cursor-pointer py-2.5 text-xs font-medium text-slate-600">Test a renewal failure</summary>

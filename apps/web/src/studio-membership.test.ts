@@ -31,7 +31,7 @@ const larger: StudioPlanOffer = { tier: 'growth', priceCents: 128000, slots: 4, 
 const view: StudioPlansView = {
   version: 1, tier: null, priceCents: 0, status: 'none', periodEnd: null, slots: 0, nextTier: null, nextPriceCents: null, retryAt: null,
   failures: 0, failNext: false, monthlyAvailableCents: 0, rolloverDays: 5, offers: [offer, larger],
-  availableCents: 501, blockedReason: null, shortfalls: [{ orderId: quote.id, kind: quote.kind, amountCents: 1399, quoteVersion: 4 }],
+  availableCents: 501, reservedCents: 300, stoppedRenewal: null, blockedReason: null, shortfalls: [{ orderId: quote.id, kind: quote.kind, amountCents: 1399, quoteVersion: 4 }],
   events: [],
 };
 const active: StudioPlansView = { ...view, tier: offer.tier, priceCents: offer.priceCents, slots: 2, status: 'active', periodEnd: end };
@@ -74,6 +74,19 @@ describe('sandbox monthly plans', () => {
     expect(reviewTerms(pausing, before).detail).toContain('continue on');
     expect(reviewTerms({ ...pausing, status: 'paused' }, after).detail).toContain('US$650.00 in test credit today');
     expect(planRecovery({ ...active, status: 'paused', offers: [] })).toBeNull();
+  });
+
+  it('distinguishes a blocked switch from a manual pause and quotes the current resume price', () => {
+    const paused: StudioPlansView = { ...active, status: 'paused', periodEnd: null,
+      stoppedRenewal: { reason: 'budget', tier: 'growth', at: stamp }, offers: [{ ...offer, priceCents: 65000 }] };
+    const html = render(paused);
+    for (const text of ['Growth renewal stopped', 'remaining production budget', 'US$3.00 held for orders',
+      'Resuming Creator', 'US$650.00 in test credit', 'Check availability', 'Review reserved orders']) expect(html).toContain(text);
+    expect(html).not.toContain('Retry payment');
+    expect(render({ ...paused, stoppedRenewal: null })).not.toContain('renewal stopped');
+    const blocked = render({ ...paused, blockedReason: 'Intake closed' });
+    expect(blocked).not.toContain('Resume plan');
+    expect(blocked).toContain('Cancel plan');
   });
 
   it('provides cancellation, payment recovery and a way to undo a pending tier change', () => {

@@ -47,10 +47,14 @@ export type GrowthDraft = {
   dueAt: string;
 };
 export type GrowthReport = {
+  prevented30d: Record<import('./studio-plans.ts').RenewalBlock, number>;
   asOf: string;
   funnel: GrowthFunnel;
   attribution: GrowthBreakdown[];
-  capacity: { total: number; available: number; committed: number; protected: number; recovery: number; waitlisted: number };
+  capacity: { total: number; available: number; committed: number; protected: number; recovery: number; waitlisted: number;
+    ceilingCents: number | null;
+    budget: { limitCents: number; usedCents: number; committedCents: number; freeCents: number } | null;
+  };
   recurring: {
     mrrCents: number;
     arrCents: number;

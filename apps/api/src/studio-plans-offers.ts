@@ -39,7 +39,18 @@ async function terms(tx: Tx, env: Env) {
  * from an old allowance also occupy the team's time.
  * The second ceiling uses the uncommitted portion of the order budget. This
  * is a conservative sales forecast. It never holds funds or starts work. */
-async function available(tx: Tx, env: Env, ceiling: number, plan?: StudioPlan | null) {
+export async function readBudget(tx: Tx, env: Env) {
+  try {
+    return await capacitySnapshot(tx, env.STUDIO_MONTHLY_CAP_CENTS);
+  } catch (err) {
+    if (err instanceof ConflictError) return null;
+    throw err;
+  }
+}
+
+type Supply = { slots: number; limit: 'capacity' | 'budget' | 'unavailable' };
+async function available(tx: Tx, env: Env, ceiling: number, plan: StudioPlan | null,
+  snapshot?: Awaited<ReturnType<typeof readBudget>>): Promise<Supply> {
   const except = plan?.memberId;
   const [{ sold, oneOff }] = await tx.$queryRaw<[{ sold: number; oneOff: number }]>`
     SELECT (
@@ -58,7 +69,7 @@ async function available(tx: Tx, env: Env, ceiling: number, plan?: StudioPlan | 
         )
     ) AS "oneOff"`;
   const remaining = env.STUDIO_PLAN_CAPACITY - env.STUDIO_PLAN_PROTECTED - env.STUDIO_PLAN_RECOVERY - sold - oneOff;
-  if (remaining <= 0) return 0;
+  if (remaining <= 0) return { slots: 0, limit: 'capacity' };
   const [{ at }] = await tx.$queryRaw<[{ at: Date }]>`SELECT clock_timestamp() AS at`;
   // A full concurrent queue gates new sales and upgrades, not the monthly
   // allocation already committed to an existing plan. Its other limits,
@@ -66,27 +77,36 @@ async function available(tx: Tx, env: Env, ceiling: number, plan?: StudioPlan | 
   const committed = plan && ['active', 'ending', 'pausing', 'past_due'].includes(plan.status)
     ? Math.max(plan.slots, plan.nextSlots ?? 0) : 0;
   const saleLimit = await productionFull(tx, env, at) ? committed : remaining;
-  if (!saleLimit) return 0;
-  try {
-    const budget = await capacitySnapshot(tx, env.STUDIO_MONTHLY_CAP_CENTS);
-    return Math.max(0, Math.min(remaining, saleLimit, Math.floor(budget.freeCents / ceiling) - sold));
-  } catch (err) {
-    if (err instanceof ConflictError) return 0;
-    throw err;
-  }
+  if (!saleLimit) return { slots: 0, limit: 'capacity' };
+  const budget = snapshot === undefined ? await readBudget(tx, env) : snapshot;
+  if (!budget) return { slots: 0, limit: 'unavailable' };
+  const affordable = Math.floor(budget.freeCents / ceiling) - sold;
+  const openings = Math.min(remaining, saleLimit);
+  return { slots: Math.max(0, Math.min(openings, affordable)), limit: affordable < openings ? 'budget' : 'capacity' };
+}
+
+export async function ownerSupply(tx: Tx, env: Env, enabled: boolean) {
+  const budget = await readBudget(tx, env);
+  const sale = await terms(tx, env);
+  const supply = enabled && sale && budget ? await available(tx, env, sale.ceiling, null, budget) : null;
+  return { budget, ceilingCents: sale?.ceiling ?? null, available: supply?.slots ?? 0 };
 }
 
 export async function planCapacity(tx: Tx, env: Env): Promise<number> {
   const sale = await terms(tx, env);
-  return sale ? available(tx, env, sale.ceiling) : 0;
+  return sale ? (await available(tx, env, sale.ceiling, null)).slots : 0;
 }
 
-export async function planOffers(tx: Tx, env: Env, plan: StudioPlan | null, blocked: boolean): Promise<StudioPlanOffer[]> {
+export async function planOffers(tx: Tx, env: Env, plan: StudioPlan | null, blocked: boolean):
+  Promise<{ offers: StudioPlanOffer[]; limit: Supply['limit'] }> {
   const sale = await terms(tx, env);
-  if (!sale) return [];
-  const capacity = blocked ? 0 : await available(tx, env, sale.ceiling, plan);
-  return packages.map(({ tier, slots }) => ({
-    tier, slots, priceCents: slots * sale.price,
-    availability: blocked ? 'blocked' : slots > capacity ? 'full' : 'open',
-  }));
+  if (!sale) return { offers: [], limit: 'unavailable' };
+  const capacity = blocked ? null : await available(tx, env, sale.ceiling, plan);
+  return {
+    limit: capacity?.limit ?? 'unavailable',
+    offers: packages.map(({ tier, slots }) => ({
+      tier, slots, priceCents: slots * sale.price,
+      availability: !capacity ? 'blocked' : slots > capacity.slots ? 'full' : 'open',
+    })),
+  };
 }

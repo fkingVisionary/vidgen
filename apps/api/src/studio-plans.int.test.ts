@@ -129,6 +129,7 @@ describe('isolated customer memberships', () => {
     await read(start());
     c.env.STUDIO_STANDARD_OFFER = { ...offer, episodeCents: 3300 };
     expect(await trigger()).toBe(1);
+    expect((await read()).stoppedRenewal).toMatchObject({ reason: 'terms', tier: 'creator' });
     expect(await read()).toMatchObject({ status: 'paused', version: 2 });
     expect((await call(buyer, action('resume', 2, creator))).statusCode).toBe(409);
     expect(await db.billingLot.count()).toBe(1);
@@ -154,7 +155,7 @@ describe('isolated customer memberships', () => {
     expect(await read(action('resume', 6, creator))).toMatchObject({ status: 'active' });
     await read(action('pause', 7));
     await trigger();
-    expect(await read()).toMatchObject({ status: 'paused', version: 9 });
+    expect(await read()).toMatchObject({ status: 'paused', version: 9, stoppedRenewal: null });
     expect(await capacity()).toBe(8);
     await read(action('cancel', 9));
     expect(await read()).toMatchObject({ status: 'canceled', availableCents: 25600 });
@@ -185,6 +186,7 @@ describe('isolated customer memberships', () => {
     await read(start());
     await db.studioMember.update({ where: { id: buyer }, data: { ordersBlocked: true } });
     await trigger();
+    expect((await read()).stoppedRenewal?.reason).toBe('account');
     expect(await read()).toMatchObject({ status: 'paused', version: 2 });
     expect((await call(buyer, action('resume', 2, creator))).statusCode).toBe(409);
     await db.studioBinding.update({ where: { slot: 1 }, data: { intakeClosed: true } });
@@ -229,6 +231,61 @@ describe('isolated customer memberships', () => {
     expect(await read()).toMatchObject({ status: 'canceled', availableCents: 0 });
     expect(await renewPlans(c)).toBe(0);
     expect((await billingAudit(db)).issueCount).toBe(0);
+  });
+
+  it('explains an unfunded switch once, keeps the order hold and resumes only on explicit confirmation', async () => {
+    await read(start());
+    await read(action('change', 1, growth));
+    const quote = await call(buyer, { kind: 'SAMPLE', standard: true, brief: 'Coral reef.' }, '/api/billing/orders');
+    const path = '/api/billing/orders/' + quote.json().id;
+    expect((await call(buyer, { quoteVersion: 1, rights: true }, path + '/accept')).statusCode).toBe(200);
+    await db.studioPlan.update({ where: { memberId: buyer }, data: { periodEnd: new Date(0) } });
+    c.env.STUDIO_MONTHLY_CAP_CENTS = 999;
+    expect((await Promise.all([renewPlans(c), renewPlans(c)])).sort()).toEqual([0, 1]);
+    const paused = await read();
+    expect(paused).toMatchObject({ status: 'paused', tier: 'creator', version: 3, reservedCents: 500,
+      availableCents: 5900, stoppedRenewal: { reason: 'budget', tier: 'growth' } });
+    expect(paused.events.filter(e => e.action === 'renewal_blocked_budget')).toMatchObject([{ amountCents: 0 }]);
+    expect(JSON.stringify(paused)).not.toMatch(/limitCents|committedCents|ceilingCents|prevented30d/);
+    expect((await read(undefined, other))).toMatchObject({ stoppedRenewal: null, reservedCents: 0 });
+    expect((await call(buyer, undefined, '/api/billing/growth')).statusCode).toBe(403);
+    expect((await call(owner, undefined, '/api/billing/growth')).json()).toMatchObject({
+      prevented30d: { budget: 1, capacity: 0 }, recurring: { mrrCents: 0, outstandingCents: 500 },
+      // One slot remains, below the two-slot minimum even for Creator.
+      capacity: { available: 1, ceilingCents: 500, budget: { limitCents: 999, usedCents: 0 } },
+    });
+    expect((await call(buyer, action('resume', 3, creator))).statusCode).toBe(409);
+    expect(await db.billingLot.count()).toBe(1);
+    c.env.STUDIO_MONTHLY_CAP_CENTS = 5000;
+    expect((await read()).stoppedRenewal).toEqual(paused.stoppedRenewal);
+    const resume = action('resume', 3, creator);
+    const results = await Promise.all([read(resume), read(resume)]);
+    for (const result of results) expect(result).toMatchObject({ status: 'active', reservedCents: 500,
+      availableCents: 12300, stoppedRenewal: null, version: 4 });
+    expect((await call(buyer, action('resume', 3, creator))).statusCode).toBe(409);
+    expect(await db.billingLot.count()).toBe(2);
+    expect((await billingAudit(db)).issueCount).toBe(0);
+  });
+
+  it('fails closed when an open production lacks its cost ceiling', async () => {
+    await read(start());
+    await db.billingOrder.create({ data: { memberId: other, kind: 'SAMPLE', brief: 'Synthetic missing production',
+      style: 'Test', status: 'RESERVED', fulfillmentMode: 'rehearsal', acceptedAt: new Date(), targetSeconds: 30 } });
+    await trigger();
+    expect(await read()).toMatchObject({ status: 'paused', stoppedRenewal: { reason: 'unavailable' } });
+    expect((await call(owner, undefined, '/api/billing/growth')).json().capacity).toMatchObject({ available: 0, budget: null });
+    expect((await call(buyer, action('resume', 2, creator))).statusCode).toBe(409);
+    expect(await db.billingLot.count()).toBe(1);
+  });
+
+  it.each(['studio', 'capacity', 'unavailable'] as const)('identifies a %s stop without issuing credit', async reason => {
+    await read(start());
+    if (reason === 'studio') await db.studioBinding.update({ where: { slot: 1 }, data: { intakeClosed: true } });
+    if (reason === 'capacity') c.env.STUDIO_PLAN_CAPACITY = 5;
+    if (reason === 'unavailable') c.env.STUDIO_COST_PER_MINUTE_CENTS = 800;
+    await trigger();
+    expect(await read()).toMatchObject({ status: 'paused', stoppedRenewal: { reason }, availableCents: 6400 });
+    expect(await db.billingLot.count()).toBe(1);
   });
 
   it('holds a reservation over grace expiry and never restores expired credit on release', async () => {

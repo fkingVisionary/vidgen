@@ -47,6 +47,22 @@ The elected scheduler checks due memberships every minute. Funding a period issu
 - Refunds remain owner decisions. Refunding the current membership payment stops renewal. A previous month's refund cannot cancel a later period.
 - Keep the storefront enabled while managing active plans. Use **Close intake** or the emergency controls to pause new sales. Disabling the storefront removes its management UI and stops its scheduler.
 
+## Verify a prevented renewal
+
+Run `pnpm studio:rehearsal --check --beta` after rebuilding the API and dashboard. Check that the buyer sees US$18 held until approval and zero held after delivery. Growth should then show US$0.80 spent and US$19.20 uncommitted under the US$20 production cap. Customer credit and simulated production costs have separate totals.
+
+For the renewal boundary, use a fresh disposable loopback test database with the repository’s integration setup. The test harness clears its tables.
+
+```sh
+pnpm exec vitest run --project integration apps/api/src/studio-plans.int.test.ts
+```
+
+The fixtures advance only test plans to their due dates. They cover a blocked switch from Creator to Growth with an open order, duplicate scheduler runs, changed terms, missing cost records and concurrent resume requests.
+
+- In **Billing → Monthly plans**, a prevented renewal shows the attempted tier, date, reason, available credit and amount held for orders. There is no automatic retry. **Check availability** reads current terms without funding anything. A failed switch leaves the prior tier paused. **Resume plan** asks for confirmation at its current price.
+- In **Growth → Overview**, compare the production budget with membership commitments. The budget includes pending costs at their maximums. A missing cost ceiling closes availability. A single spare episode slot cannot fund even the smallest plan.
+- The 30-day breakdown counts each automatically prevented renewal once, including a blocked retry. It excludes requested pauses, cancellations and simulated declines. Earlier generic pauses have no recorded cause and are excluded. Later resumption clears the buyer notice and preserves the historical count.
+
 ## Rehearsal settings
 
 The local launcher sets the values below in its private process. Do not copy them to the owner studio.
