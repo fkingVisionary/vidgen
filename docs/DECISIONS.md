@@ -5418,7 +5418,7 @@ KI-632). Reversible with one setting.
 
 ## SW-130: The narrator's mouth closes at a join between words only where the voice falls
 
-Date: 2026-12-19. Status: in code, not yet deployed (LIPS-1; KI-871). Reversible: remove `joinDepth` from
+Date: 2026-12-19. Status: LIVE at `8d87dd4` (deployed 04:23 UTC; LIPS-1; KI-871). Reversible: remove `joinDepth` from
 `LIVELY_MOUTH_RULE`.
 
 -  **What was asked.** The owner asked for another pass making sure the narrator's lips match the words of the
