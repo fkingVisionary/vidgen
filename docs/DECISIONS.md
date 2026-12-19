@@ -5491,7 +5491,8 @@ in `modules/animation/src/stage/job.ts`.
 ## SW-133: A director reads each scene's staging before it is drawn
 
 Date: 2026-12-19. Status: LIVE at `6b0a425` (deployed 23:30 UTC while nothing rendered), off by default
-(`ANIMATION_DIRECTOR_REVIEW`, `on` or `off`, default `off`; DIRECT-REVIEW; KI-874) until the owner says yes.
+(`ANIMATION_DIRECTOR_REVIEW`, `on` or `off`, default `off`; DIRECT-REVIEW; KI-874); ON in production since the
+owner said yes (set `on` at 23:53 UTC while nothing rendered, redeployed 23:54 UTC, logs clean).
 Reversible: the setting.
 
 -  **What was asked.** The owner, after story 1's fifth render: "the court scene is just 3 people kinda bumbling about
