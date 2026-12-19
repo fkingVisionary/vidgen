@@ -259,6 +259,7 @@ function CommandPage({ scope, storefront, billing }: { scope: string[]; storefro
         <Link className={action} to="/billing">Billing</Link>
         {storefront && <Link className={action} to="/growth">Growth</Link>}
         <Link className={action} to="/economics">Economics</Link>
+        <Link className={action} to="/audience">Audience insights</Link>
         <Link className={action} to="/readiness">Production readiness</Link>
         <Link className={action} to="/episode-qa">Episode QA</Link>
         <Link className={action} to="/benchmark">Benchmark</Link>

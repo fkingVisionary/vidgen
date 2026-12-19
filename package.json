@@ -15,6 +15,7 @@
     "build": "pnpm db:generate && pnpm --filter @docengine/web build && pnpm --filter @docengine/api build",
     "studio:simulation": "node --experimental-strip-types scripts/studio-simulation.mjs",
     "studio:editor-check": "pnpm --filter @docengine/api exec node --import tsx src/order-editor-check.ts",
+    "studio:audience": "pnpm --filter @docengine/api exec node --import tsx src/studio-audience-cli.ts",
     "studio:pilot": "pnpm --filter @docengine/api exec node --import tsx src/studio-pilot-cli.ts",
     "studio:episode": "pnpm --filter @docengine/api exec node --import tsx src/studio-episode-cli.ts",
     "studio:economics": "pnpm --filter @docengine/api exec node --import tsx src/studio-economics-cli.ts",

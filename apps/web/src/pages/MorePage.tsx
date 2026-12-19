@@ -53,6 +53,9 @@ export function MorePage() {
       <section className="space-y-2">
         <h2 className="break-words text-sm font-semibold tracking-wide text-stone-500 uppercase">{workspace.name}</h2>
         <LinkList items={[
+          ...(user?.role === 'OWNER' ? [
+            { to: '/audience', label: 'Audience insights', note: 'Compare uploads, inspect retention and plan channel tests' },
+          ] : []),
           ...(user?.role === 'OWNER' && workspace.billing && workspace.billing !== 'off' ? [
             { to: '/command', label: 'Command centre', note: 'Daily numbers, interventions and personal deadlines' },
             { to: '/readiness', label: 'Production readiness', note: 'Verify anthology revisions, match receipts and rehearse delivery' },

@@ -25,6 +25,7 @@ const TeamPage = page(() => import('./pages/TeamPage.tsx'), 'TeamPage');
 const OrdersPage = page(() => import('./pages/OrdersPage.tsx'), 'OrdersPage');
 const StudioGrowth = page(() => import('./studio-growth.tsx'), 'StudioGrowth');
 const StudioCommand = page(() => import('./studio-command.tsx'), 'StudioCommand');
+const StudioAudience = page(() => import('./studio-audience.tsx'), 'StudioAudience');
 const StudioReadiness = page(() => import('./studio-readiness.tsx'), 'StudioReadiness');
 const StudioEpisode = page(() => import('./studio-episode.tsx'), 'StudioEpisode');
 const StudioEconomics = page(() => import('./studio-economics.tsx'), 'StudioEconomics');
@@ -106,6 +107,7 @@ function StudioRoutes() {
         {/* New video (SW-028): the sheet, and an episode's page while its stories are picked and once it is made. */}
         <Route path="/new" element={<NewVideoPage />} />
         <Route path="/episodes/:id" element={<EpisodePage />} />
+        {user?.role === 'OWNER' && <Route path="/audience" element={<StudioAudience />} />}
         {billing && user?.role === 'OWNER' && <Route path="/orders" element={<OrdersPage />} />}
         {billing && workspace.kind === 'customer' && user?.role === 'OWNER' && <>
           <Route path="/command" element={<StudioCommand />} />
