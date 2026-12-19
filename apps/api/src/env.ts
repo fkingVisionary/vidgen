@@ -250,6 +250,12 @@ export const EnvSchema = z
      */
     ANIMATION_LOOK_RESTAGE: opt(z.string().trim().toLowerCase().pipe(z.enum(['on', 'off'])).default('off')),
     /**
+     * The director's review (DIRECT-REVIEW, SW-133, KI-874): `on` has a director read the first staging of every scene
+     * (text only, before anything is drawn) and send the weakest back to the choreographer once with its notes. Off (the
+     * default) until the owner approves its cost.
+     */
+    ANIMATION_DIRECTOR_REVIEW: opt(z.string().trim().toLowerCase().pipe(z.enum(['on', 'off'])).default('off')),
+    /**
      * Sound effects (SW-030): a sound one render generated is reused by every later video (the shared library). Off (the
      * default) until the owner confirms that keeping them is within the provider's terms (KNOWN_ISSUES KI-322): each
      * render generates its own, reused within that video only.

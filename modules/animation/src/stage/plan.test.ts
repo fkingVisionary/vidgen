@@ -1,10 +1,11 @@
-import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec, type StageProp, type StageShape } from '@docengine/core';
+import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, roundUsd, stageIssues, type RenderStageParams, type ShotSpec, type StageProp, type StageShape } from '@docengine/core';
 import { ALL_MOCK, ANTHROPIC_RATES, createProviders, runwarePriceUsd } from '@docengine/providers';
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { SET_REFERENCES, SPRITE_REFERENCES, aiCallUsd, choreographyOutputTokens, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
-import { callGroups, type RenderInputs } from './inputs.ts';
+import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, type RenderInputs } from './inputs.ts';
+import { directReviewCalls } from './direct-review.ts';
 import { FIX_RESERVE_USD, SOUND_RESERVE_USD, fixReserveUsd, heldForSounds, narrationArgs, roomFor, soundReserveUsd, withinCeiling, type SpendUse } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
@@ -774,6 +775,26 @@ describe("the channel's image model and the render's ceiling", () => {
     expect(direct.aiUsd! - batched.aiUsd!).toBeCloseTo(call, 5);
     expect({ ...batched, aiUsd: 0, totalUsd: 0 }).toEqual({ ...direct, aiUsd: 0, totalUsd: 0 });
     expect(estimateRender(inputs, withBatch(1), 'Test')).toEqual(direct);
+  });
+
+  it("counts the director's reads and the most re-staging it may ask for where its review is on (DIRECT-REVIEW, SW-133)", () => {
+    const inputs = inputsFor(withModel(null), full);
+    const off = estimateRender(inputs, providersWith(pricedImage), 'Test');
+    const on = estimateRender(inputs, providersWith(pricedImage), 'Test', { directReview: true });
+    const staged = inputs.shots.filter(choreographed);
+    const calls = directReviewCalls(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL);
+    expect(calls.reads.length).toBeGreaterThan(0);
+    expect(calls.sentBackCalls).toBeGreaterThan(0);
+    const [part] = callGroups(staged);
+    const chars = choreographySystemPrompt(inputs.guide.content).length + choreographyPrompt({ title: 'Test', section: part!.key, shots: part!.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
+    const restage = roundUsd(aiCallUsd('fake-ai', fakeAi.ai.info.rates, chars, choreographyOutputTokens(part!.shots.length))!);
+    const reads = calls.reads.reduce((sum, r) => sum + roundUsd(aiCallUsd('fake-ai', fakeAi.ai.info.rates, r.chars, r.outputTokens)!), 0);
+    expect(on.aiUsd! - off.aiUsd!).toBeCloseTo(reads + restage * calls.sentBackCalls, 5);
+    expect(on.aiCalls - off.aiCalls).toBe(calls.reads.length + calls.sentBackCalls);
+    expect({ ...on, aiUsd: 0, totalUsd: 0, aiCalls: 0 }).toEqual({ ...off, aiUsd: 0, totalUsd: 0, aiCalls: 0 });
+    // A MOCK model is not asked: nothing to count.
+    const mock = createProviders(ALL_MOCK);
+    expect(estimateRender(inputs, mock, 'Test', { directReview: true })).toEqual(estimateRender(inputs, mock, 'Test'));
   });
 
   it('prices each expected picture with the references it is painted with (KI-679)', () => {

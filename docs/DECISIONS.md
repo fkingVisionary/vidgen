@@ -5487,3 +5487,39 @@ in `modules/animation/src/stage/job.ts`.
 -  **Not done.** The first staging and drawings are not held back for the fixes: they are what the video is made of,
   and a ceiling that cannot pay for them is the render's estimate's to refuse.
 -  **Cost.** None; it moves no spend, it only orders it.
+
+## SW-133: A director reads each scene's staging before it is drawn
+
+Date: 2026-12-19. Status: built, off by default (`ANIMATION_DIRECTOR_REVIEW`, `on` or `off`, default `off`;
+DIRECT-REVIEW; KI-874); not yet deployed. Reversible: the setting.
+
+-  **What was asked.** The owner, after story 1's fifth render: "the court scene is just 3 people kinda bumbling about
+  it doesn't feel high quality just lazy/ generated we want excellent quality levels maybe we need multiple judges or
+  multiple judge passes. It will definitely save us money over time especially with how much image gen costs".
+-  **What was found.** Every judge of a scene's staging judged it drawn: the look review scores the stills after the
+  pictures are paid for, and its re-staging round lifted no score (SW-129). The choreographer's plan for a scene (who
+  stands where, what each does on which word, where the camera goes) was never read before the drawing.
+-  **What is decided.** A director's review between the first staging and the drawing, off until the owner turns it
+  on.
+-  **How it reads.** The render's model reads each scene's plan written out in words, with the words said over it and
+  its brief, 15 scenes a call at low effort, and scores the staging alone from 1 to 10 (9 or 10 excellent, 7 or 8
+  good, 5 or 6 generic "stand about", 3 or 4 confusing or wrong, 1 or 2 broken), with up to three concrete notes for a
+  scene under 7 (who, what, on which word). It never asks for words on screen.
+-  **What goes back.** The scenes under 7 go back to the choreographer once with the notes, the lowest first and at
+  most 30% of the staged scenes, 5 a call. A scene whose re-staging gives nothing keeps its first staging. A refused
+  or failed reading is noted, its scenes keep their staging and the render goes on.
+-  **Its money.** Its reading is a check, held short of the fix reserve (SW-132): a reading that would reach into it
+  is not made and is noted. Its re-staging is a fix and may spend the reserve. Both go through the batch service at
+  half price where the render uses it, and both are checkpointed, so a resumed render does not pay for them again.
+  The render's estimate counts the reads and the most re-staging they may ask for.
+-  **What it reports.** The render's report lists every score, what was sent back, what was staged again and the
+  notes.
+-  **Why read the plan, before drawing.** Reading a scene's plan costs about a third of a US cent with the batch
+  service; one picture costs about 6 US cents (story 1's estimate: 178 pictures for about US$11.48), and a staging
+  judged after its drawing is paid for twice. It is the owner's second pass of judging: the director before the
+  drawing, the look review after it.
+-  **Not done.** A second judge of the drawn stills (one per question) is not built; it would be measured first.
+-  **Cost.** Measured on story 1's 107 scenes from the real prompts at list prices, no calls made: reading them, 8
+  calls, about US$0.69 (US$0.35 through the batch service); the re-staging, at most 32 scenes in 7 calls, about US$2.05
+  (US$1.03); so US$0.35 to 1.37 a render with the batch service, at most US$2.74 without it. Output is priced at its
+  ceiling, so a render should spend less. Nothing else changes, and with the setting off nothing changes at all.

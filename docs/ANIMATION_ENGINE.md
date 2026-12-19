@@ -270,6 +270,13 @@ Env: `ANIMATION_QA_MODEL` (optional cheaper vision model), `ANIMATION_LOOK_THRES
 Since 2026-12-19 (SW-129, KI-632) the re-staging round above runs only with `ANIMATION_LOOK_RESTAGE=on`; by
 default the look review scores and reports, and only drawings it finds drawn wrong are drawn again.
 
+Since 2026-12-19 (SW-133, KI-874), with `ANIMATION_DIRECTOR_REVIEW=on`, a director reads the first staging before
+anything is drawn (`stage/direct-review.ts`): each scene's plan written out in words, with its words and brief, 15
+scenes a call, scored 1 to 10 for staging alone. The scenes under 7, the lowest first and at most 30% of the staged
+scenes, are staged again once with its notes, 5 a call. Its reads are checks (held short of the fix reserve,
+SW-132); its re-staging is a fix. Both are batched where the render batches, checkpointed, and listed in the
+render's report (`director`). Off by default.
+
 ## Revision 3 (2026-12-05): fixes from the first quality-system render
 
 The Tulip opening's render (33 new pictures, 19 rejected and dropped, the re-staging cut off) showed bare grey

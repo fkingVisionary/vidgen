@@ -55,6 +55,9 @@ const ROOF_PLANNED = 'a flat grey depot roof with a glass pyramid in the middle'
  * review (flags the bulb once) and the look judge (the first shot under the
  * bar on the first look, fine after it is re-staged).
  */
+/** The director's note on the scene it sends back (DIRECT-REVIEW). */
+const DIRECTOR_NOTE = "on the bulb's word the trader changes to the pointing pose and the camera punches in on the bulb";
+
 class FakeRenderAI extends FakeStoryboardAI {
   choreographies: string[] = [];
   animationCalls: Record<string, number> = {};
@@ -83,6 +86,9 @@ class FakeRenderAI extends FakeStoryboardAI {
   rechecks: string[] = [];
   /** KI-870: the re-staging call answers with no scene (as if its run went unanswered): the shot keeps the staging it had. */
   restageBlank = false;
+  /** DIRECT-REVIEW (SW-133): the director's user messages, and whether its call is refused. */
+  directReads: string[] = [];
+  directRefused = false;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -134,6 +140,13 @@ class FakeRenderAI extends FakeStoryboardAI {
       this.lookCalls++;
       const ids = [...user.matchAll(/^- (SH\d+)/gm)].map((m) => m[1]!);
       return answer({ scenes: ids.map((id, i) => (this.lookCalls === 1 && i === 0 ? { id, styleMatch: 8, legibility: 3, composition: 4, onBrief: 7, physics: 8, issues: ['the trader is too small and stands off the floor'] } : { id, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
+    }
+    // DIRECT-REVIEW (SW-133): the director scores the first scene it reads 4 with a note, the rest 8.
+    if (req.task === 'animation.direct-review') {
+      this.directReads.push(user);
+      if (this.directRefused) throw new ProviderError('fake-ai', 'animation.direct-review: the request was refused', false);
+      const keys = [...user.matchAll(/^## (SH\d+) \(/gm)].map((m) => m[1]!);
+      return answer({ scenes: keys.map((shotKey, i) => (i === 0 ? { shotKey, score: 4, issues: [DIRECTOR_NOTE] } : { shotKey, score: 8, issues: [] })) });
     }
     this.choreographies.push(user);
     if (this.restageBlank && user.includes('RE-STAGING')) return answer({ scenes: [], newCast: { characters: [], poses: [], props: [], sets: [] } } satisfies ChoreographyOutput);
@@ -427,6 +440,79 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(s.ai.animationCalls['animation.look-judge']).toBe(1);
     expect(report.probe).toMatchObject({ check: { ok: true } });
   });
+  it("Say What? (DIRECT-REVIEW, SW-133): the director reads the first staging before anything is drawn, and the scene it scores under 7 is staged again once with its notes; through the batch service where there is one; a read it cannot have leaves the first staging", { timeout: 900_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.reviewFlags = false;
+    // The look judge passes every scene at its first look (the look's re-staging is the first tests').
+    s.ai.lookCalls = 1;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const runner = s.makeRunner({ directReview: true });
+    const render = async () => {
+      const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+      await runner.drain();
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+      expect(done.error).toBeNull();
+      expect(done.status).toBe('SUCCEEDED');
+      const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+      expect(report.missingCast).toEqual([]);
+      expect(report.scenes.list.map((x) => [x.id === 'title' ? 'title' : 'shot', x.template, x.source])).toEqual([
+        ['title', 'motion', 'title'],
+        ['shot', 'stage', 'choreography'],
+        ['shot', 'stage', 'fallback'],
+      ]);
+      const calls = await db.providerCall.findMany({ where: { jobId: job.id }, orderBy: { startedAt: 'asc' } });
+      const of = (task: string) => calls.filter((c) => (c.request as { task?: string }).task === task);
+      const notes = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+      return { report, reads: of('animation.direct-review'), staging: of('animation.choreograph'), notes };
+    };
+
+    // 1. The director reads the one staged scene, by the plan's names and the words said; it scores it 4 with a note,
+    // and the choreographer stages it again with that note. The render is made with the new staging.
+    const r1 = await render();
+    expect(s.ai.animationCalls['animation.direct-review']).toBe(1);
+    const read = s.ai.directReads[0]!;
+    const key = /^## (SH\d+) \(\d+\.\d s\)/m.exec(read)![1]!;
+    expect(read).toMatch(/^Words: "\S/m);
+    expect(read).toMatch(/^- A bulb trader \(trader\) at x 0\.35, 0\.60 of the picture tall, facing right; enters from the left on '/m);
+    expect(s.ai.animationSystems['animation.direct-review']![0]!.cached).toBe(true);
+    expect(s.ai.choreographies).toHaveLength(2);
+    expect(s.ai.choreographies[1]).toContain(`RE-STAGING: these shots were rendered and judged below the bar. Stage them again and FIX:\n- ${key}: ${DIRECTOR_NOTE}`);
+    expect(r1.report.director).toEqual({ bar: 7, scores: [{ shotKey: key, score: 4, issues: [DIRECTOR_NOTE] }], sentBack: [key], restaged: [key], notes: [] });
+    expect(r1.reads.map((c) => [c.operation, c.status, (c.request as { promptVersion?: string }).promptVersion, (c.request as { shots?: string[] }).shots])).toEqual([['generateObject', 'SUCCEEDED', 'direct-review-1', [key]]]);
+    expect(r1.staging.map((c) => [(c.request as { section: string }).section === 'redirect', (c.request as { restage: boolean }).restage])).toEqual([
+      [false, false],
+      [true, true],
+    ]);
+    expect(r1.notes).toContain("Director's review: 1 of 1 scene(s) read, 1 under 7 of 10; 1 sent back to the choreographer with its notes");
+    expect(r1.notes).toContain("Director's fixes: 1 of 1 scene(s) staged again with the director's notes");
+
+    // 2. With a batch service the read and the re-staging go through it at its price, as the first staging does.
+    const sim = withSimulatedBatch(s.ai, {});
+    const r2 = await render();
+    expect(sim.batch.submitted).toBe(3); // the first staging, the director's read, the re-staging
+    expect(r2.reads.map((c) => [c.operation, c.status])).toEqual([[BATCH_OPERATION, 'SUCCEEDED']]);
+    expect(r2.reads[0]!.costNote).toMatch(/at the batch price, 0\.5 × the list price/);
+    expect(r2.staging.map((c) => [c.operation, (c.request as { restage: boolean }).restage])).toEqual([
+      [BATCH_OPERATION, false],
+      [BATCH_OPERATION, true],
+    ]);
+    expect(r2.report.director).toMatchObject({ sentBack: [key], restaged: [key] });
+
+    // 3. A read the AI refuses (in the batch, then asked directly) is said, and the render goes on with the first
+    // staging: nothing is sent back.
+    s.ai.directRefused = true;
+    const before = s.ai.choreographies.length;
+    const r3 = await render();
+    expect(s.ai.choreographies).toHaveLength(before + 1);
+    expect(r3.reads.map((c) => [c.operation, c.status])).toEqual([
+      [BATCH_OPERATION, 'FAILED'],
+      ['generateObject', 'FAILED'],
+    ]);
+    expect(r3.report.director).toEqual({ bar: 7, scores: [], sentBack: [], restaged: [], notes: [`${key}: not read by the director ([fake-ai] animation.direct-review: the request was refused)`] });
+    expect(r3.notes).toContain("Director's review: 0 of 1 scene(s) read, 0 under 7 of 10");
+  });
+
   it('History & Economics: a set that fails its QA does not fail the render or get painted again; its scene stands in a nearby set, as it always did', { timeout: 300_000 }, async () => {
     const priced = pricedImages(0.001);
     const s = setup(priced.image);
@@ -721,6 +807,9 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     // 1. Before any scene shows her, the re-check is asked whether her drawing shows a woman; it does not: she is drawn
     // again in this render, from the plan's words and told why, and the library keeps those words.
     const r1 = await render();
+    // The director's review is off unless ANIMATION_DIRECTOR_REVIEW is on (DIRECT-REVIEW): never asked, never reported.
+    expect(s.ai.animationCalls['animation.direct-review']).toBeUndefined();
+    expect(r1.director).toBeUndefined();
     expect(asked(0)).toHaveLength(1);
     expect(r1.castRecheck?.sex).toEqual({ asked: 1, wrong: ['bulb-trader'] });
     expect(r1.castRecheck?.failed.map((f) => f.key)).toEqual(['bulb-trader']);

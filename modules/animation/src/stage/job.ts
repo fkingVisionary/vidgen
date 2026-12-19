@@ -107,7 +107,8 @@ import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
-import { ChoreographyOutput } from './schemas.ts';
+import { ChoreographyOutput, type SceneOutput } from './schemas.ts';
+import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
@@ -175,6 +176,12 @@ export interface AnimationRenderConfig {
    */
   lookRestage?: boolean;
   /**
+   * ANIMATION_DIRECTOR_REVIEW (DIRECT-REVIEW, SW-133, KI-874): where the channel has staging rules, a director reads the
+   * first staging of every scene (text only, before anything is drawn) and the scenes it scores under the bar are staged
+   * again once with its notes. Off (the default): the first staging is the render's, as before.
+   */
+  directReview?: boolean;
+  /**
    * SFX_REUSE_ACROSS_VIDEOS (SW-030, KNOWN_ISSUES KI-322): a sound effect one render generated is found by every later
    * video (the shared library). Off (the default): it is kept for, and found by, the render that made it only.
    */
@@ -191,7 +198,8 @@ export interface AnimationRenderConfig {
 /** The render's row while its job waits for the next worker after a restart (a deploy): it carries on where it stopped. */
 export const INTERRUPTED_NOTE = 'Interrupted by a restart: it carries on where it stopped';
 
-export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD, lookRestage: false };
+
+export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD, lookRestage: false, directReview: false };
 
 export function createAnimationRenderStage(config: Partial<Omit<AnimationRenderConfig, 'narrationAudio'>> & Pick<AnimationRenderConfig, 'narrationAudio'>): StageHandler {
   const cfg: AnimationRenderConfig = { ...DEFAULT_ANIMATION_RENDER_CONFIG, ...config };
@@ -430,7 +438,11 @@ class RenderRun {
     // Where the channel has staging rules and its look burns captions, the choreographer is told where they are and the
     // captions rule is checked before the render (KI-739): its saved progress is its own. Every other render's is as it was.
     const captioned = !!staging && !!captionsBandOf(inputs.guide.content);
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}`);
+    // DIRECT-REVIEW (SW-133): where it is on and the channel has staging rules, the director reads the first staging
+    // before anything is drawn; its reads and the scenes it sends back are saved after the first staging. Such a
+    // render's saved progress is its own; every other render's version is what it was.
+    const reviewed = !!cfg.directReview && !!staging;
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', 'restage', 'restage.2', 'restage.3', 'restage.4', 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -469,7 +481,9 @@ class RenderRun {
       // section below then takes its answer as its call, and one the batch did not answer is asked as before.
       const batched = await this.stageInBatch(calls, inputs, title, briefPlan);
       for (const call of calls) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
-      return briefAfter ? out.map((o) => outOfAfterSets(o, briefAfter.after)) : out;
+      // DIRECT-REVIEW (SW-133): the director reads the first staging; the scenes it sends back are staged again once.
+      const final = reviewed ? await this.directReview(out, inputs, title, briefPlan, staged.length) : out;
+      return briefAfter ? final.map((o) => outOfAfterSets(o, briefAfter.after)) : final;
     });
     // Such a set is the story's own vehicle's place only where a shot then stages the vehicle in it: one no shot does
     // goes back to how the art director had it, with nothing painted for it (setsStaged). This is the plan the render
@@ -1085,6 +1099,7 @@ class RenderRun {
         ...(cast.recheck ? { castRecheck: { ...cast.recheck, costUsd: Math.round(cast.recheck.costUsd * 1e6) / 1e6 } } : {}),
         castReview,
         look,
+        ...(this.director ? { director: this.director } : {}),
         guide: { id: inputs.guide.guideId, version: inputs.guide.version },
         // A member segment says where its narration starts (the Director's segment row and the episode's captions read it).
         ...(renderVariantOf(ctx.project.kind) === 'EPISODE_MEMBER' ? { variant: 'EPISODE_MEMBER' as const, narrationOffsetMs: assembled.offsetMs } : {}),
@@ -1159,6 +1174,8 @@ class RenderRun {
    * precheck's re-staging and the look's each see the people added before them, by key, and never count one twice.
    */
   private extraLimit = EXTRA_PEOPLE_MIN;
+  /** The director's review of the first staging (DIRECT-REVIEW), for the report; null where it did not run. */
+  private director: NonNullable<AnimationRenderReport['director']> | null = null;
   private extras: CastPlanCharacter[] = [];
   /** Background path → where objects can rest in it (null: unknown, props rest on the floor). */
   private readonly surfaces = new Map<string, SetSurfaces | null>();
@@ -1983,6 +2000,128 @@ class RenderRun {
     const plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
     if (saved.note) plan.notes.unshift(saved.note);
     return plan;
+  }
+
+  // ── The director's review (DIRECT-REVIEW, SW-133, KI-874) ───────────────────────────────────────────────────
+
+  /**
+   * The director reads the first staging of the story's scenes in runs of neighbours (text only: nothing is drawn yet)
+   * and scores each; the scenes under the bar, the lowest first and at most a share of the staged ones, are staged again
+   * once with its notes. Returns the answers with the scenes the re-staging answered in place of their first staging; a
+   * scene it did not answer keeps the one it had. The reads are a judge's spend (they stop short of what is kept for the
+   * fixes, FIX-WITHIN); the re-staging is a fix's. Through the batch service at its price where there is one.
+   */
+  private async directReview(answers: (ChoreographyOutput | null)[], inputs: RenderInputs, title: string, plan: CastPlan, staged: number): Promise<(ChoreographyOutput | null)[]> {
+    const { ctx, cfg } = this;
+    const info = ctx.providers.ai.info;
+    if (info.mock) return answers;
+    // Each scene as the plan will take it: the first answer that stages the shot.
+    const shotKeys = new Set(inputs.shots.map((s) => s.key));
+    const scenes = new Map<string, SceneOutput>();
+    for (const o of answers) for (const sc of o?.scenes ?? []) if (shotKeys.has(sc.shotKey) && !scenes.has(sc.shotKey)) scenes.set(sc.shotKey, sc);
+    const items: DirectReviewShot[] = inputs.shots.filter((s) => scenes.has(s.key)).map((shot) => ({ shot, brief: briefOf(shot), scene: scenes.get(shot.key)! }));
+    if (!items.length) return answers;
+    const names = namesOf(plan, answers);
+    const system = directReviewSystemPrompt();
+    const reads = reviewRuns(items).map((run, i) => {
+      const content = directReviewPrompt({ title, shots: run, words: inputs.words, names, total: items.length });
+      const request: ObjectGenerationRequest<DirectReviewOutput> = {
+        task: DIRECT_REVIEW_TASK,
+        schema: DirectReviewOutput,
+        schemaName: 'DirectorReview',
+        system,
+        // The same system prompt for every read of a render, sent one after another: the provider caches it.
+        cacheSystemPrompt: true,
+        messages: [{ role: 'user', content }],
+        effort: 'low',
+        maxTokens: DIRECT_REVIEW_MAX_TOKENS,
+        ...(cfg.model ? { model: cfg.model } : {}),
+        signal: ctx.signal,
+      };
+      return {
+        step: reviewStep(i),
+        keys: run.map((r) => r.shot.key),
+        request,
+        estimate: aiCallUsd(info.name, info.rates, system.length + content.length, directReviewOutputTokens(run.length), cfg.model ?? cfg.priceModel),
+        ledger: { task: DIRECT_REVIEW_TASK, shots: run.map((r) => r.shot.key), promptVersion: DIRECT_REVIEW_PROMPT_VERSION },
+      };
+    });
+    const summarize = (x: ObjectGenerationResult<DirectReviewOutput>) => ({ scenes: x.object.scenes.length, under: x.object.scenes.filter((y) => y.score < DIRECT_REVIEW_BAR).map((y) => y.shotKey) });
+    // SW-044: the reads not saved yet go to the batch service first, when all of them fit at its price.
+    let batched = new Map<string, ObjectGenerationResult<DirectReviewOutput>>();
+    const service = ctx.providers.ai.batch;
+    if (service) {
+      const pending = new Set(this.steps.toCompute(reads.map((r) => ({ step: r.step, schema: DirectReviewSaved }))));
+      const todo = reads.filter((r) => pending.has(r.step));
+      const total = todo.reduce<number | null>((sum, r) => (sum === null || r.estimate === null ? null : sum + r.estimate), 0);
+      const usd = total === null ? null : roundUsd(total * service.priceFactor);
+      if (todo.length && (await this.fits(usd, 'judge'))) batched = await askInBatch(ctx, todo.map((r) => ({ key: r.step, request: r.request, ledger: r.ledger, summarize })));
+    }
+    const scores: DirectScore[] = [];
+    const notes: string[] = [];
+    for (const r of reads) {
+      const saved = await this.steps.step(r.step, DirectReviewSaved, async () => {
+        const answer = batched.get(r.step);
+        if (answer) return { scores: answer.object.scenes, note: null };
+        if (!(await this.fits(r.estimate, 'judge'))) return { scores: [], note: `${r.keys.join(', ')}: not read by the director (${r.estimate === null ? 'the call has no price' : `the call, ≈ $${r.estimate.toFixed(3)}, would pass the render's ceiling less what it keeps for its fixes`})` };
+        await ctx.progress(`Director's review: reading ${r.keys.length} scene(s) (a model call)`, { step: r.step });
+        try {
+          const x = await ctx.callProvider('ai', 'generateObject', () => ctx.providers.ai.generateObject(r.request), { request: r.ledger, summarize });
+          return { scores: x.object.scenes, note: null };
+        } catch (err) {
+          if (!(err instanceof ProviderError)) throw err;
+          return { scores: [], note: `${r.keys.join(', ')}: not read by the director (${err.message.slice(0, 300)})` };
+        }
+      });
+      // Each scene of the run once, by its key; a key it was not asked about is not taken.
+      const asked = new Set(r.keys);
+      for (const sc of saved.scores) if (asked.delete(sc.shotKey)) scores.push(sc);
+      if (saved.note) notes.push(saved.note);
+    }
+    const sent = toRedirect(scores, inputs.shots.map((s) => s.key), staged);
+    const under = scores.filter((s) => s.score < DIRECT_REVIEW_BAR).length;
+    const report = (restaged: readonly string[]) => {
+      this.director = { bar: DIRECT_REVIEW_BAR, scores: scores.map((s) => ({ shotKey: s.shotKey, score: s.score, issues: [...s.issues] })), sentBack: sent.map((s) => s.shotKey), restaged: [...restaged], notes };
+    };
+    for (const note of notes) await ctx.progress(note, { step: 'direct.review' });
+    await ctx.progress(
+      `Director's review: ${scores.length} of ${items.length} scene(s) read, ${under} under ${DIRECT_REVIEW_BAR} of 10${sent.length ? `; ${sent.length} sent back to the choreographer with its notes${sent.length < under ? ` (the lowest ${sent.length}: at most that share of the staged scenes)` : ''}` : ''}`,
+      { step: 'direct.review', read: scores.length, under, sentBack: sent.map((s) => s.shotKey) },
+    );
+    report([]);
+    if (!sent.length) return answers;
+    // The scenes sent back, in runs of the choreographer's size, each with the director's notes as its fixes.
+    const fixes = new Map(sent.map((s) => [s.shotKey, s.issues] as const));
+    const shots = inputs.shots.filter((s) => fixes.has(s.key));
+    const runs: { section: string; shots: typeof shots; fixes: typeof fixes; step: string }[] = [];
+    for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
+      const step = redirectStep(i / CHOREOGRAPHY_SHOTS_PER_CALL);
+      runs.push({ section: step, shots: shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL), fixes, step });
+    }
+    // A scene the re-staging does not answer keeps the staging it had, with its pops and its sound (as KI-870).
+    const priorAnswered = new Map(this.answered);
+    const priorSounds = new Map(this.sounds);
+    const batchedRuns = await this.stageInBatch(runs, inputs, title, plan);
+    const redirected: ChoreographyOutput[] = [];
+    for (const run of runs) {
+      const output = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batchedRuns);
+      if (output) redirected.push(output);
+    }
+    const merged = withRedirected(answers, redirected, new Set(fixes.keys()));
+    const replaced = new Set(merged.replaced);
+    for (const key of new Set([...shots.map((s) => s.key), ...redirected.flatMap((o) => o.scenes.map((sc) => sc.shotKey))])) {
+      if (replaced.has(key)) continue;
+      const a = priorAnswered.get(key);
+      if (a) this.answered.set(key, a);
+      else this.answered.delete(key);
+      const snd = priorSounds.get(key);
+      if (snd) this.sounds.set(key, snd);
+      else this.sounds.delete(key);
+    }
+    const restaged = shots.map((s) => s.key).filter((k) => replaced.has(k));
+    report(restaged);
+    await ctx.progress(`Director's fixes: ${restaged.length} of ${sent.length} scene(s) staged again with the director's notes${restaged.length < sent.length ? `; the other ${sent.length - restaged.length} keep their first staging (the re-staging gave none for them)` : ''}`, { step: 'redirect', restaged });
+    return merged.answers;
   }
 
   /**

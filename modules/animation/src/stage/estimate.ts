@@ -8,9 +8,10 @@ import { SECOND_MEMBERS_MAX, SECOND_MEMBER_POSES, addsPeople, choreographed, ext
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { FLAIR_KINDS, FLAIR_LENGTH, flairOf } from '../sfx/flair.ts';
-import { callGroups, type RenderInputs } from './inputs.ts';
+import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, type RenderInputs } from './inputs.ts';
 import { cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { kindDrawingsAtMost } from './kinds.ts';
+import { directReviewCalls } from './direct-review.ts';
 import { afterSetsHeard } from './state.ts';
 import type { CastNeed } from './types.ts';
 
@@ -185,9 +186,10 @@ export const SET_REFERENCES = 1;
  * ceiling's headroom), the contact-sheet review, the look judge's batches
  * (two rounds at most) and one re-staging choreography call. With the AI's
  * batch service (SW-044) the choreographer's calls, first staging and
- * re-staging, are priced at the batch price: they are sent as batches.
+ * re-staging, are priced at the batch price: they are sent as batches. With the director's review on (DIRECT-REVIEW,
+ * SW-133) its reads and the most re-staging it may ask for are counted too, at the batch price where there is one.
  */
-export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string } = {}): RenderEstimate {
+export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string; directReview?: boolean } = {}): RenderEstimate {
   const staged = inputs.shots.filter(choreographed);
   const sound = sfxOf(inputs.guide.content.profile) !== null;
   const calls = callGroups(staged);
@@ -221,6 +223,13 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
   const look = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(1 + 2 * LOOK_BATCH_SCENES, 4000));
   add(look === null ? null : look * lookBatches * 2);
   add(dearestChoreography);
+  // The director's reads, and its re-staging priced as the dearest first-staging call (a call of as many scenes).
+  const director = opts.directReview && !mock ? directReviewCalls(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : { reads: [], sentBackCalls: 0 };
+  for (const r of director.reads) {
+    const listed = aiCallUsd(providers.ai.info.name, providers.ai.info.rates, r.chars, r.outputTokens, opts.model);
+    add(listed === null ? null : roundUsd(listed * batchFactor));
+  }
+  add(dearestChoreography * director.sentBackCalls);
   const sets = needs.filter((n) => n.kind === 'set').length;
   const sprites = needs.length - sets;
   // Priced at the channel's image model when its profile names one (else the provider's default). A model without a
@@ -238,7 +247,7 @@ export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, provide
     stageShots: staged.length,
     mappedShots: inputs.shots.length - staged.length,
     sections: calls.length,
-    aiCalls: calls.length + 1 + needs.length + 1 + 2 * Math.ceil(inputs.shots.length / LOOK_BATCH_SCENES) + (calls.length ? 1 : 0),
+    aiCalls: calls.length + 1 + needs.length + 1 + 2 * Math.ceil(inputs.shots.length / LOOK_BATCH_SCENES) + (calls.length ? 1 : 0) + director.reads.length + director.sentBackCalls,
     aiUsd: aiUsd === null ? null : roundUsd(aiUsd),
     newImages: needs.length,
     newSets: sets,
