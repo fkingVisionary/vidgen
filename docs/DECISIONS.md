@@ -5449,7 +5449,7 @@ Date: 2026-12-19. Status: LIVE at `8d87dd4` (deployed 04:23 UTC; LIPS-1; KI-871)
 
 ## SW-131: A thing in the air is drawn large enough to read, lower in front of the buildings where the sky is a strip
 
-Date: 2026-12-19. Status: fixed in code, not yet deployed (FLIGHT-SIZE; KI-872). Reversible: set `FLIGHT.seen` back
+Date: 2026-12-19. Status: LIVE at `ded28d2` (deployed 07:37 UTC; FLIGHT-SIZE; KI-872). Reversible: set `FLIGHT.seen` back
 to 0.06 in `modules/animation/src/stage/flight.ts`.
 
 -  **What was asked.** The owner on story 1's fifth render: "There was a scene with a very small helicopter".
