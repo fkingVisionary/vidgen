@@ -829,6 +829,76 @@ describe('narrate: the Say What? fixture with the narrator on', () => {
     expect(kept).toBeGreaterThan(0);
   });
 
+  it('a shot offered as played with him on all the same (KI-884): where he stays on, played so, the cut into it and the one into the next it names dipping through black', () => {
+    const run = (b: ReturnType<typeof build>, asides: ReadonlyMap<string, CornerAside>, narrator = NARRATOR) =>
+      narrate({ final: b.final, stills: b.stills, reports: b.reports, corners: b.corners!, asides, assemble, shots: f.shots, narrator, files: presenterMascotFilesIn('mascot'), envelope: null, maxHold, motion: 'cartoon' });
+    const plain = run(build(), new Map());
+    // He may be away for no time at all: no shot is stepped aside for (a required step-aside still is).
+    const never = { ...NARRATOR, maxAwayMs: 1 };
+    const replaces = "1 person(s) still pop up from nothing where they stand: no way on clear of the narrator's corner (KI-827)";
+    const other = 'OTHER';
+    // Told apart from the shot as built by its first person a little further right.
+    const moved = (p: RenderStageParams, by: number): RenderStageParams => ({ ...p, actors: p.actors.map((a, k) => (k ? a : { ...a, x: a.x + by })) });
+    const offered = (b: ReturnType<typeof build>, id: string, next?: string): CornerAside => {
+      const p = b.final.find((s) => s.id === id)!.params as RenderStageParams;
+      b.reports.find((r) => r.id === id)!.notes.push(replaces, other);
+      return {
+        params: moved(p, 0.01),
+        notes: ['NOTE'],
+        replaces: [replaces, other],
+        why: 'WHY',
+        stay: { params: moved(p, 0.002), notes: ['STAY', 'STAY 2'], replaces: [replaces], dips: true, ...(next ? { dipsNext: next } : {}) },
+      };
+    };
+    const dipNote = (id: string) => `the cut into it dips through black, a move in time: someone in ${id} with no other way off clear of the narrator's corner stays to its end, he on there (KI-884)`;
+    const stage = plain.final.filter((s) => s.template === 'stage' && (s.params as RenderStageParams).actors.length).map((s) => s.id);
+    let stayed = 0;
+    let taken = 0;
+    for (const [id, narrator] of [...stage.map((x) => [x, NARRATOR] as const), ...stage.map((x) => [x, never] as const)]) {
+      const b = build();
+      const i = b.final.findIndex((x) => x.id === id);
+      const next = b.final[i + 1]?.template === 'stage' && !b.final[i + 1]!.transitionIn ? b.final[i + 1]!.id : undefined;
+      const aside = offered(b, id, next);
+      const at = b.reports.find((r) => r.id === id)!.notes.indexOf(replaces);
+      const n = run(b, new Map([[id, aside]]), narrator);
+      const k = n.assembled.spec.scenes.findIndex((x) => x.id === id);
+      const row = (x: string) => b.reports.find((r) => r.id === x)!.notes;
+      const scene = (x: string) => n.final.find((y) => y.id === x)!;
+      if (n.plan.states[k] === null) {
+        // He stays on: the play for then, the cut into it dipping, its notes in place of the ones it replaces, where
+        // the first of them stood; the others kept.
+        stayed++;
+        expect(scene(id).params).toEqual(aside.stay!.params);
+        expect(scene(id).transitionIn).toBe('dip');
+        expect(n.assembled.spec.scenes[k]!.transitionIn).toBe('dip');
+        // The title card cuts out whatever follows it (the first shot then fades in from black).
+        if (n.assembled.spec.scenes[k - 1]!.id !== 'title') expect(n.assembled.spec.scenes[k - 1]!.transitionOut).toBe('dip');
+        expect(row(id).slice(at, at + 2)).toEqual(['STAY', 'STAY 2']);
+        expect(row(id)).not.toContain(replaces);
+        expect(row(id)).toContain(other);
+        expect(row(id)).not.toContain('NOTE');
+        if (next) {
+          expect(scene(next).transitionIn).toBe('dip');
+          expect(n.assembled.spec.scenes[k]!.transitionOut).toBe('dip');
+          expect(row(next)).toContain(dipNote(id));
+        }
+        continue;
+      }
+      // He steps aside for it: the step aside's play, no dip of its own, nothing said of one.
+      taken++;
+      expect(scene(id).params).toEqual(aside.params);
+      expect(scene(id).transitionIn).toBe(plain.final.find((x) => x.id === id)!.transitionIn);
+      expect(row(id)).toContain('NOTE');
+      expect(row(id)).not.toContain('STAY');
+      if (next) {
+        expect(scene(next).transitionIn).toBeUndefined();
+        expect(row(next)).not.toContain(dipNote(id));
+      }
+    }
+    expect(stayed).toBeGreaterThan(0);
+    expect(taken).toBeGreaterThan(0);
+  });
+
   it("bigger and a bit off the screen (Say What?'s v6 narrator, SW-031): the spec carries his scale and bleed, and the story keeps clear of his larger corner", () => {
     const own = sayWhat.profile.visual.narrator!;
     expect(own).toMatchObject({ height: 0.42, scale: 1.4, bleed: { left: 0.1, below: 0.18 } });

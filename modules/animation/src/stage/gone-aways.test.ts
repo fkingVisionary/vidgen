@@ -283,18 +283,30 @@ describe('in the scene builder (KI-828)', () => {
     }
   });
 
-  it('one with no way off stays to the end where no cut after would flag them; still shrinks away where one would, and the check counts it', () => {
+  it('one with no way off stays to the end where no cut after would flag them; where one would, that cut dips through black (KI-884)', () => {
     const boxed = () => [actor('a1', 'officer', 0.3), goes('a2', 'mechanic', 0.6, 1500), actor('a3', 'crew-1', 0.85)];
     // The story goes elsewhere next.
     const kept = build([planned('SH001', 0, scene(boxed())), planned('SH002', MS, scene([actor('b1', 'officer', 0.5)], camera(), BASE))]);
     expect((kept.final[0]!.params as RenderStageParams).actors.find((x) => x.id === 'a2')!.exit).toBeUndefined();
     expect(kept.reports[0]!.notes).toEqual(expect.arrayContaining(['1 person(s) stay to the end of the shot rather than shrink away to nothing where they stand (KI-828)']));
     expect(continuityFlags(checked(kept))).toEqual([]);
-    // The next shot of the hangar shows where they stood, without them: there to the end they would vanish at its cut.
+    // The next shot of the hangar shows where they stood, without them: there to the end they would vanish at its cut,
+    // so that cut dips through black, a move in time (KI-884), the check holding no one to the shot before across it.
     const gone = build([planned('SH001', 0, scene(boxed())), planned('SH002', MS, scene([actor('b1', 'officer', 0.3), actor('b3', 'crew-1', 0.85)]))]);
-    expect((gone.final[0]!.params as RenderStageParams).actors.find((x) => x.id === 'a2')!.exit).toEqual({ atMs: 1500, to: 'none' });
-    expect(gone.reports[0]!.notes).toEqual(expect.arrayContaining(['1 person(s) still shrink away to nothing where they stand: no way off clear of the people here (KI-828)']));
-    expect(continuityFlags(checked(gone)).map((f) => f.detail)).toEqual(['GONE SH001 mechanic (base): shrinks away to nothing 1500 ms into the shot']);
+    expect((gone.final[0]!.params as RenderStageParams).actors.find((x) => x.id === 'a2')!.exit).toBeUndefined();
+    expect(gone.final.map((x) => x.transitionIn)).toEqual([undefined, 'dip']);
+    expect(gone.reports[0]!.notes).toEqual(expect.arrayContaining(["1 person(s) with no other way off stay to the end of the shot, the cut to the place's next shot dipping through black, a move in time, rather than shrink away to nothing where they stand (KI-884)"]));
+    expect(gone.reports[1]!.notes).toEqual(expect.arrayContaining(['the cut into it dips through black, a move in time: someone in SH001 with no other way off stays to its end (KI-884)']));
+    expect(continuityFlags(checked(gone))).toEqual([]);
+    // Over a straight cut they would vanish at it: what the dip is for.
+    expect(continuityFlags(checked(gone).map((x) => ({ ...x, transitionIn: undefined }))).map((f) => f.kind)).toEqual(['VANISH']);
+    // noPopAways offered no dip: they shrink away as before, the row saying why.
+    const p = gone.final[0]!.params as RenderStageParams;
+    const a2 = p.actors.findIndex((x) => x.id === 'a2');
+    const shrinking = { ...p, actors: p.actors.map((x, k) => (k === a2 ? { ...x, exit: { atMs: 1500, to: 'none' as const } } : x)) };
+    const away = [{ index: a2, late: false, flaggedAtCut: true }];
+    expect(noPopAways(shrinking, MS, away, { motion: 'calm', aspect: () => 0.5 })).toMatchObject({ params: shrinking, notes: ['1 person(s) still shrink away to nothing where they stand: no way off clear of the people here (KI-828)'] });
+    expect(noPopAways(shrinking, MS, away, { motion: 'calm', aspect: () => 0.5, dipOut: true })).toMatchObject({ dips: true });
   });
 
   it("one with no way off clear of the narrator's corner: the shot offered has them walk off by it, he stepping aside; nothing else of it changed", () => {

@@ -1441,9 +1441,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // Of the shots with a corner kept clear where someone still pops up for want of a way on clear of it, or one as good
   // in all else, the notes saying who pops up there (KI-827's step aside, below).
   const poppedIn = new Map<number, string[]>();
-  {
+  const comeOn = (i: number, pops: Parameters<typeof noPopIns>[2]): void => {
     const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
-    for (const [i, pops] of popsIn(final, headAt)) {
+    {
       const x = final[i]!;
       const p = x.params as RenderStageParams;
       const sceneMs = x.endMs - x.startMs;
@@ -1460,12 +1460,15 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         ...pastOf(x.id, p),
         ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: box, ...look }),
         stand: standFor(i),
+        // Someone new to the place with no other way on is there from the first frame, the cut dipping (KI-884).
+        ...(x.transitionIn !== 'dip' ? { dipIn: true } : {}),
+        ...(box ? { aside: true } : {}),
       });
       reports.find((r) => r.id === x.id)?.notes.push(...on.notes);
       const popped = on.notes.filter((y) => y.includes(' still pop up from nothing where they stand: '));
-      if (box && popped.some((y) => y.includes("the narrator's corner") || y.includes('as good in all else'))) poppedIn.set(i, popped);
-      if (on.params === p) continue;
-      final[i] = { ...x, params: on.params };
+      if (box && popped.some((y) => y.includes("the narrator's corner") || y.includes('as good in all else'))) poppedIn.set(i, [...(poppedIn.get(i) ?? []), ...popped]);
+      if (on.params === p) return;
+      final[i] = { ...x, params: on.params, ...(on.dips ? { transitionIn: 'dip' as const } : {}) };
       const still = stills.find((s) => s.id === x.id);
       if (still) {
         still.longestStillMs = longestStillMs(on.params, sceneMs, motion);
@@ -1474,7 +1477,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       const c = corners?.get(x.id);
       if (c) corners!.set(x.id, { ...c, params: on.params });
     }
-  }
+  };
+  for (const [i, pops] of popsIn(final, headAt)) comeOn(i, pops);
   // No one shrinks away to nothing (KI-828), once every shot is final and the pop-ins above are done: whoever the
   // continuity check finds going off where they stand before their shot ends (its GONE: a walk off the builder took for
   // passing someone or the narrator's corner) walks off by a side, or stays to the shot's end, where that holds as
@@ -1483,6 +1487,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // Of the shots with a corner kept clear where someone still shrinks away for want of a way off clear of it, or one as
   // good in all else, the notes saying who shrinks away there (the step aside, below).
   const wentAway = new Map<number, string[]>();
+  // The shots the cut into now dips (below), each a move in time.
+  const dippedInto = new Set<number>();
   {
     const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
     for (const [i, aways] of popsAway(final, headAt, a.seated)) {
@@ -1491,6 +1497,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       const sceneMs = x.endMs - x.startMs;
       const box = keptBoxes[i] ?? null;
       const walks = (q: StageActor) => new Set(box ? walkCornerFrames(p, q, sceneMs, box, RENDER_LIMITS.fps, motion, a.spriteAspect) : []);
+      // The place's next shot, whose cut flags someone there to the end: it may dip (KI-884).
+      const next = aways.find((w) => w.next !== undefined)?.next;
+      const dipOut = next !== undefined && final[next]!.transitionIn !== 'dip';
       const off = noPopAways(p, sceneMs, aways, {
         motion,
         ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
@@ -1502,12 +1511,19 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         ...pastOf(x.id, p),
         ok: (q) => !!asGood(p, q, sceneMs, 0, sceneMs, { corner: box, ...look }),
         stand: standFor(i),
+        ...(dipOut ? { dipOut: true } : {}),
+        ...(box ? { aside: true } : {}),
       });
       reports.find((r) => r.id === x.id)?.notes.push(...off.notes);
       const gone = off.notes.filter((y) => y.includes(' still shrink away to nothing where they stand: '));
       if (box && gone.some((y) => y.includes("the narrator's corner") || y.includes('as good in all else'))) wentAway.set(i, gone);
       if (off.params === p) continue;
       final[i] = { ...x, params: off.params };
+      if (off.dips && next !== undefined) {
+        final[next] = { ...final[next]!, transitionIn: 'dip' };
+        dippedInto.add(next);
+        reports.find((r) => r.id === final[next]!.id)?.notes.push(`the cut into it dips through black, a move in time: someone in ${x.id} with no other way off stays to its end (KI-884)`);
+      }
       const still = stills.find((s) => s.id === x.id);
       if (still) {
         still.longestStillMs = longestStillMs(off.params, sceneMs, motion);
@@ -1515,6 +1531,20 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       }
       const c = corners?.get(x.id);
       if (c) corners!.set(x.id, { ...c, params: off.params });
+    }
+    // A shot the cut into now dips (KI-884): a move in time, so whoever pops up in it, as it opens or later, has the
+    // ways on of anyone not new at the cut (there from its first frame among them), as above.
+    if (dippedInto.size) {
+      const found = popsIn(final, headAt);
+      for (const j of [...dippedInto].sort((m, n) => m - n)) {
+        const pops = found.get(j);
+        if (!pops) continue;
+        comeOn(j, pops);
+        // No one left popping up there: the notes saying who popped up again at the cut (KI-812) no longer hold.
+        if (popsIn(final, headAt).has(j)) continue;
+        const row = reports.find((r) => r.id === final[j]!.id);
+        if (row) row.notes = row.notes.filter((y) => !y.includes(' who went off in the shot before pop up again where they stand: '));
+      }
     }
   }
   // Each object rested ahead of the shot that opens on it (PROPS-2, KI-880) rests where that shot, as built, has it from
@@ -1874,6 +1904,62 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         params: own.params,
         notes: [...y.notes, ...own.notes],
         ...(y.next && next ? { next: { ...y.next, params: next.params } } : {}),
+      });
+    }
+  }
+  // Where he stays on for a shot he could step aside for (KI-884): the plan keeps him on where a step aside would leave
+  // him away for one shot of a place, or away too long (KI-757), and the shot as played with his corner kept clear
+  // still has someone pop up from nothing, or shrink away to nothing, for want of a way clear of his corner. Its play
+  // for then (CornerAside.stay): whoever is new to the place there from the first frame, the cut into the shot dipping
+  // through black, and whoever the cut to the place's next shot would flag staying to the end, that cut dipping; as
+  // noPopIns and noPopAways have it with no step aside to wait for, the shot as good in all else, nothing else of it
+  // changed.
+  if (asides.size) {
+    const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const at = new Map(final.map((x, i) => [x.id, i] as const));
+    const foundIn = popsIn(final, headAt);
+    const foundAway = popsAway(final, headAt, a.seated);
+    for (const [id, y] of asides) {
+      const i = at.get(id);
+      const x = i === undefined ? undefined : final[i];
+      if (i === undefined || !x || x.template !== 'stage') continue;
+      const pops = poppedIn.has(i) && x.transitionIn !== 'dip' ? (foundIn.get(i) ?? []) : [];
+      const aways = wentAway.has(i) ? (foundAway.get(i) ?? []) : [];
+      const next = aways.find((w) => w.next !== undefined)?.next;
+      const dipOut = next !== undefined && final[next]!.transitionIn !== 'dip';
+      if (!pops.length && !dipOut) continue;
+      const p = x.params as RenderStageParams;
+      const sceneMs = x.endMs - x.startMs;
+      const box = keptBoxes[i] ?? null;
+      const opts = (q: RenderStageParams, dip: Pick<ComeOnOpts, 'dipIn' | 'dipOut'>): ComeOnOpts => {
+        const walks = (r: StageActor) => new Set(box ? walkCornerFrames(q, r, sceneMs, box, RENDER_LIMITS.fps, motion, a.spriteAspect) : []);
+        return {
+          motion,
+          ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}),
+          poseScale: a.poseScale,
+          ...(a.seated ? { seated: a.seated } : {}),
+          dress: (actors) => prepared({ ...q, actors }).actors,
+          ...(headAt ? { headAt } : {}),
+          ...(box ? { clear: (now: StageActor, was: StageActor) => ((before) => [...walks(now)].every((f) => before.has(f)))(walks(was)) } : {}),
+          ...pastOf(x.id, q),
+          ok: (r) => !!asGood(p, r, sceneMs, 0, sceneMs, { corner: box, ...look }),
+          stand: standFor(i),
+          ...dip,
+        };
+      };
+      const on = pops.length ? noPopIns(p, sceneMs, pops, opts(p, { dipIn: true })) : null;
+      const q = on?.dips ? on.params : p;
+      const off = dipOut ? noPopAways(q, sceneMs, aways, opts(q, { dipOut: true })) : null;
+      if (!on?.dips && !off?.dips) continue;
+      asides.set(id, {
+        ...y,
+        stay: {
+          params: off?.dips ? off.params : q,
+          notes: [...(on?.dips ? on.notes : []), ...(off?.dips ? off.notes : [])],
+          replaces: [...(on?.dips ? (poppedIn.get(i) ?? []) : []), ...(off?.dips ? (wentAway.get(i) ?? []) : [])],
+          ...(on?.dips ? { dips: true as const } : {}),
+          ...(off?.dips && next !== undefined ? { dipsNext: final[next]!.id } : {}),
+        },
       });
     }
   }

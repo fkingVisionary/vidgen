@@ -95,7 +95,7 @@ export const HEAD_PAPER = 0.05;
  */
 const PAPER_HEAD_LEAST = 0.5;
 /** A pose moved by less than this share of the actor's height stays where it is (a pixel or two). */
-const SHIFT_NOISE = 0.005;
+export const SHIFT_NOISE = 0.005;
 /**
  * A pose would be moved by more than this share of the actor's height only on a mis-measure (story 1's cut moved its
  * poses by 0.108 at most; its whole library by 0.17 against the base drawings, its upright poses): it stays where it is.

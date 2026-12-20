@@ -402,6 +402,13 @@ export interface CornerAside {
    * next scene (by id) as it is played after it, opening with them there where they stood, and its report row's note.
    */
   next?: { id: string; params: RenderStageParams; note: string };
+  /**
+   * Where he stays on for it all the same (the plan's KI-757 holds, KI-884): the scene as played then, his corner kept
+   * clear, whoever new to the place with no way on clear of it there from its first frame, the cut into it dipping
+   * through black (`dips`), and whoever with no way off clear of it staying to its end, the cut into the place's next
+   * scene (`dipsNext`, by id) dipping so; its notes in place of `replaces`.
+   */
+  stay?: { params: RenderStageParams; notes: string[]; replaces: string[]; dips?: true; dipsNext?: string };
 }
 
 /** How much closer than they stood two people may end when the corner's clearing pushes one on (the spacing's slack). */
@@ -2354,8 +2361,10 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
   const on = new Set(spec.scenes.filter((_, i) => plan.states[i] === null).map((s) => s.id));
   // Whom a scene he steps aside for has stay through it are there as the next scene opens (KI-822, CornerAside.next).
   const carried = new Map([...(a.asides ?? [])].flatMap(([id, x]) => (x.next && !on.has(id) ? [[x.next.id, x.next] as const] : [])));
+  // Where he stays on for a scene he could step aside for, the place's next scene whose cut into it dips (KI-884).
+  const dipsInto = new Map([...(a.asides ?? [])].flatMap(([id, x]) => (x.stay?.dipsNext && on.has(id) && !a.corners.get(id)?.changed ? [[x.stay.dipsNext, id] as const] : [])));
   const notes: string[] = [];
-  const scenes = a.final.map((s) => {
+  const played = a.final.map((s) => {
     const c = a.corners.get(s.id);
     const row = a.reports.find((r) => r.id === s.id);
     const i = spec.scenes.findIndex((x) => x.id === s.id);
@@ -2394,6 +2403,25 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
       }
       return { ...s, params: aside.params };
     }
+    // On for it all the same (KI-884): whoever new to the place with no way on clear of his corner is there from the
+    // first frame, the cut into it dipping through black, and whoever with no way off clear of it stays to its end (the
+    // cut into the place's next scene dipping so, below): the notes saying they pop up or shrink away give way to its
+    // own.
+    if (on.has(s.id) && aside?.stay && !c?.changed) {
+      const stay = aside.stay;
+      if (row) {
+        const k = row.notes.findIndex((x) => stay.replaces.includes(x));
+        const kept = row.notes.filter((x) => !stay.replaces.includes(x));
+        kept.splice(k >= 0 ? k : kept.length, 0, ...stay.notes);
+        row.notes.splice(0, row.notes.length, ...kept);
+      }
+      const still = a.stills.find((x) => x.id === s.id);
+      if (still) {
+        const longest = longestStillMs(stay.params, s.endMs - s.startMs, a.motion);
+        Object.assign(still, { longestStillMs: longest, ok: longest <= a.maxHold });
+      }
+      return { ...s, params: stay.params, ...(stay.dips ? { transitionIn: 'dip' as const } : {}) };
+    }
     if (!on.has(s.id) || !c?.cleared || !c.changed) return s;
     row?.notes.push(...c.notes);
     const still = a.stills.find((x) => x.id === s.id);
@@ -2402,6 +2430,12 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
       Object.assign(still, { longestStillMs: longest, ok: longest <= a.maxHold });
     }
     return { ...s, params: c.params };
+  });
+  const scenes = played.map((s) => {
+    const from = dipsInto.get(s.id);
+    if (!from || s.transitionIn === 'dip') return s;
+    a.reports.find((r) => r.id === s.id)?.notes.push(`the cut into it dips through black, a move in time: someone in ${from} with no other way off clear of the narrator's corner stays to its end, he on there (KI-884)`);
+    return { ...s, transitionIn: 'dip' as const };
   });
   // His modes (SW-042): planned over the scenes as staged for his corner; a presenter beat's shot staged (or its camera
   // eased) to make room for him, and the track holding each moment's and each action's pose.

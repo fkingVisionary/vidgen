@@ -629,16 +629,15 @@ describe("a presenter beat's room kept clear through the shots of its place befo
     expect(room.get('SH008')).toMatchObject({ how: 'staging', notes: expect.arrayContaining(["1 actor(s) moved right of the narrator's presenter beat"]) });
     expect(priest(alone.n, 'SH005').x).toBe(0.36);
     expect(priest(alone.n, 'SH007').x).toBeGreaterThan(0.36);
-    // The priest and the physician, new to the place, pop up where they stand at their shots' first frame: walking on
-    // would cross the narrator's corner, and being there from the first frame would have them appear at the cut (KI-827).
-    // The physician, not in the beat after, shrinks away where they stand: each way off passes the priest or a
-    // listener, and the beat after shows where they stood (KI-828).
-    expect(continuityFlags(alone.n.assembled.spec.scenes).map((f) => [f.kind, f.from, f.scene, f.who])).toEqual([
-      ['POP', 'SH005', 'SH005', 'priest'],
-      ['POP', 'SH007', 'SH007', 'physician'],
-      ['GONE', 'SH007', 'SH007', 'physician'],
-      ['MOVE', 'SH005', 'SH007', 'priest'],
-    ]);
+    // The priest, new to the place, pops up where they stand at the shot's first frame: walking on would cross the
+    // narrator's corner, and being there from a straight cut would have them appear at it (KI-827); these scenes are
+    // narrated without the builder's steps aside (no `asides`), so not as played with him on either (CornerAside.stay).
+    // The physician, new to the place too, has no way on clear of the people there, him stepped aside or not: they are
+    // there from the first frame, the cut into the beat's shot dipping through black, and, not in the beat after, stay
+    // to its end, the cut into that one dipping so (KI-884), each a move in time, across which the priest's move is not
+    // checked.
+    expect(alone.n.assembled.spec.scenes.filter((s) => s.transitionIn === 'dip').map((s) => s.id)).toEqual(['SH007', 'SH008']);
+    expect(continuityFlags(alone.n.assembled.spec.scenes).map((f) => [f.kind, f.from, f.scene, f.who])).toEqual([['POP', 'SH005', 'SH005', 'priest']]);
   });
 
   it("built again with the beats' room kept through the visit, the beats move no one: the priest stands right of it from the shot before on", () => {
@@ -652,12 +651,11 @@ describe("a presenter beat's room kept clear through the shots of its place befo
     const xs = ['SH005', 'SH007', 'SH008'].map((id) => priest(kept.n, id).x);
     expect(new Set(xs).size).toBe(1);
     expect(xs[0]! - halfWidth({ height: 0.58 })).toBeGreaterThanOrEqual(PRESENTER_ROOM.x1 - 1e-9);
-    // No jump: only the two who pop up as before (KI-827), and the physician shrinking away as before (KI-828).
-    expect(continuityFlags(kept.n.assembled.spec.scenes).map((f) => [f.kind, f.who])).toEqual([
-      ['POP', 'priest'],
-      ['POP', 'physician'],
-      ['GONE', 'physician'],
-    ]);
+    // No jump, and no one popping up or shrinking away: the priest, with no way on clear of his corner, is there from
+    // the first frame of the shot before the beats, him on screen for it, the cut into it dipping through black
+    // (CornerAside.stay, KI-884); the physician as above.
+    expect(kept.n.assembled.spec.scenes.filter((s) => s.transitionIn === 'dip').map((s) => s.id)).toEqual(['SH005', 'SH007', 'SH008']);
+    expect(continuityFlags(kept.n.assembled.spec.scenes).map((f) => [f.kind, f.who])).toEqual([]);
     // His corner is as clear as before, and the check as good.
     expect(kept.n.report.overlaps).toBe(0);
     expect(kept.n.check.ok).toBe(true);
@@ -667,7 +665,7 @@ describe("a presenter beat's room kept clear through the shots of its place befo
   it("the render's rows and stills are the scenes built again: the shot before the beats says why its people stand where they do", () => {
     expect(kept.built.reports.find((r) => r.id === 'SH005')!.notes).toEqual([
       "4 actor(s) moved right of the narrator's corner and the room for his presenter beat",
-      "1 person(s) still pop up from nothing where they stand: no way on clear of the narrator's corner (KI-827)",
+      '1 person(s) new to the place with no other way on there from the first frame, the cut into the shot dipping through black, a move in time, rather than pop up from nothing where they stand (KI-884)',
     ]);
     // Nothing in the beats' own shots was moved for them.
     for (const id of ['SH007', 'SH008']) expect(kept.built.reports.find((r) => r.id === id)!.notes.join('; ')).not.toContain('presenter beat');

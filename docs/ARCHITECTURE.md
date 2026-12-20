@@ -3922,6 +3922,26 @@ now looks at the next scene's staging as it stages each one
   want of a way clear of the narrator's corner, or of one as good in all
   else with it kept, the shot is offered without the corner (one
   `CornerAside` with `noPopIns`'s), as above.
+- The dip, last (KI-884, SW-137, `dipIn` and `dipOut` in `noPopIns` and
+  `noPopAways`): someone new to the place with no way on is there from the
+  shot's first frame (`fromTheCut`) and the cut into the shot dips through
+  black (`transitionIn: 'dip'`); someone with no way off whom the cut to
+  the place's next shot would flag (`PopAway.next`) stays to the end
+  (`toTheEnd`) and that cut dips. A move in time, as KI-765's. Tried only
+  after every other way, only where the shot stays as good in all else
+  (`fits` passes every check), and not where the narrator stepping aside
+  would give a way (`aside`: a way blocked only by his corner, or by
+  `asGood` with it kept clear, waits for his step aside). A shot the cut
+  into now dips is checked again (`comeOn`): whoever popped up again at it
+  (KI-812) has the ways on of anyone there before, and KI-812's notes go
+  where no one is left popping up. Where the plan keeps him on for a shot
+  offered with him stepped aside (KI-757), `buildScenes` stages it again
+  for him on with the dips (`CornerAside.stay`: its params, notes, the
+  notes they replace, and `dipsNext`, the place's next shot to dip), and
+  `narrate` plays that where his corner was not moved (`changed`). Someone
+  there from the cut keeps their head within `keptWithin` of where the
+  shot had it: twice `SHIFT_NOISE` of their height (the drawings' own
+  noise, `withHeadsKept`), or 0.1% of the frame where more.
 - `walksOnAndOff` (`stage/walking.ts`, after the spacing, before
   `walkOffSides`, KI-791): someone who pops up or shrinks away where they
   stand in a pose drawn on the move (`onTheMove`: the drawing's key names a
@@ -4081,6 +4101,9 @@ Since KI-828 it also names GONE, within a shot: someone going off where
 they stand ('none') after they came on and before the shot ends, their
 head in the camera's picture as they do (`popsAway`); not one walking off,
 nor one there to the shot's end.
+Since KI-884 it compares no cut dipped into through black after shots of
+other places either: a dip is a move in time there too, as at a straight
+cut.
 
 ### One place, one picture: the corner, the opening, poses, sizes and room (KI-760 to KI-764, KI-767 to KI-772, KI-774)
 
@@ -4219,9 +4242,9 @@ scene builder now keeps a place's picture and people as they were:
   not a walk, and stands behind their floor with the set's other shots of
   them. Where the place's shot just before showed that spot without them
   (the check's APPEAR), `ownersAtTheirFloors` dips the cut, a move in
-  time; after shots of other places it leaves them as staged (`atTheCut:
-  false`). No camera is joined, nor its end kept, across a cut that now
-  dips.
+  time, after shots of other places too (KI-884), where it left them as
+  staged before. No camera is joined, nor its end kept, across a cut that
+  now dips.
 - The pose (KI-762, `keepPosing` and `posingAfter` in `stage/places.ts`):
   a place remembers the pose each person ends a shot in; whoever is
   already there at the cut comes on in it, in place of the drawing's base
@@ -5163,15 +5186,19 @@ or a drawing.
   else walks on by a way clear of the people here and of the narrator's
   corner (standing, where they kneel, crouch or lie, taking that pose as
   they arrive); where only his corner is in the way, the shot is offered
-  with him stepped aside. What is left is POP, with the reason in the
-  notes.
+  with him stepped aside. Else, last, one new to the place is there from
+  the first frame and the cut into the shot dips through black, a move in
+  time, also where the plan keeps him on (KI-884, `CornerAside.stay`).
+  What is left is POP, with the reason in the notes.
 - No one shrinking away to nothing (KI-828, SW-089, `noPopAways` in
   `stage/places.ts`, GONE in `stage/continuity.ts`): someone a shot takes
   off where they stand walks off by a way clear of the people here and of
   the narrator's corner (standing up, where they kneel, crouch or lie),
   else stays to the shot's end where no cut after would show them gone or
   changed; where only his corner is in the way, the shot is offered with
-  him stepped aside. What is left is GONE, with the reason in the notes.
+  him stepped aside. Else, last, they stay to the shot's end and the cut
+  to the place's next shot dips through black (KI-884). What is left is
+  GONE, with the reason in the notes.
 - A close-up of a small thing the words name (KI-846, SW-107, `closeUps`
   in `stage/closeups.ts`, after the arrivals, before his steps aside): the
   first thing a shot's words name that is seen but never 6% of the frame

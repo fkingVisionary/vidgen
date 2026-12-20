@@ -873,8 +873,13 @@ describe('nor out and back: someone the next shot of the place has back where th
     expect([paramsOf(plain)[1]!.actors.find((a) => a.id === 'a2-out')!.exit, entering(plain), plain.reports[2]!.notes]).toEqual([{ atMs: 300, to: 'left' }, { atMs: 0, from: 'left' }, expect.arrayContaining([on])]);
     const told = build(left, { narrator: true });
     expect([entering(told), told.reports[2]!.notes]).toEqual([{ atMs: 0, from: 'here' }, expect.arrayContaining([opens])]);
-    expect(paramsOf(told)[1]!.actors.find((a) => a.id === 'c2')).toMatchObject({ enter: { atMs: 1500, from: 'none' }, exit: { atMs: 3200, to: 'none' } });
-    expect(flags(told).filter((f) => f.who === 'reader')).toEqual([]);
+    // The crewman, new to the hangar, has no way on or off clear of the reader and the officer either, him stepped aside
+    // or not: there from the shot's first frame, the cut into it dipping through black, and there to its end, the cut
+    // into the third shot dipping so, each a move in time (KI-884). The check finds no one popping up or shrinking away.
+    expect(paramsOf(told)[1]!.actors.find((a) => a.id === 'c2')).toMatchObject({ enter: { atMs: 0, from: 'here' } });
+    expect(paramsOf(told)[1]!.actors.find((a) => a.id === 'c2')!.exit).toBeUndefined();
+    expect(told.final.map((x) => x.transitionIn)).toEqual([undefined, 'dip', 'dip']);
+    expect(flags(told)).toEqual([]);
   });
 });
 
@@ -1834,9 +1839,12 @@ describe("someone with no way back on clear of the narrator's corner: offered wa
     expect(flags(plain.final)).toEqual([]);
   });
 
-  it('of two popping up, the one his corner blocks walks back on in the shot offered; the one with no room still pops up, as its note says', () => {
+  it('of two popping up again, both are there as the third shot opens where a crewman with no way off makes the cut into it dip; nothing offered for it', () => {
     // The crew member beside the reader goes as they do (a second crewman comes on where they stand), and the third
-    // shot has them back with a change of pose 400 ms in: no room to walk on.
+    // shot has them back with a change of pose 400 ms in: no room to walk on. The second crewman has no way off clear of
+    // the people here, him stepped aside or not: they stay to the second shot's end, the cut into the third dipping
+    // through black (KI-884), a move in time, so the reader and the crew member beside them are there as it opens, not
+    // popping up again, and the notes that said they would are gone.
     const late = actor('a3', 'crew-2', 0.6, { poses: [{ atMs: 0, sprite: sprite('crew-2') }, { atMs: MS - 665, sprite: sprite('crew-2', 'shrug') }] });
     const [a, b2, c] = shots();
     const add = (x: PlannedScene, actor: StageActor): PlannedScene => ({ ...x, params: scene(HANGAR, [...(x.params as RenderStageParams).actors, actor]) });
@@ -1845,21 +1853,16 @@ describe("someone with no way back on clear of the narrator's corner: offered wa
       add(b2!, actor('c3', 'crew-1', 0.6, { enter: { atMs: 1500, from: 'right' }, exit: { atMs: 3200, to: 'right' } })),
       add(c!, actor('r4', 'crew-2', 0.6, { poses: [{ atMs: 0, sprite: sprite('crew-2', 'shrug') }, { atMs: 400, sprite: sprite('crew-2', 'point') }] })),
     ]);
-    const room = "1 person(s) who went off in the shot before pop up again where they stand: no room to walk on before their next change of pose, turn or walk off, or the shot's end (KI-812)";
-    expect(b.reports[2]!.notes).toEqual(expect.arrayContaining([room, pops]));
-    expect(flags(b.final)).toEqual(['APPEAR reader', 'APPEAR crew-2', 'POP crew-1', 'POP crew-1', 'GONE crew-1', 'GONE crew-1', 'GONE reader', 'GONE crew-2']);
-    const aside = b.asides!.get('SH003')!;
-    expect(aside.params.actors.find((x) => x.id === 'r3')!.enter).toEqual({ atMs: 0, from: 'left' });
-    expect(aside.params.actors.find((x) => x.id === 'r4')).toBe((b.final[2]!.params as RenderStageParams).actors.find((x) => x.id === 'r4'));
-    expect(aside.replaces).toEqual([room, pops]);
-    expect(aside.notes).toEqual([
-      "1 person(s) who went off in the shot before, with no way back on clear of the narrator's corner, walk back on rather than pop up again where they stand, he stepping aside for this shot (KI-823)",
-      room,
-      'r3 still glide on or off: no walking drawing of theirs holding what they hold, or no room for more poses (KI-859)',
-    ]);
-    // The second crewman and the crew member beside the reader, every way off passing someone, still shrink away as
-    // played (KI-828).
-    expect(flags(played(b))).toEqual(['APPEAR crew-2', 'POP crew-1', 'GONE crew-1', 'GONE crew-2']);
+    expect(b.final.map((x) => x.transitionIn)).toEqual([undefined, undefined, 'dip']);
+    expect(b.reports[1]!.notes).toEqual(expect.arrayContaining(["1 person(s) with no other way off stay to the end of the shot, the cut to the place's next shot dipping through black, a move in time, rather than shrink away to nothing where they stand (KI-884)"]));
+    expect(b.reports[2]!.notes).toEqual(expect.arrayContaining(['the cut into it dips through black, a move in time: someone in SH002 with no other way off stays to its end (KI-884)', '2 person(s) there from the first frame rather than pop up from nothing where they stand (KI-827)']));
+    expect(b.reports[2]!.notes.join('; ')).not.toContain('pop up again');
+    for (const id of ['r3', 'r4']) expect((b.final[2]!.params as RenderStageParams).actors.find((x) => x.id === id)!.enter).toEqual({ atMs: 0, from: 'here' });
+    expect(flags(b.final)).toEqual(['POP crew-1', 'POP crew-1', 'GONE crew-1', 'GONE reader', 'GONE crew-2']);
+    // Nothing to offer for the third shot; the second's step aside has its crewmen walk on and off by his corner, the
+    // crew member beside the reader, every way off passing someone, still shrinking away as played (KI-828).
+    expect([...b.asides!.keys()]).toEqual(['SH002']);
+    expect(flags(played(b))).toEqual(['POP crew-1', 'GONE crew-2']);
   });
 
   it('nothing offered after a dip (a move in time: they may be back where they stood), nor where they pop up for want of room', () => {

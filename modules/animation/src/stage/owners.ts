@@ -275,12 +275,12 @@ export function ownersAtTheirFloors<S extends { id: string; template: string; pa
     }
   }
   const atTheCut = new Map<number, string[]>();
-  const each = (sc: S, i: number, cut = true) => {
+  const each = (sc: S, i: number) => {
     const s = staged(sc);
     if (!s) return sc;
     const { p, read } = s;
     const from = new Map([...(spans.get(s.background) ?? [])].map(([label, [lo, hi]]) => [label, (lo + hi) / 2] as const));
-    const r = ownersAt(p, sc.endMs - sc.startMs, read, names, { ...o, from, feet: heights.get(s.background) ?? new Map(), atTheCut: cut });
+    const r = ownersAt(p, sc.endMs - sc.startMs, read, names, { ...o, from, feet: heights.get(s.background) ?? new Map() });
     if (r.notes.length) notes.set(sc.id, r.notes);
     else notes.delete(sc.id);
     if (r.atTheCut.length) atTheCut.set(i, r.atTheCut);
@@ -289,21 +289,16 @@ export function ownersAtTheirFloors<S extends { id: string; template: string; pa
   };
   const out = scenes.map((sc, i) => each(sc, i));
   // An owner there from a shot's first frame for coming on as it opened (KI-856) where the place's shot before showed
-  // where they stand without them would appear at the cut (the check's APPEAR): at a straight cut, it dips through black,
-  // a move in time (as light.ts dips one, KI-765); story 1's empty court (SH089) to the judge at the bench (SH090). After
-  // shots of other places, where a dip would not carry it, they are left as staged.
+  // where they stand without them would appear at the cut (the check's APPEAR): the cut dips through black, a move in
+  // time (as light.ts dips one, KI-765); story 1's empty court (SH089) to the judge at the bench (SH090). After shots
+  // of other places too (KI-884: a dip there is a move in time as well, which the check no longer holds them to).
   for (const [i, ids] of [...atTheCut].sort(([a], [b]) => a - b)) {
     const who = new Set(ids.map((id) => personOf((out[i]!.params as RenderStageParams).actors.find((a) => a.id === id)!)));
     const appear = continuityFlags(out.slice(Math.max(0, i - 1 - MAX_CUTAWAYS), i + 1) as readonly ContinuityScene[]).filter((f) => f.scene === out[i]!.id && f.kind === 'APPEAR' && who.has(f.who ?? null));
     if (!appear.length) continue;
     const said = [...new Set(appear.map((f) => f.who))].join(', ');
-    if (appear.every((f) => !f.cutaways)) {
-      out[i] = { ...out[i]!, transitionIn: 'dip' } as S;
-      notes.set(out[i]!.id, [...(notes.get(out[i]!.id) ?? []), `at their floor (KI-856): ${said} there from the first frame, where ${appear[0]!.from}'s last frame showed where they stand without them: the cut dips, a move in time`]);
-      continue;
-    }
-    out[i] = each(scenes[i]!, i, false);
-    notes.set(out[i]!.id, [...(notes.get(out[i]!.id) ?? []), `at their floor (KI-856): ${said} left as staged: there from the first frame, they would appear at the cut after shots of other places`]);
+    out[i] = { ...out[i]!, transitionIn: 'dip' } as S;
+    notes.set(out[i]!.id, [...(notes.get(out[i]!.id) ?? []), `at their floor (KI-856): ${said} there from the first frame, where ${appear[0]!.from}'s last frame showed where they stand without them: the cut dips, a move in time`]);
   }
   const dips = (sc: S | undefined) => sc?.transitionIn === 'dip';
   // A camera that ran on across a cut within one place (KI-800) runs on still: where the move eased the key on one

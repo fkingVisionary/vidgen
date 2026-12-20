@@ -325,7 +325,7 @@ describe('a floor’s owners stand behind its front (KI-841)', () => {
     expect(at(ownersAt(onBench, MS, read, NAMES, { aspect }).params, 'a1').enter).toEqual({ atMs: 320, from: 'left' });
   });
 
-  it('the cut into them dips where the place’s shot before showed their floor without them; after shots elsewhere, as staged (KI-856)', () => {
+  it('the cut into them dips where the place’s shot before showed their floor without them, after shots elsewhere too (KI-856, KI-884)', () => {
     const surfaces = new Map([['cast/sets/court.png', read]]);
     const empty = stage([]);
     const comesOn = stage([actor('a1', 'judge', 0.637, { enter: { atMs: 320, from: 'left' } })]);
@@ -353,10 +353,13 @@ describe('a floor’s owners stand behind its front (KI-841)', () => {
     const apart = run([stage([actor('a1', 'judge', 0.7)]), stage([actor('a1', 'judge', 0.6, { enter: { atMs: 320, from: 'left' } })])]).got;
     const xs = apart.scenes.map((sc) => at(sc.params as RenderStageParams, 'a1').x);
     expect((xs[0]! + xs[1]!) / 2).toBeCloseTo((BENCH.x0 + BENCH.x1) / 2, 2);
-    // After a shot of another place a dip would not carry it (the check compares the place's shots across it): as staged.
+    // After a shot of another place too: a dip there is a move in time as well, which the check no longer holds them to
+    // (KI-884).
     const after = run([empty, street, comesOn]);
-    expect(after.got.scenes[2]).toBe(after.scenes[2]);
-    expect(after.got.notes.get('SH03')).toContain('at their floor (KI-856): judge left as staged: there from the first frame, they would appear at the cut after shots of other places');
+    expect(after.got.scenes[2]!.transitionIn).toBe('dip');
+    expect(at(after.got.scenes[2]!.params as RenderStageParams, 'a1').enter).toEqual({ atMs: 0, from: 'here' });
+    expect(after.got.notes.get('SH03')).toContain("at their floor (KI-856): judge there from the first frame, where SH01's last frame showed where they stand without them: the cut dips, a move in time");
+    expect(continuityFlags(after.got.scenes).filter((f) => f.kind === 'APPEAR' || f.kind === 'MOVE' || f.kind === 'SIZE')).toEqual([]);
   });
 
   it('staged on their floor already: where staged, as high as its front leaves half of them seen', () => {

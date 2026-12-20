@@ -5610,3 +5610,30 @@ nothing rendered; logs clean). Reversible: the code.
   long reads as a beat of its own. Story 1 rebuilt locally (no spend): changes to one person under half a second apart
   fall from 14 to 7, the rest the hammer's beats and changes next to a dip, a shrink or a cut.
 -  **Its money.** None: code in the scene builder, no setting, no prompt change, no drawing.
+
+## SW-137: Someone with no other way on or off is there for the whole shot, the cut dipping through black
+
+Date: 2026-12-20. Status: in code, not yet deployed (KI-884, DIP-2). Reversible: the code.
+
+-  **What happened.** The owner saw people "blinking away" in story 1's seventh render. With KI-827 and KI-828 live,
+  story 1 as production would stage it still had four people pop up from nothing where they stand and one shrink away: a
+  seated newcomer just after a straight cut, a crew member slumped in a seat just after a cutaway, one refused being
+  there from the cut for a head 2 pixels off (the drawings' own noise), and a reader in a shot where the plan keeps the
+  narrator on, so the shot offered with him stepped aside was never played.
+-  **What is decided.** Last, after every other way on or off, someone new to the place with no way on is there from the
+  shot's first frame and the cut into it dips through black; someone with no way off stays to the shot's end and the cut
+  to the place's next shot dips. A dip is a move in time, as KI-765 has it: nothing at it need carry on, so no one
+  appears or vanishes at it. It is taken only where the shot stays as good in all else, and not where the narrator
+  stepping aside would give a way (that shot is offered with him stepped aside, as before); where the plan keeps him on
+  for that shot all the same, it is played with the dip instead (`CornerAside.stay`).
+-  **Kept as they are.** Every way on or off that KI-827 and KI-828 found is tried first: walking on or off, being there
+  from the cut, staying to the end. A shot the cut into now dips is checked again, so whoever popped up again at it has
+  the ways on of anyone there before it. An owner at their raised floor there from a shot's first frame (KI-856) dips
+  after shots of other places too, where they walked on across the floor before, and the continuity check does not
+  compare a cut dipped into after shots of other places, as it does not at a straight cut.
+-  **Why a dip.** Someone seated or slumped cannot walk on, and someone new to a place cannot be there from a straight
+  cut without appearing at it. A dip through black reads as time passing, the cheapest honest way to have them already
+  there, and costs nothing to draw. Story 1 rebuilt locally (no spend): continuity flags 22 to 17, POP 4 to 0, GONE 1 to
+  0; the cuts dipping through black 5 to 9, each where the story moves on within a place.
+-  **Its money.** None: code in the scene builder and the narrator's step asides, no setting, no prompt change, no
+  drawing.

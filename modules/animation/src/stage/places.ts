@@ -3,7 +3,7 @@ import { EXIT_DRAWN_SEC, SIDE_WALK_MS, STAGE_MOTION, actorMotionAt, actorXAt, by
 import { FLYING_KINDS } from './flight.ts';
 import { posesFolded } from './framing.ts';
 import { cutOffAt, heldShortAt, poseShift, type SpriteAspect } from './motion.ts';
-import { MAX_POSE_SHIFT } from './pose-scale.ts';
+import { MAX_POSE_SHIFT, SHIFT_NOISE } from './pose-scale.ts';
 import { placeOfSet } from './place.ts';
 import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth, pictured } from './rules.ts';
 import { anyThing, largeKindOf, largeThingOf } from './scale.ts';
@@ -627,6 +627,15 @@ export function orderings<T>(xs: readonly T[]): T[][] {
 }
 /** Back where they stood (KI-811): their head, feet and height within this share of the frame (of their height) of where they were. */
 const SAME_PLACE = 0.001;
+/**
+ * How near where the shot had their head someone coming on or going another way keeps it, at each change of pose and
+ * their last frame (comingOn's headKept, KI-884): within SAME_PLACE, or the drawings' own noise where more. The scene
+ * builder leaves a pose's head where it is drawn within SHIFT_NOISE of the person's height (withHeadsKept), so the same
+ * poses kept by another first one (there from the first frame, in the pose they came on in) can differ by that much
+ * either way: story 1's review official, there from the cut in the pose they pushed the door in, was 0.12% of the
+ * frame off at a later pose (2 pixels at 1080p) and so popped up instead.
+ */
+const keptWithin = (height: number) => Math.max(SAME_PLACE, (2 * SHIFT_NOISE * height) / FRAME_ASPECT);
 /** The times such a walk off may set off at are tried this far apart, the first this long after the cut at the soonest (the cut is their cue: an exit comes after the entrance). */
 export const LEAVE_STEP_MS = 100;
 
@@ -1201,6 +1210,22 @@ export interface ComeOnOpts {
    * KI-828: one low as they go stands up in it to walk off); null: none.
    */
   stand?: (sprite: string) => string | null;
+  /**
+   * The cut into the shot may dip through black, a move in time (KI-884: one not dipped already, after shots of other
+   * places too): noPopIns has someone new to the place with no other way on there from its first frame, saying so.
+   */
+  dipIn?: boolean;
+  /**
+   * The cut to the place's next shot may dip so (KI-884): noPopAways has someone with no other way off stay to the
+   * shot's end, and says it dips.
+   */
+  dipOut?: boolean;
+  /**
+   * The narrator may step aside for the shot, giving a way blocked only by his corner, or by the shot being as good in
+   * all else with it kept clear (KI-827, KI-828): no dip then, the step aside's play of the shot having that way (a
+   * play of the shot for where he stays on, CornerAside.stay, has none and may dip).
+   */
+  aside?: boolean;
 }
 
 /** Why someone has no way on where one is blocked by a danger they keep away from (KI-863: walksPastDanger). */
@@ -1249,7 +1274,7 @@ function comingOn(p: RenderStageParams, sceneMs: number, o: ComeOnOpts) {
     const shift = headOf(was, from) - headOf(c, from);
     const kept = Math.abs(shift) < 1e-9 ? c : { ...c, x: c.x + shift };
     const times = [from, ...kept.poses.map((x) => x.atMs).filter((t) => t > from && t < gone(was)), gone(was) - 1];
-    return times.some((t) => Math.abs(headOf(kept, t) - headOf(was, t)) > SAME_PLACE) ? null : kept;
+    return times.some((t) => Math.abs(headOf(kept, t) - headOf(was, t)) > keptWithin(was.height)) ? null : kept;
   };
   const low = (was: StageActor): boolean => {
     const showing = was.poses[poseIndexAt(was.poses, was.enter.atMs)]!;
@@ -1383,12 +1408,20 @@ function comingOn(p: RenderStageParams, sceneMs: number, o: ComeOnOpts) {
  *   and takes that pose as they arrive (comingOn's `upright`), one on a seat does not walk on.
  * - Where none of those holds for a hop of theirs during the walk on (KI-863: a flinch as they come on), they walk on as
  *   above hopping as they arrive instead, or not at all where that would run into another hop of theirs or their going.
+ * - Last (KI-884), one new to the place with no way on where the narrator stepping aside would not give one (no way
+ *   blocked only by his corner, or by the shot being as good in all else with it kept clear: KI-827's step aside) is
+ *   there from the first frame where that holds as the rest do, and the cut into the shot dips through black, a move in
+ *   time (`o.dipIn`; after shots of other places too, as KI-856 dips an owner's): `dips`, for the scene builder to
+ *   set. Story 1 as production stages it had a review official seated at a desk pop up 26 ms after a straight cut in
+ *   one office, and a helicopter crew member slumped in a seat 320 ms after a cutaway in the hangar.
  * Where none holds, they pop up as before, and a note says why.
  */
-export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly { index: number; early: boolean; newAtCut: boolean; returning?: boolean }[], o: ComeOnOpts): { params: RenderStageParams; notes: string[] } {
+export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly { index: number; early: boolean; newAtCut: boolean; returning?: boolean }[], o: ComeOnOpts): { params: RenderStageParams; notes: string[]; dips?: true } {
   const way = comingOn(p, sceneMs, o);
   const actors = [...p.actors];
-  const said = { there: 0, on: 0, up: 0, stuck: 0, room: 0, blocked: 0, past: 0, corner: 0, worse: 0 };
+  const said = { there: 0, on: 0, up: 0, dip: 0, stuck: 0, room: 0, blocked: 0, past: 0, corner: 0, worse: 0 };
+  // The cut dips for one of them (KI-884): no one there from the first frame appears at it.
+  let dipped = false;
   for (const pop of pops) {
     const was = actors[pop.index];
     const who = was ? personOf(was) : null;
@@ -1401,18 +1434,15 @@ export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly {
     const walker = low ? way.upright(was) : was;
     const walksBy = (hopsAside: boolean) => (walker ? [first, otherSide(first)].map((side) => ({ how: low ? ('up' as const) : ('on' as const), make: () => way.walkOn(walker, side, hopsAside) })) : []);
     const walks = walksBy(false);
-    const there = pop.newAtCut || twin ? [] : [{ how: 'there' as const, make: () => way.fromTheCut(was) }];
+    const newAtCut = pop.newAtCut && !dipped;
+    const there = newAtCut || twin ? [] : [{ how: 'there' as const, make: () => way.fromTheCut(was) }];
     // Timed by the shot's first word, or there when the place's last shot ended: there from the cut first. Last, a walk
     // on with a hop of theirs during it put off to their arrival (KI-863).
     const tries = [...(pop.early || pop.returning ? [...there, ...walks] : [...walks, ...there]), ...walksBy(true)];
-    if (!tries.length) {
-      said.stuck++;
-      continue;
-    }
     // How far the best way got: 0 no room, 1 not clear of the people here, 2 not clear of the narrator's corner, 3 not as good in all else.
     let reached = 0;
     let past = false;
-    let took: 'on' | 'up' | 'there' | null = null;
+    let took: 'on' | 'up' | 'there' | 'dip' | null = null;
     for (const t of tries) {
       const c = t.make();
       if (!c) continue;
@@ -1424,7 +1454,18 @@ export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly {
       took = t.how;
       break;
     }
+    // New to the place with no way on, where the narrator stepping aside would not give one: there from the first
+    // frame, the cut dipping (KI-884).
+    if (!took && newAtCut && !twin && o.dipIn && !(o.aside && reached >= 2)) {
+      const c = way.fromTheCut(was);
+      if (c && way.fits(actors, pop.index, c, was) === 4) {
+        actors[pop.index] = c;
+        took = 'dip';
+        dipped = true;
+      }
+    }
     if (took) said[took]++;
+    else if (!tries.length) said.stuck++;
     else said[reached === 1 && past ? 'past' : (['room', 'blocked', 'corner', 'worse'] as const)[reached]!]++;
   }
   const gave = (n: number, why: string) => (n ? [`${n} person(s) still pop up from nothing where they stand: ${why} (KI-827)`] : []);
@@ -1432,6 +1473,7 @@ export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly {
     ...(said.there ? [`${said.there} person(s) there from the first frame rather than pop up from nothing where they stand (KI-827)`] : []),
     ...(said.on ? [`${said.on} person(s) walk on rather than pop up from nothing where they stand (KI-827)`] : []),
     ...(said.up ? [`${said.up} person(s) walk on standing and kneel, crouch or lie as they arrive rather than pop up from nothing where they stand (KI-827)`] : []),
+    ...(said.dip ? [`${said.dip} person(s) new to the place with no other way on there from the first frame, the cut into the shot dipping through black, a move in time, rather than pop up from nothing where they stand (KI-884)`] : []),
     ...gave(said.stuck, 'seated, or low with no standing drawing to walk on in or no room to take the pose after, and being there from the first frame would have them appear at the cut or drawn twice'),
     ...gave(said.room, "no room to walk on before their next change of pose, turn or walk off, or the shot's end, nor to be there from the first frame"),
     ...gave(said.blocked, 'no way on clear of the people here'),
@@ -1439,7 +1481,7 @@ export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly {
     ...gave(said.corner, "no way on clear of the narrator's corner"),
     ...gave(said.worse, 'coming on another way would not have been as good in all else'),
   ];
-  return said.there || said.on || said.up ? { params: { ...p, actors }, notes } : { params: p, notes };
+  return said.there || said.on || said.up || said.dip ? { params: { ...p, actors }, notes, ...(dipped ? { dips: true as const } : {}) } : { params: p, notes };
 }
 
 // ── No one shrinks away to nothing (KI-828) ───────────────────────────────────────────────────────────────────────
@@ -1458,12 +1500,17 @@ export function noPopIns(p: RenderStageParams, sceneMs: number, pops: readonly {
  *   where it shows where they stand without them; or moved, resized, re-posed or turned round across it, where it
  *   opens on them otherwise), nor where a copy of them comes on after they go (they would be drawn twice); never
  *   walking off from a seat (it would go with them).
+ * - Last (KI-884), one with no way off where the narrator stepping aside would not give one (as noPopIns's) and who
+ *   would be flagged at that cut stays to the shot's end where that holds as the rest do, and the cut to the place's
+ *   next shot dips through black, a move in time (`o.dipOut`): `dips`, for the scene builder to set.
  * Where none holds, they shrink away as before, and a note says why.
  */
-export function noPopAways(p: RenderStageParams, sceneMs: number, aways: readonly { index: number; late: boolean; flaggedAtCut: boolean }[], o: ComeOnOpts): { params: RenderStageParams; notes: string[] } {
+export function noPopAways(p: RenderStageParams, sceneMs: number, aways: readonly { index: number; late: boolean; flaggedAtCut: boolean }[], o: ComeOnOpts): { params: RenderStageParams; notes: string[]; dips?: true } {
   const way = comingOn(p, sceneMs, o);
   const actors = [...p.actors];
-  const said = { off: 0, up: 0, stay: 0, room: 0, blocked: 0, past: 0, corner: 0, worse: 0 };
+  const said = { off: 0, up: 0, stay: 0, dip: 0, room: 0, blocked: 0, past: 0, corner: 0, worse: 0 };
+  // The cut to the place's next shot dips for one of them (KI-884): no one there to the end is flagged at it.
+  let dipped = false;
   for (const away of aways) {
     const was = actors[away.index];
     const who = was ? personOf(was) : null;
@@ -1473,13 +1520,14 @@ export function noPopAways(p: RenderStageParams, sceneMs: number, aways: readonl
     const showing = was.poses[poseIndexAt(was.poses, at - 1)]!;
     const first: Side = was.x < 0.5 ? 'left' : 'right';
     const walks = [first, otherSide(first)].map((side) => ({ how: 'off' as const, make: () => way.walkOff(was, side) }));
-    const stay = away.flaggedAtCut || twin ? [] : [{ how: 'stay' as const, make: () => way.toTheEnd(was) }];
+    const flagged = away.flaggedAtCut && !dipped;
+    const stay = flagged || twin ? [] : [{ how: 'stay' as const, make: () => way.toTheEnd(was) }];
     // Going as the shot ends: there to its end first.
     const tries = away.late ? [...stay, ...walks] : [...walks, ...stay];
     // How far the best way got: 0 no room, 1 not clear of the people here, 2 not clear of the narrator's corner, 3 not as good in all else.
     let reached = 0;
     let past = false;
-    let took: 'off' | 'up' | 'stay' | null = null;
+    let took: 'off' | 'up' | 'stay' | 'dip' | null = null;
     for (const t of tries) {
       const c = t.make();
       if (!c) continue;
@@ -1491,6 +1539,15 @@ export function noPopAways(p: RenderStageParams, sceneMs: number, aways: readonl
       took = t.how === 'off' && c.poses[poseIndexAt(c.poses, at)]!.sprite !== showing.sprite ? 'up' : t.how;
       break;
     }
+    // No way off where his stepping aside would not give one: there to the end, the next cut dipping (KI-884).
+    if (!took && flagged && !twin && o.dipOut && !(o.aside && reached >= 2)) {
+      const c = way.toTheEnd(was);
+      if (c && way.fits(actors, away.index, c, was) === 4) {
+        actors[away.index] = c;
+        took = 'dip';
+        dipped = true;
+      }
+    }
     if (took) said[took]++;
     else said[reached === 1 && past ? 'past' : (['room', 'blocked', 'corner', 'worse'] as const)[reached]!]++;
   }
@@ -1499,13 +1556,14 @@ export function noPopAways(p: RenderStageParams, sceneMs: number, aways: readonl
     ...(said.off ? [`${said.off} person(s) walk off rather than shrink away to nothing where they stand (KI-828)`] : []),
     ...(said.up ? [`${said.up} person(s) stand up and walk off rather than shrink away to nothing where they stand (KI-828)`] : []),
     ...(said.stay ? [`${said.stay} person(s) stay to the end of the shot rather than shrink away to nothing where they stand (KI-828)`] : []),
+    ...(said.dip ? [`${said.dip} person(s) with no other way off stay to the end of the shot, the cut to the place's next shot dipping through black, a move in time, rather than shrink away to nothing where they stand (KI-884)`] : []),
     ...gave(said.room, "no room to walk off before the shot's end (or on a seat, or no standing drawing to walk off in), nor to stay to its end (the cut after would flag them, or they would be drawn twice)"),
     ...gave(said.blocked, 'no way off clear of the people here'),
     ...gave(said.past, 'no way off clear of the people here and of a danger they keep away from'),
     ...gave(said.corner, "no way off clear of the narrator's corner"),
     ...gave(said.worse, 'going another way would not have been as good in all else'),
   ];
-  return said.off || said.up || said.stay ? { params: { ...p, actors }, notes } : { params: p, notes };
+  return said.off || said.up || said.stay || said.dip ? { params: { ...p, actors }, notes, ...(dipped ? { dips: true as const } : {}) } : { params: p, notes };
 }
 
 /**

@@ -59,7 +59,8 @@ import { SAME_LINE } from './scale.ts';
  *   this says where anything was not. After a cutaway a thing may have turned round, and what stands on the ground on
  *   both sides is still the size it was (KI-804). What hangs in the air is not held to a cutaway: gone when the story
  *   comes back, it flew on; there when it was not, it flew in; down where it was up, it landed.
- * A dissolve between the two is time passing: it is not checked.
+ * A dissolve between the two is time passing: it is not checked; nor is a dip through black into the second after
+ * shots of other places (KI-884: a move in time, as a dip is at a straight cut).
  *
  * And within each shot (KI-726), whatever its place:
  * - POP (KI-827): someone pops up from nothing in the shot, growing in where they stand, their head in the camera's
@@ -474,8 +475,8 @@ interface PlaceCut {
 
 /**
  * Scene j's cut within its place (KI-740): null where it is not checked (not a stage scene, the first of its place,
- * more than MAX_CUTAWAYS shots of other places since the last, or a straight cut faded or dipped into: a fade carries
- * what changes across it).
+ * more than MAX_CUTAWAYS shots of other places since the last, a straight cut faded into: a fade carries what changes
+ * across it; or a cut dipped into through black, after shots of other places too: a move in time, KI-765, KI-884).
  */
 function placeCut(scenes: readonly ContinuityScene[], j: number): PlaceCut | null {
   const b = scenes[j]!;
@@ -485,7 +486,7 @@ function placeCut(scenes: readonly ContinuityScene[], j: number): PlaceCut | nul
   while (k >= 0 && placeOf(scenes[k]) !== place) k--;
   const cutaways = j - k - 1;
   if (k < 0 || cutaways > MAX_CUTAWAYS) return null;
-  if (!cutaways && (b.transitionIn === 'fade' || b.transitionIn === 'dip')) return null;
+  if (b.transitionIn === 'dip' || (!cutaways && b.transitionIn === 'fade')) return null;
   const a = scenes[k]!;
   const A = a.params as RenderStageParams;
   const B = b.params as RenderStageParams;
@@ -675,6 +676,8 @@ export interface PopAway {
    * it, or moved, resized, re-posed or turned round across it.
    */
   flaggedAtCut: boolean;
+  /** Where flaggedAtCut: the place's next shot, whose cut flags them (its place in the scenes). */
+  next?: number;
 }
 
 /**
@@ -687,8 +690,8 @@ function goingAway(scenes: readonly ContinuityScene[], j: number, headAt: HeadPl
   const p = s.params as RenderStageParams;
   if (isInsertCard(p)) return [];
   const sceneMs = s.endMs - s.startMs;
-  // The place's next shot, as the check cuts to it (placeCut: within MAX_CUTAWAYS, not across a fade or a dip straight
-  // after), and who is seen in a shot between (they have been elsewhere: the check does not hold them to it).
+  // The place's next shot, as the check cuts to it (placeCut: within MAX_CUTAWAYS, not across a dip, nor a fade
+  // straight after), and who is seen in a shot between (they have been elsewhere: the check does not hold them to it).
   const place = placeOf(s);
   const n = place ? scenes.findIndex((y, m) => m > j && placeOf(y) === place) : -1;
   const cut = n > j ? placeCut(scenes, n) : null;
@@ -700,7 +703,7 @@ function goingAway(scenes: readonly ContinuityScene[], j: number, headAt: HeadPl
     const seen = seenAt(x, off.atMs - 1, headAt);
     if (!seen || !inFrame(cameraAt(p.camera.keys, off.atMs), seen)) return [];
     const flagged = !!next && !elsewhere.has(seen.who) && flaggedAtCut(next, seen, headAt, seated);
-    return [{ index, late: off.atMs > sceneMs - AT_THE_CUT_MS, flaggedAtCut: flagged, seen }];
+    return [{ index, late: off.atMs > sceneMs - AT_THE_CUT_MS, flaggedAtCut: flagged, ...(flagged ? { next: n } : {}), seen }];
   });
 }
 
@@ -731,7 +734,7 @@ function flaggedAtCut(c: PlaceCut, p: Seen, headAt: HeadPlace, seated?: (sprite:
 export function popsAway(scenes: readonly ContinuityScene[], headAt: HeadPlace = poseShift, seated?: (sprite: string) => boolean): Map<number, PopAway[]> {
   const out = new Map<number, PopAway[]>();
   scenes.forEach((_, j) => {
-    const gone = goingAway(scenes, j, headAt, seated).map(({ index, late, flaggedAtCut: flagged }) => ({ index, late, flaggedAtCut: flagged }));
+    const gone = goingAway(scenes, j, headAt, seated).map(({ index, late, flaggedAtCut: flagged, next }) => ({ index, late, flaggedAtCut: flagged, ...(next === undefined ? {} : { next }) }));
     if (gone.length) out.set(j, gone);
   });
   return out;

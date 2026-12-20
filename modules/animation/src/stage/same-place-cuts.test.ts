@@ -926,9 +926,13 @@ describe('someone stands from their first shot of a place where a later shot of 
     expect(spacingFaults(office[2]!, shapes).overlaps).toBe(0);
     expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['1 person(s) stand where a later shot of this place needs them, so it does not move them at its cut (KI-774)']));
     // The second robber, spread between the first and the analyst, has no way on clear of them (the first is on by the
-    // left before), nor could be there from the cut (the shot before showed the office without the robbers): they still
-    // pop up (KI-827), and the check says so.
-    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }))).map((f) => f.detail)).toEqual(['POP SH003 robber-2 (base): pops up from nothing 1800 ms into the shot']);
+    // left before), nor could be there from a straight cut (the shot before showed the office without the robbers): they
+    // are there from the first frame, the cut into the shot dipping through black, a move in time (KI-884), and the check
+    // finds nothing.
+    expect(built.final.map((s) => s.transitionIn)).toEqual([undefined, undefined, 'dip']);
+    expect(built.reports[2]!.notes).toEqual(expect.arrayContaining(['1 person(s) new to the place with no other way on there from the first frame, the cut into the shot dipping through black, a move in time, rather than pop up from nothing where they stand (KI-884)']));
+    expect((built.final[2]!.params as RenderStageParams).actors.find((x) => x.id === 'r2')!.enter).toEqual({ atMs: 0, from: 'here' });
+    expect(continuityFlags(built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params, ...(s.transitionIn ? { transitionIn: s.transitionIn } : {}) }))).map((f) => f.detail)).toEqual([]);
   });
 
   it('someone who walked off and comes back later may come back anywhere: their first shot keeps the spot staged for them', () => {

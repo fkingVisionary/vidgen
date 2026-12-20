@@ -276,15 +276,50 @@ describe('in the scene builder (KI-827)', () => {
     }
   });
 
-  it("one with no way on, and where being there would have them appear at the cut, still pops up: the row says why, and the check counts it", () => {
+  it('one new to the place with no way on, where being there would have them appear at a straight cut, is there from the first frame, the cut dipping through black (KI-884)', () => {
     const [a, b] = shots();
     // The next shot of the hangar brings a crewman on 1.5 s in between the two, someone at each side of them.
     const boxed = planned('SH002', MS, scene([actor('b1', 'officer', 0.3), pops('b3', 'crew-1', 0.5, 1500), actor('b2', 'mechanic', 0.7)]));
+    const dip = '1 person(s) new to the place with no other way on there from the first frame, the cut into the shot dipping through black, a move in time, rather than pop up from nothing where they stand (KI-884)';
     const built = build([a!, boxed]);
-    expect((built.final[1]!.params as RenderStageParams).actors.find((x) => x.id === 'b3')!.enter).toEqual({ atMs: 1500, from: 'none' });
-    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) still pop up from nothing where they stand: no way on clear of the people here (KI-827)']));
-    expect(continuityFlags(checked(built)).map((f) => f.detail)).toEqual(['POP SH002 crew-1 (base): pops up from nothing 1500 ms into the shot']);
+    expect((built.final[1]!.params as RenderStageParams).actors.find((x) => x.id === 'b3')!.enter).toEqual({ atMs: 0, from: 'here' });
+    expect(built.final.map((x) => x.transitionIn)).toEqual([undefined, 'dip']);
+    expect(built.reports[1]!.notes).toEqual(expect.arrayContaining([dip]));
+    expect(built.reports[1]!.notes.join('; ')).not.toContain('still pop up');
+    // Across the dip, a move in time, the check holds no one to the shot before; nor finds anyone popping up.
+    expect(continuityFlags(checked(built))).toEqual([]);
+    // As played over a straight cut, they would appear at it: what the dip is for.
+    expect(continuityFlags(checked(built).map((x) => ({ ...x, transitionIn: undefined }))).map((f) => f.kind)).toEqual(['APPEAR']);
+    // A cut that dips already: there from the first frame as any not new at the cut, no more said of it.
+    const dipped = build([a!, { ...boxed, transitionIn: 'dip' }]);
+    expect((dipped.final[1]!.params as RenderStageParams).actors.find((x) => x.id === 'b3')!.enter).toEqual({ atMs: 0, from: 'here' });
+    expect(dipped.reports[1]!.notes).toEqual(expect.arrayContaining(['1 person(s) there from the first frame rather than pop up from nothing where they stand (KI-827)']));
+    expect(dipped.reports[1]!.notes).not.toContain(dip);
     void b;
+  });
+
+  it('noPopIns: the dip only where offered, and not where the narrator stepping aside would give a way on (KI-884)', () => {
+    // A crewman new to the place, at a straight cut, between two people: no way on clear of them.
+    const p = scene([actor('b1', 'officer', 0.3), pops('b3', 'crew-1', 0.5, 1500), actor('b2', 'mechanic', 0.7)]);
+    const pop = [{ index: 1, early: false, newAtCut: true }];
+    const o = { motion: 'calm' as const, aspect: () => 0.5 };
+    expect(noPopIns(p, MS, pop, o)).toMatchObject({ params: p, notes: ['1 person(s) still pop up from nothing where they stand: no way on clear of the people here (KI-827)'] });
+    const dipped = noPopIns(p, MS, pop, { ...o, dipIn: true });
+    expect(dipped.dips).toBe(true);
+    expect(dipped.params.actors[1]!.enter).toEqual({ atMs: 0, from: 'here' });
+    // Blocked by the people here, a step aside would not help: it dips where he may step aside too.
+    expect(noPopIns(p, MS, pop, { ...o, dipIn: true, aside: true }).dips).toBe(true);
+    // Every way on blocked only by his corner: the step aside's play has them walk on, so no dip.
+    const alone = scene([actor('b1', 'officer', 0.85), pops('b3', 'crew-1', 0.5, 1500)]);
+    const corner = { ...o, dipIn: true, aside: true, clear: (now: StageActor) => now.enter.from === 'here' || now.enter.from === 'none' };
+    const waits = noPopIns(alone, MS, pop, corner);
+    expect(waits.dips).toBeUndefined();
+    expect(waits.notes).toEqual(["1 person(s) still pop up from nothing where they stand: no way on clear of the narrator's corner (KI-827)"]);
+    // As played with him on all the same (CornerAside.stay): it dips.
+    expect(noPopIns(alone, MS, pop, { ...corner, aside: false }).dips).toBe(true);
+    // A copy of them going off before they come on: never there from the first frame (drawn twice).
+    const twin = scene([actor('b0', 'crew-1', 0.2, { exit: { atMs: 500, to: 'left' } }), actor('b1', 'officer', 0.3), pops('b3', 'crew-1', 0.5, 1500), actor('b2', 'mechanic', 0.7)]);
+    expect(noPopIns(twin, MS, [{ index: 2, early: false, newAtCut: true }], { ...o, dipIn: true }).dips).toBeUndefined();
   });
   it('one kneeling where being there would have them appear at the cut walks on in their base drawing and kneels as they arrive', () => {
     const [a] = shots();
