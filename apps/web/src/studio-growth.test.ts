@@ -115,6 +115,25 @@ describe('owner growth dashboard', () => {
     expect(page).not.toContain('example.test');
   });
 
+  it('shows aggregate mail health only when enabled and flags delayed or exhausted sends', () => {
+    const prospects: Prospects = { registration, leads: [], contacts: [], mode: 'beta', campaigns: [] };
+    const panel = () => renderToStaticMarkup(createElement(AccessPanel, { prospects, refresh: async () => {} }));
+    prospects.mailQueue = { pending: 11, delayed: 7, unconfirmed: 3 };
+    expect(panel()).not.toContain('Email queue');
+    prospects.accountMail = true;
+    const html = panel();
+    expect(html).toContain('Email queue');
+    for (const [label, count] of [['Pending', 11], ['Delayed · 2 min or more', 7], ['Unconfirmed after 5 attempts', 3]]) {
+      expect(html).toMatch(new RegExp(label + '</dt><dd[^>]*>' + count + '</dd>'));
+    }
+    expect(html).toContain('Retries have stopped');
+    expect(html).not.toMatch(/href=|mailto:|#invite|#verify|#reset/);
+    prospects.mailQueue.unconfirmed = 0;
+    expect(panel()).toContain('Check the scheduler');
+    prospects.mailQueue.delayed = 0;
+    expect(panel()).not.toMatch(/Check the scheduler|Retries have stopped/);
+  });
+
   it('shows why signup is unavailable and distinguishes an invite from an instant account', () => {
     const status = (mode: Prospects['mode'], hold: Prospects['registration']['hold']) =>
       renderToStaticMarkup(createElement(RegistrationControls, {

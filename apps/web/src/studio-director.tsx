@@ -67,7 +67,7 @@ function Watch({ board, kit, scene, selectScene, trailer, toggle, compact, jump 
   </div>;
 }
 
-export function SubmittedBoard({ board, kit, remix, orderId }: Cut & { remix?: string; orderId?: string }) {
+export function SubmittedBoard({ board, kit, remix, orderId, handoff }: Cut & { remix?: string; orderId?: string; handoff?: boolean }) {
   const [scene, setScene] = useState(0);
   const [open, show] = useState(false);
   const [trailer, toggle] = useState(false);
@@ -78,7 +78,7 @@ export function SubmittedBoard({ board, kit, remix, orderId }: Cut & { remix?: s
       {board.episode && <>
         {orderId && <ProductionCheck key={orderId} id={orderId}/>}
         <EpisodeSummary plan={board.episode} speed={board.speed}/>
-        <ScriptFiles plan={board.episode} speed={board.speed}/>
+        <ScriptFiles plan={board.episode} speed={board.speed} handoff={handoff}/>
       </>}
       <p>{formats[board.format]} · {styleLabels[board.style]} · {board.mode === 'auto' ? 'Autopilot' : 'Director · 7 approvals'}</p>
       <p>{board.host?.name && 'Host · ' + board.host.name + ' · '}{kit.voice} voice · {board.score} music · {board.transition}</p>

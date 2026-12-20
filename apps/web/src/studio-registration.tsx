@@ -71,7 +71,7 @@ export function RegistrationControls({ value, mode, refresh }: {
     </div>
     <div className="min-w-0 space-y-3">
       <h3 className="font-semibold">Client limit · {value.limit ?? 'No limit'}</h3>
-      <p className="text-xs leading-relaxed text-stone-600">Each client account and unexpired client invitation takes one place. Pausing or lowering the limit keeps existing links, accounts and orders active.</p>
+      <p className="text-xs leading-relaxed text-stone-600">Each client account and unexpired client invitation takes one place. A new account awaiting email verification holds its place for 24 hours. Pausing or lowering the limit keeps existing links, accounts and orders active.</p>
       {stale ? <div role="alert">
         <p>Another owner updated registration. Review the new settings before making a change.</p>
         <button type="button" className={action} disabled={busy} onClick={() => begin()}>Review settings</button>

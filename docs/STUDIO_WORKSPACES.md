@@ -35,7 +35,7 @@ Keep `STUDIO_KIND=owner`, `STUDIO_ID=owner`, `STUDIO_AUTH=legacy` and `WORKER_LA
 3. Generate a random secret with `openssl rand -hex 32` and set it privately as `STUDIO_BOOTSTRAP_TOKEN`. Do not put it in Git, logs, screenshots or a query string. Run migrations once before boot. The release script checks image kind before migrations and checks the database binding before seed data. A customer release skips the owner seeds.
 4. Open `https://<studio-host>/#invite=<secret>` on a trusted device and set a name and password. Links are single-use and expire after 48 hours. If the first link expires, replace the bootstrap token across all processes before any account exists. Remove both bootstrap variables once the first owner is active. A restart cannot recreate a consumed invitation.
 5. Create a channel with its own topic, audience and look. Choose the studio's own compatible voice profile. The starter is a manual single-film format at L0. In accounts mode, opening New video reads stored topic ideas. Select Fresh ideas to request new ones. Configure durable storage and separately budgeted credentials before real work. Use the normal guide editor to configure other formats.
-6. Use **Team** to create invitations and share the links privately. The app does not send emails. Keep a second trusted owner for access recovery. There is no self-service password reset in this pilot.
+6. Use **Team** to create invitations and share the links privately. Keep a second trusted owner for staff access recovery. Invitations are manual by default. A customer rehearsal can enable [client email and password recovery](STUDIO_ACCOUNT_MAIL.md). Staff invitations and recovery remain manual.
 
 ### Moving the existing owner to accounts
 

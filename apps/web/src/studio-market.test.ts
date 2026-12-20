@@ -69,6 +69,11 @@ describe('reviewing public access and terms', () => {
       .toEqual([{ label: 'Access', before: 'Open beta', now: 'Waitlist only' }]);
   });
 
+  it('requires another review when account email delivery changes', () => {
+    expect(offerChanges(initial, { ...initial, accountMail: true }, 1))
+      .toEqual([{ label: 'Account emails', before: 'Off', now: 'Enabled' }]);
+  });
+
   it('flags the selected recurring plan becoming unavailable without exposing inventory churn', () => {
     expect(offerChanges(initial, { ...initial, remaining: 4 }, 4)).toEqual([]);
     expect(offerChanges(initial, { ...initial, remaining: 1 }, 1)).toEqual([]);

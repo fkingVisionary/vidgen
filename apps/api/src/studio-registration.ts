@@ -1,6 +1,6 @@
 import type { StudioRegistration } from '@docengine/core';
 import type { Tx } from '@docengine/database';
-import { ConflictError } from '@docengine/pipeline';
+import { ConflictError, DomainError } from '@docengine/pipeline';
 import type { AppContainer } from './container.ts';
 import type { Env } from './env.ts';
 import { productionCap } from './order-budget.ts';
@@ -16,7 +16,8 @@ async function seats(tx: Tx) {
   const [counts] = await tx.$queryRaw<[{ clients: number; invited: number; at: Date }]>`
     WITH observed AS (SELECT clock_timestamp() AS at)
     SELECT (SELECT count(*)::int FROM studio_members m LEFT JOIN billing_profiles p ON p.member_id = m.id
-              WHERE m.role = 'CLIENT' AND p.closed_at IS NULL) AS clients,
+              WHERE m.role = 'CLIENT' AND p.closed_at IS NULL
+                AND (NOT m.verification_pending OR m.created_at > observed.at - interval '24 hours')) AS clients,
            (SELECT count(*)::int FROM studio_invites WHERE role = 'CLIENT' AND expires_at > observed.at) AS invited,
            observed.at FROM observed`;
   const binding = await tx.studioBinding.findUniqueOrThrow({ where: { slot: 1 } });
@@ -24,6 +25,16 @@ async function seats(tx: Tx) {
   const { clients, invited, at } = counts;
   const remaining = limit === null ? null : Math.max(0, limit - clients - invited);
   return { binding, at, current: { version, paused, limit, remaining, clients, invited, checkedAt: at.toISOString() } };
+}
+
+// Caller holds the same table lock as signup and invitation acceptance.
+// An abandoned signup stops reserving capacity after a day. Both password
+// recovery and email verification must recheck a lapsed reservation.
+export async function requireActivationPlace(tx: Tx, createdAt: Date) {
+  const { current, at } = await seats(tx);
+  if (createdAt.getTime() <= at.getTime() - 86_400_000 && (current.paused || current.remaining === 0)) {
+    throw new DomainError('Your reserved place expired. Contact the studio about availability.', 409, 'PLACE_EXPIRED');
+  }
 }
 
 // Existing links reserve a place until expiry. Replacing a live link consumes

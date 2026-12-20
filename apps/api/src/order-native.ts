@@ -15,7 +15,7 @@ const actor = 'order-production';
 
 // Planning and production share the film input check. Only a freshly accepted
 // standard brief can start a job. A planner export contributes just a title
-// and an explicit duration in the disposable planning database.
+// and an explicit duration in a local check or an owner-created draft.
 type FilmBrief = Pick<Commission, 'brief' | 'style' | 'targetSeconds'>;
 export function nativeFilmProject(source: BoardEpisode | FilmBrief): CreateProjectInput {
   let input: CreateProjectInput;

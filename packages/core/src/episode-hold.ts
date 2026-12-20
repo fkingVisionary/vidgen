@@ -366,6 +366,10 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
   let choices: OwnerHoldChoice[] | null = null;
 
   switch (input.code) {
+    case 'engine-plan':
+      sentence = 'Review the imported story titles and budget before starting discovery. Starting can use paid providers.';
+      choices = input.choices.map(c => c.action === 'CONTINUE' ? choice(c, 'Start discovery', pitch) : generic(c));
+      break;
     case 'budget': {
       const what = /does not cover (.+?): /.exec(raw)?.[1];
       sentence = fill(W.budget, { what: what ? whatOf(what, input.titles) : 'the next story' });

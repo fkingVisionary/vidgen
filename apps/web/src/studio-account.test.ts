@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountRequest, inviteFromHash, inviteLink, opensSavedBrief, watchCustomerLogout, StudioSession, StudioSignIn, type StudioSessionView } from './studio-account.tsx';
+import { accessFromHash, needsVerification, ForgotPassword, NewPassword, PendingVerification } from './studio-account-mail.tsx';
+import { requestAccess, accountRequest, inviteFromHash, inviteLink, opensSavedBrief, watchCustomerLogout, StudioSession, StudioSignIn, type StudioSessionView } from './studio-account.tsx';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -128,5 +129,74 @@ describe('workspace entry', () => {
     expect(dispatchEvent).not.toHaveBeenCalled();
     await expect(accountRequest('team')).rejects.toThrow('Sign in required');
     expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'studio:unauthorized' }));
+  });
+});
+
+describe('client email verification and recovery', () => {
+  const workspace: StudioSessionView['workspace'] = {
+    id: 'sample', kind: 'customer', name: 'Test', storefront: 'beta', billing: 'sandbox', accountMail: true,
+  };
+  const client = { id: 'guest', role: 'CLIENT', name: 'Guest', email: 'guest@example.test' } as const;
+  const token = 't-_'.repeat(14) + 'a';
+  const request = vi.fn();
+  const cancel = vi.fn();
+
+  it('recognises only complete single-action mail fragments and ignores unrelated routes', () => {
+    for (const action of ['reset', 'verify']) {
+      expect(accessFromHash('#' + action + '=' + token)).toEqual({ action, token });
+      for (const broken of ['', token.slice(1), token + 'n', token + '&reset=' + token, token.replace('-', '%2D')]) {
+        expect(accessFromHash('#' + action + '=' + broken)).toEqual({ action, token: '' });
+      }
+    }
+    for (const hash of ['#judge', '#invite=' + token, '?reset=' + token, '#section&verify=' + token]) {
+      expect(accessFromHash(hash)).toBeNull();
+    }
+  });
+
+  it('locks only pending clients and fails closed if their confirmation is missing', () => {
+    const view = { mode: 'accounts', workspace, user: client } as const;
+    expect(needsVerification(view)).toBe(true);
+    expect(needsVerification({ ...view, user: { ...client, emailVerified: false } })).toBe(true);
+    expect(needsVerification({ ...view, user: { ...client, emailVerified: true } })).toBe(false);
+    expect(needsVerification({ ...view, user: null })).toBe(false);
+    expect(needsVerification({ ...view, user: { ...client, role: 'OWNER' } })).toBe(false);
+    expect(needsVerification({ ...view, workspace: { ...workspace, accountMail: undefined } })).toBe(false);
+  });
+
+  it('shows recovery on enabled login only and never renders a link token or consumes it on opening', () => {
+    const html = (room: StudioSessionView['workspace'], invite: string | null = null) =>
+      renderToStaticMarkup(createElement(StudioSignIn, { workspace: room, token: invite, onCancel: cancel, onSuccess: vi.fn() }));
+    expect(html(workspace)).toContain('Forgot password?');
+    expect(html(workspace, token)).not.toContain('Forgot password?');
+    expect(html({ ...workspace, accountMail: undefined })).not.toContain('Forgot password?');
+    for (const action of ['verify', 'reset'] as const) {
+      const form = renderToStaticMarkup(createElement(NewPassword, {
+        link: { action, token }, request, success: vi.fn(), cancel, logout: cancel,
+      }));
+      expect(form).not.toContain(token);
+      expect(form.match(/autocomplete="new-password"/gi)).toHaveLength(2);
+      expect(form).toContain('Confirm new password');
+      expect(form).toContain(action === 'verify' ? 'Verify and set password' : 'Reset password');
+    }
+    const locked = renderToStaticMarkup(createElement(PendingVerification, { email: client.email, request, logout: cancel }));
+    expect(locked).toContain('Resend verification email');
+    expect(locked).toContain('Sign out');
+    expect(locked).not.toContain('href=');
+    expect(renderToStaticMarkup(createElement(ForgotPassword, { request, cancel }))).toContain('Send reset link');
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('requires an affirmative reply and submits only to the studio without redirects or referrers', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: false }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    await requestAccess('forgot', { email: client.email });
+    expect(fetch).toHaveBeenCalledWith('/api/studio/access/forgot', expect.objectContaining({
+      method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+      referrerPolicy: 'no-referrer', body: JSON.stringify({ email: client.email }),
+    }));
+    await expect(requestAccess('reset', { token, password: 'synthetic-password' })).rejects.toThrow();
+    await expect(requestAccess('resend', {})).rejects.toThrow();
   });
 });

@@ -4,6 +4,7 @@ import { NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
+import { requireEngineOwner } from '../studio-engine-import.ts';
 import type { AppContainer } from '../container.ts';
 import { episodeReadiness, loadEpisodePage, loadEpisodeSummaries } from '../episode-views.ts';
 import { loadFirstStory, sampleFirstStoryTerm, type TermSampleResult } from '../first-story.ts';
@@ -139,7 +140,9 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
     if (!episodes) return;
     const id = episodeId(req.params);
     const actor = actorOf(req);
-    const resumed = await episodes.resume(id, (req.body ?? {}) as EpisodeResumeInput, actor);
+    const resumed = await episodes.resume(id, (req.body ?? {}) as EpisodeResumeInput, actor, async tx => {
+      await requireEngineOwner(tx, c, req);
+    });
     req.log.info({ actor, episodeId: id, action: resumed.action }, 'episode hold answered from the dashboard');
     return resumed;
   });

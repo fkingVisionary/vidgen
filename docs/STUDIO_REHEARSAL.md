@@ -2,6 +2,8 @@
 
 Try both sides of a video order on one computer. The launcher runs the built dashboard, API, embedded worker and a new local PostgreSQL cluster. All accounts, balances and media are temporary. The worker makes marked test clips with synthetic sound. This exercise checks fulfilment and billing behaviour. It cannot establish artistic quality, production costs or live payment readiness.
 
+The launcher leaves [client email](STUDIO_ACCOUNT_MAIL.md) off. Local invitation links are for manual testing.
+
 ## Prepare the machine
 
 Use a non-root account on Linux or macOS with the repository's Node and pnpm versions. Install PostgreSQL server tools, FFmpeg with libx264 and AAC, FFprobe and a system font. Put `initdb`, `postgres`, `ffmpeg` and `ffprobe` on `PATH`. If your PostgreSQL tools live in a versioned directory, run `export PATH="$(pg_config --bindir):$PATH"` in that shell.
@@ -68,7 +70,7 @@ Use fictional titles and scripts. **Open episode script** edits each part indepe
 
 **Chapters**, **Script**, **Captions** and **WebVTT** download local drafts. **Review episode** has a separate opt-in for including estimated SRT and WebVTT files with approved private delivery. A remix requires fresh consent. Missing narration produces no cues. The delivery packager withholds the track if it detects private instructions in the submitted text. Review your own narration for sensitive details before opting in. The files use the renderer’s caption tools with estimated word timings. The watermarked rehearsal still plays tones.
 
-For a single story or a valid named anthology, download **Engine plan .json**. It contains format, duration, ordered titles and seconds only. Treat titles as private. After building, run this in the repository with a synthetic export.
+For a single story or a valid named anthology, download **Engine plan .json**. It contains format, duration, ordered titles and seconds only. Treat titles as private. To save a real draft in a separate production studio, follow the [owner import steps](STUDIO_ENGINE_IMPORT.md). For a disposable local check, use a synthetic export and run the following command after building.
 
 ~~~sh
 pnpm studio:rehearsal --engine-plan < engine-plan.json

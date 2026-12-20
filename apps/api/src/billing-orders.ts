@@ -1,3 +1,4 @@
+import { queueDelivery } from './studio-mail.ts';
 import { partRevisionSchema, scriptRevisionSchema } from '@docengine/core';
 import { applyPartRevision, revisedBoard } from './order-part-revision.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -474,6 +475,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
         const settled = await settleOrder(tx, { memberId: o.memberId, orderId: o.id });
         if (settled.amountCents !== amountCents) throw new ConflictError('The reservation does not match the quote.');
       }
+      await queueDelivery(tx, c.env, o.id, o.memberId);
       return change(tx, o, user, 'DELIVERED', { status: 'DELIVERED', approvedVersion: version, deliveredAt: new Date() }, { version, amountCents: total(o) });
     });
   });

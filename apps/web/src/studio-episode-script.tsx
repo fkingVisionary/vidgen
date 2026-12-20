@@ -54,7 +54,7 @@ function download(name: string, text: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function ScriptFiles({ plan, speed }: Script) {
+export function ScriptFiles({ plan, speed, handoff }: Script & { handoff?: boolean }) {
   const { written, words, extra } = scriptReport(plan, speed);
   const engineIssue = studioEngineIssue(plan);
   const [error, setError] = useState(false);
@@ -73,7 +73,9 @@ export function ScriptFiles({ plan, speed }: Script) {
       {!engineIssue && <button type="button" onClick={() => save('engine-plan.json', () => JSON.stringify(studioEnginePlan(plan), null, 2))}>Engine plan .json</button>}
     </div>
     <p>Draft files download to this device. Captions use estimated timings. Unwritten parts stay silent. Source notes and synopses are excluded.</p>
-    <p>{engineIssue ?? 'The engine plan includes format, titles and times only. A local check can test the studio guide without starting production.'}</p>
+    {handoff && !engineIssue ?
+      <p><strong>Move this outline to production.</strong> Download Engine plan .json, then choose New video → Import engine plan in the owner studio. Only titles, format and timings transfer. You’ll review the channel before saving a draft.</p> :
+      <p>{engineIssue ?? 'The engine plan includes format, titles and times only. A local check can test the studio guide without starting production.'}</p>}
     {error && <p role="alert">Download unavailable. Try another browser or copy the text from the script.</p>}
   </section>;
 }

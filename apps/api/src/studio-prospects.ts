@@ -6,6 +6,7 @@ import type { AppContainer } from './container.ts';
 import { lockMember } from './billing-ledger.ts';
 import { checkProfile } from './order-create.ts';
 import { studioUser } from './studio-auth.ts';
+import { accountMail, queueInvitation } from './studio-mail.ts';
 import { requireClientPlace, storefrontStatus } from './studio-registration.ts';
 import { inviteLifetime, tokenHash } from './studio-binding.ts';
 import { archived, channelConfig, prospectKit } from './studio-showcase.ts';
@@ -33,7 +34,7 @@ export function registerProspects(app: FastifyInstance, c: AppContainer) {
   const { db, env } = c;
   app.get(root, async req => {
     actor(req, 'OWNER');
-    const [leads, campaigns, contacts, status] = await Promise.all([
+    const [leads, campaigns, contacts, status, mail] = await Promise.all([
       db.studioProspect.findMany({
         where: { status: { in: ['waitlisted', 'invited'] } }, orderBy: { appliedAt: 'asc' },
         select: { id: true, inviteId: true, email: true, displayName: true, status: true, appliedAt: true, segment: true, niche: true,
@@ -42,14 +43,22 @@ export function registerProspects(app: FastifyInstance, c: AppContainer) {
       db.studioCampaign.findMany({ select: { id: true, costCents: true }, orderBy: { updatedAt: 'desc' } }),
       db.studioProspect.findMany({ where: { contact: true, email: { not: null } }, select: { id: true, email: true } }),
       db.$transaction(tx => storefrontStatus(tx, c), { isolationLevel: 'RepeatableRead' }),
+      accountMail(env) ? db.$queryRaw<{ pending: number; delayed: number; unconfirmed: number }[]>`
+        WITH snapshot AS (SELECT clock_timestamp() AS checked_at)
+        SELECT count(*)::int AS pending,
+          count(*) FILTER (WHERE created_at <= checked_at - interval '2 minutes')::int AS delayed,
+          count(*) FILTER (WHERE attempts >= 5 AND next_attempt_at <= checked_at)::int AS unconfirmed
+        FROM studio_mail CROSS JOIN snapshot
+        WHERE sent_at IS NULL AND expires_at > checked_at` : null,
     ]);
     const ids = leads.flatMap(lead => lead.inviteId ? [lead.inviteId] : []);
     const expiries = new Map((ids.length ? await db.studioInvite.findMany({
       where: { id: { in: ids }, role: 'CLIENT' }, select: { id: true, expiresAt: true },
     }) : []).map(i => [i.id, i.expiresAt]));
-    return { mode: env.STUDIO_STOREFRONT, registration: status.registration, campaigns, contacts, leads: leads.map(lead => ({
-      ...lead, expiresAt: lead.inviteId ? expiries.get(lead.inviteId) ?? null : null,
-    })) };
+    return { ...(mail && { accountMail: true, mailQueue: mail[0] }), mode: env.STUDIO_STOREFRONT,
+      registration: status.registration, campaigns, contacts, leads: leads.map(lead => ({
+        ...lead, expiresAt: lead.inviteId ? expiries.get(lead.inviteId) ?? null : null,
+      })) };
   });
   app.post(root + '/registration', async req => {
     const owner = actor(req, 'OWNER');
@@ -107,7 +116,10 @@ export function registerProspects(app: FastifyInstance, c: AppContainer) {
         const invitation = await tx.studioInvite.create({ data: { email: row.email, role: 'CLIENT', invitedBy: owner,
           tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + inviteLifetime) } });
         await tx.studioProspect.update({ where, data: { status: 'invited', inviteId: invitation.id } });
-        return { token: raw, inviteId: invitation.id, expiresAt: invitation.expiresAt };
+        if (!accountMail(env)) return { token: raw, inviteId: invitation.id, expiresAt: invitation.expiresAt };
+        const link = await queueInvitation(tx, env, invitation.id, row.email);
+        await tx.studioInvite.update({ where: { id: invitation.id }, data: { tokenHash: tokenHash(link) } });
+        return { token: link, inviteId: invitation.id, expiresAt: invitation.expiresAt, emailQueued: true };
       });
     });
   }

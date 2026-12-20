@@ -92,6 +92,9 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
   });
 
   await studioAuth(app, c);
+  if (c.env.STUDIO_KIND === 'owner' && c.env.STUDIO_AUTH === 'accounts') {
+    (await import('./studio-engine-import.ts')).registerEngineImport(app, c);
+  }
   if (c.env.STUDIO_BILLING !== 'off') {
     const { billingRoutes } = await import('./billing.ts');
     await billingRoutes(app, c);

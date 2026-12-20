@@ -123,3 +123,15 @@
 @media (max-width: 55.99rem) and (max-height: 42rem) {
   .studio-access-poster { display: none; }
 }
+
+.studio-access-form .studio-access-success {
+  padding: .85rem 1rem;
+  border-radius: .75rem;
+  color: var(--studio-mint);
+  background: #8ed6bd12;
+}
+.studio-access-form form > button.studio-access-recover {
+  color: var(--studio-accent);
+  text-underline-offset: .25em;
+}
+.studio-access-form strong { color: var(--studio-paper); }

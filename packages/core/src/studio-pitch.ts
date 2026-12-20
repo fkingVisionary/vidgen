@@ -78,3 +78,23 @@ export function parseStudioEnginePlan(payload: unknown): BoardEpisode {
   if (studioEngineIssue(plan)) throw new Error('Unsupported engine input.');
   return plan;
 }
+
+export type StudioEnginePlan = ReturnType<typeof studioEnginePlan>;
+export interface StudioEngineRequest {
+  plan: StudioEnginePlan;
+  channelId: string;
+  /** Owner limit only. Single films remain ideas and carry no episode budget. */
+  capCents?: number;
+}
+export interface StudioEngineDestination {
+  kind: 'film' | 'anthology';
+  id: string;
+  href: string;
+}
+export interface StudioEnginePreview {
+  digest: string;
+  plan: StudioEnginePlan;
+  channel: { id: string; name: string; guideVersion: number };
+  capCents: number | null;
+  existing: StudioEngineDestination | null;
+}

@@ -445,7 +445,8 @@ function ProjectBrief({ order, owner, storyboard }: {
     </details>
     {creative && <>
       {notice}
-      {board && <SubmittedBoard key={order.id} orderId={order.status === 'CANCELLED' ? undefined : order.id} board={board} kit={creative.kit} remix={owner ? undefined : order.id}/>}
+      {board && <SubmittedBoard key={order.id} orderId={order.status === 'CANCELLED' ? undefined : order.id} board={board} kit={creative.kit}
+        remix={owner ? undefined : order.id} handoff={owner && order.status !== 'CANCELLED' && order.production?.mode !== 'native'}/>}
       {creative.script && <details className="border-t border-black/10">
         <summary className={summary}>{creative.board?.episode ? 'Trailer script' : 'Script'}</summary>
         <p className="max-h-72 overflow-auto text-sm whitespace-pre-wrap">{creative.script}</p>

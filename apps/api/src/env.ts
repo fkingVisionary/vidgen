@@ -119,6 +119,9 @@ export const EnvSchema = z
     STUDIO_OVERHEAD_CENTS: opt(z.coerce.number().int().min(0).max(9_999_999).default(0)),
     STUDIO_REHEARSAL_CENTS_PER_MINUTE: opt(z.coerce.number().int().min(0).max(99999).default(0)),
     STUDIO_PUBLIC_URL: opt(z.url().optional()),
+    STUDIO_MAIL_FROM: opt(z.email().max(254).optional()),
+    STUDIO_MAIL_API_KEY: opt(z.string().regex(/^re_[a-zA-Z0-9_-]{12,}$/).optional()),
+    STUDIO_MAIL_LINK_SECRET: opt(z.string().regex(/^[a-zA-Z0-9_-]{43,128}$/).optional()),
     STRIPE_TEST_SECRET_KEY: opt(z.string().regex(/^sk_test_[a-zA-Z0-9]+$/).optional()),
     STRIPE_TEST_WEBHOOK_SECRET: opt(z.string().regex(/^whsec_[a-zA-Z0-9_]+$/).optional()),
     STRIPE_TEST_TOPUP_PRICE_ID: opt(z.string().regex(/^price_[a-zA-Z0-9_]+$/).optional()),
@@ -377,6 +380,14 @@ export const EnvSchema = z
       } else if ([env.AI_PROVIDER, env.RESEARCH_PROVIDER, env.VOICE_PROVIDER, env.IMAGE_PROVIDER, env.MUSIC_PROVIDER, env.VIDEO_PROVIDER, env.RENDER_PROVIDER]
         .some(name => name !== 'mock') || env.AUTOPILOT_ENABLED || env.MUSIC_GENERATION_ENABLED) {
         fail('Rehearsals require mock generation providers and a disabled autopilot.');
+      }
+    }
+    if (env.STUDIO_MAIL_FROM || env.STUDIO_MAIL_API_KEY || env.STUDIO_MAIL_LINK_SECRET) {
+      const origin = URL.parse(env.STUDIO_PUBLIC_URL ?? '');
+      if (env.STUDIO_STOREFRONT === 'closed' || !env.STUDIO_MAIL_API_KEY || !env.STUDIO_MAIL_FROM ||
+        !env.STUDIO_MAIL_LINK_SECRET || env.STUDIO_MAIL_LINK_SECRET === env.STUDIO_MAIL_API_KEY ||
+        !origin || origin.protocol !== 'https:' || origin.origin !== env.STUDIO_PUBLIC_URL) {
+        ctx.addIssue({ code: 'custom', path: ['STUDIO_MAIL_FROM'], message: 'Account mail requires a customer storefront, sender, API key, independent link secret and a canonical HTTPS studio origin.' });
       }
     }
     if (env.STUDIO_BILLING === 'stripe_test') {

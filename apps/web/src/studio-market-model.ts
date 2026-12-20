@@ -26,6 +26,7 @@ export type ChannelPlan = Pick<StudioKit, 'look' | 'voice'> & {
 };
 export type Showcase = {
   mode: 'open' | 'beta';
+  accountMail?: true;
   name: string;
   offer: {
     style: string;
@@ -98,6 +99,7 @@ export function offerChanges(before: Showcase, now: Showcase, episodes: ChannelP
     const { offer } = show;
     return {
       'Access': marketAccess(show),
+      'Account emails': show.accountMail ? 'Enabled' : 'Off',
       'Sample (USD)': dollars(offer.sampleCents),
       'Episode (USD)': dollars(offer.episodeCents),
       'Episode length': offer.episodeMinutes + ' min',

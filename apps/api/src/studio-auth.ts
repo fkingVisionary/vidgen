@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { claimProspect, publicShowcase, registerShowcase } from './studio-showcase.ts';
 import { registerBasicAuth } from './auth.ts';
 import type { AppContainer } from './container.ts';
+import { publicAccess, registerAccess } from './studio-access.ts';
+import { accountMail, queueAccess, queueInvitation } from './studio-mail.ts';
 import { requireClientPlace } from './studio-registration.ts';
 import { inviteLifetime, tokenHash } from './studio-binding.ts';
 
@@ -17,7 +19,7 @@ const Accept = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$
 const Invite = z.strictObject({ email: Email, role: Role });
 const Change = z.strictObject({ role: Role.optional(), active: z.boolean().optional() }).refine(x => Object.keys(x).length > 0);
 const Id = z.object({ id: z.uuid().toLowerCase() });
-const Member = z.object({ id: z.uuid(), email: Email, name: z.string(), role: Role });
+const Member = z.object({ emailVerified: z.boolean().optional(), id: z.uuid(), email: Email, name: z.string(), role: Role });
 type Member = z.infer<typeof Member>;
 type Request = FastifyRequest & { studioUser?: Member; actor?: string };
 export const studioUser = (req: FastifyRequest) => (req as Request).studioUser ?? null;
@@ -94,7 +96,8 @@ function canAccess(role: Member['role'], method: string, route: string) {
 
 export async function studioAuth(app: FastifyInstance, c: AppContainer) {
   const { db, env } = c;
-  const workspace = { id: env.STUDIO_ID, name: env.STUDIO_NAME, kind: env.STUDIO_KIND, billing: env.STUDIO_BILLING,
+  const mail = accountMail(env);
+  const workspace = { ...(mail && { accountMail: true }), id: env.STUDIO_ID, name: env.STUDIO_NAME, kind: env.STUDIO_KIND, billing: env.STUDIO_BILLING,
     ...(env.STUDIO_STOREFRONT !== 'closed' && { storefront: env.STUDIO_STOREFRONT }) };
   const mode = env.STUDIO_AUTH;
   const root = '/api/studio';
@@ -109,6 +112,9 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? '; Secure' : ''}`;
   const sessionToken = (req: FastifyRequest) => req.headers.cookie?.split(';').map(k => k.trim()).find(k => k.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
   const guard = loginGuard();
+  function identity(row: Pick<StudioMember, 'id' | 'role' | 'name' | 'email' | 'emailVerifiedAt'>) {
+    return Member.parse({ ...row, ...(mail && row.role === 'CLIENT' && { emailVerified: !!row.emailVerifiedAt }) });
+  }
   const sessionView = (user: Member | null) => ({ mode, workspace, user });
   app.addHook('onRequest', async (req, reply) => {
     const route = req.routeOptions.url;
@@ -121,14 +127,18 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     const raw = sessionToken(req);
     const session = raw ? await db.studioSession.findUnique({
       where: { tokenHash: tokenHash(raw) },
-      select: { expiresAt: true, member: { select: { id: true, name: true, email: true, role: true, active: true } } },
+      select: { expiresAt: true, member: { select: { id: true, name: true, email: true, role: true, active: true, emailVerifiedAt: true, verificationPending: true } } },
     }) : null;
     if (env.STUDIO_STOREFRONT !== 'closed' && publicShowcase(route)) {
       if (session?.member.active && session.expiresAt.getTime() > Date.now()) throw new ConflictError('Sign out before starting another account.');
       return;
     }
     if (session?.member.active && session.expiresAt.getTime() > Date.now()) {
-      const user = Member.parse(session.member);
+      const user = identity(session.member);
+      if (user.role === 'CLIENT' && (session.member.verificationPending || (mail && !user.emailVerified))
+          && route !== root + '/logout' && !(mail && (route === root + '/session' || publicAccess(route) || route === root + '/access/resend'))) {
+        throw new DomainError('Confirm your email before continuing.', 403, 'EMAIL_REQUIRED');
+      }
       const expected = req.headers['x-studio-member'];
       if (route.startsWith('/api/billing') && expected !== undefined && expected !== user.id) {
         return reply.code(401).send({ error: 'SESSION_CHANGED', message: 'Your studio account changed. Refresh and try again.' });
@@ -139,8 +149,9 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       }
       (req as Request).studioUser = user;
       (req as Request).actor = 'member:' + user.id;
+      if (mail && (publicAccess(route) || route === root + '/access/resend')) return;
       if (route !== '/api/health' && route !== root + '/session' && !canAccess(user.role, req.method, route)) throw denied();
-    } else if (route !== '/api/health' && route !== root + '/session' && route !== root + '/logout') {
+    } else if (!(mail && publicAccess(route)) && route !== '/api/health' && route !== root + '/session' && route !== root + '/logout') {
       return reply.code(401).send({ error: 'UNAUTHORIZED', message: 'Sign in to this studio.' });
     }
   });
@@ -165,25 +176,38 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     if (req.routeOptions.url?.startsWith('/api/')) reply.header('cache-control', 'private, no-store');
     return payload;
   });
-  async function start(reply: FastifyReply, user: Member) {
+  async function start(reply: FastifyReply, authenticated: StudioMember) {
     const raw = token();
-    await db.$transaction([
-      db.studioSession.deleteMany({ where: { expiresAt: { lte: new Date() } } }),
-      db.studioSession.create({ data: { memberId: user.id, tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + maxAge * 1000) } }),
-    ]);
+    const user = await db.$transaction(async tx => {
+      // A password replacement may have committed during the scrypt check.
+      // Serialize issuance with revocation and compare the credential again.
+      await tx.$queryRaw`SELECT id FROM studio_members WHERE id = ${authenticated.id}::uuid FOR UPDATE`;
+      const current = await tx.studioMember.findUnique({ where: { id: authenticated.id } });
+      if (!current?.active || current.passwordHash !== authenticated.passwordHash || current.role !== authenticated.role ||
+          (current.verificationPending && !mail)) throw denied();
+      // On first login after enabling mail, send an existing customer a
+      // verification link. Repeated logins leave the current link valid.
+      if (mail && current.role === 'CLIENT' && !current.emailVerifiedAt && !await tx.studioMail.count({
+        where: { kind: 'verify', targetId: current.id, expiresAt: { gt: new Date() } },
+      })) await queueAccess(tx, env, 'verify', current);
+      await tx.studioSession.deleteMany({ where: { expiresAt: { lte: new Date() } } });
+      await tx.studioSession.create({ data: { memberId: current.id, tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + maxAge * 1000) } });
+      return identity(current);
+    });
     reply.header('set-cookie', cookie(raw, maxAge));
     return sessionView(user);
   }
+  if (mail) registerAccess(app, c, { guard: loginGuard(), hashPassword, user: studioUser });
   registerShowcase(app, c, { guard: loginGuard(), hashPassword,
-    signIn: async (reply, user) => { await start(reply, Member.parse(user)); } });
+    signIn: async (reply, user) => { await start(reply, user); } });
   app.get(root + '/session', async req => sessionView(studioUser(req)));
   app.post(root + '/login', async (req, reply) => {
     const input = Login.parse(req.body);
     return guard(req, input.email, async () => {
       const member = await db.studioMember.findUnique({ where: { email: input.email } });
       if (!await verify(input.password, member)) throw new DomainError('Email or password is incorrect.', 401, 'INVALID_LOGIN');
-      if (member?.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
-      return start(reply, Member.parse(member));
+      if (!member || (member.role === 'CLIENT' && env.STUDIO_BILLING === 'off')) throw denied();
+      return start(reply, member);
     });
   });
   app.post(root + '/logout', async (req, reply) => {
@@ -203,8 +227,9 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
           RETURNING id, email, role`;
         if (invite?.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
         if (!invite) throw new ConflictError('This invitation is no longer valid. Ask the studio owner for a new link.');
-        const client = await tx.studioMember.create({ data: { email: invite.email, role: invite.role, name: input.name, passwordHash } });
+        const client = await tx.studioMember.create({ data: { email: invite.email, role: invite.role, name: input.name, passwordHash, verificationPending: invite.role === 'CLIENT' && mail } });
         if (client.role === 'CLIENT') {
+          await queueAccess(tx, env, 'verify', client);
           const row = await tx.studioProspect.findUnique({ where: { inviteId: invite.id } });
           if (row?.status === 'invited' && row.email === client.email) {
             await claimProspect(tx, row, client);
@@ -213,7 +238,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
         }
         return { member: client, restoreSample: false };
       });
-      const session = await start(reply, Member.parse(member));
+      const session = await start(reply, member);
       return restoreSample && workspace.storefront ? { ...session, restoreSample: true } : session;
     });
   });
@@ -241,8 +266,11 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       const data = { ...input, invitedBy: actor, tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + inviteLifetime) };
       // Replacing an invitation through Team detaches the original application.
       await tx.studioProspect.updateMany({ where: { email: input.email, status: 'invited' }, data: { status: 'waitlisted', inviteId: null } });
-      await tx.studioInvite.upsert({ where: { email: input.email }, create: data, update: data });
-      return { token: raw };
+      const invite = await tx.studioInvite.upsert({ where: { email: input.email }, create: data, update: data });
+      if (input.role !== 'CLIENT' || !mail) return { token: raw };
+      const link = await queueInvitation(tx, env, invite.id, input.email);
+      await tx.studioInvite.update({ where: { id: invite.id }, data: { tokenHash: tokenHash(link) } });
+      return { token: link, emailQueued: true };
     });
   });
   app.delete(root + '/invites/:id', async (req, reply) => {
@@ -268,6 +296,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       if ((patch.active ?? member.active) === member.active && (patch.role ?? member.role) === member.role) return;
       await tx.studioMember.update({ where: { id }, data: patch });
       await tx.studioSession.deleteMany({ where: { memberId: id } });
+      await tx.studioMail.deleteMany({ where: { targetId: id, kind: { in: ['verify', 'reset'] } } });
       // Return affected applications to Access in the same transaction as
       // revoking the issuer. Keep the original application retention date.
       await tx.$executeRaw`

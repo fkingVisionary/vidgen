@@ -3,6 +3,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ApiError, api, episodesApi, episodesOff, lifecycleApi } from '../api.ts';
+import { EnginePlanImport } from '../studio-engine-import.tsx';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
 import { SheetBar, Stepper, bigButton } from '../components/episode/sheet.tsx';
 import { TopicIdeas } from '../components/episode/TopicIdeas.tsx';
@@ -86,7 +87,11 @@ export function NewVideoPage() {
         <Link to="/" className="inline-flex min-h-11 items-center gap-1 text-sm text-stone-500 hover:underline">
           ← Home
         </Link>
-        <h1 className="text-2xl font-semibold">{SHEET_WORDS.title}</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-2xl font-semibold">{SHEET_WORDS.title}</h1>
+          <EnginePlanImport current={live?.id} episodes={episodesOn === true}
+            channels={active.map((c, index) => ({ ...c, format: guides[index]?.data ? guideMakes(guides[index].data) : null }))}/>
+        </div>
         {channel && !loading && (
           <div className="mt-1 flex items-center gap-2 text-sm text-stone-700" data-sheet-for>
             <ChannelMark name={channel.name} />

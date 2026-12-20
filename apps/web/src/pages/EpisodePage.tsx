@@ -3,6 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ApiError, episodesApi } from '../api.ts';
+import { useStudioSession } from '../studio-account.tsx';
+import { formatCents } from '../studio-billing.ts';
+import { canImportPlan } from '../studio-engine-plan.ts';
 import { ChannelMark } from '../components/episode/ChannelMark.tsx';
 import { Uploading, WatchApprove, WentOut } from '../components/episode/WatchApprove.tsx';
 import { WATCH_WORDS, finalMode } from '../episode-final-plan.ts';
@@ -202,7 +205,21 @@ function Asked({ e }: { e: EpisodePageView }) {
  * waiting to start (its job not taken yet), or held (the hold alone, in the owner's words, never under a spinner).
  */
 function Finding({ e }: { e: EpisodePageView }) {
+  const session = useStudioSession();
   const { now } = e.journey;
+  if (e.openHold?.code === 'engine-plan') {
+    // A reopened import may have a different limit than the file's latest preview.
+    // Show the saved terms and titles before the owner can release the hold.
+    const owner = canImportPlan(session);
+    return <>
+      <Asked e={e} />
+      <OpenHoldCard episodeId={e.id} hold={owner ? e.openHold : { ...e.openHold, choices: [] }}
+        note={<p className="text-sm font-medium">
+          Episode limit · {formatCents(Math.round(e.episodeCapUsd * 100))}
+          {!owner && ' · Only the production owner can start discovery.'}
+        </p>} />
+    </>;
+  }
   if (e.openHold) {
     return (
       <>

@@ -363,8 +363,7 @@ export class EpisodeService {
     this.logger = deps.logger ?? silentLogger;
   }
 
-  private async channel(ref: string) {
-    const { db } = this.deps;
+  private async channel(ref: string, db: Prisma.TransactionClient = this.deps.db) {
     const channel = UUID.test(ref) ? await db.channel.findUnique({ where: { id: ref } }) : await db.channel.findUnique({ where: { slug: ref } });
     if (!channel) throw new NotFoundError('Channel', ref);
     return channel;
@@ -384,8 +383,8 @@ export class EpisodeService {
     return { format };
   }
 
-  private async openPitch(channelId: string): Promise<{ id: string; status: EpisodeStatus } | null> {
-    return this.deps.db.episode.findFirst({ where: { channelId, status: { in: OPEN_PITCH } }, select: { id: true, status: true } });
+  private async openPitch(channelId: string, db: Prisma.TransactionClient = this.deps.db): Promise<{ id: string; status: EpisodeStatus } | null> {
+    return db.episode.findFirst({ where: { channelId, status: { in: OPEN_PITCH } }, select: { id: true, status: true } });
   }
 
   /**
@@ -407,16 +406,19 @@ export class EpisodeService {
    * three are snapshotted into the settings and recorded on EPISODE_CREATED. So is `suggest`, how many stories the
    * first pitch suggests (from the story count, else a 409 "To pick 5 stories, ask for at least 5 suggestions", to 12).
    */
-  async pitch(channelRef: string, actor: string, raw: EpisodePitchInput = {}): Promise<PitchedEpisode> {
+  async pitch(channelRef: string, actor: string, raw: EpisodePitchInput = {}, transaction?: Prisma.TransactionClient): Promise<PitchedEpisode> {
     const input = EpisodePitchInput.parse(raw ?? {});
-    const { db, projects } = this.deps;
-    const channel = await this.channel(channelRef);
+    // Importers must commit their initial hold and receipt in the same transaction
+    // as the pitch. A Director must never see an unconfirmed, runnable draft.
+    const db = transaction ?? this.deps.db;
+    const { projects } = this.deps;
+    const channel = await this.channel(channelRef, db);
     const config = await channelConfigById(db, channel.id);
     const checked = this.refusal(channel, config);
     if ('code' in checked) throw new ConflictError(checked.message);
     const { format } = checked;
     const guide = config.guide!;
-    const open = await this.openPitch(channel.id);
+    const open = await this.openPitch(channel.id, db);
     if (open) throw new ConflictError(`${channel.name} already has an episode being pitched (${open.id}, ${open.status.toLowerCase()}): decide it first`);
 
     const count = formatStoryCount(format);
@@ -464,7 +466,7 @@ export class EpisodeService {
 
     const id = uuidv7();
     try {
-      const episode = await db.$transaction(async (tx) => {
+      const create = async (tx: Prisma.TransactionClient) => {
         const frame = await projects.createProject(
           { title: 'Episode (pitching)', topic: `${channel.name}: an anthology episode of ${stories} true stories, being pitched`, masterLanguage: config.profile.identity.language },
           actor,
@@ -514,13 +516,15 @@ export class EpisodeService {
         });
         await recordEpisodeStatus(tx, { frameProjectId: frame.id, episodeId: id, from: null, to: 'PITCHING', reason: `made to be pitched for ${channel.name}`, by: actor });
         return row;
-      });
-      this.logger.info({ channel: channel.slug, episodeId: id, stories, actor, ...(settings.brief ? { brief: true } : {}), ...(settings.topic ? { topic: true } : {}), ...(settings.named ? { named: settings.named.length } : {}), ...(settings.suggest ? { suggest: settings.suggest } : {}) }, 'episode made to be pitched');
+      };
+      const episode = transaction ? await create(transaction) : await this.deps.db.$transaction(create);
+      if (!transaction) this.logger.info({ channel: channel.slug, episodeId: id, stories, actor, ...(settings.brief ? { brief: true } : {}), ...(settings.topic ? { topic: true } : {}), ...(settings.named ? { named: settings.named.length } : {}), ...(settings.suggest ? { suggest: settings.suggest } : {}) }, 'episode made to be pitched');
       return toPitched(episode, guide.version);
     } catch (err) {
       // Another pitch of the channel won the race (the partial unique index refused this one): a 409, even when the
       // winner was decided or cancelled before this read.
       if (isUniqueViolation(err)) {
+        if (transaction) throw new ConflictError('Another episode was pitched at the same time. Review the channel before continuing.');
         const winner = await this.openPitch(channel.id);
         if (winner) throw new ConflictError(`${channel.name} already has an episode being pitched (${winner.id}, ${winner.status.toLowerCase()}): decide it first`);
         throw new ConflictError(`${channel.name} had another episode pitched at the same moment, already decided or cancelled: pitch again`);
@@ -756,7 +760,8 @@ export class EpisodeService {
    * One transaction under the frame project's lock, then the episode's: the hold is cleared and EPISODE_RESUMED is
    * written (its kind, code and the escalation it answers). Then the Director is nudged (onDecided).
    */
-  async resume(episodeId: string, raw: EpisodeResumeInput, actor: string): Promise<EpisodeResumption> {
+  async resume(episodeId: string, raw: EpisodeResumeInput, actor: string,
+    authorizeImport?: (tx: Prisma.TransactionClient) => Promise<void>): Promise<EpisodeResumption> {
     const input = EpisodeResumeInput.parse(raw);
     const { db } = this.deps;
     const found = await db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } });
@@ -777,6 +782,10 @@ export class EpisodeService {
         throw new ConflictError(
           episode.holdReason.startsWith(PITCH_HOLD_PREFIX) ? `Episode ${episodeId} is held for its pitch: Gate 1 decides it (approve the theme, or deny it)` : `Episode ${episodeId} is held (${episode.holdReason}), but not by the Director: there is no choice to make here`,
         );
+      }
+      if (held.data.code === 'engine-plan') {
+        if (!authorizeImport) throw new ConflictError('Only the studio owner can start an imported pitch.');
+        await authorizeImport(tx);
       }
       // A SWAP choice names the best spare; any spare may be swapped in (checked below), so it is matched by its story.
       const choice = held.data.choices.find(

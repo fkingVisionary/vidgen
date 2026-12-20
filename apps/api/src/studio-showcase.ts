@@ -4,6 +4,7 @@ import { ConflictError, DomainError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContainer } from './container.ts';
+import { accountMail, queueAccess } from './studio-mail.ts';
 import { storefrontStatus } from './studio-registration.ts';
 import { tokenHash } from './studio-binding.ts';
 import { planCapacity, plansEnabled } from './studio-plans-offers.ts';
@@ -51,7 +52,7 @@ async function availability(tx: Tx, c: AppContainer) {
 async function catalogue(tx: Tx, c: AppContainer) {
   const { env } = c;
   const { offer, open } = await availability(tx, c);
-  return { name: env.STUDIO_NAME, mode: env.STUDIO_STOREFRONT, open,
+  return { ...(accountMail(env) && { accountMail: true }), name: env.STUDIO_NAME, mode: env.STUDIO_STOREFRONT, open,
     remaining: open ? await planCapacity(tx, env, c.connectivity.current().storage) : 0, offer };
 }
 
@@ -146,7 +147,8 @@ export function registerShowcase(app: FastifyInstance, c: AppContainer, auth: Id
         }
         if (!passwordHash) throw new DomainError('Choose a password with at least twelve characters.', 400, 'PASSWORD_REQUIRED');
         if (existing || invite || waiting) throw new ConflictError('Use your existing sign-in or invitation, or contact the studio.');
-        const client = await tx.studioMember.create({ data: { name: input.displayName, email: input.email, role: 'CLIENT', passwordHash } });
+        const client = await tx.studioMember.create({ data: { name: input.displayName, email: input.email, role: 'CLIENT', passwordHash, verificationPending: accountMail(env) } });
+        await queueAccess(tx, env, 'verify', client);
         const applied = await tx.studioProspect.update({ where: { id: row.id }, data });
         await claimProspect(tx, applied, client);
         return client;

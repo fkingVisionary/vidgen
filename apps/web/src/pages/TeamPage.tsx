@@ -35,9 +35,11 @@ function RolePicker({ role, onChange, inviting }: { role: StudioRole; onChange: 
 }
 
 function InvitePerson({ invites, refresh }: { invites: Invitation[]; refresh: () => Promise<Invitation[] | undefined> }) {
+  const { workspace } = useStudioSession();
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<StudioRole>('REVIEWER');
   const [url, setUrl] = useState('');
+  const [queued, setQueued] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
@@ -52,9 +54,10 @@ function InvitePerson({ invites, refresh }: { invites: Invitation[]; refresh: ()
     setError('');
     setCopied(false);
     try {
-      const { token } = await accountRequest<{ token: string }>('invites', 'POST', { email: address, role });
+      const { token, emailQueued } = await accountRequest<{ token: string; emailQueued?: true }>('invites', 'POST', { email: address, role });
       const updated = await refresh();
       setExpiresAt(updated?.find((invite) => invite.email === address)?.expiresAt);
+      setQueued(!!emailQueued);
       setUrl(inviteLink(window.location.origin, token));
     } catch (err) {
       setError((err as Error).message);
@@ -76,7 +79,7 @@ function InvitePerson({ invites, refresh }: { invites: Invitation[]; refresh: ()
   if (url && (!expiresAt || expiresAt === pending?.expiresAt)) return (
     <section className={panel}>
       <h2 className="font-semibold" role="status">Invitation ready</h2>
-      <p className="text-sm break-words text-stone-700">Send this link privately to <strong>{email}</strong>. Anyone with the link can join as {roleName[role].toLowerCase()}. You can only copy it here.</p>
+      <p className="text-sm break-words text-stone-700">{queued ? 'Invitation email queued for ' : 'Send this link privately to '}<strong>{email}</strong>. Anyone with the link can join as {roleName[role].toLowerCase()}. You can only copy it here.</p>
       <input aria-label="Invitation link" className={field} readOnly value={url} onFocus={(event) => event.target.select()} />
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <div className="flex flex-wrap gap-3">
@@ -108,7 +111,7 @@ function InvitePerson({ invites, refresh }: { invites: Invitation[]; refresh: ()
         {pending && <p className="text-sm text-amber-900">A new link will cancel the previous invitation to this email.</p>}
         <button type="submit" className={`${primary} min-h-11 w-full`}>{busy ? 'Creating…' : pending ? 'Replace invitation link' : 'Create invitation link'}</button>
       </fieldset>
-      <p className="text-xs text-stone-600">Share the single-use link within 48 hours. No email is sent.</p>
+      <p className="text-xs text-stone-600">{workspace.accountMail && role === 'CLIENT' ? 'This queues a single-use client invitation by email. It expires in 48 hours.' : 'Share the single-use link within 48 hours. No email is sent.'}</p>
     </form>
   );
 }

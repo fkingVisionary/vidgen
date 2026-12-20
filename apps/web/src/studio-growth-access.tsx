@@ -9,6 +9,8 @@ import { decimalCents, orderCard, orderField } from './studio-orders.ts';
 import { RegistrationControls } from './studio-registration.tsx';
 
 export interface Prospects {
+  accountMail?: true;
+  mailQueue?: { pending: number; delayed: number; unconfirmed: number };
   registration: StudioRegistration;
   leads: {
     id: string; displayName: string; email: string; appliedAt: string; source: string; campaign: string;
@@ -147,7 +149,7 @@ export function StopContact({ id, refresh }: Refresh & { id: string }) {
 function Applicant({ lead, refresh, registration }: Refresh & { lead: Lead; registration: StudioRegistration }) {
   const [decision, decide] = useState<{ action: 'invite' | 'archive'; expectedInviteId: string | null }>();
   const confirm = decision?.expectedInviteId === lead.inviteId ? decision?.action : undefined;
-  const [issued, setIssued] = useState<{ id: string; url: string }>();
+  const [issued, setIssued] = useState<{ id: string; url: string; queued: boolean }>();
   const [now, setNow] = useState(Date.now);
   const expires = Date.parse(lead.expiresAt ?? '');
   const active = lead.status === 'invited' && expires > now;
@@ -174,10 +176,10 @@ function Applicant({ lead, refresh, registration }: Refresh & { lead: Lead; regi
       const path = endpoint + encodeURIComponent(lead.id) + '/';
       const body = { expectedInviteId: decision.expectedInviteId };
       if (confirm === 'invite') {
-        const result = await request<{ token: string; inviteId: string }>('POST', path + 'invite', body);
+        const result = await request<{ token: string; inviteId: string; emailQueued?: true }>('POST', path + 'invite', body);
         await refresh();
         setNow(Date.now());
-        setIssued({ id: result.inviteId, url: inviteLink(window.location.origin, result.token) });
+        setIssued({ id: result.inviteId, queued: !!result.emailQueued, url: inviteLink(window.location.origin, result.token) });
       } else {
         await request('POST', path + 'archive', body);
         await refresh();
@@ -201,7 +203,7 @@ function Applicant({ lead, refresh, registration }: Refresh & { lead: Lead; regi
     <p className={hint}>{[lead.segment, lead.niche, lead.source, lead.campaign, lead.referral].filter(Boolean).join(' · ')}</p>
     <p className={hint}>{lead.contact ? 'Opted into follow-ups' : 'No promotional follow-ups'}</p>
     {url ? <div className="rounded-xl bg-teal-50 p-3">
-      <p role="status">Private single-use link for {lead.email}. Copy it before leaving. No email was sent. The applicant can open it in a signed-out browser to review their saved brief.</p>
+      <p role="status">Private single-use link for {lead.email}. {issued?.queued ? 'Invitation email queued. You can also copy the link before leaving.' : 'Copy it before leaving. No email was sent.'} The applicant can open it in a signed-out browser to review their saved brief.</p>
       <CopyLink url={url} label="Invitation link" />
       <button type="button" className="min-h-11 font-medium underline" onClick={() => setIssued(undefined)}>Hide private link</button>
     </div> : confirm ? <div className="space-y-2 rounded-xl bg-stone-100 p-3">
@@ -221,6 +223,24 @@ function Applicant({ lead, refresh, registration }: Refresh & { lead: Lead; regi
   </li>;
 }
 
+function MailQueue({ pending, delayed, unconfirmed }: NonNullable<Prospects['mailQueue']>) {
+  return <section className={orderCard} aria-label="Email queue">
+    <h2 className="text-lg font-semibold">Email queue</h2>
+    <dl className="grid gap-2 sm:grid-cols-3">
+      {([['Pending', pending], ['Delayed · 2 min or more', delayed], ['Unconfirmed after 5 attempts', unconfirmed]] as const)
+        .map(([label, count]) => <div key={label} className="flex items-center justify-between gap-3 rounded-xl bg-stone-50 px-3 py-2 sm:block">
+          <dt className={hint}>{label}</dt>
+          <dd className="text-lg font-semibold tabular-nums">{count}</dd>
+        </div>)}
+    </dl>
+    <p className={hint}>Pending includes all unexpired emails awaiting confirmation. An email can be both delayed and unconfirmed.</p>
+    {(unconfirmed > 0 || delayed > 0) && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+      {unconfirmed > 0 ? 'Retries have stopped for unconfirmed emails. Check the email provider before sending another link.'
+        : 'Some emails are taking longer than usual. Check the scheduler and email provider if delays continue.'}
+    </p>}
+  </section>;
+}
+
 export function AccessPanel({ prospects, refresh }: Refresh & { prospects: Prospects }) {
   const [search, setSearch] = useState('');
   const match = (item: string) => item.toLowerCase().includes(search.trim().toLowerCase());
@@ -228,13 +248,14 @@ export function AccessPanel({ prospects, refresh }: Refresh & { prospects: Prosp
   const contacts = prospects.contacts.filter(contact => match(contact.email));
   return <div className="space-y-4">
     <RegistrationControls value={prospects.registration} mode={prospects.mode} refresh={refresh} />
+    {prospects.accountMail && prospects.mailQueue && <MailQueue {...prospects.mailQueue} />}
     <label className="block text-sm font-medium">Find an applicant or contact
       <input className={orderField} type="search" value={search} placeholder="Name or email" onChange={e => setSearch(e.target.value)} />
     </label>
     <div className="grid items-start gap-4 lg:grid-cols-2">
       <section className={orderCard}>
         <h2 className="text-lg font-semibold">Beta applications · {leads.length}</h2>
-        <p className={hint}>Only the applicant should receive the link. Approval does not reserve a production slot or send email.</p>
+        <p className={hint}>Only the applicant should receive the link. {prospects.accountMail ? 'Approval queues an invitation email and reserves a client place.' : 'Approval does not reserve a production slot or send email.'}</p>
         {!leads.length ? <p>No matching applications.</p> : <ul className="divide-y divide-stone-200">
           {leads.map(lead => <Applicant key={lead.id} lead={lead} registration={prospects.registration} refresh={refresh} />)}
         </ul>}

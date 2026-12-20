@@ -206,8 +206,8 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
   if (progress === 'queued') return <section className="sm-frame sm-confirm" role="status">
     <p className="sm-label">Beta access</p>
     <h2>You’re on the waitlist.</h2>
-    <p>No new account was created. If approved, ask the studio owner for your private link. Open the newest link in a signed-out browser within 48 hours to review your brief.</p>
-    <p className="sm-note">This sandbox sends no email. Applying does not place an order, reserve credit or start production.</p>
+    <p>No new account was created. {show.accountMail ? 'If approved, check your email for a private invitation.' : 'If approved, ask the studio owner for your private link.'} Open the newest link in a signed-out browser within 48 hours to review your brief.</p>
+    <p className="sm-note">{!show.accountMail && 'This sandbox sends no email. '}Applying does not place an order, reserve credit or start production.</p>
     <button className="sm-cta" type="button" onClick={onSignIn}>Back to sign in <Arrow /></button>
   </section>;
   return <div className="sm-frame sm-layout">
@@ -224,7 +224,9 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
         <fieldset className="sm-account" disabled={step !== 2 || busy}>
           <p>{open ? 'Create a test account to review your sample brief. Registration is free and starts no orders. Your test wallet starts empty.' :
             (show.mode === 'beta' ? 'This beta is invite-only.' : 'New test accounts are temporarily on hold.') +
-            ' The owner reviews requests and shares private links directly. No email will be sent.'}</p>
+            (show.accountMail ? ' The owner reviews requests. Check your email for an invitation if approved.' :
+              ' The owner reviews requests and shares private links directly. No email will be sent.')}</p>
+          {open && show.accountMail && <p className="sm-note">Use an email you can access. Open the verification link and set a new password to finish signing up.</p>}
           <div className="sm-pair">
             <label>Display name<input name="displayName" autoComplete="name" required maxLength={80} /></label>
             <label>Email<input ref={email} name="email" readOnly={saved} autoCapitalize="none" autoComplete="email" type="email" required maxLength={254} /></label>
@@ -234,7 +236,7 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
           <div>
             <label className="sm-check"><input type="checkbox" checked={contact} disabled={saved} onChange={e => setContact(e.target.checked)} />
               I’d like occasional studio updates and reminders about this plan.</label>
-            <p className="sm-note">Optional. This test studio previews messages locally and sends no emails.</p>
+            <p className="sm-note">{show.accountMail ? 'Optional. You’ll still receive account and delivery emails.' : 'Optional. This test studio previews messages locally and sends no emails.'}</p>
             {contact && <button type="button" className="sm-text" onClick={save}>
               {saved ? 'Withdraw permission and edit email' : 'Save a reminder request'}</button>}
             {saved && <p role="status">Reminder preference saved. You can finish signing up here.</p>}

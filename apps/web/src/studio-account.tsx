@@ -1,9 +1,10 @@
 import { bindBillingMember } from './api.ts';
 import { clearBriefDrafts } from './studio-wizard-drafts.ts';
 import { useQueryClient } from '@tanstack/react-query';
-import { Suspense, lazy, createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { primary, secondary } from './components/ui.ts';
 import { PRODUCT_NAME } from './product.ts';
+import { ForgotPassword, NewPassword, PendingVerification, accessFromHash, needsVerification, type AccessLink, type AccessRequest } from './studio-account-mail.tsx';
 import { StudioBrand } from './studio-brand.tsx';
 import { StoryboardFrame } from './studio-reel-art.tsx';
 import './studio-access.css';
@@ -11,10 +12,10 @@ import './studio-access.css';
 const StudioMarket = lazy(() => import('./studio-market.tsx').then(m => ({ default: m.StudioMarket })));
 
 export type StudioRole = 'OWNER' | 'PRODUCER' | 'REVIEWER' | 'CLIENT';
-export type StudioUser = { id: string; email: string; name: string; role: StudioRole };
+export type StudioUser = { id: string; email: string; name: string; role: StudioRole; emailVerified?: boolean };
 export interface StudioSessionView {
   mode: 'legacy' | 'accounts';
-  workspace: { id: string; name: string; kind: 'owner' | 'customer'; storefront?: 'beta' | 'open'; billing?: 'off' | 'sandbox' | 'stripe_test' };
+  workspace: { id: string; name: string; kind: 'owner' | 'customer'; accountMail?: true; storefront?: 'beta' | 'open'; billing?: 'off' | 'sandbox' | 'stripe_test' };
   user: StudioUser | null;
   restoreSample?: boolean;
 }
@@ -40,6 +41,8 @@ export const useStudioSession = () => useContext(SessionContext);
 function validSession(session: StudioSessionView) {
   if (typeof session.workspace?.name !== 'string' || typeof session.workspace.id !== 'string') return false;
   if (session.workspace.kind !== 'owner' && session.workspace.kind !== 'customer') return false;
+  if (session.workspace.accountMail !== undefined &&
+      (session.workspace.accountMail !== true || session.workspace.kind !== 'customer')) return false;
   if (session.user?.role === 'CLIENT' && (session.workspace.kind !== 'customer' ||
     !['sandbox', 'stripe_test'].includes(session.workspace.billing ?? ''))) return false;
   if (session.mode === 'legacy') return session.user === null && session.workspace.kind === 'owner';
@@ -55,7 +58,7 @@ export async function accountRequest<T>(path: string, method: 'GET' | 'POST' | '
     method,
     credentials: 'same-origin',
     mode: 'same-origin',
-    cache: 'no-store',
+    cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
     ...(method === 'GET' ? {} : {
       headers: { 'content-type': 'application/json', 'x-studio-action': '1' },
       body: JSON.stringify(data ?? {}),
@@ -65,14 +68,22 @@ export async function accountRequest<T>(path: string, method: 'GET' | 'POST' | '
   if ((response.status === 204 && !sessionReply) || (path === 'logout' && response.status === 401)) return undefined as T;
   const body = await response.json().catch(() => null);
   if (!response.ok || !body) {
-    if (response.status === 401 && path !== 'login' && path !== 'accept' && path !== 'session') {
+    if (response.status === 401 && (!path.startsWith('access/') || path === 'access/resend') && path !== 'login' && path !== 'accept' && path !== 'session') {
       window.dispatchEvent(new Event('studio:unauthorized'));
+    }
+    if (response.status === 409 && body?.error === 'PLACE_EXPIRED') {
+      throw new Error('Your reserved place expired. Contact the studio about availability.', { cause: 'PLACE_EXPIRED' });
     }
     throw new Error(typeof body?.message === 'string' ? body.message : 'The studio could not complete your request. Please try again.');
   }
   if (sessionReply && !validSession(body)) throw new Error('Could not verify access to this workspace.');
   return body as T;
 }
+
+export const requestAccess: AccessRequest = async (action, body) => {
+  const result = await accountRequest<{ ok: boolean }>('access/' + action, 'POST', body);
+  if (result?.ok !== true) throw new Error('Could not confirm the account change.');
+};
 
 export function inviteLink(origin: string, token: string) {
   return `${origin}/#invite=${encodeURIComponent(token)}`;
@@ -126,7 +137,8 @@ function AccountCard({ children, workspace }: { children: ReactNode; workspace?:
 
 const field = 'mt-1 block min-h-12 w-full min-w-0 rounded-lg border border-stone-300 px-3 text-base font-normal focus:border-slate-600 focus:outline-2 focus:outline-slate-600';
 
-export function StudioSignIn({ workspace, token, onCancel, onSuccess }: {
+export function StudioSignIn({ workspace, token, onCancel, onSuccess, notice }: {
+  notice?: string;
   workspace: Workspace;
   token: string | null;
   onCancel: () => void;
@@ -134,6 +146,8 @@ export function StudioSignIn({ workspace, token, onCancel, onSuccess }: {
 }) {
   const publicEntry = !!workspace.storefront;
   const joining = token !== null;
+  const recoverable = !joining && workspace.kind === 'customer' && workspace.accountMail === true;
+  const [forgot, setForgot] = useState(false);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -164,6 +178,9 @@ export function StudioSignIn({ workspace, token, onCancel, onSuccess }: {
       setBusy(false);
     }
   }
+  if (recoverable && forgot) return (
+    <AccountCard workspace={workspace}><ForgotPassword request={requestAccess} cancel={() => setForgot(false)} /></AccountCard>
+  );
   return (
     <AccountCard workspace={workspace}>
       <div className="space-y-1">
@@ -175,9 +192,11 @@ export function StudioSignIn({ workspace, token, onCancel, onSuccess }: {
         {workspace.kind === 'owner' && <p className="text-sm break-words text-stone-600">{workspace.name}</p>}
         {!joining && workspace.storefront === 'beta' && <p className="studio-access-help">First visit? Open your private invitation link to create a password.</p>}
       </div>
+      {notice && !joining && <p role="status" className="studio-access-success">{notice}</p>}
       {joining && publicEntry && <p className="text-sm text-stone-600">
         Sandbox access only. Use the latest private link and a unique test password.
         Accepting does not place an order or charge you.
+        {workspace.accountMail && ' Client access requires email verification.'}
       </p>}
       <form className="space-y-4" onSubmit={submit}>
         <label className="block text-sm font-medium">
@@ -200,6 +219,8 @@ export function StudioSignIn({ workspace, token, onCancel, onSuccess }: {
         </div>
         {error && <p role="alert" className="text-sm break-words text-red-700">{error}</p>}
         <button type="submit" className={`${primary} min-h-12 w-full`} disabled={busy}>{busy ? 'Please wait…' : joining ? 'Accept invitation' : 'Sign in'}</button>
+        {recoverable && <button type="button" className="studio-access-recover min-h-11 w-full text-sm font-medium underline" disabled={busy}
+          onClick={() => { setError(''); setForgot(true); }}>Forgot password?</button>}
         {joining ? (
           <button type="button" className="min-h-11 w-full text-sm text-stone-600 underline" disabled={busy} onClick={onCancel}>Sign in with an existing account</button>
         ) : (
@@ -232,6 +253,9 @@ export function StudioSession({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<StudioSessionView | null>(null);
   const logoutChannel = useRef<BroadcastChannel | undefined>(undefined);
   const [token, setToken] = useState<string | null>(null);
+  const [mail, setMail] = useState<AccessLink | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -244,15 +268,26 @@ export function StudioSession({ children }: { children: ReactNode }) {
     return () => { theme.content = previous; };
   }, [session?.workspace.kind]);
 
-  useEffect(() => {
-    function takeInvite() {
-      const invite = inviteFromHash(window.location.hash);
-      if (invite === null) return;
+  // Remove single-use links before the first paint and before any account request.
+  // A second link must also discard passwords typed for the earlier one.
+  useLayoutEffect(() => {
+    function takeLink() {
+      const hash = window.location.hash;
+      const invite = inviteFromHash(hash);
+      const access = accessFromHash(hash);
+      if (invite === null && !access) return;
       window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
-      setToken(/^[A-Za-z0-9_-]{32,128}$/.test(invite) ? invite : '');
+      setNotice('');
+      setRevision(previous => previous + 1);
+      setMail(access);
+      setToken(invite === null ? null : /^[A-Za-z0-9_-]{32,128}$/.test(invite) ? invite : '');
     }
-    takeInvite();
-    window.addEventListener('hashchange', takeInvite);
+    takeLink();
+    window.addEventListener('hashchange', takeLink);
+    return () => window.removeEventListener('hashchange', takeLink);
+  }, []);
+
+  useEffect(() => {
     let current = true;
     accountRequest<StudioSessionView>('session').then(
       (view) => {
@@ -265,7 +300,6 @@ export function StudioSession({ children }: { children: ReactNode }) {
     );
     return () => {
       current = false;
-      window.removeEventListener('hashchange', takeInvite);
     };
   }, []);
 
@@ -276,6 +310,7 @@ export function StudioSession({ children }: { children: ReactNode }) {
       client.clear();
       bindBillingMember();
       setToken(null);
+      setMail(null);
       setError('');
       setSession({ ...session, user: null });
       window.history.replaceState(null, '', '/');
@@ -288,7 +323,7 @@ export function StudioSession({ children }: { children: ReactNode }) {
   }, [client, session]);
 
   useEffect(() => {
-    if (session?.mode !== 'accounts' || !session.user || busy) return;
+    if (session?.mode !== 'accounts' || !session.user || busy || mail) return;
     let current = true;
     function reset() {
       if (!current) return;
@@ -301,7 +336,8 @@ export function StudioSession({ children }: { children: ReactNode }) {
     const check = async () => {
       if (document.hidden) return;
       const view = await accountRequest<StudioSessionView>('session').catch(() => null);
-      if (view && (view.user?.id !== session.user?.id || view.user?.role !== session.user?.role || view.workspace.id !== session.workspace.id)) reset();
+      if (view && (view.user?.id !== session.user?.id || view.user?.role !== session.user?.role || view.workspace.id !== session.workspace.id ||
+          needsVerification(view) !== needsVerification(session))) reset();
     };
     window.addEventListener('studio:unauthorized', reset);
     window.addEventListener('pageshow', check);
@@ -314,14 +350,25 @@ export function StudioSession({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', check);
       window.clearInterval(timer);
     };
-  }, [client, session, busy]);
+  }, [client, session, busy, mail]);
 
   function signIn(view: StudioSessionView) {
     bindBillingMember(view.user?.id);
     clearBriefDrafts();
     client.clear();
     setToken(null);
+    setMail(null);
+    setNotice('');
+    setError('');
     setSession(view);
+  }
+
+  function finishAccess(view: StudioSessionView, action: AccessLink['action']) {
+    // The server revoked all sessions. No automatic sign-in from an email link.
+    try { logoutChannel.current?.postMessage('signed-out'); } catch { /* Session checks cover closed tabs. */ }
+    signIn({ workspace: view.workspace, mode: view.mode, user: null });
+    setNotice((action === 'verify' ? 'Email verified.' : 'Password updated.') + ' Sign in with your new password.');
+    if (/^\/start(?:\/|$)/.test(window.location.pathname)) window.history.replaceState(null, '', '/');
   }
 
   async function logout() {
@@ -352,6 +399,32 @@ export function StudioSession({ children }: { children: ReactNode }) {
       </> : <p role="status" className="text-sm text-stone-600">{busy ? 'Signing out…' : 'Opening workspace…'}</p>}
     </AccountCard>
   );
+  if (session.mode === 'accounts' && mail) {
+    const cancel = () => { setMail(null); setError(''); };
+    if (!session.workspace.accountMail || !mail.token) return (
+      <AccountCard workspace={session.workspace}>
+        <h1>Link unavailable</h1>
+        <p>{session.workspace.accountMail ? 'Open the complete link from your latest email.' : 'Contact the studio for help with account access.'}</p>
+        <button type="button" className={secondary + ' min-h-11 w-full'} onClick={cancel}>Go back</button>
+      </AccountCard>
+    );
+    if (session.user && !needsVerification(session)) return (
+      <AccountCard workspace={session.workspace}>
+        <h1>Switch accounts?</h1>
+        <p>You’re signed in as {session.user.email}. Sign out before using this account link.</p>
+        {error && <p role="alert">{error}</p>}
+        <button type="button" className={primary + ' min-h-11 w-full'} onClick={logout}>Sign out and continue</button>
+        <button type="button" className={secondary + ' min-h-11 w-full'} onClick={cancel}>Cancel</button>
+      </AccountCard>
+    );
+    return (
+      <AccountCard workspace={session.workspace}>
+        {error && <p role="alert">{error}</p>}
+        <NewPassword key={revision} link={mail} email={session.user?.email} request={requestAccess}
+          success={() => finishAccess(session, mail.action)} logout={logout} cancel={cancel} />
+      </AccountCard>
+    );
+  }
   if (session.mode === 'accounts' && token !== null && (session.user || !token)) return (
     <AccountCard workspace={session.workspace}>
       <h1 className="text-xl font-semibold">{token ? 'Switch accounts?' : 'Incomplete invitation'}</h1>
@@ -363,6 +436,12 @@ export function StudioSession({ children }: { children: ReactNode }) {
       <button className={`${secondary} min-h-11 w-full`} onClick={() => setToken(null)}>Cancel</button>
     </AccountCard>
   );
+  if (session.user && needsVerification(session)) return (
+    <AccountCard workspace={session.workspace}>
+      {error && <p role="alert">{error}</p>}
+      <PendingVerification email={session.user.email} request={requestAccess} logout={logout} />
+    </AccountCard>
+  );
   if (session.mode === 'accounts' && !session.user && token === null && session.workspace.storefront &&
       /^\/start(?:\/|$)/.test(window.location.pathname)) return (
     <Suspense fallback={<p role="status" className="p-6">Opening the studio…</p>}>
@@ -371,7 +450,7 @@ export function StudioSession({ children }: { children: ReactNode }) {
     </Suspense>
   );
   if (session.mode === 'accounts' && !session.user) return (
-    <StudioSignIn key={token === null ? 'login' : 'join'} workspace={session.workspace} token={token} onCancel={() => setToken(null)} onSuccess={signIn} />
+    <StudioSignIn key={token === null ? 'login' : 'join-' + revision} notice={notice} workspace={session.workspace} token={token} onCancel={() => setToken(null)} onSuccess={signIn} />
   );
   return (
     <SessionContext.Provider value={{ ...session, logout }}>

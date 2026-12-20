@@ -8,7 +8,7 @@ Automatic production is off by default. Use a dedicated customer studio. Never e
 | `rehearsal` | A local renderer makes a marked test MP4 with the order's text, motion and synthetic sound. The worker checks it and sends a private preview. | None |
 | `native` | The worker commissions a single film on the configured channel and runs production and Judge checks. Personalised samples have a separate opt-in and their own visual review. | Can incur actual provider charges |
 
-Custom briefs and staff-issued replacement quotes stay manual. Existing orders keep the production mode assigned at quote time. The channel demo still uses fixed stories. Personalised samples never use that demo. Anthology production and automatic uploads are outside this workflow.
+Custom briefs and staff-issued replacement quotes stay manual. Existing orders keep the production mode assigned at quote time. The channel demo still uses fixed stories. Personalised samples never use that demo. Anthology production and automatic uploads are outside this workflow. An owner can separately [import a storyboard](STUDIO_ENGINE_IMPORT.md) as an idea or held pitch. That import leaves the customer order unchanged. Optional [client email](STUDIO_ACCOUNT_MAIL.md) can notify verified clients when a rehearsal delivery is approved.
 
 For channel calendars, additional production guides, rights checks, support and load testing see [Series and capacity](STUDIO_SERIES.md).
 

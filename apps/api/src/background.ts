@@ -64,6 +64,10 @@ function schedule(c: AppContainer, now: number, signal: AbortSignal): Task[] {
       return prepareSeriesQuotes(c);
     } });
     if (env.STUDIO_STOREFRONT !== 'closed') {
+      if (env.STUDIO_MAIL_API_KEY) tasks.push({ name: 'customer mail', due: now, every: HEARTBEAT_MS, run: async () => {
+        const { flushStudioMail } = await import('./studio-mail.ts');
+        return flushStudioMail(c);
+      } });
       tasks.push({ name: 'membership renewals', due: now, every: 60_000, run: async () => {
         const { renewPlans } = await import('./studio-plans.ts');
         return renewPlans(c);
