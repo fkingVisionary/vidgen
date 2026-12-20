@@ -46,6 +46,41 @@
   max-height: 7.25em;
   overflow-y: auto;
 }
+/* Reserve the lower third throughout the script so the title stays still between cues. */
+.sep .sbp-frame[data-vertical=false] .sbp-heading[data-scripted=true] { padding-bottom: 17%; }
+.sep .sbp-frame[data-vertical=false] .sbp-heading[data-scripted=true] strong { -webkit-line-clamp: 3; }
+.sep-narration { margin-bottom: .75rem; }
+.sep-narration > button {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: .5rem;
+  background: var(--studio-raised);
+  border-radius: .65rem;
+  min-height: 44px;
+  padding: .5rem .75rem;
+  width: 100%;
+  text-align: left;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.sep-narration > button:hover { color: var(--studio-accent); }
+.sep-narration > button span { color: var(--studio-accent); font: 500 .75rem/1.25 var(--studio-mono); }
+.sep-narration > button[aria-expanded=true] svg { transform: rotate(180deg); }
+.sep .sep-narration p, .sep .sep-unscripted {
+  color: var(--studio-muted);
+  font-size: .85rem;
+  line-height: 1.45;
+  margin-block: .45rem .65rem;
+}
+.sep .sep-narration select {
+  min-height: 44px;
+  width: 100%;
+  margin-bottom: .5rem;
+  background: var(--studio-field);
+  border: 1px solid var(--studio-line);
+  padding-inline: .65rem;
+}
 .sep-parts {
   position: relative;
   list-style: none;
@@ -79,11 +114,13 @@
   color: var(--studio-paper);
 }
 .sep-parts button:hover { background: var(--studio-raised); }
-.sep-parts button[aria-current=step] {
+.sep-parts button[aria-current] {
   background: #f7b77310;
   box-shadow: inset 3px 0 var(--studio-accent);
 }
-.sep-parts button[aria-current=step] :is(span:first-child,strong) { color: var(--studio-accent); }
+.sep-parts button[aria-current] :is(span:first-child,strong) { color: var(--studio-accent); }
+.sep .sep-lines button { grid-template-columns: auto minmax(0, 1fr); padding-block: .6rem; }
+.sep .sep-lines button strong { white-space: normal; overflow-wrap: anywhere; }
 .sep .sep-parts button:focus-visible { outline-offset: -3px; }
 .sep[data-compact=true] .sep-details { margin-block: .65rem; }
 .sep[data-compact=true] .sep-parts { max-height: 6rem; }

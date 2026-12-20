@@ -5,10 +5,12 @@ import re
 import secrets
 import shutil
 import sys
+from pathlib import Path
 
 ORDERS = "/api/billing/orders"
 PLANS = "/api/billing/plans"
 TOPIC = "How the oldest railway works"
+NARRATION = "Last train leaves tonight.\nLook at the clock. " + "Tick. " * 51 + "Midnight."
 BOARD = os.environ.get("STUDIO_REHEARSAL_BOARD") == "1"
 EPISODE = os.environ.get("STUDIO_REHEARSAL_EPISODE") == "1"
 
@@ -111,7 +113,47 @@ def request_anthology(buyer, origin):
     button(outline, "^Next part$").click()
     expect(outline.get_by_label("Outline position")).to_have_value("360")
     fits(buyer)
+    button(buyer, "Open episode script").click()
+    buyer.get_by_label("Story 1 narration").fill(NARRATION)
+    buyer.get_by_label("Reading pace").select_option("relaxed")
+    buyer.get_by_role("combobox", name="Illustration", exact=True).select_option("noir")
+    buyer.get_by_label("Host appearance").select_option("hide")
+    button(buyer, "Narration cues for Story 1").click()
+    button(outline, r"Look at the clock").click()
+    expect(outline.locator(".sbp-caption")).to_have_text("Look at the clock.")
+    fits(buyer)
+    button(buyer, "^Story 2").last.click()
+    expect(outline.get_by_label("Outline position")).to_have_value("360")
+    buyer.get_by_label("Story 2 narration").fill("Next stop, sunrise.")
+    buyer.reload()
+    expect(buyer.get_by_label("Story 1 narration")).to_have_value(NARRATION)
+    for label, filename in [("Chapters", "chapters.txt"), ("Script", "narration.txt"), ("Captions", "captions.srt"),
+                            ("WebVTT", "captions.vtt"), ("Engine plan", "engine-plan.json")]:
+        with buyer.expect_download() as result:
+            button(buyer, "^" + label + r" \.").click()
+        download = result.value
+        assert download.suggested_filename == filename
+        content = Path(download.path()).read_text(encoding="utf-8")
+        assert TOPIC not in content or label == "Chapters"
+        if label == "Captions":
+            assert "00:06:00,000 --> " in content and "Next stop, sunrise." in content
+        elif label == "Engine plan":
+            plan = json.loads(content)
+            assert plan["schema"] == "studio.plan.v1" and plan["structure"] == "anthology"
+            assert all(set(part) == {"title", "seconds"} for part in plan["parts"])
+            assert plan["parts"][0] == {"title": "Night train", "seconds": 360}
+            assert "Midnight." not in content
+        elif label == "WebVTT":
+            assert "00:06:00.000 --> " in content and "Next stop, sunrise." in content
+        elif label == "Script":
+            assert content == NARRATION + "\n\nNext stop, sunrise."
+        else:
+            assert content.startswith("00:00 Night train\n06:00 ") and "Next stop, sunrise." not in content
+        download.delete()
     button(buyer, "Review episode").click()
+    opt_in = buyer.get_by_label("Include estimated SRT")
+    assert not opt_in.is_checked()
+    opt_in.check()
     request = button(buyer, "Request custom quote")
     request.wait_for()
     fits(buyer)
@@ -121,11 +163,22 @@ def request_anthology(buyer, origin):
     order = submitted.value.json()
     assert order["kind"] == "EPISODE" and order["status"] == "REQUESTED" and order["targetSeconds"] == 1800
     episode = order["creative"]["board"]["episode"]
+    assert episode["deliveryCaptions"] is True
     assert episode["minutes"] == 30 and episode["structure"] == "anthology"
     assert [part["seconds"] for part in episode["parts"]] == [360] * 5
     assert episode["parts"][0]["title"] == "Night train"
+    assert episode["parts"][0]["narration"] == NARRATION
+    assert "Midnight." not in order["creative"]["script"]
     buyer.wait_for_url(origin + "/orders?project=" + order["id"])
     buyer.get_by_text("The studio is reviewing your brief", exact=False).wait_for()
+    # A compact order list must not create a blank remix when the private
+    # single-order read is interrupted.
+    buyer.route(origin + ORDERS + "/" + order["id"], lambda route: route.abort(), times=1)
+    buyer.reload()
+    button(buyer, "^Retry script$").wait_for()
+    assert not buyer.get_by_text("Submitted storyboard", exact=True).count()
+    button(buyer, "^Retry script$").click()
+    buyer.get_by_text("Submitted storyboard", exact=True).wait_for()
     fits(buyer)
     return order["id"]
 
@@ -169,14 +222,24 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     buyer.get_by_role("link", name="Remix this board").click()
     button(buyer, "^2 min$").click()
     assert buyer.get_by_label("Story 1 title").input_value() == "Night train"
+    button(buyer, "Open episode script").click()
+    assert buyer.get_by_label("Story 1 narration").input_value() == NARRATION
+    assert buyer.get_by_label("Reading pace").input_value() == "relaxed"
+    button(buyer, "^Balance timing$").click()
+    assert not button(buyer, "^Balance timing$").count()
+    fits(buyer)
     button(buyer, "Review episode").click()
+    assert not buyer.get_by_label("Include estimated SRT").is_checked()
+    buyer.get_by_label("Include estimated SRT").check()
     with buyer.expect_response(lambda r: r.url == origin + ORDERS and r.request.method == "POST") as quoted:
         button(buyer, "Get instant quote").click()
     assert quoted.value.status == 201
     short = quoted.value.json()
     assert short["id"] != proposal and short["targetSeconds"] == 120 and short["totalCents"] == 3200
     assert short["status"] == "QUOTED" and short["kind"] == "EPISODE"
-    assert [p["seconds"] for p in short["creative"]["board"]["episode"]["parts"]] == [24] * 5
+    parts = short["creative"]["board"]["episode"]["parts"]
+    assert parts[0]["seconds"] == 33 and sum(p["seconds"] for p in parts) == 120
+    assert parts[0]["style"] == "noir" and parts[0]["host"] is False and parts[0]["narration"] == NARRATION
     button(buyer, "Add .*test credit").click()
     button(buyer, "^Confirm$").click()
     button(buyer, "Accept quote").click()
@@ -185,6 +248,13 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     buyer.locator("video").wait_for(timeout=120000)
     buyer.wait_for_function('document.querySelector("video")?.readyState >= 1', timeout=25000)
     assert buyer.locator("video").evaluate("v => Math.abs(v.duration - 120) < 0.5")
+    cuts = buyer.get_by_role("region", name="Review cuts")
+    for label, moment in [("Before cut", 32.5), ("At cut", 33), ("After cut", 33.5)]:
+        button(cuts, "^" + label + "$").click()
+        buyer.wait_for_function("""t => {
+          const v = document.querySelector('video');
+          return v.paused && !v.seeking && Math.abs(v.currentTime - t) < .05;
+        }""", arg=moment)
     assert get(buyer, PLANS)["reservedCents"] == 3200
     fits(buyer)
     button(buyer, "Approve preview v1").click()
@@ -193,8 +263,16 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     path = ORDERS + "/" + short["id"] + "/delivery/1/master"
     media = buyer.request.get(origin + path, max_redirects=0)
     assert media.ok and media.body()[4:8] == b"ftyp" and "no-store" in media.headers["cache-control"]
+    extra = origin + path[:-len("master")]
+    assert buyer.request.get(extra + "chapters").json()[1]["startMs"] == 33000
+    for name, start in [("srt", "00:00:33,000"), ("vtt", "00:00:33.000")]:
+        track = buyer.request.get(extra + name, max_redirects=0)
+        assert track.ok and "no-store" in track.headers["cache-control"]
+        assert start + " --> " in track.text() and "Next stop, sunrise." in track.text()
     original = get(buyer, ORDERS + "/" + proposal)
+    assert "previewJoins" not in original
     assert original["status"] == "REQUESTED" and original["targetSeconds"] == 1800 and original["priceCents"] is None
+    assert original["creative"]["board"]["episode"]["parts"][0]["seconds"] == 360
     wallet = get(buyer, PLANS)
     assert wallet["reservedCents"] == wallet["availableCents"] == 0
     report = get(owner, "/api/billing/growth")
@@ -204,6 +282,9 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     button(buyer, "^Sign out$").click()
     buyer.get_by_role("heading", name="Sign in", exact=True).wait_for()
     assert buyer.request.get(origin + path, max_redirects=0).status == 401
+    for name in ["srt", "vtt", "chapters"]:
+        assert buyer.request.get(extra + name, max_redirects=0).status == 401
+    assert buyer.request.get(origin + ORDERS + "/" + proposal, max_redirects=0).status == 401
     assert get(owner, "/api/studio/session")["user"]["role"] == "OWNER"
 
 

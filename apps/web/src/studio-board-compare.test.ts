@@ -171,4 +171,75 @@ describe('episode comparisons', () => {
     expect(shared).toEqual([]);
     expect(scenes).toEqual([[], [], []]);
   });
+
+  it('keeps inheritance separate from matching the current project setting and switching off the host', () => {
+    const before = episode(), after = episode();
+    const part = after.board.episode!.parts[0]!;
+    part.narration = '';
+    expect(boardChanges({ before, after }).total).toBe(0);
+    part.pace = 'natural';
+    part.style = 'coast';
+    part.host = false;
+    expect(boardChanges({ before, after }).order).toEqual([
+      { field: 'Part 1 · Pace', before: 'Inherit', after: 'Natural' },
+      { field: 'Part 1 · Illustration', before: 'Inherit', after: 'Coastal' },
+      { field: 'Part 1 · Show host', before: 'Inherit', after: 'Off' },
+    ]);
+    expect(boardChanges({ before: after, after: before }).order[2]).toEqual({
+      field: 'Part 1 · Show host', before: 'Off', after: 'Inherit',
+    });
+    before.board.episode!.parts[0]!.host = true;
+    expect(boardChanges({ before, after }).order[2]!.before).toBe('On');
+    const project = episode();
+    project.board.speed = 'energetic';
+    project.board.style = 'noir';
+    expect(boardChanges({ before: episode(), after: project }).order).toEqual([]);
+  });
+
+  it('shows the edited passage at the end of a long narration with bounded, escaped excerpts', () => {
+    const before = episode(), after = episode();
+    const lead = 'Omitted opening' + 'a'.repeat(119_900) + '\nJust past the breakwater, ';
+    before.board.episode!.parts[1]!.narration = lead + '🌘 reached the horizon.';
+    after.board.episode!.parts[1]!.narration = lead + '🌕 reached the horizon.';
+    const { order, total } = boardChanges({ before, after });
+    expect(total).toBe(1);
+    expect(order[0]!.field).toBe('Part 2 · Narration');
+    expect(order[0]!.focus?.character).toBe(lead.length + 1);
+    expect(order[0]!.before.length).toBeLessThan(100);
+    const html = render(before, after);
+    expect(html).toContain('First edit at character 119,');
+    expect(html).toContain('breakwater, <mark>🌘</mark> reached');
+    expect(html).toContain('breakwater, <mark>🌕</mark> reached');
+    expect(html).not.toMatch(/Omitted opening|Finding the coast|A familiar harbour|Internal notes|�/);
+  });
+
+  it('handles insertions, removal and entirely new scripts without revealing other scripts', () => {
+    const before = episode(), after = episode();
+    before.board.episode!.parts[0]!.narration = after.board.episode!.parts[0]!.narration = 'Unrelated narration';
+    before.board.episode!.parts[1]!.narration = 'Wait for dawn.';
+    after.board.episode!.parts[1]!.narration = 'Wait for <script>new</script> dawn.';
+    for (const html of [render(before, after), render(after, before)]) {
+      expect(html).toContain('Wait for dawn.');
+      expect(html).toContain('<mark>&lt;script&gt;new&lt;/script&gt; </mark>');
+      expect(html).not.toMatch(/Unrelated narration|<script>/);
+    }
+    delete before.board.episode!.parts[1]!.narration;
+    after.board.episode!.parts[1]!.narration = '🎥'.repeat(59_000) + 'Omitted closing';
+    expect(boardChanges({ before, after }).order[0]!.after).toBe('🎥'.repeat(96) + '…');
+    expect(render(before, after)).toContain('Not set');
+    expect(render(after, before)).not.toContain('Omitted closing');
+  });
+
+  it('summarises added or removed parts once and includes only explicit direction', () => {
+    const before = snapshot(), after = episode();
+    Object.assign(after.board.episode!.parts[0]!, {
+      host: false, pace: 'relaxed', narration: 'First line\n' + 'x'.repeat(200) + 'Omitted ending',
+    });
+    const forward = boardChanges({ before, after }).order;
+    expect(forward).toHaveLength(2);
+    expect(forward[0]!.after).toContain('Narration · First line ');
+    expect(forward[0]!.after).toContain('Pace · Relaxed\nShow host · Off');
+    expect(forward[0]!.after).not.toMatch(/Omitted ending|Illustration|Inherit/);
+    expect(boardChanges({ before: after, after: before }).order[0]!.before).toBe(forward[0]!.after);
+  });
 });

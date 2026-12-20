@@ -30,9 +30,10 @@ const board: StudioBoard = {
 };
 
 it('typesets each title as text without printing the synopsis', async () => {
-  const film = { ...episode, color: kit.color, width: 720, height: 1280, version: 1 };
+  const film = { ...episode, parts: episode.parts.map(p => ({ ...p, host: null })), color: kit.color, width: 720, height: 1280, version: 1 };
   const first = await episodePanel(film, 0);
-  const parts = structuredClone(episode.parts);
+  const parts = structuredClone(film.parts);
+  expect(first.equals(await episodePanel({ ...film, parts: parts.map(p => ({ ...p, style: 'noir' })) }, 0))).toBe(false);
   parts[0]!.synopsis = 'Different private synopsis';
   expect(first.equals(await episodePanel({ ...film, parts }, 0))).toBe(true);
   parts[0]!.title = '<i>Sea</i>';

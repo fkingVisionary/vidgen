@@ -21,6 +21,15 @@ function render(episode?: BoardEpisode, format: StudioBoard['format'] = 'youtube
   }));
 }
 
+function storyPreview(part: Partial<BoardEpisode['parts'][number]>, settings: Partial<StudioBoard> = {}, index = 1) {
+  const episode: BoardEpisode = {
+    ...anthology, parts: anthology.parts.map((p, i) => i === 1 ? { ...p, ...part } : p),
+  };
+  return renderToStaticMarkup(createElement(EpisodePlayer, {
+    board: { ...board, ...settings, episode }, kit, jump: { index, nonce: 1 },
+  }));
+}
+
 describe('timed episode player', () => {
   it('follows uneven durations, with exact chapter cuts and a final still', () => {
     const timeline = outlineTimeline(anthology);
@@ -78,5 +87,47 @@ describe('timed episode player', () => {
     expect(render(single)).toContain('&lt;img&gt;');
     expect(render({ ...single, minutes: 2 })).toBe('');
     expect(render()).toBe('');
+  });
+
+  it('opens paused at the requested story and only renders its current caption until the cue list opens', () => {
+    const narration = 'A bell & a boat.\n' + 'Another wave. '.repeat(1000);
+    for (const captions of ['plain', 'boxed', 'highlight'] as const) {
+      const html = storyPreview({ narration }, { captions });
+      expect(html).toContain('aria-valuetext="Story 2, 1:15 of 1:00:00"');
+      expect(html).toContain('aria-label="Play outline"');
+      expect(html).toContain('aria-label="Narration cues for Story 2" aria-expanded="false"');
+      expect(html).toContain('class="sbp-caption" data-style="' + captions + '"><span>A bell &amp; a boat.</span>');
+      expect(html).not.toContain('Another wave.');
+      expect(html).not.toContain('Jump to a narration line');
+    }
+  });
+
+  it('keeps narration optional, respects captions off and never shows a neighbouring script', () => {
+    const part = { narration: 'Only the second story.' };
+    const hidden = storyPreview(part, { captions: 'off' });
+    expect(hidden).toContain('Captions off');
+    expect(hidden).toContain('Narration cues for Story 2');
+    expect(hidden).not.toContain('sbp-caption');
+    expect(hidden).not.toContain(part.narration);
+    for (const index of [0, 2, 80]) {
+      const html = storyPreview(part, {}, index);
+      expect(html).toContain('No narration written for this part.');
+      expect(html).not.toContain(part.narration);
+      expect(html).not.toContain('sbp-caption');
+    }
+  });
+
+  it('overrides illustration and host per story without changing the trailer or the other stories', () => {
+    const host: StudioBoard['host'] = {
+      name: 'Sky', face: 'amber', hair: 'wave', hairColor: 'ink', outfit: 'jacket', glasses: false, color: '#203040',
+    };
+    const scenes = structuredClone(board.scenes);
+    scenes[1].host = false;
+    expect(storyPreview({}, { host })).toContain('board-art-host');
+    expect(storyPreview({ host: false }, { host })).not.toContain('board-art-host');
+    expect(storyPreview({ host: true }, { host, scenes })).toContain('board-art-host');
+    expect(storyPreview({ host: true }, { host: null })).not.toContain('board-art-host');
+    expect(storyPreview({ style: 'neon' })).toEqual(storyPreview({}, { style: 'neon' }));
+    expect(storyPreview({ style: 'neon', host: false }, { host }, 0)).toEqual(storyPreview({}, { host }, 0));
   });
 });

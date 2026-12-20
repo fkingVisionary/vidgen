@@ -75,6 +75,8 @@ export function RuntimePicker({ plan, alternates = [], brief, standard, choose }
       <p>{plan ? structureNotes[plan.structure] : 'New stories start at 30 minutes. You can choose any length from 1 to 120 minutes.'}</p>
       {plan && reduceTo !== undefined && <div className="sr-confirm" role="alert">
         <p>Remove the last {plan.parts.length - reduceTo} {plan.parts.length - reduceTo === 1 ? 'part' : 'parts'} and split the time evenly?</p>
+        {plan.parts.slice(reduceTo).some(part => part.narration?.trim()) &&
+          <p>This will delete the narration in those parts. Save a copy from Script first if you need it.</p>}
         <button type="button" className="sd-action" onClick={() => reduce(undefined)}>Keep all</button>
         <button type="button" className="sd-action sd-primary" onClick={() => { choose(resizeEpisode(plan, minutes, reduceTo)); reduce(undefined); }}>Remove and split</button>
       </div>}

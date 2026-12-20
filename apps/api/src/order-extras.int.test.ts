@@ -4,12 +4,15 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { boardScript, type StudioBoard } from '@docengine/core';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import sharp from 'sharp';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { Bundle, packageTitle, prepareOrderPackage, type Extra } from './billing-delivery-bundle.ts';
 import { sidecar } from './billing-delivery-bytes.ts';
+import type { AppContainer } from './container.ts';
+import { renderRehearsal } from './order-rehearsal.ts';
 
 const db = useTestDatabase();
 let video: Buffer;
@@ -53,6 +56,22 @@ async function fixture(kind: 'commission' | 'film' | 'rehearsal') {
 }
 
 const content = (extras: Extra[], name: string) => extras.find((e) => e.name === name)?.content;
+
+function episodeCreative() {
+  const shot = { visual: 'Private prompt', narration: 'Private trailer', caption: '', host: false, shot: 'auto', motion: 'auto' } as const;
+  const board: StudioBoard = {
+    version: 1, mode: 'auto', approved: 0, research: 'Private research', title: 'Tides', outro: '', lettering: 'auto',
+    style: 'coast', host: null, accent: 'auto', speed: 'natural', format: 'youtube', captions: 'plain', transition: 'cut',
+    score: 'auto', mix: 30, sfx: 'off', scenes: [shot, shot, shot],
+    episode: { minutes: 1, structure: 'anthology', parts: [
+      { title: 'First light', synopsis: 'Private opening', seconds: 13, narration: 'History starts on a flat beach.' },
+      { title: 'Second tide', synopsis: 'Private middle', seconds: 27, narration: 'Sunrise follows.' },
+      { title: 'Moonrise', synopsis: 'Private ending', seconds: 20 },
+    ] },
+  };
+  const kit = { name: 'Private kit', tone: 'flat', audience: 'Private audience', look: 'paper', voice: 'warm', color: '#abcdef' };
+  return { kit, board, script: boardScript(board) };
+}
 
 describe('Private automated order packages', () => {
   it('uses one verified master read and pins a real PNG, transcript, descriptions, credits and chapters', async () => {
@@ -115,6 +134,75 @@ describe('Private automated order packages', () => {
     if (!thumbnail || typeof thumbnail === 'string') throw new Error('Missing cover');
     expect(await sharp(await storage.get(thumbnail.key)).metadata()).toMatchObject({ format: 'png', width: 1280, height: 720 });
     expect(await db.mediaAsset.count()).toBe(0);
+  });
+
+  it('packages the timed rehearsal and estimated caption pair from the approved running order', { timeout: 90_000 }, async () => {
+    const providers = createProviders(ALL_MOCK);
+    const creative = episodeCreative();
+    creative.board.episode!.deliveryCaptions = true;
+    const member = await db.studioMember.create({ data: {
+      name: 'Private buyer', email: 'screen@example.test', passwordHash: 'unused', role: 'CLIENT',
+    } });
+    const order = await db.billingOrder.create({ data: {
+      kind: 'EPISODE', targetSeconds: 60, memberId: member.id, status: 'IN_PROGRESS', fulfillmentMode: 'rehearsal',
+      brief: 'Private brief', style: 'History', revisionNotes: 'Private edits', creative,
+    } });
+    const id = randomUUID();
+    const file = await renderRehearsal({ db, providers } as AppContainer, order, 1, id, new AbortController().signal);
+    const asset = await db.mediaAsset.findUniqueOrThrow({ where: { id: file.assetId } });
+    const source = { ...file, kind: 'rehearsal', id, title: 'Private internal title', mock: true, version: 1 };
+    const { extras } = await prepareOrderPackage(db, providers.storage, source, asset, order);
+    expect(JSON.stringify(extras)).not.toContain('Private ');
+    expect(JSON.parse(String(content(extras, 'chapters')))).toEqual([
+      { startMs: 0, title: 'First light' }, { startMs: 13_000, title: 'Second tide' }, { startMs: 40_000, title: 'Moonrise' },
+    ]);
+    expect(content(extras, 'description')).toContain('synthetic audio');
+    expect(content(extras, 'description')).toContain('estimated');
+    expect(content(extras, 'description')).toContain('00:40 Moonrise');
+    expect(content(extras, 'description')).not.toMatch(/four storyboard|History|Sunrise/);
+    for (const name of ['srt', 'vtt']) {
+      expect(extras.find(e => e.name === name)?.label).toContain('Estimated');
+      expect(content(extras, name)).toContain('History');
+      expect(content(extras, name)).toContain('flat');
+      expect(content(extras, name)).toContain('Sunrise');
+      expect(content(extras, name)).not.toContain('Moonrise');
+    }
+    expect(content(extras, 'srt')).toContain('00:00:13,000');
+    expect(content(extras, 'vtt')).toContain('00:00:13.000');
+    expect(await db.providerCall.count()).toBe(0);
+    expect(await db.publication.count()).toBe(0);
+  });
+
+  it('keeps chapter boundaries under redaction and suppresses missing, private or unapproved captions', async () => {
+    const { storage, source, asset, order } = await fixture('rehearsal');
+    const creative = episodeCreative();
+    const plan = creative.board.episode!;
+    const current = { ...source, durationMs: 60_000 };
+    const saved = { ...order, targetSeconds: 60, kind: 'EPISODE', creative };
+    plan.parts[0]!.title = order.brief;
+    plan.parts[1]!.title = creative.board.research;
+    for (const change of [{ durationMs: 61_000 }, { version: 2 }, { id: randomUUID() }, { mock: false }]) {
+      await expect(prepareOrderPackage(db, storage, { ...current, ...change }, asset, saved)).rejects.toThrow();
+    }
+    for (const change of [{ targetSeconds: 61 }, { kind: 'SAMPLE' }, { fulfillmentMode: 'native' },
+      { previewVersion: 1 }, { creative: { ...creative, script: 'Substitute' } }]) {
+      await expect(prepareOrderPackage(db, storage, current, asset, { ...saved, ...change })).rejects.toThrow();
+    }
+    expect(await storage.list('orders/')).toEqual([]);
+    for (const [optIn, text] of [
+      [undefined, 'Hidden draft'], [false, 'Hidden draft'], [true, '  '], [true, 'Private edit'],
+      [true, 'Line with private RESEARCH in it'], [true, 'Private middle'], [true, order.brief],
+    ] as const) {
+      if (optIn === undefined) delete plan.deliveryCaptions;
+      else plan.deliveryCaptions = optIn;
+      plan.parts[0]!.narration = text;
+      delete plan.parts[1]!.narration;
+      const { extras } = await prepareOrderPackage(db, storage, current, asset, saved);
+      expect(content(extras, 'srt')).toBeUndefined();
+      expect(content(extras, 'vtt')).toBeUndefined();
+      expect(JSON.stringify(extras)).not.toMatch(/Private |Hidden draft/);
+      expect(content(extras, 'description')).toContain('00:00 Part 1\n00:13 Part 2\n00:40 Moonrise');
+    }
   });
 
   it('never publishes a thumbnail from the wrong order or damaged bytes, even with a matching object size', async () => {

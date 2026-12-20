@@ -242,6 +242,85 @@ describe('private prepaid order workflow', () => {
     expect(await db.billingOrder.count()).toBe(1);
   });
 
+  it('preserves private episode narration on retry without copying it to the trailer, alerts or event log', async () => {
+    const creative = await rehearsalCreative(2);
+    env.STUDIO_STANDARD_OFFER!.episodeMinutes = 2;
+    const plan = creative.board.episode!;
+    const marker = 'Synthetic backstage narration';
+    const first = { ...plan.parts[0]!, narration: marker + '\nFrame by frame. 🎞️', pace: 'relaxed', style: 'noir', host: false };
+    const requestId = randomUUID();
+    function request(changes: Partial<typeof first> = {}) {
+      const episode = { ...plan, parts: [{ ...first, ...changes }, plan.parts[1]] };
+      return { requestId, kind: 'EPISODE', standard: true, brief: sample.brief,
+        creative: { ...creative, board: { ...creative.board, episode } } };
+    }
+    const payload = request();
+    const { id } = await save(buyer, '', payload);
+    expect(await save(buyer, '', payload)).toMatchObject({ id, creative: payload.creative, quoteVersion: 1 });
+    for (const edit of [{ narration: first.narration + '!' }, { pace: 'energetic' }, { style: 'paper' }, { host: true }]) {
+      const conflict = await post(buyer, '', request(edit));
+      expect(conflict.statusCode).toBe(409);
+      expect(conflict.body).not.toContain(marker);
+    }
+    for (const reader of [buyer, owner]) {
+      const detail = await get(reader, id);
+      expect(detail.headers['cache-control']).toBe('private, no-store');
+      expect(detail.json().creative).toEqual(payload.creative);
+      expect(detail.json().creative.script).toBe('Light\nLens\nPrint');
+    }
+    expect((await get(other, id)).statusCode).toBe(404);
+    expect((await get(other)).json().orders).toEqual([]);
+    expect((await get(await identity('REVIEWER'), id)).statusCode).toBe(403);
+    const inbox = await get(buyer, 'updates');
+    expect(inbox.json().items).toContainEqual(expect.objectContaining({ orderId: id, message: 'The studio sent a quote.' }));
+    expect(inbox.body).not.toContain(marker);
+    const events = await db.billingOrderEvent.findMany({ where: { orderId: id } });
+    expect(events).toHaveLength(2);
+    expect(JSON.stringify(events)).not.toContain(marker);
+    expect(await db.billingOrder.count()).toBe(1);
+    expect(await db.billingReservation.count()).toBe(0);
+    expect(await db.orderProduction.count()).toBe(0);
+  });
+
+  it('omits only episode narration on compact polls and requires the same permissions for the full script', async () => {
+    const creative = await rehearsalCreative(30);
+    const plan = creative.board.episode!;
+    const input = { kind: 'EPISODE', brief: sample.brief, style: 'Storyboard episode', targetSeconds: 1800 };
+    const marker = 'Synthetic opening line';
+    const parts = plan.parts.map((part, i) => ({
+      ...part, narration: marker + ' ' + i, pace: 'natural', style: 'paper', host: false,
+    }));
+    const scripted = { ...creative, board: { ...creative.board, episode: { ...plan, parts } } };
+    const payload = { ...input, requestId: randomUUID(), creative: scripted };
+    expect((await post(buyer, '', { ...payload, episodeScriptOmitted: true })).statusCode).toBe(400);
+    const { id } = await save(buyer, '', payload);
+    const plain = await save(buyer, '', { ...input, requestId: randomUUID(), creative });
+    const poll = (user: Identity, value = '1') => app.inject({
+      method: 'GET', url: base + '?omitScripts=' + value, headers: { cookie: user.cookie },
+    });
+    for (const reader of [buyer, owner]) {
+      const compact = await poll(reader);
+      expect(compact.statusCode).toBe(200);
+      expect(compact.headers['cache-control']).toBe('private, no-store');
+      expect(compact.body).not.toContain(marker);
+      const rows: BillingOrder[] = compact.json().orders;
+      const summary = rows.find(row => row.id === id)!;
+      expect(summary.episodeScriptOmitted).toBe(true);
+      expect(summary.creative).toEqual({ ...creative, board: { ...creative.board, episode: {
+        ...plan, parts: parts.map(({ narration: _, ...part }) => part),
+      } } });
+      expect(rows.find(row => row.id === plain.id)).not.toHaveProperty('episodeScriptOmitted');
+      const detail = (await get(reader, id)).json();
+      expect(detail).not.toHaveProperty('episodeScriptOmitted');
+      expect(detail.creative).toEqual(scripted);
+    }
+    expect((await get(buyer)).json().orders).toContainEqual(expect.objectContaining({ id, creative: scripted }));
+    expect((await poll(other)).json().orders).toEqual([]);
+    expect((await get(other, id)).statusCode).toBe(404);
+    expect((await poll(await identity('PRODUCER'))).statusCode).toBe(403);
+    expect((await poll(buyer, '1&omitScripts=1')).statusCode).toBe(400);
+  });
+
   it('limits new briefs without counting old expired quotes as active work', async () => {
     await db.billingOrder.createMany({
       data: Array.from({ length: 20 }, () => ({

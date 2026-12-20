@@ -12,6 +12,7 @@ import type { AppContainer } from './container.ts';
 import { boardPicture } from './order-board-rehearsal.ts';
 import { Creative, Edits } from './order-creative.ts';
 import { episodePicture } from './order-episode-rehearsal.ts';
+import { episodeTimeline } from './order-episode-engine.ts';
 
 const run = promisify(execFile);
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -90,9 +91,14 @@ async function encode(dir: string, seconds: number, signal: AbortSignal, board?:
   };
   let videoInput: string[];
   if (board?.board.episode) {
-    const { structure, parts } = board.board.episode;
+    const plan = board.board.episode;
+    const timeline = episodeTimeline(plan);
     videoInput = await episodePicture(dir, {
-      structure, parts: parts.map(({ title, seconds }) => ({ title, seconds })),
+      structure: plan.structure, parts: timeline.map(({ durationMs }, i) => ({
+        title: plan.parts[i]!.title, seconds: durationMs / 1000,
+        style: plan.parts[i]!.style ?? board.board.style,
+        host: (plan.parts[i]!.host ?? board.board.scenes[i % 3]!.host) ? board.board.host : null,
+      })),
       width: board.width, height: board.height, version: board.version, color: board.kit.color,
     }, signal, ffmpeg);
   } else {

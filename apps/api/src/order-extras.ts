@@ -3,6 +3,8 @@ import type { BillingOrder, Tx } from '@docengine/database';
 import type { StorageProvider } from '@docengine/providers';
 import { episodeCues, toSrt, toVtt } from '@docengine/render';
 import type { Extra } from './billing-delivery-bundle.ts';
+import { Creative } from './order-creative.ts';
+import { episodeTracks } from './order-episode-engine.ts';
 import { orderThumbnail } from './order-extras-thumbnail.ts';
 import { unavailable } from './studio-review-delivery.ts';
 
@@ -29,11 +31,11 @@ function stamp(startMs: number) {
 
 // Read only fields meant for publication. Never use the project title, subject, notes or order as copy.
 // Reject an accidental echo of the client's instructions even in a public-facing field.
-function publicCopy(order: BillingOrder) {
+function publicCopy(order: BillingOrder, additionalNotes: string[] = []) {
   const kit = obj(obj(order.creative).kit);
   const notes = list(order.sceneEdits).map((edit) => obj(edit).note);
   // Style and tone are ordinary words that may appear in the narration. They are never used as copy.
-  const privateText = [order.brief, order.revisionNotes, kit.name, kit.audience, ...notes]
+  const privateText = [order.brief, order.revisionNotes, kit.name, kit.audience, ...notes, ...additionalNotes]
     .map(clean).filter(Boolean).map((s) => s.toLowerCase());
   return (value: unknown) => {
     const text = clean(value);
@@ -41,6 +43,35 @@ function publicCopy(order: BillingOrder) {
     if (!text || privateText.some((s) => lower === s || (s.length > 6 && lower.includes(s)))) return '';
     return text;
   };
+}
+
+function rehearsalEpisode(order: BillingOrder, source: Selection, version: number, extras: Extra[]) {
+  const board = Creative.safeParse(order.creative).data?.board;
+  const plan = board?.episode;
+  if (!board || !plan || order.kind !== 'EPISODE' || order.fulfillmentMode !== 'rehearsal' ||
+    source.version !== version || order.targetSeconds !== plan.minutes * 60 ||
+    source.durationMs !== order.targetSeconds * 1000) throw unavailable();
+
+  const copy = publicCopy(order, [board.research, ...plan.parts.map(part => part.synopsis)]);
+  const narration = plan.parts.map(part => clean(part.narration)).filter(Boolean);
+  // Check before cue splitting so a private phrase cannot straddle a caption boundary.
+  // Suppress the whole optional track if a line copies instructions. Never substitute
+  // trailer text, title cards, synopsis or production notes for missing narration.
+  const optedIn = plan.deliveryCaptions === true && narration.length > 0 &&
+    narration.every(text => copy(text)) && !!copy(narration.join(' '));
+  const tracks = episodeTracks({ ...board, episode: { ...plan, deliveryCaptions: optedIn } });
+  const chapters = tracks.chapters.map(({ startMs, title }, i) => ({
+    startMs, title: copy(title) || 'Part ' + (i + 1),
+  }));
+  let lead = 'A private playback rehearsal with timed title cards and synthetic audio.';
+  if (optedIn && tracks.srt.trim() && tracks.vtt.trim()) {
+    extras.push(
+      { name: 'srt', label: 'Estimated SRT captions', type: 'application/x-subrip', extension: 'srt', content: tracks.srt },
+      { name: 'vtt', label: 'Estimated WebVTT captions', type: 'text/vtt', extension: 'vtt', content: tracks.vtt },
+    );
+    lead += ' Caption timings are estimated from the submitted narration. The audio contains no spoken voice.';
+  }
+  return { lead, chapters };
 }
 
 function chapterList(input: unknown, words: RenderCaptionWord[], ms: number, copy: ReturnType<typeof publicCopy>): Chapter[] {
@@ -89,6 +120,7 @@ export async function orderExtras(db: Tx, storage: StorageProvider, source: Sele
   let title: string;
   let lead: string;
   let marks: unknown;
+  let episodeChapters: Chapter[] | undefined;
   let words: RenderCaptionWord[] = [];
   const version = (order.previewVersion ?? 0) + 1;
   if (kind === 'rehearsal' || kind === 'commission') {
@@ -96,8 +128,12 @@ export async function orderExtras(db: Tx, storage: StorageProvider, source: Sele
     if (kind === 'rehearsal') {
       if (!mock || metadata.rehearsal !== true) throw unavailable();
       title = 'Playback rehearsal';
-      lead = 'A private test video with four storyboard panels, a moving marker and synthetic audio for checking playback.';
-      marks = ['Opening', 'Visual style', 'Story beat', 'Playback check'].map((name, i) => ({ startMs: i * 4000, title: name }));
+      if ('episode' in obj(obj(order.creative).board) || (order.kind === 'EPISODE' && 'board' in obj(order.creative))) {
+        ({ lead, chapters: episodeChapters } = rehearsalEpisode(order, source, version, extras));
+      } else {
+        lead = 'A private test video with four storyboard panels, a moving marker and synthetic audio for checking playback.';
+        marks = ['Opening', 'Visual style', 'Story beat', 'Playback check'].map((name, i) => ({ startMs: i * 4000, title: name }));
+      }
     } else {
       if (mock || metadata.sample !== true || obj(metadata.qa).passed !== true) throw unavailable();
       title = copy(metadata.title) || 'Animated short';
@@ -144,7 +180,7 @@ export async function orderExtras(db: Tx, storage: StorageProvider, source: Sele
       lead = spoken.match(/^.{1,320}?[.!?](?= |$)/u)?.[0] || (spoken.length <= 320 ? spoken : '');
     }
   }
-  const chapters = chapterList(marks, words, durationMs, copy);
+  const chapters = episodeChapters ?? chapterList(marks, words, durationMs, copy);
   const timeline = chapters.map((ch) => stamp(ch.startMs) + ' ' + ch.title).join('\n');
   const lines = [lead || 'An original animated story told through illustration, narration and sound.', timeline];
   if (sources.length) lines.push('Sources\n' + sources.map((s) => s.citation).join('\n'));

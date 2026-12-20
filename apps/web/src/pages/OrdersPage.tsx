@@ -8,6 +8,7 @@ import { formatDate } from '../format.ts';
 import { useStudioSession } from '../studio-account.tsx';
 import { formatCents, useBilling } from '../studio-billing.ts';
 import { decimalCents, expiredQuote, needsAction, orderCard, orderField, orderKind, orderLabel, orderPath, ordersUrl, overdue, type OrderAction, type SubmitOrder } from '../studio-orders.ts';
+import { outlineTime } from '../studio-episode-player.tsx';
 import { DeliveryFiles, SharePreview } from '../studio-orders-media.tsx';
 import { AutomationControl, OrderProgress } from '../studio-orders-production.tsx';
 import { titleOf } from '../studio-creator.ts';
@@ -260,6 +261,41 @@ function CancelOrder({ order, submit }: { order: BillingOrder; submit: SubmitOrd
   );
 }
 
+function ReviewCuts({ order, player }: { order: BillingOrder; player: RefObject<HTMLVideoElement | null> }) {
+  const [position, select] = useState(0);
+  const [message, announce] = useState('');
+  const joins = order.previewJoins;
+  const cut = joins?.[position];
+  if (!joins || !cut) return null;
+  const title = order.creative?.board?.episode?.parts[cut.part - 1]?.title;
+  function seek(ms: number) {
+    const video = player.current;
+    if (!video?.readyState || !Number.isFinite(video.duration) || Math.abs(video.duration - order.targetSeconds) > 0.5) {
+      announce('Wait for this preview to load. Reload the page if its length has changed.');
+      return;
+    }
+    video.pause();
+    video.currentTime = ms / 1000;
+    announce('Paused at ' + outlineTime(ms / 1000) + (ms % 1000 ? '.' + String(ms % 1000).padStart(3, '0') : ''));
+  }
+  return <section className="es-files es-cuts" aria-label="Review cuts">
+    <label>Check a transition
+      <select value={position} onChange={event => { select(Number(event.target.value)); announce(''); }}>
+        {joins.map((row, i) => <option key={row.part} value={i}>
+          {outlineTime(row.cutMs / 1000)} · Part {row.part - 1} → {row.part}
+        </option>)}
+      </select>
+    </label>
+    <p>Compare the studio’s review frames on either side of {title || 'Part ' + cut.part}.</p>
+    <div>
+      <button type="button" onClick={() => seek(cut.beforeMs)}>Before cut</button>
+      <button type="button" onClick={() => seek(cut.cutMs)}>At cut</button>
+      <button type="button" onClick={() => seek(cut.afterMs)}>After cut</button>
+    </div>
+    <small role="status">{message}</small>
+  </section>;
+}
+
 export function OrderDetail({ order, owner, newEpisode, paused = false, intakeClosed }: { intakeClosed?: boolean; order: BillingOrder; owner: boolean; newEpisode: () => void; paused?: boolean }) {
   const { workspace } = useStudioSession();
   const write = useOrderWrite();
@@ -302,6 +338,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
             Rehearsal · test only
           </span>}
         </div>
+        {rehearsal && !videoError && <ReviewCuts key={attempt} order={order} player={player}/>}
         {videoError && <div className="space-y-2">
           <p role="alert" className="text-sm text-red-700">This preview could not be played. Check your connection or ask the studio for help.</p>
           <button type="button" className={other} onClick={() => { setVideoError(false); setAttempt(attempt + 1); }}>Reload preview</button>
@@ -342,8 +379,35 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
   );
 }
 
+// Only the active project needs its long-form text. Cache the immutable board
+// separately so an older detail response can never replace a new price or status.
+function useFullStoryboard(order?: BillingOrder) {
+  const { user, workspace } = useStudioSession();
+  const deferred = order?.episodeScriptOmitted;
+  const detail = useQuery({
+    queryKey: ['episode-storyboard', workspace.id, user?.id, user?.role, order?.memberId, order?.id],
+    enabled: !!user && !!deferred,
+    retry: false, staleTime: Infinity, gcTime: 0,
+    queryFn: async () => {
+      if (!order || !user || (user.role !== 'OWNER' && order.memberId !== user.id)) throw new Error('Project unavailable.');
+      const full = await request<BillingOrder>('GET', orderPath(order.id));
+      const board = full.creative?.board;
+      if (full.id !== order.id || full.memberId !== order.memberId || full.episodeScriptOmitted ||
+        !board?.episode?.parts.some(p => p.narration !== undefined)) throw new Error('Incomplete script.');
+      return board;
+    },
+  });
+  const board = deferred ? detail.data : order?.creative?.board;
+  const notice = deferred && !board ? detail.isError ? <div className={hint}>
+    <p role="alert">Couldn’t load the private script. Retry before reviewing or remixing this board.</p>
+    <button type="button" className={other} onClick={() => void detail.refetch()}>Retry script</button>
+  </div> : <p role="status" className={hint}>Loading private script…</p> : null;
+  return { board, notice };
+}
+
 function ProjectBrief({ order, owner }: { order: BillingOrder; owner: boolean }) {
   const creative = order.creative;
+  const { board, notice } = useFullStoryboard(order);
   return <>
     <details open={!owner || order.status === 'REQUESTED'} className={owner ? 'rounded-xl bg-stone-50 px-3' : ''}>
       <summary className={summary}>Brief and style</summary>
@@ -352,7 +416,8 @@ function ProjectBrief({ order, owner }: { order: BillingOrder; owner: boolean })
       <p className="pb-3 text-sm whitespace-pre-wrap text-stone-600">{order.style}</p>
     </details>
     {creative && <>
-      {creative.board && <SubmittedBoard board={creative.board} kit={creative.kit} remix={owner ? undefined : order.id}/>}
+      {notice}
+      {board && <SubmittedBoard key={order.id} board={board} kit={creative.kit} remix={owner ? undefined : order.id}/>}
       {creative.script && <details className="border-t border-black/10">
         <summary className={summary}>{creative.board?.episode ? 'Trailer script' : 'Script'}</summary>
         <p className="max-h-72 overflow-auto text-sm whitespace-pre-wrap">{creative.script}</p>
@@ -437,6 +502,8 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
   const projectId = params.get('project');
   const current = orders.find((order) => order.id === projectId);
   const reuse = orders.find((order) => order.id === params.get('kit'));
+  const remix = boards && params.get('studio') === '1';
+  const source = useFullStoryboard(remix ? reuse : undefined);
   const expandSample = params.get('expand') === '1' && newKind === 'EPISODE' && reuse?.kind === 'SAMPLE' && reuse.status === 'DELIVERED';
   const write = useOrderWrite((order) => navigate('/orders?project=' + encodeURIComponent(order.id), { replace: true }));
   if (firstSample && onboarding.isError && !onboarding.data) return (
@@ -451,11 +518,13 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
     </section>
   );
   if (firstSample && onboarding.isLoading) return <p role="status">Restoring your channel brief…</p>;
-  if (boards && params.get('studio') === '1' && session.user) {
+  if (remix && session.user) {
+    if (params.has('kit') && !reuse) return <p role="alert">This storyboard is unavailable. <Link to="/orders">Back to projects</Link></p>;
+    if (source.notice) return <section>{source.notice}<Link to="/orders">Back to projects</Link></section>;
     const key = draftKey(session.workspace.id, session.user.id, reuse?.id, startEpisode);
     return <DirectorWorkspace key={key} storageKey={key}
       initialStructure={startEpisode ? (params.get('format') === 'anthology' ? 'anthology' : 'single') : undefined}
-      initialTopic={reuse?.brief ?? onboarding.data?.config?.topic} source={reuse?.creative?.board}
+      initialTopic={reuse?.brief ?? onboarding.data?.config?.topic} source={source.board}
       initialKit={reuse?.creative?.kit ?? onboarding.data?.kit ?? undefined}
       offer={data.standardOffer} intakeClosed={data.intakeClosed}
       submit={payload => write.mutateAsync({ path: ordersUrl, data: payload }).then(() => true, () => false)}
@@ -505,7 +574,7 @@ export function OrdersPage() {
   }, [target]);
   const list = useQuery({
     queryKey: ['billing-orders', workspace.id, user?.id],
-    queryFn: () => request<BillingOrdersView>('GET', ordersUrl),
+    queryFn: () => request<BillingOrdersView>('GET', ordersUrl + '?omitScripts=1'),
     enabled,
     refetchInterval: ({ state }) => state.data?.orders.some((order) =>
       order.production && ['QUEUED', 'RUNNING', 'QA'].includes(order.production.state)) ? 10_000 : 20_000,

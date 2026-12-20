@@ -1,11 +1,12 @@
 import { stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { episodeStructures, type BoardEpisode } from '@docengine/core';
+import { episodeStructures, type BoardEpisode, type BoardHost } from '@docengine/core';
 import sharp from 'sharp';
+import { palettes, presenter } from './order-board-rehearsal.ts';
 
 type Episode = {
   structure: BoardEpisode['structure'];
-  parts: Pick<BoardEpisode['parts'][number], 'title' | 'seconds'>[];
+  parts: (Pick<BoardEpisode['parts'][number], 'title' | 'seconds' | 'style'> & { host?: BoardHost | null })[];
   width: number;
   height: number;
   version: number;
@@ -27,6 +28,7 @@ export async function episodePanel(film: Episode, index: number) {
   if (!/^#[0-9a-f]{6}$/i.test(color)) throw new Error('Invalid rehearsal colour.');
   const { x, y, top } = geometry(film);
   const part = parts[index]!;
+  const [sky, light, middle, ink] = palettes[part.style ?? 'coast'];
   const start = parts.slice(0, index).reduce((sum, item) => sum + item.seconds, 0);
   const position = structure === 'countdown' ? '#' + (parts.length - index) : `PART ${index + 1} / ${parts.length}`;
   const title = part.title.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\uFFFE\uFFFF]/gu, ' ').replace(/\s+/gu, ' ').trim()
@@ -37,17 +39,18 @@ export async function episodePanel(film: Episode, index: number) {
   } }).resize({ width: 592, height: 272, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
   const track = (width - 128 + 8) / parts.length;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-    <rect width="${width}" height="${height}" fill="#102b35"/>
+    <rect width="${width}" height="${height}" fill="${ink}"/>
+    <rect width="${width}" height="${height}" fill="#081d28" opacity=".62"/>
     <rect width="${width}" height="13" fill="${color}"/>
     <g font-family="DejaVu Sans" font-weight="bold" fill="#fffaf2">
       <text x="64" y="82" font-size="26" fill="#ffbc85">TEST VIDEO</text>
       <text x="${width - 64}" y="82" font-size="22" text-anchor="end">${episodeStructures[structure].toUpperCase()}   /   V${version}</text>
       <g transform="translate(${x} ${y})">
-        <circle r="202" fill="#153e49" stroke="#699797" stroke-width="3"/>
-        <circle r="160" fill="none" stroke="#699797" stroke-width="3" stroke-dasharray="3 13"/>
-        <circle r="124" fill="${color}"/>
-        <circle r="87" fill="#102b35"/>
-        <path d="M-25-45L50 0-25 45Z" fill="#fffaf2"/>
+        <circle r="202" fill="${middle}" stroke="${light}" stroke-width="3"/>
+        <circle r="160" fill="none" stroke="${sky}" stroke-width="3" stroke-dasharray="3 13"/>
+        <circle r="124" fill="${sky}"/>
+        ${part.host ? '<g transform="translate(-260 -208)">' + presenter(part.host) + '</g>' :
+          '<circle r="87" fill="' + ink + '"/><path d="M-25-45L50 0-25 45Z" fill="#fffaf2"/>'}
       </g>
       <text x="64" y="${top}" font-size="23" fill="#ffbc85">${position}</text>
       <text x="656" y="${top}" font-size="23" text-anchor="end" fill="#bfdbde">${clock(start)} – ${clock(start + part.seconds)}</text>

@@ -45,7 +45,7 @@ export function resizeEpisode(plan: BoardEpisode, minutes: number, count = plan.
       (plan.structure === 'single' ? count !== 1 : count < 2)) throw new RangeError('Check the story count and length.');
   if (count !== plan.parts.length) {
     const defaults = episodeFromBrief('', minutes, plan.structure, count);
-    return { ...defaults, parts: defaults.parts.map((part, i) => ({ ...(plan.parts[i] ?? part), seconds: part.seconds })) };
+    return { ...plan, minutes, parts: defaults.parts.map((part, i) => ({ ...(plan.parts[i] ?? part), seconds: part.seconds })) };
   }
   if (minutes === plan.minutes) return plan;
   const total = minutes * 60;
@@ -73,6 +73,6 @@ export function followBrief(previous: string, next: string, plan: BoardEpisode) 
   return { ...plan, parts: plan.parts.map((part, i) => {
     const original = old.parts[i]!;
     return part.title === original.title && part.synopsis === original.synopsis
-      ? { ...fresh.parts[i]!, seconds: part.seconds } : part;
+      ? { ...part, title: fresh.parts[i]!.title, synopsis: fresh.parts[i]!.synopsis } : part;
   }) };
 }

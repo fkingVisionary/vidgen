@@ -55,6 +55,8 @@ export type BillingOrderStatus = 'REQUESTED' | 'QUOTED' | 'RESERVED' | 'IN_PROGR
 
 export interface BillingOrder {
   creative?: OrderCreative;
+  /** Compact list only. Fetch the private order before displaying or reusing this script. */
+  episodeScriptOmitted?: true;
   sceneEdits?: SceneEdit[];
   ownerEconomics?: OrderEconomics;
   production?: OrderProductionView;
@@ -82,6 +84,7 @@ export interface BillingOrder {
   approvedVersion: number | null;
   revisionNotes: string | null;
   previewUrl: string | null;
+  previewJoins?: { part: number; cutMs: number; beforeMs: number; afterMs: number }[];
   deliveryUrl: string | null;
   downloadUrl: string | null;
   deliveredAt: string | null;

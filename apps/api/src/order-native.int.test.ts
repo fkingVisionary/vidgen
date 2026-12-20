@@ -20,7 +20,7 @@ import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
 import { requireIntake } from './order-health.ts';
 import { runOrderProduction } from './order-fulfillment.ts';
-import { launchNativeOrder, pollNativeOrder, verifyNativeSelection } from './order-native.ts';
+import { launchNativeOrder, nativeFilmProject, pollNativeOrder, verifyNativeSelection } from './order-native.ts';
 import { tokenHash } from './studio-binding.ts';
 
 const db = useTestDatabase();
@@ -196,6 +196,35 @@ describe('native single-film commissions', () => {
     expect(await db.job.count()).toBe(1);
     expect(await pollNativeOrder(c, ids.projectId, ids.jobId)).toEqual({ state: 'running' });
     expect(await pollNativeOrder(c, ids.projectId, randomUUID())).toMatchObject({ state: 'held' });
+  });
+
+  it('keeps rehearsal boards out of the native worker and sends a separately accepted film script only as direction', async () => {
+    const { launch, order } = await setup();
+    const kit = { name: 'Archive', tone: '', audience: '', look: 'paper', voice: 'warm', color: '#abcdef' };
+    const script = 'Private quotation "from the manuscript"';
+    const parts = [{ title: order.brief, synopsis: 'Private note', seconds: 120, narration: script }];
+    const projection = nativeFilmProject({ structure: 'single', minutes: 2, parts });
+    expect(projection).toEqual({ title: order.brief, topic: order.brief, targetMinutesMin: 2, targetMinutesMax: 2 });
+    for (const structure of ['single', 'anthology', 'chapters', 'countdown']) {
+      await db.billingOrder.update({ where: { id: order.id }, data: {
+        creative: { kit, script, board: { episode: { structure, minutes: 2, parts } } },
+      } });
+      await expect(launch()).rejects.toThrow(/rehearsal-only/);
+    }
+    expect(await db.project.count()).toBe(0);
+    expect(await db.job.count()).toBe(0);
+    await db.billingOrder.update({ where: { id: order.id }, data: { creative: { kit, script } } });
+    const { projectId } = await launch();
+    const project = await db.project.findUniqueOrThrow({ where: { id: projectId } });
+    expect(project).toMatchObject({ ...projection, targetMinutesExplicit: true, format: 'SINGLE_FILM' });
+    const quoted = expect.stringContaining(JSON.stringify(script));
+    expect(project.metadata).toMatchObject({
+      editorialBrief: expect.arrayContaining([quoted]), ownerNotes: expect.arrayContaining([quoted]), budgetCents: options.budgetCents,
+    });
+    const events = await db.projectEvent.findMany({ where: { projectId } });
+    expect(JSON.stringify(events)).not.toContain('Private');
+    expect(await db.job.count()).toBe(1);
+    expect(await db.providerCall.count()).toBe(0);
   });
 
   it('rejects fixtures, mocked providers, mismatched budgets and inactive channels before spending', async () => {

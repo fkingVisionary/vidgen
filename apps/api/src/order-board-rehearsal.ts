@@ -12,7 +12,7 @@ type Film = {
   height: number;
 };
 
-const palettes: Record<BoardStyle, [string, string, string, string]> = {
+export const palettes: Record<BoardStyle, [string, string, string, string]> = {
   coast: ['#f7dcc0', '#ff946b', '#328c94', '#12384a'],
   woodcut: ['#f4e2b9', '#c9472f', '#537b70', '#143b40'],
   blueprint: ['#123c63', '#c7eff3', '#3576a2', '#184978'],
@@ -34,7 +34,7 @@ function hex(value: string) {
   return value;
 }
 
-function presenter(host: BoardHost) {
+export function presenter(host: BoardHost) {
   const tone = { amber: '#e59f65', tan: '#b4724c', umber: '#814833', rose: '#f0ba9a' }[host.face];
   const hair = { ink: '#1e2431', chestnut: '#703a2b', gold: '#e4a747', silver: '#d7d9d3' }[host.hairColor];
   return `<g transform="translate(260 260)" stroke="#192130" stroke-width="2" stroke-linejoin="round">

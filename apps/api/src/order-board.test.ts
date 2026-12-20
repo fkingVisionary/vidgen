@@ -131,6 +131,39 @@ function episodeBrief() {
 }
 
 describe('episode storyboard quotes', () => {
+  it('keeps long narration and per-story direction separate from the approved trailer', () => {
+    const { creative } = episodeBrief();
+    const plan = creative.board.episode!;
+    const opening = '  A gull circles.\r\n\tThe water recedes. 🌊  ';
+    plan.parts[0] = { ...plan.parts[0]!, narration: opening, pace: 'energetic', style: 'woodcut', host: false };
+    plan.parts[1] = { ...plan.parts[1]!, narration: 'x'.repeat(120_000 - opening.length), pace: 'relaxed', host: true };
+    expect(Creative.parse(creative)).toEqual(creative);
+    expect(boardScript(creative.board)).toBe('Low\nTurn\nHigh');
+    expect(Creative.safeParse({ ...creative, script: opening }).success).toBe(false);
+    plan.parts[1].narration += '!';
+    expect(Creative.safeParse(creative).success).toBe(false);
+    creative.board.episode = {
+      structure: 'single', minutes: 120, parts: [{ ...plan.parts[0], seconds: 7200, narration: '🌊'.repeat(60_000) }],
+    };
+    expect(Creative.parse(creative)).toEqual(creative);
+  });
+
+  it('rejects malformed narration, unsafe controls and unsupported story settings before database access', async () => {
+    const input = episodeBrief();
+    const { creative } = input;
+    const plan = creative.board.episode!;
+    for (const patch of [
+      { pace: 'superfast' }, { style: 'unlisted' }, { host: 'false' }, { host: { name: 'Unknown' } },
+      { voiceId: 'external' }, { narration: 15 }, { narration: 'x'.repeat(120_001) },
+      ...['\u0000', '\u000b', '\u001b', '\u007f', '\u009f', '\ud800', '\udfff'].map(control => ({ narration: 'a' + control + 'b' })),
+    ]) {
+      const episode = { ...plan, parts: [plan.parts[0], { ...plan.parts[1], ...patch }] };
+      const { result, access } = submit({ ...input, creative: { ...creative, board: { ...creative.board, episode } } });
+      await expect(result).rejects.toThrow(ZodError);
+      expect(access).not.toHaveBeenCalled();
+    }
+  });
+
   it('accepts a matching trailer and running order but rejects missing parts, altered timing and bad totals', () => {
     const { creative } = episodeBrief();
     expect(Creative.parse(creative)).toEqual(creative);

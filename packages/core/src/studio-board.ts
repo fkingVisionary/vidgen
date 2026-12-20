@@ -11,13 +11,14 @@ export const boardHostSchema = z.strictObject({
 });
 const camera = z.enum(['auto','still','push','pan']);
 const framing = z.enum(['auto','wide','medium','detail']);
+const pace = z.enum(['relaxed','natural','energetic']);
 export const boardSceneSchema = z.strictObject({
   visual: line(180), narration: notes(700), caption: line(90), host: z.boolean(),
   shot: framing, motion: camera,
 });
 export const boardIdentitySchema = z.strictObject({
   style: z.enum(boardLooks), host: boardHostSchema.nullable(), accent: z.enum(['auto','en-AU','en-GB','en-US','en-IN']),
-  speed: z.enum(['relaxed','natural','energetic']), format: z.enum(['youtube','shorts','tiktok','instagram']),
+  speed: pace, format: z.enum(['youtube','shorts','tiktok','instagram']),
   captions: z.enum(['off','plain','boxed','highlight']), transition: z.enum(['cut','dissolve','wipe']),
   score: z.enum(['auto','quiet','piano','strings','pulse','ambient']), mix: z.int().min(0).max(100),
   sfx: z.enum(['off','chime','tap','sweep']),
@@ -34,17 +35,29 @@ export function splitBoardSeconds(totalSeconds: number, count: number): number[]
   return Array.from({ length: count }, (_, i) => Math.floor(totalSeconds / count) + Number(i < totalSeconds % count));
 }
 
+// Share one script budget between all parts, including a two-hour single story.
+// Keep the editor and server on one validation rule, including pasted text.
+export const episodeScriptLimit = 120_000;
+export const episodeNarration = z.string().max(episodeScriptLimit).refine(
+  s => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/u.test(s),
+  'Remove unsupported characters from the narration.',
+);
+
 // Storyboards without an episode remain the original standalone 30-second sample.
 // For episodes, the three shots specify the trailer separately from the running order.
 export const boardEpisodeSchema = z.strictObject({
   minutes: z.int().min(1).max(120), structure: z.enum(['single', 'anthology', 'chapters', 'countdown']),
+  deliveryCaptions: z.boolean().optional(),
   parts: z.array(z.strictObject({
     title: line(80), synopsis: notes(500), seconds: z.int().min(10).max(7200),
+    narration: episodeNarration.optional(), pace: pace.optional(), style: z.enum(boardLooks).optional(), host: z.boolean().optional(),
   })).min(1).max(10),
 }).refine(e => e.structure === 'single' ? e.parts.length === 1 : e.parts.length >= 2,
   'Use one part for one story and at least two for a collection.')
   .refine(e => e.parts.reduce((sum, part) => sum + part.seconds, 0) === e.minutes * 60,
-    'The running order must match the selected duration.');
+    'The running order must match the selected duration.')
+  .refine(e => e.parts.reduce((sum, part) => sum + (part.narration?.length ?? 0), 0) <= episodeScriptLimit,
+    'Keep the full episode script within 120,000 characters.');
 export type BoardEpisode = z.infer<typeof boardEpisodeSchema>;
 
 /** A rehearsal brief, never an instruction to authorise work or skip a production check. */

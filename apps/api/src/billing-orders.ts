@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { previewJoins } from './order-episode-engine.ts';
 import { admissionQueue } from './order-admission.ts';
 import {
   assertQuoteLimits, catalogueOffer, change, checkProfile, createBrief, hasBoard, isBoardSandbox, member, now, sampleCredit, type Stored, type User,
@@ -31,6 +32,7 @@ const root = '/api/billing/orders';
 const DAY = 86_400_000;
 const MAX_CENTS = 9_999_999;
 const Id = z.object({ id: z.uuid().toLowerCase() });
+const OrderList = z.object({ omitScripts: z.literal('1').optional() });
 const text = (limit: number) => z.string().trim().min(1).max(limit).refine(value => !value.includes('\0'));
 const Quote = z.strictObject({
   priceCents: z.int().positive().max(MAX_CENTS), revisionLimit: z.int().min(0).max(50),
@@ -54,10 +56,14 @@ function actor(req: FastifyRequest, role?: User['role']): User {
 
 function view(row: Stored, user: User): BillingOrder {
   const { satisfaction: _satisfaction, requestId: _key, requestDigest: _digest, member: buyer, creditedSampleId: _, fulfillmentMode: _mode, forecast: _estimate, creative, sceneEdits, ...o } = row;
+  const parsed = creative ? Creative.parse(creative) : undefined;
+  const plan = parsed?.board?.episode;
+  const joins = _mode === 'rehearsal' && o.status === 'IN_REVIEW' && o.previewVersion && plan &&
+    o.kind === 'EPISODE' && plan.parts.length > 1 && o.targetSeconds === plan.minutes * 60 ? previewJoins(plan) : undefined;
   const deliveryUrl = o.status === 'DELIVERED' && o.approvedVersion ? `${root}/${o.id}/delivery/${o.approvedVersion}` : null;
   return {
     ...o, kind: o.kind as BillingOrder['kind'], status: o.status as BillingOrderStatus, memberEmail: buyer.email,
-    creative: creative ? Creative.parse(creative) : undefined, sceneEdits: sceneEdits ? Edits.parse(sceneEdits) : undefined,
+    creative: parsed, ...(joins && { previewJoins: joins }), sceneEdits: sceneEdits ? Edits.parse(sceneEdits) : undefined,
     totalCents: total(o), dueAt: o.acceptedAt && o.deliveryDays ? new Date(+o.acceptedAt + o.deliveryDays * DAY).toISOString() : null,
     expiresAt: iso(o.expiresAt), acceptedAt: iso(o.acceptedAt), startedAt: iso(o.startedAt), deliveredAt: iso(o.deliveredAt),
     createdAt: o.createdAt.toISOString(), updatedAt: o.updatedAt.toISOString(), cancelledAt: iso(o.cancelledAt),
@@ -66,6 +72,16 @@ function view(row: Stored, user: User): BillingOrder {
     supportMinutes: user.role === 'OWNER' ? o.supportMinutes : null,
     operatorCostCents: user.role === 'OWNER' ? o.operatorCostCents : null,
   };
+}
+
+// Only compact the freshly parsed response, never the persisted brief or a
+// transaction input. Keep the trailer, timings and per-story settings intact.
+function omitEpisodeScript(order: BillingOrder) {
+  for (const part of order.creative?.board?.episode?.parts ?? []) {
+    if (part.narration === undefined) continue;
+    delete part.narration;
+    order.episodeScriptOmitted = true;
+  }
 }
 
 function metrics(rows: OrderRow[]): BillingMetrics {
@@ -159,6 +175,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
 
   app.get(root, async (req): Promise<BillingOrdersView> => {
     const user = actor(req);
+    const { omitScripts } = OrderList.parse(req.query);
     const rows = await db.billingOrder.findMany({
       where: user.role === 'CLIENT' ? { memberId: user.id } : {}, include: member, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     });
@@ -168,7 +185,9 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const paused = automation && owner ? binding.productionPaused : undefined;
     const monthly = owner && automation ? await monthSpend(db) : undefined;
     const batch = owner ? await economics(db, c.env, rows) : undefined;
-    return { orders: await Promise.all(rows.map(o => present(o, user, monthly, batch))), metrics: owner ? metrics(rows) : null,
+    const orders = await Promise.all(rows.map(o => present(o, user, monthly, batch)));
+    if (omitScripts) orders.forEach(omitEpisodeScript);
+    return { orders, metrics: owner ? metrics(rows) : null,
       adaptive: c.env.STUDIO_PRICING === 'adaptive' || undefined, nativeSamples: c.env.STUDIO_NATIVE_SAMPLES || undefined,
       intakeVersion: owner && automation ? binding.intakeVersion : undefined,
       safetyStopped: owner && !!binding.safetyStopId || undefined,

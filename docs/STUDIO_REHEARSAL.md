@@ -62,6 +62,22 @@ Open **Projects → Open storyboard studio**. Choose **30 min**, then **Antholog
 5. The local standard episode is two minutes. It uses the server's standard quote and eligibility checks. A different duration creates an unpriced request for studio review. It cannot reserve credit, occupy a production slot or start rendering. Current caps can prevent an owner from quoting a longer cut. **Remix this board** to request a separate shorter version without altering the first order.
 6. A funded local episode uses timed, watermarked title cards and synthetic tones in the selected aspect ratio. The part titles appear in the film. Synopses, source notes and revision text stay out of the cards. Review the private clip before approving delivery.
 
+### Write an episode and check the engine handoff
+
+Use fictional titles and scripts. **Open episode script** edits each part independently. Change its illustration, reading pace or presenter and click a narration cue to seek the outline. **Balance timing** moves only spare seconds from other parts, respecting their own estimated reads and ten-second minimums. If the script needs more time overall, change the length explicitly or trim it. The shared limit is 120,000 UTF-16 code units.
+
+**Chapters**, **Script**, **Captions** and **WebVTT** download local drafts. **Review episode** has a separate opt-in for including estimated SRT and WebVTT files with approved private delivery. A remix requires fresh consent. Missing narration produces no cues. The delivery packager withholds the track if it detects private instructions in the submitted text. Review your own narration for sensitive details before opting in. The files use the renderer’s caption tools with estimated word timings. The watermarked rehearsal still plays tones.
+
+For a single story or a valid named anthology, download **Engine plan .json**. It contains format, duration, ordered titles and seconds only. Treat titles as private. After building, run this in the repository with a synthetic export.
+
+~~~sh
+pnpm studio:rehearsal --engine-plan < engine-plan.json
+~~~
+
+The local check starts a separate disposable PostgreSQL cluster and calls the existing project or episode service. A film stops at **IDEA**. An anthology stops at **PITCHING** under a fictional channel guide, five or six stories over 25–35 minutes, with a US$5 test ceiling and US$1 per story. The engine pitch receives ordered titles and the total runtime. Individual part timings guide the rehearsal timeline. They do not override the production guide. Chapters and countdown remain rehearsal formats. The check requires zero jobs and provider calls and discards the cluster. A successful check grants no approval, reservation or spending authority.
+
+Only separately accepted standard single-film briefs can use the native customer worker under its existing requirements. That worker rejects rehearsal boards. This check does not enable customer anthology production or change the creator studio.
+
 ## Run the hands-off check
 
 ```sh
@@ -117,7 +133,7 @@ Run the Director variant to test portrait framing, saved identity reuse, compari
 STUDIO_REHEARSAL_BOARD=1 pnpm studio:rehearsal --check --beta --browser
 ```
 
-Run the episode variant separately to verify a five-story, 30-minute proposal on mobile. It checks the first story boundary at six minutes and confirms that an over-budget owner quote fails with no hold or capacity change. It then remixes the plan into an eligible two-minute episode, checks the private download and confirms the original request is unchanged.
+Run the episode variant separately to verify a five-story, 30-minute proposal on mobile. It checks the first story boundary at six minutes and confirms that an over-budget owner quote fails with no hold or capacity change. It tests private script recovery, downloads the engine plan and remixes the order into a two-minute rehearsal. A 60-word relaxed read moves the first cut from 24 to 33 seconds. Check **Before cut**, **At cut** and **After cut** on the actual player at 32.5, 33 and 33.5 seconds. The server uses the renderer’s frame sampling positions. These are human review aids. They do not certify continuity. After approval the check verifies the matching chapter, both caption files and denial on sign-out. It also pitches the original synthetic running order through the native episode service in a separate disposable cluster.
 
 ```sh
 STUDIO_REHEARSAL_EPISODE=1 pnpm studio:rehearsal --check --beta --browser

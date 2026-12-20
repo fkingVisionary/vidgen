@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -180,7 +181,41 @@ async function mobileCheck(cwd, env, port, id) {
   console.log('Verified mobile beta, blocked funding, one reservation, revision retry, delivery and cross-tab sign-out.');
 }
 
-async function launch(dir, check, beta, browser) {
+// Keep these real planning transactions completely separate from customer
+// orders, even when the customer workspace itself is a throwaway fixture.
+async function enginePlan(dir, cwd, env, input) {
+  const engine = join(dir, 'engine');
+  const loader = createRequire(join(repo, 'package.json')).resolve('tsx');
+  mkdirSync(engine, { mode: 0o700 });
+  const url = await database(engine, { cwd, env });
+  let result;
+  try {
+    result = execFileSync(process.execPath, ['--import', loader, join(repo, 'apps/api/src/studio-plan-local.ts')], {
+      cwd, env: { ...env, DATABASE_URL: url }, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'],
+      timeout: 60_000, maxBuffer: 2048,
+    });
+  } catch {
+    throw new Error('Planning failed. Check the engine plan, titles and runtime. The test anthology guide accepts 5–6 stories over 25–35 minutes.');
+  }
+  requireCheck(result === 'FILM' || result === 'ANTHOLOGY', 'Unexpected native planning response.');
+  console.log(result === 'FILM' ? 'Verified a native film idea.' : 'Verified a native anthology pitch against the test guide.');
+  console.log('No generation jobs or provider calls. The plan is disposable.');
+}
+
+async function readPlan() {
+  requireCheck(!process.stdin.isTTY, 'Redirect a synthetic engine plan with --engine-plan < engine-plan.json.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    requireCheck(size <= 16384, 'Engine plan exceeds 16 KiB.');
+    chunks.push(chunk);
+  }
+  requireCheck(size > 0, 'Supply an exported engine plan on stdin.');
+  return Buffer.concat(chunks);
+}
+
+async function launch(dir, check, beta, browser, engine) {
   // loadEnv() checks the working directory and its grandparent. Both are fresh and private.
   const cwd = join(dir, 'app', 'runtime');
   mkdirSync(cwd, { recursive: true });
@@ -188,6 +223,7 @@ async function launch(dir, check, beta, browser) {
     PATH: (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter), HOME: dir, TMPDIR: dir,
     CHECKPOINT_DISABLE: '1', PRISMA_HIDE_UPDATE_MESSAGE: '1', DO_NOT_TRACK: '1',
   };
+  if (engine) return enginePlan(dir, cwd, env, await readPlan());
   for (const tool of ['ffmpeg', 'ffprobe']) {
     try { execFileSync(tool, ['-version'], { env, cwd, stdio: 'ignore', timeout: 5000 }); }
     catch { throw new Error('Install ' + tool + ' on PATH before starting a rehearsal.'); }
@@ -230,7 +266,19 @@ async function launch(dir, check, beta, browser) {
   requireCheck((await admin('/api/billing/orders')).automation === 'rehearsal', 'Unexpected production mode.');
   // The automated beta check starts signed out and earns access via the
   // storefront. Pre-funding or inviting this buyer would bypass those gates.
-  if (browser) return mobileCheck(cwd, env, port, id);
+  if (browser) {
+    await mobileCheck(cwd, env, port, id);
+    if (process.env.STUDIO_REHEARSAL_EPISODE === '1') {
+      const { orders } = await admin('/api/billing/orders?omitScripts=1');
+      const episode = orders.find(o => o.targetSeconds === 1800 && o.status === 'REQUESTED')?.creative?.board?.episode;
+      requireCheck(episode?.structure === 'anthology', 'No matching synthetic anthology.');
+      const { structure, minutes, parts } = episode;
+      await enginePlan(dir, cwd, env, JSON.stringify({
+        schema: 'studio.plan.v1', structure, minutes, parts: parts.map(({ title, seconds }) => ({ title, seconds })),
+      }));
+    }
+    return;
+  }
   if (check && beta) return checkDelivery(client, admin, signal, session(port), true);
   const invite = await admin('/api/studio/invites', { email: buyer.email, role: 'CLIENT' });
   const { user } = await accept(client, buyer, invite.token);
@@ -252,20 +300,21 @@ async function launch(dir, check, beta, browser) {
 
 async function main(args) {
   const browser = args.includes('--browser');
-  if (args.some(arg => !['--check', '--beta', '--browser'].includes(arg)) || args.length !== new Set(args).size ||
-      (browser && !(args.includes('--check') && args.includes('--beta')))) {
-    throw new Error('Run node scripts/studio-rehearsal.mjs [--check] [--beta]. Browser checks require --check --beta --browser.');
+  const engine = args.length === 1 && args[0] === '--engine-plan';
+  if (!engine && (args.some(arg => !['--check', '--beta', '--browser'].includes(arg)) || args.length !== new Set(args).size ||
+      (browser && !(args.includes('--check') && args.includes('--beta'))))) {
+    throw new Error('Run node scripts/studio-rehearsal.mjs [--check] [--beta] or --engine-plan < engine-plan.json. Browser checks require --check --beta --browser.');
   }
   requireCheck(existsSync(server) && existsSync(join(repo, 'apps/web/dist/index.html')) && existsSync(prisma),
     'Install dependencies and run pnpm build before starting the local rehearsal.');
   const dir = mkdtempSync(resolve(tmpdir(), 'studio-rehearsal-'));
-  const check = args.includes('--check');
+  const check = engine || args.includes('--check');
   for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     // Stopping the interactive demo is expected. An interrupted check must never pass CI.
     process.on(name, () => stop.abort(check ? new Error('Rehearsal check interrupted by ' + name + '.') : undefined));
   }
   try {
-    await launch(dir, check, args.includes('--beta'), browser);
+    await launch(dir, check, args.includes('--beta'), browser, engine);
   } catch (err) {
     if (!signal.aborted) throw err;
   } finally {

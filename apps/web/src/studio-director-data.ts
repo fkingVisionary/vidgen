@@ -51,6 +51,8 @@ export function newBoard(brief = '', kit: StudioKit = { ...defaultKit, color: '#
     host: null, accent: 'auto', speed: 'natural', format: 'youtube', captions: 'boxed', transition: 'dissolve',
     score: 'piano', mix: 25, sfx: 'off', lettering: 'serif', outro: '',
   };
+  // A remix is a new order. Let the buyer opt in to delivering its own text.
+  if (board.episode?.deliveryCaptions) board.episode = { ...board.episode, deliveryCaptions: false };
   return { board, kit, brief, step: 0, previous: { board, kit }, requestId: null };
 }
 

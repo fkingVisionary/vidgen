@@ -7,6 +7,7 @@ import { StylePicker, HostDesigner, styleLabels } from './studio-board-art.tsx';
 import { BoardCompare } from './studio-board-compare.tsx';
 import { BoardPlayer } from './studio-board-player.tsx';
 import { EpisodePlayer } from './studio-episode-player.tsx';
+import { ScriptDesk, ScriptFiles } from './studio-episode-script.tsx';
 import { EpisodePlanEditor, EpisodeSummary } from './studio-episode-plan.tsx';
 import { RuntimePicker } from './studio-runtime-picker.tsx';
 import { episodeFromBrief, followBrief, runtimeTitle, type Structure } from './studio-runtime.ts';
@@ -50,15 +51,16 @@ export function StudioEntry({ source, episode }: { source?: string; episode?: bo
   </Link>;
 }
 
-function Watch({ board, kit, scene, selectScene, trailer, toggle, compact }: Cut & {
+function Watch({ board, kit, scene, selectScene, trailer, toggle, compact, jump }: Cut & {
   scene: number; selectScene: (scene: number) => void; trailer: boolean; toggle: (value: boolean) => void; compact?: boolean;
+  jump?: { index: number; nonce: number };
 }) {
   return <div>
     {board.episode && <div className="sd-view" role="group" aria-label="Storyboard view">
       <button type="button" className="sd-action" aria-pressed={!trailer} onClick={() => toggle(false)}>Full outline · {board.episode.minutes} min</button>
       <button type="button" className="sd-action" aria-pressed={trailer} onClick={() => toggle(true)}>Trailer · 30 sec</button>
     </div>}
-    {board.episode && !trailer ? <EpisodePlayer board={board} kit={kit} compact={compact}/> :
+    {board.episode && !trailer ? <EpisodePlayer board={board} kit={kit} compact={compact} jump={jump}/> :
       <BoardPlayer compact={compact} board={board} kit={kit} scene={scene} onScene={selectScene}/>}
   </div>;
 }
@@ -71,7 +73,10 @@ export function SubmittedBoard({ board, kit, remix }: Cut & { remix?: string }) 
     <summary>Submitted storyboard</summary>
     {open && <>
       <Watch compact board={board} kit={kit} scene={scene} selectScene={setScene} trailer={trailer} toggle={toggle}/>
-      {board.episode && <EpisodeSummary plan={board.episode}/>}
+      {board.episode && <>
+        <EpisodeSummary plan={board.episode} speed={board.speed}/>
+        <ScriptFiles plan={board.episode} speed={board.speed}/>
+      </>}
       <p>{formats[board.format]} · {styleLabels[board.style]} · {board.mode === 'auto' ? 'Autopilot' : 'Director · 7 approvals'}</p>
       <p>{board.host?.name && 'Host · ' + board.host.name + ' · '}{kit.voice} voice · {board.score} music · {board.transition}</p>
       {(!board.episode || trailer) && <p>Scene {scene + 1} · {board.scenes[scene]?.visual}</p>}
@@ -94,6 +99,11 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
     const board = { ...fresh.board, episode };
     return { ...fresh, board, previous: { board, kit: fresh.kit } };
   });
+  const [jump, seek] = useState({ index: 0, nonce: 0 });
+  function selectPart(index: number) {
+    seek(prev => ({ index, nonce: prev.nonce + 1 }));
+    toggle(false);
+  }
   const [trailer, toggle] = useState(false);
   const [scene, selectScene] = useState(0);
   const [persisted, persist] = useState(true);
@@ -110,9 +120,10 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
   const problem = issue(draft);
   const blocked = problem && problem.step <= step;
   const episode = board.episode;
+  const activePart = Math.min(jump.index, (episode?.parts.length ?? 1) - 1);
   const customLength = customEpisode(draft, offer?.episodeMinutes);
   const available = (!!offer || customLength) && !intakeClosed;
-  const heading = episode ? ['Plan the episode', 'Write the trailer', 'Direct the trailer', labels[3], labels[4], labels[5], 'Review the episode'][step] : labels[step];
+  const heading = episode ? ['Plan the episode', trailer ? 'Write the trailer' : 'Write the episode', 'Direct the trailer', labels[3], labels[4], labels[5], 'Review the episode'][step] : labels[step];
   const ready = !director || board.approved === stages.length;
   const count = boardScript(board).length;
   const suggestedWords = { relaxed: 18, natural: 23, energetic: 27 }[board.speed];
@@ -129,10 +140,10 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
     scenes[i] = { ...scenes[i]!, ...patch };
     edit({ scenes });
   }
-  function go(next: number, value: DraftBoard = draft) {
+  function go(next: number, value: DraftBoard = draft, showTrailer = [2, 4, 5].includes(next)) {
     set({ ...value, step: next });
     confirm(false);
-    toggle([1, 2, 4, 5].includes(next));
+    toggle(showTrailer || (next === 1 && problem?.step === 1));
     if (next === 5) selectScene(0);
     requestAnimationFrame(() => {
       editPanel.current?.focus({ preventScroll: true });
@@ -196,11 +207,12 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
         choose={plan => {
           set({ ...withRuntime(draft, plan), step: 0 });
           confirm(false);
-          toggle(false);
+          selectPart(0);
           announce('');
         }}/>
       <div className="sd-left" ref={player}>
-        <Watch board={board} kit={kit} scene={scene} selectScene={selectScene} trailer={trailer} toggle={toggle}/>
+        <Watch board={board} kit={kit} scene={scene} selectScene={selectScene} trailer={trailer} toggle={toggle}
+          jump={step === 1 ? jump : undefined}/>
         <div className="sd-row">
           <button className="sd-action" aria-expanded={compare} onClick={() => comparing(!compare)}>{compare ? 'Close comparison' : 'Compare'}</button>
           <button className="sd-action" onClick={() => {
@@ -230,7 +242,7 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
           <h2>{heading}</h2>
           {step === 0 && <>
             <p>{director ? 'Approve each stage in order. Editing an approved stage reopens it and every stage after it.' :
-              episode ? 'Set the running order here. Use the next stages for a separate 30-second trailer and the overall look and sound.' :
+              episode ? 'Set the running order, then open Script for narration, pacing and captions. The 30-second trailer has its own script.' :
               'Start with three sentences. Autopilot turns them into opening, middle and ending shots. Adjust any stage or jump to final QA.'}</p>
             <label className="sd-label">Video brief
               <textarea value={brief} rows={3} maxLength={5000} placeholder="What is the story? What changes? How does it end?"
@@ -239,7 +251,9 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
             {episode && <>
               <p>{episode.structure === 'single' ? 'Give the story a title and a synopsis.' :
                 'Start each part on a new line. Use a vertical bar between its title and synopsis. You can edit each part below.'}</p>
-              <EpisodePlanEditor key={episode.structure} plan={episode} onChange={next => edit({ episode: next })}/>
+              <button className="sd-action" type="button" onClick={() => { selectPart(0); go(1); }}>Open episode script</button>
+              <EpisodePlanEditor key={episode.structure} plan={episode} speed={board.speed}
+                write={i => { selectPart(i); go(1); }} onChange={next => edit({ episode: next })}/>
             </>}
             <label className="sd-label">Source notes or key details
               <textarea value={board.research} rows={2} maxLength={700} placeholder="Optional · include only material you can use"
@@ -257,7 +271,22 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
               <label className="sd-label">Tone<input value={kit.tone} maxLength={120} onChange={e => edit({}, { tone: e.target.value })}/></label>
             </div>
           </>}
-          {step === 1 && <>
+          {step === 1 && episode && <div className="sd-row" role="group" aria-label="Choose script">
+            <button type="button" className="sd-action" aria-pressed={!trailer} onClick={() => toggle(false)}>Episode script</button>
+            <button type="button" className="sd-action" aria-pressed={trailer} onClick={() => toggle(true)}>Trailer script</button>
+          </div>}
+          {step === 1 && episode && !trailer && <>
+            <p>Write one part at a time or leave it as an outline. Preview shows silent captions. Only use text you can share with the studio.</p>
+            <ScriptDesk plan={episode} board={board} index={activePart} choose={selectPart}
+              preview={() => { selectPart(activePart); player.current?.scrollIntoView({ block: 'start' }); }}
+              update={next => {
+                if (next.parts.some((part, i) => part.seconds !== episode.parts[i]?.seconds)) {
+                  set({ ...revise(draft, 0, { board: { ...board, episode: next } }), previous: { board, kit } });
+                  announce('Timing balanced. Compare to see which parts changed.');
+                } else edit({ episode: next });
+              }}/>
+          </>}
+          {step === 1 && (!episode || trailer) && <>
             <p>Allow about {suggestedWords} words per 10 seconds at this pace. Device voices vary.</p>
             {board.scenes.map((s, i) => <label className="sd-label" key={i}>{beats[i]} · {i * 10}–{(i + 1) * 10}s
               <textarea value={s.narration} rows={3} maxLength={700} onFocus={() => selectScene(i)}
@@ -299,11 +328,20 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
             <p>{formats[board.format]} · {styleLabels[board.style]} · {kit.voice} voice · {board.captions} captions</p>
             {episode && <>
               <strong className="sd-view-label">{runtimeTitle(episode)}</strong>
-              <EpisodeSummary plan={episode}/>
+              <EpisodeSummary plan={episode} speed={board.speed}/>
+              {episode.parts.some(part => part.narration?.trim()) && <label className="es-optin">
+                <input type="checkbox" checked={episode.deliveryCaptions === true}
+                  onChange={e => edit({ episode: { ...episode, deliveryCaptions: e.target.checked } })}/>
+                <span>Include estimated SRT and WebVTT in private delivery
+                  <small>These files contain your narration. They use estimated timing and are available after approval.</small>
+                </span>
+              </label>}
+              <ScriptFiles plan={episode} speed={board.speed}/>
+              <button className="sd-action" onClick={() => go(1)}>Edit episode script</button>
               <button className="sd-action" onClick={() => go(0)}>Edit running order</button>
               <strong>30-second trailer</strong>
             </>}
-            <div className="sd-list">{board.scenes.map((s, i) => <button key={i} onClick={() => { selectScene(i); go(1); }}>
+            <div className="sd-list">{board.scenes.map((s, i) => <button key={i} onClick={() => { selectScene(i); go(1, draft, true); }}>
               <strong>{beats[i]} · {words(s.narration)} words{words(s.narration) > suggestedWords && ' · Check timing'}</strong>
               <span>{s.narration || 'Add narration'}</span>
             </button>)}</div>
@@ -328,7 +366,8 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
         <footer>
           <div className="sd-row">
             {step > 0 && <button className="sd-action" onClick={() => go(step - 1)}>Back</button>}
-            {step === 0 && !director && <button className="sd-action" onClick={() => go(1)}>{episode ? 'Edit trailer' : 'Edit script'}</button>}
+            {step === 0 && !director && <button className="sd-action" onClick={() => go(1)}>Edit script</button>}
+            {step === 1 && episode && !director && <button className="sd-action" onClick={() => go(6)}>Review episode</button>}
             {director && step > board.approved ?
               <button className="sd-action" onClick={() => go(board.approved)}>Review {stages[board.approved]}</button> :
               director && step === board.approved ?

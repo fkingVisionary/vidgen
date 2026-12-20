@@ -1,4 +1,5 @@
 import { setProjectChannel } from '@docengine/animation';
+import { CreateProjectInput, studioFilm, type BoardEpisode } from '@docengine/core';
 import type { BillingOrder, Tx } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import type { AppContainer } from './container.ts';
@@ -11,6 +12,32 @@ type Selection = { kind: 'film' | 'sample'; id: string; assetId: string; checksu
 export type NativeProgress = { state: 'running' } | { state: 'held'; reason: string } | { state: 'ready'; selection: Selection };
 const held = (reason: string): NativeProgress => ({ state: 'held', reason });
 const actor = 'order-production';
+
+// Planning and production share the film input check. Only a freshly accepted
+// standard brief can start a job. A planner export contributes just a title
+// and an explicit duration in the disposable planning database.
+type FilmBrief = Pick<Commission, 'brief' | 'style' | 'targetSeconds'>;
+export function nativeFilmProject(source: BoardEpisode | FilmBrief): CreateProjectInput {
+  let input: CreateProjectInput;
+  if ('structure' in source) {
+    input = studioFilm(source);
+  } else {
+    const topic = source.brief.replace(/\s+/g, ' ').trim();
+    // Preserve long legacy briefs without cutting a surrogate pair in half.
+    const prefix = (n: number) => topic.slice(0, n).replace(/[\ud800-\udbff]$/, '');
+    input = {
+      title: prefix(200), topic: prefix(500), description: source.brief, style: source.style.slice(0, 200),
+      targetMinutesMin: source.targetSeconds / 60, targetMinutesMax: source.targetSeconds / 60,
+    };
+  }
+  const parsed = CreateProjectInput.safeParse(input);
+  if (!parsed.success || !input.targetMinutesMin || input.targetMinutesMin !== input.targetMinutesMax ||
+      input.targetMinutesMin > 120 || !/[^\p{Z}\p{C}]/u.test(parsed.data.title) ||
+      /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(parsed.data.title)) {
+    throw new ConflictError('Check the single-film title and exact duration before continuing.');
+  }
+  return input;
+}
 
 export function nativeSetupProblem(c: AppContainer) {
   const { env, providers, realStages } = c;
@@ -53,6 +80,11 @@ export async function launchNativeOrder(c: AppContainer, tx: Tx, input: Commissi
   if (channelSlug !== await orderChannel(tx, c.env, order)) {
     throw new ConflictError('The assigned production channel changed. Review the existing commission before continuing.');
   }
+  // Defence in depth for stale or manually imported rows. Never turn a
+  // rehearsal board (or its short trailer script) into a native commission.
+  if (order.creative && typeof order.creative === 'object' && 'board' in order.creative) {
+    throw new ConflictError('Storyboards are rehearsal-only. Submit a separate standard film brief.');
+  }
   if (run.projectId && run.jobId) return { projectId: run.projectId, jobId: run.jobId };
   if (run.projectId || run.jobId) throw new ConflictError('The production link is incomplete. Review it before restarting.');
   const channel = await tx.channel.findUnique({ where: { slug: channelSlug } });
@@ -77,11 +109,7 @@ export async function launchNativeOrder(c: AppContainer, tx: Tx, input: Commissi
     `Client brief ${JSON.stringify(order.brief)}`,
     ...editorialBrief,
   ];
-  const topic = order.brief.replace(/\s+/g, ' ').trim();
-  const project = await c.projects.createProject({
-    title: topic.slice(0, 200), topic: topic.slice(0, 500), description: order.brief, style: order.style.slice(0, 200),
-    targetMinutesMin: offer.episodeMinutes, targetMinutesMax: offer.episodeMinutes,
-  }, actor, {
+  const project = await c.projects.createProject(nativeFilmProject(order), actor, {
     slug: `commission-${order.id}-v${version}`,
     metadata: { orderId: order.id, orderVersion: version, budgetCents, editorialBrief, ownerNotes },
   }, tx);

@@ -10,7 +10,7 @@ import { test } from 'node:test';
 const launcher = join(import.meta.dirname, 'studio-rehearsal.mjs');
 
 // Explicit suite, outside the unit test glob. Requires a build, PostgreSQL binaries and FFmpeg.
-async function rehearse(t, args, interrupt) {
+async function rehearse(t, args, interrupt, input) {
   const home = mkdtempSync(resolve(tmpdir(), 'studio-test-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   let connections = 0;
@@ -28,6 +28,7 @@ async function rehearse(t, args, interrupt) {
       YOUTUBE_CLIENT_SECRET: 'decoy', STORAGE_PROVIDER: 's3', AI_PROVIDER: 'anthropic', WORKER_ENABLED: 'false',
     },
   });
+  if (input !== undefined) child.stdin.end(input);
   const timeout = setTimeout(() => child.kill('SIGTERM'), 240_000);
   const output = [];
   const errors = [];
@@ -68,8 +69,24 @@ test('runs a private beta from anonymous applications through one paid delivery 
   assert.doesNotMatch(result.log + result.errors, /@example\.test|#invite=|postgresql:|password/i);
 });
 
+test('checks a native engine plan without touching configured services or echoing private titles', async t => {
+  const input = { schema: 'studio.plan.v1', structure: 'single', minutes: 45, parts: [{ title: 'Fictional pier', seconds: 2700 }] };
+  const result = await rehearse(t, ['--engine-plan'], undefined, JSON.stringify(input));
+  assert.equal(result.code, 0, result.errors);
+  assert.match(result.log, /Verified a native film idea/);
+  assert.match(result.log, /No generation jobs or provider calls/);
+  assert.doesNotMatch(result.log + result.errors, /Fictional pier|decoy|postgresql:|password/i);
+  const invalid = await rehearse(t, ['--engine-plan'], undefined, JSON.stringify({ ...input, capUsd: 1 }));
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.errors, /Planning failed/);
+  assert.doesNotMatch(invalid.log + invalid.errors, /Fictional pier|decoy|postgresql:|password/i);
+  const large = await rehearse(t, ['--engine-plan'], undefined, 'x'.repeat(16385));
+  assert.equal(large.code, 1);
+  assert.match(large.errors, /exceeds 16 KiB/);
+});
+
 test('rejects duplicate or unknown options even with both beta and check requested', async t => {
-  for (const extra of ['--beta', '--check', '--host=0.0.0.0']) {
+  for (const extra of ['--beta', '--check', '--engine-plan', '--host=0.0.0.0']) {
     const result = await rehearse(t, ['--beta', '--check', extra]);
     assert.equal(result.code, 1);
     assert.match(result.errors, /Run node/);

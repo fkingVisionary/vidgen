@@ -4026,7 +4026,7 @@ model OrderSpend {
 }
 
 
-/// A buyer-owned planning profile. Never a YouTube channel or an engine configuration.
+/// A buyer-owned planning profile, separate from publishing channels and engine configuration.
 model StudioSeries {
   id        String @id @default(uuid(7)) @db.Uuid
   memberId  String @map("member_id") @db.Uuid

@@ -10,7 +10,10 @@ import './studio-board-compare.css';
 
 type Snapshot = { board: StudioBoard; kit: StudioKit };
 type Pair = { before: Snapshot; after: Snapshot };
-type Change = { field: string; before: string; after: string };
+type Change = {
+  field: string; before: string; after: string;
+  focus?: { character: number; start: number; before: number; after: number };
+};
 
 const formats = { youtube: 'YouTube', shorts: 'YouTube Shorts', instagram: 'Instagram', tiktok: 'TikTok' };
 const views = { both: 'Both', before: 'Before', after: 'After' };
@@ -38,7 +41,8 @@ function projectFields({ board: b, kit: k }: Snapshot) {
 }
 
 function episodeFields(episode: BoardEpisode) {
-  return { 'Episode length': episode.minutes + ' min', 'Episode structure': episodeStructures[episode.structure] };
+  return { 'Episode length': episode.minutes + ' min', 'Episode structure': episodeStructures[episode.structure],
+    'Caption delivery': toggle(!!episode.deliveryCaptions) };
 }
 
 function runningOrder(episode?: BoardEpisode) {
@@ -47,8 +51,49 @@ function runningOrder(episode?: BoardEpisode) {
     const end = start + part.seconds;
     const timing = sceneTime(start) + '–' + sceneTime(end) + ' (' + sceneTime(part.seconds) + ')';
     start = end;
-    return { Title: part.title, Timing: timing, Synopsis: part.synopsis };
+    return {
+      Title: part.title, Timing: timing, Synopsis: part.synopsis,
+      Narration: part.narration ?? '',
+      Pace: part.pace ? speeds[part.pace] : '',
+      Illustration: part.style ? styleLabels[part.style] : '',
+      'Show host': part.host === undefined ? '' : toggle(part.host),
+    };
   });
+}
+
+// Compare the originals before clipping. Work in code points so an edit to
+// an emoji, or a cut at the edge of the excerpt, never splits a pair.
+function scriptEdit(change: Change): Change {
+  const a = Array.from(change.before), b = Array.from(change.after);
+  let first = 0, tail = 0;
+  const limit = Math.min(a.length, b.length);
+  while (first < limit && a[first] === b[first]) first++;
+  while (tail < limit - first && a[a.length - tail - 1] === b[b.length - tail - 1]) tail++;
+  const prefix = (first > 40 ? '…' : '') + a.slice(Math.max(0, first - 40), first).join('');
+  function excerpt(chars: string[]) {
+    const end = chars.length - tail;
+    const edit = chars.slice(first, Math.min(end, first + 96)).join('');
+    const stop = Math.min(end + 40, first + 96);
+    const context = chars.slice(end, stop).join('') + (stop < chars.length ? '…' : '');
+    return { text: prefix + edit + context, length: edit.length };
+  }
+  const left = excerpt(a), right = excerpt(b);
+  return {
+    field: change.field, before: left.text, after: right.text,
+    focus: { character: first + 1, start: prefix.length, before: left.length, after: right.length },
+  };
+}
+
+function partSummary(item?: ReturnType<typeof runningOrder>[number]) {
+  if (!item) return 'No part';
+  const { Title, Timing, Synopsis, Narration, ...direction } = item;
+  const lines = [Title, Timing, Synopsis];
+  if (Narration) {
+    const excerpt = Narration.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '');
+    lines.push('Narration · ' + excerpt.replace(/\s+/gu, ' ') + (excerpt.length < Narration.length ? '…' : ''));
+  }
+  for (const [name, value] of Object.entries(direction)) if (value) lines.push(name + ' · ' + value);
+  return lines.filter(Boolean).join('\n');
 }
 
 // Parts have no permanent IDs. Compare each position in playback order, including shifted time ranges.
@@ -58,10 +103,15 @@ function orderChanges(before?: BoardEpisode, after?: BoardEpisode) {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const left = a[i], right = b[i], part = 'Part ' + (i + 1);
     if (left && right) {
-      for (const edit of compare(left, right, fields => fields)) edits.push({ ...edit, field: part + ' · ' + edit.field });
+      for (const edit of compare(left, right, fields => fields)) {
+        const field = part + ' · ' + edit.field;
+        if (edit.field === 'Narration') edits.push(scriptEdit({ ...edit, field }));
+        else if (['Pace', 'Illustration', 'Show host'].includes(edit.field)) {
+          edits.push({ field, before: edit.before || 'Inherit', after: edit.after || 'Inherit' });
+        } else edits.push({ ...edit, field });
+      }
     } else {
-      const summary = (item: typeof left) => item ? [item.Title, item.Timing, item.Synopsis].filter(Boolean).join('\n') : 'No part';
-      edits.push({ field: part, before: summary(left), after: summary(right) });
+      edits.push({ field: part, before: partSummary(left), after: partSummary(right) });
     }
   }
   return edits;
@@ -103,21 +153,36 @@ export function boardChanges({ before, after }: Pair) {
   return { shared, scenes, order, total: scenes.reduce((sum, edits) => sum + edits.length, shared.length + order.length) };
 }
 
+function Value({ change, side }: { change: Change; side: 'before' | 'after' }) {
+  const value = change[side], focus = change.focus;
+  if (!value) return <em>Not set</em>;
+  if (!focus) return <>
+    {change.field.endsWith('colour') && validColor(value) &&
+      <i aria-hidden="true" style={{ backgroundColor: value }}/>}
+    {value}
+  </>;
+  const end = focus.start + focus[side];
+  const visible = (s: string) => s.replace(/\r?\n/g, '↵ ');
+  return <>
+    {visible(value.slice(0, focus.start))}
+    {focus[side] > 0 && <mark>{visible(value.slice(focus.start, end))}</mark>}
+    {visible(value.slice(end))}
+  </>;
+}
+
 function Changes({ title, edits }: { title: string; edits: Change[] }) {
   if (!edits.length) return null;
   return <section className="bc-section">
     <h4>{title} · {count(edits.length)}</h4>
     <dl>{edits.map(change => (
       <div key={change.field}>
-        <dt>{change.field}</dt>
+        <dt>{change.field}
+          {change.focus && <small>First edit at character {change.focus.character.toLocaleString('en-AU')}</small>}
+        </dt>
         {(['before', 'after'] as const).map(side => (
           <dd key={side}>
             <span>{views[side]}</span>
-            <p>
-              {change.field.endsWith('colour') && validColor(change[side]) &&
-                <i aria-hidden="true" style={{ backgroundColor: change[side] }}/>}
-              {change[side] || <em>Not set</em>}
-            </p>
+            <p><Value change={change} side={side}/></p>
           </dd>
         ))}
       </div>
@@ -151,6 +216,7 @@ export function BoardCompare(pair: Pair) {
       <span role="status">{count(total)}</span>
     </header>
     {hasEpisode && <p className="bc-empty">Episode frames show the 30-second trailer. The running order covers the full episode.</p>}
+    <Changes title="Running order" edits={order}/>
     <div role="group" aria-label="Scene to compare" className="bc-scenes">
       {scenes.map((edits, i) => (
         <button key={i} type="button" aria-pressed={i === scene} onClick={() => seek(atScene(i))}>
@@ -180,6 +246,5 @@ export function BoardCompare(pair: Pair) {
     {!selected.length && <p className="bc-empty">No edits specific to scene {scene + 1}.</p>}
     <Changes title={'Scene ' + (scene + 1)} edits={selected}/>
     <Changes title="Whole project" edits={shared}/>
-    <Changes title="Running order" edits={order}/>
   </section>;
 }

@@ -1,12 +1,13 @@
-import { episodeStructures, splitBoardSeconds, type BoardEpisode } from '@docengine/core';
+import { episodeStructures, splitBoardSeconds, type BoardEpisode, type StudioBoard } from '@docengine/core';
 import { useId, useRef, useState } from 'react';
+import { styleLabels } from './studio-board-art.tsx';
+import { scriptStats } from '../../studio-episode-tracks.ts';
 import './studio-episode-plan.css';
 
 type Props = { plan: BoardEpisode; onChange: (next: BoardEpisode) => void };
 type Part = BoardEpisode['parts'][number];
 const floor = 10;
 const maximum = (plan: BoardEpisode) => plan.minutes * 60 - (plan.parts.length - 1) * floor;
-const words = (seconds: number) => Math.round(seconds * 140 / 60).toLocaleString('en-AU');
 
 function stamp(seconds: number) {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -88,13 +89,17 @@ function Duration({ plan, onChange, index, label }: Props & { index: number; lab
   </div>;
 }
 
-export function EpisodePlanEditor({ plan, onChange }: Props) {
+export function EpisodePlanEditor({ plan, onChange, speed = 'natural', write }: Props & {
+  speed?: StudioBoard['speed']; write?: (index: number) => void;
+}) {
   const { parts, minutes } = plan;
   const [selection, select] = useState<number | null>(0);
   const active = selection === null ? null : Math.min(selection, parts.length - 1);
   const current = useRef<HTMLButtonElement>(null);
   const multiple = parts.length > 1;
   const even = splitBoardSeconds(minutes * 60, parts.length);
+  const stats = parts.map(part => scriptStats(part, speed));
+  const totalWords = stats.reduce((sum, row) => sum + row.targetWords, 0);
 
   function edit(i: number, patch: Partial<Pick<Part, 'title' | 'synopsis'>>) {
     onChange({ ...plan, parts: parts.map((part, n) => n === i ? { ...part, ...patch } : part) });
@@ -116,7 +121,7 @@ export function EpisodePlanEditor({ plan, onChange }: Props) {
     <div className="ep-meter" aria-hidden="true">
       {parts.map((part, i) => <span key={i} data-active={i === active} style={{ flexGrow: part.seconds }}/>)}
     </div>
-    <small>{minutes} min · About {words(minutes * 60)} words at 140 words/min. These estimates cover the full episode.</small>
+    <small>{minutes} min · About {totalWords.toLocaleString('en-AU')} words at the selected reading pace.</small>
     <ol>
       {outline(plan).map(({ part, label, time }, i) => <li key={i}>
         <button type="button" className="ep-row" aria-expanded={active === i} ref={active === i ? current : null}
@@ -124,12 +129,12 @@ export function EpisodePlanEditor({ plan, onChange }: Props) {
             select(active === i ? null : i);
             requestAnimationFrame(() => current.current?.scrollIntoView({ block: 'nearest' }));
           }}>
-          <span>{label} · {time}</span>
+          <span>{label} · {time}{stats[i]!.overSeconds ? ' · Check pace' : stats[i]!.words ? ' · Scripted' : ''}</span>
           <strong>{part.title.trim() || 'Add a title'}</strong>
         </button>
         {active === i && <div className="ep-edit">
           <div className="ep-heading">
-            <small aria-live="polite">{stamp(part.seconds)} · About {words(part.seconds)} spoken words</small>
+            <small aria-live="polite">{stamp(part.seconds)} · About {stats[i]!.targetWords.toLocaleString('en-AU')} spoken words</small>
             {multiple && <div className="ep-move">
               <button type="button" disabled={i === 0} onClick={() => move(i, i - 1)}>Move earlier</button>
               <button type="button" disabled={i === parts.length - 1} onClick={() => move(i, i + 1)}>Move later</button>
@@ -143,23 +148,34 @@ export function EpisodePlanEditor({ plan, onChange }: Props) {
               onChange={e => edit(i, { synopsis: e.target.value })}/>
           </label>
           <Duration key={minutes + '-' + parts.length} plan={plan} index={i} label={label} onChange={onChange}/>
+          {write && <button type="button" className="sd-action" onClick={() => write(i)}>
+            {stats[i]!.words ? 'Edit' : 'Write'} {label.toLowerCase()} script
+          </button>}
         </div>}
       </li>)}
     </ol>
   </section>;
 }
 
-export function EpisodeSummary({ plan }: { plan: BoardEpisode }) {
+export function EpisodeSummary({ plan, speed = 'natural' }: { plan: BoardEpisode; speed?: StudioBoard['speed'] }) {
+  const stats = plan.parts.map(part => scriptStats(part, speed));
   return <section className="ep-summary" aria-label="Episode running order">
     <h3>{episodeStructures[plan.structure]} · {plan.minutes} min</h3>
     <ol>
       {outline(plan).map(({ part, label, time }, i) => <li key={i}>
         <details>
           <summary className="ep-row">
-            <span>{label} · {time}</span>
+            <span>{label} · {time}{stats[i]!.overSeconds ? ' · Check pace' : stats[i]!.words ? ' · Scripted' : ''}</span>
             <strong>{part.title.trim() || 'Untitled'}</strong>
           </summary>
           <p>{part.synopsis.trim() || 'No synopsis added.'}</p>
+          <p className="es-part">{stats[i]!.wpm} words/min
+            {part.style && ' · ' + styleLabels[part.style]}
+            {part.host !== undefined && (part.host ? ' · Show host' : ' · Hide host')}
+            {!!stats[i]!.words && ' · ' + stamp(stats[i]!.readSeconds) + ' read'}
+            {!!stats[i]!.overSeconds && ' · ' + stamp(stats[i]!.overSeconds) + ' over'}
+          </p>
+          {part.narration?.trim() && <p className="es-text" tabIndex={0}>{part.narration}</p>}
         </details>
       </li>)}
     </ol>
