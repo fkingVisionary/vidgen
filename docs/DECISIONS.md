@@ -5613,7 +5613,8 @@ nothing rendered; logs clean). Reversible: the code.
 
 ## SW-137: Someone with no other way on or off is there for the whole shot, the cut dipping through black
 
-Date: 2026-12-20. Status: in code, not yet deployed (KI-884, DIP-2). Reversible: the code.
+Date: 2026-12-20. Status: in code, not yet deployed (KI-884, DIP-2); LIVE at `6a476b1` (deployed 22:18 UTC while
+nothing rendered; logs clean). Reversible: the code.
 
 -  **What happened.** The owner saw people "blinking away" in story 1's seventh render. With KI-827 and KI-828 live,
   story 1 as production would stage it still had four people pop up from nothing where they stand and one shrink away: a
