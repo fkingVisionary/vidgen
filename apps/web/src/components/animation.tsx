@@ -422,7 +422,7 @@ export function RenderDetail({ render: r, channel }: { render: AnimationRenderVi
       </p>
       {r.status === 'FAILED' && r.error && (
         <p className="rounded-md bg-red-50 p-3 text-sm break-words text-red-800" data-render-error>
-          The render failed: {plainReason(r.error)}. Render it again with the form above (images and choreography already paid for are reused).
+          The render failed: {plainReason(r.error)}. Press Retry on its failed job in the project&apos;s Jobs list to carry on from where it stopped (the planning and drawings it already paid for are reused), or render it again with the form above (the drawings are reused, but the planning is paid for again).
         </p>
       )}
       {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}

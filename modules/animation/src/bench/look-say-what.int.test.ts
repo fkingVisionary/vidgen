@@ -373,7 +373,7 @@ describe('the Say What? look benchmark (MOCK images and storage, scripted vision
     expect(expected.length).toBeGreaterThan(0);
     const shots = (failure as NeverBlankError).shots;
     expect(shots.map((x) => x.id)).toEqual(expected);
-    for (const shot of shots) expect(shot.why).toMatch(/could not be had \(.+\), and a shot is never shown in another shot's place$/);
+    for (const shot of shots) expect(shot.why).toMatch(/could not be had \(.+\)$/);
     expect(shots.some((x) => x.why.includes(`over the run's cap of $${cap}`))).toBe(true);
     expect(shots.filter((x) => statusOf('set', setOf[x.id]!) === 'DRAFT').every((x) => x.why.includes('its picture was not checked by the asset QA'))).toBe(true);
     expect(shots.some((x) => statusOf('set', setOf[x.id]!) === 'DRAFT')).toBe(true);

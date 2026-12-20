@@ -125,7 +125,7 @@ describe('never blank in the look bench', () => {
     expect(one.r).toBeNull();
     expect(one.error).toBeInstanceOf(NeverBlankError);
     const failure = one.error as NeverBlankError;
-    expect(failure.shots).toEqual([{ id: 'SH004', shotKey: 'SH004', why: `its set ${STUDY} failed the asset QA after 3 attempt(s), each told what the one before was rejected for (${WRONG_PLACE}; ${WHY})` }]);
+    expect(failure.shots).toEqual([{ id: 'SH004', shotKey: 'SH004', why: `its set ${STUDY} failed the asset QA after 3 attempt(s), each told what the one before was rejected for (${WRONG_PLACE}; ${WHY})`, kind: 'own-place', lost: [`set:${STUDY}`], standsIn: true }]);
     expect(failure.message).toMatch(/^1 shot\(s\) cannot be shown, so nothing was rendered \(a blank card, a placeholder or another shot's place never reaches a video\): SH004: its set /);
     // Bounded: three pictures of the study, the second and third told what the one before was rejected for.
     const study = images.prompts.filter((p) => /physician's study/i.test(p));
@@ -171,10 +171,11 @@ describe('never blank in the look bench', () => {
     const one = await bench(providers, { runId: 'elsewhere-1', onProgress: (p) => reports.push(p) });
     expect(one.r).toBeNull();
     expect(one.error).toBeInstanceOf(NeverBlankError);
-    const elsewhere = "a shot is never shown in another shot's place";
+    // The bench stops on a shot that cannot be shown in its own place, though the build would stand it in a nearby
+    // scene's set (a render would stage it again, KI-876).
     expect((one.error as NeverBlankError).shots).toEqual([
-      { id: 'SH003', shotKey: 'SH003', why: `its set ${CHAPEL} could not be had (the provider failed ([fake-images] the picture service refused the request)), and ${elsewhere}` },
-      { id: 'SH005', shotKey: 'SH005', why: `its set ${STAGE} could not be had (its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)), and ${elsewhere}` },
+      { id: 'SH003', shotKey: 'SH003', why: `its set ${CHAPEL} could not be had (the provider failed ([fake-images] the picture service refused the request))`, kind: 'own-place', lost: [`set:${CHAPEL}`], standsIn: true },
+      { id: 'SH005', shotKey: 'SH005', why: `its set ${STAGE} could not be had (its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place))`, kind: 'own-place', lost: [`set:${STAGE}`], standsIn: true },
     ]);
     // Nothing was rendered; what was painted is kept for review, apart from the stage.
     expect(one.files.some((f) => f === 'silent.mp4' || f === 'spec.json' || f.startsWith('frames/'))).toBe(false);

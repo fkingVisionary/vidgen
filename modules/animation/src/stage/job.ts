@@ -76,7 +76,7 @@ import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, 
 import { narratorFigure, poseDrawings, type NarratorFigure } from './figure.ts';
 import type { LinesMemo } from './lines.ts';
 import { LINES, edgeField, setPictureOf, type EdgeField, type SetPicture } from './tangents.ts';
-import { NeverBlankError, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
+import { NeverBlankError, lostItsSet, ownPlaceProgress, ownPlaceRestaging, plainMapNote, plainMapsProgress, showUnshowableMapsPlain, standsInNote, standsInProgress, unshowableShots, type RejectedSet, type UnshowableShot } from './never-blank.ts';
 import { lostToCastNote, shotsOfPeople, withoutLostToCast } from './lost-cast.ts';
 import { SURFACES_CLEAR_PROMPT_VERSION, SURFACES_MAX_TOKENS, SURFACES_PROMPT_VERSION, SURFACES_TASK, SurfacesOutput, ambientOf, cleanSurfaces, footOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt, type Ambient, type SetSurfaces } from './surfaces.ts';
 import { drawingGapsOf, readCastGaps, type DrawingReader, type GapsDrawing, type GapsRead } from './paper-gaps.ts';
@@ -451,7 +451,7 @@ class RenderRun {
     // before anything is drawn; its reads and the scenes it sends back are saved after the first staging. Such a
     // render's saved progress is its own; every other render's version is what it was.
     const reviewed = !!cfg.directReview && !!staging;
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...prechecks, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -584,11 +584,12 @@ class RenderRun {
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
     const castReview = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
 
-    // 6. Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real, and (where the
-    // channel's anchors are style only) a shot whose own set or insert-card object could not be had, stop the render
-    // here, before anything is rendered, with every reason. Elsewhere such a shot borrows a set, as it always did.
-    // Checked on a first build, before the sets' surfaces are read: what a shot is shown in does not depend on where
-    // its objects rest, and a render that stops pays for no surfaces call.
+    // 6. Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real stops the render
+    // here, before anything is rendered, with every reason. Where the channel's anchors are style only, a shot whose own
+    // set or insert-card object could not be had is staged again in a place the render has, else stands in a nearby
+    // scene's set, and the render goes on (6a, KI-876). Elsewhere such a shot borrows a set, as it always did. Checked
+    // on a first build, before the sets' surfaces are read: what a shot is shown in does not depend on where its
+    // objects rest, and a render that stops pays for no surfaces call.
     const maxHold = inputs.guide.content.pacing.maxStaticHoldMs;
     let unshowable = this.unshowable(this.build(plan.scenes, cast.available, maxHold, inputs, cast.aspects), cast);
     // A painted map set never stops the render (PILOT-FIX-5a): where the channel stages its maps, a map shot whose map
@@ -617,7 +618,10 @@ class RenderRun {
         await ctx.progress(plainMapsProgress(r.shown), { step: 'maps', plain: r.shown });
       }
     }
-    if (unshowable.length && !ctx.providers.image.info.mock) throw new NonRetryableError(new NeverBlankError(unshowable).message);
+    // Only a shot that could not be shown in its own place is for the round below (KI-876): a blank card with no place
+    // of its own lost (nothing anywhere to stand in) or a MOCK placeholder stops the render now.
+    const mockRun = ctx.providers.image.info.mock;
+    if (!mockRun && unshowable.some((u) => u.kind !== 'own-place')) throw new NonRetryableError(new NeverBlankError(unshowable).message);
     // Final scenes: sprites the job has, props settled on the sets' surfaces, then something moving at least every maxStaticHoldMs.
     await this.timed('surfaces', () => this.readSurfaces(lib, cast));
     // A picture made without a vehicle that shows one all the same (the painter put one in, or the library's picture
@@ -636,6 +640,38 @@ class RenderRun {
     // one is sent back to the choreographer once with the reasons (the re-staging call, in runs, under the ceiling), and
     // what still breaks one after it fails the render's checks.
     const restagedBefore: string[] = [];
+
+    // 6a. A shot that cannot be shown in its own place never stops the render (KI-876, SW-134): story 1's sixth render
+    // stopped after its staging and 113 new drawings were paid for, on one set the asset QA rejected three times. Each
+    // such shot is staged again once (the 'ownset' calls, under the ceiling), told what was lost and why, from the plan
+    // without it: in a set of the plan that shows its place, or a new one (painted and checked as any). One the round
+    // cannot place stands in the set of the nearest scene that has one, and the render says so. What still has nothing
+    // to stand in (a blank card) stops it, with every reason.
+    const ownNotes: string[] = [];
+    // The plan every later re-staging is briefed from: without what could not be had, so no round stages a shot there
+    // again, nor asks its picture again (the integration test's look round painted the refused quay a second time).
+    let restagePlan = castPlan;
+    const ownLost = mockRun ? [] : unshowable.filter((u) => u.kind === 'own-place');
+    if (ownLost.length) {
+      await ctx.progress(ownPlaceProgress(ownLost), { step: 'ownset', shots: ownLost.map((u) => ({ shotKey: u.shotKey, lost: u.lost, why: u.why })) });
+      const round = ownPlaceRestaging(ownLost, castPlan);
+      restagePlan = round.plan;
+      const restaged = await this.timed('restage', () => this.restage(round.fixes, inputs, title, round.plan, lib, cast, built, maxHold, 'ownset'));
+      if (restaged) {
+        built = restaged.built;
+        restagedBefore.push(...restaged.shots);
+      }
+      const placed = restaged?.shots ?? [];
+      if (placed.length) await ctx.progress(`Never blank: ${placed.length} of ${ownLost.length} shot(s) staged again in a place the render has: ${placed.join(', ')}`, { step: 'ownset', placed });
+      const left = this.unshowable(built, cast);
+      if (left.some((u) => !u.standsIn)) throw new NonRetryableError(new NeverBlankError(left.filter((u) => !u.standsIn)).message);
+      const standing = left.map((shot) => ({ shot, set: RenderStageParams.safeParse(built.final.find((x) => x.id === shot.id)?.params).data?.set.background ?? null }));
+      if (standing.length) {
+        ownNotes.push(...standing.map(({ shot, set }) => `${shot.shotKey ?? shot.id}: ${standsInNote(shot, set)}`));
+        await ctx.progress(standsInProgress(standing), { step: 'ownset', standing: standing.map(({ shot, set }) => ({ shotKey: shot.shotKey, set, why: shot.why })) });
+      }
+    }
+
     // What the scenes as first built break: the cast check says how many actors the first staging dropped (KI-649).
     let firstProblems: StagingProblem[] = [];
     if (staging) {
@@ -649,7 +685,7 @@ class RenderRun {
         if (split.lost.length) await ctx.progress(`Staging rules: ${lostToCastNote(split.lost)}`, { step: 'precheck', lost: split.lost.map((l) => ({ shotKey: l.item.shotKey, people: l.people })) });
         if (fixes.size) {
           await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${problems.filter((p) => fixes.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems });
-          const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, castPlan, lib, cast, built, maxHold, 'precheck'));
+          const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, restagePlan, lib, cast, built, maxHold, 'precheck'));
           if (restaged) {
             built = restaged.built;
             restagedBefore.push(...restaged.shots);
@@ -855,7 +891,7 @@ class RenderRun {
         const withCast = staging ? withCastFixes(failing, this.stagingProblems(built, inputs, cast.missing, cast.aspects)) : failing;
         // COST-3 (KI-632): re-staged only where ANIMATION_LOOK_RESTAGE is on. Story 1's fifth render re-staged all 107 of
         // its scenes, drew 77 pictures for them and judged them again for no gain (mean score 4.86 before, 4.80 after).
-        const restaged = failing.length && cfg.lookRestage ? await this.timed('restage', () => this.restage(withCast, inputs, title, castPlan, lib, cast, built, maxHold)) : null;
+        const restaged = failing.length && cfg.lookRestage ? await this.timed('restage', () => this.restage(withCast, inputs, title, restagePlan, lib, cast, built, maxHold)) : null;
         if (failing.length && !cfg.lookRestage) look.notes.push(`${failing.length} scene(s) under ${threshold}: not re-staged (the look review's re-staging is off, KI-632)`);
         else if (failing.length && !restaged) look.notes.push(`${failing.length} scene(s) under ${threshold} kept the staging they had: the re-staging could not be made (over the ceiling, the call failed, or its answers could not be staged or drawn)`);
         else if (restaged && restaged.shots.length < failing.length) look.notes.push(`${failing.length - restaged.shots.length} of ${failing.length} scene(s) under ${threshold} kept the staging they had: their re-staging could not be made or drawn (over the ceiling, the call failed, or its answer could not be staged or drawn)`);
@@ -1102,7 +1138,7 @@ class RenderRun {
         render: { frames: render.frames, framesPerSecond: render.framesPerSecond, renderMs: Math.round(render.renderMs), bundleMs: Math.round(render.bundleMs) },
         costs: { estimateUsd: input.estimateUsd, ceilingUsd: input.maxCostUsd, spentUsd: costs.total, aiUsd: costs.ai, imagesUsd: costs.image },
         stepsMs: { ...this.stepsMs, total: Date.now() - started },
-        castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes, ...setNotes]),
+        castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes, ...ownNotes, ...setNotes]),
         chapters: chaptersOf(inputs.shots, reports, inputs.words.map((w) => ({ text: w.text, startMs: w.startMs + assembled.offsetMs }))),
         castQa: cast.qa,
         ...(cast.recheck ? { castRecheck: { ...cast.recheck, costUsd: Math.round(cast.recheck.costUsd * 1e6) / 1e6 } } : {}),
@@ -2929,7 +2965,7 @@ class RenderRun {
   }
 
   /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
-  private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' = 'restage'): Promise<{ built: Built; shots: string[] } | null> {
+  private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' | 'ownset' = 'restage'): Promise<{ built: Built; shots: string[] } | null> {
     const shots = inputs.shots.filter((x) => failing.some((f) => f.shotKey === x.key));
     if (!shots.length) return null;
     const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
@@ -2987,6 +3023,9 @@ class RenderRun {
     const ids = new Set(answered.map((y) => y.id));
     const bad = new Set(next.reports.filter((r) => ids.has(r.id) && r.source === 'fallback').map((r) => r.id));
     if (!this.ctx.providers.image.info.mock) for (const u of this.unshowable(next, cast)) bad.add(u.id);
+    // So does one moved from a set it asked for onto a plain colour (its answer named a set the render does not have):
+    // it would stand in a nearby scene's set, unseen by the check above (KI-876).
+    for (const y of answered) if (lostItsSet(built.planned.find((x) => x.id === y.id), y)) bad.add(y.id);
     if (bad.size) {
       scenes = scenes.map((x) => (bad.has(x.id) ? (built.planned.find((y) => y.id === x.id) ?? x) : x));
       next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);

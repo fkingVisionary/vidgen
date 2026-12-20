@@ -5525,3 +5525,34 @@ Reversible: the setting.
   calls, about US$0.69 (US$0.35 through the batch service); the re-staging, at most 32 scenes in 7 calls, about US$2.05
   (US$1.03); so US$0.35 to 1.37 a render with the batch service, at most US$2.74 without it. Output is priced at its
   ceiling, so a render should spend less. Nothing else changes, and with the setting off nothing changes at all.
+
+
+## SW-134: A shot that cannot be shown in its own place never stops a render
+
+Date: 2026-12-20. Status: in code, not yet deployed (KI-876). For a render, it replaces the never-blank rule that a shot
+whose own set cannot be had is shown in its own place or not at all; the look bench keeps that rule. Reversible: the
+code.
+
+-  **What happened.** Story 1's sixth render stopped at 02:45 UTC on one shot, SH056, whose set (the depot's counting
+  room drawn as a cutaway) failed its asset QA three times. By then its staging, the director's review and 113 new
+  drawings were paid for: about US$5 in the logs, and the batch calls.
+-  **What was asked.** The owner: "it should fix/gen etc within it'd boundaries whatever is wrong".
+-  **What is decided.** A render stops only for what has nothing to show: a blank card (no set at all, and none to stand
+  in) or a MOCK placeholder picture. A shot whose own set, or its insert card's object, could not be had is staged again
+  once, in the render's `ownset` round, told what was lost and why, from the cast plan without it. The round may use a
+  set of the plan that shows the same place or the place its words are in, or ask for a new set only if none can,
+  painted as a full scene to every edge (never a cutaway or a block standing on a ground) and checked as any. A shot the
+  round cannot place stands in the set of the nearest scene that has one (the build already borrows it), and the render
+  says so in its progress, the cast plan's notes and the scene's notes.
+-  **Never twice.** Every later re-staging round (the staging rules, the director, the look review) is briefed from the
+  plan without what was lost, so the lost set is not painted again in the render. A re-staging that moves a scene from a
+  set it asked for onto a plain colour (its answer named a set the render does not have) keeps the staging it had: it
+  would stand in another scene's set where the never-blank check does not see it.
+-  **Its money.** The round is a fix under the ceiling: one staging call for every 5 such shots, through the batch
+  service where the render uses it, saved like the other rounds so a restart does not pay for it again. A new set it
+  asks for is one more bounded painting. No prompt version changes, so a render's saved progress stays valid: a Retry of
+  the sixth render's job reuses its staging, the director's review and the cast review.
+-  **Why not stop.** Stopping threw away everything paid for to keep one shot out of a nearby place. The owner watches
+  the result, and the report names every shot shown elsewhere. The look bench, a test of the look, still stops.
+-  **Not done.** The set brief that asked for a cutaway is not changed here; making it ask for a full scene at the
+  source is next.

@@ -86,6 +86,8 @@ class FakeRenderAI extends FakeStoryboardAI {
   rechecks: string[] = [];
   /** KI-870: the re-staging call answers with no scene (as if its run went unanswered): the shot keeps the staging it had. */
   restageBlank = false;
+  /** KI-876: a re-staging call stages the first shot in the first set its cast list lists (else on the quay, as always). */
+  restageListed = false;
   /** DIRECT-REVIEW (SW-133): the director's user messages, and whether its call is refused. */
   directReads: string[] = [];
   directRefused = false;
@@ -158,7 +160,7 @@ class FakeRenderAI extends FakeStoryboardAI {
         {
           shotKey: first.key,
           // The roof under the key the brief lists it by.
-          set: this.roof ? /^- set (\S+) — Depot roof:/m.exec(user)![1]! : 'quay-at-dusk',
+          set: this.roof ? /^- set (\S+) — Depot roof:/m.exec(user)![1]! : this.restageListed && user.includes('RE-STAGING') ? /^- set (\S+) — /m.exec(user)![1]! : 'quay-at-dusk',
           colour: '#f2d9a6',
           actors: [
             {
@@ -539,34 +541,58 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     // That a later render does not paint the quay again is the cast library's test (library.int.test.ts).
   });
 
-  it("Say What? (never blank): a render that paints for real fails before anything is rendered when a shot's own set cannot be had, for whatever reason, naming the shot and the reason", { timeout: 300_000 }, async () => {
+  it("Say What? (never blank, KI-876): a shot whose own set cannot be had, for whatever reason, never stops a render: it is staged again from the plan without it, else stands in a nearby scene's set, told why", { timeout: 600_000 }, async () => {
     const priced = pricedImages(0.001);
     const s = setup(priced.image);
     const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const [first, second] = (await db.shot.findMany({ where: { storyboardId }, orderBy: { sortOrder: 'asc' } })).map((x) => x.shotKey!) as [string, string];
+    type StageScene = { id: string; template: string; params: { set: { background?: string } } };
+    let clips = 0;
     const run = async () => {
+      const briefs = s.ai.choreographies.length;
       const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
       await s.runner.drain();
       const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
-      // One attempt: the failure is not retried (the same pictures would fail the same way). Nothing rendered or stored.
-      expect([done.status, done.attempts]).toEqual(['FAILED', 1]);
-      expect((await s.animation.get(render.id)).status).toBe('FAILED');
-      expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(0);
-      expect(s.ai.animationCalls['animation.look-judge'] ?? 0).toBe(0);
-      // It stopped before the surfaces of the sets it does have were read (a render that stops pays for none).
-      expect(s.ai.animationCalls['animation.set-surfaces'] ?? 0).toBe(0);
-      return JSON.stringify(done.error);
+      // The render goes on, at its one attempt, and its video is made.
+      expect(done.error).toBeNull();
+      expect([done.status, done.attempts]).toEqual(['SUCCEEDED', 1]);
+      expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(++clips);
+      const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+      const progress = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+      const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+      const scenes = (row.spec as unknown as { scenes: StageScene[] }).scenes;
+      const setOf = (id: string) => scenes.find((x) => x.id === id)?.params.set.background;
+      // The shot was staged again once, told why, from the plan without the quay; it put the shot on the quay again, so it
+      // keeps the staging it had and stands in the second shot's set. No later round is briefed on the quay.
+      const own = s.ai.choreographies.slice(briefs).filter((b) => b.includes('SECTION ownset'));
+      expect(own).toHaveLength(1);
+      expect(own[0]).toContain(`- ${first}: its set quay-at-dusk `);
+      expect(own[0]).toContain('never quay-at-dusk (Quay); ask for a new set only if no set of the list can show it, and then not as a cutaway or a block standing on a ground: a full scene to every edge');
+      for (const b of s.ai.choreographies.slice(briefs + 1)) expect(b).not.toMatch(/^- set quay-at-dusk /m);
+      const theirs = setOf(second);
+      expect(theirs).toMatch(/^cast\/sets\/.+\.png$/);
+      expect(setOf(first)).toBe(theirs);
+      const why = progress.find((m) => m.startsWith(`Never blank: 1 shot(s) cannot be shown in their own place, so they are staged again in a place the render has (the render goes on): ${first}: its set quay-at-dusk `));
+      expect(why).toBeDefined();
+      expect(progress).toContain(`Never blank: 1 shot(s) shown in a nearby scene's place, as no place of their own could be had: ${first} in ${theirs}`);
+      expect(progress.some((m) => m.includes('staged again in a place the render has: '))).toBe(false);
+      const note = report.castPlan!.notes.find((n) => n.startsWith(`${first}: shown in ${theirs}, a nearby scene's place: it could not be shown in its own (its set quay-at-dusk `));
+      expect(note).toMatch(/\), and a re-staging did not place it in one the render has$/);
+      expect(report.scenes.list.find((x) => x.shotKey === first)!.notes).toContain(`borrowed set ${theirs} (its own could not be had)`);
+      expect(report.missingCast.map((x) => `${x.kind}:${x.key}`)).toEqual(['set:quay-at-dusk']);
+      return why!;
     };
     const quay = () => priced.prompts.filter((p) => p.includes('canal quay'));
 
-    // 1. The provider refuses the quay: the shot is not moved into the other shot's place.
+    // 1. The provider refuses the quay: painted once, never again in the render (not by any re-staging round).
     priced.fail.on = /canal quay/;
-    expect(await run()).toMatch(/1 shot\(s\) cannot be shown, so nothing was rendered \(a blank card, a placeholder or another shot's place never reaches a video\): SH\d+: its set quay-at-dusk could not be had \(.*the picture service refused the request.*\), and a shot is never shown in another shot's place/);
+    expect(await run()).toMatch(/: its set quay-at-dusk could not be had \(.*the picture service refused the request.*\)$/);
     expect(quay()).toHaveLength(1);
 
     // 2. The provider answers, the QA rejects every quay: three pictures, the second and third told why, then the reasons.
     priced.fail.on = null;
     s.ai.rejectQuay = true;
-    expect(await run()).toMatch(/SH\d+: its set quay-at-dusk failed the asset QA after 3 attempt\(s\), each told what the one before was rejected for \(has people in it; two porters stand on the quay\)/);
+    expect(await run()).toMatch(/: its set quay-at-dusk failed the asset QA after 3 attempt\(s\), each told what the one before was rejected for \(has people in it; two porters stand on the quay\)$/);
     expect(quay()).toHaveLength(4);
     for (const p of quay().slice(2)) expect(p).toContain('The previous attempt was rejected because: has people in it; two porters stand on the quay. Avoid that this time');
     expect(await db.castSet.findFirstOrThrow({ where: { key: 'quay-at-dusk' } })).toMatchObject({ status: 'REJECTED' });
@@ -601,6 +627,41 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     await run();
     expect(told(from)).toEqual([]);
     expect((await trader()).baseAssetId).toBe(traderAfter.baseAssetId);
+  });
+
+  it('Say What? (never blank, KI-876): the round that stages such a shot again puts it in a set of the plan, and the render goes on with it there', { timeout: 300_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.restageListed = true;
+    // The look judge passes every scene at its first look (the re-staging round is the first test's).
+    s.ai.lookCalls = 1;
+    priced.fail.on = /canal quay/;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const [first, second] = (await db.shot.findMany({ where: { storyboardId }, orderBy: { sortOrder: 'asc' } })).map((x) => x.shotKey!) as [string, string];
+    const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+
+    const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(done.error).toBeNull();
+    expect(done.status).toBe('SUCCEEDED');
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(1);
+    const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+    const progress = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+    const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+    const scenes = (row.spec as unknown as { scenes: { id: string; params: { set: { background?: string } } }[] }).scenes;
+    const setOf = (id: string) => scenes.find((x) => x.id === id)?.params.set.background;
+    // Briefed without the quay, the round staged the shot in the set the cast list has: the second shot's place, the
+    // shot's own staging there (no set borrowed for it), and nothing said to stand in.
+    const own = s.ai.choreographies.filter((b) => b.includes('SECTION ownset'));
+    expect(own).toHaveLength(1);
+    expect(own[0]).not.toMatch(/^- set quay-at-dusk /m);
+    expect(progress).toContain(`Never blank: 1 of 1 shot(s) staged again in a place the render has: ${first}`);
+    expect(progress.some((m) => m.includes("a nearby scene's place"))).toBe(false);
+    expect(setOf(first)).toBe(setOf(second));
+    expect(report.scenes.list.find((x) => x.shotKey === first)!.notes.some((n) => n.startsWith('borrowed set'))).toBe(false);
+    expect(report.castPlan!.notes.some((n) => n.includes("a nearby scene's place"))).toBe(false);
+    // The quay was asked for once, by the first staging.
+    expect(priced.prompts.filter((p) => p.includes('canal quay'))).toHaveLength(1);
   });
 
   it('Say What? (never blank, PILOT-FIX-5a): a map shot whose painted map set fails its asset QA is shown as the plain map, and the render goes on', { timeout: 600_000 }, async () => {

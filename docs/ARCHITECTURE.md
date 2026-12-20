@@ -3068,10 +3068,18 @@ shared build's and applies to every channel.
   story's own): a shot whose own set could not be had for any reason (it
   failed the asset QA, it was never checked, the cost ceiling, a provider
   failure), and an insert card whose object could not be had. Such a shot
-  is never shown in another shot's place. A run whose image provider is
-  not a mock then stops, naming each shot and the reason: the render job
-  fails without a retry, the look bench throws. A mock run carries on and
-  notes what would have failed. On such a channel a set the QA rejected is
+  is never shown in another shot's place on the look bench: a bench run
+  whose image provider is not a mock stops, naming each shot and the
+  reason. A render (KI-876, SW-134) stops, its job failing without a
+  retry, only for a blank card or a MOCK picture. A shot that cannot be
+  shown in its own place is staged again once (the `ownset` round,
+  `ownPlaceRestaging`), told what was lost and why, from the plan without
+  it: in a set the plan has, or a new one painted as a full scene. One the
+  round cannot place stands in the nearest scene's set, and the render
+  says so. Every later re-staging round is briefed without the lost set,
+  and a re-staging that moves a scene from its set onto a plain colour
+  keeps the staging it had (`lostItsSet`). A mock run carries on and notes
+  what would have failed. On such a channel a set the QA rejected is
   painted again with the QA's reasons (`CastLibrary.ensureSetAgain`: up to
   three pictures in a run, and the next run starts from the stored
   reasons), and a set that is not APPROVED (DRAFT: unchecked) is not put

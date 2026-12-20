@@ -469,7 +469,7 @@ describe('a map shot on a channel that draws no words is a scene in a painted ma
       expect(again.shots.filter((x) => x.key !== mapShot.key)).toEqual(shots.filter((x) => x.key !== mapShot.key));
     });
 
-    it('a shot that is not a map still stops the render, and so does a map the template cannot draw (it names no place)', () => {
+    it('a shot that is not a map is still unshowable after the maps step (the render stages it again, KI-876), and so is a map the template cannot draw (it names no place)', () => {
       const other = shots[2]!;
       const otherSet = plan.sets.find((x) => x.shots.includes(other.key))!;
       const rejected: Rejected = new Map([
@@ -483,7 +483,7 @@ describe('a map shot on a channel that draws no words is a scene in a painted ma
       const after = check(showMapsPlain(ctx, [], plain).planned.scenes, rejected).map((u) => u.shotKey);
       expect(after).toContain(other.key);
       expect(after).not.toContain(mapShot.key);
-      const lost: UnshowableShot = { id: mapShot.key, shotKey: mapShot.key, why: `its set ${mapSet.key} could not be had` };
+      const lost: UnshowableShot = { id: mapShot.key, shotKey: mapShot.key, why: `its set ${mapSet.key} could not be had`, kind: 'own-place', lost: [`set:${mapSet.key}`], standsIn: true };
       const nameless = shots.map((s) => (s.key === mapShot.key ? { ...s, spec: { ...s.spec, dataSpec: { ...MAP!, items: MAP!.items.map((x) => ({ ...x, place: null })) } } } : s));
       expect(plainMapsOf([lost], nameless)).toEqual([]);
       // History & Economics' maps are never staged: its render never re-routes one (nor asks).
