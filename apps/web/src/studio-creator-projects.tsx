@@ -9,6 +9,9 @@ import { CreativeProfile } from './studio-memory.tsx';
 import { needsAction, orderKind, orderLabel, overdue } from './studio-orders.ts';
 import { latestBriefLink } from './studio-wizard-drafts.ts';
 import { StoryboardFrame } from './studio-reel-art.tsx';
+import { canDirect } from './studio-director-data.ts';
+import { StudioEntry } from './studio-director.tsx';
+import { BoardArt } from './studio-board-art.tsx';
 import { StyleSketch } from './studio-wizard-art.tsx';
 
 const modes = [
@@ -61,6 +64,7 @@ function EmptyStudio({ settings }: { settings: BillingOrdersView }) {
 
 function ProjectCard({ order, now }: { order: BillingOrder; now: number }) {
   const kit = order.creative?.kit;
+  const board = order.creative?.board;
   const action = needsAction(order, false, now);
   const delivered = order.status === 'DELIVERED';
   const cover = kit?.look ?? String((order.id.charCodeAt(0) + order.id.charCodeAt(order.id.length - 1)) % 3);
@@ -68,7 +72,8 @@ function ProjectCard({ order, now }: { order: BillingOrder; now: number }) {
   return (
     <Link to={`/orders?project=${encodeURIComponent(order.id)}`} className="creator-card creator-project creator-film">
       <div className="creator-cover">
-        <StyleSketch styleKey={cover} accent={kit?.color} />
+        {board && kit ? <BoardArt style={board.style} color={kit.color} scene={0} host={board.scenes[0].host ? board.host : null}/> :
+          <StyleSketch styleKey={cover} accent={kit?.color} />}
         <div className="absolute inset-x-3 top-3 flex flex-wrap items-center justify-between gap-2">
           <span className="creator-badge" data-state={action ? 'action' : delivered ? 'delivered' : undefined}>{orderLabel(order, now)}</span>
           {order.production?.mode === 'rehearsal' && <span className="creator-badge">Rehearsal</span>}
@@ -91,12 +96,14 @@ function ProjectCard({ order, now }: { order: BillingOrder; now: number }) {
 export function CreatorProjects({ orders, data, now, lastSync }: { orders: BillingOrder[]; data: BillingOrdersView; now: number; lastSync: number }) {
   const [filter, setFilter] = useState<ProjectFilter>('all');
   const [search, setSearch] = useState('');
-  const { user, workspace } = useStudioSession();
+  const session = useStudioSession();
+  const { user, workspace } = session;
   const billing = useBilling();
   const account = billing.data?.accounts.find((account) => account.id === user?.id);
   const visible = projectShelf(orders, filter, search, now);
   const latestBrand = visible.filter((order) => order.creative?.kit).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
   const isClosing = !!account?.deletionRequestedAt;
+  const studio = !isClosing && canDirect(session, data.automation) && <StudioEntry/>;
   const draftUrl = !isClosing && latestBriefLink(workspace.id, user?.id, new Set(orders.filter(order => order.creative?.kit).map(order => order.id)));
   const draftBanner = (draftUrl || data.intakeClosed) && !isClosing && (
     <div className="flex flex-wrap items-center justify-between gap-2 creator-notice rounded-xl px-5 py-3 text-sm">
@@ -104,7 +111,7 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
       {draftUrl && <Link className="inline-flex min-h-11 items-center gap-2 font-semibold hover:underline" to={draftUrl}>Continue draft <Arrow /></Link>}
     </div>
   );
-  if (!orders.length && !isClosing) return <div className="space-y-5">{draftBanner}<EmptyStudio settings={data} /><SeriesPlanner orders={orders} /><CreativeProfile /></div>;
+  if (!orders.length && !isClosing) return <div className="space-y-5">{draftBanner}{studio}<EmptyStudio settings={data} /><SeriesPlanner orders={orders} /><CreativeProfile /></div>;
   return (
     <div className="space-y-7">
       <header className="flex flex-wrap items-center justify-between gap-4">
@@ -120,6 +127,7 @@ export function CreatorProjects({ orders, data, now, lastSync }: { orders: Billi
         </div>}
       </header>
       {draftBanner}
+      {studio}
       {isClosing && <p className="rounded-xl bg-amber-50 p-4 text-sm text-amber-950">Account deletion is pending. You can still view your existing orders.</p>}
       <section className="creator-filters" aria-label="Filter projects">
         {modes.map(([key, name]) => {

@@ -1,0 +1,41 @@
+.channel-library {
+  min-width: 0;
+  border: 1px solid var(--studio-line);
+  border-radius: 14px;
+  background: var(--studio-card);
+  color: var(--studio-paper);
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+  line-height: 1.45;
+}
+.channel-library summary {
+  cursor: pointer;
+  padding: .85rem 1rem;
+  min-height: 44px;
+  font-weight: 600;
+}
+.channel-library summary::marker { color: var(--studio-accent); }
+.channel-library summary span { color: var(--studio-mint); margin-left: .35rem; font-size: .8125rem; white-space: nowrap; }
+.channel-library .cl-content, .channel-library fieldset, .channel-library .cl-confirm {
+  display: grid; gap: .75rem; grid-template-columns: minmax(0, 1fr); min-width: 0;
+}
+.channel-library .cl-content { padding: 0 1rem 1rem; }
+.channel-library p { margin: 0; color: var(--studio-muted); }
+.channel-library p:empty { display: none; }
+.channel-library p[role=status] { color: var(--studio-mint); }
+.channel-library p[role=alert], .channel-library button.cl-delete { color: var(--studio-alert); }
+.channel-library label { display: grid; gap: .4rem; font-weight: 600; min-width: 0; }
+.channel-library :is(select, input, button) {
+  min-height: 44px; min-width: 0; max-width: 100%; border: 1px solid var(--studio-line);
+  color: var(--studio-paper); background: var(--studio-field); border-radius: .75rem; padding: .5rem .75rem;
+}
+.channel-library :is(select, input) { width: 100%; font: inherit; font-weight: 400; font-size: 1rem; }
+.channel-library button { cursor: pointer; font-weight: 600; }
+.channel-library button.cl-primary { color: var(--studio-ink); background: var(--studio-accent); }
+.channel-library button:disabled { cursor: default; opacity: .6; }
+.channel-library button:enabled:hover { border-color: var(--studio-paper); }
+.channel-library :focus-visible { outline: 2px solid var(--studio-mint); outline-offset: 3px; }
+.channel-library .cl-actions, .channel-library .cl-preview { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+.channel-library .cl-description { flex: 1 1 9rem; min-width: 0; }
+.channel-library .cl-thumbnail { width: min(100%, 7rem); aspect-ratio: 16/9; border-radius: .55rem; overflow: hidden; }
+.channel-library .cl-confirm { padding: .75rem; background: var(--studio-ink); border-radius: .75rem; }

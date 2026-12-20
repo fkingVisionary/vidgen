@@ -1,0 +1,119 @@
+import {
+  boardIssue, boardScript, boardStages, studioBoardSchema,
+  type BoardScene, type StudioBoard, type StudioKit,
+} from '@docengine/core';
+import type { StudioSessionView } from './studio-account.tsx';
+import { cleanKit, defaultKit, kitError, looks, voices } from './studio-wizard-data.ts';
+import { boardPrefix, forgetBrief } from './studio-wizard-drafts.ts';
+
+export const stages = ['Research', 'Script', 'Storyboard', 'Artwork', 'Voice', 'Editing', 'Final QA'] as const;
+export const formats = { youtube: 'YouTube · 16:9', shorts: 'YouTube Shorts · 9:16', tiktok: 'TikTok · 9:16', instagram: 'Instagram Reels · 9:16' };
+export const studioUrl = '/orders?new=SAMPLE&studio=1';
+export const canDirect = ({ user, mode, workspace }: StudioSessionView, automation?: string | null) =>
+  mode === 'accounts' && user?.role === 'CLIENT' && workspace.kind === 'customer' &&
+  workspace.billing === 'sandbox' && automation === 'rehearsal';
+
+export type Cut = { board: StudioBoard; kit: StudioKit };
+export type Plan = Cut & { brief: string };
+export type DraftBoard = Plan & { step: number; previous: Cut; requestId: string | null };
+
+function scene(visual: string, narration: string, shot: BoardScene['shot'], motion: BoardScene['motion']): BoardScene {
+  return { visual, narration, host: true, caption: '', shot, motion };
+}
+
+// Only use the customer's words. Never infer facts, quotes or sources.
+export function outline(brief: string): Pick<StudioBoard, 'title' | 'scenes'> {
+  const lines = brief.trim().split(/\n+|(?<=[.!?])\s+/u)
+    .map(line => line.replace(/\s+/gu, ' ').trim()).filter(Boolean);
+  const clip = (s: string, width: number) => s.length <= width ? s : s.slice(0, width - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
+  const subject = clip(lines[0] || 'The lighthouse at dusk', 64);
+  const point = lines[1] || 'Look closer. Which detail would you have missed on the first pass?';
+  const finish = lines[2] || 'Now go back to that opening moment. What do you see differently?';
+  return {
+    title: subject,
+    scenes: [
+      scene('Establish the setting for ' + subject, clip(lines[0] || 'At dusk, a single light appears on the horizon. Who is it guiding home?', 198), 'wide', 'push'),
+      scene('Isolate a telling detail. ' + clip(point, 145), clip(point, 198), 'detail', 'pan'),
+      scene('Return to the opening view of ' + subject, clip(finish, 198), 'medium', 'still'),
+    ],
+  };
+}
+
+export function newBoard(brief = '', kit: StudioKit = { ...defaultKit, color: '#f7b773' }, source?: StudioBoard): DraftBoard {
+  const board: StudioBoard = source ? { ...source, approved: 0 } : {
+    version: 1, mode: 'auto', approved: 0, research: '', ...outline(brief),
+    style: kit.look === 'paper' ? 'paper' : kit.look === 'cinematic' ? 'noir' : 'coast',
+    host: null, accent: 'auto', speed: 'natural', format: 'youtube', captions: 'boxed', transition: 'dissolve',
+    score: 'piano', mix: 25, sfx: 'off', lettering: 'serif', outro: '',
+  };
+  return { board, kit, brief, step: 0, previous: { board, kit }, requestId: null };
+}
+
+export function issue(d: Plan) {
+  if (!d.brief.trim() || d.brief.length > 5000) return { step: 0, message: 'Write a video brief of up to 5,000 characters.' };
+  const message = kitError(d.kit);
+  if (message) return { step: 0, message };
+  return boardIssue(d.board);
+}
+
+// Changing a field reopens its review and every subsequent decision.
+// Moving between tabs, listening and comparing leave the retry key intact.
+export function revise(d: DraftBoard, from: number, change: Partial<Plan>): DraftBoard {
+  const next = { ...d, ...change };
+  if (next.brief === d.brief && JSON.stringify(next.board) === JSON.stringify(d.board) &&
+    JSON.stringify(next.kit) === JSON.stringify(d.kit)) return d;
+  next.board = { ...next.board, approved: Math.min(d.board.approved, from) };
+  next.requestId = null;
+  return next;
+}
+
+export function approve(d: DraftBoard) {
+  const problem = issue(d);
+  if (d.board.mode !== 'director' || d.board.approved !== d.step || (problem && problem.step <= d.step)) return d;
+  return { ...d, step: Math.min(d.step + 1, boardStages.length - 1), requestId: null,
+    board: { ...d.board, approved: d.step + 1 } };
+}
+
+export function quote(d: DraftBoard, available: boolean) {
+  const { board, kit, requestId, brief } = d;
+  if (!available || !requestId || issue(d) || board.approved !== (board.mode === 'auto' ? 0 : boardStages.length)) return null;
+  return { kind: 'SAMPLE', standard: true, brief: brief.trim(), requestId, creative: { board, kit: cleanKit(kit), script: boardScript(board) } };
+}
+
+export const draftKey = (workspace: string, user: string, source?: string) =>
+  workspace && user ? boardPrefix + JSON.stringify([workspace, user, source ?? null]) : '';
+
+function validCut(c: Cut) {
+  const kit = c?.kit;
+  return kit && Object.hasOwn(looks, kit.look) && Object.hasOwn(voices, kit.voice) &&
+    [kit.name, kit.audience, kit.tone, kit.color, kit.voice, kit.look].every(s => typeof s === 'string' && !s.includes('\0')) &&
+    !kitError(kit) && studioBoardSchema.safeParse(c.board).success;
+}
+
+export function readBoard(key: string): DraftBoard | null {
+  if (!key) return null;
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const d: DraftBoard & { savedAt: number } = JSON.parse(raw);
+    const age = Date.now() - d.savedAt;
+    if (Number.isSafeInteger(d.savedAt) && age >= 0 && age < 12 * 60 * 60 * 1000 &&
+      Number.isInteger(d.step) && d.step >= 0 && d.step < stages.length &&
+      typeof d.brief === 'string' && d.brief.length <= 5000 &&
+      (d.requestId === null || (typeof d.requestId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(d.requestId))) &&
+      validCut(d) && validCut(d.previous)) return d;
+  } catch { /* Treat unavailable storage or corrupt drafts as empty. */ }
+  forgetBrief(key);
+  return null;
+}
+
+export function saveBoard(key: string, value: DraftBoard) {
+  if (!key) return false;
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ ...value, savedAt: Date.now() }));
+    return true;
+  } catch {
+    forgetBrief(key);
+    return false;
+  }
+}

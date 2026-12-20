@@ -1,3 +1,4 @@
+import type { StudioBoard } from './studio-board.ts';
 import type { StudioDirection } from './studio-memory.ts';
 
 /** The quoted and collected amounts are integer USD cents. */
@@ -10,7 +11,7 @@ export type StudioKit = {
   voice: 'studio' | 'warm' | 'bright';
   color: string;
 };
-export type OrderCreative = { direction?: StudioDirection; kit: StudioKit; script: string };
+export type OrderCreative = { board?: StudioBoard; direction?: StudioDirection; kit: StudioKit; script: string };
 export type SceneEdit = { second: number; note: string };
 export type OrderForecast = {
   pricing: 'fixed' | 'adaptive';

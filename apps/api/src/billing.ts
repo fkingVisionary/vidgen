@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { creditPayment, ledgerBalance, lockMember, refundPayment, refundablePayments } from './billing-ledger.ts';
 import type { AppContainer } from './container.ts';
+import { identityView } from './studio-identities.ts';
 import { confirmStudioPassword, studioUser } from './studio-auth.ts';
 
 const id = z.uuid().toLowerCase();
@@ -167,7 +168,7 @@ async function closeClient(c: AppContainer, actorId: string, memberId: string) {
       creative: Prisma.DbNull, sceneEdits: Prisma.DbNull, satisfaction: Prisma.DbNull, requestId: null, requestDigest: null } });
     await tx.studioMember.update({ where: { id: memberId }, data: {
       email: 'closed-' + memberId + '@account.invalid', name: 'Closed account', passwordHash: 'closed', active: false, brandKit: Prisma.DbNull,
-      creativeMemory: Prisma.DbNull, memoryVersion: 0, updatesSeenAt: null,
+      identityLibrary: Prisma.DbNull, creativeMemory: Prisma.DbNull, memoryVersion: 0, updatesSeenAt: null,
     } });
     await tx.billingProfile.update({ where: { memberId }, data: { closedBy: actorId, closedAt: new Date() } });
   });
@@ -219,8 +220,8 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
       });
       const receipts = await tx.billingReceipt.findMany({ where: { memberId }, orderBy: { createdAt: 'asc' },
         select: { id: true, orderId: true, amountCents: true, kind: true, createdAt: true, lot: { select: { expiresAt: true } } } });
-      const { brandKit, creativeMemory, updatesSeenAt } = await tx.studioMember.findUniqueOrThrow({
-        where: { id: memberId }, select: { brandKit: true, creativeMemory: true, updatesSeenAt: true },
+      const { brandKit, identityLibrary, creativeMemory, updatesSeenAt } = await tx.studioMember.findUniqueOrThrow({
+        where: { id: memberId }, select: { brandKit: true, identityLibrary: true, creativeMemory: true, updatesSeenAt: true },
       });
       const series = await tx.studioSeries.findMany({
         where: { memberId }, include: { slots: { orderBy: { sequence: 'asc' } } },
@@ -235,6 +236,7 @@ export async function billingRoutes(app: FastifyInstance, c: AppContainer) {
       const changes = await tx.studioPlanEvent.findMany({ where: { memberId }, orderBy: { createdAt: 'asc' },
         select: { action: true, amountCents: true, tier: true, feedback: true, createdAt: true } });
       return { exportedAt: new Date(), series, support, onboarding, membership, changes, currency: 'USD', mode, profile, orders, receipts, brandKit, creativeMemory, updatesSeenAt,
+        ...(identityLibrary && { identities: identityView(identityLibrary).items }),
         deletionRequestedAt: p?.deletionRequestedAt ?? null, plan: await plan(c, tx, memberId, p) };
     });
     return reply.header('content-disposition', 'attachment; filename="studio-account.json"').send(body);

@@ -1,5 +1,6 @@
 """Optional Playwright journey for studio-rehearsal.mjs. No external target or persistent profile."""
 import json
+import os
 import re
 import secrets
 import shutil
@@ -8,6 +9,7 @@ import sys
 ORDERS = "/api/billing/orders"
 PLANS = "/api/billing/plans"
 TOPIC = "How the oldest railway works"
+BOARD = os.environ.get("STUDIO_REHEARSAL_BOARD") == "1"
 
 
 def button(page, name):
@@ -17,6 +19,81 @@ def button(page, name):
 def fits(page):
     page.evaluate("document.fonts.ready")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def direct_board(buyer, origin):
+    from playwright.sync_api import expect
+
+    # Keep the initial handoff and classic brief checks. Only one path requests a quote.
+    buyer.goto(origin + "/orders?new=SAMPLE&studio=1")
+    button(buyer, r"^Director\b").click()
+    buyer.get_by_label("Video brief").fill(TOPIC)
+    buyer.get_by_label("Source notes or key details").fill("Do not narrate this reference")
+    buyer.get_by_label("Video format").select_option("shorts")
+    fits(buyer)
+    button(buyer, "Plan three scenes").click()
+
+    def approve(stage):
+        action = button(buyer, "Approve " + stage)
+        action.wait_for()
+        fits(buyer)
+        action.click()
+
+    for stage in ("research", "script", "storyboard"):
+        approve(stage)
+    styles = buyer.get_by_role("group", name="Illustration style")
+    button(styles, "^Blueprint$").click()
+    button(buyer, "^Add host$").click()
+    buyer.get_by_label("Host name").fill("Piper")
+    buyer.get_by_label("Hair style").select_option("curls")
+    buyer.locator("summary").filter(has_text="Channel identities").click()
+    buyer.get_by_label("Identity name").fill("Blue channel")
+    button(buyer, "Save identity").click()
+    buyer.get_by_text("Identity saved.", exact=False).wait_for()
+    fits(buyer)
+    button(styles, "^Coastal$").click()
+    button(buyer, "Apply to draft").click()
+    expect(button(styles, "^Blueprint")).to_have_attribute("aria-pressed", "true")
+    button(buyer, "^Compare$").click()
+    buyer.get_by_role("heading", name="Before and after").wait_for()
+    fits(buyer)
+    button(buyer, "Close comparison").click()
+    # Re-applying a different channel requires reviewing the plan in order again.
+    button(buyer, "^Review Research$").click()
+    for stage in ("research", "script", "storyboard", "artwork"):
+        approve(stage)
+
+    sound = buyer.get_by_role("region", name="Sound desk")
+    button(sound, "^Bright").click()
+    sound.get_by_label("Accent").select_option("en-AU")
+    sound.get_by_label("Soundtrack").select_option("pulse")
+    sound.get_by_label("Scene intro effect").select_option("chime")
+    approve("voice")
+    approve("editing")
+    approve("final QA")
+    quote = button(buyer, "Get instant quote")
+    expect(quote).to_be_enabled()
+    fits(buyer)
+    # A new draft starts on Research. Reload must restore the approved draft.
+    buyer.reload()
+    expect(quote).to_be_enabled(timeout=25000)
+    fits(buyer)
+
+
+def verify_board(order):
+    creative = order["creative"]
+    board = creative["board"]
+    assert order["brief"] == TOPIC and not creative.get("direction")
+    assert board["mode"] == "director" and board["approved"] == 7
+    assert board["style"] == "blueprint" and board["format"] == "shorts"
+    assert board["research"] == "Do not narrate this reference"
+    assert board["research"] not in creative["script"]
+    assert board["host"]["name"] == "Piper" and board["host"]["hair"] == "curls"
+    assert creative["kit"]["voice"] == "bright" and board["accent"] == "en-AU"
+    assert board["score"] == "pulse" and board["sfx"] == "chime"
+    scenes = board["scenes"]
+    assert len(scenes) == 3 and all(s["visual"].strip() and s["narration"].strip() for s in scenes)
+    assert creative["script"] == "\n".join(s["narration"].strip() for s in scenes)
 
 
 def apply(owner, buyer, origin):
@@ -70,6 +147,8 @@ def apply(owner, buyer, origin):
     buyer.get_by_role("button", name="Edit creative direction").wait_for()
     assert "Medium shot" in buyer.locator("body").inner_text()
     fits(buyer)
+    if BOARD:
+        direct_board(buyer, origin)
     button(buyer, "Get instant quote").click()
     button(buyer, "Add .*test credit").wait_for()
     fits(buyer)
@@ -80,12 +159,21 @@ def reserve(owner, buyer, get, origin):
     assert buyer.request.get(origin + "/api/billing/growth", max_redirects=0).status == 403
     assert get(buyer, PLANS)["availableCents"] == 0
     order, = get(buyer, ORDERS)["orders"]
-    creative = order["creative"]
-    assert creative["kit"]["look"] == "cinematic"
-    direction = creative["direction"]
-    assert "The night train" in direction["visuals"] and "Medium shot" in direction["visuals"]
-    assert "Ambient textures" in direction["narration"] and direction["structure"] == "mystery"
-    assert all(line in creative["script"] for line in ["platform is empty", "whistle breaks", "One last train"])
+    if BOARD:
+        verify_board(order)
+        buyer.get_by_text("Submitted storyboard", exact=True).click()
+        player = buyer.get_by_role("region", name="Storyboard preview")
+        button(player, "Show scene 2").click()
+        assert player.get_by_label("Storyboard position").input_value() == "10"
+        assert button(player, "Storyboard audio").get_attribute("aria-pressed") == "false"
+        fits(buyer)
+    else:
+        creative = order["creative"]
+        assert creative["kit"]["look"] == "cinematic"
+        direction = creative["direction"]
+        assert "The night train" in direction["visuals"] and "Medium shot" in direction["visuals"]
+        assert "Ambient textures" in direction["narration"] and direction["structure"] == "mystery"
+        assert all(line in creative["script"] for line in ["platform is empty", "whistle breaks", "One last train"])
 
     def intake(closed):
         version = get(owner, ORDERS + "/health")["intake"]["version"]
@@ -119,8 +207,12 @@ def reserve(owner, buyer, get, origin):
 
 
 def review(buyer, get):
-    ready = 'document.querySelector("video")?.readyState >= 1'
-    buyer.wait_for_function(ready)
+    def ready():
+        buyer.wait_for_function('document.querySelector("video")?.readyState >= 1')
+        if BOARD:
+            assert buyer.locator("video").evaluate("v => Math.abs(v.duration - 30) < 0.5")
+
+    ready()
     fits(buyer)
     button(buyer, "Request changes").click()
     video = buyer.locator("video")
@@ -149,7 +241,7 @@ def review(buyer, get):
     assert len(attempts) == 2 and attempts[0] == attempts[1] and attempts[0]["requestId"]
     jump = button(buyer, "Jump to 0:05 in preview v2")
     jump.wait_for(timeout=120000)
-    buyer.wait_for_function(ready)
+    ready()
     jump.click()
     assert video.evaluate("v => v.currentTime") == 5
     assert not button(buyer, "Request changes").count()
@@ -164,6 +256,9 @@ def review(buyer, get):
 def delivery(owner, buyer, origin, get):
     order, = get(buyer, ORDERS)["orders"]
     assert order["status"] == "DELIVERED" and order["revisionsUsed"] == 1
+    if BOARD:
+        verify_board(order)
+        assert order["approvedVersion"] == 2
     path = ORDERS + "/" + order["id"] + "/delivery/2/master"
     assert buyer.locator('a[download][href$="/delivery/2/master"]').get_attribute("href") == path
     first, second = [buyer.request.get(origin + path, max_redirects=0) for _ in range(2)]
@@ -265,7 +360,7 @@ def run():
             delivery(owner, buyer, origin, get)
             assert not errors
             browser.close()
-        print("verified")
+        print("verified director" if BOARD else "verified")
         return 0
     except Exception:
         return stage

@@ -136,7 +136,10 @@ async function mobileCheck(cwd, env, port, id) {
   const executable = process.env.STUDIO_REHEARSAL_CHROMIUM;
   requireCheck(!executable || isAbsolute(executable), 'STUDIO_REHEARSAL_CHROMIUM must be an absolute path.');
   const script = join(repo, 'scripts', 'studio-rehearsal-browser.py');
-  const child = spawn('python3', ['-I', script], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const board = process.env.STUDIO_REHEARSAL_BOARD === '1';
+  const child = spawn('python3', ['-I', script], {
+    cwd, env: { ...env, STUDIO_REHEARSAL_BOARD: board ? '1' : '0' }, stdio: ['pipe', 'pipe', 'ignore'],
+  });
   const results = {
     2: 'Install Python Playwright and provide a local Chromium executable.',
     3: 'Check the temporary browser workspace and mock providers.',
@@ -162,7 +165,8 @@ async function mobileCheck(cwd, env, port, id) {
   clearTimeout(timeout);
   signal.removeEventListener('abort', cancel);
   signal.throwIfAborted();
-  requireCheck(code === 0 && result.trim() === 'verified', results[code] ?? 'Browser rehearsal did not complete.');
+  requireCheck(code === 0 && result.trim() === (board ? 'verified director' : 'verified'), results[code] ?? 'Browser rehearsal did not complete.');
+  if (board) console.log('Verified Director approvals, identity reuse, portrait storyboard and draft recovery.');
   console.log('Verified mobile beta, blocked funding, one reservation, revision retry, delivery and cross-tab sign-out.');
 }
 

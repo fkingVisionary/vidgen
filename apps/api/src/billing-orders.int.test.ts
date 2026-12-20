@@ -28,7 +28,7 @@ vi.mock('./billing-delivery.ts', () => ({
 
 const db = useTestDatabase();
 const base = '/api/billing/orders';
-const env = parseEnv({
+const defaults = parseEnv({
   DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test',
   STUDIO_ID: 'pilot', STUDIO_KIND: 'customer', STUDIO_AUTH: 'accounts', STUDIO_BILLING: 'sandbox',
 });
@@ -38,6 +38,7 @@ const quote = (priceCents = 2_000) => ({ priceCents, revisionLimit: 1, deliveryD
 const accept = { quoteVersion: 1 };
 const cancel = { reason: 'No longer needed' };
 let app: FastifyInstance;
+let env: typeof defaults;
 type Identity = { id: string; cookie: string };
 let buyer: Identity, other: Identity, owner: Identity;
 async function identity(role: string) {
@@ -51,6 +52,7 @@ async function identity(role: string) {
   return { id: m.id, cookie: 'studio=' + token };
 }
 beforeEach(async () => {
+  env = { ...defaults };
   const c = { db, env } as AppContainer;
   app = Fastify();
   app.setErrorHandler((e, _req, reply) => {
@@ -126,6 +128,52 @@ describe('private prepaid order workflow', () => {
     expect((await post(buyer, '', sample)).statusCode).toBe(409);
     expect((await save(buyer, id + '/cancel', cancel)).status).toBe('CANCELLED');
     expect(await balance()).toMatchObject({ reservedCents: 0, availableCents: 2_000 });
+  });
+
+  it('keeps a storyboard on the rehearsal worker through re-quoting, stale acceptance and retries', async () => {
+    env.STUDIO_FULFILLMENT = 'rehearsal';
+    env.STUDIO_STANDARD_OFFER = {
+      style: sample.style, sampleCents: 1_500, episodeCents: 20_000, episodeMinutes: 10, revisionLimit: 1, deliveryDays: 3,
+    };
+    env.STUDIO_PRICING = 'adaptive';
+    env.STUDIO_REHEARSAL_CENTS_PER_MINUTE = 10;
+    env.STUDIO_CALL_CAP_CENTS = 5;
+    env.STUDIO_ORDER_CAP_CENTS = 20;
+    env.STUDIO_MONTHLY_CAP_CENTS = 20;
+    await db.studioBinding.update({ where: { slot: 1 }, data: { fulfillmentMode: 'rehearsal' } });
+    const scenes = ['Light', 'Lens', 'Print'].map(narration => ({
+      visual: 'Camera', narration, caption: '', host: false, shot: 'wide', motion: 'still',
+    }));
+    const creative = {
+      kit: { name: 'Analogue', look: 'paper', color: '#abcdef', voice: 'warm', audience: '', tone: '' },
+      script: 'Light\nLens\nPrint',
+      board: {
+        version: 1, mode: 'auto', approved: 0, title: 'Film', style: 'coast', research: '', host: null, accent: 'auto',
+        speed: 'natural', format: 'shorts', captions: 'boxed', transition: 'cut', score: 'quiet', mix: 0,
+        sfx: 'off', lettering: 'serif', outro: '', scenes,
+      },
+    };
+    await fund(2_000);
+    const { id } = await save(buyer, '', { kind: 'SAMPLE', standard: true, requestId: randomUUID(), brief: sample.brief, creative });
+    expect((await get(other, id)).statusCode).toBe(404);
+    env.STUDIO_FULFILLMENT = 'off';
+    expect((await post(owner, id + '/quote', quote(1_600))).statusCode).toBe(409);
+    expect((await post(buyer, id + '/accept', accept)).statusCode).toBe(409);
+    env.STUDIO_FULFILLMENT = 'rehearsal';
+    env.STUDIO_CALL_CAP_CENTS = 4;
+    expect((await post(owner, id + '/quote', quote(1_600))).statusCode).toBe(409);
+    env.STUDIO_CALL_CAP_CENTS = 5;
+    const updated = await save(owner, id + '/quote', quote(1_600));
+    expect(updated).toMatchObject({ quoteVersion: 2, creative });
+    expect((await post(buyer, id + '/accept', accept)).statusCode).toBe(409);
+    expect(await balance()).toMatchObject({ reservedCents: 0, availableCents: 2_000 });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reserved = await save(buyer, id + '/accept', { quoteVersion: 2 });
+      expect(reserved.production).toMatchObject({ mode: 'rehearsal', state: 'QUEUED' });
+    }
+    expect(await db.orderProduction.count({ where: { orderId: id } })).toBe(1);
+    expect((await post(owner, id + '/start')).statusCode).toBe(409);
+    expect(await balance()).toMatchObject({ reservedCents: 1_600, availableCents: 400 });
   });
 
   it('limits new briefs without counting old expired quotes as active work', async () => {

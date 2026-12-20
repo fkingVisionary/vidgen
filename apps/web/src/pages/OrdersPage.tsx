@@ -15,6 +15,8 @@ import { CreatorProjects } from '../studio-creator-projects.tsx';
 import { LatestFeedback, SceneChanges } from '../studio-creator-changes.tsx';
 import { MembershipInvitation, QuoteTopUp } from '../studio-membership.tsx';
 import { useOnboarding } from '../studio-onboarding.tsx';
+import { canDirect, draftKey } from '../studio-director-data.ts';
+import { DirectorWorkspace, StudioEntry, SubmittedBoard } from '../studio-director.tsx';
 import { StudioWizard } from '../studio-wizard.tsx';
 import { StudioHealth } from '../studio-health.tsx';
 import { StudioSimulation } from '../studio-simulation.tsx';
@@ -348,6 +350,7 @@ function ProjectBrief({ order, owner }: { order: BillingOrder; owner: boolean })
       <p className="pb-3 text-sm whitespace-pre-wrap text-stone-600">{order.style}</p>
     </details>
     {creative && <>
+      {creative.board && <SubmittedBoard board={creative.board} kit={creative.kit} remix={owner ? undefined : order.id}/>}
       {creative.script && <details className="border-t border-black/10">
         <summary className={summary}>Script</summary>
         <p className="max-h-72 overflow-auto text-sm whitespace-pre-wrap">{creative.script}</p>
@@ -423,7 +426,9 @@ function OrderList({ orders, owner, current, pick, now }: { orders: BillingOrder
 function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersView; orders: BillingOrder[]; now: number; lastSync: number }) {
   const [params] = useSearchParams();
   const navigate = useNavigate();
+  const session = useStudioSession();
   const newKind = params.get('new');
+  const boards = newKind === 'SAMPLE' && canDirect(session, data.automation);
   const firstSample = newKind === 'SAMPLE' && !orders.length;
   const onboarding = useOnboarding(firstSample);
   const projectId = params.get('project');
@@ -443,9 +448,19 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
     </section>
   );
   if (firstSample && onboarding.isLoading) return <p role="status">Restoring your channel brief…</p>;
+  if (boards && params.get('studio') === '1' && session.user) {
+    const key = draftKey(session.workspace.id, session.user.id, reuse?.id);
+    return <DirectorWorkspace key={key} storageKey={key}
+      initialTopic={reuse?.brief ?? onboarding.data?.config?.topic} source={reuse?.creative?.board}
+      initialKit={reuse?.creative?.kit ?? onboarding.data?.kit ?? undefined}
+      offer={data.standardOffer} intakeClosed={data.intakeClosed}
+      submit={payload => write.mutateAsync({ path: ordersUrl, data: payload }).then(() => true, () => false)}
+      pending={write.isPending} error={write.error}/>;
+  }
   if (newKind === 'SAMPLE' || newKind === 'EPISODE') {
     return (
       <div className="mx-auto max-w-[1040px]">
+        {boards && <StudioEntry source={reuse?.id}/>}
         <StudioWizard key={`${newKind}-${reuse?.id ?? ''}`} initialKind={newKind} standardOffer={data.standardOffer}
           sourceOrderId={reuse?.id} intakeClosed={data.intakeClosed}
           initialTopic={expandSample ? reuse.brief : firstSample ? onboarding.data?.config?.topic : undefined}

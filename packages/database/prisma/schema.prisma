@@ -3672,6 +3672,7 @@ model StudioMember {
   memoryVersion Int @default(0) @map("memory_version")
   updatesSeenAt DateTime? @map("updates_seen_at") @db.Timestamptz(3)
   brandKit     Json?    @map("brand_kit")
+  identityLibrary Json? @map("identity_library")
   id           String   @id @default(uuid(7)) @db.Uuid
   email        String   @unique
   name         String

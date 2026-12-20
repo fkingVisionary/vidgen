@@ -38,6 +38,19 @@ In Projects choose **New project** and start a 30-second sample. In Story select
 
 In Voice open **Plan your 30 seconds**. Fill out Opening, Turn and Ending. Each change should immediately update the timed script below. Switch steps or reload and resume the draft. Verify the selections and timings on Review, then change one choice and check that its earlier value is gone. The choices travel as normal creative notes, with no extra charges or changes to pricing controls. The rehearsal uses synthetic footage, so check the brief itself for your instructions.
 
+## Direct a storyboard sample
+
+Open **Projects → Open storyboard studio** as the buyer. This route requires a customer workspace with accounts, sandbox billing and rehearsal fulfilment. Existing briefs and episodes keep their usual flow.
+
+1. In **Autopilot**, enter three fictional sentences in **Video brief**. Try “The ferry leaves before dawn. Fog hides the island. A lighthouse brings the captain home.” The local template uses up to three sentences and fills missing beats with prompts. Review the narration and edit it to fit. Source notes remain in the submitted order, separate from spoken lines. There is no web research or fact checking.
+2. Pick YouTube for landscape, or Shorts, TikTok or Instagram Reels for portrait. In **Storyboard**, change one shot and the caption. In **Artwork**, try another illustration, change the accent and add a named host. Switch off that host for the middle shot. Check the player at 0, 10 and 20 seconds.
+3. Use **Save as before**, change the host or title, then **Compare**. Seek across the transition and switch views. In **Voice**, try an accent, pace, music level and effect. Auditions use locally installed English speech and synthesised sounds. If the requested voice is unavailable, check the fallback notice. In **Editing**, test the opening and closing lines, type, captions and transitions.
+4. In **Channel identities**, save a named identity and reapply it to another draft. Check the thumbnail, confirm an update and delete a spare entry. The account can hold eight identities. They omit scenes, titles, scripts, research and approvals. Reloading the same tab restores the separate draft for up to 12 hours if session storage is enabled. Signing out clears these drafts.
+5. In **Director**, approve all seven stages in sequence. Change the script and check that script and later approvals reopen. Changing review mode or applying a different identity restarts the review. Approvals record creative choices only. They never reserve credit, authorise generation or replace media QA.
+6. From **Final QA**, get the quote. On the order page, open **Submitted storyboard** and verify the chosen scene. **Remix this board** starts an independent draft. Confirm that the wallet changes only after the separate reservation step. An owner re-quote must retain rehearsal fulfilment. Follow the preview, revision and private delivery steps above.
+
+The browser player illustrates the direction with preset art. The local worker produces a 30-second watermarked MP4 using simpler vector scenery, timed text, selected camera moves, transitions and synthetic test tones. Timestamped revisions get a marker. Private note text stays out of the clip. The worker does not synthesise the selected voice or apply free-form edit instructions.
+
 ## Run the hands-off check
 
 ```sh
@@ -85,6 +98,12 @@ After building, run the browser rehearsal separately from the API checks. It nee
 ```sh
 python3 -I -c 'from playwright.sync_api import sync_playwright'
 pnpm studio:rehearsal --check --beta --browser
+```
+
+Run the Director variant to test portrait framing, saved identity reuse, comparison, reopened approvals, draft recovery and the submitted storyboard through both cuts and delivery.
+
+```sh
+STUDIO_REHEARSAL_BOARD=1 pnpm studio:rehearsal --check --beta --browser
 ```
 
 The launcher creates a fresh loopback studio with the usual mock providers and spending caps. The browser uses separate temporary owner and customer profiles at 360 and 320 CSS pixels. It receives a disposable login through a private pipe. It accepts no target URL and reports only the failed stage on error.

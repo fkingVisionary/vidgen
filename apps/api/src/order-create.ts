@@ -30,6 +30,11 @@ export const member = { member: { select: { email: true } } } as const;
 export type Stored = OrderRow & { member: { email: string } };
 export type User = { id: string; role: 'CLIENT' | 'OWNER' };
 
+export function isBoardSandbox(env: Env) {
+  return env.STUDIO_AUTH === 'accounts' && env.STUDIO_KIND === 'customer' &&
+    env.STUDIO_FULFILLMENT === 'rehearsal' && env.STUDIO_BILLING === 'sandbox';
+}
+
 export async function checkProfile(tx: Tx, memberId: string) {
   const profile = await tx.billingProfile.findUnique({ where: { memberId } });
   if (profile?.deletionRequestedAt || profile?.closingAt || profile?.closedAt) throw new ConflictError('Your account is closing. No new work or charges can be authorised.');
@@ -118,6 +123,10 @@ export async function catalogueOffer(tx: Tx, env: Env) {
  * No reservation, provider request or production job is created here. */
 export async function createBrief(tx: Tx, c: AppContainer, user: User, body: unknown) {
   const { requestId, ...input } = NewOrder.parse(body);
+  if (input.creative?.board && (!requestId || !('standard' in input) || input.kind !== 'SAMPLE' ||
+    user.role !== 'CLIENT' || !isBoardSandbox(c.env))) {
+    throw new ConflictError('Storyboards require a standard 30-second customer sample in the rehearsal sandbox.');
+  }
   // Hash the validated, normalised schema fields, independent of JSON key order.
   const requestDigest = requestId ? createHash('sha256').update(JSON.stringify(input)).digest('hex') : null;
   await lockMember(tx, user.id);

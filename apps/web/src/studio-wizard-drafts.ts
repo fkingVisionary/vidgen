@@ -19,19 +19,21 @@ export function briefKey(workspace: string, member: string | undefined, kind: Bi
   return workspace && member ? prefix + JSON.stringify([workspace, member, kind, source ?? null]) : '';
 }
 
-function keys() {
+export const boardPrefix = 'studio:board:v1:';
+
+function keys(start = prefix) {
   const result: string[] = [];
   try {
     for (let i = 0; i < sessionStorage.length; i++) {
       const key = sessionStorage.key(i);
-      if (key?.startsWith(prefix)) result.push(key);
+      if (key?.startsWith(start)) result.push(key);
     }
   } catch { /* Storage may be disabled. Editing and retries still work in memory. */ }
   return result;
 }
 
 export function clearBriefDrafts() {
-  for (const key of keys()) forgetBrief(key);
+  for (const key of [...keys(), ...keys(boardPrefix)]) forgetBrief(key);
 }
 
 function text(value: unknown, max: number) {

@@ -1,0 +1,127 @@
+/* The widescreen player sets the title on the left. Keep the presenter inside the portrait crop everywhere else. */
+.sbp-frame[data-vertical=false] .board-art-host { transform: translate(342px, 270px) }
+.sbp-frame[data-vertical=true] .board-art-coast { transform: translateX(-62px) }
+
+.board-looks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(6.35rem, 23%)), 1fr));
+  gap: .5rem;
+}
+.board-looks button {
+  position: relative;
+  display: grid;
+  padding: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--studio-field);
+  border: 1px solid var(--studio-line);
+  border-radius: .75rem;
+  color: var(--studio-paper);
+  font-size: .85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.board-looks .board-print {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+}
+.board-looks .board-print + span { padding: .5rem .15rem }
+.board-looks button:hover { border-color: var(--studio-muted) }
+.board-looks button[aria-pressed=true] {
+  border-color: var(--studio-accent);
+  box-shadow: 0 0 0 1px var(--studio-accent);
+  color: var(--studio-accent);
+  background: var(--studio-raised);
+}
+.board-looks button[aria-pressed=true]::after {
+  content: '✓';
+  position: absolute;
+  top: .38rem;
+  right: .38rem;
+  background: var(--studio-accent);
+  color: var(--studio-ink);
+  border-radius: 50%;
+  width: 1.35rem;
+  line-height: 1.35rem;
+  font-weight: 800;
+  box-shadow: 0 1px 5px #12171955;
+}
+.board-host-intro, .board-host .board-portrait {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .85rem;
+}
+.board-host-intro { color: var(--studio-muted); font-size: .9rem }
+.board-host-intro button, .board-host .board-remove {
+  cursor: pointer;
+  min-height: 44px;
+  border: 1px solid var(--studio-line);
+  padding: .55rem 1rem;
+  background: var(--studio-raised);
+  color: var(--studio-accent);
+  border-radius: .7rem;
+  font-weight: 600;
+}
+.board-host-intro button:hover, .board-host .board-remove:hover { border-color: currentColor }
+.board-host .board-remove { color: var(--studio-alert); justify-self: start }
+.board-host {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr));
+  align-items: end;
+  gap: 1rem;
+}
+.board-host .board-portrait, .board-host .board-remove { grid-column: 1/-1 }
+.board-host .board-portrait svg { max-width: 100%; border-radius: 50% }
+.board-host .board-portrait label { flex: 1 1 10rem }
+.board-host label, .board-host .board-swatches {
+  display: grid;
+  gap: .4rem;
+  color: var(--studio-paper);
+  font-size: .88rem;
+  min-width: 0;
+}
+.board-host .board-portrait input, .board-host select, .board-host .board-tint input {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  font-size: 1rem;
+  background: var(--studio-field);
+  color: var(--studio-paper);
+  padding: .5rem .7rem;
+  border: 1px solid var(--studio-line);
+  border-radius: .65rem;
+}
+.board-host .board-tint input { padding: .25rem; cursor: pointer }
+.board-host .board-swatches > div { display: flex; flex-wrap: wrap; gap: .2rem }
+.board-host .board-swatches button {
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.board-host .board-swatches i {
+  display: block;
+  width: 2rem;
+  height: 2rem;
+  border-radius: inherit;
+  border: 1px solid #fff3;
+}
+.board-host .board-swatches button:hover i { outline: 1px solid var(--studio-muted) }
+.board-host .board-swatches button[aria-pressed=true] i { outline: 2px solid var(--studio-accent); outline-offset: 3px }
+.board-host .board-glasses {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+.board-host .board-glasses input { width: 1.25rem; height: 1.25rem; accent-color: var(--studio-accent) }

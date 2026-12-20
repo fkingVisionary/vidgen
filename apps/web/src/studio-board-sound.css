@@ -1,0 +1,37 @@
+.board-sound {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  container-type: inline-size;
+  color: var(--studio-paper);
+}
+.board-sound :is(label, legend) { display: block; min-width: 0; font-size: .9375rem; font-weight: 600; }
+.board-sound fieldset { min-width: 0; }
+.board-sound .sound-voices { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: .5rem; margin-top: .45rem; }
+.board-sound .sound-voices button {
+  display: flex; flex-direction: column; align-items: start; text-align: left; gap: .2rem;
+  min-height: 48px; padding: .8rem; background: var(--studio-field); border: 1px solid var(--studio-line); border-radius: .75rem;
+}
+.board-sound .sound-voices button:hover { border-color: var(--studio-muted); }
+.board-sound .sound-voices button[aria-pressed=true] { background: #332b21; border-color: var(--studio-accent); color: var(--studio-accent); }
+.board-sound span, .board-sound p { color: var(--studio-muted); font-size: .875rem; line-height: 1.45; font-weight: 400; }
+.board-sound .sound-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .85rem; }
+.board-sound .sound-pair select { display: block; width: 100%; min-height: 46px; margin-top: .4rem; padding: .5rem .7rem; border: 1px solid #4d605e; font-weight: 400; }
+.board-sound .sound-mix { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.board-sound .sound-mix span { color: var(--studio-mint); font-variant-numeric: tabular-nums; }
+.board-sound input[type=range] { grid-column: 1 / -1; width: 100%; min-height: 44px; accent-color: var(--studio-accent); cursor: pointer; }
+.board-sound input[type=range]:disabled { cursor: default; opacity: .6; }
+.board-sound .sound-monitor { display: flex; gap: .65rem 1rem; flex-wrap: wrap; align-items: center; }
+.board-sound .sound-monitor button {
+  display: inline-flex; justify-content: center; align-items: center; gap: .55rem; min-height: 44px; padding: .5rem 1rem;
+  border-radius: 99px; color: var(--studio-ink); background: var(--studio-accent); font-size: .9375rem; font-weight: 600;
+}
+.board-sound .sound-monitor button:enabled:hover { background: #ffdaab; }
+.board-sound .sound-monitor button:disabled { opacity: .6; }
+@container (max-width: 28rem) {
+  .board-sound .sound-voices { grid-template-columns: minmax(0,1fr); }
+  .board-sound .sound-voices button { flex-direction: row; align-items: center; flex-wrap: wrap; gap: .15rem .7rem; padding: .55rem .75rem; }
+}
+@container (max-width: 23rem) {
+  .board-sound .sound-pair { grid-template-columns: minmax(0,1fr); }
+}

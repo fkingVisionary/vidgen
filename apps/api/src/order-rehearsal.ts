@@ -9,6 +9,7 @@ import type { BillingOrder, MediaAsset } from '@docengine/database';
 import { buildAssetKey, fileStorage } from '@docengine/providers';
 import sharp from 'sharp';
 import type { AppContainer } from './container.ts';
+import { boardPicture } from './order-board-rehearsal.ts';
 import { Creative, Edits } from './order-creative.ts';
 
 const run = promisify(execFile);
@@ -78,27 +79,34 @@ async function panels(dir: string, order: BillingOrder, version: number, signal:
   await sharp(Buffer.from('<svg width="68" height="68" xmlns="http://www.w3.org/2000/svg"><circle cx="34" cy="34" r="32" fill="#FCFAEF"/><circle cx="34" cy="34" r="21" fill="#E46B49"/></svg>')).png().toFile(join(dir, 'marker.png'));
 }
 
-/** Encode 16 seconds once. Independently loop the video and audio streams
+/** Board samples play once. Legacy pictures and test audio loop independently
  * during muxing so AAC priming can never shift a later picture interval. */
-async function encode(dir: string, seconds: number, signal: AbortSignal) {
+async function encode(dir: string, seconds: number, signal: AbortSignal, board?: Parameters<typeof boardPicture>[1]) {
   const ffmpeg = async (...args: string[]) => {
     signal.throwIfAborted();
     await run(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-filter_complex_threads', '1', '-filter_threads', '1', ...args],
       { cwd: dir, signal, timeout: 90_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
   };
-  await ffmpeg('-threads', '1', '-framerate', '1/4', '-i', 'panel-%d.png', '-threads', '1', '-i', 'marker.png',
+  const picture = board ? await boardPicture(dir, board, signal) : [
+    '-threads', '1', '-framerate', '1/4', '-i', 'panel-%d.png', '-threads', '1', '-i', 'marker.png',
     '-filter_complex', '[0:v]fps=24,format=yuv420p[base];[base][1:v]overlay=x=941+194*cos(PI*t/4):y=316+194*sin(PI*t/4)',
-    '-t', '16', '-an', '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-crf', '24', '-g', '96', '-bf', '0',
+    '-t', '16',
+  ];
+  await ffmpeg(...picture, '-an', '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-crf', '24', '-g', '96', '-bf', '0',
     '-pix_fmt', 'yuv420p', '-fs', '2097152', 'picture.mp4');
   // Quiet, gently modulated A3 / E4 / A4 chord. 375 AAC frames at 24 kHz = 16 seconds.
   await ffmpeg('-f', 'lavfi', '-i', 'aevalsrc=(0.032*sin(440*PI*t)+0.018*sin(660*PI*t)+0.009*sin(880*PI*t))*(0.8+0.2*cos(PI*t/2)):s=24000:d=16',
     '-af', 'afade=t=in:d=0.08,afade=t=out:st=15.84:d=0.1', '-c:a', 'aac', '-b:a', '32k', '-threads', '1', '-frames:a', '375', '-f', 'adts', 'sound.aac');
-  await ffmpeg('-stream_loop', '-1', '-i', 'picture.mp4', '-stream_loop', '-1', '-i', 'sound.aac',
+  await ffmpeg(...(board ? [] : ['-stream_loop', '-1']), '-i', 'picture.mp4', '-stream_loop', '-1', '-i', 'sound.aac',
     '-map', '0:v:0', '-map', '1:a:0', '-t', String(seconds), '-c', 'copy', '-bsf:a', 'aac_adtstoasc',
     '-fs', String(MAX_BYTES), '-movflags', '+faststart', 'test.mp4');
-  const { stdout } = await run(process.env.FFPROBE_PATH ?? 'ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration', '-of', 'json', 'test.mp4'],
+  const { stdout } = await run(process.env.FFPROBE_PATH ?? 'ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration,width,height,nb_frames', '-of', 'json', 'test.mp4'],
     { cwd: dir, signal, timeout: 15_000, maxBuffer: 8192 });
-  const { streams } = JSON.parse(stdout) as { streams: { codec_type: string; duration: string }[] };
+  const { streams } = JSON.parse(stdout) as { streams: { codec_type: string; duration: string; width?: number; height?: number; nb_frames?: string }[] };
+  const video = streams.find(stream => stream.codec_type === 'video');
+  if (board && (video?.width !== board.width || video.height !== board.height || Number(video.nb_frames) !== 720)) {
+    throw new Error('Rehearsal frame check failed.');
+  }
   for (const type of ['video', 'audio']) {
     const length = Number(streams.find(stream => stream.codec_type === type)?.duration);
     if (!Number.isFinite(length) || Math.abs(length - seconds) > 0.06) throw new Error('Rehearsal duration check failed.');
@@ -119,6 +127,10 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
   const seconds = order.targetSeconds;
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 7200 || !Number.isSafeInteger(version) || version < 1 ||
       !(order.kind === 'EPISODE' || (order.kind === 'SAMPLE' && seconds === 30)) || !runId) throw new Error('Invalid rehearsal request.');
+  const creative = order.creative ? Creative.parse(order.creative) : undefined;
+  if (creative?.board && order.kind !== 'SAMPLE') throw new Error('Invalid rehearsal request.');
+  const portrait = creative?.board && creative.board.format !== 'youtube';
+  const dimensions = portrait ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
   const storage = fileStorage(c.providers.storage);
   const fingerprint = sha256(JSON.stringify([order.id, order.kind, order.brief, order.style, order.revisionNotes, seconds, version, runId,
     ...(order.creative || order.sceneEdits ? [order.creative, order.sceneEdits] : [])]));
@@ -130,8 +142,12 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
   const dir = await mkdtemp(join(tmpdir(), 'order-rehearsal-'));
   try {
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
-    await panels(dir, order, version, bounded);
-    const file = await encode(dir, seconds, bounded);
+    const board = creative?.board ? {
+      ...dimensions, board: creative.board, kit: creative.kit, version,
+      edits: order.sceneEdits ? Edits.parse(order.sceneEdits) : [],
+    } : undefined;
+    if (!board) await panels(dir, order, version, bounded);
+    const file = await encode(dir, seconds, bounded, board);
     const { size } = await stat(file);
     if (size <= 0 || size >= MAX_BYTES) throw new Error('Rehearsal exceeds the 256 MiB storage limit.');
     const hash = createHash('sha256');
@@ -166,7 +182,7 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
     if (existing) return result(existing);
     const asset = await c.db.mediaAsset.upsert({ where: { id: assetId }, update: {}, create: {
       id: assetId, projectId: project.id, kind: 'VIDEO_CLIP', mimeType: 'video/mp4', provider: PROVIDER, isMock: true,
-      storageKey: key, sizeBytes: BigInt(size), checksumSha256: checksum, durationMs: seconds * 1000, width: 1280, height: 720, metadata,
+      storageKey: key, sizeBytes: BigInt(size), checksumSha256: checksum, durationMs: seconds * 1000, ...dimensions, metadata,
     } });
     if (asset.checksumSha256 !== checksum || asset.storageKey !== key) throw new Error('Rehearsal identity mismatch.');
     return result(asset);

@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import { admissionQueue } from './order-admission.ts';
-import { catalogueOffer, change, checkProfile, createBrief, member, now, sampleCredit, type Stored, type User } from './order-create.ts';
+import { catalogueOffer, change, checkProfile, createBrief, isBoardSandbox, member, now, sampleCredit, type Stored, type User } from './order-create.ts';
 import { registerSeries, requireSeriesBudget } from './order-series.ts';
 import { registerProtection, requireUnblocked } from './order-protection.ts';
 import { requireIntake, studioHealth } from './order-health.ts';
 import { registerCommand } from './studio-guard.ts';
 import { registerSafety } from './order-safety.ts';
+import { registerIdentities } from './studio-identities.ts';
 import { registerMemory } from './order-memory.ts';
 import { registerUpdates } from './order-updates.ts';
 import { requireSchedule, scheduleView } from './order-schedule.ts';
@@ -103,6 +104,17 @@ function requireStatus(o: Stored, ...statuses: BillingOrderStatus[]) {
   if (!statuses.some(s => s === o.status)) throw new ConflictError('The order has moved on. Refresh to review its current status.');
 }
 
+// A new owner quote normally switches to manual fulfilment. A storyboard must
+// retain the sandbox worker, its spending limits and automatic quality checks.
+function boardMode(c: AppContainer, o: Stored) {
+  if (!o.creative || typeof o.creative !== 'object' || !('board' in o.creative)) return null;
+  if (!isBoardSandbox(c.env) || o.fulfillmentMode !== 'rehearsal' || o.kind !== 'SAMPLE' ||
+    o.targetSeconds !== 30 || !o.requestId || !Creative.safeParse(o.creative).data?.board) {
+    throw new ConflictError('This storyboard needs a new 30-second sample in the rehearsal sandbox.');
+  }
+  return 'rehearsal' as const;
+}
+
 function requireVersion(o: Stored, version: number) {
   requireStatus(o, 'IN_REVIEW');
   if (o.previewVersion !== version) throw new ConflictError('This preview has changed. Review the newest version.');
@@ -117,6 +129,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   registerSeries(app, c, actor);
   registerProtection(app, c, actor);
   await registerMemory(app, c, actor);
+  registerIdentities(app, c, actor);
   await registerUpdates(app, c, actor);
   app.get(root + '/schedule', async req => {
     actor(req, 'OWNER');
@@ -264,13 +277,14 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     const input = Quote.parse(req.body);
     return update(Id.parse(req.params).id, user, async (tx, o) => {
       requireStatus(o, 'REQUESTED', 'QUOTED');
+      const fulfillmentMode = boardMode(c, o);
       const expiresAt = new Date(input.expiresAt);
       if (!(expiresAt > await now(tx))) throw new ConflictError('Set the quote expiry in the future.');
       const credit = await sampleCredit(tx, o, input.priceCents);
       const estimate = await forecast(tx, c.env, o, 0, credit.creditCents);
-      assertAffordable(c.env, { ...o, ...credit, priceCents: input.priceCents, fulfillmentMode: null }, estimate);
+      assertAffordable(c.env, { ...o, ...credit, priceCents: input.priceCents, fulfillmentMode }, estimate);
       const quoteVersion = o.quoteVersion + 1;
-      return change(tx, o, user, 'QUOTED', { ...input, ...credit, expiresAt, quoteVersion, status: 'QUOTED', fulfillmentMode: null, forecast: estimate }, { ...input, ...credit, quoteVersion });
+      return change(tx, o, user, 'QUOTED', { ...input, ...credit, expiresAt, quoteVersion, status: 'QUOTED', fulfillmentMode, forecast: estimate }, { ...input, ...credit, quoteVersion });
     });
   });
   app.post(root + '/:id/accept', async req => {
@@ -281,6 +295,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       if (o.quoteVersion !== quoteVersion) throw new ConflictError('The quote changed. Review the new total before accepting.');
       if (o.acceptedAt && o.status !== 'CANCELLED') return o;
       requireStatus(o, 'QUOTED');
+      boardMode(c, o);
       await checkProfile(tx, o.memberId);
       await requireUnblocked(tx, o.memberId);
       if (!rights && (c.env.STUDIO_STOREFRONT !== 'closed' || c.env.STUDIO_REQUIRE_RIGHTS || c.env.STUDIO_FULFILLMENT === 'native')) {

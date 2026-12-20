@@ -1,0 +1,106 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import type { BoardScene, StudioBoard } from '@docengine/core';
+import { BoardCompare, boardChanges } from './studio-board-compare.tsx';
+import { defaultKit } from './studio-wizard-data.ts';
+
+function snapshot() {
+  const scene = (): BoardScene => ({
+    visual: 'Harbour lights', narration: 'As the tide turns', caption: '', host: true, shot: 'auto', motion: 'still',
+  });
+  const board: StudioBoard = {
+    version: 1, mode: 'director', approved: 0, research: 'Internal notes', title: 'Crossing', lettering: 'auto', outro: '',
+    style: 'coast', host: {
+      name: 'Rae', face: 'rose', hair: 'crop', hairColor: 'ink', outfit: 'shirt', glasses: false, color: '#ffDD00',
+    }, accent: 'auto', speed: 'natural', format: 'youtube', captions: 'plain', transition: 'cut',
+    score: 'quiet', mix: 20, sfx: 'off', scenes: [scene(), scene(), scene()],
+  };
+  return { board, kit: { ...defaultKit, color: '#ffeedd' } };
+}
+
+function render(before: ReturnType<typeof snapshot>, after: ReturnType<typeof snapshot>) {
+  return renderToStaticMarkup(createElement(BoardCompare, { before, after }));
+}
+
+describe('storyboard comparison', () => {
+  it('ignores progress and colour casing without rendering unedited drafts', () => {
+    const before = snapshot(), after = snapshot();
+    after.board.mode = 'auto';
+    after.board.approved = 3;
+    after.kit.color = '#FFEEDD';
+    after.board.host!.color = '#ffdd00';
+    expect(boardChanges({ before, after }).total).toBe(0);
+    const html = render(before, after);
+    expect(html).toContain('No creative changes');
+    expect(html).not.toContain('Crossing');
+    expect(html).not.toContain('Internal notes');
+  });
+
+  it('counts project-wide edits once and assigns scene edits only to their own scene', () => {
+    const before = snapshot(), after = snapshot();
+    after.board.scenes[0].host = false;
+    after.board.scenes[1].motion = 'push';
+    after.board.scenes[1].shot = 'detail';
+    after.board.host!.glasses = true;
+    after.board.format = 'shorts';
+    after.board.lettering = 'serif';
+    after.board.score = 'piano';
+    after.board.mix = 0;
+    after.board.accent = 'en-AU';
+    after.kit.color = '#123456';
+    const { shared, scenes, total } = boardChanges({ before, after });
+    expect(total).toBe(10);
+    expect(scenes.map(edits => edits.map(e => e.field))).toEqual([['Show host'], ['Framing', 'Camera movement'], []]);
+    expect(shared).toEqual(expect.arrayContaining([
+      { field: 'Glasses', before: 'Off', after: 'On' },
+      { field: 'Format', before: 'YouTube', after: 'YouTube Shorts' },
+      { field: 'Brand colour', before: '#FFEEDD', after: '#123456' },
+      expect.objectContaining({ field: 'Lettering', after: 'Classic serif' }),
+      expect.objectContaining({ field: 'Accent', after: 'Australian' }),
+      expect.objectContaining({ field: 'Soundtrack', after: 'Soft piano' }),
+      { field: 'Music level', before: '20%', after: '0%' },
+    ]));
+  });
+
+  it('shows host addition and removal as a single reversible selection', () => {
+    const before = snapshot(), after = snapshot();
+    after.board.host = null;
+    expect(boardChanges({ before, after }).shared).toEqual([{ field: 'Recurring host', before: 'Rae', after: 'No host' }]);
+    expect(boardChanges({ before: after, after: before }).shared).toEqual([{ field: 'Recurring host', before: 'No host', after: 'Rae' }]);
+  });
+
+  it('opens both frames at the first edited scene and treats all draft text as plain text', () => {
+    const before = snapshot(), after = snapshot();
+    after.board.scenes[1].narration = '<script>new line</script>';
+    after.board.scenes[2].visual = 'Later scene';
+    after.board.research = 'New research';
+    const html = render(before, after);
+    expect(html).toContain('3 changes');
+    expect(html).toContain('aria-pressed="true">Scene 2');
+    expect(html).toContain('aria-valuetext="14 seconds"');
+    expect(html.match(/class="sbp-frame"/g)).toHaveLength(2);
+    expect(html.match(/type="button"/g)).toHaveLength(6);
+    expect(html).toContain('New research');
+    expect(html).toContain('&lt;script&gt;new line&lt;/script&gt;');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('Later scene');
+  });
+
+  it('opens a changed transition inside its blend window', () => {
+    const before = snapshot(), after = snapshot();
+    after.board.transition = 'dissolve';
+    const html = render(before, after);
+    expect(html).toContain('aria-valuetext="9.6 seconds"');
+    expect(html.match(/class="sbp-blend"/g)).toHaveLength(1);
+  });
+
+  it('shows an outro-only change at the closing frame, including clearing the text', () => {
+    const before = snapshot(), after = snapshot();
+    before.board.outro = 'Join us next time';
+    const html = render(before, after);
+    expect(html).toContain('aria-valuetext="28 seconds"');
+    expect(html).toContain('Join us next time');
+    expect(html).toContain('Not set');
+  });
+});
