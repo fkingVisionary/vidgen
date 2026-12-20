@@ -13,6 +13,7 @@ import { aloftAt } from './flight.ts';
 import { placeOfSet } from './place.ts';
 import { AT_THE_CUT_MS, LEAVE_AFTER_MS, personOf, type HeadPlace } from './places.ts';
 import { standingPose } from './walking.ts';
+import { reframedAtCut } from './pose-pace.ts';
 import { SAME_SPOT, SEEN_SCALE, TAKE_SEEN_MS, brought, inSet, stillThere, takersOf, thingItself } from './prop-cuts.ts';
 import { FRAME_ASPECT, flies, isInsertCard } from './rules.ts';
 import { thoughtFaultAt } from './thoughts.ts';
@@ -910,7 +911,10 @@ export function continuityFlags(scenes: readonly ContinuityScene[], headAt: Head
       const { moved, grown, posed, turned } = changedAtCut(p, q, cut, seated);
       if (moved !== null) flag({ kind: 'MOVE', who: p.who, size: Math.abs(moved), detail: `MOVE ${a.id}→${b.id}${via} ${p.who}: head ${moved > 0 ? '+' : '−'}${pct(Math.abs(moved))} of the frame in the new shot (${p.pose} → ${q.pose})` });
       if (grown !== null) flag({ kind: 'SIZE', who: p.who, size: Math.abs(grown), detail: `SIZE ${a.id}→${b.id}${via} ${p.who}: drawn ${pct(Math.abs(grown))} ${grown > 0 ? 'taller' : 'shorter'} (${p.actor.height} → ${q.actor.height} of the frame)` });
-      if (posed) flag({ kind: 'POSE', who: p.who, detail: `POSE ${a.id}→${b.id}${via} ${p.who}: ${p.pose} → ${q.pose} at the cut` });
+      // A change of pose at a straight cut that reframes them is one change with the new framing, as any cut on action
+      // (HOLD-1, KI-883: the scene builder puts it there rather than a moment after the cut).
+      const onAction = !cutaways && (b.transitionIn ?? 'cut') === 'cut' && reframedAtCut(camA, camB, { x: p.x, y: p.y });
+      if (posed && !onAction) flag({ kind: 'POSE', who: p.who, detail: `POSE ${a.id}→${b.id}${via} ${p.who}: ${p.pose} → ${q.pose} at the cut` });
       if (turned) flag({ kind: 'TURN', who: p.who, detail: `TURN ${a.id}→${b.id}${via} ${p.who}: faces the other way (${p.pose} → ${q.pose})` });
     }
     before.forEach((p, i) => {

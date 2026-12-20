@@ -4232,6 +4232,24 @@ scene builder now keeps a place's picture and people as they were:
   takes it when the shot has them come on, where that is later still,
   leaves half a snap before their next pose and is seen for `SEEN_MS`
   before they walk off (KI-818, SW-080).
+- Poses at a viewer's pace (KI-883, HOLD-1, SW-136, `stage/pose-pace.ts`):
+  a pass of the scene builder once every camera is final. Where a straight
+  cut within one place reframes someone (`reframedAtCut`: the new camera
+  shows their head `POSE_PACE.move`, 4% of the frame, or more from where
+  the last one did, or shows them `POSE_PACE.size`, 12%, larger or
+  smaller) and the pose they were last seen in (KI-762) gives way to the
+  shot's own within `POSE_PACE.seenMs` (0.8 s), they take the shot's pose
+  at the cut (`posesAtCuts`): one change with the new framing, as any cut
+  on action. Where the framing carries on, the pose carries on as before.
+  A pose shown for under `seenMs` between two others, none a walk and
+  neither it nor the next repeated in the shot (a hammer swung again keeps
+  its beat), is held `seenMs`, the next change put back where the pose
+  after it still shows as long and a walk does not start sooner; else it
+  is left out (`posesHeld`, on stage scenes and the narrator's
+  step-asides). Each change is kept only where `asGood` keeps the shot and
+  `sameHands` finds the same takes and set-downs done in the same
+  drawings. The continuity check names no POSE at a straight cut that
+  reframes the person.
 - The size (KI-763, `keepSizes` and `sizingAfter`): a place remembers how
   tall each person is drawn there; whoever was there is drawn as tall as
   they were, and a newcomer is scaled as they were (the median of their

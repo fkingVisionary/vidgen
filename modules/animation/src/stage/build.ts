@@ -10,7 +10,8 @@ import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
 import { floorNamed, onFloor, restsInPicture, surfacesAt } from './floors.ts';
 import { FRAMING_CUT, continuousFraming, framingAfter, openingsFolded, plainChange, type LastFraming } from './framing.ts';
-import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, withSets, type SpriteAspect } from './motion.ts';
+import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, poseShift, withSets, type SpriteAspect } from './motion.ts';
+import { posesAtCuts, posesHeld, sameHands } from './pose-pace.ts';
 import { markHeld, thingName } from './framed.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
 import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, personOfSprite, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
@@ -1818,6 +1819,60 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         ...y,
         params: on.params,
         notes: [...y.notes, ...on.notes],
+        ...(y.next && next ? { next: { ...y.next, params: next.params } } : {}),
+      });
+    }
+  }
+  // Poses at a viewer's pace (HOLD-1, KI-883), once every camera and every way on and off is final: someone a cut within
+  // one place reframes takes the shot's own pose at the cut, not a moment after it (two changes 0.4 s apart read as a
+  // flicker), and no pose shows for less than POSE_PACE.seenMs between two others, each where the shot is as good as
+  // before in all else, its takes and set-downs the same. The plays of his steps aside too (no corner kept: he is away).
+  {
+    const look = { band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const settle = (i: number, params: RenderStageParams, notes: readonly string[]) => {
+      const x = final[i]!;
+      final[i] = { ...x, params };
+      reports.find((r) => r.id === x.id)?.notes.push(...notes);
+      const still = stills.find((s) => s.id === x.id);
+      if (still) {
+        still.longestStillMs = longestStillMs(params, x.endMs - x.startMs, motion);
+        still.ok = still.longestStillMs <= maxHold;
+      }
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params });
+    };
+    if (a.places) {
+      const atCuts = posesAtCuts(final, {
+        headAt: headAt ?? poseShift,
+        ok: (i, before, after) => {
+          const sceneMs = final[i]!.endMs - final[i]!.startMs;
+          return sameHands(before, after, sceneMs) ? asGood(before, after, sceneMs, 0, sceneMs, { corner: keptBoxes[i] ?? null, ...look }) : null;
+        },
+      });
+      for (const [i, m] of atCuts) settle(i, m.params, m.notes);
+    }
+    final.forEach((x, i) => {
+      if (x.template !== 'stage') return;
+      const sceneMs = x.endMs - x.startMs;
+      const held = posesHeld(x.params as RenderStageParams, sceneMs, (before, after) => asGood(before, after, sceneMs, 0, sceneMs, { corner: keptBoxes[i] ?? null, ...look }));
+      if (held.params !== x.params) settle(i, held.params, held.notes);
+    });
+    const at = new Map(final.map((x, i) => [x.id, i] as const));
+    const lengthOf = (id: string) => {
+      const x = final[at.get(id) ?? -1];
+      return x ? x.endMs - x.startMs : null;
+    };
+    for (const [id, y] of asides) {
+      const sceneMs = lengthOf(id);
+      if (sceneMs === null) continue;
+      const own = posesHeld(y.params, sceneMs, (before, after) => asGood(before, after, sceneMs, 0, sceneMs, { corner: null, ...look }));
+      const nextMs = y.next ? lengthOf(y.next.id) : null;
+      const next = y.next && nextMs !== null ? posesHeld(y.next.params, nextMs, (before, after) => asGood(before, after, nextMs, 0, nextMs, { corner: keptBoxes[at.get(y.next!.id)!] ?? null, ...look })) : null;
+      if (own.params === y.params && (!next || next.params === y.next!.params)) continue;
+      asides.set(id, {
+        ...y,
+        params: own.params,
+        notes: [...y.notes, ...own.notes],
         ...(y.next && next ? { next: { ...y.next, params: next.params } } : {}),
       });
     }

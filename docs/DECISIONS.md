@@ -5587,3 +5587,25 @@ rendered; logs clean). Reversible: the code.
 -  **With it.** The staging prompt (`staging-13`) and the director's review (`direct-review-2`) now ask that what the
   words point at is on stage on its word (KI-881). A Retry of an earlier render's job therefore stages again instead of
   reusing its planning; a new render does anyway.
+
+## SW-136: A pose is shown long enough to read, and changes with the framing at a cut
+
+Date: 2026-12-20. Status: in code, not yet deployed (KI-883, HOLD-1). Reversible: the code.
+
+-  **What happened.** The owner saw people "randomly flicker" in story 1's seventh render. A frame-by-frame count of
+  each person on screen found pairs of changes under half a second apart: at a cut within one place that also reframed
+  someone, the new framing and then, 0.4 s later, the new pose (KI-762 brings them on in the pose they were last seen in
+  and the shot's own a snap after); and within a shot, a pose shown for under half a second between two others.
+-  **What is decided.** At a straight cut within one place that reframes someone (the new camera shows their head 4% of
+  the frame or more from where the last did, or shows them 12% larger or smaller), they take the shot's pose at the cut,
+  with the new framing: one change, as any cut on action. Where the framing carries on, the pose they had carries on, as
+  before: a pose changed at a cut that does not reframe them is a pop in a still picture. A pose shown for under 0.8 s
+  between two others is held 0.8 s where the pose after it still shows as long, else left out.
+-  **Kept as they are.** A repeated action (a hammer swung and hit again, a flinch and back) keeps its beat, a walk its
+  steps, and a pose first or last in a shot is not held or left out. A change is kept only where the shot is as good as
+  before in all else, and where every take and set-down is done in the same drawings as before: a pose held or left out
+  never has a thing set down while the person is still drawn carrying it.
+-  **Why 0.8 s.** The meter counts changes under 0.5 s as flicker; holding to 0.8 s leaves room, and a pose held that
+  long reads as a beat of its own. Story 1 rebuilt locally (no spend): changes to one person under half a second apart
+  fall from 14 to 7, the rest the hammer's beats and changes next to a dip, a shrink or a cut.
+-  **Its money.** None: code in the scene builder, no setting, no prompt change, no drawing.
