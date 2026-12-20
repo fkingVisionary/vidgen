@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { ORDER_MASTER_MARKER_LIMIT, orderMasterReportSchema, type OrderMasterReport } from '@docengine/core';
 import { ProviderError, type StorageProvider } from '@docengine/providers';
 import { DETECT_FILTERS, DETECT_THRESHOLDS, parseDetections } from '@docengine/render';
 import { z } from 'zod';
@@ -21,7 +22,7 @@ const maxDrift = 0.15;
 // Force the local MP4 demuxer for both passes. A mislabeled playlist or external track must never be followed.
 const input = ['-f', 'mov', '-protocol_whitelist', 'file', '-enable_drefs', '0', '-use_absolute_path', '0'];
 const Stream = z.object({
-  codec_type: z.string(), codec_name: z.string().optional(), duration: z.string().optional(), start_time: z.string().optional(),
+  codec_type: z.string(), codec_name: z.string().optional(), pix_fmt: z.string().optional(), duration: z.string().optional(), start_time: z.string().optional(),
   width: z.number().int().optional(), height: z.number().int().optional(), nb_frames: z.string().optional(),
   sample_rate: z.string().optional(), channels: z.number().int().optional(),
   disposition: z.object({ attached_pic: z.number() }).optional(),
@@ -53,7 +54,7 @@ export async function saveMaster(storage: StorageProvider, file: File, path: str
 async function inspectTracks(path: string, targetSeconds: number, signal: AbortSignal) {
   const { stdout, stderr } = await run(process.env.FFPROBE_PATH ?? 'ffprobe', [
     '-v', 'error', ...input, '-show_entries',
-    'format=format_name,duration,start_time:stream=codec_type,codec_name,width,height,sample_rate,channels,duration,start_time,nb_frames:stream_disposition=attached_pic',
+    'format=format_name,duration,start_time:stream=codec_type,codec_name,pix_fmt,width,height,sample_rate,channels,duration,start_time,nb_frames:stream_disposition=attached_pic',
     '-of', 'json', path,
   ], { signal, timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 });
   if (stderr.trim()) throw damaged();
@@ -71,6 +72,12 @@ async function inspectTracks(path: string, targetSeconds: number, signal: AbortS
   if (!width || !height || Math.min(width, height) < 720 || Math.max(width, height) < 1280) {
     throw new MediaFailure('The master must be at least 1280 × 720 in landscape or portrait.');
   }
+  // MP4 is a container, not a playback guarantee. In particular HEVC and
+  // 10-bit/4:4:4 H.264 can decode on the server but fail on customer devices.
+  if (video.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p' || audio.codec_name !== 'aac' ||
+    audio.channels > 2 || width % 2 || height % 2) {
+    throw new MediaFailure('The master must use browser-compatible H.264 (8-bit 4:2:0) and mono or stereo AAC.');
+  }
   const duration = Number(format.duration);
   const frames = Number(video.nb_frames);
   if (!Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(frames) || frames < 2) throw damaged();
@@ -82,7 +89,11 @@ async function inspectTracks(path: string, targetSeconds: number, signal: AbortS
     || Math.max(...starts) - Math.min(...starts) > maxDrift || Math.max(...lengths) - Math.min(...lengths) > maxDrift) {
     throw new MediaFailure('The audio and video tracks are out of sync.');
   }
-  return { width, height, durationMs: Math.round(duration * 1000), frames };
+  const trackDifferenceMs = Math.round(1000 * Math.max(...starts.map(Math.abs),
+    Math.max(...starts) - Math.min(...starts), Math.max(...lengths) - Math.min(...lengths)));
+  return { width, height, durationMs: Math.round(duration * 1000), frames,
+    videoCodec: 'h264' as const, audioCodec: 'aac' as const,
+    audioChannels: audio.channels, sampleRate: Number(audio.sample_rate), trackDifferenceMs };
 }
 
 async function decode(path: string, frames: number, durationMs: number, signal: AbortSignal) {
@@ -106,26 +117,49 @@ async function decode(path: string, frames: number, durationMs: number, signal: 
   const { black, freeze, silence, loudness } = parseDetections(stderr, durationMs);
   const length = (span: { startMs: number; endMs: number }) => span.endMs - span.startMs;
   const thresholds = DETECT_THRESHOLDS;
-  if (black.some((span) => length(span) >= thresholds.black.blockingMs)
+  const clock = (ms: number) => {
+    const seconds = Math.floor(ms / 1000);
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  };
+  const blackBlock = black.find(span => length(span) >= thresholds.black.blockingMs);
+  if (blackBlock
     || black.reduce((total, span) => total + length(span), 0) >= thresholds.black.totalMs) {
-    throw new MediaFailure('The master contains a sustained black screen.');
+    throw new MediaFailure(blackBlock ? 'The master contains a sustained black screen at ' + clock(blackBlock.startMs) + '.' : 'The master contains too much black screen in total.');
   }
-  if (freeze.some((span) => length(span) >= Math.min(thresholds.freeze.blockingMs, durationMs * 0.9))) {
-    throw new MediaFailure('The master contains frozen video.');
-  }
+  const freezeBlock = freeze.find(span => length(span) >= Math.min(thresholds.freeze.blockingMs, durationMs * 0.9));
+  if (freezeBlock) throw new MediaFailure('The master contains frozen video at ' + clock(freezeBlock.startMs) + '.');
+  const silentBlock = silence.find(span => length(span) >= thresholds.silence.blockingMs);
   if (!loudness || !Number.isFinite(loudness.truePeakDb) || !Number.isFinite(loudness.integratedLufs)
-    || loudness.integratedLufs <= -50 || silence.some((span) => length(span) >= thresholds.silence.blockingMs)) {
-    throw new MediaFailure('The master contains missing or silent audio.');
+    || loudness.integratedLufs <= -50 || silentBlock) {
+    throw new MediaFailure(silentBlock ? 'The master contains missing or silent audio at ' + clock(silentBlock.startMs) + '.' : 'The master contains missing or silent audio.');
   }
+  // Flag shorter runs for manual review without automatically throwing away
+  // an otherwise checked cut (a fade, hold or deliberate pause may be valid).
+  const spans = [
+    ...black.map(span => ({ ...span, kind: 'black' as const })),
+    ...freeze.map(span => ({ ...span, kind: 'freeze' as const })),
+    ...silence.map(span => ({ ...span, kind: 'silence' as const })),
+  ].map(span => ({ ...span, startMs: Math.max(0, Math.min(durationMs, span.startMs)),
+    endMs: Math.max(0, Math.min(durationMs, span.endMs)) }))
+    .filter(span => span.endMs > span.startMs)
+    .sort((a, b) => a.startMs - b.startMs || a.kind.localeCompare(b.kind));
+  return {
+    integratedLufs: loudness.integratedLufs, truePeakDb: loudness.truePeakDb,
+    loudnessWarning: Math.abs(loudness.integratedLufs - thresholds.loudness.targetLufs) > thresholds.loudness.warningLu,
+    peakWarning: loudness.truePeakDb > thresholds.truePeak.warningDb,
+    warningCount: spans.length, markers: spans.slice(0, ORDER_MASTER_MARKER_LIMIT),
+  };
 }
 
+export type OrderMasterProof = OrderMasterReport & { checksum: string; sizeBytes: number };
+
 /** Independent final check of the exact bytes being offered for an automated order. Never expose tool logs or keys. */
-export async function inspectOrderMedia(
+export async function inspectOrderMediaReport(
   storage: StorageProvider,
   file: File,
   targetSeconds: number,
   signal?: AbortSignal,
-): Promise<{ durationMs: number; width: number; height: number }> {
+): Promise<OrderMasterProof> {
   try {
     if (!Number.isSafeInteger(file.size) || file.size <= 0 || !/^[a-f0-9]{64}$/.test(file.checksum)
       || !Number.isFinite(targetSeconds) || targetSeconds <= 0 || targetSeconds > 7200) throw changed();
@@ -137,9 +171,10 @@ export async function inspectOrderMedia(
       const path = join(dir, 'master.mp4');
       await saveMaster(storage, file, path, active);
       const { frames, ...result } = await inspectTracks(path, targetSeconds, active);
-      await decode(path, frames, result.durationMs, active);
+      const measurements = await decode(path, frames, result.durationMs, active);
       active.throwIfAborted();
-      return result;
+      return { ...orderMasterReportSchema.parse({ ...result, ...measurements, reportVersion: 1, decodedFrames: frames }),
+        checksum: file.checksum, sizeBytes: file.size };
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -154,4 +189,10 @@ export async function inspectOrderMedia(
     }
     throw new MediaFailure('The master could not be verified. Check the stored file and media tools.');
   }
+}
+
+// Preserve the offline editor handoff's established dimensions/runtime shape.
+export async function inspectOrderMedia(storage: StorageProvider, file: File, targetSeconds: number, signal?: AbortSignal) {
+  const { durationMs, width, height } = await inspectOrderMediaReport(storage, file, targetSeconds, signal);
+  return { durationMs, width, height };
 }

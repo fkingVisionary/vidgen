@@ -1,4 +1,4 @@
-import type { StudioMaster } from '@docengine/core';
+import { orderMasterReportSchema, type StudioMaster } from '@docengine/core';
 import type { BillingDelivery, Tx } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -249,6 +249,25 @@ export function billingDeliveryRoutes(app: FastifyInstance, c: Container) {
     reply.header('cache-control', 'private, no-store');
     return options.filter((m) => !used.some((u) => u.assetId === m.assetId || u.checksum === m.checksum))
       .sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? '')).slice(0, 100);
+  });
+
+  // Use the same authorisation and pinned version as the private player.
+  // Do not tell a different buyer whether a quality receipt even exists.
+  app.get(BASE + '/master-check/:version', async (req, reply) => {
+    const memberId = actor(c, req);
+    const { id, version } = Version.parse(req.params);
+    const { master, mock, durationMs } = await resolve(db, id, version, true, memberId);
+    const run = await db.orderProduction.findUnique({ where: { orderId_version: { orderId: id, version } } });
+    reply.header('cache-control', 'private, no-store');
+    if (!run || !['REVIEW', 'DELIVERED'].includes(run.state) || run.assetId !== master.id ||
+      (mock ? run.mode !== 'rehearsal' : run.mode !== 'native')) return { report: null };
+    const binding = z.object({ checksum: Digest, sizeBytes: z.int().positive() }).safeParse(run.quality);
+    const report = orderMasterReportSchema.safeParse(run.quality);
+    if (!binding.success || !report.success || binding.data.checksum !== master.checksum ||
+      binding.data.sizeBytes !== master.size || Math.abs(report.data.durationMs - durationMs) > 150) return { report: null };
+    // The schema projects only technical measurements, never the checksum,
+    // project ID, storage key, provider data, or the raw FFmpeg output.
+    return { report: report.data };
   });
 
   app.get(BASE + '/preview/:version/master', async (req, reply) => {

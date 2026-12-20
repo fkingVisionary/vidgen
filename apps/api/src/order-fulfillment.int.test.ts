@@ -180,6 +180,39 @@ describe('sandbox order production through the full HTTP app', () => {
     expect(await db.billingReservation.count()).toBe(0);
   });
 
+  it('serves a checksum-bound master report only to the current buyer or owner', async () => {
+    const { buyer, owner, id, path } = await setup();
+    const other = await invite(owner);
+    const endpoint = path + '/master-check/1';
+    await topUp(owner, buyer);
+    await order(buyer, path + '/accept', accept);
+    expect((await call(buyer, endpoint)).statusCode).toBe(404);
+    await runOrderProduction(c);
+    const current = await order(buyer, path);
+    expect(current.status).toBe('IN_REVIEW');
+    const report = await call(buyer, endpoint);
+    expect(report.statusCode, report.body).toBe(200);
+    expect(report.headers['cache-control']).toContain('no-store');
+    expect(report.json()).toMatchObject({ report: { reportVersion: 1, videoCodec: 'h264', audioCodec: 'aac' } });
+    // AAC padding varies slightly by encoder; retain the measured length
+    // rather than replacing it with the nominal 30-second target.
+    expect(Math.abs(report.json().report.durationMs - 30_000)).toBeLessThanOrEqual(150);
+    expect(report.body).not.toMatch(/checksum|sizeBytes|storageKey|assetId|projectId|private/);
+    expect((await call(owner, endpoint)).json()).toEqual(report.json());
+    expect((await call(other, endpoint)).statusCode).toBe(404);
+    expect((await call(null, endpoint)).statusCode).toBe(401);
+    expect((await call(buyer, path + '/master-check/2')).statusCode).toBe(404);
+    const where = { orderId_version: { orderId: id, version: 1 } };
+    const run = await db.orderProduction.findUniqueOrThrow({ where });
+    const quality = run.quality as Record<string, string | number>;
+    await db.orderProduction.update({ where, data: { quality: { ...quality, checksum: '0'.repeat(64) } } });
+    expect((await call(buyer, endpoint)).json()).toEqual({ report: null });
+    await db.orderProduction.update({ where, data: { quality } });
+    expect((await order(buyer, path + '/approve', { version: 1 })).status).toBe('DELIVERED');
+    expect((await call(buyer, endpoint)).json()).toEqual(report.json());
+    await verifyLocalOnly(1);
+  }, 120_000);
+
   it('rejects stale tabs and closes intake independently of running orders and buyer approval', async () => {
     const { buyer, owner, path } = await setup();
     const other = await invite(owner);

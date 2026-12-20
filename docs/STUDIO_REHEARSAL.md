@@ -190,3 +190,33 @@ Expect a mobile verification message, removal of the temporary studio and a zero
 - Use the runner locally on a trusted development computer. Keep the terminal private. The service runs over loopback HTTP. Avoid forwarding its ports or sharing the test credentials.
 - A forced kill or machine crash can interrupt cleanup. If that happens, identify the rehearsal's own processes and temporary directory under the operating system's temp folder before removing anything. Each run creates its own directory beginning with `studio-rehearsal-`.
 - See [order automation](ORDER_AUTOMATION.md) for the distinction between rehearsal and native generation. Enabling native generation elsewhere can incur real charges even with test funds.
+
+## Inspect the technical master report
+
+Each newly checked automatic cut now carries a versioned technical QA receipt
+in its existing production row. On the private preview or final delivery open
+**Technical master check**. It shows the measured dimensions, runtime, decoded
+frame count, track timing difference, codec, audio channels/sample rate, LUFS
+and true peak. The receipt refers to the same checksum and size as the private
+delivery; neither the checksum nor any storage locator is returned in the
+report. Other buyers, signed-out visitors and superseded preview versions do
+not have access. Older cuts without this receipt show that no detailed check
+is available; a missing report never creates a new approval.
+
+The independent media gate still verifies the complete saved MP4, scans
+picture and audio, and blocks sustained black video, frozen footage, silent
+audio, track mismatch and corrupt masters. It also refuses non-H.264 8-bit
+4:2:0 picture, non-AAC audio and more than two audio channels: an MP4 that
+decodes on the worker does not necessarily play on a buyer's phone. Blocking
+timed findings include the first detected position in the private studio hold
+reason. The player offers up to the first twelve shorter picture/audio notes
+in timestamp order; **Inspect moment** pauses half a second before the note.
+The owner and buyer can check such moments in context without a new render.
+The report also highlights the existing −14 LUFS and −1 dBTP warning targets;
+these level notices and short spans are review notes, not extra hard gates.
+
+This is a technical check from the original decoding pass, not a claim of
+visual continuity, narration accuracy, content sync, or creative quality.
+The buyer's own approval and the real engine's independent production gates
+are unchanged. In rehearsal the report describes the local marked test film,
+not generated artwork or speech. No additional paid provider call is needed.

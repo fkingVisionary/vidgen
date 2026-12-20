@@ -13,6 +13,7 @@ import { DeliveryFiles, SharePreview } from '../studio-orders-media.tsx';
 import { AutomationControl, OrderProgress } from '../studio-orders-production.tsx';
 import { titleOf } from '../studio-creator.ts';
 import { CreatorProjects } from '../studio-creator-projects.tsx';
+import { MasterCheck } from '../studio-master-check.tsx';
 import { ReviewScript } from '../studio-review-script.tsx';
 import { LatestFeedback, SceneChanges } from '../studio-creator-changes.tsx';
 import { MembershipInvitation, QuoteTopUp } from '../studio-membership.tsx';
@@ -354,6 +355,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
             Rehearsal · test only
           </span>}
         </div>
+        {!videoError && <MasterCheck key={'master-' + order.previewVersion + '-' + attempt} order={order} player={player} />}
         {rehearsal && !videoError && <ReviewCuts key={attempt} order={order} player={player}/>}
         {rehearsal && !videoError && !owner && <ReviewScript key={'script-' + attempt} order={reviewOrder} player={player}/>}
         {videoError && <div className="space-y-2">
@@ -362,7 +364,10 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
         </div>}
       </section>}
       {cancelled && <p className={hint}>Cancelled {formatDate(order.cancelledAt)} · {order.reason}</p>}
-      {delivered && order.approvedVersion && <DeliveryFiles id={order.id} version={order.approvedVersion} rehearsal={rehearsal} />}
+      {delivered && order.approvedVersion && <>
+        <MasterCheck key={'delivered-' + order.approvedVersion} order={order} />
+        <DeliveryFiles id={order.id} version={order.approvedVersion} rehearsal={rehearsal} />
+      </>}
       {!owner && <OrderMemory order={order} />}
       {delivered && !owner && workspace.storefront && order.kind === 'EPISODE' && <MembershipInvitation />}
       {delivered && !owner && order.kind === 'SAMPLE' && <button type="button" className={other} onClick={newEpisode}>Request an episode quote</button>}

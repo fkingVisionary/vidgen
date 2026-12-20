@@ -5,7 +5,7 @@ import { OrderSpendError } from '@docengine/providers';
 import { attachDelivery, prepareDelivery } from './billing-delivery.ts';
 import type { AppContainer } from './container.ts';
 import { funded, managed, monthSpend, postSpend, productionCap, productionEnabled, reserveSpend, spending } from './order-budget.ts';
-import { inspectOrderMedia } from './order-media-qa.ts';
+import { inspectOrderMediaReport } from './order-media-qa.ts';
 import { launchNativeOrder, pollNativeOrder } from './order-native.ts';
 import { checkReadiness, ProductionInterrupted, recordFailure, unresolvedSpend } from './order-recovery.ts';
 import { isBoardSandbox } from './order-create.ts';
@@ -167,7 +167,7 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
     await tx.orderProduction.update({ where: { id: run.id }, data: { state: 'QA', assetId: selection.assetId, projectId } });
   });
   const file = await db.mediaAsset.findUniqueOrThrow({ where: { id: selection.assetId } });
-  const checked = await inspectOrderMedia(c.providers.storage, {
+  const checked = await inspectOrderMediaReport(c.providers.storage, {
     key: file.storageKey, size: Number(selection.sizeBytes), checksum: selection.checksum,
   }, order.targetSeconds, signal);
   const proof = await prepareDelivery(c, order.id, selection);
@@ -184,7 +184,7 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
     await tx.orderProduction.update({ where: { id: run.id }, data: { ...release, state: 'REVIEW', quality: checked } });
     await tx.billingOrder.update({ where: { id: order.id }, data: {
       status: 'IN_REVIEW', previewVersion: version,
-      events: { create: { actorId, action: 'QA_PASSED', details: { version, ...checked } } },
+      events: { create: { actorId, action: 'QA_PASSED', details: { version, durationMs: checked.durationMs, width: checked.width, height: checked.height } } },
     } });
   }, { timeout: 15_000 });
 }

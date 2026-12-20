@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { inspectOrderMedia } from './order-media-qa.ts';
+import { inspectOrderMedia, inspectOrderMediaReport } from './order-media-qa.ts';
 
 const storage = createProviders(ALL_MOCK).storage;
 let dir: string;
@@ -28,14 +28,14 @@ async function put(bytes: Buffer) {
 }
 
 /** All media is synthetic and local. The real decoders must reject invalid streams even with matching proofs. */
-async function movie(video = 'testsrc2', seconds = 7, audio: string | null = 'sine', size = '1280x720') {
+async function movie(video = 'testsrc2', seconds = 7, audio: string | null = 'sine', size = '1280x720', options: string[] = []) {
   const path = join(dir, 'fixture.mp4');
   try {
     await promisify(execFile)(process.env.FFMPEG_PATH ?? 'ffmpeg', [
       '-nostdin', '-v', 'error', '-filter_threads', '1',
       '-f', 'lavfi', '-i', video + (video.includes('=') ? ':' : '=') + 's=' + size + ':r=6:d=' + seconds,
       ...(audio ? ['-f', 'lavfi', '-i', audio + '=d=' + seconds, '-c:a', 'aac'] : []),
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-crf', '32', '-movflags', '+faststart', path,
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-crf', '32', '-movflags', '+faststart', ...options, path,
     ]);
     return await readFile(path);
   } finally {
@@ -59,6 +59,29 @@ describe('Final media inspection for automated orders', () => {
   ] as const)('blocks %s', async (_condition, source, audio, size, message) => {
     const file = await put(await movie(source, 7, audio, size));
     await expect(inspectOrderMedia(storage, file, 7)).rejects.toThrow(message);
+  }, 60_000);
+
+  it('retains full-decode measurements and a seekable note for a brief audio pause', async () => {
+    const file = await put(await movie('testsrc2', 7, 'sine', '1280x720', ['-af', "volume=0:enable='between(t,2,3.5)'"]));
+    const report = await inspectOrderMediaReport(storage, file, 7);
+    expect(report).toMatchObject({
+      checksum: file.checksum, sizeBytes: file.size, reportVersion: 1, width: 1280, height: 720, durationMs: 7000,
+      decodedFrames: 42, videoCodec: 'h264', audioCodec: 'aac', audioChannels: 1, sampleRate: 44100,
+      warningCount: 1, loudnessWarning: true, markers: [{ kind: 'silence' }],
+    });
+    expect(report.markers[0]!.startMs).toBeGreaterThanOrEqual(1950);
+    expect(report.markers[0]!.startMs).toBeLessThan(2100);
+    expect(report.markers[0]!.endMs).toBeGreaterThan(3400);
+    expect(report.trackDifferenceMs).toBeLessThanOrEqual(150);
+    expect(Number.isFinite(report.integratedLufs)).toBe(true);
+    expect(Number.isFinite(report.truePeakDb)).toBe(true);
+  }, 60_000);
+
+  it('rejects a playable-on-server but incompatible MPEG-4 Part 2 or 4:4:4 H.264 master', async () => {
+    for (const options of [['-c:v', 'mpeg4', '-q:v', '8'], ['-pix_fmt', 'yuv444p']]) {
+      const file = await put(await movie('testsrc2', 7, 'sine', '1280x720', options));
+      await expect(inspectOrderMediaReport(storage, file, 7)).rejects.toThrow(/browser-compatible/);
+    }
   }, 60_000);
 
   it('blocks a truncated video even when the stored size and checksum match its damaged bytes', async () => {
