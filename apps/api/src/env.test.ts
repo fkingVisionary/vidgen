@@ -207,6 +207,13 @@ describe("the look review's re-staging setting (COST-3, KI-632)", () => {
     expect(parseEnv({ ...base, ANIMATION_LOOK_RESTAGE: 'off' }).ANIMATION_LOOK_RESTAGE).toBe('off');
     expect(() => parseEnv({ ...base, ANIMATION_LOOK_RESTAGE: 'sometimes' })).toThrow(/ANIMATION_LOOK_RESTAGE/);
   });
+
+  it('is off unless ANIMATION_DIRECTOR_REVIEW is on (DIRECT-REVIEW), and refuses other values', () => {
+    expect(parseEnv(base).ANIMATION_DIRECTOR_REVIEW).toBe('off');
+    expect(parseEnv({ ...base, ANIMATION_DIRECTOR_REVIEW: '' }).ANIMATION_DIRECTOR_REVIEW).toBe('off');
+    expect(parseEnv({ ...base, ANIMATION_DIRECTOR_REVIEW: ' On ' }).ANIMATION_DIRECTOR_REVIEW).toBe('on');
+    expect(() => parseEnv({ ...base, ANIMATION_DIRECTOR_REVIEW: 'yes' })).toThrow(/ANIMATION_DIRECTOR_REVIEW/);
+  });
 });
 
 describe('the AI batch service setting (SW-044)', () => {

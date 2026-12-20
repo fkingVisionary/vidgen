@@ -5449,7 +5449,7 @@ Date: 2026-12-19. Status: LIVE at `8d87dd4` (deployed 04:23 UTC; LIPS-1; KI-871)
 
 ## SW-131: A thing in the air is drawn large enough to read, lower in front of the buildings where the sky is a strip
 
-Date: 2026-12-19. Status: fixed in code, not yet deployed (FLIGHT-SIZE; KI-872). Reversible: set `FLIGHT.seen` back
+Date: 2026-12-19. Status: LIVE at `ded28d2` (deployed 07:37 UTC; FLIGHT-SIZE; KI-872). Reversible: set `FLIGHT.seen` back
 to 0.06 in `modules/animation/src/stage/flight.ts`.
 
 -  **What was asked.** The owner on story 1's fifth render: "There was a scene with a very small helicopter".
@@ -5466,3 +5466,62 @@ to 0.06 in `modules/animation/src/stage/flight.ts`.
   0.5 of it, where the people stand. It is still never wider than half the picture. The shot's note says when it flies
   below its sky's line. Over a sky deep enough to hold it nothing changes.
 -  **Cost.** None.
+
+## SW-132: A render keeps money from its checks for the fixes they ask for
+
+Date: 2026-12-19. Status: LIVE at `fa32882` (deployed 22:37 UTC while nothing rendered; FIX-WITHIN; KI-873). Reversible: set `FIX_RESERVE_USD` to 0
+in `modules/animation/src/stage/job.ts`.
+
+-  **What was asked.** The owner, after story 1's fifth render: the render "should fix/gen etc within its boundaries
+  whatever is wrong", and more judging is wanted.
+-  **What was found.** Story 1's fifth render reached its US$25 ceiling with 14 of its 22 re-staging runs unanswered:
+  those 67 scenes fell back to the simple staging and their 76 drawings were never made (KI-870, LIVE since 04:05
+  UTC). The round that spent the money is off (SW-129), and a scene whose fix goes unanswered keeps its first staging
+  (KI-870). But nothing kept money for fixes: the checks (the look review's scoring, the contact sheet's review, the
+  gap reader) could spend toward the ceiling as the making does, and the fixes they ask for come after them.
+-  **What is decided.** The checks stop short of the ceiling by a fix reserve: US$2, or a tenth of the ceiling where
+  that is less (US$2 of story 1's US$25; about twenty redraws with their checks, or five re-staging calls). The
+  first staging and drawings, the fixes (redraws, re-staging) and the sound effects may spend it; the sound effects
+  keep their own share as before (KI-617). A check that would reach into it is not made and is noted as before. Every
+  new check (DIRECT-REVIEW, CUT-JUDGE) is held the same way, so more judging can never judge away the fixes' money.
+-  **Not done.** The first staging and drawings are not held back for the fixes: they are what the video is made of,
+  and a ceiling that cannot pay for them is the render's estimate's to refuse.
+-  **Cost.** None; it moves no spend, it only orders it.
+
+## SW-133: A director reads each scene's staging before it is drawn
+
+Date: 2026-12-19. Status: LIVE at `6b0a425` (deployed 23:30 UTC while nothing rendered), off by default
+(`ANIMATION_DIRECTOR_REVIEW`, `on` or `off`, default `off`; DIRECT-REVIEW; KI-874); ON in production since the
+owner said yes (set `on` at 23:53 UTC while nothing rendered, redeployed 23:54 UTC, logs clean).
+Reversible: the setting.
+
+-  **What was asked.** The owner, after story 1's fifth render: "the court scene is just 3 people kinda bumbling about
+  it doesn't feel high quality just lazy/ generated we want excellent quality levels maybe we need multiple judges or
+  multiple judge passes. It will definitely save us money over time especially with how much image gen costs".
+-  **What was found.** Every judge of a scene's staging judged it drawn: the look review scores the stills after the
+  pictures are paid for, and its re-staging round lifted no score (SW-129). The choreographer's plan for a scene (who
+  stands where, what each does on which word, where the camera goes) was never read before the drawing.
+-  **What is decided.** A director's review between the first staging and the drawing, off until the owner turns it
+  on.
+-  **How it reads.** The render's model reads each scene's plan written out in words, with the words said over it and
+  its brief, 15 scenes a call at low effort, and scores the staging alone from 1 to 10 (9 or 10 excellent, 7 or 8
+  good, 5 or 6 generic "stand about", 3 or 4 confusing or wrong, 1 or 2 broken), with up to three concrete notes for a
+  scene under 7 (who, what, on which word). It never asks for words on screen.
+-  **What goes back.** The scenes under 7 go back to the choreographer once with the notes, the lowest first and at
+  most 30% of the staged scenes, 5 a call. A scene whose re-staging gives nothing keeps its first staging. A refused
+  or failed reading is noted, its scenes keep their staging and the render goes on.
+-  **Its money.** Its reading is a check, held short of the fix reserve (SW-132): a reading that would reach into it
+  is not made and is noted. Its re-staging is a fix and may spend the reserve. Both go through the batch service at
+  half price where the render uses it, and both are checkpointed, so a resumed render does not pay for them again.
+  The render's estimate counts the reads and the most re-staging they may ask for.
+-  **What it reports.** The render's report lists every score, what was sent back, what was staged again and the
+  notes.
+-  **Why read the plan, before drawing.** Reading a scene's plan costs about a third of a US cent with the batch
+  service; one picture costs about 6 US cents (story 1's estimate: 178 pictures for about US$11.48), and a staging
+  judged after its drawing is paid for twice. It is the owner's second pass of judging: the director before the
+  drawing, the look review after it.
+-  **Not done.** A second judge of the drawn stills (one per question) is not built; it would be measured first.
+-  **Cost.** Measured on story 1's 107 scenes from the real prompts at list prices, no calls made: reading them, 8
+  calls, about US$0.69 (US$0.35 through the batch service); the re-staging, at most 32 scenes in 7 calls, about US$2.05
+  (US$1.03); so US$0.35 to 1.37 a render with the batch service, at most US$2.74 without it. Output is priced at its
+  ceiling, so a render should spend less. Nothing else changes, and with the setting off nothing changes at all.

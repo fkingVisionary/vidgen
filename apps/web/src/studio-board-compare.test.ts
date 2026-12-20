@@ -172,6 +172,17 @@ describe('episode comparisons', () => {
     expect(scenes).toEqual([[], [], []]);
   });
 
+  it('compares the effective story camera independently of the trailer', () => {
+    const before = episode(), after = episode();
+    after.board.episode!.parts[1]!.shot = 'medium';
+    const changed = boardChanges({ before, after });
+    expect(changed.order).toEqual([
+      { field: 'Part 2 · Framing', before: 'Inherit', after: 'Medium shot' },
+      { field: 'Part 2 · Camera movement', before: 'Inherit', after: 'Locked camera' },
+    ]);
+    expect(changed.scenes).toEqual([[], [], []]);
+  });
+
   it('keeps inheritance separate from matching the current project setting and switching off the host', () => {
     const before = episode(), after = episode();
     const part = after.board.episode!.parts[0]!;

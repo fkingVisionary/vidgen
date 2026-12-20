@@ -316,6 +316,21 @@ export const AnimationRenderReport = z.object({
     .optional(),
   castReview: CastReviewReport.optional(),
   look: LookReviewReport.optional(),
+  /**
+   * DIRECT-REVIEW (SW-133, KI-874): the director's reading of the first staging, before anything was drawn. `scores`:
+   * each scene read (1 to 10, with its notes under the bar); `sentBack`: the scenes staged again with the notes (at most
+   * a share of the staged scenes, the lowest first); `restaged`: those the re-staging answered (the rest kept their first
+   * staging). Absent where the review is off (ANIMATION_DIRECTOR_REVIEW), and on every report made before it.
+   */
+  director: z
+    .object({
+      bar: z.number(),
+      scores: z.array(z.object({ shotKey: z.string(), score: z.number(), issues: z.array(z.string()) })),
+      sentBack: z.array(z.string()),
+      restaged: z.array(z.string()),
+      notes: z.array(z.string()),
+    })
+    .optional(),
   /** Where each storyboard section starts in the video (YouTube chapters), with the first words heard there. */
   chapters: z.array(z.object({ sectionKey: z.string(), startMs: z.number().int().min(0), firstWords: z.string() })).optional(),
   /** The channel guide version the render was made with (absent on reports made before projects were pinned to one). */

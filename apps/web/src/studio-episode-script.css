@@ -59,3 +59,9 @@
 .es-cuts label { display: grid; gap: .5rem; font-weight: 600; }
 .es-cuts select { width: 100%; min-width: 0; color: inherit; background: var(--studio-field); border: 1px solid var(--studio-line); padding: .7rem; border-radius: .75rem; }
 .es-cuts small:empty { display: none; }
+
+.es-camera { display: grid; gap: .72rem; min-width: 0; }
+.board-looks.es-shots { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.es-shots .sbp-frame[data-vertical=true] { width: 100%; aspect-ratio: 9/16; max-width: 9rem; }
+.es-shots .sbp-frame + span { font-size: clamp(.72rem, 2.7vw, .85rem); }
+.es-shots button:focus-visible { outline: 2px solid var(--studio-mint); outline-offset: 3px; }

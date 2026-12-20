@@ -78,6 +78,21 @@ The local check starts a separate disposable PostgreSQL cluster and calls the ex
 
 Only separately accepted standard single-film briefs can use the native customer worker under its existing requirements. That worker rejects rehearsal boards. This check does not enable customer anthology production or change the creator studio.
 
+### Check the camera, budget and opening frames
+
+1. Open the episode script. Pick a framing and camera movement on one part. Compare it with a part left at the default. Rehearsals apply the selected crop and motion to the illustration layer, keeping the labels readable. The still shows the starting frame. Check movement during playback.
+2. Look under the preview for the sandbox estimate. The request sends the duration, structure and part timings only. The server checks the active rehearsal offer, quote limits and available credit. Where a shorter standard offer fits, compare it and apply its timing. Titles and narration survive. Recheck any overrun warning. An estimate reserves nothing and the server checks the actual quote again at acceptance.
+3. In **Review episode**, choose a part and **Preview opening frame**. The private renderer gets that title, timing and visual settings. It gets no script, other titles or presenter name. Approve each opening before final QA in Director mode. Autopilot permits optional checks. A title edit reopens that part. Changing the timing reopens the timeline. Checks stay in the draft tab and confer no spending authority. On an uncertain quote response retry the unchanged request.
+4. On the saved episode order, use **Check production inputs** as its buyer or the owner. Compare the framing, movement, presenter and read times with the script. Try a second buyer and confirm access is refused. The report omits titles, raw narration, private instructions and model prompts.
+
+The connected rehearsal prepares one opening of up to six seconds per part with the animation engine’s shot and scene schemas, its director review prompt and the first available caption cue. This validates the handoff without asking a model to judge the scene. The watermarked video uses rehearsal illustrations and tones. The separate static demo can show pre-rendered example frames only.
+
+After building, run the episode browser check below. For a quicker offline regression check use the following command.
+
+~~~sh
+pnpm test apps/web/src/studio-preflight.test.ts apps/api/src/studio-opening.test.ts apps/api/src/order-studio-proof.test.ts
+~~~
+
 ## Run the hands-off check
 
 ```sh

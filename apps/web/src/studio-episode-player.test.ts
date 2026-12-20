@@ -117,6 +117,19 @@ describe('timed episode player', () => {
     }
   });
 
+  it('pins an explicit camera to one part and rejects injected or unknown camera values', () => {
+    const scenes = structuredClone(board.scenes);
+    scenes[1].motion = 'push';
+    scenes[1].shot = 'medium';
+    expect(storyPreview({}, { scenes })).toContain('scale(1.19)');
+    expect(storyPreview({ shot: 'detail', motion: 'still' }, { scenes })).toContain('scale(1.42)');
+    expect(storyPreview({ motion: 'pan' }, { scenes })).toContain('translateX(-5.5%) scale(1.2)');
+    expect(storyPreview({ shot: 'wide' }, { scenes })).toContain('translateX(0%) scale(1)');
+    expect(storyPreview({ shot: 'detail', motion: 'pan' }, { scenes }, 0)).toBe(storyPreview({}, { scenes }, 0));
+    expect(storyPreview({ shot: 'unknown' as 'wide' })).toBe('');
+    expect(storyPreview({ motion: 'push;movie=/etc/test' as 'pan' })).toBe('');
+  });
+
   it('overrides illustration and host per story without changing the trailer or the other stories', () => {
     const host: StudioBoard['host'] = {
       name: 'Sky', face: 'amber', hair: 'wave', hairColor: 'ink', outfit: 'jacket', glasses: false, color: '#203040',

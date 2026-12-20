@@ -70,7 +70,7 @@ export async function now(tx: Tx) {
 
 /** Under the ledger's member lock. A quote can show a discount, but only explicit acceptance consumes it.
  * Recheck on acceptance, including when a newly delivered sample now qualifies. Never silently change a total. */
-export async function sampleCredit(tx: Tx, o: Stored, priceCents: number) {
+export async function sampleCredit(tx: Tx, o: Pick<Stored, 'kind' | 'memberId'>, priceCents: number) {
   const none = { sampleOrderId: null, creditCents: 0 };
   if (o.kind !== 'EPISODE') return none;
   const prior = await tx.billingOrder.findFirst({
@@ -94,7 +94,7 @@ export async function change(tx: Tx, o: Stored, user: User, action: string, data
 
 // Compute the same gross amount before any eligible buyer-specific credit.
 // This function is shared by the planner and the actual order submission.
-async function standardEpisode(tx: Tx, env: Env, offer: NonNullable<Env['STUDIO_STANDARD_OFFER']>, credit: number) {
+export async function standardEpisode(tx: Tx, env: Env, offer: NonNullable<Env['STUDIO_STANDARD_OFFER']>, credit: number) {
   const format = { style: offer.style, operatorCostCents: 0 };
   const adaptive = env.STUDIO_PRICING === 'adaptive';
   const allowance = adaptive

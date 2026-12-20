@@ -74,3 +74,5 @@ export * from './studio-audience-metrics.ts';
 export * from './studio-retention.ts';
 export * from './studio-channel-learning.ts';
 export * from './studio-audience-playbook.ts';
+export * from './studio-estimate.ts';
+export * from './studio-proof.ts';

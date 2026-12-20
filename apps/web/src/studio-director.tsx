@@ -4,6 +4,8 @@ import { Link } from 'react-router';
 import { ApiError } from './api.ts';
 import { formatCents } from './studio-billing.ts';
 import { StylePicker, HostDesigner, styleLabels } from './studio-board-art.tsx';
+import { FrameReview, ProductionCheck } from './studio-frame-review.tsx';
+import { QuoteCheck } from './studio-quote-check.tsx';
 import { BoardCompare } from './studio-board-compare.tsx';
 import { BoardPlayer } from './studio-board-player.tsx';
 import { EpisodePlayer } from './studio-episode-player.tsx';
@@ -16,7 +18,7 @@ import { IdentityLibrary } from './studio-identities.tsx';
 import { framing, lettering, motion } from './studio-treatment.ts';
 import { forgetBrief } from './studio-wizard-drafts.ts';
 import {
-  stages, studioUrl, formats, newBoard, saveBoard, readBoard, revise, outline, approve, issue, quote, withRuntime, customEpisode, episodeUrl,
+  stages, studioUrl, framesReady, markFrames, formats, newBoard, saveBoard, readBoard, revise, outline, approve, issue, quote, withRuntime, customEpisode, episodeUrl,
   type DraftBoard, type Cut,
 } from './studio-director-data.ts';
 import './studio-director.css';
@@ -65,7 +67,7 @@ function Watch({ board, kit, scene, selectScene, trailer, toggle, compact, jump 
   </div>;
 }
 
-export function SubmittedBoard({ board, kit, remix }: Cut & { remix?: string }) {
+export function SubmittedBoard({ board, kit, remix, orderId }: Cut & { remix?: string; orderId?: string }) {
   const [scene, setScene] = useState(0);
   const [open, show] = useState(false);
   const [trailer, toggle] = useState(false);
@@ -74,6 +76,7 @@ export function SubmittedBoard({ board, kit, remix }: Cut & { remix?: string }) 
     {open && <>
       <Watch compact board={board} kit={kit} scene={scene} selectScene={setScene} trailer={trailer} toggle={toggle}/>
       {board.episode && <>
+        {orderId && <ProductionCheck key={orderId} id={orderId}/>}
         <EpisodeSummary plan={board.episode} speed={board.speed}/>
         <ScriptFiles plan={board.episode} speed={board.speed}/>
       </>}
@@ -213,6 +216,13 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
       <div className="sd-left" ref={player}>
         <Watch board={board} kit={kit} scene={scene} selectScene={selectScene} trailer={trailer} toggle={toggle}
           jump={step === 1 ? jump : undefined}/>
+        {episode && <QuoteCheck plan={episode} speed={board.speed} apply={plan => {
+          const next = withRuntime(draft, plan);
+          set({ ...next, previous: { board, kit }, step: 0 });
+          selectPart(0);
+          confirm(false);
+          announce('Timing changed. Compare with the previous cut or review the script.');
+        }}/>}
         <div className="sd-row">
           <button className="sd-action" aria-expanded={compare} onClick={() => comparing(!compare)}>{compare ? 'Close comparison' : 'Compare'}</button>
           <button className="sd-action" onClick={() => {
@@ -277,7 +287,7 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
           </div>}
           {step === 1 && episode && !trailer && <>
             <p>Write one part at a time or leave it as an outline. Preview shows silent captions. Only use text you can share with the studio.</p>
-            <ScriptDesk plan={episode} board={board} index={activePart} choose={selectPart}
+            <ScriptDesk plan={episode} color={kit.color} board={board} index={activePart} choose={selectPart}
               preview={() => { selectPart(activePart); player.current?.scrollIntoView({ block: 'start' }); }}
               update={next => {
                 if (next.parts.some((part, i) => part.seconds !== episode.parts[i]?.seconds)) {
@@ -328,6 +338,10 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
             <p>{formats[board.format]} · {styleLabels[board.style]} · {kit.voice} voice · {board.captions} captions</p>
             {episode && <>
               <strong className="sd-view-label">{runtimeTitle(episode)}</strong>
+              {draft.requestId ? <p>Frame checks are locked for this quote. Retry unchanged to recover the same request.</p> :
+              <FrameReview draft={draft} save={frames => set(d => markFrames(d, frames))}
+                edit={i => { selectPart(i); go(1); }}/>}
+              {director && !draft.requestId && !framesReady(draft) && <p>Check each opening frame before final approval in Director mode.</p>}
               <EpisodeSummary plan={episode} speed={board.speed}/>
               {episode.parts.some(part => part.narration?.trim()) && <label className="es-optin">
                 <input type="checkbox" checked={episode.deliveryCaptions === true}
@@ -351,7 +365,7 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
               <p>The studio will review your running order and check its spending limits. A longer runtime may need a shorter cut to fit the sandbox budget.</p>
               <p>No credit is reserved and no production starts when you request a quote.</p>
             </div> : offer && <div className="sd-price">
-              <strong>{formatCents(episode ? offer.episodeCents : offer.sampleCents)} estimated · sandbox</strong>
+              <strong>{episode ? 'Standard quote · ' + episode.minutes + ' min' : formatCents(offer.sampleCents) + ' estimated · sandbox'}</strong>
               {episode && <p>Any eligible sample credit appears on the quote.</p>}
               <p>{offer.revisionLimit} revision{offer.revisionLimit !== 1 ? 's' : ''} · {offer.deliveryDays} day target</p>
               <p>Requesting a quote reserves nothing. Check the current total before accepting. No payments or paid generation.</p>
@@ -371,7 +385,7 @@ export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, 
             {director && step > board.approved ?
               <button className="sd-action" onClick={() => go(board.approved)}>Review {stages[board.approved]}</button> :
               director && step === board.approved ?
-              <button className="sd-action sd-primary" disabled={!!blocked} onClick={() => { const next = approve(draft); go(next.step, next); }}>
+              <button className="sd-action sd-primary" disabled={!!blocked || (step === 6 && !framesReady(draft))} onClick={() => { const next = approve(draft); go(next.step, next); }}>
                 Approve {step === 6 ? 'final QA' : stages[step]!.toLowerCase()}
               </button> :
               step === 6 && ready ?

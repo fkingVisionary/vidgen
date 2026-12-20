@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { previewJoins } from './order-episode-engine.ts';
+import { estimateStudioEpisode } from './order-studio-estimate.ts';
+import { productionReport, proofRenderer } from './order-studio-proof.ts';
 import { admissionQueue } from './order-admission.ts';
 import {
   assertQuoteLimits, catalogueOffer, change, checkProfile, createBrief, hasBoard, isBoardSandbox, member, now, sampleCredit, type Stored, type User,
@@ -150,6 +152,28 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   await registerMemory(app, c, actor);
   registerIdentities(app, c, actor);
   await registerUpdates(app, c, actor);
+  if (isBoardSandbox(c.env)) app.post(root + '/estimate', { bodyLimit: 1024 }, async req => {
+    const user = actor(req, 'CLIENT');
+    return db.$transaction(tx => estimateStudioEpisode(tx, c, user.id, req.body), { isolationLevel: 'RepeatableRead' });
+  });
+  if (isBoardSandbox(c.env)) {
+    const draw = proofRenderer();
+    app.post(root + '/proof', { bodyLimit: 4096 }, async (req, reply) => {
+      const user = actor(req, 'CLIENT');
+      reply.header('Cache-Control', 'private, no-store');
+      return draw(user.id, req.body);
+    });
+    app.get(root + '/:id/production-check', async (req, reply) => {
+      const user = actor(req);
+      const order = await lookup(db, Id.parse(req.params).id, user);
+      if (order.kind !== 'EPISODE' || !boardMode(c, order) || order.cancelledAt) {
+        throw new NotFoundError('Episode', order.id);
+      }
+      const { board, kit } = Creative.parse(order.creative);
+      reply.header('Cache-Control', 'private, no-store');
+      return productionReport(board!, kit.color);
+    });
+  }
   app.get(root + '/schedule', async req => {
     actor(req, 'OWNER');
     return db.$transaction(tx => scheduleView(tx, c.env), { isolationLevel: 'RepeatableRead' });

@@ -51,12 +51,12 @@ export function presenter(host: BoardHost) {
 }
 
 // Original, lightweight vector stand-ins. No image provider or remote assets.
-function artwork({ board, kit, width, height }: Film, index: number) {
-  const [sky, light, mid, ink] = palettes[board.style];
-  const colour = hex(kit.color);
+export function rehearsalArtwork(style: BoardStyle, color: string, host: BoardHost | null, width: number, height: number, index: number) {
+  const [sky, light, mid, ink] = palettes[style];
+  const colour = hex(color);
   const sun = 202 + index * 31;
-  const city = ['blueprint', 'noir', 'monochrome'].includes(board.style);
-  const orbit = board.style === 'orbit';
+  const city = ['blueprint', 'noir', 'monochrome'].includes(style);
+  const orbit = style === 'orbit';
   const horizon = orbit ? `<g transform="rotate(-22 240 134)">
     <circle cx="240" cy="134" r="84" fill="${colour}"/><path d="M240 50a84 84 0 0 1 0 168q94-83 0-168" fill="${mid}"/>
     <ellipse cx="240" cy="134" rx="164" ry="36" fill="none" stroke="${light}" stroke-width="5"/></g>` :
@@ -74,7 +74,7 @@ function artwork({ board, kit, width, height }: Film, index: number) {
     <circle cx="${sun}" cy="90" r="54" fill="${light}"/>
     ${[60, 68, 76, 84].map((y, i) => `<path d="M${sun - 88 - i * 12} ${y}h${180 + i * 18}" stroke="${sky}" stroke-width="${i + 1}"/>`).join('')}
     <g transform="${index === 1 ? 'translate(480 0) scale(-1 1)' : index === 2 ? 'translate(-72 -45) scale(1.3)' : 'translate(0 0)'}">${horizon}</g>
-    ${board.scenes[index]!.host && board.host ? presenter(board.host) : ''}
+    ${host ? presenter(host) : ''}
   </svg>`;
 }
 
@@ -141,7 +141,11 @@ async function prepareFrames(dir: string, film: Film, signal: AbortSignal) {
     signal.throwIfAborted();
     await sharp(Buffer.from(svg)).png().toFile(join(dir, name));
   };
-  for (let i = 0; i < 3; i++) await png(`art-${i}.png`, artwork(film, i));
+  const { board, kit, width, height } = film;
+  for (let i = 0; i < 3; i++) {
+    const host = board.scenes[i]!.host ? board.host : null;
+    await png('art-' + i + '.png', rehearsalArtwork(board.style, kit.color, host, width, height, i));
+  }
   // A prominent progress handle keeps a still shot visibly advancing even
   // on a phone. Its contrast is independent of the chosen brand colour.
   await png('marker.png', `<svg width="80" height="36" xmlns="http://www.w3.org/2000/svg">

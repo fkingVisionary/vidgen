@@ -1,11 +1,12 @@
-import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, stageIssues, type RenderStageParams, type ShotSpec, type StageProp, type StageShape } from '@docengine/core';
+import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, roundUsd, stageIssues, type RenderStageParams, type ShotSpec, type StageProp, type StageShape } from '@docengine/core';
 import { ALL_MOCK, ANTHROPIC_RATES, createProviders, runwarePriceUsd } from '@docengine/providers';
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { SET_REFERENCES, SPRITE_REFERENCES, aiCallUsd, choreographyOutputTokens, estimateRender, expectedNeeds, unpricedImageModel } from './estimate.ts';
-import { callGroups, type RenderInputs } from './inputs.ts';
-import { SOUND_RESERVE_USD, heldForSounds, narrationArgs, soundReserveUsd, withinCeiling } from './job.ts';
+import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, type RenderInputs } from './inputs.ts';
+import { directReviewCalls } from './direct-review.ts';
+import { FIX_RESERVE_USD, SOUND_RESERVE_USD, fixReserveUsd, heldForSounds, narrationArgs, roomFor, runStep, runSteps, soundReserveUsd, withinCeiling, type SpendUse } from './job.ts';
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
@@ -740,6 +741,28 @@ describe("the channel's image model and the render's ceiling", () => {
     expect(withinCeiling(11.3, 0.4, 12)).toBe(true);
   });
 
+  it('keeps money from the judging for the fixes it asks for (FIX-WITHIN, KI-873); the making, the fixes and the sounds may spend it', () => {
+    // US$2 or a tenth of the ceiling, whichever is less.
+    expect(fixReserveUsd(25)).toBe(FIX_RESERVE_USD);
+    expect(fixReserveUsd(12)).toBe(1.2);
+    expect(fixReserveUsd(5)).toBe(0.5);
+    // A US$25 render with US$1 held for its sounds, US$21.80 spent: a look review batch at US$0.15 would leave less than
+    // the US$2 kept for fixes, so it is not made; a redraw or a re-staging call at the same price is.
+    const at = (spentUsd: number, use: SpendUse, usd: number | null = 0.15, soundsSpentUsd = 0) => roomFor({ spentUsd, soundsSpentUsd, soundReserveUsd: 1, fixReserveUsd: 2, maxUsd: 25, usd, use });
+    expect(at(21.8, 'judge')).toBe(true);
+    expect(at(21.9, 'judge')).toBe(false);
+    expect(at(21.9, 'other')).toBe(true);
+    expect(at(23.9, 'other')).toBe(false);
+    // The sounds may spend what is held for them and what the fixes left.
+    expect(at(24.8, 'sound')).toBe(true);
+    // Once the sounds have spent their share, what was held for them is free for the rest, never for the judging's room.
+    expect(at(22.85, 'judge', 0.15, 1)).toBe(true);
+    expect(at(22.9, 'judge', 0.15, 1)).toBe(false);
+    // A call without a price never fits.
+    expect(at(0, 'judge', null)).toBe(false);
+    expect(at(0, 'other', null)).toBe(false);
+  });
+
   it('prices the choreographer calls, and only them, at the batch price when the AI has a batch service (SW-044)', () => {
     const inputs = inputsFor(withModel(null), full);
     const direct = estimateRender(inputs, providersWith(pricedImage), 'Test');
@@ -752,6 +775,38 @@ describe("the channel's image model and the render's ceiling", () => {
     expect(direct.aiUsd! - batched.aiUsd!).toBeCloseTo(call, 5);
     expect({ ...batched, aiUsd: 0, totalUsd: 0 }).toEqual({ ...direct, aiUsd: 0, totalUsd: 0 });
     expect(estimateRender(inputs, withBatch(1), 'Test')).toEqual(direct);
+  });
+
+  it('gives every run of a re-staging round its own checkpoint step, so a restart reuses them all (KI-875)', () => {
+    // Story 1's fifth render re-staged in 22 runs; only the first four had a step in the render's checkpoint.
+    const steps = runSteps('restage', 107);
+    expect(steps).toHaveLength(22);
+    expect(steps.slice(0, 5)).toEqual(['restage', 'restage.2', 'restage.3', 'restage.4', 'restage.5']);
+    expect(steps.at(-1)).toBe(runStep('restage', 21));
+    expect(runStep('precheck', 0)).toBe('precheck');
+    expect(runSteps('precheck', 5)).toEqual(['precheck']);
+    expect(runSteps('precheck', 6)).toEqual(['precheck', 'precheck.2']);
+    expect(runSteps('precheck', 0)).toEqual(['precheck']);
+  });
+
+  it("counts the director's reads and the most re-staging it may ask for where its review is on (DIRECT-REVIEW, SW-133)", () => {
+    const inputs = inputsFor(withModel(null), full);
+    const off = estimateRender(inputs, providersWith(pricedImage), 'Test');
+    const on = estimateRender(inputs, providersWith(pricedImage), 'Test', { directReview: true });
+    const staged = inputs.shots.filter(choreographed);
+    const calls = directReviewCalls(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL);
+    expect(calls.reads.length).toBeGreaterThan(0);
+    expect(calls.sentBackCalls).toBeGreaterThan(0);
+    const [part] = callGroups(staged);
+    const chars = choreographySystemPrompt(inputs.guide.content).length + choreographyPrompt({ title: 'Test', section: part!.key, shots: part!.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
+    const restage = roundUsd(aiCallUsd('fake-ai', fakeAi.ai.info.rates, chars, choreographyOutputTokens(part!.shots.length))!);
+    const reads = calls.reads.reduce((sum, r) => sum + roundUsd(aiCallUsd('fake-ai', fakeAi.ai.info.rates, r.chars, r.outputTokens)!), 0);
+    expect(on.aiUsd! - off.aiUsd!).toBeCloseTo(reads + restage * calls.sentBackCalls, 5);
+    expect(on.aiCalls - off.aiCalls).toBe(calls.reads.length + calls.sentBackCalls);
+    expect({ ...on, aiUsd: 0, totalUsd: 0, aiCalls: 0 }).toEqual({ ...off, aiUsd: 0, totalUsd: 0, aiCalls: 0 });
+    // A MOCK model is not asked: nothing to count.
+    const mock = createProviders(ALL_MOCK);
+    expect(estimateRender(inputs, mock, 'Test', { directReview: true })).toEqual(estimateRender(inputs, mock, 'Test'));
   });
 
   it('prices each expected picture with the references it is painted with (KI-679)', () => {

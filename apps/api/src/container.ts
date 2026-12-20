@@ -287,6 +287,7 @@ export function createContainer(
       ...(env.ANIMATION_GAP_READER_MODEL ? { gapReaderModel: env.ANIMATION_GAP_READER_MODEL } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
       lookRestage: env.ANIMATION_LOOK_RESTAGE === 'on',
+      directReview: env.ANIMATION_DIRECTOR_REVIEW === 'on',
       sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS,
     });
   }
@@ -303,7 +304,7 @@ export function createContainer(
   const realStages = Object.values(handlers).filter((h) => !h.mock).map((h) => h.type);
   for (const type of ['VISUAL_GENERATION', 'INFOGRAPHIC'] as const) if (visualGenerationHeld(realStages, type)) handlers[type] = heldStage(type);
   const storyboards = new StoryboardService({ db, projects, catalog: visualCatalog, realStage: realStages.includes('VISUAL_PLAN'), planningCeilingUsd: overrides.storyboardConfig?.maxCostUsd ?? env.STORYBOARD_MAX_COST_USD, toJobView: toJobView as never });
-  const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, aiModel: env.ANIMATION_MODEL ?? env.AI_MODEL, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}) });
+  const animation = new AnimationService({ db, projects, providers, ceilingUsd: env.ANIMATION_MAX_COST_USD, aiModel: env.ANIMATION_MODEL ?? env.AI_MODEL, realStage: realStages.includes('ANIMATION_RENDER'), ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}), directReview: env.ANIMATION_DIRECTOR_REVIEW === 'on' });
   const judge = new Judge({ db, providers, voice, storyboards, logger, ...(env.JUDGE_MODEL ? { model: env.JUDGE_MODEL } : {}) });
   // COSTUME-2: an episode's costume is drawn by the Packager's model and judged by the Judge's (the edit: the channel's image model).
   const costumeModels = { draw: env.PACKAGER_MODEL ?? env.AI_MODEL, judge: env.JUDGE_MODEL ?? env.AI_MODEL };

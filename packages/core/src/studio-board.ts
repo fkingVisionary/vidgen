@@ -50,6 +50,7 @@ export const boardEpisodeSchema = z.strictObject({
   deliveryCaptions: z.boolean().optional(),
   parts: z.array(z.strictObject({
     title: line(80), synopsis: notes(500), seconds: z.int().min(10).max(7200),
+    shot: framing.exclude(['auto']).optional(), motion: camera.exclude(['auto']).optional(),
     narration: episodeNarration.optional(), pace: pace.optional(), style: z.enum(boardLooks).optional(), host: z.boolean().optional(),
   })).min(1).max(10),
 }).refine(e => e.structure === 'single' ? e.parts.length === 1 : e.parts.length >= 2,
@@ -59,6 +60,13 @@ export const boardEpisodeSchema = z.strictObject({
   .refine(e => e.parts.reduce((sum, part) => sum + (part.narration?.length ?? 0), 0) <= episodeScriptLimit,
     'Keep the full episode script within 120,000 characters.');
 export type BoardEpisode = z.infer<typeof boardEpisodeSchema>;
+
+// A missing override preserves the original rotating trailer preview and
+// title card. An explicit choice pins the same test camera in both views.
+export function episodeCamera(part: Pick<BoardEpisode['parts'][number], 'shot' | 'motion'>) {
+  if (!part.shot && !part.motion) return null;
+  return { shot: part.shot ?? 'wide', motion: part.motion ?? 'still' } as const;
+}
 
 /** A rehearsal brief, never an instruction to authorise work or skip a production check. */
 export const studioBoardSchema = boardIdentitySchema.extend({

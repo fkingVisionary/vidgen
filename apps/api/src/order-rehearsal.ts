@@ -11,8 +11,7 @@ import sharp from 'sharp';
 import type { AppContainer } from './container.ts';
 import { boardPicture } from './order-board-rehearsal.ts';
 import { Creative, Edits } from './order-creative.ts';
-import { episodePicture } from './order-episode-rehearsal.ts';
-import { episodeTimeline } from './order-episode-engine.ts';
+import { episodePicture, episodePictureInput } from './order-episode-rehearsal.ts';
 
 const run = promisify(execFile);
 const MAX_BYTES = 256 * 1024 * 1024;
@@ -91,16 +90,8 @@ async function encode(dir: string, seconds: number, signal: AbortSignal, board?:
   };
   let videoInput: string[];
   if (board?.board.episode) {
-    const plan = board.board.episode;
-    const timeline = episodeTimeline(plan);
-    videoInput = await episodePicture(dir, {
-      structure: plan.structure, parts: timeline.map(({ durationMs }, i) => ({
-        title: plan.parts[i]!.title, seconds: durationMs / 1000,
-        style: plan.parts[i]!.style ?? board.board.style,
-        host: (plan.parts[i]!.host ?? board.board.scenes[i % 3]!.host) ? board.board.host : null,
-      })),
-      width: board.width, height: board.height, version: board.version, color: board.kit.color,
-    }, signal, ffmpeg);
+    const input = episodePictureInput(board.board, board.kit.color, board.version);
+    videoInput = await episodePicture(dir, input, signal, ffmpeg);
   } else {
     const picture = board ? await boardPicture(dir, board, signal) : [
       '-threads', '1', '-framerate', '1/4', '-i', 'panel-%d.png', '-threads', '1', '-i', 'marker.png',

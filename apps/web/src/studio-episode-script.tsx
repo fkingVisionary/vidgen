@@ -1,6 +1,8 @@
-import { boardLooks, episodeNarration, episodeScriptLimit, studioEngineIssue, studioEnginePlan, type BoardEpisode, type StudioBoard } from '@docengine/core';
+import { boardLooks, episodeCamera, episodeNarration, episodeScriptLimit, studioEngineIssue, studioEnginePlan, type BoardEpisode, type StudioBoard } from '@docengine/core';
 import { useId, useState } from 'react';
-import { styleLabels } from './studio-board-art.tsx';
+import { cameraTransform } from './studio-board-player.tsx';
+import { motion } from './studio-treatment.ts';
+import { BoardArt, styleLabels } from './studio-board-art.tsx';
 import { speeds } from './studio-board-sound.tsx';
 import { episodeChapters, episodeScript, episodeSrt, episodeVtt, scriptStats } from '../../studio-episode-tracks.ts';
 import { outlineTime, outlineTimeline } from './studio-episode-player.tsx';
@@ -77,11 +79,14 @@ export function ScriptFiles({ plan, speed }: Script) {
 }
 
 type Desk = {
-  plan: BoardEpisode; board: StudioBoard; index: number;
+  plan: BoardEpisode; board: StudioBoard; index: number; color?: string;
   choose: (index: number) => void; preview: () => void; update: (next: BoardEpisode) => void;
 };
 
-export function ScriptDesk({ plan, board, index, choose, preview, update }: Desk) {
+const shots = ['wide', 'medium', 'detail'] as const;
+const shotLabel = { wide: 'Wide', medium: 'Medium', detail: 'Detail' };
+
+export function ScriptDesk({ plan, board, index, choose, preview, update, color = '#f7b773' }: Desk) {
   const id = useId();
   const [problem, setProblem] = useState('');
   const { speed } = board;
@@ -89,6 +94,9 @@ export function ScriptDesk({ plan, board, index, choose, preview, update }: Desk
   const { parts } = outlineTimeline(plan);
   const active = parts[index]!;
   const row = stats[index]!;
+  const camera = episodeCamera(active);
+  const scene = index % 3;
+  const host = (active.host ?? board.scenes[scene]!.host) ? board.host : null;
   const available = episodeScriptLimit - chars(plan);
   const remaining = active.seconds - row.readSeconds;
   const fitted = extra ? balanceScript(plan, speed) : null;
@@ -96,7 +104,7 @@ export function ScriptDesk({ plan, board, index, choose, preview, update }: Desk
 
   function edit(patch: Partial<Part>) {
     const next = { ...plan.parts[index]!, ...patch };
-    for (const field of ['narration', 'style', 'pace', 'host'] as const) {
+    for (const field of ['narration', 'style', 'pace', 'host', 'shot', 'motion'] as const) {
       if (next[field] === undefined || next[field] === '') delete next[field];
     }
     update({ ...plan, parts: plan.parts.map((part, i) => i === index ? next : part) });
@@ -164,6 +172,35 @@ export function ScriptDesk({ plan, board, index, choose, preview, update }: Desk
       </label>
     </div>
     {active.host && !board.host && <p>Create a host in Artwork to see them in this part.</p>}
+    <section className="es-camera" aria-label="Shot preview">
+      <div className="es-title">
+        <strong>{active.label} framing</strong>
+        {camera && <button type="button" className="sd-action" onClick={() => edit({ shot: undefined, motion: undefined })}>
+          Reset camera
+        </button>}
+      </div>
+      <div className="board-looks es-shots" role="group" aria-label="Choose a framing">
+        {shots.map(shot => <button type="button" key={shot} aria-label={shotLabel[shot] + ' framing'}
+          aria-pressed={camera?.shot === shot} onClick={() => edit({ shot, motion: camera?.motion ?? 'still' })}>
+          <span className="board-print sbp-frame" data-vertical={board.format !== 'youtube'}>
+            <span className="sbp-camera" style={cameraTransform({ shot, motion: camera?.motion ?? 'still' }, 0, scene)}>
+              <BoardArt scene={scene} style={active.style ?? board.style} color={color} host={host}/>
+            </span>
+          </span>
+          <span>{shotLabel[shot]}</span>
+        </button>)}
+      </div>
+      <label className="sd-label">Camera movement
+        <select aria-label="Camera movement" value={camera?.motion ?? ''} onChange={e => edit(e.target.value
+          ? { shot: camera?.shot ?? 'wide', motion: e.target.value as Part['motion'] }
+          : { shot: undefined, motion: undefined })}>
+          <option value="">Studio default</option>
+          {(['still', 'push', 'pan'] as const).map(value => <option key={value} value={value}>{motion[value]}</option>)}
+        </select>
+      </label>
+      <p>{camera ? 'Play the outline to check the framing. The rehearsal repeats a four-second sample on this title card.'
+        : 'Choose a framing or movement to add a sample shot to the rehearsal. The default keeps the original title card.'}</p>
+    </section>
     {extra > 0 && <div className="es-fit">
       {fitted ? <>
         <strong>Move {outlineTime(extra)} of spare time between parts</strong>

@@ -29,6 +29,8 @@ export interface AnimationServiceDeps {
   qaModel?: string;
   /** The model the render's AI calls run on (ANIMATION_MODEL, else AI_MODEL): the estimate is priced at it. */
   aiModel?: string;
+  /** ANIMATION_DIRECTOR_REVIEW is on: the estimate counts the director's reads and the most re-staging it may ask for (SW-133). */
+  directReview?: boolean;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -122,7 +124,7 @@ export class AnimationService {
       const lib = await CastLibrary.forChannel({ db, providers, guide: loaded.guide }, loaded.guide.channelId);
       const owed = await withoutOwed(db, lib, loaded.guide.channelId, loaded.cast);
       const inputs = owed.owed ? { ...loaded, cast: owed.cast } : loaded;
-      const opts = { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}) };
+      const opts = { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}), ...(this.deps.directReview ? { directReview: true } : {}) };
       const e = estimateRender(inputs, providers, project.title, opts);
       // Of those, the ones this story would use (the library's other pictures are drawn again when a story asks for them).
       const modelRedraws = owed.owed ? e.newImages - estimateRender(loaded, providers, project.title, opts).newImages : 0;

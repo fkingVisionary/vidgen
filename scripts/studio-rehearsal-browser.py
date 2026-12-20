@@ -108,6 +108,12 @@ def request_anthology(buyer, origin):
     button(buyer, "^Anthology").click()
     buyer.get_by_label("Story count").select_option("5")
     buyer.get_by_label("Story 1 title").fill("Night train")
+    budget = buyer.get_by_role("region", name="Budget preview")
+    budget.get_by_text("Above the current production limit").wait_for()
+    button(budget, "Compare 2 min").click()
+    button(budget, "Apply 2 min timing").wait_for()
+    assert buyer.get_by_label("Story 1 title").input_value() == "Night train"
+    button(budget, "Close comparison").click()
     fits(buyer)
     outline = buyer.get_by_role("region", name="Episode outline")
     button(outline, "^Next part$").click()
@@ -118,6 +124,8 @@ def request_anthology(buyer, origin):
     buyer.get_by_label("Reading pace").select_option("relaxed")
     buyer.get_by_role("combobox", name="Illustration", exact=True).select_option("noir")
     buyer.get_by_label("Host appearance").select_option("hide")
+    button(buyer, "^Detail framing$").click()
+    buyer.get_by_label("Camera movement", exact=True).select_option("pan")
     button(buyer, "Narration cues for Story 1").click()
     button(outline, r"Look at the clock").click()
     expect(outline.locator(".sbp-caption")).to_have_text("Look at the clock.")
@@ -151,6 +159,17 @@ def request_anthology(buyer, origin):
             assert content.startswith("00:00 Night train\n06:00 ") and "Next stop, sunrise." not in content
         download.delete()
     button(buyer, "Review episode").click()
+    frames = buyer.get_by_role("region", name="Opening frame review")
+    with buyer.expect_response(lambda r: r.url == origin + ORDERS + "/proof") as proof:
+        button(frames, "^Preview opening frame$").click()
+    assert proof.value.ok and "no-store" in proof.value.headers["cache-control"]
+    settings = proof.value.request.post_data_json
+    assert settings["title"] == "Night train" and settings["shot"] == "detail" and settings["motion"] == "pan"
+    assert "Midnight." not in str(settings) and TOPIC not in str(settings)
+    frames.get_by_role("img", name="Rehearsal opening for Night train").wait_for()
+    fits(buyer)
+    button(frames, "^Approve this frame$").click()
+    frames.get_by_text("1 of 5 checked").wait_for()
     opt_in = buyer.get_by_label("Include estimated SRT")
     assert not opt_in.is_checked()
     opt_in.check()
@@ -163,6 +182,7 @@ def request_anthology(buyer, origin):
     order = submitted.value.json()
     assert order["kind"] == "EPISODE" and order["status"] == "REQUESTED" and order["targetSeconds"] == 1800
     episode = order["creative"]["board"]["episode"]
+    assert "frames" not in order["creative"]["board"]
     assert episode["deliveryCaptions"] is True
     assert episode["minutes"] == 30 and episode["structure"] == "anthology"
     assert [part["seconds"] for part in episode["parts"]] == [360] * 5
@@ -219,8 +239,21 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     # A shorter cut is a separate, explicitly requested order. Never shrink the
     # customer's original brief to force it through the production budget.
     buyer.get_by_text("Submitted storyboard", exact=True).click()
+    with buyer.expect_response(lambda r: r.url == origin + ORDERS + "/" + proposal + "/production-check") as check:
+        button(buyer, "Check production inputs").click()
+    assert check.value.ok and "no-store" in check.value.headers["cache-control"]
+    compiled = check.value.json()
+    assert compiled["plan"] == "anthology" and compiled["transitions"] == 4
+    first = compiled["openings"][0]
+    assert first["motion"] == "PAN" and first["shot"] == "CLOSE_UP" and first["style"] == "noir"
+    assert first["readSeconds"] == 33 and first["durationMs"] == 360000
+    assert "Midnight." not in check.value.text() and TOPIC not in check.value.text()
+    fits(buyer)
     buyer.get_by_role("link", name="Remix this board").click()
-    button(buyer, "^2 min$").click()
+    budget = buyer.get_by_role("region", name="Budget preview")
+    button(budget, "Compare 2 min").click()
+    button(budget, "Apply 2 min timing").click()
+    budget.get_by_text("US$32.00 in test credit").wait_for()
     assert buyer.get_by_label("Story 1 title").input_value() == "Night train"
     button(buyer, "Open episode script").click()
     assert buyer.get_by_label("Story 1 narration").input_value() == NARRATION
@@ -239,6 +272,7 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     assert short["status"] == "QUOTED" and short["kind"] == "EPISODE"
     parts = short["creative"]["board"]["episode"]["parts"]
     assert parts[0]["seconds"] == 33 and sum(p["seconds"] for p in parts) == 120
+    assert parts[0]["shot"] == "detail" and parts[0]["motion"] == "pan"
     assert parts[0]["style"] == "noir" and parts[0]["host"] is False and parts[0]["narration"] == NARRATION
     button(buyer, "Add .*test credit").click()
     button(buyer, "^Confirm$").click()

@@ -1,0 +1,26 @@
+.sp-panel {
+  min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem;
+  border: 1px solid var(--studio-line); padding: clamp(.85rem, 2vw, 1.2rem);
+  background: var(--studio-card); border-radius: 1rem; overflow-wrap: anywhere;
+}
+.sp-head, .sp-parts { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; }
+.sp-head { justify-content: space-between; }
+.sp-head > span { color: var(--studio-mint); font-size: .8rem; font-weight: 600; }
+.sp-panel strong { line-height: 1.35; color: var(--studio-paper); }
+.sp-panel p, .sp-note, .sp-panel small { font-size: .84rem; color: var(--studio-muted); line-height: 1.5; margin: 0; }
+.sp-panel small { font-size: .76rem; }
+.sp-panel .sp-alert { color: var(--studio-alert); }
+.sp-panel ol { display: grid; gap: .45rem; }
+.sp-panel li { padding-top: .5rem; border-top: 1px solid var(--studio-line); font-size: .86rem; }
+.sp-inset { display: grid; gap: .6rem; background: var(--studio-field); padding: .75rem; border-radius: .85rem; }
+.sp-proof, .sp-example { border-radius: .7rem; overflow: hidden; background: var(--studio-field); }
+.sp-proof { width: 100%; max-height: 25rem; object-fit: contain; }
+.sp-example { aspect-ratio: 16/9; }
+.sp-parts button {
+  border-radius: .7rem; background: var(--studio-field); border: 1px solid var(--studio-line);
+  min-width: 44px; min-height: 44px; color: var(--studio-paper); font-variant-numeric: tabular-nums;
+}
+.sp-parts button:hover { border-color: var(--studio-mint); }
+.sp-parts button[aria-pressed=true] { color: var(--studio-accent); background: #3a352b; border-color: currentColor; }
+.sp-panel .sd-action { white-space: normal; }
+.sp-panel .sd-repair { justify-self: end; }

@@ -1,4 +1,4 @@
-import { boardEpisodeSchema, episodeStructures, type BoardEpisode, type StudioBoard, type StudioKit } from '@docengine/core';
+import { boardEpisodeSchema, episodeCamera, episodeStructures, type BoardEpisode, type StudioBoard, type StudioKit } from '@docengine/core';
 import { memo, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { BoardArt } from './studio-board-art.tsx';
 import { cameraTransform } from './studio-board-player.tsx';
@@ -130,7 +130,12 @@ function Outline({ board, kit, compact, episode, jump }: PlayerProps & { episode
   const scripted = useMemo(() => episode.parts.some(p => p.narration?.trim()), [episode]);
   const cue = cueAt(lines, at);
   const caption = board.captions !== 'off' && cue?.text;
-  const shot = board.scenes[scene]!;
+  const camera = episodeCamera(part);
+  const illustration = camera ? index % 3 : scene;
+  const shot = board.scenes[illustration]!;
+  // The title card cycles a four-second camera move, eased back to the
+  // first frame. Anchor the move to this part, including after a seek.
+  const cameraTime = camera ? 5 * (1 - Math.cos(Math.PI * (at - part.start) / 2)) : offset;
   const color = validColor(kit.color) ? kit.color : '#f7b773';
   const action = start ? 'Pause' : at === duration ? 'Replay' : 'Play';
   const clock = outlineTime(at) + ' / ' + outlineTime(duration);
@@ -186,8 +191,8 @@ function Outline({ board, kit, compact, episode, jump }: PlayerProps & { episode
     <div className="sbp-label"><span>{episodeStructures[episode.structure]}</span><span>Silent outline</span></div>
     <div className="sbp-screen">
       <div className="sbp-frame" data-vertical={board.format !== 'youtube'}>
-        <div className="sbp-camera" style={cameraTransform(shot, offset, scene)}>
-          <Art style={part.style ?? board.style} scene={scene} host={(part.host ?? shot.host) ? board.host : null} color={color}/>
+        <div className="sbp-camera" style={cameraTransform(camera ?? shot, cameraTime, illustration)}>
+          <Art style={part.style ?? board.style} scene={illustration} host={(part.host ?? shot.host) ? board.host : null} color={color}/>
         </div>
         <div className="sbp-heading" data-scripted={!!lines.length && board.captions !== 'off'}
           data-type={board.lettering} data-long={part.title.length > 36}>

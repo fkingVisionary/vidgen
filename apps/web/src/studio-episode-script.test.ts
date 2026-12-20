@@ -3,8 +3,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { newBoard } from './studio-director-data.ts';
-import { movePart } from './studio-episode-plan.tsx';
-import { balanceScript, scriptReport, ScriptFiles } from './studio-episode-script.tsx';
+import { EpisodeSummary, movePart } from './studio-episode-plan.tsx';
+import { balanceScript, scriptReport, ScriptFiles, ScriptDesk } from './studio-episode-script.tsx';
 import { episodeFromBrief, followBrief, resizeEpisode } from './studio-runtime.ts';
 
 function fixture() {
@@ -14,6 +14,24 @@ function fixture() {
 }
 
 describe('script desk', () => {
+  it('shows the three frame previews and keeps direction through reorder, resize and the final review', () => {
+    const plan = fixture();
+    const { board } = newBoard();
+    plan.parts[0]!.shot = 'detail';
+    plan.parts[0]!.motion = 'pan';
+    const desk = renderToStaticMarkup(createElement(ScriptDesk, {
+      plan, board, index: 0, color: '#e1a036', choose: () => {}, update: () => {}, preview: () => {},
+    }));
+    for (const label of ['Wide', 'Medium', 'Detail']) expect(desk).toContain('aria-label="' + label + ' framing"');
+    expect(desk).toContain('aria-label="Detail framing" aria-pressed="true"');
+    expect(desk).toContain('value="pan" selected=""');
+    expect(desk).toContain('Reset camera');
+    const next = resizeEpisode(movePart(plan, 0, 2), 30);
+    expect(next.parts[2]).toMatchObject({ shot: 'detail', motion: 'pan' });
+    const summary = renderToStaticMarkup(createElement(EpisodeSummary, { plan: next }));
+    expect(summary).toContain('Close-up · Pan across');
+  });
+
   it('borrows only spare seconds and leaves the original draft, total and voice intact', () => {
     const plan = fixture();
     const original = structuredClone(plan);

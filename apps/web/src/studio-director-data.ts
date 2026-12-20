@@ -1,5 +1,5 @@
 import {
-  boardEpisodeSchema, boardIssue, boardScript, boardStages, studioBoardSchema,
+  boardEpisodeSchema, proofInput, boardIssue, boardScript, boardStages, studioBoardSchema,
   type BoardEpisode, type BoardScene, type StudioBoard, type StudioKit,
 } from '@docengine/core';
 import type { StudioSessionView } from './studio-account.tsx';
@@ -20,6 +20,8 @@ export type DraftBoard = Plan & {
   step: number; previous: Cut; requestId: string | null;
   customRequest?: boolean;
   alternates?: BoardEpisode[];
+  // Local visual review only. Never supplied as production authority.
+  frames?: string[];
 };
 
 function scene(visual: string, narration: string, shot: BoardScene['shot'], motion: BoardScene['motion']): BoardScene {
@@ -63,6 +65,29 @@ export function issue(d: Plan) {
   return boardIssue(d.board);
 }
 
+export function frameKeys({ board, kit }: Cut): string[] {
+  return board.episode?.parts.map((_, index) => {
+    try { return JSON.stringify(proofInput(board, kit.color, index)); }
+    catch { return ''; }
+  }) ?? [];
+}
+
+export function framesReady(d: DraftBoard) {
+  return d.board.mode !== 'director' || frameKeys(d).every(key => key && d.frames?.includes(key));
+}
+
+export function markFrames(d: DraftBoard, frames: string[]): DraftBoard {
+  // A lost quote response must be retried with the same payload and request ID.
+  if (d.requestId) return d;
+  const reviewed = frameKeys(d).filter(key => key && frames.includes(key));
+  if (d.board.mode !== 'director' || reviewed.length === d.board.episode?.parts.length || d.board.approved < boardStages.length) {
+    return { ...d, frames: reviewed };
+  }
+  const next = { ...d, frames: reviewed, board: { ...d.board, approved: boardStages.length - 1 }, requestId: null };
+  delete next.customRequest;
+  return next;
+}
+
 // Changing a field reopens its review and every subsequent decision.
 // Moving between tabs, listening and comparing leave the retry key intact.
 export function revise(d: DraftBoard, from: number, change: Partial<Plan>): DraftBoard {
@@ -70,6 +95,7 @@ export function revise(d: DraftBoard, from: number, change: Partial<Plan>): Draf
   if (next.brief === d.brief && JSON.stringify(next.board) === JSON.stringify(d.board) &&
     JSON.stringify(next.kit) === JSON.stringify(d.kit)) return d;
   next.board = { ...next.board, approved: Math.min(d.board.approved, from) };
+  if (d.frames) next.frames = frameKeys(next).filter(k => k && d.frames!.includes(k));
   next.requestId = null;
   delete next.customRequest;
   return next;
@@ -77,6 +103,7 @@ export function revise(d: DraftBoard, from: number, change: Partial<Plan>): Draf
 
 export function approve(d: DraftBoard) {
   const problem = issue(d);
+  if (d.step === boardStages.length - 1 && !framesReady(d)) return d;
   if (d.board.mode !== 'director' || d.board.approved !== d.step || (problem && problem.step <= d.step)) return d;
   return { ...d, step: Math.min(d.step + 1, boardStages.length - 1), requestId: null,
     board: { ...d.board, approved: d.step + 1 } };
@@ -131,9 +158,14 @@ export function readBoard(key: string): DraftBoard | null {
       typeof d.brief === 'string' && d.brief.length <= 5000 &&
       (d.requestId === null || (typeof d.requestId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(d.requestId))) &&
       (d.customRequest === undefined || typeof d.customRequest === 'boolean') &&
+      (d.frames === undefined || (Array.isArray(d.frames) && d.frames.length <= 10 &&
+        d.frames.every(k => typeof k === 'string' && k.length < 4096))) &&
       (d.alternates === undefined || (Array.isArray(d.alternates) && d.alternates.length <= 4 &&
         d.alternates.every(plan => boardEpisodeSchema.safeParse(plan).success))) &&
-      validCut(d) && validCut(d.previous)) return d;
+      validCut(d) && validCut(d.previous)) {
+      // Older drafts predate opening checks. Reopen final QA only on unsent drafts.
+      return d.board.approved === boardStages.length && !framesReady(d) ? markFrames(d, d.frames ?? []) : d;
+    }
   } catch { /* Treat unavailable storage or corrupt drafts as empty. */ }
   forgetBrief(key);
   return null;

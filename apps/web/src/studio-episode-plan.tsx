@@ -1,4 +1,5 @@
-import { episodeStructures, splitBoardSeconds, type BoardEpisode, type StudioBoard } from '@docengine/core';
+import { framing, motion } from './studio-treatment.ts';
+import { episodeCamera, episodeStructures, splitBoardSeconds, type BoardEpisode, type StudioBoard } from '@docengine/core';
 import { useId, useRef, useState } from 'react';
 import { styleLabels } from './studio-board-art.tsx';
 import { scriptStats } from '../../studio-episode-tracks.ts';
@@ -13,6 +14,11 @@ function stamp(seconds: number) {
   const pad = (n: number) => String(n).padStart(2, '0');
   const hours = Math.floor(seconds / 3600);
   return (hours ? hours + ':' : '') + pad(Math.floor(seconds / 60) % 60) + ':' + pad(seconds % 60);
+}
+
+function cameraLabel(part: Part) {
+  const camera = episodeCamera(part);
+  return camera ? ' · ' + framing[camera.shot] + ' · ' + motion[camera.motion] : '';
 }
 
 function outline(plan: BoardEpisode) {
@@ -171,6 +177,7 @@ export function EpisodeSummary({ plan, speed = 'natural' }: { plan: BoardEpisode
           <p>{part.synopsis.trim() || 'No synopsis added.'}</p>
           <p className="es-part">{stats[i]!.wpm} words/min
             {part.style && ' · ' + styleLabels[part.style]}
+            {cameraLabel(part)}
             {part.host !== undefined && (part.host ? ' · Show host' : ' · Hide host')}
             {!!stats[i]!.words && ' · ' + stamp(stats[i]!.readSeconds) + ' read'}
             {!!stats[i]!.overSeconds && ' · ' + stamp(stats[i]!.overSeconds) + ' over'}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { episodeStructures, type BoardEpisode, type BoardHost, type BoardScene, type StudioBoard, type StudioKit } from '@docengine/core';
+import { episodeCamera, episodeStructures, type BoardEpisode, type BoardHost, type BoardScene, type StudioBoard, type StudioKit } from '@docengine/core';
 import { BoardFrame, boardPosition } from './studio-board-player.tsx';
 import { accents, effects, speeds } from './studio-board-sound.tsx';
 import { styleLabels } from './studio-board-art.tsx';
@@ -48,6 +48,7 @@ function episodeFields(episode: BoardEpisode) {
 function runningOrder(episode?: BoardEpisode) {
   let start = 0;
   return (episode?.parts ?? []).map(part => {
+    const camera = episodeCamera(part);
     const end = start + part.seconds;
     const timing = sceneTime(start) + '–' + sceneTime(end) + ' (' + sceneTime(part.seconds) + ')';
     start = end;
@@ -56,6 +57,8 @@ function runningOrder(episode?: BoardEpisode) {
       Narration: part.narration ?? '',
       Pace: part.pace ? speeds[part.pace] : '',
       Illustration: part.style ? styleLabels[part.style] : '',
+      Framing: camera ? framing[camera.shot] : '',
+      'Camera movement': camera ? motion[camera.motion] : '',
       'Show host': part.host === undefined ? '' : toggle(part.host),
     };
   });
@@ -106,7 +109,7 @@ function orderChanges(before?: BoardEpisode, after?: BoardEpisode) {
       for (const edit of compare(left, right, fields => fields)) {
         const field = part + ' · ' + edit.field;
         if (edit.field === 'Narration') edits.push(scriptEdit({ ...edit, field }));
-        else if (['Pace', 'Illustration', 'Show host'].includes(edit.field)) {
+        else if (['Pace', 'Illustration', 'Show host', 'Framing', 'Camera movement'].includes(edit.field)) {
           edits.push({ field, before: edit.before || 'Inherit', after: edit.after || 'Inherit' });
         } else edits.push({ ...edit, field });
       }
