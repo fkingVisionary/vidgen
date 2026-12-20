@@ -8,9 +8,8 @@ import { funded, managed, monthSpend, postSpend, productionCap, productionEnable
 import { inspectOrderMedia } from './order-media-qa.ts';
 import { launchNativeOrder, pollNativeOrder } from './order-native.ts';
 import { checkReadiness, ProductionInterrupted, recordFailure, unresolvedSpend } from './order-recovery.ts';
-import { planRehearsal } from './order-part-revision.ts';
 import { isBoardSandbox } from './order-create.ts';
-import { renderRehearsal } from './order-rehearsal.ts';
+import { planRehearsal, renderRehearsal } from './order-rehearsal.ts';
 import { renderOrderSample } from './order-sample.ts';
 import { nextProduction } from './order-schedule.ts';
 
@@ -93,10 +92,13 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
     // A deterministic, local-only operation. This line is simulated exposure,
     // never a second customer debit. Recovery reuses its original receipt.
     const plan = await planRehearsal(db, order, run.version);
-    if (plan.reuse && !isBoardSandbox(env)) throw new OrderSpendError('Camera revisions require the rehearsal sandbox.');
+    if (plan.reuse && !isBoardSandbox(env)) throw new OrderSpendError('Story revisions require the rehearsal sandbox.');
     const seconds = plan.reuse?.seconds ?? order.targetSeconds;
     const maximum = Math.ceil(seconds * env.STUDIO_REHEARSAL_CENTS_PER_MINUTE / 60) * 10000;
-    const model = plan.reuse ? 'test-part-' + plan.reuse.index + '-' + seconds : 'test';
+    // Preserve existing camera receipt identities. A retry may never change
+    // to a different type of edit, even on the same part at the same rate.
+    const scope = plan.reuse?.kind === 'camera' ? 'part' : plan.reuse?.kind;
+    const model = plan.reuse ? 'test-' + scope + '-' + plan.reuse.index + '-' + seconds : 'test';
     const key = 'rehearsal';
     const prior = await db.orderSpend.findUnique({ where: { productionId_operationKey: { productionId: run.id, operationKey: key } } });
     if (prior) {
@@ -118,7 +120,7 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
     if (!plan.reuse && receipt.spentMicros === null) await postSpend(db, receipt.id, maximum, 'SIMULATED');
     signal.throwIfAborted();
     const file = await renderRehearsal(c, order, run.version, run.id, signal, plan);
-    // A damaged source must not report an unmade camera change as spent.
+    // A damaged source must not report an unfinished story revision as spent.
     // Its pending maximum remains counted until the same revision succeeds.
     if (plan.reuse && receipt.spentMicros === null) await postSpend(db, receipt.id, maximum, 'SIMULATED');
     selection = { id: run.id, kind: 'rehearsal', assetId: file.assetId, sizeBytes: file.sizeBytes, checksum: file.checksum };

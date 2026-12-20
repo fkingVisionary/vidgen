@@ -205,6 +205,37 @@ describe('Private automated order packages', () => {
     }
   });
 
+  it('applies the original caption consent and screens prior private notes after a rewrite', async () => {
+    const { storage, asset, source, order } = await fixture('rehearsal');
+    const creative = episodeCreative();
+    const current = { ...source, durationMs: 60_000, version: 3 };
+    const media = { ...asset, metadata: { ...asset.metadata, version: 3 } };
+    const edited = { ...order, kind: 'EPISODE', targetSeconds: 60, creative, revisionsUsed: 2, previewVersion: 2 };
+    const receipt = { orderId: order.id, actorId: order.memberId, action: 'REVISION_REQUESTED' };
+    const first = await db.billingOrderEvent.create({ data: { ...receipt, details: {
+      version: 1, notes: 'Private first pass', sceneEdits: [{ second: 1, note: 'Original instructions' }],
+    } } });
+    const details = { version: 2, requestId: randomUUID(), notes: 'Rewrite this story',
+      scriptRevision: { index: 1, pace: 'natural', narration: 'Fog rolls in.' } };
+    const rewrite = await db.billingOrderEvent.create({ data: { ...receipt, details } });
+    const pack = () => prepareOrderPackage(db, storage, current, media, edited);
+    creative.board.episode!.deliveryCaptions = false;
+    expect(content((await pack()).extras, 'srt')).toBeUndefined();
+    creative.board.episode!.deliveryCaptions = true;
+    expect(content((await pack()).extras, 'srt')).toContain('Fog rolls in.');
+    for (const narration of ['Private first pass', 'Here are the original instructions.']) {
+      await db.billingOrderEvent.update({ where: { id: rewrite.id }, data: {
+        details: { ...details, scriptRevision: { ...details.scriptRevision, narration } },
+      } });
+      const { extras } = await pack();
+      expect(content(extras, 'srt')).toBeUndefined();
+      expect(content(extras, 'vtt')).toBeUndefined();
+      expect(JSON.stringify(extras)).not.toContain(narration);
+    }
+    await db.billingOrderEvent.delete({ where: { id: first.id } });
+    await expect(pack()).rejects.toThrow('story history');
+  });
+
   it('never publishes a thumbnail from the wrong order or damaged bytes, even with a matching object size', async () => {
     const { storage, asset, source, order } = await fixture('commission');
     await expect(prepareOrderPackage(db, storage, source, asset, { ...order, id: randomUUID() })).rejects.toThrow();

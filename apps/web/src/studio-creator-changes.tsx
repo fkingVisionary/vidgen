@@ -1,11 +1,14 @@
 import { Frame } from './studio-frame-review.tsx';
-import { episodeCamera, proofInput, type BillingOrder, type PartRevision, type SceneEdit } from '@docengine/core';
-import { useState, type RefObject } from 'react';
+import { boardLooks, episodeCamera, partRevisionSchema, proofInput, type BillingOrder, type PartRevision, type ScriptRevision, type SceneEdit } from '@docengine/core';
+import { useMemo, useState, type RefObject } from 'react';
 import { primary, secondary } from './components/ui.ts';
 import { formatCents } from './studio-billing.ts';
 import { markScene, revisionPayload, sceneTime } from './studio-creator.ts';
-import { orderField, type SubmitOrder } from './studio-orders.ts';
+import { orderField, orderPath, type SubmitOrder } from './studio-orders.ts';
 import { framing, motion } from './studio-treatment.ts';
+import { styleLabels } from './studio-board-art.tsx';
+import { speeds } from './studio-board-sound.tsx';
+import { checkNarration, existingScript, NarrationFields } from './studio-revision-script.tsx';
 
 function jump(video: HTMLVideoElement | null, second: number) {
   if (!video || video.readyState < 1 || video.error) return 'Load the preview before choosing a moment.';
@@ -30,14 +33,15 @@ export function feedbackIds() {
 }
 
 function rehearsalParts(order: BillingOrder) {
-  const episode = order.creative?.board?.episode;
+  const board = order.creative?.board;
+  const episode = board?.episode;
   if (order.kind !== 'EPISODE' || order.production?.mode !== 'rehearsal' || !episode ||
     episode.parts.length < 2 || episode.minutes * 60 !== order.targetSeconds) return [];
   let end = 0;
   const parts = episode.parts.map(part => {
     const start = end;
     end += part.seconds;
-    return { start, end, title: part.title, camera: episodeCamera(part) };
+    return { start, end, title: part.title, camera: episodeCamera(part), style: part.style ?? board.style };
   });
   return end === order.targetSeconds ? parts : [];
 }
@@ -47,19 +51,23 @@ function rehearsalParts(order: BillingOrder) {
 export function reviewParts(order: BillingOrder, version: number) {
   const parts = rehearsalParts(order);
   const joins = order.previewJoins;
-  if (order.status !== 'IN_REVIEW' || !order.previewUrl || order.previewVersion !== version ||
+  if (order.status !== 'IN_REVIEW' || order.previewVersion !== version ||
+    order.previewUrl !== orderPath(order.id) + '/preview/' + version + '/master' ||
+    order.production?.version !== version || order.production.state !== 'REVIEW' || version !== order.revisionsUsed + 1 ||
     !joins || joins.length !== parts.length - 1 || !joins.every((join, i) =>
       join.part === i + 2 && join.cutMs === parts[i + 1]!.start * 1000)) return [];
   return parts;
 }
 
 export function cameraFeedback(order: BillingOrder, version: number, partRevision: PartRevision) {
-  const { index, shot, motion: move } = partRevision;
+  const { index, shot, motion: move, style } = partRevision;
   const part = reviewParts(order, version)[index];
-  if (!part || order.revisionsUsed >= order.revisionLimit ||
-    (part.camera?.shot === shot && part.camera.motion === move)) return null;
-  const notes = 'Part ' + (index + 1) + ' only · ' + framing[shot] + ' · ' + motion[move];
-  return { version, notes, partRevision };
+  if (!part || order.revisionsUsed >= order.revisionLimit || !partRevisionSchema.safeParse(partRevision).success) return null;
+  const artwork = style && style !== part.style ? style : undefined;
+  if (!artwork && part.camera?.shot === shot && part.camera.motion === move) return null;
+  const notes = 'Part ' + (index + 1) + ' only · ' + framing[shot] + ' · ' + motion[move] +
+    (artwork ? ' · ' + styleLabels[artwork] : '');
+  return { version, notes, partRevision: { index, shot, motion: move, ...(artwork && { style: artwork }) } };
 }
 
 export function cameraProof(order: BillingOrder, choice: PartRevision) {
@@ -68,10 +76,26 @@ export function cameraProof(order: BillingOrder, choice: PartRevision) {
   if (!kit || !board?.episode) return null;
   try {
     const spec = proofInput(board, kit.color, choice.index);
-    return JSON.stringify({ ...spec, shot: choice.shot, motion: choice.motion });
+    return JSON.stringify({ ...spec, style: choice.style ?? spec.style, shot: choice.shot, motion: choice.motion });
   } catch {
     return null;
   }
+}
+
+// Only open an editor with the authenticated, version-matched board. A
+// compact shelf row cannot distinguish an unwritten part from a hidden one.
+export function scriptProposal(order: BillingOrder, version: number, index: number, edit?: ScriptRevision) {
+  const board = order.creative?.board;
+  const kit = order.creative?.kit;
+  if (!board || !kit || order.episodeScriptOmitted || !reviewParts(order, version)[index] ||
+    order.revisionsUsed >= order.revisionLimit || (edit && edit.index !== index)) return null;
+  const draft = edit ?? existingScript(board, index);
+  const check = checkNarration(board, draft);
+  const payload = check.input && !check.issue ? {
+    version, notes: 'Part ' + (index + 1) + ' only · Narration · ' + speeds[check.input.pace] + ' pace',
+    scriptRevision: check.input,
+  } : null;
+  return { board, kit, draft, check, payload };
 }
 
 function retained(count: number, done = false) {
@@ -86,7 +110,7 @@ export function LatestFeedback({ order, player, buyer }: {
   if (!order.revisionNotes || order.status === 'CANCELLED') return null;
   const review = order.status === 'IN_REVIEW' && order.previewUrl && order.previewVersion;
   const pending = buyer && ['REVISION_REQUESTED', 'IN_PROGRESS'].includes(order.status);
-  const change = order.partRevision;
+  const change = order.partRevision ?? order.scriptRevision;
   const parts = review ? reviewParts(order, review) : rehearsalParts(order);
   const selected = change && parts[change.index];
   const finished = review || order.approvedVersion;
@@ -97,7 +121,7 @@ export function LatestFeedback({ order, player, buyer }: {
     {selected && change && <div className="space-y-2 pt-1">
       <p>{selected.title} · {sceneTime(selected.start)}–{sceneTime(selected.end)}</p>
       <p>{finished && <>Part {change.index + 1} updated in v{finished}. </>}{retained(parts.length - 1, !!finished)}</p>
-      {finished && <p>Each card shows the version when that part last changed.</p>}
+      {finished && <p>{order.scriptRevision && 'The revised script uses estimated cues and test tones. '}Each card shows the version of its last picture change.</p>}
       {review && <button type="button" className={secondary + ' min-h-11'}
         onClick={() => setError(jump(player.current, selected.start))}>
         Jump to part {change.index + 1} in preview v{review}
@@ -133,6 +157,34 @@ function cameraChoice(parts: ReturnType<typeof reviewParts>, index: number): Par
   return { index, ...(parts[index]?.camera ?? { shot: 'wide', motion: 'still' }) };
 }
 
+function ArtworkFields({ part, choice, setChoice }: {
+  part: ReturnType<typeof reviewParts>[number]; choice: PartRevision; setChoice: (choice: PartRevision) => void;
+}) {
+  return <>
+    <p>Current view · {styleLabels[part.style]} · {part.camera ? framing[part.camera.shot] + ' · ' + motion[part.camera.motion] : 'Default title card'}</p>
+    <label className="block min-w-0 font-medium">New artwork style
+      <select aria-label="New artwork style" className={orderField} value={choice.style ?? part.style}
+        onChange={e => setChoice({ ...choice, style: e.target.value as PartRevision['style'] })}>
+        {boardLooks.map(style => <option key={style} value={style}>{styleLabels[style]}</option>)}
+      </select>
+    </label>
+    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <label className="min-w-0 font-medium">New framing
+        <select aria-label="New framing" className={orderField} value={choice.shot}
+          onChange={e => setChoice({ ...choice, shot: e.target.value as PartRevision['shot'] })}>
+          {(['wide', 'medium', 'detail'] as const).map(shot => <option key={shot} value={shot}>{framing[shot]}</option>)}
+        </select>
+      </label>
+      <label className="min-w-0 font-medium">New movement
+        <select aria-label="New movement" className={orderField} value={choice.motion}
+          onChange={e => setChoice({ ...choice, motion: e.target.value as PartRevision['motion'] })}>
+          {(['still', 'push', 'pan'] as const).map(move => <option key={move} value={move}>{motion[move]}</option>)}
+        </select>
+      </label>
+    </div>
+  </>;
+}
+
 export function CameraChange({ order, version, player, submit, back, hasNotes, requestId }: FeedbackProps & {
   hasNotes: boolean;
   requestId: ReturnType<typeof feedbackIds>;
@@ -141,23 +193,42 @@ export function CameraChange({ order, version, player, submit, back, hasNotes, r
   const [choice, setChoice] = useState(() => cameraChoice(parts, 0));
   const [error, setError] = useState('');
   const [leaveNotes, setLeaveNotes] = useState(false);
+  const [narration, setNarration] = useState(false);
+  const [drafts, setDrafts] = useState<Record<number, ScriptRevision>>({});
   const part = parts[choice.index];
-  const payload = cameraFeedback(order, version, choice);
-  const proof = payload && cameraProof(order, choice);
-  const ready = payload && (!hasNotes || leaveNotes);
-  return <form className="min-w-0 space-y-4 text-sm" aria-label="Camera revision" onSubmit={event => {
+  const script = useMemo(() => narration ? scriptProposal(order, version, choice.index, drafts[choice.index]) : null,
+    [order, version, choice.index, drafts, narration]);
+  function editNarration(next: ScriptRevision) {
+    if (!script) return;
+    const saved = existingScript(script.board, next.index);
+    const updated = { ...drafts };
+    if (saved.narration === next.narration && saved.pace === next.pace) delete updated[next.index];
+    else updated[next.index] = next;
+    setDrafts(updated);
+  }
+  const visual = narration ? null : cameraFeedback(order, version, choice);
+  const payload = script?.payload ?? visual;
+  const proof = visual && cameraProof(order, choice);
+  const otherDrafts = Object.values(drafts).some(draft => !narration || draft.index !== choice.index);
+  const discard = hasNotes || otherDrafts;
+  const ready = payload && (!discard || leaveNotes);
+  const action = narration ? 'narration' : visual?.partRevision.style ? 'artwork' : 'camera';
+  return <form className="min-w-0 space-y-4 text-sm" aria-label={narration ? 'Narration revision' : 'Camera revision'} onSubmit={event => {
     event.preventDefault();
     if (ready && payload) submit('revise', { ...payload, requestId: requestId(payload) });
   }}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">Change one part · v{version}</h3>
-      <button type="button" className={secondary + ' min-h-11'} onClick={back}>General feedback</button>
+      <button type="button" className={secondary + ' min-h-11'} onClick={back}>
+        {Object.keys(drafts).length ? 'Discard narration drafts and return to general feedback' : 'General feedback'}
+      </button>
     </div>
-    {!part ? <p role="alert">The preview changed. Reload the order before requesting a camera change.</p> : <>
+    {!part ? <p role="alert">The preview changed. Reload the order before requesting changes.</p> : <>
       <div className="min-w-0 space-y-3 rounded-xl bg-[#f2f6f3] p-3.5">
         <label className="block min-w-0 font-medium">Part to revise
           <select aria-label="Part to revise" className={orderField} value={choice.index} onChange={event => {
             setChoice(cameraChoice(parts, Number(event.target.value)));
+            setLeaveNotes(false);
             setError('');
           }}>
             {parts.map((row, index) => <option key={index} value={index}>
@@ -166,25 +237,21 @@ export function CameraChange({ order, version, player, submit, back, hasNotes, r
           </select>
         </label>
         <p className="wrap-anywhere font-semibold">{part.title} · {sceneTime(part.start)}–{sceneTime(part.end)}</p>
-        <p>Current view · {part.camera ? framing[part.camera.shot] + ' · ' + motion[part.camera.motion] : 'Default title card'}</p>
         <button type="button" className={secondary + ' min-h-11'} onClick={() => setError(jump(player.current, part.start))}>
           Jump to part {choice.index + 1} at {sceneTime(part.start)}
         </button>
         {error && <p role="alert" className="text-red-700">{error}</p>}
-        <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-          <label className="min-w-0 font-medium">New framing
-            <select aria-label="New framing" className={orderField} value={choice.shot}
-              onChange={e => setChoice({ ...choice, shot: e.target.value as PartRevision['shot'] })}>
-              {(['wide', 'medium', 'detail'] as const).map(shot => <option key={shot} value={shot}>{framing[shot]}</option>)}
-            </select>
-          </label>
-          <label className="min-w-0 font-medium">New movement
-            <select aria-label="New movement" className={orderField} value={choice.motion}
-              onChange={e => setChoice({ ...choice, motion: e.target.value as PartRevision['motion'] })}>
-              {(['still', 'push', 'pan'] as const).map(move => <option key={move} value={move}>{motion[move]}</option>)}
-            </select>
-          </label>
+        <div role="group" aria-label="What to change" className="grid min-w-0 gap-2 sm:grid-cols-2">
+          <button type="button" className={(narration ? secondary : primary) + ' min-h-11'} aria-pressed={!narration}
+            onClick={() => { setNarration(false); setLeaveNotes(false); }}>Artwork and camera</button>
+          <button type="button" className={(narration ? primary : secondary) + ' min-h-11'} aria-pressed={narration}
+            onClick={() => { setNarration(true); setLeaveNotes(false); }}>Edit narration</button>
         </div>
+        {narration ? (script
+          ? <NarrationFields board={script.board} kit={script.kit} draft={script.draft} check={script.check} start={part.start}
+              player={player} change={editNarration} />
+          : <p role="status">Load the private script in the project brief before changing narration.</p>)
+          : <ArtworkFields part={part} choice={choice} setChoice={setChoice}/>}
       </div>
       {proof && <section className="sp-panel" aria-label="Camera framing preview">
         <strong>Check the new framing</strong>
@@ -192,15 +259,15 @@ export function CameraChange({ order, version, player, submit, back, hasNotes, r
         <small>This sample still uses no credits or revisions. Movement plays in your next preview.</small>
       </section>}
       <div role="status" className="space-y-1 leading-relaxed">
-        <p className="font-semibold">{payload?.notes ?? 'Choose a different framing or movement.'}</p>
-        <p>{retained(parts.length - 1)} Timing and narration stay the same.</p>
+        {(!narration || payload) && <p className="font-semibold">{payload?.notes ?? 'Change the artwork, framing or movement.'}</p>}
+        <p>{retained(parts.length - 1)} {narration ? 'Pictures and cut times stay the same.' : 'Timing and narration stay the same.'}</p>
         <p>This uses one included revision. Your {order.totalCents !== null && formatCents(order.totalCents) + ' '}reservation stays unchanged.</p>
       </div>
-      {hasNotes && <label className="flex min-h-11 items-start gap-3 rounded-xl bg-amber-50 p-3 text-amber-950">
+      {discard && <label className="flex min-h-11 items-start gap-3 rounded-xl bg-amber-50 p-3 text-amber-950">
         <input type="checkbox" checked={leaveNotes} onChange={e => setLeaveNotes(e.target.checked)} className="mt-1 size-5 shrink-0"/>
-        <span>Discard my unsent notes when I send this camera change. Return to General feedback to keep editing them.</span>
+        <span>Discard my unsent {hasNotes && 'notes'}{hasNotes && otherDrafts && ' and '}{otherDrafts && 'other narration drafts'} when I send this {action} change.</span>
       </label>}
-      <button type="submit" className={primary + ' min-h-11'} disabled={!ready}>Send camera change</button>
+      <button type="submit" className={primary + ' min-h-11'} disabled={!ready}>Send {action} change</button>
     </>}
   </form>;
 }
@@ -238,7 +305,7 @@ export function SceneChanges({ order, version, player, submit, back }: FeedbackP
       {order.revisionsUsed < order.revisionLimit && reviewParts(order, version).length > 0 &&
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <button type="button" className={secondary + ' min-h-11'} onClick={() => setCamera(true)}>Change one part</button>
-          <p className="min-w-0 flex-1 basis-48 text-sm text-stone-600">Adjust a single camera shot and keep the rest of this rehearsal.</p>
+          <p className="min-w-0 flex-1 basis-48 text-sm text-stone-600">Change the artwork, camera or narration for one part. Keep the rest of the rehearsal.</p>
         </div>}
       <div className="space-y-3 rounded-xl bg-[#f2f6f3] p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">

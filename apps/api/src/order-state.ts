@@ -78,10 +78,12 @@ export async function showProduction(db: Tx, env: Env, order: BillingOrder, staf
   })).map(r => ({ ...r, maximumMicros: String(r.maximumMicros), createdAt: r.createdAt.toISOString() })) : undefined;
   const cost = staff && partSeconds && run.mode === 'rehearsal' ? await db.orderSpend.findUnique({
     where: { productionId_operationKey: { productionId: run.id, operationKey: 'rehearsal' } },
-    select: { maximumMicros: true, spentMicros: true },
+    select: { model: true, maximumMicros: true, spentMicros: true },
   }) : null;
   return {
     ...(cost && partSeconds && { partExpense: {
+      ...(cost.model?.startsWith('test-narration-') && { kind: 'narration' as const }),
+      ...(cost.model?.startsWith('test-artwork-') && { kind: 'artwork' as const }),
       seconds: partSeconds, pendingCents: cost.spentMicros === null ? cents(cost.maximumMicros) : 0,
       spentCents: cents(cost.spentMicros ?? 0n),
     } }),

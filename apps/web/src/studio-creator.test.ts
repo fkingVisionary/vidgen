@@ -4,12 +4,13 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
-import { OrdersPage } from './pages/OrdersPage.tsx';
+import { forProjectShelf, OrdersPage } from './pages/OrdersPage.tsx';
 import { useStudioSession } from './studio-account.tsx';
 import type { BillingAccount } from './studio-billing.ts';
-import { CameraChange, cameraFeedback, cameraProof, feedbackIds, LatestFeedback, reviewParts, SceneChanges } from './studio-creator-changes.tsx';
+import { CameraChange, cameraFeedback, cameraProof, feedbackIds, LatestFeedback, reviewParts, SceneChanges, scriptProposal } from './studio-creator-changes.tsx';
 import { markScene, projectGroup, projectShelf, projectTiming, revisionPayload, sceneTime } from './studio-creator.ts';
 import { newBoard } from './studio-director-data.ts';
+import { draftCues, NarrationFields } from './studio-revision-script.tsx';
 import { episodeFromBrief } from './studio-runtime.ts';
 
 vi.mock('./studio-account.tsx', () => ({ useStudioSession: vi.fn() }));
@@ -129,7 +130,7 @@ describe('client projects', () => {
   });
 });
 
-describe('rehearsal camera changes', () => {
+describe('rehearsal part changes', () => {
   const board = newBoard('Fictional episode').board;
   const episode = episodeFromBrief('Moonrise | Private topic\nSunrise | Private detail', 2, 'anthology');
   episode.parts[0]!.seconds = 33;
@@ -155,6 +156,81 @@ describe('rehearsal camera changes', () => {
     expect(JSON.stringify(order)).toBe(before);
   });
 
+  it('offers every artwork style without changing the camera or sending private project data', () => {
+    const camera = { index: 1, shot: 'wide', motion: 'pan' } as const;
+    const art = { ...camera, style: 'blueprint' } as const;
+    const newFrame = cameraProof(order, art)!;
+    expect(newFrame).not.toBe(cameraProof(order, camera));
+    expect(JSON.parse(newFrame)).toMatchObject(art);
+    expect(newFrame).not.toMatch(/Moonrise|Private|memberId|requestId|revisionNotes/);
+    expect(cameraFeedback(order, 2, art)).toEqual({ version: 2, notes: 'Part 2 only · Wide shot · Pan across · Blueprint', partRevision: art });
+    expect(cameraFeedback(order, 2, { ...camera, style: board.style })).toBeNull();
+    expect(cameraFeedback(order, 2, { ...requested, style: board.style })?.partRevision).toEqual(requested);
+    const override = structuredClone(order);
+    override.creative!.board!.episode!.parts[1]!.style = 'blueprint';
+    expect(cameraFeedback(override, 2, art)).toBeNull();
+    expect(cameraFeedback(override, 2, { ...camera, style: board.style })?.partRevision.style).toBe(board.style);
+  });
+
+  it('keeps the full private script off the project shelf, even after a revision mutation', () => {
+    const changed = { ...order, scriptRevision: { index: 1, pace: 'natural' as const } };
+    const compact = forProjectShelf(changed);
+    expect(compact.episodeScriptOmitted).toBe(true);
+    expect(JSON.stringify(compact)).not.toContain('Private script');
+    expect(compact.creative?.board?.episode?.parts[1]).toMatchObject({ motion: 'pan', seconds: 87 });
+    expect(compact.scriptRevision).toEqual(changed.scriptRevision);
+    expect(scriptProposal(compact, 2, 1)).toBeNull();
+    expect(scriptProposal(changed, 2, 1)?.draft.narration).toBe('Private script');
+    expect(forProjectShelf(preview)).toBe(preview);
+  });
+
+  it('keeps revised words out of receipt notes and scopes a retry to one part, pace and draft', () => {
+    const draft = { index: 1, pace: 'natural', narration: '  The tide is turning.  ' } as const;
+    const before = JSON.stringify(order);
+    const payload = scriptProposal(order, 2, 1, draft)!.payload!;
+    expect(payload).toEqual({ version: 2, notes: 'Part 2 only · Narration · Natural pace',
+      scriptRevision: { ...draft, narration: 'The tide is turning.' } });
+    expect(payload.notes).not.toMatch(/Sunrise|Private|tide/);
+    const requestId = feedbackIds();
+    const first = requestId(payload);
+    expect(requestId(scriptProposal(order, 2, 1, payload.scriptRevision)!.payload!)).toBe(first);
+    expect(requestId(scriptProposal(order, 2, 1, { ...draft, pace: 'relaxed' })!.payload!)).not.toBe(first);
+    expect(scriptProposal(order, 2, 0, draft)).toBeNull();
+    expect(scriptProposal(order, 1, 1, draft)).toBeNull();
+    expect(scriptProposal(order, 2, 1)!.payload).toBeNull();
+    const revisedPace = scriptProposal(order, 2, 1, { ...draft, pace: 'energetic', narration: 'Private script' });
+    expect(revisedPace?.payload?.scriptRevision.pace).toBe('energetic');
+    expect(JSON.stringify(order)).toBe(before);
+  });
+
+  it('checks empty, unsupported, excessive and unchanged text and enforces the exact speaking time', () => {
+    const rewrite = (narration: string) => scriptProposal(order, 2, 0, { index: 0, pace: 'natural', narration })!;
+    for (const text of ['', '   ', ' ... ', 'Bad\x00text', 'a'.repeat(120_000)]) expect(rewrite(text).payload).toBeNull();
+    expect(rewrite('a'.repeat(120_000)).check.issue).toContain('Shorten this part');
+    expect(rewrite('go '.repeat(78)).check.issue).toMatch(/1s over/);
+    expect(rewrite('go '.repeat(78)).payload).toBeNull();
+    expect(rewrite('go '.repeat(77)).check.stats).toMatchObject({ readSeconds: 33, words: 77 });
+    expect(rewrite('go '.repeat(77)).payload).not.toBeNull();
+    expect(scriptProposal(order, 2, 1, { index: 1, pace: 'natural', narration: '  Private script ' })!.payload).toBeNull();
+  });
+
+  it('previews only this part’s timed cues and accurately describes caption consent and device audio', () => {
+    const draft = { index: 1, pace: 'relaxed', narration: 'Dark clouds. A flicker of light.' } as const;
+    const proposal = scriptProposal(order, 2, 1, draft)!;
+    const { board: full, kit, check } = proposal;
+    const cues = draftCues(full, draft, 33);
+    expect(cues[0]?.at).toBe(33);
+    expect(cues.length).toBeGreaterThan(1);
+    const html = (deliveryCaptions: boolean) => renderToStaticMarkup(createElement(NarrationFields, {
+      board: { ...full, episode: { ...episode, deliveryCaptions } }, kit, check, draft, start: 33,
+      player: props.player, change: () => {},
+    }));
+    for (const label of ['0:33', 'Revised narration', 'Reading pace', 'Estimated opening cues', 'Listen on this device',
+      'contains no spoken narration', 'Caption delivery stays off']) expect(html(false)).toContain(label);
+    expect(html(true)).toContain('includes estimated captions');
+    expect(html(false)).not.toMatch(/Private script|Private topic|Moonrise|Sunrise/);
+  });
+
   it('requires a current rehearsal episode, a matching timeline and revision allowance', () => {
     const form = (value: BillingOrder) => renderToStaticMarkup(createElement(SceneChanges, { ...props, order: value }));
     expect(form(order)).toContain('Change one part');
@@ -162,20 +238,22 @@ describe('rehearsal camera changes', () => {
     expect(form(order)).not.toContain('Send camera change');
     const invalid: Partial<BillingOrder>[] = [
       { kind: 'SAMPLE' }, { production: building.production }, { status: 'DELIVERED' }, { previewUrl: null },
-      { previewVersion: 3 }, { previewJoins: [] }, { previewJoins: [{ ...order.previewJoins![0]!, cutMs: 32500 }] },
-      { targetSeconds: 119 }, { revisionsUsed: 2 },
+      { previewVersion: 3 }, { previewUrl: '/api/billing/orders/other/preview/2/master' }, { previewJoins: [] }, { previewJoins: [{ ...order.previewJoins![0]!, cutMs: 32500 }] },
+      { targetSeconds: 119 }, { revisionsUsed: 2 }, { revisionsUsed: 0 },
+      { production: { ...order.production!, state: 'QUEUED' } }, { production: { ...order.production!, version: 1 } },
       { creative: { ...preview.creative!, board: { ...board, episode: episodeFromBrief('', 2, 'single') } }, previewJoins: [] },
     ];
     for (const patch of invalid) {
       const other = { ...order, ...patch };
       expect(form(other)).not.toContain('Change one part');
       expect(cameraFeedback(other, 2, requested)).toBeNull();
+      expect(scriptProposal(other, 2, 0)).toBeNull();
     }
   });
 
   it('shows the scoped order terms, time range and a guard against losing unsent notes', () => {
     const html = renderToStaticMarkup(createElement(CameraChange, { ...props, hasNotes: true, requestId: feedbackIds() }));
-    for (const label of ['Part to revise', 'New framing', 'New movement', 'Jump to part 1 at 0:00', '0:00–0:33',
+    for (const label of ['Part to revise', 'New artwork style', 'Cut paper', 'Monochrome', 'Edit narration', 'New framing', 'New movement', 'Jump to part 1 at 0:00', '0:00–0:33',
       '1 other part stays unchanged.', 'one included revision', 'US$75.00 reservation stays unchanged', 'Discard my unsent notes']) {
       expect(html).toContain(label);
     }
@@ -211,6 +289,10 @@ describe('rehearsal camera changes', () => {
     const html = latest({});
     expect(html).toContain('Jump to part 2 in preview v2');
     expect(html).toContain('Part 2 updated in v2. 1 other part kept.');
+    const script = latest({ partRevision: undefined, scriptRevision: { index: 1, pace: 'energetic' } });
+    expect(script).toContain('Jump to part 2 in preview v2');
+    expect(script).toContain('estimated cues and test tones');
+    expect(script).not.toContain('Private script');
     expect(html).not.toContain('Private');
     expect(latest({ status: 'REVISION_REQUESTED', previewUrl: null, previewJoins: undefined })).not.toContain('Jump to');
     expect(latest({ status: 'DELIVERED', approvedVersion: 2, previewUrl: null, previewJoins: undefined })).toContain('Part 2 updated in v2');

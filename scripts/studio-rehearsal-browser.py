@@ -235,7 +235,16 @@ def blocked_episode_quote(owner, buyer, get, origin, order_id):
     unchanged()
 
 
-def deliver_shorter_episode(owner, buyer, get, origin, proposal):
+def paused_at(page, seconds):
+    # Chromium updates currentTime before a seek has finished. Do not ask
+    # for another cue until the matching frame is available.
+    page.wait_for_function("""t => {
+        const v = document.querySelector('video');
+        return v && v.paused && !v.seeking && v.readyState >= 1 && Math.abs(v.currentTime - t) < .05;
+    }""", arg=seconds)
+
+
+def remix_episode(buyer, get, origin, proposal):
     # A shorter cut is a separate, explicitly requested order. Never shrink the
     # customer's original brief to force it through the production budget.
     buyer.get_by_text("Submitted storyboard", exact=True).click()
@@ -279,18 +288,21 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     button(buyer, "Accept quote").click()
     buyer.get_by_label("I own or have permission").check()
     button(buyer, "Confirm reservation").click()
-    buyer.locator("video").wait_for(timeout=120000)
+    buyer.locator('video[src$="/preview/1/master"]').wait_for(timeout=120000)
     buyer.wait_for_function('document.querySelector("video")?.readyState >= 1', timeout=25000)
     assert buyer.locator("video").evaluate("v => Math.abs(v.duration - 120) < 0.5")
     cuts = buyer.get_by_role("region", name="Review cuts")
     for label, moment in [("Before cut", 32.5), ("At cut", 33), ("After cut", 33.5)]:
         button(cuts, "^" + label + "$").click()
-        buyer.wait_for_function("""t => {
-          const v = document.querySelector('video');
-          return v.paused && !v.seeking && Math.abs(v.currentTime - t) < .05;
-        }""", arg=moment)
+        paused_at(buyer, moment)
     assert get(buyer, PLANS)["reservedCents"] == 3200
     fits(buyer)
+    return ORDERS + "/" + short["id"], parts[1]["seconds"]
+
+
+def revise_artwork(owner, buyer, get, origin, order_path, part_seconds):
+    from playwright.sync_api import expect
+
     button(buyer, "Request changes").click()
     notes = buyer.locator("textarea[name=notes]")
     notes.fill("Keep the opening unchanged.")
@@ -299,8 +311,8 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     buyer.get_by_label("New framing", exact=True).select_option("detail")
     buyer.get_by_label("New movement", exact=True).select_option("push")
     button(buyer, "Jump to part 2 at 0:33").click()
-    assert buyer.locator("video").evaluate("v => v.currentTime") == 33
-    assert button(buyer, "Send camera change").is_disabled()
+    paused_at(buyer, 33)
+    expect(button(buyer, "Send camera change")).to_be_disabled()
     still = buyer.get_by_role("region", name="Camera framing preview")
     with buyer.expect_response(lambda r: r.url == origin + ORDERS + "/proof") as frame:
         button(still, "^Preview opening frame$").click()
@@ -310,40 +322,103 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     assert "narration" not in spec and "Night train" not in frame.value.request.post_data
     still.get_by_role("img").wait_for()
     buyer.get_by_label("New movement", exact=True).select_option("pan")
-    assert not still.get_by_role("img").count()
+    expect(still.get_by_role("img")).to_have_count(0)
     buyer.get_by_label("New movement", exact=True).select_option("push")
-    assert get(buyer, ORDERS + "/" + short["id"])["revisionsUsed"] == 0
+    buyer.get_by_label("New artwork style", exact=True).select_option("botanical")
+    with buyer.expect_response(lambda r: r.url == origin + ORDERS + "/proof") as restyled:
+        button(still, "^Preview opening frame$").click()
+    assert restyled.value.ok and restyled.value.request.post_data_json["style"] == "botanical"
+    assert "narration" not in restyled.value.request.post_data_json
+    expect(still.get_by_role("img")).to_be_visible()
+    assert get(buyer, order_path)["revisionsUsed"] == 0
     fits(buyer)
     buyer.get_by_label("Discard my unsent notes", exact=False).check()
-    order_path = ORDERS + "/" + short["id"]
     with buyer.expect_response(lambda r: r.url == origin + order_path + "/revise") as revised:
-        button(buyer, "Send camera change").click()
+        button(buyer, "Send artwork change").click()
     assert revised.value.ok
     revision = revised.value.request.post_data_json
-    assert revision["partRevision"] == {"index": 1, "shot": "detail", "motion": "push"}
+    assert revision["partRevision"] == {"index": 1, "shot": "detail", "motion": "push", "style": "botanical"}
     assert revision["requestId"] and "Keep the opening" not in revision["notes"]
     jump = button(buyer, "Jump to part 2 in preview v2")
     jump.wait_for(timeout=120000)
     buyer.wait_for_function('document.querySelector("video")?.readyState >= 1')
     jump.click()
-    assert buyer.locator("video").evaluate("v => v.currentTime") == 33
+    paused_at(buyer, 33)
     assert get(buyer, PLANS)["reservedCents"] == 3200
-    assert not button(buyer, "Request changes").count()
     assert buyer.request.get(origin + order_path + "/preview/1/master").status == 404
     assert buyer.request.get(origin + order_path + "/delivery/2/master").status == 404
     updated = get(buyer, order_path)
     assert updated["partRevision"] == revision["partRevision"] and "partExpense" not in updated["production"]
-    part_seconds = parts[1]["seconds"]
     cost = (part_seconds * 80 + 59) // 60
     expense = get(owner, order_path)["production"]["partExpense"]
-    assert expense == {"seconds": part_seconds, "pendingCents": 0, "spentCents": cost}
+    assert expense == {"kind": "artwork", "seconds": part_seconds, "pendingCents": 0, "spentCents": cost}
     inputs = get(buyer, order_path + "/production-check")["openings"]
     assert inputs[0]["motion"] == "PAN" and inputs[1]["motion"] == "PUSH_IN"
+    assert inputs[1]["style"] == "botanical"
     fits(buyer)
-    button(buyer, "Approve preview v2").click()
+
+    return expense
+
+
+def revise_narration(owner, buyer, get, origin, order_path, expense):
+    from playwright.sync_api import expect
+
+    review = buyer.get_by_role("region", name="Private script preview")
+    button(review, "Show private script").click()
+    cue = review.get_by_test_id("preview-script-cue")
+    expect(cue).to_have_text("Next stop, sunrise.")
+    button(buyer, "Request changes").click()
+    button(buyer, "Change one part").click()
+    buyer.get_by_label("Part to revise", exact=True).select_option("1")
+    button(buyer, "Edit narration").click()
+    narration = buyer.get_by_label("Revised narration", exact=True)
+    expect(narration).to_have_value("Next stop, sunrise.")
+    send = button(buyer, "Send narration change")
+    expect(send).to_be_disabled()
+    narration.fill("Too many words. " * 25)
+    expect(send).to_be_disabled()
+    line = "The platform is empty. The station clock strikes."
+    narration.fill(line)
+    buyer.get_by_label("Reading pace", exact=True).select_option("relaxed")
+    fits(buyer)
+    assert get(buyer, order_path)["revisionsUsed"] == 1
+    with buyer.expect_response(lambda r: r.url == origin + order_path + "/revise") as rewrite:
+        send.click()
+    assert rewrite.value.ok
+    request = rewrite.value.request.post_data_json
+    assert request["scriptRevision"] == {"index": 1, "narration": line, "pace": "relaxed"}
+    assert "partRevision" not in request and line not in request["notes"]
+    jump = button(buyer, "Jump to part 2 in preview v3")
+    jump.wait_for(timeout=120000)
+    buyer.wait_for_function('document.querySelector("video")?.readyState >= 1')
+    expect(button(review, "Show private script")).to_be_visible()
+    expect(cue).to_have_count(0)
+    jump.click()
+    paused_at(buyer, 33)
+    button(review, "Show private script").click()
+    expect(cue).to_have_text("The platform is empty.")
+    button(review, "Next cue").click()
+    expect(cue).to_have_text("The station clock strikes.")
+    paused_at(buyer, 35.5)
+    button(review, "Previous cue").click()
+    paused_at(buyer, 33)
+    expect(cue).to_have_text("The platform is empty.")
+    fits(buyer)
+    assert not button(buyer, "Request changes").count()
+    assert get(buyer, PLANS)["reservedCents"] == 3200
+    assert buyer.request.get(origin + order_path + "/preview/2/master").status == 404
+    assert buyer.request.get(origin + order_path + "/delivery/3/vtt").status == 404
+    assert line not in json.dumps(get(buyer, ORDERS + "?omitScripts=1"))
+    assert get(owner, order_path)["production"]["partExpense"] == {**expense, "kind": "narration"}
+    check = get(buyer, order_path + "/production-check")["openings"][1]
+    assert check["style"] == "botanical" and check["words"] == 8 and check["readSeconds"] == 5
+
+
+def deliver_shorter_episode(owner, buyer, get, origin, proposal, order_path, cost):
+    button(buyer, "Approve preview v3").click()
     button(buyer, "Approve and pay").click()
-    buyer.locator('a[download][href$="/delivery/2/master"]').wait_for()
-    path = order_path + "/delivery/2/master"
+    buyer.locator('a[download][href$="/delivery/3/master"]').wait_for()
+    path = order_path + "/delivery/3/master"
     media = buyer.request.get(origin + path, max_redirects=0)
     assert media.ok and media.body()[4:8] == b"ftyp" and "no-store" in media.headers["cache-control"]
     extra = origin + path[:-len("master")]
@@ -351,7 +426,8 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     for name, start in [("srt", "00:00:33,000"), ("vtt", "00:00:33.000")]:
         track = buyer.request.get(extra + name, max_redirects=0)
         assert track.ok and "no-store" in track.headers["cache-control"]
-        assert start + " --> " in track.text() and "Next stop, sunrise." in track.text()
+        assert start + " --> " in track.text() and "The station clock strikes." in track.text()
+        assert "Next stop, sunrise." not in track.text()
     original = get(buyer, ORDERS + "/" + proposal)
     assert "previewJoins" not in original
     assert original["status"] == "REQUESTED" and original["targetSeconds"] == 1800 and original["priceCents"] is None
@@ -359,7 +435,7 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     wallet = get(buyer, PLANS)
     assert wallet["reservedCents"] == wallet["availableCents"] == 0
     report = get(owner, "/api/billing/growth")
-    assert report["funnel"]["revenueCents"] == 3200 and report["capacity"]["budget"]["usedCents"] == 160 + cost
+    assert report["funnel"]["revenueCents"] == 3200 and report["capacity"]["budget"]["usedCents"] == 160 + 2 * cost
     assert get(owner, ORDERS + "/health")["audit"]["issueCount"] == 0
     buyer.get_by_label("Account menu").click()
     button(buyer, "^Sign out$").click()
@@ -635,7 +711,13 @@ def run():
                 stage = 9
                 blocked_episode_quote(owner, buyer, get, origin, order_id)
                 stage = 10
-                deliver_shorter_episode(owner, buyer, get, origin, order_id)
+                path, seconds = remix_episode(buyer, get, origin, order_id)
+                stage = 11
+                expense = revise_artwork(owner, buyer, get, origin, path, seconds)
+                stage = 12
+                revise_narration(owner, buyer, get, origin, path, expense)
+                stage = 13
+                deliver_shorter_episode(owner, buyer, get, origin, order_id, path, expense["spentCents"])
             else:
                 stage = 5
                 reserve(owner, buyer, get, origin)

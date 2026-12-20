@@ -4,6 +4,7 @@ import type { StorageProvider } from '@docengine/providers';
 import { episodeCues, toSrt, toVtt } from '@docengine/render';
 import type { Extra } from './billing-delivery-bundle.ts';
 import { Creative } from './order-creative.ts';
+import { revisedBoard } from './order-part-revision.ts';
 import { episodeTracks } from './order-episode-engine.ts';
 import { orderThumbnail } from './order-extras-thumbnail.ts';
 import { unavailable } from './studio-review-delivery.ts';
@@ -45,14 +46,17 @@ function publicCopy(order: BillingOrder, additionalNotes: string[] = []) {
   };
 }
 
-function rehearsalEpisode(order: BillingOrder, source: Selection, version: number, extras: Extra[]) {
+async function rehearsalEpisode(db: Tx, order: BillingOrder, source: Selection, version: number, extras: Extra[]) {
   const board = Creative.safeParse(order.creative).data?.board;
   const plan = board?.episode;
   if (!board || !plan || order.kind !== 'EPISODE' || order.fulfillmentMode !== 'rehearsal' ||
     source.version !== version || order.targetSeconds !== plan.minutes * 60 ||
     source.durationMs !== order.targetSeconds * 1000) throw unavailable();
 
-  const copy = publicCopy(order, [board.research, ...plan.parts.map(part => part.synopsis)]);
+  // Rebuild the approved rehearsal's effective script with the same clock
+  // and version as the preview. Never switch the original caption opt-in.
+  const { privateNotes = [] } = await revisedBoard(db, order, board);
+  const copy = publicCopy(order, [board.research, ...plan.parts.map(part => part.synopsis), ...privateNotes]);
   const narration = plan.parts.map(part => clean(part.narration)).filter(Boolean);
   // Check before cue splitting so a private phrase cannot straddle a caption boundary.
   // Suppress the whole optional track if a line copies instructions. Never substitute
@@ -129,7 +133,7 @@ export async function orderExtras(db: Tx, storage: StorageProvider, source: Sele
       if (!mock || metadata.rehearsal !== true) throw unavailable();
       title = 'Playback rehearsal';
       if ('episode' in obj(obj(order.creative).board) || (order.kind === 'EPISODE' && 'board' in obj(order.creative))) {
-        ({ lead, chapters: episodeChapters } = rehearsalEpisode(order, source, version, extras));
+        ({ lead, chapters: episodeChapters } = await rehearsalEpisode(db, order, source, version, extras));
       } else {
         lead = 'A private test video with four storyboard panels, a moving marker and synthetic audio for checking playback.';
         marks = ['Opening', 'Visual style', 'Story beat', 'Playback check'].map((name, i) => ({ startMs: i * 4000, title: name }));

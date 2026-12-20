@@ -1,5 +1,5 @@
-import { partRevisionSchema } from '@docengine/core';
-import { checkPartRevision, revisedBoard } from './order-part-revision.ts';
+import { partRevisionSchema, scriptRevisionSchema } from '@docengine/core';
+import { applyPartRevision, revisedBoard } from './order-part-revision.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { previewJoins } from './order-episode-engine.ts';
 import { estimateStudioEpisode } from './order-studio-estimate.ts';
@@ -44,7 +44,10 @@ const Quote = z.strictObject({
 });
 const Accept = z.strictObject({ quoteVersion: z.int().positive(), rights: z.literal(true).optional() });
 const Version = z.strictObject({ version: z.int().positive() });
-const Revision = Version.extend({ requestId: z.uuid().toLowerCase().optional(), notes: text(2_500), sceneEdits: Edits.optional(), partRevision: partRevisionSchema.optional() });
+const Revision = Version.extend({
+  requestId: z.uuid().toLowerCase().optional(), notes: text(2_500), sceneEdits: Edits.optional(),
+  partRevision: partRevisionSchema.optional(), scriptRevision: scriptRevisionSchema.optional(),
+});
 const Cancellation = z.strictObject({ reason: text(1_000) });
 const Support = z.strictObject({ supportMinutes: z.int().min(0).max(1_000_000), operatorCostCents: z.int().min(0).max(MAX_CENTS) });
 const iso = (d: Date | null) => d?.toISOString() ?? null;
@@ -185,10 +188,11 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
     batch?: Awaited<ReturnType<typeof economics>>): Promise<BillingOrder> => {
     const snapshot = view(order, user);
     const board = snapshot.creative?.board;
-    const edit = board?.episode ? await revisedBoard(db, order, board) : {};
-    const part = edit.partRevision && board?.episode?.parts[edit.partRevision.index];
+    const { partRevision, scriptRevision } = board?.episode ? await revisedBoard(db, order, board) : {};
+    const edit = partRevision ?? scriptRevision;
+    const part = edit && board?.episode?.parts[edit.index];
     return {
-      ...snapshot, ...edit, production: await showProduction(db, c.env, order, user.role === 'OWNER', monthly, part?.seconds),
+      ...snapshot, partRevision, scriptRevision, production: await showProduction(db, c.env, order, user.role === 'OWNER', monthly, part?.seconds),
       ownerEconomics: user.role === 'OWNER' ? (batch ?? await economics(db, c.env, [order])).get(order.id) : undefined,
     };
   };
@@ -407,10 +411,13 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
   });
   app.post(root + '/:id/revise', async req => {
     const user = actor(req, 'CLIENT');
-    const { requestId, version, notes, sceneEdits = [], partRevision } = Revision.parse(req.body);
+    const { requestId, version, notes, sceneEdits = [], partRevision, scriptRevision } = Revision.parse(req.body);
     return update(Id.parse(req.params).id, user, async (tx, o) => {
       await checkProfile(tx, o.memberId);
-      const details = { version, notes, sceneEdits, ...(partRevision && { partRevision }), ...(requestId ? { requestId } : {}) };
+      const details = {
+        version, notes, sceneEdits, ...(partRevision && { partRevision }),
+        ...(scriptRevision && { scriptRevision }), ...(requestId && { requestId }),
+      };
       // The locked order and its immutable event are the receipt. A lost response
       // may be retried even after the next cut arrives. Return current state only.
       if (requestId) {
@@ -427,16 +434,20 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       requireVersion(o, version);
       if (o.revisionsUsed >= o.revisionLimit) throw new ConflictError('All revisions in this quote have been used.');
       if (sceneEdits.some(edit => edit.second >= o.targetSeconds)) throw new ConflictError('Choose timestamps inside this video.');
-      if (partRevision) {
-        if (!requestId || sceneEdits.length || o.kind !== 'EPISODE' || !boardMode(c, o) || version !== o.revisionsUsed + 1) {
-          throw new ConflictError('Send one camera change separately from timestamped feedback on a current rehearsal preview.');
+      const edit = partRevision ?? scriptRevision;
+      if (edit) {
+        if (!requestId || sceneEdits.length || (partRevision && scriptRevision) ||
+          o.kind !== 'EPISODE' || !boardMode(c, o) || version !== o.revisionsUsed + 1) {
+          throw new ConflictError('Send one visual or narration change separately from other feedback on the current rehearsal preview.');
         }
         const { board } = Creative.parse(o.creative);
         await revisedBoard(tx, o, board!);
-        checkPartRevision(board!, partRevision, o.targetSeconds);
+        applyPartRevision(board!, edit, o.targetSeconds);
       }
       const revised = await change(tx, o, user, 'REVISION_REQUESTED', {
-        status: 'REVISION_REQUESTED', revisionNotes: notes, sceneEdits, revisionsUsed: { increment: 1 },
+        status: 'REVISION_REQUESTED', sceneEdits,
+        revisionNotes: scriptRevision ? 'Part ' + (scriptRevision.index + 1) + ' only · Narration · ' + scriptRevision.pace + ' pace' : notes,
+        revisionsUsed: { increment: 1 },
       }, details);
       await queueProduction(tx, c.env, revised);
       return revised;

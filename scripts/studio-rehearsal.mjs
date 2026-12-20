@@ -152,7 +152,10 @@ async function mobileCheck(cwd, env, port, id) {
     7: 'Check private downloads and cross-tab sign-out.',
     8: 'Check the mobile anthology outline and custom episode request.',
     9: 'Check the blocked owner quote and unspent budget.',
-    10: 'Check the two-minute remix, camera revision, reservation, private delivery and sign-out.',
+    10: 'Check the two-minute remix, reservation and first preview.',
+    11: 'Check the opening frame, artwork revision and second preview.',
+    12: 'Check the private narration, read time, cue navigation and third preview.',
+    13: 'Check approved captions, private delivery, settlement and sign-out.',
   };
   child.stdin.on('error', () => {}); // Startup failures are reported by close.
   child.stdin.end(JSON.stringify({ port, id, executable, email: owner.email, password: owner.password }));
@@ -174,7 +177,7 @@ async function mobileCheck(cwd, env, port, id) {
   const expected = episode ? 'verified episode' : board ? 'verified director' : 'verified';
   requireCheck(code === 0 && result.trim() === expected, results[code] ?? 'Browser rehearsal did not complete.');
   if (episode) {
-    console.log('Verified the five-story 30-minute request stayed unfunded and a separate two-minute remix reached private delivery after a one-part camera revision.');
+    console.log('Verified the five-story 30-minute request stayed unfunded and a separate two-minute remix reached private delivery after one artwork and one narration revision.');
     return;
   }
   if (board) console.log('Verified Director approvals, identity reuse, portrait storyboard and draft recovery.');
@@ -234,7 +237,8 @@ async function launch(dir, check, beta, browser, engine) {
   const port = await freePort();
   const id = 'pilot-' + randomUUID();
   const token = secret();
-  const offer = { style: 'Flat cartoon', sampleCents: 1800, episodeCents: 3200, episodeMinutes: 2, revisionLimit: 1, deliveryDays: 4 };
+  const offer = { style: 'Flat cartoon', sampleCents: 1800, episodeCents: 3200, episodeMinutes: 2,
+    revisionLimit: process.env.STUDIO_REHEARSAL_EPISODE === '1' ? 2 : 1, deliveryDays: 4 };
   service('Studio API', process.execPath, [server], { cwd, env: {
     ...env, NODE_ENV: 'test', LOG_LEVEL: 'silent', HOST: host, PORT: String(port), DATABASE_URL: databaseUrl,
     STUDIO_ID: id, STUDIO_NAME: 'Local rehearsal', STUDIO_KIND: 'customer', STUDIO_AUTH: 'accounts',

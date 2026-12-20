@@ -100,7 +100,8 @@ function ProviderBudget({ production }: { production: OrderProduction }) {
     <section className="space-y-3 border-t border-stone-200 pt-3" aria-label="Provider budget">
       <h4 className="text-sm font-semibold">Provider costs · studio only</h4>
       {production.partExpense && <p className="text-sm">
-        Camera revision · {production.partExpense.seconds}s of picture · {production.partExpense.pendingCents
+        {production.partExpense.kind === 'narration' ? 'Narration timing' :
+          production.partExpense.kind === 'artwork' ? 'Artwork revision' : 'Camera revision'} · {production.partExpense.seconds}s · {production.partExpense.pendingCents
           ? formatCents(production.partExpense.pendingCents) + ' pending'
           : formatCents(production.partExpense.spentCents) + ' simulated cost'}. Included in the totals below.
       </p>}

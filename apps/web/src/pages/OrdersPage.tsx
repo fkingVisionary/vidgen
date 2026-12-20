@@ -13,6 +13,7 @@ import { DeliveryFiles, SharePreview } from '../studio-orders-media.tsx';
 import { AutomationControl, OrderProgress } from '../studio-orders-production.tsx';
 import { titleOf } from '../studio-creator.ts';
 import { CreatorProjects } from '../studio-creator-projects.tsx';
+import { ReviewScript } from '../studio-review-script.tsx';
 import { LatestFeedback, SceneChanges } from '../studio-creator-changes.tsx';
 import { MembershipInvitation, QuoteTopUp } from '../studio-membership.tsx';
 import { useOnboarding } from '../studio-onboarding.tsx';
@@ -33,17 +34,28 @@ const inputLabel = 'block min-w-0 text-sm font-medium';
 const hint = 'text-sm leading-relaxed text-stone-600';
 const summary = 'min-h-11 cursor-pointer py-3 text-sm font-semibold';
 
+// Mutation responses contain the full private board. Keep them out of the
+// compact project shelf, even between the optimistic refresh and the next GET.
+export function forProjectShelf(order: BillingOrder): BillingOrder {
+  const creative = order.creative;
+  const board = creative?.board;
+  const episode = board?.episode;
+  if (!creative || !board || !episode?.parts.some(p => p.narration !== undefined)) return order;
+  const parts = episode.parts.map(({ narration: _text, ...settings }) => settings);
+  return { ...order, episodeScriptOmitted: true, creative: { ...creative, board: { ...board, episode: { ...episode, parts } } } };
+}
+
 function useOrderWrite(done?: (order: BillingOrder) => void) {
   const client = useQueryClient();
   const { user, workspace } = useStudioSession();
   const key = ['billing-orders', workspace.id, user?.id];
   return useMutation({
     mutationFn: ({ path, data }: { path: string; data: object }) => request<BillingOrder>('POST', path, data),
-    retry: false,
+    retry: false, gcTime: 0,
     onSuccess: async (order) => {
       await client.cancelQueries({ queryKey: key });
       client.setQueryData<BillingOrdersView>(key, (old) => old && ({
-        ...old, orders: [order, ...old.orders.filter((item) => item.id !== order.id)],
+        ...old, orders: [forProjectShelf(order), ...old.orders.filter((item) => item.id !== order.id)],
       }));
       done?.(order);
     },
@@ -299,6 +311,10 @@ function ReviewCuts({ order, player }: { order: BillingOrder; player: RefObject<
 export function OrderDetail({ order, owner, newEpisode, paused = false, intakeClosed }: { intakeClosed?: boolean; order: BillingOrder; owner: boolean; newEpisode: () => void; paused?: boolean }) {
   const { workspace } = useStudioSession();
   const write = useOrderWrite();
+  const storyboard = useFullStoryboard(order);
+  const reviewOrder: BillingOrder = order.episodeScriptOmitted && storyboard.board && order.creative
+    ? { ...order, episodeScriptOmitted: undefined, creative: { ...order.creative, board: storyboard.board } }
+    : order;
   const player = useRef<HTMLVideoElement>(null);
   const [videoError, setVideoError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -321,7 +337,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
         </div>
         <p className="text-xs text-stone-600">{owner && `${order.memberEmail} · `}Requested {formatDate(order.createdAt)}</p>
       </header>
-      {owner && <ProjectBrief order={order} owner />}
+      {owner && <ProjectBrief order={order} storyboard={storyboard} owner />}
       {!owner && order.status === 'REQUESTED' && <p className={hint}>The studio is reviewing your brief. You’ll see a price and delivery window here before reserving credit.</p>}
       {(owner || order.status === 'QUOTED') && <QuoteSummary order={order} />}
       {order.production && <OrderProgress production={order.production} owner={owner} />}
@@ -339,6 +355,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
           </span>}
         </div>
         {rehearsal && !videoError && <ReviewCuts key={attempt} order={order} player={player}/>}
+        {rehearsal && !videoError && !owner && <ReviewScript key={'script-' + attempt} order={reviewOrder} player={player}/>}
         {videoError && <div className="space-y-2">
           <p role="alert" className="text-sm text-red-700">This preview could not be played. Check your connection or ask the studio for help.</p>
           <button type="button" className={other} onClick={() => { setVideoError(false); setAttempt(attempt + 1); }}>Reload preview</button>
@@ -355,7 +372,7 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
             ? <p role="status" className={hint}>The studio is closed to new orders. You can accept this quote if intake reopens before it expires.</p>
             : (order.status === 'QUOTED' || order.status === 'IN_REVIEW') &&
               <fieldset hidden={videoError} disabled={videoError} className="min-w-0">
-                <ClientChoice order={order} submit={submit} player={player} />
+                <ClientChoice order={reviewOrder} submit={submit} player={player} />
               </fieldset>}
         {owner && <details className="border-t border-stone-100">
           <summary className={summary}>Internal costs and support</summary>
@@ -367,20 +384,21 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
       {write.isSuccess && write.variables.path.endsWith('/support') && <p role="status" className="text-sm text-emerald-800">Internal totals saved.</p>}
       {write.error instanceof TypeError && write.variables?.path.endsWith('/revise')
         ? <p role="alert" className={hint}>Couldn’t confirm feedback. Check your connection. {'partRevision' in write.variables.data
-          ? 'Choose Send camera change again with the same settings.' : 'Choose Send feedback again with the same notes.'} A retry won’t use another revision.</p>
+          ? 'Send the same camera and artwork settings again.' : 'scriptRevision' in write.variables.data
+            ? 'Send the same narration and pace again.' : 'Choose Send feedback again with the same notes.'} A retry won’t use another revision.</p>
         : <Message error={write.error} />}
       </section>
       {!owner && <aside className="min-w-0 space-y-4">
         {order.status !== 'QUOTED' && <QuoteSummary order={order} />}
         <div className="creator-card min-w-0 p-4 sm:p-5">
-          <ProjectBrief order={order} owner={false} />
+          <ProjectBrief order={order} storyboard={storyboard} owner={false} />
         </div>
       </aside>}
     </article>
   );
 }
 
-// The script can span several cuts, but the camera can change between them.
+// Each new preview can change the script, pace or illustration of one part.
 // Keep each full board with its own revision and never replace price or status.
 function useFullStoryboard(order?: BillingOrder) {
   const { user, workspace } = useStudioSession();
@@ -394,6 +412,7 @@ function useFullStoryboard(order?: BillingOrder) {
       const full = await request<BillingOrder>('GET', orderPath(order.id));
       const board = full.creative?.board;
       if (full.id !== order.id || full.memberId !== order.memberId || full.episodeScriptOmitted ||
+        full.targetSeconds !== order.targetSeconds || full.quoteVersion !== order.quoteVersion ||
         full.revisionsUsed !== order.revisionsUsed || full.previewVersion !== order.previewVersion ||
         !board?.episode?.parts.some(p => p.narration !== undefined)) throw new Error('Incomplete script.');
       return board;
@@ -407,9 +426,11 @@ function useFullStoryboard(order?: BillingOrder) {
   return { board, notice };
 }
 
-function ProjectBrief({ order, owner }: { order: BillingOrder; owner: boolean }) {
+function ProjectBrief({ order, owner, storyboard }: {
+  order: BillingOrder; owner: boolean; storyboard: ReturnType<typeof useFullStoryboard>;
+}) {
   const creative = order.creative;
-  const { board, notice } = useFullStoryboard(order);
+  const { board, notice } = storyboard;
   return <>
     <details open={!owner || order.status === 'REQUESTED'} className={owner ? 'rounded-xl bg-stone-50 px-3' : ''}>
       <summary className={summary}>Brief and style</summary>

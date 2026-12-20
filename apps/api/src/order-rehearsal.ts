@@ -5,12 +5,14 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { BillingOrder, MediaAsset } from '@docengine/database';
+import type { BillingOrder, MediaAsset, Tx } from '@docengine/database';
 import { buildAssetKey, fileStorage } from '@docengine/providers';
 import sharp from 'sharp';
 import type { AppContainer } from './container.ts';
 import { saveMaster } from './order-media-qa.ts';
-import type { PartSource, planRehearsal } from './order-part-revision.ts';
+import { revisedBoard, type PartSource } from './order-part-revision.ts';
+import { previousRehearsal } from './billing-delivery.ts';
+import { cueAudio } from './order-cue-audio.ts';
 import { boardPicture } from './order-board-rehearsal.ts';
 import { Creative, Edits } from './order-creative.ts';
 import { episodePicture, episodePictureInput } from './order-episode-rehearsal.ts';
@@ -82,9 +84,26 @@ async function panels(dir: string, order: BillingOrder, version: number, signal:
   await sharp(Buffer.from('<svg width="68" height="68" xmlns="http://www.w3.org/2000/svg"><circle cx="34" cy="34" r="32" fill="#FCFAEF"/><circle cx="34" cy="34" r="21" fill="#E46B49"/></svg>')).png().toFile(join(dir, 'marker.png'));
 }
 
+// Resolve every source, price input and timing from the order and its
+// last checked private master. The buyer cannot supply an asset or duration.
+export async function planRehearsal(db: Tx, order: BillingOrder, version: number) {
+  if (!order.revisionsUsed || order.kind !== 'EPISODE' || !order.creative) return {};
+  const board = Creative.parse(order.creative).board;
+  if (!board?.episode) return {};
+  if (version !== order.revisionsUsed + 1 || order.fulfillmentMode !== 'rehearsal') throw new Error('Invalid rehearsal history.');
+  const { partRevision, scriptRevision, guides } = await revisedBoard(db, order, board);
+  const edit = partRevision ?? scriptRevision;
+  if (!edit) return { board, guides };
+  const kind = scriptRevision ? 'narration' : partRevision?.style ? 'artwork' : 'camera';
+  const master = await previousRehearsal(db, order.id, version - 1, order.targetSeconds);
+  const reuse: PartSource = { kind, index: edit.index, seconds: board.episode.parts[edit.index]!.seconds, master };
+  return { board, guides, reuse };
+}
+
 /** Board samples play once. Legacy pictures and test audio loop independently
  * during muxing so AAC priming can never shift a later picture interval. */
-async function encode(dir: string, seconds: number, signal: AbortSignal, board?: Parameters<typeof boardPicture>[1], reuse?: PartSource) {
+async function encode(dir: string, seconds: number, signal: AbortSignal, board?: Parameters<typeof boardPicture>[1],
+  reuse?: PartSource, guides?: number[]) {
   const ffmpeg = async (...args: string[]) => {
     signal.throwIfAborted();
     await run(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-filter_complex_threads', '1', '-filter_threads', '1', ...args],
@@ -93,7 +112,11 @@ async function encode(dir: string, seconds: number, signal: AbortSignal, board?:
   let videoInput: string[];
   if (board?.board.episode) {
     const input = episodePictureInput(board.board, board.kit.color, board.version);
-    videoInput = await episodePicture(dir, input, signal, ffmpeg, reuse);
+    // Compile the revised openings for validation, but a script edit must
+    // preserve every video packet, including the prior picture's version label.
+    videoInput = reuse?.kind === 'narration'
+      ? ['-f', 'mov', '-protocol_whitelist', 'file', '-enable_drefs', '0', '-use_absolute_path', '0', '-i', 'previous.mp4']
+      : await episodePicture(dir, input, signal, ffmpeg, reuse);
   } else {
     const picture = board ? await boardPicture(dir, board, signal) : [
       '-threads', '1', '-framerate', '1/4', '-i', 'panel-%d.png', '-threads', '1', '-i', 'marker.png',
@@ -107,8 +130,15 @@ async function encode(dir: string, seconds: number, signal: AbortSignal, board?:
   // Quiet, gently modulated A3 / E4 / A4 chord. 375 AAC frames at 24 kHz = 16 seconds.
   await ffmpeg('-f', 'lavfi', '-i', 'aevalsrc=(0.032*sin(440*PI*t)+0.018*sin(660*PI*t)+0.009*sin(880*PI*t))*(0.8+0.2*cos(PI*t/2)):s=24000:d=16',
     '-af', 'afade=t=in:d=0.08,afade=t=out:st=15.84:d=0.1', '-c:a', 'aac', '-b:a', '32k', '-threads', '1', '-frames:a', '375', '-f', 'adts', 'sound.aac');
-  await ffmpeg(...videoInput, '-stream_loop', '-1', '-i', 'sound.aac',
+  // Use the native caption clock for revised cue starts, even after a later
+  // artwork revision. No words are spoken or embedded in the rehearsal clip.
+  const guided = !!guides?.length && !!board?.board.episode;
+  if (guided) await cueAudio(dir, board.board, guides, ffmpeg, signal);
+  await ffmpeg(...videoInput, ...(guided ? ['-i', 'guided.aac'] : ['-stream_loop', '-1', '-i', 'sound.aac']),
     '-map', '0:v:0', '-map', '1:a:0', '-t', String(seconds), '-c', 'copy', '-bsf:a', 'aac_adtstoasc',
+    // Picture labels can predate the timing guide. Label the actual preview
+    // in players even when two different rewrites have identical cue times.
+    ...(guided ? ['-map_metadata', '-1', '-map_chapters', '-1', '-metadata', 'title=Rehearsal timing guide v' + board.version] : []),
     '-fs', String(MAX_BYTES), '-movflags', '+faststart', 'test.mp4');
   const { stdout } = await run(process.env.FFPROBE_PATH ?? 'ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,duration,width,height,nb_frames', '-of', 'json', 'test.mp4'],
     { cwd: dir, signal, timeout: 15_000, maxBuffer: 8192 });
@@ -153,7 +183,8 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
   const storage = fileStorage(c.providers.storage);
   const fingerprint = sha256(JSON.stringify([order.id, order.kind, order.brief, order.style, order.revisionNotes, seconds, version, runId,
     ...(order.creative || order.sceneEdits ? [order.creative, order.sceneEdits] : []),
-    ...(plan.board ? [plan.board, reuse?.index, reuse?.master.checksum] : [])]));
+    ...(plan.board ? [plan.board, reuse?.index, reuse?.master.checksum] : []),
+    ...(plan.guides ? [plan.guides] : [])]));
   const slug = 'test-video-' + fingerprint.slice(0, 40);
   const prior = await c.db.project.findUnique({ where: { slug }, select: { id: true, archivedAt: true, metadata: true } });
   if (prior && (!prior.archivedAt || (prior.metadata as { fingerprint?: string } | null)?.fingerprint !== fingerprint)) throw new Error('Rehearsal project mismatch.');
@@ -168,7 +199,7 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
     } : undefined;
     if (!board) await panels(dir, order, version, bounded);
     if (reuse) await saveMaster(storage, reuse.master, join(dir, 'previous.mp4'), bounded);
-    const file = await encode(dir, seconds, bounded, board, reuse);
+    const file = await encode(dir, seconds, bounded, board, reuse, plan.guides);
     const { size } = await stat(file);
     if (size <= 0 || size >= MAX_BYTES) throw new Error('Rehearsal exceeds the 256 MiB storage limit.');
     const hash = createHash('sha256');

@@ -23,10 +23,11 @@ export const boardIdentitySchema = z.strictObject({
   score: z.enum(['auto','quiet','piano','strings','pulse','ambient']), mix: z.int().min(0).max(100),
   sfx: z.enum(['off','chime','tap','sweep']),
 });
-// A camera revision is deliberately narrower than an episode edit. The
-// server owns all timings, story text, delivery options and version history.
+// The server owns timings, delivery options and version history. A visual
+// revision may also pin one of the renderer’s existing illustration styles.
 export const partRevisionSchema = z.strictObject({
   index: z.int().min(0).max(9), shot: framing.exclude(['auto']), motion: camera.exclude(['auto']),
+  style: z.enum(boardLooks).optional(),
 });
 export type PartRevision = z.infer<typeof partRevisionSchema>;
 
@@ -49,6 +50,15 @@ export const episodeNarration = z.string().max(episodeScriptLimit).refine(
   s => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/u.test(s),
   'Remove unsupported characters from the narration.',
 );
+
+// Independent of the camera payload so a change can never silently replace
+// both the script and the requested illustration.
+export const scriptRevisionSchema = z.strictObject({
+  index: z.int().min(0).max(9), pace,
+  narration: episodeNarration.transform(text => text.trim())
+    .refine(text => /[\p{L}\p{N}]/u.test(text), 'Add a spoken line.'),
+});
+export type ScriptRevision = z.infer<typeof scriptRevisionSchema>;
 
 // Storyboards without an episode remain the original standalone 30-second sample.
 // For episodes, the three shots specify the trailer separately from the running order.
