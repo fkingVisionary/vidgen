@@ -5590,7 +5590,8 @@ rendered; logs clean). Reversible: the code.
 
 ## SW-136: A pose is shown long enough to read, and changes with the framing at a cut
 
-Date: 2026-12-20. Status: in code, not yet deployed (KI-883, HOLD-1). Reversible: the code.
+Date: 2026-12-20. Status: in code, not yet deployed (KI-883, HOLD-1); LIVE at `4ed6a41` (deployed 21:28 UTC while
+nothing rendered; logs clean). Reversible: the code.
 
 -  **What happened.** The owner saw people "randomly flicker" in story 1's seventh render. A frame-by-frame count of
   each person on screen found pairs of changes under half a second apart: at a cut within one place that also reframed
