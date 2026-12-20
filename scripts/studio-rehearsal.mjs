@@ -136,9 +136,11 @@ async function mobileCheck(cwd, env, port, id) {
   const executable = process.env.STUDIO_REHEARSAL_CHROMIUM;
   requireCheck(!executable || isAbsolute(executable), 'STUDIO_REHEARSAL_CHROMIUM must be an absolute path.');
   const script = join(repo, 'scripts', 'studio-rehearsal-browser.py');
-  const board = process.env.STUDIO_REHEARSAL_BOARD === '1';
+  const episode = process.env.STUDIO_REHEARSAL_EPISODE === '1';
+  const board = !episode && process.env.STUDIO_REHEARSAL_BOARD === '1';
   const child = spawn('python3', ['-I', script], {
-    cwd, env: { ...env, STUDIO_REHEARSAL_BOARD: board ? '1' : '0' }, stdio: ['pipe', 'pipe', 'ignore'],
+    cwd, stdio: ['pipe', 'pipe', 'ignore'],
+    env: { ...env, STUDIO_REHEARSAL_BOARD: board ? '1' : '0', STUDIO_REHEARSAL_EPISODE: episode ? '1' : '0' },
   });
   const results = {
     2: 'Install Python Playwright and provide a local Chromium executable.',
@@ -147,6 +149,9 @@ async function mobileCheck(cwd, env, port, id) {
     5: 'Check stale funding, reservation and credit limits.',
     6: 'Check Chromium MP4 playback, revision retry and delivery.',
     7: 'Check private downloads and cross-tab sign-out.',
+    8: 'Check the mobile anthology outline and custom episode request.',
+    9: 'Check the blocked owner quote and unspent budget.',
+    10: 'Check the two-minute remix, reservation, private delivery and sign-out.',
   };
   child.stdin.on('error', () => {}); // Startup failures are reported by close.
   child.stdin.end(JSON.stringify({ port, id, executable, email: owner.email, password: owner.password }));
@@ -165,7 +170,12 @@ async function mobileCheck(cwd, env, port, id) {
   clearTimeout(timeout);
   signal.removeEventListener('abort', cancel);
   signal.throwIfAborted();
-  requireCheck(code === 0 && result.trim() === (board ? 'verified director' : 'verified'), results[code] ?? 'Browser rehearsal did not complete.');
+  const expected = episode ? 'verified episode' : board ? 'verified director' : 'verified';
+  requireCheck(code === 0 && result.trim() === expected, results[code] ?? 'Browser rehearsal did not complete.');
+  if (episode) {
+    console.log('Verified the five-story 30-minute request stayed unfunded and a separate two-minute remix reached private delivery.');
+    return;
+  }
   if (board) console.log('Verified Director approvals, identity reuse, portrait storyboard and draft recovery.');
   console.log('Verified mobile beta, blocked funding, one reservation, revision retry, delivery and cross-tab sign-out.');
 }

@@ -15,6 +15,7 @@ import { CreatorProjects } from '../studio-creator-projects.tsx';
 import { LatestFeedback, SceneChanges } from '../studio-creator-changes.tsx';
 import { MembershipInvitation, QuoteTopUp } from '../studio-membership.tsx';
 import { useOnboarding } from '../studio-onboarding.tsx';
+import { runtimeTitle } from '../studio-runtime.ts';
 import { canDirect, draftKey } from '../studio-director-data.ts';
 import { DirectorWorkspace, StudioEntry, SubmittedBoard } from '../studio-director.tsx';
 import { StudioWizard } from '../studio-wizard.tsx';
@@ -347,12 +348,13 @@ function ProjectBrief({ order, owner }: { order: BillingOrder; owner: boolean })
     <details open={!owner || order.status === 'REQUESTED'} className={owner ? 'rounded-xl bg-stone-50 px-3' : ''}>
       <summary className={summary}>Brief and style</summary>
       <p className="max-h-64 overflow-auto pb-3 text-sm whitespace-pre-wrap">{order.brief}</p>
+      {creative?.board?.episode && <p className="sd-view-label">{runtimeTitle(creative.board.episode)}</p>}
       <p className="pb-3 text-sm whitespace-pre-wrap text-stone-600">{order.style}</p>
     </details>
     {creative && <>
       {creative.board && <SubmittedBoard board={creative.board} kit={creative.kit} remix={owner ? undefined : order.id}/>}
       {creative.script && <details className="border-t border-black/10">
-        <summary className={summary}>Script</summary>
+        <summary className={summary}>{creative.board?.episode ? 'Trailer script' : 'Script'}</summary>
         <p className="max-h-72 overflow-auto text-sm whitespace-pre-wrap">{creative.script}</p>
       </details>}
       <section className="space-y-2 border-t border-black/10 pt-4">
@@ -428,8 +430,9 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
   const navigate = useNavigate();
   const session = useStudioSession();
   const newKind = params.get('new');
-  const boards = newKind === 'SAMPLE' && canDirect(session, data.automation);
-  const firstSample = newKind === 'SAMPLE' && !orders.length;
+  const boards = (newKind === 'SAMPLE' || newKind === 'EPISODE') && canDirect(session, data.automation);
+  const startEpisode = boards && newKind === 'EPISODE' && params.get('studio') === '1';
+  const firstSample = (newKind === 'SAMPLE' || startEpisode) && !orders.length;
   const onboarding = useOnboarding(firstSample);
   const projectId = params.get('project');
   const current = orders.find((order) => order.id === projectId);
@@ -449,8 +452,9 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
   );
   if (firstSample && onboarding.isLoading) return <p role="status">Restoring your channel brief…</p>;
   if (boards && params.get('studio') === '1' && session.user) {
-    const key = draftKey(session.workspace.id, session.user.id, reuse?.id);
+    const key = draftKey(session.workspace.id, session.user.id, reuse?.id, startEpisode);
     return <DirectorWorkspace key={key} storageKey={key}
+      initialStructure={startEpisode ? (params.get('format') === 'anthology' ? 'anthology' : 'single') : undefined}
       initialTopic={reuse?.brief ?? onboarding.data?.config?.topic} source={reuse?.creative?.board}
       initialKit={reuse?.creative?.kit ?? onboarding.data?.kit ?? undefined}
       offer={data.standardOffer} intakeClosed={data.intakeClosed}
@@ -460,7 +464,7 @@ function ClientWorkspace({ data, orders, now, lastSync }: { data: BillingOrdersV
   if (newKind === 'SAMPLE' || newKind === 'EPISODE') {
     return (
       <div className="mx-auto max-w-[1040px]">
-        {boards && <StudioEntry source={reuse?.id}/>}
+        {boards && <StudioEntry source={reuse?.id} episode={newKind === 'EPISODE'}/>}
         <StudioWizard key={`${newKind}-${reuse?.id ?? ''}`} initialKind={newKind} standardOffer={data.standardOffer}
           sourceOrderId={reuse?.id} intakeClosed={data.intakeClosed}
           initialTopic={expandSample ? reuse.brief : firstSample ? onboarding.data?.config?.topic : undefined}

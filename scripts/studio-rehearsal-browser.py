@@ -10,6 +10,7 @@ ORDERS = "/api/billing/orders"
 PLANS = "/api/billing/plans"
 TOPIC = "How the oldest railway works"
 BOARD = os.environ.get("STUDIO_REHEARSAL_BOARD") == "1"
+EPISODE = os.environ.get("STUDIO_REHEARSAL_EPISODE") == "1"
 
 
 def button(page, name):
@@ -96,6 +97,116 @@ def verify_board(order):
     assert creative["script"] == "\n".join(s["narration"].strip() for s in scenes)
 
 
+def request_anthology(buyer, origin):
+    from playwright.sync_api import expect
+
+    buyer.goto(origin + "/orders?new=SAMPLE&studio=1")
+    buyer.get_by_label("Video brief").fill(TOPIC)
+    button(buyer, "^30 min$").click()
+    button(buyer, "^Anthology").click()
+    buyer.get_by_label("Story count").select_option("5")
+    buyer.get_by_label("Story 1 title").fill("Night train")
+    fits(buyer)
+    outline = buyer.get_by_role("region", name="Episode outline")
+    button(outline, "^Next part$").click()
+    expect(outline.get_by_label("Outline position")).to_have_value("360")
+    fits(buyer)
+    button(buyer, "Review episode").click()
+    request = button(buyer, "Request custom quote")
+    request.wait_for()
+    fits(buyer)
+    with buyer.expect_response(lambda r: r.url == origin + ORDERS and r.request.method == "POST") as submitted:
+        request.click()
+    assert submitted.value.status == 201
+    order = submitted.value.json()
+    assert order["kind"] == "EPISODE" and order["status"] == "REQUESTED" and order["targetSeconds"] == 1800
+    episode = order["creative"]["board"]["episode"]
+    assert episode["minutes"] == 30 and episode["structure"] == "anthology"
+    assert [part["seconds"] for part in episode["parts"]] == [360] * 5
+    assert episode["parts"][0]["title"] == "Night train"
+    buyer.wait_for_url(origin + "/orders?project=" + order["id"])
+    buyer.get_by_text("The studio is reviewing your brief", exact=False).wait_for()
+    fits(buyer)
+    return order["id"]
+
+
+def blocked_episode_quote(owner, buyer, get, origin, order_id):
+    assert get(buyer, "/api/studio/session")["user"]["role"] == "CLIENT"
+    assert buyer.request.get(origin + ORDERS + "/health", max_redirects=0).status == 403
+
+    def unchanged():
+        order, = get(buyer, ORDERS)["orders"]
+        assert order["id"] == order_id and order["status"] == "REQUESTED"
+        assert order["quoteVersion"] == 0 and order["priceCents"] is None
+        assert order["acceptedAt"] is None and not order.get("production")
+        assert not order.get("ownerEconomics")
+        wallet = get(buyer, PLANS)
+        assert wallet["availableCents"] == wallet["reservedCents"] == 0
+        health = get(owner, ORDERS + "/health")
+        assert health["slots"]["used"] == health["audit"]["issueCount"] == 0
+        budget = health["capacity"]
+        assert budget["activeOrders"] == budget["committedCents"] == budget["usedCents"] == 0
+        assert budget["freeCents"] == 2000
+
+    unchanged()
+    owner.goto(origin + "/orders")
+    # A high synthetic price clears the margin check but cannot lift a production cap.
+    owner.get_by_label("Price before credit (USD)").fill("1000.00")
+    fits(owner)
+    url = origin + ORDERS + "/" + order_id + "/quote"
+    with owner.expect_response(lambda r: r.url == url and r.request.method == "POST") as attempt:
+        button(owner, "^Send quote$").click()
+    assert attempt.value.status == 409 and "spending limits" in attempt.value.json()["message"]
+    owner.get_by_role("alert").filter(has_text="spending limits").wait_for()
+    fits(owner)
+    unchanged()
+
+
+def deliver_shorter_episode(owner, buyer, get, origin, proposal):
+    # A shorter cut is a separate, explicitly requested order. Never shrink the
+    # customer's original brief to force it through the production budget.
+    buyer.get_by_text("Submitted storyboard", exact=True).click()
+    buyer.get_by_role("link", name="Remix this board").click()
+    button(buyer, "^2 min$").click()
+    assert buyer.get_by_label("Story 1 title").input_value() == "Night train"
+    button(buyer, "Review episode").click()
+    with buyer.expect_response(lambda r: r.url == origin + ORDERS and r.request.method == "POST") as quoted:
+        button(buyer, "Get instant quote").click()
+    assert quoted.value.status == 201
+    short = quoted.value.json()
+    assert short["id"] != proposal and short["targetSeconds"] == 120 and short["totalCents"] == 3200
+    assert short["status"] == "QUOTED" and short["kind"] == "EPISODE"
+    assert [p["seconds"] for p in short["creative"]["board"]["episode"]["parts"]] == [24] * 5
+    button(buyer, "Add .*test credit").click()
+    button(buyer, "^Confirm$").click()
+    button(buyer, "Accept quote").click()
+    buyer.get_by_label("I own or have permission").check()
+    button(buyer, "Confirm reservation").click()
+    buyer.locator("video").wait_for(timeout=120000)
+    buyer.wait_for_function('document.querySelector("video")?.readyState >= 1', timeout=25000)
+    assert buyer.locator("video").evaluate("v => Math.abs(v.duration - 120) < 0.5")
+    assert get(buyer, PLANS)["reservedCents"] == 3200
+    fits(buyer)
+    button(buyer, "Approve preview v1").click()
+    button(buyer, "Approve and pay").click()
+    buyer.locator('a[download][href$="/delivery/1/master"]').wait_for()
+    path = ORDERS + "/" + short["id"] + "/delivery/1/master"
+    media = buyer.request.get(origin + path, max_redirects=0)
+    assert media.ok and media.body()[4:8] == b"ftyp" and "no-store" in media.headers["cache-control"]
+    original = get(buyer, ORDERS + "/" + proposal)
+    assert original["status"] == "REQUESTED" and original["targetSeconds"] == 1800 and original["priceCents"] is None
+    wallet = get(buyer, PLANS)
+    assert wallet["reservedCents"] == wallet["availableCents"] == 0
+    report = get(owner, "/api/billing/growth")
+    assert report["funnel"]["revenueCents"] == 3200 and report["capacity"]["budget"]["usedCents"] == 160
+    assert get(owner, ORDERS + "/health")["audit"]["issueCount"] == 0
+    buyer.get_by_label("Account menu").click()
+    button(buyer, "^Sign out$").click()
+    buyer.get_by_role("heading", name="Sign in", exact=True).wait_for()
+    assert buyer.request.get(origin + path, max_redirects=0).status == 401
+    assert get(owner, "/api/studio/session")["user"]["role"] == "OWNER"
+
+
 def apply(owner, buyer, origin):
     buyer.goto(origin + "/start/channels")
     buyer.get_by_label("Channel name").fill("Station Zero")
@@ -147,6 +258,8 @@ def apply(owner, buyer, origin):
     buyer.get_by_role("button", name="Edit creative direction").wait_for()
     assert "Medium shot" in buyer.locator("body").inner_text()
     fits(buyer)
+    if EPISODE:
+        return
     if BOARD:
         direct_board(buyer, origin)
     button(buyer, "Get instant quote").click()
@@ -352,15 +465,23 @@ def run():
             owner.wait_for_url(origin + "/orders")
             stage = 4
             apply(owner, buyer, origin)
-            stage = 5
-            reserve(owner, buyer, get, origin)
-            stage = 6
-            review(buyer, get)
-            stage = 7
-            delivery(owner, buyer, origin, get)
+            if EPISODE:
+                stage = 8
+                order_id = request_anthology(buyer, origin)
+                stage = 9
+                blocked_episode_quote(owner, buyer, get, origin, order_id)
+                stage = 10
+                deliver_shorter_episode(owner, buyer, get, origin, order_id)
+            else:
+                stage = 5
+                reserve(owner, buyer, get, origin)
+                stage = 6
+                review(buyer, get)
+                stage = 7
+                delivery(owner, buyer, origin, get)
             assert not errors
             browser.close()
-        print("verified director" if BOARD else "verified")
+        print("verified episode" if EPISODE else "verified director" if BOARD else "verified")
         return 0
     except Exception:
         return stage

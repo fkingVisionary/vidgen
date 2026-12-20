@@ -4,9 +4,10 @@ import { ConflictError } from '@docengine/pipeline';
 import { describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
 import type { AppContainer } from './container.ts';
-import type { Env } from './env.ts';
-import { createBrief, type User } from './order-create.ts';
+import { parseEnv, type Env } from './env.ts';
+import { assertQuoteLimits, createBrief, type User } from './order-create.ts';
 import { Creative } from './order-creative.ts';
+import { forecast } from './order-forecast.ts';
 
 const client: User = { id: '6bde606a-bd04-4c5a-8680-f5629f8ad830', role: 'CLIENT' };
 const requestId = 'c15fca67-d82a-4797-84dd-191e97addf1a';
@@ -117,5 +118,73 @@ describe('storyboard sandbox boundary', () => {
     const { access, result } = submit(sample());
     await expect(result).rejects.toThrow('Reached transaction');
     expect(access.mock.calls[0]).toContain('$executeRaw');
+  });
+});
+
+function episodeBrief() {
+  const { creative, brief } = sample();
+  creative.board.episode = {
+    minutes: 2, structure: 'anthology',
+    parts: ['First shore', 'Second shore'].map(title => ({ title, seconds: 60, synopsis: 'A beach at dusk' })),
+  };
+  return { requestId, kind: 'EPISODE', creative, brief, style: 'Storyboard episode', targetSeconds: 120 };
+}
+
+describe('episode storyboard quotes', () => {
+  it('accepts a matching trailer and running order but rejects missing parts, altered timing and bad totals', () => {
+    const { creative } = episodeBrief();
+    expect(Creative.parse(creative)).toEqual(creative);
+    const episode = creative.board.episode!;
+    const part = episode.parts[0]!;
+    for (const change of [
+      { minutes: 121 }, { minutes: 1 }, { minutes: 2.5 }, { structure: 'single' }, { parts: [] },
+      { parts: [part, { ...part, title: ' ' }] }, { parts: [part, { ...part, seconds: 59 }] },
+      { parts: [part, { ...part, clipUrl: 'example.invalid' }] },
+    ]) {
+      const board = { ...creative.board, episode: { ...episode, ...change } };
+      expect(Creative.safeParse({ ...creative, board }).success).toBe(false);
+    }
+    creative.board.episode = { minutes: 120, structure: 'single', parts: [{ ...part, seconds: 7200 }] };
+    expect(Creative.parse(creative)).toEqual(creative);
+  });
+
+  it('denies native, owner, mismatched duration, substituted style and sample submissions before database access', async () => {
+    const custom = episodeBrief();
+    const { requestId, brief, creative } = custom;
+    for (const [body, env, role] of [
+      [custom, { STUDIO_FULFILLMENT: 'native' }, 'CLIENT'],
+      [custom, {}, 'OWNER'],
+      [{ ...custom, requestId: undefined }, {}, 'CLIENT'],
+      [{ ...custom, style: 'Other style' }, {}, 'CLIENT'],
+      [{ ...custom, targetSeconds: 30 }, {}, 'CLIENT'],
+      [{ ...custom, targetSeconds: 121 }, {}, 'CLIENT'],
+      [{ requestId, brief, creative, kind: 'SAMPLE', standard: true }, {}, 'CLIENT'],
+    ] as const) {
+      const { result, access } = submit(body, env, role);
+      await expect(result).rejects.toThrow(ConflictError);
+      expect(access).not.toHaveBeenCalled();
+    }
+  });
+
+  it('checks the full episode, revision buffer, margin and burst limits on a closed fixed-price sandbox', async () => {
+    const env = parseEnv({
+      NODE_ENV: 'test', DATABASE_URL: 'postgresql://localhost/unused_test', STUDIO_AUTH: 'accounts', STUDIO_KIND: 'customer',
+      STUDIO_ID: 'storyboard', STUDIO_BILLING: 'sandbox', STUDIO_FULFILLMENT: 'rehearsal',
+      STUDIO_STANDARD_OFFER: JSON.stringify({ style: 'Paper', sampleCents: 100, episodeCents: 2000, episodeMinutes: 10, revisionLimit: 1, deliveryDays: 7 }),
+      STUDIO_CALL_CAP_CENTS: '4', STUDIO_ORDER_CAP_CENTS: '5', STUDIO_MONTHLY_CAP_CENTS: '5', STUDIO_REHEARSAL_CENTS_PER_MINUTE: '2',
+    });
+    const terms = { ...episodeBrief(), fulfillmentMode: 'rehearsal', priceCents: 100, creditCents: 0, operatorCostCents: 0 };
+    const estimate = await forecast({} as Tx, env, terms, 0, 0);
+    expect(estimate).toMatchObject({ source: 'simulation', generationCents: 4, bufferCents: 1 });
+    expect(() => assertQuoteLimits(env, terms, estimate)).not.toThrow();
+    for (const change of [
+      { STUDIO_CALL_CAP_CENTS: 3 }, { STUDIO_BURST_CAP_CENTS: 3 },
+      { STUDIO_ORDER_CAP_CENTS: 4 }, { STUDIO_MONTHLY_CAP_CENTS: 4 },
+    ]) {
+      expect(() => assertQuoteLimits({ ...env, ...change }, terms, estimate)).toThrow(ConflictError);
+    }
+    for (const change of [{ fulfillmentMode: null }, { fulfillmentMode: 'native' }, { creditCents: 91 }, { operatorCostCents: 46 }]) {
+      expect(() => assertQuoteLimits(env, { ...terms, ...change }, estimate)).toThrow(ConflictError);
+    }
   });
 });

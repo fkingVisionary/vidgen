@@ -40,7 +40,7 @@ In Voice open **Plan your 30 seconds**. Fill out Opening, Turn and Ending. Each 
 
 ## Direct a storyboard sample
 
-Open **Projects → Open storyboard studio** as the buyer. This route requires a customer workspace with accounts, sandbox billing and rehearsal fulfilment. Existing briefs and episodes keep their usual flow.
+Open **Projects → Open storyboard studio** as the buyer. This route requires a customer workspace with accounts, sandbox billing and rehearsal fulfilment. The standard brief wizard is still available. Choose **30 sec** in the storyboard studio for this walkthrough.
 
 1. In **Autopilot**, enter three fictional sentences in **Video brief**. Try “The ferry leaves before dawn. Fog hides the island. A lighthouse brings the captain home.” The local template uses up to three sentences and fills missing beats with prompts. Review the narration and edit it to fit. Source notes remain in the submitted order, separate from spoken lines. There is no web research or fact checking.
 2. Pick YouTube for landscape, or Shorts, TikTok or Instagram Reels for portrait. In **Storyboard**, change one shot and the caption. In **Artwork**, try another illustration, change the accent and add a named host. Switch off that host for the middle shot. Check the player at 0, 10 and 20 seconds.
@@ -50,6 +50,17 @@ Open **Projects → Open storyboard studio** as the buyer. This route requires a
 6. From **Final QA**, get the quote. On the order page, open **Submitted storyboard** and verify the chosen scene. **Remix this board** starts an independent draft. Confirm that the wallet changes only after the separate reservation step. An owner re-quote must retain rehearsal fulfilment. Follow the preview, revision and private delivery steps above.
 
 The browser player illustrates the direction with preset art. The local worker produces a 30-second watermarked MP4 using simpler vector scenery, timed text, selected camera moves, transitions and synthetic test tones. Timestamped revisions get a marker. Private note text stays out of the clip. The worker does not synthesise the selected voice or apply free-form edit instructions.
+
+## Plan an episode
+
+Open **Projects → Open storyboard studio**. Choose **30 min**, then **Anthology**. The full outline is a silent timing preview. The **Trailer** tab keeps a separate 30-second, three-shot reference with device audio. The trailer does not set the price, order kind or length of the episode.
+
+1. Under **Video length**, choose a preset or use **Other** for 1–120 whole minutes. **One story** uses the entire runtime. **Anthology** groups independent stories, **Chapters** divides one subject and **Countdown** counts down to the top entry.
+2. Select 2–10 parts for a collection. Each part needs at least 10 seconds, so one minute holds at most six parts. A five-story, 30-minute anthology starts with six minutes per story. For an initial outline, put one title per line in the brief and optionally follow each with a vertical bar and synopsis.
+3. Change a title, move a story and adjust its seconds. The other parts rebalance to keep the exact runtime. Skim at 60×, jump to a story and check the timestamp. Switch to one story and back to check that the earlier anthology survives. Only the active running order goes to the studio.
+4. Save a comparison, change the duration and verify the timing changes. In Director mode, a changed running order reopens approvals. **Review episode** shows the running order separately from the trailer.
+5. The local standard episode is two minutes. It uses the server's standard quote and eligibility checks. A different duration creates an unpriced request for studio review. It cannot reserve credit, occupy a production slot or start rendering. Current caps can prevent an owner from quoting a longer cut. **Remix this board** to request a separate shorter version without altering the first order.
+6. A funded local episode uses timed, watermarked title cards and synthetic tones in the selected aspect ratio. The part titles appear in the film. Synopses, source notes and revision text stay out of the cards. Review the private clip before approving delivery.
 
 ## Run the hands-off check
 
@@ -104,6 +115,12 @@ Run the Director variant to test portrait framing, saved identity reuse, compari
 
 ```sh
 STUDIO_REHEARSAL_BOARD=1 pnpm studio:rehearsal --check --beta --browser
+```
+
+Run the episode variant separately to verify a five-story, 30-minute proposal on mobile. It checks the first story boundary at six minutes and confirms that an over-budget owner quote fails with no hold or capacity change. It then remixes the plan into an eligible two-minute episode, checks the private download and confirms the original request is unchanged.
+
+```sh
+STUDIO_REHEARSAL_EPISODE=1 pnpm studio:rehearsal --check --beta --browser
 ```
 
 The launcher creates a fresh loopback studio with the usual mock providers and spending caps. The browser uses separate temporary owner and customer profiles at 360 and 320 CSS pixels. It receives a disposable login through a private pipe. It accepts no target URL and reports only the failed stage on error.

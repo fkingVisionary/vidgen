@@ -1,6 +1,6 @@
 import {
-  boardIssue, boardScript, boardStages, studioBoardSchema,
-  type BoardScene, type StudioBoard, type StudioKit,
+  boardEpisodeSchema, boardIssue, boardScript, boardStages, studioBoardSchema,
+  type BoardEpisode, type BoardScene, type StudioBoard, type StudioKit,
 } from '@docengine/core';
 import type { StudioSessionView } from './studio-account.tsx';
 import { cleanKit, defaultKit, kitError, looks, voices } from './studio-wizard-data.ts';
@@ -9,13 +9,18 @@ import { boardPrefix, forgetBrief } from './studio-wizard-drafts.ts';
 export const stages = ['Research', 'Script', 'Storyboard', 'Artwork', 'Voice', 'Editing', 'Final QA'] as const;
 export const formats = { youtube: 'YouTube · 16:9', shorts: 'YouTube Shorts · 9:16', tiktok: 'TikTok · 9:16', instagram: 'Instagram Reels · 9:16' };
 export const studioUrl = '/orders?new=SAMPLE&studio=1';
+export const episodeUrl = '/orders?new=EPISODE&studio=1';
 export const canDirect = ({ user, mode, workspace }: StudioSessionView, automation?: string | null) =>
   mode === 'accounts' && user?.role === 'CLIENT' && workspace.kind === 'customer' &&
   workspace.billing === 'sandbox' && automation === 'rehearsal';
 
 export type Cut = { board: StudioBoard; kit: StudioKit };
 export type Plan = Cut & { brief: string };
-export type DraftBoard = Plan & { step: number; previous: Cut; requestId: string | null };
+export type DraftBoard = Plan & {
+  step: number; previous: Cut; requestId: string | null;
+  customRequest?: boolean;
+  alternates?: BoardEpisode[];
+};
 
 function scene(visual: string, narration: string, shot: BoardScene['shot'], motion: BoardScene['motion']): BoardScene {
   return { visual, narration, host: true, caption: '', shot, motion };
@@ -23,7 +28,7 @@ function scene(visual: string, narration: string, shot: BoardScene['shot'], moti
 
 // Only use the customer's words. Never infer facts, quotes or sources.
 export function outline(brief: string): Pick<StudioBoard, 'title' | 'scenes'> {
-  const lines = brief.trim().split(/\n+|(?<=[.!?])\s+/u)
+  const lines = brief.trim().split(/\n+|\s*\|\s*|(?<=[.!?])\s+/u)
     .map(line => line.replace(/\s+/gu, ' ').trim()).filter(Boolean);
   const clip = (s: string, width: number) => s.length <= width ? s : s.slice(0, width - 1).replace(/[\uD800-\uDBFF]$/, '') + '…';
   const subject = clip(lines[0] || 'The lighthouse at dusk', 64);
@@ -64,6 +69,7 @@ export function revise(d: DraftBoard, from: number, change: Partial<Plan>): Draf
     JSON.stringify(next.kit) === JSON.stringify(d.kit)) return d;
   next.board = { ...next.board, approved: Math.min(d.board.approved, from) };
   next.requestId = null;
+  delete next.customRequest;
   return next;
 }
 
@@ -74,14 +80,35 @@ export function approve(d: DraftBoard) {
     board: { ...d.board, approved: d.step + 1 } };
 }
 
-export function quote(d: DraftBoard, available: boolean) {
-  const { board, kit, requestId, brief } = d;
-  if (!available || !requestId || issue(d) || board.approved !== (board.mode === 'auto' ? 0 : boardStages.length)) return null;
-  return { kind: 'SAMPLE', standard: true, brief: brief.trim(), requestId, creative: { board, kit: cleanKit(kit), script: boardScript(board) } };
+export function withRuntime(d: DraftBoard, episode: BoardEpisode | undefined) {
+  const old = d.board.episode;
+  const board = { ...d.board };
+  if (episode) board.episode = episode;
+  else delete board.episode;
+  const revised = revise(d, 0, { board });
+  if (old?.structure === episode?.structure) return revised;
+  const alternates = (d.alternates ?? []).filter(a => a.structure !== old?.structure && a.structure !== episode?.structure);
+  if (old) alternates.unshift(old);
+  return { ...revised, alternates };
 }
 
-export const draftKey = (workspace: string, user: string, source?: string) =>
-  workspace && user ? boardPrefix + JSON.stringify([workspace, user, source ?? null]) : '';
+export function customEpisode(d: DraftBoard, standardMinutes?: number) {
+  return !!d.board.episode && (d.requestId && d.customRequest !== undefined
+    ? d.customRequest : d.board.episode.minutes !== standardMinutes);
+}
+
+export function quote(d: DraftBoard, available: boolean, standardMinutes?: number) {
+  const { board, kit, requestId, brief } = d;
+  if (!available || !requestId || issue(d) || board.approved !== (board.mode === 'auto' ? 0 : boardStages.length)) return null;
+  const fields = { brief: brief.trim(), requestId, creative: { board, kit: cleanKit(kit), script: boardScript(board) } };
+  if (!board.episode) return { ...fields, kind: 'SAMPLE', standard: true };
+  return customEpisode(d, standardMinutes)
+    ? { ...fields, kind: 'EPISODE', targetSeconds: board.episode.minutes * 60, style: 'Storyboard episode' }
+    : { ...fields, kind: 'EPISODE', standard: true };
+}
+
+export const draftKey = (workspace: string, user: string, source?: string, episode = false) =>
+  workspace && user ? boardPrefix + JSON.stringify([workspace, user, source ?? null, ...(episode ? ['episode'] : [])]) : '';
 
 function validCut(c: Cut) {
   const kit = c?.kit;
@@ -101,6 +128,9 @@ export function readBoard(key: string): DraftBoard | null {
       Number.isInteger(d.step) && d.step >= 0 && d.step < stages.length &&
       typeof d.brief === 'string' && d.brief.length <= 5000 &&
       (d.requestId === null || (typeof d.requestId === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(d.requestId))) &&
+      (d.customRequest === undefined || typeof d.customRequest === 'boolean') &&
+      (d.alternates === undefined || (Array.isArray(d.alternates) && d.alternates.length <= 4 &&
+        d.alternates.every(plan => boardEpisodeSchema.safeParse(plan).success))) &&
       validCut(d) && validCut(d.previous)) return d;
   } catch { /* Treat unavailable storage or corrupt drafts as empty. */ }
   forgetBrief(key);

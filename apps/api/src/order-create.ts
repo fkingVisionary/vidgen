@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { OrderForecast } from '@docengine/core';
 import { Prisma, type BillingOrder as OrderRow, type Tx } from '@docengine/database';
 import { ConflictError, DomainError } from '@docengine/pipeline';
 import { z } from 'zod';
@@ -33,6 +34,26 @@ export type User = { id: string; role: 'CLIENT' | 'OWNER' };
 export function isBoardSandbox(env: Env) {
   return env.STUDIO_AUTH === 'accounts' && env.STUDIO_KIND === 'customer' &&
     env.STUDIO_FULFILLMENT === 'rehearsal' && env.STUDIO_BILLING === 'sandbox';
+}
+
+export function hasBoard(order: Pick<OrderRow, 'creative'>) {
+  const value = order.creative;
+  return !!value && typeof value === 'object' && 'board' in value;
+}
+
+type QuoteTerms = Pick<OrderRow, 'creative' | 'fulfillmentMode' | 'priceCents' | 'creditCents' | 'operatorCostCents'>;
+
+/** Storyboards must fit the entire rehearsal even on a private fixed-price storefront.
+ * A proposal may wait for review without a quote, hold or production job. */
+export function assertQuoteLimits(env: Env, order: QuoteTerms, estimate: OrderForecast) {
+  assertAffordable(env, order, estimate);
+  if (!hasBoard(order)) return;
+  const callCap = Math.min(env.STUDIO_CALL_CAP_CENTS, env.STUDIO_BURST_CAP_CENTS || Infinity);
+  const totalCap = Math.min(productionCap(env, order), env.STUDIO_MONTHLY_CAP_CENTS);
+  if (!isBoardSandbox(env) || order.fulfillmentMode !== 'rehearsal' || estimate.source !== 'simulation' ||
+    estimate.generationCents > callCap || estimate.generationCents + estimate.bufferCents > totalCap) {
+    throw new ConflictError('This storyboard exceeds the rehearsal limits. Submit a shorter version or ask the studio to review the quote.');
+  }
 }
 
 export async function checkProfile(tx: Tx, memberId: string) {
@@ -123,9 +144,19 @@ export async function catalogueOffer(tx: Tx, env: Env) {
  * No reservation, provider request or production job is created here. */
 export async function createBrief(tx: Tx, c: AppContainer, user: User, body: unknown) {
   const { requestId, ...input } = NewOrder.parse(body);
-  if (input.creative?.board && (!requestId || !('standard' in input) || input.kind !== 'SAMPLE' ||
-    user.role !== 'CLIENT' || !isBoardSandbox(c.env))) {
-    throw new ConflictError('Storyboards require a standard 30-second customer sample in the rehearsal sandbox.');
+  const board = input.creative?.board;
+  if (board) {
+    if (!requestId || user.role !== 'CLIENT' || !isBoardSandbox(c.env)) {
+      throw new ConflictError('Storyboards require a customer account in the rehearsal sandbox.');
+    }
+    if (board.episode) {
+      if (input.kind !== 'EPISODE' || ('style' in input && (input.style !== 'Storyboard episode' ||
+        input.targetSeconds !== board.episode.minutes * 60))) {
+        throw new ConflictError('The episode request must match the storyboard runtime. Review the episode and try again.');
+      }
+    } else if (input.kind !== 'SAMPLE' || !('standard' in input)) {
+      throw new ConflictError('A storyboard without an episode plan requires a standard 30-second sample.');
+    }
   }
   // Hash the validated, normalised schema fields, independent of JSON key order.
   const requestDigest = requestId ? createHash('sha256').update(JSON.stringify(input)).digest('hex') : null;
@@ -155,14 +186,21 @@ export async function createBrief(tx: Tx, c: AppContainer, user: User, body: unk
     },
   });
   if (recent >= 20 || open >= 20) throw new DomainError('You can have 20 open requests and submit up to 20 briefs per day.', 429, 'RATE_LIMITED');
-  const offer = 'standard' in input ? c.env.STUDIO_STANDARD_OFFER : undefined;
+  // Exact retries return the original snapshot above, even if the catalogue changed.
+  // A new request must use the right quote path for its chosen runtime.
+  const currentOffer = c.env.STUDIO_STANDARD_OFFER;
+  if (board?.episode && ('standard' in input) !== (board.episode.minutes === currentOffer?.episodeMinutes)) {
+    throw new ConflictError('The standard episode length changed. Refresh the offer and review the runtime before submitting.');
+  }
+  const offer = 'standard' in input ? currentOffer : undefined;
   if ('standard' in input && !offer) throw new ConflictError('This studio format is unavailable. Request a custom quote.');
   const { kind, brief, creative } = input;
   const format = 'style' in input ? input : {
     kind, brief, creative, style: offer!.style, targetSeconds: kind === 'SAMPLE' ? 30 : offer!.episodeMinutes * 60,
   };
   const order = await tx.billingOrder.create({
-    data: { ...format, requestId, requestDigest, memberId: user.id, events: { create: { actorId: user.id, action: 'REQUESTED' } } }, include: member,
+    data: { ...format, requestId, requestDigest, memberId: user.id, fulfillmentMode: board ? 'rehearsal' : null,
+      events: { create: { actorId: user.id, action: 'REQUESTED' } } }, include: member,
   });
   const base = offer ? (kind === 'SAMPLE' ? offer.sampleCents : offer.episodeCents) : 0;
   // Standard episodes carry the same sample allowance for EVERY buyer.
@@ -178,7 +216,7 @@ export async function createBrief(tx: Tx, c: AppContainer, user: User, body: unk
   if (priceCents === null) throw new ConflictError('This format requires a custom quote.');
   const credit = { ...eligible, creditCents: Math.min(priceCents, eligible.creditCents) };
   const fulfillmentMode = autoMode(c.env, kind, !!creative);
-  assertAffordable(c.env, { ...order, ...credit, priceCents, fulfillmentMode }, estimate);
+  assertQuoteLimits(c.env, { ...order, ...credit, priceCents, fulfillmentMode }, estimate);
   const terms = { priceCents, ...credit, revisionLimit: offer.revisionLimit, deliveryDays: offer.deliveryDays, quoteVersion: 1 };
   const expiresAt = new Date(+current + 7 * DAY);
   return change(tx, order, user, 'QUOTED', { ...terms, expiresAt, status: 'QUOTED', fulfillmentMode, forecast: estimate },

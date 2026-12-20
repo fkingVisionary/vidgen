@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { admissionQueue } from './order-admission.ts';
-import { catalogueOffer, change, checkProfile, createBrief, isBoardSandbox, member, now, sampleCredit, type Stored, type User } from './order-create.ts';
+import {
+  assertQuoteLimits, catalogueOffer, change, checkProfile, createBrief, hasBoard, isBoardSandbox, member, now, sampleCredit, type Stored, type User,
+} from './order-create.ts';
 import { registerSeries, requireSeriesBudget } from './order-series.ts';
 import { registerProtection, requireUnblocked } from './order-protection.ts';
 import { requireIntake, studioHealth } from './order-health.ts';
@@ -21,7 +23,7 @@ import type { AppContainer } from './container.ts';
 import { studioUser } from './studio-auth.ts';
 import { funded, monthSpend } from './order-budget.ts';
 import { Creative, Edits, Kit } from './order-creative.ts';
-import { assertAffordable, forecast } from './order-forecast.ts';
+import { forecast } from './order-forecast.ts';
 import { economics } from './order-profit.ts';
 import { queueProduction, retryProduction, showProduction, transition } from './order-state.ts';
 
@@ -107,10 +109,11 @@ function requireStatus(o: Stored, ...statuses: BillingOrderStatus[]) {
 // A new owner quote normally switches to manual fulfilment. A storyboard must
 // retain the sandbox worker, its spending limits and automatic quality checks.
 function boardMode(c: AppContainer, o: Stored) {
-  if (!o.creative || typeof o.creative !== 'object' || !('board' in o.creative)) return null;
-  if (!isBoardSandbox(c.env) || o.fulfillmentMode !== 'rehearsal' || o.kind !== 'SAMPLE' ||
-    o.targetSeconds !== 30 || !o.requestId || !Creative.safeParse(o.creative).data?.board) {
-    throw new ConflictError('This storyboard needs a new 30-second sample in the rehearsal sandbox.');
+  if (!hasBoard(o)) return null;
+  const board = Creative.safeParse(o.creative).data?.board;
+  if (!isBoardSandbox(c.env) || o.fulfillmentMode !== 'rehearsal' || !o.requestId || !board ||
+    o.kind !== (board.episode ? 'EPISODE' : 'SAMPLE') || o.targetSeconds !== (board.episode ? board.episode.minutes * 60 : 30)) {
+    throw new ConflictError('This storyboard needs a new request with a matching runtime in the rehearsal sandbox.');
   }
   return 'rehearsal' as const;
 }
@@ -282,7 +285,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       if (!(expiresAt > await now(tx))) throw new ConflictError('Set the quote expiry in the future.');
       const credit = await sampleCredit(tx, o, input.priceCents);
       const estimate = await forecast(tx, c.env, o, 0, credit.creditCents);
-      assertAffordable(c.env, { ...o, ...credit, priceCents: input.priceCents, fulfillmentMode }, estimate);
+      assertQuoteLimits(c.env, { ...o, ...credit, priceCents: input.priceCents, fulfillmentMode }, estimate);
       const quoteVersion = o.quoteVersion + 1;
       return change(tx, o, user, 'QUOTED', { ...input, ...credit, expiresAt, quoteVersion, status: 'QUOTED', fulfillmentMode, forecast: estimate }, { ...input, ...credit, quoteVersion });
     });
@@ -295,7 +298,7 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       if (o.quoteVersion !== quoteVersion) throw new ConflictError('The quote changed. Review the new total before accepting.');
       if (o.acceptedAt && o.status !== 'CANCELLED') return o;
       requireStatus(o, 'QUOTED');
-      boardMode(c, o);
+      const storyboard = boardMode(c, o);
       await checkProfile(tx, o.memberId);
       await requireUnblocked(tx, o.memberId);
       if (!rights && (c.env.STUDIO_STOREFRONT !== 'closed' || c.env.STUDIO_REQUIRE_RIGHTS || c.env.STUDIO_FULFILLMENT === 'native')) {
@@ -307,8 +310,8 @@ export async function billingOrderRoutes(app: FastifyInstance, c: AppContainer) 
       const amountCents = o.priceCents - o.creditCents;
       // Never silently change an issued quote. A higher forecast can block
       // acceptance only. A fresh total always requires new client approval.
-      if (c.env.STUDIO_PRICING === 'adaptive' || c.env.STUDIO_STOREFRONT !== 'closed') {
-        assertAffordable(c.env, o, await forecast(tx, c.env, o, 0, credit.creditCents));
+      if (storyboard || c.env.STUDIO_PRICING === 'adaptive' || c.env.STUDIO_STOREFRONT !== 'closed') {
+        assertQuoteLimits(c.env, o, await forecast(tx, c.env, o, 0, credit.creditCents));
       }
       // Acceptance is the only transition into paid work. Serialize across buyers,
       // including fully discounted orders, before allocating the final open slot.

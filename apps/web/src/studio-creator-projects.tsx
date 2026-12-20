@@ -9,6 +9,7 @@ import { CreativeProfile } from './studio-memory.tsx';
 import { needsAction, orderKind, orderLabel, overdue } from './studio-orders.ts';
 import { latestBriefLink } from './studio-wizard-drafts.ts';
 import { StoryboardFrame } from './studio-reel-art.tsx';
+import { runtimeTitle } from './studio-runtime.ts';
 import { canDirect } from './studio-director-data.ts';
 import { StudioEntry } from './studio-director.tsx';
 import { BoardArt } from './studio-board-art.tsx';
@@ -80,7 +81,7 @@ function ProjectCard({ order, now }: { order: BillingOrder; now: number }) {
         </div>
       </div>
       <div className="flex min-w-0 grow flex-col p-5 sm:p-6">
-        <p className="creator-muted text-sm wrap-anywhere">{orderKind(order)}{kit?.name && ` · ${kit.name}`}</p>
+        <p className="creator-muted text-sm wrap-anywhere">{board?.episode ? runtimeTitle(board.episode) : orderKind(order)}{kit?.name && ` · ${kit.name}`}</p>
         <h3 className="creator-subtitle mt-2 line-clamp-2 wrap-anywhere">{titleOf(order)}</h3>
         {active && order.production && <p className="creator-muted mt-2 line-clamp-2 text-sm">{order.production.stage}</p>}
         <p className={`mt-auto pt-4 text-sm ${overdue(order, now) ? 'text-red-700' : 'creator-muted'}`}>{projectTiming(order, now)}</p>

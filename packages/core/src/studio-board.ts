@@ -22,11 +22,37 @@ export const boardIdentitySchema = z.strictObject({
   score: z.enum(['auto','quiet','piano','strings','pulse','ambient']), mix: z.int().min(0).max(100),
   sfx: z.enum(['off','chime','tap','sweep']),
 });
+export const episodeStructures = {
+  single: 'One story', anthology: 'Anthology', chapters: 'Chapters', countdown: 'Countdown',
+} as const;
+
+/** Whole seconds only. Give leftover seconds to the earliest parts. */
+export function splitBoardSeconds(totalSeconds: number, count: number): number[] {
+  if (!Number.isInteger(count) || count < 1 || count > 10 || !Number.isInteger(totalSeconds) || totalSeconds < count * 10 || totalSeconds > 7200) {
+    throw new RangeError('Allow at least 10 seconds per part.');
+  }
+  return Array.from({ length: count }, (_, i) => Math.floor(totalSeconds / count) + Number(i < totalSeconds % count));
+}
+
+// Storyboards without an episode remain the original standalone 30-second sample.
+// For episodes, the three shots specify the trailer separately from the running order.
+export const boardEpisodeSchema = z.strictObject({
+  minutes: z.int().min(1).max(120), structure: z.enum(['single', 'anthology', 'chapters', 'countdown']),
+  parts: z.array(z.strictObject({
+    title: line(80), synopsis: notes(500), seconds: z.int().min(10).max(7200),
+  })).min(1).max(10),
+}).refine(e => e.structure === 'single' ? e.parts.length === 1 : e.parts.length >= 2,
+  'Use one part for one story and at least two for a collection.')
+  .refine(e => e.parts.reduce((sum, part) => sum + part.seconds, 0) === e.minutes * 60,
+    'The running order must match the selected duration.');
+export type BoardEpisode = z.infer<typeof boardEpisodeSchema>;
+
 /** A rehearsal brief, never an instruction to authorise work or skip a production check. */
 export const studioBoardSchema = boardIdentitySchema.extend({
   version: z.literal(1), mode: z.enum(['auto','director']), approved: z.int().min(0).max(boardStages.length),
   research: notes(700), title: line(64), lettering: z.enum(['auto','serif','bold','mono']), outro: line(80),
   scenes: z.tuple([boardSceneSchema, boardSceneSchema, boardSceneSchema]),
+  episode: boardEpisodeSchema.optional(),
 });
 export type StudioBoard = z.infer<typeof studioBoardSchema>;
 export type BoardHost = z.infer<typeof boardHostSchema>;
@@ -58,6 +84,11 @@ export function boardScript(board: StudioBoard) {
 }
 
 export function boardIssue(board: StudioBoard) {
+  if (board.episode) {
+    if (!boardEpisodeSchema.safeParse(board.episode).success) return { step: 0, message: 'Check the length and running order.' };
+    const missing = board.episode.parts.findIndex(p => !p.title.trim());
+    if (missing >= 0) return { step: 0, message: 'Add a title to part ' + (missing + 1) + ' of the running order.' };
+  }
   if (board.scenes.some(s => !s.narration.trim())) return { step: 1, message: 'Write a line of narration for each scene.' };
   if (boardScript(board).length > 700) return { step: 1, message: 'Shorten the combined narration to 700 characters.' };
   if (board.scenes.some(s => !s.visual.trim())) return { step: 2, message: 'Describe the visual for each scene.' };

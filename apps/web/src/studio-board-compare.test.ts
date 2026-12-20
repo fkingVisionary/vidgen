@@ -104,3 +104,71 @@ describe('storyboard comparison', () => {
     expect(html).toContain('Not set');
   });
 });
+
+function episode() {
+  const draft = snapshot();
+  draft.board.episode = {
+    minutes: 4, structure: 'chapters', parts: [
+      { title: 'At sea', seconds: 90, synopsis: 'Finding the coast' },
+      { title: 'Home', seconds: 150, synopsis: 'A familiar harbour' },
+    ],
+  };
+  return draft;
+}
+
+describe('episode comparisons', () => {
+  it('shows sample and episode labels in either direction and keeps the scrubber on the trailer', () => {
+    const before = snapshot(), after = episode();
+    const forward = boardChanges({ before, after });
+    expect(forward.shared).toEqual([{ field: 'Project type', before: '30-second sample', after: 'Episode · 4 min · Chapters' }]);
+    expect(forward.order).toHaveLength(2);
+    expect(forward.order[1]).toEqual({ field: 'Part 2', before: 'No part', after: 'Home\n1:30–4:00 (2:30)\nA familiar harbour' });
+    expect(forward.total).toBe(3);
+    const reverse = boardChanges({ before: after, after: before });
+    expect(reverse.order[1]).toEqual({ field: 'Part 2', before: forward.order[1]!.after, after: 'No part' });
+    const html = render(before, after);
+    expect(html).toContain('30-second trailer');
+    expect(html).toContain('Before · Sample');
+    expect(html).toContain('After · Trailer');
+    expect(html).toContain('max="30"');
+    expect(html).toContain('Running order · 2 changes');
+    expect(render(after, before)).toContain('After · Sample');
+  });
+
+  it('compares length, structure and individual part fields without repeating unchanged private notes', () => {
+    const before = episode(), after = episode();
+    const plan = after.board.episode!;
+    plan.structure = 'anthology';
+    plan.minutes = 5;
+    plan.parts[0]!.title = 'Offshore';
+    plan.parts[0]!.seconds = 120;
+    plan.parts[1]!.seconds = 180;
+    plan.parts[1]!.synopsis = '<script>arrival</script>';
+    const edits = boardChanges({ before, after });
+    expect(edits.shared).toEqual([
+      { field: 'Episode length', before: '4 min', after: '5 min' },
+      { field: 'Episode structure', before: 'Chapters', after: 'Anthology' },
+    ]);
+    expect(edits.order).toEqual([
+      { field: 'Part 1 · Title', before: 'At sea', after: 'Offshore' },
+      { field: 'Part 1 · Timing', before: '0:00–1:30 (1:30)', after: '0:00–2:00 (2:00)' },
+      { field: 'Part 2 · Timing', before: '1:30–4:00 (2:30)', after: '2:00–5:00 (3:00)' },
+      { field: 'Part 2 · Synopsis', before: 'A familiar harbour', after: '<script>arrival</script>' },
+    ]);
+    expect(edits.total).toBe(6);
+    const html = render(before, after);
+    expect(html).toContain('&lt;script&gt;arrival&lt;/script&gt;');
+    expect(html).not.toMatch(/<script>|Finding the coast|Internal notes/);
+  });
+
+  it('detects order changes even when duration and scene shots are unchanged', () => {
+    const before = episode(), after = episode();
+    expect(boardChanges({ before, after }).total).toBe(0);
+    after.board.episode!.parts.reverse();
+    const { order, shared, scenes } = boardChanges({ before, after });
+    expect(order).toContainEqual({ field: 'Part 1 · Title', before: 'At sea', after: 'Home' });
+    expect(order).toContainEqual({ field: 'Part 2 · Timing', before: '1:30–4:00 (2:30)', after: '2:30–4:00 (1:30)' });
+    expect(shared).toEqual([]);
+    expect(scenes).toEqual([[], [], []]);
+  });
+});

@@ -6,18 +6,22 @@ import { formatCents } from './studio-billing.ts';
 import { StylePicker, HostDesigner, styleLabels } from './studio-board-art.tsx';
 import { BoardCompare } from './studio-board-compare.tsx';
 import { BoardPlayer } from './studio-board-player.tsx';
+import { EpisodePlayer } from './studio-episode-player.tsx';
+import { EpisodePlanEditor, EpisodeSummary } from './studio-episode-plan.tsx';
+import { RuntimePicker } from './studio-runtime-picker.tsx';
+import { episodeFromBrief, followBrief, runtimeTitle, type Structure } from './studio-runtime.ts';
 import { SoundDesk } from './studio-board-sound.tsx';
 import { IdentityLibrary } from './studio-identities.tsx';
 import { framing, lettering, motion } from './studio-treatment.ts';
 import { forgetBrief } from './studio-wizard-drafts.ts';
 import {
-  stages, studioUrl, formats, newBoard, saveBoard, readBoard, revise, outline, approve, issue, quote,
+  stages, studioUrl, formats, newBoard, saveBoard, readBoard, revise, outline, approve, issue, quote, withRuntime, customEpisode, episodeUrl,
   type DraftBoard, type Cut,
 } from './studio-director-data.ts';
 import './studio-director.css';
 
 type Props = {
-  storageKey: string; initialTopic?: string; initialKit?: StudioKit; source?: StudioBoard;
+  initialStructure?: Structure; storageKey: string; initialTopic?: string; initialKit?: StudioKit; source?: StudioBoard;
   offer?: StudioOffer; intakeClosed?: boolean; pending: boolean; error: unknown;
   submit: (payload: object) => Promise<boolean>;
 };
@@ -38,33 +42,59 @@ function Choice<T extends string>({ label, value, items, choose }: {
   </label>;
 }
 
-export function StudioEntry({ source }: { source?: string }) {
-  return <Link className="sd-entry" to={studioUrl + (source ? '&kit=' + encodeURIComponent(source) : '')}>
+export function StudioEntry({ source, episode }: { source?: string; episode?: boolean }) {
+  return <Link className="sd-entry" to={(episode ? episodeUrl : studioUrl) + (source ? '&kit=' + encodeURIComponent(source) : '')}>
     <span><strong>Open storyboard studio</strong>
-      <small>Direct a 30-second sample with three scenes, a host and a soundtrack.</small></span>
+      <small>Plan a 30-second sample or a 1–120 minute episode. Choose one story, an anthology, chapters or a countdown.</small></span>
     <span aria-hidden="true">↗</span>
   </Link>;
+}
+
+function Watch({ board, kit, scene, selectScene, trailer, toggle, compact }: Cut & {
+  scene: number; selectScene: (scene: number) => void; trailer: boolean; toggle: (value: boolean) => void; compact?: boolean;
+}) {
+  return <div>
+    {board.episode && <div className="sd-view" role="group" aria-label="Storyboard view">
+      <button type="button" className="sd-action" aria-pressed={!trailer} onClick={() => toggle(false)}>Full outline · {board.episode.minutes} min</button>
+      <button type="button" className="sd-action" aria-pressed={trailer} onClick={() => toggle(true)}>Trailer · 30 sec</button>
+    </div>}
+    {board.episode && !trailer ? <EpisodePlayer board={board} kit={kit} compact={compact}/> :
+      <BoardPlayer compact={compact} board={board} kit={kit} scene={scene} onScene={selectScene}/>}
+  </div>;
 }
 
 export function SubmittedBoard({ board, kit, remix }: Cut & { remix?: string }) {
   const [scene, setScene] = useState(0);
   const [open, show] = useState(false);
+  const [trailer, toggle] = useState(false);
   return <details className="sd-submitted" onToggle={e => show(e.currentTarget.open)}>
     <summary>Submitted storyboard</summary>
     {open && <>
-      <BoardPlayer compact board={board} kit={kit} scene={scene} onScene={setScene}/>
+      <Watch compact board={board} kit={kit} scene={scene} selectScene={setScene} trailer={trailer} toggle={toggle}/>
+      {board.episode && <EpisodeSummary plan={board.episode}/>}
       <p>{formats[board.format]} · {styleLabels[board.style]} · {board.mode === 'auto' ? 'Autopilot' : 'Director · 7 approvals'}</p>
       <p>{board.host?.name && 'Host · ' + board.host.name + ' · '}{kit.voice} voice · {board.score} music · {board.transition}</p>
-      <p>Scene {scene + 1} · {board.scenes[scene]?.visual}</p>
+      {(!board.episode || trailer) && <p>Scene {scene + 1} · {board.scenes[scene]?.visual}</p>}
       {board.research && <p>Source notes · {board.research}</p>}
       <p>Creative reference only. Review the watermarked film separately.</p>
-      {remix && <Link className="sd-action" to={studioUrl + '&kit=' + encodeURIComponent(remix)}>Remix this board</Link>}
+      {remix && <Link className="sd-action" to={(board.episode ? episodeUrl : studioUrl) + '&kit=' + encodeURIComponent(remix)}>Remix this board</Link>}
     </>}
   </details>;
 }
 
-export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source, offer, intakeClosed, pending, error, submit }: Props) {
-  const [draft, set] = useState(() => readBoard(storageKey) ?? newBoard(initialTopic, initialKit, source));
+export function DirectorWorkspace({ initialStructure, storageKey, initialTopic, initialKit, source, offer, intakeClosed, pending, error, submit }: Props) {
+  const [draft, set] = useState(() => {
+    const restored = readBoard(storageKey);
+    if (restored) return restored;
+    const fresh = newBoard(initialTopic, initialKit, source);
+    if (!initialStructure || source?.episode) return fresh;
+    const anthology = initialStructure === 'anthology';
+    const episode = episodeFromBrief(fresh.brief, anthology ? 30 : offer?.episodeMinutes ?? 30,
+      initialStructure, anthology ? 5 : undefined);
+    const board = { ...fresh.board, episode };
+    return { ...fresh, board, previous: { board, kit: fresh.kit } };
+  });
+  const [trailer, toggle] = useState(false);
   const [scene, selectScene] = useState(0);
   const [persisted, persist] = useState(true);
   const [confirmPlan, confirm] = useState(false);
@@ -79,7 +109,10 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
   const current = board.scenes[scene]!;
   const problem = issue(draft);
   const blocked = problem && problem.step <= step;
-  const available = !!offer && !intakeClosed;
+  const episode = board.episode;
+  const customLength = customEpisode(draft, offer?.episodeMinutes);
+  const available = (!!offer || customLength) && !intakeClosed;
+  const heading = episode ? ['Plan the episode', 'Write the trailer', 'Direct the trailer', labels[3], labels[4], labels[5], 'Review the episode'][step] : labels[step];
   const ready = !director || board.approved === stages.length;
   const count = boardScript(board).length;
   const suggestedWords = { relaxed: 18, natural: 23, energetic: 27 }[board.speed];
@@ -99,6 +132,7 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
   function go(next: number, value: DraftBoard = draft) {
     set({ ...value, step: next });
     confirm(false);
+    toggle([1, 2, 4, 5].includes(next));
     if (next === 5) selectScene(0);
     requestAnimationFrame(() => {
       editPanel.current?.focus({ preventScroll: true });
@@ -125,12 +159,13 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
   const custom = board.title !== preset.title || JSON.stringify(board.scenes) !== JSON.stringify(preset.scenes);
   function updateWriting(text: string) {
     const patch = custom ? {} : outline(text);
-    set(revise(draft, 0, { brief: text, board: { ...board, ...patch } }));
+    const next = episode ? { episode: followBrief(brief, text, episode) } : {};
+    set(revise(draft, 0, { brief: text, board: { ...board, ...patch, ...next } }));
   }
   async function send() {
     if (submitting.current || pending) return;
-    const sending = { ...draft, requestId: draft.requestId ?? crypto.randomUUID() };
-    const payload = quote(sending, available);
+    const sending = { ...draft, customRequest: customLength, requestId: draft.requestId ?? crypto.randomUUID() };
+    const payload = quote(sending, available, offer?.episodeMinutes);
     if (!payload) return;
     submitting.current = true;
     set(sending);
@@ -148,7 +183,7 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
       <div>
         <Link className="sd-back" to="/orders">← All projects</Link>
         <h1>Storyboard studio</h1>
-        <p>30-second rehearsal · Sandbox credit only</p>
+        <p>{runtimeTitle(episode)} · Sandbox credit only</p>
       </div>
       <div className="sd-modes" role="group" aria-label="Review mode">
         <button type="button" disabled={pending} aria-pressed={!director} onClick={() => changeMode('auto')}>Autopilot</button>
@@ -157,8 +192,15 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
     </header>
 
     <fieldset className="sd-grid" disabled={pending}>
+      <RuntimePicker plan={episode} alternates={draft.alternates} brief={brief} standard={offer?.episodeMinutes}
+        choose={plan => {
+          set({ ...withRuntime(draft, plan), step: 0 });
+          confirm(false);
+          toggle(false);
+          announce('');
+        }}/>
       <div className="sd-left" ref={player}>
-        <BoardPlayer board={board} kit={kit} scene={scene} onScene={selectScene}/>
+        <Watch board={board} kit={kit} scene={scene} selectScene={selectScene} trailer={trailer} toggle={toggle}/>
         <div className="sd-row">
           <button className="sd-action" aria-expanded={compare} onClick={() => comparing(!compare)}>{compare ? 'Close comparison' : 'Compare'}</button>
           <button className="sd-action" onClick={() => {
@@ -185,14 +227,20 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
           </button>)}
         </nav>
         <div className="sd-content">
-          <h2>{labels[step]}</h2>
+          <h2>{heading}</h2>
           {step === 0 && <>
             <p>{director ? 'Approve each stage in order. Editing an approved stage reopens it and every stage after it.' :
+              episode ? 'Set the running order here. Use the next stages for a separate 30-second trailer and the overall look and sound.' :
               'Start with three sentences. Autopilot turns them into opening, middle and ending shots. Adjust any stage or jump to final QA.'}</p>
             <label className="sd-label">Video brief
               <textarea value={brief} rows={3} maxLength={5000} placeholder="What is the story? What changes? How does it end?"
                 onChange={e => updateWriting(e.target.value)}/>
             </label>
+            {episode && <>
+              <p>{episode.structure === 'single' ? 'Give the story a title and a synopsis.' :
+                'Start each part on a new line. Use a vertical bar between its title and synopsis. You can edit each part below.'}</p>
+              <EpisodePlanEditor key={episode.structure} plan={episode} onChange={next => edit({ episode: next })}/>
+            </>}
             <label className="sd-label">Source notes or key details
               <textarea value={board.research} rows={2} maxLength={700} placeholder="Optional · include only material you can use"
                 onChange={e => edit({ research: e.target.value })}/>
@@ -201,7 +249,7 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
             {confirmPlan ? <div className="sd-row"><p>Replace the title and your three edited scenes?</p>
               <button className="sd-action" onClick={plan}>Replace scenes</button>
               <button className="sd-action" onClick={() => confirm(false)}>Keep edits</button>
-            </div> : <button className="sd-action" disabled={!brief.trim()} onClick={() => custom ? confirm(true) : plan()}>Plan three scenes</button>}
+            </div> : <button className="sd-action" disabled={!brief.trim()} onClick={() => custom ? confirm(true) : plan()}>{episode ? 'Plan trailer scenes' : 'Plan three scenes'}</button>}
             <div className="sd-fields">
               <label className="sd-label">Channel name<input value={kit.name} maxLength={80} onChange={e => edit({}, { name: e.target.value })}/></label>
               <Choice label="Video format" value={board.format} items={formats} choose={format => edit({ format })}/>
@@ -249,17 +297,28 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
           </>}
           {step === 6 && <>
             <p>{formats[board.format]} · {styleLabels[board.style]} · {kit.voice} voice · {board.captions} captions</p>
+            {episode && <>
+              <strong className="sd-view-label">{runtimeTitle(episode)}</strong>
+              <EpisodeSummary plan={episode}/>
+              <button className="sd-action" onClick={() => go(0)}>Edit running order</button>
+              <strong>30-second trailer</strong>
+            </>}
             <div className="sd-list">{board.scenes.map((s, i) => <button key={i} onClick={() => { selectScene(i); go(1); }}>
               <strong>{beats[i]} · {words(s.narration)} words{words(s.narration) > suggestedWords && ' · Check timing'}</strong>
               <span>{s.narration || 'Add narration'}</span>
             </button>)}</div>
             <p>Check timing, source permissions and claims yourself. The watermarked rehearsal uses sample art and test tones. Review it separately before delivery.</p>
-            {offer && <div className="sd-price">
-              <strong>{formatCents(offer.sampleCents)} estimated · sandbox</strong>
+            {customLength ? <div className="sd-price">
+              <strong>Custom quote · {episode?.minutes} min</strong>
+              <p>The studio will review your running order and check its spending limits. A longer runtime may need a shorter cut to fit the sandbox budget.</p>
+              <p>No credit is reserved and no production starts when you request a quote.</p>
+            </div> : offer && <div className="sd-price">
+              <strong>{formatCents(episode ? offer.episodeCents : offer.sampleCents)} estimated · sandbox</strong>
+              {episode && <p>Any eligible sample credit appears on the quote.</p>}
               <p>{offer.revisionLimit} revision{offer.revisionLimit !== 1 ? 's' : ''} · {offer.deliveryDays} day target</p>
               <p>Requesting a quote reserves nothing. Check the current total before accepting. No payments or paid generation.</p>
             </div>}
-            {!available && <p role="alert">{intakeClosed ? 'New orders are paused.' : 'The standard sample offer is unavailable.'} Keep editing and return later.</p>}
+            {!available && <p role="alert">{intakeClosed ? 'New orders are paused.' : 'The standard offer is unavailable.'} Keep editing and return later.</p>}
           </>}
           {blocked && <p role="alert">{problem.message} {problem.step < step &&
             <button className="sd-repair" onClick={() => go(problem.step)}>Open {stages[problem.step]}</button>}</p>}
@@ -269,7 +328,7 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
         <footer>
           <div className="sd-row">
             {step > 0 && <button className="sd-action" onClick={() => go(step - 1)}>Back</button>}
-            {step === 0 && !director && <button className="sd-action" onClick={() => go(1)}>Edit script</button>}
+            {step === 0 && !director && <button className="sd-action" onClick={() => go(1)}>{episode ? 'Edit trailer' : 'Edit script'}</button>}
             {director && step > board.approved ?
               <button className="sd-action" onClick={() => go(board.approved)}>Review {stages[board.approved]}</button> :
               director && step === board.approved ?
@@ -277,8 +336,8 @@ export function DirectorWorkspace({ storageKey, initialTopic, initialKit, source
                 Approve {step === 6 ? 'final QA' : stages[step]!.toLowerCase()}
               </button> :
               step === 6 && ready ?
-              <button className="sd-action sd-primary" disabled={pending || !!problem || !available} onClick={send}>{pending ? 'Requesting…' : 'Get instant quote'}</button> :
-              <button className="sd-action sd-primary" onClick={() => go(step === 0 && !director ? 6 : step + 1)}>{step === 0 && !director ? 'Review sample' : 'Next stage'}</button>}
+              <button className="sd-action sd-primary" disabled={pending || !!problem || !available} onClick={send}>{pending ? 'Requesting…' : customLength ? 'Request custom quote' : 'Get instant quote'}</button> :
+              <button className="sd-action sd-primary" onClick={() => go(step === 0 && !director ? 6 : step + 1)}>{step === 0 && !director ? (episode ? 'Review episode' : 'Review sample') : 'Next stage'}</button>}
           </div>
           <p>{persisted ? 'Draft saved in this tab for up to 12 hours after your last edit. Sign-out clears it.' : 'Storage unavailable. Keep this tab open to retain your edits.'}</p>
         </footer>

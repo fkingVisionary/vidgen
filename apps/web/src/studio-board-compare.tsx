@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import type { BoardHost, BoardScene, StudioBoard, StudioKit } from '@docengine/core';
+import { episodeStructures, type BoardEpisode, type BoardHost, type BoardScene, type StudioBoard, type StudioKit } from '@docengine/core';
 import { BoardFrame, boardPosition } from './studio-board-player.tsx';
 import { accents, effects, speeds } from './studio-board-sound.tsx';
 import { styleLabels } from './studio-board-art.tsx';
+import { sceneTime } from './studio-creator.ts';
 import { framing, lettering, motion, music } from './studio-treatment.ts';
 import { looks, validColor, voices } from './studio-wizard-data.ts';
 import './studio-board-compare.css';
@@ -36,6 +37,36 @@ function projectFields({ board: b, kit: k }: Snapshot) {
   };
 }
 
+function episodeFields(episode: BoardEpisode) {
+  return { 'Episode length': episode.minutes + ' min', 'Episode structure': episodeStructures[episode.structure] };
+}
+
+function runningOrder(episode?: BoardEpisode) {
+  let start = 0;
+  return (episode?.parts ?? []).map(part => {
+    const end = start + part.seconds;
+    const timing = sceneTime(start) + '–' + sceneTime(end) + ' (' + sceneTime(part.seconds) + ')';
+    start = end;
+    return { Title: part.title, Timing: timing, Synopsis: part.synopsis };
+  });
+}
+
+// Parts have no permanent IDs. Compare each position in playback order, including shifted time ranges.
+function orderChanges(before?: BoardEpisode, after?: BoardEpisode) {
+  const a = runningOrder(before), b = runningOrder(after);
+  const edits: Change[] = [];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const left = a[i], right = b[i], part = 'Part ' + (i + 1);
+    if (left && right) {
+      for (const edit of compare(left, right, fields => fields)) edits.push({ ...edit, field: part + ' · ' + edit.field });
+    } else {
+      const summary = (item: typeof left) => item ? [item.Title, item.Timing, item.Synopsis].filter(Boolean).join('\n') : 'No part';
+      edits.push({ field: part, before: summary(left), after: summary(right) });
+    }
+  }
+  return edits;
+}
+
 function sceneFields(scene: BoardScene) {
   return {
     'Visual notes': scene.visual, Narration: scene.narration, Caption: scene.caption,
@@ -53,6 +84,14 @@ function compare<T>(before: T, after: T, fields: (value: T) => Record<string, st
 /** Count creative edits once. Advancing an approval or changing workflow mode leaves the cut untouched. */
 export function boardChanges({ before, after }: Pair) {
   const shared = compare(before, after, projectFields);
+  const previous = before.board.episode, current = after.board.episode;
+  if (previous && current) shared.push(...compare(previous, current, episodeFields));
+  else if (previous || current) {
+    const describe = (episode?: BoardEpisode) => episode
+      ? 'Episode · ' + episode.minutes + ' min · ' + episodeStructures[episode.structure] : '30-second sample';
+    shared.push({ field: 'Project type', before: describe(previous), after: describe(current) });
+  }
+  const order = orderChanges(previous, current);
   const a = before.board.host;
   const b = after.board.host;
   if (a && b) shared.push(...compare(a, b, hostFields));
@@ -61,7 +100,7 @@ export function boardChanges({ before, after }: Pair) {
     shared.push({ field: 'Recurring host', before: describe(a), after: describe(b) });
   }
   const scenes = before.board.scenes.map((scene, i) => compare(scene, after.board.scenes[i]!, sceneFields));
-  return { shared, scenes, total: scenes.reduce((sum, edits) => sum + edits.length, shared.length) };
+  return { shared, scenes, order, total: scenes.reduce((sum, edits) => sum + edits.length, shared.length + order.length) };
 }
 
 function Changes({ title, edits }: { title: string; edits: Change[] }) {
@@ -87,7 +126,8 @@ function Changes({ title, edits }: { title: string; edits: Change[] }) {
 }
 
 export function BoardCompare(pair: Pair) {
-  const { shared, scenes, total } = boardChanges(pair);
+  const { shared, scenes, order, total } = boardChanges(pair);
+  const hasEpisode = pair.before.board.episode || pair.after.board.episode;
   const [view, setView] = useState<keyof typeof views>('both');
   const [position, seek] = useState<number | null>(null);
   const first = scenes.findIndex(list => list.length > 0);
@@ -110,6 +150,7 @@ export function BoardCompare(pair: Pair) {
       <h3>Before and after</h3>
       <span role="status">{count(total)}</span>
     </header>
+    {hasEpisode && <p className="bc-empty">Episode frames show the 30-second trailer. The running order covers the full episode.</p>}
     <div role="group" aria-label="Scene to compare" className="bc-scenes">
       {scenes.map((edits, i) => (
         <button key={i} type="button" aria-pressed={i === scene} onClick={() => seek(atScene(i))}>
@@ -126,7 +167,7 @@ export function BoardCompare(pair: Pair) {
     <div className="bc-frames" data-view={view}>
       {(['before', 'after'] as const).map(side => (view === 'both' || side === view) && (
         <figure key={side}>
-          <figcaption>{views[side]}</figcaption>
+          <figcaption>{views[side]}{hasEpisode && (pair[side].board.episode ? ' · Trailer' : ' · Sample')}</figcaption>
           <BoardFrame {...pair[side]} seconds={seconds}/>
         </figure>
       ))}
@@ -139,5 +180,6 @@ export function BoardCompare(pair: Pair) {
     {!selected.length && <p className="bc-empty">No edits specific to scene {scene + 1}.</p>}
     <Changes title={'Scene ' + (scene + 1)} edits={selected}/>
     <Changes title="Whole project" edits={shared}/>
+    <Changes title="Running order" edits={order}/>
   </section>;
 }

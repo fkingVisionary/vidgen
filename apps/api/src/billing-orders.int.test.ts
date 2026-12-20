@@ -88,6 +88,35 @@ async function preview(id: string) {
   return save(owner, id + '/preview');
 }
 
+async function rehearsalCreative(minutes?: number) {
+  env.STUDIO_FULFILLMENT = 'rehearsal';
+  env.STUDIO_STANDARD_OFFER = {
+    style: sample.style, sampleCents: 1_500, episodeCents: 20_000, episodeMinutes: 10, revisionLimit: 1, deliveryDays: 3,
+  };
+  env.STUDIO_PRICING = 'adaptive';
+  env.STUDIO_REHEARSAL_CENTS_PER_MINUTE = minutes ? 2 : 10;
+  env.STUDIO_CALL_CAP_CENTS = 5;
+  env.STUDIO_ORDER_CAP_CENTS = 20;
+  env.STUDIO_MONTHLY_CAP_CENTS = 20;
+  await db.studioBinding.update({ where: { slot: 1 }, data: { fulfillmentMode: 'rehearsal' } });
+  const scenes = ['Light', 'Lens', 'Print'].map(narration => ({
+    visual: 'Camera', narration, caption: '', host: false, shot: 'wide', motion: 'still',
+  }));
+  return {
+    kit: { name: 'Analogue', look: 'paper', color: '#abcdef', voice: 'warm', audience: '', tone: '' },
+    script: 'Light\nLens\nPrint',
+    board: {
+      version: 1, mode: 'auto', approved: 0, title: 'Film', style: 'coast', research: '', host: null, accent: 'auto',
+      speed: 'natural', format: 'shorts', captions: 'boxed', transition: 'cut', score: 'quiet', mix: 0,
+      sfx: 'off', lettering: 'serif', outro: '', scenes,
+      ...(minutes ? { episode: {
+        minutes, structure: 'anthology',
+        parts: ['First light', 'After dark'].map(title => ({ title, synopsis: 'Stories on film', seconds: minutes * 30 })),
+      } } : {}),
+    },
+  };
+}
+
 describe('private prepaid order workflow', () => {
   it('scopes orders and costs, rejects forged prices and prevents non-buyers or wrong clients from accepting', async () => {
     const order = await quoted(1_100);
@@ -131,28 +160,7 @@ describe('private prepaid order workflow', () => {
   });
 
   it('keeps a storyboard on the rehearsal worker through re-quoting, stale acceptance and retries', async () => {
-    env.STUDIO_FULFILLMENT = 'rehearsal';
-    env.STUDIO_STANDARD_OFFER = {
-      style: sample.style, sampleCents: 1_500, episodeCents: 20_000, episodeMinutes: 10, revisionLimit: 1, deliveryDays: 3,
-    };
-    env.STUDIO_PRICING = 'adaptive';
-    env.STUDIO_REHEARSAL_CENTS_PER_MINUTE = 10;
-    env.STUDIO_CALL_CAP_CENTS = 5;
-    env.STUDIO_ORDER_CAP_CENTS = 20;
-    env.STUDIO_MONTHLY_CAP_CENTS = 20;
-    await db.studioBinding.update({ where: { slot: 1 }, data: { fulfillmentMode: 'rehearsal' } });
-    const scenes = ['Light', 'Lens', 'Print'].map(narration => ({
-      visual: 'Camera', narration, caption: '', host: false, shot: 'wide', motion: 'still',
-    }));
-    const creative = {
-      kit: { name: 'Analogue', look: 'paper', color: '#abcdef', voice: 'warm', audience: '', tone: '' },
-      script: 'Light\nLens\nPrint',
-      board: {
-        version: 1, mode: 'auto', approved: 0, title: 'Film', style: 'coast', research: '', host: null, accent: 'auto',
-        speed: 'natural', format: 'shorts', captions: 'boxed', transition: 'cut', score: 'quiet', mix: 0,
-        sfx: 'off', lettering: 'serif', outro: '', scenes,
-      },
-    };
+    const creative = await rehearsalCreative();
     await fund(2_000);
     const { id } = await save(buyer, '', { kind: 'SAMPLE', standard: true, requestId: randomUUID(), brief: sample.brief, creative });
     expect((await get(other, id)).statusCode).toBe(404);
@@ -174,6 +182,64 @@ describe('private prepaid order workflow', () => {
     expect(await db.orderProduction.count({ where: { orderId: id } })).toBe(1);
     expect((await post(owner, id + '/start')).statusCode).toBe(409);
     expect(await balance()).toMatchObject({ reservedCents: 1_600, availableCents: 400 });
+  });
+
+  it('keeps a long custom storyboard available for review or cancellation without enabling funding or manual work', async () => {
+    const creative = await rehearsalCreative(30);
+    env.STUDIO_PRICING = 'fixed';
+    const request = {
+      requestId: randomUUID(), kind: 'EPISODE', brief: sample.brief, creative, style: 'Storyboard episode', targetSeconds: 1800,
+    };
+    const pending = await save(buyer, '', request);
+    expect(pending).toMatchObject({ status: 'REQUESTED', targetSeconds: 1800, creative, priceCents: null, quoteVersion: 0 });
+    const { id } = pending;
+    expect(await db.billingOrder.findUniqueOrThrow({ where: { id } })).toMatchObject({ fulfillmentMode: 'rehearsal' });
+    expect((await save(buyer, '', request)).id).toBe(id);
+    expect((await post(owner, id + '/quote', quote(90_000))).statusCode).toBe(409);
+    expect((await post(buyer, id + '/accept', accept)).statusCode).toBe(409);
+    expect((await post(owner, id + '/start')).statusCode).toBe(409);
+    expect((await save(buyer, id + '/cancel', cancel)).status).toBe('CANCELLED');
+    expect(await db.orderProduction.count()).toBe(0);
+    expect(await db.billingReservation.count()).toBe(0);
+  });
+
+  it('quotes and re-quotes a custom running order only inside the current sandbox limits', async () => {
+    const creative = await rehearsalCreative(2);
+    env.STUDIO_PRICING = 'fixed';
+    const request = {
+      requestId: randomUUID(), kind: 'EPISODE', brief: sample.brief, creative, style: 'Storyboard episode', targetSeconds: 120,
+    };
+    await fund(2_000);
+    const { id } = await save(buyer, '', request);
+    const initial = await save(owner, id + '/quote', quote(1_500));
+    expect(initial).toMatchObject({ status: 'QUOTED', quoteVersion: 1, targetSeconds: 120, creative });
+    const revised = await save(owner, id + '/quote', quote(1_600));
+    expect(revised).toMatchObject({ quoteVersion: 2, targetSeconds: 120, creative });
+    expect((await post(buyer, id + '/accept', accept)).statusCode).toBe(409);
+    env.STUDIO_BURST_CAP_CENTS = 3;
+    expect((await post(buyer, id + '/accept', { quoteVersion: 2 })).statusCode).toBe(409);
+    expect(await balance()).toMatchObject({ reservedCents: 0, availableCents: 2_000 });
+    env.STUDIO_BURST_CAP_CENTS = 5;
+    const held = await save(buyer, id + '/accept', { quoteVersion: 2 });
+    expect(held.production).toMatchObject({ mode: 'rehearsal', state: 'QUEUED' });
+    expect(await balance()).toMatchObject({ reservedCents: 1_600, availableCents: 400 });
+    expect((await post(owner, id + '/start')).statusCode).toBe(409);
+  });
+
+  it('requires an exact catalogue duration and preserves an existing standard episode on retry', async () => {
+    const creative = await rehearsalCreative(2);
+    const request = { requestId: randomUUID(), kind: 'EPISODE', brief: sample.brief, creative };
+    const standard = { ...request, standard: true };
+    expect((await post(buyer, '', standard)).statusCode).toBe(409);
+    env.STUDIO_STANDARD_OFFER!.episodeMinutes = 2;
+    expect((await post(buyer, '', { ...request, style: 'Storyboard episode', targetSeconds: 120 })).statusCode).toBe(409);
+    const order = await save(buyer, '', standard);
+    expect(order).toMatchObject({ status: 'QUOTED', quoteVersion: 1, targetSeconds: 120, creative });
+    env.STUDIO_STANDARD_OFFER!.episodeMinutes = 10;
+    expect(await save(buyer, '', standard)).toMatchObject({ id: order.id, targetSeconds: 120, creative });
+    expect((await post(buyer, '', { ...standard, brief: 'Changed brief' })).statusCode).toBe(409);
+    expect((await post(buyer, '', { ...standard, requestId: randomUUID() })).statusCode).toBe(409);
+    expect(await db.billingOrder.count()).toBe(1);
   });
 
   it('limits new briefs without counting old expired quotes as active work', async () => {
