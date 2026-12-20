@@ -4193,6 +4193,16 @@ scene builder now keeps a place's picture and people as they were:
   `cut`, which keeps the cut rather than cutting straight past it); only
   a carried opening takes a flight's pull-back, and the join starts from
   the opening as carried or cut.
+- Out of a short shot (KI-879, SHORT-1, `FRAMING_CUT.shortSeenMs` and
+  `framingAfter`'s `seenMs` in `stage/framing.ts`): a shot seen for under
+  2 s (its length less a dip's fade through black at either end,
+  `TRANSITION_MS`) is short (`LastFraming.short`). The next shot of the
+  same place opens on its framing and moves on to its own, however plainly
+  its opening would change it: never a plain change, never cut in or out
+  (`plainCut` is not tried), and the joined cut takes it as a small
+  change. Story 1's seventh render dipped into a seated person seen for
+  0.94 s and cut wide 1.3 s after the dip began; the person jumped across
+  the frame and shrank by a third, and the owner saw them flick.
 - The breath after the owners' floors (KI-855, `ownersAtTheirFloors` in
   `stage/owners.ts`): the step that stands someone on a floor of their
   own runs after the build and may ease a camera key; a stage shot it
@@ -5011,6 +5021,27 @@ or a drawing.
   presenter report carries `emptyShots` (`AnimationPresenterReport`), the
   shot's row says whether he presents it, and the presenter check's detail
   gives both numbers.
+- The staging rules before the video (KI-882, SW-135, `stage/staging.ts`,
+  `stage/job.ts`): a channel with staging rules checks the shots as built
+  before anything is drawn and sends what breaks one back to the
+  choreographer once (`precheck`, from the brief with the reasons). What
+  still breaks one after that is sent once more (`precheck2`,
+  `againFixes`), told that the staging it was given broke the rule
+  (`STILL_BROKEN_NOTE`). In both rounds a shot keeps its new staging only
+  where it breaks no more of the rules than the staging it had
+  (`rulesBroken`, `brokenMore`, the `worse` guard in `restage`); otherwise
+  it keeps the old one. Each round's calls are steps of their own, under
+  the ceiling, through the batch service where the render uses it. After
+  the render, the people check passes a shot the narrator presents
+  (`stagingChecks`' `presented`, from the narrator plan's
+  `modes.presented`) and names it.
+- What the words point at (KI-881, POINT-1, `POINTING_RULE` in
+  `stage/prompts.ts`, `staging-13`): the choreographer is told that what
+  the narration points at ("look at that billion", "this van") is on stage
+  on its word, an amount as the thing counted and never as a written
+  figure; the director's review (`direct-review-2`) scores a scene whose
+  words point at something not on stage as confusing and names the object
+  in its notes.
 - The spring and the band (`modeFrames` in
   `compositions/narrator-modes.ts`): a frame of a spring between two of
   his sizes keeps left by what takes his art out of the captions' band in
@@ -5576,6 +5607,20 @@ not one carrying several): the one the last shot left is that one, there
 from the first frame, not theirs set down; and one new at the cut is not
 theirs (`whoseAtCut` is told the place's last shot, `lastShotsOf` in
 `stage/continuity.ts`): it grows in.
+
+An object a later shot of a visit to a place opens on rests there from the
+start (KI-880, PROPS-2, `restingBefore` and `restedWhereBuilt` in
+`stage/prop-cuts.ts`). Before anything is settled, the build gives each
+shot of a visit (shots of one place joined without a dip) the objects a
+later shot of it opens on, at that shot's spot, as KI-803 does for a large
+one; not one held or carried in that shot or an earlier one of the visit,
+and not one already in the picture. Once the scenes are final, each rests
+where the shot it rests ahead of has it from its first frame (it may have
+been moved clear of the captions since), so nothing moves at the cut. A
+scene either would make invalid is as it was, noted. Story 1's seventh
+render grew its sacks in a beat after a cut within the depot (SH038 to
+SH039); now they are there from the first frame. An object new at a cut
+that someone picks up in its shot still grows in (KI-807).
 
 ### Copies of one object side by side (KI-808, SW-069)
 

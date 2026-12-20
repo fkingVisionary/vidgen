@@ -30,7 +30,7 @@ import {
 import { buildScenes } from './build.ts';
 import { faceTheAction } from './places.ts';
 import { ACTOR_SAFE_X, checkNewCast, planScenes, stageFromChoreography, type PlannedScene } from './plan.ts';
-import { DANGER_RULE, STAGING_PROMPT_VERSION, choreographySystemPrompt, planBrief } from './prompts.ts';
+import { DANGER_RULE, POINTING_RULE, STAGING_PROMPT_VERSION, choreographySystemPrompt, planBrief } from './prompts.ts';
 import { FRAME_ASPECT, MAX_OVERLAP, halfWidth } from './rules.ts';
 import { STAGED_ADULT } from './set-scale.ts';
 import type { SceneOutput } from './schemas.ts';
@@ -597,12 +597,17 @@ describe('THREAT-1: in the plan and the prompt', () => {
   });
 
   it('the choreographer is told the rule, and the cast list marks a bomb by name', () => {
-    expect(STAGING_PROMPT_VERSION).toBe('staging-12');
+    expect(STAGING_PROMPT_VERSION).toBe('staging-13');
     expect(choreographySystemPrompt(sayWhat)).toContain(DANGER_RULE);
     expect(DANGER_RULE).toMatch(/NO ONE IS CALM BESIDE A DANGER/);
     expect(DANGER_RULE).toMatch(/"danger": true/);
     expect(DANGER_RULE).toMatch(/"danger": false where the people in that shot do not know of it/);
     expect(DANGER_RULE).toMatch(/ask for such a pose in newCast.poses/);
+    // POINT-1 (KI-881): what the words point at is on stage as the thing itself, on its word.
+    expect(choreographySystemPrompt(sayWhat)).toContain(POINTING_RULE);
+    expect(POINTING_RULE).toMatch(/WHAT THE WORDS POINT AT IS ON STAGE: .*"look at that billion"/);
+    expect(POINTING_RULE).toMatch(/money as the money itself \(stacked notes, sacks of cash, a full cage\), never as a written figure/);
+    expect(POINTING_RULE).toMatch(/where the storyboard puts the thing in words \(a tag, a sign, a caption\), show the thing instead/);
     const plan: CastPlan = {
       source: 'ai',
       period: 'Stockholm, 2009',

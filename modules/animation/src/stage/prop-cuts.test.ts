@@ -6,7 +6,7 @@ import { captionHits, clearCaptionBand } from './captions.ts';
 import { OBJECT_SIZE_SEEN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingsFolded } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, keepingTheirs, objectsBefore, objectsKept, objectsLeft, ownAtCut, propsFolded, stillThere, takenTimes, takersOf, type Away } from './prop-cuts.ts';
+import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, keepingTheirs, objectsBefore, objectsKept, objectsLeft, ownAtCut, propsFolded, restedWhereBuilt, restingBefore, stillThere, takenTimes, takersOf, type Away } from './prop-cuts.ts';
 
 /**
  * KI-776 and KI-766: props at a cut. Story 1's render 4 keyed 58 of its 63 props on their shot's first word, so each
@@ -1065,8 +1065,11 @@ describe('a large object a shot of a place opens on stood there since the story 
       expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(['1 large object(s) a later shot of this visit to the place opens on, standing here from the start: helicopter (KI-803)']));
       const checked: ContinuityScene[] = built.final.map((s) => ({ id: s.id, template: s.template, startMs: s.startMs, endMs: s.endMs, params: s.params }));
       expect(continuityFlags(checked)).toEqual([]);
-      // Without the large objects named, nothing is spread.
-      expect(props(build([scene([crew('a1')], []), scene([crew('a1')], [heli()])]), 0)).toEqual([]);
+      // Without the large objects named, it is not stood there as a large object (KI-803): it is an object of the shot
+      // like any, and rests in the place from the start as every object a later shot of the visit opens on (PROPS-2).
+      const plain = build([scene([crew('a1')], []), scene([crew('a1')], [heli()])]);
+      expect(plain.reports[0]!.notes.some((n) => n.includes('KI-803'))).toBe(false);
+      expect(plain.reports[0]!.notes).toEqual(expect.arrayContaining([expect.stringMatching(/^1 object\(s\) a later shot of this visit to the place opens on, resting here from the start: .*\(PROPS-2, KI-880\)$/)]));
     });
 
     it("a place made without its vehicle has the story's standing in it still after any number of shots elsewhere (KI-803)", () => {
@@ -1092,5 +1095,71 @@ describe('a large object a shot of a place opens on stood there since the story 
       const staged = scene([crew('b1')], [heli({ keys: [{ ...PAD, x: 0.8 }] })]);
       expect(props(build([roof, newsroom(), newsroom(), newsroom(), staged], { parked: true }), 4).map((r) => r[0])).toEqual(['p1']);
     });
+  });
+});
+
+/**
+ * PROPS-2 (KI-880), the owner on story 1's seventh render: "Around 3:00 I noticed the characters seem to be doing a
+ * lot of moving like we props especially switching in and out". An object a later shot of a visit to a place opens on,
+ * resting, was in the place since the story came to it: it rests in every earlier shot of the visit, from their first
+ * frame, where the later shot has it, and nothing about it changes at the cuts.
+ */
+describe('PROPS-2: what a later shot of a visit opens on rests in the place from the start (KI-880)', () => {
+  const large = (s: string) => s === HELI;
+  const joined = () => true;
+  const lengths = [MS, MS, MS, MS];
+  const empty = () => scene([], []);
+  const rested = (scenes: (RenderStageParams | null)[], o: Partial<Parameters<typeof restingBefore>[1]> = {}) => [...restingBefore(scenes, { joined, lengths, large, ...o })].map(([i, r]) => [i, r.added.map((x) => [x.id, x.sprite])]);
+
+  it("is added to every earlier shot of the visit, resting where the later shot has it, behind the shot's own props, and says which shot's prop it is", () => {
+    // Story 1's 3:00: two sacks of cash on the floor of the depot from the second shot's first frame.
+    const scenes = [empty(), scene([], [prop('p1', BOXES, 0.3, 0, { zIndex: 4 })]), scene([], [prop('p1', SACK, 0.6)])];
+    const r = restingBefore(scenes, { joined, lengths, large });
+    expect([...r.keys()]).toEqual([0, 1]);
+    expect(r.get(0)!.params.props.map((x) => [x.id, x.sprite, x.keys, x.placement])).toEqual([
+      ['kept1', BOXES, [{ atMs: 0, x: 0.3, y: 0.9, rotation: 0 }], 'rests'],
+      ['kept2', SACK, [{ atMs: 0, x: 0.6, y: 0.9, rotation: 0 }], 'rests'],
+    ]);
+    expect(r.get(0)!.from).toEqual([
+      { scene: 1, prop: 'p1' },
+      { scene: 2, prop: 'p1' },
+    ]);
+    expect(r.get(1)!.params.props.map((x) => [x.id, x.sprite, x.zIndex])).toEqual([
+      ['p1', BOXES, 4],
+      ['kept1', SACK, 3],
+    ]);
+    for (const x of r.values()) expect(RenderStageParams.safeParse(x.params).success).toBe(true);
+    expect(r.has(2)).toBe(false);
+  });
+
+  it('not across a cut to another place or a dip, nor one an earlier shot of the visit already stages, nor a large object (KI-803 stands those)', () => {
+    const sack = () => scene([], [prop('p1', SACK, 0.6)]);
+    expect(rested([empty(), sack()], { joined: () => false })).toEqual([]);
+    // An earlier shot shows where it was: that shot's staging stands.
+    expect(rested([scene([], [prop('p1', SACK, 0.2)]), empty(), sack()])).toEqual([]);
+    expect(rested([empty(), scene([], [prop('p1', HELI, 0.6, 0, { height: 0.3 })])])).toEqual([]);
+    // An insert card or a scene that is not a stage scene ends the visit.
+    expect(rested([empty(), null, sack()])).toEqual([]);
+  });
+
+  it('not one that comes on later in its shot, one carried in it, or one someone held in an earlier shot of the visit', () => {
+    expect(rested([empty(), scene([], [prop('p1', SACK, 0.6, PROP_OPENING_MS)])])).toEqual([]);
+    expect(rested([empty(), scene([actor('a1', 'robber', 0.4, { poses: [{ atMs: 0, sprite: sprite('robber') }, { atMs: 2000, sprite: sprite('robber', 'holding-tray-up') }] })], [prop('p1', TRAY, 0.6)])])).toEqual([]);
+    // Held before: it was in someone's hands, not resting in the place.
+    expect(rested([scene([actor('a1', 'crew', 0.4, { poses: [{ atMs: 0, sprite: sprite('crew', 'holding-tray-low') }] })], []), scene([], [prop('p1', TRAY, 0.6)])])).toEqual([]);
+    // One shot later in the visit than the holding, it rests in the shots after it only.
+    expect(rested([empty(), scene([], [prop('p1', TRAY, 0.6)])])).toEqual([[0, [['kept1', TRAY]]]]);
+  });
+
+  it('where the later shot, as built, set its own down elsewhere (clear of the captions), the copy ahead of it rests there too: nothing moves at the cut', () => {
+    const before = scene([], [{ ...prop('kept1', SACK, 0.6), zIndex: 3 }]);
+    const after = scene([], [prop('p1', SACK, 0.792)]);
+    const r = restedWhereBuilt([before, after], new Map([[0, [{ id: 'kept1', scene: 1, prop: 'p1' }]]]));
+    expect(r.get(0)!.params.props[0]!.keys).toEqual([{ atMs: 0, x: 0.792, y: 0.9, rotation: 0 }]);
+    expect(r.get(0)!.notes).toEqual([expect.stringMatching(/rests where the shot it rests ahead of has it from its first frame, x 0\.600 to 0\.792, y 0\.900 to 0\.900 \(PROPS-2, KI-880\)/)]);
+    // Already there: nothing to say. One the later shot keys later, or that changed drawing, is left as it is.
+    expect(restedWhereBuilt([before, scene([], [prop('p1', SACK, 0.6)])], new Map([[0, [{ id: 'kept1', scene: 1, prop: 'p1' }]]])).size).toBe(0);
+    expect(restedWhereBuilt([before, scene([], [prop('p1', SACK, 0.792, 500)])], new Map([[0, [{ id: 'kept1', scene: 1, prop: 'p1' }]]])).size).toBe(0);
+    expect(restedWhereBuilt([before, scene([], [prop('p1', BOXES, 0.792)])], new Map([[0, [{ id: 'kept1', scene: 1, prop: 'p1' }]]])).size).toBe(0);
   });
 });

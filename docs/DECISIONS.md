@@ -5556,3 +5556,33 @@ code.
   the result, and the report names every shot shown elsewhere. The look bench, a test of the look, still stops.
 -  **Not done.** The set brief that asked for a cutaway is not changed here; making it ask for a full scene at the
   source is next.
+
+
+## SW-135: Staging is checked twice before the video, and a re-staging never leaves a shot worse
+
+Date: 2026-12-20. Status: in code, not yet deployed (KI-882). Reversible: the code.
+
+-  **What happened.** Story 1's seventh render sent 23 shots back to the choreographer once before anything was drawn,
+  for the channel's staging rules, and the checks after the render still failed people and captions. A shot is staged
+  again from its brief and is never told it was sent back before, so its new answer can break the same rule or another,
+  and the round kept every answer.
+-  **What was asked.** The owner: "surely we can run a judge pass before and after the render that should eliminate
+  those issues no?" and "we should do a judge pass before rendering".
+-  **What is decided.** A second round before the video, for what the first left. A shot that still breaks a staging
+  rule after the first re-staging is staged once more, told that the staging it was given broke the rule and to stage it
+  another way (other people of the story, other places in the set, other moves), still showing what the words say. In
+  both rounds a shot keeps its new staging only where it breaks no more of the rules than the staging it had; otherwise
+  it keeps the old one. What is left after the second round reaches the video, and the checks after the render say so.
+-  **Not a new judge.** The rules are checked by code at no cost; only the re-staging is a model call. A second AI judge
+  of the drawn stills, or of each cut, is still not built (CUT-JUDGE); it would be measured and put to the owner first.
+-  **The people check as a viewer sees it.** A shot with no one of the story in it for most of its length that the
+  narrator steps in large to present (KI-799) passes the people check after the render, which names it. The viewer sees
+  it presented, not empty. The check before the render still sends such a shot back, so it is staged with people where
+  it can be.
+-  **Its money.** On by default, with no setting: it fixes what the render already knows is wrong, under the render's
+  ceiling, one staging call for every 5 such shots through the batch service, saved so a restart does not pay for it
+  again. One re-staging call costs about 15 US cents through the batch service (SW-133), so a few tens of US cents on a
+  story like story 1. No picture is drawn for it except a pose it asks for that the library lacks.
+-  **With it.** The staging prompt (`staging-13`) and the director's review (`direct-review-2`) now ask that what the
+  words point at is on stage on its word (KI-881). A Retry of an earlier render's job therefore stages again instead of
+  reusing its planning; a new render does anyway.

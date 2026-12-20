@@ -1,4 +1,4 @@
-import { RENDER_LIMITS, RenderStageParams, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
+import { RENDER_LIMITS, RenderStageParams, TRANSITION_MS, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
 import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './closeups.ts';
@@ -26,7 +26,7 @@ import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { copiesApart } from './copies.ts';
 import { seatedThrough } from './seated.ts';
-import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
+import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, restedWhereBuilt, restingBefore, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
@@ -510,10 +510,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
   // invalid is as it was, and says so.
   const placeAt = (i: number): string => (sat[i] ? (placeOfSet(sat[i]!.params.set) ?? '') : '');
   const namesOf = (props: readonly StageProp[]) => props.map((x) => /([^/]+)\.png$/.exec(x.sprite)?.[1] ?? x.sprite).join(', ');
+  const joinedAt = (i: number) => dressed.scenes[i]!.transitionIn !== 'dip' && placeAt(i) !== '' && placeAt(i) === placeAt(i - 1);
   const parked =
     a.large && a.places
       ? objectsBefore(sat.map((f) => f?.params ?? null), {
-          joined: (i) => dressed.scenes[i]!.transitionIn !== 'dip' && placeAt(i) !== '' && placeAt(i) === placeAt(i - 1),
+          joined: joinedAt,
           large: (sprite) => a.large!.sprites.has(sprite),
           fits: (p) => vehiclesThatFit(p, { room: a.places!.rooms.get(p.set.background ?? ''), painted: a.surfaces.get(p.set.background ?? '')?.keepClear?.map((k) => k.label), vehicles: a.places!.vehicles, things: a.places!.things, described: a.places!.described?.get(p.set.background ?? '') }).params.props,
         })
@@ -527,11 +528,28 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         return { ...f, params: ok.data, notes: [...f.notes, `${more.added.length} large object(s) a later shot of this visit to the place opens on, standing here from the start: ${namesOf(more.added)} (KI-803)`] };
       })
     : sat;
+  // Any object a later shot of a visit to a place opens on resting there rested there since the story came to the place
+  // (PROPS-2, KI-880, prop-cuts.ts): no sack or phone grows in a beat after a cut within one place where the shot before
+  // it, the same moment, did not have it. Added before anything is settled, as a large one is. A scene it would make
+  // invalid is as it was, and says so.
+  const resting = a.places ? restingBefore(stood.map((f) => f?.params ?? null), { joined: joinedAt, lengths, large: (sprite) => !!a.large?.sprites.has(sprite) }) : null;
+  // By scene, each object rested in it and the scene and prop it rests ahead of: once built, it rests where that has it.
+  const restedFrom = new Map<number, { id: string; scene: number; prop: string }[]>();
+  const rested = resting?.size
+    ? stood.map((f, i) => {
+        const more = resting.get(i);
+        if (!f || !more) return f;
+        const ok = RenderStageParams.safeParse(more.params);
+        if (!ok.success || stageIssues(ok.data, lengths[i]!).length) return { ...f, notes: [...f.notes, 'resting an object here ahead of the shot that opens on it skipped: it would have made the scene invalid'] };
+        restedFrom.set(i, more.added.map((x, n) => ({ id: x.id, ...more.from[n]! })));
+        return { ...f, params: ok.data, notes: [...f.notes, `${more.added.length} object(s) a later shot of this visit to the place opens on, resting here from the start: ${namesOf(more.added)} (PROPS-2, KI-880)`] };
+      })
+    : stood;
   // A drawing of someone with a large thing in their hands where the shot shows it standing (KI-843) has the thing twice,
   // once at a hand's size: the person holds another drawing of theirs in the shot in its place, as for one off their
   // model (KI-796); with none to stand in, it is shown as drawn and the scene's notes say so.
   const finals = a.large
-    ? stood.map((f, i) => {
+    ? rested.map((f, i) => {
         if (!f) return f;
         const r = withoutOffModel(f.params, holdsStanding(f.params, (sprite) => a.large!.sprites.has(sprite)), { low: lowDrawn, reference: referenceDrawn });
         if (!r.swapped.length && !r.kept.length) return f;
@@ -539,7 +557,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
         const swapped = !!ok?.success && !stageIssues(ok.data, lengths[i]!).length;
         return { ...f, params: swapped ? ok!.data! : f.params, notes: [...f.notes, ...heldTwiceNotes(swapped ? r.swapped : [], swapped ? r.kept : [...r.kept, ...r.swapped])] };
       })
-    : stood;
+    : rested;
   // The same scenes with each pose drawn at its size and the head kept, as the loop will have them: a place's people are
   // spaced with room for the poses they take in its later shots (KI-764).
   const prepared = (p: RenderStageParams): RenderStageParams => {
@@ -1142,7 +1160,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // mending a breath here keeps that framing where any way does (KI-853).
     const next = finals[i + 1];
     const ends = framingAfter(thought.params, sceneMs);
-    const runsOn = !!a.places && !!next && !!ends && dressed.scenes[i + 1]?.transitionIn !== 'dip' && placeOfSet(next.params.set) === ends.place && !!next.params.camera.keys[0] && !plainChange(next.params.camera.keys[0], ends);
+    // How long this shot is seen (its length less a dip's fade at either end): out of a short one, the next shot of the
+    // place carries its framing on however plainly its own opening changes it (SHORT-1, KI-879).
+    const seenMs = sceneMs - (x.transitionIn === 'dip' ? TRANSITION_MS : 0) - (dressed.scenes[i + 1]?.transitionIn === 'dip' ? TRANSITION_MS : 0);
+    const shortHere = seenMs < FRAMING_CUT.shortSeenMs;
+    const runsOn = !!a.places && !!next && !!ends && dressed.scenes[i + 1]?.transitionIn !== 'dip' && placeOfSet(next.params.set) === ends.place && !!next.params.camera.keys[0] && (shortHere || !plainChange(next.params.camera.keys[0], ends));
     const steadying = steadyCamera(thought.params.camera.keys, sceneMs, openedOnLast || cutOpened, keysHold, runsOn, cutOpened);
     // Cut straight to the framing its first move went to (a plain change at the cut): no join brings the slide back.
     const cutIn = openedOnLast && !steadying.opened;
@@ -1158,7 +1180,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // Its opening as carried on or cut in or out (KI-854: a cut made a plain change of size is not joined back).
     const opening = carried.params.camera.keys[0];
     const opened = built.params.camera.keys[0];
-    const small = (k: StageCameraKey | undefined) => !!k && !!lastFraming && !plainChange(k, lastFraming);
+    const small = (k: StageCameraKey | undefined) => !!k && !!lastFraming && (!!lastFraming.short || !plainChange(k, lastFraming));
     const joining = a.places && lastStage && lastFraming && opening && placeOfSet(turned.set) === lastFraming.place && !cutIn && (small(opening) || small(opened)) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
     if (joining?.b) f.notes.push(joining.b.note);
     if (joining?.a) rejoined.set(lastStage!.index, joining.a);
@@ -1166,7 +1188,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     const here = placeOfSet(m.params.set);
     if (a.places && here) standing = standingByPlaceAfter(standing, m.params, here);
-    lastFraming = a.places ? framingAfter(m.params, sceneMs) : null;
+    lastFraming = a.places ? framingAfter(m.params, sceneMs, seenMs) : null;
     lastStage = a.places ? { index: i, params: m.params, sceneMs } : null;
     // Whoever was standing here at the cut and this shot moved (KI-774): the next build has them stand there from their
     // first shot of the place.
@@ -1492,6 +1514,25 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       }
       const c = corners?.get(x.id);
       if (c) corners!.set(x.id, { ...c, params: off.params });
+    }
+  }
+  // Each object rested ahead of the shot that opens on it (PROPS-2, KI-880) rests where that shot, as built, has it from
+  // its first frame: that shot may have set its own down clear of the captions since (KI-739), and the place's copy
+  // goes with it, so nothing moves at the cut. A scene it would make invalid is as it was, and says so.
+  if (restedFrom.size) {
+    const moved = restedWhereBuilt(final.map((x) => (x.template === 'stage' ? (x.params as RenderStageParams) : null)), restedFrom);
+    for (const [k, m] of moved) {
+      const x = final[k]!;
+      const ok = RenderStageParams.safeParse(m.params);
+      const report = reports.find((r) => r.id === x.id);
+      if (!ok.success || stageIssues(ok.data, x.endMs - x.startMs).length) {
+        report?.notes.push('resting an object where the shot it rests ahead of has it skipped: it would have made the scene invalid (PROPS-2, KI-880)');
+        continue;
+      }
+      final[k] = { ...x, params: ok.data };
+      report?.notes.push(...m.notes);
+      const c = corners?.get(x.id);
+      if (c) corners!.set(x.id, { ...c, params: ok.data });
     }
   }
   // The last guard of what flies (KI-802), once every camera is final: a camera that cuts off something its shot stages

@@ -41,6 +41,14 @@ export const FRAMING_CUT = {
    * at straight cuts within one place (0.3% to 0.5% of the frame, left by later steps after the framing was carried on).
    */
   same: 0.002,
+  /**
+   * A shot seen for less than this (its length less a dip's fade through black at either end) is short (SHORT-1,
+   * KI-879): a cut out of it to the same place keeps its framing and moves on from it, however plainly the next shot's
+   * own opening would change it. Story 1's render 7 dipped through black into a staff member sat waiting (0.94 s seen,
+   * the camera pushing in) and cut wide 1.3 s after the dip began: the person jumped across the frame and shrank a
+   * third at once, and the owner saw them flick.
+   */
+  shortSeenMs: 2000,
 } as const;
 
 /** How much of the tighter framing's picture the other shows too (0 to 1): the share of it the two framings have in common. */
@@ -96,14 +104,19 @@ export interface LastFraming {
   zoom: number;
   x: number;
   y: number;
+  /** The shot it ends was seen for less than `FRAMING_CUT.shortSeenMs` (SHORT-1): a cut out of it is never a plain change. */
+  short?: boolean;
 }
 
-/** The framing a scene ends on, for the next shot of the same place (null: a scene with no set picture). */
-export function framingAfter(p: RenderStageParams, sceneMs: number): LastFraming | null {
+/**
+ * The framing a scene ends on, for the next shot of the same place (null: a scene with no set picture). `seenMs`: how
+ * long the shot is seen (its length less a dip's fade at either end); under `FRAMING_CUT.shortSeenMs` it is short.
+ */
+export function framingAfter(p: RenderStageParams, sceneMs: number, seenMs?: number): LastFraming | null {
   const place = placeOfSet(p.set);
   if (!place || !p.camera.keys.length) return null;
   const c = cameraAt(p.camera.keys, Math.max(0, sceneMs - 1));
-  return { place, zoom: c.zoom, x: c.x, y: c.y };
+  return { place, zoom: c.zoom, x: c.x, y: c.y, ...(seenMs !== undefined && seenMs < FRAMING_CUT.shortSeenMs ? { short: true } : {}) };
 }
 
 /**
@@ -118,7 +131,8 @@ export function framingAfter(p: RenderStageParams, sceneMs: number): LastFraming
 export function continuousFraming(p: RenderStageParams, last: LastFraming | null): { params: RenderStageParams; notes: string[]; how?: 'carried' | 'cut' } {
   const first = p.camera.keys[0];
   if (!last || !first || placeOfSet(p.set) !== last.place) return { params: p, notes: [] };
-  if (plainChange(first, last)) return { params: p, notes: [] };
+  // Out of a short shot (SHORT-1, KI-879) not even a plain change: the framing is carried on and moved on from.
+  if (plainChange(first, last) && !last.short) return { params: p, notes: [] };
   const ratio = Math.max(first.zoom, last.zoom) / Math.min(first.zoom, last.zoom);
   const shift = Math.max(Math.abs(first.x - last.x), Math.abs(first.y - last.y)) * Math.max(first.zoom, last.zoom);
   if (ratio - 1 < FRAMING_CUT.same && shift < FRAMING_CUT.same) return { params: p, notes: [] };
@@ -126,7 +140,7 @@ export function continuousFraming(p: RenderStageParams, last: LastFraming | null
   // A slide of most of the same picture (KI-854) says how much of it the cut would have shown again.
   const shared = sharedPicture(first, last);
   const slid = shared < 0.9 ? `, showing ${pct(shared)} of the same picture again,` : '';
-  const cut = plainCut(first, last, p.set.foot ?? 0);
+  const cut = last.short ? null : plainCut(first, last, p.set.foot ?? 0);
   if (cut && cut.change < framingChange(first, last)) {
     const pose = { zoom: cut.zoom, x: cut.x, y: cut.y };
     const holds = (k: CameraPose) => framingChange(k, first) < FRAMING_CUT.same;
@@ -143,7 +157,11 @@ export function continuousFraming(p: RenderStageParams, last: LastFraming | null
   return {
     params: { ...p, camera: { ...p.camera, keys } },
     how: 'carried',
-    notes: [`opens on the last shot's framing of this place: a cut to the same place that changed the zoom by ${pct(ratio - 1)} and the aim by ${pct(shift)} of the frame${slid} reads as a jump (KI-734${slid ? ', KI-854' : ''})`],
+    notes: [
+      last.short
+        ? `opens on the last shot's framing of this place${keys.length > 1 ? ' and moves on from it' : ''}: that shot was seen for under ${FRAMING_CUT.shortSeenMs / 1000} s, and a cut out of it that changed the zoom by ${pct(ratio - 1)} and the aim by ${pct(shift)} of the frame reads as its people flicking (SHORT-1, KI-879)`
+        : `opens on the last shot's framing of this place: a cut to the same place that changed the zoom by ${pct(ratio - 1)} and the aim by ${pct(shift)} of the frame${slid} reads as a jump (KI-734${slid ? ', KI-854' : ''})`,
+    ],
   };
 }
 

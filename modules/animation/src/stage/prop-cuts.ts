@@ -549,6 +549,105 @@ export function objectsBefore(
   return out;
 }
 
+/**
+ * Whether a small object rests in its shot's place from the cut (PROPS-2, KI-880): its first key comes before a snap
+ * could arrive (it is there from the first frame, KI-776), inside the set's picture at a size a viewer sees, not riding
+ * on a shape nor in one (now or later: a thing in a thought bubble is the bubble's), not a part of the set, not a thing
+ * that flies, and no one in the shot is ever drawn with one like it in their hands (they brought it, or take it up).
+ */
+function restsAtCut(p: RenderStageParams, prop: StageProp, sceneMs: number, large: (sprite: string) => boolean): boolean {
+  const first = prop.keys[0]!;
+  if (large(prop.sprite) || prop.attachTo !== undefined || prop.piece || flies(prop) || first.atMs >= PROP_OPENING_MS) return false;
+  if ((first.scale ?? 1) < SEEN_SCALE || !inSet(first.x, first.y) || inShapeAt(p, first.x, first.y, 0) || inLaterShape(p, first.x, first.y)) return false;
+  return !heldBetween(p, prop.sprite, 0, Math.max(sceneMs, first.atMs + 1), large);
+}
+
+/**
+ * A small object resting in a place when a later shot of it opens was there before that shot (PROPS-2, KI-880).
+ *
+ * The choreographer stages each shot's props on its own, so a sack of cash, a phone or a ladder resting on the floor
+ * from the first frame of a shot was missing from the shot of the same place just before it, at the same moment: it
+ * came on a beat after the cut, growing in (KI-807), and to a viewer the place's things switched in and out (the
+ * owner, of story 1's render 7 around 3:00: "props especially switching in and out"). KI-803 already stood a large
+ * object there ahead of the shot that opens on it; now any object does: where a run of shots of one place, each cut
+ * straight from the one before, first shows an object resting there at the very start of one of them, it rested there
+ * since the story came to the place, and it is added to every earlier shot of the run, from the first frame to the
+ * last, as an object carried on is (`kept1`, `kept2`…: the place's, not the shot's own staging; drawn behind the
+ * shot's own props and the people). Not one an earlier shot of the run stages at all, or has in someone's hands (the
+ * story shows where it was), not one someone in the shot it rests in brings or takes up, not one in a shape or on an
+ * insert card, and never across a cutaway or a move in time.
+ *
+ * `scenes`: the story's scenes as staged, in order (null: no stage scene); `joined(i)`: scene i is cut straight from
+ * scene i - 1 within one place; `lengths`: each scene's length; `large`: the drawings that are large objects (those
+ * are objectsBefore's). Returns each scene it adds to, by index, with what it added.
+ */
+export function restingBefore(
+  scenes: readonly (RenderStageParams | null)[],
+  o: { joined: (i: number) => boolean; lengths: readonly number[]; large: (sprite: string) => boolean },
+): Map<number, { params: RenderStageParams; added: StageProp[]; from: { scene: number; prop: string }[] }> {
+  const ahead = new Map<number, { prop: StageProp; scene: number }[]>();
+  let start = -1;
+  let seen = new Set<string>();
+  scenes.forEach((p, i) => {
+    if (!p || isInsertCard(p)) {
+      start = -1;
+      return;
+    }
+    if (start < 0 || !o.joined(i)) {
+      start = i;
+      seen = new Set();
+    }
+    if (i > start) {
+      for (const prop of p.props) {
+        if (seen.has(prop.sprite) || !restsAtCut(p, prop, o.lengths[i] ?? 0, o.large)) continue;
+        let held = false;
+        for (let k = start; k < i && !held; k++) held = heldBetween(scenes[k]!, prop.sprite, 0, Infinity, o.large);
+        if (held) continue;
+        for (let k = start; k < i; k++) ahead.set(k, [...(ahead.get(k) ?? []), { prop, scene: i }]);
+      }
+    }
+    for (const prop of p.props) if (thingItself(p, prop)) seen.add(prop.sprite);
+  });
+  // `from`: by its place in `added`, the scene and the prop of it each object rests ahead of.
+  const out = new Map<number, { params: RenderStageParams; added: StageProp[]; from: { scene: number; prop: string }[] }>();
+  for (const [k, list] of ahead) {
+    const more = withStanding(scenes[k]!, list.map(({ prop }) => ({ prop, at: prop.keys[0]! })));
+    if (more) out.set(k, { ...more, from: list.slice(0, more.added.length).map(({ prop, scene }) => ({ scene, prop: prop.id })) });
+  }
+  return out;
+}
+
+/**
+ * The objects rested ahead of the shot that opens on them (restingBefore, PROPS-2) where that shot, as built, has each
+ * from its first frame: it may have set its own down elsewhere since (clear of the burned captions, KI-739; beside
+ * another copy, KI-808), and the place's copy in the shots before it rests where it does, so nothing moves at the cut.
+ * `rested`: by scene, each object rested in it (its id) and the scene and prop it rests ahead of. Returns the scenes
+ * changed, by index, with a note on each object moved.
+ */
+export function restedWhereBuilt(
+  scenes: readonly (RenderStageParams | null)[],
+  rested: ReadonlyMap<number, readonly { id: string; scene: number; prop: string }[]>,
+): Map<number, { params: RenderStageParams; notes: string[] }> {
+  const out = new Map<number, { params: RenderStageParams; notes: string[] }>();
+  for (const [k, list] of rested) {
+    let p = scenes[k];
+    if (!p) continue;
+    const notes: string[] = [];
+    for (const r of list) {
+      const at = scenes[r.scene]?.props.find((q) => q.id === r.prop)?.keys[0];
+      const own = p.props.find((q) => q.id === r.id);
+      if (!at || !own || at.atMs > 0 || own.sprite !== scenes[r.scene]!.props.find((q) => q.id === r.prop)!.sprite) continue;
+      const was = own.keys[0]!;
+      if (Math.abs(at.x - was.x) < 1e-4 && Math.abs(at.y - was.y) < 1e-4 && (at.rotation ?? 0) === (was.rotation ?? 0) && (at.scale ?? 1) === (was.scale ?? 1)) continue;
+      const key: StagePropKey = { atMs: 0, x: at.x, y: at.y, rotation: at.rotation ?? 0, ...(at.scale !== undefined && at.scale !== 1 ? { scale: at.scale } : {}) };
+      p = { ...p, props: p.props.map((q) => (q.id === r.id ? { ...q, keys: [key] } : q)) };
+      notes.push(`${nameOf(own.sprite)} (${r.id}) rests where the shot it rests ahead of has it from its first frame, x ${was.x.toFixed(3)} to ${at.x.toFixed(3)}, y ${was.y.toFixed(3)} to ${at.y.toFixed(3)} (PROPS-2, KI-880)`);
+    }
+    if (notes.length) out.set(k, { params: p, notes });
+  }
+  return out;
+}
+
 /** An object as a shot of a place leaves it: the prop, and where and how it is at the shot's last moment. */
 export interface LeftObject {
   prop: StageProp;

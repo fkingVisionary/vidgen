@@ -323,12 +323,46 @@ export function stagingFixes(problems: readonly StagingProblem[]): Map<string, s
 }
 
 /**
+ * The second re-staging round's lead for a shot the first round re-staged and that still breaks a rule (JUDGE-1,
+ * KI-882): the choreographer stages a shot again from its brief, not from its last answer, so it is told that the
+ * staging it gave last time broke the rule below, to stage it another way.
+ */
+export const STILL_BROKEN_NOTE = 'STILL BROKEN: this shot was staged again once for the rule(s) below and the new staging still breaks them: stage it another way this time (other people of the story in it, other places in the set, other moves), still showing what the narration says';
+
+/**
+ * The second round's fixes (JUDGE-1, KI-882): what still breaks a rule after the first round, each shot's reasons in
+ * check order, led by STILL_BROKEN_NOTE where the first round had re-staged it. The owner, on story 1's seventh render:
+ * "check fails after the render for empty scenes etc etc surely we can run a judge pass before and after the render".
+ */
+export function againFixes(problems: readonly StagingProblem[], before: ReadonlySet<string>): Map<string, string[]> {
+  const fixes = stagingFixes(problems);
+  for (const [k, f] of fixes) if (before.has(k)) fixes.set(k, [STILL_BROKEN_NOTE, ...f]);
+  return fixes;
+}
+
+/**
+ * The scenes a re-staging made worse (JUDGE-1, KI-882): those breaking more of the channel's rules after it than
+ * before (`before`: scene id → the rules broken then). A round re-stages a shot from its brief, so a new answer can
+ * mend one rule and break two: such a shot keeps the staging it had.
+ */
+export function brokenMore(before: ReadonlyMap<string, number>, after: readonly StagingProblem[]): Set<string> {
+  return new Set([...rulesBroken(after)].filter(([id, n]) => n > (before.get(id) ?? 0)).map(([id]) => id));
+}
+
+/** Scene id → how many of the channel's rules it breaks. */
+export function rulesBroken(problems: readonly StagingProblem[]): Map<string, number> {
+  const n = new Map<string, number>();
+  for (const p of problems) n.set(p.sceneId, (n.get(p.sceneId) ?? 0) + 1);
+  return n;
+}
+
+/**
  * The render's checks for the channel's rules (none without them): each counted in checksPassed. The cast check is
  * every such channel's (an answer's keys are checked wherever there are staging rules) and says how many actors were
  * dropped as unknown cast: still, after the re-staging, or (`first`: the problems of the scenes as first built) on the
  * first staging, before the re-staging gave them a key of the cast.
  */
-export function stagingChecks(rules: StagingRules | null, problems: readonly StagingProblem[], restaged: readonly string[], first: readonly StagingProblem[] = [], o: { captions?: boolean } = {}): AnimationCheck[] {
+export function stagingChecks(rules: StagingRules | null, problems: readonly StagingProblem[], restaged: readonly string[], first: readonly StagingProblem[] = [], o: { captions?: boolean; presented?: ReadonlySet<string> } = {}): AnimationCheck[] {
   if (!rules) return [];
   const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : []), 'cast', ...(o.captions ? ['captions' as const] : [])];
   const again = restaged.length ? ` (${restaged.join(', ')} re-staged before the render)` : '';
@@ -343,15 +377,20 @@ export function stagingChecks(rules: StagingRules | null, problems: readonly Sta
   };
   const before = first.filter((p) => p.check === 'cast');
   const ok: Record<StagingCheckName, string> = {
-    people: `every staged shot shows people for most of it${again}`,
+    people: `every staged shot shows people for most of it${o.presented?.size && problems.some((p) => p.check === 'people') ? ', or the narrator presents it' : ''}${again}`,
     'no-pops': `no words floating on the picture${again}`,
     'props-grounded': `every prop rests on the floor or a table, or is held${again}`,
     cast: before.length ? `every actor is a character of the cast (the first staging dropped ${dropped(before).replace(/ actor\(s\) dropped as /, ' actor(s) as ')} in ${before.map((p) => p.shotKey).join(', ')}; staged again with the cast's keys)` : `every actor is a character of the cast (none dropped as unknown cast)${again}`,
     captions: `no object, face or hands of the story under the burned captions${again}`,
   };
+  // A shot with nobody of the story in it that the narrator steps in large to present (KI-799) shows a person all
+  // through: to a viewer it is not empty, so the people rule is not broken by it, and the check names it (JUDGE-1, KI-882).
+  const presented = problems.filter((p) => p.check === 'people' && !!o.presented?.has(p.sceneId));
+  const byHim = presented.length ? `; ${presented.map((p) => p.shotKey).join(', ')} ${presented.length === 1 ? 'shows' : 'show'} no one of the story for most of it, and the narrator steps in large to present ${presented.length === 1 ? 'it' : 'them'}` : '';
   return wanted.map((name) => {
-    const failing = problems.filter((p) => p.check === name);
+    const failing = problems.filter((p) => p.check === name && !(name === 'people' && presented.includes(p)));
     const count = name === 'cast' ? `${dropped(failing)}; ` : '';
-    return { name, ok: failing.length === 0, detail: failing.length ? `${count}${failing.length} shot(s) still break it after the re-staging: ${failing.map((p) => `${p.shotKey} (${p.reason.split(':')[0]})`).join('; ')}` : ok[name] };
+    const his = name === 'people' ? byHim : '';
+    return { name, ok: failing.length === 0, detail: failing.length ? `${count}${failing.length} shot(s) still break it after the re-staging: ${failing.map((p) => `${p.shotKey} (${p.reason.split(':')[0]})`).join('; ')}${his}` : `${ok[name]}${his}` };
   });
 }

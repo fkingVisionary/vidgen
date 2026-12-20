@@ -113,6 +113,43 @@ describe('a cut within one place carries the camera on (KI-734)', () => {
   });
 });
 
+/**
+ * SHORT-1 (KI-879), the owner on story 1's seventh render: "The characters seem to randomly flicked sometimes 5:18 the
+ * grandma is a good example". A shot seen for under 2 s (a dip in, a push in) and a plain cut of size out of it to the
+ * same place reads as its people flicking, not as a cut: out of a short shot, the next shot of the place opens on its
+ * framing and moves on from it.
+ */
+describe('SHORT-1: out of a shot seen for under 2 s, the next shot of the place opens on its framing (KI-879)', () => {
+  it('a shot seen for under 2 s says so in the framing it leaves; one seen for longer, or of unknown length, does not', () => {
+    const p = scene(HANGAR, [key(0, 1.1), key(800, 1.4, 0.05)]);
+    expect(framingAfter(p, 1500, 940)).toEqual({ place: HANGAR, zoom: 1.4, x: 0.05, y: 0, short: true });
+    expect(framingAfter(p, 3000, 2000)).toEqual({ place: HANGAR, zoom: 1.4, x: 0.05, y: 0 });
+    expect(framingAfter(p, 3000)).toEqual({ place: HANGAR, zoom: 1.4, x: 0.05, y: 0 });
+    expect(FRAMING_CUT.shortSeenMs).toBe(2000);
+  });
+
+  it('a plain change of size out of it is carried on instead, and the shot moves on from there to its own framing', () => {
+    // Story 1's 5:17: a seated woman pushed in on for 0.94 s, then the next shot of the place 1.43 times wider.
+    const p = scene(HANGAR, [key(0, 1.4, 0.06), key(2259, 1.4, 0.06), key(4299, 1.2, 0.08)]);
+    const out = continuousFraming(p, { ...last(HANGAR, 2, -0.048, 0.319), short: true });
+    expect(out.how).toBe('carried');
+    expect(out.params.camera.keys.map((k) => [k.atMs, k.zoom, k.x, k.y])).toEqual([
+      [0, 2, -0.048, 0.319],
+      [2259, 1.4, 0.06, 0],
+      [4299, 1.2, 0.08, 0],
+    ]);
+    expect(out.notes).toEqual([expect.stringMatching(/^opens on the last shot's framing of this place and moves on from it: that shot was seen for under 2 s, .*\(SHORT-1, KI-879\)$/)]);
+    // Out of a shot seen for longer, the same plain change stands (KI-854).
+    expect(continuousFraming(p, last(HANGAR, 2, -0.048, 0.319))).toEqual({ params: p, notes: [] });
+    // A shot with no move of its own holds the framing it opens on, and says only that.
+    const held = continuousFraming(scene(HANGAR, [key(0, 1.4, 0.06)]), { ...last(HANGAR, 2), short: true });
+    expect(held.params.camera.keys[0]).toMatchObject({ zoom: 2, x: 0, y: 0 });
+    expect(held.notes[0]).toMatch(/^opens on the last shot's framing of this place: that shot was seen for under 2 s/);
+    // Another place: a cut, as ever.
+    expect(continuousFraming(p, { ...last(OFFICE, 2), short: true })).toEqual({ params: p, notes: [] });
+  });
+});
+
 describe('the scene builder carries the camera on between shots of one place (with places)', () => {
   const planned = (id: string, startMs: number, p: RenderStageParams): PlannedScene => ({ id, shotKey: id, startMs, endMs: startMs + 3000, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] });
   const scenes = [

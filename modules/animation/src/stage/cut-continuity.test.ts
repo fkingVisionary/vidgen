@@ -827,7 +827,8 @@ describe('nor out and back: someone the next shot of the place has back where th
     // A box new at the next cut comes on a beat after it, growing in (KI-807). Staying, drawn holding one like it as
     // that shot opens, they take its own first pose a beat after the cut and set it down then: it comes on whole as
     // they do (KI-813), and they stay (before KI-813 it was left there whole from the first frame, and they walked off).
-    // Not holding one, they stay and it grows in; with the box there all along, they stay.
+    // Not holding one, they stay, and the box, resting there as the next shot opens, rested in the place from the start
+    // of the visit (PROPS-2, KI-880; before it, it grew in at the cut); with the box there all along, they stay.
     const box = (p: PlannedScene) => ({ ...p, params: RenderStageParams.parse({ ...(p.params as RenderStageParams), props: [{ id: 'p1', sprite: 'cast/props/box.png', height: 0.1, keys: [{ atMs: 0, x: 0.6, y: 0.9, rotation: 0 }], arc: 0, zIndex: 9, placement: 'rests' }] }) });
     const grows = (b: ReturnType<typeof build>) => paramsOf(b)[2]!.props[0]!.keys.map((k) => [k.atMs, k.scale ?? 1]);
     const holding = reader({ poses: [{ atMs: 0, sprite: sprite('reader') }, { atMs: MS - 665, sprite: sprite('reader', 'holding-box') }] });
@@ -837,7 +838,8 @@ describe('nor out and back: someone the next shot of the place has back where th
     expect(brought.reports[2]!.notes).toEqual(expect.arrayContaining([expect.stringContaining('sets it down (KI-813)')]));
     const [s1, s2, s3] = shots();
     const plain = build([s1!, s2!, box(s3!)]);
-    expect([stays(plain), grows(plain)]).toEqual([true, [[400, 0], [700, 1]]]);
+    expect([stays(plain), grows(plain)]).toEqual([true, [[0, 1]]]);
+    expect(paramsOf(plain)[1]!.props.map((x) => [x.id, x.sprite, x.keys])).toEqual([['kept1', 'cast/props/box.png', [{ atMs: 0, x: 0.6, y: 0.9, rotation: 0 }]]]);
     expect(stays(build([box(h1!), box(h2!), box(h3!)]))).toBe(true);
   });
 

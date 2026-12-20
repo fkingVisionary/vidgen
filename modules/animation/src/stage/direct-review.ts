@@ -7,9 +7,10 @@ import type { CastPlan, ShotInput, StageWord } from './types.ts';
  * anything is drawn for it, and the scenes staged weakly are sent back to the choreographer once with the director's
  * notes. A text-only call, so a fix costs a choreographer call and never a picture: the look review sees the same
  * faults only once the drawings are paid for. The owner, of story 1's fifth render: "the court scene is just 3 people
- * kinda bumbling about ... we want excellent quality levels". Off unless ANIMATION_DIRECTOR_REVIEW is on.
+ * kinda bumbling about ... we want excellent quality levels". Off unless ANIMATION_DIRECTOR_REVIEW is on. 2 (POINT-1,
+ * KI-881): a scene whose words point at something not on stage scores as confusing, and its notes name the object.
  */
-export const DIRECT_REVIEW_PROMPT_VERSION = 'direct-review-1';
+export const DIRECT_REVIEW_PROMPT_VERSION = 'direct-review-2';
 export const DIRECT_REVIEW_TASK = 'animation.direct-review';
 /** A scene the director scores under this (of 10) is sent back to the choreographer once. */
 export const DIRECT_REVIEW_BAR = 7;
@@ -95,10 +96,10 @@ export function directReviewSystemPrompt(): string {
     '- 9-10: excellent. What the words say is acted out as they say it; every person on stage has a reason to be there and does something that fits the moment; the eye knows where to look; the camera serves the beat.',
     '- 7-8: good. Clear and fitting, with at most a small missed chance.',
     '- 5-6: generic. The right people are there but they stand about; the scene would fit almost any line; the key moment of the words has no action, reaction or camera beat on it; one pose held through several beats.',
-    '- 3-4: confusing or wrong. It shows something else than the words, people face away from whom they deal with, the person the words are about is missing or lost in a crowd, an action lands long before or after its words.',
+    '- 3-4: confusing or wrong. It shows something else than the words, people face away from whom they deal with, the person the words are about is missing or lost in a crowd, what the words point at is not on stage ("look at that billion" with no money in the picture), an action lands long before or after its words.',
     '- 1-2: broken. Nothing the words need is shown.',
     'Judge the staging only: never the drawings themselves, colours, the narration\'s wording, captions or the narrator (he is added in a corner later). A short scene (under about 2 seconds) needs only one clear picture. A scene that carries on an action from the scene before it may keep that framing.',
-    'For each scene under 7, give up to three notes, each one concrete change the choreographer can make with what the story has: who, what they do or where they go, and on which word ("on \'verdict\' the judge changes to a pose striking the gavel and the camera punches in on him"; "the two guards stand either side of the dock facing it, not in a row with the lawyer"). Prefer the people, poses, objects and place the scene already uses; ask for a new pose only where the moment needs one. Never ask for words on screen. For a scene of 7 or more, give no notes.',
+    'For each scene under 7, give up to three notes, each one concrete change the choreographer can make with what the story has: who, what they do or where they go, and on which word ("on \'verdict\' the judge changes to a pose striking the gavel and the camera punches in on him"; "the two guards stand either side of the dock facing it, not in a row with the lawyer"). Prefer the people, poses, objects and place the scene already uses; ask for a new pose only where the moment needs one. Where the words point at something ("look at", "this", "that", "here", an amount), name the object of the story that shows it on that word: money as the money itself (stacked notes, sacks of cash), never a written figure. Never ask for words on screen. For a scene of 7 or more, give no notes.',
     'Answer every scene you are given, by its key, once.',
   ].join('\n');
 }

@@ -481,7 +481,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(s.ai.choreographies).toHaveLength(2);
     expect(s.ai.choreographies[1]).toContain(`RE-STAGING: these shots were rendered and judged below the bar. Stage them again and FIX:\n- ${key}: ${DIRECTOR_NOTE}`);
     expect(r1.report.director).toEqual({ bar: 7, scores: [{ shotKey: key, score: 4, issues: [DIRECTOR_NOTE] }], sentBack: [key], restaged: [key], notes: [] });
-    expect(r1.reads.map((c) => [c.operation, c.status, (c.request as { promptVersion?: string }).promptVersion, (c.request as { shots?: string[] }).shots])).toEqual([['generateObject', 'SUCCEEDED', 'direct-review-1', [key]]]);
+    expect(r1.reads.map((c) => [c.operation, c.status, (c.request as { promptVersion?: string }).promptVersion, (c.request as { shots?: string[] }).shots])).toEqual([['generateObject', 'SUCCEEDED', 'direct-review-2', [key]]]);
     expect(r1.staging.map((c) => [(c.request as { section: string }).section === 'redirect', (c.request as { restage: boolean }).restage])).toEqual([
       [false, false],
       [true, true],

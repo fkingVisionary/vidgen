@@ -490,7 +490,10 @@ describe('in the scene builder (KI-807)', () => {
       spriteAspect: () => 0.5,
       ...(o.places === false ? {} : { places: { rooms: new Map(), vehicles: new Map() } }),
     });
-  const shots = () => [scene([], [prop('p1', BOXES, 0.7)]), scene([], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.3), prop('p3', SACK, 0.5, 2000)])];
+  // Someone in the later shot picks a sack up near its end: the sack is not one the place had resting all along (as
+  // one resting there through the shot was, PROPS-2, KI-880), so it is new at the cut.
+  const picker = () => actor('a9', 'robber', 0.9, { poses: [{ atMs: 0, sprite: sprite('robber') }, { atMs: 3000, sprite: sprite('robber', 'carrying-a-sack') }] });
+  const shots = () => [scene([], [prop('p1', BOXES, 0.7)]), scene([picker()], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.3), prop('p3', SACK, 0.5, 2000)])];
   const sizesOf = (built: ReturnType<typeof buildScenes>, i: number, id: string) => sizes((built.final[i]!.params as RenderStageParams).props.find((p) => p.id === id)!);
   const propsOf = (built: ReturnType<typeof build>, i: number) => (built.final[i]!.params as RenderStageParams).props;
 
@@ -519,6 +522,15 @@ describe('in the scene builder (KI-807)', () => {
     const still = built.stills.find((s) => s.id === 'SH002')!;
     expect(still.longestStillMs).toBe(longestStillMs(built.final[1]!.params as RenderStageParams, MS, 'cartoon'));
     expect(still.longestStillMs).toBeLessThan(MS);
+    // One resting there from the later shot's first frame, that no one handles, was in the place all along: it rests in
+    // the shot before from its first frame, and nothing grows in at the cut (PROPS-2, KI-880).
+    const resting = build([scene([], [prop('p1', BOXES, 0.7)]), scene([], [prop('p1', BOXES, 0.7), prop('p2', SACK, 0.3)])]);
+    expect(propsOf(resting, 0).map((p) => [p.id, p.sprite, sizes(p)])).toEqual([
+      ['p1', BOXES, [[0, 1]]],
+      ['kept1', SACK, [[0, 1]]],
+    ]);
+    expect(sizesOf(resting, 1, 'p2')).toEqual([[0, 1]]);
+    expect(resting.reports[0]!.notes).toEqual(expect.arrayContaining(['1 object(s) a later shot of this visit to the place opens on, resting here from the start: sack-of-cash (PROPS-2, KI-880)']));
   });
 
   it("one someone here at the cut was last seen holding comes on as they take the shot's own first pose, set down whole (KI-813)", () => {
@@ -570,7 +582,7 @@ describe('in the scene builder (KI-807)', () => {
     // (On the builder's grid of thousandths.)
     const x = Math.ceil((corner.x1 + half + 0.001) * 1000) / 1000;
     expect(x - half * POP).toBeLessThan(corner.x1);
-    const shots = [scene([], [prop('p1', BOXES, 0.8)]), scene([], [prop('p1', BOXES, 0.8), tall(x)])];
+    const shots = [scene([], [prop('p1', BOXES, 0.8)]), scene([picker()], [prop('p1', BOXES, 0.8), tall(x)])];
     const run = (withNarrator: boolean) =>
       buildScenes({
         planned: shots.map((p, i) => planned(`SH00${i + 1}`, i, p)),

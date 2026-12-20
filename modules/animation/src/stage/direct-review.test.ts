@@ -4,6 +4,7 @@ import {
   DIRECT_REVIEW_CHARS_PER_SCENE,
   DIRECT_REVIEW_MAX_SHARE,
   DIRECT_REVIEW_MAX_TOKENS,
+  DIRECT_REVIEW_PROMPT_VERSION,
   DIRECT_REVIEW_SHOTS_PER_CALL,
   DirectReviewOutput,
   DirectReviewSaved,
@@ -104,6 +105,13 @@ describe("the director's view of a scene (stagingText, directReviewPrompt)", () 
     expect(system).toMatch(/Never ask for words on screen/);
     expect(system).toMatch(/Judge the staging only/);
     expect(DIRECT_REVIEW_BAR).toBe(7);
+  });
+
+  it('POINT-1 (KI-881): words pointing at something not on stage score as confusing, and the notes name the object, never a figure', () => {
+    const system = directReviewSystemPrompt();
+    expect(DIRECT_REVIEW_PROMPT_VERSION).toBe('direct-review-2');
+    expect(system).toMatch(/3-4: confusing or wrong\..*what the words point at is not on stage \("look at that billion" with no money in the picture\)/);
+    expect(system).toMatch(/Where the words point at something .* name the object of the story that shows it on that word: money as the money itself .*never a written figure\. Never ask for words on screen\./);
   });
 
   it('names each key by the cast plan, then by a new cast an answer asked for (the plan wins)', () => {

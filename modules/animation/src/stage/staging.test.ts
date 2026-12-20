@@ -10,7 +10,7 @@ import { derivedCastPlan } from './direction.ts';
 import { spritesOf, withPoseBases } from './motion.ts';
 import { checkNewCast, choreographed, extraPeopleOf, planScenes } from './plan.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, groundedSurfaces, peopleShare, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type CheckedScene } from './staging.ts';
+import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, STILL_BROKEN_NOTE, againFixes, brokenMore, groundedSurfaces, peopleShare, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type CheckedScene } from './staging.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
 import type { CastIndex } from './types.ts';
 
@@ -244,6 +244,57 @@ describe('what a failing shot is sent back with, and what the render says', () =
     // The captions check (KI-739) only where the channel's look burns captions over the picture.
     const captioned = stagingChecks(ALL, [], ['SH002'], [], { captions: true });
     expect(captioned.map((c) => [c.name, c.ok, c.detail]).at(-1)).toEqual(['captions', true, 'no object, face or hands of the story under the burned captions (SH002 re-staged before the render)']);
+  });
+});
+
+/**
+ * JUDGE-1 (KI-882), the owner on story 1's seventh render: "check fails after the render for empty scenes etc etc
+ * surely we can run a judge pass before and after the render". What the first re-staging round leaves is staged once
+ * more before the video, told the last staging broke it; a round never keeps a staging that breaks more of the rules
+ * than the one it replaces; and a shot the narrator steps in large to present is not empty to a viewer.
+ */
+describe('JUDGE-1: a second round before the video, never worse, and the people check as a viewer sees it', () => {
+  const problems = stagingProblems({
+    rules: ALL,
+    scenes: [scene('SH002', params({ pops: [pop('?')] })), scene('SH003', params()), scene('SH004', params())],
+    shots,
+  });
+
+  it('the second round leads a shot the first round re-staged with what its last staging broke; a new failure is sent as the first round sends it', () => {
+    const fixes = againFixes(problems, new Set(['SH002', 'SH003']));
+    expect([...fixes.keys()]).toEqual(['SH002', 'SH003', 'SH004']);
+    expect(fixes.get('SH002')!.map((x) => x.split(':')[0])).toEqual(['STILL BROKEN', 'PEOPLE', 'NO-POPS']);
+    expect(fixes.get('SH003')![0]).toBe(STILL_BROKEN_NOTE);
+    expect(fixes.get('SH004')).toEqual(stagingFixes(problems).get('SH004'));
+    expect(STILL_BROKEN_NOTE).toMatch(/stage it another way/);
+  });
+
+  it('a re-staging that breaks more of the rules than the staging it replaces is found; one that mends one, or breaks as many, is not', () => {
+    const before = rulesBroken(problems);
+    expect([...before]).toEqual([
+      ['SH002', 2],
+      ['SH003', 1],
+      ['SH004', 1],
+    ]);
+    // SH002 mended both; SH003 still has nobody; SH004 now has nobody and a floating "!".
+    const after = stagingProblems({ rules: ALL, scenes: [scene('SH002', params({ actors: [actor('a', 0)] })), scene('SH003', params()), scene('SH004', params({ pops: [pop('!')] }))], shots });
+    expect([...brokenMore(before, after)]).toEqual(['SH004']);
+    // A shot with no problem before that breaks one after is worse too.
+    expect([...brokenMore(new Map(), after)].sort()).toEqual(['SH003', 'SH004']);
+  });
+
+  it('a shot with nobody of the story in it that the narrator presents passes the people check, and the check says he presents it', () => {
+    const people = problems.filter((p) => p.check === 'people');
+    const all = stagingChecks(ALL, people, ['SH003'], [], { presented: new Set(['SH002', 'SH003', 'SH004']) });
+    expect(all[0]).toEqual({ name: 'people', ok: true, detail: 'every staged shot shows people for most of it, or the narrator presents it (SH003 re-staged before the render); SH002, SH003, SH004 show no one of the story for most of it, and the narrator steps in large to present them' });
+    // One he does not present still fails, by name; the one he does is named apart.
+    const one = stagingChecks(ALL, people, [], [], { presented: new Set(['SH003']) });
+    expect(one[0]!.ok).toBe(false);
+    expect(one[0]!.detail).toBe('2 shot(s) still break it after the re-staging: SH002 (nobody is on screen of its 4.0 s); SH004 (nobody is on screen of its 4.0 s); SH003 shows no one of the story for most of it, and the narrator steps in large to present it');
+    // Only the people check: a floating word in a shot he presents still fails its own check.
+    expect(stagingChecks(ALL, problems, [], [], { presented: new Set(['SH002']) })[1]).toMatchObject({ name: 'no-pops', ok: false });
+    // Without the narrator's list, the check is what it was.
+    expect(stagingChecks(ALL, people, [])[0]!.ok).toBe(false);
   });
 });
 

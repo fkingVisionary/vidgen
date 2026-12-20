@@ -106,7 +106,7 @@ import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
-import { castHelpOf, popFreeSchema, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
+import { againFixes, brokenMore, castHelpOf, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, type SceneOutput } from './schemas.ts';
 import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
@@ -424,6 +424,8 @@ class RenderRun {
     const staging = stagingRules(inputs.guide.content.profile);
     // Every run of a re-staging round has its own step, as many as the story's shots can make (KI-875).
     const prechecks = staging ? runSteps('precheck', inputs.shots.length) : [];
+    // And the second round's, for what the first left (JUDGE-1, KI-882).
+    const prechecks2 = staging ? runSteps('precheck2', inputs.shots.length) : [];
     // A guide with an era policy (ERA-1): its prompts take the time and place from the story; every other render's version is what it was.
     const era = !!inputs.guide.content.profile.editorial.commissioning.era;
     // A guide whose honesty labels are spoken (SW-039): no legend or fiction tag, and the look judge is told so; every other render's version is what it was.
@@ -451,7 +453,7 @@ class RenderRun {
     // before anything is drawn; its reads and the scenes it sends back are saved after the first staging. Such a
     // render's saved progress is its own; every other render's version is what it was.
     const reviewed = !!cfg.directReview && !!staging;
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
+    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, ...prechecks2, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -677,6 +679,12 @@ class RenderRun {
     if (staging) {
       const problems = this.stagingProblems(built, inputs, cast.missing, cast.aspects);
       firstProblems = problems;
+      // A round keeps a shot's new staging only where it breaks no more of the rules than the staging it had (JUDGE-1,
+      // KI-882): a shot is staged again from its brief, and an answer that mends one rule can break two.
+      const noWorse = (before: readonly StagingProblem[]) => {
+        const was = rulesBroken(before);
+        return (next: Built) => brokenMore(was, this.stagingProblems(next, inputs, cast.missing, cast.aspects));
+      };
       if (problems.length) {
         const fixes = stagingFixes(problems);
         // A shot left with nobody because its people could not be drawn is not re-staged: nobody can come back (KI-616).
@@ -685,12 +693,31 @@ class RenderRun {
         if (split.lost.length) await ctx.progress(`Staging rules: ${lostToCastNote(split.lost)}`, { step: 'precheck', lost: split.lost.map((l) => ({ shotKey: l.item.shotKey, people: l.people })) });
         if (fixes.size) {
           await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${problems.filter((p) => fixes.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems });
-          const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, restagePlan, lib, cast, built, maxHold, 'precheck'));
+          const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, restagePlan, lib, cast, built, maxHold, 'precheck', noWorse(problems)));
           if (restaged) {
             built = restaged.built;
             restagedBefore.push(...restaged.shots);
-            if (restaged.shots.length < fixes.size) await ctx.progress(`Staging rules: ${fixes.size - restaged.shots.length} of ${fixes.size} shot(s) kept the staging they had: their re-staging could not be made or drawn (over the ceiling, the call failed, or its answer could not be staged or drawn)`, { step: 'precheck' });
-          } else await ctx.progress('Staging rules: the re-staging could not be made (over the ceiling, the call failed, or its answers could not be staged or drawn); the render goes on and its checks say so', { step: 'precheck' });
+            if (restaged.shots.length < fixes.size) await ctx.progress(`Staging rules: ${fixes.size - restaged.shots.length} of ${fixes.size} shot(s) kept the staging they had: their re-staging could not be made or drawn (over the ceiling, the call failed, or its answer could not be staged or drawn), or broke more of the rules than it`, { step: 'precheck' });
+          } else await ctx.progress('Staging rules: the re-staging could not be made (over the ceiling, the call failed, or its answers could not be staged or drawn, or broke more of the rules); the render goes on to a second round', { step: 'precheck' });
+          // JUDGE-1 (KI-882): a second round before the video for what the first left. The owner, on story 1's seventh
+          // render: "check fails after the render for empty scenes etc etc surely we can run a judge pass before and
+          // after the render"; its 23 shots re-staged before the render left its people and captions checks failing.
+          // What still breaks one is staged once more (the 'precheck2' calls, under the ceiling), told that the staging
+          // it was given last time broke it; a shot keeps its new staging only where it breaks fewer of the rules or as
+          // many.
+          const left = this.stagingProblems(built, inputs, cast.missing, cast.aspects);
+          const again = againFixes(left, new Set(fixes.keys()));
+          for (const l of withoutLostToCast([...again.keys()].map((shotKey) => ({ shotKey })), built, cast.missing).lost) again.delete(l.item.shotKey);
+          if (again.size) {
+            await ctx.progress(`Staging rules, second round: ${again.size} shot(s) still break one after the first re-staging (${left.filter((p) => again.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): staged once more, told the staging they had broke it`, { step: 'precheck', problems: left });
+            const second = await this.timed('restage', () => this.restage([...again].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, restagePlan, lib, cast, built, maxHold, 'precheck2', noWorse(left)));
+            if (second) {
+              built = second.built;
+              restagedBefore.push(...second.shots.filter((k) => !restagedBefore.includes(k)));
+            }
+            const still = new Set((second ? this.stagingProblems(built, inputs, cast.missing, cast.aspects) : left).map((p) => p.shotKey));
+            await ctx.progress(`Staging rules, second round: ${second?.shots.length ?? 0} of ${again.size} shot(s) staged again; ${still.size ? `${still.size} shot(s) still break one: the render goes on and its checks say so` : 'none breaks one now'}`, { step: 'precheck', staged: second?.shots ?? [], left: [...still] });
+          }
         }
       }
     }
@@ -1081,7 +1108,7 @@ class RenderRun {
         // Sound effects (a channel with them only): their levels (counted) and what was placed (information).
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
-        ...stagingChecks(staging, stagingLeft, restagedBefore, firstProblems, { captions: !!captionsBandOf(inputs.guide.content) }),
+        ...stagingChecks(staging, stagingLeft, restagedBefore, firstProblems, { captions: !!captionsBandOf(inputs.guide.content), presented: new Set(built.narrated?.modes?.presented ?? []) }),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -2965,7 +2992,7 @@ class RenderRun {
   }
 
   /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
-  private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' | 'ownset' = 'restage'): Promise<{ built: Built; shots: string[] } | null> {
+  private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' | 'precheck2' | 'ownset' = 'restage', worse?: (next: Built) => ReadonlySet<string>): Promise<{ built: Built; shots: string[] } | null> {
     const shots = inputs.shots.filter((x) => failing.some((f) => f.shotKey === x.key));
     if (!shots.length) return null;
     const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
@@ -3026,6 +3053,8 @@ class RenderRun {
     // So does one moved from a set it asked for onto a plain colour (its answer named a set the render does not have):
     // it would stand in a nearby scene's set, unseen by the check above (KI-876).
     for (const y of answered) if (lostItsSet(built.planned.find((x) => x.id === y.id), y)) bad.add(y.id);
+    // And, where the round asks (JUDGE-1, KI-882), one whose new staging breaks more of the channel's rules than it did.
+    if (worse) for (const id of worse(next)) if (ids.has(id)) bad.add(id);
     if (bad.size) {
       scenes = scenes.map((x) => (bad.has(x.id) ? (built.planned.find((y) => y.id === x.id) ?? x) : x));
       next = this.build(scenes, cast.available, maxHold, inputs, cast.aspects);

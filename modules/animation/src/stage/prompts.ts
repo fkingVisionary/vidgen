@@ -42,9 +42,10 @@ export const CHOREOGRAPHY_PROMPT_VERSION = 'animation-choreography-2.11-2026-12-
  * KI-835): a prop that is a danger to the people of the story is marked "danger", and no one not handling it stands
  * near it or calm beside it (DANGER_RULE); the cast list marks a prop its description calls a bomb or an explosive. 12
  * (STATE-1, KI-836): the cast list names a set that is a place as the story left it (its glass broken, its doors blown
- * open) as the same place as the set it was painted from, with the change (afterNote).
+ * open) as the same place as the set it was painted from, with the change (afterNote). 13 (POINT-1, KI-881): what the
+ * narration points at is on stage as a thing on its word (POINTING_RULE).
  */
-export const STAGING_PROMPT_VERSION = 'staging-12';
+export const STAGING_PROMPT_VERSION = 'staging-13';
 
 /**
  * KI-701, where people are drawn alone: a base drawing holds and carries nothing (CUT-2, and the re-check 1.3 of the ones
@@ -82,6 +83,15 @@ export const ONE_DRAWING_RULE =
  */
 export const DANGER_RULE =
   '- NO ONE IS CALM BESIDE A DANGER. A prop that is a danger to the people of the story (a bomb, one they took for a bomb, an explosive, a fire, a gas leak) has "danger": true; "danger": false where the people in that shot do not know of it (it sits unnoticed). In a shot with a danger on stage, everyone not handling it (the one who sets it down or carries it, a bomb technician, a firefighter) stands well back from it (a third of the frame or more) and looks at it warily: peering, pointing, stepping back, hands up (ask for such a pose in newCast.poses where the character lacks one); never idle, arms folded, waiting, chatting or with their back to it. Code moves anyone nearer and gives them a wary pose they have.';
+
+/**
+ * POINT-1 (KI-881), a channel with staging rules: story 1's seventh render said "And look at that billion" over robbers
+ * craning up at a figure the storyboard wrote on a tag, which the channel draws no words for, so nothing on screen was
+ * a billion of anything. The owner: "He says and look at that billion in the script but no cash in being shown on
+ * screen at that point". What the words point at is shown as the thing itself, on its word.
+ */
+export const POINTING_RULE =
+  '- WHAT THE WORDS POINT AT IS ON STAGE: where the narration points at something ("look at that billion", "this van", "here it is", "all that cash", "the door"), that thing is in the picture on that word, big enough to see, where the eye goes (the people look at it, the camera may punch in on it). An amount is shown as the thing counted: money as the money itself (stacked notes, sacks of cash, a full cage), never as a written figure; a crowd as people. Use a prop or a set of the cast list, or a pose of someone holding it; where the storyboard puts the thing in words (a tag, a sign, a caption), show the thing instead.';
 
 /**
  * KI-793, a channel with staging rules: story 1's fourth render stood its newspaper reader among the robbers on the roof
@@ -359,6 +369,7 @@ ${KNOWN_CAST_RULE}
 ${ONE_DRAWING_RULE}
 ${OWN_SHOTS_RULE}
 ${DANGER_RULE}
+${POINTING_RULE}
 - In newCast ask only for POSES of those characters you need (each is a paid picture). Leave newCast.characters, props and sets empty unless the brief says there is no cast plan${s.people ? '; the one exception: a shot that needs a person the cast lacks (a teller, an onlooker, a clerk) may ask for ONE such person in newCast.characters (subjectKey null, basis GENERIC, one person with a costume and features, never a real person\'s likeness)' : ''}; then a character must be ONE person with a costume and features (never a group: cast each person).
 - Every picture is drawn without any text: never ask for writing, letters, numbers, signs or labels inside a character, prop or set. ${s.pops ? 'Words on screen are pops (or the captions), added in the edit.' : 'The only words on screen are the captions.'}
 
