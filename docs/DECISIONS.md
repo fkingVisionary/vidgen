@@ -5529,7 +5529,7 @@ Reversible: the setting.
 
 ## SW-134: A shot that cannot be shown in its own place never stops a render
 
-Date: 2026-12-20. Status: in code, not yet deployed (KI-876). For a render, it replaces the never-blank rule that a shot
+Date: 2026-12-20. Status: LIVE at `366cf35` (deployed 04:06 UTC while nothing rendered; KI-876). For a render, it replaces the never-blank rule that a shot
 whose own set cannot be had is shown in its own place or not at all; the look bench keeps that rule. Reversible: the
 code.
 
