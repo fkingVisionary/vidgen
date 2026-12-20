@@ -7,8 +7,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { OrdersPage } from './pages/OrdersPage.tsx';
 import { useStudioSession } from './studio-account.tsx';
 import type { BillingAccount } from './studio-billing.ts';
-import { SceneChanges } from './studio-creator-changes.tsx';
+import { CameraChange, cameraFeedback, cameraProof, feedbackIds, LatestFeedback, reviewParts, SceneChanges } from './studio-creator-changes.tsx';
 import { markScene, projectGroup, projectShelf, projectTiming, revisionPayload, sceneTime } from './studio-creator.ts';
+import { newBoard } from './studio-director-data.ts';
+import { episodeFromBrief } from './studio-runtime.ts';
 
 vi.mock('./studio-account.tsx', () => ({ useStudioSession: vi.fn() }));
 
@@ -124,6 +126,95 @@ describe('client projects', () => {
   it('retains version-specific playback, feedback, brand and approval controls', () => {
     const html = render('/orders?project=mine', [preview]);
     for (const value of ['Replace the locomotive', '1:12', 'Approve preview v2', 'Request changes', 'Reuse this brand', 'Look up.', 'Atlas']) expect(html).toContain(value);
+  });
+});
+
+describe('rehearsal camera changes', () => {
+  const board = newBoard('Fictional episode').board;
+  const episode = episodeFromBrief('Moonrise | Private topic\nSunrise | Private detail', 2, 'anthology');
+  episode.parts[0]!.seconds = 33;
+  episode.parts[1]!.seconds = 87;
+  episode.parts[1]!.motion = 'pan';
+  episode.parts[1]!.narration = 'Private script';
+  const order: BillingOrder = {
+    ...preview, targetSeconds: 120, sceneEdits: [],
+    production: { ...building.production!, mode: 'rehearsal', state: 'REVIEW', version: 2 },
+    creative: { ...preview.creative!, board: { ...board, episode } },
+    previewJoins: [{ part: 2, beforeMs: 32500, cutMs: 33000, afterMs: 33500 }],
+  };
+  const props = { order, version: 2, player: { current: null }, submit: () => {}, back: () => {} };
+  const requested = { index: 1, shot: 'detail', motion: 'push' } as const;
+
+  it('previews the proposed framing without sharing the script or applying the revision', () => {
+    const before = JSON.stringify(order);
+    const body = cameraProof(order, requested)!;
+    expect(JSON.parse(body)).toMatchObject({ ...requested, title: 'Sunrise', seconds: [33, 87] });
+    expect(body).not.toMatch(/Moonrise|Private|memberId|requestId|revisionNotes/);
+    expect(cameraProof(order, { ...requested, motion: 'pan' })).not.toBe(body);
+    expect(cameraProof(order, { ...requested, index: 4 })).toBeNull();
+    expect(JSON.stringify(order)).toBe(before);
+  });
+
+  it('requires a current rehearsal episode, a matching timeline and revision allowance', () => {
+    const form = (value: BillingOrder) => renderToStaticMarkup(createElement(SceneChanges, { ...props, order: value }));
+    expect(form(order)).toContain('Change one part');
+    expect(form(order)).toContain('Mark current time');
+    expect(form(order)).not.toContain('Send camera change');
+    const invalid: Partial<BillingOrder>[] = [
+      { kind: 'SAMPLE' }, { production: building.production }, { status: 'DELIVERED' }, { previewUrl: null },
+      { previewVersion: 3 }, { previewJoins: [] }, { previewJoins: [{ ...order.previewJoins![0]!, cutMs: 32500 }] },
+      { targetSeconds: 119 }, { revisionsUsed: 2 },
+      { creative: { ...preview.creative!, board: { ...board, episode: episodeFromBrief('', 2, 'single') } }, previewJoins: [] },
+    ];
+    for (const patch of invalid) {
+      const other = { ...order, ...patch };
+      expect(form(other)).not.toContain('Change one part');
+      expect(cameraFeedback(other, 2, requested)).toBeNull();
+    }
+  });
+
+  it('shows the scoped order terms, time range and a guard against losing unsent notes', () => {
+    const html = renderToStaticMarkup(createElement(CameraChange, { ...props, hasNotes: true, requestId: feedbackIds() }));
+    for (const label of ['Part to revise', 'New framing', 'New movement', 'Jump to part 1 at 0:00', '0:00–0:33',
+      '1 other part stays unchanged.', 'one included revision', 'US$75.00 reservation stays unchanged', 'Discard my unsent notes']) {
+      expect(html).toContain(label);
+    }
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>Send camera change/);
+    expect(html).not.toContain('Private');
+  });
+
+  it('uses the exact cut, omits all creative text and prevents no-op and out-of-range changes', () => {
+    expect(reviewParts(order, 2)[1]).toMatchObject({ start: 33, end: 120 });
+    expect(cameraFeedback(order, 2, requested)).toEqual({
+      version: 2, notes: 'Part 2 only · Close-up · Slow push in', partRevision: requested,
+    });
+    expect(cameraFeedback(order, 2, { index: 2, shot: 'detail', motion: 'pan' })).toBeNull();
+    expect(cameraFeedback(order, 2, { index: 1, shot: 'wide', motion: 'pan' })).toBeNull();
+    expect(cameraFeedback(order, 2, { index: 0, shot: 'wide', motion: 'still' })).not.toBeNull();
+  });
+
+  it('keeps retries stable but changes the key for different settings, notes or scope', () => {
+    const key = feedbackIds();
+    const payload = cameraFeedback(order, 2, requested)!;
+    const first = key(payload);
+    expect(first).toMatch(/^[0-9a-f-]{36}$/);
+    expect(key({ ...payload })).toBe(first);
+    const second = key({ ...payload, partRevision: { ...requested, motion: 'pan' } });
+    const general = key({ version: 2, notes: payload.notes });
+    expect(new Set([first, second, general, key({ version: 2, notes: 'Change pacing.' })]).size).toBe(4);
+  });
+
+  it('offers a targeted jump only on the revised preview, with the retained part count', () => {
+    const latest = (patch: Partial<BillingOrder>) => renderToStaticMarkup(createElement(LatestFeedback, {
+      order: { ...order, partRevision: requested, ...patch }, player: { current: null }, buyer: true,
+    }));
+    const html = latest({});
+    expect(html).toContain('Jump to part 2 in preview v2');
+    expect(html).toContain('Part 2 updated in v2. 1 other part kept.');
+    expect(html).not.toContain('Private');
+    expect(latest({ status: 'REVISION_REQUESTED', previewUrl: null, previewJoins: undefined })).not.toContain('Jump to');
+    expect(latest({ status: 'DELIVERED', approvedVersion: 2, previewUrl: null, previewJoins: undefined })).toContain('Part 2 updated in v2');
+    expect(latest({ previewJoins: undefined })).not.toContain('Jump to');
   });
 });
 

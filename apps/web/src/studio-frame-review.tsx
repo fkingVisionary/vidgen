@@ -40,8 +40,8 @@ export function FrameReview({ draft, save, edit }: {
   </section>;
 }
 
-function Frame({ input, confirmed, accept, reopen }: {
-  input: string; confirmed: boolean; accept: () => void; reopen: () => void;
+export function Frame({ input, confirmed, accept, reopen }: {
+  input: string; confirmed?: boolean; accept?: () => void; reopen?: () => void;
 }) {
   const [image, set] = useState<StudioProof | 'example' | 'error'>();
   const [busy, loading] = useState(false);
@@ -73,8 +73,8 @@ function Frame({ input, confirmed, accept, reopen }: {
       image !== 'example' && <button type="button" className="sd-action" disabled={busy} onClick={() => void load()}>
         {busy ? 'Preparing frame…' : image === 'error' ? 'Retry frame' : 'Preview opening frame'}
       </button>}
-    {confirmed ? <button type="button" className="sd-action" onClick={reopen}>Reopen frame check</button> :
-      image && typeof image === 'object' && <button type="button" className="sd-action" onClick={accept}>Approve this frame</button>}
+    {confirmed && reopen ? <button type="button" className="sd-action" onClick={reopen}>Reopen frame check</button> :
+      accept && image && typeof image === 'object' && <button type="button" className="sd-action" onClick={accept}>Approve this frame</button>}
   </>;
 }
 

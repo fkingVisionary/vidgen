@@ -99,6 +99,11 @@ function ProviderBudget({ production }: { production: OrderProduction }) {
   return (
     <section className="space-y-3 border-t border-stone-200 pt-3" aria-label="Provider budget">
       <h4 className="text-sm font-semibold">Provider costs · studio only</h4>
+      {production.partExpense && <p className="text-sm">
+        Camera revision · {production.partExpense.seconds}s of picture · {production.partExpense.pendingCents
+          ? formatCents(production.partExpense.pendingCents) + ' pending'
+          : formatCents(production.partExpense.spentCents) + ' simulated cost'}. Included in the totals below.
+      </p>}
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Amount label="Spent" cents={production.spentCents} />
         <Amount label="Reserved for providers" cents={production.pendingCents} />

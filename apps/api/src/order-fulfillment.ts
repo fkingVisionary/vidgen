@@ -4,10 +4,12 @@ import { ConflictError } from '@docengine/pipeline';
 import { OrderSpendError } from '@docengine/providers';
 import { attachDelivery, prepareDelivery } from './billing-delivery.ts';
 import type { AppContainer } from './container.ts';
-import { funded, managed, postSpend, productionEnabled, reserveSpend } from './order-budget.ts';
+import { funded, managed, monthSpend, postSpend, productionCap, productionEnabled, reserveSpend, spending } from './order-budget.ts';
 import { inspectOrderMedia } from './order-media-qa.ts';
 import { launchNativeOrder, pollNativeOrder } from './order-native.ts';
 import { checkReadiness, ProductionInterrupted, recordFailure, unresolvedSpend } from './order-recovery.ts';
+import { planRehearsal } from './order-part-revision.ts';
+import { isBoardSandbox } from './order-create.ts';
 import { renderRehearsal } from './order-rehearsal.ts';
 import { renderOrderSample } from './order-sample.ts';
 import { nextProduction } from './order-schedule.ts';
@@ -90,15 +92,35 @@ async function work(c: AppContainer, initial: Claim, signal: AbortSignal) {
   if (run.mode === 'rehearsal') {
     // A deterministic, local-only operation. This line is simulated exposure,
     // never a second customer debit. Recovery reuses its original receipt.
+    const plan = await planRehearsal(db, order, run.version);
+    if (plan.reuse && !isBoardSandbox(env)) throw new OrderSpendError('Camera revisions require the rehearsal sandbox.');
+    const seconds = plan.reuse?.seconds ?? order.targetSeconds;
+    const maximum = Math.ceil(seconds * env.STUDIO_REHEARSAL_CENTS_PER_MINUTE / 60) * 10000;
+    const model = plan.reuse ? 'test-part-' + plan.reuse.index + '-' + seconds : 'test';
     const key = 'rehearsal';
     const prior = await db.orderSpend.findUnique({ where: { productionId_operationKey: { productionId: run.id, operationKey: key } } });
+    if (prior) {
+      // A retry cannot create new headroom or switch an existing receipt
+      // between one part and a whole episode, even if the rates happen to match.
+      const totals = await spending(db, order.id);
+      if (prior.model !== model || prior.maximumMicros !== BigInt(maximum) ||
+        prior.service !== 'local' || prior.operation !== key ||
+        (prior.spentMicros !== null && (prior.spentMicros !== prior.maximumMicros || prior.basis !== 'SIMULATED')) ||
+        maximum > env.STUDIO_CALL_CAP_CENTS * 10000 ||
+        totals.spent + totals.pending > BigInt(Math.min(run.capCents, productionCap(env, order))) * 10000n ||
+        await monthSpend(db) > BigInt(env.STUDIO_MONTHLY_CAP_CENTS) * 10000n) {
+        throw new OrderSpendError('The rehearsal scope, rate or limit changed. Check its existing receipt.');
+      }
+    }
     const receipt = prior ?? await reserveSpend(c, run, { lease: run.lease }, key, {
-      service: 'local', model: 'test', operation: 'rehearsal',
-      maxCostMicros: Math.ceil(order.targetSeconds * env.STUDIO_REHEARSAL_CENTS_PER_MINUTE / 60) * 10000,
+      service: 'local', model, operation: 'rehearsal', maxCostMicros: maximum,
     });
-    if (receipt.spentMicros === null) await postSpend(db, receipt.id, Number(receipt.maximumMicros), 'SIMULATED');
+    if (!plan.reuse && receipt.spentMicros === null) await postSpend(db, receipt.id, maximum, 'SIMULATED');
     signal.throwIfAborted();
-    const file = await renderRehearsal(c, order, run.version, run.id, signal);
+    const file = await renderRehearsal(c, order, run.version, run.id, signal, plan);
+    // A damaged source must not report an unmade camera change as spent.
+    // Its pending maximum remains counted until the same revision succeeds.
+    if (plan.reuse && receipt.spentMicros === null) await postSpend(db, receipt.id, maximum, 'SIMULATED');
     selection = { id: run.id, kind: 'rehearsal', assetId: file.assetId, sizeBytes: file.sizeBytes, checksum: file.checksum };
   } else if (order.kind === 'SAMPLE') {
     if (run.assetId) {

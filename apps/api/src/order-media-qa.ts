@@ -31,7 +31,7 @@ const Probe = z.object({
   format: z.object({ duration: z.string(), start_time: z.string(), format_name: z.string() }),
 });
 
-async function saveMaster(storage: StorageProvider, file: File, path: string, signal: AbortSignal) {
+export async function saveMaster(storage: StorageProvider, file: File, path: string, signal: AbortSignal) {
   const range = await storage.getRange(file.key, 0, file.size - 1, { signal });
   if (range.start !== 0 || range.end !== file.size - 1 || range.size !== file.size) {
     range.body.destroy();

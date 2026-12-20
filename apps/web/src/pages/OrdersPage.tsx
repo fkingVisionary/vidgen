@@ -366,7 +366,8 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
       {write.isPending && <p role="status" className={hint}>Saving…</p>}
       {write.isSuccess && write.variables.path.endsWith('/support') && <p role="status" className="text-sm text-emerald-800">Internal totals saved.</p>}
       {write.error instanceof TypeError && write.variables?.path.endsWith('/revise')
-        ? <p role="alert" className={hint}>Couldn’t confirm feedback. Check your connection and retry the same notes with Send feedback. A retry won’t use another revision.</p>
+        ? <p role="alert" className={hint}>Couldn’t confirm feedback. Check your connection. {'partRevision' in write.variables.data
+          ? 'Choose Send camera change again with the same settings.' : 'Choose Send feedback again with the same notes.'} A retry won’t use another revision.</p>
         : <Message error={write.error} />}
       </section>
       {!owner && <aside className="min-w-0 space-y-4">
@@ -379,13 +380,13 @@ export function OrderDetail({ order, owner, newEpisode, paused = false, intakeCl
   );
 }
 
-// Only the active project needs its long-form text. Cache the immutable board
-// separately so an older detail response can never replace a new price or status.
+// The script can span several cuts, but the camera can change between them.
+// Keep each full board with its own revision and never replace price or status.
 function useFullStoryboard(order?: BillingOrder) {
   const { user, workspace } = useStudioSession();
   const deferred = order?.episodeScriptOmitted;
   const detail = useQuery({
-    queryKey: ['episode-storyboard', workspace.id, user?.id, user?.role, order?.memberId, order?.id],
+    queryKey: ['episode-storyboard', workspace.id, user?.id, user?.role, order?.memberId, order?.id, order?.revisionsUsed, order?.previewVersion],
     enabled: !!user && !!deferred,
     retry: false, staleTime: Infinity, gcTime: 0,
     queryFn: async () => {
@@ -393,6 +394,7 @@ function useFullStoryboard(order?: BillingOrder) {
       const full = await request<BillingOrder>('GET', orderPath(order.id));
       const board = full.creative?.board;
       if (full.id !== order.id || full.memberId !== order.memberId || full.episodeScriptOmitted ||
+        full.revisionsUsed !== order.revisionsUsed || full.previewVersion !== order.previewVersion ||
         !board?.episode?.parts.some(p => p.narration !== undefined)) throw new Error('Incomplete script.');
       return board;
     },

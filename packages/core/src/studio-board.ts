@@ -23,6 +23,13 @@ export const boardIdentitySchema = z.strictObject({
   score: z.enum(['auto','quiet','piano','strings','pulse','ambient']), mix: z.int().min(0).max(100),
   sfx: z.enum(['off','chime','tap','sweep']),
 });
+// A camera revision is deliberately narrower than an episode edit. The
+// server owns all timings, story text, delivery options and version history.
+export const partRevisionSchema = z.strictObject({
+  index: z.int().min(0).max(9), shot: framing.exclude(['auto']), motion: camera.exclude(['auto']),
+});
+export type PartRevision = z.infer<typeof partRevisionSchema>;
+
 export const episodeStructures = {
   single: 'One story', anthology: 'Anthology', chapters: 'Chapters', countdown: 'Countdown',
 } as const;

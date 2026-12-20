@@ -291,10 +291,59 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
         }""", arg=moment)
     assert get(buyer, PLANS)["reservedCents"] == 3200
     fits(buyer)
-    button(buyer, "Approve preview v1").click()
+    button(buyer, "Request changes").click()
+    notes = buyer.locator("textarea[name=notes]")
+    notes.fill("Keep the opening unchanged.")
+    button(buyer, "Change one part").click()
+    buyer.get_by_label("Part to revise", exact=True).select_option("1")
+    buyer.get_by_label("New framing", exact=True).select_option("detail")
+    buyer.get_by_label("New movement", exact=True).select_option("push")
+    button(buyer, "Jump to part 2 at 0:33").click()
+    assert buyer.locator("video").evaluate("v => v.currentTime") == 33
+    assert button(buyer, "Send camera change").is_disabled()
+    still = buyer.get_by_role("region", name="Camera framing preview")
+    with buyer.expect_response(lambda r: r.url == origin + ORDERS + "/proof") as frame:
+        button(still, "^Preview opening frame$").click()
+    assert frame.value.ok and "no-store" in frame.value.headers["cache-control"]
+    spec = frame.value.request.post_data_json
+    assert spec["index"] == 1 and spec["shot"] == "detail" and spec["motion"] == "push"
+    assert "narration" not in spec and "Night train" not in frame.value.request.post_data
+    still.get_by_role("img").wait_for()
+    buyer.get_by_label("New movement", exact=True).select_option("pan")
+    assert not still.get_by_role("img").count()
+    buyer.get_by_label("New movement", exact=True).select_option("push")
+    assert get(buyer, ORDERS + "/" + short["id"])["revisionsUsed"] == 0
+    fits(buyer)
+    buyer.get_by_label("Discard my unsent notes", exact=False).check()
+    order_path = ORDERS + "/" + short["id"]
+    with buyer.expect_response(lambda r: r.url == origin + order_path + "/revise") as revised:
+        button(buyer, "Send camera change").click()
+    assert revised.value.ok
+    revision = revised.value.request.post_data_json
+    assert revision["partRevision"] == {"index": 1, "shot": "detail", "motion": "push"}
+    assert revision["requestId"] and "Keep the opening" not in revision["notes"]
+    jump = button(buyer, "Jump to part 2 in preview v2")
+    jump.wait_for(timeout=120000)
+    buyer.wait_for_function('document.querySelector("video")?.readyState >= 1')
+    jump.click()
+    assert buyer.locator("video").evaluate("v => v.currentTime") == 33
+    assert get(buyer, PLANS)["reservedCents"] == 3200
+    assert not button(buyer, "Request changes").count()
+    assert buyer.request.get(origin + order_path + "/preview/1/master").status == 404
+    assert buyer.request.get(origin + order_path + "/delivery/2/master").status == 404
+    updated = get(buyer, order_path)
+    assert updated["partRevision"] == revision["partRevision"] and "partExpense" not in updated["production"]
+    part_seconds = parts[1]["seconds"]
+    cost = (part_seconds * 80 + 59) // 60
+    expense = get(owner, order_path)["production"]["partExpense"]
+    assert expense == {"seconds": part_seconds, "pendingCents": 0, "spentCents": cost}
+    inputs = get(buyer, order_path + "/production-check")["openings"]
+    assert inputs[0]["motion"] == "PAN" and inputs[1]["motion"] == "PUSH_IN"
+    fits(buyer)
+    button(buyer, "Approve preview v2").click()
     button(buyer, "Approve and pay").click()
-    buyer.locator('a[download][href$="/delivery/1/master"]').wait_for()
-    path = ORDERS + "/" + short["id"] + "/delivery/1/master"
+    buyer.locator('a[download][href$="/delivery/2/master"]').wait_for()
+    path = order_path + "/delivery/2/master"
     media = buyer.request.get(origin + path, max_redirects=0)
     assert media.ok and media.body()[4:8] == b"ftyp" and "no-store" in media.headers["cache-control"]
     extra = origin + path[:-len("master")]
@@ -310,7 +359,7 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal):
     wallet = get(buyer, PLANS)
     assert wallet["reservedCents"] == wallet["availableCents"] == 0
     report = get(owner, "/api/billing/growth")
-    assert report["funnel"]["revenueCents"] == 3200 and report["capacity"]["budget"]["usedCents"] == 160
+    assert report["funnel"]["revenueCents"] == 3200 and report["capacity"]["budget"]["usedCents"] == 160 + cost
     assert get(owner, ORDERS + "/health")["audit"]["issueCount"] == 0
     buyer.get_by_label("Account menu").click()
     button(buyer, "^Sign out$").click()

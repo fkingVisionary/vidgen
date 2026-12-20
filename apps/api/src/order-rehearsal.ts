@@ -9,6 +9,8 @@ import type { BillingOrder, MediaAsset } from '@docengine/database';
 import { buildAssetKey, fileStorage } from '@docengine/providers';
 import sharp from 'sharp';
 import type { AppContainer } from './container.ts';
+import { saveMaster } from './order-media-qa.ts';
+import type { PartSource, planRehearsal } from './order-part-revision.ts';
 import { boardPicture } from './order-board-rehearsal.ts';
 import { Creative, Edits } from './order-creative.ts';
 import { episodePicture, episodePictureInput } from './order-episode-rehearsal.ts';
@@ -82,7 +84,7 @@ async function panels(dir: string, order: BillingOrder, version: number, signal:
 
 /** Board samples play once. Legacy pictures and test audio loop independently
  * during muxing so AAC priming can never shift a later picture interval. */
-async function encode(dir: string, seconds: number, signal: AbortSignal, board?: Parameters<typeof boardPicture>[1]) {
+async function encode(dir: string, seconds: number, signal: AbortSignal, board?: Parameters<typeof boardPicture>[1], reuse?: PartSource) {
   const ffmpeg = async (...args: string[]) => {
     signal.throwIfAborted();
     await run(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-filter_complex_threads', '1', '-filter_threads', '1', ...args],
@@ -91,7 +93,7 @@ async function encode(dir: string, seconds: number, signal: AbortSignal, board?:
   let videoInput: string[];
   if (board?.board.episode) {
     const input = episodePictureInput(board.board, board.kit.color, board.version);
-    videoInput = await episodePicture(dir, input, signal, ffmpeg);
+    videoInput = await episodePicture(dir, input, signal, ffmpeg, reuse);
   } else {
     const picture = board ? await boardPicture(dir, board, signal) : [
       '-threads', '1', '-framerate', '1/4', '-i', 'panel-%d.png', '-threads', '1', '-i', 'marker.png',
@@ -130,13 +132,19 @@ function result(asset: MediaAsset) {
 }
 
 /** No pipeline jobs, render approvals or external generation calls. */
-export async function renderRehearsal(c: AppContainer, order: BillingOrder, version: number, runId: string, signal: AbortSignal) {
+export async function renderRehearsal(c: AppContainer, order: BillingOrder, version: number, runId: string, signal: AbortSignal,
+  plan: Awaited<ReturnType<typeof planRehearsal>> = {}) {
   signal.throwIfAborted();
   const seconds = order.targetSeconds;
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 7200 || !Number.isSafeInteger(version) || version < 1 ||
       !(order.kind === 'EPISODE' || (order.kind === 'SAMPLE' && seconds === 30)) || !runId) throw new Error('Invalid rehearsal request.');
   const creative = order.creative ? Creative.parse(order.creative) : undefined;
+  const { reuse } = plan;
+  if (creative && plan.board) creative.board = plan.board;
   const episode = creative?.board?.episode;
+  if (reuse && (!episode || episode.parts[reuse.index]?.seconds !== reuse.seconds || version < 2)) {
+    throw new Error('Invalid rehearsal revision.');
+  }
   if (creative?.board && (episode ? order.kind !== 'EPISODE' || seconds !== episode.minutes * 60 : order.kind !== 'SAMPLE')) {
     throw new Error('Invalid rehearsal request.');
   }
@@ -144,7 +152,8 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
   const dimensions = portrait ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
   const storage = fileStorage(c.providers.storage);
   const fingerprint = sha256(JSON.stringify([order.id, order.kind, order.brief, order.style, order.revisionNotes, seconds, version, runId,
-    ...(order.creative || order.sceneEdits ? [order.creative, order.sceneEdits] : [])]));
+    ...(order.creative || order.sceneEdits ? [order.creative, order.sceneEdits] : []),
+    ...(plan.board ? [plan.board, reuse?.index, reuse?.master.checksum] : [])]));
   const slug = 'test-video-' + fingerprint.slice(0, 40);
   const prior = await c.db.project.findUnique({ where: { slug }, select: { id: true, archivedAt: true, metadata: true } });
   if (prior && (!prior.archivedAt || (prior.metadata as { fingerprint?: string } | null)?.fingerprint !== fingerprint)) throw new Error('Rehearsal project mismatch.');
@@ -158,7 +167,8 @@ export async function renderRehearsal(c: AppContainer, order: BillingOrder, vers
       edits: order.sceneEdits ? Edits.parse(order.sceneEdits) : [],
     } : undefined;
     if (!board) await panels(dir, order, version, bounded);
-    const file = await encode(dir, seconds, bounded, board);
+    if (reuse) await saveMaster(storage, reuse.master, join(dir, 'previous.mp4'), bounded);
+    const file = await encode(dir, seconds, bounded, board, reuse);
     const { size } = await stat(file);
     if (size <= 0 || size >= MAX_BYTES) throw new Error('Rehearsal exceeds the 256 MiB storage limit.');
     const hash = createHash('sha256');

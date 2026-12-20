@@ -93,6 +93,20 @@ After building, run the episode browser check below. For a quicker offline regre
 pnpm test apps/web/src/studio-preflight.test.ts apps/api/src/studio-opening.test.ts apps/api/src/order-studio-proof.test.ts
 ~~~
 
+### Revise one part of a checked episode
+
+Use a multi-part episode in the connected rehearsal sandbox with at least one included revision. In the first preview choose **Request changes → Change one part**. Select the part, jump to its opening and choose a different framing or movement. **Preview opening frame** shows the proposed framing without consuming a revision. A different selection clears that still. **Send camera change** uses one included revision. If you have unsent general feedback, switch back to keep editing or explicitly discard it. A retry with the same settings and request ID returns the current order.
+
+The worker derives each cut from the quoted timeline and applies camera changes from the buyer’s revision history. It checks the previous private master against the order, version, run, asset, size and checksum. It copies the original picture loops for untouched parts and encodes only the selected part. Each card shows the version that produced it. The assembled episode still passes through full media QA and a new buyer approval. The old preview is no longer available. The original credit reservation stays in place until approval or cancellation.
+
+The owner’s provider budget shows the part duration and simulated cost. Cost is the changed duration times the rehearsal rate, rounded up once to a whole cent. In the 60-second test at US$0.80 per minute, editing 22 seconds costs US$0.30. The two versions together fit a US$1.10 production cap. A missing or corrupted source stops the revision. Any pending reservation continues to count against the cap. These figures are for simulated processing only.
+
+With a disposable loopback TEST_DATABASE_URL and the mock providers, run the targeted integration test.
+
+~~~sh
+pnpm test:int apps/api/src/order-part-revision.int.test.ts
+~~~
+
 ## Run the hands-off check
 
 ```sh
@@ -148,7 +162,7 @@ Run the Director variant to test portrait framing, saved identity reuse, compari
 STUDIO_REHEARSAL_BOARD=1 pnpm studio:rehearsal --check --beta --browser
 ```
 
-Run the episode variant separately to verify a five-story, 30-minute proposal on mobile. It checks the first story boundary at six minutes and confirms that an over-budget owner quote fails with no hold or capacity change. It tests private script recovery, downloads the engine plan and remixes the order into a two-minute rehearsal. A 60-word relaxed read moves the first cut from 24 to 33 seconds. Check **Before cut**, **At cut** and **After cut** on the actual player at 32.5, 33 and 33.5 seconds. The server uses the renderer’s frame sampling positions. These are human review aids. They do not certify continuity. After approval the check verifies the matching chapter, both caption files and denial on sign-out. It also pitches the original synthetic running order through the native episode service in a separate disposable cluster.
+Run the episode variant separately to verify a five-story, 30-minute proposal on mobile. It checks the first story boundary at six minutes and confirms that an over-budget owner quote fails with no hold or capacity change. It tests private script recovery, downloads the engine plan and remixes the order into a two-minute rehearsal. A 60-word relaxed read moves the first cut from 24 to 33 seconds. Check **Before cut**, **At cut** and **After cut** on the actual player at 32.5, 33 and 33.5 seconds. The server uses the renderer’s frame sampling positions. These are human review aids. They do not certify continuity. Request a camera change on part two and check the jump to 0:33 in preview v2. The check verifies that the other four parts remain in the timeline, the buyer still has a single US$32 test hold, and the owner sees the cost of the changed part. After approval it checks the matching chapter, both caption files and denial on sign-out. It also pitches the original synthetic running order through the native episode service in a separate disposable cluster.
 
 ```sh
 STUDIO_REHEARSAL_EPISODE=1 pnpm studio:rehearsal --check --beta --browser

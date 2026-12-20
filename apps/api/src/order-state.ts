@@ -63,7 +63,7 @@ async function progress(db: Tx, run: OrderProduction, order: BillingOrder) {
   return { label, etaAt: eta > Date.now() ? new Date(eta).toISOString() : undefined };
 }
 
-export async function showProduction(db: Tx, env: Env, order: BillingOrder, staff: boolean, monthly?: bigint): Promise<OrderProductionView | undefined> {
+export async function showProduction(db: Tx, env: Env, order: BillingOrder, staff: boolean, monthly?: bigint, partSeconds?: number): Promise<OrderProductionView | undefined> {
   if (!order.fulfillmentMode || !order.acceptedAt) return undefined;
   const run = await db.orderProduction.findUnique({ where: { orderId_version: { orderId: order.id, version: order.revisionsUsed + 1 } } });
   if (!run) return undefined;
@@ -76,7 +76,15 @@ export async function showProduction(db: Tx, env: Env, order: BillingOrder, staf
     where: { productionId: run.id, spentMicros: null }, orderBy: { createdAt: 'asc' }, take: 20,
     select: { id: true, service: true, operation: true, maximumMicros: true, createdAt: true },
   })).map(r => ({ ...r, maximumMicros: String(r.maximumMicros), createdAt: r.createdAt.toISOString() })) : undefined;
+  const cost = staff && partSeconds && run.mode === 'rehearsal' ? await db.orderSpend.findUnique({
+    where: { productionId_operationKey: { productionId: run.id, operationKey: 'rehearsal' } },
+    select: { maximumMicros: true, spentMicros: true },
+  }) : null;
   return {
+    ...(cost && partSeconds && { partExpense: {
+      seconds: partSeconds, pendingCents: cost.spentMicros === null ? cents(cost.maximumMicros) : 0,
+      spentCents: cents(cost.spentMicros ?? 0n),
+    } }),
     state, version: run.version, mode: run.mode as OrderProductionView['mode'], pendingRequests,
     stage: scheduled ? scheduledReason : status?.label || stage[state],
     recoveryCount: run.recoveryCount || undefined, retryAt: scheduled ? run.nextRunAt.toISOString() : undefined,

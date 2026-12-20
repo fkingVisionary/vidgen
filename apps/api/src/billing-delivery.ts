@@ -190,6 +190,21 @@ async function opened(db: Tx, row: BillingDelivery, pendingKind?: string) {
   return { master, ...rest };
 }
 
+// The worker needs the prior checked version while the buyer has no preview
+// access. Keep this separate from HTTP resolution and bind both records to
+// this order, version and rehearsal production before returning a file key.
+export async function previousRehearsal(db: Tx, orderId: string, version: number, seconds: number) {
+  const where = { orderId_version: { orderId, version } };
+  const row = await db.billingDelivery.findUnique({ where });
+  const run = await db.orderProduction.findUnique({ where });
+  if (!row || !run || row.kind !== 'rehearsal' || run.state !== 'REVIEW' || run.mode !== 'rehearsal' ||
+    run.id !== row.sourceId || run.assetId !== row.assetId || !run.quality ||
+    row.sizeBytes <= 0n || row.sizeBytes >= 256n * 1024n * 1024n) throw unavailable();
+  const bundle = await opened(db, row, 'EPISODE');
+  if (!bundle.mock || bundle.durationMs !== seconds * 1000) throw unavailable();
+  return bundle.master;
+}
+
 async function resolve(db: Tx, id: string, version: number, preview: boolean, memberId?: string) {
   const order = await orderFor(db, id, preview ? ['IN_REVIEW', 'DELIVERED'] : ['DELIVERED'], memberId);
   const pending = order.status === 'IN_REVIEW';

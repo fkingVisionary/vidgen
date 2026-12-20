@@ -2,6 +2,7 @@ import { stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { episodeCamera, episodeStructures, studioBoardSchema, type BoardEpisode, type BoardHost, type StudioBoard } from '@docengine/core';
 import sharp from 'sharp';
+import type { PartSource } from './order-part-revision.ts';
 import { prepareOpenings } from './studio-opening.ts';
 import { episodeTimeline } from './order-episode-engine.ts';
 import { palettes, presenter, rehearsalArtwork } from './order-board-rehearsal.ts';
@@ -134,7 +135,7 @@ async function panel(film: Episode, index: number, shot: Awaited<ReturnType<type
 /** Encode four seconds once per part, even for a two-hour episode. Reuse
  * the compressed frames in a private file-only playlist. No B-frames means
  * each whole-second outpoint ends on exactly the intended display frame. */
-export async function episodePicture(dir: string, film: Episode, signal: AbortSignal, ffmpeg: (...args: string[]) => Promise<void>) {
+export async function episodePicture(dir: string, film: Episode, signal: AbortSignal, ffmpeg: (...args: string[]) => Promise<void>, reuse?: PartSource) {
   const { x, y } = geometry(film);
   const list = ['ffconcat version 1.0'];
   let remainingBytes = 2 * 1024 * 1024;
@@ -142,19 +143,30 @@ export async function episodePicture(dir: string, film: Episode, signal: AbortSi
     .png().toFile(join(dir, 'marker.png'));
   for (const [index, part] of film.parts.entries()) {
     signal.throwIfAborted();
-    const shot = await sampleShot(film, index);
-    await writeFile(join(dir, 'chapter.png'), await panel(film, index, shot));
-    if (shot) await writeFile(join(dir, 'shot.png'), shot.source);
     const file = `part-${index}.mp4`;
-    await ffmpeg('-threads', '1', '-framerate', '1/4', '-i', 'chapter.png', '-threads', '1', '-i', 'marker.png',
-      ...(shot ? ['-threads', '1', '-i', 'shot.png'] : []),
-      '-filter_complex', '[0:v]fps=24,format=yuv420p[base];' + (shot?.filter ??
-        `[base][1:v]overlay=x=${x - 32}+202*cos(PI*t/2):y=${y - 32}+202*sin(PI*t/2)`),
-      '-t', '4', '-an', '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-crf', '24', '-g', '96', '-bf', '0',
-      // A dense skyline can cost more than the whole storage allowance
-      // after 1,800 repeats. Leave room for AAC and the container.
-      ...(shot ? ['-maxrate', '160k', '-bufsize', '170k'] : []),
-      '-pix_fmt', 'yuv420p', '-fs', String(remainingBytes), file);
+    if (reuse && reuse.index !== index) {
+      // Rehearsal parts are loops of 96 frames. Each starts with a keyframe
+      // and has at least 10 seconds. Copy one intact loop without decoding
+      // or re-encoding it, then use the same whole-second playlist as v1.
+      const start = film.parts.slice(0, index).reduce((t, p) => t + p.seconds, 0);
+      await ffmpeg('-ss', String(start), '-f', 'mov', '-protocol_whitelist', 'file',
+        '-enable_drefs', '0', '-use_absolute_path', '0', '-i', 'previous.mp4',
+        '-map', '0:v:0', '-c:v', 'copy', '-an', '-map_metadata', '-1', '-map_chapters', '-1',
+        '-frames:v', '96', '-fs', String(remainingBytes), file);
+    } else {
+      const shot = await sampleShot(film, index);
+      await writeFile(join(dir, 'chapter.png'), await panel(film, index, shot));
+      if (shot) await writeFile(join(dir, 'shot.png'), shot.source);
+      await ffmpeg('-threads', '1', '-framerate', '1/4', '-i', 'chapter.png', '-threads', '1', '-i', 'marker.png',
+        ...(shot ? ['-threads', '1', '-i', 'shot.png'] : []),
+        '-filter_complex', '[0:v]fps=24,format=yuv420p[base];' + (shot?.filter ??
+          `[base][1:v]overlay=x=${x - 32}+202*cos(PI*t/2):y=${y - 32}+202*sin(PI*t/2)`),
+        '-t', '4', '-an', '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-crf', '24', '-g', '96', '-bf', '0',
+        // A dense skyline can cost more than the whole storage allowance
+        // after 1,800 repeats. Leave room for AAC and the container.
+        ...(shot ? ['-maxrate', '160k', '-bufsize', '170k'] : []),
+        '-pix_fmt', 'yuv420p', '-fs', String(remainingBytes), file);
+    }
     remainingBytes -= (await stat(join(dir, file))).size;
     if (remainingBytes <= 0) throw new Error('Rehearsal picture limit reached.');
     for (let at = 0; at < part.seconds; at += 4) {

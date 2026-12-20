@@ -1,4 +1,4 @@
-import type { StudioBoard } from './studio-board.ts';
+import type { PartRevision, StudioBoard } from './studio-board.ts';
 import type { StudioDirection } from './studio-memory.ts';
 
 /** The quoted and collected amounts are integer USD cents. */
@@ -34,6 +34,8 @@ export type OrderEconomics = {
   simulated: boolean;
 };
 export interface OrderProductionView {
+  /** Owner only. Derived from the current production receipt, never the retail price. */
+  partExpense?: { seconds: number; pendingCents: number; spentCents: number };
   recoveryCount?: number;
   retryAt?: string;
   etaAt?: string;
@@ -58,6 +60,7 @@ export interface BillingOrder {
   /** Compact list only. Fetch the private order before displaying or reusing this script. */
   episodeScriptOmitted?: true;
   sceneEdits?: SceneEdit[];
+  partRevision?: PartRevision;
   ownerEconomics?: OrderEconomics;
   production?: OrderProductionView;
   id: string;
