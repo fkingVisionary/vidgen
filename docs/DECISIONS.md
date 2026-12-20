@@ -5560,7 +5560,8 @@ code.
 
 ## SW-135: Staging is checked twice before the video, and a re-staging never leaves a shot worse
 
-Date: 2026-12-20. Status: in code, not yet deployed (KI-882). Reversible: the code.
+Date: 2026-12-20. Status: in code, not yet deployed (KI-882); LIVE at `a7c0b32` (deployed 20:43 UTC while nothing
+rendered; logs clean). Reversible: the code.
 
 -  **What happened.** Story 1's seventh render sent 23 shots back to the choreographer once before anything was drawn,
   for the channel's staging rules, and the checks after the render still failed people and captions. A shot is staged
