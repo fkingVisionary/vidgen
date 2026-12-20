@@ -3,17 +3,17 @@ import type { StudioKit } from '@docengine/core';
 export const segments = {
   creators: {
     label: 'New creators', line: 'Your story,', ending: 'illustrated.',
-    intro: 'Start a YouTube channel without going on camera. Plan a narrated film, choose its look and try a 30-second cut of your own idea.',
+    intro: 'Plan your first YouTube documentary, choose its look and try the review process with a 30-second test clip.',
     example: 'Ocean mysteries',
   },
   channels: {
     label: 'Channels', line: 'Your series,', ending: 'on schedule.',
-    intro: 'Set a rhythm for your next four weeks. Try a narrated scene in your channel’s style before you plan a full episode.',
+    intro: 'Map out four weeks of stories. Choose a visual style, audition a voice and estimate the cost of your next series.',
     example: 'Science for curious adults',
   },
   agencies: {
     label: 'Agencies', line: 'Many brands,', ending: 'distinct voices.',
-    intro: 'Start with one client brief. Review an illustrated sample together, then keep each brand’s direction, budget and series calendar separate.',
+    intro: 'Start with one client brief. Explore illustration and voice options, then review a four-week calendar and budget.',
     example: 'Design and architecture',
   },
 } as const;
@@ -82,4 +82,34 @@ export function calendar(input: ChannelPlan) {
 
 export function dollars(cents: number) {
   return (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: cents % 100 ? 2 : 0 });
+}
+
+export function marketAccess(show: Pick<Showcase, 'mode' | 'open'>) {
+  if (show.mode === 'beta') return 'Invite-only beta';
+  return show.mode === 'open' && show.open ? 'Open beta' : 'Waitlist only';
+}
+
+export type OfferChange = { label: string; before: string; now: string };
+
+/** Compare the visible decision, not every fluctuation in the studio queue.
+ * Keep this projection separate from both the visit token and signup fields. */
+export function offerChanges(before: Showcase, now: Showcase, episodes: ChannelPlan['episodes']): OfferChange[] {
+  function terms(show: Showcase) {
+    const { offer } = show;
+    return {
+      'Access': marketAccess(show),
+      'Sample (USD)': dollars(offer.sampleCents),
+      'Episode (USD)': dollars(offer.episodeCents),
+      'Episode length': offer.episodeMinutes + ' min',
+      'Style': offer.style,
+      'First preview': offer.deliveryDays + (offer.deliveryDays === 1 ? ' day' : ' days'),
+      'Revisions': String(offer.revisionLimit),
+      ...(episodes > 1 && { 'Monthly plan': show.remaining >= episodes ? 'Open' : 'On hold' }),
+    };
+  }
+  const previous = terms(before);
+  return Object.entries(terms(now)).flatMap(([label, value]) => {
+    const old = previous[label as keyof typeof previous];
+    return old === value || old === undefined ? [] : [{ label, before: old, now: value }];
+  });
 }

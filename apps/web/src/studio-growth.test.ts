@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { useStudioSession, type StudioRole } from './studio-account.tsx';
 import { AccessPanel, CampaignBuilder, campaignLink, type Prospects } from './studio-growth-access.tsx';
+import { clientLimit, RegistrationControls } from './studio-registration.tsx';
 import { membershipValue, StudioGrowth } from './studio-growth.tsx';
 
 vi.mock('./studio-account.tsx', () => ({ useStudioSession: vi.fn() }));
@@ -33,6 +34,10 @@ function render(role: StudioRole, storefront?: 'beta' | 'open', billing: 'sandbo
   client.clear();
   return result;
 }
+
+const registration: Prospects['registration'] = {
+  clients: 2, invited: 1, remaining: 2, limit: 5, paused: false, hold: null, version: 1, checkedAt: '2026-03-22T13:00:00Z',
+};
 
 describe('owner growth dashboard', () => {
   it('keeps owner reports out of disabled, processor-backed and non-owner workspaces', () => {
@@ -83,6 +88,7 @@ describe('owner growth dashboard', () => {
 
   it('shows consent, invitation state and total spend without rendering unsolicited messages or secrets', () => {
     const prospects: Prospects = {
+      registration,
       leads: [{ id: 'id1', displayName: 'Applicant', email: 'beta@example.test', status: 'waitlisted', inviteId: null, expiresAt: null,
         appliedAt: '2026-03-22T13:00:00Z', source: 'organic', campaign: 'alpha', segment: 'creators',
         niche: 'Ocean life', referral: '', contact: false }],
@@ -107,5 +113,22 @@ describe('owner growth dashboard', () => {
     const page = renderToStaticMarkup(createElement(CampaignBuilder, { campaigns: prospects.campaigns, refresh }));
     expect(page).toContain('US$72.99');
     expect(page).not.toContain('example.test');
+  });
+
+  it('shows why signup is unavailable and distinguishes an invite from an instant account', () => {
+    const status = (mode: Prospects['mode'], hold: Prospects['registration']['hold']) =>
+      renderToStaticMarkup(createElement(RegistrationControls, {
+        mode, value: { ...registration, hold, paused: hold === 'paused' }, refresh: async () => {},
+      }));
+    expect(status('beta', null)).toContain('Invitation only');
+    expect(status('open', null)).toContain('Instant signup');
+    expect(status('open', 'full')).toContain('Waitlist only');
+    expect(status('open', 'paused')).toContain('Resume registration');
+    expect(status('open', 'workers')).toContain('worker and scheduler');
+    expect(status('open', 'storage')).toContain('S3 storage');
+    expect(status('beta', 'pricing')).toContain('Offer unavailable');
+    for (const raw of ['0', '-1', '11.5', '1e2', '100001', ' ', '001']) expect(clientLimit(raw)).toBeUndefined();
+    expect(clientLimit('')).toBeNull();
+    expect(clientLimit('100000')).toBe(100000);
   });
 });

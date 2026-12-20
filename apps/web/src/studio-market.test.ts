@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { attribution, calendar, cleanPlan, dollars, estimate, segmentOf, type ChannelPlan } from './studio-market-model.ts';
-import { MonthPlan } from './studio-market.tsx';
+import { attribution, calendar, cleanPlan, dollars, estimate, marketAccess, offerChanges, segmentOf, type ChannelPlan, type Showcase } from './studio-market-model.ts';
+import { ChangedOffer, MonthPlan } from './studio-market.tsx';
 
 const plan: ChannelPlan = {
   name: 'West coast', niche: 'Maritime history', topic: 'The last lighthouse',
@@ -54,5 +54,42 @@ describe('public channel planning', () => {
     expect(html).toContain('your approval');
     expect(html).toContain('&lt;script&gt;test&lt;/script&gt;');
     expect(html).not.toContain('<script>');
+  });
+});
+
+const initial: Showcase = { name: 'Studio', mode: 'open', open: true, remaining: 8, offer };
+
+describe('reviewing public access and terms', () => {
+  it('distinguishes direct signup, invite-only applications and a temporary waitlist', () => {
+    expect(marketAccess(initial)).toBe('Open beta');
+    expect(marketAccess({ mode: 'open', open: false })).toBe('Waitlist only');
+    expect(marketAccess({ mode: 'beta', open: true })).toBe('Invite-only beta');
+    expect(marketAccess({ mode: 'beta', open: false })).toBe('Invite-only beta');
+    expect(offerChanges(initial, { ...initial, open: false, remaining: 0 }, 1))
+      .toEqual([{ label: 'Access', before: 'Open beta', now: 'Waitlist only' }]);
+  });
+
+  it('flags the selected recurring plan becoming unavailable without exposing inventory churn', () => {
+    expect(offerChanges(initial, { ...initial, remaining: 4 }, 4)).toEqual([]);
+    expect(offerChanges(initial, { ...initial, remaining: 1 }, 1)).toEqual([]);
+    expect(offerChanges(initial, { ...initial, remaining: 3 }, 4))
+      .toEqual([{ label: 'Monthly plan', before: 'Open', now: 'On hold' }]);
+  });
+
+  it('reviews new prices and terms even if the estimated total stays the same', () => {
+    const repriced = { ...initial, offer: { ...offer, sampleCents: 2000 } };
+    expect(estimate(initial.offer, 4).total).toBe(estimate(repriced.offer, 4).total);
+    expect(offerChanges(initial, repriced, 4)).toEqual([{ label: 'Sample (USD)', before: '$18', now: '$20' }]);
+    const changes = offerChanges(initial, { ...initial, mode: 'beta', offer: {
+      ...offer, episodeMinutes: 15, episodeCents: 20_005, style: '<script>invalid</script>', deliveryDays: 1, revisionLimit: 0,
+    } }, 1);
+    expect(changes.map(change => change.label)).toEqual(['Access', 'Episode (USD)', 'Episode length', 'Style', 'First preview', 'Revisions']);
+    const html = renderToStaticMarkup(createElement(ChangedOffer, { changes }));
+    expect(html).toContain('role="status"');
+    expect(html).toContain('$200.05');
+    expect(html).toContain('1 day');
+    expect(html).toContain('&lt;script&gt;invalid&lt;/script&gt;');
+    expect(html).not.toContain('<script>');
+    expect(renderToStaticMarkup(createElement(ChangedOffer, { changes: [] }))).toBe('');
   });
 });

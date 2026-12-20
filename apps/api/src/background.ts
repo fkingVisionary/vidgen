@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { Database } from '@docengine/database';
 import { DIRECTOR_SWEEP_MS } from '@docengine/judge';
 import type { AppContainer } from './container.ts';
+import { HEARTBEAT_MS, mediaTarget, publicRehearsal, SCHEDULER_LEASE_MS } from './studio-availability.ts';
 
-const HEARTBEAT_MS = 15_000;
-export const SCHEDULER_LEASE_MS = 3 * HEARTBEAT_MS;
+export { SCHEDULER_LEASE_MS };
 const DAY_MS = 86_400_000;
 
 interface Task {
@@ -20,7 +20,7 @@ interface Task {
  * overlapping deployments. No pooled connection is held between pulses or
  * while a publication, pitch, reconciliation or Director sweep runs.
  */
-export async function renewScheduler(db: Database, worker: string, scheduler: string, startedAt: Date): Promise<Date | null> {
+export async function renewScheduler(db: Database, worker: string, scheduler: string, startedAt: Date, mediaTarget: string | null = null): Promise<Date | null> {
   return db.$transaction(async (tx) => {
     // Read the clock after taking the lock. The following SELECT gets a fresh
     // snapshot of the previous holder's commit under READ COMMITTED.
@@ -30,7 +30,7 @@ export async function renewScheduler(db: Database, worker: string, scheduler: st
     if (!row) throw new Error('No database timestamp for the scheduler heartbeat');
     const seenAt = row.at;
     const beat = (id: string, role: 'worker' | 'scheduler') =>
-      tx.studioHeartbeat.upsert({ where: { id }, create: { id, role, startedAt, seenAt }, update: { seenAt } });
+      tx.studioHeartbeat.upsert({ where: { id }, create: { id, role, startedAt, seenAt, mediaTarget }, update: { seenAt, mediaTarget } });
     await beat(worker, 'worker');
     const leader = await tx.studioHeartbeat.findFirst({
       where: { role: 'scheduler' },
@@ -82,6 +82,8 @@ function schedule(c: AppContainer, now: number, signal: AbortSignal): Task[] {
   }
   if (env.STUDIO_FULFILLMENT === 'rehearsal' || env.STUDIO_FULFILLMENT === 'native') {
     tasks.push({ name: 'customer orders', due: now, every: HEARTBEAT_MS, run: async () => {
+      // Leave pending jobs untouched while this process cannot store media.
+      if (publicRehearsal(env) && !mediaTarget(env, c.connectivity.current().storage)) return;
       const { runOrderProduction } = await import('./order-fulfillment.ts');
       await runOrderProduction(c, signal);
     } });
@@ -126,7 +128,8 @@ export function startBackground(c: AppContainer, mode: 'server' | 'worker'): () 
       return;
     }
     const sent = performance.now();
-    const lease = await renewScheduler(c.db, worker, scheduler, startedAt);
+    const target = publicRehearsal(c.env) ? mediaTarget(c.env, c.connectivity.current().storage) : null;
+    const lease = await renewScheduler(c.db, worker, scheduler, startedAt, target);
     if (stopping) return;
     if (!lease) {
       if (tasks) c.logger.info({ scheduler }, 'background scheduler now on standby');

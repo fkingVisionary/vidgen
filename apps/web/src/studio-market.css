@@ -174,3 +174,16 @@
   .sm-mast nav a { font-size: clamp(.75rem, 3.58vw, .88rem); }
   .sm-summary .sm-total { flex-wrap: wrap; gap: .3em .7em; }
 }
+
+.sm-changes {
+  background: #30291f; border: 1px solid #aa8253; border-radius: .8rem;
+  padding: 1rem; font-size: .9rem;
+}
+.sm-changes strong, .sm-changes td:last-child { color: var(--accent); }
+.sm-changes table { width: 100%; margin-block: .65rem; table-layout: fixed; text-align: left; }
+.sm-changes th, .sm-changes td { padding-block: .42rem; vertical-align: top; }
+.sm-changes th:first-child { width: 39%; }
+.sm-changes th:not(:last-child), .sm-changes td:not(:last-child) { padding-right: .55rem; }
+.sm-changes tbody tr { border-top: 1px solid #665037; }
+.sm-changes thead, .sm-changes td:first-of-type { color: var(--muted); }
+.sm-changes p { font-size: .85rem; }

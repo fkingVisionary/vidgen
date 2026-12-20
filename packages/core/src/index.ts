@@ -51,6 +51,7 @@ export * from './studio-operations.ts';
 export * from './studio-review.ts';
 export * from './billing-orders.ts';
 export * from './order-master-report.ts';
+export * from './studio-registration.ts';
 export * from './studio-board.ts';
 export * from './studio-pitch.ts';
 export * from './studio-memory.ts';

@@ -308,7 +308,7 @@ function Dashboard({ scope, beta }: { scope: string[]; beta: boolean }) {
   const manage = tab === 'Campaigns' || tab === 'Access';
   const prospects = useQuery({
     queryKey: ['studio-prospects', ...scope], queryFn: () => request<Prospects>('GET', '/api/billing/prospects'),
-    enabled: manage, retry: false, gcTime: 0,
+    enabled: manage, retry: false, gcTime: 0, refetchInterval: tab === 'Access' ? 30_000 : false,
   });
   const refresh = () => Promise.all([report.refetch(), manage && prospects.refetch()]);
   const current = manage ? prospects : report;
@@ -318,7 +318,7 @@ function Dashboard({ scope, beta }: { scope: string[]; beta: boolean }) {
       <div>
         <p className="studio-kicker">Audience &amp; revenue</p>
         <h1 className="text-2xl font-semibold tracking-tight">Growth</h1>
-        <p className="mt-1 text-stone-600">{beta ? 'Private beta' : 'Open registration'} · Sandbox · Test USD only</p>
+        <p className="mt-1 text-stone-600">{beta ? 'Private beta' : 'Open registration mode'} · Sandbox · Test USD only</p>
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <p className={hint}>{data && !manage ? 'As of ' + formatDate(data.asOf) : ''}</p>

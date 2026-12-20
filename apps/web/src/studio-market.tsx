@@ -1,7 +1,7 @@
 import { StudioBrand } from './studio-brand.tsx';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { PRODUCT_NAME } from './product.ts';
-import { attribution, calendar, cleanPlan, dollars, estimate, segmentOf, segments, type ChannelPlan, type Segment, type Showcase } from './studio-market-model.ts';
+import { attribution, calendar, cleanPlan, dollars, estimate, marketAccess, offerChanges, segmentOf, segments, type ChannelPlan, type OfferChange, type Segment, type Showcase } from './studio-market-model.ts';
 import { StudioReel } from './studio-reel.tsx';
 import { StyleSketch } from './studio-wizard-art.tsx';
 import { looks, voices } from './studio-wizard-data.ts';
@@ -83,7 +83,7 @@ export function MonthPlan({ plan, offer }: { plan: ChannelPlan; offer: Showcase[
       <div><dt>Eligible sample credit</dt><dd>−{dollars(amounts.credit)}</dd></div>
       <div className="sm-total"><dt>Estimated total</dt><dd>{dollars(amounts.total)}</dd></div>
     </dl>
-    <p className="sm-note">Test prices in USD. Once you approve a paid sample, its credit brings your first episode to {dollars(amounts.first)}. Each order requires a separate quote and your approval. Other lengths need a custom quote.</p>
+    <p className="sm-note">Test prices in USD. With the sample credit, your first episode would cost {dollars(amounts.first)} in test credit. Each order requires a separate quote and your approval. Other lengths need a custom quote.</p>
   </aside>;
 }
 
@@ -119,11 +119,26 @@ function Direction({ plan, edit }: { plan: ChannelPlan; edit: (p: Partial<Channe
   </>;
 }
 
-function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, edit, step, move, progress, update, restart }:
+export function ChangedOffer({ changes }: { changes: OfferChange[] }) {
+  if (!changes.length) return null;
+  return <div className="sm-changes" role="status">
+    <strong>Review the updated details</strong>
+    <table>
+      <thead><tr><th scope="col">Term</th><th scope="col">Before</th><th scope="col">Now</th></tr></thead>
+      <tbody>{changes.map(({ label, before, now }) => <tr key={label}>
+        <th scope="row">{label}</th><td>{before}</td><td>{now}</td>
+      </tr>)}</tbody>
+    </table>
+    <p>Your channel idea is saved. Review these changes before continuing.</p>
+  </div>;
+}
+
+function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, edit, step, move, progress, update, restart, refresh }:
   Props & { visit: Visit; segment: Segment; plan: ChannelPlan; edit: (p: Partial<ChannelPlan>) => void; step: number; move: (s: number) => void;
-    progress: Progress; update: (p: Progress) => void; restart: () => void }) {
+    progress: Progress; update: (p: Progress) => void; restart: () => void; refresh: (v: Visit) => void }) {
   const open = show.mode === 'open' && show.open;
   const busy = progress === 'working';
+  const [changes, setChanges] = useState<OfferChange[]>([]);
   const [saved, setSaved] = useState(false);
   const [contact, setContact] = useState(false);
   const [error, setError] = useState('');
@@ -138,27 +153,43 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
       edit(config);
       return move(1);
     }
+    // Capture the fields before disabling the form. Never put credentials
+    // into visit state or send them when the reviewed terms have changed.
+    const form = step === 2 ? new FormData(event.currentTarget) : null;
+    const displayName = String(form?.get('displayName') ?? '').trim();
+    if (form && !displayName) return setError('Enter your name to continue.');
     update('working');
     let next: Progress = 'editing';
+    let joining = false;
     try {
-      if (step === 1) {
-        await showcase('/plan', { token, config: cleanPlan(plan) });
+      const latest = await showcase<Showcase>('');
+      const differences = offerChanges(show, latest, plan.episodes);
+      if (!form) await showcase('/plan', { token, config: cleanPlan(plan) });
+      refresh({ token, show: latest });
+      if (!form || differences.length) {
+        setChanges(differences);
         move(2);
         return;
       }
-      const form = new FormData(event.currentTarget);
-      const displayName = String(form.get('displayName')).trim();
-      if (!displayName) return setError('Enter your name to continue.');
+      joining = true;
       const result = await showcase<{ status: 'waitlisted' | 'joined' }>('/join', {
-        token, email: email.current!.value.trim(), contact, displayName,
+        token, email: String(form.get('email')).trim(), contact, displayName,
         ...(open && { password: form.get('password') }),
       });
       remember();
       if (result.status === 'joined') onJoined();
-      else if (result.status === 'waitlisted') { next = 'queued'; move(2); }
-      else setError('Please check your account before trying again.');
-    } catch (e) { setError((e as Error).message); }
-    finally { update(next); }
+      else if (result.status === 'waitlisted') {
+        // Capacity can change between the offer read and the locked join.
+        refresh({ token, show: { ...latest, open: false, remaining: 0 } });
+        next = 'queued';
+        move(2);
+      } else setError('Please check your account before trying again.');
+    } catch (e) {
+      setError(e instanceof TypeError
+        ? joining ? 'The connection dropped before we could confirm your request. If you created a test account, try signing in first.'
+          : 'We couldn’t check the current offer. Your idea is still here. Check your connection and try again.'
+        : (e as Error).message);
+    } finally { update(next); }
   }
   async function save() {
     if (!email.current?.reportValidity() || busy || !contact) return;
@@ -171,11 +202,11 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
     } catch (e) { setError((e as Error).message); }
     finally { update('editing'); }
   }
-  const stepTitle = ['Sketch your channel', 'Choose the direction', open ? 'Save your channel' : 'Join the private beta'];
+  const stepTitle = ['Sketch your channel', 'Choose the direction', open ? 'Save your channel' : 'Join the waitlist'];
   if (progress === 'queued') return <section className="sm-frame sm-confirm" role="status">
-    <p className="sm-label">Private beta</p>
+    <p className="sm-label">Beta access</p>
     <h2>You’re on the waitlist.</h2>
-    <p>If approved, ask the studio owner for your private link. Open the newest link in a signed-out browser within 48 hours to review your brief.</p>
+    <p>No new account was created. If approved, ask the studio owner for your private link. Open the newest link in a signed-out browser within 48 hours to review your brief.</p>
     <p className="sm-note">This sandbox sends no email. Applying does not place an order, reserve credit or start production.</p>
     <button className="sm-cta" type="button" onClick={onSignIn}>Back to sign in <Arrow /></button>
   </section>;
@@ -185,16 +216,18 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
         <p className="sm-label">Step 0{step + 1} of 03</p>
         <h2>{stepTitle[step]}</h2>
       </header>
+      {step === 2 && <ChangedOffer changes={changes} />}
       {step === 0 && <Brief plan={plan} edit={edit} segment={segment}/>}
       {step === 1 && <fieldset className="sm-direction" disabled={busy}><Direction plan={plan} edit={edit}/></fieldset>}
       {step === 1 && <p className="sm-note">Reviewing saves your creative preferences to the test studio. A sample order will produce a marked test clip with synthetic sound.</p>}
       <div hidden={step !== 2}>
         <fieldset className="sm-account" disabled={step !== 2 || busy}>
-          <p>{open ? 'Create your test account, then review the sample brief. Signing up won’t place an order.' :
-            'Use fictional details for this test. The owner reviews requests and shares private links directly. No email will be sent.'}</p>
+          <p>{open ? 'Create a test account to review your sample brief. Registration is free and starts no orders. Your test wallet starts empty.' :
+            (show.mode === 'beta' ? 'This beta is invite-only.' : 'New test accounts are temporarily on hold.') +
+            ' The owner reviews requests and shares private links directly. No email will be sent.'}</p>
           <div className="sm-pair">
             <label>Display name<input name="displayName" autoComplete="name" required maxLength={80} /></label>
-            <label>Email<input ref={email} readOnly={saved} autoComplete="email" type="email" required maxLength={254} /></label>
+            <label>Email<input ref={email} name="email" readOnly={saved} autoCapitalize="none" autoComplete="email" type="email" required maxLength={254} /></label>
           </div>
           {open && step === 2 && <label>Create a password<input type="password" autoComplete="new-password" name="password" minLength={12} maxLength={128} required />
             <span className="sm-note">Use 12–128 characters. Choose a password just for this test.</span></label>}
@@ -224,7 +257,7 @@ function Planner({ visit: { token, show }, segment, onJoined, onSignIn, plan, ed
           <Arrow />
         </button>
       </div>
-      <p className="sm-note">Private beta · No real payments or production</p>
+      <p className="sm-note">{marketAccess(show)} · No real payments or production</p>
     </form>
     <MonthPlan plan={plan} offer={show.offer} />
   </div>;
@@ -278,7 +311,7 @@ export function StudioMarket({ onSignIn, onJoined }: Props) {
         <button className="sm-cta" onClick={() => move(step)} type="button">
           {progress === 'queued' ? 'View application' : step === 0 ? 'Plan my video' : 'Continue planning'} <Arrow />
         </button>
-        <small>Private beta · Test clips only · No real charges</small>
+        <small>{visit && marketAccess(visit.show) + ' · '}Test clips only · No real charges</small>
       </div>
       <div className="sm-reel">
         <StudioReel onChoose={topic => {
@@ -288,13 +321,13 @@ export function StudioMarket({ onSignIn, onJoined }: Props) {
       </div>
     </div>
     {offer && <section className="sm-frame sm-terms" aria-label="Sample and episode prices">
-      <div><strong>{dollars(offer.sampleCents)}</strong><span>30-second sample</span></div>
-      <div><strong>{dollars(offer.episodeCents)}</strong><span>{offer.episodeMinutes}-minute episode</span></div>
+      <div><strong>{dollars(offer.sampleCents)}</strong><span>30-second sample · Test USD</span></div>
+      <div><strong>{dollars(offer.episodeCents)}</strong><span>{offer.episodeMinutes}-minute episode · Test USD</span></div>
       <div><strong>{offer.deliveryDays} day{offer.deliveryDays === 1 ? '' : 's'}</strong><span>First preview after acceptance</span></div>
       <div><strong>{offer.revisionLimit}</strong><span>Included revision{offer.revisionLimit === 1 ? '' : 's'}</span></div>
     </section>}
     <section className="sm-paper" tabIndex={-1} ref={planning} id="planner" aria-label="Plan your first sample">
-      {visit ? <Planner {...{ visit, segment, onJoined, onSignIn, plan, edit, step, move, progress, update, restart }}/> :
+      {visit ? <Planner {...{ visit, segment, onJoined, onSignIn, plan, edit, step, move, progress, update, restart }} refresh={setVisit}/> :
         <div className="sm-frame sm-confirm" role="status">
           <p>{failed ? 'The planner is unavailable. Try again or sign in to an existing account.' : 'Checking the current studio offer…'}</p>
           {failed && <button className="sm-cta" type="button" onClick={restart}>Try again <Arrow /></button>}
@@ -309,7 +342,7 @@ export function StudioMarket({ onSignIn, onJoined }: Props) {
         </details>
         <details>
           <summary>How does the sample credit work?</summary>
-          <p>Approve your paid sample and its price can reduce your first full episode by up to {dollars(estimate(offer, 1).credit)}. Check the credit on your quote before accepting. Only one sample counts.</p>
+          <p>Approve your test sample and its credit can reduce your first full episode by up to {dollars(estimate(offer, 1).credit)}. Check the credit on your quote before accepting. Only one sample counts.</p>
         </details>
         <details>
           <summary>What happens after I accept a quote?</summary>
@@ -317,6 +350,6 @@ export function StudioMarket({ onSignIn, onJoined }: Props) {
         </details>
       </div>
     </section>}
-    <footer className="sm-frame sm-end"><span>{name} · Private beta</span><button type="button" onClick={onSignIn}>Sign in <Arrow /></button></footer>
+    <footer className="sm-frame sm-end"><span>{name}{visit && ' · ' + marketAccess(visit.show)}</span><button type="button" onClick={onSignIn}>Sign in <Arrow /></button></footer>
   </main>;
 }

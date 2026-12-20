@@ -5,7 +5,7 @@ import { ConflictError, DomainError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { creditPayment, ledgerBalance, ledgerMonthlyAvailable, lockMember } from './billing-ledger.ts';
-import type { AppContainer } from './container.ts';
+import type { AppContainer, Connectivity } from './container.ts';
 import type { Env } from './env.ts';
 import { productionCap } from './order-budget.ts';
 import { capacitySnapshot } from './order-capacity.ts';
@@ -13,6 +13,7 @@ import { member, now, sampleCredit } from './order-create.ts';
 import { assertAffordable, forecast } from './order-forecast.ts';
 import { requireSchedule } from './order-schedule.ts';
 import { requireSeriesBudget } from './order-series.ts';
+import { publicWorkerReady } from './studio-availability.ts';
 import { studioUser } from './studio-auth.ts';
 import { prevented, renewalBlock } from './studio-renewal.ts';
 import { planOffers, plansEnabled } from './studio-plans-offers.ts';
@@ -71,7 +72,8 @@ async function lockSale(tx: Tx, memberId: string) {
   return now(tx);
 }
 
-async function eligibility(tx: Tx, env: Env, memberId: string, plan: StudioPlan | null, at: Date) {
+async function eligibility(tx: Tx, env: Env, memberId: string, plan: StudioPlan | null, at: Date,
+  request: Pick<Connectivity, 'storage'> | 'renewal') {
   const client = await tx.studioMember.findUniqueOrThrow({ where: { id: memberId }, include: { billingProfile: true } });
   const binding = await tx.studioBinding.findUnique({ where: { slot: 1 } });
   const profile = client.billingProfile;
@@ -86,6 +88,9 @@ async function eligibility(tx: Tx, env: Env, memberId: string, plan: StudioPlan 
              binding.intakeClosed || binding.productionPaused || binding.safetyStopId) {
     block = 'studio';
     reason = 'The studio has paused intake or production. New funding is unavailable.';
+  } else if (request !== 'renewal' && !await publicWorkerReady(tx, env, request.storage)) {
+    block = 'studio';
+    reason = 'Production is temporarily unavailable. Try again later to add funds or choose a plan.';
   } else if (balance.owedCents) {
     reason = 'Resolve the reversed payment with the studio before adding a plan.';
   } else if ((!plan || plan.status === 'canceled') && profile && (profile.sandboxStatus === 'past_due' ||
@@ -95,10 +100,11 @@ async function eligibility(tx: Tx, env: Env, memberId: string, plan: StudioPlan 
   return { balance, reason, block };
 }
 
-async function view(tx: Tx, env: Env, memberId: string): Promise<StudioPlansView> {
+async function view(tx: Tx, c: AppContainer, memberId: string): Promise<StudioPlansView> {
+  const { env } = c;
   const p = await readPlan(tx, memberId);
   const at = await now(tx);
-  const { balance, reason } = await eligibility(tx, env, memberId, p, at);
+  const { balance, reason } = await eligibility(tx, env, memberId, p, at, c.connectivity.current());
   const { offers } = await planOffers(tx, env, p, !!reason);
   const quotes = reason ? [] : await tx.billingOrder.findMany({
     where: { memberId, status: 'QUOTED', expiresAt: { gt: at } }, orderBy: { createdAt: 'desc' }, take: 20,
@@ -213,7 +219,8 @@ async function topup(tx: Tx, env: Env, memberId: string, input: Extract<StudioPl
 
 /** Schedule a paid plan change for the next period. Pause and cancel remain
  * possible during a stop. Removing an unstarted waitlist entry has no charge. */
-async function applyCommand(tx: Tx, env: Env, memberId: string, input: StudioPlansAction) {
+async function applyCommand(tx: Tx, c: AppContainer, memberId: string, input: StudioPlansAction) {
+  const { env } = c;
   const p = await readPlan(tx, memberId);
   const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex');
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'studio:plan-event:' + input.requestId}, 0))`;
@@ -237,7 +244,7 @@ async function applyCommand(tx: Tx, env: Env, memberId: string, input: StudioPla
     return transition(tx, memberId, { ...termsOf(p), status, periodEnd: paid ? p.periodEnd : null },
       { ...event, feedback: input.feedback || undefined }, at);
   }
-  const { balance, reason } = await eligibility(tx, env, memberId, p, at);
+  const { balance, reason } = await eligibility(tx, env, memberId, p, at, c.connectivity.current());
   if (reason && input.action !== 'restore') throw new ConflictError(reason);
   if (input.action === 'topup') return topup(tx, env, memberId, input, balance.availableCents, event, at);
   if (input.action === 'fail_next' || input.action === 'restore') {
@@ -282,14 +289,14 @@ export function registerPlans(app: FastifyInstance, c: AppContainer) {
   if (!plansEnabled(c.env)) return;
   app.get(root, async req => {
     const id = buyer(req);
-    return c.db.$transaction(tx => view(tx, c.env, id));
+    return c.db.$transaction(tx => view(tx, c, id));
   });
   app.post(root, async req => {
     const id = buyer(req);
     const input = command.parse(req.body);
     return c.db.$transaction(async tx => {
-      await applyCommand(tx, c.env, id, input);
-      return view(tx, c.env, id);
+      await applyCommand(tx, c, id, input);
+      return view(tx, c, id);
     }, { timeout: 15_000 });
   });
 }
@@ -310,7 +317,9 @@ async function renew(tx: Tx, env: Env, memberId: string) {
     await stop(p.status === 'ending');
     return true;
   }
-  const { reason, block } = await eligibility(tx, env, memberId, p, at);
+  // Existing commitments retain their ordinary renewal checks. Brief
+  // heartbeat gaps must not permanently suspend an active subscription.
+  const { reason, block } = await eligibility(tx, env, memberId, p, at, 'renewal');
   if (reason) {
     await stop(false, block);
     return true;

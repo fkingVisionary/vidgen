@@ -24,6 +24,20 @@ After building the rehearsal, run `pnpm studio:rehearsal --check --beta` to veri
 3. Open the link directly in the signed-out test browser within 48 hours. Choose a unique test password. Verify that the saved topic and brand appear in the sample wizard, with no order or reserved credit. To test recovery, block the first request to `/api/billing/onboarding`, unblock it and choose **Retry saved brief**.
 4. With another fictional application, try **Replace link** and confirm the old link fails. Revoking the invitation in **Team** returns the application to the waiting list. Archiving in **Access** redacts the application and revokes its linked invitation. Ordinary team invitations do not open a saved brief.
 
+## Open a limited beta
+
+Apply the database migration `20261220020000_storefront_registration` before updating the API and workers. It keeps the current registration behaviour and starts with no client limit. The storefront stays closed by default. Keep the dedicated rehearsal private until the owner has set the intended limit. This release supports synthetic test videos and simulated funds only.
+
+1. Start in `STUDIO_STOREFRONT=beta`. In **Growth → Access**, select **Edit limit**. Set the total number of client accounts to admit, including any existing clients. For example, a limit of 10 with six clients and two open invitations leaves two places. A disabled client still counts until their account is closed. Staff are excluded.
+2. Check **Orders** for production readiness. On a production host, the API, render worker and scheduler need a working S3 connection with the same endpoint, region and bucket. Each process checks storage on startup and every five minutes. The scheduler reports its result on its next heartbeat. A standby or preview worker cannot qualify an unavailable scheduler. A new API waits for the updated scheduler during an upgrade.
+3. Test the signed-out link with a fictional applicant. In **Access**, approve the request and privately share the single-use link. Every unexpired client link, including one from **Team**, reserves a place. Replacing a live link keeps its place. Expired links release their places automatically. A place gives account access only. Orders have separate capacity and budget checks.
+4. Select **Pause registration** to stop new accounts and invitations while continuing to take applications. Previously issued links still work. Revoke a specific link in **Team** or archive its application to withdraw that offer. Lowering the limit keeps existing clients and links. Use **Close intake** separately to pause new sales.
+5. To expand, review the occupied places and change the limit. Clearing the field removes the limit. **Resume registration** requires confirmation and keeps a beta invitation-only. Switching to `open` is a separate deployment choice. An outdated owner tab must refresh before saving another change.
+
+The owner sees why immediate signup is unavailable. Visitors see availability and offer terms only. When a service, production slot or sample budget is unavailable, the planner can still collect applications. An invalid standard price stops the planner until corrected. The planner asks for another review if displayed terms change before submission. Identical application retries within the original 24-hour visit return the same acknowledgement without creating a second request.
+
+For a local check, run `pnpm studio:rehearsal --check --beta --browser` with the browser dependencies in [the rehearsal guide](STUDIO_REHEARSAL.md). The test sets a one-client limit, pauses and resumes registration, fills the place by invitation and accepts that link during a second pause. It then exercises the existing quote, revision and delivery flow.
+
 ## Funding and capacity
 
 | Offer | Monthly wallet credit | Terms |

@@ -9,6 +9,7 @@ import { buildApp } from './app.ts';
 import { billingAudit } from './billing-audit.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
+import { mediaTarget } from './studio-availability.ts';
 import { assertStudioBinding, tokenHash } from './studio-binding.ts';
 import { planCapacity, renewPlans } from './studio-plans.ts';
 
@@ -86,9 +87,96 @@ describe('isolated customer memberships', () => {
     expect((await billingAudit(db)).issueCount).toBe(0);
   });
 
+  it('requires durable, reachable storage before selling a public rehearsal or accepting its quote', async () => {
+    // Keep the test sessions and providers, then exercise the production intake policy.
+    c.env.NODE_ENV = 'production';
+    const status = c.connectivity.current();
+    c.connectivity.current = () => ({ ...status, storage: 'ok' });
+    const seenAt = new Date(Date.now() - 1000);
+    await db.studioHeartbeat.createMany({ data: ['worker', 'scheduler'].map(role => ({ id: role, role, startedAt: seenAt, seenAt })) });
+    const capacity = () => db.$transaction(tx => planCapacity(tx, c.env, c.connectivity.current().storage));
+    const quote = await call(buyer, { kind: 'SAMPLE', standard: true, brief: 'A tide pool.' }, '/api/billing/orders');
+    expect(quote.statusCode, quote.body).toBe(201);
+    const orderId = quote.json().id;
+    const topup = action('topup', 0, { orderId, quoteVersion: 1, amountCents: 500 });
+    const accept = () => call(buyer, { quoteVersion: 1, rights: true }, '/api/billing/orders/' + orderId + '/accept');
+    expect(await capacity()).toBe(0);
+    expect((await call(buyer, topup)).statusCode).toBe(409);
+    const health = await call(owner, undefined, '/api/billing/orders/health');
+    expect(health.json().checks).toContainEqual(expect.objectContaining({ label: 'Durable media storage', state: 'blocked' }));
+    c.env.STORAGE_PROVIDER = 's3';
+    c.env.S3_ENDPOINT = 'https://media.example.test';
+    c.env.S3_BUCKET = 'customer-test';
+    c.connectivity.current = () => ({ ...status, storage: 'error' });
+    expect((await read()).offers[0]?.availability).toBe('blocked');
+    expect((await call(other, start())).statusCode).toBe(409);
+    expect((await call(buyer, topup)).statusCode).toBe(409);
+    expect((await call(owner, undefined, '/api/billing/growth')).json().capacity.available).toBe(0);
+    expect(await db.billingLot.count()).toBe(0);
+
+    c.connectivity.current = () => ({ ...status, storage: 'ok' });
+    expect(await capacity()).toBe(0);
+    await db.studioHeartbeat.updateMany({ data: { mediaTarget: mediaTarget(c.env, 'ok') } });
+    expect(await capacity()).toBe(8);
+    expect(await read(topup)).toMatchObject({ availableCents: 500 });
+    c.connectivity.current = () => ({ ...status, storage: 'error' });
+    expect((await accept()).statusCode).toBe(409);
+    expect(await db.billingReservation.count()).toBe(0);
+    expect(await db.orderProduction.count()).toBe(0);
+    c.connectivity.current = () => ({ ...status, storage: 'ok' });
+    expect((await accept()).statusCode).toBe(200);
+  });
+
+  it('rechecks worker and scheduler freshness after funding and permits replays during an outage', async () => {
+    c.env.NODE_ENV = 'production';
+    c.env.STUDIO_STOREFRONT = 'beta';
+    c.env.STORAGE_PROVIDER = 's3';
+    c.env.S3_ENDPOINT = 'https://media.example.test';
+    c.env.S3_BUCKET = 'customer-test';
+    const status = c.connectivity.current();
+    c.connectivity.current = () => ({ ...status, storage: 'ok' });
+    const seenAt = new Date(Date.now() - 1000);
+    await db.studioHeartbeat.createMany({ data: ['preview', 'scheduler'].map(role => ({ id: role, role, startedAt: seenAt, seenAt, mediaTarget: mediaTarget(c.env, 'ok') })) });
+    expect((await read()).blockedReason).toMatch(/temporarily unavailable/);
+    const begin = start();
+    expect((await call(buyer, begin)).statusCode).toBe(409);
+    await db.studioHeartbeat.create({ data: { id: 'worker', role: 'worker', startedAt: seenAt, seenAt, mediaTarget: mediaTarget(c.env, 'ok') } });
+    expect(await read(begin)).toMatchObject({ status: 'active', availableCents: 6400 });
+    const quote = await call(buyer, { kind: 'SAMPLE', standard: true, brief: 'A tide pool.' }, '/api/billing/orders');
+    const accept = () => call(buyer, { quoteVersion: 1, rights: true }, '/api/billing/orders/' + quote.json().id + '/accept');
+    for (const id of ['worker', 'scheduler']) {
+      await db.studioHeartbeat.update({ where: { id }, data: { seenAt: new Date(0) } });
+      expect((await accept()).statusCode).toBe(409);
+      expect((await call(other, start())).statusCode).toBe(409);
+      await db.studioHeartbeat.update({ where: { id }, data: { seenAt } });
+    }
+    expect(await db.billingReservation.count()).toBe(0);
+    expect(await db.orderProduction.count()).toBe(0);
+    expect((await accept()).statusCode).toBe(200);
+    await db.studioHeartbeat.deleteMany();
+    expect((await accept()).statusCode).toBe(200);
+    expect(await read(begin)).toMatchObject({ version: 1, status: 'active', reservedCents: 500 });
+    expect(await db.billingLot.count()).toBe(1);
+    expect(await db.billingReservation.count()).toBe(1);
+    expect(await db.orderProduction.count()).toBe(1);
+  });
+
+  it('preserves active renewals and allows pause and cancellation during a temporary production outage', async () => {
+    await read(start());
+    c.env.NODE_ENV = 'production';
+    expect((await call(buyer, action('change', 1, growth))).statusCode).toBe(409);
+    expect(await trigger()).toBe(1);
+    expect(await read()).toMatchObject({ version: 2, status: 'active', tier: 'creator' });
+    expect(await read(action('pause', 2))).toMatchObject({ status: 'pausing' });
+    expect(await read(action('cancel', 3))).toMatchObject({ status: 'ending' });
+    expect(await trigger()).toBe(1);
+    expect(await read()).toMatchObject({ status: 'canceled' });
+    expect(await db.billingLot.count()).toBe(2);
+  });
+
   it('allows only one sale of the last capacity, holds the full period and never automatically charges waitlisted buyers', async () => {
     c.env.STUDIO_PLAN_CAPACITY = 6;
-    const eligible = () => db.$transaction(tx => planCapacity(tx, c.env));
+    const eligible = () => db.$transaction(tx => planCapacity(tx, c.env, c.connectivity.current().storage));
     expect(await eligible()).toBe(2);
     const responses = await Promise.all([call(buyer, start()), call(other, start())]);
     expect(responses.map(r => r.statusCode).sort()).toEqual([200, 409]);
@@ -110,7 +198,7 @@ describe('isolated customer memberships', () => {
     await db.studioDeadline.createMany({ data: [1, 2, 3, 4].map(i => ({
       title: 'Private ' + i, minutes: 30, dueAt: new Date(Date.now() + i * 3_600_000), createdBy: owner,
     })) });
-    expect(await db.$transaction(tx => planCapacity(tx, c.env))).toBe(0);
+    expect(await db.$transaction(tx => planCapacity(tx, c.env, c.connectivity.current().storage))).toBe(0);
     expect((await call(other, start())).statusCode).toBe(409);
     expect((await call(buyer, action('change', 1, growth))).statusCode).toBe(409);
     expect(await trigger()).toBe(1);
@@ -139,7 +227,7 @@ describe('isolated customer memberships', () => {
   });
 
   it('reserves upgrades and applies downgrades only on renewal, preserving funds through pause or cancellation', async () => {
-    const capacity = () => db.$transaction(tx => planCapacity(tx, c.env));
+    const capacity = () => db.$transaction(tx => planCapacity(tx, c.env, c.connectivity.current().storage));
     await read(start());
     expect(await capacity()).toBe(6);
     expect(await read(action('change', 1, growth))).toMatchObject({ nextTier: 'growth', tier: 'creator', availableCents: 6400 });
@@ -295,9 +383,9 @@ describe('isolated customer memberships', () => {
     const accepted = await call(buyer, { quoteVersion: 1, rights: true }, '/api/billing/orders/' + orderId + '/accept');
     expect(accepted.statusCode, accepted.body).toBe(200);
     expect(await read(action('cancel', receipt.version))).toMatchObject({ status: 'ending', monthlyAvailableCents: 5900 });
-    expect(await db.$transaction(tx => planCapacity(tx, c.env))).toBe(6);
+    expect(await db.$transaction(tx => planCapacity(tx, c.env, c.connectivity.current().storage))).toBe(6);
     await trigger();
-    expect(await db.$transaction(tx => planCapacity(tx, c.env))).toBe(7);
+    expect(await db.$transaction(tx => planCapacity(tx, c.env, c.connectivity.current().storage))).toBe(7);
     expect(await read()).toMatchObject({ status: 'canceled', monthlyAvailableCents: 5900 });
     // Advance just this test lot beyond the original grace period.
     await db.billingLot.updateMany({ where: { memberId: buyer }, data: { expiresAt: new Date(0) } });

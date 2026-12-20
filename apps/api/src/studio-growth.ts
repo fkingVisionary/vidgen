@@ -1,7 +1,7 @@
 import type { Tx } from '@docengine/database';
 import { DomainError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
-import type { AppContainer } from './container.ts';
+import type { AppContainer, Connectivity } from './container.ts';
 import type { Env } from './env.ts';
 import { ownerSupply } from './studio-plans-offers.ts';
 import { studioUser } from './studio-auth.ts';
@@ -63,7 +63,7 @@ export async function customers(tx: Tx, at: Date) {
     WHERE m.role = 'CLIENT'`;
 }
 
-async function snapshot(tx: Tx, env: Env) {
+async function snapshot(tx: Tx, env: Env, storage: Connectivity['storage']) {
   const [{ at }] = await tx.$queryRaw<[{ at: Date }]>`SELECT current_timestamp AS at`;
   const reservations = await tx.billingReservation.aggregate({ where: { status: 'RESERVED' }, _sum: { amountCents: true } });
   const binding = await tx.studioBinding.findUnique({ where: { slot: 1 } });
@@ -77,7 +77,7 @@ async function snapshot(tx: Tx, env: Env) {
       total: env.STUDIO_PLAN_CAPACITY, protected: env.STUDIO_PLAN_PROTECTED, recovery: env.STUDIO_PLAN_RECOVERY,
       committed: plans.filter(p => ['active', 'pausing', 'ending', 'past_due'].includes(p.status))
         .reduce((sum, p) => sum + Math.max(p.slots, p.nextSlots ?? 0), 0),
-      waitlisted: plans.filter(p => p.status === 'waitlist').length, ...await ownerSupply(tx, env, !!enabled),
+      waitlisted: plans.filter(p => p.status === 'waitlist').length, ...await ownerSupply(tx, env, !!enabled, storage),
     },
     asOf: at, outstandingCents: reservations._sum.amountCents ?? 0,
     accounts: await customers(tx, at), sales: await orders(tx, new Date(+at - 30 * day), env.STUDIO_OVERHEAD_CENTS),
@@ -99,7 +99,7 @@ export function registerGrowth(app: FastifyInstance, c: AppContainer) {
   if (c.env.STUDIO_STOREFRONT === 'closed') return;
   app.get('/api/billing/growth', async req => {
     if (studioUser(req)?.role !== 'OWNER') throw new DomainError('Only the owner can view the growth report.', 403, 'FORBIDDEN');
-    const data = await c.db.$transaction(tx => snapshot(tx, c.env),
+    const data = await c.db.$transaction(tx => snapshot(tx, c.env, c.connectivity.current().storage),
       { isolationLevel: 'RepeatableRead', timeout: 15_000 });
     return growthReport(data);
   });

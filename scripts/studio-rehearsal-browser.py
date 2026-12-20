@@ -447,7 +447,45 @@ def deliver_shorter_episode(owner, buyer, get, origin, proposal, order_path, cos
     assert get(owner, "/api/studio/session")["user"]["role"] == "OWNER"
 
 
-def apply(owner, buyer, origin):
+def registration_change(owner, origin, action, paused):
+    path = origin + "/api/billing/prospects/registration"
+    with owner.expect_response(lambda r: r.url == path and r.request.method == "POST") as result:
+        button(owner, "^" + action + "$").click()
+    assert result.value.ok
+    saved = result.value.json()
+    assert saved["limit"] == 1 and saved["paused"] is paused
+
+
+def registration_controls(owner, buyer, get, origin):
+    from playwright.sync_api import expect
+
+    # One free client place. A public visitor can check availability but
+    # cannot inspect the applicant list or the studio's registration policy.
+    owner.get_by_text("Invitation only", exact=True).first.wait_for()
+    assert buyer.request.get(origin + "/api/billing/prospects", max_redirects=0).status == 401
+    button(owner, "^Edit limit$").click()
+    owner.get_by_label("Client limit").fill("1")
+    fits(owner)
+    registration_change(owner, origin, "Save limit", False)
+    policy = get(owner, "/api/billing/prospects")["registration"]
+    assert policy["remaining"] == 1 and policy["hold"] is None
+    assert get(buyer, "/api/showcase")["open"]
+
+    registration_change(owner, origin, "Pause registration", True)
+    owner.get_by_text("Waitlist only", exact=True).first.wait_for()
+    expect(button(owner, "^Approve application$")).to_be_disabled()
+    assert not get(buyer, "/api/showcase")["open"]
+    fits(owner)
+    button(owner, "^Resume registration$").click()
+    button(owner, "^Confirm resume$").wait_for()
+    assert get(owner, "/api/billing/prospects")["registration"]["paused"]
+    registration_change(owner, origin, "Confirm resume", False)
+    owner.get_by_text("Invitation only", exact=True).first.wait_for()
+    expect(button(owner, "^Approve application$")).to_be_enabled()
+    assert get(buyer, "/api/showcase")["open"]
+
+
+def apply(owner, buyer, get, origin):
     buyer.goto(origin + "/start/channels")
     buyer.get_by_label("Channel name").fill("Station Zero")
     buyer.get_by_label("Niche or audience").fill("Science")
@@ -465,17 +503,32 @@ def apply(owner, buyer, origin):
 
     owner.goto(origin + "/growth")
     button(owner, "^Access").click()
+    registration_controls(owner, buyer, get, origin)
     button(owner, "Approve application").click()
     button(owner, "Create invitation").click()
     invite = owner.get_by_label("Invitation link").input_value()
     assert invite.startswith(origin + "/#invite=")
+    owner.get_by_text("Waitlist only", exact=True).first.wait_for()
+    reserved = get(owner, "/api/billing/prospects")["registration"]
+    assert reserved["hold"] == "full" and reserved["remaining"] == 0
+    assert reserved["invited"] == 1 and reserved["clients"] == 0
+    assert not get(buyer, "/api/showcase")["open"]
     fits(owner)
+    # A pause stops new invitations, leaving this already reserved place usable.
+    registration_change(owner, origin, "Pause registration", True)
+    button(owner, "^Resume registration$").wait_for()
     buyer.route("**/api/billing/onboarding", lambda route: route.abort(), times=1)
     buyer.goto(invite)
     buyer.locator("input[name=name]").fill("Applicant")
     buyer.locator("input[name=password]").fill(secrets.token_hex(18))
     button(buyer, "Accept invitation").click()
     buyer.wait_for_url(origin + "/orders?new=SAMPLE&welcome=1")
+    joined = get(owner, "/api/billing/prospects")["registration"]
+    assert joined["paused"] and joined["clients"] == 1 and joined["invited"] == 0
+    assert buyer.request.get(origin + "/api/billing/prospects", max_redirects=0).status == 403
+    button(owner, "^Resume registration$").click()
+    registration_change(owner, origin, "Confirm resume", False)
+    assert get(owner, "/api/billing/prospects")["registration"]["hold"] == "full"
     button(buyer, "Retry saved brief").click()
     assert buyer.locator("textarea[name=brief]").input_value() == TOPIC
     button(buyer, "After dark").click()
@@ -704,7 +757,7 @@ def run():
             owner.get_by_role("navigation", name="Owner workspace").get_by_role("link", name="Orders").click()
             owner.wait_for_url(origin + "/orders")
             stage = 4
-            apply(owner, buyer, origin)
+            apply(owner, buyer, get, origin)
             if EPISODE:
                 stage = 8
                 order_id = request_anthology(buyer, origin)

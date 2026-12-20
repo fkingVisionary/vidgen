@@ -3627,6 +3627,9 @@ model StudioBinding {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   fulfillmentMode String? @map("fulfillment_mode")
   safetyStopId String? @map("safety_stop_id") @db.Uuid
+  registrationPaused Boolean @default(false) @map("registration_paused")
+  registrationLimit Int? @map("registration_limit")
+  registrationVersion Int @default(0) @map("registration_version")
   intakeClosed Boolean @default(false) @map("intake_closed")
   intakeVersion Int @default(0) @map("intake_version")
   productionPaused Boolean @default(false) @map("production_paused")
@@ -3653,6 +3656,7 @@ model StudioSafetyEvent {
 }
 
 model StudioHeartbeat {
+  mediaTarget String? @map("media_target")
   id        String   @id
   role      String
   seenAt    DateTime @map("seen_at") @db.Timestamptz(3)

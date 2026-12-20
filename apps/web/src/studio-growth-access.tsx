@@ -1,3 +1,4 @@
+import type { StudioRegistration } from '@docengine/core';
 import { useEffect, useState, type FormEvent } from 'react';
 import { request } from './api.ts';
 import { primary, secondary } from './components/ui.ts';
@@ -5,8 +6,10 @@ import { formatDate } from './format.ts';
 import { inviteLink } from './studio-account.tsx';
 import { formatCents } from './studio-billing.ts';
 import { decimalCents, orderCard, orderField } from './studio-orders.ts';
+import { RegistrationControls } from './studio-registration.tsx';
 
 export interface Prospects {
+  registration: StudioRegistration;
   leads: {
     id: string; displayName: string; email: string; appliedAt: string; source: string; campaign: string;
     referral: string; segment: string; niche: string; contact: boolean; status: 'waitlisted' | 'invited'; inviteId: string | null; expiresAt: string | null;
@@ -141,13 +144,14 @@ export function StopContact({ id, refresh }: Refresh & { id: string }) {
   </div>;
 }
 
-function Applicant({ lead, refresh }: Refresh & { lead: Lead }) {
+function Applicant({ lead, refresh, registration }: Refresh & { lead: Lead; registration: StudioRegistration }) {
   const [decision, decide] = useState<{ action: 'invite' | 'archive'; expectedInviteId: string | null }>();
   const confirm = decision?.expectedInviteId === lead.inviteId ? decision?.action : undefined;
   const [issued, setIssued] = useState<{ id: string; url: string }>();
   const [now, setNow] = useState(Date.now);
   const expires = Date.parse(lead.expiresAt ?? '');
   const active = lead.status === 'invited' && expires > now;
+  const blocked = registration.paused || (registration.remaining === 0 && !active);
   const url = active && issued?.id === lead.inviteId ? issued.url : '';
   useEffect(() => {
     if (!active) return;
@@ -163,7 +167,7 @@ function Applicant({ lead, refresh }: Refresh & { lead: Lead }) {
   const invited = lead.status === 'invited';
   // Keep single-use tokens in this applicant's local state, outside both query and mutation caches.
   async function apply() {
-    if (!confirm || !decision || busy) return;
+    if (!confirm || !decision || busy || (confirm === 'invite' && blocked)) return;
     setBusy(true);
     setError('');
     try {
@@ -204,13 +208,13 @@ function Applicant({ lead, refresh }: Refresh & { lead: Lead }) {
       <p>{confirm === 'archive' ? 'Erase this application’s contact details and revoke any invitation?' :
         (invited ? 'Replace the previous link and invalidate it for ' : 'Create a private client invitation for ') + lead.email + '?'}</p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={button} disabled={busy} onClick={() => void apply()}>
+        <button type="button" className={button} disabled={busy || (confirm === 'invite' && blocked)} onClick={() => void apply()}>
           {busy ? 'Saving…' : confirm === 'archive' ? 'Confirm archive' : 'Create invitation'}
         </button>
         <button type="button" className={other} disabled={busy} onClick={() => decide(undefined)}>Cancel</button>
       </div>
     </div> : <div className="flex flex-wrap gap-3">
-      <button type="button" className={other} disabled={busy} onClick={() => { setError(''); decide({ action: 'invite', expectedInviteId: lead.inviteId }); }}>{invited ? 'Replace link' : 'Approve application'}</button>
+      <button type="button" className={other} disabled={busy || blocked} onClick={() => { setError(''); decide({ action: 'invite', expectedInviteId: lead.inviteId }); }}>{invited ? 'Replace link' : 'Approve application'}</button>
       <button type="button" className="min-h-11 px-2 underline" disabled={busy} onClick={() => { setError(''); decide({ action: 'archive', expectedInviteId: lead.inviteId }); }}>Archive</button>
     </div>}
     {error && <p role="alert" className="text-red-800">{error}</p>}
@@ -223,6 +227,7 @@ export function AccessPanel({ prospects, refresh }: Refresh & { prospects: Prosp
   const leads = prospects.leads.filter(lead => match(lead.email + ' ' + lead.displayName));
   const contacts = prospects.contacts.filter(contact => match(contact.email));
   return <div className="space-y-4">
+    <RegistrationControls value={prospects.registration} mode={prospects.mode} refresh={refresh} />
     <label className="block text-sm font-medium">Find an applicant or contact
       <input className={orderField} type="search" value={search} placeholder="Name or email" onChange={e => setSearch(e.target.value)} />
     </label>
@@ -231,7 +236,7 @@ export function AccessPanel({ prospects, refresh }: Refresh & { prospects: Prosp
         <h2 className="text-lg font-semibold">Beta applications · {leads.length}</h2>
         <p className={hint}>Only the applicant should receive the link. Approval does not reserve a production slot or send email.</p>
         {!leads.length ? <p>No matching applications.</p> : <ul className="divide-y divide-stone-200">
-          {leads.map(lead => <Applicant key={lead.id} lead={lead} refresh={refresh} />)}
+          {leads.map(lead => <Applicant key={lead.id} lead={lead} registration={prospects.registration} refresh={refresh} />)}
         </ul>}
       </section>
       <section className={orderCard}>

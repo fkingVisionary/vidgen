@@ -13,6 +13,7 @@ import { StoryboardService, createStoryboardStage, parseStoryboardModels, storyb
 import { VoiceService, createVoiceStage, voiceGate, type VoiceStageConfig } from '@docengine/voice';
 import type { Logger } from 'pino';
 import { providerSelection, providerSettings, visualPricingSettings, type Env } from './env.ts';
+import { publicRehearsal } from './studio-availability.ts';
 import { assertStudioBinding } from './studio-binding.ts';
 import { requireOrderGuardFor, OrderSpendError } from '@docengine/providers';
 import { managed } from './order-budget.ts';
@@ -59,23 +60,24 @@ export interface AppContainer {
   visualCatalog: VisualCatalog;
   /** Stages backed by real implementations (all others are MOCK placeholders). */
   realStages: JobType[];
-  /** Whether real storage and the real voice provider were reachable at startup (checked once, in the background). */
+  /** Background provider health, including periodic storage checks in public production rehearsals. */
   connectivity: ConnectivityCheck;
   close(): Promise<void>;
 }
 
-/** What the startup connectivity checks found, as /api/health reports it. */
+/** The latest connectivity results, as /api/health reports them. */
 export type Connectivity = Pick<HealthView, 'storage' | 'storageDetail' | 'voice' | 'voiceDetail'>;
 
 export interface ConnectivityCheck {
-  /** Settles when the checks have finished; never rejects. */
+  /** Wait for startup checks, then return the latest results. Never rejects. */
   readonly done: Promise<Connectivity>;
   /** The result so far: a real provider reads 'error' ("still running") until its check finishes. */
   current(): Connectivity;
 }
 
-/** A startup check that has not answered by then counts as failed. */
+/** A provider check that has not answered by then counts as failed. */
 export const CONNECTIVITY_TIMEOUT_MS = 15_000;
+export const STORAGE_RECHECK_MS = 5 * 60_000;
 
 /** Why visual generation does not run (the hard stop after the storyboard). */
 export const VISUAL_GENERATION_HELD = 'Visual generation is the next milestone; it starts only after the storyboard is reviewed and accepted';
@@ -100,15 +102,17 @@ function heldStage(type: JobType): StageHandler {
 }
 
 /**
- * Reaches real storage and the real voice provider once, spending nothing:
+ * Reaches real storage and the real voice provider at startup:
  * a tiny object written, read back and deleted, then a few KB streamed up
  * and back as the episode files are (`probeStorage`); the configured voice
  * and model looked up. Real image and music providers run their free checks too
  * (Runware: configuration only; ElevenLabs Music: the key); those are logged,
  * not part of /api/health's fields. Never throws and never blocks startup;
- * MOCK providers are not checked. The result is logged once, without secrets.
+ * MOCK providers are not checked. Public production rehearsals recheck S3
+ * in the background. Only changes in storage health are logged after startup.
  */
-export function startConnectivityCheck(providers: ProviderSet, logger: Logger, secrets: readonly string[] = []): ConnectivityCheck {
+export function startConnectivityCheck(providers: ProviderSet, logger: Logger, secrets: readonly string[] = [],
+  env?: Env): ConnectivityCheck & { stop(): void } {
   const { storage, voice, image, music } = providers;
   let result: Connectivity = {
     storage: storage.info.mock ? 'mock' : 'error',
@@ -117,27 +121,55 @@ export function startConnectivityCheck(providers: ProviderSet, logger: Logger, s
     voiceDetail: voice.info.mock ? null : 'Startup check still running',
   };
   const clean = (detail: string) => secrets.filter((x) => x.length >= 4).reduce((d, x) => d.split(x).join('[redacted]'), detail).slice(0, 300);
+  let stopped = false;
+  let refresh: NodeJS.Timeout | undefined;
+  const pending = new Map<NodeJS.Timeout, () => void>();
   const bounded = async (check: () => Promise<{ ok: boolean; detail: string }>) => {
     let timer: NodeJS.Timeout | undefined;
     try {
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`no answer within ${CONNECTIVITY_TIMEOUT_MS / 1000} s`)), CONNECTIVITY_TIMEOUT_MS);
         timer.unref();
+        pending.set(timer, () => reject(new Error('Connectivity check stopped')));
       });
       return await Promise.race([check(), timeout]);
     } catch (err) {
       return { ok: false, detail: err instanceof Error ? err.message : String(err) };
     } finally {
       clearTimeout(timer);
+      if (timer) pending.delete(timer);
     }
   };
-  const done = (async (): Promise<Connectivity> => {
+  // The S3 client has its own request timeouts. After our shorter deadline
+  // fail closed, ignore late results and let cleanup finish before retrying.
+  let probing = false;
+  const checkStorage = () => bounded(async () => {
+    probing = true;
+    try {
+      return await probeStorage(storage);
+    } finally {
+      probing = false;
+    }
+  });
+  async function recheckStorage() {
+    if (stopped || probing) return;
+    const check = await checkStorage();
+    if (stopped) return;
+    const previous = result.storage;
+    result = { ...result, storage: check.ok ? 'ok' : 'error', storageDetail: clean(check.detail) };
+    if (result.storage === previous) return;
+    const entry = { storageProvider: storage.info.name, storage: result.storage, storageDetail: result.storageDetail };
+    if (check.ok) logger.info(entry, 'storage connectivity restored');
+    else logger.warn(entry, 'storage connectivity check failed');
+  }
+  const startup = (async () => {
     const [s, v, i, m] = await Promise.all([
-      storage.info.mock ? null : bounded(() => probeStorage(storage)),
+      storage.info.mock ? null : checkStorage(),
       voice.info.mock ? null : voice.check ? bounded(() => voice.check!()) : { ok: false, detail: `Not checked: the ${voice.info.name} voice provider has no connectivity check` },
       image.info.mock ? null : bounded(() => image.check()),
       music.info.mock ? null : bounded(() => music.check()),
     ]);
+    if (stopped) return;
     result = {
       storage: s ? (s.ok ? 'ok' : 'error') : 'mock',
       storageDetail: s ? clean(s.detail) : null,
@@ -153,9 +185,23 @@ export function startConnectivityCheck(providers: ProviderSet, logger: Logger, s
       if (result.storage === 'error' || result.voice === 'error' || i?.ok === false || m?.ok === false) logger.warn(entry, 'connectivity check: a provider is not reachable as configured');
       else logger.info(entry, 'connectivity check passed');
     }
-    return result;
+    if (s && env && publicRehearsal(env) && env.STORAGE_PROVIDER === 's3') {
+      refresh = setInterval(recheckStorage, STORAGE_RECHECK_MS);
+      refresh.unref();
+    }
   })();
-  return { done, current: () => result };
+  return {
+    get done() { return startup.then(() => result); },
+    current: () => result,
+    stop() {
+      stopped = true;
+      clearInterval(refresh);
+      for (const [timer, cancel] of pending) {
+        clearTimeout(timer);
+        cancel();
+      }
+    },
+  };
 }
 
 /**
@@ -397,7 +443,8 @@ export function createContainer(
   logger.info({ realStages, mockStages: Object.values(handlers).filter((h) => h.mock).map((h) => h.type) }, 'stage handlers');
   logger.info({ autopilotEnabled: env.AUTOPILOT_ENABLED, videoCapUsd: env.STUDIO_MAX_VIDEO_COST_USD }, env.AUTOPILOT_ENABLED ? 'autopilot on: the Judge decides the stage gates of channels at L1' : 'autopilot off: the Judge only advises');
   // Only the credentials these vendors receive and could echo back; redacting anything else in a public reply would only hint at it.
-  const connectivity = startConnectivityCheck(providers, logger, [env.ELEVENLABS_API_KEY, env.RUNWARE_API_KEY, env.S3_SECRET_ACCESS_KEY, env.S3_ACCESS_KEY_ID].filter((x): x is string => !!x));
+  const credentials = [env.ELEVENLABS_API_KEY, env.RUNWARE_API_KEY, env.S3_SECRET_ACCESS_KEY, env.S3_ACCESS_KEY_ID];
+  const connectivity = startConnectivityCheck(providers, logger, credentials.filter((x): x is string => !!x), env);
 
   return {
     env,
@@ -427,6 +474,7 @@ export function createContainer(
       // The job runner first, without waiting on the rest (KI-23): a running job is aborted at once and handed back to
       // the queue (no attempt used) well inside the time a shutdown is given, so the next worker resumes it.
       const runnerStopped = runner.stop();
+      connectivity.stop();
       ideasScheduler.stop();
       await decisionReconciler.stop();
       director?.stop();

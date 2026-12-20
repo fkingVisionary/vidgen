@@ -6,12 +6,16 @@ import type { AppContainer } from './container.ts';
 import { lockMember } from './billing-ledger.ts';
 import { checkProfile } from './order-create.ts';
 import { studioUser } from './studio-auth.ts';
+import { requireClientPlace, storefrontStatus } from './studio-registration.ts';
 import { inviteLifetime, tokenHash } from './studio-binding.ts';
 import { archived, channelConfig, prospectKit } from './studio-showcase.ts';
 
 const root = '/api/billing/prospects';
 const id = z.object({ id: z.uuid().toLowerCase() });
 const empty = z.strictObject({});
+const registrationChange = z.strictObject({
+  version: z.int().min(0).max(2147483646), paused: z.boolean(), limit: z.int().min(1).max(100000).nullable(),
+});
 // The owner must have seen the link being replaced or revoked. Its database
 // ID is a revision marker only. It cannot be used to accept an invitation.
 const decision = z.strictObject({ expectedInviteId: z.uuid().nullable().default(null) });
@@ -29,7 +33,7 @@ export function registerProspects(app: FastifyInstance, c: AppContainer) {
   const { db, env } = c;
   app.get(root, async req => {
     actor(req, 'OWNER');
-    const [leads, campaigns, contacts] = await Promise.all([
+    const [leads, campaigns, contacts, status] = await Promise.all([
       db.studioProspect.findMany({
         where: { status: { in: ['waitlisted', 'invited'] } }, orderBy: { appliedAt: 'asc' },
         select: { id: true, inviteId: true, email: true, displayName: true, status: true, appliedAt: true, segment: true, niche: true,
@@ -37,14 +41,32 @@ export function registerProspects(app: FastifyInstance, c: AppContainer) {
       }),
       db.studioCampaign.findMany({ select: { id: true, costCents: true }, orderBy: { updatedAt: 'desc' } }),
       db.studioProspect.findMany({ where: { contact: true, email: { not: null } }, select: { id: true, email: true } }),
+      db.$transaction(tx => storefrontStatus(tx, c), { isolationLevel: 'RepeatableRead' }),
     ]);
     const ids = leads.flatMap(lead => lead.inviteId ? [lead.inviteId] : []);
     const expiries = new Map((ids.length ? await db.studioInvite.findMany({
       where: { id: { in: ids }, role: 'CLIENT' }, select: { id: true, expiresAt: true },
     }) : []).map(i => [i.id, i.expiresAt]));
-    return { mode: env.STUDIO_STOREFRONT, campaigns, contacts, leads: leads.map(lead => ({
+    return { mode: env.STUDIO_STOREFRONT, registration: status.registration, campaigns, contacts, leads: leads.map(lead => ({
       ...lead, expiresAt: lead.inviteId ? expiries.get(lead.inviteId) ?? null : null,
     })) };
+  });
+  app.post(root + '/registration', async req => {
+    const owner = actor(req, 'OWNER');
+    const { version, limit, paused } = registrationChange.parse(req.body);
+    const result = await db.$transaction(async tx => {
+      await tx.$executeRaw`LOCK TABLE studio_members IN SHARE ROW EXCLUSIVE MODE`;
+      if (!await tx.studioMember.count({ where: { id: owner, role: 'OWNER', active: true } })) throw new ConflictError('Owner access changed.');
+      const updated = await tx.studioBinding.updateMany({
+        where: { slot: 1, workspaceId: env.STUDIO_ID, accounts: true, kind: 'customer',
+          fulfillmentMode: 'rehearsal', billingMode: 'sandbox', registrationVersion: version },
+        data: { registrationLimit: limit, registrationPaused: paused, registrationVersion: { increment: 1 } },
+      });
+      if (!updated.count) throw new ConflictError('Registration settings changed. Refresh Access and check the latest limit.');
+      return { version: version + 1, limit, paused };
+    });
+    req.log.info({ actor: owner, ...result }, 'Customer registration settings changed');
+    return result;
   });
   app.post('/api/billing/campaigns', req => {
     actor(req, 'OWNER');
@@ -69,11 +91,15 @@ export function registerProspects(app: FastifyInstance, c: AppContainer) {
         if (!('expectedInviteId' in input) || row.inviteId !== input.expectedInviteId) {
           throw new ConflictError('This invitation changed. Refresh Access and check the latest link before trying again.');
         }
+        if (action === 'invite') await requireClientPlace(tx, env, row.email);
         if (row.inviteId) await tx.studioInvite.deleteMany({ where: { id: row.inviteId, email: row.email, role: 'CLIENT' } });
         if (action === 'archive') {
           await tx.studioProspect.update({ where, data: archived });
           return { ok: true };
         }
+        // A separate Team link may have expired since this application was
+        // received. Only the owner may replace it here, and only for a client.
+        await tx.studioInvite.deleteMany({ where: { email: row.email, role: 'CLIENT', expiresAt: { lte: new Date() } } });
         if (await tx.studioInvite.count({ where: { email: row.email } }) || await tx.studioMember.count({ where: { email: row.email } })) {
           throw new ConflictError('An account or a separate team invitation already exists for this address.');
         }

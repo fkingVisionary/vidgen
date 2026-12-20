@@ -1,11 +1,13 @@
 import type { StudioPlanOffer } from '@docengine/core';
 import type { StudioPlan, Tx } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
+import type { Connectivity } from './container.ts';
 import type { Env } from './env.ts';
 import { productionCap } from './order-budget.ts';
 import { capacitySnapshot } from './order-capacity.ts';
 import { episodePrice } from './order-create.ts';
 import { productionFull } from './order-schedule.ts';
+import { publicWorkerReady } from './studio-availability.ts';
 import { forecast } from './order-forecast.ts';
 
 const packages = [{ tier: 'creator', slots: 2 }, { tier: 'growth', slots: 4 }, { tier: 'studio', slots: 8 }];
@@ -85,16 +87,16 @@ async function available(tx: Tx, env: Env, ceiling: number, plan: StudioPlan | n
   return { slots: Math.max(0, Math.min(openings, affordable)), limit: affordable < openings ? 'budget' : 'capacity' };
 }
 
-export async function ownerSupply(tx: Tx, env: Env, enabled: boolean) {
+export async function ownerSupply(tx: Tx, env: Env, enabled: boolean, storage: Connectivity['storage']) {
   const budget = await readBudget(tx, env);
   const sale = await terms(tx, env);
-  const supply = enabled && sale && budget ? await available(tx, env, sale.ceiling, null, budget) : null;
+  const supply = enabled && sale && budget && await publicWorkerReady(tx, env, storage) ? await available(tx, env, sale.ceiling, null, budget) : null;
   return { budget, ceilingCents: sale?.ceiling ?? null, available: supply?.slots ?? 0 };
 }
 
-export async function planCapacity(tx: Tx, env: Env): Promise<number> {
+export async function planCapacity(tx: Tx, env: Env, storage: Connectivity['storage']): Promise<number> {
   const sale = await terms(tx, env);
-  return sale ? (await available(tx, env, sale.ceiling, null)).slots : 0;
+  return sale && await publicWorkerReady(tx, env, storage) ? (await available(tx, env, sale.ceiling, null)).slots : 0;
 }
 
 export async function planOffers(tx: Tx, env: Env, plan: StudioPlan | null, blocked: boolean):

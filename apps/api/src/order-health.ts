@@ -2,7 +2,7 @@ import { channelConfigById } from '@docengine/channel';
 import type { StudioHealthView } from '@docengine/core';
 import type { Tx } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
-import { SCHEDULER_LEASE_MS } from './background.ts';
+import { durableStorageReady, publicRehearsal, publicWorkerReady, workerHeartbeat } from './studio-availability.ts';
 import { billingAudit } from './billing-audit.ts';
 import type { AppContainer } from './container.ts';
 import { orderChannel } from './order-channel.ts';
@@ -63,15 +63,6 @@ async function attentionQueue(tx: Tx, paused: boolean) {
   };
 }
 
-async function heartbeat(tx: Tx) {
-  const [status] = await tx.$queryRaw<[{ worker: boolean; scheduler: boolean }]>`
-    SELECT EXISTS (SELECT FROM studio_heartbeats WHERE role='worker' AND seen_at BETWEEN
-      statement_timestamp() - interval '60 seconds' AND statement_timestamp()) AS worker,
-    EXISTS (SELECT FROM studio_heartbeats WHERE role='scheduler' AND seen_at BETWEEN
-      statement_timestamp() - ${SCHEDULER_LEASE_MS} * interval '1 millisecond' AND statement_timestamp()) AS scheduler`;
-  return status.worker && status.scheduler;
-}
-
 async function nativeChannelReady(tx: Tx, slug: string | undefined) {
   if (!slug) return false;
   const channel = await tx.channel.findUnique({ where: { slug }, select: { id: true, status: true, internal: true, autonomyLevel: true } });
@@ -93,13 +84,20 @@ export async function requireIntake(tx: Tx, c: AppContainer, order?: { id?: stri
     FROM studio_binding WHERE slot = 1 AND workspace_id = ${c.env.STUDIO_ID} AND kind = 'customer'
       AND accounts AND billing_mode = ${c.env.STUDIO_BILLING} FOR SHARE`;
   if (!binding || binding.closed) throw new ConflictError('The studio is closed to new orders. Existing projects can still be reviewed and downloaded.');
+  // A customer can keep drafting or access a past purchase during an
+  // outage. Recheck automated reservations under the same lock as intake.
+  if (order?.fulfillmentMode === 'rehearsal' && c.env.NODE_ENV === 'production' && c.env.STUDIO_STOREFRONT !== 'closed' &&
+      (binding.mode !== 'rehearsal' || c.env.STUDIO_FULFILLMENT !== 'rehearsal' || binding.paused ||
+        !await publicWorkerReady(tx, c.env, c.connectivity.current().storage))) {
+    throw new ConflictError('Production is temporarily unavailable. No funds were reserved. Try again later.');
+  }
   if (order?.fulfillmentMode !== 'native') return;
   const offer = c.env.STUDIO_STANDARD_OFFER;
   if (!offer || order.style !== offer.style || order.targetSeconds !== (order.kind === 'SAMPLE' ? 30 : offer.episodeMinutes * 60)) {
     throw new ConflictError('The production format has changed. Ask the studio for an updated quote.');
   }
   if (binding.mode !== 'native' || binding.paused || startupProblem(c)
-      || !await heartbeat(tx) || (order.kind === 'EPISODE' && !await nativeChannelReady(tx, await orderChannel(tx, c.env, order)))) {
+      || !await workerHeartbeat(tx) || (order.kind === 'EPISODE' && !await nativeChannelReady(tx, await orderChannel(tx, c.env, order)))) {
     throw new ConflictError('Production is temporarily unavailable. No funds were reserved. Try again later.');
   }
 }
@@ -123,10 +121,17 @@ export async function studioHealth(c: AppContainer): Promise<StudioHealthView> {
     }) };
     let capacity: StudioHealthView['capacity'] = null;
     if (mode !== 'off') {
-      const alive = await heartbeat(tx);
+      const alive = publicRehearsal(env) ? await publicWorkerReady(tx, env, c.connectivity.current().storage) : await workerHeartbeat(tx);
       checks.push(alive
         ? { label: 'Worker and scheduler', state: 'ok', message: 'Both have checked in recently.' }
-        : { label: 'Worker and scheduler', state: 'blocked', message: 'A production heartbeat is missing or stale. Check the worker before taking orders.' });
+        : { label: 'Worker and scheduler', state: 'blocked', message: publicRehearsal(env)
+          ? 'Check worker and scheduler activity and confirm they can access the same media bucket as the API.'
+          : 'A production heartbeat is missing or stale. Check the worker before taking orders.' });
+      if (publicRehearsal(env)) {
+        const ready = durableStorageReady(env, c.connectivity.current().storage);
+        checks.push({ label: 'Durable media storage', state: ready ? 'ok' : 'blocked',
+          message: ready ? 'Durable storage passed its latest check.' : 'Configure S3-compatible storage and verify its latest check before taking orders.' });
+      }
       if (mode === 'native') {
         const problem = startupProblem(c);
         checks.push({ label: 'Provider setup', state: problem ? 'blocked' : 'ok',

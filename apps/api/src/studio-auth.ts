@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { claimProspect, publicShowcase, registerShowcase } from './studio-showcase.ts';
 import { registerBasicAuth } from './auth.ts';
 import type { AppContainer } from './container.ts';
+import { requireClientPlace } from './studio-registration.ts';
 import { inviteLifetime, tokenHash } from './studio-binding.ts';
 
 const Role = z.enum(['OWNER', 'PRODUCER', 'REVIEWER', 'CLIENT']);
@@ -198,7 +199,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
         // Match the lock order used by teamChange when an owner replaces or revokes an invitation.
         await tx.$executeRaw`LOCK TABLE studio_members IN SHARE ROW EXCLUSIVE MODE`;
         const [invite] = await tx.$queryRaw<{ id: string; email: string; role: string }[]>`
-          DELETE FROM studio_invites WHERE token_hash = ${tokenHash(input.token)} AND expires_at > NOW()
+          DELETE FROM studio_invites WHERE token_hash = ${tokenHash(input.token)} AND expires_at > clock_timestamp()
           RETURNING id, email, role`;
         if (invite?.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
         if (!invite) throw new ConflictError('This invitation is no longer valid. Ask the studio owner for a new link.');
@@ -235,6 +236,7 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
     if (input.role === 'CLIENT' && env.STUDIO_BILLING === 'off') throw denied();
     return teamChange(req, async (tx, actor) => {
       if (await tx.studioMember.count({ where: { email: input.email } })) throw new ConflictError('That email already belongs to this team.');
+      if (input.role === 'CLIENT') await requireClientPlace(tx, env, input.email);
       const raw = token();
       const data = { ...input, invitedBy: actor, tokenHash: tokenHash(raw), expiresAt: new Date(Date.now() + inviteLifetime) };
       // Replacing an invitation through Team detaches the original application.
@@ -266,6 +268,12 @@ export async function studioAuth(app: FastifyInstance, c: AppContainer) {
       if ((patch.active ?? member.active) === member.active && (patch.role ?? member.role) === member.role) return;
       await tx.studioMember.update({ where: { id }, data: patch });
       await tx.studioSession.deleteMany({ where: { memberId: id } });
+      // Return affected applications to Access in the same transaction as
+      // revoking the issuer. Keep the original application retention date.
+      await tx.$executeRaw`
+        UPDATE studio_prospects p SET status = 'waitlisted', invite_id = NULL
+        FROM studio_invites i WHERE i.id = p.invite_id AND i.invited_by = ${id}
+          AND i.role = 'CLIENT' AND p.status = 'invited' AND p.member_id IS NULL`;
       await tx.studioInvite.deleteMany({ where: { invitedBy: id } });
       await tx.studioReview.updateMany({ where: { reviewerId: id, revokedAt: null }, data: { revokedAt: new Date() } });
       req.log.info({ actor, memberId: id, role: patch.role, active: patch.active }, 'studio access changed');
