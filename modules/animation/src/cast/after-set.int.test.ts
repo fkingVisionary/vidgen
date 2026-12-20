@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { getEffectiveGuide } from '../channel/service.ts';
 import { seedAnimationLibrary } from '../channel/seed.ts';
-import { SAME_PLACE_AGAIN } from './prompts.ts';
+import { SAME_PLACE_AGAIN, seenFromWithin } from './prompts.ts';
 import { CastLibrary } from './service.ts';
 
 /**
@@ -79,17 +79,21 @@ describe('a place as the story left it is painted from its own picture (KI-836)'
     const library = await CastLibrary.forChannel({ db, providers: set, guide, budget: async () => true }, HISTORY_ECONOMICS_CHANNEL.slug);
     const depot = await library.ensureSet(DEPOT);
     expect(depot.item.status).toBe('APPROVED');
+    // Asked for as a cutaway, it is drawn from within (CUTAWAY-1): the painter and the asset QA are told the same words.
+    expect(depot.item.description).toBe(seenFromWithin(DEPOT.description));
+    expect(depot.item.description).not.toMatch(/doll house|cut away/);
     const before = await pictureOf(set, depot.item.imageAssetId);
 
     requests.length = 0;
     const calls = ai.calls;
     state.afresh = 1;
     const after = await library.ensureSet(AFTER);
-    expect(after.item).toMatchObject({ status: 'APPROVED', key: AFTER.key, description: AFTER.description });
+    expect(after.item).toMatchObject({ status: 'APPROVED', key: AFTER.key, description: seenFromWithin(AFTER.description) });
     // Both paintings were asked for the place again, changed only so, with its own picture as their one reference.
     expect(requests).toHaveLength(2);
     for (const r of requests) {
       expect(r.prompt).toContain(`${SAME_PLACE_AGAIN}, changed ONLY so: its steel door blown open`);
+      expect(r.prompt).not.toContain('cut away like a doll house');
       expect(r.referenceImages).toHaveLength(1);
       expect(Buffer.from(r.referenceImages![0] as Uint8Array).equals(Buffer.from(before))).toBe(true);
     }

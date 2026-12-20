@@ -232,6 +232,9 @@ export function personOnly(text: string | null | undefined): string {
   return clean(out.map((x) => `${x.text}${x.stop}`).join(' '));
 }
 
+/** What a style-only set is never drawn as (CUTAWAY-1). */
+const CUTAWAY_AVOID = ['cutaway', 'cross-section', 'doll house view', 'isometric view', 'building on a patch of ground'];
+
 const DIFFERENT_PLACE =
   'The reference image is a DIFFERENT place, given ONLY for its drawing style (line, colouring, level of detail): copy none of its room, buildings, furniture, objects, colours of walls or composition';
 
@@ -239,7 +242,49 @@ const DIFFERENT_PLACE =
  * A set fills its picture (CUT-4): story 1's depot cutaway was painted on a sheet of blank white paper, and the stage
  * showed the paper round the building as part of the place (the paper check, paperChecks, now fails such a picture).
  */
-export const TO_EVERY_EDGE = 'The place fills the whole picture to every edge: no border, frame, margin or blank paper around it (a cutaway or a cross-section stands on its own ground, drawn to the edges)';
+export const TO_EVERY_EDGE =
+  'The place fills the whole picture to every edge: no border, frame, margin or blank paper around it, and never a cutaway, a cross-section or a doll house (a building is drawn from inside, or from the ground in front of it, never as a block standing on a patch of ground)';
+
+/**
+ * A set is never painted as a cutaway (CUTAWAY-1, KI-878): story 1's sixth render asked for one of the depot's places as
+ * a cutaway, and its pictures came back a cut-open block on sandy ground, with text, blank signs or a white margin, which
+ * the asset QA rejected three times; the render stopped on it (KI-876). The words that ask for one (a cutaway, a
+ * cross-section, an isometric view, "like a doll house") are taken out of a set's description, and the place is drawn
+ * from within, as the one space it names. The painter and the asset QA read the same words (cast service), so a picture
+ * of the inside is not failed for not being a cutaway.
+ */
+const CUT = String.raw`cut-?aways?|cross[- ]?sections?(?:al)?|isometric`;
+/** Words that ask for a cutaway only as a way of drawing ("like a doll house", "a dollhouse view"); a doll house in a room stays. */
+const AS_A_MODEL = String.raw`dolls?'?[- ]?houses?|dioramas?`;
+const VERB = String.raw`(?:(?:drawn|shown|seen|painted|rendered|viewed|cut\s+away|cut\s+open)\s+)?`;
+const HOW = String.raw`(?:as|in|like)\s+`;
+const ART = String.raw`(?:an?\s+)?`;
+const STYLED = String.raw`(?:-like|[- ]style|\s+(?:view|drawing|section|diagram|model|layout|cut-?aways?|cross[- ]?sections?(?:al)?))`;
+const TAIL = String.raw`(?:-like|[- ]style)?(?:\s+(?:view|drawing|section|diagram|model|style|layout|dioramas?))?(?:\s+(?:of|showing|through))?\b`;
+const CUTAWAY_WORDS = new RegExp(
+  String.raw`(?:,\s*|\s+)?(?:${VERB}(?:${HOW})?${ART}(?:${CUT})${TAIL}|${VERB}${HOW}${ART}(?:${AS_A_MODEL})${TAIL}|${ART}(?:${AS_A_MODEL})${STYLED}${TAIL})`,
+  'gi',
+);
+/** What a set asked for as a cutaway is told instead. */
+export const SEEN_FROM_WITHIN =
+  "drawn at a person's eye level from within the place it names, as one space that fills the picture to every edge (inside a building: its floor, walls and ceiling; outdoors: the ground and the sky), never a cutaway, a cross-section or a building standing on a patch of ground";
+/** The longest description a set may have (CastSetSpec). */
+const SET_DESCRIPTION_MAX = 800;
+
+/** A set's description without the words that ask for a cutaway, told to be drawn from inside; any other, as it is. */
+export function seenFromWithin(description: string): string {
+  if (description.endsWith(SEEN_FROM_WITHIN) || !new RegExp(CUTAWAY_WORDS.source, 'i').test(description)) return description;
+  const kept = description
+    .replace(CUTAWAY_WORDS, (m) => (m.startsWith(',') ? ', ' : ' '))
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/([,;:])\s*(?=[,.;:])/g, '')
+    .replace(/^[\s,.;:]+|[\s,;:]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const tail = `; ${SEEN_FROM_WITHIN}`;
+  const base = (kept || 'the place').slice(0, SET_DESCRIPTION_MAX - tail.length).replace(/[\s,;:]+$/, '');
+  return `${base}${tail}`;
+}
 
 /**
  * The cut-out cartoon that acts without a stand-in (Say What?): its figures
@@ -437,7 +482,7 @@ export function setPrompt(style: ChannelStylePack | PromptStyle, description: st
   if (styleOnly(s)) {
     return {
       prompt: `background scene of ONE place: ${place}. Draw this place and only this place, with its own architecture, furniture and layout exactly as described. ${TO_EVERY_EDGE}. ${DIFFERENT_PLACE}. Drawn in the reference's ${flatLook(v) ? 'cartoon ' : ''}drawing style: ${objectStyle(s.pack.promptFragment, v)}, ${look}, no characters, no people, no text. ${EMPTY_OF_PEOPLE_AND_WORDS}`,
-      negativePrompt: negative(s.pack, ['people', 'characters', 'figures', 'animals in the foreground', 'lettering on signs', ...(dramatic ? [] : ['dark night scene'])]),
+      negativePrompt: negative(s.pack, ['people', 'characters', 'figures', 'animals in the foreground', 'lettering on signs', ...(dramatic ? [] : ['dark night scene']), ...CUTAWAY_AVOID]),
     };
   }
   return {

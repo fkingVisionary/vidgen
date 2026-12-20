@@ -23,7 +23,7 @@ import { storeLibraryAsset } from '../assets.ts';
 import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
-import { afterSetPrompt, castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
+import { afterSetPrompt, castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, seenFromWithin, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
 import { objectOnly, placesIt } from './object-only.ts';
 import { samePlaceChecks } from './same-place.ts';
 import {
@@ -384,6 +384,9 @@ export function qaCallTokens(images: number, promptChars: number): { input: numb
   return { input: images * 1600 + Math.ceil(promptChars / 4), output: 1500 };
 }
 
+/** A set's spec as it is painted and checked (CUTAWAY-1): never asked for as a cutaway, the painter and the QA told the same words. */
+const withinSpec = (spec: CastSetSpec): CastSetSpec => ({ ...spec, description: seenFromWithin(spec.description) });
+
 export class CastLibrary {
   private readonly call: CallProvider;
   private anchorsCache: { guideId: string; anchors: LoadedAnchors } | null = null;
@@ -706,7 +709,7 @@ export class CastLibrary {
 
   /** A set (background): painted at 1920×1088 from the set anchor with no characters, people or text, cropped to 1920×1080. */
   async ensureSet(input: CastSetSpec, opts: EnsureOptions = {}): Promise<Ensured<CastSet>> {
-    return this.ensureSetAs(CastSetSpec.parse(input), opts, false);
+    return this.ensureSetAs(withinSpec(CastSetSpec.parse(input)), opts, false);
   }
 
   /** ensureSet; `resumable` (resumeSet only): a retry the budget refuses after a failed attempt leaves the set a DRAFT, its attempts kept. */
@@ -807,7 +810,7 @@ export class CastLibrary {
    * with the same rule for a refusing budget.
    */
   async resumeSet(input: CastSetSpec): Promise<Ensured<CastSet>> {
-    const spec = CastSetSpec.parse(input);
+    const spec = withinSpec(CastSetSpec.parse(input));
     const { db, providers } = this.deps;
     const existing = await db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: spec.key } }, include: { originalAsset: { select: { storageKey: true } } } });
     const record = existing?.status === 'DRAFT' ? CastQaRecord.safeParse(existing.qa) : null;

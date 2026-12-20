@@ -1,6 +1,6 @@
 import { CARTOON_STYLE_PACK, CAST_POSE_KEYS, CastCharacterSpec } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { CastPromptError, castSeed, objectStyle, characterPrompt, nameWordsIn, poseDescription, posePrompt, propPrompt, setPrompt, tintOf, withoutLighting } from './prompts.ts';
+import { CastPromptError, castSeed, objectStyle, characterPrompt, nameWordsIn, poseDescription, posePrompt, propPrompt, SEEN_FROM_WITHIN, seenFromWithin, setPrompt, tintOf, withoutLighting } from './prompts.ts';
 
 const style = CARTOON_STYLE_PACK;
 
@@ -98,5 +98,46 @@ describe('cast prompts', () => {
     for (const w of ['face', 'eyes', 'arms', 'legs', 'anthropomorphic object']) expect(p.negativePrompt).toContain(w);
     expect(objectStyle('simple 2D cartoon, giant round heads, stick-thin arms and legs, dot eyes, flat colours, no shading, wobbly black outline')).toBe('simple 2D cartoon, flat colours, no shading, wobbly black outline');
     expect(objectStyle('giant round heads')).toBe('simple 2D cartoon, flat colours, bold outline');
+  });
+});
+
+describe('seenFromWithin (CUTAWAY-1): a set is never asked for as a cutaway', () => {
+  const within = (place: string) => `${place}; ${SEEN_FROM_WITHIN}`;
+
+  it.each([
+    ['a cash depot cut away like a doll house: the counting centre over the vault', 'a cash depot: the counting centre over the vault'],
+    ["Cutaway view of the depot's counting centre", "the depot's counting centre"],
+    ["the depot's counting room drawn as a cutaway", "the depot's counting room"],
+    ['A cross-section of the depot, showing the roof, the counting floor and the vault below', 'the depot, showing the roof, the counting floor and the vault below'],
+    ['An isometric diorama of the hangar, a jet inside', 'the hangar, a jet inside'],
+    ['The depot cutaway: the roof, the counting room and the basement vault', 'The depot: the roof, the counting room and the basement vault'],
+    ['a dollhouse-style cross-sectional view showing three floors of the depot', 'three floors of the depot'],
+    ['the depot seen in cross-section, three floors', 'the depot, three floors'],
+    ['the depot in a cut-away style, the vault below', 'the depot, the vault below'],
+    ['the depot, a cutaway view of the vault', 'the depot, the vault'],
+    ["the depot's counting room, drawn as a cutaway", "the depot's counting room"],
+  ])('%j: the cutaway words out, drawn from within', (asked, kept) => {
+    expect(seenFromWithin(asked)).toBe(within(kept));
+  });
+
+  it.each([
+    "The chapel of a saint's shrine, a small stone chapel with a vaulted ceiling",
+    "a child's bedroom with a doll house in the corner and a bed",
+    'a museum hall with a dinosaur diorama behind glass',
+    'a hillside where the trees cut away to the sea',
+  ])('%j: a place not asked for as a cutaway is left as it is', (place) => {
+    expect(seenFromWithin(place)).toBe(place);
+  });
+
+  it('a description that was only cutaway words still names a place, and none grows past a set\'s 800 characters', () => {
+    expect(seenFromWithin('A cutaway')).toBe(within('the place'));
+    const long = seenFromWithin(`${'a long hall with many doors, '.repeat(30)}drawn as a cutaway`);
+    expect(long.length).toBeLessThanOrEqual(800);
+    expect(long.endsWith(SEEN_FROM_WITHIN)).toBe(true);
+  });
+
+  it('is idempotent: a description already drawn from within is not changed again', () => {
+    const once = seenFromWithin("the depot's counting room drawn as a cutaway");
+    expect(seenFromWithin(once)).toBe(once);
   });
 });
