@@ -276,14 +276,15 @@ export interface MoveRules {
    */
   stillHere: readonly StageActor[];
   /** The spacing's count of what is wrong where they stand. */
-  faultsOf: (p: RenderStageParams) => { overlaps: number; inFront: number; inCorner: number; inSolid: number };
+  faultsOf: (p: RenderStageParams) => { overlaps: number; inFront: number; inCorner: number; inSolid: number; atEnds?: number };
 }
 
 /**
  * Whether a move off the lines keeps what the spacing keeps: the left to right order, the floor's stretch, no one more
- * overlapping, in front of a large object, in the narrator's corner or in a solid thing; and no one brought nearer
- * someone on stage with them, nor whoever stood here at the cut (`stillHere`), where that leaves less than AIR between
- * their drawings' edges (crowded so, the place's later shots had no way on or off clear of them).
+ * overlapping, in front of a large object (its middle, or all of it but its tips: FRONT-1), in the narrator's corner or
+ * in a solid thing; and no one brought nearer someone on stage with them, nor whoever stood here at the cut
+ * (`stillHere`), where that leaves less than AIR between their drawings' edges (crowded so, the place's later shots had
+ * no way on or off clear of them).
  */
 export function movesKept(before: RenderStageParams, after: RenderStageParams, r: MoveRules): boolean {
   const order = (q: RenderStageParams) => [...q.actors].sort((u, v) => u.x - v.x || u.id.localeCompare(v.id)).map((u) => u.id).join('|');
@@ -303,7 +304,7 @@ export function movesKept(before: RenderStageParams, after: RenderStageParams, r
     for (const v of r.stillHere) if (nearer(v, v)) return false;
   }
   const [u, v] = [r.faultsOf(before), r.faultsOf(after)];
-  return v.overlaps <= u.overlaps && v.inFront <= u.inFront && v.inCorner <= u.inCorner && v.inSolid <= u.inSolid;
+  return v.overlaps <= u.overlaps && v.inFront <= u.inFront && v.inCorner <= u.inCorner && v.inSolid <= u.inSolid && (v.atEnds ?? 0) <= (u.atEnds ?? 0);
 }
 
 /**

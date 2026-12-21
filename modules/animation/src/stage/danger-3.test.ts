@@ -107,7 +107,7 @@ describe('DANGER-3: the spacing keeps watchers out of a danger’s clearance', (
     const r = spaceActors(p, aspect, undefined, undefined, new Set(), undefined, undefined, false, undefined, [zone()]);
     expect(byId(r.params.actors, 'a2').x).toBe(0.42);
     expect(byId(r.params.actors, 'a1').x).toBeGreaterThan(0.65);
-    expect(spacingFaults(r.params, aspect, undefined, undefined, undefined, undefined, [zone()])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(spacingFaults(r.params, aspect, undefined, undefined, undefined, undefined, [zone()])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
     expect(r.notes).toEqual([`people moved out of ${ZONE} (KI-709)`]);
     // Given way for no one, the officer is moved out of it as well.
     const all = spaceActors(p, aspect, undefined, undefined, new Set(), undefined, undefined, false, undefined, [zone([])]);

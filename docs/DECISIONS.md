@@ -5712,3 +5712,24 @@ rendered; logs clean). Reversible: the code.
   which is what DANGER-4 was made to stop.
 -  **Its money.** Saves the two staging rounds these shots took in every render (batch calls and the new poses drawn
   for them). No migration; no setting.
+
+## SW-141: People keep clear of all of a large object but its tips where there is room
+
+Date: 2026-12-21. Status: in code, not yet deployed (KI-888, FRONT-1). Reversible: the code.
+
+-  **What happened.** Story 1's ninth render stood a robber in front of a helicopter's cockpit and the crews in front
+  of its tail rotor, and the look judge marked eleven shots for it. The spacing (KI-696, KI-748) kept people off only
+  the middle half of a large object, so anyone could stand over the rest of it: on story 1 rebuilt from render 4's
+  sets, 23 of the 55 people on stage across the hangar and roof shots stood in front of a helicopter, its tips aside.
+-  **What is decided.** Where the floor has room for them all within the overlap rule, people keep clear of all of a
+  large object but its tips (90% of its width); where it has none, of its middle, as before. Someone already standing
+  in its ends at the cut keeps their spot, and its ends give way there, as a solid thing gives way where someone
+  stands (SW-077). The passes after the spacing that move people (walking across, walking to take something, heads off
+  the sets' lines) never stand more people in its ends than were there.
+-  **Why this way round.** A person in front of a helicopter's nose or tail hides what the story shows and reads as a
+  mistake, while the tips are thin enough to stand by. Moving someone already standing there at a cut would be a jump
+  at the cut, which reads worse than where they stand. Where there is no room, crowding people into each other or
+  out of the frame to clear the ends would be worse than standing by the ends. On story 1 rebuilt: 23 in front of a
+  helicopter to 0, no jumps at a cut, no shot emptied; two crewmen now walk on or off without a walking drawing
+  (counted, as before) and one mechanic sets boxes down a hair past arm's reach (counted).
+-  **Its money.** None: no paid call, no migration, no setting.

@@ -990,14 +990,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // nothing moves them off, story 1's robber at the glass roof 13-17% on them in eight shots); else the nearest spot to
     // the plan's where it is. Not where the spacing had to squeeze them or found no room for them all, nor beside a danger
     // (where everyone stands was kept back from it).
-    const walkFaults = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, crowded ? corner!.x1 : box?.x1, spacing === ownPoses ? undefined : later, keptSolids, hold, headAt);
+    // In front of all of a large object but its tips, too (FRONT-1, KI-888), its ends giving way where people stood at
+    // the cut: story 1 rebuilt on render 4's sets walked a helicopter crewman back across the hangar to stand in front of
+    // a helicopter after the spacing had stood him beside it, and the hangar's later shots kept him there.
+    const walkFaults = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, crowded ? corner!.x1 : box?.x1, spacing === ownPoses ? undefined : later, keptSolids, hold, headAt, sided.params);
     const onFloor = (q: StageActor) => q.x >= Math.max(STAND_EDGE, floor?.[0] ?? 0) && q.x <= Math.min(1 - STAND_EDGE, floor?.[1] ?? 1);
     const walkField = a.heads && a.spriteAspect && sided.params.set.background ? a.heads.field(sided.params.set.background) : undefined;
     const headOf = (q: StageActor) => (walkField ? personContact(q, sceneMs, { field: walkField, shape: a.heads!.shape, aspect: a.spriteAspect! }) : null);
     const walkOk = (before: RenderStageParams, after: RenderStageParams) => {
       if (!after.actors.every((q) => !q.walk || onFloor(q))) return false;
       const [u, v] = [walkFaults(before), walkFaults(after)];
-      if (v.overlaps > u.overlaps || v.inFront > u.inFront || v.inCorner > u.inCorner || v.inSolid > u.inSolid) return false;
+      if (v.overlaps > u.overlaps || v.inFront > u.inFront || v.inCorner > u.inCorner || v.inSolid > u.inSolid || v.atEnds > u.atEnds) return false;
       for (const q of after.actors) {
         const was = before.actors.find((y) => y.id === q.id);
         if (!q.walk || !was || was.walk) continue;
@@ -1080,7 +1083,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
           const usedLater = spacing === ownPoses ? undefined : later;
           const usedEdge = crowded ? corner!.x1 : box?.x1;
           const usedSolids = keptSolids;
-          const faultsOf = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, usedEdge, usedLater, usedSolids, hold, headAt);
+          const faultsOf = (q: RenderStageParams) => spacingFaults(q, a.spriteAspect!, a.large?.sprites, where?.keepClear, usedEdge, usedLater, usedSolids, hold, headAt, facedAll);
           const lo = Math.max(STAND_EDGE, floor?.[0] ?? 0);
           const hi = Math.min(1 - STAND_EDGE, floor?.[1] ?? 1);
           const keep = keptForHeads(facedAll, hold, spots.get(place), a.seated);

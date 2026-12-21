@@ -136,7 +136,7 @@ describe('people spaced clear of the solid things at their feet (KI-709)', () =>
 
   it('a robber stood over the crates is moved out of them, and the scene says so', () => {
     const p = onMain([actor('robber', 0.33), actor('guard', 0.55)]);
-    expect(spacingFaults(p, aspect, new Set(), [], undefined, undefined, [CRATES])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 1 });
+    expect(spacingFaults(p, aspect, new Set(), [], undefined, undefined, [CRATES])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 1, atEnds: 0 });
     const r = spaceActors(p, aspect, new Set(), [], new Set(), undefined, undefined, false, floor, [CRATES]);
     const robber = r.params.actors.find((a) => a.id === 'robber')!;
     expect(shareOver(robber.x, hw, CRATES)).toBeLessThanOrEqual(0.2 + 1e-6);
@@ -223,7 +223,7 @@ describe("the narrator's presenter beat never stands anyone in a solid thing (KI
     expect(r.how).toBe('staging');
     expect(r.notes).toEqual(['people kept clear of the narrator’s presenter beat', "kept clear of the reporter's desk: moved right of him as usual, someone would have stood in it (KI-709)"]);
     // Both right of his room, clear of the desk and of each other.
-    expect(spacingFaults(r.params, () => undefined, new Set(), [], PRESENTER_ROOM.x1, undefined, [desk])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(spacingFaults(r.params, () => undefined, new Set(), [], PRESENTER_ROOM.x1, undefined, [desk])).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
     for (const a of r.params.actors) expect(shareOver(a.x, hw, desk)).toBeLessThanOrEqual(0.2 + 1e-6);
     expect(xs(r.params).reporter).toBeGreaterThan(desk.x1);
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);
@@ -298,7 +298,7 @@ describe("the narrator's presenter beat never stands anyone in front of a painte
     expect(r.how).toBe('staging');
     expect(r.notes).toEqual(['people kept clear of the narrator’s presenter beat', 'kept off the middle of a vehicle painted in the set or of a large object: moved right of him as usual, someone would have stood in front of it (KI-750)']);
     // Both right of his room, off its middle and clear of each other.
-    expect(spacingFaults(r.params, noShape, new Set(), [heli], PRESENTER_ROOM.x1)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(spacingFaults(r.params, noShape, new Set(), [heli], PRESENTER_ROOM.x1)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
     expect(movedInFront(p, r.params, noShape, new Set(), [heli])).toEqual([]);
     expect(xs(r.params).reporter).toBeGreaterThan(heli.x1);
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);

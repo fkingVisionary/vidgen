@@ -3382,6 +3382,17 @@ half of a large prop that stands still or of a vehicle painted in the set
 go to the free stretch nearest where they stood, order kept, least
 movement. KI-696.
 
+FRONT-1 (KI-888, SW-141): where the floor has room for them all, people
+keep clear of all of a large object but its tips (`LARGE_WHOLE`, 90% of
+its width), not only its middle half (`LARGE_MIDDLE`); where it has no
+room, of its middle, as before. Someone already standing in its ends at
+the cut keeps their spot, and its ends give way there (`wholesOf`), as a
+solid thing's do (KI-815). `spacingFaults` counts those in its ends
+(`atEnds`), measured from where people stood at the cut (`cut`), and the
+build's later passes that move people (the walk across and the walk to
+take, KI-844 and KI-861; the heads kept off the sets' lines, KI-829,
+`movesKept`) never stand more of them there.
+
 People at their set's own scale (KI-694). The cut-out cartoon's set
 reading (`stage/surfaces.ts`, the surfaces call that maps `keepClear`,
 prompt `animation-set-surfaces-clear-1.1-2026-12-11`) also asks where the

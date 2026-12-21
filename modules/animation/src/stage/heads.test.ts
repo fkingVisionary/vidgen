@@ -385,8 +385,8 @@ describe('what a move off the lines keeps (KI-829)', () => {
     expect(movesKept(one(0.4), one(0.38), rules({ stillHere: [actor('b1', 0.53)] }))).toBe(true);
   });
 
-  it('nothing the spacing counts wrong made worse: overlapping, in front of a large object, in the corner, in a solid thing', () => {
-    for (const k of ['overlaps', 'inFront', 'inCorner', 'inSolid'] as const) {
+  it('nothing the spacing counts wrong made worse: overlapping, in front of a large object (or its ends: FRONT-1), in the corner, in a solid thing', () => {
+    for (const k of ['overlaps', 'inFront', 'inCorner', 'inSolid', 'atEnds'] as const) {
       const faultsOf = (p: RenderStageParams) => ({ ...none, [k]: p.actors[0]!.x > 0.42 ? 1 : 0 });
       expect(movesKept(two(0.4, 0.7), two(0.44, 0.7), rules({ faultsOf }))).toBe(false);
       expect(movesKept(two(0.44, 0.7), two(0.4, 0.7), rules({ faultsOf }))).toBe(true);

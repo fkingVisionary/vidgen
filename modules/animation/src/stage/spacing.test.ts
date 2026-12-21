@@ -2,7 +2,7 @@ import { RenderStageParams, type StageActor, type StageProp } from '@docengine/c
 import { describe, expect, it } from 'vitest';
 import { actorHalfWidth } from './motion.ts';
 import { FRAME_ASPECT, MAX_OVERLAP } from './rules.ts';
-import { type Apart, BODY_IN_FRONT, LARGE_MIDDLE, largeMiddles, MOST_OVERLAP, NEAR_SPOT_MS, NEAR_SPOT_WALK_MS, nearest, nearestApart, obstaclesOf, onTogether, spaceActors, spacingFaults } from './spacing.ts';
+import { type Apart, BODY_IN_FRONT, LARGE_MIDDLE, LARGE_WHOLE, largeMiddles, MOST_OVERLAP, NEAR_SPOT_MS, NEAR_SPOT_WALK_MS, nearest, nearestApart, obstaclesOf, onTogether, spaceActors, spacingFaults } from './spacing.ts';
 
 /**
  * Story 1's fourth render (STAGE-1b): people overlapped each other and stood in front of the helicopter they looked
@@ -49,7 +49,7 @@ describe('people spaced by their real widths', () => {
     const [a, b] = [...r.params.actors].sort((x, y) => x.x - y.x);
     const inter = Math.max(0, a!.x + halfOf(a!) - (b!.x - halfOf(b!)));
     expect(inter / (2 * Math.min(halfOf(a!), halfOf(b!)))).toBeLessThanOrEqual(MAX_OVERLAP + 0.01);
-    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
     expect(r.notes.join(' ')).toMatch(/real widths/);
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);
   });
@@ -94,7 +94,7 @@ describe('people beside a large object, never in front of its middle', () => {
     const p = scene([actor('a1', 'crew-1', 0.47), actor('a2', 'crew-2', 0.55)], [heli(0.5)]);
     expect(spacingFaults(p, aspect, large).inFront).toBe(2);
     const r = spaceActors(p, aspect, large);
-    expect(spacingFaults(r.params, aspect, large)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(spacingFaults(r.params, aspect, large)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
     const [a1, a2] = r.params.actors;
     expect(a1!.x).toBeLessThan(0.5);
     expect(a2!.x).toBeGreaterThan(0.5);
@@ -131,6 +131,80 @@ describe('people beside a large object, never in front of its middle', () => {
     const r = spaceActors(p, aspect, large);
     expect(r.params).toBe(p);
     expect(r.notes.join(' ')).toMatch(/no room/);
+  });
+});
+
+describe('FRONT-1 (KI-888): where the floor has room, people stand clear of all of a large object but its tips', () => {
+  // Story 1's ninth render: kept off only the helicopter's middle, a robber stood in front of its cockpit and the crews
+  // in front of its tail rotor; the look judge marked eleven such shots.
+  const half = (0.4 * 2.4) / FRAME_ASPECT / 2;
+
+  it('the whole is all of the object but its tips, about its middle', () => {
+    const [[l, r]] = obstaclesOf(scene([], [heli(0.5)]), aspect, large, [], LARGE_WHOLE) as [[number, number]];
+    expect(l).toBeCloseTo(0.5 - half * LARGE_WHOLE, 6);
+    expect(r).toBeCloseTo(0.5 + half * LARGE_WHOLE, 6);
+  });
+
+  it("someone in front of the helicopter's nose, clear of its middle, is moved beside it", () => {
+    const p = scene([actor('a1', 'crew-1', 0.3)], [heli(0.5)]);
+    // The middle rule alone let them stand there.
+    expect(spacingFaults(p, aspect, large)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 1 });
+    const r = spaceActors(p, aspect, large);
+    expect(spacingFaults(r.params, aspect, large)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
+    const a = r.params.actors[0]!;
+    const w = halfOf(a);
+    expect(a.x).toBeLessThan(0.3);
+    expect(a.x + w - (0.5 - half * LARGE_WHOLE)).toBeLessThanOrEqual(2 * w * BODY_IN_FRONT + 1e-6);
+    expect(r.notes.join(' ')).toMatch(/beside the vehicle or large object/);
+    expect(RenderStageParams.safeParse(r.params).success).toBe(true);
+  });
+
+  it('with no room beside the whole for them all, they stay clear of its middle as before, with no note', () => {
+    const big = heli(0.5, { height: 0.62 });
+    const [[ml, mr]] = largeMiddles(scene([], [big]), large, aspect) as [[number, number]];
+    const crowd = [actor('a1', 'crew-1', ml - 0.075), actor('a2', 'crew-2', mr + 0.075)];
+    const p = scene(crowd, [big]);
+    expect(spacingFaults(p, aspect, large).inFront).toBe(0);
+    const r = spaceActors(p, aspect, large, [], new Set(), undefined, undefined, false, [0.2, 0.8]);
+    expect(r.params).toBe(p);
+    expect(r.notes).toEqual([]);
+  });
+
+  it('measured from where people stood at the cut (`cut`), someone moved into its ends counts; someone standing there at the cut does not', () => {
+    const w = halfOf(actor('a1', 'crew-1', 0.25));
+    const beside = 0.5 - half * LARGE_WHOLE - w;
+    const cut = scene([actor('a1', 'crew-1', beside)], [heli(0.5)]);
+    const walked = scene([actor('a1', 'crew-1', 0.3)], [heli(0.5)]);
+    const hold = new Set(['a1']);
+    const ends = (p: RenderStageParams, at?: RenderStageParams) => spacingFaults(p, aspect, large, [], undefined, undefined, [], hold, undefined, at).atEnds;
+    expect(ends(cut, cut)).toBe(0);
+    // Story 1 rebuilt: a crewman walked back across the hangar (KI-844) to the plan's spot in front of a helicopter.
+    expect(ends(walked, cut)).toBe(1);
+    // Standing there at the cut, its end gives way for them (no jump at the cut).
+    expect(ends(walked)).toBe(0);
+  });
+
+  it('a newcomer making room beside someone already standing at its tip is not spread in front of it', () => {
+    // Story 1 rebuilt: a mechanic coming on beside a crewman already standing at a helicopter's nose was spread into it.
+    const w = halfOf(actor('a1', 'crew-1', 0.25));
+    const tip = 0.5 - half * LARGE_WHOLE - w;
+    const p = scene([actor('a1', 'crew-1', tip), actor('a2', 'officer', tip + 0.3 * w)], [heli(0.5)]);
+    const hold = new Set(['a1']);
+    // Not in front of it, only standing on the crewman.
+    expect(spacingFaults(p, aspect, large, [], undefined, undefined, [], hold)).toMatchObject({ overlaps: 1, atEnds: 0 });
+    const r = spaceActors(p, aspect, large, [], hold);
+    expect(spacingFaults(r.params, aspect, large, [], undefined, undefined, [], hold, undefined, p)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
+    expect(r.params.actors.find((a) => a.id === 'a1')!.x).toBeCloseTo(tip, 3);
+  });
+
+  it('someone already standing at its end at the cut keeps their spot; a newcomer at the other end moves beside it', () => {
+    const p = scene([actor('a1', 'crew-1', 0.3), actor('a2', 'officer', 0.72)], [heli(0.5)]);
+    const r = spaceActors(p, aspect, large, [], new Set(['a1']));
+    const [a1, a2] = r.params.actors;
+    expect(a1!.x).toBeCloseTo(0.3, 3);
+    const w = halfOf(a2!);
+    expect(a2!.x).toBeGreaterThan(0.72);
+    expect(0.5 + half * LARGE_WHOLE - (a2!.x - w)).toBeLessThanOrEqual(2 * w * BODY_IN_FRONT + 1e-6);
   });
 });
 
@@ -199,7 +273,7 @@ describe('people beside a vehicle painted in the set', () => {
     const p = scene([actor('a1', 'crew-1', 0.72), actor('a2', 'crew-2', 0.8)]);
     expect(spacingFaults(p, aspect, large, painted).inFront).toBeGreaterThan(0);
     const r = spaceActors(p, aspect, large, painted);
-    expect(spacingFaults(r.params, aspect, large, painted)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(spacingFaults(r.params, aspect, large, painted)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);
     expect(r.notes.join(' ')).toMatch(/beside the vehicle/);
   });
@@ -247,7 +321,7 @@ describe('only people on stage together are kept apart (KI-771)', () => {
     expect(spacingFaults(p, aspect).overlaps).toBe(2);
     const r = spaceActors(p, aspect);
     expect(r.notes.join(' ')).toMatch(/real widths/);
-    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0 });
+    expect(spacingFaults(r.params, aspect)).toEqual({ overlaps: 0, inFront: 0, inCorner: 0, inSolid: 0, atEnds: 0 });
     const at = Object.fromEntries(r.params.actors.map((a) => [a.id, a.x]));
     for (const [a, b] of [['s1', 'r1'], ['r1', 'r2'], ['s1', 's2']] as const) expect(at[b]! - at[a]!).toBeGreaterThanOrEqual(rule - 0.002);
     // The second member of staff, never on with the robbers, stands right of them as staged, in frame, nearer than

@@ -62,6 +62,12 @@ import type { SetSurfaces, Solid } from './surfaces.ts';
 
 /** The share of a large object's width, about its middle, people do not stand in front of. */
 export const LARGE_MIDDLE = 0.5;
+/**
+ * The share of a large object's width people keep clear of where the floor has room for them all beside it (FRONT-1,
+ * KI-888): all of it but its tips. Kept off only its middle, story 1's ninth render stood a robber in front of a
+ * helicopter's cockpit and its crews in front of its tail rotor, and the look judge marked eleven such shots.
+ */
+export const LARGE_WHOLE = 0.9;
 /** The share of a person's width that may be in front of that middle (an elbow, a heel). */
 export const BODY_IN_FRONT = 0.2;
 /** The edge of the frame people keep clear of (a share of its width). */
@@ -170,7 +176,7 @@ export function peopleInSolids(p: Pick<RenderStageParams, 'actors'>, s: SetSurfa
  * The stretch of floor across the middle of each large object that stands still in the scene: one in the air (KI-802)
  * stands on none, nor does one riding on a shape (a thought bubble's picture of a helicopter, KI-805).
  */
-export function largeMiddles(p: Pick<RenderStageParams, 'props'>, large: ReadonlySet<string>, aspect: SpriteAspect): [number, number][] {
+export function largeMiddles(p: Pick<RenderStageParams, 'props'>, large: ReadonlySet<string>, aspect: SpriteAspect, share = LARGE_MIDDLE): [number, number][] {
   const out: [number, number][] = [];
   for (const prop of p.props) {
     if (!large.has(prop.sprite) || !standsStill(prop) || flies(prop) || prop.attachTo !== undefined) continue;
@@ -178,7 +184,7 @@ export function largeMiddles(p: Pick<RenderStageParams, 'props'>, large: Readonl
     if (!a) continue;
     const half = (prop.height * a) / FRAME_ASPECT / 2;
     const x = prop.keys[prop.keys.length - 1]!.x;
-    out.push([x - half * LARGE_MIDDLE, x + half * LARGE_MIDDLE]);
+    out.push([x - half * share, x + half * share]);
   }
   return merge(out);
 }
@@ -189,14 +195,17 @@ export interface PaintedSpan {
   x1: number;
 }
 
-/** The middles people keep off: those of the large props standing still and of the vehicles painted in the set. */
-export function obstaclesOf(p: Pick<RenderStageParams, 'props'>, aspect: SpriteAspect, large: ReadonlySet<string>, painted: readonly PaintedSpan[] = []): [number, number][] {
+/**
+ * The middles people keep off: those of the large props standing still and of the vehicles painted in the set (`share`
+ * of each: LARGE_WHOLE for all of it but its tips).
+ */
+export function obstaclesOf(p: Pick<RenderStageParams, 'props'>, aspect: SpriteAspect, large: ReadonlySet<string>, painted: readonly PaintedSpan[] = [], share = LARGE_MIDDLE): [number, number][] {
   const own = painted.map((k): [number, number] => {
     const c = (k.x0 + k.x1) / 2;
-    const half = ((k.x1 - k.x0) / 2) * LARGE_MIDDLE;
+    const half = ((k.x1 - k.x0) / 2) * share;
     return [c - half, c + half];
   });
-  return merge([...largeMiddles(p, large, aspect), ...own]);
+  return merge([...largeMiddles(p, large, aspect, share), ...own]);
 }
 
 const standsStill = (prop: StageProp) => prop.keys.every((k) => Math.abs(k.x - prop.keys[0]!.x) < 0.001);
@@ -416,8 +425,10 @@ function givenWay<K extends PaintedSpan & { except?: ReadonlySet<string> }>(soli
  * of a large object's middle, people in the narrator's corner (left of `corner`), people in the solid things at their
  * feet (`solids`, KI-709), with the poses they take later in the place (`later`, KI-764) as well. Those among `known`
  * (already standing here at the cut) are measured as drawn, their later poses about their head (`headAt`, KI-819).
+ * And people in front of all of a large object but its tips (`atEnds`, FRONT-1, KI-888), its ends giving way where those
+ * among `known` stood at the cut (as `cut` has them; else as `p` does).
  */
-export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses, solids: readonly (PaintedSpan & { except?: ReadonlySet<string> })[] = [], known: ReadonlySet<string> = new Set(), headAt?: HeadPlace): { overlaps: number; inFront: number; inCorner: number; inSolid: number } {
+export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], corner?: number, later?: LaterPoses, solids: readonly (PaintedSpan & { except?: ReadonlySet<string> })[] = [], known: ReadonlySet<string> = new Set(), headAt?: HeadPlace, cut?: Pick<RenderStageParams, 'actors'>): { overlaps: number; inFront: number; inCorner: number; inSolid: number; atEnds: number } {
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const reach = reachesOf(order, spacedHalf(aspect), later, known, headAt);
   const left = cornerReaches(order, aspect, later, known, headAt);
@@ -433,7 +444,22 @@ export function spacingFaults(p: Pick<RenderStageParams, 'actors' | 'props'>, as
   }
   const kept = givenWay(solids, order, reach);
   const inSolid = order.filter((a, i) => kept.some((k) => standsIn(a.x, reach[i]!, k))).length;
-  return { overlaps, inFront, inCorner, inSolid };
+  const at = cut ? [...cut.actors].sort((a, b) => a.x - b.x) : order;
+  const wholes = wholesOf(p, aspect, large, painted, heldSpans(at, cut ? reachesOf(at, spacedHalf(aspect), later, known, headAt) : reach, known));
+  const atEnds = order.filter((a, i) => wholes.reduce((n, m) => n + overSpan(a.x, reach[i]!, m), 0) > BODY_IN_FRONT * 2 * halfOf(reach[i]!)).length;
+  return { overlaps, inFront, inCorner, inSolid, atEnds };
+}
+
+/** Where those among `known` stand, as far as their drawings reach there. */
+const heldSpans = (order: readonly StageActor[], reach: readonly Reach[], known: ReadonlySet<string>) => order.flatMap((a, i) => (known.has(a.id) ? [[a.x - reach[i]!.l, a.x + reach[i]!.r] as const] : []));
+
+/**
+ * All of each large object but its tips (LARGE_WHOLE) and its middle (FRONT-1, KI-888): its ends give way where someone
+ * already standing here at the cut stands (`held`: moving them would be a jump at the cut), as a solid thing does (KI-815).
+ */
+function wholesOf(p: Pick<RenderStageParams, 'props'>, aspect: SpriteAspect, large: ReadonlySet<string>, painted: readonly PaintedSpan[], held: readonly (readonly [number, number])[]): [number, number][] {
+  const ends = obstaclesOf(p, aspect, large, painted, LARGE_WHOLE).flatMap(([x0, x1]) => outside({ x0, x1 }, held).map((k): [number, number] => [k.x0, k.x1]));
+  return merge([...obstaclesOf(p, aspect, large, painted), ...ends]);
 }
 
 /**
@@ -446,32 +472,48 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   const reach = reachesOf(order, spacedHalf(aspect), later, hold, headAt);
   // A solid thing someone already standing here at the cut reaches into gave way for them in an earlier shot of the
   // place (KI-709): it gives way where they stand, and only there (KI-815).
-  const heldAt = order.flatMap((a, i) => (hold.has(a.id) ? [[a.x - reach[i]!.l, a.x + reach[i]!.r] as const] : []));
+  const heldAt = heldSpans(order, reach, hold);
   const clearOf = givenWay(solids, order, reach).flatMap((k) => outside(k, heldAt));
   const faults = spacingFaults(p, aspect, large, painted, corner, later, clearOf, hold, headAt);
-  if (!faults.overlaps && !faults.inFront && !faults.inCorner && !faults.inSolid) return { params: p, notes: [] };
-  // The free stretches of floor: the frame (or the set's stretch of floor) without the large objects' middles and the
-  // solid things at the people's feet (a person may lean BODY_IN_FRONT in), from the narrator's corner where he is on
-  // screen (no one leans into it: the stretch starts at its edge).
-  const middles = merge([...obstaclesOf(p, aspect, large, painted), ...clearOf.map((k): [number, number] => [k.x0, k.x1])]);
-  const free: [number, number][] = [];
+  if (!faults.overlaps && !faults.inFront && !faults.inCorner && !faults.inSolid && !faults.atEnds) return { params: p, notes: [] };
+  // Where the floor has room for them all, people keep clear of all of a large object but its tips (FRONT-1, KI-888),
+  // not only its middle.
+  const middleSpans = obstaclesOf(p, aspect, large, painted);
+  const wholeSpans = wholesOf(p, aspect, large, painted, heldAt);
+  // The free stretches of floor: the frame (or the set's stretch of floor) without the large objects' middles (or all
+  // of them but their tips) and the solid things at the people's feet (a person may lean BODY_IN_FRONT in), from the
+  // narrator's corner where he is on screen (no one leans into it: the stretch starts at its edge).
+  const solidSpans = clearOf.map((k): [number, number] => [k.x0, k.x1]);
   const left = Math.max(EDGE, corner ?? EDGE, floor?.[0] ?? EDGE);
   const right = floor ? Math.min(1 - EDGE, floor[1]) : 1 - EDGE;
-  let from = left;
-  for (const [l, r] of middles) {
-    if (l > from && (!floor || from < right)) free.push([from, floor ? Math.min(l, right) : l]);
-    from = Math.max(from, r);
-  }
-  if (from < right) free.push([from, right]);
+  const freeOf = (spans: readonly [number, number][]): [number, number][] => {
+    const free: [number, number][] = [];
+    let from = left;
+    for (const [l, r] of merge([...spans, ...solidSpans])) {
+      if (l > from && (!floor || from < right)) free.push([from, floor ? Math.min(l, right) : l]);
+      from = Math.max(from, r);
+    }
+    if (from < right) free.push([from, right]);
+    return free;
+  };
   const edge = { at: left, l: cornerReaches(order, aspect, later, hold, headAt) };
   const together = order.map((a) => order.map((b) => onTogether(a, b)));
   const xs = order.map((a) => a.x);
   const weights = order.map((a) => (hold.has(a.id) ? HOLD_WEIGHT : 1));
   const on = (i: number, j: number) => together[i]![j]!;
+  // Clear of all of the large objects but their tips, within the overlap rule (never squeezed into each other for it),
+  // whoever is moved and for whatever reason (story 1 rebuilt on render 4's sets: a mechanic coming on beside a crewman
+  // already standing there was spread in front of a helicopter); where that has no room for them all, clear of their
+  // middles, as before.
+  const wide = bestLayout(xs, reach, freeOf(wholeSpans), weights, edge, on);
+  // No room for that, and nothing else wrong: left as it is, with no note (a note on an unchanged scene is the caller's
+  // sign that there was no room for them within the rules, which there is).
+  if (!wide && !faults.overlaps && !faults.inFront && !faults.inCorner && !faults.inSolid) return { params: p, notes: [] };
+  const free = freeOf(middleSpans);
   // No room for them all within the overlap rule: with `squeeze`, the least overlap past it that lets them all in
   // (to a quarter of a per cent of the narrower drawing), every pair held to that alike (KI-774).
   let overlap = MAX_OVERLAP;
-  let placed = bestLayout(xs, reach, free, weights, edge, on);
+  let placed = wide ?? bestLayout(xs, reach, free, weights, edge, on);
   if (!placed && squeeze && bestLayout(xs, reach, free, weights, edge, on, MOST_OVERLAP)) {
     let lo = MAX_OVERLAP;
     let hi = MOST_OVERLAP;
@@ -497,7 +539,7 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
     return x > centre + 0.01 ? { ...rest, x, flip: true } : { ...rest, x };
   });
   const inWhat = [...new Set(clearOf.filter((k) => order.some((a, i) => standsIn(a.x, reach[i]!, k))).map((k) => k.label?.trim() || 'a solid thing in the set'))];
-  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null, faults.inSolid ? `moved out of ${inWhat.join(', ')} (KI-709)` : null].filter(Boolean).join(' and ');
+  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront || (wide && faults.atEnds) ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null, faults.inSolid ? `moved out of ${inWhat.join(', ')} (KI-709)` : null].filter(Boolean).join(' and ');
   const kept = order.filter((a) => hold.has(a.id)).length;
   const squeezed = overlap > MAX_OVERLAP ? [`no room for them all within the overlap rule: squeezed evenly, two overlapping by up to ${Math.round(overlap * 100)}% of the narrower drawing, not ${Math.round(MAX_OVERLAP * 100)}% (KI-774)`] : [];
   return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`, ...squeezed] };
