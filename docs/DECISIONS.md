@@ -5715,7 +5715,8 @@ rendered; logs clean). Reversible: the code.
 
 ## SW-141: People keep clear of all of a large object but its tips where there is room
 
-Date: 2026-12-21. Status: in code, not yet deployed (KI-888, FRONT-1). Reversible: the code.
+Date: 2026-12-21. Status: in code (KI-888, FRONT-1); LIVE at `f1f62cc` (deployed 04:07 UTC while nothing
+rendered; logs clean). Reversible: the code.
 
 -  **What happened.** Story 1's ninth render stood a robber in front of a helicopter's cockpit and the crews in front
   of its tail rotor, and the look judge marked eleven shots for it. The spacing (KI-696, KI-748) kept people off only
