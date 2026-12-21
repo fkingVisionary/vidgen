@@ -634,6 +634,9 @@ export function namedIn(heard: readonly string[], name: string): boolean {
 /** The words a scene's row carries for someone left out of a danger's place. */
 export const CLEARED_NOTE = 'left out: they keep away from';
 
+/** The words a scene's row carries for watchers kept in a danger's place because without them it would be empty (KI-887). */
+export const STAYED_NOTE = 'stay, kept back and wary: left out, the shot would be without the story\'s people for most of it';
+
 /**
  * People leave a danger's place (DANGER-4, KI-863; see above). In a scene with a danger lying in it from its opening,
  * each of its watchers whom the shot does not need (`kept`, by character: the shot's narration names them, or they
@@ -641,11 +644,16 @@ export const CLEARED_NOTE = 'left out: they keep away from';
  * and wary as before. A danger brought on later in the scene leaves its watchers there (they see it come); the place's
  * next shots leave them out. The scene builder's walks at a cut take them off and bring back those a later shot needs.
  * `kept` absent: the plan did not say whom the shot needs, and no one is left out.
+ *
+ * Never the last of the story's people (KI-887). With `enough` (the channel's people rule: whether a scene shows the
+ * story's people for most of it), watchers whose leaving would break it all stay, kept back and wary, noted. Story 1's
+ * ninth render left the hangar crews out of every hangar shot whose words do not name them: eleven shots with nobody
+ * in them, sent back to the choreographer twice, staged with the crews again, and emptied again each time.
  */
 export function clearedOut(
   p: RenderStageParams,
   d: SceneDanger | undefined,
-  o: { sceneMs: number; kept?: (who: string) => boolean },
+  o: { sceneMs: number; kept?: (who: string) => boolean; enough?: (p: RenderStageParams) => boolean },
 ): { params: RenderStageParams; danger: SceneDanger | undefined; out: string[]; notes: string[] } {
   const same = { params: p, danger: d, out: [] as string[], notes: [] as string[] };
   if (!o.kept || !d?.keys.length || !d.watchers.length) return same;
@@ -664,6 +672,8 @@ export function clearedOut(
   if (!out.length) return same;
   const ids = new Set(out.map((a) => a.id));
   const actors = p.actors.filter((a) => !ids.has(a.id));
+  const names = [...new Set(lying.map((x) => x.key))].join(', ');
+  if (o.enough && !o.enough({ ...p, actors })) return { ...same, notes: [`${out.map((a) => `actor "${a.id}" (${personOf(a)})`).join(', ')} ${STAYED_NOTE} (by ${names}, KI-887)`] };
   // A thought bubble trails to the person nearest its tail: one of those left out takes it with them.
   const theirs = new Set(
     p.shapes
@@ -676,7 +686,6 @@ export function clearedOut(
   );
   const shapes = p.shapes.filter((s) => !theirs.has(s.id));
   const props = p.props.filter((x) => x.attachTo === undefined || !theirs.has(x.attachTo));
-  const names = [...new Set(lying.map((x) => x.key))].join(', ');
   const notes = out.map((a) => `actor "${a.id}" (${personOf(a)}) ${CLEARED_NOTE} ${names} (a danger they do not handle, and the shot does not name them)`);
   if (theirs.size) notes.push(`${theirs.size} thought bubble(s) of theirs left out with them`);
   // With none of its watchers left, none is kept back from it or made wary for it: the plan's counts go with them.

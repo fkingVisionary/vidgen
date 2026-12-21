@@ -29,6 +29,7 @@ import { copiesApart } from './copies.ts';
 import { seatedThrough } from './seated.ts';
 import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, restedWhereBuilt, restingBefore, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
+import { PEOPLE_MIN_SHARE, presentShare } from './staging.ts';
 import { lightsKept } from './light.ts';
 import { thinkersOf, thoughtsFollow } from './thoughts.ts';
 import { GLIDE_NOTE, posesDrawn, standingPose, stillWhenStanding, walkFor, walksAcross, walksInStride, walksOnAndOff, whoOf } from './walking.ts';
@@ -162,6 +163,11 @@ export function buildScenes(a: {
    * the air, and a prop set down keeps its spot in the next shots in the same place (PILOT-FIX-4). Absent: as before.
    */
   grounded?: boolean;
+  /**
+   * The channel's people rule (SW-031): its shots show the story's people for most of them. A danger's watchers are
+   * then never all left out of a shot they alone fill (KI-887). Absent: no such rule.
+   */
+  people?: boolean;
   /** A sprite's width against its height by its path (absent or null: the standing figure's nominal shape). */
   spriteAspect?: SpriteAspect;
   /** A pose sprite's share of its actor's height (STAGE-1, pose-scale.ts; absent or undefined: the actor's height). */
@@ -845,10 +851,12 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // People leave a danger's place (DANGER-4, KI-863): with it lying there from the shot's opening, each of its
     // watchers the shot does not need is left out (the walks at a cut take them off); those it needs stay, kept back.
     const needsHere = keeps(x.id);
-    const dangerLeave = a.places && danger ? clearedOut(atSpots.params, danger, { sceneMs, ...(needsHere ? { kept: needsHere } : {}) }) : null;
+    // Never the last of the story's people where the channel wants them in every shot (KI-887): they stay, kept back.
+    const enough = a.people ? (q: RenderStageParams) => presentShare(q, sceneMs) >= PEOPLE_MIN_SHARE : undefined;
+    const dangerLeave = a.places && danger ? clearedOut(atSpots.params, danger, { sceneMs, ...(needsHere ? { kept: needsHere } : {}), ...(enough ? { enough } : {}) }) : null;
     const leftOut = dangerLeave && dangerLeave.params !== atSpots.params ? guarded(atSpots.params, "leaving people out of a danger's place", dangerLeave) : atSpots;
     const wentOut = !!dangerLeave && leftOut.params === dangerLeave.params && dangerLeave.params !== atSpots.params;
-    if (wentOut) f.notes.push(...dangerLeave.notes);
+    if (wentOut || dangerLeave?.params === atSpots.params) f.notes.push(...(dangerLeave?.notes ?? []));
     const dangerHere = wentOut ? dangerLeave.danger : danger;
     const backing = a.places && dangerHere ? keptBackAsBuilt(leftOut.params, dangerHere, { sceneMs, safe: dangerSafe(leftOut.params, where?.stand, box) }) : null;
     const backed = backing && backing.params !== leftOut.params ? guarded(leftOut.params, 'keeping people back from a danger', backing) : { params: leftOut.params };

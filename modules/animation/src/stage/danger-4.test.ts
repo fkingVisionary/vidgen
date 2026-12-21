@@ -3,10 +3,11 @@ import { ChannelStyleGuideContent, NewChannelGuideContent, RenderStageParams, ty
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { CLEARED_NOTE, clearedOut, dangerCheck, nameWords, namedIn, walksPastDanger, type SceneDanger } from './danger.ts';
+import { CLEARED_NOTE, STAYED_NOTE, clearedOut, dangerCheck, nameWords, namedIn, walksPastDanger, type SceneDanger } from './danger.ts';
 import { ARRIVE_MS, noPopAways, noPopIns, walkBackOn } from './places.ts';
 import { checkNewCast, stageFromChoreography, type PlannedScene } from './plan.ts';
 import { PROP_OPENING_MS } from './prop-cuts.ts';
+import { PEOPLE_MIN_SHARE, presentShare } from './staging.ts';
 import type { SceneOutput } from './schemas.ts';
 import type { CastIndex, ShotInput, StageWord } from './types.ts';
 
@@ -116,6 +117,26 @@ describe("DANGER-4: people leave a danger's place", () => {
     expect(RenderStageParams.safeParse(r.params).success).toBe(true);
   });
 
+  it('never the last of the story\'s people where the channel wants them in every shot (KI-887): they stay, noted', () => {
+    // Story 1's ninth render: the hangar crews left out of every hangar shot whose words do not name them, eleven
+    // shots with nobody in them, re-staged twice with the crews and emptied again each time.
+    const enough = (q: RenderStageParams) => presentShare(q, MS) >= PEOPLE_MIN_SHARE;
+    const p = scene(crews(), [prop('p1', BOMB, 0.3)]);
+    const r = clearedOut(p, D, { sceneMs: MS, kept: none, enough });
+    expect(r.params).toBe(p);
+    expect(r.danger).toBe(D);
+    expect(r.out).toEqual([]);
+    expect(r.notes).toHaveLength(1);
+    expect(r.notes[0]).toContain(STAYED_NOTE);
+    expect(r.notes[0]).toContain('actor "a1" (crew-1), actor "a2" (crew-2)');
+    // Someone of the story stays on for most of it (the officer handling the boxes): the crews still leave.
+    const officer = scene([...crews(), actor('a3', 'officer', 0.3)], [prop('p1', BOMB, 0.45)]);
+    expect(ids(clearedOut(officer, D, { sceneMs: MS, kept: none, enough }).params)).toEqual(['a3']);
+    // One who comes on only for the shot's last quarter is not enough: the crews stay with him.
+    const late = scene([...crews(), actor('a3', 'officer', 0.3, { enter: { atMs: MS * 0.75, from: 'left' } })], [prop('p1', BOMB, 0.45)]);
+    expect(ids(clearedOut(late, D, { sceneMs: MS, kept: none, enough }).params)).toEqual(['a1', 'a2', 'a3']);
+  });
+
   it('the count says how many left', () => {
     const check = dangerCheck([], [{ danger: { ...D, watchers: [], cleared: 2 } }, { danger: { ...D, cleared: 1 } }, {}]);
     expect(check.ok).toBe(true);
@@ -154,6 +175,32 @@ describe('DANGER-4: the scene builder', () => {
       expect(at(built, 1).actors.find((a) => a.id === 'a1')?.exit).toBeUndefined();
     }
     expect(build(story()).dangers?.get('SH002')?.cleared ?? 0).toBe(0);
+  });
+});
+
+describe('KI-887: the scene builder never empties a shot for a danger where the channel wants people in every shot', () => {
+  const planned = (id: string, i: number, p: RenderStageParams, o: Partial<PlannedScene> = {}): PlannedScene => ({ id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [], ...o }) as PlannedScene;
+  /** The boxes set down in SH001 by the officer, who handles them and leaves; SH002 is the crew alone with them, unnamed. */
+  const story = () => [
+    planned('SH001', 0, scene([actor('a1', 'crew-1', 0.75), actor('a2', 'officer', 0.3, { exit: { atMs: MS - 1000, to: 'left' } })], [prop('p1', BOMB, 0.45)]), { danger: { ...D, watchers: ['a1'] }, handlers: ['officer'] }),
+    planned('SH002', 1, scene([actor('a1', 'crew-1', 0.75)], []), { named: [] }),
+  ];
+  const build = (people: boolean) =>
+    buildScenes({ planned: story(), has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', spriteAspect: () => 0.5, places: { rooms: new Map(), vehicles: new Map() }, ...(people ? { people } : {}) });
+  const two = (built: ReturnType<typeof build>) => built.final[1]!.params as RenderStageParams;
+
+  it('the crew alone with the boxes stays, kept back, and the row says why', () => {
+    const built = build(true);
+    expect(two(built).props.map((p) => p.sprite)).toContain(BOMB);
+    expect(built.dangers?.get('SH002')?.cleared ?? 0).toBe(0);
+    expect(presentShare(two(built), MS)).toBeGreaterThanOrEqual(PEOPLE_MIN_SHARE);
+    expect(built.reports.find((r) => r.id === 'SH002')!.notes.some((n) => n.includes(STAYED_NOTE))).toBe(true);
+  });
+
+  it('a channel without the people rule leaves them out as before', () => {
+    const built = build(false);
+    expect(built.dangers?.get('SH002')).toMatchObject({ cleared: 1 });
+    expect(built.reports.find((r) => r.id === 'SH002')!.notes.some((n) => n.includes(CLEARED_NOTE))).toBe(true);
   });
 });
 
