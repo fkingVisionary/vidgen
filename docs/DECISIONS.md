@@ -5689,3 +5689,25 @@ nothing rendered; logs clean). Reversible: the code.
   render, under the staging rules (SW-138); keeping it too, with a way to ask for fresh staging, is next.
 -  **Its money.** Saves the art director's call on every later render of a story and, above all, the drawings of a new
   cast (the eighth render painted 54 pictures for its new one). No migration; one optional setting.
+
+## SW-140: A danger never empties a shot where the channel wants people in every shot
+
+Date: 2026-12-21. Status: in code, not yet deployed (KI-887, STAY-1). Reversible: the code.
+
+-  **What happened.** Story 1's ninth render had eleven hangar shots with nobody in them (SH004 to SH010, SH045, SH047,
+  SH100, SH105, SH110, SH111). DANGER-4 (SW-124, KI-863) leaves a danger's watchers out of each shot of its place whose
+  words do not name them, so that people the story has keep away from a bomb do not idle beside it. Every hangar shot
+  but one names no one, so the crews went from all of them. The people rule (SW-031, SW-135) then sent the empty shots
+  back to the choreographer twice; it staged the crews again, as asked, and they were left out again. The look judge
+  scored the shots 2 to 3 (EMPTY), and two staging rounds were paid for with nothing gained.
+-  **What is decided.** Where the channel wants the story's people in every shot, a danger's watchers are never all
+  left out of a shot they alone fill: if leaving them out would leave the story's people on screen for under half of
+  it (the people rule's share), they all stay, kept back from the danger and wary, as before DANGER-4, and the scene's
+  row says why. A shot with someone else of the story on for most of it (the bomb technician) still loses the watchers
+  it does not name. A channel without the people rule is as before.
+-  **Why this way round.** An empty shot reads as a mistake (KI-799) and no re-staging can fill it while the builder
+  empties it again; people kept back and wary still tell the story (they keep away from the boxes). The alternative,
+  counting the shot's own storyboard subjects as named, would bring back every watcher in every shot of the place,
+  which is what DANGER-4 was made to stop.
+-  **Its money.** Saves the two staging rounds these shots took in every render (batch calls and the new poses drawn
+  for them). No migration; no setting.
