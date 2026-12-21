@@ -5737,7 +5737,8 @@ rendered; logs clean). Reversible: the code.
 
 ## SW-142: The narrator steps aside wherever the look judge says he covers something in a shot that must be fixed
 
-Date: 2026-12-21. Status: in code (KI-889, FRONT-1); not yet deployed. Reversible: the code.
+Date: 2026-12-21. Status: in code (KI-889, FRONT-1); LIVE at `d277fb9` (deployed 04:33 UTC while nothing
+rendered; logs clean). Reversible: the code.
 
 -  **What happened.** Story 1's ninth render's first look wrote nine notes of the narrator covering a helicopter, a
   desk or a door. Code stepped him aside only for a note that began with the label "NARRATOR:", which the judge is
