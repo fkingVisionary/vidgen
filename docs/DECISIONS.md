@@ -5763,7 +5763,8 @@ rendered; logs clean). Reversible: the code.
 
 ## SW-143: A shot's first frame is taken only once its pictures are drawn
 
-Date: 2026-12-21. Status: in code (KI-890, FLASH-1); not yet deployed. Reversible: the code.
+Date: 2026-12-21. Status: in code (KI-890, FLASH-1); LIVE at `e75d4de` (deployed 20:44 UTC while nothing rendered; logs
+clean). Reversible: the code.
 
 -  **What happened.** The owner saw a quick white flicker in story 1's ninth render at about 3:20 and 5:00 and a few
   other times. A shot's first frame had been taken before its pictures were drawn, so it showed the bare set colour
@@ -5774,7 +5775,8 @@ Date: 2026-12-21. Status: in code (KI-890, FLASH-1); not yet deployed. Reversibl
 -  **What is decided.** The hold ends only once the scene is on the page: in a layout effect of the commit that draws
   it, which runs after its children's, where each picture (`<Img>`) has already taken its own hold until it has decoded.
   A render test draws eight scenes, each with its own full-size pictures, under a guard that checks every scene on the
-  page whenever Remotion marks a frame ready; the old hold is caught on all eight, the new one on none.
+  page whenever Remotion marks a frame ready; the old hold is caught on all eight, the new one on none. Story 1 rendered
+  in full again locally with the fix (same spec and drawings, no spend) has no flash frame in 14,234, against 3 before.
 -  **Why this way round.** It fixes the cause in the one place every stage scene and the title flash load their
   pictures, for every story and channel, rather than finding flashes in a finished video afterwards. It follows
   Remotion's own rule for a new frame (release once the change is drawn), and it costs nothing: a frame waits only until
