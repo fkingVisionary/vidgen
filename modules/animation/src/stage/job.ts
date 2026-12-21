@@ -28,7 +28,7 @@ import {
 } from '@docengine/core';
 import type { AnimationRender, Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ImageRefusedError, ProviderError, buildAssetKey, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
+import { ImageRefusedError, ProviderError, buildAssetKey, outOfCredit, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
 import { releaseVision, type DepthReader, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
@@ -2544,7 +2544,8 @@ class RenderRun {
             miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
             return null;
           }
-          if (err instanceof ProviderError && err.retryable && err.status !== 402) {
+          if (outOfCredit(err)) throw creditStop(err);
+          if (err instanceof ProviderError && err.retryable) {
             if (tries < 3) {
               await new Promise((resolve) => setTimeout(resolve, tries * 4000));
               continue;
@@ -2552,11 +2553,10 @@ class RenderRun {
             miss(kind, key, `the image provider kept failing (${err.message})`);
             return null;
           }
-          if (err instanceof ImageRefusedError || (err instanceof ProviderError && !err.retryable && !(err.status === 402))) {
+          if (err instanceof ImageRefusedError || (err instanceof ProviderError && !err.retryable)) {
             miss(kind, key, err.message);
             return null;
           }
-          if (err instanceof ProviderError && err.status === 402) throw new NonRetryableError(`The image provider has no credit left: add credit, then retry the render (${err.message})`);
           if (err instanceof Error && (err.name === 'CastPromptError' || err.name === 'ConflictError' || err.name === 'ZodError')) {
             miss(kind, key, err.message.slice(0, 300));
             return null;
@@ -2608,6 +2608,7 @@ class RenderRun {
         }
         return r.item;
       } catch (err) {
+        if (outOfCredit(err)) throw creditStop(err);
         if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) {
           if (!person || !marks.length) return row;
           miss(kind, key, `${failed} and it could not be drawn again (${err.message.slice(0, 200)})`);
@@ -2821,7 +2822,10 @@ class RenderRun {
           for (const path of [...cast.files.keys()]) {
             const n = needOfPath(path);
             if (n?.kind !== 'pose' || !n.key.startsWith(`${key}/`)) continue;
-            const pose = await lib.ensurePose(r.item.id, n.key.split('/')[1]!).catch(() => null);
+            const pose = await lib.ensurePose(r.item.id, n.key.split('/')[1]!).catch((err: unknown) => {
+              if (outOfCredit(err)) throw err;
+              return null;
+            });
             if (!pose || pose.item.status === 'REJECTED') cast.files.delete(path);
           }
         }
@@ -2829,6 +2833,7 @@ class RenderRun {
       }
       return false;
     } catch (err) {
+      if (outOfCredit(err)) throw creditStop(err);
       if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return null;
       throw err;
     }
@@ -3135,6 +3140,14 @@ class RenderRun {
 const choreographySummary = (x: ObjectGenerationResult<ChoreographyOutput>) => ({ scenes: x.object.scenes.length, newCast: Object.values(x.object.newCast).reduce((n, l) => n + l.length, 0) });
 
 /** A structured answer that did not validate against its schema (asking again with the errors usually fixes it). */
+/**
+ * The render stopped because the image provider has no credit left (KI-893): every picture after it would fail too, so
+ * it stops rather than going on without them (render 8 of story 1 went on without 19), and says how to carry on. Its
+ * saved steps are kept: Retry on the job carries on from where it stopped, the pictures already drawn kept.
+ */
+export const creditStop = (err: ProviderError) =>
+  new NonRetryableError(`The image provider has no credit left: add credit, then press Retry on this render; it carries on from where it stopped, keeping what is drawn (${err.message.slice(0, 300)})`);
+
 export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json/i.test(err.message);
 
 /** The changes of pose moved sideways to keep a head in place (KI-735), over a spec's stage scenes. */

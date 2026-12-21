@@ -5828,3 +5828,26 @@ code.
   object, any channel.
 -  **Its money.** None added; fewer shots sent back to the choreographer for the apart rule. No migration, no setting.
 
+## SW-146: An image service with no credit left stops the render; Retry carries on
+
+Date: 2026-12-21. Status: in code (KI-893, CREDIT-1); not yet deployed (no push while render 10 runs). Reversible: the
+code.
+
+-  **What happened.** Story 1's eighth render finished with 19 drawings missing: Runware had run out of money
+  mid-render, and the render went on to the video without them. Its answer came as `concurrentRequestLimitExceeded`
+  ("Insufficient available balance…"), which the Runware provider did not read as out of credit; even its plain
+  out-of-credit answer kept the HTTP status (400), while the render stops only on status 402. And the redraw steps took
+  any provider failure as a failed redraw.
+-  **What is decided.** Out of credit is one failure, whatever its code and status: the Runware provider reports a
+  credit or balance code, the balance words in the message, or HTTP 402 as status 402, not retried (`outOfCredit` names
+  it for every provider). Every step of a render that draws stops on it, with "add credit, then press Retry on this
+  render"; Retry carries on from where it stopped, keeping what is drawn. A picture refused for any other reason still
+  fails on its own, as before (KI-876: a render never stops for one picture).
+-  **Why this way round.** Once the account is empty every later picture fails too, so carrying on only buys the rest of
+  the render (its staging, judging and video) for a result with gaps. Stopping costs nothing: the owner adds credit and
+  presses Retry, and the render goes on from its saved steps. Out-of-credit is a fact of the account, not of one
+  picture, so it is the one provider failure that stops the render.
+-  **Not done.** Reading the balance before a render starts (Runware's account details are a free read): a render with a
+  kept cast may need no new picture at all, so a low balance would only be a note, and the stop above already covers the
+  case. The voice already stops on its 402 (`modules/voice`).
+-  **Its money.** None added; a render no longer pays for its video with pictures missing. No migration, no setting.

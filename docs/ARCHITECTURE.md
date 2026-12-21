@@ -3087,6 +3087,16 @@ shared build's and applies to every channel.
   `ensureSetAgain` is `ensureSet` there (a set rejected under a guide is
   never painted again under it), and a scene whose set is missing borrows
   the nearest scene's set, else the channel's own set anchor.
+- No credit left stops the render (KI-893, SW-146, `outOfCredit` in
+  `packages/providers/src/types.ts`, `creditStop` in `stage/job.ts`): an
+  image provider reports an answer that its account has no money left as
+  status 402, whatever its code or HTTP status (Runware: a credit or
+  balance code, the balance words in the message, or HTTP 402; not
+  retried). Every drawing step of a render (first drawings, redraws of
+  reused drawings, defect redraws and their poses, the cast library's
+  redraws for the model) stops the job on it with "add credit, then press
+  Retry on this render"; Retry resumes from the saved steps. Any other
+  refused picture fails on its own, as above.
 - **The anchor gives style, not content** (`anchorIsStyleOnly`: a channel
   whose places and people change with each story). A set is asked for as
   ONE place, described first, with the reference named as a different

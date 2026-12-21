@@ -15,7 +15,7 @@ import {
 } from '@docengine/core';
 import type { CastCharacter, CastPose, CastProp, CastSet, Database, MediaAsset, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
-import { ProviderError, type ImageReference, type ImageResult, type ProviderSet } from '@docengine/providers';
+import { ProviderError, outOfCredit, type ImageReference, type ImageResult, type ProviderSet } from '@docengine/providers';
 // The key-out alone (pure pixel work): the vision index would load onnxruntime, which the cast library never needs.
 import { KeyoutEmptyError, keyoutWhite, type KeyoutResult } from '@docengine/providers/keyout';
 import sharp from 'sharp';
@@ -472,6 +472,8 @@ export class CastLibrary {
     try {
       done = await paint();
     } catch (err) {
+      // No credit left is not a failed redraw: the render stops on it (KI-893).
+      if (outOfCredit(err)) throw err;
       if (err instanceof CastBudgetError || err instanceof CastUnpricedError || err instanceof ProviderError) return { kept: existing };
       throw err;
     }

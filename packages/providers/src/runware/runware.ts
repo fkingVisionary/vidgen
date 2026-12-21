@@ -472,8 +472,12 @@ function mapError(status: number, errors: RunwareError[], body: unknown, attempt
     typeof first.message === 'string' ? first.message : typeof body === 'string' ? body.slice(0, 300) : body && typeof body === 'object' ? JSON.stringify(body).slice(0, 300) : '';
   const detail = [code, message].filter(Boolean).join(': ') || `HTTP ${status}`;
   const details = { status, attempts };
-  if (/insufficient.?credit|insufficient.?balance|payment/i.test(code) || status === 402) {
-    return new ProviderError('runware', `Runware account has insufficient credits — add credit at my.runware.ai/wallet (${detail})`, false, details);
+  // Out of credit, whatever HTTP status and code it came with: render 8 of story 1 was told
+  // "concurrentRequestLimitExceeded: Insufficient available balance. 0.4 credits are currently reserved for requests in
+  // progress…" (the balance within cents of nothing) and went on without 19 pictures. Status 402 for all of them, so a
+  // job stops on it (KI-893).
+  if (/insufficient.?credit|insufficient.?(available.?)?balance|payment/i.test(code) || /insufficient (available )?(credit|balance)|balance is too low/i.test(message) || status === 402) {
+    return new ProviderError('runware', `Runware account has insufficient credits — add credit at my.runware.ai/wallet (${detail})`, false, { ...details, status: 402 });
   }
   if (/api.?key|auth|unauthori[sz]ed|forbidden/i.test(code) || status === 401 || status === 403) {
     return new ProviderError('runware', `Runware refused the API key (RUNWARE_API_KEY): ${detail}`, false, details);

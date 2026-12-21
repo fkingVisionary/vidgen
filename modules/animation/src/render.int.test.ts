@@ -213,11 +213,12 @@ function wav(seconds: number): Uint8Array {
 }
 
 /** The MOCK image provider with a price: as far as a render can tell, a real provider (its pictures are not MOCK placeholders). */
-function pricedImages(usd: number): { image: ImageProvider; prompts: string[]; fail: { on: RegExp | null } } {
+function pricedImages(usd: number): { image: ImageProvider; prompts: string[]; fail: { on: RegExp | null; creditFor?: number | null; brokeAt?: number } } {
   const inner = createProviders(ALL_MOCK).image;
   const prompts: string[] = [];
-  // Prompts the provider refuses (a failure a retry would not mend).
-  const fail: { on: RegExp | null } = { on: null };
+  // Prompts the provider refuses (a failure a retry would not mend); `creditFor`: the pictures the account has credit
+  // for, after which every request is refused as Runware refuses it then (`brokeAt`: the prompts asked for by then).
+  const fail: { on: RegExp | null; creditFor?: number | null; brokeAt?: number } = { on: null };
   const image: ImageProvider = {
     info: { kind: 'IMAGE', name: 'fake-images', mock: false, rates: [{ provider: 'fake-images', model: 'fake', unit: 'IMAGES', usdPerUnit: usd }] },
     defaults: { model: 'fake' },
@@ -226,6 +227,14 @@ function pricedImages(usd: number): { image: ImageProvider; prompts: string[]; f
     generate: async (req) => {
       prompts.push(req.prompt);
       if (fail.on?.test(req.prompt)) throw new ProviderError('fake-images', 'the picture service refused the request', false);
+      if (fail.creditFor !== undefined && fail.creditFor !== null) {
+        if (fail.creditFor <= 0) {
+          fail.brokeAt ??= prompts.length;
+          // As the Runware provider maps render 8's answer (KI-893): status 402 whatever the HTTP status was.
+          throw new ProviderError('fake-images', 'Runware account has insufficient credits — add credit at my.runware.ai/wallet (concurrentRequestLimitExceeded: Insufficient available balance.)', false, { status: 402 });
+        }
+        fail.creditFor--;
+      }
       const r = await inner.generate(req);
       return { ...r, costUsd: usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: usd } };
     },
@@ -539,6 +548,38 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(await db.castSet.findFirstOrThrow({ where: { key: 'quay-at-dusk' } })).toMatchObject({ status: 'REJECTED' });
 
     // That a later render does not paint the quay again is the cast library's test (library.int.test.ts).
+  });
+
+  it('KI-893: an image service with no credit left stops the render, asked for nothing more, saying to add credit and press Retry; Retry then carries on, the pictures already drawn kept', { timeout: 600_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.lookCalls = 1;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s);
+    priced.fail.creditFor = 1;
+    const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+    await s.runner.drain();
+
+    const stopped = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stopped.status).toBe('FAILED');
+    expect(stopped.error).toMatch(/no credit left: add credit, then press Retry on this render; it carries on from where it stopped/);
+    // Nothing asked for after the service said it had no credit (render 8 went on asking, and without 19 pictures).
+    expect(priced.fail.brokeAt).toBeDefined();
+    expect(priced.prompts).toHaveLength(priced.fail.brokeAt!);
+    const first = priced.prompts[0]!;
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(0);
+
+    // Credit added: Retry carries on and makes the video; the picture drawn before the stop is not drawn again.
+    priced.fail.creditFor = null;
+    const asked = priced.prompts.length;
+    await s.projects.retryJob(job.id, 'editor');
+    await s.runner.drain();
+    const again = await jobOf(projectId, 'ANIMATION_RENDER');
+    expect(again.error).toBeNull();
+    expect(again.status).toBe('SUCCEEDED');
+    expect(priced.prompts.slice(asked)).not.toContain(first);
+    const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+    expect(report.missingCast).toEqual([]);
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'VIDEO_CLIP' } })).toBe(1);
   });
 
   it("Say What? (never blank, KI-876): a shot whose own set cannot be had, for whatever reason, never stops a render: it is staged again from the plan without it, else stands in a nearby scene's set, told why", { timeout: 600_000 }, async () => {

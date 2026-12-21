@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { runImageContract } from '../contract/index.ts';
 import { ImageRefusedError } from '../image.ts';
 import { mockPainting } from '../mock/image.ts';
-import { ProviderError } from '../types.ts';
+import { ProviderError, outOfCredit } from '../types.ts';
 import { RUNWARE_DEFAULT_MODEL, RUNWARE_MODELS, RunwareImageProvider, runwarePriceUsd, runwareSizeProblem } from './runware.ts';
 
 /**
@@ -218,8 +218,25 @@ describe('RunwareImageProvider errors', () => {
   it('insufficient credits: stop, and say where to add credit', async () => {
     const err = await fake(errors(400, 'insufficientCredits', 'Not enough credits')).provider().generate(req).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ProviderError);
-    expect(err).toMatchObject({ retryable: false, status: 400 });
+    expect(err).toMatchObject({ retryable: false, status: 402 });
+    expect(outOfCredit(err)).toBe(true);
     expect((err as Error).message).toMatch(/insufficient credits — add credit at my\.runware\.ai\/wallet/);
+  });
+
+  it('a balance too low for the requests in progress is out of credit too, whatever its code and status (KI-893)', async () => {
+    const said = 'Insufficient available balance. 0.2 credits are currently reserved for requests in progress, and this request needs 0.2 credits. Please wait for those requests to complete before submitting another request.';
+    for (const status of [400, 429]) {
+      const err = await fake(errors(status, 'concurrentRequestLimitExceeded', said)).provider().generate(req).catch((e: unknown) => e);
+      expect(err).toMatchObject({ retryable: false, status: 402 });
+      expect(outOfCredit(err)).toBe(true);
+      expect((err as Error).message).toMatch(/insufficient credits — add credit .*concurrentRequestLimitExceeded: Insufficient available balance/);
+    }
+    const plain = await fake(errors(402, 'somethingElse', 'Payment Required')).provider().generate(req).catch((e: unknown) => e);
+    expect(outOfCredit(plain)).toBe(true);
+    // A real rate limit is not out of credit.
+    const limited = await fake(errors(429, 'concurrentRequestLimitExceeded', 'Too many concurrent requests')).provider().generate(req).catch((e: unknown) => e);
+    expect(outOfCredit(limited)).toBe(false);
+    expect(limited).toMatchObject({ retryable: true });
   });
 
   it('a refused key is not retryable; 5xx and rate limits are, and are not retried here', async () => {
