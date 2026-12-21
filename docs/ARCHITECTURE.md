@@ -5104,6 +5104,16 @@ or a drawing.
   The job leaves the people rule on a map shot out of both re-staging
   rounds (`mendable`, `mapsKeptNote` in `stage/staging.ts`); the final
   check passes it where he presents it.
+- No room beside the large objects: in front of them, not in each other
+  (KI-892, SW-145, `inFront` and `IN_FRONT_SHARES` in `stage/spacing.ts`):
+  where the spacing finds no room for everyone beside the large objects'
+  middles even squeezed to MOST_OVERLAP, and two people stand in each
+  other, it keeps them clear of only the objects' very middles (the middle
+  quarter), then of none of them, within the overlap rule or squeezed as
+  before, left to right as they stood, and notes the row. The scene
+  builder asks for it only after every other way has no room (the later
+  shots' poses, this shot's own, the solid things and dangers giving way,
+  squeezed), so every shot that had room is spaced as before.
 - The staging rules before the video (KI-882, SW-135, `stage/staging.ts`,
   `stage/job.ts`): a channel with staging rules checks the shots as built
   before anything is drawn and sends what breaks one back to the

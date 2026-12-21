@@ -5805,3 +5805,26 @@ code.
   beat, as before.
 -  **Its money.** Less: no paid call added, and the batch answers for map shots' people rule are no longer asked for
   (two shots in each of two rounds on story 1). No migration, no setting.
+
+## SW-145: Where no room is left beside the large objects, people stand in front of them, not in each other
+
+Date: 2026-12-21. Status: in code (KI-892, SQUEEZE-1); not yet deployed (no push while render 10 runs). Reversible: the
+code.
+
+-  **What happened.** In story 1's tenth render the staging rules found two people over each other in three shots before
+  the video (up to 40%, 43% and 75% of the narrower drawing), and one was still over after a paid re-staging. The
+  spacing has a gap that leads there: people keep off the middle of each large object (a helicopter, a bus), squeezed to
+  MOST_OVERLAP (35%) at worst, and where even that leaves no room it moves no one, so they stay wherever the
+  choreographer put them, in each other if that is where they were. On 3,000 random crowded stagings that left two
+  people more than 35% over each other in 415, though in all 415 there was room in front of the large objects.
+-  **What is decided.** Only where nothing else has room (every way the builder already tries, in the order it tries
+  them) and two people stand in each other, the spacing stands them in front of the large objects instead: clear of
+  their very middles (the middle quarter) first, then of none of them, within the overlap rule or squeezed the same way,
+  left to right as they stood, and the scene's row says so. Where there is room beside the large objects, nothing
+  changes: story 1 on the simulation is unchanged in every scene.
+-  **Why this way round.** Someone standing in front of a vehicle reads as nearer the camera, which a cut-out cartoon
+  shows all the time; two people drawn in each other read as one muddle, the owner's main complaint. Asking the
+  choreographer again costs a paid answer and need not help. The rule is general: any story, any set with a large
+  object, any channel.
+-  **Its money.** None added; fewer shots sent back to the choreographer for the apart rule. No migration, no setting.
+

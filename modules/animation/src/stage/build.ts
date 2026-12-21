@@ -891,12 +891,13 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // On the stretch of floor the set's people can stand on, where it says (KI-694), clear of the solid things standing at
     // their feet (KI-709).
     const floor = where?.stand ? ([where.stand.x0, where.stand.x1] as const) : undefined;
-    const spaceFrom = (edge: number | undefined, solids: readonly (Solid & { except?: ReadonlySet<string> })[], withLater = true, squeeze = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor, solids, headAt) : null);
+    const spaceFrom = (edge: number | undefined, solids: readonly (Solid & { except?: ReadonlySet<string> })[], withLater = true, squeeze = false, front = false) => (a.spriteAspect ? spaceActors(spotted.params, a.spriteAspect, a.large?.sprites, where?.keepClear, hold, edge, withLater ? later : undefined, squeeze, floor, solids, headAt, front) : null);
     // The spacing found no room for them all: it says so and moves no one.
     const noRoom = (s: ReturnType<typeof spaceFrom>) => !!s && s.notes.length > 0 && s.params === spotted.params;
     // The ways of spacing them, from the one that keeps the most (`level`): with room for the poses they take in the
-    // place's later shots (0), by this shot's own poses (1), squeezed (2).
-    const spaceAll = (solids: readonly (Solid & { except?: ReadonlySet<string> })[], level: 0 | 1 | 2) => {
+    // place's later shots (0), by this shot's own poses (1), squeezed (2); squeezed in front of the large objects where
+    // two would else be left in each other (`front`, KI-892).
+    const spaceAll = (solids: readonly (Solid & { except?: ReadonlySet<string> })[], level: 0 | 1 | 2, front = false) => {
       const roomSpacing = spaceFrom(box?.x1, solids);
       // No room for them all beside the room for his presenter beat: this shot keeps his corner clear only, and its
       // people are spaced beside that.
@@ -911,7 +912,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       // Still no room for them all within the overlap rule: squeezed evenly a little past it, by this shot's own poses,
       // rather than left where they stand (KI-774): render 4's SH044 left a phone analyst and two masked men walking on
       // beside him 4.9% and 10.4% of the frame into each other.
-      const squeezing = level >= 2 && noRoom(fitted) ? spaceFrom(edge, solids, false, true) : null;
+      const squeezing = level >= 2 && noRoom(fitted) ? spaceFrom(edge, solids, false, true, front) : null;
       return { spacing: squeezing && !noRoom(squeezing) ? squeezing : fitted, roomSpacing, crowded, ownPoses, squeezing };
     };
     // Clear of every solid thing at their feet (KI-709), the solid things giving way before anything else does: where
@@ -931,30 +932,37 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     // spread evenly across the frame would stand someone on it).
     const zones = a.places && dangerHere ? dangerZones(spotted.params, dangerHere, sceneMs) : [];
     const tiers = zones.length && dangerHere ? [zones, dangerZones(spotted.params, dangerHere, sceneMs, 0.5), []] : [[]];
-    let run: ReturnType<typeof spaceAll> | null = null;
-    let keptClear = atFeet.length;
-    let zonesKept: (typeof zones)[number][] = [];
     // Whether a solid thing gave way so as not to move someone already standing here at the cut (not only for want of room).
     let forHeld = false;
-    search: for (const z of tiers) {
-      for (const level of later?.size ? ([0, 1, 2] as const) : ([0, 2] as const)) {
-        const base = spaceAll(z, level);
-        for (let k = atFeet.length; k >= 0; k--) {
-          const r = k ? spaceAll([...z, ...atFeet.slice(0, k)], level) : base;
-          if (noRoom(r.spacing)) continue;
-          if (k && hold.size && !heldStill(r.spacing, base.spacing)) {
-            forHeld = true;
-            continue;
+    const search = (front: boolean): { run: ReturnType<typeof spaceAll>; k: number; z: (typeof zones)[number][] } | null => {
+      for (const z of tiers) {
+        for (const level of front ? ([2] as const) : later?.size ? ([0, 1, 2] as const) : ([0, 2] as const)) {
+          const base = spaceAll(z, level, front);
+          for (let k = atFeet.length; k >= 0; k--) {
+            const r = k ? spaceAll([...z, ...atFeet.slice(0, k)], level, front) : base;
+            if (noRoom(r.spacing)) continue;
+            if (k && hold.size && !heldStill(r.spacing, base.spacing)) {
+              forHeld = true;
+              continue;
+            }
+            return { run: r, k, z };
           }
-          run = r;
-          keptClear = k;
-          zonesKept = z;
-          break search;
         }
       }
+      return null;
+    };
+    let found = search(false);
+    // No room for them all beside the large objects at all, the solid things and dangers given way and squeezed, and two
+    // of them standing in each other: in front of the large objects, the same ways given way in the same order (KI-892),
+    // only once nothing else has room, so that every shot that had it is spaced as before.
+    if (!found) {
+      forHeld = false;
+      found = search(true);
     }
+    const keptClear = found?.k ?? atFeet.length;
+    const zonesKept: (typeof zones)[number][] = found?.z ?? [];
     // No room for them all at all: left as they stand, the note saying what is wrong where.
-    run ??= spaceAll(atFeet, 2);
+    const run = found?.run ?? spaceAll(atFeet, 2);
     const gaveWay = atFeet.slice(keptClear).map((k) => k.label);
     // The solid things (and dangers) the spacing kept people out of.
     const keptSolids = [...zonesKept, ...atFeet.slice(0, keptClear)];

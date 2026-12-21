@@ -20,8 +20,10 @@ import type { SetSurfaces, Solid } from './surfaces.ts';
  * them (left to right order kept), as near where they stood as their real widths allow, with a little air between
  * them where there is room. Where there is not room for them all, they are squeezed evenly a little past the rule
  * (`squeeze`, KI-774: two may overlap up to the least share of the narrower that lets them all in, never more than
- * MOST_OVERLAP); where even that leaves no room, the scene is left as it was (a note says so). A vehicle driving
- * across is not an obstacle: it passes.
+ * MOST_OVERLAP); where even that leaves no room, two of them standing in each other stand in front of the large
+ * objects (`inFront`, KI-892: their very middles kept clear first, then none of them), squeezed the same way; where
+ * even that leaves no room, the scene is left as it was (a note says so). A vehicle driving across is not an obstacle:
+ * it passes.
  *
  * The people already standing here at the cut (`hold`: still standing in this place when the shot before it ended)
  * keep their spot and the way they face, and the newcomers make room (KI-740): moving them all alike moved a person who
@@ -70,6 +72,14 @@ export const LARGE_MIDDLE = 0.5;
 export const LARGE_WHOLE = 0.9;
 /** The share of a person's width that may be in front of that middle (an elbow, a heel). */
 export const BODY_IN_FRONT = 0.2;
+/**
+ * The shares of a large object's width, about its middle, people keep clear of in turn where there is no room for them
+ * all beside its middle even squeezed and two of them stand in each other (SQUEEZE-1, KI-892): its very middle, then
+ * none of it. Left where they stood, they stayed in each other (415 of 3,000 random crowded stagings: two people more
+ * than MOST_OVERLAP over each other for half a second or more, past the staging rules' check); someone standing in
+ * front of a vehicle reads as nearer the camera, two people in each other as one muddle.
+ */
+export const IN_FRONT_SHARES = [LARGE_MIDDLE / 2, 0] as const;
 /** The edge of the frame people keep clear of (a share of its width). */
 export const EDGE = 0.04;
 /**
@@ -466,7 +476,7 @@ function wholesOf(p: Pick<RenderStageParams, 'props'>, aspect: SpriteAspect, lar
  * The people of a scene spaced by their real widths and kept off the middle of its large objects (see above). Nothing
  * else changes; flips are set again by who stands left or right of the group's centre, as the staging rules do.
  */
-export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false, floor?: readonly [number, number], solids: readonly (PaintedSpan & { label?: string; except?: ReadonlySet<string> })[] = [], headAt?: HeadPlace): { params: RenderStageParams; notes: string[] } {
+export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: ReadonlySet<string> = new Set(), painted: readonly PaintedSpan[] = [], hold: ReadonlySet<string> = new Set(), corner?: number, later?: LaterPoses, squeeze = false, floor?: readonly [number, number], solids: readonly (PaintedSpan & { label?: string; except?: ReadonlySet<string> })[] = [], headAt?: HeadPlace, inFront = false): { params: RenderStageParams; notes: string[] } {
   if (p.actors.length === 0) return { params: p, notes: [] };
   const order = [...p.actors].sort((a, b) => a.x - b.x);
   const reach = reachesOf(order, spacedHalf(aspect), later, hold, headAt);
@@ -512,18 +522,35 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
   const free = freeOf(middleSpans);
   // No room for them all within the overlap rule: with `squeeze`, the least overlap past it that lets them all in
   // (to a quarter of a per cent of the narrower drawing), every pair held to that alike (KI-774).
-  let overlap = MAX_OVERLAP;
-  let placed = wide ?? bestLayout(xs, reach, free, weights, edge, on);
-  if (!placed && squeeze && bestLayout(xs, reach, free, weights, edge, on, MOST_OVERLAP)) {
+  const squeezedIn = (room: readonly [number, number][]): { xs: number[]; overlap: number } | null => {
+    if (!bestLayout(xs, reach, room, weights, edge, on, MOST_OVERLAP)) return null;
     let lo = MAX_OVERLAP;
     let hi = MOST_OVERLAP;
     while (hi - lo > 0.0025) {
       const mid = (lo + hi) / 2;
-      if (bestLayout(xs, reach, free, weights, edge, on, mid)) hi = mid;
+      if (bestLayout(xs, reach, room, weights, edge, on, mid)) hi = mid;
       else lo = mid;
     }
-    overlap = hi;
-    placed = bestLayout(xs, reach, free, weights, edge, on, hi);
+    return { xs: bestLayout(xs, reach, room, weights, edge, on, hi)!, overlap: hi };
+  };
+  let overlap = MAX_OVERLAP;
+  let placed = wide ?? bestLayout(xs, reach, free, weights, edge, on);
+  if (!placed && squeeze) {
+    const fit = squeezedIn(free);
+    if (fit) [placed, overlap] = [fit.xs, fit.overlap];
+  }
+  // Still no room, and two of them standing in each other: with `inFront`, in front of the large objects' very
+  // middles, then of all of them, within the overlap rule or squeezed as above, rather than left in each other (KI-892).
+  let fronted: number | null = null;
+  if (!placed && squeeze && inFront && faults.overlaps) {
+    for (const share of IN_FRONT_SHARES) {
+      const room = freeOf(obstaclesOf(p, aspect, large, painted, share));
+      const plain = bestLayout(xs, reach, room, weights, edge, on);
+      const fit = plain ? { xs: plain, overlap: MAX_OVERLAP } : squeezedIn(room);
+      if (!fit) continue;
+      [placed, overlap, fronted] = [fit.xs, fit.overlap, share];
+      break;
+    }
   }
   if (!placed) {
     const what = [faults.overlaps ? `${faults.overlaps} overlapping pair(s)` : null, faults.inFront ? `${faults.inFront} in front of a large object` : null, faults.inCorner ? `${faults.inCorner} in the narrator's corner` : null, faults.inSolid ? `${faults.inSolid} in the set's solid things` : null].filter(Boolean).join(', ');
@@ -539,10 +566,11 @@ export function spaceActors(p: RenderStageParams, aspect: SpriteAspect, large: R
     return x > centre + 0.01 ? { ...rest, x, flip: true } : { ...rest, x };
   });
   const inWhat = [...new Set(clearOf.filter((k) => order.some((a, i) => standsIn(a.x, reach[i]!, k))).map((k) => k.label?.trim() || 'a solid thing in the set'))];
-  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, faults.inFront || (wide && faults.atEnds) ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null, faults.inSolid ? `moved out of ${inWhat.join(', ')} (KI-709)` : null].filter(Boolean).join(' and ');
+  const said = [faults.overlaps ? 'spread by their drawings’ real widths' : null, fronted === null && (faults.inFront || (wide && faults.atEnds)) ? 'moved beside the vehicle or large object, not in front of it' : null, faults.inCorner ? 'kept clear of the narrator’s corner' : null, faults.inSolid ? `moved out of ${inWhat.join(', ')} (KI-709)` : null].filter(Boolean).join(' and ');
   const kept = order.filter((a) => hold.has(a.id)).length;
   const squeezed = overlap > MAX_OVERLAP ? [`no room for them all within the overlap rule: squeezed evenly, two overlapping by up to ${Math.round(overlap * 100)}% of the narrower drawing, not ${Math.round(MAX_OVERLAP * 100)}% (KI-774)`] : [];
-  return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`, ...squeezed] };
+  const front = fronted === null ? [] : [`no room for them all beside the vehicles or large objects, even squeezed: standing in front of ${fronted > 0 ? 'them, clear of their very middles,' : 'them'} rather than in each other (KI-892)`];
+  return { params: { ...p, actors }, notes: [`people ${said}${kept ? ` (the ${kept} already standing here at the cut kept their spot where the room allowed)` : ''}`, ...squeezed, ...front] };
 }
 
 /** A move of a head by less than this share of the frame's width is no move (a pose's sideways move is kept to 3 places). */
