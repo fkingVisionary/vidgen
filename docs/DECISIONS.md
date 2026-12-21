@@ -5782,3 +5782,26 @@ clean). Reversible: the code.
   Remotion's own rule for a new frame (release once the change is drawn), and it costs nothing: a frame waits only until
   its pictures are decoded, which it had to wait for anyway for the frame to be right.
 -  **Its money.** None: no paid call, no migration, no setting.
+
+## SW-144: A map shot with nobody on it is the narrator's to present
+
+Date: 2026-12-21. Status: in code (KI-891, MAP-3); not yet deployed (no push while render 10 runs). Reversible: the
+code.
+
+-  **What happened.** In story 1's ninth render SH083, the countryside map, showed only its pin at Arninge: MAP-2
+  (KI-864) had left the jogger off the map, and the narrator stayed small in his corner. The look judge scored it 3,
+  "EMPTY: no one is acting on the map". The pin counts as something of the story, so the shot was not one left empty
+  (KI-799), the case where he steps in large to present it. Before the video, the staging rules had sent SH083 and
+  SH087 back for the people rule in both rounds, and the scene builder left both with nobody again: paid answers that
+  could not change anything.
+-  **What is decided.** A map shot with nobody on it is the narrator's to present, as a shot left empty is: the scene
+  builder names the shots it shows on a map, the narrator plans his large presenter beat over each with nobody on it
+  (the same beat, size and side as KI-799's, the approved presenter mode of NARR-2), and its row says so. The people
+  rule on a map shot is left out of both re-staging rounds, with a progress note; the final staging check still passes
+  it where he presents it.
+-  **Why this way round.** An explainer's map is shown by its presenter, as a weather map is; people on it read as
+  giants over its towns (MAP-2). Re-staging cannot put anyone on a map, so asking again only spends. The rule is
+  general: any story's map, any channel with a narrator. A channel without presenter modes gets the row note and no
+  beat, as before.
+-  **Its money.** Less: no paid call added, and the batch answers for map shots' people rule are no longer asked for
+  (two shots in each of two rounds on story 1). No migration, no setting.

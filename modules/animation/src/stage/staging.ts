@@ -342,6 +342,21 @@ export const STILL_BROKEN_NOTE = 'STILL BROKEN: this shot was staged again once 
  * check order, led by STILL_BROKEN_NOTE where the first round had re-staged it. The owner, on story 1's seventh render:
  * "check fails after the render for empty scenes etc etc surely we can run a judge pass before and after the render".
  */
+/**
+ * What a re-staging can mend (KI-891): every problem but the people rule's on a map shot, whose people are left off the
+ * map however it is staged (MAP-2, off-map.ts), and which the narrator presents instead (bareMaps). Story 1's ninth
+ * render sent its two map shots back to the choreographer twice for it, and the scene builder left both with nobody
+ * again each time. `maps`: buildScenes' scenes shown on a map, by id. With the shot keys of those left as they are.
+ */
+export function mendable(problems: readonly StagingProblem[], maps: ReadonlySet<string> | null | undefined): { restage: StagingProblem[]; maps: string[] } {
+  const onMap = (p: StagingProblem) => p.check === 'people' && !!maps?.has(p.sceneId);
+  return { restage: problems.filter((p) => !onMap(p)), maps: [...new Set(problems.filter(onMap).map((p) => p.shotKey))] };
+}
+
+/** The note for map shots not staged again for the people rule (KI-891). */
+export const mapsKeptNote = (shots: readonly string[]): string =>
+  `${shots.length} map shot(s) not staged again for the people rule (${shots.join(', ')}): people are left off a map (MAP-2), so no staging can put them on it; the narrator presents a map with nobody on it (KI-891)`;
+
 export function againFixes(problems: readonly StagingProblem[], before: ReadonlySet<string>): Map<string, string[]> {
   const fixes = stagingFixes(problems);
   for (const [k, f] of fixes) if (before.has(k)) fixes.set(k, [STILL_BROKEN_NOTE, ...f]);

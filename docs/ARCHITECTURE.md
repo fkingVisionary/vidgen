@@ -5095,6 +5095,15 @@ or a drawing.
   checks it on real tools (`preload.fixture.tsx`: a guard on
   `remotion_renderReady` looks at every scene on the page whenever a frame
   is marked ready).
+- A map shot with nobody on it is the narrator's (KI-891, SW-144,
+  `bareMaps` in `stage/off-map.ts`): the scene builder names the stage
+  scenes it shows on a map (`BuiltScenes.maps`, a set read as MAP_STAND);
+  `narrate` takes those with no actor as his to present, the same large
+  presenter beat as a shot left empty (KI-799), and notes each row
+  (`BARE_MAP_NOTE`); the report's emptyShots counts only shots left empty.
+  The job leaves the people rule on a map shot out of both re-staging
+  rounds (`mendable`, `mapsKeptNote` in `stage/staging.ts`); the final
+  check passes it where he presents it.
 - The staging rules before the video (KI-882, SW-135, `stage/staging.ts`,
   `stage/job.ts`): a channel with staging rules checks the shots as built
   before anything is drawn and sends what breaks one back to the

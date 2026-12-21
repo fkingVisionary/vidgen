@@ -135,6 +135,11 @@ export interface BuiltScenes {
    * from an earlier shot of the place, and how many people the build kept back or made wary as well. Absent: none.
    */
   dangers?: Map<string, SceneDanger>;
+  /**
+   * The stage scenes shown on a set read as a map (MAP_STAND, withMaps), by id: their people are left off it (MAP-2,
+   * off-map.ts), so one with nobody on it is the narrator's to present (KI-891, bareMaps). Absent: none.
+   */
+  maps?: Set<string>;
 }
 
 export function buildScenes(a: {
@@ -502,6 +507,8 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       : { ...on, params: offOk ? bare!.data! : on.params, notes: [...on.notes, ...(offOk ? off.notes : ['leaving people off the map skipped: it would have made the scene invalid'])] };
     return { f: shown, stand, sceneMs: x.endMs - x.startMs };
   });
+  // The scenes shown on a map (KI-891): their people are left off it, so the narrator presents one with nobody on it.
+  const maps = new Set(dressed.scenes.flatMap((x, i) => (floored[i]?.stand?.map ? [x.id] : [])));
   // A flight shot's camera is on the whole place from here on (a framing carried into it at a cut pulls back to it).
   const wide = floored.map((g) => !!g && g.f.params.props.some(flies));
   const feet = feetOf(floored, a.feet);
@@ -1974,7 +1981,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       });
     }
   }
-  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights, ...(dangers.size ? { dangers } : {}) }, needs, jumps };
+  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights, ...(dangers.size ? { dangers } : {}), ...(maps.size ? { maps } : {}) }, needs, jumps };
 }
 
 /** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */

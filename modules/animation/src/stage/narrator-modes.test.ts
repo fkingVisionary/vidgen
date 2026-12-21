@@ -49,6 +49,7 @@ import {
   type NarratorPlanInput,
 } from './narrator.ts';
 import { assembleSpec, sentencesOf, timelineCaptionWords, type SpecScene } from './spec.ts';
+import { BARE_MAP_NOTE } from './off-map.ts';
 import type { ShotInput, StageWord } from './types.ts';
 
 /**
@@ -800,6 +801,55 @@ describe('a shot left empty is his to present (KI-799)', () => {
     expect(n.assembled.spec.narrator!.modes).toBeUndefined();
     expect(n.check.detail).toContain('1 shot(s) left empty (nobody and nothing of the story in the picture), 0 presented by him');
     expect(reports.find((r) => r.id === 'SH004')!.notes.join(' ')).toContain('the narrator does not present it (KI-799)');
+  });
+});
+
+describe('a map with nobody on it is his to present (KI-891)', () => {
+  // Story 1's ninth render: SH083's countryside map with only its pin at Arninge, the jogger left off it (MAP-2). The pin
+  // is something of the story, so the shot is not left empty (KI-799), and he stayed small in his corner over it.
+  const pin: StageProp = { id: 'p1', sprite: 'cast/props/map-pin-at-arninge.png', height: 0.11, keys: [{ atMs: 0, x: 0.63, y: 0.5, rotation: 0 }], arc: 0, landing: 'none', zIndex: 9, placement: 'rests' };
+  const pinned = (...ids: string[]) => scenes.map((s) => (ids.includes(s.id) ? { ...s, params: RenderStageParams.parse({ ...stage([]), props: [pin] }) } : s));
+  function withMaps(story: readonly SpecScene[], maps: ReadonlySet<string> | undefined, profile: ChannelNarrator = PROFILE) {
+    const cornerZone = narratorZone(profile, W / H).reserved;
+    const corners = new Map<string, ClearedCorner>();
+    for (const s of story) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
+    const reports = story.map((s) => ({ id: s.id, notes: [] as string[] }));
+    const n = narrate({ final: story, stills: story.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })), reports, corners, assemble, shots, narrator: profile, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK, ...(maps ? { maps } : {}) });
+    return { n, reports };
+  }
+  const beatOver = (n: ReturnType<typeof narrated>, id: string) => {
+    const sc = n.assembled.spec.scenes.find((s) => s.id === id)!;
+    return n.assembled.spec.narrator!.modes!.moments.find((m) => m.kind === 'presenter' && m.fromMs === sc.startMs && m.toMs === sc.endMs);
+  };
+
+  it('a map shot with only its pin: he steps in large to present it, and its row says so', () => {
+    const { n, reports } = withMaps(pinned('SH004'), new Set(['SH004']));
+    expect(beatOver(n, 'SH004')).toBeDefined();
+    expect(n.modes!.presented).toContain('SH004');
+    expect(reports.find((r) => r.id === 'SH004')!.notes).toContain(BARE_MAP_NOTE.presented);
+    // Not one left empty: the report counts what has nothing of the story in it, and the pin is.
+    expect(n.report.emptyShots).toEqual({ shots: 0, presented: 0 });
+    expect(narratorModeIssues(n.assembled.spec.narrator!.modes!, n.assembled.spec.narrator!.windows)).toEqual([]);
+    expect(n.report.modes).toMatchObject({ band: 0, label: 0, short: 0 });
+    expect(n.check.ok).toBe(true);
+  });
+
+  it('the same shot not shown on a map: no beat of its own, as before', () => {
+    const { n, reports } = withMaps(pinned('SH004'), undefined);
+    expect(beatOver(n, 'SH004')).toBeUndefined();
+    expect(n.modes!.presented).not.toContain('SH004');
+    expect(reports.flatMap((r) => r.notes).join(' ')).not.toContain('KI-891');
+  });
+
+  it('a map with someone still on it is not his: the people on it act it', () => {
+    const { n } = withMaps(scenes, new Set(['SH004']));
+    expect(n.modes!.presented).toEqual([]);
+  });
+
+  it('a narrator without modes presents none: its row says nobody presents it', () => {
+    const { n, reports } = withMaps(pinned('SH004'), new Set(['SH004']), PLAIN);
+    expect(n.assembled.spec.narrator!.modes).toBeUndefined();
+    expect(reports.find((r) => r.id === 'SH004')!.notes).toContain(BARE_MAP_NOTE.not);
   });
 });
 

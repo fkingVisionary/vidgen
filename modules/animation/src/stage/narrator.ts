@@ -90,6 +90,7 @@ import { CAMERA_PACE, breaths } from './camera-pace.ts';
 import { copiesApart } from './copies.ts';
 import { newSlivers, setThings, sliverWords, type EdgeThing } from './edges.ts';
 import { leftEmpty } from './empty.ts';
+import { BARE_MAP_NOTE, bareMaps } from './off-map.ts';
 import { flightsWholeAt, stagesFlight } from './flight.ts';
 import { surfacesAt } from './floors.ts';
 import { plainChange } from './framing.ts';
@@ -1528,6 +1529,8 @@ export interface ModePlanInput {
   band?: ModeBand;
   /** Stage scenes left empty (empty.ts, KI-799): he steps in large to present each, beside the profile's own presenter beats. */
   empty?: ReadonlySet<string>;
+  /** Of `empty`, the map shots with nobody on them (KI-891, off-map.ts bareMaps): his notes name them as maps. */
+  maps?: ReadonlySet<string>;
   /** The scene builder's join of a cut, for the cuts beside a shot given room (KI-800, joinRoomCut); absent: they stay as the room leaves them. */
   join?: RoomCutJoin;
 }
@@ -1602,6 +1605,8 @@ export function emptyShotBeats(a: {
   states: readonly (NarratorAwayReason | null)[];
   windows: readonly Pick<RenderNarratorWindow, 'fromMs' | 'toMs'>[];
   empty: ReadonlySet<string>;
+  /** Of `empty`, the map shots with nobody on them (KI-891): the notes name them as maps. */
+  maps?: ReadonlySet<string>;
   /** His height in a presenter beat (the profile's). */
   height: number;
   /** Room for him in scene i (ms on the scene's clock); null: none. */
@@ -1629,9 +1634,11 @@ export function emptyShotBeats(a: {
       }
       return true;
     };
-    if (!w) out.notes.push(`${ids.join(', ')} left empty (nobody and nothing of the story in the picture) while the narrator is away: nobody presents it (KI-799)`);
-    else if (to - from < NARRATOR_MODES.presenterMinMs) out.notes.push(`${ids.join(', ')} left empty for ${((to - from) / 1000).toFixed(1)} s: too short for the narrator to step in (KI-799)`);
-    else if (!fits()) out.notes.push(`${ids.join(', ')} left empty for most of it, with no room for the narrator beside what comes into it: nobody presents it (KI-799)`);
+    // A run of maps with nobody on them (KI-891) is named as one; any other run as left empty (KI-799).
+    const map = ids.every((id) => a.maps?.has(id));
+    if (!w) out.notes.push(map ? `${ids.join(', ')} a map with nobody on it while the narrator is away: nobody presents it (KI-891)` : `${ids.join(', ')} left empty (nobody and nothing of the story in the picture) while the narrator is away: nobody presents it (KI-799)`);
+    else if (to - from < NARRATOR_MODES.presenterMinMs) out.notes.push(map ? `${ids.join(', ')} a map with nobody on it for ${((to - from) / 1000).toFixed(1)} s: too short for the narrator to step in (KI-891)` : `${ids.join(', ')} left empty for ${((to - from) / 1000).toFixed(1)} s: too short for the narrator to step in (KI-799)`);
+    else if (!fits()) out.notes.push(map ? `${ids.join(', ')} a map with nobody on it, with no room for the narrator beside what is on it: nobody presents it (KI-891)` : `${ids.join(', ')} left empty for most of it, with no room for the narrator beside what comes into it: nobody presents it (KI-799)`);
     else {
       for (const [id, made] of rooms) out.rooms.set(id, made);
       // In from the frame's left edge and out past it where his window starts or ends there: his hand is held out to the
@@ -1783,7 +1790,7 @@ export function planModes(a: ModePlanInput): ModePlan {
   const forEmpty = new Set<RenderNarratorMoment>();
   const presented: string[] = [];
   if (a.empty?.size) {
-    const e = emptyShotBeats({ scenes: a.scenes, at, states: a.plan.states, windows, empty: a.empty, height: M.presenter.height, room: a.room });
+    const e = emptyShotBeats({ scenes: a.scenes, at, states: a.plan.states, windows, empty: a.empty, ...(a.maps?.size ? { maps: a.maps } : {}), height: M.presenter.height, room: a.room });
     for (const [id, made] of e.rooms) params.set(id, { params: made.params, how: made.how, notes: made.notes });
     for (const m of e.moments) {
       place(m);
@@ -2283,6 +2290,8 @@ export interface NarrateInput {
   files: PresenterMascotFiles;
   /** Scenes the look judge found him in the way in. */
   look?: ReadonlySet<string>;
+  /** buildScenes' maps: the stage scenes shown on a map (KI-891): one with nobody on it is his to present, as a shot left empty is. */
+  maps?: ReadonlySet<string>;
   /** A set's picture → the mean luma of his corner in it (null: not measured). */
   lumas?: ReadonlyMap<string, number | null>;
   emotions?: readonly DeliveryEmotion[];
@@ -2397,6 +2406,9 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
       })
       .map((s) => s.id),
   );
+  // And the maps with nobody on them (KI-891: MAP-2 leaves people off a map): his to present, as a presenter shows a map.
+  const maps = bareMaps(a.final, a.maps);
+  const his = new Set([...empty, ...maps]);
   const plan = planNarrator({
     scenes: spec.scenes,
     durationMs: spec.durationMs,
@@ -2411,7 +2423,7 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
     },
     ...(a.emotions ? { emotions: a.emotions } : {}),
     ...(living ? { sentences } : {}),
-    empty,
+    empty: his,
     ...(a.asides?.size ? { leave: new Set(a.asides.keys()) } : {}),
   });
   const on = new Set(spec.scenes.filter((_, i) => plan.states[i] === null).map((s) => s.id));
@@ -2515,7 +2527,8 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
         ...(a.aspect ? { aspect: a.aspect } : {}),
         motion: a.motion,
         band,
-        empty,
+        empty: his,
+        ...(maps.size ? { maps } : {}),
         ...(a.join
           ? { join: ((x, y, o) => a.join!(x, y, { ...o, band: a.captionLook ? captionBandFor(a.captionLook) : null, maxHold: a.maxHold, motion: a.motion, ...(a.aspect ? { aspect: a.aspect } : {}), ...(a.large ? { large: a.large } : {}) })) satisfies RoomCutJoin }
           : {}),
@@ -2546,6 +2559,8 @@ function narrateOnce(a: NarrateInput): { narrated: Narrated; on: ReadonlySet<str
   // Each shot left empty says so on its row, and whether he presents it (KI-799).
   const presented = new Set(modePlan?.presented ?? []);
   for (const id of empty) a.reports.find((r) => r.id === id)?.notes.push(presented.has(id) ? 'left with nobody and nothing of the story in the picture: the narrator steps in large to present it (KI-799)' : 'left with nobody and nothing of the story in the picture, and the narrator does not present it (KI-799)');
+  // Each map with nobody on it too (KI-891).
+  for (const id of maps) if (!empty.has(id)) a.reports.find((r) => r.id === id)?.notes.push(presented.has(id) ? BARE_MAP_NOTE.presented : BARE_MAP_NOTE.not);
   // Lively (SW-031): the syllabic rule, with the characters on the video's clock, timed on the narration as heard.
   const lively: LivelyMouth | undefined = a.narrator.mouth === 'lively' ? { characters: a.characters ?? null, offsetMs: first.offsetMs, lateMs: a.narrationLateMs ?? 0 } : undefined;
   const levels = narratorMouth(a.envelope, first.timelineWords, specFrames(spec), lively);

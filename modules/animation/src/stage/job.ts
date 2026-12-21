@@ -107,7 +107,7 @@ import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { KEEP_VERSION, asReused, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
-import { againFixes, brokenMore, castHelpOf, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
+import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, type SceneOutput } from './schemas.ts';
 import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
@@ -692,14 +692,17 @@ class RenderRun {
         const was = rulesBroken(before);
         return (next: Built) => brokenMore(was, this.stagingProblems(next, inputs, cast.missing, cast.aspects));
       };
-      if (problems.length) {
-        const fixes = stagingFixes(problems);
+      // A map holds nobody (MAP-2): the people rule is not staged again for a map shot; the narrator presents it (KI-891).
+      const first = mendable(problems, built.maps);
+      if (first.maps.length) await ctx.progress(`Staging rules: ${mapsKeptNote(first.maps)}`, { step: 'precheck', maps: first.maps });
+      if (first.restage.length) {
+        const fixes = stagingFixes(first.restage);
         // A shot left with nobody because its people could not be drawn is not re-staged: nobody can come back (KI-616).
         const split = withoutLostToCast([...fixes.keys()].map((shotKey) => ({ shotKey })), built, cast.missing);
         for (const l of split.lost) fixes.delete(l.item.shotKey);
         if (split.lost.length) await ctx.progress(`Staging rules: ${lostToCastNote(split.lost)}`, { step: 'precheck', lost: split.lost.map((l) => ({ shotKey: l.item.shotKey, people: l.people })) });
         if (fixes.size) {
-          await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${problems.filter((p) => fixes.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems });
+          await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${first.restage.filter((p) => fixes.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems: first.restage });
           const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, restagePlan, lib, cast, built, maxHold, 'precheck', noWorse(problems)));
           if (restaged) {
             built = restaged.built;
@@ -713,10 +716,11 @@ class RenderRun {
           // it was given last time broke it; a shot keeps its new staging only where it breaks fewer of the rules or as
           // many.
           const left = this.stagingProblems(built, inputs, cast.missing, cast.aspects);
-          const again = againFixes(left, new Set(fixes.keys()));
+          const leftMendable = mendable(left, built.maps).restage;
+          const again = againFixes(leftMendable, new Set(fixes.keys()));
           for (const l of withoutLostToCast([...again.keys()].map((shotKey) => ({ shotKey })), built, cast.missing).lost) again.delete(l.item.shotKey);
           if (again.size) {
-            await ctx.progress(`Staging rules, second round: ${again.size} shot(s) still break one after the first re-staging (${left.filter((p) => again.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): staged once more, told the staging they had broke it`, { step: 'precheck', problems: left });
+            await ctx.progress(`Staging rules, second round: ${again.size} shot(s) still break one after the first re-staging (${leftMendable.filter((p) => again.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): staged once more, told the staging they had broke it`, { step: 'precheck', problems: leftMendable });
             const second = await this.timed('restage', () => this.restage([...again].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, restagePlan, lib, cast, built, maxHold, 'precheck2', noWorse(left)));
             if (second) {
               built = second.built;
@@ -1865,6 +1869,7 @@ class RenderRun {
           narrator,
           files: presenterMascotFilesIn(NARRATOR_DIR),
           look: this.lookAway,
+          ...(built.maps ? { maps: built.maps } : {}),
           lumas: this.cornerLuma,
           emotions: inputs.emotions ?? [],
           words: inputs.words,
@@ -1933,7 +1938,7 @@ class RenderRun {
     // the 'heads' check, which is information only. None where no set's picture was read.
     const headsLeft = heads ? headsOnLines(assembled.spec.scenes, heads.field, heads.shape, spriteAspect) : null;
     for (const x of headsLeft ?? []) reports.find((r) => r.id === x.scene)?.notes.push(`on the set's lines: ${x.who}'s head (${Math.round(x.contact * 100)}% of the band round it on them, KI-829)`);
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids, heads: headsLeft, dangers: built.dangers ?? null, poseApart };
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids, heads: headsLeft, dangers: built.dangers ?? null, poseApart, maps: built.maps ?? null };
   }
 
   /**

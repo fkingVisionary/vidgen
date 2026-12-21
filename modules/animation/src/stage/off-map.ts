@@ -11,8 +11,7 @@ import { flies } from './rules.ts';
  * builder leaves people off a map: each of them, any thought bubble trailing to them (with what it holds), and anything
  * they carry across it (a thing that moves at someone's side, not one that flies over it). What marks the place (the
  * pin, a ring, a route, an aircraft flying over) stays where the staging put it on the map, as a map with nobody on it
- * always was (set-scale.ts toSetScale). A map shot left with nothing of the story on it is one the narrator presents
- * (empty.ts, KI-799), as any empty shot.
+ * always was (set-scale.ts toSetScale). A map shot with nobody on it is the narrator's to present (bareMaps, KI-891).
  *
  * Only a map: a set read as one (its stand `map`, withMaps); a map room, read with a floor its people stand on, keeps
  * them.
@@ -46,4 +45,21 @@ export function offTheMap(p: RenderStageParams, sceneMs: number): { params: Rend
   if (bubbles.size) notes.push(`${bubbles.size} thought bubble(s) of theirs left off with them`);
   if (carried.size) notes.push(`what they carried (${[...carried].join(', ')}) left off with them`);
   return { params: { ...p, actors: [], shapes, props }, out, notes };
+}
+
+/** The words of a scene's row for a map shot he presents (KI-891), and for one he does not. */
+export const BARE_MAP_NOTE = { presented: 'a map with nobody on it (MAP-2): the narrator steps in large to present it (KI-891)', not: 'a map with nobody on it (MAP-2), and the narrator does not present it (KI-891)' } as const;
+
+/**
+ * The map shots with nobody on them (KI-891), by scene id: of `maps` (buildScenes' scenes shown on a set read as a map),
+ * those with no person on screen. Story 1's ninth render showed its map of the countryside (SH083, "about twenty
+ * kilometres north of Stockholm") with only its pin on it, the jogger who waved there left off (MAP-2), and the narrator
+ * small in his corner; the look judge scored it 3 of 10, "EMPTY: no one is acting on the map". A pin is something of the
+ * story, so the shot was not left empty (empty.ts) and nobody stepped in. An explainer's map is shown by its presenter,
+ * as a weather map is: such a shot is the narrator's to present (narrator.ts narrate, as a shot left empty is, KI-799),
+ * and staging it again for the people rule cannot put anyone on it, so it is not (job.ts).
+ */
+export function bareMaps(scenes: readonly { id: string; template: string; params: unknown }[], maps: ReadonlySet<string> | undefined): Set<string> {
+  if (!maps?.size) return new Set();
+  return new Set(scenes.filter((s) => s.template === 'stage' && maps.has(s.id) && !((s.params as Partial<RenderStageParams>).actors ?? []).length).map((s) => s.id));
 }
