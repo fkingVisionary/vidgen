@@ -5692,7 +5692,8 @@ nothing rendered; logs clean). Reversible: the code.
 
 ## SW-140: A danger never empties a shot where the channel wants people in every shot
 
-Date: 2026-12-21. Status: in code, not yet deployed (KI-887, STAY-1). Reversible: the code.
+Date: 2026-12-21. Status: in code (KI-887, STAY-1); LIVE at `4feb8d8` (deployed 03:43 UTC while nothing
+rendered; logs clean). Reversible: the code.
 
 -  **What happened.** Story 1's ninth render had eleven hangar shots with nobody in them (SH004 to SH010, SH045, SH047,
   SH100, SH105, SH110, SH111). DANGER-4 (SW-124, KI-863) leaves a danger's watchers out of each shot of its place whose

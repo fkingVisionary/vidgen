@@ -305,7 +305,12 @@ What brings it down, at the same quality:
   that come back are drawn once.
 - **A story keeps its cast between renders** (KEEP-1, KI-886): story 1's eighth render cast the story anew and painted
   54 pictures for its new people and places, because a finished render cleared its saved plan; a later render of a story
-  now takes its kept cast with no art director call and paints only what is missing.
+  now takes its kept cast with no art director call and paints only what is missing. The ninth render, the first with
+  it, kept the seventh's people and places, painted 41 new pictures (poses and props its staging asked for) and cost
+  US$6.20 in all, against US$6.07 for the eighth, which was short of 19 pictures when the drawing account ran dry.
+- **No re-staging is paid for nothing** (STAY-1, KI-887): in the ninth render eleven hangar shots were sent back to
+  the choreographer twice, and their crews' poses drawn, only for the scene builder to leave the crews out again; a
+  danger's watchers now stay where leaving them out would empty the shot.
 - **Nothing is paid twice:** a restarted render reuses its paid staging (KI-875), and a render's checks stop short of
   its ceiling so the fixes they ask for have money (FIX-WITHIN, KI-873).
 - **A shorter story** costs less in proportion: most of the cost is per scene.
