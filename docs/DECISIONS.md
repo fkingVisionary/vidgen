@@ -5641,7 +5641,8 @@ nothing rendered; logs clean). Reversible: the code.
 
 ## SW-138: No two of the story's people stand over each other
 
-Date: 2026-12-21. Status: in code, not yet deployed (KI-885, APART-1). Reversible: the code.
+Date: 2026-12-21. Status: in code, not yet deployed (KI-885, APART-1); LIVE at `91c2fed` (deployed 01:34 UTC while
+nothing rendered; logs clean). Reversible: the code.
 
 -  **What happened.** The owner, on story 1's eighth render: "lots of characters overlapping". That render was cast and
   staged afresh (KI-886): its people stood in 17 places where the seventh's stood in 30. The spacing keeps the people on
@@ -5664,7 +5665,8 @@ Date: 2026-12-21. Status: in code, not yet deployed (KI-885, APART-1). Reversibl
 
 ## SW-139: A story keeps its cast from one render to the next
 
-Date: 2026-12-21. Status: in code, not yet deployed (KI-886, KEEP-1). Reversible: the code.
+Date: 2026-12-21. Status: in code, not yet deployed (KI-886, KEEP-1); LIVE at `91c2fed` (deployed 01:34 UTC while
+nothing rendered; logs clean). Reversible: the code.
 
 -  **What happened.** The owner, after story 1's eighth render: "the cast and crew should not have to be re made between
   renders? We have basically been happy with the characters for ages but we keep re genning shit it's a waste". A
