@@ -5085,6 +5085,16 @@ or a drawing.
   notes are not the story's (`storyIssues`). `planNarrator` takes the
   reason 'look' in no shot left empty (he presents it) and holds none
   over one (KI-757).
+- A shot's first frame drawn before it is taken (KI-890, SW-143,
+  `usePreload` in `render/compositions/images.ts`): a stage scene (and the
+  title flash) holds its first frame (delayRender) until its pictures are
+  loaded and decoded, and ends the hold in a layout effect of the commit
+  that draws with them, after its children's, where each `<Img>` has taken
+  its own hold until it has decoded. So Remotion takes no frame with a
+  scene's pictures missing (the bare set colour). `preload.int.test.ts`
+  checks it on real tools (`preload.fixture.tsx`: a guard on
+  `remotion_renderReady` looks at every scene on the page whenever a frame
+  is marked ready).
 - The staging rules before the video (KI-882, SW-135, `stage/staging.ts`,
   `stage/job.ts`): a channel with staging rules checks the shots as built
   before anything is drawn and sends what breaks one back to the

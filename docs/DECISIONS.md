@@ -5760,3 +5760,23 @@ rendered; logs clean). Reversible: the code.
   81% of the story (target 75%, floor 60%) against 89% without them, and his longest run away is 13.1 s against
   10.5 s; with no notes, his plan is unchanged.
 -  **Its money.** None: no paid call, no migration, no setting.
+
+## SW-143: A shot's first frame is taken only once its pictures are drawn
+
+Date: 2026-12-21. Status: in code (KI-890, FLASH-1); not yet deployed. Reversible: the code.
+
+-  **What happened.** The owner saw a quick white flicker in story 1's ninth render at about 3:20 and 5:00 and a few
+  other times. A shot's first frame had been taken before its pictures were drawn, so it showed the bare set colour
+  (white or pale blue on Say What?'s light sets) for one frame. The renderer holds a stage scene's first frame until its
+  pictures have loaded (`usePreload`), but it ended the hold in the same moment it asked React to draw them; with
+  nothing else holding the frame, Remotion took it first. On story 1's full local render (2026-12-18, one render, no
+  chunks) 3 of 107 shot starts showed it, at random.
+-  **What is decided.** The hold ends only once the scene is on the page: in a layout effect of the commit that draws
+  it, which runs after its children's, where each picture (`<Img>`) has already taken its own hold until it has decoded.
+  A render test draws eight scenes, each with its own full-size pictures, under a guard that checks every scene on the
+  page whenever Remotion marks a frame ready; the old hold is caught on all eight, the new one on none.
+-  **Why this way round.** It fixes the cause in the one place every stage scene and the title flash load their
+  pictures, for every story and channel, rather than finding flashes in a finished video afterwards. It follows
+  Remotion's own rule for a new frame (release once the change is drawn), and it costs nothing: a frame waits only until
+  its pictures are decoded, which it had to wait for anyway for the frame to be right.
+-  **Its money.** None: no paid call, no migration, no setting.
