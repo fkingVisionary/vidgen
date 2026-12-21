@@ -106,13 +106,14 @@ import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import { KEEP_VERSION, asReused, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { againFixes, brokenMore, castHelpOf, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, type SceneOutput } from './schemas.ts';
 import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
-import { needOfPath, spritePath, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
+import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
 import { runSoundPreview } from '../sample/sound-preview-run.ts';
@@ -186,6 +187,12 @@ export interface AnimationRenderConfig {
    * video (the shared library). Off (the default): it is kept for, and found by, the render that made it only.
    */
   sfxReuseAcrossVideos?: boolean;
+  /**
+   * ANIMATION_KEEP_CAST_FROM (KEEP-1, KI-886): the finished render of a story whose people, places and things the story's
+   * next render keeps, where the story has no kept cast yet (keep.ts). Unset (the default), or a render of another
+   * story: the story's last finished render.
+   */
+  keepCastFrom?: string;
   /**
    * About this much video per chunk of the silent render (default CHUNK_TARGET_MS, 60 s; KI-23,
    * docs/design/RENDER_RESUME.md): a restart loses at most the chunk in hand. A video up to 1.5 of it is one chunk.
@@ -2030,9 +2037,25 @@ class RenderRun {
   /** The cast plan: the art director's call (checkpointed) checked by code, or derived from the continuity specs. */
   private async direct(inputs: RenderInputs, title: string, period: string): Promise<CastPlan> {
     const { ctx, cfg } = this;
+    // KEEP-1 (KI-886): a story keeps its cast from one render to the next (keep.ts). The owner, after story 1's eighth
+    // render: "the cast and crew should not have to be re made between renders". A sample, and a render whose model or
+    // pictures are MOCK, neither keeps one nor takes one.
+    const input = this.input;
+    const keeps = !isSample(input) && !ctx.providers.ai.info.mock && !ctx.providers.image.info.mock;
+    const staged = stagedKeys(inputs.shots);
+    const kept = keeps ? await loadKeptCast(ctx.providers.storage, ctx.project.id) : null;
+    if (kept && keptFits(kept, inputs.shots)) {
+      const plan = asReused(kept.plan as unknown as CastPlan, inputs.cast);
+      const drawn = [...plan.characters, ...plan.props, ...plan.sets].filter((x) => x.reuse).length;
+      const note = `the story's cast is kept from its render ${kept.renderId} (no model call): ${plan.characters.length} people, ${plan.sets.length} places and ${plan.props.length} things, ${drawn} of them already drawn`;
+      await ctx.progress(`Art direction: ${note}`, { step: 'direct', kept: kept.renderId });
+      return { ...plan, notes: [note, ...plan.notes.filter((n) => !/^the story's cast is kept from its render /.test(n))] };
+    }
+    const story = kept ? storyCastOfPlan(kept.plan as unknown as CastPlan, `the cast kept for this story from its render ${kept.renderId}`) : keeps && !isSample(input) ? await this.lastRenderCast(input.renderId, inputs.cast) : null;
+    if (story) await ctx.progress(`Art direction: the story's cast so far (${story.from}: ${story.characters.length} people, ${story.sets.length} places, ${story.props.length} things) is kept; new ones only for what none of them is`, { step: 'direct', story: story.from });
     const anchored = { character: !!this.anchors.character, set: !!this.anchors.set };
     const system = artDirectionSystemPrompt(inputs.guide.content, anchored);
-    const content = artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people });
+    const content = artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people, ...(story ? { story: storyCastBrief(story) } : {}) });
     const Saved = z.object({ output: ArtDirectionOutput.nullable(), note: z.string().nullable() });
     const saved = await this.steps.step('direct', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
@@ -2069,9 +2092,37 @@ class RenderRun {
     });
     if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
     const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast: inputs.cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people };
-    const plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
+    let plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
     if (saved.note) plan.notes.unshift(saved.note);
+    // The answer held to the story's cast (KEEP-1): the same people for the same subjects, the same places for the same shots.
+    if (story) {
+      const held = withStoryCast(plan, story, { cast: inputs.cast, shots: inputs.shots });
+      plan = held.plan;
+      for (const n of held.notes) await ctx.progress(`Art direction: ${n}`, { step: 'direct' });
+    }
+    // Kept for the story's next render as soon as it is settled (a render that fails later still drew its cast). A plan
+    // code derived (the call failed or was over the ceiling) is not kept: the next render asks the art director again.
+    if (keeps && plan.source === 'ai' && !isSample(input)) {
+      const keep: KeptCast = { version: KEEP_VERSION, projectId: ctx.project.id, renderId: input.renderId, storyboardVersion: input.version, shots: staged, subjects: stagedSubjects(inputs.shots), plan: plan as unknown as KeptCast['plan'], savedAt: new Date().toISOString() };
+      await saveKeptCast(ctx.providers.storage, keep).catch((err: unknown) => ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the story\'s cast could not be kept for its next render'));
+    }
     return plan;
+  }
+
+  /**
+   * The story's cast as an earlier render of it was made with it (KEEP-1), for a story with no kept cast yet: the render
+   * ANIMATION_KEEP_CAST_FROM names where it is one of this story's finished renders, else the last one that finished.
+   */
+  private async lastRenderCast(renderId: string, cast: CastIndex): Promise<StoryCast | null> {
+    const { ctx, cfg } = this;
+    const rows = await ctx.db.animationRender.findMany({ where: { projectId: ctx.project.id, status: 'SUCCEEDED', id: { not: renderId } }, orderBy: { finishedAt: 'desc' }, take: 20, select: { id: true } });
+    const named = cfg.keepCastFrom ? rows.find((r) => r.id === cfg.keepCastFrom) : undefined;
+    for (const { id } of named ? [named] : rows.slice(0, 3)) {
+      const row = await ctx.db.animationRender.findUnique({ where: { id }, select: { id: true, report: true, spec: true } });
+      const story = row ? storyCastOfRender(row, cast) : null;
+      if (story && (story.characters.length || story.sets.length)) return story;
+    }
+    return null;
   }
 
   // ── The director's review (DIRECT-REVIEW, SW-133, KI-874) ───────────────────────────────────────────────────

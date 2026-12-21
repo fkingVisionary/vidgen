@@ -1,6 +1,7 @@
 import { ANIMATION_STAGING_CHECKS, type AnimationCheck, type AnimationStagingCheck, type ChannelStyleGuideContent, type NarratorBox, type RenderStageParams, type StageActor } from '@docengine/core';
 import { z } from 'zod';
 import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
+import { apartReason, peopleOver } from './apart.ts';
 import { stagingRules, visualPolicy, type StagingRules } from '../visual-policy.ts';
 import { captionHits, captionsReason } from './captions.ts';
 import { flies, flightSpans } from './flight.ts';
@@ -39,6 +40,10 @@ import type { CastPlan, ExtraPeople, ShotInput } from './types.ts';
  *   picture: no prop, face or hands of the story under their band (captions.ts:
  *   the scene builder has already moved every prop it could; what is left is
  *   this rule's).
+ * - apart (APART-1, KI-885): no two of the story's people stand over each
+ *   other, as the viewer sees them frame by frame (apart.ts): the spacing
+ *   moves no one where there is no room for them all, and story 1's eighth
+ *   render came back with "lots of characters overlapping".
  *
  * The checks run on the scenes as built, before the render: a shot that fails
  * one goes back to the choreographer once with the reasons (the re-staging
@@ -311,6 +316,9 @@ export function stagingProblems(a: {
       const hits = captionHits(p, sceneMs, a.band, { ...(a.aspect ? { aspect: a.aspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) });
       if (hits.length) out.push({ ...base, check: 'captions', reason: captionsReason(hits, p, a.band) });
     }
+    // Measured by the drawings' own shapes (APART-1): without them, a standing figure's.
+    const over = peopleOver(p, sceneMs, a.aspect ? { aspect: a.aspect } : {});
+    if (over.length) out.push({ ...base, check: 'apart', reason: apartReason(over, p) });
   }
   return out;
 }
@@ -364,7 +372,7 @@ export function rulesBroken(problems: readonly StagingProblem[]): Map<string, nu
  */
 export function stagingChecks(rules: StagingRules | null, problems: readonly StagingProblem[], restaged: readonly string[], first: readonly StagingProblem[] = [], o: { captions?: boolean; presented?: ReadonlySet<string> } = {}): AnimationCheck[] {
   if (!rules) return [];
-  const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : []), 'cast', ...(o.captions ? ['captions' as const] : [])];
+  const wanted: StagingCheckName[] = [...(rules.people ? ['people' as const] : []), ...(!rules.pops ? ['no-pops' as const] : []), ...(rules.grounded ? ['props-grounded' as const] : []), 'cast', ...(o.captions ? ['captions' as const] : []), 'apart'];
   const again = restaged.length ? ` (${restaged.join(', ')} re-staged before the render)` : '';
   const actors = (ps: readonly StagingProblem[]) => ps.reduce((n, p) => n + (p.dropped?.length ?? 1), 0);
   // An actor of the cast dropped from a shot it plays nobody of (KI-793) is counted apart from unknown cast.
@@ -382,6 +390,7 @@ export function stagingChecks(rules: StagingRules | null, problems: readonly Sta
     'props-grounded': `every prop rests on the floor or a table, or is held${again}`,
     cast: before.length ? `every actor is a character of the cast (the first staging dropped ${dropped(before).replace(/ actor\(s\) dropped as /, ' actor(s) as ')} in ${before.map((p) => p.shotKey).join(', ')}; staged again with the cast's keys)` : `every actor is a character of the cast (none dropped as unknown cast)${again}`,
     captions: `no object, face or hands of the story under the burned captions${again}`,
+    apart: `no two of the story's people stand over each other${again}`,
   };
   // A shot with nobody of the story in it that the narrator steps in large to present (KI-799) shows a person all
   // through: to a viewer it is not empty, so the people rule is not broken by it, and the check names it (JUDGE-1, KI-882).

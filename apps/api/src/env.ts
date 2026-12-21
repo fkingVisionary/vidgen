@@ -242,6 +242,12 @@ export const EnvSchema = z
      * more than 15% of a render's ceiling in one render. Unset (the default): nobody is asked and that white stays.
      */
     ANIMATION_GAP_READER_MODEL: opt(z.string().trim().max(100).optional()),
+    /**
+     * Optional (KEEP-1, KI-886): the finished render (its id) whose people, places and things its story's next render
+     * keeps, where the story has no kept cast yet. Unset (the default), or a render of another story: the story's last
+     * finished render. Once a render has kept the story's cast, the kept cast is taken and this is not read.
+     */
+    ANIMATION_KEEP_CAST_FROM: opt(z.string().trim().uuid().optional()),
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
     /**

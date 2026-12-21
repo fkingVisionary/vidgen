@@ -5076,6 +5076,32 @@ or a drawing.
   the render, the people check passes a shot the narrator presents
   (`stagingChecks`' `presented`, from the narrator plan's
   `modes.presented`) and names it.
+- No two people over each other (APART-1, KI-885, SW-138,
+  `stage/apart.ts`): `peopleOver` looks at a shot every `APART_STEP_MS`
+  (100 ms) and places each person's drawing where the stage draws it
+  (`actorMotionAt`, the pose at its size, `poseShiftOf` with their facing,
+  each drawing's own shape where it is known). Two in one row (feet within
+  half the smaller one's height) over more than `APART_SHARE` (the
+  spacing's `MOST_OVERLAP`, 35%) of the narrower drawing for `APART_MS`
+  (500 ms) or more break the staging rule `apart`. `stagingProblems` sends
+  such a shot back in both rounds with `apartReason` (who, by how much,
+  when, and the fix); `stagingChecks` fails what is left
+  (`ANIMATION_STAGING_CHECKS`, the Judge's `STAGING_RULE_WORDS`).
+- A story's cast kept (KEEP-1, KI-886, SW-139, `stage/keep.ts`, `direct`
+  in `stage/job.ts`): the settled cast plan is saved for the project
+  (`keptCastKey`, `saveKeptCast`) unless the render is a sample or MOCK,
+  or the plan was derived. `direct` loads it first; where it fits the
+  staged shots and their subjects (`keptFits`) it is taken as it is
+  (`asReused`: reused exactly where the library holds the item approved)
+  and no `direct` step runs. Otherwise the story's cast so far
+  (`storyCastOfPlan` of the kept plan, else `lastRenderCast`: the finished
+  render `ANIMATION_KEEP_CAST_FROM` names where it is one of the
+  project's, else the newest of its last three with people or places,
+  through `storyCastOfRender`) goes into the art director's prompt
+  (`storyCastBrief`, `art-direction-1.9`), and `withStoryCast` holds the
+  checked answer to it: the same people for the same subjects, the same
+  places for the same shots, the same things by name, the cast within
+  `MAX_PLAN_CHARACTERS`.
 - What the words point at (KI-881, POINT-1, `POINTING_RULE` in
   `stage/prompts.ts`, `staging-13`): the choreographer is told that what
   the narration points at ("look at that billion", "this van") is on stage

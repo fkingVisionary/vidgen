@@ -303,6 +303,9 @@ What brings it down, at the same quality:
   read, the painting brief fixed where it is the cause) is COST-3's next step.
 - **The library is shared by every story** of the channel: the narrator, the mascot and people, props and places
   that come back are drawn once.
+- **A story keeps its cast between renders** (KEEP-1, KI-886): story 1's eighth render cast the story anew and painted
+  54 pictures for its new people and places, because a finished render cleared its saved plan; a later render of a story
+  now takes its kept cast with no art director call and paints only what is missing.
 - **Nothing is paid twice:** a restarted render reuses its paid staging (KI-875), and a render's checks stop short of
   its ceiling so the fixes they ask for have money (FIX-WITHIN, KI-873).
 - **A shorter story** costs less in proportion: most of the cost is per scene.

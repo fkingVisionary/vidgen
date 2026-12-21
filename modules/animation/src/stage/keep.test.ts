@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
+import { MAX_PLAN_CHARACTERS } from './direction.ts';
+import { KEEP_VERSION, asReused, keptCastKey, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
+import type { CastIndex, CastPlan, CastPlanCharacter } from './types.ts';
+
+/**
+ * KEEP-1 (KI-886), the owner after story 1's eighth render: "the cast and crew should not have to be re made between
+ * renders? We have basically been happy with the characters for ages but we keep re genning shit it's a waste". The
+ * eighth render ran the art director again (a finished render cleared its saved steps), cast the story anew and drew
+ * 47 new pictures. A story now keeps its cast: taken as it is for the same shots, and held to for other shots.
+ */
+
+const shots = SAY_WHAT_FIXTURE.shots;
+const person = (key: string, subjectKey: string | null, o: Partial<CastPlanCharacter> = {}): CastPlanCharacter => ({ key, name: key.replace(/-/g, ' '), subjectKey, basis: 'GENERIC', reuse: false, description: `${key}, a person`, costume: 'a coat', features: 'a hat', role: 'a part', genericFigure: null, group: null, ...o });
+const plan = (o: Partial<CastPlan> = {}): CastPlan => ({ source: 'ai', period: 'today', characters: [], unseen: [], props: [], sets: [], notes: [], ...o });
+const library = (o: { characters?: string[]; sets?: [string, string][]; props?: [string, string][] }): CastIndex => ({
+  characters: (o.characters ?? []).map((key) => ({ key, name: key, description: key, basis: 'GENERIC', nameLabel: false, poses: [] })),
+  sets: (o.sets ?? []).map(([key, name]) => ({ key, name, description: `${name}, empty` })),
+  props: (o.props ?? []).map(([key, name]) => ({ key, name, description: `a ${name}` })),
+});
+
+describe('KEEP-1: a story keeps its cast from one render to the next', () => {
+  it('a kept cast is taken as it is only for the same staged shots, each showing the same people', () => {
+    const staged = stagedKeys(shots);
+    expect(staged).toEqual(['SH001', 'SH002', 'SH003', 'SH004', 'SH005']);
+    const subjects = stagedSubjects(shots);
+    expect(subjects.SH003).toEqual(['CS02', 'CS07']);
+    expect(keptFits({ shots: [...staged].reverse(), subjects }, shots)).toBe(true);
+    expect(keptFits({ shots: staged.slice(1), subjects }, shots)).toBe(false);
+    expect(keptFits({ shots: [...staged.slice(1), 'SH009'], subjects }, shots)).toBe(false);
+    // The storyboard changed who is in a shot (same keys): the art director is asked, held to the kept cast.
+    expect(keptFits({ shots: staged, subjects: { ...subjects, SH004: ['CS04', 'CS06'] } }, shots)).toBe(false);
+  });
+
+  it('a kept plan reuses every picture the library now holds, and only those: none is drawn again, a lost one is', () => {
+    const kept = plan({ characters: [person('guard', 'CS01'), person('clerk', 'CS02', { reuse: true })], props: [{ key: 'jug', name: 'jug', description: 'a jug', reuse: false, sizeVsPerson: 0.2 }], sets: [{ key: 'set-yard', name: 'yard', description: 'a yard', reuse: false, shots: ['SH001'] }] });
+    const now = asReused(kept, library({ characters: ['guard'], sets: [['set-yard', 'yard']], props: [['jug', 'jug']] }));
+    expect(now.characters.map((c) => [c.key, c.reuse])).toEqual([['guard', true], ['clerk', false]]);
+    expect(now.props[0]!.reuse).toBe(true);
+    expect(now.sets[0]!.reuse).toBe(true);
+  });
+
+  it('the same subjects are played by the same people: a new person for one of them is dropped, and the subject from his other parts', () => {
+    const story: StoryCast = { from: 'render r7', characters: [{ ...person('masked-man', 'CS01'), alsoPlays: [] }, { ...person('old-clerk', 'CS02'), alsoPlays: ['CS03'] }], sets: [], props: [] };
+    const answer = plan({ characters: [person('robber-anew', 'CS01'), person('teller', 'CS05', { alsoPlays: ['CS03', 'CS06'] }), person('banker', 'CS04')] });
+    const { plan: held, notes } = withStoryCast(answer, story, { cast: library({ characters: ['masked-man', 'old-clerk'] }), shots });
+    expect(held.characters.map((c) => [c.key, c.subjectKey, c.reuse, c.alsoPlays ?? []])).toEqual([
+      ['masked-man', 'CS01', true, []],
+      ['old-clerk', 'CS02', true, ['CS03']],
+      ['teller', 'CS05', false, ['CS06']],
+      ['banker', 'CS04', false, []],
+    ]);
+    // The plan's words for the part stay with the story's person.
+    expect(held.characters[0]!.role).toBe('a part');
+    expect(notes).toEqual([
+      "1 person(s) of the new plan replaced by the story's own (render r7): the same subjects are played by the same people",
+      "new people for subjects the story's cast does not play: teller, banker",
+    ]);
+  });
+
+  it('a person whose picture the library no longer holds, or whom the story now leaves unseen, is not kept', () => {
+    const story: StoryCast = { from: 'render r7', characters: [{ ...person('masked-man', 'CS01'), alsoPlays: [] }, { ...person('pilot', 'CS07'), alsoPlays: [] }], sets: [], props: [] };
+    const answer = plan({ characters: [person('robber-anew', 'CS01')], unseen: [{ subjectKey: 'CS07', name: 'the pilot', why: 'never published', characters: [] }] });
+    const { plan: held } = withStoryCast(answer, story, { cast: library({ characters: ['pilot'] }), shots });
+    expect(held.characters.map((c) => c.key)).toEqual(['robber-anew']);
+  });
+
+  it('each staged shot keeps its place; the new plan keeps only the shots the story never set', () => {
+    const story: StoryCast = { from: 'render r7', characters: [], sets: [{ key: 'set-depot-yard', name: 'depot yard', description: 'a yard', shots: ['SH001', 'SH002', 'SH099'] }, { key: 'set-gone', name: 'gone', description: 'x', shots: ['SH003'] }], props: [] };
+    const answer = plan({ sets: [{ key: 'set-yard-anew', name: 'yard', description: 'a yard', reuse: false, shots: ['SH001', 'SH002', 'SH003'] }, { key: 'set-office', name: 'office', description: 'an office', reuse: false, shots: ['SH004', 'SH005'] }, { key: 'set-car-park', name: 'car park', description: 'a car park', reuse: false, shots: ['SH002'] }] });
+    const { plan: held, notes } = withStoryCast(answer, story, { cast: library({ sets: [['set-depot-yard', 'depot yard']] }), shots });
+    expect(held.sets.map((s) => [s.key, s.reuse, s.shots])).toEqual([
+      ['set-depot-yard', true, ['SH001', 'SH002']],
+      ['set-yard-anew', false, ['SH003']],
+      ['set-office', false, ['SH004', 'SH005']],
+    ]);
+    expect(notes).toEqual(["places of the new plan not used, its shots kept in the story's own places: set-car-park"]);
+  });
+
+  it("a new thing named as one of the story's things is that thing", () => {
+    const story: StoryCast = { from: 'render r7', characters: [], sets: [], props: [{ key: 'white-van', name: 'White van', description: 'a white van' }] };
+    const answer = plan({ props: [{ key: 'a-white-van-2', name: 'A white van', description: 'a van, white', reuse: false, sizeVsPerson: 1.1, large: true }, { key: 'jug', name: 'jug', description: 'a jug', reuse: false, sizeVsPerson: 0.2 }] });
+    const { plan: held } = withStoryCast(answer, story, { cast: library({ props: [['white-van', 'White van']] }), shots });
+    expect(held.props.map((p) => [p.key, p.reuse, p.sizeVsPerson, p.large ?? false])).toEqual([
+      ['white-van', true, 1.1, true],
+      ['jug', false, 0.2, false],
+    ]);
+  });
+
+  it('the cast stays within its limit: the story-subject players first, extras last', () => {
+    const story: StoryCast = { from: 'render r7', characters: Array.from({ length: 4 }, (_, i) => ({ ...person(`crowd-${i}`, null), alsoPlays: [] })), sets: [], props: [] };
+    const answer = plan({ characters: Array.from({ length: 10 }, (_, i) => person(`p-${i}`, `CS0${(i % 7) + 1}`)) });
+    const { plan: held, notes } = withStoryCast(answer, story, { cast: library({ characters: story.characters.map((c) => c.key) }), shots });
+    expect(held.characters).toHaveLength(MAX_PLAN_CHARACTERS);
+    expect(held.characters.slice(0, 10).map((c) => c.key)).toEqual(answer.characters.map((c) => c.key));
+    expect(held.characters.slice(10).map((c) => c.key)).toEqual(['crowd-0', 'crowd-1']);
+    expect(notes).toContain(`2 character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: crowd-2, crowd-3`);
+  });
+
+  it("an earlier render's cast: who played each subject (its report), each shot's place and the things its scenes showed", () => {
+    const report = { castPlan: { source: 'ai', period: 'today', characters: [{ key: 'masked-man', name: 'masked man', reuse: true, basis: 'GENERIC', subjectKey: 'CS01', alsoPlays: ['CS03'], costume: 'black', features: 'mask', description: 'a man' }, { key: 'lost-one', name: 'lost', reuse: false, basis: 'GENERIC', subjectKey: 'CS02', costume: 'c', features: 'f', description: 'd' }], props: [], sets: [], notes: [] } };
+    const stage = (shotKey: string, set: string, props: string[] = []) => ({ shotKey, template: 'stage', params: { set: { background: `cast/sets/${set}.png` }, props: props.map((p) => ({ sprite: `cast/props/${p}.png` })) } });
+    const spec = { scenes: [stage('SH001', 'set-yard', ['white-van']), stage('SH002', 'set-yard'), stage('SH003', 'set-roof', ['rope']), { shotKey: null, template: 'title-flash', params: {} }] };
+    const story = storyCastOfRender({ id: 'r7', report, spec }, library({ characters: ['masked-man'], sets: [['set-yard', 'depot yard']], props: [['white-van', 'white van']] }))!;
+    expect(story.from).toBe('render r7');
+    expect(story.characters.map((c) => [c.key, c.subjectKey, c.alsoPlays])).toEqual([['masked-man', 'CS01', ['CS03']]]);
+    expect(story.sets).toEqual([{ key: 'set-yard', name: 'depot yard', description: 'depot yard, empty', shots: ['SH001', 'SH002'] }]);
+    expect(story.props).toEqual([{ key: 'white-van', name: 'white van', description: 'a white van' }]);
+    expect(storyCastOfRender({ id: 'r1', report: {}, spec }, library({}))).toBeNull();
+    const brief = storyCastBrief(story);
+    expect(brief).toMatch(/^THE STORY'S CAST SO FAR/);
+    expect(brief).toContain('- masked-man — masked man plays CS01, also CS03: a man; costume: black; features: mask');
+    expect(brief).toContain('- set-yard — depot yard: shots SH001, SH002');
+    expect(brief).toContain('- white-van — white van');
+  });
+
+  it('a kept plan read back for other shots is the story so far, as it was', () => {
+    const kept = plan({ characters: [person('guard', 'CS01', { alsoPlays: ['CS03'] })], sets: [{ key: 'set-yard', name: 'yard', description: 'a yard', reuse: true, shots: ['SH001'] }], props: [{ key: 'van', name: 'van', description: 'a van', reuse: true, sizeVsPerson: 1.1, large: true }] });
+    const story = storyCastOfPlan(kept, 'the cast kept for this story');
+    expect(story.characters[0]).toMatchObject({ key: 'guard', subjectKey: 'CS01', alsoPlays: ['CS03'], role: 'a part', genericFigure: null, group: null });
+    expect(story.sets).toEqual([{ key: 'set-yard', name: 'yard', description: 'a yard', shots: ['SH001'] }]);
+    expect(story.props).toEqual([{ key: 'van', name: 'van', description: 'a van', sizeVsPerson: 1.1, large: true }]);
+  });
+
+  it('kept in storage per story; one that cannot be read, or is of another story, is no kept cast', async () => {
+    const files = new Map<string, Uint8Array>();
+    const storage = {
+      put: async (key: string, body: Uint8Array | string) => {
+        files.set(key, typeof body === 'string' ? new TextEncoder().encode(body) : body);
+        return { key, size: 0 } as never;
+      },
+      get: async (key: string) => files.get(key)!,
+      head: async (key: string) => (files.has(key) ? ({ key, size: files.get(key)!.length } as never) : null),
+    };
+    expect(await loadKeptCast(storage, 'p1')).toBeNull();
+    const kept: KeptCast = { version: KEEP_VERSION, projectId: 'p1', renderId: 'r9', storyboardVersion: 3, shots: ['SH001'], subjects: { SH001: ['CS01', 'CS02'] }, plan: plan({ characters: [person('guard', 'CS01')] }) as unknown as KeptCast['plan'], savedAt: '2026-12-21T01:00:00.000Z' };
+    await saveKeptCast(storage, kept);
+    expect([...files.keys()]).toEqual([keptCastKey('p1')]);
+    expect(keptCastKey('p1')).toBe('animation/keep/p1/cast.json');
+    expect(await loadKeptCast(storage, 'p1')).toEqual(kept);
+    files.set(keptCastKey('p2'), files.get(keptCastKey('p1'))!);
+    expect(await loadKeptCast(storage, 'p2')).toBeNull();
+    files.set(keptCastKey('p1'), new TextEncoder().encode('{"version":1'));
+    expect(await loadKeptCast(storage, 'p1')).toBeNull();
+  });
+});

@@ -243,7 +243,7 @@ export type AnimationRenderVariant = (typeof ANIMATION_RENDER_VARIANTS)[number];
  * checked request (the shot would lose that person). `captions` (KI-739, where the channel's look burns captions):
  * no prop, face or hands under the captions' band. Each added last: a report written before it never names it.
  */
-export const ANIMATION_STAGING_CHECKS = ['people', 'no-pops', 'props-grounded', 'cast', 'captions'] as const;
+export const ANIMATION_STAGING_CHECKS = ['people', 'no-pops', 'props-grounded', 'cast', 'captions', 'apart'] as const;
 export type AnimationStagingCheck = (typeof ANIMATION_STAGING_CHECKS)[number];
 
 /**

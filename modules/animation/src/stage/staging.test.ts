@@ -49,8 +49,9 @@ describe('the channel gate (visual.staging)', () => {
     expect(onScreenTextOf({ ...sayWhat, pacing: { ...sayWhat.pacing, onScreenText: 'words' } })).toBe('none');
     expect(onScreenTextOf(before)).toBe('words');
     expect(onScreenTextOf(history)).toBe(history.pacing.onScreenText);
-    // The cast check (PILOT-FIX-6, KI-649), then the captions check (KI-739), come last: a report written before them never names them.
-    expect(STAGING_CHECKS).toEqual(['people', 'no-pops', 'props-grounded', 'cast', 'captions']);
+    // The cast check (PILOT-FIX-6, KI-649), then the captions check (KI-739), then the room-apart check (APART-1,
+    // KI-885), come last: a report written before them never names them.
+    expect(STAGING_CHECKS).toEqual(['people', 'no-pops', 'props-grounded', 'cast', 'captions', 'apart']);
   });
 
   it("the choreographer's answer has no pops field when the channel turns them off; otherwise its schema is the guide's own", () => {
@@ -228,6 +229,7 @@ describe('what a failing shot is sent back with, and what the render says', () =
       ['no-pops', false],
       ['props-grounded', true],
       ['cast', true],
+      ['apart', true],
     ]);
     expect(checks[0]!.detail).toBe('2 shot(s) still break it after the re-staging: SH002 (nobody is on screen of its 4.0 s); SH003 (nobody is on screen of its 4.0 s)');
     expect(checks[2]!.detail).toBe('every prop rests on the floor or a table, or is held (SH002, SH003 re-staged before the render)');
@@ -236,14 +238,16 @@ describe('what a failing shot is sent back with, and what the render says', () =
       [true, 'no words floating on the picture'],
       [true, 'every prop rests on the floor or a table, or is held'],
       [true, 'every actor is a character of the cast (none dropped as unknown cast)'],
+      [true, "no two of the story's people stand over each other"],
     ]);
     // No rules (History & Economics, the guides before): no lines at all, the checks list is what it was.
     expect(stagingChecks(null, problems, [])).toEqual([]);
     // The cast check is every staging channel's: an answer's keys are checked wherever there are staging rules.
-    expect(stagingChecks({ people: true, pops: true, grounded: false }, [], []).map((c) => c.name)).toEqual(['people', 'cast']);
+    // So is the room-apart check (APART-1, KI-885): no two of the story's people stand over each other on any channel.
+    expect(stagingChecks({ people: true, pops: true, grounded: false }, [], []).map((c) => c.name)).toEqual(['people', 'cast', 'apart']);
     // The captions check (KI-739) only where the channel's look burns captions over the picture.
     const captioned = stagingChecks(ALL, [], ['SH002'], [], { captions: true });
-    expect(captioned.map((c) => [c.name, c.ok, c.detail]).at(-1)).toEqual(['captions', true, 'no object, face or hands of the story under the burned captions (SH002 re-staged before the render)']);
+    expect(captioned.map((c) => [c.name, c.ok, c.detail]).find(([name]) => name === 'captions')).toEqual(['captions', true, 'no object, face or hands of the story under the burned captions (SH002 re-staged before the render)']);
   });
 });
 

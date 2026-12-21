@@ -5638,3 +5638,52 @@ nothing rendered; logs clean). Reversible: the code.
   0; the cuts dipping through black 5 to 9, each where the story moves on within a place.
 -  **Its money.** None: code in the scene builder and the narrator's step asides, no setting, no prompt change, no
   drawing.
+
+## SW-138: No two of the story's people stand over each other
+
+Date: 2026-12-21. Status: in code, not yet deployed (KI-885, APART-1). Reversible: the code.
+
+-  **What happened.** The owner, on story 1's eighth render: "lots of characters overlapping". That render was cast and
+  staged afresh (KI-886): its people stood in 17 places where the seventh's stood in 30. The spacing keeps the people on
+  stage together apart by their drawings' real widths, squeezed at worst to 35% of the narrower where there is no room,
+  and moves no one where even that leaves none; nothing measured what was left.
+-  **What is decided.** A staging rule of its own, `apart`: two of the story's people in one row standing over more than
+  35% of the narrower drawing (the spacing's own limit, `MOST_OVERLAP`) for half a second or more break it, measured
+  frame by frame as the viewer sees them (walks, entries and exits, each pose at its size). Before anything is drawn, a
+  shot that breaks it is staged again in the staging rules' two rounds, told who stands over whom, by how much and when,
+  and how to stage it (each person their own spot across the set, or fewer of them on at once); what is left fails the
+  render's staging checks and the Judge's card names it.
+-  **Kept as they are.** A walk past someone is not counted (under half a second); two people in different rows (one's
+  feet more than half the smaller one's height from the other's: a judge on the raised bench, a crowd's back row) are
+  not counted; a re-staging that breaks more of the rules than the staging it had is not kept (SW-135).
+-  **Why this measure.** It is the spacing's own limit, so a shot the spacing could place passes and only one it could
+  not is sent back. Story 1 rebuilt locally (render 4's drawings, no spend) has no pair over even 15% for half a second:
+  the rule adds no re-staging where the staging is sound.
+-  **Its money.** A shot that breaks it is re-staged in the rounds that already run, under the render's ceiling (none
+  where no shot breaks it). No setting, no migration, no prompt change.
+
+## SW-139: A story keeps its cast from one render to the next
+
+Date: 2026-12-21. Status: in code, not yet deployed (KI-886, KEEP-1). Reversible: the code.
+
+-  **What happened.** The owner, after story 1's eighth render: "the cast and crew should not have to be re made between
+  renders? We have basically been happy with the characters for ages but we keep re genning shit it's a waste". A
+  finished render clears its saved steps, so the next render of the same story asked the art director again: the eighth
+  designed its people and places anew (17 places where the seventh had 30) and drew 47 new pictures, 19 of which the
+  image provider could not make (out of credit). A Retry kept the plan; a new render did not.
+-  **What is decided.** The cast plan a render is made with is kept for its story (`animation/keep/<project>/cast.json`)
+  as soon as it is settled. A later render of the same staged shots, each showing the same people, takes it as it is,
+  with no model call: every item whose picture the library holds approved is reused, and only one that is missing, or
+  fails its checks, is drawn. Where the storyboard changed, the art director is told the story's cast so far and code
+  holds its answer to it: each subject the story's people played is played by the same person, each staged shot keeps
+  its place, and a new thing named as one of the story's things is that thing; new people, places and things only for
+  what none of them is.
+-  **The first render after this.** No cast is kept yet, so the story's cast so far is read from its last finished
+  render (its report's cast plan and its scenes' pictures), or from the finished render `ANIMATION_KEEP_CAST_FROM`
+  names: the owner chooses between render 7's cast and render 8's.
+-  **Kept as they are.** A sample, and a render on a MOCK model or painter, keeps none and takes none. A plan code
+  derived (the call failed or was over the ceiling) is not kept: the next render asks the art director again. A picture
+  that has left the library, or that the checks mark, is drawn again as before. The staging is still made afresh each
+  render, under the staging rules (SW-138); keeping it too, with a way to ask for fresh staging, is next.
+-  **Its money.** Saves the art director's call on every later render of a story and, above all, the drawings of a new
+  cast (the eighth render painted 54 pictures for its new one). No migration; one optional setting.

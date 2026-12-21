@@ -31,7 +31,7 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Subj
 
 export const ART_DIRECTION_TASK = 'animation.art-direction';
 export const CAST_REVIEW_TASK = 'animation.cast-review';
-export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.8-2026-12-17';
+export const ART_DIRECTION_PROMPT_VERSION = 'animation-art-direction-1.9-2026-12-21';
 
 /**
  * Where a shot happens (CUT-2, SW-052). "Few sets, reused" made story 1's render 4 cut back to one office with two
@@ -287,7 +287,7 @@ function subjectBrief(s: SubjectInput): string {
   return `- ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${k}): ${parts.join('; ')}`;
 }
 
-export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex; people?: boolean }): string {
+export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex; people?: boolean; story?: string }): string {
   const staged = a.shots.filter(choreographed);
   return [
     `VIDEO: ${a.title}`,
@@ -302,6 +302,8 @@ export function artDirectionPrompt(a: { title: string; period: string; shots: re
       return `- ${s.key}: ${s.spec.description} | place: ${s.spec.environment.description}${stagedMap(s) ? ` | MAP of ${placesOf(s).join(', ') || 'the area it names'}: a scene in its map set` : ''}${stagedChart(s) ? ` | ${chartMarkOf(s)} of ${s.spec.dataSpec?.title ?? 'what the narration says'}: a scene in a place of the story, its people acting it out` : ''}${s.spec.objects.length ? ` | objects: ${s.spec.objects.map((o) => o.name).join(', ')}` : ''}${s.subjects.length ? ` | subjects: ${s.subjects.map((x) => x.subjectKey).join(', ')}` : a.people ? ' | subjects: none (cast the people it is told through)' : ''}${s.spec.uncertaintyDevice === 'ABSENCE' ? (a.people ? ' | ABSENCE: told through the people around it' : ' | NO PEOPLE') : ''}${heard ? ` | narration: "${heard.slice(0, 200)}"` : ''}`;
     }),
     '',
+    // KEEP-1 (KI-886): the story's cast so far (keep.ts, storyCastBrief), kept by exact key.
+    ...(a.story ? [a.story, ''] : []),
     indexBrief(a.cast),
     '',
     'Design the cast.',

@@ -285,6 +285,7 @@ export function createContainer(
       ...(env.ANIMATION_RENDER_CONCURRENCY ? { concurrency: env.ANIMATION_RENDER_CONCURRENCY } : {}),
       ...(env.ANIMATION_QA_MODEL ? { qaModel: env.ANIMATION_QA_MODEL } : {}),
       ...(env.ANIMATION_GAP_READER_MODEL ? { gapReaderModel: env.ANIMATION_GAP_READER_MODEL } : {}),
+      ...(env.ANIMATION_KEEP_CAST_FROM ? { keepCastFrom: env.ANIMATION_KEEP_CAST_FROM } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
       lookRestage: env.ANIMATION_LOOK_RESTAGE === 'on',
       directReview: env.ANIMATION_DIRECTOR_REVIEW === 'on',
