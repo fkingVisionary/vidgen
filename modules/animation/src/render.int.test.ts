@@ -544,6 +544,9 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
   it("Say What? (never blank, KI-876): a shot whose own set cannot be had, for whatever reason, never stops a render: it is staged again from the plan without it, else stands in a nearby scene's set, told why", { timeout: 600_000 }, async () => {
     const priced = pricedImages(0.001);
     const s = setup(priced.image);
+    // The story keeps its cast from the first render (KEEP-1), so the trader is a reused person in every later one and
+    // is asked whether the drawing shows the man the plan says (SEX-1): here it does.
+    s.ai.sexHolds = false;
     const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
     const [first, second] = (await db.shot.findMany({ where: { storyboardId }, orderBy: { sortOrder: 'asc' } })).map((x) => x.shotKey!) as [string, string];
     type StageScene = { id: string; template: string; params: { set: { background?: string } } };
@@ -627,6 +630,8 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     await run();
     expect(told(from)).toEqual([]);
     expect((await trader()).baseAssetId).toBe(traderAfter.baseAssetId);
+    // KEEP-1 (KI-886): the art director cast the story once; the four renders after it kept that cast.
+    expect(s.ai.animationCalls['animation.art-direction']).toBe(1);
   });
 
   it('Say What? (never blank, KI-876): the round that stages such a shot again puts it in a set of the plan, and the render goes on with it there', { timeout: 300_000 }, async () => {
