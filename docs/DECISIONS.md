@@ -5734,3 +5734,28 @@ rendered; logs clean). Reversible: the code.
   helicopter to 0, no jumps at a cut, no shot emptied; two crewmen now walk on or off without a walking drawing
   (counted, as before) and one mechanic sets boxes down a hair past arm's reach (counted).
 -  **Its money.** None: no paid call, no migration, no setting.
+
+## SW-142: The narrator steps aside wherever the look judge says he covers something in a shot that must be fixed
+
+Date: 2026-12-21. Status: in code (KI-889, FRONT-1); not yet deployed. Reversible: the code.
+
+-  **What happened.** Story 1's ninth render's first look wrote nine notes of the narrator covering a helicopter, a
+  desk or a door. Code stepped him aside only for a note that began with the label "NARRATOR:", which the judge is
+  told to write and mostly does not: one of the nine began with it (SH110), and the eight others changed nothing,
+  since the look round's re-staging is off (SW-129). On story 1 rebuilt, SH110 is a shot left empty, which his
+  step-aside leaves with nobody (KI-799). The second look labelled him over the helicopter in SH111 (scored 2), and
+  nothing acted on a second look's notes. Across renders 6 to 9 the judge wrote 11 labelled notes about him, 28
+  unlabelled ones saying he covers something in a scene scored under 6, and 10 such in scenes scored 6 or more.
+-  **What is decided.** A note is his when it carries the label anywhere, or when it names him (narrator or mascot),
+  says he covers, hides, overlaps, blocks or obscures something, does not call him fine as he is, and its scene
+  scored under 6, the rubric's "must be fixed". Code steps him aside for such a scene at the first look and, where he
+  is still on screen, at the second; nothing is looked at a third time. In a shot left empty he stays and presents
+  it, and a step-aside the look judge asks for is never held over one (KI-757).
+-  **Why this way round.** On story 1's sets the left helicopter or the desk sits under his corner in nearly every
+  hangar and desk shot, so stepping him aside for every painted thing under it would take him out of most of the
+  story; the judge's word on the picture as drawn is narrower. The score gate leaves the story's notes that only ask
+  people to keep clear of his corner in a scene that is acceptable. A smaller narrator or a corner on the other side
+  would change the channel's look, which is the owner's call. On story 1 with render 9's notes he is on screen for
+  81% of the story (target 75%, floor 60%) against 89% without them, and his longest run away is 13.1 s against
+  10.5 s; with no notes, his plan is unchanged.
+-  **Its money.** None: no paid call, no migration, no setting.

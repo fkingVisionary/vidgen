@@ -776,13 +776,18 @@ describe('a shot left empty is his to present (KI-799)', () => {
     // He holds the pose: no action of his in place while he presents.
     expect(beatsOf(two).find((x) => x.fromMs === a.startMs)!.actions).toBeUndefined();
     // SH003 is a timeline card (he is away for it): nothing to present there, it is not a stage scene. A stage scene
-    // he steps aside for (his corner cannot be cleared, here by the look judge's word) is counted, not presented.
+    // he steps aside for (here its corner marked as one that cannot be cleared) is counted, not presented.
     const cornerZone = narratorZone(PROFILE, W / H).reserved;
     const story = bare('SH004');
     const corners = new Map<string, ClearedCorner>();
     for (const s of story) if (s.template === 'stage') corners.set(s.id, clearNarratorZone(s.params as RenderStageParams, s.endMs - s.startMs, cornerZone, { fps: FPS }));
+    const narrateWith = (cs: ReadonlyMap<string, ClearedCorner>, look: ReadonlySet<string>, reports: { id: string; notes: string[] }[]) =>
+      narrate({ final: story, stills: story.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })), reports, corners: cs, assemble, shots, narrator: PROFILE, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK, look });
+    // The look judge's word alone does not take him from a shot left empty (KI-889): he presents it.
+    expect(narrateWith(corners, new Set(['SH004']), story.map((s) => ({ id: s.id, notes: [] }))).report.emptyShots).toEqual({ shots: 1, presented: 1 });
+    const blocked = new Map([...corners].map(([id, c]) => [id, id === 'SH004' ? { ...c, cleared: false } : c] as const));
     const reports = story.map((s) => ({ id: s.id, notes: [] as string[] }));
-    const away = narrate({ final: story, stills: story.map((s) => ({ id: s.id, longestStillMs: 0, ok: true, fixed: false })), reports, corners, assemble, shots, narrator: PROFILE, files: presenterMascotFilesIn('mascot'), words, envelope: null, maxHold: 60_000, motion: 'cartoon', captionLook: SAY_WHAT_CAPTION_LOOK, look: new Set(['SH004']) });
+    const away = narrateWith(blocked, new Set(), reports);
     expect(away.report.emptyShots).toEqual({ shots: 1, presented: 0 });
     expect(away.notes.join(' ')).toContain('SH004 left empty (nobody and nothing of the story in the picture) while the narrator is away: nobody presents it (KI-799)');
     expect(reports.find((r) => r.id === 'SH004')!.notes).toContain('left with nobody and nothing of the story in the picture, and the narrator does not present it (KI-799)');

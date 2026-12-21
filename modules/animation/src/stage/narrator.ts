@@ -170,12 +170,64 @@ export const clearOfCornerX = (narrator: NarratorSize, actorHeight = 0.58): numb
 
 /** The look judge's issue that says he is in the way: it starts with "NARRATOR:". */
 export const NARRATOR_ISSUE = /^\s*NARRATOR\s*:/i;
+/** The same label written within an issue ("…the stage on the left: NARRATOR: keep him…"), in capitals as the judge is told to write it (KI-889). */
+const NARRATOR_LABEL = /\bNARRATOR:/;
+/** An issue that names him, */
+const NAMES_HIM = /\b(narrator|mascot)\b/i;
+/** says something is covered, */
+const COVERS = /\b(cover(s|ed|ing)?|hid(e|es|den|ing)|overlap(s|ped|ping)?|block(s|ed|ing)?|obscur(e|es|ed|ing))\b/i;
+/** and does not say he is fine as he is. */
+const HE_IS_FINE = /\b(is|are|stays?) (fine|intended|allowed)\b|\bhis own\b|\bleave (it|him) (as is|alone)\b|\bno change\b|\bnot a fault\b/i;
+/**
+ * Under this score the look judge's rubric says a scene must be fixed ("6 = acceptable, below 6 = must be fixed"): an
+ * issue of him covering something without the label counts in such a scene only (KI-889). Story 1's renders 6 to 9
+ * wrote 28 such issues under 6 beside 11 labelled ones; the 10 at 6 or over say "keep the robbers clear of his
+ * corner" and the like.
+ */
+export const NARRATOR_COVERS_BELOW = 6;
 
-/** The scenes the look judge found him in the way in (an issue starting "NARRATOR:"). */
-export const narratorIssueScenes = (scores: readonly Pick<LookSceneScore, 'id' | 'issues'>[]): string[] => scores.filter((s) => s.issues.some((i) => NARRATOR_ISSUE.test(i))).map((s) => s.id);
+/** Whether an issue is the look judge's label for him in the way: "NARRATOR:" at its start, or in capitals within it. */
+export const labelledNarratorIssue = (issue: string): boolean => NARRATOR_ISSUE.test(issue) || NARRATOR_LABEL.test(issue);
+
+/**
+ * Whether an issue says he covers something, without the label (KI-889): it names him and a covering ("the narrator
+ * covers the left desk", "partly hidden behind the narrator") and does not call him fine as he is ("that is his corner,
+ * so leave it as is"). Story 1's ninth render's first look wrote nine issues of him over a helicopter, a desk or a
+ * door; one began with the label, so he stepped aside for one, and with the look's re-staging off (KI-632) the eight
+ * others changed nothing.
+ */
+export const coveringNarratorIssue = (issue: string): boolean => NAMES_HIM.test(issue) && COVERS.test(issue) && !HE_IS_FINE.test(issue);
+
+/** Whether a scene's issue is about him in the way: labelled, or a covering in a scene scored under NARRATOR_COVERS_BELOW. */
+const narratorIssue = (issue: string, score: number): boolean => labelledNarratorIssue(issue) || (score < NARRATOR_COVERS_BELOW && coveringNarratorIssue(issue));
+
+/** The scenes the look judge found him in the way in (narratorIssue). */
+export const narratorIssueScenes = (scores: readonly Pick<LookSceneScore, 'id' | 'issues' | 'score'>[]): string[] =>
+  scores.filter((s) => s.issues.some((i) => narratorIssue(i, s.score))).map((s) => s.id);
 
 /** A scene's issues without the ones about him (code steps him aside for those: no re-staging fixes them). */
-export const storyIssues = (issues: readonly string[]): string[] => issues.filter((i) => !NARRATOR_ISSUE.test(i));
+export const storyIssues = (issues: readonly string[], score: number): string[] => issues.filter((i) => !narratorIssue(i, score));
+
+/**
+ * What a look round has him step aside for (KI-889): the scenes it finds him in the way of that he is on screen in and
+ * was not already stepped aside for. The first look and the second both: nothing is looked at a third time.
+ */
+export const lookAwayScenes = (
+  scores: readonly Pick<LookSceneScore, 'id' | 'issues' | 'score'>[],
+  onScreen: ReadonlySet<string>,
+  already: ReadonlySet<string> = new Set(),
+): string[] => narratorIssueScenes(scores).filter((id) => onScreen.has(id) && !already.has(id));
+
+/** The look round's note of his step-asides: those he still presents are the shots left empty, his to present (KI-799). */
+export const lookAwayNote = (away: readonly string[], onScreenAfter: ReadonlySet<string>, round: 'look' | 'second look'): string[] => {
+  const aside = away.filter((id) => !onScreenAfter.has(id));
+  const stays = away.filter((id) => onScreenAfter.has(id));
+  const found = round === 'look' ? 'the look judge found him in the way (not re-staged)' : 'the second look found him in the way (not looked at a third time)';
+  return [
+    ...(aside.length ? [`the narrator steps aside for ${aside.join(', ')}: ${found}`] : []),
+    ...(stays.length ? [`the narrator stays in ${stays.join(', ')} though the ${round} found him in the way: left empty, he is the one presenting it (KI-799)`] : []),
+  ];
+};
 
 // ── Geometry ─────────────────────────────────────────────────────────────────
 
@@ -790,7 +842,10 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
   const shotOf = new Map(a.shots.map((s) => [s.key, s]));
   const shot = (i: number) => (a.scenes[i]!.shotKey ? shotOf.get(a.scenes[i]!.shotKey!) : undefined);
 
-  const required: (NarratorAwayReason | null)[] = a.scenes.map((s) => (s.template !== 'stage' ? 'template' : a.blocked?.has(s.id) ? 'zone' : a.look?.has(s.id) ? 'look' : null));
+  // The look judge's step-aside is not taken in a shot left empty (KI-889): his to present (KI-799), it would show nobody.
+  const required: (NarratorAwayReason | null)[] = a.scenes.map((s) =>
+    s.template !== 'stage' ? 'template' : a.blocked?.has(s.id) ? 'zone' : a.look?.has(s.id) && !a.empty?.has(s.id) ? 'look' : null,
+  );
   const climaxKey = climaxShot(a.shots);
   const climaxAt = climaxKey ? a.scenes.findIndex((s) => s.shotKey === climaxKey) : -1;
 
@@ -832,7 +887,8 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
   /** The run of states s holds i in. */
   const runAt = (s: readonly (NarratorAwayReason | null)[], i: number) => runsOf(s).find((r) => r.from <= i && i < r.to)!;
   // A required one is held to the nearer change of place: of the shots before it in its place and those after it, the
-  // side that adds the least time away, if the run away it makes stays within maxAwayMs (else it stays one shot).
+  // side that adds the least time away, if the run away it makes stays within maxAwayMs, and for the look judge's, takes
+  // him from no shot left empty (his to present, KI-799: it would show nobody, KI-889); else it stays one shot.
   const held: { i: number; for: number; reason: NarratorAwayReason }[] = [];
   const blinks: number[] = [];
   const holdOf = (base: readonly (NarratorAwayReason | null)[], i: number) => {
@@ -852,7 +908,7 @@ export function planNarrator(a: NarratorPlanInput): NarratorPlan {
         const r = runAt(s, i);
         return { s, added, addedMs: added.reduce((m, k) => m + len(k), 0), longest: spanMs(r.from, r.to) };
       })
-      .filter((w) => w.longest <= a.narrator.maxAwayMs)
+      .filter((w) => w.longest <= a.narrator.maxAwayMs && !(reason === 'look' && w.added.some((k) => a.empty?.has(a.scenes[k]!.id))))
       .sort((x, y) => x.addedMs - y.addedMs);
     return ways[0] ?? null;
   };

@@ -72,7 +72,7 @@ import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_S
 import { stillFrames } from './stills.ts';
 import { buildScenes, joinCut } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
-import { cornerLumaOf, cornerOf, narrate, narrationLateMs, narratorIssueScenes, narratorOf, storyIssues } from './narrator.ts';
+import { cornerLumaOf, cornerOf, lookAwayNote, lookAwayScenes, narrate, narrationLateMs, narratorOf, storyIssues } from './narrator.ts';
 import { narratorFigure, poseDrawings, type NarratorFigure } from './figure.ts';
 import type { LinesMemo } from './lines.ts';
 import { LINES, edgeField, setPictureOf, type EdgeField, type SetPicture } from './tangents.ts';
@@ -906,14 +906,15 @@ class RenderRun {
           // them), each person's drawings measured again.
           await refetch();
         }
-        // The narrator in the way of a scene he is on screen in (an issue starting "NARRATOR:"): code steps him aside for
-        // it (reason 'look'), with no choreography call; his issues are no re-staging fix.
-        const onScreen = new Set(built.narrated ? built.narrated.plan.windows.flatMap((w) => w.scenes) : []);
-        const away = narrator ? narratorIssueScenes(judged.scores).filter((id) => onScreen.has(id)) : [];
+        // The narrator in the way of a scene he is on screen in (an issue labelled "NARRATOR:", or one saying he covers
+        // something in a scene that must be fixed, KI-889): code steps him aside for it (reason 'look'), with no
+        // choreography call; his issues are no re-staging fix.
+        const onScreen = shownIn(built);
+        const away = narrator ? lookAwayScenes(judged.scores, onScreen) : [];
         for (const id of away) this.lookAway.add(id);
         const under = judged.scores
           .filter((x) => !x.ok && x.shotKey && staged.some((sh) => sh.key === x.shotKey))
-          .map((x) => (narrator ? { ...x, issues: storyIssues(x.issues) } : x))
+          .map((x) => (narrator ? { ...x, issues: storyIssues(x.issues, x.score) } : x))
           .filter((x) => !narrator || x.issues.length > 0 || !away.includes(x.id));
         // A scene left with nobody because its people could not be drawn is not re-staged: nobody can come back (KI-616).
         const split = withoutLostToCast(under, built, cast.missing);
@@ -931,7 +932,7 @@ class RenderRun {
         else if (restaged && restaged.shots.length < failing.length) look.notes.push(`${failing.length - restaged.shots.length} of ${failing.length} scene(s) under ${threshold} kept the staging they had: their re-staging could not be made or drawn (over the ceiling, the call failed, or its answer could not be staged or drawn)`);
         if (restaged) built = restaged.built;
         else if (away.length) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
-        if (away.length) look.notes.push(`the narrator steps aside for ${away.join(', ')}: the look judge found him in the way (not re-staged)`);
+        if (away.length) look.notes.push(...lookAwayNote(away, shownIn(built), 'look'));
         // Only the scenes the round staged anew (KI-870: a shot whose run went unanswered keeps the staging it had).
         const restagedIds = new Set(failing.filter((f) => restaged?.shots.includes(f.shotKey!)).map((f) => f.id));
         const redone = new Set([...restagedIds, ...away, ...touched]);
@@ -950,6 +951,15 @@ class RenderRun {
               const after = scenesShowing(built.assembled.spec.scenes, last.paths);
               await refetch();
               if (after.length) look.notes.push(`${after.join(', ')}: drawn again after the second look, not looked at a third time`);
+            }
+            // What the second look still finds him in the way of, he steps aside for too (KI-889): code, no call, and
+            // nothing looked at a third time. Story 1's ninth render's second look labelled him over the helicopter in
+            // SH111 (scored 2) and the video kept him there.
+            const away2 = narrator ? lookAwayScenes(again.scores, shownIn(built), this.lookAway) : [];
+            if (away2.length) {
+              for (const id of away2) this.lookAway.add(id);
+              built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+              look.notes.push(...lookAwayNote(away2, shownIn(built), 'second look'));
             }
           }
           look.scenes = look.scenes.map((x) => {
@@ -3254,6 +3264,11 @@ function tallyRecheck(state: CastState, r: RecheckResult, sexes?: ReadonlyMap<st
       if (o.status === 'failed' && o.reasons.some((x) => x.endsWith(sexClaimOf(sex)))) tally.wrong.push(o.key);
     }
   }
+}
+
+/** The scenes the narrator is on screen in, as the build planned him. */
+function shownIn(built: { narrated?: { plan: { windows: readonly { scenes: readonly string[] }[] } } | null }): Set<string> {
+  return new Set(built.narrated ? built.narrated.plan.windows.flatMap((w) => w.scenes) : []);
 }
 
 /** The scenes of a spec that show any of these public-dir pictures. */

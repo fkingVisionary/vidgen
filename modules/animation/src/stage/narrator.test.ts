@@ -36,6 +36,11 @@ import {
   mouthOffFrames,
   narrate,
   narratorIssueScenes,
+  NARRATOR_COVERS_BELOW,
+  coveringNarratorIssue,
+  labelledNarratorIssue,
+  lookAwayNote,
+  lookAwayScenes,
   narratorMouth,
   narratorOverlaps,
   planNarrator,
@@ -122,12 +127,77 @@ describe('the corner and what the choreographer is told', () => {
 
   it("the look judge's NARRATOR: issues are his, the others the story's", () => {
     const scores = [
-      { id: 'a', issues: ['NARRATOR: he covers the miller’s face'] },
-      { id: 'b', issues: ['spread the two dancers apart'] },
-      { id: 'c', issues: ['  narrator : covers the pop', 'the cart floats'] },
+      { id: 'a', score: 7, issues: ['NARRATOR: he covers the miller’s face'] },
+      { id: 'b', score: 4, issues: ['spread the two dancers apart'] },
+      { id: 'c', score: 7, issues: ['  narrator : covers the pop', 'the cart floats'] },
     ];
     expect(narratorIssueScenes(scores)).toEqual(['a', 'c']);
-    expect(storyIssues(scores[2]!.issues)).toEqual(['the cart floats']);
+    expect(storyIssues(scores[2]!.issues, 7)).toEqual(['the cart floats']);
+  });
+
+  // KI-889: story 1's ninth render's first look wrote nine issues of him over a helicopter, a desk or a door, one of
+  // them starting with the label; with the look's re-staging off the eight others changed nothing.
+  it('the label within an issue is his too, and so is a covering without it in a scene that must be fixed (under 6)', () => {
+    const r9 = [
+      { id: 'SH002', score: 5, issues: ['the narrator covers part of the stage on the left: NARRATOR: keep him in the corner and let the door stay fully visible'] },
+      { id: 'SH005', score: 3, issues: ["The narrator overlaps the left helicopter's tail: shift him slightly left or lower so the aircraft reads clearly."] },
+      { id: 'SH009', score: 3, issues: ['The left helicopter is cut off by the frame edge and partly hidden by the narrator: move the hangar set right so both aircraft read clearly.'] },
+      { id: 'SH028', score: 3, issues: ['The narrator covers the left desk and its monitor: move him lower or shift the desk so the set stays readable.'] },
+      { id: 'SH111', score: 3, issues: ["The left helicopter's cockpit is covered by the narrator's question mark: move the narrator or the helicopter so the aircraft reads."] },
+    ];
+    expect(narratorIssueScenes(r9)).toEqual(['SH002', 'SH005', 'SH009', 'SH028', 'SH111']);
+    expect(storyIssues(r9[3]!.issues, 3)).toEqual([]);
+    // At the rubric's 6 ("acceptable") a covering without the label is the story's: render 8's "keep the robbers clear".
+    const fine = [{ id: 'SH124', score: 6, issues: ['the narrator covers the bottom-left edge of the scene: keep the robbers clear of his corner'] }];
+    expect(NARRATOR_COVERS_BELOW).toBe(6);
+    expect(narratorIssueScenes(fine)).toEqual([]);
+    expect(storyIssues(fine[0]!.issues, 6)).toEqual(fine[0]!.issues);
+    // The label in lower case within an issue is not the label: the judge is told to write it in capitals.
+    expect(labelledNarratorIssue('the bench reads, narrator: fine')).toBe(false);
+    expect(labelledNarratorIssue('the door: NARRATOR: keep him in the corner')).toBe(true);
+  });
+
+  it('an issue that calls him fine as he is, or names no covering, is not his to step aside for', () => {
+    for (const issue of [
+      'The narrator covers part of the left helicopter; that is his corner, so leave it as is',
+      "the narrator's question mark is his own art and needs no change",
+      'the narrator stands over the corner and is fine, but the pre-dawn grade is not clear: keep the blue wash strong',
+      "The narrator's head is cut off at the bottom and left edges: this is intended, keep him in the corner",
+      'the desk and chair sit tight behind him: space the reporter slightly further right',
+      'The left helicopter is cut off by the frame edge: shift it into view',
+    ])
+      expect(coveringNarratorIssue(issue), issue).toBe(false);
+    for (const issue of [
+      'The narrator covers the left helicopter in frame 2: move him so the aircraft reads clearly.',
+      'The tow bar is partly hidden behind the narrator in the corner: move it or the narrator slightly',
+      'the narrator blocks the desk and computer: move the desk clear of him',
+      'the left helicopter overlaps the narrator\'s head and question mark: move the helicopter right',
+      'the mascot obscures the vault door',
+    ])
+      expect(coveringNarratorIssue(issue), issue).toBe(true);
+  });
+
+  it("each look round steps him aside only where he is on screen and was not already stepped aside: the second look's too", () => {
+    // Render 9's second look labelled him over the helicopter in SH111 (scored 2); nothing acted on it.
+    const second = [
+      { id: 'SH110', score: 4, issues: ['NARRATOR: he covers the hangar door'] },
+      { id: 'SH111', score: 2, issues: ["NARRATOR: he covers the left helicopter's cockpit"] },
+      { id: 'SH112', score: 3, issues: ['The narrator covers the desk: move the desk'] },
+      { id: 'SH113', score: 7, issues: ['the reporter faces away'] },
+    ];
+    // SH110 was stepped aside for at the first look; SH112 has him off screen already.
+    expect(lookAwayScenes(second, new Set(['SH110', 'SH111', 'SH113']), new Set(['SH110']))).toEqual(['SH111']);
+    expect(lookAwayScenes(second, new Set(['SH110', 'SH111', 'SH112', 'SH113']))).toEqual(['SH110', 'SH111', 'SH112']);
+    expect(lookAwayScenes(second, new Set())).toEqual([]);
+  });
+
+  it('the look note says where he stepped aside and where he stays to present a shot left empty', () => {
+    expect(lookAwayNote(['SH005', 'SH110'], new Set(['SH110']), 'look')).toEqual([
+      'the narrator steps aside for SH005: the look judge found him in the way (not re-staged)',
+      'the narrator stays in SH110 though the look found him in the way: left empty, he is the one presenting it (KI-799)',
+    ]);
+    expect(lookAwayNote(['SH111'], new Set(), 'second look')).toEqual(['the narrator steps aside for SH111: the second look found him in the way (not looked at a third time)']);
+    expect(lookAwayNote([], new Set(['SH001']), 'look')).toEqual([]);
   });
 });
 
@@ -279,6 +349,38 @@ describe('one shot away within a place (KI-757)', () => {
     expect(p.states).toEqual([null, null, null, null]);
     // A required one is his all the same: a corner that cannot be cleared.
     expect(planNarrator({ ...input, empty: new Set(['c']), blocked: new Set(['c']) }).states[2]).toBe('zone');
+  });
+
+  // KI-889: the look judge's step-aside costs no shot left empty its presenter (KI-799); a corner that cannot be cleared
+  // still does.
+  it("the look judge's step-aside is not taken in a shot left empty, nor held over one: it stays one shot", () => {
+    const scenes = placesOf([
+      ['a', 6000, 'office'],
+      ['b', 5000, 'roof'],
+      ['c', 4000, 'roof'],
+      ['d', 3000, 'roof'],
+      ['e', 3500, 'roof'],
+      ['f', 8000, 'hangar'],
+    ]);
+    const input = { scenes, durationMs: 29_500, shots: scenes.map((s) => shot(s.id)), narrator: NARRATOR };
+    // In the empty shot itself: he stays to present it.
+    const inIt = planNarrator({ ...input, look: new Set(['c']), empty: new Set(['c']) });
+    expect(inIt.states).toEqual([null, null, null, null, null, null]);
+    // Beside it: held the other way (d and e, 6.5 s, over b's 5 s), b keeping him.
+    const beside = planNarrator({ ...input, look: new Set(['c']), empty: new Set(['b']) });
+    expect(beside.states).toEqual([null, null, 'look', 'look', 'look', null]);
+    expect(beside.held).toEqual([
+      { sceneId: 'd', for: 'c', reason: 'look' },
+      { sceneId: 'e', for: 'c', reason: 'look' },
+    ]);
+    // Empty shots both ways: it stays one shot, noted.
+    const both = planNarrator({ ...input, look: new Set(['c']), empty: new Set(['b', 'e']) });
+    expect(both.states).toEqual([null, null, 'look', null, null, null]);
+    expect(both.held).toEqual([]);
+    expect(both.blinks).toEqual(['c']);
+    // A corner that cannot be cleared is held over a shot left empty as before.
+    const zone = planNarrator({ ...input, blocked: new Set(['c']), empty: new Set(['b']) });
+    expect(zone.states).toEqual([null, 'zone', 'zone', null, null, null]);
   });
 
   it('scenes with no set picture are no place: a step-aside between them is planned as before', () => {

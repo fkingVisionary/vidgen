@@ -5073,6 +5073,18 @@ or a drawing.
   presenter report carries `emptyShots` (`AnimationPresenterReport`), the
   shot's row says whether he presents it, and the presenter check's detail
   gives both numbers.
+- The look judge's word on the narrator (KI-889, SW-142,
+  `stage/narrator.ts`, `stage/job.ts`): a look note is his when it carries
+  the label "NARRATOR:" anywhere (`labelledNarratorIssue`), or when it
+  names him, says he covers something and does not call him fine, in a
+  scene scored under `NARRATOR_COVERS_BELOW` (6, the rubric's "must be
+  fixed") (`coveringNarratorIssue`). `lookAwayScenes` gives the scenes he
+  is on screen in that such a note marks; the job adds them to `lookAway`
+  after the first look and again after the second (none a third time),
+  builds again, and notes each round's step-asides (`lookAwayNote`). His
+  notes are not the story's (`storyIssues`). `planNarrator` takes the
+  reason 'look' in no shot left empty (he presents it) and holds none
+  over one (KI-757).
 - The staging rules before the video (KI-882, SW-135, `stage/staging.ts`,
   `stage/job.ts`): a channel with staging rules checks the shots as built
   before anything is drawn and sends what breaks one back to the
