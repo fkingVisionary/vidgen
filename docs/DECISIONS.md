@@ -5785,8 +5785,8 @@ clean). Reversible: the code.
 
 ## SW-144: A map shot with nobody on it is the narrator's to present
 
-Date: 2026-12-21. Status: in code (KI-891, MAP-3); not yet deployed (no push while render 10 runs). Reversible: the
-code.
+Date: 2026-12-21. Status: in code (KI-891, MAP-3); LIVE at `6b1d197` (deployed 2026-12-22 00:03 UTC while nothing
+rendered; logs clean). Reversible: the code.
 
 -  **What happened.** In story 1's ninth render SH083, the countryside map, showed only its pin at Arninge: MAP-2
   (KI-864) had left the jogger off the map, and the narrator stayed small in his corner. The look judge scored it 3,
@@ -5808,8 +5808,8 @@ code.
 
 ## SW-145: Where no room is left beside the large objects, people stand in front of them, not in each other
 
-Date: 2026-12-21. Status: in code (KI-892, SQUEEZE-1); not yet deployed (no push while render 10 runs). Reversible: the
-code.
+Date: 2026-12-21. Status: in code (KI-892, SQUEEZE-1); LIVE at `6b1d197` (deployed 2026-12-22 00:03 UTC while nothing
+rendered; logs clean). Reversible: the code.
 
 -  **What happened.** In story 1's tenth render the staging rules found two people over each other in three shots before
   the video (up to 40%, 43% and 75% of the narrower drawing), and one was still over after a paid re-staging. The
@@ -5830,8 +5830,8 @@ code.
 
 ## SW-146: An image service with no credit left stops the render; Retry carries on
 
-Date: 2026-12-21. Status: in code (KI-893, CREDIT-1); not yet deployed (no push while render 10 runs). Reversible: the
-code.
+Date: 2026-12-21. Status: in code (KI-893, CREDIT-1); LIVE at `6b1d197` (deployed 2026-12-22 00:03 UTC while nothing
+rendered; logs clean). Reversible: the code.
 
 -  **What happened.** Story 1's eighth render finished with 19 drawings missing: Runware had run out of money
   mid-render, and the render went on to the video without them. Its answer came as `concurrentRequestLimitExceeded`
