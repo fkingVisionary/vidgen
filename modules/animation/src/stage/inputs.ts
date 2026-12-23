@@ -9,6 +9,7 @@ import { onScreenTextOf, stagesCharts, stagesMaps, visualPolicy } from '../visua
 import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
 import type { NarrationCharacters } from './narrator.ts';
+import { guardOfReport, type StoryRecord } from './story-keys.ts';
 import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
 import { sameWord, writtenOf } from './written.ts';
 
@@ -41,6 +42,12 @@ export interface RenderInputs {
    * (SW-031; read only with narrator.mouth 'lively'). Absent or null: words only.
    */
   characters?: NarrationCharacters | null;
+  /**
+   * KEYGUARD-1 (KI-895): what the story's keys are decided from, as the database has it: the project, and what each of
+   * its last finished renders recorded of its keys (decideStoryKeys). `cast` is the channel's whole library here; the
+   * render and the estimate scope it to the story's own rows. Absent on a sample's inputs (a sample keeps plain keys).
+   */
+  story?: { projectId: string; records: StoryRecord[] };
 }
 
 /**
@@ -84,6 +91,12 @@ export async function castIndex(db: Db, channelId: string): Promise<CastIndex> {
 }
 
 const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg' };
+
+/**
+ * How many of a story's last finished renders are read for what they recorded of its keys (KI-895): they agree, but
+ * for a render made with the switch off.
+ */
+const STORY_RECORDS = 3;
 
 export async function loadRenderInputs(db: Db, a: { projectId: string; storyboardId: string; version: number }): Promise<RenderInputs> {
   const storyboard = await loadStoryboard(db, a.storyboardId);
@@ -168,6 +181,8 @@ export async function loadRenderInputs(db: Db, a: { projectId: string; storyboar
     notes: tiled.notes,
     // The voice's character timings on the spine's clock, as the sample's are on its narration's (KI-356).
     characters: spineCharacters(facts.spine.narration),
+    // What the story's last finished renders recorded of its keys (KI-895): a story with none is a new one.
+    story: { projectId: a.projectId, records: (await db.animationRender.findMany({ where: { projectId: a.projectId, status: 'SUCCEEDED' }, orderBy: { finishedAt: 'desc' }, take: STORY_RECORDS, select: { report: true } })).map((r) => guardOfReport(r.report)) },
   };
 }
 

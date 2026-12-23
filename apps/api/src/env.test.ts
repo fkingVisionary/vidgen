@@ -208,6 +208,14 @@ describe("the look review's re-staging setting (COST-3, KI-632)", () => {
     expect(() => parseEnv({ ...base, ANIMATION_LOOK_RESTAGE: 'sometimes' })).toThrow(/ANIMATION_LOOK_RESTAGE/);
   });
 
+  it('keeps each story\'s drawings its own unless ANIMATION_KEY_GUARD is off (KEYGUARD-1, KI-895), and refuses other values', () => {
+    expect(parseEnv(base).ANIMATION_KEY_GUARD).toBe('on');
+    expect(parseEnv({ ...base, ANIMATION_KEY_GUARD: '' }).ANIMATION_KEY_GUARD).toBe('on');
+    expect(parseEnv({ ...base, ANIMATION_KEY_GUARD: ' Off ' }).ANIMATION_KEY_GUARD).toBe('off');
+    expect(parseEnv({ ...base, ANIMATION_KEY_GUARD: 'on' }).ANIMATION_KEY_GUARD).toBe('on');
+    expect(() => parseEnv({ ...base, ANIMATION_KEY_GUARD: 'no' })).toThrow(/ANIMATION_KEY_GUARD/);
+  });
+
   it('is off unless ANIMATION_DIRECTOR_REVIEW is on (DIRECT-REVIEW), and refuses other values', () => {
     expect(parseEnv(base).ANIMATION_DIRECTOR_REVIEW).toBe('off');
     expect(parseEnv({ ...base, ANIMATION_DIRECTOR_REVIEW: '' }).ANIMATION_DIRECTOR_REVIEW).toBe('off');

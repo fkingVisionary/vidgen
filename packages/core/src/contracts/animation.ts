@@ -255,6 +255,63 @@ export const AnimationStagingReport = z.object({
 });
 export type AnimationStagingReport = z.infer<typeof AnimationStagingReport>;
 
+/**
+ * What a finding of the finished file's scan is (FILECHECK-1, KI-897): a flash or a blank frame (the per-frame rules),
+ * or one of the detectors' own (black, frozen picture, silence, loudness, true peak, no sound at all).
+ */
+export const FILE_SCAN_KINDS = ['flash', 'blank', 'black', 'black-total', 'freeze', 'silence', 'loudness', 'true-peak', 'audio'] as const;
+export type FileScanKind = (typeof FILE_SCAN_KINDS)[number];
+
+/** The most findings a file scan's report lists (the rest are counted in `dropped`), and a finding's longest detail. */
+export const FILE_SCAN_LIMITS = { findings: 200, detail: 300 } as const;
+
+/** One thing the scan found in the finished file, named by the shot on screen there. */
+export const FileScanFinding = z.object({
+  kind: z.enum(FILE_SCAN_KINDS),
+  severity: z.enum(['blocking', 'warning']),
+  /** The scene on top where it starts (a detector's run: at its midpoint); absent for a whole-file finding. */
+  sceneId: z.string().optional(),
+  shotKey: z.string().nullable().optional(),
+  /** flash and blank: the first frame of the run, and how many frames it lasts. */
+  fromFrame: z.number().int().min(0).optional(),
+  frames: z.number().int().min(1).optional(),
+  atMs: z.number().int().min(0).optional(),
+  endMs: z.number().int().min(0).optional(),
+  /** flash and blank: at its shot's first frames, its last, or neither. */
+  where: z.enum(['start', 'end', 'inside']).optional(),
+  /** The render chunk holding it (its index among the spec's chunks): what rendering it again would redo. */
+  chunk: z.number().int().min(0).optional(),
+  measured: z.number(),
+  threshold: z.number(),
+  /** blank: the flat colour (#rrggbb). */
+  colour: z.string().regex(/^#[0-9a-f]{6}$/).optional(),
+  detail: z.string().max(FILE_SCAN_LIMITS.detail),
+});
+export type FileScanFinding = z.infer<typeof FileScanFinding>;
+
+/**
+ * The finished file decoded once and checked (FILECHECK-1, KI-897). `ran` false: the scan could not run or finish
+ * (`reason`), which never fails or changes a render. `frames` against `expectedFrames` (the spec's): more than one
+ * apart, the findings may name the wrong shots and are kept but not counted. `tally`: every finding by kind, those
+ * past the list's cap included (how many, over how many frames for a flash or a blank, in how many shots).
+ */
+export const FileScanReport = z.object({
+  ran: z.boolean(),
+  reason: z.string().max(FILE_SCAN_LIMITS.detail).optional(),
+  frames: z.number().int().min(0).optional(),
+  expectedFrames: z.number().int().min(0).optional(),
+  /** How long the scan took. */
+  ms: z.number().int().min(0).optional(),
+  /** The per-frame rules' numbers the findings were made with. */
+  thresholds: z.record(z.string(), z.unknown()).optional(),
+  /** The file's own loudness (null: no sound stream); a true peak of null is digital silence. */
+  loudness: z.object({ integratedLufs: z.number(), truePeakDb: z.number().nullable() }).nullable().optional(),
+  findings: z.array(FileScanFinding).max(FILE_SCAN_LIMITS.findings).optional(),
+  tally: z.record(z.string(), z.object({ findings: z.number().int().min(0), frames: z.number().int().min(0), shots: z.number().int().min(0) })).optional(),
+  dropped: z.number().int().min(0).optional(),
+});
+export type FileScanReport = z.infer<typeof FileScanReport>;
+
 /** Everything a person needs to judge a render before watching it (and the automatic checks' verdicts). */
 export const AnimationRenderReport = z.object({
   width: z.number().int(),
@@ -288,6 +345,8 @@ export const AnimationRenderReport = z.object({
     scenes: z.array(z.object({ id: z.string(), longestStillMs: z.number().int(), ok: z.boolean(), fixed: z.boolean() })),
   }),
   probe: z.unknown().nullable(),
+  /** The finished file's decoded scan (FILECHECK-1, KI-897). Absent on every report made before it. */
+  fileScan: FileScanReport.optional(),
   checks: z.array(AnimationCheck),
   checksPassed: z.boolean(),
   render: z.object({ frames: z.number().int(), framesPerSecond: z.number(), renderMs: z.number().int(), bundleMs: z.number().int() }).nullable(),

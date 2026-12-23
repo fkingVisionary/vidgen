@@ -143,7 +143,7 @@ export function coveredShare(fill: DrawnFill, at: NarratorBox, box: NarratorBox,
 /** Where a name stops saying what the thing is ("phone on a table", "box with wires"). */
 const NAME_ENDS = /\b(?:on|at|in|with|held|no|without|for|from|by|under|inside|beside|near|over|into|onto|showing|reading|labelled|marked)\b/;
 /** Words of a name that say nothing of what the thing is. */
-const NOT_THE_THING = new Set(
+export const NOT_THE_THING = new Set(
   'the a an of and or single small big large little tiny giant huge plain blank long short old new one two three pair set piece bit item thing object sheet unit bundle row stack pile side top front back part end face cartoon drawn simple generic'.split(' '),
 );
 
@@ -157,13 +157,13 @@ export function singular(word: string): string {
 }
 
 /** The words of a text, each as said (lower case) and as compared (singular): three letters or more, no numbers. */
-const tokensOf = (text: string): { said: string; word: string }[] =>
+export const tokensOf = (text: string): { said: string; word: string }[] =>
   text
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((w) => w.length >= 3 && !/^\d+$/.test(w))
     .map((said) => ({ said, word: singular(said) }));
-const wordsOf = (text: string): string[] => tokensOf(text).map((t) => t.word);
+export const wordsOf = (text: string): string[] => tokensOf(text).map((t) => t.word);
 
 /** The words of a thing's name that say what it is: "decoy-bomb-box-with-wires.png" is decoy, bomb and box. */
 export function thingWords(sprite: string): Set<string> {

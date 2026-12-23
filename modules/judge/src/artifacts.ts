@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { commissionRuntime, type CommissionFacts } from './commissioning.ts';
 import { countOf, type DigestCut } from './digest-cut.ts';
 import type { CommissioningSource } from './rubrics.ts';
-import type { FrameFinding, GateFacts, RenderFacts, StagingFact } from './verdict.ts';
+import type { FileFault, FrameFinding, GateFacts, RenderFacts, StagingFact } from './verdict.ts';
 
 /**
  * The artifact a gate decides, as the Judge reads it: the exact version
@@ -426,6 +426,7 @@ interface ReportShape {
   scenes?: { list?: { id: string; shotKey: string | null; template: string; source: string; notes: string[] }[] };
   durationMs?: number;
   staging?: { problems?: { check: StagingFact['check']; shotKey: string; reason: string }[] };
+  fileScan?: { findings?: { kind: string; shotKey?: string | null; frames?: number; detail: string }[] };
 }
 interface SpecShape {
   scenes?: { id: string; shotKey?: string | null; template: string; startMs: number; endMs: number; params?: { actors?: unknown[] } }[];
@@ -434,13 +435,20 @@ interface SpecShape {
 /**
  * The measured facts of a render's report and spec (pure: the ANIMATION pre-checks read them). The checks that only
  * inform (music, sfx: INFORMATION_CHECKS, never counted in checksPassed) are never failed checks (KI-320); the shots
- * still breaking a staging rule are read from the report's staging where it has some (KI-353).
+ * still breaking a staging rule are read from the report's staging where it has some (KI-353). The flash and blank
+ * frames of the finished file's scan (FILECHECK-1, KI-897) are read only where their counted check failed: a scan
+ * whose findings were kept but not counted (a file not as long as its spec) names nothing here, and the file's black
+ * and frozen stretches are information for now.
  */
 export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
   const r = (report ?? {}) as ReportShape;
   const s = (spec ?? {}) as SpecShape;
   const threshold = r.look?.threshold ?? DEFAULT_LOOK_BAR;
   const staging = (r.staging?.problems ?? []).map((p) => ({ check: p.check, shotKey: p.shotKey, reason: p.reason }));
+  const failed = new Set((r.checks ?? []).filter((c) => !c.ok).map((c) => c.name));
+  const fileFaults = (r.fileScan?.findings ?? [])
+    .filter((f): f is typeof f & { kind: FileFault['kind'] } => (f.kind === 'flash' || f.kind === 'blank') && failed.has(f.kind))
+    .map((f) => ({ kind: f.kind, shotKey: f.shotKey ?? null, frames: f.frames ?? 1, detail: f.detail }));
   return {
     failedChecks: (r.checks ?? []).filter((c) => !c.ok && !INFORMATION_CHECKS.includes(c.name)).map((c) => ({ name: c.name, detail: c.detail })),
     missingCast: (r.missingCast ?? []).filter((m) => m.kind === 'character' || m.kind === 'pose').map((m) => `${m.kind} ${m.key}`),
@@ -448,6 +456,7 @@ export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
     lookFailing: (r.look?.scenes ?? []).filter((x) => !x.ok).map((x) => ({ id: x.id, shotKey: x.shotKey, score: x.score, issues: x.issues })),
     lookThreshold: threshold,
     ...(staging.length ? { staging } : {}),
+    ...(fileFaults.length ? { fileFaults } : {}),
   };
 }
 

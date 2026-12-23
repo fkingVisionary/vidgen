@@ -73,6 +73,7 @@ import { stillFrames } from './stills.ts';
 import { buildScenes, joinCut } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
 import { cornerLumaOf, cornerOf, lookAwayNote, lookAwayScenes, narrate, narrationLateMs, narratorOf, storyIssues } from './narrator.ts';
+import { fileScanChecks, scanStoryFile } from './file-scan.ts';
 import { narratorFigure, poseDrawings, type NarratorFigure } from './figure.ts';
 import type { LinesMemo } from './lines.ts';
 import { LINES, edgeField, setPictureOf, type EdgeField, type SetPicture } from './tangents.ts';
@@ -113,7 +114,8 @@ import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSI
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
-import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput } from './types.ts';
+import { castKeysCheck, decideStoryKeys, heldDrawings, ownAnswer, ownCast, ownNeed, ownPath, ownPlan, ownsKey, redirectedIn, taggedRows } from './story-keys.ts';
+import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput, type StoryKeys } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
 import { runSoundPreview } from '../sample/sound-preview-run.ts';
@@ -193,6 +195,13 @@ export interface AnimationRenderConfig {
    * story: the story's last finished render.
    */
   keepCastFrom?: string;
+  /**
+   * ANIMATION_KEY_GUARD (KEYGUARD-1, KI-895): 'on': each story keeps its own drawings (story-keys.ts). A new story files
+   * every drawing under a key that ends in its own tag, and sees, uses, re-checks and repaints only the rows under it;
+   * a story from before the tags keeps its plain keys. 'off', or unset here (the API sets 'on' unless the variable says
+   * off): a drawing in the channel's library is found by its key alone, as before.
+   */
+  keyGuard?: 'on' | 'off';
   /**
    * About this much video per chunk of the silent render (default CHUNK_TARGET_MS, 60 s; KI-23,
    * docs/design/RENDER_RESUME.md): a restart loses at most the chunk in hand. A video up to 1.5 of it is one chunk.
@@ -472,6 +481,10 @@ class RenderRun {
 
     // 1. The art director: the cast plan of this video (one AI call, checkpointed), or code's derivation.
     const directed = await this.timed('direct', () => this.direct(inputs, title, period));
+    // KEYGUARD-1 (KI-895): from here on the render sees the channel's library as the story sees it: its own rows only.
+    // Every prompt, every check of a key, the twins and the places after a change are made from this index, so a key
+    // of another story is never offered, found or staged. The switch off: the whole library, as before.
+    if (this.keyGuard) inputs = { ...inputs, cast: ownCast(this.keyGuard.keys, inputs.cast) };
     // A set painted with a vehicle the story casts as its own prop is staged without it (KI-803, set-vehicles.ts): a
     // library set's twin, painted once and kept, or a new set described without the vehicle. The choreographer stages
     // with the plan as this story would stage it. On the cut-out cartoon without a guide, as every rule of where a
@@ -500,7 +513,10 @@ class RenderRun {
       const batched = await this.stageInBatch(calls, inputs, title, briefPlan);
       for (const call of calls) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
       // DIRECT-REVIEW (SW-133): the director reads the first staging; the scenes it sends back are staged again once.
-      const final = reviewed ? await this.directReview(out, inputs, title, briefPlan, staged.length) : out;
+      const staging = reviewed ? await this.directReview(out, inputs, title, briefPlan, staged.length) : out;
+      // Every answer with the story's own keys before a set, a twin or a person is looked up by one (KI-895): an answer
+      // saved before a restart, one from the batch service or one of the director's round is read the same way.
+      const final = this.keyGuard ? staging.map((o) => ownAnswer(this.keyGuard!.keys, o)) : staging;
       return briefAfter ? final.map((o) => outOfAfterSets(o, briefAfter.after)) : final;
     });
     // Such a set is the story's own vehicle's place only where a shot then stages the vehicle in it: one no shot does
@@ -1086,6 +1102,9 @@ class RenderRun {
       const out = join(dir, 'render.mp4');
       await this.timed('mux', () => muxVideo(silent, mixed, out, ctx.signal));
       const probe = await this.timed('probe', () => probeVideo(out, { width: spec.width, height: spec.height, durationMs: spec.durationMs }, ctx.signal));
+      // The finished file decoded once and held against its spec (FILECHECK-1, KI-897). It only reads: a scan that
+      // cannot run or finish says so in the 'file-scan' check and changes nothing else of the render.
+      const fileScan = await this.timed('file-scan', () => scanStoryFile(out, spec, ctx.signal));
       const levels = mix.levels as { ok?: boolean } | null;
       const sfxStep = sfx ? ((mix.sfx ?? null) as Omit<SfxReport, 'costUsd'> | null) : null;
       const stillOk = stills.every((x) => x.ok);
@@ -1123,6 +1142,9 @@ class RenderRun {
         ...(storyThings(inputs.subjects).length || built.planned.some((x) => x.notes.some((n) => n.includes(KIND_STAND_IN_NOTE) || n.includes(KIND_LEFT_OUT_NOTE))) ? [kindsCheck(built.planned)] : []),
         // The places shown as the story left them (information: STATE-1, KI-836): where a lasting change was heard.
         ...(this.after?.changes.length ? [stateCheck(this.after)] : []),
+        // Whose drawings the render's are (information: KEYGUARD-1, KI-895): where each story keeps its own. A later
+        // render reads it.
+        ...(this.keyGuard ? [castKeysCheck({ keys: this.keyGuard.keys, held: this.keyGuard.held, filed: cast.created.filter((x) => ownsKey(this.keyGuard!.keys, x.key.split('/')[0]!)).length, redirected: [...this.keyGuard.redirected, ...redirectedIn(built.planned)], others: this.keyGuard.others })] : []),
         // Who is left near or calm beside a danger as built (information: THREAT-1, KI-835): where one was on stage.
         // As built (DANGER-2, KI-850): with the dangers the places carried on, and the poses drawn as the base drawing.
         ...(built.dangers?.size ? [dangerCheck(dangersLeft(built.final, built.dangers, built.poseApart), [...built.dangers.values()].map((danger) => ({ danger })))] : built.planned.some((x) => x.danger) ? [dangerCheck(dangersLeft(built.final, new Map(built.planned.flatMap((x) => (x.danger ? [[x.id, x.danger] as const] : [])))), built.planned)] : []),
@@ -1130,6 +1152,9 @@ class RenderRun {
         ...(sfxStep ? sfxChecks(sfxStep) : []),
         // The channel's staging rules (SW-031) on the scenes as rendered: what still breaks one fails the render.
         ...stagingChecks(staging, stagingLeft, restagedBefore, firstProblems, { captions: !!captionsBandOf(inputs.guide.content), presented: new Set(built.narrated?.modes?.presented ?? []) }),
+        // The finished file itself (FILECHECK-1, KI-897): flash and blank frames (counted); its black, frozen and
+        // silent stretches and the scan's own state (information).
+        ...fileScanChecks(fileScan),
       ];
 
       // 12. The MP4 as a media asset, the row.
@@ -1181,6 +1206,7 @@ class RenderRun {
         loudness: mix.loudness,
         stillCheck: { maxStaticHoldMs: maxHold, ok: stillOk, scenes: stills },
         probe,
+        fileScan,
         checks,
         checksPassed: checks.filter((c) => !INFORMATION_CHECKS.includes(c.name)).every((c) => c.ok),
         render: { frames: render.frames, framesPerSecond: render.framesPerSecond, renderMs: Math.round(render.renderMs), bundleMs: Math.round(render.bundleMs) },
@@ -1261,6 +1287,13 @@ class RenderRun {
   private setOrigins: ReadonlyMap<string, string> = new Map();
   /** The places the story changes, staged as it left them (KI-836, state.ts): the after sets of the settled plan. */
   private after: PlacesAfter | null = null;
+  /**
+   * KEYGUARD-1 (KI-895): whose drawings this render's are (direct() decides it, the same on a Retry and after a
+   * restart), how many the story held when the render started, how many rows carry a story's tag where the story is
+   * from before the tags (left alone), and the keys asked under another key and filed under the story's own (the
+   * 'cast-keys' check counts them; none is the aim). Null: the switch is off, and a drawing is found by its key alone.
+   */
+  private keyGuard: { keys: StoryKeys; held: number; others: number; redirected: Set<string> } | null = null;
   /**
    * Where the choreographer may add people (SW-031): the most this render may add (extraPeopleOf its choreographed
    * shots, PILOT-FIX-6) and the people it has added so far, whichever staging added them. A section's call, the
@@ -2058,19 +2091,31 @@ class RenderRun {
     const input = this.input;
     const keeps = !isSample(input) && !ctx.providers.ai.info.mock && !ctx.providers.image.info.mock;
     const staged = stagedKeys(inputs.shots);
-    const kept = keeps ? await loadKeptCast(ctx.providers.storage, ctx.project.id) : null;
-    if (kept && keptFits(kept, inputs.shots)) {
-      const plan = asReused(kept.plan as unknown as CastPlan, inputs.cast);
+    // KEYGUARD-1 (KI-895): each story keeps its own drawings. Whose keys this story's are is decided here, before
+    // anything is looked up, from what does not change while it renders (its kept plan, what its finished renders
+    // recorded): the same on a Retry and after a restart. A new story sees only the rows under its own tag and files
+    // everything under it; a story from before the tags sees every row that carries no tag, as it always did.
+    const guards = cfg.keyGuard === 'on';
+    const stored = keeps || (guards && !isSample(input)) ? await loadKeptCast(ctx.providers.storage, ctx.project.id) : null;
+    const keys = guards ? decideStoryKeys({ projectId: ctx.project.id, sample: isSample(input), kept: stored, records: inputs.story?.records ?? [] }) : undefined;
+    const cast = ownCast(keys, inputs.cast);
+    this.keyGuard = keys ? { keys, held: heldDrawings(cast), others: taggedRows(inputs.cast), redirected: new Set() } : null;
+    if (keys?.guarded) await ctx.progress(`Cast keys: this story keeps its own drawings (tag ${keys.tag}): ${heldDrawings(cast)} held under it`, { step: 'direct', tag: keys.tag });
+    const kept = keeps ? stored : null;
+    // The kept plan with the story's own keys (it has them; one kept while the switch was off is read the same way).
+    const keptPlan = kept ? ownPlan(keys, kept.plan as unknown as CastPlan) : null;
+    if (kept && keptPlan && keptFits(kept, inputs.shots)) {
+      const plan = asReused(keptPlan, cast);
       const drawn = [...plan.characters, ...plan.props, ...plan.sets].filter((x) => x.reuse).length;
       const note = `the story's cast is kept from its render ${kept.renderId} (no model call): ${plan.characters.length} people, ${plan.sets.length} places and ${plan.props.length} things, ${drawn} of them already drawn`;
       await ctx.progress(`Art direction: ${note}`, { step: 'direct', kept: kept.renderId });
       return { ...plan, notes: [note, ...plan.notes.filter((n) => !/^the story's cast is kept from its render /.test(n))] };
     }
-    const story = kept ? storyCastOfPlan(kept.plan as unknown as CastPlan, `the cast kept for this story from its render ${kept.renderId}`) : keeps && !isSample(input) ? await this.lastRenderCast(input.renderId, inputs.cast) : null;
+    const story = kept && keptPlan ? storyCastOfPlan(keptPlan, `the cast kept for this story from its render ${kept.renderId}`) : keeps && !isSample(input) ? await this.lastRenderCast(input.renderId, cast) : null;
     if (story) await ctx.progress(`Art direction: the story's cast so far (${story.from}: ${story.characters.length} people, ${story.sets.length} places, ${story.props.length} things) is kept; new ones only for what none of them is`, { step: 'direct', story: story.from });
     const anchored = { character: !!this.anchors.character, set: !!this.anchors.set };
     const system = artDirectionSystemPrompt(inputs.guide.content, anchored);
-    const content = artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people, ...(story ? { story: storyCastBrief(story) } : {}) });
+    const content = artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast, people: !!stagingRules(inputs.guide.content.profile)?.people, ...(story ? { story: storyCastBrief(story) } : {}) });
     const Saved = z.object({ output: ArtDirectionOutput.nullable(), note: z.string().nullable() });
     const saved = await this.steps.step('direct', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
@@ -2106,19 +2151,23 @@ class RenderRun {
       }
     });
     if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
-    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast: inputs.cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people };
+    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people };
     let plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
     if (saved.note) plan.notes.unshift(saved.note);
     // The answer held to the story's cast (KEEP-1): the same people for the same subjects, the same places for the same shots.
     if (story) {
-      const held = withStoryCast(plan, story, { cast: inputs.cast, shots: inputs.shots });
-      plan = held.plan;
+      const held = withStoryCast(plan, story, { cast, shots: inputs.shots });
+      // Whatever the story's cast so far was filed under, the plan leaves here with the story's own keys (KI-895).
+      plan = keys ? ownPlan(keys, held.plan) : held.plan;
       for (const n of held.notes) await ctx.progress(`Art direction: ${n}`, { step: 'direct' });
     }
     // Kept for the story's next render as soon as it is settled (a render that fails later still drew its cast). A plan
     // code derived (the call failed or was over the ceiling) is not kept: the next render asks the art director again.
     if (keeps && plan.source === 'ai' && !isSample(input)) {
-      const keep: KeptCast = { version: KEEP_VERSION, projectId: ctx.project.id, renderId: input.renderId, storyboardVersion: input.version, shots: staged, subjects: stagedSubjects(inputs.shots), plan: plan as unknown as KeptCast['plan'], savedAt: new Date().toISOString() };
+      // The plan is marked with the story's tag where its keys are the story's own (KI-895): its next render reads the
+      // mark and keeps filing under the tag. A render made with the switch off carries the mark on, never drops it.
+      const guard = keys ? (keys.guarded ? keys.tag : undefined) : kept?.guard;
+      const keep: KeptCast = { version: KEEP_VERSION, projectId: ctx.project.id, renderId: input.renderId, storyboardVersion: input.version, shots: staged, subjects: stagedSubjects(inputs.shots), plan: plan as unknown as KeptCast['plan'], savedAt: new Date().toISOString(), ...(guard ? { guard } : {}) };
       await saveKeptCast(ctx.providers.storage, keep).catch((err: unknown) => ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the story\'s cast could not be kept for its next render'));
     }
     return plan;
@@ -2499,8 +2548,14 @@ class RenderRun {
     const { ctx } = this;
     const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set() };
     this.seated = state.seated;
+    // KEYGUARD-1 (KI-895), the last stop: a picture is looked up, drawn, re-checked and repainted under the story's own
+    // key and no other. Every place that makes a key makes it the story's own, so nothing is moved here; a key that got
+    // here another way is filed under the story's own (never under the key as asked, which may be another story's
+    // row), said in the progress lines and counted by the 'cast-keys' check. The switch off: the key as asked.
+    const keys = this.keyGuard?.keys;
     const needs = new Map<string, CastNeed>();
-    for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])]) needs.set(`${n.kind}:${n.key}`, n);
+    for (const x of scenes) for (const n of [...x.needs, ...(x.fallback?.needs ?? [])].map((n) => ownNeed(keys, n))) needs.set(`${n.kind}:${n.key}`, n);
+    for (const key of redirectedIn(scenes)) this.keyGuard?.redirected.add(key);
     // The shots each person is in, these scenes' added to those an earlier staging of the render planned (a re-staging
     // plans only the shots it stages again): a person in many gets one attempt more at the asset QA (PILOT-FIX-5b).
     for (const [who, shots] of shotsOfPeople(scenes)) state.shots.set(who, new Set([...(state.shots.get(who) ?? []), ...shots]));
@@ -2577,7 +2632,14 @@ class RenderRun {
     // People in every shot (SW-031): a character whose poses a scene shows is made even where no scene shows its base.
     const sought = stagingRules(this.guideContent?.profile)?.people ? withPoseBases(paths) : paths;
     // `only`: the pictures fixDrawings took out to draw again, and nothing else these scenes still lack.
-    const wanted = [...sought].map((path) => ({ path, need: needOfPath(path) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path) && (!only || only.has(x.path)));
+    const wanted = [...sought].map((path) => ({ path, need: needOfPath(ownPath(keys, path)) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path) && (!only || only.has(x.path)));
+    for (const x of wanted) {
+      const asked = needOfPath(x.path)?.key.split('/')[0];
+      const own = x.need.key.split('/')[0]!;
+      if (!this.keyGuard || !asked || asked === own || this.keyGuard.redirected.has(asked)) continue;
+      this.keyGuard.redirected.add(asked);
+      await ctx.progress(`Cast keys: "${asked}" is not one of this story's own keys: its picture is filed under "${own}" (KI-895)`, { step: 'cast', asked, own });
+    }
     const order: Record<string, number> = { set: 0, character: 1, pose: 2, prop: 3 };
     // A place as the story left it after the picture it is painted from (KI-836).
     const depth = (x: (typeof wanted)[number]) => (x.need.kind === 'set' && this.after ? afterDepthOf(x.need.key, this.after.after) : 0);
@@ -3092,7 +3154,11 @@ class RenderRun {
     const batched = await this.stageInBatch(runs, inputs, title, plan);
     const outputs: ChoreographyOutput[] = [];
     for (const run of runs) {
-      const output = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batched);
+      const answer = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batched);
+      // As the first staging's answers (KI-895): the story's own keys before a place's other picture (without its
+      // vehicle, as the story left it) is looked up by one, so a round that names a place by its plain key is staged in
+      // the same picture of it as a round that names the story's own.
+      const output = this.keyGuard ? ownAnswer(this.keyGuard.keys, answer) : answer;
       if (output) outputs.push(this.after ? inAfterSets(inClearedSets(output, this.twins), this.after) : inClearedSets(output, this.twins));
     }
     if (!outputs.length) return null;

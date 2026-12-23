@@ -1,5 +1,9 @@
+import { spawn } from 'node:child_process';
+import type { RenderSpec } from '@docengine/core';
+import { pictureCover, sceneTimings } from '../compositions/timing.ts';
 import { FFMPEG_NUMBER as NUM, parseSilences, type Span } from '../loudness.ts';
 import { ffmpegBin, run } from '../mix.ts';
+import { FRAME_SCAN, FrameReducer, type FrameStats } from './frame-scan.ts';
 import type { SegmentTiming } from './normalise.ts';
 
 /**
@@ -31,6 +35,38 @@ export const detectArgs = (input: string) => [
   '-f',
   'null',
   '-',
+];
+
+/**
+ * The one decode of a finished file (FILECHECK-1, KI-897): the master's four detectors at full size, unchanged, so
+ * black, frozen, silence and loudness mean what they mean for a master (their findings are in the stderr log), and
+ * beside them every frame as one small rgb24 picture on stdout, in order, none dropped or doubled (passthrough), for
+ * the flash and blank rules (frame-scan.ts). A file with no sound still scans (the optional map). Every option here
+ * exists in ffmpeg 5.1, the production image's.
+ */
+export const fileScanArgs = (input: string): string[] => [
+  '-hide_banner',
+  '-nostats',
+  '-i',
+  input,
+  '-filter_complex',
+  `[0:v:0]split=2[full][small];[full]${DETECT_FILTERS.black},${DETECT_FILTERS.freeze}[v0];[small]scale=${FRAME_SCAN.width}:${FRAME_SCAN.height}:flags=area,format=rgb24[v1]`,
+  '-map',
+  '[v0]',
+  '-map',
+  '0:a:0?',
+  '-af',
+  `${DETECT_FILTERS.silence},${DETECT_FILTERS.loudness}`,
+  '-f',
+  'null',
+  '/dev/null',
+  '-map',
+  '[v1]',
+  '-fps_mode',
+  'passthrough',
+  '-f',
+  'rawvideo',
+  'pipe:1',
 ];
 
 const ms = (sec: string) => Math.max(0, Math.round(Number(sec) * 1000));
@@ -107,6 +143,50 @@ export const parseDetections = (stderr: string, durationMs: number): Detections 
 /** Run the one-pass detector over a master. */
 export const detectMaster = async (input: string, durationMs: number, signal?: AbortSignal): Promise<Detections> =>
   parseDetections((await run(ffmpegBin(), detectArgs(input), signal)).stderr, durationMs);
+
+/** What one scan of a finished file reads: the detectors' log parsed, and a few numbers of every frame. */
+export interface FileScan {
+  detections: Detections;
+  stats: FrameStats;
+}
+
+/**
+ * Scan a finished file once (fileScanArgs). Both pipes are read as they fill: the pictures go straight into the
+ * reducer (some 220 MB for an 8-minute video, never held), the log is kept for parseDetections. Not run(): it holds
+ * stdout as one string, and a pipe nobody reads stalls ffmpeg until the deadline. Rejects on a spawn error, a
+ * non-zero exit, an abort or a log that will not parse. `backFloor`: the reducer's (the calibration test lowers it).
+ */
+export const scanFile = (input: string, durationMs: number, signal?: AbortSignal, backFloor?: number) =>
+  new Promise<FileScan>((res, rej) => {
+    const child = spawn(ffmpegBin(), fileScanArgs(input), { stdio: ['ignore', 'pipe', 'pipe'], signal });
+    const frames = new FrameReducer(backFloor);
+    let stderr = '';
+    child.stdout.on('data', (d: Buffer) => frames.push(d));
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    child.on('error', rej);
+    child.on('close', (code) => {
+      if (code !== 0) return rej(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`));
+      try {
+        res({ detections: parseDetections(stderr, durationMs), stats: frames.end() });
+      } catch (e) {
+        rej(e);
+      }
+    });
+  });
+
+/**
+ * A story's own timeline for assessDetections: one segment from its first frame, and a new one at each scene entered
+ * through the background (a dip, or a fade that meets no overlap: the picture is not fully covered at its first
+ * frame), so black at a planned dip is 'at a join' exactly as a master's joins are. A cut or a cross-fade starts none.
+ */
+export const storySegments = (spec: Pick<RenderSpec, 'durationMs' | 'fps' | 'transitionMs' | 'scenes'>): SegmentTiming[] => {
+  const timings = sceneTimings(spec);
+  const starts = spec.scenes.filter((_, i) => i === 0 || pictureCover(timings, timings[i]!.from) < 1);
+  return starts.map((scene, i) => {
+    const startMs = i === 0 ? 0 : scene.startMs;
+    return { segmentKey: scene.shotKey ?? scene.id, role: 'STORY', startMs, durationMs: (starts[i + 1]?.startMs ?? spec.durationMs) - startMs };
+  });
+};
 
 // ── Thresholds ───────────────────────────────────────────────────────────────
 

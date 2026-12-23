@@ -1,6 +1,7 @@
 import { castKeyOf, wordsOver } from './plan.ts';
 import type { CastIndex, CastPlan, ShotInput, StageWord } from './types.ts';
 import type { ChoreographyOutput } from './schemas.ts';
+import { derivedKey } from './story-keys.ts';
 
 /**
  * A place as the story left it (KI-836, SW-097).
@@ -468,7 +469,9 @@ export function placesAfter(plan: CastPlan, shots: readonly ShotInput[], words: 
     changes.push(...found);
     const change = changeWords(heard).slice(0, 300);
     const heads = [...new Set(heard.flatMap((c) => c.heads))];
-    const afterKey = castKeyOf(`${key} after ${heads.join(' ')} ${[...new Set(heard.map((c) => c.state))].join(' ')}`);
+    // The place as the story left it is the story's own picture too (KI-895): its key ends in the tag the place's key
+    // carries.
+    const afterKey = derivedKey(key, (plain) => castKeyOf(`${plain} after ${heads.join(' ')} ${[...new Set(heard.map((c) => c.state))].join(' ')}`));
     // The shot of the change shows the place as it is after where the change is heard in its first half, unless the
     // place has no shot before it (its picture as it was is then shown nowhere, and the after set is painted from it).
     const before = ordered.some((t) => current.get(t.key) === key && t.startMs < shot.startMs);

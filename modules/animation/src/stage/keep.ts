@@ -67,6 +67,11 @@ export const KeptCast = z.object({
   subjects: z.record(z.string(), z.array(z.string())),
   plan: StoredCastPlan,
   savedAt: z.string(),
+  /**
+   * KEYGUARD-1 (KI-895): the story's tag, where the plan's keys are the story's own (story-keys.ts). Absent: a plan kept
+   * before the tags, whose story keeps its plain keys as they were.
+   */
+  guard: z.string().optional(),
 });
 export type KeptCast = z.infer<typeof KeptCast>;
 

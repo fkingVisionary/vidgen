@@ -215,6 +215,8 @@ export function kindDrawingsFor(
   ctx: { shots: readonly Pick<ShotInput, 'spec'>[]; subjects: readonly Pick<SubjectInput, 'key' | 'spec'>[]; library: readonly { key: string; name: string; description: string }[] },
   keyOf: (name: string) => string,
   notes: string[],
+  // A second drawing of one name takes a number: where a story's keys end in its tag (KI-895), before the tag.
+  nth: (key: string, n: number) => string = (key, n) => `${key}-${n}`,
 ): CastPlan['props'] {
   const things = storyThings(ctx.subjects);
   const drawn = new Set(props.flatMap((p) => drawingThing(p, things)?.key ?? []));
@@ -239,7 +241,7 @@ export function kindDrawingsFor(
     }
     const name = oneOf(t).slice(0, 120);
     let key = keyOf(name);
-    for (let n = 2; taken.has(key); n++) key = `${keyOf(name)}-${n}`;
+    for (let n = 2; taken.has(key); n++) key = nth(keyOf(name), n);
     const colours = (t.palette ?? []).slice(0, 3);
     out.push({ key, name, description: `a single ${name}${colours.length ? `, ${colours.join(' and ')}` : ''}`, reuse: false, sizeVsPerson: size, large: true });
     taken.add(key);

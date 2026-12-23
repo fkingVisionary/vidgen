@@ -79,6 +79,20 @@ export interface RenderFacts {
    * staging, KI-353); absent: none named (a failed staging check without them is read from its detail).
    */
   staging?: StagingFact[];
+  /**
+   * The flash and blank frames the scan of the finished file found (FILECHECK-1, KI-897), where their counted check
+   * failed; absent: none named (a failed 'flash' or 'blank' check without them is read from its detail). The render
+   * made them, never the storyboard.
+   */
+  fileFaults?: FileFault[];
+}
+
+/** One flash or run of blank frames in the finished file (shotKey null: no shot named; frames 0: not counted). */
+export interface FileFault {
+  kind: 'flash' | 'blank';
+  shotKey: string | null;
+  frames: number;
+  detail: string;
 }
 
 /** One shot that still breaks one staging rule (shotKey null: read from a check's detail, no shot named). */
@@ -386,14 +400,54 @@ const andList = (xs: readonly string[]) => (xs.length > 1 ? `${xs.slice(0, -1).j
 export const RENDER_LEFT_LEAD = 'The render fixed what it could while it was made; these are left: ';
 
 /**
+ * How a fix for a flash or blank frame of the finished file starts (FILECHECK-1, KI-897). The render made the frame,
+ * so re-planning the shot cures nothing: renderDecision knows these fixes by this start, wherever it is asked.
+ */
+export const FILE_FAULT_LEAD = 'A fault of the render, not of the storyboard: ';
+/** What cures one, until the render can redo the affected stretch itself. */
+const FILE_FAULT_CURE = 'rendering it again is the cure for now';
+
+/** The most flash and blank faults given a fix of their own (the summary counts them all). */
+const FILE_FAULT_FIXES = 8;
+
+/**
+ * The flash and blank frames of a render's file: its facts', else one per failed 'flash' or 'blank' check read from
+ * the check's detail (facts made without them).
+ */
+function fileFaultsOf(r: RenderFacts): FileFault[] {
+  if (r.fileFaults?.length) return r.fileFaults;
+  return r.failedChecks.filter((c): c is { name: FileFault['kind']; detail: string } => c.name === 'flash' || c.name === 'blank').map((c) => ({ kind: c.name, shotKey: null, frames: 0, detail: c.detail }));
+}
+
+/** "3 frame(s) flash or go blank in shots SH034, SH037 and SH065": the count, what they do, and where. */
+function fileFaultsSaid(faults: readonly FileFault[]): string {
+  const frames = faults.reduce((n, f) => n + f.frames, 0);
+  const kinds = new Set(faults.map((f) => f.kind));
+  const does = kinds.size > 1 ? 'flash or go blank' : kinds.has('flash') ? 'flash' : 'go blank';
+  const shots = [...new Set(faults.map((f) => f.shotKey).filter((k): k is string => !!k))];
+  const named = shots.length > 6 ? `${shots.slice(0, 6).join(', ')} and ${shots.length - 6} more` : andList(shots);
+  const where = shots.length ? ` in shot${shots.length > 1 ? 's' : ''} ${named}` : '';
+  // No frame counted (a failed check read from its detail): the check's own words.
+  return frames ? `${frames} frame(s) ${does}${where}` : faults.map((f) => f.detail.replace(/\.+$/, '')).join('; ');
+}
+
+/**
  * What the owner is asked about a finished render's faults, as it is never rendered again on its own: by how many
  * shots its fixes name ("*" is every scene, no shot of its own), the shot, those shots, or the render as a whole.
+ * Where every fault is the file's own (FILE_FAULT_LEAD), the choice is to keep it or render it again, and the
+ * storyboard is left alone; where only some are, that is said after the usual choice.
  */
 export function renderDecision(fixes: readonly JudgeFix[]): string {
   const shots = new Set(fixes.map((f) => f.target).filter((t): t is string => !!t && t !== '*')).size;
-  if (shots === 0) return 'Watch the render and decide whether to keep it or re-plan it in the storyboard';
-  if (shots === 1) return 'Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard';
-  return 'Watch those shots and decide whether to keep the render or re-plan them in the storyboard';
+  const ofFile = fixes.filter((f) => f.instruction.startsWith(FILE_FAULT_LEAD)).length;
+  if (ofFile && ofFile === fixes.length) {
+    const watch = shots === 0 ? 'Watch the render and decide whether to keep it' : shots === 1 ? 'Watch the shot and decide whether to keep the render' : 'Watch those shots and decide whether to keep the render';
+    return `${watch} or render it again: the storyboard needs no change`;
+  }
+  const mixed = ofFile ? '; the flash and blank frames need a new render, not a new plan' : '';
+  if (shots === 0) return `Watch the render and decide whether to keep it or re-plan it in the storyboard${mixed}`;
+  if (shots === 1) return `Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard${mixed}`;
+  return `Watch those shots and decide whether to keep the render or re-plan them in the storyboard${mixed}`;
 }
 
 /**
@@ -408,6 +462,8 @@ export function renderDecision(fixes: readonly JudgeFix[]): string {
  *   under the look bar (their shots), scenes without a set, each staging rule still broken with its shots and what is
  *   wrong in each (KI-353, KI-649; never left to the model), the level rules, the narrator's corner. Its fixes stay
  *   per shot ("*": every scene): the owner reads them, and a later re-plan of those shots in the storyboard uses them.
+ *   The flash and blank frames the scan of the finished file found (FILECHECK-1, KI-897) are named with their shots as
+ *   the render's own fault: the storyboard is not at fault for them, and rendering again is the cure for now.
  */
 export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | null {
   if (!r) return { verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] };
@@ -431,6 +487,9 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
   // The sound effects' level rule, as the music's (KI-320).
   const sfxLevels = failed('sfx-levels');
   if (sfxLevels) fixes.push(fix(`The mix breaks the sound effects' level rule: ${sfxLevels.detail}`, '*'));
+  // The finished file's flash and blank frames, each with its shot: the render's fault, never the storyboard's.
+  const fileFaults = fileFaultsOf(r);
+  for (const f of fileFaults.slice(0, FILE_FAULT_FIXES)) fixes.push(fix(`${FILE_FAULT_LEAD}${clip(f.detail.replace(/\.+$/, ''), 400)} (${FILE_FAULT_CURE})`, f.shotKey ?? '*'));
   const escalations = narrator?.escalations ?? [];
   if (!fixes.length && !escalations.length) return null;
   const shotOf = (s: { id: string; shotKey: string | null }) => s.shotKey ?? s.id;
@@ -449,6 +508,7 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
     levels ? 'the music level rule broken' : null,
     sfxLevels ? "the sound effects' level rule broken" : null,
     ...(narrator?.parts ?? []),
+    fileFaults.length ? `${fileFaultsSaid(fileFaults)} (a fault of the render, not of the storyboard: ${FILE_FAULT_CURE})` : null,
   ].filter((x): x is string => !!x);
   // Only the narrator's faults no render fixes: his sentences, as they always were.
   if (!fixes.length) return { verdict: 'ESCALATE', summary: escalations.join('. ').slice(0, ESCALATION_SUMMARY_MAX), fixes: [], risks: [] };

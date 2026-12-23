@@ -1,6 +1,7 @@
 import { MOUTH_LEVEL, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, encodeMouthLevels, narratorMouthOffFrames, presenterMascotFilesIn, type AnimationPresenterReport, type NarratorAwayReason } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { renderFactsOf } from './artifacts.ts';
+import { renderFaultsMessage } from './autopilot.ts';
 import { SEND_BACK_LIMITS } from './budget.ts';
 import * as verdict from './verdict.ts';
 import { NARRATOR_CORNER_FIX, RENDER_LEFT_LEAD, narratorCornerFix, narratorFactsOf, precheck, renderDecision, renderPrecheck, type NarratorFacts, type RenderFacts } from './verdict.ts';
@@ -443,5 +444,106 @@ describe('a finished render is never sent back for a new render (the channel own
     expect(renderPrecheck(CLEAN)).toBeNull();
     expect(renderPrecheck({ ...CLEAN, ...FAULTS.cast, failedChecks: [{ name: 'probe', detail: 'no video stream' }] })).toEqual({ verdict: 'ESCALATE', summary: 'The video file fails its probe: no video stream', fixes: [], risks: [] });
     expect(renderPrecheck(undefined)).toEqual({ verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] });
+  });
+});
+
+describe("the finished file's flash and blank frames (FILECHECK-1, KI-897): the render's fault, never the storyboard's", () => {
+  const LEAD = 'A fault of the render, not of the storyboard: ';
+  const CURE = 'rendering it again is the cure for now';
+  const KEEP_OR_AGAIN = 'or render it again: the storyboard needs no change';
+  const BLANK_34 = "SH034: 1 frame blank at 2:36.20 (at the shot's first frames): 88% of the picture one flat colour (#3f5397), 70% or more is blank for this shot";
+  const BLANK_37 = 'SH037: 1 frame blank at 2:49.63 (inside the shot): 86% of the picture one flat colour (#8e89a4), 70% or more is blank for this shot';
+  const FLASH_05 = "SH005: the picture flashes for 1 frame at 0:17.53 (at the shot's first frames): a change of 28.25 of 255 in a frame where the shot is steady, 20 or more is a flash";
+  const blank34 = { kind: 'blank', severity: 'blocking', sceneId: 'SH034', shotKey: 'SH034', fromFrame: 4686, frames: 1, atMs: 156_200, endMs: 156_233, where: 'start', chunk: 5, measured: 0.875, threshold: 0.7, colour: '#3f5397', detail: BLANK_34 };
+  const blank37 = { ...blank34, sceneId: 'SH037', shotKey: 'SH037', fromFrame: 5089, where: 'inside', detail: BLANK_37 };
+  const flash05 = { kind: 'flash', severity: 'blocking', sceneId: 'SH005', shotKey: 'SH005', fromFrame: 526, frames: 1, atMs: 17_533, endMs: 17_567, where: 'start', chunk: 0, measured: 28.25, threshold: 20, detail: FLASH_05 };
+  const BLANK_CHECK = { name: 'blank', ok: false, detail: '2 blank frame(s) in 2 shot(s): SH034 at 2:36.20, SH037 at 2:49.63' };
+  const spec = { scenes: [{ id: 'SH001', shotKey: 'SH001', template: 'stage', startMs: 0, endMs: 5000, params: { actors: [{}] } }] };
+  const report = (checks: { name: string; ok: boolean; detail: string }[], findings: unknown[]) => ({ checks: [{ name: 'probe', ok: true, detail: '1920×1080' }, ...checks], missingCast: [], look: { threshold: 6, scenes: [] }, fileScan: { ran: true, frames: 14_234, expectedFrames: 14_234, findings } });
+
+  it('reads the faults of a counted check that failed, with their shots; black, frozen and silent stretches and the scan itself only inform', () => {
+    const black = { kind: 'black', severity: 'blocking', shotKey: 'SH002', atMs: 10_000, endMs: 11_200, measured: 1200, threshold: 1000, detail: 'SH002: 1.2 s of black at 0:10.0: 1.0 s or more anywhere' };
+    const f = renderFactsOf(
+      report(
+        [BLANK_CHECK, { name: 'flash', ok: true, detail: 'no flash frame in 14234 frames' }, { name: 'file-picture', ok: false, detail: black.detail }, { name: 'file-sound', ok: false, detail: '2.4 s of silence at 1:02.0' }, { name: 'file-scan', ok: true, detail: '14234 frames of the finished file decoded and checked in 66.0 s' }],
+        [blank34, blank37, black],
+      ),
+      spec,
+    );
+    expect(f.failedChecks).toEqual([{ name: 'blank', detail: BLANK_CHECK.detail }]);
+    expect(f.fileFaults).toEqual([
+      { kind: 'blank', shotKey: 'SH034', frames: 1, detail: BLANK_34 },
+      { kind: 'blank', shotKey: 'SH037', frames: 1, detail: BLANK_37 },
+    ]);
+  });
+
+  it('names both shots and the count to the owner: the render is at fault, rendering again is the cure, the storyboard is left alone', () => {
+    const r = renderPrecheck(renderFactsOf(report([BLANK_CHECK], [blank34, blank37]), spec));
+    expect(r).toEqual({
+      verdict: 'ESCALATE',
+      summary: `${LEFT}2 frame(s) go blank in shots SH034 and SH037 (a fault of the render, not of the storyboard: ${CURE}). Watch those shots and decide whether to keep the render ${KEEP_OR_AGAIN}`,
+      fixes: [
+        { instruction: `${LEAD}${BLANK_34} (${CURE})`, target: 'SH034' },
+        { instruction: `${LEAD}${BLANK_37} (${CURE})`, target: 'SH037' },
+      ],
+      risks: [],
+    });
+    expect(verdict.FILE_FAULT_LEAD).toBe(LEAD);
+    expect(r!.summary).not.toMatch(/re-plan/);
+    // The Autopilot's own sentence on the episode's hold asks the same, from the same fixes.
+    const said = renderFaultsMessage('the animated render of storyboard v3 (render 1)', r!.fixes, r!.summary);
+    expect(said).toMatch(/^Judge found faults in the animated render of storyboard v3 \(render 1\)\. .*SH034: 1 frame blank at 2:36\.20/);
+    expect(said.endsWith(`Watch those shots and decide whether to keep the render ${KEEP_OR_AGAIN}`)).toBe(true);
+    expect(said).not.toMatch(/re-plan/);
+  });
+
+  it('a flash and a blank together are said in one part; one shot is "the shot"', () => {
+    const FLASH_CHECK = { name: 'flash', ok: false, detail: '1 flash(es) of 1 frame(s) in 1 shot(s): SH005 at 0:17.53' };
+    const both = renderPrecheck(renderFactsOf(report([FLASH_CHECK, BLANK_CHECK], [flash05, blank34, blank37]), spec))!;
+    expect(both.summary).toBe(`${LEFT}3 frame(s) flash or go blank in shots SH005, SH034 and SH037 (a fault of the render, not of the storyboard: ${CURE}). Watch those shots and decide whether to keep the render ${KEEP_OR_AGAIN}`);
+    expect(both.fixes.map((x) => x.target)).toEqual(['SH005', 'SH034', 'SH037']);
+    const one = renderPrecheck(renderFactsOf(report([FLASH_CHECK], [flash05]), spec))!;
+    expect(one.summary).toBe(`${LEFT}1 frame(s) flash in shot SH005 (a fault of the render, not of the storyboard: ${CURE}). Watch the shot and decide whether to keep the render ${KEEP_OR_AGAIN}`);
+    expect(one.fixes).toEqual([{ instruction: `${LEAD}${FLASH_05} (${CURE})`, target: 'SH005' }]);
+  });
+
+  it('beside a fault of the plan the usual choice stays, and says which faults a new plan does not cure', () => {
+    const r = renderPrecheck({ ...CLEAN, emptyScenes: [{ id: 'S3', shotKey: 'SH003' }], failedChecks: [{ name: 'blank', detail: BLANK_CHECK.detail }], fileFaults: [{ kind: 'blank', shotKey: 'SH034', frames: 1, detail: BLANK_34 }] })!;
+    expect(r.summary).toBe(
+      `${LEFT}1 scene(s) with nobody on stage (SH003); 1 frame(s) go blank in shot SH034 (a fault of the render, not of the storyboard: ${CURE}). ${SHOTS}; the flash and blank frames need a new render, not a new plan`,
+    );
+    expect(r.fixes.map((x) => x.target)).toEqual(['SH003', 'SH034']);
+    expect(renderDecision([{ instruction: `${LEAD}x`, target: '*' }])).toBe(`Watch the render and decide whether to keep it ${KEEP_OR_AGAIN}`);
+    expect(renderDecision([{ instruction: `${LEAD}x`, target: 'SH002' }, { instruction: 'a', target: '*' }])).toBe(`${SHOT}; the flash and blank frames need a new render, not a new plan`);
+  });
+
+  it('a failed check without its findings is read from its detail; more faults than fixes of their own are all counted', () => {
+    const detail = '1 flash(es) of 2 frame(s) in 1 shot(s): SH009 at 0:36.87';
+    expect(renderPrecheck({ ...CLEAN, failedChecks: [{ name: 'flash', detail }] })).toEqual({
+      verdict: 'ESCALATE',
+      summary: `${LEFT}${detail} (a fault of the render, not of the storyboard: ${CURE}). Watch the render and decide whether to keep it ${KEEP_OR_AGAIN}`,
+      fixes: [{ instruction: `${LEAD}${detail} (${CURE})`, target: '*' }],
+      risks: [],
+    });
+    const many = Array.from({ length: 12 }, (_, i) => ({ kind: 'blank' as const, shotKey: `SH${100 + i}`, frames: 2, detail: `SH${100 + i}: 2 frames blank` }));
+    const r = renderPrecheck({ ...CLEAN, failedChecks: [{ name: 'blank', detail: 'x' }], fileFaults: many })!;
+    expect(r.fixes).toHaveLength(8);
+    expect(r.summary).toBe(`${LEFT}24 frame(s) go blank in shots SH100, SH101, SH102, SH103, SH104, SH105 and 6 more (a fault of the render, not of the storyboard: ${CURE}). Watch those shots and decide whether to keep the render ${KEEP_OR_AGAIN}`);
+  });
+
+  it('nothing is named where the scan counted nothing: it did not run, its file was not as long as its spec, or it found nothing', () => {
+    const notRun = renderFactsOf({ ...report([{ name: 'file-scan', ok: false, detail: 'the finished file was not scanned (ffmpeg exited with 1): the render stands as it is, unchecked for flash and blank frames' }], []), fileScan: { ran: false, reason: 'ffmpeg exited with 1' } }, spec);
+    expect(notRun).toEqual({ ...CLEAN });
+    expect(renderPrecheck(notRun)).toBeNull();
+    // A file a few frames short: its findings are kept in the report, its counted checks are left out, so nothing is
+    // named.
+    const short = renderFactsOf(report([{ name: 'file-scan', ok: false, detail: "14200 frames decoded where the spec plans 14234: the scan's findings could name the wrong shots" }], [blank34, flash05]), spec);
+    expect(short.fileFaults).toBeUndefined();
+    expect(renderPrecheck(short)).toBeNull();
+    const clean = renderFactsOf(report([{ name: 'flash', ok: true, detail: 'no flash frame in 14234 frames' }, { name: 'blank', ok: true, detail: 'no blank frame in 14234 frames' }], []), spec);
+    expect(clean).toEqual({ ...CLEAN });
+    expect(renderPrecheck(clean)).toBeNull();
+    // A report made before the scan existed reads as it always did.
+    expect(renderFactsOf({ checks: [{ name: 'probe', ok: true, detail: '1920×1080' }], missingCast: [], look: { threshold: 6, scenes: [] } }, spec)).toEqual({ ...CLEAN });
   });
 });

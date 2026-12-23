@@ -7,6 +7,7 @@ import { CastLibrary } from '../cast/service.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { estimateRender, unpricedImageModel } from './estimate.ts';
 import { loadRenderInputs } from './inputs.ts';
+import { loadKeptCast } from './keep.ts';
 import { withoutOwed } from './owed.ts';
 
 /**
@@ -30,7 +31,12 @@ export interface AnimationServiceDeps {
   /** The model the render's AI calls run on (ANIMATION_MODEL, else AI_MODEL): the estimate is priced at it. */
   aiModel?: string;
   /** ANIMATION_DIRECTOR_REVIEW is on: the estimate counts the director's reads and the most re-staging it may ask for (SW-133). */
-  directReview?: boolean;
+  directReview?: boolean;  /**
+   * ANIMATION_KEY_GUARD as the render has it (KI-895): the estimate then counts a story's drawings as its render will
+   * see them (a new story's people, places and things are new pictures, whatever the library holds under their plain
+   * keys). Absent: off, the library as it is found by plain keys.
+   */
+  keyGuard?: 'on' | 'off';
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,7 +130,9 @@ export class AnimationService {
       const lib = await CastLibrary.forChannel({ db, providers, guide: loaded.guide }, loaded.guide.channelId);
       const owed = await withoutOwed(db, lib, loaded.guide.channelId, loaded.cast);
       const inputs = owed.owed ? { ...loaded, cast: owed.cast } : loaded;
-      const opts = { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}), ...(this.deps.directReview ? { directReview: true } : {}) };
+      // The story's own drawings as its render decides them (KI-895): the switch, and the kept plan's mark where one is kept.
+      const guard = this.deps.keyGuard === 'on' ? { keyGuard: 'on' as const, kept: await loadKeptCast(providers.storage, project.id) } : { keyGuard: 'off' as const };
+      const opts = { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}), ...(this.deps.directReview ? { directReview: true } : {}), ...guard };
       const e = estimateRender(inputs, providers, project.title, opts);
       // Of those, the ones this story would use (the library's other pictures are drawn again when a story asks for them).
       const modelRedraws = owed.owed ? e.newImages - estimateRender(loaded, providers, project.title, opts).newImages : 0;

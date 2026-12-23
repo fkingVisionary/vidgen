@@ -167,6 +167,14 @@ describe('a render in words', () => {
     // One particular thing's drawing never another of its kind (KIND-1, KI-838).
     expect(checkName({ name: 'kinds' })).toBe('Right drawing for each thing');
     expect(checkName({ name: 'continuity' })).toBe('Continuity');
+    // The checks of the finished file, a story's own drawings and what is said against what is shown (KI-895, KI-897, KI-901).
+    expect(checkName({ name: 'cast-keys' })).toBe("This story's own drawings");
+    expect(checkName({ name: 'flash' })).toBe('Flash frames');
+    expect(checkName({ name: 'blank' })).toBe('Blank frames');
+    expect(checkName({ name: 'file-picture' })).toBe('Finished file: picture');
+    expect(checkName({ name: 'file-sound' })).toBe('Finished file: sound');
+    expect(checkName({ name: 'file-scan' })).toBe('Finished file check');
+    expect(checkName({ name: 'shown' })).toBe('Said and shown');
   });
 
   it('render speed and cost', () => {

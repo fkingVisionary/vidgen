@@ -38,7 +38,8 @@ import { FLOOR_LABEL_MAX } from './place.ts';
 import { personOf } from './places.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
-import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type SubjectInput } from './types.ts';
+import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type StoryKeys, type SubjectInput } from './types.ts';
+import { REDIRECTED_NOTE, bareKey, numberedKey, ownAnswer, ownKey, ownNeed, ownNewCast, ownPerson, ownScene, ownSprites } from './story-keys.ts';
 
 /**
  * Scene planning (pure): every storyboard shot becomes one scene of the
@@ -590,7 +591,11 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const v = planPolicy(ctx);
   const lively = cartoonWithoutGuide(v);
   const known = (kind: 'characters' | 'sets' | 'props', key: string) => ctx.cast[kind].some((c) => c.key === key);
-  const set = setNeedOf(shot, ctx.plan, v);
+  // KEYGUARD-1 (KI-895): a place, a person or a thing code derives here is filed under the story's own key, where the
+  // index is one story's (no story keys: as it was). Its words, and so its look, are the plain key's as before.
+  const keys = ctx.cast.keys;
+  const mine = <P extends { c: CastPlanCharacter }>(people: P[]): P[] => (keys ? people.map((p) => ({ ...p, c: ownPerson(keys, p.c) })) : people);
+  const set = ownNeed(keys, setNeedOf(shot, ctx.plan, v));
   const document = routeOfShot(shot) === 'document';
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const absence = shot.spec.uncertaintyDevice === 'ABSENCE';
@@ -610,12 +615,12 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   const own = people
     .flatMap((p) => {
       const planned = playersOf(ctx.plan, p.subject.key);
-      return (planned.length ? planned : planCharactersOf(p.subject, v)).map((c): { c: CastPlanCharacter; subject: SubjectInput | undefined } => ({ c, subject: p.subject }));
+      return (planned.length ? planned : planCharactersOf(p.subject, v).map((c) => ownPerson(keys, c))).map((c): { c: CastPlanCharacter; subject: SubjectInput | undefined } => ({ c, subject: p.subject }));
     })
     .filter(({ c }) => !isPresenter(v, c.key, c.name));
   // Where the shot is no telling (SRC-1), only people who play no one of the story: the extras, else no one.
   const named = shot.subjects.some((x) => { const s = subjects.get(x.subjectKey); return s?.spec.kind === 'CHARACTER' && !presenterSubject(v, s); });
-  const cast = (own.length || !withPeople ? own : storyPeople(ctx, v, !toldThroughAnyone(shot, named))).slice(0, 3);
+  const cast = (own.length || !withPeople ? own : mine(storyPeople(ctx, v, !toldThroughAnyone(shot, named)))).slice(0, 3);
   const words = wordsOver(ctx.words, shot);
   const speaking: [number, number][] = words.length ? [[Math.max(0, words[0]!.startMs - shot.startMs), Math.min(sceneMs, words[words.length - 1]!.endMs - shot.startMs)]] : [];
   const anyReal = cast.some((p) => standingOf(p.subject?.spec, p.c.basis).startsWith('real'));
@@ -658,7 +663,7 @@ export function simpleStaging(shot: ShotInput, ctx: Pick<PlanContext, 'subjects'
   if (!actors.length) {
     // Never a bare picture: a pan across the set, the device's pops, and a prop.
     const device = deviceOf(shot);
-    const object = objectPropOf(shot, ctx.plan, v);
+    const object = objectPropOf(shot, ctx.plan, v, keys);
     if (object && !known('props', object.key)) needs.push(object);
     if (object && lively && shot.treatment === 'PRODUCT_OBJECT' && !withPeople) {
       // A shot about one object and nobody: the insert card (the object large on a sunburst, a pop naming it).
@@ -832,10 +837,11 @@ function insertName(name: string, sceneMs: number): StagePop {
 }
 
 /** A prop for a shot's first object: the plan's prop of that name, else a new one (no text in it). */
-export function objectPropOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'periodCostume'> = DEFAULT_VISUAL_POLICY): Extract<CastNeed, { kind: 'prop' }> | null {
+export function objectPropOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'periodCostume'> = DEFAULT_VISUAL_POLICY, keys?: StoryKeys | null): Extract<CastNeed, { kind: 'prop' }> | null {
   const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXT_WORDS.test(n));
   if (!name) return null;
-  const key = castKeyOf(name);
+  // Under the story's own key where it has one (KI-895): the plan's prop of that key is then found by it.
+  const key = ownKey(keys, castKeyOf(name));
   const planned = plan?.props.find((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase());
   if (planned) return { kind: 'prop', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description } };
   if (plan) return null; // the plan names the props: nothing else is bought
@@ -880,7 +886,11 @@ const extraLimitOf = (ctx: { shots?: PlanContext['shots']; extras?: PlanContext[
  * plan, the choreography's requests are checked as they come; a group is
  * split into single people either way.
  */
-export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast' | 'plan'> & { guide?: PlanGuide | null; shots?: PlanContext['shots']; extras?: PlanContext['extras'] }, notes: string[]): RequestedCast {
+export function checkNewCast(answered: ChoreographyOutput['newCast'], ctx: Pick<PlanContext, 'subjects' | 'cast' | 'plan'> & { guide?: PlanGuide | null; shots?: PlanContext['shots']; extras?: PlanContext['extras'] }, notes: string[]): RequestedCast {
+  // KEYGUARD-1 (KI-895): every key the answer asks a new item under is the story's own before anything is looked up by
+  // it: a person the choreographer adds as "onlooker" is this story's onlooker, never the library's.
+  const keys = ctx.cast.keys;
+  const out = ownNewCast(keys, answered);
   const req: RequestedCast = { characters: new Map(), poses: new Map(), props: new Map(), sets: new Map(), groups: new Map(), extras: [] };
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   const refuse = (what: string, why: string) => notes.push(`new ${what} refused: ${why}`);
@@ -934,7 +944,8 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       const c = plain.character;
       if (plain.stripped) notes.push(`new character "${c.key}": what would put text into the picture was taken out of its description`);
       if (extras && c.subjectKey === null && c.basis === 'GENERIC' && !isGroup(c) && genericExtrasOf(req.extras).length < limit) {
-        const problem = isPresenter(v, c.key, c.name) ? PRESENTER_NEVER_PAINTED : characterProblem(c, undefined);
+        // The presenter is known by its key's own words: under a story's tag (KI-895) the key is read without it.
+        const problem = isPresenter(v, bareKey(keys, c.key), c.name) ? PRESENTER_NEVER_PAINTED : characterProblem(c, undefined);
         if (problem) refuse(`character "${c.key}"`, problem);
         else {
           const person: CastPlanCharacter = { key: c.key, name: c.name, subjectKey: null, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: null, group: null };
@@ -956,11 +967,11 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       if (plain.stripped) notes.push(`new character "${c.key}": what would put text into the picture was taken out of its description`);
       const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
       const members: CastPlanCharacter[] = isGroup(c)
-        ? splitGroup({ key: c.key, name: c.name, description: c.description, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis }, 3, v.periodCostume, coherentGroups(v))
+        ? splitGroup({ key: bareKey(keys, c.key), name: c.name, description: c.description, costume: c.costume, features: c.features, role: c.role, subjectKey: c.subjectKey, basis: c.basis }, 3, v.periodCostume, coherentGroups(v)).map((m) => ownPerson(keys, m))
         : [{ key: c.key, name: c.name, subjectKey: c.subjectKey, basis: c.basis, reuse: false, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: null }];
       if (members.length > 1) notes.push(`new character "${c.key}" is a group: split into ${members.map((m) => m.key).join(', ')} (one person per character)`);
       for (const m of members) {
-        const problem = isPresenter(v, m.key, m.name) || presenterSubject(v, subject) ? PRESENTER_NEVER_PAINTED : characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
+        const problem = isPresenter(v, bareKey(keys, m.key), m.name) || presenterSubject(v, subject) ? PRESENTER_NEVER_PAINTED : characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
         if (problem) {
           refuse(`character "${m.key}"`, problem);
           continue;
@@ -981,7 +992,7 @@ export function checkNewCast(out: ChoreographyOutput['newCast'], ctx: Pick<PlanC
       continue;
     }
     // Not even a pose of the presenter's library drawing: its poses come from its own master.
-    if (isPresenter(v, p.character, ctx.cast.characters.find((x) => x.key === p.character)?.name, ctx.plan?.characters.find((x) => x.key === p.character)?.name)) {
+    if (isPresenter(v, bareKey(keys, p.character), ctx.cast.characters.find((x) => x.key === p.character)?.name, ctx.plan?.characters.find((x) => x.key === p.character)?.name)) {
       refuse(`pose "${p.character}/${p.pose}"`, PRESENTER_NEVER_PAINTED);
       continue;
     }
@@ -1080,7 +1091,7 @@ export function secondMembersOf(scenes: readonly SceneOutput[], ctx: Pick<PlanCo
       const played = subjectsPlayed(c).filter((k) => groups.includes(k));
       if (!played.length) continue;
       // The repeats another member of its group, off stage in this scene and one of the shot's people, can play.
-      const free = otherMemberOf(key, known, req.groups).filter((k) => !staged.has(k) && !strangerTo(people, castPlan, k));
+      const free = otherMemberOf(key, known, req.groups, ctx.cast.keys).filter((k) => !staged.has(k) && !strangerTo(people, castPlan, k));
       if (n - 1 <= free.length) continue;
       const r = repeats.get(key) ?? { shots: new Set<string>(), groups: new Map<string, number>() };
       r.shots.add(shot.key);
@@ -1099,11 +1110,16 @@ export function secondMembersOf(scenes: readonly SceneOutput[], ctx: Pick<PlanCo
     const c = plan.characters.find((x) => x.key === key)!;
     const groups = [...r.groups].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([g]) => g);
     const group = subjects.get(groups[0]!)!;
-    const stem = key.replace(/-\d+$/, '').slice(0, 56);
+    // The person's own words and a number: where the story's keys end in its tag (KI-895), the number goes before it, and
+    // a second member an earlier render of the story drew is found by the same words.
+    const keys = ctx.cast.keys;
+    const bare = (k: string) => bareKey(keys, k);
+    const stem = bare(key).replace(/-\d+$/, '').slice(0, 56);
+    const nth = (n: number) => ownKey(keys, `${stem}-${n}`);
     const plays = { subjectKey: group.key, ...(groups.length > 1 ? { alsoPlays: groups.slice(1) } : {}), group: `${PAIR}${key}` };
     // The second member an earlier render drew for this person (the first's key and a number, in the library, no one of
     // this plan) is reused: the same second robber in every render of the story, never drawn again.
-    const earlier = ctx.cast.characters.find((x) => x.key !== key && x.key.startsWith(`${stem}-`) && /^\d+$/.test(x.key.slice(stem.length + 1)) && !plan.characters.some((p) => p.key === x.key) && !req.characters.has(x.key) && !req.extras.some((e) => e.key === x.key));
+    const earlier = ctx.cast.characters.find((x) => x.key !== key && bare(x.key).startsWith(`${stem}-`) && /^\d+$/.test(bare(x.key).slice(stem.length + 1)) && !plan.characters.some((p) => p.key === x.key) && !req.characters.has(x.key) && !req.extras.some((e) => e.key === x.key));
     if (earlier) {
       const m: CastPlanCharacter = { key: earlier.key, name: earlier.name, basis: earlier.basis, reuse: true, description: earlier.description, costume: c.costume, features: '', role: c.role, genericFigure: null, ...plays };
       req.extras.push(m);
@@ -1114,11 +1130,11 @@ export function secondMembersOf(scenes: readonly SceneOutput[], ctx: Pick<PlanCo
       continue;
     }
     let n = 2;
-    while (known(`${stem}-${n}`) && n < 99) n++;
+    while (known(nth(n)) && n < 99) n++;
     // One single person of the group in the first's clothes (another shade), with another build, face and age: never the
     // first's own marks (its build, its hair), which would draw a twin.
-    const two = splitGroup({ key, name: group.spec.name, description: c.description, costume: c.costume, features: '', role: c.role, subjectKey: group.key, basis: c.basis }, 2, v.periodCostume, coherentGroups(v), false)[1]!;
-    const m: CastPlanCharacter = { ...two, key: `${stem}-${n}`, ...plays };
+    const two = splitGroup({ key: bare(key), name: group.spec.name, description: c.description, costume: c.costume, features: '', role: c.role, subjectKey: group.key, basis: c.basis }, 2, v.periodCostume, coherentGroups(v), false)[1]!;
+    const m: CastPlanCharacter = { ...two, key: nth(n), ...plays };
     const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, group.spec);
     if (problem) {
       notes.push(`${doubled}: a second member "${m.key}" refused (${problem}); its repeats are left out`);
@@ -1239,11 +1255,12 @@ export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec 
  * split into (`groups`), then the keys that differ from it only in the trailing member number ("crews-1" → "crews-2"),
  * each only where `known` (in the library or this render's requests).
  */
-export function otherMemberOf(key: string, known: (key: string) => boolean, groups: ReadonlyMap<string, readonly string[]>): string[] {
+export function otherMemberOf(key: string, known: (key: string) => boolean, groups: ReadonlyMap<string, readonly string[]>, keys?: StoryKeys | null): string[] {
   const out: string[] = [];
   for (const members of groups.values()) if (members.includes(key)) out.push(...members);
-  const numbered = /^(.+)-(\d+)$/.exec(key);
-  if (numbered) for (let n = 1; n <= 9; n++) out.push(`${numbered[1]}-${n}`);
+  // The member number is read before the story's tag where its keys end in one (KI-895).
+  const numbered = /^(.+)-(\d+)$/.exec(bareKey(keys, key));
+  if (numbered) for (let n = 1; n <= 9; n++) out.push(ownKey(keys, `${numbered[1]}-${n}`));
   return [...new Set(out)].filter((k) => k !== key && known(k));
 }
 
@@ -1253,13 +1270,17 @@ export function borrowedPose(asked: Extract<CastNeed, { kind: 'pose' }> | undefi
 }
 
 export function stageFromChoreography(
-  scene: SceneOutput,
+  answered: SceneOutput,
   shot: ShotInput,
   ctx: Pick<PlanContext, 'subjects' | 'words' | 'cast'> & { plan?: PlanContext['plan']; guide?: PlanGuide | null; dangers?: ReadonlySet<string> },
   requested: RequestedCast,
 ): { ok: true; params: RenderStageParams; needs: CastNeed[]; notes: string[]; unknown: UnknownActor[]; danger?: SceneDanger; handlers?: string[]; named?: string[] } | { ok: false; reasons: string[]; notes: string[]; unknown: UnknownActor[] } {
   const notes: string[] = [];
   const needs = new Map<string, CastNeed>();
+  // KEYGUARD-1 (KI-895): every person, place and thing the answer names is the story's own before it is looked up: an
+  // answer that says "the-judge" (a fixes round, one read back after a resume) means this story's judge, and nobody is
+  // dropped as unknown for it, nor found in another story's row. No story keys: the answer as it is.
+  const scene = ownScene(ctx.cast.keys, answered);
   // The actors dropped because their character is neither in the library nor a checked request (KI-649).
   const unknown: UnknownActor[] = [];
   const v = planPolicy(ctx);
@@ -1294,7 +1315,7 @@ export function stageFromChoreography(
   const withPeople = !!rules?.people && !everyScene;
   const isGuide = (key: string) => (indexChar(key)?.basis ?? requested.characters.get(key)?.spec.basis) === 'FICTION';
   // The presenter (drawn from its own master, in its own segments) is never cast in a story scene, whatever the presence.
-  const presenterActor = (a: SceneOutput['actors'][number]) => isPresenter(v, a.character, indexChar(a.character)?.name, requested.characters.get(a.character)?.spec.name) || presenterSubject(v, a.subjectKey ? subjects.get(a.subjectKey) : undefined);
+  const presenterActor = (a: SceneOutput['actors'][number]) => isPresenter(v, bareKey(ctx.cast.keys, a.character), indexChar(a.character)?.name, requested.characters.get(a.character)?.spec.name) || presenterSubject(v, a.subjectKey ? subjects.get(a.subjectKey) : undefined);
   const onStage = v.presenter ? scene.actors.filter((a) => !presenterActor(a)) : scene.actors;
   if (onStage.length < scene.actors.length) notes.push(`${scene.actors.length - onStage.length} actor(s) of the channel's presenter removed: the presenter appears only in its own segments${ctx.guide?.profile.visual.narrator ? ' and as the narrator in his corner of the story scenes, never as a character in them' : ''}`);
   const cast = absence && !withPeople ? (everyScene ? onStage.filter((a) => isGuide(a.character)) : []) : onStage;
@@ -1338,7 +1359,7 @@ export function stageFromChoreography(
     let borrowedFrom: string | null = null;
     if (cast_.has(a.character)) {
       // Another member off stage that is one of the shot's people (never a member cast for another subject).
-      const other = otherMemberOf(a.character, knownKey, requested.groups).find((k) => !cast_.has(k) && !strangerTo(people, castPlan, k));
+      const other = otherMemberOf(a.character, knownKey, requested.groups, ctx.cast.keys).find((k) => !cast_.has(k) && !strangerTo(people, castPlan, k));
       if (!other) {
         notes.push(`actor "${a.id}": "${a.character}" is already on stage and ${LEFT_OUT_NOTE} (never the same drawing twice in a scene)`);
         continue;
@@ -1636,7 +1657,7 @@ export function stageFromChoreography(
       return s && HANDLER_WORDS.test(s.spec.name) ? [a.character, ...(requested.groups.get(a.character) ?? [])] : [];
     }),
   );
-  const handlesBySubject = (key: string) => handling.has(key) || handling.has(key.replace(/-\d+$/, ''));
+  const handlesBySubject = (key: string) => handling.has(key) || handling.has(ownKey(ctx.cast.keys, bareKey(ctx.cast.keys, key).replace(/-\d+$/, '')));
   const handlers = rules ? [...new Set(actors.flatMap((a) => personOf(a) ?? []))].filter(handlesBySubject).sort() : [];
   // Whom the shot needs (DANGER-4, KI-863), by the subject they play: its narration names them, or they speak in it; and
   // the channel's guide. Each member of a group that plays one.
@@ -1647,7 +1668,10 @@ export function stageFromChoreography(
     const s = a.subjectKey ? subjects.get(a.subjectKey) : undefined;
     return !!s && (speaking.has(s.key) || namedIn(heardHere, s.spec.name));
   };
-  const namedHere = rules ? [...new Set(onStage.flatMap((a) => (needed(a) ? [a.character, ...(requested.groups.get(a.character) ?? [])] : [])))].sort() : undefined;
+  // A numbered member of someone the shot needs is needed too: the build reads that off a key's last number, which a
+  // story's own key carries before its tag (KI-895), so each such member the render knows is named here.
+  const numberedOf = (key: string) => (ctx.cast.keys?.guarded && !/-\d+$/.test(bareKey(ctx.cast.keys, key)) ? [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => numberedKey(ctx.cast.keys, key, n)).filter(knownKey) : []);
+  const namedHere = rules ? [...new Set(onStage.flatMap((a) => (needed(a) ? [a.character, ...(requested.groups.get(a.character) ?? []), ...numberedOf(a.character)] : [])))].sort() : undefined;
   if (rules) {
     const marks = new Map(scene.props.map((x, i) => [`p${i + 1}`, x.danger]));
     const named = (key: string) => {
@@ -1960,10 +1984,34 @@ export interface PlannedScenes {
  * The scenes of the render, one per shot, from the choreography outputs
  * (several calls' worth; null where a section's call could not be made).
  */
+/**
+ * KEYGUARD-1 (KI-895), the plan's last look: a stage scene that names a library picture, or needs one, under a key that
+ * is not the story's own has it filed under the story's key, and says so (REDIRECTED_NOTE: the 'cast-keys' check counts
+ * them). Every place that makes a key makes it the story's own, so this moves nothing; it is here so that a key made
+ * somewhere new can never read or repaint another story's row. No story keys: the scene as it is.
+ */
+function ownPictures(keys: StoryKeys | undefined, x: PlannedScene): PlannedScene {
+  if (!keys || x.template !== 'stage') return x;
+  const moved = new Map<string, string>();
+  const needsOf = (needs: CastNeed[]) =>
+    needs.map((n) => {
+      const own = ownNeed(keys, n);
+      if (own !== n) moved.set(n.kind === 'pose' ? n.character : n.key, own.kind === 'pose' ? own.character : own.key);
+      return own;
+    });
+  const params = ownSprites(keys, x.params, moved);
+  const needs = needsOf(x.needs);
+  const fallback = x.fallback ? { ...x.fallback, params: ownSprites(keys, x.fallback.params, moved), needs: needsOf(x.fallback.needs) } : x.fallback;
+  if (!moved.size) return x;
+  return { ...x, params, needs, fallback, notes: [...x.notes, ...[...moved].map(([from, to]) => `"${from}" ${REDIRECTED_NOTE} "${to}"`)] };
+}
+
 export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutput | null)[]): PlannedScenes {
   const notes: string[] = [];
   const merged: ChoreographyOutput = { scenes: [], newCast: { characters: [], poses: [], props: [], sets: [] } };
-  for (const o of outputs) {
+  for (const said of outputs) {
+    // Every answer, whatever call it came from, with the story's own keys before anything is looked up (KI-895).
+    const o = ownAnswer(ctx.cast.keys, said);
     if (!o) continue;
     merged.scenes.push(...o.scenes);
     merged.newCast.characters.push(...o.newCast.characters);
@@ -2021,7 +2069,7 @@ export function planScenes(ctx: PlanContext, outputs: readonly (ChoreographyOutp
   const lit = lively && !dramaticLight(planPolicy(ctx));
   const shotOf = new Map(ctx.shots.map((s) => [s.key, s]));
   return {
-    scenes: scenes.map((x) => {
+    scenes: scenes.map((x) => ownPictures(ctx.cast.keys, x)).map((x) => {
       if (x.template !== 'stage') return x;
       const own = withOnScreenText(x.params as RenderStageParams, mode);
       const shot = lit && x.shotKey ? shotOf.get(x.shotKey) : undefined;

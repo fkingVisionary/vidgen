@@ -4,6 +4,7 @@ import { castKeyOf, isMapPicture } from './plan.ts';
 import { largeKindsMentioned, largeKindsNamed, withoutLargeKinds } from './place-words.ts';
 import { anyThing, largeThingOf } from './scale.ts';
 import type { ChoreographyOutput } from './schemas.ts';
+import { derivedKey } from './story-keys.ts';
 import { spritePath, type CastIndex, type CastPlan } from './types.ts';
 
 /**
@@ -69,8 +70,11 @@ export interface SetsCleared {
   notes: string[];
 }
 
-/** The key of a library set's twin: the same place painted without those kinds of vehicle (sorted). */
-export const twinKeyOf = (key: string, kinds: readonly string[]): string => castKeyOf(`${key} no ${kinds.join(' ')}`);
+/**
+ * The key of a library set's twin: the same place painted without those kinds of vehicle (sorted). The twin of a story's
+ * own set is the story's own too (KI-895): its key is made from the set's own words and ends in the set's tag.
+ */
+export const twinKeyOf = (key: string, kinds: readonly string[]): string => derivedKey(key, (plain) => castKeyOf(`${plain} no ${kinds.join(' ')}`));
 
 /** The most vehicle kinds of one set a twin is told apart by (a picture's words rarely name two). */
 const TWIN_KINDS = 4;

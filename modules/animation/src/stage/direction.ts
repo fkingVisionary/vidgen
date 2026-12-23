@@ -7,6 +7,7 @@ import { isFictional } from '@docengine/storyboard';
 import { kindDrawingsFor } from './kinds.ts';
 import { splitGroup } from './rules.ts';
 import { largeKindOf } from './scale.ts';
+import { bareKey, numberedKey, ownKey, ownNeed, ownPerson } from './story-keys.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput, UnseenPerson } from './types.ts';
 
 /**
@@ -335,6 +336,13 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const v = ctx.visual ?? DEFAULT_VISUAL_POLICY;
   const notes: string[] = [...out.notes];
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
+  // KEYGUARD-1 (KI-895): where the index is one story's, every key of the plan is that story's own. A key the art
+  // director gives, and every key code makes below, goes under the story's tag; a reuse claim is taken only for a row of
+  // the index (the story's own), and any other is a new item like any new item, checked as one and drawn under the
+  // story's key. Before this a plan that said "the-judge" was handed another story's judge. No story keys: as it was.
+  const keys = ctx.cast.keys;
+  const own = (key: string) => ownKey(keys, key);
+  const mine = (c: CastPlanCharacter) => ownPerson(keys, c);
   // Who the video never shows (KI-728, SW-058): a subject the art director names that is a person who may be real
   // (never fiction, never the presenter, never a group). A character given them anyway is refused, and none is derived
   // for them. Whether a real person is one the story picks out (story 1's pilot, a role in the storyboard) is the art
@@ -355,7 +363,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   // A drawing the library already has of them is kept off screen too: by the key their name gives, or by their name
   // (story 1's fourth render left "the-pilot", 22 poses, in the channel's library).
   for (const u of unseen) {
-    const key = castKeyOf(u.name);
+    const key = own(castKeyOf(u.name));
     const name = u.name.trim().toLowerCase();
     for (const c of ctx.cast.characters) {
       if ((c.key !== key && c.name.trim().toLowerCase() !== name) || u.characters.includes(c.key)) continue;
@@ -387,16 +395,19 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const characters: CastPlanCharacter[] = [];
   const taken = new Set<string>();
   const keyOf = (raw: string, name: string) => {
-    let key = CastKey.safeParse(raw).success ? raw : castKeyOf(name);
-    for (let n = 2; taken.has(key); n++) key = `${key.replace(/-\d+$/, '')}-${n}`;
+    let key = own(CastKey.safeParse(raw).success ? raw : castKeyOf(name));
+    // A second person of the same key takes a number, kept before the story's tag (KI-895).
+    for (let n = 2; taken.has(key); n++) key = numberedKey(keys, key, n);
     taken.add(key);
     return key;
   };
-  for (const c of out.characters) {
-    if (isPresenter(v, c.key, c.name) || presenterSubject(v, c.subjectKey ? subjects.get(c.subjectKey) : undefined)) {
-      notes.push(`character "${c.key}" refused: ${PRESENTER_NEVER_PAINTED}`);
+  for (const said of out.characters) {
+    if (isPresenter(v, said.key, said.name) || presenterSubject(v, said.subjectKey ? subjects.get(said.subjectKey) : undefined)) {
+      notes.push(`character "${said.key}" refused: ${PRESENTER_NEVER_PAINTED}`);
       continue;
     }
+    // The key as the story files it (KI-895): the art director's own word for a row of the story is that row.
+    const c = keys ? { ...said, key: own(said.key) } : said;
     // A character for them, or one of the drawings kept off screen for them (whatever subject it was given), is refused.
     const hidden = unseenSubject(c.subjectKey) ?? unseen.find((u) => u.characters.includes(c.key));
     if (hidden) {
@@ -420,7 +431,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     }
     // The guide (FICTION) is one person by definition: splitting "the viewer's companion" made three different Thijses.
     // Each member plays what the group plays (KI-793).
-    const members = (c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP') ? splitGroup(base, 3, v.periodCostume, coherentGroups(v)) : [base]).map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
+    // A group is split by its own words, each member's number before the story's tag (KI-895).
+    const members = (c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP') ? splitGroup(keys ? { ...base, key: bareKey(keys, base.key) } : base, 3, v.periodCostume, coherentGroups(v)).map(mine) : [base]).map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
     if (members.length > 1) notes.push(`"${c.name}" is a group: cast as ${members.map((m) => m.name).join(', ')} (one person per character)`);
     for (const m of members) {
       const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
@@ -444,7 +456,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
         if (!notes.includes(note)) notes.push(note);
         continue;
       }
-      const derived = planCharactersOf(subject, v).filter((d) => !taken.has(d.key));
+      const derived = planCharactersOf(subject, v).map(mine).filter((d) => !taken.has(d.key));
       derived.forEach((d) => taken.add(d.key));
       characters.push(...derived);
       notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec`);
@@ -482,15 +494,15 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       return !TEXTY.test(p.description) && !NOT_AN_OBJECT.test(`${p.key} ${p.name}`) && !FIXTURE.test(`${p.key} ${p.name}`);
     })
     .map((p) => {
-      const approved = p.reuse && ctx.cast.props.some((x) => x.key === p.key);
-      return sized({ key: approved ? p.key : CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name), name: p.name, description: p.description, reuse: approved, sizeVsPerson: propSize(p.sizeVsPerson) });
+      const approved = p.reuse && ctx.cast.props.some((x) => x.key === own(p.key));
+      return sized({ key: approved ? own(p.key) : own(CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name)), name: p.name, description: p.description, reuse: approved, sizeVsPerson: propSize(p.sizeVsPerson) });
     });
   const staged = new Set(ctx.shots.filter(choreographed).map((s) => s.key));
   const sets = out.sets
     .filter((x) => !TEXTY.test(x.description) && !ABSTRACT_SET.test(`${x.key} ${x.name}`))
     .map((x) => {
-      const approved = x.reuse && ctx.cast.sets.some((y) => y.key === x.key);
-      return { key: approved ? x.key : CastKey.safeParse(x.key).success ? x.key : castKeyOf(x.name, 'set'), name: x.name, description: x.description, reuse: approved, shots: x.shots.filter((k) => staged.has(k)) };
+      const approved = x.reuse && ctx.cast.sets.some((y) => y.key === own(x.key));
+      return { key: approved ? own(x.key) : own(CastKey.safeParse(x.key).success ? x.key : castKeyOf(x.name, 'set')), name: x.name, description: x.description, reuse: approved, shots: x.shots.filter((k) => staged.has(k)) };
     });
   // A staged shot no set serves gets the derived set of its environment; when that is not a place (a sourced
   // painting, a page scan) it stays where the shot before it was (the merchants were moved out of the tavern).
@@ -551,7 +563,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       else waiting.push(shot);
       continue;
     }
-    const need = setNeedOf(shot, null, v);
+    const need = ownNeed(keys, setNeedOf(shot, null, v));
     if (!map && ABSTRACT_SET.test(`${need.key} ${need.spec.name}`) && previous) {
       previous.shots.push(shot.key);
       continue;
@@ -564,7 +576,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   }
   // A chart in a render with no place at all gets the set of its own environment, as any shot would.
   for (const shot of waiting) {
-    const need = setNeedOf(shot, null, v);
+    const need = ownNeed(keys, setNeedOf(shot, null, v));
     const same = sets.find((x) => x.key === need.key);
     if (same) same.shots.push(shot.key);
     else sets.push({ key: need.key, name: need.spec.name, description: need.spec.description, reuse: ctx.cast.sets.some((y) => y.key === need.key), shots: [shot.key] });
@@ -575,14 +587,14 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const peopleless = shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some((x) => subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER' && !unseenSubject(x.subjectKey));
     const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXTY.test(n) && !NOT_AN_OBJECT.test(n));
     if (!peopleless || !name) continue;
-    const key = castKeyOf(name);
+    const key = own(castKeyOf(name));
     if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;
     if (FIXTURE.test(name)) continue;
     props.push(sized({ key, name: name.slice(0, 120), description: `a single ${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`, reuse: ctx.cast.props.some((x) => x.key === key), sizeVsPerson: DEFAULT_PROP_SIZE }));
   }
   // The story's own things of a kind the plan draws another of, and a staged shot's storyboard names, are drawn too
   // (KIND-1, KI-838): story 1's plan drew the robbers' helicopter only, and its police helicopters were played by it.
-  for (const p of kindDrawingsFor(props, { shots: ctx.shots.filter(choreographed), subjects: ctx.subjects, library: ctx.cast.props }, (name) => castKeyOf(name), notes)) {
+  for (const p of kindDrawingsFor(props, { shots: ctx.shots.filter(choreographed), subjects: ctx.subjects, library: ctx.cast.props }, (name) => own(castKeyOf(name)), notes, (key, n) => own(`${bareKey(keys, key)}-${n}`))) {
     const { large: _large, ...plain } = p;
     props.push(scaled ? p : { ...plain, sizeVsPerson: propSize(p.sizeVsPerson) });
   }

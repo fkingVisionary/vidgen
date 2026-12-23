@@ -36,6 +36,7 @@ import {
   normaliseSegment,
   probeVideo,
   renderVideo,
+  scanFile,
   TARGET_STREAM,
   type NormalisedSegment,
   type RenderVideoProgress,
@@ -170,6 +171,11 @@ export interface RenderProbeResult {
   prepareSeconds: number;
   parts: ProbePart[];
   extras: ProbeExtra[];
+  /**
+   * A story render's scan of its finished file (FILECHECK-1, KI-897), timed over the probe's master: what that step
+   * costs on this machine, for no spend. Not in the estimate; null: the scan failed here (a note says why).
+   */
+  fileScanMs?: number | null;
   extrapolation: Extrapolation;
   notes: string[];
   /** keepFiles: where the files are. */
@@ -767,6 +773,7 @@ export async function runRenderProbe(opts: RenderProbeOptions): Promise<RenderPr
     const work = join(dir, 'assembly');
     let mixMuxMs = 0;
     let detectMs = 0;
+    let fileScanMs: number | null = null;
     let assemblyMs = 0;
     try {
       mixMuxMs = (
@@ -804,6 +811,16 @@ export async function runRenderProbe(opts: RenderProbeOptions): Promise<RenderPr
       if (!mastered.ok) notes.push(`The probe's master loudness pass missed its targets (${mastered.problems.join('; ')}); its time still counts`);
       say("ffmpeg: QA's detectors over the master");
       detectMs = (await timed(() => detectMaster(join(work, 'master.mp4'), Math.round(masterMs), signal))).ms;
+      // The scan every story render makes of its finished file (FILECHECK-1, KI-897): timed here, where it spends
+      // nothing, so its cost on this machine is known before a render pays it. It never fails a render, so it never
+      // fails the probe.
+      say("ffmpeg: a story's file scan over the master");
+      try {
+        fileScanMs = Math.round((await timed(() => scanFile(join(work, 'master.mp4'), Math.round(masterMs), signal))).ms);
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        notes.push(`The file scan did not run over the probe's master: ${e instanceof Error ? e.message : String(e)}`);
+      }
     } finally {
       peak = await memory.stop();
     }
@@ -849,6 +866,7 @@ export async function runRenderProbe(opts: RenderProbeOptions): Promise<RenderPr
       prepareSeconds: secs(prepared.ms),
       parts: [stage, presenter, ffmpeg],
       extras,
+      fileScanMs,
       extrapolation: extrapolate(rates, pilotPlan(sayWhatAnthology())),
       notes,
       ...(opts.keepFiles ? { dir } : {}),

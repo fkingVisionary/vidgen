@@ -59,6 +59,7 @@ import {
   type QaKind,
   type QaVerdict,
 } from './qa.ts';
+import { untagged } from '../stage/story-keys.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
 /** How a guide version's cast is drawn: its look, its anchor, and its visual policy (light, shading, medium). */
@@ -490,7 +491,8 @@ export class CastLibrary {
     const spec = CastCharacterSpec.parse(input);
     const { db } = this.deps;
     const guide = await this.guide();
-    if (isPresenter(visualPolicy(guide.content.profile), spec.key, spec.name)) throw new CastPresenterError(`character ${spec.key}`);
+    // A story's own key is read without its tag: "mascot-sab12cd" is the presenter's key all the same (KI-895).
+    if (isPresenter(visualPolicy(guide.content.profile), untagged(spec.key), spec.name)) throw new CastPresenterError(`character ${spec.key}`);
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const existing = await db.castCharacter.findUnique({ where });
     const characterAsked = async () => characterPrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), spec).prompt;
@@ -586,7 +588,7 @@ export class CastLibrary {
     const character = await db.castCharacter.findUnique({ where: { id: characterId }, include: { baseOriginalAsset: true } });
     if (!character || character.channelId !== this.channelId) throw new NotFoundError('Cast character', characterId);
     const guide = await this.guide();
-    if (isPresenter(visualPolicy(guide.content.profile), character.key, character.name)) throw new CastPresenterError(`pose ${character.key}/${key}`);
+    if (isPresenter(visualPolicy(guide.content.profile), untagged(character.key), character.name)) throw new CastPresenterError(`pose ${character.key}/${key}`);
     const where = { characterId_poseKey: { characterId, poseKey: key } };
     const existing = await db.castPose.findUnique({ where });
     const poseAsked = async () => posePrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), character, poseDescription(key, opts.description)).prompt;
@@ -1115,7 +1117,7 @@ export class CastLibrary {
       const key = item.kind === 'character' ? item.key : item.characterKey;
       const character = await db.castCharacter.findUnique({ where: { channelId_key: { channelId: this.channelId, key } }, include: { baseOriginalAsset: true } });
       if (!character) throw new NotFoundError('Cast character', key);
-      if (isPresenter(visualPolicy(guide.content.profile), character.key, character.name)) throw new CastPresenterError(`character ${character.key}`);
+      if (isPresenter(visualPolicy(guide.content.profile), untagged(character.key), character.name)) throw new CastPresenterError(`character ${character.key}`);
       const anchor = spriteAnchor(anchors);
       if (item.kind === 'character') {
         const spec = { name: character.name, description: character.description, role: character.role, basis: character.basis, genericFigure: character.genericFigure, costume: character.costume ?? '', features: character.features ?? '' };

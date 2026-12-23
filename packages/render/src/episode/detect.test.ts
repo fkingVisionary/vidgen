@@ -8,12 +8,14 @@ import {
   type Detections,
   detectArgs,
   type Ebur128Summary,
+  fileScanArgs,
   joinPoints,
   joinWindows,
   parseBlackdetect,
   parseDetections,
   parseEbur128,
   parseFreezedetect,
+  storySegments,
 } from './detect.ts';
 import type { SegmentTiming } from './normalise.ts';
 
@@ -247,5 +249,72 @@ describe('the §9.1 thresholds', () => {
     expect(assess({}, { truePeakDb: -0.9 })).toEqual(['true-peak:warning']);
     expect(assess({}, { truePeakDb: -0.5 })).toEqual(['true-peak:warning']);
     expect(assess({}, { truePeakDb: -0.4 })).toEqual(['true-peak:blocking']);
+  });
+});
+
+describe("a finished story file's scan (FILECHECK-1, KI-897): its one command, and its timeline for the detectors", () => {
+  it('decodes once: the four detectors at full size to the null muxer, every frame as a small picture to the pipe', () => {
+    expect(fileScanArgs('/tmp/render.mp4')).toEqual([
+      '-hide_banner',
+      '-nostats',
+      '-i',
+      '/tmp/render.mp4',
+      '-filter_complex',
+      '[0:v:0]split=2[full][small];[full]blackdetect=d=0.5:pix_th=0.10,freezedetect=n=-60dB:d=3[v0];[small]scale=96:54:flags=area,format=rgb24[v1]',
+      '-map',
+      '[v0]',
+      '-map',
+      '0:a:0?',
+      '-af',
+      'silencedetect=n=-50dB:d=1.2,ebur128=peak=true:framelog=verbose',
+      '-f',
+      'null',
+      '/dev/null',
+      '-map',
+      '[v1]',
+      '-fps_mode',
+      'passthrough',
+      '-f',
+      'rawvideo',
+      'pipe:1',
+    ]);
+    // The detectors are the master's own, so their findings mean what they mean there.
+    const master = detectArgs('/tmp/render.mp4');
+    const scan = fileScanArgs('/tmp/render.mp4');
+    for (const filter of [...master[master.indexOf('-vf') + 1]!.split(','), ...master[master.indexOf('-af') + 1]!.split(',')]) expect(scan.join(' ')).toContain(filter);
+  });
+
+  type Scenes = Parameters<typeof storySegments>[0]['scenes'];
+  const scene = (id: string, startMs: number, endMs: number, transitionIn: string, transitionOut: string, shotKey: string | null = id) => ({ id, shotKey, startMs, endMs, transitionIn, transitionOut, template: 'stage', params: {} });
+  const story = (scenes: ReturnType<typeof scene>[]) => ({ durationMs: scenes.at(-1)!.endMs, fps: 30 as const, transitionMs: 400, scenes: scenes as unknown as Scenes });
+
+  it('starts a segment at each scene entered through the background, and at no cut or cross-fade', () => {
+    const s = story([
+      scene('SH001', 0, 10_000, 'cut', 'dip'),
+      scene('SH002', 10_000, 20_000, 'dip', 'cut'),
+      scene('SH003', 20_000, 30_000, 'cut', 'fade'),
+      scene('SH004', 29_600, 40_000, 'fade', 'fade'),
+      // A fade that meets no overlap goes through the background as a dip does.
+      scene('S5', 40_000, 50_000, 'fade', 'cut', null),
+    ]);
+    expect(storySegments(s)).toEqual([
+      { segmentKey: 'SH001', role: 'STORY', startMs: 0, durationMs: 10_000 },
+      { segmentKey: 'SH002', role: 'STORY', startMs: 10_000, durationMs: 30_000 },
+      { segmentKey: 'S5', role: 'STORY', startMs: 40_000, durationMs: 10_000 },
+    ]);
+    // A story of cuts alone is one segment, from its first frame whatever its first scene's start says.
+    expect(storySegments(story([scene('SH001', 0, 5000, 'cut', 'cut'), scene('SH002', 5000, 9000, 'cut', 'cut')]))).toEqual([{ segmentKey: 'SH001', role: 'STORY', startMs: 0, durationMs: 9000 }]);
+  });
+
+  it('black at a planned dip is at a join; the same black inside a shot blocks; over a second blocks anywhere', () => {
+    const segments = storySegments(story([scene('SH001', 0, 10_000, 'cut', 'dip'), scene('SH002', 10_000, 20_000, 'dip', 'cut'), scene('SH003', 20_000, 30_000, 'cut', 'cut')]));
+    const quiet: Detections = { black: [], freeze: [], silence: [], loudness: { integratedLufs: -14, thresholdLufs: -24, lra: 5, lraLowLufs: -17, lraHighLufs: -12, truePeakDb: -1.5 } };
+    const black = (startMs: number, endMs: number) => assessDetections({ ...quiet, black: [{ startMs, endMs }] }, segments).map((x) => [x.check, x.severity, x.segmentKey, x.detail]);
+    expect(black(9700, 10_300)).toEqual([['black', 'warning', 'SH002', '0.6 s of black at 0:09.7, at a join']]);
+    expect(black(15_000, 15_600)).toEqual([['black', 'blocking', 'SH002', '0.6 s of black at 0:15.0, away from any join']]);
+    // The cut at 20 s is no join: black there is not excused.
+    expect(black(19_700, 20_300)).toEqual([['black', 'blocking', 'SH002', '0.6 s of black at 0:19.7, away from any join']]);
+    expect(black(9400, 10_600)).toEqual([['black', 'blocking', 'SH002', '1.2 s of black at 0:09.4: 1.0 s or more anywhere']]);
+    expect(assessDetections(quiet, segments)).toEqual([]);
   });
 });

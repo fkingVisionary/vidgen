@@ -419,6 +419,17 @@ describe("the channel's presenter in the cast library", () => {
 
     expect((await cast.ensureCharacter(PIETER)).created).toBe(true);
     expect(requests).toHaveLength(painted + 1);
+
+    // A story's own key is read without its tag (KI-895): a presenter whose key is one word is the presenter still
+    // under any story's tag, whatever name the request gives; a key that only ends like a word is nobody's tag.
+    const base = ChannelProfile.parse(SAY_WHAT_PROFILE_V1);
+    const oneWord: EffectiveGuide = { ...he, content: { ...he.content, profile: { ...base, identity: { ...base.identity, presenter: { ...base.identity.presenter!, castKey: 'mascot', aliases: [] } } } } };
+    const short = await CastLibrary.forChannel({ db, providers: set, guide: oneWord }, HISTORY_ECONOMICS_CHANNEL.slug);
+    const before = requests.length;
+    await expect(short.ensureCharacter({ ...host, key: 'mascot-s1a2b3c', name: 'A helper' })).rejects.toBeInstanceOf(CastPresenterError);
+    await expect(short.ensureCharacter({ ...host, key: 'mascot', name: 'A helper' })).rejects.toBeInstanceOf(CastPresenterError);
+    expect(requests).toHaveLength(before);
+    expect((await short.ensureCharacter({ ...PIETER, key: 'mascot-keeper' })).created).toBe(true);
   });
 });
 

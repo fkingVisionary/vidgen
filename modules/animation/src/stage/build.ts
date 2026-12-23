@@ -5,6 +5,7 @@ import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './close
 import { clearedOut, dangerAsBuilt, dangerSafe, walksPastDanger, dangerZones, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, waryPick, waryStandIns, type SceneDanger, type WaryOpts } from './danger.ts';
 import { breaths, moveSize, moveSpan, openingKeepsPace, paceFaults, paceMs, steadyCamera, wobbles, type PaceLeft } from './camera-pace.ts';
 import { captionHits, clearCaptionBand } from './captions.ts';
+import { facesClear, peopleRank, rankLess, underMoments } from './captions-camera.ts';
 import { MAX_CUTAWAYS, backAtCuts, lastShotsOf, newAtCuts, popsAway, popsIn } from './continuity.ts';
 import { keepEdges, setThings } from './edges.ts';
 import { aloftAt, flightsDecided, flightsKept, flightsWholeAt, flyProps, landingsOf, loseFlights, pulledBack, stagesFlight, staysDown, wideForFlight, type Flight, type FlightWas, type FlightsLost } from './flight.ts';
@@ -1199,19 +1200,85 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     f.notes.push(...paceLeftNotes(steadying.left));
     const paced = steadying.notes.length ? { ...thought.params, camera: { keys: steadying.keys } } : thought.params;
     const framed = { params: paced, changed: pre.changed + post.changed, stoodIn: pre.params === pulled.params ? 0 : pre.moved };
-    const built = { ...moved, params: framed.params, longestStillMs: post.changed || clearedHere || thoughtHere || paced !== thought.params ? longestStillMs(framed.params, x.endMs - x.startMs, motion) : moved.longestStillMs };
+    // Faces and hands above the captions, by the camera (KI-894): once the camera is final for the shot (everyone
+    // framed, the narrator's corner cleared, at a camera's pace) and before its cut is joined, a shot with a face or
+    // hands under the band is re-framed by the smallest change that clears them (captions-camera.ts). Only the camera
+    // moves. A candidate holds when it is as good as the shot was (asGood, without its captions test: the pass has its
+    // own, stricter, test of the people) and, beyond that: nothing new in the narrator's own corner where the shot
+    // keeps the larger room for his presenter beat clear, no new wobble, still a framing that keeping everyone in frame
+    // leaves alone (so no later framing of the actors undoes it), a plain cut-in still plain or the very framing cut
+    // from, and every thought bubble still with its thinker.
+    const look = { ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) };
+    const thoughtsKept = (q: RenderStageParams) => !thinkers.size || !thoughtsFollow(q, { thinkers, sceneMs, avoid: [clearBox, a.captions] }).changed;
+    const facesOk = (before: RenderStageParams, after: RenderStageParams): boolean => {
+      const q = asGood(before, after, sceneMs, 0, sceneMs, { corner: clearBox, band: null, maxHold, motion, ...look });
+      if (!q) return false;
+      if (corner && clearBox !== corner) {
+        const was = new Set(cornerFrames(before, sceneMs, corner, RENDER_LIMITS.fps, 'clear', a.spriteAspect, motion));
+        if (cornerFrames(q, sceneMs, corner, RENDER_LIMITS.fps, 'clear', a.spriteAspect, motion).some((frame) => !was.has(frame))) return false;
+      }
+      if (wobbles(q.camera.keys).length > wobbles(before.camera.keys).length) return false;
+      if (!keepActorsInFrame(before, a.spriteAspect).changed && keepActorsInFrame(q, a.spriteAspect).changed) return false;
+      const [k0, q0] = [before.camera.keys[0]!, q.camera.keys[0]!];
+      if (lastFraming && placeOfSet(before.set) === lastFraming.place && !lastFraming.short && plainChange(k0, lastFraming) && !plainChange(q0, lastFraming) && !sameFraming(q0, lastFraming)) return false;
+      return thoughtsKept(after) || !thoughtsKept(before);
+    };
+    // A shot pulled wide for a flight is not touched. After a straight cut within the place, opening on the last shot's
+    // framing is one of the ways tried.
+    const facing = a.captions && !wide[i] ? facesClear(paced, sceneMs, a.captions, { ...look, carry: lastFraming && !lastFraming.short && placeOfSet(paced.set) === lastFraming.place && x.transitionIn !== 'dip' ? lastFraming : null, ok: facesOk }) : null;
+    const facesKept = facing?.changed ? guarded(paced, 'keeping faces and hands above the captions', facing) : null;
     // A cut within one place joined (KI-760): when keeping everyone in frame or the corner clear eased the carried
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
     // one's opening framing. So is a cut whose plain change of framing was eased into a small one since (KI-800: a cut-in
     // brought most of the way back by keeping everyone in frame reads as a jump as much as one staged that way).
     // Its opening as carried on or cut in or out (KI-854: a cut made a plain change of size is not joined back).
     const opening = carried.params.camera.keys[0];
-    const opened = built.params.camera.keys[0];
     const small = (k: StageCameraKey | undefined) => !!k && !!lastFraming && (!!lastFraming.short || !plainChange(k, lastFraming));
-    const joining = a.places && lastStage && lastFraming && opening && placeOfSet(turned.set) === lastFraming.place && !cutIn && (small(opening) || small(opened)) ? joinCut(lastStage, { params: built.params, sceneMs }, { corner: clearBox, lastCorner: keptBoxes[lastStage.index] ?? null, band: a.captions ?? null, maxHold, motion, ...(a.spriteAspect ? { aspect: a.spriteAspect } : {}), ...(a.large ? { large: a.large.sprites } : {}) }) : null;
+    const joinOpts = (): JoinOpts => ({ corner: clearBox, lastCorner: keptBoxes[lastStage!.index] ?? null, band: a.captions ?? null, maxHold, motion, ...look });
+    // The shot finished from a camera (as paced, or as re-framed for the captions): its stillness measured and its cut
+    // joined, with what the choice between the two goes by. Joining writes nothing but what it returns, so both can be
+    // finished and only the chosen one's end of the last shot is kept.
+    const finished = (params: RenderStageParams, refaced: boolean) => {
+      const built = { ...moved, params, longestStillMs: post.changed || clearedHere || thoughtHere || params !== thought.params ? longestStillMs(params, x.endMs - x.startMs, motion) : moved.longestStillMs };
+      const opened = built.params.camera.keys[0];
+      const joinable = a.places && lastStage && lastFraming && opening && placeOfSet(turned.set) === lastFraming.place && !cutIn && (small(opening) || small(opened));
+      // A shot the pass re-framed is joined first so that no face or hands come back under the captions for a moment,
+      // then as any cut is.
+      const strict = joinable && refaced ? joinCut(lastStage!, { params: built.params, sceneMs }, { ...joinOpts(), holds: (side, before, after) => side !== 'b' || underMoments(after, sceneMs, a.captions!, a.spriteAspect) <= underMoments(before, sceneMs, a.captions!, a.spriteAspect) }) : null;
+      const joining = strict ?? (joinable ? joinCut(lastStage!, { params: built.params, sceneMs }, joinOpts()) : null);
+      const m = joining?.b ? { ...built, params: joining.b.params, longestStillMs: longestStillMs(joining.b.params, sceneMs, motion) } : built;
+      // Whether the cut into it is left a small jump: neither the same framing nor a plain change of it.
+      const end = joining?.a ? framingAfter(joining.a.params, lastStage!.sceneMs) : lastFraming;
+      const first = m.params.camera.keys[0];
+      const jump = !!(a.places && lastFraming && end && first && placeOfSet(turned.set) === lastFraming.place && !sameFraming(first, end) && (!!lastFraming.short || !plainChange(first, end)));
+      // The shot as it will be shown (after the join) and the last shot's end as the join leaves it, by the captions
+      // rule's own test.
+      const rank = a.captions ? peopleRank(m.params, sceneMs, a.captions, look) : ([0, 0, 0, 0] as [number, number, number, number]);
+      const lastUnder = a.captions && lastStage ? underMoments(joining?.a ? joining.a.params : lastStage.params, lastStage.sceneMs, a.captions, a.spriteAspect) : 0;
+      // A first move too fast for a camera that comes straight on from the framing cut from (no plain change of framing
+      // at the cut) is the whip a few frames after the cut (KI-825): one more fault of pace. After a plain change of
+      // framing the same move is the shot's own, so the two finishes can differ in this where their keys' pace is level:
+      // it is compared apart from the keys' pace, as the jump is.
+      const whip = !!(a.places && lastFraming && end && first && placeOfSet(turned.set) === lastFraming.place && (x.transitionIn ?? 'cut') === 'cut' && !plainChange(first, end) && !openingKeepsPace(m.params.camera.keys));
+      return { joining, m, jump, rank, lastUnder, wob: wobbles(m.params.camera.keys).length + (joining?.a ? wobbles(joining.a.params.camera.keys).length : 0), pace: paceFaults(m.params.camera.keys, true), whip };
+    };
+    const asPaced = finished(paced, false);
+    const withFaces = facesKept && facesKept.params === facing!.params ? finished(facesKept.params, true) : null;
+    // The re-framing is left out where it would leave the cut worse than the shot as it was does (a jump, a wobble, a
+    // move faster than a camera's pace)...
+    const cutWorse = !!withFaces && ((withFaces.jump && !asPaced.jump) || withFaces.wob > asPaced.wob || withFaces.pace > asPaced.pace || (withFaces.whip && !asPaced.whip));
+    // ...or where, once the cut is joined, the people are no better off under the captions than in the shot as it was
+    // (the join itself can clear them), or the last shot's end is worse off.
+    const noGain = !!withFaces && (!rankLess(withFaces.rank, asPaced.rank) || withFaces.lastUnder > asPaced.lastUnder);
+    const done = withFaces && !cutWorse && !noGain ? withFaces : asPaced;
+    if (withFaces && done === withFaces) f.notes.push(...facing!.notes);
+    if (facing && !facing.changed) f.notes.push(...facing.notes);
+    // The note names what the cut would have been left with: a jump, a wobble, a move off the camera's pace.
+    const worse = withFaces && cutWorse ? [...(withFaces.jump && !asPaced.jump ? ['a jump at the cut'] : []), ...(withFaces.wob > asPaced.wob ? ['a wobble of the camera'] : []), ...(withFaces.pace > asPaced.pace || (withFaces.whip && !asPaced.whip) ? ["a move off the camera's pace"] : [])] : [];
+    if (withFaces && done !== withFaces) f.notes.push(cutWorse ? `re-framing for the captions left out: it would have left ${worse.join(' and ')} that the shot as it was does not have (KI-739, KI-894)` : 're-framing for the captions left out: once the cut is joined the shot as it was is as clear of the captions (KI-739, KI-894)');
+    const { joining, m } = done;
     if (joining?.b) f.notes.push(joining.b.note);
     if (joining?.a) rejoined.set(lastStage!.index, joining.a);
-    const m = joining?.b ? { ...built, params: joining.b.params, longestStillMs: longestStillMs(joining.b.params, sceneMs, motion) } : built;
     stills.push({ id: x.id, longestStillMs: m.longestStillMs, ok: m.longestStillMs <= maxHold, fixed: m.fixed });
     const here = placeOfSet(m.params.set);
     if (a.places && here) standing = standingByPlaceAfter(standing, m.params, here);

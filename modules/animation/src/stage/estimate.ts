@@ -13,6 +13,7 @@ import { cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-polic
 import { kindDrawingsAtMost } from './kinds.ts';
 import { directReviewCalls } from './direct-review.ts';
 import { afterSetsHeard } from './state.ts';
+import { decideStoryKeys, ownCast } from './story-keys.ts';
 import type { CastNeed } from './types.ts';
 
 /**
@@ -84,6 +85,20 @@ export function sfxUpperUsd(inputs: Pick<RenderInputs, 'shots' | 'guide'>, voice
   const flair = flairOf(sfx);
   const seconds = minutes * (SFX_BEDS_PER_MINUTE * AMBIENCE_LOOP_SECONDS + sfx.spot.maxPerMinute * SPOT_SECONDS.long) + (flair && sfx.spot.maxPerMinute > 0 ? FLAIR_KINDS.length * SPOT_SECONDS[FLAIR_LENGTH.whoosh] : 0);
   return roundUsd(voice.soundEffectUsd(seconds) ?? 0);
+}
+
+/**
+ * KEYGUARD-1 (KI-895): the inputs as the story's render will see them, so the estimate counts what the render will draw.
+ * A story that keeps its own drawings sees only the rows under its tag: a new story's people, places and things count
+ * as new pictures, whatever the channel's library holds under their plain keys. Decided as the render decides it
+ * (decideStoryKeys) from what the inputs carry of the story; `kept`: the story's kept cast plan where the caller read
+ * it (null: none). Inputs that carry no story (a sample, a test's), a library already scoped, or `keyGuard` 'off': as
+ * they are.
+ */
+export function storyInputs<T extends Pick<RenderInputs, 'cast'> & { story?: RenderInputs['story'] }>(inputs: T, opts: { keyGuard?: 'on' | 'off'; kept?: { guard?: string | undefined } | null } = {}): T {
+  if (!inputs.story || opts.keyGuard === 'off' || inputs.cast.keys) return inputs;
+  const keys = decideStoryKeys({ projectId: inputs.story.projectId, sample: false, kept: opts.kept ?? null, records: inputs.story.records });
+  return { ...inputs, cast: ownCast(keys, inputs.cast) };
 }
 
 /** The library images a render is expected to need (deduplicated, missing from the library), under the guide's visual policy when given. */
@@ -189,7 +204,8 @@ export const SET_REFERENCES = 1;
  * re-staging, are priced at the batch price: they are sent as batches. With the director's review on (DIRECT-REVIEW,
  * SW-133) its reads and the most re-staging it may ask for are counted too, at the batch price where there is one.
  */
-export function estimateRender(inputs: Omit<RenderInputs, 'storyboard'>, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string; directReview?: boolean } = {}): RenderEstimate {
+export function estimateRender(given: Omit<RenderInputs, 'storyboard'>, providers: Pick<ProviderSet, 'ai' | 'image'> & Partial<Pick<ProviderSet, 'voice'>>, title: string, opts: { qaModel?: string; model?: string; directReview?: boolean; keyGuard?: 'on' | 'off'; kept?: { guard?: string | undefined } | null } = {}): RenderEstimate {
+  const inputs = storyInputs(given, opts);
   const staged = inputs.shots.filter(choreographed);
   const sound = sfxOf(inputs.guide.content.profile) !== null;
   const calls = callGroups(staged);

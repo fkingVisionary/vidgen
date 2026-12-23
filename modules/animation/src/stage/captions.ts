@@ -26,7 +26,8 @@ import type { SetSurfaces } from './surfaces.ts';
  *   phone pushed across a desk), or drops in from above the picture onto it, is moved with its whole path along that
  *   line; one thrown from a hand or coming in at a side keeps its path (the throw and the way in are the story's). A
  *   person is never moved here (where they stand is the
- *   staging's, and keeps its spot in the place): a face or hands under the band is reported.
+ *   staging's, and keeps its spot in the place): a face or hands under the band is reported, and the camera is
+ *   re-framed for them once it is final for the shot (captions-camera.ts, KI-894); a person is still never moved.
  * - What is left is the staging rule 'captions': the shot is re-staged once with the reason, and what still breaks it
  *   after that is in the render's checks.
  * - Before all that, the choreographer is told where the captions are (captionsRule): in render 4 the people stood at
@@ -89,7 +90,7 @@ const inter = (a: Box, b: Box): Box => ({ x0: Math.max(a.x0, b.x0), x1: Math.min
 const meets = (a: Box, b: Box) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 
 /** A box of the set as the camera shows it (the view centre 0.5 + x, 0.5 + y comes to the frame's centre, zoom about it). */
-const onScreen = (b: Box, cam: CameraPose): Box => ({
+export const onScreen = (b: Box, cam: CameraPose): Box => ({
   x0: 0.5 + cam.zoom * (b.x0 - 0.5 - cam.x),
   x1: 0.5 + cam.zoom * (b.x1 - 0.5 - cam.x),
   y0: 0.5 + cam.zoom * (b.y0 - 0.5 - cam.y),
@@ -97,10 +98,10 @@ const onScreen = (b: Box, cam: CameraPose): Box => ({
 });
 
 /** The share of a box that is inside the frame. */
-const frameShare = (b: Box): number => (area(b) > 0 ? area(inter(b, FRAME)) / area(b) : 0);
+export const frameShare = (b: Box): number => (area(b) > 0 ? area(inter(b, FRAME)) / area(b) : 0);
 
 /** The share of a box's part inside the frame that lies in the band (0 when none of it is in the frame). */
-const bandShare = (b: Box, band: Box): number => {
+export const bandShare = (b: Box, band: Box): number => {
   const c = inter(b, FRAME);
   const a = area(c);
   return a > 0 ? area(inter(c, band)) / a : 0;

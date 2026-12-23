@@ -248,6 +248,13 @@ export const EnvSchema = z
      * finished render. Once a render has kept the story's cast, the kept cast is taken and this is not read.
      */
     ANIMATION_KEEP_CAST_FROM: opt(z.string().trim().uuid().optional()),
+    /**
+     * Each story keeps its own drawings (KEYGUARD-1, KI-895). On (the default: nothing has to be set), a new story files
+     * every drawing under a key that ends in its own tag, and never uses or repaints a drawing of another story; a story
+     * made before the tags keeps its plain keys. Only `off` turns it off: a drawing in the channel's library is then
+     * found by its key alone, as before.
+     */
+    ANIMATION_KEY_GUARD: opt(z.string().trim().toLowerCase().pipe(z.enum(['on', 'off'])).default('on')),
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
     /**

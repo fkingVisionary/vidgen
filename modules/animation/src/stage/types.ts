@@ -64,11 +64,26 @@ export interface SubjectInput {
   spec: ContinuitySpec;
 }
 
+/**
+ * Whose keys a story's are (KEYGUARD-1, KI-895: story-keys.ts). `tag`: 's' and six hex of the story's id. `guarded`: the
+ * story files every drawing under a key that ends in its tag and sees only such rows; false: a story made before the
+ * tags, whose keys stay plain (rows that carry a tag are other stories' and are left alone).
+ */
+export interface StoryKeys {
+  tag: string;
+  guarded: boolean;
+}
+
 /** The channel's cast library as the choreographer is told it (and as code checks references against). */
 export interface CastIndex {
   characters: { key: string; name: string; description: string; basis: CastBasis; nameLabel: boolean; poses: string[] }[];
   props: { key: string; name: string; description: string }[];
   sets: { key: string; name: string; description: string }[];
+  /**
+   * Set where the index is one story's (KI-895): only that story's rows are in it, and everything that makes or looks
+   * up a key by this index makes it the story's own. Absent: the whole library, keys as they are.
+   */
+  keys?: StoryKeys;
 }
 
 /**
