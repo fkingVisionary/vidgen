@@ -72,6 +72,12 @@ export class JudgeUnavailableError extends Error {
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
 /**
+ * What the bound left out of the digest the Judge's model reads (KI-899), as its judgement's records keep it: `digest`
+ * in the ledger row's request and in the JUDGEMENT_RECORDED event's data. Nothing when the digest is whole.
+ */
+const digestFact = (artifact: GateArtifact) => (artifact.digestCut ? { digest: artifact.digestCut } : {});
+
+/**
  * The rubric options of a project's gate: its kind, at COMMISSION the commissioning its artifact is decided on, at
  * ANIMATION whether the render carries the narrator on screen (withNarrator), and at an episode frame's SCRIPT whether
  * it was written with the episode's one ask to subscribe.
@@ -253,7 +259,7 @@ export class Judge {
             effort: 'medium',
             ...(this.deps.model ? { model: this.deps.model } : {}),
           }),
-        { request: { task, promptVersion: JUDGE_PROMPT_VERSION, rubric: rubric.version, artifact: { kind: artifact.kind, id: artifact.id, version: artifact.version } }, summarize: (r) => ({ verdict: r.object.verdict, fixes: r.object.fixes.length }), onRecorded: (id) => (callId = id) },
+        { request: { task, promptVersion: JUDGE_PROMPT_VERSION, rubric: rubric.version, artifact: { kind: artifact.kind, id: artifact.id, version: artifact.version }, ...digestFact(artifact) }, summarize: (r) => ({ verdict: r.object.verdict, fixes: r.object.fixes.length }), onRecorded: (id) => (callId = id) },
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -297,7 +303,7 @@ export class Judge {
             ...(this.deps.model ? { model: this.deps.model } : {}),
           }),
         {
-          request: { task, promptVersion: commissionPromptVersion(facts?.profile?.era), rubric: rubric.version, artifact: { kind: artifact.kind, id: artifact.id, version: artifact.version } },
+          request: { task, promptVersion: commissionPromptVersion(facts?.profile?.era), rubric: rubric.version, artifact: { kind: artifact.kind, id: artifact.id, version: artifact.version }, ...digestFact(artifact) },
           summarize: (r) => ({ scores: r.object.scores.length, hardFailures: r.object.hardFailures.map((h) => h.index), resolvable: r.object.resolvable, needsCounsel: r.object.rights.needsCounsel }),
           onRecorded: (id) => (callId = id),
         },
@@ -335,6 +341,9 @@ export class Judge {
     shownScore?: string,
   ): Promise<Judgement> {
     const { db } = this.deps;
+    // KI-899: a digest the Judge's model read in part is never judged silently: what was left out is kept with the
+    // judgement and said on its line. A pre-check answers from the facts, which are whole, and records none.
+    const cut = row.precheck ? {} : digestFact(artifact);
     return db.$transaction(async (tx) => {
       const j = await tx.judgement.create({ data: { ...row, scores: json(row.scores), fixes: json(row.fixes), risks: json(row.risks), costUsd: row.costUsd } });
       const how = j.precheck ? ' (pre-checks, no model call)' : shownScore !== undefined ? ` (score ${shownScore}/10)` : j.score !== null ? ` (score ${j.score.toFixed(1)}/10)` : '';
@@ -342,11 +351,11 @@ export class Judge {
         data: {
           projectId: j.projectId,
           type: EVENT.JUDGEMENT_RECORDED,
-          message: `Judge on ${artifact.label}: ${j.verdict}${how}${j.advisory ? ' — advice only' : ''}: ${j.summary}`.slice(0, 2000),
-          data: json({ judgementId: j.id, gate: j.gate, artifactId: j.artifactId, version: j.artifactVersion, verdict: j.verdict, score: j.score, advisory: j.advisory, costUsd: row.costUsd, ...extra }),
+          message: `Judge on ${artifact.label}: ${j.verdict}${how}${'digest' in cut ? ' — read in part' : ''}${j.advisory ? ' — advice only' : ''}: ${j.summary}`.slice(0, 2000),
+          data: json({ judgementId: j.id, gate: j.gate, artifactId: j.artifactId, version: j.artifactVersion, verdict: j.verdict, score: j.score, advisory: j.advisory, costUsd: row.costUsd, ...cut, ...extra }),
         },
       });
-      this.logger.info({ projectId: j.projectId, gate: j.gate, artifact: artifact.label, verdict: j.verdict, score: j.score, precheck: j.precheck, advisory: j.advisory, costUsd: row.costUsd, fixes: row.fixes.length, risks: row.risks.length }, 'judgement recorded');
+      this.logger.info({ projectId: j.projectId, gate: j.gate, artifact: artifact.label, verdict: j.verdict, score: j.score, precheck: j.precheck, advisory: j.advisory, costUsd: row.costUsd, fixes: row.fixes.length, risks: row.risks.length, ...cut }, 'judgement recorded');
       return j;
     });
   }

@@ -7,6 +7,7 @@ import { factIssueFindings, factIssuesOf, framePrechecks, loadFrameById, renderF
 import { approvedScript } from '@docengine/voice';
 import { z } from 'zod';
 import { commissionRuntime, type CommissionFacts } from './commissioning.ts';
+import { countOf, type DigestCut } from './digest-cut.ts';
 import type { CommissioningSource } from './rubrics.ts';
 import type { FrameFinding, GateFacts, RenderFacts, StagingFact } from './verdict.ts';
 
@@ -27,6 +28,8 @@ export interface GateArtifact {
   label: string;
   /** What the Judge is shown (bounded). */
   digest: string;
+  /** What the bound left out of the digest (KI-899: never cut silently); absent: the Judge is shown all of it. */
+  digestCut?: DigestCut;
   facts: GateFacts;
   /** VOICE: the run (its chunks are regenerated on a send-back). */
   runId?: string;
@@ -92,9 +95,81 @@ function section(title: string, body: string): string {
   return `## ${title}\n${body.trim()}\n`;
 }
 
-function bounded(parts: string[]): string {
-  const out = parts.join('\n');
-  return out.length <= DIGEST_MAX_CHARS ? out : `${out.slice(0, DIGEST_MAX_CHARS)}\n… [digest cut]`;
+/**
+ * A digest section of one line per shot, scene or beat (KI-899). `rank` says what a line carries: 0 nothing (it
+ * passed), 1 a flag (a warning, a note), 2 a fault (a failed check, a rejection).
+ */
+interface Listing {
+  title: string;
+  /** What a line is, as the section's left-out line names it ("shot"). */
+  unit: string;
+  /** What a fault or a flag is here, completing "with …": every reason a line is ranked for ("a QA finding, …"). */
+  fault: string;
+  /** The lines in the artifact's own order. */
+  lines: { text: string; rank: number }[];
+  /** The body when there are no lines. */
+  none?: string;
+}
+
+/** A digest and, when its bound left something out, what (spread into the gate's artifact). */
+type Bounded = Pick<GateArtifact, 'digest' | 'digestCut'>;
+
+/** The one line a listing that lost lines opens with: how it is ordered, and how many lines were left out. */
+const leftOutLine = (l: Listing, c: { faults: number; faultsLeftOut: number; clean: number; cleanLeftOut: number }) =>
+  `(Listed in part, to fit the ${DIGEST_MAX_CHARS} characters the Judge reads. With ${l.fault}: ${countOf(c.faults - c.faultsLeftOut, l.unit)}, listed first${c.faultsLeftOut ? ` (${c.faultsLeftOut} more left out)` : ''}. With none: ${c.clean - c.cleanLeftOut}, in order; ${c.cleanLeftOut} left out.)`;
+
+/**
+ * A digest within DIGEST_MAX_CHARS, and what the bound left out of it (KI-899: a digest is never cut silently, and the
+ * last shots of a long story are no longer the first thing lost). One that fits is written whole, every listing in the
+ * artifact's own order, as it always was. One that does not fit leaves out whole lines of its listings instead of its
+ * end: the lines that carry a fault or a flag are kept first (faults before flags), then the clean ones in order, line
+ * by line across the listings (two lists of the same scenes stop at the same scene). A listing that lost lines is
+ * written with its faults first and opens with one line saying how many lines were left out; one that lost none keeps
+ * its order. Only when the rest of the digest is over the bound by itself is its end cut, with a marker that counts it;
+ * the marker is inside the bound too, so no digest is ever longer than DIGEST_MAX_CHARS.
+ */
+function bounded(parts: (string | Listing)[]): Bounded {
+  const whole = (p: string | Listing) => (typeof p === 'string' ? p : section(p.title, p.lines.map((x) => x.text).join('\n') || (p.none ?? '')));
+  const full = parts.map(whole).join('\n');
+  if (full.length <= DIGEST_MAX_CHARS) return { digest: full };
+  const listings = parts.filter((p): p is Listing => typeof p !== 'string' && p.lines.length > 0);
+  // The room for lines is the bound less everything else, each listing counted with its left-out line at its longest
+  // (every number as long as the listing's line count, the plural, and faults left out too).
+  const longest = (l: Listing) => {
+    const n = Math.max(2, l.lines.length);
+    return leftOutLine(l, { faults: 2 * n, faultsLeftOut: n, clean: 2 * n, cleanLeftOut: n });
+  };
+  let room = DIGEST_MAX_CHARS - parts.map((p) => (typeof p !== 'string' && p.lines.length ? section(p.title, longest(p)) : whole(p))).join('\n').length;
+  const kept = new Map(listings.map((l) => [l, new Set<number>()]));
+  const byNeed = listings.flatMap((l, at) => l.lines.map((x, i) => ({ l, at, i, rank: x.rank, chars: x.text.length + 1 }))).sort((a, b) => b.rank - a.rank || a.i - b.i || a.at - b.at);
+  for (const x of byNeed) {
+    if (x.chars > room) continue;
+    kept.get(x.l)!.add(x.i);
+    room -= x.chars;
+  }
+  const cuts: DigestCut['listings'] = [];
+  let lineChars = 0;
+  const out = parts
+    .map((p) => {
+      const keep = typeof p === 'string' ? undefined : kept.get(p);
+      if (typeof p === 'string' || !keep || keep.size === p.lines.length) return whole(p);
+      const lines = p.lines.map((x, i) => ({ ...x, i }));
+      const left = lines.filter((x) => !keep.has(x.i));
+      const faults = lines.filter((x) => x.rank > 0).length;
+      const c = { faults, faultsLeftOut: left.filter((x) => x.rank > 0).length, clean: lines.length - faults, cleanLeftOut: left.filter((x) => x.rank <= 0).length };
+      cuts.push({ section: p.title, unit: p.unit, lines: lines.length, faults, faultsLeftOut: c.faultsLeftOut, cleanLeftOut: c.cleanLeftOut });
+      lineChars += left.reduce((n, x) => n + x.text.length + 1, 0);
+      const shown = lines.filter((x) => keep.has(x.i)).sort((a, b) => b.rank - a.rank || a.i - b.i);
+      return section(p.title, [leftOutLine(p, c), ...shown.map((x) => x.text)].join('\n'));
+    })
+    .join('\n');
+  // KI-899: the marker that counts a cut end is written inside the bound (room is kept for its count at its longest).
+  // Written after it, the counted marker made a cut digest longer than the bound and the short marker it had before,
+  // which the gates' callers and tests hold a digest to.
+  const cutMark = (chars: number) => `\n… [digest cut: ${chars} more characters]`;
+  const tailChars = out.length > DIGEST_MAX_CHARS ? out.length - (DIGEST_MAX_CHARS - cutMark(out.length).length) : 0;
+  const digest = tailChars ? `${out.slice(0, out.length - tailChars)}${cutMark(tailChars)}` : out;
+  return { digest, digestCut: { fullChars: full.length, maxChars: DIGEST_MAX_CHARS, cutChars: lineChars + tailChars, tailChars, listings: cuts } };
 }
 
 async function research(db: Database, projectId: string): Promise<GateArtifact | null> {
@@ -107,7 +182,7 @@ async function research(db: Database, projectId: string): Promise<GateArtifact |
     id: d.id,
     version: d.version,
     label: `research dossier v${d.version}`,
-    digest: bounded([
+    ...bounded([
       section('Summary', d.summary ?? '(none)'),
       section('Claims by verdict', verdicts.map((v) => `- ${v.verdict}: ${v._count._all}`).join('\n') || '- none'),
       section(`Quality report (${d.qualityPassed ? 'passed' : 'not passed'})`, reportLines(d.qualityReport)),
@@ -130,7 +205,7 @@ async function selection(db: Database, projectId: string): Promise<GateArtifact 
     id: pack.id,
     version: pack.version,
     label: `the story selection (pack v${pack.version}, ${units.length} units)`,
-    digest: bounded([
+    ...bounded([
       section('Proposed documentary', `Premise: ${content?.selection?.workingPremise ?? '(none)'}\nCentral question: ${content?.selection?.centralQuestion ?? '(none)'}\nRationale: ${content?.selection?.rationale ?? '(none)'}`),
       section(
         `Selected units (${units.length})`,
@@ -154,7 +229,7 @@ async function architecture(db: Database, projectId: string): Promise<GateArtifa
     id: a.id,
     version: a.version,
     label: `the story architecture v${a.version}`,
-    digest: bounded([
+    ...bounded([
       section('Runtime', `planned ${a.estimatedDurationSec ?? '?'} s for a target of ${a.targetDurationSec ?? '?'} s`),
       section(`Quality report (${a.qualityPassed ? 'passed' : 'not passed'})`, reportLines(a.qualityReport)),
       section('Architecture', excerpt(a.content, 16_000)),
@@ -197,7 +272,7 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
     id: s.id,
     version: s.version,
     label: `the ${isFrame ? 'frame script' : 'script'} v${s.version}`,
-    digest: frame
+    ...(frame
       ? await frameDigest(db, s, frame, stored)
       : bounded([
           section('Facts', `${s.wordCount ?? '?'} words, about ${s.estimatedDurationSec ?? '?'} s for a target of ${s.targetDurationSec ?? '?'} s; editor's scores: ${excerpt(s.scores, 600)}`),
@@ -206,7 +281,7 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
           section('Fact check', excerpt(factCheckRead(content?.factCheck, stored), 3000)),
           section('Writing diagnostics', excerpt(content?.narration?.diagnostics ?? null, 2000)),
           section('Narration', excerpt(text, 14_000)),
-        ]),
+        ])),
     facts: {
       gate: 'SCRIPT',
       qualityPassed: s.qualityPassed,
@@ -232,7 +307,7 @@ async function frameDigest(
   s: { wordCount: number | null; estimatedDurationSec: number | null; qualityPassed: boolean | null; qualityReport: unknown; content: unknown },
   frame: LoadedFrame,
   stored: StoredFactCheck | null,
-): Promise<string> {
+): Promise<Bounded> {
   const storyOf = new Map(frame.meta.stories.map((x) => [x.projectId, x.key] as const));
   const cited = new Map<string, string>();
   for (const scene of frame.row.scenes) for (const n of scene.narrations) for (const b of n.blocks) for (const c of b.claims) cited.set(c.claim.id, `${storyOf.get(c.claim.dossier.projectId) ?? '?'}:${c.claim.claimKey}`);
@@ -282,7 +357,7 @@ async function narration(d: ArtifactDeps, projectId: string): Promise<GateArtifa
     id: assembly.id,
     version: assembly.version,
     label: `the narration (voice run ${run.number}, assembly v${assembly.version})`,
-    digest: bounded([
+    ...bounded([
       section('Facts', `Whole script v${approved.version}: ${run.chunks.length} chunks, ${Math.round(assembly.totalDurationMs / 1000)} s assembled, ${assembly.complete ? 'complete' : 'INCOMPLETE'}; current takes ${tally}`),
       section('Voice QA (live)', findings.map((f) => `- [${f.severity}] ${f.kind}${f.ref ? ` ${f.ref}` : ''}: ${f.detail}`).join('\n') || '- no findings'),
       section('Pronunciations', pronunciations.map((p) => `- ${p.term}: ${p.status} (${p.method})`).join('\n') || '- none'),
@@ -302,19 +377,36 @@ async function storyboard(d: ArtifactDeps, projectId: string): Promise<GateArtif
   const latest = new Map<string, string>();
   for (const dec of [...v.decisions].reverse()) if (dec.shotKey) latest.set(dec.shotKey, dec.decision);
   const rejectedShots = [...latest.entries()].filter(([, x]) => x === 'REJECTED').map(([k]) => k);
+  // KI-899: what each shot and beat carries, so a digest over its bound leaves out lines that passed and never these.
+  // A fault: a blocking finding, a person's rejection, a shot with no plan. A flag: a warning, no traced evidence.
+  const found = new Map<string, number>();
+  for (const f of v.qa.live) if (f.ref) found.set(f.ref, Math.max(found.get(f.ref) ?? 0, f.severity === 'BLOCKING' ? 2 : 1));
+  const untraced = new Set(v.evidenceCoverage.untraced);
+  const shotRank = new Map(v.shots.map((s) => [s.key, Math.max(found.get(s.key) ?? 0, s.unplanned || rejectedShots.includes(s.key) ? 2 : 0, untraced.has(s.key) ? 1 : 0)]));
+  const beatRank = (key: string) => Math.max(found.get(key) ?? 0, ...v.shots.filter((s) => s.beatKey === key).map((s) => shotRank.get(s.key) ?? 0));
   return {
     gate: 'STORYBOARD',
     kind: 'storyboard',
     id: v.id,
     version: v.version,
     label: `the storyboard v${v.version}`,
-    digest: bounded([
+    ...bounded([
       section('Facts', `${v.beatCount} beats, ${v.shotCount} shots over ${Math.round((v.runtimeMs ?? 0) / 1000)} s; approach ${v.approach}; forecast ${v.estimatedCostUsd === null ? 'unpriced' : `$${v.estimatedCostUsd.toFixed(2)}`} (${v.unpricedShotCount} unpriced shots); narration ${v.inputs.narration.approval}`),
       section('Live QA', v.qa.live.map((f) => `- [${f.severity}] ${f.kind}${f.ref ? ` ${f.ref}` : ''}: ${f.detail}`).join('\n') || '- no findings'),
       section('Rhythm', excerpt(v.rhythm, 1500)),
       section('Evidence coverage', `${v.evidenceCoverage.traced}/${v.evidenceCoverage.factualShots} factual shots traced${v.evidenceCoverage.untraced.length ? `; untraced: ${v.evidenceCoverage.untraced.join(', ')}` : ''}`),
-      section('Beats', v.beats.map((b) => `- ${b.key} ${b.treatment} ${b.infoClass} ${Math.round(b.durationMs / 100) / 10} s: ${excerpt((b.content as { title?: string; concept?: string }).title ?? '', 120)}`).join('\n')),
-      section('Shots', v.shots.map((s) => `- ${s.key} (${s.beatKey}) ${Math.round(s.durationMs / 100) / 10} s: ${excerpt(s.spec.description, 240)}`).join('\n')),
+      {
+        title: 'Beats',
+        unit: 'beat',
+        fault: 'a QA finding of its own or a shot that has one, is rejected, has no plan or is untraced',
+        lines: v.beats.map((b) => ({ text: `- ${b.key} ${b.treatment} ${b.infoClass} ${Math.round(b.durationMs / 100) / 10} s: ${excerpt((b.content as { title?: string; concept?: string }).title ?? '', 120)}`, rank: beatRank(b.key) })),
+      },
+      {
+        title: 'Shots',
+        unit: 'shot',
+        fault: 'a QA finding, a rejection, no plan or no traced evidence',
+        lines: v.shots.map((s) => ({ text: `- ${s.key} (${s.beatKey}) ${Math.round(s.durationMs / 100) / 10} s: ${excerpt(s.spec.description, 240)}`, rank: shotRank.get(s.key) ?? 0 })),
+      },
     ]),
     facts: { gate: 'STORYBOARD', storyboardFindings: v.qa.live, narrationApproval: v.inputs.narration.approval, beatOfShot: Object.fromEntries(v.shots.map((s) => [s.key, s.beatKey])), rejectedShots },
     beatKeys: v.beats.map((b) => b.key),
@@ -371,19 +463,36 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
   const report = (row.report ?? {}) as ReportShape;
   const facts = renderFactsOf(row.report, row.spec);
   const look = report.look?.scenes ?? [];
+  // KI-899: what each scene's line carries, so a digest over its bound leaves out scenes that passed and never these.
+  // A fault: nobody on stage, under the look bar, a staging rule still broken. A flag: an issue the look judge noted,
+  // a change by code, the simple staging standing in.
+  const faulty = new Set([...facts.emptyScenes, ...facts.lookFailing].map((x) => x.id));
+  const broken = new Set((facts.staging ?? []).map((p) => p.shotKey));
+  const sceneRank = (x: { id: string; shotKey: string | null; source: string; notes: string[] }) => (faulty.has(x.id) || (x.shotKey !== null && broken.has(x.shotKey)) ? 2 : x.source === 'fallback' || x.notes.length ? 1 : 0);
   return {
     gate: 'ANIMATION',
     kind: 'animation_render',
     id: row.id,
     version: n,
     label: `the animated render of storyboard v${board.version} (render ${n})`,
-    digest: bounded([
+    ...bounded([
       section('Facts', `${Math.round((report.durationMs ?? 0) / 1000)} s; spent $${(report.costs?.spentUsd ?? 0).toFixed(2)} of $${report.costs?.ceilingUsd ?? '?'}; ${facts.emptyScenes.length} empty scene(s); ${facts.missingCast.length} missing cast item(s)`),
       section('Automatic checks', (report.checks ?? []).map((c) => `- [${checkLabel(c)}] ${c.name}: ${c.detail}`).join('\n') || '- none recorded'),
-      section(`Look judge (bar ${facts.lookThreshold}/10)`, look.map((x) => `- ${x.id} ${x.score}/10${x.ok ? '' : ' UNDER THE BAR'}: ${excerpt(x.issues.join('; '), 300)}`).join('\n') || '- not run'),
+      {
+        title: `Look judge (bar ${facts.lookThreshold}/10)`,
+        unit: 'scene',
+        fault: 'a score under the bar or an issue noted',
+        lines: look.map((x) => ({ text: `- ${x.id} ${x.score}/10${x.ok ? '' : ' UNDER THE BAR'}: ${excerpt(x.issues.join('; '), 300)}`, rank: !x.ok ? 2 : x.issues.length ? 1 : 0 })),
+        none: '- not run',
+      },
       section('Cast', (report.castPlan?.characters ?? []).map((c) => `- ${c.key} ${c.name} [${c.basis}]`).join('\n') || '- none'),
       section('Missing cast', (report.missingCast ?? []).map((m) => `- ${m.kind} ${m.key}: ${m.reason}`).join('\n') || '- none'),
-      section('Scenes (what code changed)', (report.scenes?.list ?? []).map((x) => `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`).join('\n')),
+      {
+        title: 'Scenes (what code changed)',
+        unit: 'scene',
+        fault: 'a measured fault, a change by code or the simple staging standing in',
+        lines: (report.scenes?.list ?? []).map((x) => ({ text: `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`, rank: sceneRank(x) })),
+      },
     ]),
     facts: { gate: 'ANIMATION', render: facts },
   };
@@ -579,7 +688,7 @@ export async function loadCommission(db: Database, projectId: string, load: Comm
     version: d.version,
     label: `the commission of "${excerpt(title, 120)}" (research dossier v${d.version}${load.rerun ? ', a re-run' : ''})`,
     // In order of what must survive the cut (bounded): the candidate and the briefs its research was given first.
-    digest: bounded([
+    ...bounded([
       section(
         'The candidate as pitched',
         c

@@ -651,6 +651,7 @@ describe('the quality report', () => {
       'episode.wording': 'PASS',
       'episode.quotes': 'PASS',
       'episode.interiority': 'PASS',
+      'episode.house-voice': 'PASS',
       'episode.fact-check': 'PASS',
       'episode.fact-checked': 'PASS',
       'episode.narration': 'WARN',

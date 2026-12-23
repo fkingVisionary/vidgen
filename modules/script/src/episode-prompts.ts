@@ -8,10 +8,18 @@ import { PRESENTER_EXPRESSIONS, PRESENTER_POSES, type OpeningStyle } from '@doce
 
 export const EPISODE_PROMPT_VERSION = 'episode-script-1.2-2026-12-10';
 
+/**
+ * The bridges a transition never says (KI-898): one list for THE PARTS below, which tells the writer, and for the
+ * coded house-voice check of the written parts (episode.ts checkHouseVoice), which warns when one is said anyway.
+ * Lower case; the check matches them in any case, on the presenter's own words. Adding or dropping a phrase changes
+ * the writer's prompt too: its tests hold the prompt's bytes.
+ */
+export const BANNED_BRIDGES = ['next up', 'our next story', 'moving on', 'but first', 'stay tuned', 'coming up', 'without further ado', 'speaking of'] as const;
+
 const PARTS = `THE PARTS (one each, in the running order's order; a transition between every two stories)
 - COLD_OPEN: the episode's opening lines, before any greeting. Tease the episode's most arresting verified moments, a few stories at most, so the viewer must stay to find out how they come out. Tease with the stories' tease-able claims; never give away a payoff: raise the question, keep the answer.
 - INTRO: short. The presenter says hello in the first person, says the channel's tagline, and promises what is coming (the theme, how many stories, why they belong together). Nothing else.
-- Each transition (T1 bridges S1 → S2, T2 bridges S2 → S3, …): the story that just ended has landed its payoff; carry that payoff, its last thought or its feeling, into the next story's hook in a sentence or two. A transition is a bridge, not a summary and not a trailer. Never "next up", "our next story", "moving on", "but first", "stay tuned", "coming up", "without further ado", "speaking of".
+- Each transition (T1 bridges S1 → S2, T2 bridges S2 → S3, …): the story that just ended has landed its payoff; carry that payoff, its last thought or its feeling, into the next story's hook in a sentence or two. A transition is a bridge, not a summary and not a trailer. Never ${BANNED_BRIDGES.map((p) => `"${p}"`).join(', ')}.
 - CONCLUSION: tie the episode's theme together across the stories (what they show side by side that none shows alone), add one last surprise — a verified claim the episode has not used, or a connection between two stories the viewer did not see coming — and sign off as the presenter, with the tagline.
 - NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played — not in the cold open, not in the introduction, not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff.`;
 

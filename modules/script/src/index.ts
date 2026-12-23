@@ -16,6 +16,7 @@ export {
   checkCitations,
   checkClaimKeys,
   checkFramingFigures,
+  checkHouseVoice,
   checkParts,
   checkSourcing,
   checkIntroSpoilers,

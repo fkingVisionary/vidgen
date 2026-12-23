@@ -30,6 +30,7 @@ import {
   type ProjectStatus,
 } from '@docengine/core';
 import { Prisma } from '@docengine/database';
+import { digestCutOf, digestCutWords } from './digest-cut.ts';
 import type { ProgressDb } from './progress/loader.ts';
 
 /**
@@ -200,13 +201,19 @@ export function activityWhat(row: Pick<ActivityRow, 'source' | 'message' | 'data
 }
 
 /**
- * A failure's reason, under its line in one plain sentence (plainError: the provider's raw body left out); null for
- * every other line, whose sentence says it all.
+ * A failure's reason, under its line in one plain sentence (plainError: the provider's raw body left out), and what a
+ * judgement's Judge was not shown of the work when its digest was over the bound (KI-899); null for every other line,
+ * whose sentence says it all.
  */
 export function activityDetail(row: Pick<ActivityRow, 'source' | 'message' | 'data'>): string | null {
   const d = record(row.data);
   if (row.source === 'JOB_FAILED') return plainError(text(d.error) ?? row.message?.replace(/^.*?failed after \d+ attempt\(s\):\s*/, '') ?? null);
   if (row.source === 'PUBLICATION_FAILED' || (row.source === 'IDEA_BATCH' && d.status === 'FAILED')) return plainError(text(d.error));
+  // KI-899: a judgement whose Judge was not shown the whole work says so under its line, with what was left out.
+  if (row.source === 'JUDGEMENT_RECORDED') {
+    const cut = digestCutOf(d);
+    return cut ? digestCutWords(cut) : null;
+  }
   return null;
 }
 

@@ -1,4 +1,5 @@
 import {
+  AI_PATTERN_LABELS,
   DEFAULT_DELIVERY,
   EpisodeScriptMeta,
   EpisodeSettings,
@@ -36,11 +37,12 @@ import type { Database, Prisma, Tx } from '@docengine/database';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { ProviderError, type ReasoningEffort } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, quoteFoundIn, quotedPassages, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
+import { actionable, aiSignals, maskQuotes, summarise, type NarrationBlock } from '@docengine/writing';
 import { z } from 'zod';
 import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
 import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
 import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
-import { EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt, frameStyleOverride } from './episode-prompts.ts';
+import { BANNED_BRIDGES, EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt, frameStyleOverride } from './episode-prompts.ts';
 import { withFictionPolicy, withHonestyLabels } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
 import { WORDING, inventedInteriorities } from './rules.ts';
@@ -138,7 +140,7 @@ export interface FrameCheckSection {
   blocks: readonly FrameCheckBlock[];
 }
 
-export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED', 'TITLE', 'INTRO_SPOILER', 'SUBSCRIBE'] as const;
+export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED', 'TITLE', 'INTRO_SPOILER', 'SUBSCRIBE', 'HOUSE_VOICE'] as const;
 export type FrameCheckKind = (typeof FRAME_CHECK_KINDS)[number];
 
 /** What a check found: a PROBLEM blocks approval (the writer gets one repair); a WARNING is reported. */
@@ -792,6 +794,109 @@ export function checkSubscribeAsk(sections: readonly FrameCheckSection[], key: s
   return out;
 }
 
+// ── The house voice of the presenter's parts (KI-898) ────────────────────────
+// A story's narration is read by coded checks for stock phrases and machine-writing habits (rules.ts AI_PHRASES,
+// editorial.ts AI_PATTERN). The presenter's parts, which hold the upload's first seconds and every bridge, were held
+// to the same voice by the writer's prompt and the Judge alone. The same functions of the writing engine read them
+// here. What they find is a WARNING, never a PROBLEM: it is reported, it rides along with a repair that already runs
+// for a problem, and it never starts a repair or stops approval by itself.
+
+/** A quotation in a text, as the writing engine masks one. */
+const QUOTATION = /["“][^"”]*["”]/gu;
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A phrase as a pattern on spoken text: typographic apostrophes and any white space between its words. */
+const phrasePattern = (phrase: string) => escapeRe(phrase).replace(/'/g, "['‘’]").replace(/\s+/g, '\\s+');
+/** Each banned bridge (the writer's prompt and this check share the list) as a pattern: whole words, any case. */
+const BRIDGES = BANNED_BRIDGES.map((phrase) => ({ phrase, re: new RegExp(`(?<![\\p{L}\\p{N}])${phrasePattern(phrase)}(?![\\p{L}\\p{N}])`, 'iu') }));
+
+/**
+ * The presenter's own words as one pattern, longest first, each with the closing punctuation it is written with where
+ * the text has it too ("Say What?" is a name, not a question). Null: there are none.
+ */
+function ownWordsPattern(ownWords: readonly string[]): RegExp | null {
+  const alternatives = unique(ownWords.map((w) => clean(w)))
+    .filter((w) => !/["“”]/u.test(w))
+    .sort((a, b) => b.length - a.length)
+    .flatMap((w) => {
+      const core = w.replace(/[\s.!?…,;:]+$/u, '');
+      const closing = w.slice(core.length).trim();
+      return /[\p{L}\p{N}]/u.test(core) ? [`${phrasePattern(core)}(?![\\p{L}\\p{N}])${closing ? `(?:${escapeRe(closing)})?` : ''}`] : [];
+    });
+  return alternatives.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternatives.join('|')})`, 'giu') : null;
+}
+
+/**
+ * A text with the presenter's own words put in quotation marks (outside the quotations it already has), so the
+ * writing engine reads them as it reads a quotation: words the writer did not choose and no rewrite may change. A
+ * tagline or a title that happens to hold a stock phrase is then no finding, on any channel (KI-898).
+ */
+function ownWordsQuoted(text: string, own: RegExp | null): string {
+  if (!own) return text;
+  const quote = (s: string) => s.replace(own, (m) => `"${m}"`);
+  let out = '';
+  let at = 0;
+  for (const q of text.matchAll(QUOTATION)) {
+    out += quote(text.slice(at, q.index)) + q[0];
+    at = q.index + q[0].length;
+  }
+  return out + quote(text.slice(at));
+}
+
+/** The parts that bridge two stories (the transitions): a story has played before them and one plays after. */
+function bridgeParts(rules: Pick<FrameRules, 'parts' | 'storyCount'>): Set<string> {
+  const stories = rules.storyCount ?? Math.max(0, ...rules.parts.map((p) => p.ahead.length));
+  return new Set(rules.parts.filter((p) => p.ahead.length > 0 && p.ahead.length < stories).map((p) => p.key));
+}
+
+/**
+ * The house voice of the presenter's parts (KI-898), read by the checks a story's narration gets: the writing
+ * engine's stock phrases and machine-writing patterns (aiSignals, with the stories' own thresholds: a pattern that is
+ * fine once warns only when it piles up over the parts together), and, in a transition (`bridges`: the keys of the
+ * parts between two stories), the bridges the writer's prompt bans (BANNED_BRIDGES). Phrase lists and heuristics,
+ * stated as such: they find the common cases. Each finding is a WARNING with the block it is in.
+ *
+ * The presenter's own words (`ownWords`: the channel's name and tagline, the presenter's names, the episode's theme and
+ * logline, the stories' titles) are read as quotations are, never as the writer's phrasing. Two of a story's rules are
+ * not the presenter's and are left out: what the picture shows (the presenter is the picture), and how many questions
+ * are asked (a cold open teases by asking; two questions in a row are still found).
+ */
+export function checkHouseVoice(sections: readonly FrameCheckSection[], o: { ownWords?: readonly string[]; bridges?: ReadonlySet<string> } = {}): FrameFinding[] {
+  const own = ownWordsPattern(o.ownWords ?? []);
+  const placed = sections.flatMap((s) => s.blocks.map((b, i) => ({ s, b, ref: refOf(s, b, i), text: ownWordsQuoted(b.text, own) })));
+  // The engine knows a block by its place in this list, never by the key it shows: a finding stays its own block's even
+  // where two blocks show one key (a saved key beside a block numbered from its place).
+  const blocks: NarrationBlock[] = placed.map((x, n) => ({ key: String(n), section: x.s.seq, text: x.text, infoClass: x.b.infoClass, speakerId: null, claimKeys: x.b.claimKeys }));
+  // Thresholds against the diagnostics' own word count, as a story's editorial findings take them (editorial.ts).
+  const all = aiSignals(blocks);
+  const signals = actionable(all, summarise(blocks, all).words);
+  return placed.flatMap(({ s, ref, text }, n) => {
+    const at = `${where(s)}, block ${ref}`;
+    const mine = signals.filter((x) => x.ref === String(n));
+    const stock = unique(mine.filter((x) => x.pattern === 'stock_phrase').map((x) => x.excerpt));
+    const patterns = unique(mine.filter((x) => x.pattern !== 'stock_phrase' && x.pattern !== 'visual_description' && !(x.pattern === 'rhetorical_question' && x.kind === 'DENSITY')).map((x) => x.pattern));
+    const said = maskQuotes(text);
+    const bridges = o.bridges?.has(s.key) ? BRIDGES.filter((x) => x.re.test(said)).map((x) => x.phrase) : [];
+    const out: FrameFinding[] = [];
+    if (stock.length) out.push(finding('HOUSE_VOICE', 'WARNING', s, ref, `${at}: ${quoted(stock)} ${stock.length > 1 ? 'are stock phrases' : 'is a stock phrase'}: say it in the presenter's own plain words, or cut it`));
+    // "Reads as": the list is literal, so an innocent use ("the sun was coming up") is found too. The repair and the
+    // Judge read this line, and it must not tell them as a fact what only the phrase suggests (KI-898).
+    if (bridges.length) out.push(finding('HOUSE_VOICE', 'WARNING', s, ref, `${at}: ${quoted(bridges)} read${bridges.length > 1 ? '' : 's'} as announcing the next story instead of bridging to it: carry the last story's payoff into the next story's hook, and cut any announcement`));
+    if (patterns.length) out.push(finding('HOUSE_VOICE', 'WARNING', s, ref, `${at}: reads as machine-written (${patterns.map((p) => AI_PATTERN_LABELS[p]).join(', ')}): say it plainly, the facts carry the drama`));
+    return out;
+  });
+}
+
+/**
+ * The house-voice warnings a repair is told besides its problems (KI-898): those of the parts it is already mending
+ * (a part the run writes that has a problem), so the one paid call it makes anyway fixes both. With no problem there
+ * is no repair and nothing to tell: a warning never starts one. A part without a problem keeps the writer's version
+ * whatever the repair returns for it (keepRepair), so its warnings are not sent.
+ */
+export function houseVoiceForRepair(found: readonly FrameFinding[], problems: readonly FrameFinding[], write: ReadonlySet<number>): FrameFinding[] {
+  const mending = new Set(problems.flatMap((p) => (p.section !== null && write.has(p.section) ? [p.section] : [])));
+  return found.filter((f) => f.kind === 'HOUSE_VOICE' && f.section !== null && mending.has(f.section));
+}
+
 /**
  * Every part asked for is written exactly once, and nothing outside the running order is. `order` is every part key of
  * the running order (default: the parts asked for); a part of the order that was not asked for is ignored.
@@ -809,7 +914,10 @@ export function checkParts(written: readonly string[], expected: readonly { seq:
   return out;
 }
 
-/** Every check of a frame script: the parts written, their budgets, their claims, the spoiler rule, framing and sourcing. */
+/**
+ * Every check of a frame script: the parts written, their budgets, their claims, the spoiler rule, framing and
+ * sourcing, and the house voice (KI-898: warnings only).
+ */
 export function validateFrame(sections: readonly FrameCheckSection[], rules: FrameRules): FrameFinding[] {
   const out: FrameFinding[] = [];
   for (const part of rules.parts) {
@@ -824,6 +932,9 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     out.push(...openingChecks(s, part.key, rules));
   }
   if (rules.subscribeAsk) out.push(...checkSubscribeAsk(sections, rules.subscribeAsk.key));
+  // The house voice (KI-898), over the parts together: never a title flash, which code writes from the title.
+  const spoken = rules.parts.filter((p) => !(rules.opening && p.key === 'COLD_OPEN')).flatMap((p) => sections.find((x) => x.seq === p.seq) ?? []);
+  out.push(...checkHouseVoice(spoken, { ownWords: rules.ownWords, bridges: bridgeParts(rules) }));
   return out;
 }
 
@@ -1776,14 +1887,18 @@ class FrameRun {
       draft = assemble([...sectionsFromOutput(written, c.parts, modelWrite), ...flashSection]);
       const order = c.parts.map((p) => p.key);
       const asked = c.parts.filter((p) => modelWrite.has(p.seq));
-      const problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(draft))];
+      const found = findings(draft);
+      const problems = [...checkParts(written.parts.map((p) => p.key.trim()), asked, order), ...inWritten(found)];
 
       // 2. At most one repair, listing the problems, kept part by part.
       if (problems.length) {
-        await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair`, { problems: problems.map((p) => p.detail).slice(0, 20) });
+        // The repair runs for the problems alone: a house-voice warning never starts one (KI-898). Now that it runs,
+        // it is told the warnings of the parts it mends as well, and is kept or not by the problems, as before.
+        const voice = houseVoiceForRepair(found, problems, modelWrite);
+        await ctx.progress(`The checks found ${problems.length} problem(s) in the writer's draft: one repair${voice.length ? ` (told ${voice.length} house-voice warning(s) in the parts it mends, too)` : ''}`, { problems: problems.map((p) => p.detail).slice(0, 20) });
         await this.ceiling.check();
         const before = draft;
-        const repair = await this.steps.step('repair', RepairStep, () => this.unavailableOnError(() => this.call('repair', episodeRepairSystemPrompt(opening, { subscribeAsk: Boolean(c.subscribeAsk) }), this.repairPrompt(modelWrite, before, problems, brief))));
+        const repair = await this.steps.step('repair', RepairStep, () => this.unavailableOnError(() => this.call('repair', episodeRepairSystemPrompt(opening, { subscribeAsk: Boolean(c.subscribeAsk) }), this.repairPrompt(modelWrite, before, [...problems, ...voice], brief))));
         if ('unavailable' in repair) {
           // A repair that cannot run (a permanent provider error) costs the paid draft nothing: its problems fail the gate.
           notes.push(`Repair unavailable: ${repair.unavailable} (the writer's draft is kept, with its ${problems.length} problem(s))`);
@@ -2054,6 +2169,8 @@ const CHECKS: readonly { id: string; label: string; kinds: readonly FrameCheckKi
   { id: 'episode.wording', label: 'Uncertain claims worded as their verdicts require', kinds: ['WORDING'] },
   { id: 'episode.quotes', label: 'Quotations are verified quotations of the cited claims', kinds: ['QUOTE'] },
   { id: 'episode.interiority', label: 'No invented thoughts, feelings or motives', kinds: ['INTERIORITY'] },
+  // KI-898: its findings are warnings, so it reads WARN at worst and never fails the report.
+  { id: 'episode.house-voice', label: 'House voice: no stock phrases, machine-writing patterns or announced bridges', kinds: ['HOUSE_VOICE'] },
 ];
 
 /** The check of a frame written with the episode's one ask to subscribe (SW-055); a frame without it is not shown one. */
