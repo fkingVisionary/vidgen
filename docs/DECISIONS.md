@@ -5945,10 +5945,11 @@ Date: 2026-12-23. Status: LIVE at `288a747` (deployed 2026-12-23 10:59 UTC while
   a real wrong first frame in render 4 (frame 10,929). The narrow rule gives the prototype's 23 runs on that render.
 -  **Step two is not built.** Rendering only the affected chunk again inside the same render would be the fix within the
   render. It changes what a render does on its own and can cost render time, so it waits for the owner's yes.
--  **Not proven.** The scan was built and measured on ffmpeg 6.1; production's is 5.1. From the deploy after `288a747`
-  the release self-test's `file scan` check runs the same scan on the image's own ffmpeg at every deploy (a 9-second
-  test file: every frame read, its three one-frame flashes found on their frames) and logs pass or FAIL; a real render's
-  `file-scan` line is still to be read. The thresholds come from one story in one look; a test
+-  **Proven so far, and not.** The scan was built and measured on ffmpeg 6.1; production's is 5.1.9. The release
+  self-test's `file scan` check (`8d61e0b`) runs the same scan on the image's own ffmpeg at every deploy, on a 9-second
+  test file, and logs pass or FAIL: it passed on production's ffmpeg 5.1.9 at the deploy of 2026-12-23 11:05 UTC
+  (`8d61e0b`): 270 frames read, each one-frame flash found on its frame (30, 135, 240), the fades' black frames at 0,
+  75, 194. A real render's `file-scan` line is still to be read. The thresholds come from one story in one look; a test
   (`frame-scan.calibrate.int.test.ts`) re-measures them on any file. A narrator punch has never been rendered.
 -  **Its money.** None. About 1 to 3 minutes more per story, bounded by the video's own length (at least two minutes).
   No setting, no migration.
