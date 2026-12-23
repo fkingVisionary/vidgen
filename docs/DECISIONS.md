@@ -5881,3 +5881,93 @@ Date: 2026-12-23. Status: LINT-1 (KI-898) and DIGEST-1 (KI-899) in code, not yet
   one-off calibration (about US$1.5 to 3), a market scan. A second language is a design note only: no writing prompt
   carries an output language and every path refuses a non-master language today.
 -  **Its money.** None added by either change. No migration, no setting.
+
+## SW-148: Each story keeps its own drawings (KEYGUARD-1)
+
+Date: 2026-12-23. Status: in code, not yet deployed (KI-895). Reversible: `ANIMATION_KEY_GUARD=off`.
+
+-  **What happened.** The pipeline-cards review (SW-147) read how a render finds a drawing: by its key alone, in one
+  library per channel. A second story asking for "the-judge", "police-car" or "office" would be handed story 1's, with
+  nothing said, and a failed check on it would repaint story 1's drawing. Nothing has gone wrong yet only because story
+  1 is the one story that has rendered, and the owner is about to start story 2.
+-  **What is decided.** A story made from here on files every drawing under a key that ends in the story's own tag, and
+  sees, uses, re-checks and repaints only the rows under that tag. A story made before the tags keeps its plain keys for
+  good: story 1 draws nothing again, and the only change for it is that it no longer sees rows that carry another
+  story's tag. The channel's presenter and the channel's own sets stay the channel's.
+-  **Nothing is shared between stories in version 1.** The cards call for a shared asset library, and a generic office
+  could serve two stories. But which drawings are safe to share is a judgement (a Swedish courtroom of 2009 is not a
+  Dutch one of 1637), and a wrong share is exactly the fault this change removes. A new story draws its own; that is
+  what the per-story figure the owner already has assumes (new people, props and places, about US$15 of a first render).
+  Sharing by an explicit list is a later decision of its own.
+-  **An old story is told by what it left behind, not by a date.** A render decides from the story's kept cast plan (it
+  carries a mark once the story's keys are its own) and from the last three finished renders' reports (the `cast-keys`
+  line). Its own keys once, its own keys always: that wins over every sign of an old story, so a story can never fall
+  back to plain keys and meet another story's rows. A story with a kept plan and no mark, or a finished render and no
+  record, is from before the tags. A story with neither is new.
+-  **One place turns a key into a story's own.** `stage/story-keys.ts`. The cast plan, the people, places and things
+  code derives, every staging answer (also one read back after a restart, from the batch service or in a fixes round), a
+  place's other pictures, the estimate and the render's last stop before the library all go through it. The alternative,
+  a story column on every library table, needs a migration and a change to every query for the same effect.
+-  **The switch.** `ANIMATION_KEY_GUARD`, default on at the API. Built without it (every test that builds the stage
+  itself) the render is as before. Off is for an emergency only: a story whose plan was derived and that filed under its
+  tag would read as an old story after three finished renders with it off.
+-  **Known limits.** Story 1's real 107-scene render was not run to prove it unchanged (it costs money); the proof is a
+  scripted story through the real job, where the scenes are equal to the letter, no AI call is added and nothing is
+  drawn. A kept plan that cannot be read counts as none. A plain key that happens to end like a tag would read as tagged
+  (none exists). A fixes round and a batch answer with the switch on are proven by unit tests only.
+-  **Its money.** No new kind of call and none for story 1. A new story now draws pictures it might otherwise have taken
+  from another story's rows: by design. One more database read per render (its last three reports). No migration.
+
+## SW-149: Every finished story file is decoded and checked for flash and blank frames (FILECHECK-1)
+
+Date: 2026-12-23. Status: in code, not yet deployed (KI-897). Reversible: the code (no setting).
+
+-  **What happened.** The owner saw a flicker in render 7 (5:18) and in render 9 (around 3:20 and 5:00), "and a few
+  other times as well". Two causes were found by hand and fixed where they arose (KI-761, KI-890). Nothing in the system
+  ever looked at the finished file's frames, so the next cause would again reach the owner first.
+-  **What is decided.** After the probe, ffmpeg decodes the finished file once on a small copy and code reads every
+  frame against the plan: a short run of frames unlike both neighbours inside a shot, a wrong first frame at a planned
+  cut, and a frame that is mostly one flat colour where its shot is not. `flash` and `blank` are counted checks; black
+  or frozen picture, silence and peaks, and whether the scan ran are information.
+-  **Why flash and blank are counted.** They are the render's own fault, the viewer sees them, and the owner named them
+  twice. A render with one is held for the owner, and the Judge says which shots and that the cure is to render again,
+  without a paid call. The cost of being wrong is a hold on a clean render, so the rules were set against real files
+  first: they reproduce the prototype frame for frame on four local renders, and on two files they had not seen they
+  marked nothing in one and one real fault in the other.
+-  **It can never fail a render.** The owner's rule: fix within the render, never fail out. A scan that fails, runs out
+  of time or decodes a different number of frames than planned turns one information line not ok and leaves the counted
+  checks out rather than guess which shot a frame belongs to.
+-  **What is excused.** What the plan itself asks for: fades and dips, the title flash, clip shots, and the narrator's
+  edges where his plan calls a cut. The design excused every narrator edge; the review narrowed it, because that excused
+  a real wrong first frame in render 4 (frame 10,929). The narrow rule gives the prototype's 23 runs on that render.
+-  **Step two is not built.** Rendering only the affected chunk again inside the same render would be the fix within the
+  render. It changes what a render does on its own and can cost render time, so it waits for the owner's yes.
+-  **Not proven.** The scan's exact options were checked against the documentation of production's ffmpeg (5.1) and run
+  on a newer one here: the first production render's `file-scan` line is the proof. The thresholds come from one story
+  in one look; a test (`frame-scan.calibrate.int.test.ts`) re-measures them on any file. A narrator punch has never been
+  rendered.
+-  **Its money.** None. About 1 to 3 minutes more per story, bounded by the video's own length (at least two minutes).
+  No setting, no migration.
+
+## SW-150: The camera is re-framed to keep faces and hands above the captions (CAPFACE-1)
+
+Date: 2026-12-23. Status: in code, not yet deployed (KI-894). Reversible: the code.
+
+-  **What happened.** KI-739 moved props out from under the burned captions and left people to the choreographer; story
+  1's tenth render still had two shots with faces under the words. Three designs were judged against each other on a
+  constructed reproduction and a stress generator: move the people, move the captions, or move the camera.
+-  **What is decided.** Move the camera. Moving people breaks what the build has already settled about who stands where
+  from shot to shot; moving or hiding the captions is a change of the approved look and needs the owner. For a shot with
+  a face or hands under the band the camera looks down first, then goes closer, then wider, and nobody is moved.
+-  **Kept only where it is plainly better.** The shot is finished both ways and the re-framing stays only where fewer
+  faces or hands are under the words and the cut into the shot is no worse (no new jump, wobble, pace fault or whip). A
+  tie keeps the shot as it was. The independent review added the whip test and corrected three notes that said things
+  the camera had not done.
+-  **What it costs elsewhere, and what comes next.** In 2,100 stress stories 4 shots gained a person shrinking away or
+  popping up: once a shot is clear, the step that lets a person with no way off stay to the end of the shot will not put
+  them back under the captions. The owner has called people blinking away the worse fault, so the next change makes the
+  pass give way wherever it would cost one. It is deployed now because the net is large (shots with a face under the
+  words 63 to 5 in the stress stories), story 1 as staged offline is untouched, and the continuity check reports the
+  flag if it ever happens.
+-  **Its money.** None. Build time up by nothing measurable on plain stories and 4% to 8% on rich ones. No setting, no
+  migration.

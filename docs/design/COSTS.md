@@ -301,8 +301,12 @@ What brings it down, at the same quality:
 
 - **Second tries** are the largest saving left: about 45% of render 5's paints. Fewer of them (each check's reasons
   read, the painting brief fixed where it is the cause) is COST-3's next step.
-- **The library is shared by every story** of the channel: the narrator, the mascot and people, props and places
-  that come back are drawn once.
+- **The channel's own drawings are shared by every story:** the narrator and the channel's own sets are drawn once. A
+  story's people, props and places are its own (KEYGUARD-1, KI-895, SW-148): a second story is never handed the first
+  one's judge or office, so it draws them itself. That is inside the new-story figure above (new people, props and
+  places ≈ 15). Sharing chosen drawings between stories is a later decision.
+- **The finished file is checked for nothing** (FILECHECK-1, KI-897): one decode of the video for flash and blank
+  frames, about 1 to 3 minutes of a render's time and no paid call.
 - **A story keeps its cast between renders** (KEEP-1, KI-886): story 1's eighth render cast the story anew and painted
   54 pictures for its new people and places, because a finished render cleared its saved plan; a later render of a story
   now takes its kept cast with no art director call and paints only what is missing. The ninth render, the first with

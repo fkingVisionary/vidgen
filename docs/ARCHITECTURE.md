@@ -5839,6 +5839,58 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
 `blinksOut`, the arrivals pass and the continuity check's `blinkFlags`
 (`o.large`) pass it on.
 
+### Checks and guards from the pipeline cards (SW-147 to SW-150)
+
+- A story's own drawings (KEYGUARD-1, KI-895, SW-148,
+  `stage/story-keys.ts`): `storyTag` gives a story its tag;
+  `decideStoryKeys` decides per render, from the kept cast plan's mark
+  (`KeptCast.guard`) and the `cast-keys` record of the last three finished
+  renders (`inputs.story.records`, read in `loadRenderInputs`), whether
+  the story's keys are its own or plain as before. `job.ts` scopes the
+  library index once, right after `direct` (`ownCast`: the index then
+  carries `keys`, so every site that receives `cast` knows the mode), and
+  maps every staging answer (`ownAnswer`), also in `restage` and for
+  answers read back after a restart. `tagged`, `ownKey`, `bareKey` and
+  `ownsKey` are the only code that reads or writes a tag; a member's
+  number stays before it. The estimate goes through `storyInputs`
+  (`stage/estimate.ts`; `AnimationService` passes `keyGuard` and the kept
+  plan). `castKeysCheck` writes the information check `cast-keys`.
+  `ANIMATION_KEY_GUARD` (default on at the API; absent in a stage built
+  without it: off).
+- The finished file's frames (FILECHECK-1, KI-897, SW-149):
+  `scanStoryFile` (`stage/file-scan.ts`) runs after the probe in `job.ts`,
+  timed as `stepsMs['file-scan']`; one ffmpeg decode to 96 by 54 grey
+  frames plus the black, freeze, silence and loudness detectors
+  (`packages/render/src/episode/detect.ts`). `plannedFrames` reads the
+  spec for what the plan itself asks for; `assessFrames` applies
+  `FRAME_SCAN` (`packages/render/src/episode/frame-scan.ts`). The report
+  (`FileScanReport` in `packages/core/src/contracts/animation.ts`,
+  optional `fileScan` on the render report) keeps up to 200 findings and a
+  tally of all. `fileScanChecks` gives `flash` and `blank` (counted) and
+  `file-picture`, `file-sound`, `file-scan` (in `INFORMATION_CHECKS`,
+  `sfx/checks.ts`). The Judge (`modules/judge/src/verdict.ts`) names up to
+  8 flash and blank faults by shot; its precheck fails on them. Nothing a
+  render draws, stages, keys or muxes reads the scan.
+- Faces and hands above the captions (CAPFACE-1, KI-894, SW-150,
+  `stage/captions-camera.ts`): `facesClear` runs in `buildScenes` after
+  the camera's pace and before `joinCut`, through `guarded`;
+  `underMoments` and `peopleRank` are the rule's own measures (from
+  `captions.ts`: `onScreen`, `frameShare`, `bandShare`). `build.ts`
+  finishes the shot as paced and re-framed (`finished`) and keeps the
+  re-framing only where `rankLess` holds, the last moment is no more under
+  and the cut is no worse (`cutWorse`: jump, wobble, pace, whip;
+  `noGain`).
+- The presenter's parts in the house voice (LINT-1, KI-898, SW-147,
+  `checkHouseVoice` in `modules/script/src/episode.ts`): the writing
+  engine's `aiSignals` over the frame's spoken parts and `BANNED_BRIDGES`
+  in a transition; warnings only (`HOUSE_VOICE`).
+- The Judge's digest is never cut silently (DIGEST-1, KI-899, SW-147,
+  `modules/judge/src/artifacts.ts`): a listing that does not fit the bound
+  drops its clean lines first and says how many; the cut is recorded with
+  the judgement.
+- Said and shown (SHOWN-1, KI-901, `stage/shown.ts`): built and tested,
+  called by nothing yet.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |
