@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { ffmpegBin, ffprobeBin, probeVideo, run } from '../mix.ts';
 import { episodeChapters, episodeCues, toSrt, toVtt } from '../subtitles.ts';
 import { concatFiles, masterLoudness, muxMaster } from './concat.ts';
-import { assessDetections, detectMaster } from './detect.ts';
+import { assessDetections, detectMaster, scanFile } from './detect.ts';
+import { assessFrames, unplannedFrames } from './frame-scan.ts';
 import { contactSheets, extractFrames, frameLabel, sampleFrameTimes } from './frames.ts';
 import { countFrames, normaliseSegment, type NormalisedSegment, segmentTimeline, type SegmentRole, TARGET_STREAM } from './normalise.ts';
 
@@ -14,7 +15,8 @@ import { countFrames, normaliseSegment, type NormalisedSegment, segmentTimeline,
  * seconds: three small generated parts with the §7.7 fades (a white flash
  * and a beep at one moment inside each) are normalised (two stream-copied,
  * one re-encoded), joined, mastered, muxed, run through the detectors,
- * sampled into frames and a contact sheet, and captioned. Each check says
+ * scanned frame by frame as a finished story file is (KI-897), sampled
+ * into frames and a contact sheet, and captioned. Each check says
  * pass or fail and what it saw. Made for the release step: it never throws,
  * removes its files and gives up after `timeoutMs`.
  */
@@ -34,7 +36,7 @@ export interface EpisodeMediaSelfTest {
 }
 
 /** The checks in order; after a failure the rest are reported as not run. */
-export const SELF_TEST_CHECKS = ['ffmpeg', 'test parts', 'normalise', 'join', 'master loudness', 'mux', 'joins frame-exact', 'detectors', 'frames', 'captions'] as const;
+export const SELF_TEST_CHECKS = ['ffmpeg', 'test parts', 'normalise', 'join', 'master loudness', 'mux', 'joins frame-exact', 'detectors', 'file scan', 'frames', 'captions'] as const;
 
 const SIZE = { width: 320, height: 180 };
 const TARGET = { ...TARGET_STREAM.video, ...SIZE };
@@ -260,6 +262,22 @@ export async function runEpisodeMediaSelfTest(opts: { timeoutMs?: number; tmpRoo
           problems: findings.map((f) => `${f.severity} ${f.check}: ${f.detail}`),
           detail: `no finding: no black, freeze or silence across the fades and joins; ${d.loudness?.integratedLufs} LUFS, true peak ${d.loudness?.truePeakDb} dBTP`,
         };
+      },
+    ],
+    [
+      // FILECHECK-1's one decode of a finished file (KI-897), on this image's ffmpeg: every frame read, and the three
+      // one-frame white flashes found where they were put. No plan is given, so the black frames of the parts' fades
+      // are found too (a story's plan excuses its own dips); they are named, not counted against the check.
+      'file scan',
+      async () => {
+        const scan = await scanFile(master, durationMs, signal);
+        const found = assessFrames(scan.stats, unplannedFrames(TOTAL_FRAMES));
+        const flashes = found.filter((f) => f.frames === 1 && FLASHES.includes(f.fromFrame)).map((f) => f.fromFrame);
+        const rest = found.filter((f) => !FLASHES.includes(f.fromFrame)).map((f) => f.fromFrame);
+        const problems: string[] = [];
+        if (scan.stats.frames !== TOTAL_FRAMES || scan.stats.partialBytes) problems.push(`${scan.stats.frames} frames read (${scan.stats.partialBytes} bytes over), expected ${TOTAL_FRAMES}`);
+        if (flashes.join() !== FLASHES.join()) problems.push(`faults at frames ${found.map((f) => `${f.fromFrame} (${f.kind}, ${f.frames})`).join(', ') || 'none'}, expected one frame at each of ${FLASHES.join(', ')}`);
+        return { problems, detail: `${scan.stats.frames} frames read; each one-frame flash found on its frame (${flashes.join(', ')}); the fades' black frames at ${rest.join(', ') || 'none'}` };
       },
     ],
     [
