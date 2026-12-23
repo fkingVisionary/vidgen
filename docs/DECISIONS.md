@@ -5851,3 +5851,33 @@ rendered; logs clean). Reversible: the code.
   kept cast may need no new picture at all, so a low balance would only be a note, and the stop above already covers the
   case. The voice already stops on its 402 (`modules/voice`).
 -  **Its money.** None added; a render no longer pays for its video with pictures missing. No migration, no setting.
+
+## SW-147: What we took from the "pipeline cards": two coded checks at once, five more in order
+
+Date: 2026-12-23. Status: LINT-1 (KI-898) and DIGEST-1 (KI-899) in code, not yet deployed. Reversible: the code.
+
+-  **What happened.** The owner sent eight cards describing someone else's video pipeline ("one of those twitter
+  larpers but I'm sure they leaked some gold"). They were read against the code as 106 separate ideas, each by one
+  reader and then by a second who checked the first against the code: 45 we already do in full, 48 in part, 12 not at
+  all, 1 does not apply to a drawn cartoon. Seven of the first readers' verdicts were changed by the second.
+-  **What is decided.** Build what is free and general, in this order. Now: (1) the presenter's parts are read by the
+  same coded house-voice checks as a story's narration (LINT-1, KI-898); (2) the Judge's digest is never cut silently
+  (DIGEST-1, KI-899). Next, each with its own entry when built: a story's drawings are its own (KI-895), a story keeps
+  its staging between renders (KI-896), every finished story file is decoded and checked for flash and blank frames
+  (KI-897). After those: a coded check that what the narration names is on screen on its word; saving all five of the
+  look judge's marks and reading the stored scores of renders 5 to 10 before any paid calibration.
+-  **LINT-1: warnings only.** A house-voice finding in the presenter's parts never starts a repair and never stops
+  approval: the phrase lists are heuristics, a repair is a paid call, and a rewrite can cost more than the phrase did.
+  It is reported, and a repair that already runs for a real problem is told it for the parts it mends. The banned
+  bridges are the same list the writer's prompt is built from, so the prompt and the check cannot drift apart.
+-  **DIGEST-1: lose passes, not faults.** Raising the bound or judging in parts would change what a paid call costs or
+  add one, so neither is done. Within the bound, a listing that does not fit drops its clean lines first and says how
+  many; the cut is recorded with the judgement and shown in the activity log. The per-story gates still judge a cut
+  text (the episode gates refuse to): refusing would change the verdict logic, and a fault-first digest is the smaller
+  step.
+-  **Not done, on purpose.** "No pass, no render" (the cards' hard gate) contradicts the owner's rule to fix within a
+  render and never fail out. Anything that needs a new paid call stays off until it is measured and the owner says
+  yes: hearing the narration back (speech to text, cents a story), three versions of an opening, the look judge's
+  one-off calibration (about US$1.5 to 3), a market scan. A second language is a design note only: no writing prompt
+  carries an output language and every path refuses a non-master language today.
+-  **Its money.** None added by either change. No migration, no setting.

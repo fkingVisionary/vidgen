@@ -144,6 +144,11 @@ it down.
 2. **When**: start building accounts after the pilot is published (recommended), or now alongside it.
 3. **Business and legal** (§4, row 7): theirs, with a lawyer, before the first paying customer.
 
+**Languages (2026-12-23, LANG-0).** A customer's video in a second language is a design note of its own:
+`docs/design/LANGUAGE_EDITIONS.md`. In short: the drawings, staging and storyboard are language-neutral, so an edition
+of a finished video should cost a small fraction of a new one (an estimate, not measured), but nothing that makes one
+is built, and it needs a story's staging kept between renders first (KI-896).
+
 ## Sources
 
 - Faceless video tools' prices (vendor-run or comparison pages; read 2026-12-18; to check on each vendor's own page
