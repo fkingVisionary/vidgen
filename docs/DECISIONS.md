@@ -5854,7 +5854,8 @@ rendered; logs clean). Reversible: the code.
 
 ## SW-147: What we took from the "pipeline cards": two coded checks at once, five more in order
 
-Date: 2026-12-23. Status: LINT-1 (KI-898) and DIGEST-1 (KI-899) in code, not yet deployed. Reversible: the code.
+Date: 2026-12-23. Status: LINT-1 (KI-898) and DIGEST-1 (KI-899) LIVE at `288a747` (deployed 2026-12-23 10:59 UTC
+while nothing rendered; logs clean). Reversible: the code.
 
 -  **What happened.** The owner sent eight cards describing someone else's video pipeline ("one of those twitter
   larpers but I'm sure they leaked some gold"). They were read against the code as 106 separate ideas, each by one
@@ -5884,7 +5885,8 @@ Date: 2026-12-23. Status: LINT-1 (KI-898) and DIGEST-1 (KI-899) in code, not yet
 
 ## SW-148: Each story keeps its own drawings (KEYGUARD-1)
 
-Date: 2026-12-23. Status: in code, not yet deployed (KI-895). Reversible: `ANIMATION_KEY_GUARD=off`.
+Date: 2026-12-23. Status: LIVE at `288a747` (deployed 2026-12-23 10:59 UTC while nothing rendered; logs clean)
+(KI-895). Reversible: `ANIMATION_KEY_GUARD=off`.
 
 -  **What happened.** The pipeline-cards review (SW-147) read how a render finds a drawing: by its key alone, in one
   library per channel. A second story asking for "the-judge", "police-car" or "office" would be handed story 1's, with
@@ -5920,7 +5922,8 @@ Date: 2026-12-23. Status: in code, not yet deployed (KI-895). Reversible: `ANIMA
 
 ## SW-149: Every finished story file is decoded and checked for flash and blank frames (FILECHECK-1)
 
-Date: 2026-12-23. Status: in code, not yet deployed (KI-897). Reversible: the code (no setting).
+Date: 2026-12-23. Status: LIVE at `288a747` (deployed 2026-12-23 10:59 UTC while nothing rendered; logs clean)
+(KI-897). Reversible: the code (no setting).
 
 -  **What happened.** The owner saw a flicker in render 7 (5:18) and in render 9 (around 3:20 and 5:00), "and a few
   other times as well". Two causes were found by hand and fixed where they arose (KI-761, KI-890). Nothing in the system
@@ -5942,16 +5945,18 @@ Date: 2026-12-23. Status: in code, not yet deployed (KI-897). Reversible: the co
   a real wrong first frame in render 4 (frame 10,929). The narrow rule gives the prototype's 23 runs on that render.
 -  **Step two is not built.** Rendering only the affected chunk again inside the same render would be the fix within the
   render. It changes what a render does on its own and can cost render time, so it waits for the owner's yes.
--  **Not proven.** The scan's exact options were checked against the documentation of production's ffmpeg (5.1) and run
-  on a newer one here: the first production render's `file-scan` line is the proof. The thresholds come from one story
-  in one look; a test (`frame-scan.calibrate.int.test.ts`) re-measures them on any file. A narrator punch has never been
-  rendered.
+-  **Not proven.** The scan was built and measured on ffmpeg 6.1; production's is 5.1. From the deploy after `288a747`
+  the release self-test's `file scan` check runs the same scan on the image's own ffmpeg at every deploy (a 9-second
+  test file: every frame read, its three one-frame flashes found on their frames) and logs pass or FAIL; a real render's
+  `file-scan` line is still to be read. The thresholds come from one story in one look; a test
+  (`frame-scan.calibrate.int.test.ts`) re-measures them on any file. A narrator punch has never been rendered.
 -  **Its money.** None. About 1 to 3 minutes more per story, bounded by the video's own length (at least two minutes).
   No setting, no migration.
 
 ## SW-150: The camera is re-framed to keep faces and hands above the captions (CAPFACE-1)
 
-Date: 2026-12-23. Status: in code, not yet deployed (KI-894). Reversible: the code.
+Date: 2026-12-23. Status: LIVE at `288a747` (deployed 2026-12-23 10:59 UTC while nothing rendered; logs clean)
+(KI-894). Reversible: the code.
 
 -  **What happened.** KI-739 moved props out from under the burned captions and left people to the choreographer; story
   1's tenth render still had two shots with faces under the words. Three designs were judged against each other on a
