@@ -110,7 +110,9 @@ Every push to the connected branch deploys automatically.
 8. **Verify.**
    - The deploy log shows `[release] applying database migrations` …
      `All migrations have been successfully applied.` … `[release] done`.
-   - `https://<your-domain>/api/health` → `{"status":"ok","database":"ok","mockMode":true,…}`
+   - `https://<your-domain>/api/health` → `{"status":"ok"}`: all a request without the dashboard
+     password is told (KI-920). With it (`curl -u <user>:<password> https://<your-domain>/api/health`;
+     the dashboard reads it signed in) → `{"status":"ok","database":"ok","mockMode":true,…}`
    - `https://<your-domain>/` → browser asks for the dashboard user/password →
      project list shows **Tulip Mania** in status *Idea*.
 
@@ -136,7 +138,8 @@ Every push to the connected branch deploys automatically.
    | `STORY_MAX_COST_USD` | optional, default `15` (per story-mining, architecture, revision or angles job) |
    | `SCRIPT_MAX_COST_USD` | optional, default `15` (per script job: a draft, a section rewrite or a revision) |
 
-4. **Verify:** `/api/health` → `"realStages":["RESEARCH","STORY_MINING","STORY_ARCHITECTURE","STORY_ANGLES","SCRIPT"]` and the providers
+4. **Verify:** `/api/health`, asked with the dashboard password (`curl -u <user>:<password> …`; without it only
+   `status` is returned, KI-920) → `"realStages":["RESEARCH","STORY_MINING","STORY_ARCHITECTURE","STORY_ANGLES","SCRIPT"]` and the providers
    list shows `anthropic` and `tavily` with `"mock":false`. The project page
    says which stages are real and which are MOCK placeholders.
 5. **Run:** project page → *Run Research*, or from a Railway shell on the app
@@ -208,7 +211,8 @@ flag, stats, target duration, word count, `revision_of_id`, `job_id`) and
 and time), and two new tables `script_blocks` and `script_block_claims`.
 No existing row is changed; research and story tables are untouched.
 
-With `AI_PROVIDER=anthropic`, `/api/health` lists `SCRIPT` among the real
+With `AI_PROVIDER=anthropic`, `/api/health` (asked with the dashboard
+password) lists `SCRIPT` among the real
 stages. A project whose architecture is approved shows a **Script** page:
 *Generate Script Draft* runs five model calls (planner, writer, script editor,
 fact checker, performance) and stops in *Script review*. Nothing is voiced;
@@ -329,7 +333,8 @@ into a family the next time it plans. Never revert the migration by hand
 With the dashboard's credentials, against production. None of these calls
 writes a row or reaches ElevenLabs (reads never create profiles).
 
-1. `GET /api/health`: 200, `storage: ok`, `voice: ok`.
+1. `GET /api/health` (with the dashboard password; without it only `status`
+   is returned): 200, `storage: ok`, `voice: ok`.
 2. `GET /api/voice/profiles`: one family, "House narrator", `isDefault:
    true`, `archived: false`, provider `elevenlabs`, language `en`,
    `versions: 1`, `current.version: 1`, `current.origin.kind: LEGACY`,
@@ -488,7 +493,7 @@ EVIDENCE_MISSING findings). Check the Anthropic credit balance.
 
 ### Post-deploy verification (read-only, nothing paid)
 
-1. `GET /api/health` (public): `realStages` includes `VISUAL_PLAN` and
+1. `GET /api/health` (with the dashboard password): `realStages` includes `VISUAL_PLAN` and
    `STORYBOARD_PREVIEW`.
 2. `GET /api/visual/catalog`: `version` `2026-10-06.2` (with `+<8 hex>` when
    price overrides are set); every rate has a source, a check date and a
@@ -499,7 +504,8 @@ EVIDENCE_MISSING findings). Check the Anthropic credit balance.
 4. `GET /api/projects/tulip-mania/storyboard`: no versions, `realStage:
    true`, planning allowed; `…/storyboard/inputs`: `kind: PREVIEW`, run 3
    with its assembly and "takes 0/11 approved", the ceiling.
-5. `POST /api/projects/tulip-mania/jobs {"type":"VISUAL_GENERATION"}`: 409
+5. `POST /api/projects/tulip-mania/jobs {"type":"VISUAL_GENERATION"}`, sent with the header
+   `x-studio-action: 1` (without it every write is answered 403, KI-917): 409
    "Visual generation is the next milestone; it starts only after the
    storyboard is reviewed and accepted". Nothing is queued.
 
@@ -657,7 +663,7 @@ agreed, but they are not read yet.
 | `SCRIPT_MODELS` | — | ✓ | Optional per-step models for the script, e.g. `perform=<model>,edit=<model>` (steps: plan, write, narrate, edit, factCheck, perform); unset steps use `AI_MODEL`. With the real AI provider, a malformed value stops the server at startup |
 | `SCRIPT_NARRATION_MODES` | `all` | ✓ | Writing Engine 2: the script modes the Human Narration Pass runs in — `all`, `none` (only the stand-alone narration pass), or a list such as `DRAFT,REFINEMENT`. A malformed value stops the server at startup |
 | `WEB_DIST_DIR` | `apps/web/dist` | ✓ | Override only for unusual layouts |
-| `RAILWAY_GIT_COMMIT_SHA` | — | ✓ | Set by Railway; shown in `/api/health` |
+| `RAILWAY_GIT_COMMIT_SHA` | — | ✓ | Set by Railway; shown in `/api/health` (the full report, asked with the dashboard password) |
 | `TEST_DATABASE_URL` | — | tests | Integration tests only; DB name must contain `test` |
 | `ELEVENLABS_API_KEY` | — | ✓ | Required when `VOICE_PROVIDER=elevenlabs`; server-side only |
 | `ELEVENLABS_VOICE_ID` | — | ✓ | The voice of the first voice profile (profiles are versioned in the dashboard; nothing is hard-coded) |
@@ -676,12 +682,12 @@ agreed, but they are not read yet.
 | `ANIMATION_GAP_READER_MODEL` | — (off) | ✓ | Optional, paid: the vision model a render asks, once per drawing, which of the white its free tests leave inside a cast drawing is paper seen through it (cleared) and which is a white thing (kept). About US$0.02 to 0.04 a question on a model of `AI_MODEL`'s class; at most 15% of a render's ceiling in one render, and never what the render's estimate says its other steps need. Unset: nobody is asked. `QA_MODEL` must differ from it |
 | `ANIMATION_KEEP_CAST_FROM` | — (the story's last finished render) | ✓ | Optional (KEEP-1, KI-886): a story keeps its cast (its people, places and things) from one render to the next. Where it has none kept yet, the id of the finished render of that story whose cast its next render keeps. A render of another story, or unset: the story's last finished render. Once a render has kept the story's cast, the kept cast is taken and this is not read |
 | `ANIMATION_KEY_GUARD` | `on` | ✓ | Optional (KEYGUARD-1, KI-895, SW-148): `on`, each story's drawings are its own: a story made from here on files every drawing under a key that ends in its own tag and sees only those rows of the channel's library; a story from before the tags (story 1) keeps its plain keys. `off`: a drawing is found by its key alone, as before. For an emergency only: a story whose cast plan was derived reads as from before the tags after three finished renders with it off |
-| `ANIMATION_KEEP_STAGING` | `report` | ✓ | Optional (STAGEKEEP-1, KI-896, SW-151): `report`, a finished render keeps what it settled on for each shot (two small files in the story's storage), and the next render says how many shots it would take from that while every shot is still staged as before; nothing a render asks, builds or costs changes. `on`: a shot told nothing new is taken with no choreographer call; switch it on only while nothing renders, and see KI-896 for what is open. `off`: nothing is kept, read or said (a job carried on with Retry keeps the take it saved). A value other than these three stops the server at start-up, naming the variable |
-| `ANIMATION_KEEP_STAGING_FROM` | — (the story's last finished render) | ✓ | Optional (STAGEKEEP-1): a render (its id) whose kept staging the story's next render reads on purpose, whatever its last finished render is. Where the named render has no kept copy of this story, nothing is taken: every shot is staged; a copy that cannot be read is said as that. Not yet run through a real render (KI-896) |
+| `ANIMATION_KEEP_STAGING` | `report` | ✓ | Optional (STAGEKEEP-1, KI-896, SW-151): `report`, a finished render keeps what it settled on for each shot (two small files in the story's storage), and the next render says how many shots it would take from that while every shot is still staged as before; nothing a render asks, builds or costs changes. `on`: a shot told nothing new is taken with no choreographer call; switch it on only while nothing renders, and see KI-896 for what is open. `off`: nothing is kept, read or said (a job carried on with Retry keeps the take it saved). In every mode a shot the render itself flagged (it still breaks a staging rule, or its look was scored broken) is not kept, a job carried on that did not note what its choreographer was told writes no file, and a file kept in an older format is said as that and every shot is staged (KI-896). A value other than these three stops the server at start-up, naming the variable |
+| `ANIMATION_KEEP_STAGING_FROM` | — (the story's last finished render) | ✓ | Optional (STAGEKEEP-1): a render (its id) whose kept staging that render's own story reads on purpose in its next render, whatever its last finished render is. One setting for every story, naming a render of one of them: a render of any other story reads its own kept staging, as with nothing set, and so does every story where the id is of no render (KI-896). Where the named render has no kept copy, nothing is taken: every shot of its story is staged; a copy that cannot be read is said as that, and one kept in an older format is said as that and staged in full. Not yet run through a real render (KI-896) |
 | `SFX_REUSE_ACROSS_VIDEOS` | `false` | ✓ | Sound effects (SW-030, a channel whose profile has `sfx`): `true` keeps each generated sound in the shared library, so every later video reuses it (about $0.25 for a five-minute story's first sounds, then less as the library fills); `false` (the default) generates each render's sounds for that render only (reused within the video, never by another). Off until the owner confirms that keeping the sounds is within the provider's sound-effects terms (KNOWN_ISSUES KI-322); switching it on is this one variable, no deploy of code |
 | `RENDER_PROBE_AT_BOOT_SECONDS` | — | ✓ | Optional: the render-speed probe (`/api/ops/render-probe`) runs once about 90 s after startup, unless a render or assembly job runs, and logs its numbers ("render probe finished"). Set it to measure the instance without signing in; unset it after |
 | `AUTOPILOT_ENABLED` | `false` | ✓ | The autopilot's kill switch. For a channel at autonomy level L1 the Judge scores every stage gate between Gate 1 (the research dossier) and Gate 2 (the finished render); `true`: the autopilot acts on its verdicts (approves as `judge`, sends work back with the fixes at most twice per gate — the narration's takes once — escalates), and starts the next stage after each approval; `false`: the Judge only advises (judgements recorded and shown on the project's Judge panel), nothing is approved, sent back or started. Channels are L0 (all human) until a person changes them |
-| `STUDIO_MAX_VIDEO_COST_USD` | `15` | ✓ | Per-video budget across all stages: before the autopilot starts a paid step (a stage job, a revision, new takes, the render, the Judge's own call) it adds the step's estimate to the project's recorded spend (provider_calls) and escalates instead when that would pass it. 0.5–500 |
+| `STUDIO_MAX_VIDEO_COST_USD` | `15` | ✓ | Per-video budget across all stages: before the autopilot starts a paid step (a stage job, a revision, new takes, the render, the Judge's own call) it adds the step's estimate to the project's recorded spend (provider_calls) and escalates instead when that would pass it. It is a check before a step starts, on the step's usual estimate, and not a limit on what the step then spends: a started stage job runs under its own ceiling (`RESEARCH_MAX_COST_USD` and the like), so a video can end above this figure; only the render is given what is left of it as its ceiling. A step the owner starts by hand is not checked against it. 0.5–500 |
 | `JUDGE_MODEL` | — | ✓ | Optional model for the Judge's calls (unset: `AI_MODEL`) |
 | `REMOTION_BROWSER_EXECUTABLE` | — | ✓ | Optional: a Chrome Headless Shell for Remotion; unset, the one the image downloads at build time (`/app/node_modules/.remotion`) |
 | `LOOK_BENCH_MAX_MINUTES` | `45` | ✓ | The look bench (`POST /api/animation/look-bench`): a run still going after this many minutes is stopped and recorded INTERRUPTED (a run can also be cancelled: `POST /api/animation/look-bench/:runId/cancel`). Up to 1440 |
@@ -745,7 +751,7 @@ narration has been generated yet.
 6. **Migrations:** the pre-deploy command applies them (see [Deploying Voice
    Engine V1](#deploying-voice-engine-v1-elevenlabs-v4)). Production has
    `20261006090000_voice_v4_production` applied.
-7. **Verify:** after the deploy, `/api/health` shows
+7. **Verify:** after the deploy, `/api/health` (asked with the dashboard password) shows
 
    ```
    "providers": [… {"kind":"VOICE","name":"elevenlabs","mock":false}, … {"kind":"STORAGE","name":"s3","mock":false} …],
@@ -937,10 +943,34 @@ See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts,
 - **Migrations:** create locally with `pnpm db:migrate` (commits a new folder
   under `packages/database/prisma/migrations`); Railway applies it on the next
   deploy.
+- **The index migration of 2026-12-24**
+  (`20261224090000_project_events_type_index`, KI-943): it adds one index to
+  `project_events` and changes no column or row. A plain `CREATE INDEX` holds
+  off writes to that table (not reads) while it builds, so deploy it only
+  while no job runs. Where the table is large, build the same index by hand
+  first with `CREATE INDEX CONCURRENTLY` under the same name
+  (`project_events_project_id_type_created_at_idx`): the migration says `IF
+  NOT EXISTS` and then does nothing.
 - **Rollback:** redeploy the previous deployment in Railway. Migrations are
   forward-only: write a new migration to undo a schema change.
-- **Backups:** enable Railway's Postgres backups for the project (availability
-  depends on plan).
+- **Backups:** the Postgres volume has no backup schedule (as checked on
+  2026-12-24). It holds two backups made by hand: one of 2026-12-12, which
+  expires on 2027-01-11, and one of 2026-12-19. Nothing made after 2026-12-19
+  is in a backup (KI-944). Turning on Railway's Postgres backups for the
+  project is the owner's decision (availability and price depend on the plan);
+  proposed to them: a daily backup, and one taken by hand before the next
+  deploy.
+- **Sign-in across deploys** (KI-946; in code, not yet deployed): no new
+  variable. A browser that has signed in holds a pass (the `studio_known`
+  cookie, 30 days) that keeps it out of the wrong-password limit. The pass is
+  signed from `TOKEN_ENCRYPTION_KEY` where that is set, else from
+  `DATABASE_URL`, together with the user name and the password; it grants
+  nothing by itself. `TOKEN_ENCRYPTION_KEY` stays optional and is not set on
+  production (variable names checked on 2026-12-24; KI-950). At the deploy
+  that carries this change every earlier pass is void once: each browser gets
+  a new one at its first right password, and keeps it across later deploys. A
+  changed `DASHBOARD_PASSWORD`, `DATABASE_URL` or `TOKEN_ENCRYPTION_KEY` voids
+  every pass once.
 
 ## Troubleshooting
 
@@ -949,9 +979,10 @@ See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts,
 | Deploy fails at health check, log says `DASHBOARD_PASSWORD … is required in production` | Set `DASHBOARD_PASSWORD` (≥ 12 chars). |
 | Startup fails with `VOICE_PROVIDER=elevenlabs needs ELEVENLABS_API_KEY` / `STORAGE_PROVIDER=s3 needs S3_ENDPOINT, S3_BUCKET…` | Set the missing variables (see [Enabling real narration](#enabling-real-narration-elevenlabs--a-railway-bucket)). |
 | Planning a voice run says `Real narration needs durable storage` | Real voice with in-memory storage is refused: set up the bucket and `STORAGE_PROVIDER=s3`. |
-| A voice job stops with `HTTP 401` / `HTTP 402` / `HTTP 403` / `HTTP 404` | Rejected key, no credits, no access (a key without the permission), or a voice/model the account cannot use — decided by the status code. The takes not tried yet stay pending: fix the variable or the plan, then *Retry* the job. |
+| A voice job stops with `HTTP 401` / `HTTP 402` / `HTTP 403` / `HTTP 404` | Rejected key, no credits, no access (a key without the permission), or a voice/model the account cannot use — decided by the status code. The takes not tried yet stay pending, and *Retry* also asks again for the takes that were refused before any audio was made (KI-914), each once: fix the variable or the plan, then *Retry* the job. Before a narration starts, its plan now says when the account's plan may not be used for a published video or its credits are certainly too few (KI-913); where the provider does not say that the count is firm, the plan only warns. |
 | A take fails with `HTTP 422` or `HTTP 400` | That chunk's request was refused (the error says why); the other takes went on. Regenerate the chunk. |
 | A take is flagged `No timestamps came back` | The provider returned no alignment for it: it cannot be placed on the timeline. Regenerate it. |
+| `/api/health` answers only `{"status":"ok"}` | Intended (KI-920): the full report (version, commit, providers, what failed at start-up) goes only to a request that carries the dashboard password (`curl -u <user>:<password> …/api/health`); the deploy health check needs no more than `status`. With the database down the same request is told `{"status":"degraded"}` with 503. |
 | `/api/health` shows `"storage":"error"` | The startup probe could not write, read back or delete `healthchecks/probe-….txt`, or could not stream the 4 KB `healthchecks/probe-….bin` up and back (`putFile`/`getToFile`); `storageDetail` names the step and the bucket's answer. Check the `S3_*` references (and `S3_FORCE_PATH_STYLE`, unset for a virtual-hosted bucket); a variable change redeploys and checks again. |
 | `/api/health` shows `"voice":"error"` | `voiceDetail` says whether the voice was not found (`ELEVENLABS_VOICE_ID`, or a key that cannot read voices) or the model is `NOT listed for this key` (`ELEVENLABS_MODEL_ID`). "Startup check still running" right after a start clears within 15 s. |
 | A take fails with `Storage failed: …` (QA `STORAGE_FAILED`) | The audio came back (and was paid for) but the bucket did not take it after three tries; its ledger row is kept. Regenerate the chunk once storage works. A refusal (e.g. HTTP 403) stops the job before more audio is bought. |
@@ -960,7 +991,7 @@ See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts,
 | `POST /api/projects/:id/jobs` with `type: VOICE` answers `Use POST /api/projects/:id/voice/runs` | Real narration starts from a planned run (Voice page, or the voice routes), never from a bare VOICE job. |
 | `POST /api/projects/:id/jobs` (or a job's *Retry*) answers `Visual generation is the next milestone; it starts only after the storyboard is reviewed and accepted` | Intended: the hard stop. VISUAL_GENERATION and INFOGRAPHIC are held in every status while the storyboard stage is real. |
 | `POST /api/projects/:id/jobs` with `type: VISUAL_PLAN` or `STORYBOARD_PREVIEW` answers `Use POST /api/projects/:id/storyboard/generate` | Storyboards are planned from the Storyboard page (or that route), with a confirmation, never as a bare job. |
-| A storyboard job fails with `Storyboard planning stopped: estimated spend … exceeds the per-job ceiling` | Intended stop, before the call that would pass `STORYBOARD_MAX_COST_USD`; nothing is saved. Raise it if the spend is justified, then *Retry* (completed calls are reused). |
+| A storyboard job fails with `Storyboard planning stopped: estimated spend … exceeds the per-job ceiling` | Intended stop. Before each model call the job adds up what its calls so far have recorded, and it stops once that sum is over `STORYBOARD_MAX_COST_USD`: the call that took it over has been made and paid for, so the job can end a little above the ceiling, and the next call is not made. Raise it if the spend is justified, then *Retry* (completed calls are reused). |
 | *Approve* on a storyboard version answers `cannot be approved yet: the narration it is timed against is not approved (takes a/n approved)` | Approve the takes on the Voice page first (or handle the skipped ones); the other reasons listed (a blocking finding, a rejected shot) are fixed by an edit or by clearing the shot's decision. |
 | Planning answers `The project's visual profile or its overrides changed since this was requested` | The profile choice changed in another tab: reload the page and plan again. |
 | The Storyboard page says the storyboard `is planned by the model, which is not configured here (MOCK)` | Planning needs `AI_PROVIDER=anthropic`. |
@@ -978,8 +1009,13 @@ See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts,
 | Railway created services `@docengine/api`, `@docengine/research`, `@docengine/web` | The repository was added through "+ New → GitHub Repository" (monorepo auto-import). Discard those staged changes and use *Empty Service* → *Connect Repo* (step 3). |
 | Deployment shows SUCCESS but the log repeats `relation "jobs" does not exist` | The pre-deploy command `sh scripts/release.sh` is not set, so migrations never ran. Set it and redeploy. |
 | Research job fails with `invalid byte sequence for encoding "UTF8": 0x00` | Fixed in `cc69dd9` (extracted text is cleaned); deploy a newer commit and press Retry on the failed job. |
-| `/api/health` returns 503 `database: "error"` | Database down or credentials rotated; check the Postgres service. |
-| Browser keeps asking for a password | Wrong `DASHBOARD_USER`/`DASHBOARD_PASSWORD`. |
+| `/api/health` returns 503 (`{"status":"degraded"}`; with the dashboard password also `database: "error"`) | Database down or credentials rotated; check the Postgres service. |
+| Browser keeps asking for a password | Wrong `DASHBOARD_USER`/`DASHBOARD_PASSWORD`. After 20 wrong passwords from one network within 5 minutes (300 from all networks together) further ones are not compared until the window has passed, right or wrong: the answer is still 401, with a `Retry-After` header and "Too many wrong passwords from this network. Wait N minute(s), then try again." (KI-918). Wait that long, then enter the right one. A browser that has signed in before is not held up by other people's wrong guesses, also straight after a deploy (KI-946). A restart of the service clears the count. |
+| A script's `POST`, `PUT`, `PATCH` or `DELETE` is answered 403 `This request did not come from the studio page. Reload the page and try again.` | Intended (KI-917): with the dashboard password alone a write is refused; it must also carry the header the studio's page sends. From a shell: `curl -u <user>:<password> -H 'x-studio-action: 1' -X POST …`. In a browser tab that was open before the deploy, reload the page once. |
+| An episode's assembly fails with `The server does not have enough free disk space to put this episode together: N GB free, about M GB needed.` | Intended (KI-932): before it fetches anything the assembly removes what dead attempts of the episode left in its work directory (`EPISODE_WORK_DIR`, default `/var/tmp/episodes`), then checks the free space there. Too little is refused with nothing fetched and tried again as any failed attempt is; the cut fails only when the job's last attempt still finds the disk short. Free the disk or give the service more, then assemble the episode again. A 32-minute episode at 2160p is asked about 9.5 GB (an estimate until a real assembly is measured). |
+| A render stops with `The AI account is out of credit or has reached its spending limit, so this render stopped. Everything it has made so far is kept. Add credit or raise the limit in the AI account, then retry it: it goes on from where it stopped.` | Intended stop (KI-938, KI-945, SW-173, SW-179): the AI provider answered that its account has no credit left, or that a spending limit is reached (one the account's admin set, or the monthly cap of its plan), and a render that went on would have been staged, reviewed and judged by nothing. Add credit or raise the limit, then *Retry* on the render's job: its saved steps and its finished parts are kept. No retry gets past a spending limit before it is raised or its month ends. An empty image account stops a render the same way, with `The image provider has no credit left: add credit, then press Retry on this render; …` (KI-893). |
+| A render reads `The server making this render stopped before it finished, and the render had no tries left. What it has made so far is kept. Retry it: it goes on from where it stopped.` (or `This render stopped before it finished. What it has made so far is kept. Retry it: …`) | Intended (KI-938): the render's job failed for good without its own code closing the render (its worker died on the job's last try), and the job runner closed the render so that the pages stop waiting for it. A render whose episode was stopped, or whose project was archived, while it was being made says that instead. *Retry*, on the failed job in the project's Jobs list, goes on from the parts already made (SW-172). In the cost records, a call that was out when a job stopped reads `Interrupted: the job stopped before this call was answered. The provider may still have charged for it; if it did, that charge is not counted here.`: no cost is recorded for it, so compare with the provider's own bill where the figure matters. |
+| A job fails with `<Step> took more than N minutes and was stopped.` or `… more than N hours …` (for example `Burning in the captions took more than 6 hours and was stopped.`) | Intended (KI-933, KI-939, SW-160, SW-174): a run of ffmpeg or ffprobe that did not end by its deadline was killed, and the job is tried again like any failed attempt. A run gets six times the length of what it reads, at least 30 minutes; the three encodes of an episode's whole picture (the caption burn, the enlargement, the copy to watch) get 24 times the cut's length, at most 6 hours. If the same step is stopped on every attempt, the server is too slow or too busy for it: give the service more processor, or assemble the cut while nothing else renders. The deadlines have no setting. |
 | Jobs stay QUEUED | `WORKER_ENABLED=false` on the only service, or no worker service running. |
 
 ## Image notes

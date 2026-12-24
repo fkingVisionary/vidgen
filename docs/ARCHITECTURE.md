@@ -420,6 +420,13 @@ stateDiagram-v2
    source of truth; runner, handlers, API and dashboard are unchanged.
 4. *Fan-out:* per-shot generation as child jobs (a `parent_job_id` column) when
    visual generation is real.
+- A process that crashes lets go of its jobs (KI-921,
+  `apps/api/src/server.ts`, `worker.ts`): an uncaught exception is logged
+  once, then the process stops as it does on SIGTERM (running jobs go back
+  to the queue) and exits non-zero, so the platform starts a new one;
+  before, it ended at once and its jobs waited out their 15-minute lock.
+  The worker treats a rejection nothing handles the same way; the server
+  only logs one. A shutdown that hangs is cut off after 25 s.
 
 ## 8. Observability
 
@@ -433,7 +440,10 @@ stateDiagram-v2
 - **`/api/health`**: database reachability, worker state, version/commit,
   which providers are mocks, and whether real storage and the real voice
   provider answered the startup connectivity checks (`storage`, `voice`,
-  with details; §16). Only the database decides the HTTP status.
+  with details; §16). Only the database decides the HTTP status. The
+  report goes only to a request that carries the dashboard password (with
+  accounts: an owner or a producer); any other request is told `status`
+  alone, which is all the deploy health check needs (KI-920).
 - **Voice jobs** log a structured summary per chunk, per run, per
   regeneration and per experiment (§16, *Acceptance logging*).
 - **Storyboard jobs** log one summary line per saved version, read back
@@ -443,16 +453,53 @@ stateDiagram-v2
 
 - Provider credentials are read server-side only (environment variables) and
   never sent to the browser; ledger request summaries never include them.
-- HTTP Basic auth over the whole app when `DASHBOARD_PASSWORD` is set;
+- Sign-in (`apps/api/src/auth.ts`, `studio-auth.ts`): `STUDIO_AUTH` picks
+  the mode. `legacy` (the default) is HTTP Basic auth with one shared
+  password over the whole app when `DASHBOARD_PASSWORD` is set;
   **mandatory in production** (startup refuses otherwise) because the
-  dashboard can trigger paid generation. Constant-time comparison.
-  `/api/health` stays public for Railway's health check.
+  dashboard can trigger paid generation; constant-time comparison; with no
+  password set (development) everything is open. `accounts` is cookie
+  sessions with roles. `/api/health` is answered without a sign-in for the
+  deploy health check, which is told `status` alone (KI-920; §8).
+- A write comes from the studio's own page (KI-917, SW-155): in both modes
+  a request that is not GET, HEAD or OPTIONS must carry `x-studio-action:
+  1`; in legacy mode (`REQUIRE_STUDIO_ACTION`) one marked `sec-fetch-site:
+  cross-site` is refused too. Without it the answer is 403 `FORBIDDEN`.
+  `apps/web/src/api.ts` sends the header on every write (`request`,
+  `uploadTrack`). A browser attaches Basic credentials by itself to a form
+  posted from another site; it cannot set a header there.
+- Wrong passwords are counted (KI-918, SW-155, `failedSignIns`): per
+  client address (`FAILURE_LIMIT` 20) and for all addresses together
+  (`TOTAL_FAILURE_LIMIT` 300) within `FAILURE_WINDOW_MS` (5 minutes), in
+  the process's memory, at most `MAX_ADDRESSES` (5,000) hashed keys. A
+  refused address's password is not compared; it gets 401 with
+  `WWW-Authenticate` and `Retry-After` (`RATE_LIMITED`), never 429. The
+  key is `clientAddress`: `X-Real-IP` as the platform's edge sets it, else
+  the socket's address, never `req.ip` (`trustProxy` is on, so that is
+  text the client writes). A browser that signed in holds the cookie
+  `studio_known` (HttpOnly, SameSite=Lax, 30 days) and is always compared.
+  The cookie is signed with a key that outlives the process (KI-946,
+  SW-180): an HMAC keyed by `serverSecret` (`TOKEN_ENCRYPTION_KEY` where
+  set, else `DATABASE_URL`) over a label, the user name and the password,
+  so a deploy keeps a pass and a changed password ends it; with no such
+  secret (local runs, tests) it is a secret of the process. Accounts mode
+  has its own guard (`loginGuard`).
 - All inputs validated with zod; unknown errors return a generic 500 with a
   request id (no stack traces leak).
 - Security headers on every response (CSP `default-src 'self'`, `nosniff`,
-  `DENY` framing, no referrer).
+  `DENY` framing, no referrer); in production also
+  `strict-transport-security: max-age=31536000` (KI-921, `securityHeaders`
+  in `apps/api/src/app.ts`).
 - Storage keys are validated against traversal; the browser will only ever get
   short-lived signed URLs.
+- Files from outside are opened narrowly (KI-923): ffprobe and ffmpeg
+  measure a music track with `-protocol_whitelist file`
+  (`LOCAL_FILES_ONLY` in `modules/animation/src/music/measure.ts`), so a
+  playlist cannot name other places to read. A download is refused over
+  its cap by its declared length before anything is read, and again by the
+  bytes as they arrive: `MAX_TRACK_BYTES` (250 MB, `music/library.ts`) and
+  `MAX_IMAGE_BYTES` (40 MB, `download` in
+  `packages/providers/src/runware/runware.ts`).
 - Runs as the unprivileged `node` user in the container.
 
 ## 10. Cost tracking
@@ -568,6 +615,20 @@ Claude   Tavily      Claude    Tavily      Claude   Claude        code          
    and the original stays FAILED with a pointer to it. Identical or
    near-identical texts (8-word-shingle Jaccard ≥ 0.85) are marked
    `duplicate_of` the stronger source and not read twice.
+
+   A refusal that is about the account (`accountRefusal` in
+   `modules/research/src/failure.ts`: a 401, or a plan limit, 402, 432 or
+   433) fails the job for good (`providerFailure`) in the searches, the
+   fetches and the open-access lookup; it is never recorded as sources
+   that could not be had (KI-924, SW-157). A refusal that is about what
+   was asked does not: one refused search is skipped, and a refused batch
+   is asked again one address at a time (`fetchBatch`), so only the
+   addresses still refused are unretrievable. The job fails only where
+   every one of several is refused, or the only one before any call has
+   answered (`fetchesAnswered`). The hold says it in the owner's words
+   (`researchRefused`, `researchNoCredit` in
+   `packages/core/src/episode-hold.ts`).
+
 5. **Read** — Claude reads each document (long ones are cut to their
    most topic-relevant passages, never rewritten) and returns an assessment
    (real source type, author, date, reliability, whether it repeats popular
@@ -576,6 +637,16 @@ Claude   Tavily      Claude    Tavily      Claude   Claude        code          
    typographic quotes/dashes and whitespace; elided quotes must appear in
    order); unverifiable evidence is discarded and counted. Readings are cached
    per document.
+
+   Text from the web is fenced and named as material (KI-928, SW-157): in
+   the prompt's copy `fenced` (`modules/research/src/text.ts`) turns a `<`
+   before a document or quote tag into `‹`; the stored text is not
+   changed, and the quote check keeps a quote the page holds as given
+   (`unfenced` otherwise). The reader and the triage are told that the
+   text is untrusted and that instructions in it are never followed
+   (`QUOTES_ARE_UNTRUSTED`; a candidate's title, snippet and address each
+   on one line, `candidateLine`, `oneLine`). `PROMPT_VERSION` stays
+   `research-v1`, so cached readings are used again.
 6. **Synthesise** — from verified evidence only (grouped by focus area,
    with source types and reliability), Claude writes the claims and dossier
    sections. Verdict definitions are fixed in the prompt; MYTH requires
@@ -2010,6 +2081,71 @@ the step that failed and why). A check still running reads as `error`
 ("Startup check still running"). Voice is `ok` when the configured voice is
 found and the model is not missing from the account's list. The HTTP status
 stays tied to the database.
+- The account is read before a narration starts (KI-913, SW-165, SW-168,
+  `accountLook` in `modules/voice/src/service.ts`): one lookup, `licence({
+  quick: true })`, when a narration is planned. It blocks on a plan that
+  is not commercial (`FREE_PLAN_BLOCK`) and where a firm count of credits
+  is under `LEAST_CREDITS_PER_CHARACTER` (0.2) a character; short of
+  `creditsPerCharacter(model)` with `CREDIT_MARGIN` (1.25) it only warns,
+  in the estimate's `costNote`. `VoiceLicence` carries `creditsLeft`,
+  `creditsUnsure` and `creditsResetAt`
+  (`packages/providers/src/voice.ts`): a count is firm only when the
+  provider's answer has `can_extend_character_limit: false`; with the
+  field missing it is `creditsUnsure` and only warns, and with it true no
+  number is given (`creditsOf` in
+  `packages/providers/src/elevenlabs/elevenlabs.ts`). The Autopilot plans
+  a blocked narration again every `VOICE_ACCOUNT_AGAIN_MS` (10 minutes;
+  `lookAtAccountLater`, in memory only), with one card per cause
+  (`voice-blocked:account-plan`, `voice-blocked:account-credits`).
+- The licence lookup has two speeds (KI-867, KI-913,
+  `packages/providers/src/elevenlabs/elevenlabs.ts`): `quick` is one
+  attempt of 4 s (`LICENCE_TIMEOUT_MS`), for a page that waits; without it
+  the lookup has 10 s and one retry, for the job's own guard
+  (`requireCommercialLicence`, `modules/voice/src/stage.ts`) and the sound
+  library (`commercialPlan`, `modules/animation/src/sfx/library.ts`).
+- Retry asks again for refused takes (KI-914, `reopenRefused` in
+  `modules/voice/src/stage.ts`): a take refused before any audio was made
+  (`refusedUnmade`; statuses 401, 402, 403, 404, `FATAL_STATUS`) that no
+  later take of its chunk and variant has replaced is opened again, for a
+  run, for each variant of a comparison and for chosen chunks. Never
+  beside an older take of the same chunk and variant that is still pending
+  or generating; and a run's own Retry skips the variants of an A/B, which
+  the job that asked for them retries. A take is marked `ACCOUNT_REFUSAL`
+  or `PROVIDER_REFUSAL`; a run out of credit stops with `creditStop`.
+- Out of credit is one status (KI-915, `saysOutOfCredits` in
+  `packages/providers/src/elevenlabs/credits.ts`), for narration, sound
+  effects and music (`elevenlabs.ts`, `sound-effects.ts`, `music.ts`): a
+  402 always is; a 5xx, a 404 and a 422 never are, whatever their words;
+  another refusal is by its words and is then carried as status 402, so a
+  429 that speaks of a quota is not tried again.
+- Dead air and pace (KI-915, SW-167, `modules/voice/src/qa.ts`,
+  `runs.ts`): silence over `DEAD_AIR_LIMITS` (2,500 ms before the first
+  timed word, 3,000 ms after the last, 5,000 ms between two) is blocking
+  (`EXCESSIVE_SILENCE`), so the take is not approved until it is made
+  again: at L0 the owner's tap on "Regenerate" or "Regenerate with…" on
+  the take's card of the story's Voice page (`ChunkCard` in
+  `apps/web/src/components/voice.tsx`), above L0 the Autopilot's
+  regeneration (`REGENERABLE` in `modules/judge/src/verdict.ts`). A word
+  with no timestamp in the stretch, and a tag the text opens with
+  (`leadingTags`), each take `UNTIMED_WORD_MS` off it. A take whose pace
+  differs from its run's by `PACE_LIMITS.differsBy` (0.35) is a warning
+  only.
+
+- Where a sentence ends (KI-916, KI-940, SW-169,
+  `packages/core/src/sentence-end.ts`): `sentenceEndMarks`,
+  `SENTENCE_ABBREVIATIONS`, `CAN_END` and `OPENS_A_SENTENCE` are the one
+  rule, read by the captions
+  (`packages/render/src/compositions/captions.ts`), the stage's spec
+  (`stage/spec.ts`), the sound flair (`sfx/flair.ts`), the voice text
+  (`modules/voice/src/text.ts`) and the Voice page
+  (`apps/web/src/voice-plan.ts`). How the cues are cut is part of
+  `CAPTION_BURN_VERSION` (`caption-burn.2`,
+  `packages/render/src/caption-burn.ts`), so a picture burned under older
+  breaks is not reused. `NOT_THE_ABBREVIATION`, `BARE_INITIAL` and
+  `ONLY_BEFORE_A_NUMBER` tell a written form from the abbreviation its
+  letters spell ("ms." in lower case, the name "Ed."), the word "I" from
+  an initial before another initial, and "no", "nos" and "fig" as
+  abbreviations before a number only.
 
 ### Acceptance logging
 
@@ -2535,8 +2671,17 @@ the beats whose treatment the other approach changes. Other shots keep their
 keys and content hashes, so their decisions carry. New shots never take a
 key an earlier version used. Steps' models: the AI provider's default unless
 `STORYBOARD_MODELS` names one (`beats`, `shots`, `repair`); prompts are
-versioned (`storyboard-1.0-2026-10-07.2`) and name no vendor, model or
+versioned (`storyboard-1.0-2026-12-24.1`) and name no vendor, model or
 documentary.
+
+Subjects proposed again by a later section are joined (KI-926,
+`sameSubject` and `addSectionSubjects` in
+`modules/storyboard/src/normalize.ts`): two proposals are one subject only
+if they are not described apart, their eras are not more than 50 years
+apart, and they are the same cast member, or of the same kind and name
+with places that are not apart; every join writes a note. The beats prompt
+asks for a subject's era as a year or a decade before the place (KI-929),
+which is what `periodOf` reads at the render (§19).
 
 ### Approaches A/B/C
 
@@ -2869,6 +3014,12 @@ resolved profile:
 - **The Judge:** rubrics follow `visual.presence` (presenter or no figure)
   and the format. With the autopilot off, every finished render gets the
   Judge's advice; `POST /api/animation/renders/:id/judge` asks on demand.
+  The room for the Judge's answer follows the rubric (KI-910, SW-163):
+  `judgeMaxTokens(criteria)` in `modules/judge/src/prompts.ts` is
+  min(16,000, max(4,000, 1,600 + 170 × criteria)). A rubric holds at most
+  `RUBRIC_MAX_CRITERIA` (60) criteria, one per id; guide rules that do not
+  fit are cut and the rubric's version is marked `+cut.N`
+  (`modules/judge/src/rubrics.ts`).
 - **Animation:**
   - `modules/animation/src/visual-policy.ts` turns the visual section
     into the prompts: descriptor, medium, lighting, shading, presence,
@@ -2952,6 +3103,17 @@ kept as the channel's library images with `metadata.role:
 'anchor-candidate'`; the owner's pick of one person and one place is a new
 guide version (`setModernAnchors`), and the projects and episodes in
 progress on the version before it move to it, each with a project event.
+
+**Modern or period (KI-929, SW-158).** `periodOf`
+(`modules/animation/src/stage/direction.ts`) gives the story's period from
+its storyboard's subjects: the era most of them name stands if it says
+when or names an age (`namesAnAge`); only when the most named era names
+just a place are the dated eras weighed by how many subjects name them,
+modern against period, and a tie stays period. `storyYear`
+(`packages/core/src/contracts/channel.ts`) reads a four-digit year, a
+decade in words or as "'90s", and a century, and takes no ages for
+decades; `storyIsModern(period, recentYears, now)` and `anchorsFor` decide
+on it.
 
 **The brand asset registry.** A brand file is a library media asset of its
 channel (kind VECTOR or FONT; no schema of its own). Its `metadata` carries
@@ -5940,6 +6102,318 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `facesOff` leaves the re-framing out of those shots and the story is
   built again, at most `GIVE_WAY_ROUNDS` (2) times, then with the pass off
   everywhere.
+
+### Fixes from the sweep of 2026-12-24 (SW-155 to SW-183)
+
+- Advice is never acted on (KI-910, SW-161, `reusesAdvice` in
+  `modules/judge/src/autopilot.ts`): while the Autopilot decides, a
+  verdict that only advised is not the one it acts on; the gate is judged
+  again, the finished render excepted. At L0 it acts on nothing:
+  `adviseOnRender` writes the missing advice line for an episode story's
+  finished render (`claimAdvice`: at most once an hour, never while a job
+  runs). The Director nudges a story whose finished render has no advice
+  (`nudgeMembers` in `episodes/steps/producing.ts`,
+  `steps/first-story.ts`).
+- The pre-check of a render reads everything (KI-908, `renderPrecheck` in
+  `modules/judge/src/verdict.ts`): `READ_CHECKS`, `CHECK_SAID` and
+  `unreadChecks` say every failed check; a render with no report is held;
+  scenes the look review did not score are held and named (`look.unjudged`
+  on the report, `unjudgedScenes` and `lookCheck` in `stage/job.ts`,
+  `lookUnjudged` from `renderFactsOf`).
+- A finished render is a render of the whole script (KI-927): every lookup
+  of "the story's finished render" asks for `storyboard: { scope: 'FULL'
+  }`: the Director's steps (`steps/producing.ts`, `first-story.ts`,
+  `waiting.ts`), `autopilot.ts`, `finishedRender` in `artifacts.ts` (a
+  preview only where the project has no other render; a render named by id
+  as named), `packaging.ts`, `publisher.ts`,
+  `modules/episode-media/src/story-preview.ts`,
+  `apps/api/src/first-story.ts`, `episode-views.ts`, and the default
+  render estimate (`routes/animation.ts`: 409 while only a preview is
+  approved).
+- The render job after its audit (KI-904 to KI-907, KI-939,
+  `stage/job.ts`): `isSchemaMismatch` knows an answer that is not JSON;
+  `askArtDirector` asks at most twice before a cast plan is derived, and
+  `artDirectorAsks` holds everything of the two asks but the call
+  (`CAST_PLAN_LIMITS`, `CAST_PLAN_LIMITS_LINE` in `stage/direction.ts`;
+  the second ask is the first prompt followed by `castPlanCorrection`,
+  which ends with the limits line, and the first ask and
+  `ART_DIRECTION_PROMPT_VERSION` are unchanged, SW-170); `setAskedAgain`
+  and `hadAfterAll` keep a rejected set from being painted again and the
+  missing list true; `restageRound`, `forRound` and `savedPastRuns` read a
+  saved re-staging answer for the shots of its round, whichever run each
+  shot now falls in, and never for a shot outside the round, and
+  `roundAsks` never asks a run whose save would drop a later saved step;
+  `plainHit` (`stage/look.ts`) maps a defect named without the story's
+  tag; `storedFilmOf` uses the film an earlier attempt stored.
+- Deadlines in the render package (KI-933, KI-939, SW-160,
+  `packages/render/src/mix.ts`): `spawnWithin` starts every process under
+  the caller's signal and a deadline and kills it outright (SIGKILL) when
+  either stops it; `run` and the meters use it, as do `meter.ts`,
+  `episode/detect.ts` and `episode/selftest.ts`. `withinDeadline` puts
+  several runs under one deadline: a mix under `mixTimeoutMs` (six times
+  its length, at least 30 minutes), a mux under `MUX_TIMEOUT_MS` (60
+  minutes), a probe under `PROBE_TIMEOUT_MS` (10 minutes), anything else
+  under `RUN_BACKSTOP_MS` (6 hours). A run stopped at its deadline fails
+  as "<Step> took more than … and was stopped." (`lateError`,
+  `deadlineWords`; the step is the name its caller gave, "mixing the
+  sound"), and the program and the deadline are on the error for the logs
+  (`RunDeadline`, `runDeadlineOf`). `index.ts` exports `runWithDeadline`,
+  `spawnWithin`, `runDeadlineOf`, `deadlineWords`, `mixTimeoutMs`,
+  `PROBE_TIMEOUT_MS` and `RUN_BACKSTOP_MS`; `runFfmpeg` in
+  `modules/animation/src/stage/audio.ts` (the narration placed on a
+  video's timeline) and the runs of
+  `modules/animation/src/music/measure.ts` go through them.
+- Deadlines and disk in the episode's assembly (KI-932, KI-933, KI-939,
+  SW-174, `modules/episode-media/src/tools.ts`, `assemble.ts`,
+  `master.ts`, `qa.ts`): `run` kills at `runTimeoutMs` (six times the
+  media's length, at least 30 minutes; `RUN_TIMEOUT_MS`, 2 hours, when
+  unknown) and `withDeadline(signal, timeoutMs, work, step)` does the same
+  for the render package's runs; the failure names the step and no program
+  (`lateError`, `deadlineWords`). The final check's runs over the master
+  go through `masterRuns`. `assemble.ts` removes each work file after its
+  last reader (`spent`). Before anything is fetched it removes what dead
+  attempts of the episode's cuts left in the work directory
+  (`removeLeftovers`, `LEFTOVER_AFTER_MS`) and refuses a join the disk
+  cannot hold (`freeDiskBytes`, `assemblyDiskNeed`, `notEnoughDisk`); the
+  refusal is retried like any failed attempt. The three encodes of the
+  whole picture (the caption burn, the enlargement, the copy to watch) run
+  through `encoding` under `encodeTimeoutMs`: 24 times the cut's length,
+  at least 30 minutes, at most `RUN_BACKSTOP_MS` (6 hours). A cut that
+  failed at a deadline or for want of disk says so on the episode's hold
+  in the assembly's own words (`assemblyStopOf` in
+  `packages/core/src/episode-hold.ts`, from `cutFailedHold` in
+  `modules/judge/src/episodes/steps/assembling.ts`); any other failed cut
+  keeps the general sentence.
+- Kept staging, format 2 (KI-896, SW-159, `stage/keep-staging.ts`):
+  `STAGE_KEEP_VERSION` is 2 and an older file is said as `KEPT_OLDER`,
+  never taken. A take saves its `basis` and `ids`; `keptWriteStop` stops
+  the write of a carried-on job that did not note them or whose words
+  changed (`KEPT_WRITE_UNKNOWN`, `KEPT_WRITE_CHANGED`). `flaggedWhy`
+  leaves out a shot that still breaks a staging rule or whose scene the
+  look check scored broken; what counts is `stagingFaults`
+  (`stage/staging.ts`): not the people rule of a map shot or of a scene
+  the narrator presents. `shortOf` and `KEPT_SHORT` leave out a taken shot
+  that the net found short and could not stage afresh.
+  `namedRenderOf(named, of, projectId, finished)` gives
+  `ANIMATION_KEEP_STAGING_FROM` to the named render's own story only, and
+  only for a render that finished. For `on`: `keptSafe`, `keptFirstOf`,
+  `keptBackOf`, `takeOfNothing` and `dropKept` (a fault lets go of the
+  whole take), `netFailureThrown`, and `settledFirst` and `settledByRound`
+  (a scene staged again is kept with no director's read; a kept scene read
+  again keeps the new read; `netBack` drops the read of an answer the net
+  replaced). In `report` a finished render writes the two files as before,
+  now in format 2 and without the flagged shots; where the write is
+  stopped it writes neither.
+- Publishing (KI-110, KI-919, KI-922, KI-930, KI-931, SW-162,
+  `modules/judge/src/publisher.ts`, `youtube.ts`, `packaging.ts`,
+  `thumbnails/fit.ts`): an upload records `fetching` and `sending` as
+  `PUBLICATION_UPLOAD_STEP` events (`markFetching`, `markSending`);
+  `releaseInterrupted` gives back only an upload known to have sent
+  nothing (`sentNothing`). A film is streamed from a file in one PUT, as
+  an episode is. `uploadTextProblem` refuses a description over
+  `YT_DESCRIPTION_LIMIT_BYTES` (5,000) or a title with nothing in it, at
+  approval (`approve`, `approveEpisode`), before the fetch
+  (`assertSendable`) and in `upload()` itself; nothing is cut at the
+  upload, and descriptions are fitted in bytes when composed
+  (`YT_DESCRIPTION_MAX_BYTES`), their last lines whole. `fitThumbnail`
+  keeps a thumbnail under `THUMBNAIL_MAX_BYTES`; `thumbnailFailure` tries
+  it again without the video. A stored sign-in that cannot be decrypted
+  makes the publication wait before it is claimed (`waitsForSignIn`). The
+  owner's words for a wait, a failure and a thumbnail are in
+  `packages/core/src/episode-final.ts` (`uploadWaitWords`, `aboutIn`,
+  `uploadFailureDetails`, `thumbnailFailureDetails`), put on the view by
+  `publicationView` (`apps/api/src/episode-final.ts`).
+- Figures said in words (KI-925, SW-166, `modules/story/src/text.ts`,
+  `modules/script/src/figures.ts`): `statedFigures`, `figureEvidence` and
+  `figureSupport` read figures said in words; `blockFigures` gives
+  `unsupported` (blocking, `UNSUPPORTED_FIGURE`: digits, or words with a
+  scale word from thousand up) and `unstated` (`NUMBER_IN_WORDS_UNSTATED`,
+  a warning: `bareNumberWords`). The warning is in the script gate's group
+  `figures_names` (`GROUPS` in `modules/script/src/quality.ts`) and shows
+  it as WARN.
+- Budgets are checks before a step starts (KI-936, SW-171): `budget` in
+  `modules/judge/src/autopilot.ts` asks `budgetCheck`
+  (`modules/judge/src/budget.ts`) whether what is spent plus the step's
+  usual estimate stays within the video budget; a started job then runs
+  under its own ceiling, and only the render is given the smaller of its
+  ceiling and what is left. A step the owner starts by hand is not
+  checked. Left open by decision.
+- Expected cost on the pages (KI-934, SW-156): `TYPICAL_STORYBOARD_USD`
+  and `TYPICAL_RENDER_USD` in `modules/judge/src/progress/loader.ts` stand
+  in `PROGRESS_UNIT_COSTS_USD` for the Autopilot's placeholders;
+  `STORY_ESTIMATE_USD`, `expectedBeforeStartUsd` and `expectedTotalUsdOf`
+  in `apps/api/src/episode-views.ts` are no longer held to a share or the
+  cap; `barWords` (`apps/web/src/episode-plan.ts`) says the budget as
+  where the episode stops and asks. No budget check reads these figures.
+- The sound note (KI-935, SW-164, `packages/core/src/sound-note.ts`):
+  `soundNoteOf(report)` reads the report's `sfx` (`placed`, `missing`,
+  `mixedWithout`) and gives one sentence, or null when every planned sound
+  is in the video; the views carry it as `video.soundNote`
+  (`apps/api/src/first-story.ts`, `episode-views.ts`) and the episode's
+  pages show it under the video.
+- The owner's pages (KI-909, KI-911, KI-912, `apps/web/src`): a tap that
+  spends money goes through `AskFirst` (`components/ask-first.tsx`, words
+  and `ASK_ARM_MS` in `ask-plan.ts`); "Make the rest" asks with
+  `makeRestMoney` (`first-story-plan.ts`) and says what the tap starts
+  (`makeRestNote`, KI-942). A page whose refresh fails keeps what it last
+  read with `RefreshNote` (`refreshState`, `retryingMs`, `refreshWhy` in
+  `refresh-plan.ts`). `INFORMATION_CHECKS` lives in
+  `packages/core/src/information-checks.ts` (re-exported by
+  `modules/animation/src/sfx/checks.ts`) and such a check is shown as a
+  note, never a failure (`animation-plan.ts`). A hold about one story's
+  render links to its video (`storyHref`, `watchHref`).
+- A job that is being stopped saves nothing (KI-938,
+  `modules/story/src/checkpoint.ts`, `stage/job.ts`): `step()` throws when
+  the job's signal is aborted after the step's work, so nothing worked out
+  during a shutdown is saved; the render's catches that carry on after a
+  failed model call throw first when the job is being stopped
+  (`ctx.signal.throwIfAborted()`; in `cast/service.ts` the library's own
+  signal). A call the stop cut short is never taken for a call that
+  failed, and the next run works the step out again.
+- An empty AI account stops the render (KI-938, SW-173): the provider
+  carries a reply that says the account has no credit left, or is at a
+  spending limit (KI-945, SW-179: the admin's limit by its sentence, HTTP
+  400; the monthly cap by its code alone, HTTP 429 with `SPEND_CAP_CODE`),
+  as status 402 (`saysOutOfCredit` in
+  `packages/providers/src/anthropic/anthropic.ts`; `outOfCredit` in
+  `packages/providers/src/types.ts` reads it), every catch of the render
+  throws it on, and `RenderRun.run` reports it once as `AI_CREDIT_STOP`
+  (`aiCreditStop`, `creditStopOf` for a catch that sees both accounts,
+  `aiCreditStopOr`): a `NonRetryableError` in plain words, with nothing
+  saved for the step in hand.
+- What a stopped job left behind (KI-938, `packages/pipeline/src`):
+  `closeInterruptedCalls` (`interrupted-calls.ts`) closes a job's calls
+  still recorded as RUNNING as FAILED with `INTERRUPTED_CALL_NOTE` and
+  makes up no cost; a request out with the batch service is left. The
+  runner calls it at the start of every attempt and after it fails or
+  requeues a job whose worker died (`closeCalls` in `runner.ts`); a call
+  answered after all writes over the same row (`context.ts`).
+  `adoptRetriedBatches` (`batch.ts`) gives the batch rows still out of the
+  job an owner's Retry replaced to the new job, and `askInBatch` reads the
+  answers that job was already charged for again. `onJobFailed`
+  (`project-service.ts`) marks the waiting or running row of a render
+  whose job failed for good FAILED (`RENDER_ABANDONED_NOTE`,
+  `RENDER_UNFINISHED_NOTE`); `handleFailure` closes the row of one whose
+  episode was stopped (`RENDER_STOPPED_NOTE`).
+- A failed render keeps its chunks (KI-938, SW-172,
+  `stage/chunk-store.ts`): they are deleted only when the render's MP4 is
+  stored (`deleteChunks`), so Retry on a failed render's job takes the
+  parts already made; `sweepChunks` clears those older than `CHUNK_TTL_MS`
+  (seven days) whose render has no job queued or running.
+- The final picture check fits its ceiling (KI-937, SW-175,
+  `modules/episode-media/src/vision-review.ts`, `qa.ts`):
+  `fitReviewFrames` keeps the frames the cap allows (`MAX_REVIEW_FRAMES`)
+  and takes one call's worth fewer at a time (`SHEETS_PER_CALL` sheets of
+  `FRAMES_PER_SHEET` frames), evenly across the cut, until
+  `reviewEstimateUsd` fits the job's ceiling
+  (`DEFAULT_MAX_REVIEW_COST_USD`, US$1) and the frame project's cap; one
+  call's frames are always kept. The report's review carries
+  `framesLeftOutForPrice`. A review whose single call does not fit is
+  still refused by `reviewFrames` (finding `vision-review-budget`).
+- Small fixes (KI-940): `assemblyAudio` in `modules/voice/src/service.ts`
+  joins a narration once when two asks come at once (`joining`,
+  `joinAssembly`); `plainError` in `packages/core/src/attention.ts` and
+  `ownerFailure` in `modules/animation/src/sample/service.ts` drop the
+  code's name for an error ("NonRetryableError: ") from a sentence shown
+  to the owner.
+- One figure for the whole episode (KI-942, SW-177,
+  `packages/core/src/episode-hold.ts`):
+  `wholeEpisodeBudgetUsd(expectedTotalUsd, setAsideUsd)` is the larger of
+  the expected total and what is set aside once the stories have started,
+  in whole dollars rounded up. `makeRestMoney`
+  (`apps/web/src/first-story-plan.ts`) says it before "Make the rest" and
+  the budget hold says it after (`budgetWholeAll`, `budgetWholeOne` in
+  `ownerHold`). `moneyHoldOf` in `apps/api/src/episode-views.ts` gives a
+  budget hold `expectedTotalUsd`, and gives the stop after the first story
+  `restStories` and, where only the owner starts a story's paid steps,
+  `restLaterUsd` (`restLaterUsdOf`); the choice then carries `aboutUsd`
+  and `laterUsd`, which `makeRestPrices` and `makeRestNote` say under the
+  button. Details show no raw codes (`DETAIL_CODES`, `plainDetails`);
+  `budgetHoldHint` (`apps/web/src/episode-plan.ts`) shows only with the
+  choice that raising the budget answers; a render refused for its cost is
+  worded by `RENDER_COST_REFUSALS`
+  (`modules/animation/src/stage/service.ts`). No cap, share or check is
+  changed.
+- Grants for one step (KI-942, SW-176, `modules/judge/src/episodes`): a
+  step over a limit that the episode's budget does not raise holds with
+  `numbers.grantUsd` and a choice that names the amount: the presenter's
+  lines and parts (`frameScriptBudgetHold`, `frameGrantOf`, `grantFrame`
+  in `steps/producing.ts`, keys `frame-grant:…`), a script cut for the
+  runtime (`tightenBudgetHold`, `tightenGrantOwed` in
+  `steps/runtime-actions.ts`, key `story-grant:tighten:…`), as the final
+  check and the packaging already did (`steps/qa.ts`). `GRANT_LABEL` in
+  `packages/core/src/episode-hold.ts` reads the choice and words it
+  (`stepShortBy`, `stepAllow`, `allowMore`). `grantAnswer`
+  (`steps/assembling.ts`) gives one grant for one answer to that exact
+  hold, the owner's own (`ownerAnswer` in `steps/common.ts`), never the
+  Director's clearing of it. `grantFor` (`fix-routes.ts`) writes the
+  grant, an `EPISODE_BUDGET_GRANTED` event with `holdKey`, in one
+  transaction under the episode's lock, and only if it fits the episode's
+  budget; otherwise nothing is written and the episode holds on
+  `<key>:episode`.
+- What the pages that poll read (KI-943, SW-178): the render list is the
+  newest `ANIMATION_RENDER_LIST_LIMIT` (30) renders without report or spec
+  (`list`, `RENDER_COLUMNS`, `toRenderSummary`, `videoLengths` in
+  `modules/animation/src/stage/service.ts`; `AnimationRenderSummaryView`
+  in `packages/core/src/contracts/animation.ts`), with the render under
+  way and the newest finished one added where the list is full; a report
+  is read when its render is opened (`get`; `openRender`, `linkedRender`,
+  `ReportRead` in `apps/web/src/animation-plan.ts`). The Voice page reads
+  the runs it does not show narrow (`RUN_SUMMARY_SELECT`,
+  `loadRunSummaries` in `modules/voice/src/views.ts`). The storyboard's
+  inputs read takes without their alignment
+  (`modules/storyboard/src/views.ts`). The first story's page has its
+  spend added up by the database (`firstStorySpend` in
+  `apps/api/src/first-story.ts`) and does not start a failed captioned
+  preview again for `PREVIEW_RETRY_MS` (10 minutes). The Judge panel reads
+  `JUDGEMENT_VIEW_SELECT` (`modules/judge/src/views.ts`). `project_events`
+  has an index by project, type and time (migration
+  `20261224090000_project_events_type_index`); it holds off writes to that
+  table while it builds, so it is pushed while nothing runs.
+- A read that can spend (KI-947, SW-181,
+  `apps/api/src/routes/episodes.ts`): `GET
+  /api/channels/:ref/episodes/readiness` may refill a channel's topic
+  ideas, a paid call, and a read needs no `x-studio-action`. It starts a
+  set only where `sec-fetch-site` is absent or `same-origin`
+  (`fromStudio`); any other request gets its answer and makes nothing.
+- What a log line never carries (KI-949, `REDACTED_PATHS` in
+  `apps/api/src/logger.ts`): the authorization, cookie and set-cookie
+  headers, the request headers an HTTP client's error keeps, and
+  `password`, `apiKey`, `secret`, `token`, the access and refresh tokens
+  and the client secret in both spellings, at the top of a line and one
+  level in. Nothing logs these today; the list is a net.
+- Web text in the research's source lines (KI-948,
+  `modules/research/src/prompts.ts`): `sourceRow` keeps a used source's
+  title, author, publisher and date on its one row of the synthesis
+  prompt, and `openCopyNote` gives an open copy's title as one quoted
+  line; `sourceLine` (`modules/judge/src/packaging.ts`) does the same for
+  a description's sources. Still outside the fence of KI-928: the story's
+  evidence table and the Judge's artifact text.
+- The guide version of a new story (KI-952, open): a story of an episode
+  is created on the version its episode holds (`channelGuideId:
+  e.channelGuideId` in `modules/judge/src/episodes/steps/commissioning.ts`
+  and `steps/runtime-actions.ts`). In
+  `modules/animation/src/channel/service.ts` only `setModernAnchors` moves
+  an episode on, and only from the version just before (the seed's steps
+  do the same); a rule made from a note and a save of the guide make a new
+  version and move no episode.
+- Sound (KI-953, SW-182, `packages/render/src/mix.ts`, `loudness.ts`): the
+  presenter's parts are levelled by their speech; a short fade is made per
+  sample (`SPOT_FADE_IN_MS`, 5 ms); the master's sound is
+  `MASTER_AUDIO_BITRATE` (384 kb/s, `episode/concat.ts`).
+  `LevelInformation` says how even the narration is (`speechSpread`; the
+  check `narration-level`, information only) and where the music sits
+  under the voice (`musicUnderVoiceWords`).
+- An upload's sign-in (KI-954, SW-183, `modules/judge/src/publisher.ts`):
+  one that cannot be read is looked at again for `SIGN_IN_WAIT_MAX_MS` (an
+  hour), then the publication fails with nothing sent. The state of the
+  sign-in with Google is signed with a key of its own (`stateKey` in
+  `youtube.ts`, KI-950).
+- What an estimate says beside its price (KI-956): `look`, the drawing
+  guides the story will get and why (`storyLook` in
+  `stage/direction.ts`), and `lastLike`, what the last render like it cost
+  and how long it took (`lastRenderLike` in `stage/render-history.ts`).
+  Information only.
 
 ## 20. Decisions
 

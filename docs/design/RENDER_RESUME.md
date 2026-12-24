@@ -108,9 +108,14 @@ spec, or the join fails (retryable).
 
 - When the final MP4 is stored, every object under `render-chunks/<renderId>/`
   is deleted (as the silent and mix checkpoints already were).
-- When the render fails for good in the job, they are deleted too.
-- Otherwise (a worker that died on its last attempt, a cancelled job, an
-  episode stopped mid-render) a sweep at the start of every story render
+- A render that fails for good keeps them: Retry on its job runs the same
+  render again and takes the parts already made (a part is stored under a
+  digest of what it shows, so a changed film never takes an old part). They
+  were deleted at that point until 2026-12-24, and a retried render drew
+  every frame again.
+- Chunks nobody comes back for (a failed render never retried, a worker
+  that died on its last attempt, a cancelled job, an episode stopped
+  mid-render) are cleared by a sweep at the start of every story render: it
   deletes chunk objects older than 7 days (`CHUNK_TTL_MS`) whose render has
   no QUEUED or RUNNING job.
 - At most one chunk set per running render: about the size of its silent

@@ -84,8 +84,17 @@ The design's "normalise" call does not exist. No clean live run has been measure
 ### Animation render (`modules/animation/src/stage/job.ts`, `estimate.ts`, `cast/service.ts`)
 
 Two columns: the vision checks (asset QA, set surfaces, contact sheet, look judge) on the writing model, which is
-what an unset `ANIMATION_QA_MODEL` means, and on the cheapest listed vision model. Which one production runs is not
-recorded (`docs/PRODUCTION_READINESS.md`: "Unknown").
+what an unset `ANIMATION_QA_MODEL` means, and on the cheapest listed vision model. Production runs the vision checks
+on the cheap vision model (`claude-haiku-5-5`) and the staging on `claude-opus-5-5`.
+
+**This table is the estimate made before the pilot, kept for its method. Measured on story 1 (renders 5 to 10,
+2026-12) it is low for a first render**, and these rows are known wrong: a story of about 107 scenes takes 22 to 24
+choreography calls (five shots a call), not 12, and their system prompt has grown to about 5.2k tokens; a picture on
+the chosen image model (Seedream 5.5, MODEL-1) costs US$0.028 to 0.036, not 0.001 to 0.003, and a first render paints
+some hundreds of them with their second tries; the look judge reads four scenes a batch, so 27 batches, not 14; the
+ceiling `ANIMATION_MAX_COST_USD` is US$25 on production, not 5. The gap reader, the director's read (SW-133) and the
+'shown' check came later and have no row. What a render really costs is in Part 5 ("A story from here"): US$24.00 for
+the first full render with a new library, US$4 to 6.20 for a later render of the same story.
 
 | Call | Task | Per call (in / out) | System | Cached | Effort | Per story | US$ (writing) | US$ (cheap vision) |
 |---|---|---|---|---|---|---|---|---|
@@ -225,7 +234,9 @@ Caching changes the request's headers, never the prompt's words: every prompt sn
 - **The choreographer** (`modules/animation/src/stage/job.ts`): every `animation.choreograph` call asks the provider
   to cache its system prompt (2,775 tokens; it depends on the guide only), sent ≈ 12 times a render, one after
   another, then again for each re-staging and re-ask. Test: `modules/animation/src/render.int.test.ts` (both
-  stagings ask, with the same system prompt).
+  stagings ask, with the same system prompt). (Since BATCH-1 a render's first staging goes through the batch
+  service at half price, its calls together and not one after another: the cache saving figured here is not
+  claimed for them, only for the re-stagings and re-asks sent singly.)
 - **The storyboard** (`modules/storyboard/src/stage.ts`): a shots call per section, and a beats call per section on a
   long scope, ask the provider to cache the system prompt (≈ 3,100 tokens) when the job sends it more than once; a
   single call and the repair do not (a cache write costs 1.25×). Test: `modules/storyboard/src/stage.int.test.ts`.
@@ -299,9 +310,14 @@ A story from here, as estimates until stories 2 to 4 measure them:
 - **Story 1's sixth render:** about US$12–17. Its drawings are reused, so it pays for the AI (≈ 9), the director's
   review (SW-133, ≈ 0.35–1.40), the 76 drawings render 5 left out and their second tries, and sounds (≈ 2, once the
   voice plan is paid). The render form shows the estimate before it starts; it cannot pass the US$25 ceiling.
-- **A new 8-minute story, right the first time:** about **US$35–40**: writing (research, story, script, storyboard)
-  ≈ 12–15, narration on the voice plan, and its first render ≈ 24 (new people, props and places ≈ 15, the AI ≈ 9).
-  About US$4–5 a finished minute.
+- **Story 1's later renders, as measured:** renders 6 and 7 together US$9.67, render 8 US$6.07 (short of 19
+  pictures), render 9 US$6.20, render 10 US$4.06: under the estimate above, because the drawings are kept and the AI
+  part of a later render is about 4 to 6, not 9.
+- **A new 8-minute story, right the first time:** about **US$25–35** (the pages show about US$31, KI-934): writing
+  (research, story, script, storyboard) ≈ 12–15, narration ≈ 0.60 on the voice plan, and its first render ≈ 11–19
+  (new people, props and places, and the AI). Render 5's US$24 was higher than a first render should be: it drew
+  story 1's library a second time without the sticker border. About US$3–4.50 a finished minute. An estimate until
+  story 2 measures it.
 
 What brings it down, at the same quality:
 
@@ -325,6 +341,8 @@ What brings it down, at the same quality:
 - **No re-staging is paid for nothing** (STAY-1, KI-887): in the ninth render eleven hangar shots were sent back to
   the choreographer twice, and their crews' poses drawn, only for the scene builder to leave the crews out again; a
   danger's watchers now stay where leaving them out would empty the shot.
-- **Nothing is paid twice:** a restarted render reuses its paid staging (KI-875), and a render's checks stop short of
-  its ceiling so the fixes they ask for have money (FIX-WITHIN, KI-873).
+- **Less is paid twice:** a restarted render (the same job carried on) reuses its paid staging (KI-875), and a
+  render's checks stop short of its ceiling so the fixes they ask for have money (FIX-WITHIN, KI-873). A new render
+  of the same story still pays for its staging and its checks again: its drawings are kept (KEEP-1), its staging is
+  only reported for now (KI-896).
 - **A shorter story** costs less in proportion: most of the cost is per scene.

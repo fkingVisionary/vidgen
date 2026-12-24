@@ -334,7 +334,8 @@ layers and, block by block, ORIGINAL → REVISED → WHY. The **House style** pa
 corpus, and the candidates proposed from approved scripts, which join the
 corpus only when you approve them.
 
-`GET /api/health` lists the stages that are real (`realStages`). Progress
+`GET /api/health`, asked with the dashboard password, lists the stages that
+are real (`realStages`); without it, it answers only `{"status":"ok"}`. Progress
 appears in the project's Activity panel. (A full run with real Claude has not
 been timed yet; expect tens of minutes — about 45 documents are read.) The
 dossier opens at **Research dossier** on the project page: claims with

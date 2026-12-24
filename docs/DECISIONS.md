@@ -1350,6 +1350,7 @@ for byte or perceptually identical to one pass; no seam). Design:
   Chunks live under `render-chunks/<render>/` and are deleted when the final
   MP4 is stored or the render fails for good; a sweep at the start of each
   story render deletes those older than 7 days whose render has no live job.
+  (Updated by SW-172: a failed render now keeps its chunks and Retry goes on from them; the sweep still clears them.)
 - A shutdown abandons the chunk in hand only. The render's row goes back to
   QUEUED with a note ("Interrupted by a restart"), never FAILED; the frame
   render marks no segment FAILED on a shutdown and notes it on its job. The
@@ -6114,3 +6115,769 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-900). Reversible: the co
   owner starts. No real render has shown the new lines yet.
 -  **Its money.** No paid call, no setting, no migration, no look change. The Judge's digest is six characters longer
   for each broken scene.
+
+## SW-155: A write must come from the studio's own page, and wrong passwords are counted (KI-917 to KI-921)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-917, KI-918, KI-920, KI-921). Reversible: the code.
+
+-  **What happened.** With `STUDIO_AUTH=legacy` one shared password guards an app that can start paid work. The sweep's
+  audit read three gaps from the code, none seen used on production. A browser attaches that password by itself to a
+  form posted from any other site, so a write needed nothing that only the studio could give. Wrong passwords were not
+  counted. And `/api/health`, which must answer without a password for the deploy health check, gave every caller the
+  build, the providers in use and what had failed at start-up.
+-  **What is decided.** A request that is not GET, HEAD or OPTIONS must carry the header `x-studio-action: 1` and must
+  not be marked `sec-fetch-site: cross-site`; with the right password alone it is answered 403, "This request did not
+  come from the studio page. Reload the page and try again." (`REQUIRE_STUDIO_ACTION` in `apps/api/src/auth.ts`). The
+  studio's page sends the header on every write. Wrong passwords are counted per client address and for all addresses
+  together (`failedSignIns`): after 20 from one address, or 300 in all, within 5 minutes, the next password from there
+  is not compared at all and is answered 401 with `Retry-After`. `/api/health` tells a request without the password
+  `status` alone: "ok" with 200, or "degraded" with 503 when the database cannot be reached; the full report needs the
+  password (with accounts: an owner or a producer).
+-  **Why a header and not a token.** No route is called by anything but the studio's own page, and a form on another
+  site cannot set a header. It is also the rule accounts mode already had (`apps/api/src/studio-auth.ts`), so the two
+  ways of signing in now ask the same of a write.
+-  **Why the address is `X-Real-IP`.** The count must be kept under an address the client cannot choose. Behind the
+  platform's edge that is `X-Real-IP`; with no such header (local runs, tests) it is the socket's own address. It is
+  never `req.ip`: with `trustProxy` that is the first entry of `X-Forwarded-For`, which the client writes, so a guesser
+  could give every guess an address of its own (`clientAddress`). Should a platform ever pass a client's own
+  `X-Real-IP` through, the limit for all addresses together still holds.
+-  **Why 401 and never 429, and the known browser.** A browser shown any status but 401 keeps the password it holds, so
+  one mistyped password would have shut the owner's own browser out for good. A refused address therefore gets the same
+  401 and challenge as a wrong password, with `Retry-After`. A browser that has signed in with the right password is
+  handed a signed cookie (`studio_known`, 30 days); while it holds, that browser's password is always compared, so
+  guesses made from the owner's own network never keep the owner out. The cookie grants nothing by itself: the password
+  is still needed.
+-  **What it does not do.** The counts are kept in one process's memory: a restart forgets them, and two processes
+  count apart. The cookie's secret was kept there too when this was decided, so every pass died at a restart; SW-180
+  signs it from a secret the server keeps. Accounts mode keeps its own guard (`loginGuard`, keyed on `req.ip`). With no
+  `TOKEN_ENCRYPTION_KEY` the stored channel sign-in is still sealed with a key derived from the dashboard password
+  (KI-950). A script that writes to the API must now send the header, and a tab opened before the deploy must be
+  reloaded once before its music upload is accepted. `/api/health` stays a public path. Also in this batch, not a
+  decision of its own (KI-921): in production the app tells a browser to keep to HTTPS for a year, and an uncaught
+  exception now releases the process's jobs before it exits.
+-  **Its money.** None. No paid call, no setting, no migration.
+
+## SW-156: The pages say what an episode is expected to cost, not what its cap is (KI-934, KI-909)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-934, KI-909). Reversible: the code.
+
+-  **What happened.** The sweep's cost audit put the pilot's first story beside the figures the pages show. The
+  storyboard that was used cost US$3.37 and a first render US$11 to US$19 for about 100 shots. The pages added up the
+  Autopilot's own step estimates, which hold US$1 each for the storyboard and the render until a step has an estimate
+  of its own, so a card said a story costs about US$15 when a new one costs US$25 to US$35. The expected total of a
+  running episode also held each story's remaining steps to what its share had left, which made the stories to come
+  read as half of what they cost. And an estimate above the budget was followed by "costs at most" the budget.
+-  **What is decided.** The shown figures use what was measured: `TYPICAL_STORYBOARD_USD` 3.4 and `TYPICAL_RENDER_USD`
+  15 (`modules/judge/src/progress/loader.ts`), which makes a story's seven steps US$30.95 (`STORY_ESTIMATE_USD`). The
+  expected total is no longer held to a story's share and may be more than the episode's budget (`expectedTotalUsdOf`,
+  `expectedBeforeStartUsd` in `apps/api/src/episode-views.ts`). Where it is, the bar says so: "the budget is $66 (…):
+  it stops and asks you there", never "costs at most" (`barWords`). "Make the rest" asks first, says what the first
+  story cost and what the rest is expected to cost, and where the budget is short names the budget that is enough
+  (`makeRestMoney`, KI-909). A budget hold that follows names that same figure, and the tap says what it starts at once
+  and what then runs by itself (SW-177, KI-942).
+-  **Why the estimate may pass the budget.** The budget is where an episode stops and asks, not what it costs: a story
+  over its share stops, the owner gives it more and it goes on. A total held to the budget told the owner the one thing
+  the budget cannot tell.
+-  **What it does not do.** No cap, share or budget check is changed, and no check reads the new figures: a story still
+  stops at its share and asks (KI-620). The figures come from one story at today's engine and are to be measured again;
+  they are averages, and a first render has cost from US$11 to US$19.
+-  **Its money.** None: shown figures only.
+
+## SW-157: An account's refusal stops the research and says so; web text is never instruction (KI-924, KI-928)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-924, KI-928). Reversible: the code.
+
+-  **What happened.** Read from code by the sweep's audit, not seen on production. When the research provider refused a
+  batch of addresses with an error that is not retried, every address of the batch was marked as not retrievable; with
+  fewer than five documents the research then ended as too little evidence, and the Director replaces a story whose
+  evidence is thin. An account out of credit would so have looked like a run of weak stories. Separately, a fetched
+  page went into the reader's prompt with no rule that it is material, and a page could close the tag that fences it.
+-  **What is decided.** A refusal that is about the account (a 401, or a plan limit: 402, 432, 433) fails the research
+  job for good, is not tried again, and reaches the owner in plain words: "The research of {story} could not run: the
+  research service’s plan or credit is used up. Top it up, then try its research again." (`accountRefusal`,
+  `providerFailure` in `modules/research/src/failure.ts`; `packages/core/src/episode-hold.ts`). A refusal that is about
+  what was asked does not: one refused search is skipped, and a refused batch is asked again one address at a time, so
+  only the addresses still refused count as not retrievable. The job fails only where every one of several is refused,
+  or the only one before any call has answered. Web text is fenced and named: in the prompt's copy a `<` before a
+  document or quote tag becomes `‹`, and the reader and the triage are told the text is untrusted material whose
+  instructions are never followed (`modules/research/src/text.ts`, `prompts.ts`).
+-  **Why an account's refusal is not retried.** Until the owner tops the account up it answers the same each time.
+  Tried again and then recorded as missing sources, it turned the account's state into a judgement on the story.
+-  **Why the research prompt version stays.** Readings are cached per document under `research-v1`. A new version would
+  pay for every reading again to add one sentence that changes no reading already made.
+-  **What it does not do.** That 432 and 433 are this provider's plan-limit codes is not confirmed (offline). The fence
+  is a mitigation: the guard that stays is the check of every quote against the stored text. Modules further on that
+  put a dossier's quotes into their own prompts are not changed.
+-  **Its money.** No new kind of paid call. Whether the provider bills a refused request, and so what asking a refused
+  batch again address by address costs, was not checked.
+
+## SW-158: A story is modern or a period piece by what its dated subjects say (KI-929)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-929). Reversible: the code (not the storyboards planned since).
+
+-  **What happened.** Which style anchors a story is drawn with, the channel's or its modern pair (SW-043), hung on a
+  year written in four digits somewhere in free text. A story whose subjects say "the nineteen nineties" or "present
+  day" had no year; and the first fix in this sweep let a single "present day" subject turn a period story modern
+  ("Ancient Rome, 44 BC" eight times and "present day, Rome" once). Read from code and from a probe, not seen on
+  production.
+-  **What is decided.** `storyYear` (`packages/core/src/contracts/channel.ts`) reads a four-digit year, a decade in
+  words or as "'90s", and a century; ages ("in their seventies and eighties") are not decades. `periodOf`
+  (`modules/animation/src/stage/direction.ts`) takes the era most subjects name if it says when or names an age. Only
+  when the most named era names just a place are the dated eras weighed by how many subjects name them, modern against
+  period, and a tie stays period. The storyboard is asked for a subject's era as a year or a decade before the place;
+  its prompt version is `storyboard-1.0-2026-12-24.1`.
+-  **Why the most named era stands.** A period piece often closes on one scene of today (a museum, a ruin). What most
+  of its subjects say is what the story is; one dated subject is a visit.
+-  **What it does not do.** A named era with no year or decade ("Victorian", "the Cold War") still reads as no year. No
+  story's storyboard is planned again for this; a story already approved keeps the eras it has, and by the sweep's
+  notes a story whose next render reads as modern where the last did not would start that render's saved steps afresh,
+  so the eras of a story in production are to be read before the deploy.
+-  **Its money.** The prompt version changes, so a storyboard job that is part-way at the deploy does its steps again,
+  at their price. Nothing else.
+
+## SW-159: Kept staging, format 2: nothing flagged or asked with other words is kept (KI-896; updates SW-151)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-896); `on` is still not ready. Reversible: the code.
+
+-  **What happened.** The sweep's audit read the kept staging (SW-151) for what `on` would do, since `report` changes
+  nothing a render does. Under `on` a job carried on after a restart would have filed its saved answers under today's
+  words, not the ones they were asked with, and every later render of the story would have taken them. A shot the
+  render itself had flagged was kept and so staged the same way for good. `ANIMATION_KEEP_STAGING_FROM`, one setting
+  for every story, made every other story stage all its shots. Four steps could throw into the render. A second reading
+  of the fix found nothing of high severity, found report mode safe, and found five smaller faults under `on`; they are
+  fixed too.
+-  **What is decided.** The format is version 2 (`STAGE_KEEP_VERSION`), and a file of version 1 is said as "the kept
+  staging is of an older format: all staged" and never taken, so nothing written before this is ever used. A take notes
+  what the choreographer was told when it was decided; where a carried-on job did not note it, or it changed between
+  attempts, nothing is written and the story's kept staging is left as it was (`keptWriteStop`). A shot that still
+  breaks a staging rule, or whose scene the look check scored broken (3 or lower, SW-154), is not kept (`flaggedWhy`).
+  What counts against a staging is what the render itself counts (`stagingFaults`): not the people rule of a map shot
+  or of a scene the narrator presents, which no new staging could clear. A taken shot that lost what it showed and
+  could not be staged afresh is not written back (`KEPT_SHORT`). A scene staged again is kept with no director's read,
+  and a kept scene read again is kept with the new read (`settledFirst`). A named render is read by its own story only,
+  and only if it finished (`namedRenderOf`). A fault in applying a take lets go of all of it and stages every shot
+  (`keptSafe`, `dropKept`), and the net throws a provider's passing failure for the job's retry while an attempt is
+  left (`netFailureThrown`).
+-  **Why the version goes up now.** Files written in report mode under format 1 were kept by none of these rules. A new
+  number is the one way to be sure that none of them is taken on the day `on` is switched on.
+-  **What it does not do.** It does not make `on` ready. The wiring in `stage/job.ts` is run by no test at the level of
+  the job (reverting only the calls there fails none). Two of the audit's points are untouched: a re-render that
+  follows a note still stages every shot, and a take saved under `on` is carried on after the switch is turned off. One
+  is done in part: after a storyboard change the count in `report` reads low. Inputs that change and change back over
+  three attempts pass the write check. In `report` the count of what would be kept is now lower by the flagged shots,
+  and the first render of each story after the deploy would keep 0.
+-  **Its money.** None in `report` or `off`. Under `on`, against `on` as it was, more: staging the flagged shots,
+  staging everything after a stopped write or the version change, a director's read of scenes staged again, and one net
+  call asked again on a retry. Less: the map shots and narrator-presented scenes that were staged again at every
+  render, and the second read of a kept scene.
+
+## SW-160: A run of an external program has a deadline, and one that is stopped is killed outright (KI-933)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-933). Reversible: the code.
+
+-  **What happened.** No run of ffmpeg or ffprobe had a time limit, in the render package or in the episode's assembly.
+  One that hung (a stalled read, a filter that never ends) would have held its job for ever: "running", with nothing to
+  retry. Read from code by the sweep's audit, not seen on production. A second reading of the first fix showed that a
+  deadline which only asks a process to end is not enough: a process that does not listen was still alive after its
+  caller had been told it was gone, holding the processor and its files.
+-  **What is decided.** A run ends at a deadline, and a process stopped by its deadline or by its caller is killed
+  outright (SIGKILL). In code this holds for the episode's assembly and final check and for the render package, and
+  since a later fix (KI-939) for the two runs in `modules/animation` that now go through the render package's own
+  runner. In the assembly and the final check a run gets six times the length of what it reads, never under 30 minutes,
+  and 2 hours where nobody knows the length (`runTimeoutMs`, `RUN_TIMEOUT_MS` in `modules/episode-media/src/tools.ts`;
+  `masterRuns` in `qa.ts`). In the render package a mix is sized the same way by its length (`mixTimeoutMs`), a mux
+  gets 60 minutes, a probe 10 minutes, and a run nobody sized a backstop of 6 hours (`MUX_TIMEOUT_MS`,
+  `PROBE_TIMEOUT_MS`, `RUN_BACKSTOP_MS` in `packages/render/src/mix.ts`). A run stopped by its deadline fails like any
+  failed run, so its job is retried as before, and every failure at a deadline names the step and no program ("Burning
+  in the captions took more than 6 hours and was stopped.", "Mixing the sound took more than 48 minutes and was
+  stopped.").
+-  **Why six times the length.** Audio is measured and mixed many times faster than it plays, and a mux or a probe
+  re-encodes nothing; six times leaves an encode room and still ends a run that hangs within hours. For a 32-minute
+  episode it is 3.2 hours a run.
+-  **What it does not do.** The second reading of the render path found three gaps in this, closed since (KI-939): two
+  runs outside these packages had no deadline (`runFfmpeg` in `modules/animation/src/stage/audio.ts` and the measuring
+  run in `modules/animation/src/music/measure.ts`); six times the length was too little for an encode of the whole
+  picture at 2160p on a small or busy server, and those three encodes now have a deadline of their own (SW-174); and
+  the mix's failure was not in the plain words the assembly's has. What stays: no deadline has been measured against a
+  real 2160p encode on the production server; the publisher's download of the master from storage has no deadline of
+  its own; and a shutdown now kills the assembly's runs outright as well.
+-  **Its money.** None. No paid call is made or repeated by a deadline; a retried run costs processor time.
+
+## SW-161: Advice is never acted on, L0 acts on nothing, and a paid tap asks first (KI-908, KI-910, KI-911)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-908, KI-910, KI-911). Reversible: the code.
+
+-  **What happened.** The sweep's audit read how the Judge's verdicts reach the Autopilot and the owner. A verdict the
+  Judge had given only as advice could be taken as the one to act on. At L0 a story's finished render could stand with
+  no advice at all. The pre-check of a render named only some failed checks and passed scenes nobody had scored. On the
+  owner's pages "Make the rest", Retry, "Run job" and "Ask the Judge" went through on one tap. Read from code, not seen
+  on production.
+-  **What is decided.** While the Autopilot decides, a verdict that only advised is never the one it acts on: the gate
+  is judged again; the finished render is the one exception (`reusesAdvice` in `modules/judge/src/autopilot.ts`). At L0
+  it acts on nothing: it only writes the Judge's advice where a story's finished render has none, at most once an hour
+  and never while a job runs. The pre-check says every failed check in plain words, holds a render with no report, and
+  holds a render whose scenes the look review did not score, naming them (`renderPrecheck` in
+  `modules/judge/src/verdict.ts`). A tap that spends money opens a question that says the price, and cannot be
+  confirmed in the first 350 ms, so the second tap of a double tap does not answer it (`apps/web/src/ask-plan.ts`).
+-  **Why advice is judged again.** Advice is given on what stood at that moment, for a reader. Acting on it later acts
+  on a verdict nobody asked to be acted on. With the kill switch off the Autopilot acts on nothing, so there the advice
+  already given is simply not asked for twice.
+-  **What it does not do.** The Judge's advisory look is still checked against the story's share: where the share does
+  not cover it, nobody looks, and the hold now says exactly that. The look check only flags unjudged scenes: the render
+  is neither failed nor staged again for them. Four points of the audit that concern L1 only are not done (KI-910).
+-  **Its money.** A gate judged again where advice was reused before is one more Judge call at that gate. The advice
+  written at L0 is one Judge call for a finished render, checked against the story's share like any other. No setting,
+  no migration.
+
+## SW-162: Nothing is sent to the channel twice, and nothing it would refuse is sent (KI-110, KI-922, KI-930, KI-931)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-110, KI-919, KI-922, KI-930, KI-931). Reversible: the code.
+
+-  **What happened.** Read from code by the sweep's publish audit and a second reading of the fix, not seen on
+  production. A restart while a video was only being fetched from storage ended in "may already hold a copy", though
+  nothing had been sent. A single film was read whole into memory and had none of an episode's guards. A `<` or `>` in
+  a title or description, or a description over 5,000 bytes, would have been refused at the upload with no way out from
+  the page; the first fix then cut a description that was too long at the upload, from the end, where the disclosure
+  line, the fiction note and the music credits are. A thumbnail that failed was neither said nor tried again. A stored
+  sign-in that could not be read used up the tries of every publication that was due.
+-  **What is decided.** An upload records that it starts to send, in one transaction with a last look at its claim,
+  before the first request that can carry the video (`markSending`). Only an upload that is known to have sent nothing
+  is released and starts again by itself; in any doubt it counts as sent and is never sent again by itself. A film goes
+  the episode's way. Text the channel would refuse is refused when the owner approves, in plain words, again before the
+  video is fetched, and once more by the upload itself (`uploadTextProblem`). A description is fitted in bytes when it
+  is composed, with the music credits, the fiction note and the disclosure line always whole, and is never cut at the
+  upload: what goes out is what was approved. A thumbnail that could not be set is tried again on its own, without the
+  video; the owner's view says when the next try is due, and "Out on YouTube, but its thumbnail was not set. Set it in
+  YouTube Studio." when it could not be. A sign-in that cannot be read makes the publication wait, with nothing
+  claimed, fetched or sent and no try counted (`waitsForSignIn`, KI-919).
+-  **Why refuse and not cut.** A cut made at the upload is silent, and the lines at the end of a description are the
+  ones that must not go: the disclosure, the fiction note, the credits. Refused at approval, the owner sees why and can
+  put it right before anything leaves.
+-  **What it does not do.** The upload is still one request that cannot be resumed (KI-110). The publisher records what
+  it asked for and does not read back what the channel did. Approving a single film has no step that confirms the
+  channel holds no copy. A publication that waits for its sign-in waits without limit. `markSending`'s exclusion is
+  tested with a stand-in for the database's transaction, not on a real database.
+-  **Its money.** None. The channel's quota is spent once per video as before; a thumbnail tried again spends that
+  call's quota.
+
+## SW-163: The room for the Judge's answer follows the size of its rubric, and a rubric that was cut says so (KI-910)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-910). Reversible: the code.
+
+-  **What happened.** The Judge answers every criterion of its rubric with a score and a reason, in a fixed room of
+  4,000 tokens. A channel guide with many rules grows the rubric, and the answer no longer fitted: it was cut off and
+  the gate failed for want of room. A guide rule whose id was already in the rubric was also added a second time. Read
+  from code by the sweep's audit, not seen on production.
+-  **What is decided.** The room is min(16,000, max(4,000, 1,600 + 170 × criteria)): 4,000 for up to 14 criteria, 6,700
+  for 30, 11,800 for 60 (`judgeMaxTokens` in `modules/judge/src/prompts.ts`). A rubric holds at most 60 criteria and
+  one per id (`RUBRIC_MAX_CRITERIA` in `modules/judge/src/rubrics.ts`); where a guide's rules do not all fit, they are
+  cut and the rubric's version is marked `+cut.N`, so a judgement shows it was made on a cut rubric.
+-  **Why a formula and not a larger fixed room.** Never under the 4,000 a short rubric always had, so no gate that
+  passed before has less room. The room is paid for only as far as the answer fills it.
+-  **What it does not do.** A rubric that is cut judges on fewer rules than the guide has: the mark says so, it does
+  not put them back.
+-  **Its money.** A longer answer costs its tokens; nothing is paid for room that is not used.
+
+## SW-164: A video made without its sound effects says so (KI-935)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-935). Reversible: the code.
+
+-  **What happened.** A render never stops for a sound it cannot have: it is mixed without, and its report says which
+  sounds are missing and why. That is right for the render and was silent for the owner: the check is one that only
+  informs, so the episode's pages showed such a video like any other. By the sweep's notes, renders 5 to 10 of the
+  pilot's story had no sound effects at all, because the voice account had no credit left.
+-  **What is decided.** The video itself says it, in one sentence under it on the episode's pages, from the render's
+  own report (`soundNoteOf` in `packages/core/src/sound-note.ts`): what is missing, why in the owner's words (a plan
+  whose sounds may not be published, no credit, no room in the video's budget, no price, a service that makes none),
+  and that making the video again adds them once that is put right. A video with every planned sound says nothing.
+-  **Why a sentence and not a failed check.** The render did what it should, and failing it would stop an episode for
+  something the owner may accept. The owner needs to know before approving, not to be stopped.
+-  **What it does not do.** The missing sounds are still added only by a whole new render (KI-322, KI-622). The
+  sentence names the reason most of the missing sounds share, not each one.
+-  **Its money.** None.
+
+## SW-165: The voice account is read before a narration starts; Retry asks again for refused takes (KI-913 to KI-915)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-913, KI-914, KI-915). Reversible: the code.
+
+-  **What happened.** A narration was started without reading what the voice account had left; narration and sound
+  effects draw on one pool. When the account then refused, the run stopped part-way, and Retry carried on only with
+  takes still waiting: the refused ones stayed holes, and the other way out bought every take again. A take with
+  seconds of dead air was a warning and was approved unheard. Read from code by the sweep's voice audit and two second
+  readings of the fix; the account's units could not be checked offline.
+-  **What is decided.** Planning a narration asks the account first, in one free lookup of 4 seconds (`accountLook` in
+  `modules/voice/src/service.ts`). A plan that may not be used for a published video stops the start and says so.
+  Credits stop the start only when they are certainly too few: a count the provider calls firm (SW-168) under 0.2
+  credits for each character (`LEAST_CREDITS_PER_CHARACTER`). Short of the model's own rate with a quarter on top
+  (`CREDIT_MARGIN` 1.25) the plan only carries a warning. While an account blocks, the Autopilot looks again by itself
+  every 10 minutes. Retry asks again for every take that was refused before any audio was made, in a run, a
+  comparison's variants and chosen chunks (`reopenRefused` in `modules/voice/src/stage.ts`), never beside a take of the
+  same chunk that is still to be made; a run's Retry asks only for the run's own takes. Dead air blocks a take
+  (SW-167); a pace 35% off the rest of the run only warns.
+-  **Why block low and warn high.** What a character costs in credits is not confirmed, and a wrongful block has no way
+  round on the Voice page. So the block is set below every rate the code knows (1 and 0.5 credits a character), and the
+  margin does its work as a warning the owner can overrule by starting.
+-  **Why two speeds for the lookup.** A page waits on the quick one (4 seconds, one attempt). The guard at the start of
+  the job keeps its 10 seconds and one more attempt: made quick too, a slow answer would have passed the guard against
+  the Free plan more easily (KI-867).
+-  **What it does not do.** Only planning a narration looks at the account; starting a run, a comparison or a new take
+  does not (the job's own guard still stops the Free plan). The 10-minute look is kept in memory and is lost at a
+  restart. The warning shows only as the note under a single plan on the Voice page. A take's loudness is still not
+  measured. Whether the provider words a used-up quota as the code expects, and what its refill time field means, could
+  not be confirmed offline.
+-  **Its money.** The lookup is free. A take blocked for dead air is asked for again, which is a paid take. Retry no
+  longer buys takes that were made, and never the same chunk twice.
+
+## SW-166: A figure said in words stops a script only with a digit or a scale word; bare number words warn (KI-925)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-925). Reversible: the code.
+
+-  **What happened.** The script's figure check read digits only, so a narration could say "thirty-nine billion" where
+  no claim of its evidence does, and pass its gate. The first fix read every number said in words and stopped a script
+  for each one that no claim states. A probe of 152 sentences showed that it blocked 33 of them wrongly: years and
+  decades in words, the writer's own arithmetic, idioms. Read from code and from the probe by the sweep's content audit
+  and a second reading of the fix; not seen on production.
+-  **What is decided.** A figure that no claim of the approved architecture supports stops the script
+  (`UNSUPPORTED_FIGURE`) when it is written in digits, or said in words with a scale word from thousand up. A number
+  said in bare words ("eleven years later") that no claim states is a warning of its own kind
+  (`NUMBER_IN_WORDS_UNSTATED`; `bareNumberWords` and `blockFigures` in `modules/script/src/figures.ts`): it asks for a
+  check against the evidence and says that the writer's own sum or conversion stands when it is right. The warning
+  belongs to the script gate's group "Figures, dates and names come from the evidence" (`figures_names` in
+  `modules/script/src/quality.ts`): alone it shows the group as WARN and never fails it. Not read as figures at all:
+  small counts, ordinals, years, decades and centuries in words, the second year of a range, counts that step by one,
+  idioms, and the engine's own money comparison.
+-  **Why warn and not block.** A narration is written to be spoken, so it says small numbers in words all the time, and
+  most of them are the writer's honest arithmetic on the evidence: a span of years, a difference. A rule that stops the
+  script for each sends the owner to a gate for nothing; a rule that says nothing lets an invented number pass. A scale
+  word marks the figures a viewer would quote, and those must be in the evidence.
+-  **What it does not do.** After the second fix the probe still has 6 of the 152 sentences blocked wrongly, 3 of them
+  as before the sweep. A round thousand is accepted against a year, counts under 10 are not checked, and "over forty
+  million" passes against 39.6 million. Three currency conversions with a scale word still block, on purpose. The
+  reader of digits is untouched.
+-  **Its money.** None. No call is added.
+
+## SW-167: Dead air blocks a take, because nothing listens to a take before it is approved (KI-915)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-915). Reversible: the code.
+
+-  **What happened.** Nothing listens to a take: the take checks read its length and its word timings, and a person
+  hears it only if they choose to. A long silence was a warning, so a take with seconds of dead air could be approved
+  unheard and go into a video. Read from code by the sweep's voice audit; not seen on production.
+-  **What is decided.** Silence beyond `DEAD_AIR_LIMITS` in `modules/voice/src/qa.ts` is a blocking finding
+  (`EXCESSIVE_SILENCE`): more than 2.5 seconds before the first timed word, 3 seconds after the last, or 5 seconds
+  between two. What words without a timestamp may account for is taken off first: 2 seconds (`UNTIMED_WORD_MS`) for
+  each such word in the stretch, and for each tag the text opens with, because a tag such as "[sighs]" is performed
+  before the first word and has no timestamp. A take with this finding cannot be approved until it is made again. The
+  finding says it in plain words ("N.N s of silence before the first word: dead air, the chunk needs a new take"). At
+  L0 the new take is the owner's tap on the story's Voice page (`apps/web/src/pages/VoicePage.tsx`), where the take's
+  card has the buttons "Regenerate" and "Regenerate with…" (`ChunkCard` in `apps/web/src/components/voice.tsx`). Above
+  L0 the Autopilot's existing regeneration applies: the finding's kind was already on the Judge's list of what a new
+  take can mend (`REGENERABLE` in `modules/judge/src/verdict.ts`), and only a blocking finding is acted on. A shorter
+  silence stays a warning (`SILENCE_LIMITS`).
+-  **Why these limits.** Inside a take the limit stands clear of every pause a script can ask for: a break tag is
+  capped at 3 seconds, and a tag model's long pause has no stated length. The sweep's voice audit proposed 4 seconds
+  inside; the code holds 5.
+-  **What it does not do.** It reads timings, not sound: loudness, a wrong word or a garbled one are not heard. Only
+  tags at the start of a text are credited, not tags inside it. A take that is fine to the ear and long in its pauses
+  is blocked all the same, and the way round is a new take.
+-  **Its money.** A new take of the chunk is a paid take. Above L0 the Autopilot may ask for it by itself.
+
+## SW-168: A credit count is firm only when the provider says the limit cannot be passed (KI-913)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-913). Reversible: the code.
+
+-  **What happened.** The first fix of KI-913 stopped a narration when the voice account showed too few credits. It
+  took the count as firm unless the provider's answer said that the account may go past its limit. A second reading
+  found that this can refuse an account that can still make audio: what the field means is not verified, and with the
+  field missing nobody knows.
+-  **What is decided.** A count is firm only when the answer says outright that the limit cannot be passed
+  (`can_extend_character_limit: false`). With the field missing the count is given as unsure (`creditsUnsure` on
+  `VoiceLicence`; `creditsOf` in `packages/providers/src/elevenlabs/elevenlabs.ts`), and `accountLook` in
+  `modules/voice/src/service.ts` then only warns, however few credits it shows. With the field true no number is given
+  at all, and nothing is held back or warned about. The block on a plan that may not be used for a published video is
+  unchanged.
+-  **Why.** The two mistakes do not cost the same. A narration refused wrongly has no way round: the owner cannot start
+  it, and adding credits to an account that had enough changes nothing. A narration started wrongly loses nothing: the
+  run stops when the credits end, keeps every take that was made, and Retry finishes it once credits are added
+  (KI-914).
+-  **What it does not do.** It does not verify the field. The reading of `can_extend_character_limit` is a guess from
+  its name, and it fails open on purpose. The floor for a firm block, 0.2 credits a character, is still a makeshift.
+-  **Its money.** None. The lookup is free, and a run that starts on too few credits pays only for the takes it makes,
+  once.
+
+## SW-169: The caption-burn version follows the rule that breaks the cues (KI-916)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-916). Reversible: the code.
+
+-  **What happened.** KI-916 gave the app one rule for where a sentence ends, so a caption no longer ends at an
+  abbreviation's full stop. The same words therefore break into cues at other places than before.
+  `CAPTION_BURN_VERSION` was left at `caption-burn.1`, and it is part of what a burned picture is keyed on: a picture
+  burned under the older breaks would have been taken for the same burn. Found by the second reading of the render
+  path.
+-  **What is decided.** `CAPTION_BURN_VERSION` in `packages/render/src/caption-burn.ts` is `caption-burn.2`. The
+  version goes up whenever the ASS written for the same cues and look changes, and from now on also whenever the way
+  the cues are cut from the narration's words does.
+-  **Why.** A burn is reused by its key. If the key stays the same when the cues change, the picture shown is not the
+  one the current rule would make, and nothing says so.
+-  **What it does not do.** It burns nothing again by itself: a story's caption preview is burned again when it is next
+  asked for. The sentence rule still has known misses (KI-916); a later change of that rule needs the next number.
+-  **Its money.** None. A burn is processor time, not a paid call.
+
+## SW-170: The art director's first prompt and its version are left as they were (KI-905)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-905). Reversible: the code.
+
+-  **What happened.** KI-905: one answer of the art director that did not match the schema threw away the whole
+  designed cast for a plan derived by code, and the schema allowed a set only 60 shots where a story of eight minutes
+  has over a hundred. The fix asks the art director a second time and tells it the limits of each list. The plain way
+  to tell it would have been to write the limits into its prompt and raise `ART_DIRECTION_PROMPT_VERSION`.
+-  **What is decided.** The first ask is sent word for word as before, and `ART_DIRECTION_PROMPT_VERSION`
+  (`animation-art-direction-1.9-2026-12-21`, `modules/animation/src/stage/direction.ts`) is not changed. The limits
+  line (`CAST_PLAN_LIMITS_LINE`) is sent only on the second ask, at the end of the note that says what did not match
+  and asks for the same cast plan put right (`castPlanCorrection`; the two asks are `artDirectorAsks` and
+  `askArtDirector` in `stage/job.ts`). The schema's limit for a set's shots goes from 60 to 400 (`CAST_PLAN_LIMITS`):
+  that changes what is accepted, not what is asked.
+-  **Why.** Two things hang on the prompt and its version. The renders the owner has approved were made with this
+  prompt, and it stays as it was. And the version is part of the key a render job's saved steps are kept under
+  (`StepCheckpoint` in `stage/job.ts`): raising it would throw away the saved steps of every job that is carried on.
+-  **What it does not do.** The first ask still does not state the limits, so a first answer can still run over one; it
+  then costs the second ask. A second ask that the provider fails with a passing error (an overloaded answer) is thrown
+  for the job's retry with nothing saved for the step, so the next try pays for the first ask again: at most six
+  art-director calls over a job's three tries, each inside the render's ceiling.
+-  **Its money.** One more art-director call after an answer that did not match; none otherwise. No saved step is
+  thrown away by this change.
+
+## SW-171: A budget is checked before a step starts; it is not a limit on what a started step spends (KI-936)
+
+Date: 2026-12-24. Status: a known limit, recorded (KI-936); no code is changed. Reversible: nothing to reverse.
+
+-  **What happened.** The sweep's audit of the job runner read how the budgets bind. The video budget
+  (`STUDIO_MAX_VIDEO_COST_USD`) is asked before a paid step starts: what is spent plus the step's usual estimate must
+  stay within the figure (`budget` in `modules/judge/src/autopilot.ts`, `budgetCheck` in
+  `modules/judge/src/budget.ts`). The episode's cap is asked the same way, by the Director, before it starts a step.
+  Once started, a research, story, script or storyboard job runs under its own ceiling and nothing else; only the
+  render is given what is left of the budget as its ceiling. A step the owner starts by hand is not checked at all.
+  `docs/DEPLOYMENT.md` said otherwise.
+-  **What is decided.** This is recorded as a known limit (KI-936), and the code is not changed. `docs/DEPLOYMENT.md`
+  now says what the check is. The fix the audit named, to give each job the smaller of its own ceiling and what is left
+  of the budget, is left for the owner to decide.
+-  **Why it is the owner's.** The fix changes which limit a call is checked against. A job that today may spend up to
+  its own ceiling would be held to what is left of the budget, and, applied to every job, a budget would for the first
+  time stand in the way of a step the owner starts by hand. Both change what the budget means; neither is a repair.
+-  **What it does not do.** A video or an episode can end above its budget with every check passed. A job's own ceiling
+  is compared with what is already recorded, so a job can pass it by the call that crosses it, and it starts again at
+  each Retry (KI-936).
+-  **Its money.** None now. Until it is decided, the most a video can go over its budget is what the ceilings of its
+  started jobs allow.
+
+## SW-172: A render that fails keeps its finished parts, and Retry goes on from them (KI-938; updates SW-038)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-938). Reversible: the code.
+
+-  **What happened.** SW-038 keeps a render's silent picture in chunks, so that a render carries on where a restart
+  stopped it. It deleted the chunks at two moments: when the final MP4 is stored, and when the render fails for good.
+  The second threw away what Retry needs. A render that failed at one of its last steps drew every frame again when the
+  owner pressed Retry. Read from code by the sweep's audit of the job runner; not seen on production.
+-  **What is decided.** A render that fails keeps its chunks. They are deleted only when the render's MP4 is stored
+  (`deleteChunks`, called once in `modules/animation/src/stage/job.ts`). Chunks nobody comes back for are cleared by
+  the sweep SW-038 already has: those older than seven days whose render has no job queued or running (`sweepChunks`,
+  `CHUNK_TTL_MS` in `modules/animation/src/stage/chunk-store.ts`). `docs/design/RENDER_RESUME.md` ("Storage is
+  bounded") says the same.
+-  **Why it is safe.** A chunk is stored under a digest of what it shows: its frames, the drawing code, the slice of
+  the spec and the bytes of the files that slice names (SW-038). A stored chunk is reused only when that digest matches
+  and the file is whole. A Retry of a film that changed takes no old part.
+-  **What it does not do.** It changes nothing for a render that finishes, and nothing in the cost records. The storage
+  holds a failed render's chunks until the render finishes or the seven days are over.
+-  **Its money.** No paid call is made or saved by this. It saves the processor time of drawing again what was already
+  drawn, and costs the storage of a failed render's chunks for a week at most.
+
+## SW-173: An empty AI account stops the render in plain words; the render does not go on unjudged (KI-938)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-938). Reversible: the code.
+
+-  **What happened.** A render asks a model many times: for the staging, the director's review, the checks of the
+  cast's pictures, the look judge. Most of those calls are caught, so that one failed call does not fail the render: it
+  carries on without that answer. The AI provider's reply that its account has no credit left was caught the same way.
+  Every call after it would fail too, so the render would have gone on staged, reviewed and judged by nothing, with
+  that saved as its steps' answers. KI-893 had made an empty image account a stop; an empty AI account was not one.
+  Read from code by the sweep's audit of the job runner; not seen on production.
+-  **What is decided.** The same rule as for the image account. The provider carries such a reply as status 402,
+  whatever status it came with (`saysOutOfCredit` in `packages/providers/src/anthropic/anthropic.ts`: HTTP 402, the
+  API's billing error type, or a 400 whose text says the credit balance is too low; since SW-179 also a spending limit
+  that is reached). Every catch of the render throws it on, and the render ends with one sentence (`AI_CREDIT_STOP` in
+  `modules/animation/src/stage/job.ts`): "The AI account is out of credit or has reached its spending limit, so this
+  render stopped. Everything it has made so far is kept. Add credit or raise the limit in the AI account, then retry
+  it: it goes on from where it stopped." The render is not tried again by itself, nothing is saved for the step in
+  hand, and its saved steps and chunks are kept (SW-172).
+-  **Why a stop.** A render that goes on without its judges looks finished and is not. A stop costs the owner one tap
+  after adding credit, and loses nothing that was made.
+-  **What it does not do.** A refused key (401, 403) and a rate limit (429) are not read as an empty account: adding
+  credit would not help them, and a rate limit is still tried again. A spending limit that is reached was not read as
+  one either when this was decided; SW-179 makes it the same stop. The plain sentence is the render's; this decision
+  changes nothing in what the other stages say. Outside a render, the cast library's other users (the presenter's
+  render, the style anchors, the stage route) now get a thrown failure where they used to keep a picture as unchecked.
+-  **Its money.** None is spent by the rule. A paid answer that arrives in the same instant as the stop is bought again
+  on Retry.
+
+## SW-174: The encodes of a final cut's whole picture have a deadline of their own (KI-939; adds to SW-160)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-939). Reversible: the code.
+
+-  **What happened.** SW-160 gave every run of the episode's assembly six times the length of what it reads. Three of
+  its steps encode the whole picture: the caption burn, the enlargement to the master's size and the copy to watch. A
+  2160p encode takes about 2.5 times its length on 4 cores (SW-055), and the code's note has 5.2 times on 2 cores with
+  a busy picture; a slower or shared server leaves six times no room. Such an encode would have been stopped while it
+  was still working, retried, and stopped again, and the cut would have failed on every attempt. Found by a second
+  reading of the render path; not seen on production.
+-  **What is decided.** These three steps, and only these, get 24 times the length of the cut, never under 30 minutes
+  and never over 6 hours, and 2 hours where nobody knows the length (`encodeTimeoutMs` in
+  `modules/episode-media/src/tools.ts`; `encoding` in `assemble.ts`). Every other run keeps six times (`runTimeoutMs`).
+-  **Why 24 times, and why 6 hours.** A deadline is there to stop a run that hangs, never one that is slow and still
+  working; 24 times is more than four times the slowest measurement on record. Six hours is the render package's
+  backstop (`RUN_BACKSTOP_MS`): each of these encodes is one run of that package, which ends there whatever the
+  assembly asks. So any cut over 15 minutes gets 6 hours.
+-  **What it does not do.** No figure here has been measured against a real 2160p encode on the production server. An
+  encode that does hang now holds its job for up to 6 hours before it is stopped and tried again. The encodes inside
+  `packages/render/src/caption-burn.ts` have no step name of their own; the assembly's deadline around them names the
+  step ("Burning in the captions took more than 6 hours and was stopped.").
+-  **Its money.** None. A longer deadline costs nothing unless a run hangs, and then processor time.
+
+## SW-175: The final picture check fits its price ceiling by looking at fewer frames, and says how many (KI-937)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-937). Reversible: the code.
+
+-  **What happened.** The picture check of a final cut prices all its calls before the first and makes none of them if
+  together they pass its ceiling of US$1 (`DEFAULT_MAX_REVIEW_COST_USD`). A long episode on a dear model did not fit:
+  by the fix's arithmetic a 27-minute episode is about 90 frames and three calls, about US$1.02 on the dearest model
+  listed. The review was then not made at all, the episode stopped for its owner, and running the check again gave the
+  same result. Read from code by the sweep's audit of the finishing path; not seen on production.
+-  **What is decided.** The ceiling stays US$1. The review is fitted to it: the frames its cap allows, then one call's
+  worth fewer at a time, sampled evenly across the cut, until the estimate of all its calls fits the job's ceiling and
+  the frame project's cap (`fitReviewFrames`, `reviewEstimateUsd` in `modules/episode-media/src/vision-review.ts`;
+  `qa.ts`). One call's frames are always kept. The check is never silent about it: its progress line says how many
+  frames fewer than its size allows it looks at, and the report's review carries `framesLeftOutForPrice` beside
+  `framesSampled` and `framesLeftOut`.
+-  **Why fewer frames, not a higher ceiling.** No cap or ceiling is changed in this sweep: those are the owner's
+  decisions. A check that looks at fewer frames, evenly spread, still looks at the whole cut; a check that is not made
+  looks at nothing.
+-  **What it does not do.** A review whose single call does not fit is still refused, and the episode then holds. That
+  hold has a second choice, "Go to approval without it: I will watch the whole video myself" (`WITHOUT_REVIEW` in
+  `modules/judge/src/episodes/steps/qa.ts`): the cut is packaged and judged, and its move to Gate 2 says that the look
+  at the pictures was not finished. With fewer frames a fault that shows only briefly is more likely to be missed; the
+  report says how many frames were left out, so a reader can tell.
+-  **Its money.** Nothing is added: the review costs at most what it could before, US$1 a job.
+
+## SW-176: A step over a limit the budget does not raise is cleared by a priced "Go on": one answer, one grant (KI-942)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-942). Reversible: the code.
+
+-  **What happened.** The presenter's parts have US$6 set aside for them and each story has its share of the budget. A
+  step of the presenter's parts over that US$6 (its lines written or rewritten, its parts rendered), or a script cut
+  for the runtime over a story's share, raised a budget hold with a general sentence. Raising the episode's budget
+  raises neither limit, and no tap wrote a grant, so "Go on" raised the same hold again. Read from code by the sweep's
+  pre-flight reading of "Make the rest"; not seen on production.
+-  **What is decided.** Such a hold names the shortfall and offers it as its own choice. The Director's hold carries
+  the amount (`numbers.grantUsd`; its choice reads "Grant the frame $N and write it", "and revise it", "and try it
+  again", "and render it", or "Grant the story $N.NN and cut it"), and the owner reads "{Step} costs about {cost},
+  which is {grant} more than is left of {pot}. “Go on” allows {grant} more for this one step, out of the episode’s
+  budget, and starts it." with the choice "Go on: allow {grant} more for this step"
+  (`packages/core/src/episode-hold.ts`). A grant follows four rules. (1) One answer, one grant: `grantAnswer` in
+  `modules/judge/src/episodes/steps/assembling.ts` takes the newest answer to that exact hold and gives none once a
+  grant that carries the hold's key is booked at or after the answer; the script cut has the same guard
+  (`tightenGrantOwed`, `grantedSince`). (2) The amount the choice states: what the step would take the spend to, less
+  the limit, rounded up to the cent (`frameScriptBudgetHold`, `frameGrantOf` in `steps/producing.ts`;
+  `tightenBudgetHold` in `steps/runtime-actions.ts`); the hold's key carries the limit, so a new shortfall is a new
+  hold with its own choice. (3) Checked against the episode's budget under its lock: `grantFor` in
+  `modules/judge/src/episodes/fix-routes.ts` locks the episode and, in the same transaction, writes the grant (an
+  `EPISODE_BUDGET_GRANTED` event that records the hold's key) only if what the episode has set aside plus the grant
+  stays within its budget. (4) Where it does not fit, nothing is written and the episode holds on `<key>:episode`:
+  "There is not enough left in this episode’s budget to allow {usd} more for one step. It needs to be at least
+  ${one}.", answered by "Go on: I have raised its budget".
+-  **Why a grant and not a higher limit.** The US$6 and the shares are the owner's limits, and the sweep changes none
+  of them (SW-171). A higher default would spend without a tap; a grant is the owner's own tap on a choice that says
+  its price. The final check and the packaging already asked in this way (`qa-budget:` and `package-budget:` holds in
+  `steps/qa.ts`): the presenter's lines and parts and the script cut now follow the same pattern.
+-  **What it does not do.** A grant spends nothing by itself: it raises one limit by the stated amount, and the step is
+  then checked as before. No cap, share or ceiling was changed. A script cut for a story that is not an open member of
+  the budget names no amount ("Go on: the story's budget is raised") and is granted nothing; that case is believed not
+  reachable. Only the owner's
+  own answer counts: `ownerAnswer` in `modules/judge/src/episodes/steps/common.ts` leaves out an answer the Director
+  writes itself when the facts have answered a hold, and every grant reads it (`runtime.test.ts`).
+-  **Its money.** At most the amount each choice states, once per answer, inside the episode's budget. Nothing without
+  the owner's tap.
+
+## SW-177: One figure says what the whole episode needs, before "Make the rest" and at the budget hold (KI-942, KI-909)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-942). Reversible: the code.
+
+-  **What happened.** Before the tap the note under "Make the rest" told the owner to raise the budget to about the
+  whole episode's estimate (US$178 with the pilot's figures). The budget hold that followed worked out a figure of its
+  own, what is set aside plus one share for each story to start: by the pre-flight reading about US$95 to US$101 for
+  one story and US$127 to US$133 for all three. The owner was told two budgets for one question. The hold's "Go on"
+  showed "May spend about $4.50", one story's research, on a tap that starts the research of all three. And what runs
+  with no further tap after "Make the rest" was priced nowhere.
+-  **What is decided.** One rule: `wholeEpisodeBudgetUsd(expectedTotalUsd, setAsideUsd)` in
+  `packages/core/src/episode-hold.ts` is the larger of the expected total and what is set aside once the stories have
+  started, in whole dollars rounded up. `makeRestMoney` names it before the tap ("raise it to about {need} first") and
+  the budget hold names it after: "It needs to be at least ${one} to start it. To start all {n} stories still to come
+  and finish the episode, it needs to be about ${whole} (an estimate of what the whole episode costs)." The hold is
+  given the estimate the page's budget reads (`moneyHoldOf` in `apps/api/src/episode-views.ts`), and its "Go on" is
+  priced at the research of every story it starts. The tap says what it starts: "Starts the research for the {n}
+  straight away: about {usd}." (the research estimate times the other stories: US$13.50 for three). Where only the
+  owner starts a story's paid steps (the channel at L0, or the Autopilot off) it goes on: "Later a few small steps run
+  by themselves (the presenter’s lines, the checks, the title and thumbnail): about {usd}." That figure is
+  `restLaterUsdOf`: for three stories US$3.90, which is the Judge's look at each story (US$0.15 each) and at their
+  order (US$0.15), the presenter's lines (US$2.00), the final check with the Judge's look at the finished video
+  (US$0.55) and the packaging (US$0.75). Then come "{story} cost {usd}." and "In all, the rest is expected to cost
+  about {usd} more (an estimate).": the two prices before it are part of that figure, not on top of it.
+-  **Why the least and the whole are both said.** "At least ${one} to start it" is what clears this hold; the
+  whole-episode figure is what keeps the next hold from coming. Before, only the second was said before the tap and
+  only a version of the first after it.
+-  **What it does not do.** It changes what is said, not what is checked: no cap, share or check is changed. A story's
+  share is still set once, when the episode is made, so raising the budget changes no share (KI-620). "Later" leaves
+  out what only some episodes owe: one more story researched for the runtime, a script cut or the presenter's lines
+  rewritten for it, and presenter pictures the channel does not have yet. Where the Autopilot runs the stories' steps
+  no "later" figure is said; the "In all" estimate covers them. Home's card for a hold and the first story's own choice
+  do not carry the new figures yet (`modules/judge/src/attention.ts`, `apps/api/src/first-story.ts`), so Home still
+  says the earlier pair of figures for a budget hold (`budgetRaiseAll`).
+-  **Its money.** None: shown figures only.
+
+## SW-178: The render list shows the newest 30 renders and reads a render's report only when it is opened (KI-943)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-943). Reversible: the code.
+
+-  **What happened.** The Animation page asks for a story's renders every two seconds while one runs. `list` in
+  `modules/animation/src/stage/service.ts` answered with every render the story ever had, each with its spec and its
+  report, the whole film's scene list and checks. The read grew with every render made. Read from code by the sweep's
+  audit of page speed; no page was timed.
+-  **What is decided.** The list is the newest 30 renders (`ANIMATION_RENDER_LIST_LIMIT` in
+  `packages/core/src/contracts/animation.ts`), newest first, without report or spec (`RENDER_COLUMNS`,
+  `AnimationRenderSummaryView`). A video's length, the one thing the list showed from the report, is picked out of it
+  by the database (`videoLengths`). The render under way and the newest finished one are always in the list: where it
+  is full and holds neither, each is added after it. A render's report is read once the render is opened (`get`, which
+  leaves the spec out; `openRender`, `ReportRead` in `apps/web/src/animation-plan.ts`), and the page says "Loading the
+  report…" or "Could not load the report: …" meanwhile. The page says "The list shows the newest 30 renders." where
+  there may be more.
+-  **Why 30 and no pages.** The page is about the render under way and the newest finished one, and both are always
+  shown. An older render is reached by its link, which reads that one render by itself (`linkedOutside`,
+  `linkedRender`). Paging the list would be more page for a need nobody has had yet.
+-  **What it does not do.** Nothing is deleted and no render is hidden for good: every render and its report stay in
+  the database. The list's own SQL has not run against Postgres yet: the tests are unit tests and no integration test
+  has run. The other wide reads found by the same audit are fixed or left as KI-943 says.
+-  **Its money.** None. No paid call and no setting; the index that came with the same batch is KI-943's.
+
+## SW-179: An AI account at its spending limit is an account stop, like an empty balance (KI-945; adds to SW-173)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-945). Reversible: the code.
+
+-  **What happened.** SW-173 made an empty AI account a stop: the render keeps what it made and says so. The final
+  review of the render job could not tell what the provider answers when the account is not empty but at a spending
+  limit. The provider's own documentation, read on 2026-12-24, gives two replies. A limit the account's admin set
+  answers HTTP 400 with a sentence that starts "You have reached your specified API usage limits" (or "… specified
+  workspace API usage limits"). The monthly cap of the account's usage tier answers HTTP 429 with the code
+  `enforced_spend_limit_reached` and no time to try again at. Neither was read as the stop: by the fix's reading the
+  first let a render carry on without its answers and save stand-ins in their place, and the second was tried again
+  until the job's tries ran out. No such reply has been seen on production.
+-  **What is decided.** A spending limit that is reached is the same stop as an empty balance. `saysOutOfCredit` in
+  `packages/providers/src/anthropic/anthropic.ts` reads the admin's limit by its sentence and the monthly cap by its
+  code alone (`SPEND_CAP_CODE`), and the reply is carried as status 402, never tried again, whatever status it came
+  with (`toProviderError`; `outOfCredit` in `packages/providers/src/types.ts` reads it). A render then stops as SW-173
+  says: it keeps everything it has made, nothing is saved for the step in hand, and Retry goes on once the limit is
+  raised or its month has ended. A job outside a render fails at once.
+-  **Why the 429 is read by its code alone.** Every other 429 is a passing limit that a later try gets past, and the
+  job's tries are there for it. Read by its words, a rate limit whose sentence resembled the cap's would stop a render
+  for good; a test holds that the cap's words without its code are still tried again.
+-  **What it does not do.** It reads no limit and raises none; there is no setting. The two replies are the provider's
+  as documented on that day: if the 400's words change, the admin's limit is a plain refusal again. A job outside a
+  render shows the provider's own words, not a plain sentence. The render's own sentence is SW-173's, and another fix
+  is still rewording it.
+-  **Its money.** None is spent by the rule; it ends tries that could not be answered.
+
+## SW-180: The known-browser pass is signed from a secret the server keeps across deploys; it grants nothing (KI-946)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-946). Reversible: the code.
+
+-  **What happened.** SW-155 gave a browser that signed in with the right password a pass, the `studio_known` cookie,
+  so that other people's wrong guesses never keep the owner's own browser out. The pass was signed with a secret made
+  anew in each process, so every deploy and restart made every pass void. From that moment, 300 wrong passwords in five
+  minutes from anywhere (the limit for all addresses together) had every browser without a pass refused unheard, the
+  owner's included, for as long as the guessing went on, while the worker kept running paid jobs nobody could stop or
+  approve. Read from code by the sweep's security review; not seen on production.
+-  **What is decided.** The pass is signed with a key that outlives the process: an HMAC-SHA256, keyed by a secret the
+  server keeps, over a label, the user name and the password (`serverSecret`, `passKey`, `registerBasicAuth` in
+  `apps/api/src/auth.ts`). The secret is `TOKEN_ENCRYPTION_KEY` where it is set and otherwise `DATABASE_URL`. The
+  cookie holds a time of expiry and a signature, nothing of the secret. A changed password, or a changed server secret,
+  makes every pass void. A server with neither secret (local runs, tests) signs with a secret of the process, as
+  before.
+-  **Why the database's address may be the secret.** It is a secret the server already holds at every start, it carries
+  the database's own random password, and it is only ever the key of an HMAC. The fix therefore needs no new variable
+  from the owner. Production has no `TOKEN_ENCRYPTION_KEY` (the names of its variables were checked on 2026-12-24), so
+  this is the branch in use there.
+-  **Why the user name and the password are signed in.** A pass must end when the password changes. Signed in, a new
+  password makes a new key and every old pass fails by itself, with nothing to remember or clear.
+-  **What it does not do.** The pass grants nothing by itself: the password is still sent, and still compared, on every
+  request. It only keeps a known browser from being refused unheard. The counts of wrong passwords stay in one
+  process's memory. A browser that never signed in, or whose 30-day pass has run out, is still a stranger to the limit.
+  At the deploy that carries this, every earlier pass is void once more, and each browser is given a new one at its
+  first right password. Setting `TOKEN_ENCRYPTION_KEY` later (KI-950), or a new database address, voids every pass
+  once.
+-  **Its money.** None.
+
+## SW-181: A read that can start paid work starts it only for the studio's own page (KI-947)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-947). Reversible: the code.
+
+-  **What happened.** SW-155 asks every write for a header that only the studio's own page sends. A read is exempt,
+  because a page load or a link cannot carry a header. One read could spend: asking whether a channel can start a video
+  (`GET /api/channels/:ref/episodes/readiness`) lets the owner's read refill the channel's topic ideas, a paid AI call.
+  A link or a picture on another website, opened in a browser that holds the dashboard password, would send that read
+  with the password. Read from code by the sweep's security review; not seen used.
+-  **What is decided.** That read starts a set only where the browser's `sec-fetch-site` header is absent or says
+  `same-origin` (`fromStudio` in `apps/api/src/routes/episodes.ts`). A request the browser marks as coming from
+  elsewhere (`cross-site`, `same-site`, `none`) still gets its answer, with the ideas there are, and makes nothing. The
+  rule stands for any read that can start paid work: it does so only for the studio's own page.
+-  **Why the browser's own mark.** `sec-fetch-site` is written by the browser, not by the page: a script on another
+  site cannot set it. The write header cannot be asked of a read without breaking page loads and links.
+-  **What it does not do.** A client that sends no `sec-fetch-site` at all, a script that holds the password or an old
+  browser, starts a set as before: it holds the password anyway. The other reads that write something spend no money
+  and are unchanged. With studio accounts a read never started a set: only the "Fresh ideas" action does. The
+  integration test's run is pending.
+-  **Its money.** None added. It closes a way to spend one set of topic ideas without the owner, by the review's
+  reading at most once per channel in ten minutes.
+
+## SW-182: The presenter is levelled by the voice, and the levels are reported before they are changed (KI-953)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-953). Reversible: the code.
+
+-  **What happened.** The sweep's sound audit measured the repo's own mixer on made-up files. The presenter's short
+  parts were levelled as a whole, sting and music tail included, so their voice stood above the stories' voice. A spot
+  effect's fade was made once a frame, which muted its first instant. Nothing levels one narration take against the
+  next, and the music bed is set by its loudest three seconds, so a track that swells sits lower most of the time.
+-  **What is decided.** Two kinds of finding, two answers. What is plainly a fault is fixed: the presenter's parts are
+  levelled by their speech alone, a short fade is made sample by sample, and the master's sound is 384 kb/s
+  (`MASTER_AUDIO_BITRATE`), what YouTube recommends for stereo. What would change how a story sounds is measured and
+  reported, not changed: how even the narration is, where the music sits under the voice in the middle of its range,
+  and how hard the limiter works are information lines of the render's report (`LevelInformation`, `narration-level`).
+-  **Why report first.** The owner has listened to story 1 and called it basically perfect, and a quiet take can be
+  quiet on purpose. One real render's figures say whether there is anything to even out.
+-  **What it does not do.** No information line is counted or fails a render. A story's mix is what it was, but for the
+  start of its spot effects. Holding the last picture after the last word, and a crossfade of the music at section
+  breaks, are the owner's to choose.
+-  **Its money.** None.
+
+## SW-183: An upload waits at most an hour for a sign-in that cannot be read, then asks (KI-954; adds to SW-162)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-954). Reversible: the code.
+
+-  **What happened.** An upload whose stored YouTube sign-in could not be decrypted was made to wait instead of failing
+  (KI-919), because a deploy can start before its settings are in place. The wait had no end: with a password changed
+  for good, an approved video would have waited with nobody asked. Found by a second reading; not seen on production.
+-  **What is decided.** The sign-in is looked at again every 15 minutes for one hour from the first time it could not
+  be read (`SIGN_IN_WAIT_MAX_MS` in `modules/judge/src/publisher.ts`). After that the publication fails, nothing having
+  been sent, the channel's connection shows its fault, and the owner is told to connect YouTube and approve again. A
+  sign-in that can be read again is never failed by the clock.
+-  **Why an hour.** A setting that is missing during a deploy is back within minutes. After an hour it will not come
+  back by itself, and only the owner can connect the channel.
+-  **What it does not do.** Nothing is ever sent on a sign-in that cannot be read, and nothing is sent again by itself:
+  a video that may already have gone out is still never re-sent (SW-162).
+-  **Its money.** None.
