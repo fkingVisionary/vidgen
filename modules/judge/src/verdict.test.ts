@@ -1,4 +1,4 @@
-import { MOUTH_LEVEL, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, encodeMouthLevels, narratorMouthOffFrames, presenterMascotFilesIn, type AnimationPresenterReport, type NarratorAwayReason } from '@docengine/core';
+import { LOOK_BROKEN_MAX, MOUTH_LEVEL, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, encodeMouthLevels, narratorMouthOffFrames, presenterMascotFilesIn, type AnimationPresenterReport, type NarratorAwayReason } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { renderFactsOf } from './artifacts.ts';
 import { renderFaultsMessage } from './autopilot.ts';
@@ -174,7 +174,7 @@ describe("the 'presenter' pre-check of a render that carries the narrator", () =
     expect(r.verdict).toBe('ESCALATE');
     expect(r.fixes).toHaveLength(20);
     expect(r.fixes.slice(0, 2).map((x) => x.instruction)).toEqual([expect.stringMatching(/^Characters missing/), expect.stringMatching(/^The narrator's corner met/)]);
-    expect(r.summary).toBe(`${LEFT}1 cast item(s) missing; 25 scene(s) under the look bar (SH100, SH101, SH102, SH103, SH104, SH105, …); the narrator's corner over a face, a pop or a label in 2 frame(s). ${SHOTS}`);
+    expect(r.summary).toBe(`${LEFT}1 cast item(s) missing; 25 scene(s) the look judge calls broken (SH100, SH101, SH102, SH103, SH104, SH105, …); the narrator's corner over a face, a pop or a label in 2 frame(s). ${SHOTS}`);
   });
 
   it("his corner hint reads the corner he is drawn in (KI-357): Say What?'s v6 narrator, larger and past the edges, is given x 0.33; one without a scale or a bleed keeps the fixed text", () => {
@@ -415,6 +415,33 @@ describe('a finished render is never sent back for a new render (the channel own
       `${LEFT}1 cast item(s) missing; 2 scene(s) with nobody on stage (SH003, S7); 1 scene(s) under the look bar (SH009); scenes without a set; ${RULE_PEOPLE} still broken in shot SH002 (nobody is on screen of its 3.5 s); the music level rule broken; the sound effects' level rule broken. ${SHOTS}`,
     );
     expect(RENDER_LEFT_LEAD).toBe(LEFT);
+  });
+
+  it('says the scenes the look judge calls broken apart from the ones only under its bar, and first (KI-900)', () => {
+    // As the look judge gives them: in the story's order, the broken ones among the rest.
+    const lookFailing = [
+      { id: 'SH010', shotKey: 'SH010', score: 5, issues: ['a little flat'] },
+      { id: 'SH011', shotKey: 'SH011', score: 2, issues: ['the cash the line names is not in the picture'] },
+      { id: 'SH012', shotKey: 'SH012', score: 7, issues: ['the sign is small'] },
+      { id: 'SH013', shotKey: 'SH013', score: LOOK_BROKEN_MAX, issues: ['one man stands over another'] },
+      { id: 'SH014', shotKey: 'SH014', score: LOOK_BROKEN_MAX + 1, issues: ['crowded'] },
+    ];
+    const r = renderPrecheck({ ...CLEAN, lookThreshold: 8, lookFailing })!;
+    expect(r.verdict).toBe('ESCALATE');
+    expect(r.summary).toBe(`${LEFT}2 scene(s) the look judge calls broken (SH011, SH013); 3 scene(s) under the look bar (SH010, SH012, SH014). ${SHOTS}`);
+    // The broken scenes' fixes come first, so the cap of 20 drops the scenes only short of the bar before any broken one.
+    expect(r.fixes.map((x) => x.target)).toEqual(['SH011', 'SH013', 'SH010', 'SH012', 'SH014']);
+    expect(r.fixes[0]!.instruction).toBe('SH011 is broken for the look judge (2/10, bar 8): the cash the line names is not in the picture');
+    expect(r.fixes[2]!.instruction).toBe('SH010 scored 5/10 (bar 8): a little flat');
+    const many = [...Array.from({ length: 30 }, (_, i) => ({ id: `SH${200 + i}`, shotKey: `SH${200 + i}`, score: 6, issues: ['flat'] })), { id: 'SH300', shotKey: 'SH300', score: 1, issues: ['an empty card'] }];
+    expect(renderPrecheck({ ...CLEAN, lookThreshold: 8, lookFailing: many })!.fixes[0]!.target).toBe('SH300');
+    // A hundred scenes a point short never crowd out a fix for the whole render: theirs are the last, the cap drops them first.
+    const crowded = renderPrecheck({ ...CLEAN, lookThreshold: 8, lookFailing: many, failedChecks: [{ name: 'sets', detail: 'two scenes have no set' }, { name: 'music-levels', detail: 'a cue breaks the level rule' }] })!;
+    expect(crowded.fixes).toHaveLength(20);
+    expect(crowded.fixes.slice(0, 3).map((x) => x.instruction)).toEqual(['SH300 is broken for the look judge (1/10, bar 8): an empty card', 'two scenes have no set', 'The mix breaks the level rule: a cue breaks the level rule']);
+    expect(crowded.fixes.slice(3).every((x) => / scored 6\/10 \(bar 8\)/.test(x.instruction))).toBe(true);
+    // No broken scene: the sentence is the one it was.
+    expect(renderPrecheck({ ...CLEAN, lookFailing: [lookFailing[0]!, lookFailing[2]!] })!.summary).toBe(`${LEFT}2 scene(s) under the look bar (SH010, SH012). ${SHOTS}`);
   });
 
   it('keeps the summary within its bound, the decision asked of the owner whole', () => {

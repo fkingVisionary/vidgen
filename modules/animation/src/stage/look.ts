@@ -450,7 +450,7 @@ export const castDefectNote = (d: LookCastDefect, outcome: DefectOutcome): strin
 export function scoreOf(s: LookScene, answer: LookJudgeAnswer | undefined, threshold: number): LookSceneScore | null {
   if (!answer) return null;
   const score = Math.min(answer.styleMatch, answer.legibility, answer.composition, answer.onBrief, answer.physics);
-  return { id: s.id, shotKey: s.shotKey, styleMatch: answer.styleMatch, legibility: answer.legibility, composition: answer.composition, onBrief: answer.onBrief, score, issues: answer.issues, ok: score >= threshold, restaged: false };
+  return { id: s.id, shotKey: s.shotKey, styleMatch: answer.styleMatch, legibility: answer.legibility, composition: answer.composition, onBrief: answer.onBrief, physics: answer.physics, score, issues: answer.issues, ok: score >= threshold, restaged: false };
 }
 
 /** Scenes in batches of LOOK_BATCH_SCENES. */

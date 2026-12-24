@@ -1,4 +1,4 @@
-import type { AnimationEstimateView, AnimationRenderReport, AnimationRenderView, ProjectDetailView } from '@docengine/core';
+import { LOOK_BROKEN_MAX, lookTiers, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -251,6 +251,13 @@ export function RendersList({ renders, selected, onSelect }: { renders: Animatio
 
 // ── One render ───────────────────────────────────────────────────────────────
 
+/** A look review with scenes under the bar, in tiers (KI-900): how many the judge calls broken, how many are only short of the bar. */
+function lookSaid(look: NonNullable<AnimationRenderReport['look']>): string {
+  const t = lookTiers(look.scenes);
+  const failing = t.broken.length + t.under.length;
+  return `${failing} scene(s) below ${look.threshold} of 10: ${t.broken.length ? `${t.broken.length} broken (${LOOK_BROKEN_MAX} or lower, in bold)` : 'none broken'}${t.under.length ? `, ${t.under.length} short of the bar` : ''}`;
+}
+
 function Row({ label, children, ok }: { label: string; children: ReactNode; ok?: boolean | null }) {
   return (
     <div className="grid gap-x-4 gap-y-0.5 py-2 sm:grid-cols-[12rem_1fr]" data-report-row={label}>
@@ -376,15 +383,16 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
         <Row label="Look review" ok={r.look.ran ? r.look.ok : null}>
           {r.look.ran ? (
             <>
-              {r.look.ok ? `Every scene scores ${r.look.threshold}+ of 10` : `${r.look.scenes.filter((s) => !s.ok).length} scene(s) below ${r.look.threshold} of 10`} (style, legibility, composition, on brief; the lowest counts){r.look.rounds > 1 ? ', after one re-staging round' : ''}.
+              {r.look.ok ? `Every scene scores ${r.look.threshold}+ of 10` : lookSaid(r.look)} (style, legibility, composition, on brief, physics; the lowest counts){r.look.rounds > 1 ? ', after one re-staging round' : ''}.
               <table className="mt-1 w-full text-xs" data-look-scores>
                 <tbody>
                   {r.look.scenes.map((s) => (
-                    <tr key={s.id} className={s.ok ? '' : 'text-red-800'}>
+                    <tr key={s.id} className={s.ok ? '' : s.score <= LOOK_BROKEN_MAX ? 'font-semibold text-red-800' : 'text-red-800'} data-look-tier={s.ok ? 'passed' : s.score <= LOOK_BROKEN_MAX ? 'broken' : 'under'}>
                       <td className="pr-2 font-mono">{s.id}</td>
                       <td className="pr-2">{s.score}/10</td>
                       <td className="pr-2 text-stone-500">
                         S {s.styleMatch} · L {s.legibility} · C {s.composition} · B {s.onBrief}
+                        {s.physics === undefined ? '' : ` · P ${s.physics}`}
                         {s.restaged ? ' · re-staged' : ''}
                       </td>
                       <td>{s.issues.join('; ')}</td>

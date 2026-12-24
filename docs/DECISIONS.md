@@ -6085,3 +6085,32 @@ Date: 2026-12-23. Status: LIVE at `2396f11` (deployed 2026-12-24 04:35 UTC while
   build took 1.7 to 2.3 times as long. A render can be minutes longer and none fails for it; story 1 as staged offline
   keeps no re-framing and is built once. The first real render's step timings will show the real figure; skipping the
   guard in the two builds that only ask what cannot be shown is the cheap reduction if it is wanted.
+
+## SW-154: The look check says which scenes are broken and which are only short of the bar (LOOK tiers)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-900). Reversible: the code.
+
+-  **What happened.** Say What?'s look check has been red on every render: its bar is 8 (SW-050), the mean score is
+  about 5, and 106 or 107 of 107 scenes are under the bar each time (KI-900). Its list mixed about eight scenes where
+  a thing the brief asks for is missing with a hundred a point or two short, so neither the owner nor the Judge could
+  tell which scenes to look at.
+-  **What is decided.** What is said changes; what passes does not. A scene under the bar whose lowest mark is 3 or
+  lower is called broken, the others short of the bar. The check's line names the broken scenes with the mark that set
+  each score and counts the rest; the Judge's digest and its pre-check say the broken ones apart and first. Of the
+  pre-check's fixes, those of scenes only short of the bar are now the last, so its cap of 20 drops them before a
+  broken scene's, a missing set's, a level rule's or a file fault's (before, a hundred of them filled the cap ahead of
+  those). The render's report and a sample's page say the split.
+-  **Why 3.** On render 10 the eight scenes at 3 or lower were all lowest on 'on brief', and nearly all name a thing
+  the brief asks for that is not in the picture. The lowest bar a channel may set is 4, so a broken scene is under
+  every bar. It is one number in code (`LOOK_BROKEN_MAX`), not a setting: it changes what is said, never what passes.
+  It is a reading of one story's renders, not a calibration.
+-  **All five marks are kept.** The score was always the lowest of five marks, but the fifth (physics: nothing floats,
+  nothing is in two places) was not saved, so a score it set could not be explained. It is saved from now on; an older
+  report reads as before, and a score none of its four marks reaches is put down to physics.
+-  **What it does not do.** The check is still red whenever a scene is under the bar, so on Say What? it stays red
+  until the bar or the flag changes: the owner's choice (asked: flag only the broken scenes, keep 8 as a goal). The
+  judge is not measured against itself here (a scene's score moved 1.8 points on average between renders that staged
+  it afresh): that waits for a story whose staging is kept between renders (KI-896), or a one-off paid calibration the
+  owner starts. No real render has shown the new lines yet.
+-  **Its money.** No paid call, no setting, no migration, no look change. The Judge's digest is six characters longer
+  for each broken scene.

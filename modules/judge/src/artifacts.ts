@@ -1,4 +1,4 @@
-import { DURATION_MODEL, EPISODE_LOOPS, EpisodeSettings, PitchProbe, SOURCE_TIER, ScriptIssue, packSelectionLimits, productionMinutes, selectionProblem, type CommissioningProfile, type JudgeGate, type MinuteRange, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
+import { DURATION_MODEL, EPISODE_LOOPS, EpisodeSettings, LOOK_BROKEN_MAX, PitchProbe, SOURCE_TIER, ScriptIssue, packSelectionLimits, productionMinutes, selectionProblem, type CommissioningProfile, type JudgeGate, type MinuteRange, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
 import { INFORMATION_CHECKS } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import type { Database } from '@docengine/database';
@@ -492,7 +492,11 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
   // a change by code, the simple staging standing in.
   const faulty = new Set([...facts.emptyScenes, ...facts.lookFailing].map((x) => x.id));
   const broken = new Set((facts.staging ?? []).map((p) => p.shotKey));
-  const sceneRank = (x: { id: string; shotKey: string | null; source: string; notes: string[] }) => (faulty.has(x.id) || (x.shotKey !== null && broken.has(x.shotKey)) ? 2 : x.source === 'fallback' || x.notes.length ? 1 : 0);
+  // KI-900: a scene the look judge calls broken (LOOK_BROKEN_MAX or lower) outranks one only short of its bar, in both
+  // scene lists, so a digest over its bound leaves the broken scenes out last and keeps both of a broken scene's lines.
+  const lookBroken = new Set(facts.lookFailing.filter((x) => x.score <= LOOK_BROKEN_MAX).map((x) => x.id));
+  const sceneRank = (x: { id: string; shotKey: string | null; source: string; notes: string[] }) =>
+    lookBroken.has(x.id) ? 3 : faulty.has(x.id) || (x.shotKey !== null && broken.has(x.shotKey)) ? 2 : x.source === 'fallback' || x.notes.length ? 1 : 0;
   return {
     gate: 'ANIMATION',
     kind: 'animation_render',
@@ -506,7 +510,11 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
         title: `Look judge (bar ${facts.lookThreshold}/10)`,
         unit: 'scene',
         fault: 'a score under the bar or an issue noted',
-        lines: look.map((x) => ({ text: `- ${x.id} ${x.score}/10${x.ok ? '' : ' UNDER THE BAR'}: ${excerpt(x.issues.join('; '), 300)}`, rank: !x.ok ? 2 : x.issues.length ? 1 : 0 })),
+        // KI-900: a broken scene is said apart from one only short of the bar.
+        lines: look.map((x) => ({
+          text: `- ${x.id} ${x.score}/10${x.ok ? '' : lookBroken.has(x.id) ? ` BROKEN (${LOOK_BROKEN_MAX} or lower)` : ' UNDER THE BAR'}: ${excerpt(x.issues.join('; '), 300)}`,
+          rank: lookBroken.has(x.id) ? 3 : !x.ok ? 2 : x.issues.length ? 1 : 0,
+        })),
         none: '- not run',
       },
       section('Cast', (report.castPlan?.characters ?? []).map((c) => `- ${c.key} ${c.name} [${c.basis}]`).join('\n') || '- none'),

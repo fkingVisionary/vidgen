@@ -3196,6 +3196,20 @@ shared build's and applies to every channel.
   the episode's final check, faults whose route renders a picture again
   (`RENDERS_AGAIN`: a story's pictures or words, the frame's) go to Gate 2
   with them; only the owner's rejection there routes them.
+- **The look review's scores are reported in tiers** (KI-900, SW-154;
+  `packages/core/src/look-tiers.ts`). A scene's score is the lowest of the
+  judge's five marks (style, legibility, composition, on brief, physics),
+  and all five are kept with it (`LookSceneScore.physics`; a report from
+  before has four). A scene under the channel's bar with a mark of
+  `LOOK_BROKEN_MAX` (3) or lower is broken; the rest under the bar are
+  short of it. The 'look' check's detail names the broken scenes with the
+  mark that set each score and counts the rest (`lookTiersLine`). The
+  Judge's digest marks a broken scene `BROKEN` and ranks it over the
+  others in both scene lists, so a digest over its bound leaves it out
+  last; its pre-check names the broken scenes first and puts their fixes
+  first (`renderPrecheck`). The render's report and a sample's page say
+  the split. What passes is unchanged: `ok` is the channel's bar (SW-050),
+  and the check is red whenever a scene is under it.
 
 ### Look bench
 

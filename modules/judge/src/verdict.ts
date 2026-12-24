@@ -1,5 +1,5 @@
 import { clearOfCornerX } from '@docengine/animation';
-import { ANIMATION_STAGING_CHECKS, AnimationPresenterReport, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, narratorZone, type NarratorBleed, type NarratorSpan } from '@docengine/core';
+import { ANIMATION_STAGING_CHECKS, AnimationPresenterReport, LOOK_BROKEN_MAX, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, narratorZone, type NarratorBleed, type NarratorSpan } from '@docengine/core';
 import type { AnimationStagingCheck, CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
@@ -458,10 +458,12 @@ export function renderDecision(fixes: readonly JudgeFix[]): string {
  * - no report, or a video file that fails its probe: escalated on its own (nobody can watch it);
  * - nothing measured wrong: null, and the model judges it;
  * - otherwise ESCALATE: first the narrator's faults no render fixes (narratorPrecheck's escalations, each its own
- *   sentence, as before), then what is left (RENDER_LEFT_LEAD): cast missing, scenes with nobody on stage and scenes
- *   under the look bar (their shots), scenes without a set, each staging rule still broken with its shots and what is
- *   wrong in each (KI-353, KI-649; never left to the model), the level rules, the narrator's corner. Its fixes stay
- *   per shot ("*": every scene): the owner reads them, and a later re-plan of those shots in the storyboard uses them.
+ *   sentence, as before), then what is left (RENDER_LEFT_LEAD): cast missing, scenes with nobody on stage, the scenes
+ *   the look judge calls broken and then the ones only under its bar (their shots; KI-900), scenes without a set, each
+ *   staging rule still broken with its shots and what is wrong in each (KI-353, KI-649; never left to the model), the
+ *   level rules, the narrator's corner. Its fixes stay per shot ("*": every scene): the owner reads them, and a later
+ *   re-plan of those shots in the storyboard uses them. The fixes of scenes only short of the look bar are the last
+ *   of them, so the cap of 20 drops those first (KI-900).
  *   The flash and blank frames the scan of the finished file found (FILECHECK-1, KI-897) are named with their shots as
  *   the render's own fault: the storyboard is not at fault for them, and rendering again is the cure for now.
  */
@@ -479,7 +481,11 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
   for (const s of r.emptyScenes) fixes.push(fix(`Nobody is on stage in ${s.id}: stage a character acting on the narration (the guide if the record shows nobody)`, s.shotKey ?? '*'));
   // The staging rules' own words, as the render's re-staging gave them to the choreographer ("PEOPLE: …").
   for (const p of staging) fixes.push(fix(`${p.check.toUpperCase()}: ${p.reason} (still broken after the render's own re-staging)`, p.shotKey ?? '*'));
-  for (const s of r.lookFailing) fixes.push(fix(`${s.id} scored ${s.score}/10 (bar ${r.lookThreshold}): ${list(s.issues, 3)}`, s.shotKey ?? '*'));
+  // KI-900: the scenes the look judge calls broken (LOOK_BROKEN_MAX or lower) are said apart from the ones only short
+  // of its bar, and first.
+  const lookBroken = r.lookFailing.filter((s) => s.score <= LOOK_BROKEN_MAX);
+  const lookUnder = r.lookFailing.filter((s) => s.score > LOOK_BROKEN_MAX);
+  for (const s of lookBroken) fixes.push(fix(`${s.id} is broken for the look judge (${s.score}/10, bar ${r.lookThreshold}): ${list(s.issues, 3)}`, s.shotKey ?? '*'));
   const sets = failed('sets');
   if (sets) fixes.push(fix(sets.detail, '*'));
   const levels = failed('music-levels');
@@ -490,6 +496,9 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
   // The finished file's flash and blank frames, each with its shot: the render's fault, never the storyboard's.
   const fileFaults = fileFaultsOf(r);
   for (const f of fileFaults.slice(0, FILE_FAULT_FIXES)) fixes.push(fix(`${FILE_FAULT_LEAD}${clip(f.detail.replace(/\.+$/, ''), 400)} (${FILE_FAULT_CURE})`, f.shotKey ?? '*'));
+  // Last, the scenes only short of the look bar: on a channel whose bar nearly no scene reaches they are a hundred
+  // fixes, and the cap of 20 must drop them before a set, a level rule or a fault of the file (KI-900).
+  for (const s of lookUnder) fixes.push(fix(`${s.id} scored ${s.score}/10 (bar ${r.lookThreshold}): ${list(s.issues, 3)}`, s.shotKey ?? '*'));
   const escalations = narrator?.escalations ?? [];
   if (!fixes.length && !escalations.length) return null;
   const shotOf = (s: { id: string; shotKey: string | null }) => s.shotKey ?? s.id;
@@ -502,7 +511,8 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
   const parts = [
     r.missingCast.length ? `${r.missingCast.length} cast item(s) missing` : null,
     r.emptyScenes.length ? `${r.emptyScenes.length} scene(s) with nobody on stage (${shotList(r.emptyScenes.map(shotOf))})` : null,
-    r.lookFailing.length ? `${r.lookFailing.length} scene(s) under the look bar (${shotList(r.lookFailing.map(shotOf))})` : null,
+    lookBroken.length ? `${lookBroken.length} scene(s) the look judge calls broken (${shotList(lookBroken.map(shotOf))})` : null,
+    lookUnder.length ? `${lookUnder.length} scene(s) under the look bar (${shotList(lookUnder.map(shotOf))})` : null,
     sets ? 'scenes without a set' : null,
     ...rules,
     levels ? 'the music level rule broken' : null,

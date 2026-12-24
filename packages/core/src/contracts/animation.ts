@@ -138,7 +138,9 @@ export const LookSceneScore = z.object({
   legibility: z.number().min(0).max(10),
   composition: z.number().min(0).max(10),
   onBrief: z.number().min(0).max(10),
-  /** The lowest of the four. */
+  /** The judge's fifth mark: nothing floats, nothing is in two places (kept since KI-900; a report written before it has none). */
+  physics: z.number().min(0).max(10).optional(),
+  /** The lowest of the judge's five marks, physics among them (it always was: the mark itself was not kept before KI-900). */
   score: z.number().min(0).max(10),
   issues: z.array(z.string()),
   ok: z.boolean(),

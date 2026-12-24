@@ -141,15 +141,18 @@ describe('the storyboard digest the Judge reads (KI-899)', () => {
   });
 });
 
-/** A finished render of `n` scenes: the look judge noted an issue in every scene, and code changed each one. */
-function renderDeps(n: number): Pick<ArtifactDeps, 'db'> {
+/**
+ * A finished render of `n` scenes: the look judge noted an issue in every scene, and code changed each one. `scoreAt`
+ * gives a scene's look score by its index (as before when left out: the last scene 4, the rest 7, against a bar of 6).
+ */
+function renderDeps(n: number, scoreAt: (i: number) => number = (i) => (i === n - 1 ? 4 : 7)): Pick<ArtifactDeps, 'db'> {
   const ids = Array.from({ length: n }, (_, i) => `sc-${pad(i + 1)}`);
   const report = {
     durationMs: n * 4000,
     costs: { spentUsd: 4.06, ceilingUsd: 25 },
     checks: [{ name: 'probe', ok: true, detail: 'h264, 1080p' }],
     // The last scene is under the bar (a fault); every other scene carries a note (a flag).
-    look: { threshold: 6, scenes: ids.map((id, i) => ({ id, shotKey: `SH${pad(i + 1)}`, score: i === n - 1 ? 4 : 7, ok: i !== n - 1, issues: [`Scene ${i + 1}: `.padEnd(180, 'y')] })) },
+    look: { threshold: 6, scenes: ids.map((id, i) => ({ id, shotKey: `SH${pad(i + 1)}`, score: scoreAt(i), ok: scoreAt(i) >= 6, issues: [`Scene ${i + 1}: `.padEnd(180, 'y')] })) },
     castPlan: { characters: [] },
     missingCast: [],
     scenes: { list: ids.map((id, i) => ({ id, shotKey: `SH${pad(i + 1)}`, template: 'stage', source: 'choreography', notes: [`Scene ${i + 1}: moved `.padEnd(150, 'z')] })) },
@@ -182,6 +185,23 @@ describe('the render digest the Judge reads (KI-899)', () => {
     // Every line here carries a flag, so flags are among what was left out: said, not hidden.
     expect(a.digestCut!.listings.every((l) => l.faultsLeftOut > 0)).toBe(true);
     expect(look[0]).toContain('more left out). With none: 0, in order; 0 left out.)');
+  });
+
+  it('a scene the look judge calls broken is said so, and is the last a digest over its bound leaves out (KI-900)', async () => {
+    // Every scene under the bar, as story 1's renders score against a bar of 8; three of them broken, late in the story.
+    const brokenAt = new Set([70, 95, 109]);
+    const a = (await renderArtifact(renderDeps(110, (i) => (brokenAt.has(i) ? 2 : 5)), 'project-1', 'render-1'))!;
+    expect(a.digestCut!.fullChars).toBeGreaterThan(DIGEST_MAX_CHARS);
+    const look = sectionOf(a.digest, 'Look judge (bar 6/10)');
+    expect(look.slice(1, 5).map((l) => l.split(': ')[0])).toEqual(['- sc-071 2/10 BROKEN (3 or lower)', '- sc-096 2/10 BROKEN (3 or lower)', '- sc-110 2/10 BROKEN (3 or lower)', '- sc-001 5/10 UNDER THE BAR']);
+    // Under-the-bar scenes were left out for want of room, a broken one never.
+    expect(a.digestCut!.listings.find((l) => l.section === 'Look judge (bar 6/10)')!.faultsLeftOut).toBeGreaterThan(0);
+    expect(look.filter((l) => l.includes('BROKEN'))).toHaveLength(3);
+    // The list of what code changed keeps the same scenes first, so both of a broken scene's lines are read.
+    expect(sectionOf(a.digest, 'Scenes (what code changed)').slice(1, 5).map((l) => l.split(' ')[1])).toEqual(['sc-071', 'sc-096', 'sc-110', 'sc-001']);
+    // A broken scene in a render that fits: said in place, the list in the story's order.
+    const fits = (await renderArtifact(renderDeps(8, (i) => (i === 2 ? 3 : i === 5 ? 4 : 7)), 'project-1', 'render-1'))!;
+    expect(sectionOf(fits.digest, 'Look judge (bar 6/10)').map((l) => l.split(': ')[0])).toEqual(['- sc-001 7/10', '- sc-002 7/10', '- sc-003 3/10 BROKEN (3 or lower)', '- sc-004 7/10', '- sc-005 7/10', '- sc-006 4/10 UNDER THE BAR', '- sc-007 7/10', '- sc-008 7/10']);
   });
 
   it('a render that fits is written as it always was', async () => {

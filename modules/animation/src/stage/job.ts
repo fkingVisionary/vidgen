@@ -11,6 +11,8 @@ import {
   PRESENTER_MOUTH_KEYS,
   PRESENTER_POSE_FILES,
   RenderStageParams,
+  lookTiersCount,
+  lookTiersLine,
   presenterMascotFilesIn,
   roundUsd,
   type AnimationCheck,
@@ -1200,7 +1202,6 @@ class RenderRun {
       const sfxStep = sfx ? ((mix.sfx ?? null) as Omit<SfxReport, 'costUsd'> | null) : null;
       const stillOk = stills.every((x) => x.ok);
       const rejected = cast.qa.filter((q) => q.status === 'REJECTED');
-      const lookFailing = look.scenes.filter((x) => !x.ok);
       const bare = bareScenes(spec.scenes);
       // What still breaks one of the channel's staging rules after the re-staging (none without them): its checks, and the report's staging for the Judge.
       const stagingLeft = staging ? this.stagingProblems(built, inputs, cast.missing, cast.aspects) : [];
@@ -1215,7 +1216,8 @@ class RenderRun {
         {
           name: 'look',
           ok: look.ran ? look.ok : ctx.providers.ai.info.mock,
-          detail: look.ran ? (look.ok ? `every judged scene scores ${threshold}+ of 10` : `${lookFailing.length} scene(s) below ${threshold}: ${lookFailing.map((x) => `${x.id} (${x.score})`).join(', ')}`) : look.notes.join('; '),
+          // Under the bar in tiers (KI-900): the scenes the judge calls broken by name, the ones only short of the bar counted.
+          detail: look.ran ? (look.ok ? `every judged scene scores ${threshold}+ of 10` : lookTiersLine(look.scenes, threshold)) : look.notes.join('; '),
         },
         // The narrator on screen: at least the profile's floor, his corner meeting no face, pop or label.
         ...(built.narrated ? [built.narrated.check] : []),
@@ -3650,7 +3652,7 @@ class RenderRun {
       return { scores, notes, defects, ran: scores.length > 0 };
     });
     if (!saved.ran) return null;
-    await ctx.progress(`Look review${step === 'look.2' ? ' (after re-staging)' : ''}: ${saved.scores.length} scene(s) scored`, { step, scores: saved.scores });
+    await ctx.progress(`Look review${step === 'look.2' ? ' (after re-staging)' : ''}: ${saved.scores.length} scene(s) scored: ${lookTiersCount(saved.scores as LookSceneScore[], threshold)}`, { step, scores: saved.scores });
     return { scores: saved.scores as LookSceneScore[], notes: saved.notes, defects: saved.defects as LookCastDefect[] };
   }
 

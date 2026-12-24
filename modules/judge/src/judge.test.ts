@@ -207,7 +207,7 @@ describe('the finished render (ANIMATION gate)', () => {
     const r = precheck({ gate: 'ANIMATION', render: renderFactsOf(report, spec) });
     expect(r?.verdict).toBe('ESCALATE');
     expect(r?.fixes.map((x) => x.target)).toEqual(['*', 'SH002', 'SH002']);
-    expect(r?.summary).toMatch(/these are left: 1 cast item\(s\) missing; 1 scene\(s\) with nobody on stage \(SH002\); 1 scene\(s\) under the look bar \(SH002\)\. Watch the shot and decide/);
+    expect(r?.summary).toMatch(/these are left: 1 cast item\(s\) missing; 1 scene\(s\) with nobody on stage \(SH002\); 1 scene\(s\) the look judge calls broken \(SH002\)\. Watch the shot and decide/);
   });
 
   it('escalates a broken file, asks the model when nothing is measured wrong', () => {

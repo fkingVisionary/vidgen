@@ -1,3 +1,4 @@
+import { LOOK_BROKEN_MAX, lookTiers } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
@@ -286,6 +287,11 @@ function RunSection({ run }: { run: SampleRun }) {
   const r = run.result;
   if (!r) return <p className="text-sm text-stone-600">The sample finished, but its result cannot be read.</p>;
   const low = r.look.scenes.filter((s) => !s.ok);
+  // KI-900: of the scenes under the bar, how many the look judge calls broken (the rest are only short of the bar).
+  const brokenSaid = (list: typeof low) => {
+    const n = lookTiers(list).broken.length;
+    return n ? `${n} of them broken: ${LOOK_BROKEN_MAX} or lower` : `none of them broken: all over ${LOOK_BROKEN_MAX}`;
+  };
   // The music check is the Music line above (the render leaves it out of checksPassed too).
   const failed = r.checks.filter((c) => !c.ok && c.name !== 'music');
   const counted = r.checks.filter((c) => c.name !== 'music').length;
@@ -307,7 +313,7 @@ function RunSection({ run }: { run: SampleRun }) {
             ? 'The look review did not run for this sample.'
             : low.length === 0
               ? `Every scene passed the look review (each scored at least ${r.look.threshold} of 10; lowest ${Math.min(...r.look.scenes.map((s) => s.score))}).`
-              : `${low.length} of ${r.look.scenes.length} scenes scored under the bar of ${r.look.threshold}: ${low.map((s) => `${s.id} (${s.score}${s.issues.length ? `: ${s.issues.join('; ')}` : ''})`).join(', ')}.`}
+              : `${low.length} of ${r.look.scenes.length} scenes scored under the bar of ${r.look.threshold} (${brokenSaid(low)}): ${low.map((s) => `${s.id} (${s.score}${s.issues.length ? `: ${s.issues.join('; ')}` : ''})`).join(', ')}.`}
         </Fact>
         <Fact term="The narrator">
           {r.narrator

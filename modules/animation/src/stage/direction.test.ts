@@ -104,6 +104,8 @@ describe('the look judge (pure parts)', () => {
     const scene = { id: 'SH001', shotKey: 'SH001', startMs: 0, endMs: 1, brief: 'b' };
     const s = scoreOf(scene, { id: 'SH001', styleMatch: 8, legibility: 4, composition: 7, onBrief: 9, physics: 8, issues: ['dark on dark'] }, DEFAULT_LOOK_THRESHOLD)!;
     expect(s).toMatchObject({ score: 4, ok: false, restaged: false, issues: ['dark on dark'] });
+    // All five marks are kept with the score (KI-900): which mark set it can be said afterwards.
+    expect(s).toMatchObject({ styleMatch: 8, legibility: 4, composition: 7, onBrief: 9, physics: 8 });
     // A floating object fails the scene however good the rest is.
     expect(scoreOf(scene, { id: 'SH001', styleMatch: 9, legibility: 9, composition: 9, onBrief: 9, physics: 3, issues: ['a pipe floats beside his face'] }, DEFAULT_LOOK_THRESHOLD)).toMatchObject({ score: 3, ok: false });
     expect(scoreOf(scene, undefined, 6)).toBeNull();
