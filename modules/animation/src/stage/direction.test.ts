@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { mockPainting } from '@docengine/providers';
 import { storyAnchors } from '../cast/anchors.ts';
 import { periodAs, storyLook } from './direction.ts';
-import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, periodOf } from './direction.ts';
+import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, leftOutNote, periodOf, reviewTiles, REVIEW_TILES } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
 import type { CastIndex, ShotInput } from './types.ts';
 
@@ -220,5 +220,40 @@ describe('the art director budget (KI-598)', () => {
     expect(artDirectionMaxTokens(80)).toBe(24_000);
     expect(artDirectionMaxTokens(107)).toBe(ART_DIRECTION_MAX_TOKENS_CAP);
     expect(artDirectionMaxTokens(400)).toBe(ART_DIRECTION_MAX_TOKENS_CAP);
+  });
+});
+
+describe('which drawings the cast review sees (KI-963)', () => {
+  const of = (kind: 'set' | 'character' | 'pose' | 'prop', keys: readonly string[]) => keys.map((key) => ({ kind, key }));
+  const n = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}-${String(i + 1).padStart(2, '0')}`);
+  const scenesOf = (who: string) => ({ zeno: 20, abel: 2, bram: 9 })[who] ?? 0;
+
+  it('sees everything of a cast that fits, with nothing left out', () => {
+    const drawn = [...of('prop', n('prop', 4)), ...of('pose', ['abel/points', 'zeno/runs']), ...of('character', ['abel', 'zeno']), ...of('set', n('place', 3))];
+    const tiles = reviewTiles(drawn, { propsApart: true, scenesOf });
+    expect(tiles.items.map((t) => t.key)).toEqual(['place-01', 'place-02', 'place-03', 'abel', 'zeno', 'zeno/runs', 'abel/points']);
+    expect(tiles.props).toHaveLength(4);
+    expect(tiles.leftOut).toEqual([]);
+    expect(leftOutNote(tiles.leftOut)).toBeNull();
+  });
+
+  it("a cast of 67 drawings and 32 props: every place and person is seen, then the poses of whoever is seen most, and the rest is counted", () => {
+    const poses = ['abel', 'bram', 'zeno'].flatMap((who) => n(`${who}/pose`, 13));
+    const drawn = [...of('set', n('place', 15)), ...of('character', ['abel', 'bram', 'zeno', ...n('person', 10)]), ...of('pose', poses), ...of('prop', n('prop', 32))];
+    const tiles = reviewTiles(drawn, { propsApart: true, scenesOf });
+    expect(tiles.items).toHaveLength(REVIEW_TILES);
+    expect(tiles.items.filter((t) => t.kind !== 'pose')).toHaveLength(28);
+    // Two places are left on the sheet: the poses of the person in 20 scenes, never those of the first in the alphabet.
+    expect(tiles.items.slice(28).map((t) => t.key)).toEqual(['zeno/pose-01', 'zeno/pose-02']);
+    expect(tiles.props).toHaveLength(REVIEW_TILES);
+    expect(tiles.leftOut).toHaveLength(39);
+    expect(leftOutNote(tiles.leftOut)).toMatch(/^39 drawings had no room on the review's sheet and were looked at by their own check only: zeno\/pose-03, .*, …$/);
+    expect(leftOutNote(tiles.leftOut.slice(0, 1))).toBe("1 drawing had no room on the review's sheet and was looked at by its own check only: zeno/pose-03");
+  });
+
+  it('keeps props last on the one sheet where they have none of their own', () => {
+    const tiles = reviewTiles([...of('prop', n('prop', 5)), ...of('set', n('place', 28))], { propsApart: false, scenesOf });
+    expect(tiles.items.slice(-2).map((t) => t.key)).toEqual(['prop-01', 'prop-02']);
+    expect(tiles.leftOut).toHaveLength(3);
   });
 });

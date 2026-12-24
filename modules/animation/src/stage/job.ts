@@ -68,6 +68,8 @@ import {
   CAST_PLAN_LIMITS_LINE,
   checkCastPlan,
   contactSheet,
+  leftOutNote,
+  reviewTiles,
   derivedCastPlan,
   periodAs, periodOf,
   type ReviewProp,
@@ -361,6 +363,36 @@ export type SpendUse = 'sound' | 'judge' | 'other';
  */
 export const roomFor = (o: { spentUsd: number; soundsSpentUsd: number; soundReserveUsd: number; fixReserveUsd: number; maxUsd: number; usd: number | null; use: SpendUse }): boolean =>
   withinCeiling(o.spentUsd + (o.use === 'sound' ? 0 : heldForSounds(o.soundReserveUsd, o.soundsSpentUsd)) + (o.use === 'judge' ? o.fixReserveUsd : 0), o.usd, o.maxUsd);
+
+/**
+ * How many of a round's calls, from the first, go in one batch (SW-044): all of them where they fit under the ceiling
+ * at the batch's price, else as many as `fits` allows together, with what the render says of it. A round too dear to go
+ * whole was once asked one by one instead, each call at twice the price, so that what the ceiling had left staged half
+ * as many shots. A call without a price never fits (`usd` null): then none is sent.
+ */
+export async function shareInBatch(o: { estimates: readonly (number | null)[]; priceFactor: number; maxUsd: number; fits: (usd: number | null) => Promise<boolean> }): Promise<{ sent: number; note: string | null }> {
+  const count = o.estimates.length;
+  const usdOf = (n: number): number | null => {
+    const total = o.estimates.slice(0, n).reduce<number | null>((sum, e) => (sum === null || e === null ? null : sum + e), 0);
+    return total === null ? null : roundUsd(total * o.priceFactor);
+  };
+  if (!count || (await o.fits(usdOf(count)))) return { sent: count, note: null };
+  // The more calls, the dearer: the largest number that fits is between one that does and one that does not.
+  let sent = 0;
+  for (let over = count; over - sent > 1; ) {
+    const mid = Math.floor((sent + over) / 2);
+    if (await o.fits(usdOf(mid))) sent = mid;
+    else over = mid;
+  }
+  const usd = usdOf(count);
+  if (usd === null) return { sent, note: `${count} choreographer call(s) not sent as one batch: they have no price; asked one by one` };
+  const price = `at the batch price (≈ $${usd.toFixed(3)})`;
+  const ceiling = `would pass the render's ceiling of $${o.maxUsd}`;
+  return {
+    sent,
+    note: sent ? `${sent} of ${count} choreographer calls sent as one batch: ${price} all of them ${ceiling}; the others are asked one by one, as far as it allows` : `${count} choreographer call(s) not sent as one batch: ${price} they ${ceiling}; asked one by one`,
+  };
+}
 
 class RenderRun {
   private steps!: StepCheckpoint<string>;
@@ -2563,8 +2595,9 @@ class RenderRun {
 
   /**
    * SW-044: the choreographer calls of one round (the first staging of the sections, or a re-staging's runs) that no
-   * earlier attempt saved, asked as one batch at the batch service's price; their answers by step. Sent only when the
-   * whole batch, at that price, fits under the ceiling; else, and without a batch service, the calls go one by one.
+   * earlier attempt saved, asked as one batch at the batch service's price; their answers by step. Where the whole
+   * round, at that price, would pass the ceiling, as many of its calls as fit are sent (shareInBatch); the others, and
+   * all of them without a batch service, go one by one.
    */
   private async stageInBatch(calls: readonly { section: string; shots: RenderInputs['shots']; fixes?: ReadonlyMap<string, readonly string[]>; step?: string }[], inputs: RenderInputs, title: string, plan: CastPlan): Promise<Map<string, ObjectGenerationResult<ChoreographyOutput>>> {
     const { ctx } = this;
@@ -2574,15 +2607,12 @@ class RenderRun {
     const pending = new Set(this.steps.toCompute(made.map((m) => ({ step: m.stepName, schema: m.savedAs }))));
     const todo = made.filter((m) => pending.has(m.stepName));
     if (!todo.length) return new Map();
-    const total = todo.reduce<number | null>((sum, m) => (sum === null || m.estimate === null ? null : sum + m.estimate), 0);
-    const usd = total === null ? null : roundUsd(total * service.priceFactor);
-    if (!(await this.fits(usd))) {
-      await ctx.progress(`${todo.length} choreographer call(s) not sent as one batch: ${usd === null ? 'they have no price' : `at the batch price (≈ $${usd.toFixed(3)}) they would pass the render's ceiling of $${this.input.maxCostUsd}`}; asked one by one`, { steps: todo.map((m) => m.stepName) });
-      return new Map();
-    }
+    const { sent, note } = await shareInBatch({ estimates: todo.map((m) => m.estimate), priceFactor: service.priceFactor, maxUsd: this.input.maxCostUsd, fits: (usd) => this.fits(usd) });
+    if (note) await ctx.progress(note, { steps: todo.slice(sent).map((m) => m.stepName) });
+    if (!sent) return new Map();
     return askInBatch(
       ctx,
-      todo.map((m) => ({ key: m.stepName, request: m.request(null), ledger: m.ledger(1), summarize: choreographySummary })),
+      todo.slice(0, sent).map((m) => ({ key: m.stepName, request: m.request(null), ledger: m.ledger(1), summarize: choreographySummary })),
     );
   }
 
@@ -3557,14 +3587,18 @@ class RenderRun {
       // on a PROPS SHEET of their own, each checked against its name (PILOT-FIX-5a): on the one sheet of at most 30 tiles
       // they came after every set and character, and none was ever seen.
       const propsApart = cartoonWithoutGuide(visualPolicy(this.guideContent!.profile));
-      const items: (SheetItem & { path: string })[] = [];
-      const props: (SheetItem & { path: string })[] = [];
-      for (const [path, key] of cast.files) {
+      const drawn = [...cast.files].flatMap(([path, key]) => {
         const need = needOfPath(path);
-        const list = propsApart && need?.kind === 'prop' ? props : items;
-        if (!need || list.length >= 30) continue;
-        list.push({ kind: need.kind, key: need.key, path, bytes: await ctx.providers.storage.get(key) });
-      }
+        return need ? [{ kind: need.kind, key: need.key, path, file: key }] : [];
+      });
+      const tiles = reviewTiles(drawn, { propsApart, scenesOf: (who) => cast.shots.get(who)?.size ?? 0 });
+      const read = async (of: readonly (typeof drawn)[number][]): Promise<(SheetItem & { path: string })[]> => {
+        const out: (SheetItem & { path: string })[] = [];
+        for (const { file, ...t } of of) out.push({ ...t, bytes: await ctx.providers.storage.get(file) });
+        return out;
+      };
+      const items = await read(tiles.items);
+      const props = await read(tiles.props);
       if (!items.length && !props.length) return { report: empty('nothing to review: the video uses no cast pictures') };
       const named: ReviewProp[] = [];
       for (const p of props) {
@@ -3591,7 +3625,8 @@ class RenderRun {
       const propsAsset = propsSheet ? await keep(propsSheet, 'cast-props-sheet', props) : null;
       // The report's sheet is the contact sheet (the props sheet where there is none); a props sheet beside it is named in its notes.
       const sheetAsset = contactAsset ?? propsAsset;
-      const sheetNotes = contactAsset && propsAsset ? [`the props were reviewed against their names on a sheet of their own (media asset ${propsAsset})`] : [];
+      const unseen = leftOutNote(tiles.leftOut);
+      const sheetNotes = [...(contactAsset && propsAsset ? [`the props were reviewed against their names on a sheet of their own (media asset ${propsAsset})`] : []), ...(unseen ? [unseen] : [])];
       let out: CastReviewOutput;
       try {
         const r = await ctx.callProvider(
@@ -3639,7 +3674,7 @@ class RenderRun {
         const fixed = await this.redraw(lib, cast, it.kind, it.key, f.issue);
         flagged.push({ kind: it.kind, key: it.key, issue: f.issue, regenerated: fixed !== null, fixed: fixed === true });
       }
-      const report: CastReviewReport = { ran: true, sheetAssetId: sheetAsset, consistent: out.consistent, distinguishable: out.distinguishable, periodAppropriate: out.periodAppropriate, flagged, notes: [...out.notes, ...sheetNotes] };
+      const report: CastReviewReport = { ran: true, sheetAssetId: sheetAsset, consistent: out.consistent, distinguishable: out.distinguishable, periodAppropriate: out.periodAppropriate, flagged, notes: [...out.notes, ...sheetNotes], ...(tiles.leftOut.length ? { leftOut: tiles.leftOut.length } : {}) };
       const fronts = (out.fronts ?? []).flatMap((f) => {
         const it = sheeted[f.item - 1];
         const key = it ? seenAs.get(it.path) : undefined;

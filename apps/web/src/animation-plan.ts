@@ -6,6 +6,7 @@ import type {
   AnimationRenderView,
   CastAssetStatus,
   CastBasis,
+  CastReviewReport,
   GuideRuleArea,
   GuideRuleSource,
   ImportTrackInput,
@@ -630,3 +631,15 @@ export function uploadSize(bytes: number, maxBytes: number): { problem: string |
 /** The licence caution shown before the Emporium import. */
 export const EMPORIUM_CAUTION =
   "Free WAV downloads from Lud and Schlatt's Musical Emporium by Philip Milman (PM Music). Every use must credit it as each track's credit line says. The page states no further terms (its footer says \"All Rights Reserved\"): confirm monetised use with PM Music before publishing, and record any Content ID claim on the track. Its cosy game-style tracks are tagged playful/novelty, so a history channel never uses them.";
+
+/**
+ * What the page says of the review of a render's cast: what it flagged, else what it saw. A cast larger than the
+ * review's sheets is not called whole (KI-963): the page says how many drawings had their own check only.
+ */
+export function castReviewSaid(r: Pick<CastReviewReport, 'consistent' | 'distinguishable' | 'periodAppropriate' | 'flagged' | 'leftOut'>): string {
+  const rest = r.leftOut ? ` ${r.leftOut} more ${r.leftOut === 1 ? 'drawing was' : 'drawings were'} looked at by ${r.leftOut === 1 ? 'its' : 'their'} own check only.` : '';
+  if (r.flagged.length) return `${r.flagged.length} ${r.flagged.length === 1 ? 'drawing' : 'drawings'} flagged on the contact sheet: ${r.flagged.map((f) => `${f.kind} ${f.key} — ${f.issue}${f.fixed ? ' (redrawn)' : ' (kept)'}`).join('; ')}.${rest}`;
+  const doubts = [...(r.consistent === false ? ['the drawings are not all in one style'] : []), ...(r.distinguishable === false ? ['some people are hard to tell apart'] : []), ...(r.periodAppropriate === false ? ['something is of another time'] : [])];
+  const who = r.leftOut ? 'The drawings on the sheet look' : 'The whole cast looks';
+  return doubts.length ? `The review had a doubt but named no drawing, so none was redrawn: ${doubts.join(', ')}.${rest}` : `${who} consistent, distinguishable and period-appropriate.${rest}`;
+}

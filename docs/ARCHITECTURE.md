@@ -6437,6 +6437,13 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   call keeps `{ cutOff: true }` in the checkpoint, and its two halves are
   the steps `<step>.a` and `<step>.b` (`halfSteps` in `config.ts`).
   `isOutputCutOff` in `packages/providers/src/types.ts` knows the case.
+- A round of choreographer calls in one batch (KI-962): `shareInBatch` in
+  `stage/job.ts` gives how many of its calls, from the first, fit under
+  the ceiling at the batch's price; the others are asked one by one.
+- The cast review's sheets (KI-963): `reviewTiles` in
+  `stage/direction.ts` picks at most `REVIEW_TILES` (30) drawings a sheet:
+  places, people, then the poses of the people in the most scenes. The
+  rest is counted in `castReview.leftOut` on the render's report.
 - A second upload of a cut (KI-331): the refusal's last words are
   `CONFIRM_NO_COPY` in `packages/core/src/episode-final.ts`, held by the
   server that asks and by the page that offers the tick.

@@ -6,6 +6,7 @@ import { api } from '../api.ts';
 import {
   RENDER_STATUS_WORDS,
   castItemText,
+  castReviewSaid,
   checkName,
   confirmKey,
   confirmText,
@@ -440,7 +441,7 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
       )}
       {r.castReview?.ran && (
         <Row label="Cast review" ok={r.castReview.flagged.every((f) => f.fixed)}>
-          {r.castReview.flagged.length ? `${r.castReview.flagged.length} item(s) flagged on the contact sheet: ${r.castReview.flagged.map((f) => `${f.kind} ${f.key} — ${f.issue}${f.fixed ? ' (redrawn)' : ' (kept)'}`).join('; ')}.` : 'The whole cast looks consistent, distinguishable and period-appropriate.'}
+          {castReviewSaid(r.castReview)}
         </Row>
       )}
       {r.look && (

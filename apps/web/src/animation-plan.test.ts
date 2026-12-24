@@ -40,7 +40,7 @@ import {
   versionChoices,
   EMPTY_UPLOAD,
 } from './animation-plan.ts';
-import { NO_FULL_PRICE, mockText, noFullPrice } from './animation-plan.ts';
+import { NO_FULL_PRICE, castReviewSaid, mockText, noFullPrice } from './animation-plan.ts';
 import { linkedOutside, linkedRender, openRender, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
 
 const job = (status: JobView['status']) => ({ id: `job-${status}`, type: 'ANIMATION_RENDER', status }) as JobView;
@@ -503,5 +503,24 @@ describe('a render’s stand-ins and a price that is not there yet, in the owner
     expect(noFullPrice(new TypeError('Failed to fetch'))).toBeNull();
     expect(noFullPrice(null)).toBeNull();
     expect(noFullPrice(undefined)).toBeNull();
+  });
+});
+
+describe('what the page says of the cast review (KI-963)', () => {
+  const fine = { consistent: true, distinguishable: true, periodAppropriate: true, flagged: [] };
+
+  it('calls the cast whole only where every drawing was on its sheets', () => {
+    expect(castReviewSaid(fine)).toBe('The whole cast looks consistent, distinguishable and period-appropriate.');
+    expect(castReviewSaid({ ...fine, leftOut: 37 })).toBe('The drawings on the sheet look consistent, distinguishable and period-appropriate. 37 more drawings were looked at by their own check only.');
+    expect(castReviewSaid({ ...fine, leftOut: 1 })).toMatch(/ 1 more drawing was looked at by its own check only\.$/);
+  });
+
+  it('says a doubt that named no drawing, which read as a clean review before', () => {
+    expect(castReviewSaid({ ...fine, distinguishable: false })).toBe('The review had a doubt but named no drawing, so none was redrawn: some people are hard to tell apart.');
+  });
+
+  it('names what was flagged and what came of it', () => {
+    const flagged = [{ kind: 'character' as const, key: 'the-mayor', issue: 'two left hands', regenerated: true, fixed: true }, { kind: 'prop' as const, key: 'cart', issue: 'three wheels', regenerated: true, fixed: false }];
+    expect(castReviewSaid({ ...fine, flagged, leftOut: 2 })).toBe('2 drawings flagged on the contact sheet: character the-mayor — two left hands (redrawn); prop cart — three wheels (kept). 2 more drawings were looked at by their own check only.');
   });
 });

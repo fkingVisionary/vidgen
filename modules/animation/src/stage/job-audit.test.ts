@@ -12,7 +12,7 @@ import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { directReviewSteps, redirectStep } from './direct-review.ts';
 import { ArtDirectionOutput, CAST_PLAN_LIMITS, CAST_PLAN_LIMITS_LINE, checkCastPlan, derivedCastPlan } from './direction.ts';
-import { STEPS_AFTER_STAGING, UNJUDGED_NAMED, artDirectorAsks, castPlanCorrection, forRound, hadAfterAll, lookCheck, restageRound, roundAsks, runStep, runSteps, savedPastRuns, schemaCorrection, setAskedAgain, stepsAfterRound, storedFilmOf, unjudgedScenes, type LookAsked } from './job.ts';
+import { STEPS_AFTER_STAGING, UNJUDGED_NAMED, artDirectorAsks, castPlanCorrection, forRound, hadAfterAll, lookCheck, restageRound, roundAsks, runStep, runSteps, savedPastRuns, schemaCorrection, setAskedAgain, shareInBatch, stepsAfterRound, storedFilmOf, unjudgedScenes, type LookAsked } from './job.ts';
 import { batches, scoreOf, type LookScene } from './look.ts';
 
 /**
@@ -585,5 +585,31 @@ describe('the scenes the look review never scored are named (KI-908)', () => {
     const notRun: LookReviewReport = { ran: false, threshold: THRESHOLD, rounds: 0, scenes: [], ok: true, notes: ['not run: the look judge call could not be made (over the ceiling or it failed)'] };
     expect(lookCheck(notRun, false)).toEqual({ name: 'look', ok: false, detail: 'not run: the look judge call could not be made (over the ceiling or it failed)' });
     expect(lookCheck({ ...notRun, notes: ['not run: the AI provider is MOCK (no vision)'] }, true)).toEqual({ name: 'look', ok: true, detail: 'not run: the AI provider is MOCK (no vision)' });
+  });
+});
+
+describe("a round of re-staging that does not fit whole at the batch's price (KI-962)", () => {
+  /** A round of calls at `each` list price, with `left` US$ under the ceiling; `asked`: what the ceiling was asked. */
+  const round = async (calls: number, left: number, each: number | null = 0.15) => {
+    const asked: (number | null)[] = [];
+    const share = await shareInBatch({ estimates: Array.from({ length: calls }, () => each), priceFactor: 0.5, maxUsd: 25, fits: async (usd) => (asked.push(usd), usd !== null && usd <= left + 1e-9) });
+    return { ...share, asked };
+  };
+
+  it('goes whole where it fits, with nothing said, and the ceiling is asked once', async () => {
+    expect(await round(8, 0.6)).toEqual({ sent: 8, note: null, asked: [0.6] });
+    expect(await round(1, 0.075)).toEqual({ sent: 1, note: null, asked: [0.075] });
+    expect(await round(0, 1)).toMatchObject({ sent: 0, note: null });
+  });
+
+  it('else goes as far as the ceiling allows: every number of calls that could fit is the one sent', async () => {
+    for (const calls of [2, 3, 7, 8]) for (let fit = 1; fit < calls; fit++) expect((await round(calls, fit * 0.075 + 0.01)).sent, `${fit} of ${calls}`).toBe(fit);
+    // US$0.31 left: four calls at the batch's price, where two at the full price were asked before.
+    expect((await round(8, 0.31)).note).toBe("4 of 8 choreographer calls sent as one batch: at the batch price (≈ $0.600) all of them would pass the render's ceiling of $25; the others are asked one by one, as far as it allows");
+  });
+
+  it('sends none where not even one fits, or a call has no price, and says why', async () => {
+    expect(await round(3, 0.07)).toMatchObject({ sent: 0, note: "3 choreographer call(s) not sent as one batch: at the batch price (≈ $0.225) they would pass the render's ceiling of $25; asked one by one" });
+    expect(await round(3, 5, null)).toMatchObject({ sent: 0, note: '3 choreographer call(s) not sent as one batch: they have no price; asked one by one' });
   });
 });

@@ -700,6 +700,31 @@ const LABEL_H = 34;
 
 const escapeXml = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
 
+/** The most drawings on one sheet of the cast review: more would make each too small to check. */
+export const REVIEW_TILES = 30;
+
+/**
+ * The drawings the cast review sees, and those it has no room for (KI-963). Every place and person comes first, then the
+ * poses of the people seen in the most scenes; the props are on a sheet of their own where `propsApart`, else last. The
+ * drawings came in the order of their names before, so that of a large cast the poses seen were those of whoever came
+ * first in the alphabet, and nothing said that the rest were not seen.
+ */
+export function reviewTiles<T extends Pick<SheetItem, 'kind' | 'key'>>(drawn: readonly T[], o: { propsApart: boolean; scenesOf: (person: string) => number }): { items: T[]; props: T[]; leftOut: T[] } {
+  const order: Record<SheetItem['kind'], number> = { set: 0, character: 1, pose: 2, prop: 3 };
+  const scenes = (t: T) => (t.kind === 'pose' ? o.scenesOf(t.key.split('/')[0]!) : 0);
+  const sorted = [...drawn].sort((a, b) => order[a.kind] - order[b.kind] || scenes(b) - scenes(a));
+  const items = sorted.filter((t) => !(o.propsApart && t.kind === 'prop'));
+  const props = sorted.filter((t) => o.propsApart && t.kind === 'prop');
+  return { items: items.slice(0, REVIEW_TILES), props: props.slice(0, REVIEW_TILES), leftOut: [...items.slice(REVIEW_TILES), ...props.slice(REVIEW_TILES)] };
+}
+
+/** What the review says of the drawings it had no room for; null: it saw them all. */
+export function leftOutNote(leftOut: readonly Pick<SheetItem, 'key'>[]): string | null {
+  if (!leftOut.length) return null;
+  const n = leftOut.length;
+  return `${n} drawing${n === 1 ? '' : 's'} had no room on the review's sheet and ${n === 1 ? 'was' : 'were'} looked at by ${n === 1 ? 'its' : 'their'} own check only: ${leftOut.slice(0, 8).map((t) => t.key).join(', ')}${n > 8 ? ', …' : ''}`;
+}
+
 /**
  * One labelled image of everything a video's cast shows ("1 character:pieter", …), sprites on a light grey, sets
  * cover-fitted. `first`: the number of its first tile (a second sheet goes on from the first's last number).
