@@ -6266,6 +6266,13 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `modules/animation/src/sfx/checks.ts`) and such a check is shown as a
   note, never a failure (`animation-plan.ts`). A hold about one story's
   render links to its video (`storyHref`, `watchHref`).
+- What the cast review may draw again (KI-965, SW-188): `standing` in
+  `stage/job.ts` reads the story's last three finished renders and
+  `drawingStands` (`stage/keep.ts`) says of each drawing whether the
+  newest of them that shows it (`itemsShown`, from the spec's pictures) was
+  finished after it was made, and was not left with a fault. A flagged
+  drawing that stands is `kept` in `castReview.flagged` and not redrawn;
+  `reviewTiles` puts it after the others where the sheet is too small.
 - A running render's progress (KI-964, `apps/web/src/animation-plan.ts`):
   `renderProgressEvent` takes the project's newest `JOB_PROGRESS` only when
   it is no older than the running render job's start; `progressWords` says

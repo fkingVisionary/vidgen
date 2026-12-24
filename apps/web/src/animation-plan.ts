@@ -679,7 +679,7 @@ export const EMPORIUM_CAUTION =
  */
 export function castReviewSaid(r: Pick<CastReviewReport, 'consistent' | 'distinguishable' | 'periodAppropriate' | 'flagged' | 'leftOut'>): string {
   const rest = r.leftOut ? ` ${r.leftOut} more ${r.leftOut === 1 ? 'drawing was' : 'drawings were'} looked at by ${r.leftOut === 1 ? 'its' : 'their'} own check only.` : '';
-  if (r.flagged.length) return `${r.flagged.length} ${r.flagged.length === 1 ? 'drawing' : 'drawings'} flagged on the contact sheet: ${r.flagged.map((f) => `${f.kind} ${f.key} — ${f.issue}${f.fixed ? ' (redrawn)' : ' (kept)'}`).join('; ')}.${rest}`;
+  if (r.flagged.length) return `${r.flagged.length} ${r.flagged.length === 1 ? 'drawing' : 'drawings'} flagged on the contact sheet: ${r.flagged.map((f) => `${f.kind} ${f.key} — ${f.issue}${f.fixed ? ' (redrawn)' : f.kept ? ' (left as it is: an earlier video of this story shows it)' : ' (kept)'}`).join('; ')}.${rest}`;
   const doubts = [...(r.consistent === false ? ['the drawings are not all in one style'] : []), ...(r.distinguishable === false ? ['some people are hard to tell apart'] : []), ...(r.periodAppropriate === false ? ['something is of another time'] : [])];
   const who = r.leftOut ? 'The drawings on the sheet look' : 'The whole cast looks';
   return doubts.length ? `The review had a doubt but named no drawing, so none was redrawn: ${doubts.join(', ')}.${rest}` : `${who} consistent, distinguishable and period-appropriate.${rest}`;

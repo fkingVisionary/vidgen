@@ -449,7 +449,7 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
         </Row>
       )}
       {r.castReview?.ran && (
-        <Row label="Cast review" ok={r.castReview.flagged.every((f) => f.fixed)}>
+        <Row label="Cast review" ok={r.castReview.flagged.every((f) => f.fixed || f.kept)}>
           {castReviewSaid(r.castReview)}
         </Row>
       )}

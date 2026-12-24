@@ -54,6 +54,8 @@ class StageAI extends FakeStoryboardAI {
   /** The director scores every scene 8, or (`lowAll`) every scene of a read 5 with a note; the shots of each of its reads. */
   lowAll = false;
   reads: string[][] = [];
+  /** What the cast review finds fault with, by the end of its item's key ("police-car"). */
+  faults: Record<string, string> = {};
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -81,7 +83,11 @@ class StageAI extends FakeStoryboardAI {
       const labels = (req.messages[0]?.images ?? []).map((i) => (i.label ?? '').replace('DRAWING ', ''));
       return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], carries: [], seen: null })) });
     }
-    if (req.task === 'animation.cast-review') return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged: [], notes: [] });
+    if (req.task === 'animation.cast-review') {
+      const items = [...user.matchAll(/^(\d+)\. \S+ (\S+)$/gm)].map((m) => ({ item: Number(m[1]), key: m[2]! }));
+      const flagged = items.flatMap(({ item, key }) => Object.entries(this.faults).filter(([end]) => key.endsWith(end)).map(([, issue]) => ({ item, issue })));
+      return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged, notes: [] });
+    }
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.95, surfaces: [] });
     if (req.task === 'animation.look-judge') {
       await this.peek?.();
@@ -373,6 +379,7 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
 
     // 1. The story's first render, the switch on: there is nothing to take, every shot is staged, and its staging is
     // kept with the clerk the choreographer added and the pose it asked for.
+    s.ai.faults = { 'police-car': 'its wheels are square' };
     const a = await rendered(s, story, s.on);
     const shots = a.staged.map((x) => x.shotKey);
     const [one, two] = shots as [string, string];
@@ -387,7 +394,19 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
 
     // 2. ROUND TRIP. Its second render: no choreography call; the clerk comes with the kept staging (F2), the pose is
     // asked for again with its scene and is in the library by now (F9); the scenes built are the first render's.
+    // KI-965: its cast review finds fault with the car, as the first render's did, and with the judge. The first render
+    // drew the car again; now that a finished video shows them both, neither is, and the report says so.
+    expect(a.report.castReview!.flagged).toEqual([{ kind: 'prop', key: own('police-car'), issue: 'its wheels are square', regenerated: true, fixed: true }]);
+    const judge = () => db.castCharacter.findFirstOrThrow({ where: { key: own('the-judge') }, select: { baseAssetId: true, poses: { select: { spriteAssetId: true }, orderBy: { poseKey: 'asc' } } } });
+    const drawn = { judge: await judge(), pictures: s.priced.prompts.length };
+    s.ai.faults = { 'police-car': 'its wheels are square', 'the-judge': 'her robe is another black' };
     const b = await rendered(s, story, s.on);
+    s.ai.faults = {};
+    expect(b.report.castReview!.flagged.map(({ kind, key, regenerated, fixed, kept }) => ({ kind, key, regenerated, fixed, kept }))).toEqual([
+      { kind: 'character', key: own('the-judge'), regenerated: false, fixed: false, kept: true },
+      { kind: 'prop', key: own('police-car'), regenerated: false, fixed: false, kept: true },
+    ]);
+    expect({ judge: await judge(), pictures: s.priced.prompts.length }).toEqual(drawn);
     expect(b.asked).toEqual([]);
     expect(b.calls[CHOREOGRAPH]).toBeUndefined();
     expect(b.rules).toEqual([]);

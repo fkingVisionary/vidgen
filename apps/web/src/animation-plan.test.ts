@@ -559,6 +559,11 @@ describe('what the page says of the cast review (KI-963)', () => {
     expect(castReviewSaid({ ...fine, distinguishable: false })).toBe('The review had a doubt but named no drawing, so none was redrawn: some people are hard to tell apart.');
   });
 
+  it('says of a drawing left as it is that an earlier video shows it (KI-965)', () => {
+    const flagged = [{ kind: 'character' as const, key: 'the-mayor', issue: 'a coat of another colour', regenerated: false, fixed: false, kept: true }];
+    expect(castReviewSaid({ ...fine, flagged })).toBe('1 drawing flagged on the contact sheet: character the-mayor — a coat of another colour (left as it is: an earlier video of this story shows it).');
+  });
+
   it('names what was flagged and what came of it', () => {
     const flagged = [{ kind: 'character' as const, key: 'the-mayor', issue: 'two left hands', regenerated: true, fixed: true }, { kind: 'prop' as const, key: 'cart', issue: 'three wheels', regenerated: true, fixed: false }];
     expect(castReviewSaid({ ...fine, flagged, leftOut: 2 })).toBe('2 drawings flagged on the contact sheet: character the-mayor — two left hands (redrawn); prop cart — three wheels (kept). 2 more drawings were looked at by their own check only.');

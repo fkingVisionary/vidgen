@@ -707,15 +707,18 @@ export const REVIEW_TILES = 30;
  * The drawings the cast review sees, and those it has no room for (KI-963). Every place and person comes first, then the
  * poses of the people seen in the most scenes; the props are on a sheet of their own where `propsApart`, else last. The
  * drawings came in the order of their names before, so that of a large cast the poses seen were those of whoever came
- * first in the alphabet, and nothing said that the rest were not seen.
+ * first in the alphabet, and nothing said that the rest were not seen. Where not all fit, a drawing that `stands` (a
+ * finished video of the story shows it, KI-965) gives its place to one that no video has shown.
  */
-export function reviewTiles<T extends Pick<SheetItem, 'kind' | 'key'>>(drawn: readonly T[], o: { propsApart: boolean; scenesOf: (person: string) => number }): { items: T[]; props: T[]; leftOut: T[] } {
+export function reviewTiles<T extends Pick<SheetItem, 'kind' | 'key'>>(drawn: readonly T[], o: { propsApart: boolean; scenesOf: (person: string) => number; stands?: (t: T) => boolean }): { items: T[]; props: T[]; leftOut: T[] } {
   const order: Record<SheetItem['kind'], number> = { set: 0, character: 1, pose: 2, prop: 3 };
   const scenes = (t: T) => (t.kind === 'pose' ? o.scenesOf(t.key.split('/')[0]!) : 0);
   const sorted = [...drawn].sort((a, b) => order[a.kind] - order[b.kind] || scenes(b) - scenes(a));
   const items = sorted.filter((t) => !(o.propsApart && t.kind === 'prop'));
   const props = sorted.filter((t) => o.propsApart && t.kind === 'prop');
-  return { items: items.slice(0, REVIEW_TILES), props: props.slice(0, REVIEW_TILES), leftOut: [...items.slice(REVIEW_TILES), ...props.slice(REVIEW_TILES)] };
+  const stands = (t: T) => Number(o.stands?.(t) ?? false);
+  const seen = new Set([items, props].flatMap((of) => [...of].sort((a, b) => stands(a) - stands(b)).slice(0, REVIEW_TILES)));
+  return { items: items.filter((t) => seen.has(t)), props: props.filter((t) => seen.has(t)), leftOut: [...items, ...props].filter((t) => !seen.has(t)) };
 }
 
 /** What the review says of the drawings it had no room for; null: it saw them all. */

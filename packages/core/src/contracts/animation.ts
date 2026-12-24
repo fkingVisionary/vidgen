@@ -128,7 +128,8 @@ export const CastReviewReport = z.object({
   consistent: z.boolean().nullable(),
   distinguishable: z.boolean().nullable(),
   periodAppropriate: z.boolean().nullable(),
-  flagged: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), issue: z.string(), regenerated: z.boolean(), fixed: z.boolean() })),
+  /** `kept`: not drawn again, because a finished video of this story shows the same drawing (KI-965). */
+  flagged: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), issue: z.string(), regenerated: z.boolean(), fixed: z.boolean(), kept: z.boolean().optional() })),
   notes: z.array(z.string()),
   /** The drawings its sheets had no room for (KI-963): looked at by their own check only. Absent: it saw them all, or was made before this was counted. */
   leftOut: z.number().int().min(1).optional(),

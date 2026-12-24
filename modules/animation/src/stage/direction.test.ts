@@ -251,6 +251,18 @@ describe('which drawings the cast review sees (KI-963)', () => {
     expect(leftOutNote(tiles.leftOut.slice(0, 1))).toBe("1 drawing had no room on the review's sheet and was looked at by its own check only: zeno/pose-03");
   });
 
+  it('where not all fit, a drawing a finished video shows gives its place to one that no video has shown (KI-965)', () => {
+    const drawn = [...of('set', n('place', 20)), ...of('character', n('person', 12)), ...of('pose', ['zeno/runs', 'abel/points'])];
+    const stands = (t: { key: string }) => t.key.startsWith('place') || t.key === 'person-01';
+    const tiles = reviewTiles(drawn, { propsApart: true, scenesOf, stands });
+    // The eleven new people and the two poses are all seen; four of the places shown before are not. The order is as ever.
+    expect(tiles.items.map((t) => t.kind)).toEqual([...Array(17).fill('set'), ...Array(11).fill('character'), 'pose', 'pose']);
+    expect(tiles.items.map((t) => t.key)).not.toContain('person-01');
+    expect(tiles.leftOut.map((t) => t.key)).toEqual(['place-18', 'place-19', 'place-20', 'person-01']);
+    // Where all fit, nothing changes.
+    expect(reviewTiles(drawn.slice(0, 25), { propsApart: true, scenesOf, stands })).toEqual(reviewTiles(drawn.slice(0, 25), { propsApart: true, scenesOf }));
+  });
+
   it('keeps props last on the one sheet where they have none of their own', () => {
     const tiles = reviewTiles([...of('prop', n('prop', 5)), ...of('set', n('place', 28))], { propsApart: false, scenesOf });
     expect(tiles.items.slice(-2).map((t) => t.key)).toEqual(['prop-01', 'prop-02']);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { MAX_PLAN_CHARACTERS } from './direction.ts';
-import { KEEP_VERSION, asReused, keptCastKey, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
+import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptCastKey, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter } from './types.ts';
 
 /**
@@ -175,6 +175,48 @@ describe('KEEP-1: a story keeps its cast from one render to the next', () => {
     expect(brief).toContain('- masked-man — masked man plays CS01, also CS03: a man; costume: black; features: mask');
     expect(brief).toContain('- set-yard — depot yard: shots SH001, SH002');
     expect(brief).toContain('- white-van — white van');
+  });
+
+  describe('a drawing a finished video shows is not drawn again for what the cast review says of it (KI-965)', () => {
+    const spec = {
+      scenes: [
+        { shotKey: 'SH001', template: 'stage', params: { set: { background: 'cast/sets/set-yard.png' }, actors: [{ poses: [{ sprite: 'cast/characters/guard/points.png' }] }], props: [{ sprite: 'cast/props/white-van.png' }] } },
+        { shotKey: null, template: 'title-flash', params: { text: 'cast' } },
+      ],
+      captions: null,
+    };
+    const at = (hour: number) => new Date(Date.UTC(2026, 11, 20, hour));
+    const video = (o: { hour?: number; flagged?: object[]; spec?: unknown } = {}) => ({ finishedAt: at(o.hour ?? 12), shown: itemsShown(o.spec ?? spec), report: { castReview: { ran: true, flagged: o.flagged ?? [] } } });
+    const guard = { kind: 'character', key: 'guard', madeAt: at(9) };
+
+    it('reads what a video shows from its pictures: a person is shown in any of their poses', () => {
+      expect([...itemsShown(spec)].sort()).toEqual(['character:guard', 'pose:guard/points', 'prop:white-van', 'set:set-yard']);
+      expect(itemsShown(null).size).toBe(0);
+    });
+
+    it('stands once a video finished after it was made; one never shown, or drawn since, does not', () => {
+      expect(drawingStands(guard, [video()])).toBe(true);
+      expect(drawingStands({ kind: 'prop', key: 'white-van', madeAt: at(11) }, [video()])).toBe(true);
+      expect(drawingStands({ kind: 'pose', key: 'guard/runs', madeAt: at(9) }, [video()])).toBe(false);
+      expect(drawingStands({ ...guard, madeAt: at(13) }, [video()])).toBe(false);
+      expect(drawingStands({ ...guard, madeAt: null }, [video()])).toBe(false);
+      expect(drawingStands(guard, [])).toBe(false);
+      expect(drawingStands(guard, [{ ...video(), finishedAt: null }])).toBe(false);
+    });
+
+    it('a fault its last video was left with is still owed a try; one left on purpose is not', () => {
+      const flag = (o: object) => ({ kind: 'character', key: 'guard', issue: 'two left hands', regenerated: true, fixed: false, ...o });
+      expect(drawingStands(guard, [video({ flagged: [flag({})] })])).toBe(false);
+      expect(drawingStands(guard, [video({ flagged: [flag({ fixed: true })] })])).toBe(true);
+      expect(drawingStands(guard, [video({ flagged: [flag({ regenerated: false, kept: true })] })])).toBe(true);
+      expect(drawingStands(guard, [video({ flagged: [flag({ key: 'judge' })] })])).toBe(true);
+      // The newest video that shows it decides, past one that does not show it.
+      const without = video({ hour: 20, spec: { scenes: [] } });
+      expect(drawingStands(guard, [without, video(), video({ hour: 10, flagged: [flag({})] })])).toBe(true);
+      expect(drawingStands(guard, [without, video({ flagged: [flag({})] }), video({ hour: 10 })])).toBe(false);
+      // A report from before the review had one, or that cannot be read, holds nothing against it.
+      expect(drawingStands(guard, [{ ...video(), report: null }])).toBe(true);
+    });
   });
 
   it('a kept plan read back for other shots is the story so far, as it was', () => {

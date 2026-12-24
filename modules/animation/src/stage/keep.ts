@@ -196,6 +196,38 @@ export function storyCastOfRender(r: RenderCastRecord, cast: CastIndex): StoryCa
   };
 }
 
+/** The library items a render's scenes show ("kind:key"), from its spec's pictures; a person is shown in any of their poses. */
+export function itemsShown(spec: unknown): Set<string> {
+  const out = new Set<string>();
+  const left: unknown[] = [spec];
+  while (left.length) {
+    const v = left.pop();
+    if (typeof v === 'string') {
+      const need = needOfPath(v);
+      if (!need) continue;
+      out.add(`${need.kind}:${need.key}`);
+      if (need.kind === 'pose') out.add(`character:${need.key.split('/')[0]}`);
+    } else if (v && typeof v === 'object') left.push(...Object.values(v));
+  }
+  return out;
+}
+
+const ReportFlags = z.object({ castReview: z.object({ flagged: z.array(z.object({ kind: z.string(), key: z.string(), fixed: z.boolean(), kept: z.boolean().optional() })) }).optional() });
+
+/**
+ * KI-965: whether a drawing stands: the newest finished video of this story that shows its item (`finished`, newest
+ * first) was finished after the drawing was made, and that render's own review did not leave it with a fault it could not
+ * put right. The review of a later render's cast then says what it thinks of it and draws nothing: the review is one look
+ * of a small model at a sheet of small pictures, it says something else each time, and a person drawn again takes every
+ * pose of theirs with them. `madeAt` null: not known, so nothing is kept for it.
+ */
+export function drawingStands(item: { kind: string; key: string; madeAt: Date | null }, finished: readonly { finishedAt: Date | null; shown: ReadonlySet<string>; report: unknown }[]): boolean {
+  const last = finished.find((r) => r.shown.has(`${item.kind}:${item.key}`));
+  if (!last?.finishedAt || !item.madeAt || item.madeAt > last.finishedAt) return false;
+  const report = ReportFlags.safeParse(last.report);
+  return !(report.success && report.data.castReview?.flagged.some((f) => f.kind === item.kind && f.key === item.key && !f.fixed && !f.kept));
+}
+
 /** The art director's brief of the story's cast so far (KEEP-1): what it keeps, by exact key. */
 export function storyCastBrief(story: StoryCast): string {
   return [

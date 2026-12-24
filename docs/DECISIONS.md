@@ -6940,3 +6940,21 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-960). Reversible: the co
   shorten, and a Retry of it costs nothing.
 -  **Its money.** At most the two halves for a call that was already paid and lost, each checked against the job's own
   limit first. No limit is changed.
+
+## SW-188: The cast review draws nothing again that a finished video of the story shows (KI-965)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-965). Reversible: the code.
+
+-  **What is decided.** A drawing that one of a story's last three finished videos shows, unchanged since, stands. The
+  review of a later render's cast may still find fault with it; the report and the page say what it found and that
+  the drawing was left as it is.
+-  **Why.** The owner's rule after the eighth render: the cast is not made again between renders, and paid work is not
+  repeated (SW-139 kept the plan and the library, and left this way round it). The review is one look of a small
+  model at a sheet of small pictures. What it says of a drawing people have already watched is weaker than their not
+  having minded it.
+-  **What still changes a drawing.** The look judge's defects, which are checked on the drawing itself first; the
+  checks of the drawings under a newer version of their rules; and the review itself for a drawing that no video has
+  shown, that was drawn since, or whose last video was left with the fault it could not put right. The pages have no
+  button yet to have one drawing made again.
+-  **Its money.** Less: up to about US$1 of a later render, by the sweep's estimate. The review itself is asked and
+  priced as before.

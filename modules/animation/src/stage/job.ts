@@ -115,7 +115,7 @@ import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
-import { KEEP_VERSION, asReused, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
+import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
 import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
@@ -3591,7 +3591,8 @@ class RenderRun {
         const need = needOfPath(path);
         return need ? [{ kind: need.kind, key: need.key, path, file: key }] : [];
       });
-      const tiles = reviewTiles(drawn, { propsApart, scenesOf: (who) => cast.shots.get(who)?.size ?? 0 });
+      const stands = await this.standing(drawn);
+      const tiles = reviewTiles(drawn, { propsApart, scenesOf: (who) => cast.shots.get(who)?.size ?? 0, stands: (t) => stands.has(t.path) });
       const read = async (of: readonly (typeof drawn)[number][]): Promise<(SheetItem & { path: string })[]> => {
         const out: (SheetItem & { path: string })[] = [];
         for (const { file, ...t } of of) out.push({ ...t, bytes: await ctx.providers.storage.get(file) });
@@ -3671,9 +3672,15 @@ class RenderRun {
       for (const f of out.flagged) {
         const it = sheeted[f.item - 1];
         if (!it || flagged.some((x) => x.key === it.key && x.kind === it.kind)) continue;
+        if (stands.has(it.path)) {
+          flagged.push({ kind: it.kind, key: it.key, issue: f.issue, regenerated: false, fixed: false, kept: true });
+          continue;
+        }
         const fixed = await this.redraw(lib, cast, it.kind, it.key, f.issue);
         flagged.push({ kind: it.kind, key: it.key, issue: f.issue, regenerated: fixed !== null, fixed: fixed === true });
       }
+      const left = flagged.filter((f) => f.kept);
+      if (left.length) await ctx.progress(`Cast review: ${left.length} flagged drawing(s) left as they are, because a finished video of this story shows them: ${left.map((f) => `${f.kind} ${f.key} (${f.issue})`).join('; ')}`, { step: 'review', kept: left.map((f) => `${f.kind}:${f.key}`) });
       const report: CastReviewReport = { ran: true, sheetAssetId: sheetAsset, consistent: out.consistent, distinguishable: out.distinguishable, periodAppropriate: out.periodAppropriate, flagged, notes: [...out.notes, ...sheetNotes], ...(tiles.leftOut.length ? { leftOut: tiles.leftOut.length } : {}) };
       const fronts = (out.fronts ?? []).flatMap((f) => {
         const it = sheeted[f.item - 1];
@@ -3688,6 +3695,23 @@ class RenderRun {
     // On a resumed job the redraws already happened: the files map is refreshed from the library.
     if (report.flagged.some((f) => f.fixed)) await this.refreshFiles(lib, cast);
     return report;
+  }
+
+  /**
+   * The drawings of this render that stand (KI-965, drawingStands): the public-dir paths of those that one of the story's
+   * last finished videos shows as they are. The specs are read one at a time: each names every picture of its scenes.
+   */
+  private async standing(drawn: readonly { kind: SheetItem['kind']; key: string; path: string; file: string }[]): Promise<Set<string>> {
+    const { ctx } = this;
+    const rows = await ctx.db.animationRender.findMany({ where: { projectId: ctx.project.id, status: 'SUCCEEDED', id: { not: this.input.renderId } }, orderBy: { finishedAt: 'desc' }, take: 3, select: { id: true } });
+    if (!rows.length || !drawn.length) return new Set();
+    const finished: { finishedAt: Date | null; shown: Set<string>; report: unknown }[] = [];
+    for (const { id } of rows) {
+      const r = await ctx.db.animationRender.findUnique({ where: { id }, select: { finishedAt: true, spec: true, report: true } });
+      if (r) finished.push({ finishedAt: r.finishedAt, shown: itemsShown(r.spec), report: r.report });
+    }
+    const made = new Map((await ctx.db.mediaAsset.findMany({ where: { storageKey: { in: drawn.map((d) => d.file) } }, select: { storageKey: true, createdAt: true } })).map((a) => [a.storageKey, a.createdAt]));
+    return new Set(drawn.filter((d) => drawingStands({ kind: d.kind, key: d.key, madeAt: made.get(d.file) ?? null }, finished)).map((d) => d.path));
   }
 
   /** One forced redraw of a flagged item with the review's note: true fixed (passed QA), false kept as it was, null not attempted. */
