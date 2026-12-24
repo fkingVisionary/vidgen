@@ -6266,6 +6266,14 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `modules/animation/src/sfx/checks.ts`) and such a check is shown as a
   note, never a failure (`animation-plan.ts`). A hold about one story's
   render links to its video (`storyHref`, `watchHref`).
+- A running render's progress (KI-964, `apps/web/src/animation-plan.ts`):
+  `renderProgressEvent` takes the project's newest `JOB_PROGRESS` only when
+  it is no older than the running render job's start; `progressWords` says
+  the part of the work from how the line starts (`RENDER_PARTS`), so a new
+  progress line in `stage/job.ts` that starts otherwise reads "Working on
+  the pictures and sound"; `lastStepWords` says how long ago it was, and
+  after `QUIET_AFTER_MS` (90 minutes; the longest planned wait, for the
+  AI's batch service, is an hour) that this is longer than a step takes.
 - A job that is being stopped saves nothing (KI-938,
   `modules/story/src/checkpoint.ts`, `stage/job.ts`): `step()` throws when
   the job's signal is aborted after the step's work, so nothing worked out
