@@ -77,6 +77,7 @@ export async function sampleRoutes(app: FastifyInstance, c: AppContainer): Promi
     aiModel: c.env.ANIMATION_MODEL ?? c.env.AI_MODEL,
     maxAttempts: c.env.JOB_MAX_ATTEMPTS,
     ...(c.env.ANIMATION_QA_MODEL ? { qaModel: c.env.ANIMATION_QA_MODEL } : {}),
+    directReview: c.env.ANIMATION_DIRECTOR_REVIEW === 'on',
   });
 
   const previews = new TitlePreviewService({ db: c.db, projects: c.projects, providers: c.providers, realStage: c.realStages.includes('EPISODE_FRAME_RENDER'), maxAttempts: c.env.JOB_MAX_ATTEMPTS });

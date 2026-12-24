@@ -115,6 +115,12 @@ Say What?'s sample fixture at list prices (no call made):
 So, at 5.6 s a shot, a 7-minute story's render is refused on production even with the cheapest vision model, and
 every story's is when the vision checks are unset (KI-500).
 
+Re-measured on 2026-12-24 for the sample alone (KI-903), on the code and prices of that day: the same five-shot
+fixture now counts 45 new pictures (the extra people and each crowd's second member with their poses joined the
+count) and the pictures cost more each on the channel's image model. With the staging on the default model and the
+picture checks on the cheapest vision model: US$2.37, the director's read included (US$1.65 for the other sample
+story); with the vision checks unset: US$10.47. The table's other rows were not re-measured.
+
 ### The Judge (`modules/judge/src/judge.ts`; `JUDGE_MODEL`, unset: the writing model)
 
 | Call | Per call (in / out) | System | Cached | Effort | Per story | US$ |

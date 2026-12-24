@@ -50,6 +50,8 @@ export interface SampleServiceDeps {
   /** ANIMATION_QA_MODEL and the render's model, for the estimate. */
   qaModel?: string;
   aiModel?: string;
+  /** ANIMATION_DIRECTOR_REVIEW is on: a sample's render has the director read its staging too, and the estimate counts that read (KI-903). */
+  directReview?: boolean;
   /** JOB_MAX_ATTEMPTS (default 3): a sample's job is retried like any job (paid takes and steps are reused). */
   maxAttempts?: number;
 }
@@ -248,7 +250,7 @@ export class SampleService {
     const fixture = SAMPLE_FIXTURES[fixtureKey];
     const cast = storyCast(await castIndex(db, guide.channelId), visualPolicy(guide.content.profile));
     const inputs = sampleRenderInputs({ fixture, lines: nominalLines(fixture), guide, cast });
-    const e = estimateRender(inputs, providers, fixture.title.text, { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}) });
+    const e = estimateRender(inputs, providers, fixture.title.text, { ...(this.deps.qaModel ? { qaModel: this.deps.qaModel } : {}), ...(this.deps.aiModel ? { model: this.deps.aiModel } : {}), ...(this.deps.directReview ? { directReview: true } : {}) });
     const narration = voice ? narrationEstimate(linesOf(fixture), voice, providers.voice) : null;
     const unpriced = unpricedImageModel(guide, providers.image);
     const voiceUsd = narration?.usd ?? null;

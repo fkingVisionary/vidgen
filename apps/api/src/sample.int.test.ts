@@ -44,7 +44,15 @@ const cueAt = (heard: readonly { text: string }[], i: number) =>
     .map((h) => h.text)
     .join(' ') || 'the dancers';
 
-/** The animation's calls scripted (every picture passes, every set has a floor, the look judge scores every scene 8), priced like a real model. */
+/** The vision model the picture checks and the look judge are asked for (ANIMATION_QA_MODEL), as a deployment sets one. */
+const VISION_MODEL = 'fake-vision';
+
+/**
+ * The animation's calls scripted (every picture passes, every set has a floor, the look judge scores every scene 8),
+ * priced in two tiers as a deployment's are (KI-903): the staging model's price for a call that names no model, and a
+ * small vision model's for the picture checks. With one price for every call a five-shot sample's estimate, which counts
+ * a check for each of the 45 pictures it may draw, passed its own $3 limit and the sample was refused before the tap.
+ */
 class SampleAI implements AIProvider {
   readonly info: AIProvider['info'] = {
     kind: 'AI',
@@ -53,6 +61,8 @@ class SampleAI implements AIProvider {
     rates: [
       { provider: 'fake-ai', unit: 'INPUT_TOKENS', usdPerUnit: 3e-6 },
       { provider: 'fake-ai', unit: 'OUTPUT_TOKENS', usdPerUnit: 1.5e-5 },
+      { provider: 'fake-ai', model: VISION_MODEL, unit: 'INPUT_TOKENS', usdPerUnit: 1e-7 },
+      { provider: 'fake-ai', model: VISION_MODEL, unit: 'OUTPUT_TOKENS', usdPerUnit: 5e-7 },
     ],
   };
   tasks: string[] = [];
@@ -64,7 +74,7 @@ class SampleAI implements AIProvider {
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     this.tasks.push(req.task);
     const user = req.messages.map((m) => m.content).join('\n');
-    const meta = { provider: 'fake-ai', model: 'fake-model', mock: false, usage: [{ unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS' as const, quantity: 2_000 }] };
+    const meta = { provider: 'fake-ai', model: req.model ?? 'fake-model', mock: false, usage: [{ unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS' as const, quantity: 2_000 }] };
     const answer = (object: unknown) => ({ object: req.schema.parse(object), meta });
     if (req.task === 'animation.art-direction') {
       const first = /^- (SH\d+):/m.exec(user)![1]!;
@@ -142,7 +152,7 @@ afterEach(async () => {
 
 async function start(o: { mockAI?: boolean; lane?: 'production' } = {}) {
   // Sounds shared across videos (SFX_REUSE_ACROSS_VIDEOS): the setting reaches a sample's render as it does a storyboard's.
-  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ANIMATION_MAX_COST_USD: '5', SFX_REUSE_ACROSS_VIDEOS: 'true', WORKER_LANE: o.lane });
+  const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', ANIMATION_MAX_COST_USD: '5', ANIMATION_QA_MODEL: VISION_MODEL, SFX_REUSE_ACROSS_VIDEOS: 'true', WORKER_LANE: o.lane });
   const base = createProviders(ALL_MOCK);
   const ai = new SampleAI();
   const c = createContainer(env, pino({ level: 'silent' }), { db, providers: { ...base, ...(o.mockAI ? {} : { ai, image: new PricedImages(0.02) }) } });
@@ -161,7 +171,7 @@ async function start(o: { mockAI?: boolean; lane?: 'production' } = {}) {
     queue: new PostgresJobQueue(db),
     projects: c.projects,
     providers: c.providers,
-    handlers: { ...createMockStageHandlers(), ANIMATION_RENDER: createAnimationRenderStage({ ...size, concurrency: 2, narrationAudio: (id) => c.voice.assemblyAudio(id), sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS, ...(browserExecutable ? { browserExecutable } : {}) }) },
+    handlers: { ...createMockStageHandlers(), ANIMATION_RENDER: createAnimationRenderStage({ ...size, concurrency: 2, narrationAudio: (id) => c.voice.assemblyAudio(id), sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS, qaModel: VISION_MODEL, ...(browserExecutable ? { browserExecutable } : {}) }) },
     retryBaseDelayMs: 0,
   });
   return { c, ai, call, view, runner };
