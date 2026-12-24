@@ -67,6 +67,8 @@ export const EVENT = {
   ANIMATION_RENDER_FINISHED: 'ANIMATION_RENDER_FINISHED',
   /** An animated render carried on after a restart from the chunks an earlier attempt stored: where it resumed (data: renderId, scene, scenes). */
   ANIMATION_RENDER_RESUMED: 'ANIMATION_RENDER_RESUMED',
+  /** NS-2: the owner chose the look of a story (of today or of the past), or left it to the story again. */
+  STORY_LOOK_CHOSEN: 'STORY_LOOK_CHOSEN',
   /** An episode's frame render carried on after a restart from the parts an earlier attempt made: where it resumed (data: episodeId, orderVersion, part, parts, kept). */
   EPISODE_FRAME_RESUMED: 'EPISODE_FRAME_RESUMED',
   /** Reserved: a visual profile version made from the project's storyboard work (nothing makes one yet; the library's own changes belong to no project and are not logged here). */

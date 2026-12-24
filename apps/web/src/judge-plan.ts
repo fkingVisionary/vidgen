@@ -1,3 +1,4 @@
+import { AUTONOMY_LABELS, type AutonomyLevel } from '@docengine/core';
 import { verdictWords } from './first-story-plan.ts';
 
 /**
@@ -30,7 +31,7 @@ export function placeWords(key: string): string | null {
 }
 
 /** Any text with each scene or narration key in it said plainly ("the map in SH004" → "the map in scene 4"). */
-export const keysSaid = (text: string): string => text.replace(/\b(?:SH|VB)\d+[a-z]?\b/gi, (key) => placeWords(key) ?? key);
+export const keysSaid = (text: string): string => text.replace(/\b(?:(?:shot|scene)s? (?=SH\d))?((?:SH|VB)\d+[a-z]?)\b/gi, (said, key: string) => placeWords(key) ?? said);
 
 /** A scene by its key, where it starts a line: "SH012" → "Scene 12". A key of another shape is kept ("Scene 7-alt"). */
 export function sceneName(key: string): string {
@@ -84,6 +85,9 @@ export function stageSaid(stage: string | null | undefined): string | null {
 
 /** KI-911: a channel's level as the server labels it, without its code ("L1 Two gates: …" → "Two gates: …"). */
 export const levelSaid = (label: string): string => label.replace(/^\s*L\d+\s+/, '');
+
+/** PH-5: a channel's level by its name alone ("Manual", "Two gates"), as its page's list names it: never its code. */
+export const levelName = (level: AutonomyLevel): string => levelSaid(AUTONOMY_LABELS[level]).split(/[:(]/)[0]!.trim();
 
 /**
  * What the studio's own checker did with a step, in the owner's words (KI-911: never "escalated" or "sent back"). A

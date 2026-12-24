@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { ANIMATION_RENDER_LIST_LIMIT, AnimationRenderReport, AnimationRenderRequest, type AnimationEstimateView, type AnimationRenderStatus, type AnimationRenderSummaryView, type AnimationRenderView } from '@docengine/core';
+import { ANIMATION_RENDER_LIST_LIMIT, AnimationRenderReport, AnimationRenderRequest, StoryLookChoice, type AnimationEstimateView, type AnimationRenderStatus, type AnimationRenderSummaryView, type AnimationRenderView } from '@docengine/core';
 import type { AnimationRender, Database, Job, Project } from '@docengine/database';
-import { ConflictError, NotFoundError, type ProjectService } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { CastLibrary } from '../cast/service.ts';
+import { projectGuide } from '../channel/service.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { storyLook } from './direction.ts';
 import { estimateRender, unpricedImageModel } from './estimate.ts';
@@ -125,6 +126,12 @@ export function toRenderSummary(r: SummaryRow, durationMs: number | null): Anima
   return { ...fields, durationMs };
 }
 
+/** The look the owner chose for the project's story (metadata.look), or null: none, or one that cannot be read. */
+export function lookChoiceOf(metadata: unknown): StoryLookChoice | null {
+  const look = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).look : undefined;
+  return StoryLookChoice.safeParse(look).data ?? null;
+}
+
 export class AnimationService {
   constructor(private readonly deps: AnimationServiceDeps) {}
 
@@ -194,7 +201,12 @@ export class AnimationService {
       const tracks = await eligibleTracks(db, inputs.guide);
       Object.assign(base, { shots: inputs.shots.length, stageShots: e.stageShots, mappedShots: e.mappedShots, sections: e.sections, aiCalls: e.aiCalls, aiUsd: e.aiUsd, newImages: e.newImages, imageUsdEach: e.imageUsdEach, imagesUsd: e.imagesUsd, totalUsd: e.totalUsd, modelRedraws, eligibleTracks: tracks.length });
       // NS-2: the look the render will pick, as the render itself reads it (its period from the same words).
-      base.look = storyLook(inputs.subjects, project.topic ?? project.title, inputs.guide.content);
+      const chosen = lookChoiceOf(project.metadata);
+      base.look = {
+        ...storyLook(inputs.subjects, project.topic ?? project.title, inputs.guide.content, undefined, chosen),
+        chosen,
+        choosable: !!inputs.guide.content.visualStyle.modernAnchors.character && !(await this.drawnBefore(project.id)),
+      };
       // NS-4: what the last render like this one really cost, beside the estimate. Shown only: nothing below reads it.
       if (project.channelId && e.totalUsd !== null) base.lastLike = await lastRenderLike(db, project.channelId, e.newImages);
       const unpriced = unpricedImageModel(inputs.guide, providers.image);
@@ -206,6 +218,35 @@ export class AnimationService {
       blocked.push(err.message);
     }
     return { ...base, blocked: blocked.length ? blocked.join('; ') : null };
+  }
+
+  /** Whether a render of the story ever started: its people and places are drawn, in the look that render picked. */
+  private async drawnBefore(projectId: string): Promise<boolean> {
+    return !!(await this.deps.db.animationRender.findFirst({ where: { projectId, startedAt: { not: null } }, select: { id: true } }));
+  }
+
+  /**
+   * NS-2: the look the owner chooses for a story (null: the story's time and place decide again). Only before its first
+   * render starts: from then on its people and places are drawn, a later render uses them again, and another look would
+   * mix the two. The choice is kept with the project; a render carries it in its job.
+   */
+  async chooseLook(projectRef: string, look: StoryLookChoice | null, actor: string): Promise<StoryLookChoice | null> {
+    const project = await this.project(projectRef);
+    const guide = await projectGuide(this.deps.db, project.id);
+    if (!guide?.content.visualStyle.modernAnchors.character) throw new ConflictError('The channel has one look only: there is nothing to choose until it has a modern figure');
+    return this.deps.db.$transaction(async (tx) => {
+      // Read under the project's lock: a render asked for in the same moment (which takes it too) is seen or waits.
+      await tx.$queryRaw`SELECT id FROM projects WHERE id = ${project.id}::uuid FOR UPDATE`;
+      const render = await tx.animationRender.findFirst({ where: { projectId: project.id, OR: [{ startedAt: { not: null } }, { status: { in: ['QUEUED', 'RUNNING'] }, job: { status: { in: ['QUEUED', 'RUNNING'] } } }] }, select: { id: true } });
+      if (render) throw new ConflictError('The look can be chosen only before the first render of a story: its people and places are drawn in the look of that render');
+      const { metadata } = await tx.project.findUniqueOrThrow({ where: { id: project.id }, select: { metadata: true } });
+      if (lookChoiceOf(metadata) === look) return look;
+      const { look: _before, ...rest } = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+      await tx.project.update({ where: { id: project.id }, data: { metadata: look ? { ...rest, look } : rest } });
+      const said = look === 'MODERN' ? 'a story of today' : look === 'PERIOD' ? 'a story of the past' : null;
+      await tx.projectEvent.create({ data: { projectId: project.id, type: EVENT.STORY_LOOK_CHOSEN, message: said ? `Its owner chose the look: drawn as ${said}` : 'Its owner left the look to the story again', data: { look, by: actor } } });
+      return look;
+    });
   }
 
   /** Start a confirmed render of an approved version: the job and its render row, in one transaction. */
@@ -224,8 +265,9 @@ export class AnimationService {
       const row = await tx.storyboard.findUnique({ where: { id: input.storyboardId }, select: { status: true, version: true, voiceAssemblyId: true } });
       if (!row || row.version !== input.version) throw new NotFoundError('Storyboard', `v${input.version} (${input.storyboardId})`);
       if (row.status !== 'APPROVED') throw new ConflictError(`Storyboard v${row.version} is ${row.status.toLowerCase()}: only an approved version is rendered`);
+      const look = lookChoiceOf((await tx.project.findUniqueOrThrow({ where: { id: project.id }, select: { metadata: true } })).metadata);
       return {
-        input: { renderId, storyboardId: input.storyboardId, version: input.version, maxCostUsd: input.maxCostUsd, estimateUsd: estimate.totalUsd, requestedBy: actor, ...(opts.fixes && Object.keys(opts.fixes).length ? { fixes: opts.fixes } : {}) },
+        input: { renderId, storyboardId: input.storyboardId, version: input.version, maxCostUsd: input.maxCostUsd, estimateUsd: estimate.totalUsd, requestedBy: actor, ...(look ? { look } : {}), ...(opts.fixes && Object.keys(opts.fixes).length ? { fixes: opts.fixes } : {}) },
         data: { renderId, storyboardId: input.storyboardId, version: input.version, estimateUsd: estimate.totalUsd, maxCostUsd: input.maxCostUsd },
         onQueued: async (t, j) => {
           await t.animationRender.create({

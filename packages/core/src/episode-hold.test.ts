@@ -86,7 +86,7 @@ describe('ownerHold: every hold in the owner words', () => {
     const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
     const h = hold({ kind: 'config', code: 'render-escalated', message, choices });
     expect(h).toEqual({
-      sentence: "“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
+      sentence: "“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) is still broken in scene 2 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
       // The sentence says the whole list: "Details" has nothing more, and never the stored message (its key, "Autopilot").
       details: null,
       choices: [
@@ -107,12 +107,12 @@ describe('ownerHold: every hold in the owner words', () => {
     // The pre-check: what the render left after fixing what it could while it was made.
     const left = `${story} (judge-escalated). Judge escalated the animated render of storyboard v1 (render 1) to you: The render fixed what it could while it was made; these are left: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard`;
     const a = hold({ kind: 'config', code: 'render-escalated', message: left, choices });
-    expect(a.sentence).toBe("“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.");
+    expect(a.sentence).toBe("“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) still broken in scene 2 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.");
     clean(a);
     // The model's send-back, held as render-faults: its fixes shot by shot.
     const faults = `${story} (render-faults). Judge found faults in the animated render of storyboard v1 (render 1). A finished render is not rendered again on its own, so they are yours to decide: SH003: Hold the last shot a second longer · SH007: The trader's hat changes colour. Watch those shots and decide whether to keep the render or re-plan them in the storyboard`;
     const b = hold({ kind: 'config', code: 'render-escalated', message: faults, choices });
-    expect(b.sentence).toBe("“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: SH003: Hold the last shot a second longer · SH007: The trader's hat changes colour. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.");
+    expect(b.sentence).toBe("“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: scene 3: Hold the last shot a second longer · scene 7: The trader's hat changes colour. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.");
     clean(b);
   });
 
@@ -121,27 +121,30 @@ describe('ownerHold: every hold in the owner words', () => {
     const story = 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (judge-escalated). Judge escalated the animated render of storyboard v1 (render 1) to you: ';
     const fault = (n: number) => `the people rule (the story's people on screen for most of every shot) still broken in shot SH${String(n).padStart(3, '0')} (nobody is on screen of its 3.5 s)`;
     const faults = Array.from({ length: 12 }, (_, i) => fault(i + 1));
+    const plain = faults.map((f, i) => f.replace(/shot SH\d+/, `scene ${i + 1}`));
     const lead = 'The render fixed what it could while it was made; these are left: ';
     const long = hold({ kind: 'config', code: 'render-escalated', message: `${story}${lead}${faults.join('; ')}. Watch those shots and decide whether to keep the render or re-plan them in the storyboard`, choices });
-    expect(long.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: ${faults.slice(0, 3).join('; ')}; and more (the whole list is under Details). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
+    expect(long.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: ${plain[0]}; and more (the whole list is under Details). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
+    // PH-6: short enough for its choices to be on the same phone screen.
+    expect(long.sentence.length).toBeLessThan(420);
     // "Details" holds the whole list in the Judge's words, and nothing of the stored message around it.
-    expect(long.details).toBe(faults.join('; '));
+    expect(long.details).toBe(plain.join('; '));
     clean(long);
     // The list cut on its way here (a line once held 600 characters of it): no decision after it, and it still names
     // the faults it holds, up to the last whole one.
     const cutList = `${lead}${faults.join('; ')}`.slice(0, 599);
     const cut = hold({ kind: 'config', code: 'render-escalated', message: `${story}${cutList}…`, choices });
-    expect(cut.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: ${faults.slice(0, 3).join('; ')}; and more (the whole list is under Details). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
+    expect(cut.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: ${plain[0]}; and more (the whole list is under Details). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
     clean(cut);
     // What the Judge escalated before its list (scenes nobody judged) is kept, joined to the list.
     const unseen = 'The look judge did not see 2 scene(s) (SH004, SH009), so nobody has checked their pictures: watch them yourself';
     const both = hold({ kind: 'config', code: 'render-escalated', message: `${story}${unseen}. ${lead}${fault(2)}. Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard`, choices });
-    expect(both.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the look judge did not see 2 scene(s) (SH004, SH009), so nobody has checked their pictures: watch them yourself; ${fault(2)}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
+    expect(both.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the look judge did not see 2 scene(s) (scene 4, scene 9), so nobody has checked their pictures: watch them yourself; and more (the whole list is under Details). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
     clean(both);
     // A fault's own words may hold "Watch the…": the decision is the last one, so the fault is said whole.
     const faultsOf = 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (render-faults). Judge found faults in the animated render of storyboard v1 (render 1). A finished render is not rendered again on its own, so they are yours to decide: ';
     const own = hold({ kind: 'config', code: 'render-escalated', message: `${faultsOf}SH003: The hat changes colour. Watch the brim · SH007: Hold the last shot a second longer. Watch those shots and decide whether to keep the render or re-plan them in the storyboard`, choices });
-    expect(own.sentence).toBe('“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: SH003: The hat changes colour. Watch the brim · SH007: Hold the last shot a second longer. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
+    expect(own.sentence).toBe('“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: scene 3: The hat changes colour. Watch the brim · scene 7: Hold the last shot a second longer. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
     clean(own);
   });
 

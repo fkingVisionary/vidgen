@@ -6414,6 +6414,28 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `stage/direction.ts`), and `lastLike`, what the last render like it cost
   and how long it took (`lastRenderLike` in `stage/render-history.ts`).
   Information only.
+- The owner's choice of a story's look (SW-184): `chooseLook` in
+  `modules/animation/src/stage/service.ts` keeps it in the project's
+  `metadata.look` (`StoryLookChoice`) and records `STORY_LOOK_CHOSEN`;
+  refused once a render was asked for. A render's job input carries it
+  (`AnimationRenderJobInput.look`), and `periodAs` and `storyAnchors`
+  read it before the story's own words.
+- A rejected person, pose or thing (KI-957, SW-185): `shouldPaint` in
+  `cast/service.ts` gives it one round more in a render asked for after
+  the rejection (`rejectedBefore`), with seeds of its own; its record
+  then holds `freshRound`, and it is not tried again.
+- The music of an episode's stories (KI-958, SW-186): `planMusicCues`
+  takes the tracks heard before (`heard`), read by `tracksHeardBefore` in
+  `stage/render-history.ts` from the last finished render of each story
+  that finished before this one first did.
+- A storyboard answer cut off at its limit (KI-960, SW-187): the paid
+  calls are in `modules/storyboard/src/asking.ts`. The step of a cut-off
+  call keeps `{ cutOff: true }` in the checkpoint, and its two halves are
+  the steps `<step>.a` and `<step>.b` (`halfSteps` in `config.ts`).
+  `isOutputCutOff` in `packages/providers/src/types.ts` knows the case.
+- A second upload of a cut (KI-331): the refusal's last words are
+  `CONFIRM_NO_COPY` in `packages/core/src/episode-final.ts`, held by the
+  server that asks and by the page that offers the tick.
 
 ## 20. Decisions
 

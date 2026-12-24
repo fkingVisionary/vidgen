@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../../test/helpers.ts';
 import { seedAnimationLibrary } from '../channel/seed.ts';
 import { setProjectChannel } from '../channel/service.ts';
-import { lastRenderLike, likeBand, RENDERS_LOOKED_AT } from './render-history.ts';
+import { lastRenderLike, likeBand, RENDERS_LOOKED_AT, tracksHeardBefore } from './render-history.ts';
 
 /**
  * NS-4: what the channel's last render like the one estimated now really cost, read by the database from the renders'
@@ -92,5 +92,49 @@ describe('the last render like this one (NS-4)', () => {
     }
     expect(await lastRenderLike(db, f.channelId, 200)).toBeNull();
     expect(await lastRenderLike(db, f.channelId, 3)).toMatchObject({ spentUsd: 4, finishedAt: day(RENDERS_LOOKED_AT).toISOString() });
+  });
+});
+
+describe("the tracks the episode's earlier stories play (NS-10)", () => {
+  it('are those of the stories finished before this one first was, and stay the same however often it is rendered again', async () => {
+    const f = await channelWithFilm('Story one');
+    const guide = await db.channelStyleGuide.findFirstOrThrow({ where: { channelId: f.channelId } });
+    const frame = await new ProjectService({ db }).createProject({ ...tulipInput, title: 'The frame' }, 'test');
+    const episode = await db.episode.create({ data: { channelId: f.channelId, channelGuideId: guide.id, frameProjectId: frame.id, storyCapUsd: 16, episodeCapUsd: 88, status: 'PRODUCING', createdBy: 'test' } });
+    const story = async (title: string) => {
+      const p = await new ProjectService({ db }).createProject({ ...tulipInput, title }, 'test');
+      await db.project.update({ where: { id: p.id }, data: { episodeId: episode.id, channelId: f.channelId } });
+      const script = await db.script.create({ data: { projectId: p.id, version: 1, status: 'APPROVED' } });
+      const board = await db.storyboard.create({ data: { projectId: p.id, scriptId: script.id, version: 1, status: 'APPROVED', scope: 'FULL' } });
+      return { projectId: p.id, boardId: board.id };
+    };
+    const at = (hour: number) => new Date(Date.UTC(2026, 11, 1, hour));
+    const render = async (s: { projectId: string; boardId: string }, asked: number, finished: number | null, music: unknown, status: 'SUCCEEDED' | 'FAILED' | 'RUNNING' = finished === null ? 'RUNNING' : 'SUCCEEDED') =>
+      (await db.animationRender.create({
+        data: { projectId: s.projectId, storyboardId: s.boardId, storyboardVersion: 1, status, maxCostUsd: 25, createdAt: at(asked), finishedAt: finished === null ? null : at(finished), ...(music === undefined ? {} : { report: { music } as object }) },
+      })).id;
+    const cues = (...ids: string[]) => ({ cues: ids.map((trackId) => ({ trackId })) });
+    const [one, two, three] = [await story('One'), await story('Two'), await story('Three')];
+
+    // The first story, and a film of its own, have none before them.
+    const first = await render(one, 1, 2, cues('old-tune'));
+    expect(await tracksHeardBefore(db, first)).toEqual(new Set());
+    expect(await tracksHeardBefore(db, await render({ projectId: f.projectId, boardId: f.boardId }, 3, null, undefined))).toEqual(new Set());
+
+    // Story 1 rendered again, then story 2: what story 1 plays now, not what it played first.
+    await render(one, 3, 4, cues('tune-a', 'tune-b', 'tune-a'));
+    await render(one, 5, 6, cues('never-shown'), 'FAILED');
+    const second = await render(two, 7, null, undefined);
+    expect(await tracksHeardBefore(db, second)).toEqual(new Set(['tune-a', 'tune-b']));
+    await db.animationRender.update({ where: { id: second }, data: { status: 'SUCCEEDED', finishedAt: at(8), report: { music: cues('tune-c') } } });
+
+    // Story 3 hears both; a report with no list of cues stops nothing.
+    await render(three, 9, 10, { cues: 'none' });
+    expect(await tracksHeardBefore(db, await render(three, 11, null, undefined))).toEqual(new Set(['tune-a', 'tune-b', 'tune-c']));
+
+    // Story 2 again, after story 3 and another render of story 1: the music it had to keep clear of is the same.
+    await render(one, 12, 13, cues('tune-z'));
+    expect(await tracksHeardBefore(db, await render(two, 14, null, undefined))).toEqual(new Set(['tune-a', 'tune-b']));
+    expect(await tracksHeardBefore(db, '00000000-0000-7000-8000-000000000000')).toEqual(new Set());
   });
 });

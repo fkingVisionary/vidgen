@@ -1,4 +1,4 @@
-import { CAST_BASES, CastKey, DEFAULT_RECENT_YEARS, anchorsFor, groupWords, namesAnAge, storyIsModern, storyYear, type AnimationEstimateView, type ChannelStyleGuideContent } from '@docengine/core';
+import { CAST_BASES, CastKey, DEFAULT_RECENT_YEARS, anchorsFor, groupWords, namesAnAge, storyIsModern, storyYear, type AnimationEstimateView, type ChannelStyleGuideContent, type StoryLookChoice } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
@@ -215,6 +215,16 @@ export function periodOf(subjects: readonly SubjectInput[], fallback: string): s
 }
 
 /**
+ * NS-2: a story's time and place as its prompts read them where the owner chose its look. A place alone ("Tokyo") that
+ * they say is of today is "Tokyo, present day", so that the costumes and things drawn are today's as well as the
+ * figures; a label that names a year or an age keeps its own words, and so does every story whose look nobody chose.
+ */
+export function periodAs(period: string, chosen: StoryLookChoice | null | undefined): string {
+  if (chosen !== 'MODERN' || storyYear(period) !== null || storyIsModern(period) || namesAnAge(period)) return period;
+  return `${period.slice(0, 185)}, present day`;
+}
+
+/**
  * The look a render will pick for a story, with why the pick may be wrong (NS-2), for the page to say before the render
  * is paid for. The pick itself is the render's own (periodOf, then the channel's anchors for that period): this only
  * reads it, and says where it rests on weak ground:
@@ -223,14 +233,17 @@ export function periodOf(subjects: readonly SubjectInput[], fallback: string): s
  *  - the time and place name no year, no age and no "today" ("Tokyo"), which is taken for the past;
  *  - the people and places are partly of today and partly of the past, the lesser side a third of them or more;
  *  - the story is of today and the channel has no modern figure and place, so its usual ones are used.
- * A channel with one look has nothing to pick: only the last is ever said for it.
+ * A channel with one look has nothing to pick: only the last is ever said for it. Where the owner chose the look, that
+ * is the pick and nothing is unsure.
  */
 export function storyLook(
   subjects: readonly SubjectInput[],
   fallback: string,
   guide: Pick<ChannelStyleGuideContent, 'visualStyle' | 'profile'>,
   now: number = new Date().getUTCFullYear(),
-): NonNullable<AnimationEstimateView['look']> {
+  chosen: StoryLookChoice | null = null,
+): { period: string; modern: boolean; unsure: string | null } {
+  if (chosen && guide.visualStyle.modernAnchors.character) return { period: periodAs(periodOf(subjects, fallback), chosen), modern: chosen === 'MODERN', unsure: null };
   const period = periodOf(subjects, fallback);
   const recentYears = guide.profile.editorial.commissioning.era?.recentYears ?? DEFAULT_RECENT_YEARS;
   const { modern } = anchorsFor(guide.visualStyle, period, recentYears, now);

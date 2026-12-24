@@ -261,6 +261,8 @@ function descriptionTail(a: { music: readonly string[]; fiction: readonly string
 export const creditsLeftOut = (a: { music: readonly string[]; fiction: readonly string[] }, publishing: Pick<ChannelPublishing, 'disclosureLine'>): number => descriptionTail(a, publishing).leftOut;
 const CREDITS_LEFT_OUT = 'The description had no room for every music credit';
 export const creditsLeftOutNote = (n: number): string => `${CREDITS_LEFT_OUT}: the last ${n === 1 ? 'one was' : `${n} were`} left out. Check what the music’s licence asks for before you publish.`;
+/** The credits note among a package's notes (null: its description names every one), for a page that shows that note alone. */
+export const creditsNoteOf = (notes: readonly string[]): string | null => notes.find((n) => n.startsWith(CREDITS_LEFT_OUT)) ?? null;
 /**
  * A package's notes, with the note of what its own description leaves out of the music credits. The note comes first,
  * so a list cut to a length keeps it. The same note of an earlier package is dropped: an episode's package takes over

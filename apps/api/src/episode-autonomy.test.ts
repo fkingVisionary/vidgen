@@ -10,9 +10,9 @@ describe('episodeAutonomy: whether a started episode runs on its own, said befor
   it('at L0 says the stories wait at every step and how to change it', () => {
     const a = episodeAutonomy('Say What?', 'L0', true);
     expect(a).toMatchObject({ level: 'L0', autopilot: true, runsOnItsOwn: false });
-    expect(a.message).toContain('Say What? is set to L0');
+    expect(a.message).toContain('Say What? is set to Manual');
     expect(a.message).toContain('wait for you at every step');
-    expect(a.message).toContain('Set it to L1 on the channel page');
+    expect(a.message).toContain('Set it to Two gates on the channel page');
   });
 
   it('with the autopilot off says so, whatever the level', () => {
@@ -32,11 +32,11 @@ describe('channelNoteOf: what the channel does to a started episode, on its page
     const n = channelNoteOf('PRODUCING', ch('ACTIVE', 'L0'), true)!;
     expect(n).toEqual({
       kind: 'L0',
-      sentence: 'Say What? is set to L0 (you approve every step), so the stories of this episode wait for you at every step. Set it to L1 on the channel page to have the episode made on its own up to the finished video, which still waits for your approval.',
+      sentence: 'Say What? is set to Manual, so the stories of this episode wait for you at every step. Set it to Two gates on the channel page to have the episode made on its own up to the finished video, which still waits for your approval.',
       href: '/channels/say-what',
       link: 'Set the level on its page',
     });
-    expect(before.endsWith(n.sentence.slice(n.sentence.indexOf('Set it to L1')))).toBe(true);
+    expect(before.endsWith(n.sentence.slice(n.sentence.indexOf('Set it to Two gates')))).toBe(true);
     for (const s of ['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING'] as const) expect(channelNoteOf(s, ch('ACTIVE', 'L0'), true)?.kind).toBe('L0');
     // Before Start (New video says it), at Gate 2 and after, and at L1: nothing.
     for (const s of ['PITCHING', 'PITCHED', 'AWAITING_APPROVAL', 'CANCELLED'] as const) expect(channelNoteOf(s, ch('ACTIVE', 'L0'), true)).toBeNull();

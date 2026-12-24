@@ -425,6 +425,7 @@ export const api = {
   /** What a render of an approved version would cost, and why it would be refused now (default: the newest approved version). */
   animationEstimate: (id: string, storyboardId?: string) => request<AnimationEstimateView>('GET', `/api/projects/${encodeURIComponent(id)}/animation/estimate${storyboardId ? `?storyboardId=${storyboardId}` : ''}`),
   /** Render an approved version (a paid side job, confirmed with the estimate shown and the most it may spend). */
+  chooseLook: (id: string, look: 'MODERN' | 'PERIOD' | null) => request<{ projectId: string; look: 'MODERN' | 'PERIOD' | null }>('PUT', `/api/projects/${id}/animation/look`, { look }),
   startRender: (id: string, input: AnimationRenderRequest) => request<{ render: AnimationRenderView; job: JobView }>('POST', `/api/projects/${id}/animation/renders`, input),
   /** The project's newest renders, each without its report: `render` reads the one that is shown. */
   renders: (id: string) => request<AnimationRenderSummaryView[]>('GET', `/api/projects/${encodeURIComponent(id)}/animation/renders`),

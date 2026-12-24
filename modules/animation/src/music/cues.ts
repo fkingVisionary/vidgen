@@ -220,7 +220,11 @@ export const musicLevelsOf = (p: Pick<MusicToneProfile, 'underSpeechDbBelowVoice
   heard: p.levelsAsHeard === true,
 });
 
-export function planMusicCues(args: { scenes: readonly CueScene[]; words: readonly CueWord[]; profile: MusicToneProfile; tracks: readonly CueTrack[]; options?: CuePlanOptions }): CuePlan {
+/**
+ * `heard` (NS-10): the tracks the episode's stories before this one play. One of them gives way to a track nobody has
+ * heard yet that is as good a fit, or one step of energy further off; where nothing else suits, it is played again.
+ */
+export function planMusicCues(args: { scenes: readonly CueScene[]; words: readonly CueWord[]; profile: MusicToneProfile; tracks: readonly CueTrack[]; heard?: ReadonlySet<string>; options?: CuePlanOptions }): CuePlan {
   const { profile } = args;
   const maxCoverage = args.options?.maxCoverage ?? 0.6;
   const minCueMs = args.options?.minCueMs ?? 6000;
@@ -300,7 +304,8 @@ export function planMusicCues(args: { scenes: readonly CueScene[]; words: readon
       const energy = PURPOSE_ENERGY[span.purpose];
       // Held per section, the track just heard is not picked again straight after (the change of section is heard).
       const again = (t: CueTrack) => (hold && t.id === previous ? 1 : 0);
-      const score = (t: CueTrack) => [again(t), used.has(t.id) ? 1 : 0, t.durationMs - (used.get(t.id) ?? 0) >= lengthMs ? 0 : 1, Math.abs(t.energy - energy), t.tones.indexOf(tone)];
+      const before = (t: CueTrack) => (args.heard?.has(t.id) ? 1 : 0);
+      const score = (t: CueTrack) => [again(t), used.has(t.id) ? 1 : 0, t.durationMs - (used.get(t.id) ?? 0) >= lengthMs ? 0 : 1, Math.abs(t.energy - energy) + before(t), before(t), t.tones.indexOf(tone)];
       const best = [...candidates].sort((a, b) => {
         const x = score(a);
         const y = score(b);

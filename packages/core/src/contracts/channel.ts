@@ -131,6 +131,13 @@ export const namesAnAge = (era: string): boolean => NAMED_AGE.test(era) || DATED
  */
 const NOW_WORDS_LOOSE = /\b(?:modern[- ]day|the present|current(?:ly)?|recent(?:ly)?|this (?:year|decade|century))\b/i;
 
+/**
+ * NS-2: the look the owner chose for a story, over the one its time and place say: of today (the channel's modern figure
+ * and place) or of the past (its usual ones). Kept with the project (metadata.look) and carried by each render's job.
+ */
+export const StoryLookChoice = z.enum(['MODERN', 'PERIOD']);
+export type StoryLookChoice = z.infer<typeof StoryLookChoice>;
+
 /** Whether a story is in the modern band: its year within the channel's last `recentYears`, or, with no year named, a time named as today's. */
 export function storyIsModern(period: string | null | undefined, recentYears: number = DEFAULT_RECENT_YEARS, now: number = new Date().getUTCFullYear()): boolean {
   const year = storyYear(period);
@@ -141,11 +148,12 @@ export function storyIsModern(period: string | null | undefined, recentYears: nu
 
 /**
  * The style anchors a story is drawn with: the modern ones for a story in the modern band when the channel has a
- * modern figure approved (its modern place, else its modern figure, for sets), else the channel's anchors.
+ * modern figure approved (its modern place, else its modern figure, for sets), else the channel's anchors. What the
+ * owner chose for the story (NS-2) stands over what its time and place say.
  */
-export function anchorsFor(style: Pick<ChannelStylePack, 'anchors' | 'modernAnchors'>, period: string | null | undefined, recentYears: number = DEFAULT_RECENT_YEARS, now?: number): { anchors: ChannelStyleAnchors; modern: boolean } {
+export function anchorsFor(style: Pick<ChannelStylePack, 'anchors' | 'modernAnchors'>, period: string | null | undefined, recentYears: number = DEFAULT_RECENT_YEARS, now?: number, chosen?: StoryLookChoice | null): { anchors: ChannelStyleAnchors; modern: boolean } {
   const modern = style.modernAnchors;
-  if (modern.character && storyIsModern(period, recentYears, now)) return { anchors: modern, modern: true };
+  if (modern.character && (chosen ? chosen === 'MODERN' : storyIsModern(period, recentYears, now))) return { anchors: modern, modern: true };
   return { anchors: style.anchors, modern: false };
 }
 

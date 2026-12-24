@@ -1,4 +1,5 @@
 import type { AutonomyLevel, ChannelStatus } from '@docengine/core';
+import { levelName } from './judge-plan.ts';
 
 /**
  * The words of the channel lifecycle (dashboard package S2), kept apart from
@@ -59,7 +60,7 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
           'Nothing new starts: no ideas, no research, no script, no pictures, no publishing.',
           'Work that is running right now finishes and is kept.',
           'Videos approved for publishing wait until you resume.',
-          'Autonomy goes to L0: you decide every step.',
+          'It goes to Manual: you decide every step.',
         ],
         willNot: ['Nothing is deleted.', 'You can still read everything, edit the guide and deny ideas.'],
         confirm: 'Pause channel',
@@ -73,7 +74,7 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
         will: [
           'You can start work in it again.',
           'Jobs and uploads that were waiting start again.',
-          'It comes back at autonomy L0: the Autopilot does nothing until you raise the level yourself.',
+          'It comes back set to Manual: the Autopilot does nothing until you change that yourself.',
         ],
         willNot: ['Nothing else changes.'],
         confirm: 'Resume channel',
@@ -87,7 +88,7 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
         will: [
           'It leaves your lists, pickers and inbox. You find it under “Show archived”.',
           'Nothing new starts in it, and its guide is frozen.',
-          'Autonomy goes to L0.',
+          'It goes to Manual.',
         ],
         willNot: ['Nothing is deleted: its ideas, films, cast and costs are kept.', 'You can bring it back at any time.'],
         confirm: 'Archive channel',
@@ -100,7 +101,7 @@ export function channelConfirm(action: LifecycleAction, name: string): ConfirmWo
         title: ask('Bring back', name),
         will: [
           'It returns to your lists, pickers and inbox.',
-          'It comes back active at autonomy L0: nothing starts on its own until you raise the level yourself.',
+          'It comes back active and set to Manual: nothing starts on its own until you change that yourself.',
         ],
         willNot: ['Nothing else changes: everything is as you left it.'],
         confirm: 'Bring back',
@@ -118,10 +119,10 @@ export function resumeAtLevel(name: string, level: AutonomyLevel): ConfirmWords 
   const plain = channelConfirm('resume', name);
   return {
     ...plain,
-    will: [plain.will[0]!, plain.will[1]!, `Choose its level: ${level}, as before the pause (the Autopilot moves its videos on again), or L0 (it does nothing until you raise the level yourself).`],
-    restore: `Resume at ${level}, as before the pause`,
+    will: [plain.will[0]!, plain.will[1]!, `Choose how it works: ${levelName(level)}, as before the pause (the Autopilot moves its videos on again), or Manual (it does nothing until you change that yourself).`],
+    restore: `Resume with ${levelName(level)}, as before the pause`,
     restoring: 'Resuming…',
-    confirm: 'Resume at L0',
+    confirm: 'Resume on Manual',
   };
 }
 

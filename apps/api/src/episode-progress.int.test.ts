@@ -264,7 +264,7 @@ describe('the episode as a progress view (V4)', () => {
     const resumed = await loadEpisodePage(db, ep.episodeId);
     expect(resumed.progress.now.sentence).toBe('Working: researching story 1 of 3');
     expect(resumed.progress.channelNote).toMatchObject({ kind: 'L0', href: `/channels/${channel.slug}`, link: 'Set the level on its page' });
-    expect(resumed.progress.channelNote!.sentence).toMatch(/is set to L0 \(you approve every step\), so the stories of this episode wait for you at every step\. Set it to L1 on the channel page/);
+    expect(resumed.progress.channelNote!.sentence).toMatch(/is set to Manual, so the stories of this episode wait for you at every step\. Set it to Two gates on the channel page/);
     expect((await loadEpisodeSummaries(db, { open: true }))[0]!.progress.channelNote?.kind).toBe('L0');
     // At L1: nothing to say; with the Autopilot switched off: that.
     await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });

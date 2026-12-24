@@ -36,10 +36,10 @@ describe('a confirm sheet', () => {
     expect(filmConfirm('archive', 'Why?').title).toBe('Archive “Why?”?');
   });
 
-  it('says plainly that every change leaves the channel at autonomy L0', () => {
-    for (const action of ACTIONS) expect(said(action), action).toMatch(/\bL0\b/);
-    expect(said('resume')).toMatch(/until you raise the level yourself/);
-    expect(said('bring-back')).toMatch(/until you raise the level yourself/);
+  it('says plainly that every change leaves the channel on Manual, with no code for it', () => {
+    for (const action of ACTIONS) expect(said(action), action).toMatch(/\bManual\b(?!.*\bL[01]\b)/);
+    expect(said('resume')).toMatch(/until you change that yourself/);
+    expect(said('bring-back')).toMatch(/until you change that yourself/);
   });
 
   it('says that nothing is deleted when a channel is paused or archived, and that running work finishes under a pause', () => {
@@ -126,10 +126,10 @@ describe('an idea that waits', () => {
 describe('resuming a channel that was paused above L0 (KI-365)', () => {
   it('offers the level before the pause first, and the plain Resume at L0 second', () => {
     const w = resumeAtLevel('Say What?', 'L1');
-    expect(w.restore).toBe('Resume at L1, as before the pause');
-    expect(w.confirm).toBe('Resume at L0');
+    expect(w.restore).toBe('Resume with Two gates, as before the pause');
+    expect(w.confirm).toBe('Resume on Manual');
     expect(w.title).toBe('Resume Say What?');
-    expect(w.will.join(' ')).toMatch(/L1, as before the pause .* or L0/);
+    expect(w.will.join(' ')).toMatch(/Two gates, as before the pause .* or Manual/);
     expect(w.why).toBe('no');
   });
 });

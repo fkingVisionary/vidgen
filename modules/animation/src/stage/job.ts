@@ -27,6 +27,7 @@ import {
   type NarratorBox,
   type RenderNarrator,
   type RenderSpec,
+  type StoryLookChoice,
 } from '@docengine/core';
 import type { AnimationRender, Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
@@ -43,6 +44,7 @@ import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagesCharts, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
 import { eligibleTracks } from '../music/library.ts';
+import { tracksHeardBefore } from './render-history.ts';
 import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
 import { flairOf, mixEffectsOf, spotsOverSpeech } from '../sfx/flair.ts';
 import { soundStaging, type SoundStaging } from '../sfx/preview.ts';
@@ -67,7 +69,7 @@ import {
   checkCastPlan,
   contactSheet,
   derivedCastPlan,
-  periodOf,
+  periodAs, periodOf,
   type ReviewProp,
   type SheetItem,
 } from './direction.ts';
@@ -368,6 +370,7 @@ class RenderRun {
   private resumeSaid = false;
   private readonly stepsMs: Record<string, number> = {};
   private input!: RenderJobInput;
+  private look: StoryLookChoice | null = null;
   /** What this render holds back for its sound effects (KI-617; 0 without them), set once its guide is read. */
   private soundReserve = 0;
   /** What is kept from the judging for the fixes it asks for (FIX-WITHIN). */
@@ -498,10 +501,12 @@ class RenderRun {
     // A guide whose honesty labels are spoken (SW-039): no legend or fiction tag, and the look judge is told so; every other render's version is what it was.
     const spoken = honestyLabelsOf(inputs.guide.content.profile) === 'spoken';
     const title = ctx.project.title;
-    const period = periodOf(inputs.subjects, ctx.project.topic ?? title);
+    // NS-2: the look the owner chose for the story, as the render was asked for with it (a Retry carries the same input).
+    this.look = isSample(input) ? null : (input.look ?? null);
+    const period = periodAs(periodOf(inputs.subjects, ctx.project.topic ?? title), this.look);
     // A story of the channel's modern band is drawn with its modern figure and place, once it has them (MODERN-1, SW-043);
     // such a render's saved progress is its own (a render before them, with the period anchors, is not carried on).
-    const picked = storyAnchors(inputs.guide.content, period);
+    const picked = storyAnchors(inputs.guide.content, period, this.look);
     // The cut-out cartoon without a guide sizes its vehicles and large objects and has the look judge check scale
     // (PILOT-FIX-5a); where it also draws no words, its map shots are scenes in a painted map set. Their saved progress
     // is their own; every other render's version is what it was.
@@ -532,7 +537,8 @@ class RenderRun {
     this.steps = new StepCheckpoint(ctx, stepOrder, `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
-    if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
+    if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place${this.look ? ', as its owner chose' : ''}`, { step: 'direct' });
+    else if (this.look) await ctx.progress(`A story of ${period} is drawn with the channel's usual figures and places, as its owner chose`, { step: 'direct' });
     const anchorNotes = [...this.anchors.problems, ...(this.anchors.character ? [] : ['the channel has no character style anchor: cast pictures are drawn from words only (set one on the style guide)'])];
     await ctx.progress(
       `Animated render of ${source.what}: ${inputs.shots.length} shot(s), ${staged.length} staged as cartoon scenes in ${parts.length} section(s); channel ${inputs.guide.channelSlug} guide v${inputs.guide.version}; anchors ${this.anchors.character ? 'set' : 'MISSING'}; ceiling $${input.maxCostUsd}${this.soundReserve ? ` (US$${this.soundReserve} of it held for the sound effects)` : ''}${this.fixReserve ? `; the judging stops US$${this.fixReserve} short of it, kept for the fixes it asks for` : ''}`,
@@ -1126,6 +1132,8 @@ class RenderRun {
         words: assembled.timelineWords,
         profile: inputs.guide.content.musicTone,
         tracks: tracks.map((t) => ({ id: t.id, tones: t.tones, energy: t.energy, durationMs: t.durationMs, enabled: t.enabled, claimStatus: t.claimStatus })),
+        // NS-10: what the episode's stories before this one play, so that four stories do not share one tune.
+        ...(isSample(input) ? {} : { heard: await tracksHeardBefore(ctx.db, input.renderId) }),
       });
       const used = tracks.filter((t) => cuePlan.cues.some((c) => c.trackId === t.id));
       // The guide's music levels (MUSIC-2: as heard where it says so; a guide before it mixes as it did).
@@ -3295,6 +3303,9 @@ class RenderRun {
   /** The channel's cast library, drawing with the guide version the render reads (the project's pinned version). */
   private async library(period: string, guide: RenderInputs['guide']): Promise<CastLibrary> {
     const { ctx, cfg } = this;
+    // NS-3: when this render was asked for. A Retry runs on under the same render, so what the render itself rejected
+    // is not tried again by its Retry.
+    const asked = isSample(this.input) ? null : await ctx.db.animationRender.findUnique({ where: { id: this.input.renderId }, select: { createdAt: true } });
     return CastLibrary.forChannel(
       {
         db: ctx.db,
@@ -3303,6 +3314,8 @@ class RenderRun {
         projectId: ctx.project.id,
         budget: (_slot, usd) => this.fits(usd),
         period,
+        look: this.look,
+        ...(asked ? { rejectedBefore: asked.createdAt } : {}),
         signal: ctx.signal,
         guide,
         ...(cfg.qaModel ? { qaModel: cfg.qaModel } : {}),

@@ -35,6 +35,7 @@ import { BrandSection, CostumesWaitingLine } from '../components/brand.tsx';
 import { ModernSamples } from '../components/modern-samples.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
+import { levelSaid } from '../judge-plan.ts';
 import { ERA_CHOICES, ERA_WORDS, eraFormOf, eraFromForm, eraSummary, type EraForm } from '../era-plan.ts';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
 import { IdeaCard, PITCH_IDEAS_LABEL, useIdeaRefresh } from '../components/ideas.tsx';
@@ -171,7 +172,7 @@ function CustomerNarrator({ channelRef, current, level, language }: { channelRef
           <button className={primary + ' min-h-11'} disabled={level !== 'L0' || save.isPending || !selected || choice === current}>Save narrator</button>
         </form>
       )}
-      {level !== 'L0' && <p className="text-sm text-stone-600">Set <a href="#autonomy" className="underline">autonomy</a> to L0 before changing the channel’s narrator.</p>}
+      {level !== 'L0' && <p className="text-sm text-stone-600">Set <a href="#autonomy" className="underline">autonomy</a> to Manual before changing the channel’s narrator.</p>}
       {save.error && <p role="alert" className="text-sm text-red-700">{plainReason(save.error.message)}</p>}
     </Section>
   );
@@ -207,7 +208,7 @@ function AutonomySection({ channelRef, level }: { channelRef: string; level: Aut
   return (
     <Section title="Autonomy" id="autonomy">
       <p className="text-xs text-stone-500">
-        Its productions inherit it. At L1 you approve the idea (the research dossier) and the finished video; the Judge scores every gate between, sends work back with fixes (at most twice) and leaves anything it doubts to you. Every paid step stays within the per-video budget.
+        Its productions inherit it. On Two gates you approve the idea (the research dossier) and the finished video; the Judge scores every gate between, sends work back with fixes (at most twice) and leaves anything it doubts to you. Every paid step stays within the per-video budget.
       </p>
       <form
         className="flex flex-wrap items-end gap-2"
@@ -221,7 +222,7 @@ function AutonomySection({ channelRef, level }: { channelRef: string; level: Aut
           <select value={chosen} onChange={(e) => setChosen(e.target.value as AutonomyLevel)} className={input} aria-label="Autonomy level">
             {AUTONOMY_LEVELS.map((l) => (
               <option key={l} value={l} disabled={!BUILT_AUTONOMY_LEVELS.includes(l)}>
-                {AUTONOMY_LABELS[l]}
+                {levelSaid(AUTONOMY_LABELS[l])}
               </option>
             ))}
           </select>

@@ -106,7 +106,7 @@ function StopActions({
   v,
   go,
   goNote,
-  goMore,
+  goFirst,
   ask,
   change,
   changeLabel,
@@ -118,7 +118,8 @@ function StopActions({
   v: EpisodeFirstStoryView;
   go: string;
   goNote: string;
-  goMore?: ReactNode;
+  /** PH-7: what to do before going on (raise the budget): the main button then, with going on the second one under it. */
+  goFirst?: ReactNode;
   ask?: string;
   change: string;
   changeLabel: string;
@@ -149,7 +150,6 @@ function StopActions({
         <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={go} data-confirm="CONTINUE">
           <p className="text-base font-semibold text-stone-900">{ask}</p>
           <p className="text-sm leading-snug break-words text-stone-900 tabular-nums">{goNote}</p>
-          {goMore}
           <div className="flex gap-2">
             <button
               type="button"
@@ -170,13 +170,18 @@ function StopActions({
         </div>
       ) : !open ? (
         <>
+          {can('CONTINUE') && goFirst && (
+            <>
+              <p className="text-sm leading-snug break-words text-stone-800 tabular-nums">{goNote}</p>
+              {goFirst}
+            </>
+          )}
           {can('CONTINUE') && (
-            <button type="button" className={primary} disabled={answer.isPending} onClick={() => (ask ? setAsking(true) : send({ action: 'CONTINUE' }))} data-stop-go>
+            <button type="button" className={goFirst ? secondary : primary} disabled={answer.isPending} onClick={() => (ask ? setAsking(true) : send({ action: 'CONTINUE' }))} data-stop-go>
               {answer.isPending ? W.sending : go}
             </button>
           )}
-          <p className="text-xs leading-snug break-words text-stone-600 tabular-nums">{goNote}</p>
-          {goMore}
+          {!(can('CONTINUE') && goFirst) && <p className="text-sm leading-snug break-words text-stone-700 tabular-nums">{goNote}</p>}
           {can('CHANGE') && (
             <button type="button" className={secondary} onClick={() => setOpen(true)} data-stop-change>
               {change}
@@ -280,9 +285,9 @@ function WatchStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstS
         v={v}
         go={W.watch.makeRest}
         goNote={makeRestNote({ stories: v.rest.stories, title: v.story?.title, firstCostUsd: v.rest.spentUsd, budget, canRaise, ...makeRestPrices(e.openHold) })}
-        goMore={
+        goFirst={
           makeRestMoney(budget, v.rest.stories).short && canRaise ? (
-            <a href="#episode-budget" className="inline-flex min-h-11 items-center text-sm font-semibold text-stone-900 underline" data-raise-budget>
+            <a href="#episode-budget" className={`${primary} flex items-center justify-center`} data-raise-budget>
               {BUDGET_WORDS.open}
             </a>
           ) : null

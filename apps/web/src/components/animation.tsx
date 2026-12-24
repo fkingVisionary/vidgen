@@ -13,7 +13,9 @@ import {
   cueRange,
   estimateText,
   informs,
+  lastLikeText,
   levelsText,
+  lookWords,
   mockText,
   pillWord,
   plainReason,
@@ -126,7 +128,13 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
       onStarted(r.render.id);
     },
   });
+  const chooseLook = useMutation({
+    mutationFn: (look: 'MODERN' | 'PERIOD' | null) => api.chooseLook(p.id, look),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ['animation-estimate'] }),
+  });
   const e = estimate.data;
+  const look = e ? lookWords(e) : null;
+  const lastLike = e ? lastLikeText(e) : null;
   const key = e ? confirmKey(e) : null;
   const disabled = choices.filter((c) => c.reason);
   return (
@@ -167,6 +175,11 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
                 <p className="text-base font-medium text-stone-900" data-estimate>
                   {estimateText(e)}
                 </p>
+                {lastLike && (
+                  <p className="mt-1 text-stone-700" data-last-like>
+                    {lastLike}
+                  </p>
+                )}
               </div>
               <ul className="list-disc space-y-0.5 pl-5 text-xs text-stone-600">
                 <li>
@@ -181,6 +194,30 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
                 <li>{e.eligibleTracks ? `${e.eligibleTracks} music track${e.eligibleTracks === 1 ? '' : 's'} the channel allows.` : 'No music track the channel allows: the video would be narration only.'}</li>
                 <li>Rendering, the mix and the checks run on our own server: no charge.</li>
               </ul>
+              {look && (
+                <div className={look.unsure ? 'space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950' : 'space-y-2'} data-story-look={e.look!.modern ? 'MODERN' : 'PERIOD'}>
+                  <p>
+                    <span className="font-medium">{look.line}</span>
+                    {look.unsure && ` ${look.unsure}`}
+                    {look.other && ' Change it now if it is wrong: its people and places are drawn once, in its first render.'}
+                  </p>
+                  {(look.other || look.undo) && (
+                    <div className="flex flex-wrap gap-2">
+                      {look.other && (
+                        <button type="button" className={secondary} disabled={chooseLook.isPending} onClick={() => chooseLook.mutate(look.other!.look)} data-choose-look={look.other.look}>
+                          {look.other.label}
+                        </button>
+                      )}
+                      {look.undo && (
+                        <button type="button" className={secondary} disabled={chooseLook.isPending} onClick={() => chooseLook.mutate(null)} data-choose-look="NONE">
+                          {look.undo}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {chooseLook.error && <p className="break-words text-red-700">{plainReason(chooseLook.error.message)}</p>}
+                </div>
+              )}
               {mockText(e.mock) && <p className="text-xs text-amber-900">{mockText(e.mock)}</p>}
               {e.blocked ? (
                 <>

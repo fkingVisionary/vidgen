@@ -189,8 +189,11 @@ describe('Watch and approve (V5)', () => {
     );
     expect(res.decision).toMatchObject({ decision: 'APPROVE', publication: { privacy: 'private', publishAt: null } });
     // While it uploads: approved, nothing more to approve.
-    expect(res.final).toMatchObject({ status: 'APPROVED', canApprove: false, cannotApprove: 'You approved it: it is being uploaded to YouTube', canSendBack: false, publication: { privacy: 'private', publishAt: null, title: PACKAGE_TITLES[1] } });
+    expect(res.final).toMatchObject({ status: 'APPROVED', canApprove: false, canSendBack: false, publication: { privacy: 'private', publishAt: null, title: PACKAGE_TITLES[1] } });
     expect(['SCHEDULED', 'UPLOADING', 'PUBLISHED']).toContain(res.final.publication!.status);
+    // Said of the upload as it stands: the view may be read before or after the last byte.
+    const said = EPISODE_FINAL_WORDS.cannot;
+    expect(res.final.publication!.status === 'PUBLISHED' ? [said.published] : [said.approved, said.approvedVideoOut]).toContain(res.final.cannotApprove);
     await s.c.publisher.settled();
     expect(s.platform.sessions).toEqual([{ title: PACKAGE_TITLES[1], privacyStatus: 'private', publishAt: null }]);
     expect(s.platform.sent).toEqual([g.master.byteLength]);

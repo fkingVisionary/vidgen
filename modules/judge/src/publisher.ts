@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelConfigError, resolveChannelConfig, type ChannelConfig } from '@docengine/channel';
-import { EpisodeApproveInput, type VideoPackageView } from '@docengine/core';
+import { CONFIRM_NO_COPY, EpisodeApproveInput, type VideoPackageView } from '@docengine/core';
 import type { Database, EpisodeCut, Prisma, Publication, VideoPackage } from '@docengine/database';
 import { ConflictError, NotFoundError, assertChannelAllows, assertProjectOpen, captureFact, silentLogger, type Logger } from '@docengine/pipeline';
 import { fileStorage, type ProviderSet } from '@docengine/providers';
@@ -70,12 +70,6 @@ const UPLOAD_DIR_PREFIX = 'episode-upload-';
 const SAVE_RETRY_MS: readonly number[] = [500, 2000, 5000];
 /** The words every warning of a possible copy starts with: a failed publication whose error carries them ended with the platform's state in doubt. */
 const MAY_HOLD_A_COPY = 'The platform may already hold a copy of this video';
-/**
- * What the owner is asked to confirm before a cut is uploaded a second time (EpisodeApproveInput.checkedNoCopy).
- * Review: it ended with that field's name in brackets, and the owner reads these words (the refusal of an approval,
- * and a failed publication's reason).
- */
-const CONFIRM_NO_COPY = 'approve the episode again and confirm that the channel holds no copy of it';
 /** What the owner is told when an episode's video may be on the platform without the system knowing its id. */
 export const CHECK_FOR_A_COPY = `${MAY_HOLD_A_COPY}: look at the channel in YouTube Studio. Once it holds no copy (or you removed it), ${CONFIRM_NO_COPY}`;
 /** A film's (KI-922): its Gate 2 has nothing to confirm, so the owner is told to look before approving it again. */

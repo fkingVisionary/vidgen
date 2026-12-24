@@ -6,6 +6,7 @@ import { episodesApi } from '../../api.ts';
 import {
   WATCH_WORDS,
   approveRequest,
+  asksForNoCopy,
   chapterTime,
   confirmRows,
   failedWords,
@@ -271,8 +272,14 @@ function WhenCard({ v, choice, set }: { v: EpisodeFinalView; choice: FinalChoice
 function ConfirmSheet({ v, choice, onClose }: { v: EpisodeFinalView; choice: FinalChoice; onClose: () => void }) {
   const refresh = useRefresh(v.episodeId);
   const busy = useRef(false);
+  // An earlier upload may have left a copy on the channel: the server asks once, and the tick is the owner's answer.
+  const [copyAsked, setCopyAsked] = useState(false);
+  const [noCopy, setNoCopy] = useState(false);
   const approve = useMutation({
-    mutationFn: () => episodesApi.decideFinal(v.episodeId, approveRequest(v, choice)),
+    mutationFn: () => episodesApi.decideFinal(v.episodeId, approveRequest(v, choice, copyAsked && noCopy)),
+    onError: (err: Error) => {
+      if (asksForNoCopy(err.message)) setCopyAsked(true);
+    },
     onSuccess: (r) => {
       rememberWhy(v.episodeId, r.decision.ownerDecision, whyChipsFor({ kind: 'GATE2_APPROVE', overruled: r.decision.ownerDecision?.overruled === true }));
       refresh(r.final);
@@ -307,11 +314,17 @@ function ConfirmSheet({ v, choice, onClose }: { v: EpisodeFinalView; choice: Fin
           {finalRefusal(approve.error.message)}
         </p>
       )}
+      {copyAsked && (
+        <label className="mt-3 flex min-h-11 items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm leading-snug text-amber-950" data-no-copy>
+          <input type="checkbox" className="size-5 shrink-0 accent-amber-900" checked={noCopy} onChange={(ev) => setNoCopy(ev.target.checked)} />
+          {WATCH_WORDS.noCopy}
+        </label>
+      )}
       <div className="mt-4 flex gap-2">
         <button
           type="button"
           className={`${green} flex-[1.4]`}
-          disabled={approve.isPending}
+          disabled={approve.isPending || (copyAsked && !noCopy)}
           onClick={() => {
             if (busy.current) return;
             busy.current = true;
@@ -465,6 +478,11 @@ export function WatchApprove({ v }: { v: EpisodeFinalView }) {
         <>
           <Titles v={v} choice={choice} set={setChoice} />
           <Thumbnails v={v} choice={choice} set={setChoice} />
+          {v.package?.creditsNote && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-3 text-sm leading-snug break-words text-amber-950" data-credits-note>
+              {v.package.creditsNote}
+            </p>
+          )}
           <WhenCard v={v} choice={choice} set={setChoice} />
           {!v.canApprove && v.cannotApprove && (
             <p className="flex flex-wrap items-center gap-x-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-sm leading-snug break-words text-amber-900" data-cannot-approve>

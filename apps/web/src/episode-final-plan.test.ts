@@ -1,6 +1,6 @@
-import { UPLOAD_FAILURE_WORDS, type EpisodeFinalView } from '@docengine/core';
+import { CONFIRM_NO_COPY, UPLOAD_FAILURE_WORDS, type EpisodeFinalView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { WATCH_WORDS, approveRequest, chapterTime, episodeCounts, episodeMatches, failedWords, finalRefusal, uploadingTitleOf, nextEpisodeChannels, confirmRows, dayWords, finalMode, fromLocalInput, initialChoice, needsKind, rejectRequest, timeProblem, toLocalInput, togglePlace, whenWords } from './episode-final-plan.ts';
+import { WATCH_WORDS, approveRequest, asksForNoCopy, chapterTime, episodeCounts, episodeMatches, failedWords, finalRefusal, uploadingTitleOf, nextEpisodeChannels, confirmRows, dayWords, finalMode, fromLocalInput, initialChoice, needsKind, rejectRequest, timeProblem, toLocalInput, togglePlace, whenWords } from './episode-final-plan.ts';
 
 const CUT = '0190a5a4-0000-7000-8000-0000000000c1';
 const DATE = '2026-12-08T17:00:00.000Z';
@@ -14,7 +14,7 @@ const view = (o: Partial<EpisodeFinalView> = {}): EpisodeFinalView => ({
   cut: { id: CUT, version: 1, videoUrl: '/api/media/m', captionsUrl: null, durationMs: 1_000_000, chapters: [], stale: false },
   judge: null,
   qa: null,
-  package: { id: 'p', titles: ['A title', 'B title', 'C title'], proposedTitle: 'A title', thumbnails: [], proposedThumbnail: 'subject-dominant', description: '' },
+  package: { id: 'p', titles: ['A title', 'B title', 'C title'], proposedTitle: 'A title', thumbnails: [], proposedThumbnail: 'subject-dominant', description: '', creditsNote: null },
   proposedPublishAt: DATE,
   privacy: { privacy: 'public', publishAt: DATE, fixed: false, note: null, sentence: 'Public' },
   account: { configured: true, connected: true, name: 'Say What?', longUploads: true, connectHref: '/api/channels/say-what/youtube/connect' },
@@ -46,6 +46,11 @@ describe('Watch and approve: what the card sends', () => {
     expect(approveRequest(v, { ...c, title: 'B title', thumbnail: 'mascot-reaction' })).toEqual({ decision: 'APPROVE', cutId: CUT, title: 'B title', thumbnail: 'mascot-reaction', privacy: 'public', publishAt: DATE });
     // Changed to private or unlisted: no date (a date would make it public then).
     expect(approveRequest(v, { ...c, privacy: 'private' })).toEqual({ decision: 'APPROVE', cutId: CUT, title: 'A title', thumbnail: 'subject-dominant', privacy: 'private' });
+    // The owner's tick that the channel holds no copy goes with the approval only when they gave it.
+    expect(approveRequest(v, c, true)).toEqual({ ...approveRequest(v, c), checkedNoCopy: true });
+    expect(approveRequest(v, c)).not.toHaveProperty('checkedNoCopy');
+    expect(asksForNoCopy(finalRefusal(`An earlier upload of cut v2 ended without the platform saying whether it kept the video (timed out). Look at the channel in YouTube Studio: once it holds no copy (or you removed it), ${CONFIRM_NO_COPY}`))).toBe(true);
+    expect(asksForNoCopy('Gate 2 has already decided on cut v2')).toBe(false);
     expect(confirmRows(v, c)).toEqual({ privacy: 'Public', time: whenWords(DATE) });
     expect(confirmRows(v, { ...c, privacy: 'unlisted' })).toEqual({ privacy: 'Unlisted: only people with the link', time: 'At once, when the upload ends' });
   });

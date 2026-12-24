@@ -5,6 +5,7 @@ import { Link } from 'react-router';
 import { plainReason } from '../animation-plan.ts';
 import { api, lifecycleApi } from '../api.ts';
 import { ACTION_STATUS, CHANNEL_STATE_LINE, CHANNEL_STATE_WORDS, archiveCancelsLine, changeLine, channelActions, channelConfirm, filmConfirm, foldTargets, resumeAtLevel, type ConfirmWords, type LifecycleAction } from '../lifecycle-plan.ts';
+import { levelName } from '../judge-plan.ts';
 import { pill } from './ui.ts';
 
 /**
@@ -243,7 +244,7 @@ export function ChannelStateBanner({ channel }: { channel: ChannelView }) {
       <div>
         <p className="text-base font-semibold">{paused ? 'This channel is paused' : 'This channel is archived'}</p>
         <p className="mt-1 text-sm">{CHANNEL_STATE_LINE[channel.status]}</p>
-        {paused && <p className="mt-1 text-sm">Autonomy stays at L0 while it is paused.{channel.levelBeforePause ? ` It was at ${channel.levelBeforePause} before: Resume offers it back.` : ''}</p>}
+        {paused && <p className="mt-1 text-sm">It stays on Manual while it is paused.{channel.levelBeforePause ? ` It was on ${levelName(channel.levelBeforePause)} before: Resume offers it back.` : ''}</p>}
         {channel.foldedInto && (
           <p className="mt-1 text-sm">
             Folded into{' '}

@@ -1,4 +1,4 @@
-import { EPISODE_FINAL_WORDS, UPLOAD_FAILURE_WORDS, type EpisodeApproveInput, type EpisodeFinalPublicationView, type EpisodeFinalView, type EpisodeOutView, type EpisodePrivacy, type EpisodeRejectInput, type EpisodeSendBackPlace, type EpisodeSummaryView } from '@docengine/core';
+import { CONFIRM_NO_COPY, EPISODE_FINAL_WORDS, UPLOAD_FAILURE_WORDS, type EpisodeApproveInput, type EpisodeFinalPublicationView, type EpisodeFinalView, type EpisodeOutView, type EpisodePrivacy, type EpisodeRejectInput, type EpisodeSendBackPlace, type EpisodeSummaryView } from '@docengine/core';
 import { plainRefusal } from './episode-plan.ts';
 
 /**
@@ -29,6 +29,8 @@ export const WATCH_WORDS = {
   confirmPrivacy: 'Privacy',
   confirmTime: 'Time',
   upload: 'Upload to YouTube',
+  /** The tick a second upload needs (asksForNoCopy): the owner's word, given after they have looked. */
+  noCopy: 'I looked in YouTube Studio: the channel holds no copy of this video.',
   uploading: 'Sending…',
   back: 'Back',
   accountUnknown: 'Connected (name not known)',
@@ -130,8 +132,9 @@ export function timeProblem(c: FinalChoice, now: number): string | null {
  * The approval the card sends. From episode 2 the privacy and the time are sent explicitly (SW-028: an omitted privacy
  * would go out as the channel's default); a public one with its date, a private or unlisted one with none (a date
  * would make it public then). The pilot sends what the card shows (private, no date); decideFinal enforces it anyway.
+ * `noCopy`: the owner's own tick that the channel holds no copy (asksForNoCopy), never sent without it.
  */
-export function approveRequest(v: EpisodeFinalView, c: FinalChoice): EpisodeApproveInput {
+export function approveRequest(v: EpisodeFinalView, c: FinalChoice, noCopy = false): EpisodeApproveInput {
   const privacy: EpisodePrivacy = v.privacy.fixed ? v.privacy.privacy : c.privacy;
   const publishAt = privacy === 'public' && !v.privacy.fixed ? c.publishAt : null;
   return {
@@ -141,6 +144,7 @@ export function approveRequest(v: EpisodeFinalView, c: FinalChoice): EpisodeAppr
     ...(c.thumbnail ? { thumbnail: c.thumbnail } : {}),
     privacy,
     ...(publishAt ? { publishAt } : {}),
+    ...(noCopy ? { checkedNoCopy: true } : {}),
   };
 }
 
@@ -212,6 +216,13 @@ export function finalMode(v: Pick<EpisodeFinalView, 'status' | 'publication'>): 
   if (v.status === 'PUBLISHED') return 'OUT';
   return null;
 }
+
+/**
+ * The server asks whether the channel already holds a copy (an earlier upload ended without saying): the sheet then
+ * offers that confirmation. Before this the sentence asked for it and the page had nowhere to give it, so a cut whose
+ * upload had been interrupted could not go out from the studio at all.
+ */
+export const asksForNoCopy = (message: string): boolean => message.includes(CONFIRM_NO_COPY);
 
 /** A refusal of the decision, as it comes (its words), with a cut named as "this cut" rather than by its version. */
 export const finalRefusal = (message: string) =>

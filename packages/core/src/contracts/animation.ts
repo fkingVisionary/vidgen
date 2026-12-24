@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { StoryLookChoice } from './channel.ts';
 import { ChannelGuideRef } from './channel-profile.ts';
 import { NARRATOR_AWAY_REASONS } from './narrator.ts';
 import { RENDER_TEMPLATES, RenderAsset } from './render-spec.ts';
@@ -54,6 +55,8 @@ export const AnimationRenderJobInput = z.object({
    * does). Set by nothing in the product yet.
    */
   freshStaging: z.boolean().optional(),
+  /** NS-2: the look the owner chose for the story when the render was asked for (absent: its time and place say it). */
+  look: StoryLookChoice.optional(),
 });
 export type AnimationRenderJobInput = z.infer<typeof AnimationRenderJobInput>;
 
@@ -494,9 +497,11 @@ export interface AnimationEstimateView {
    * The look the render will pick for this story (NS-2), said before it is paid for: `period` is the story's time and
    * place as the render reads it from its people and places (else its topic); `modern` whether it is drawn with the
    * channel's modern figure and place or with its usual ones; `unsure` why that reading may be wrong, in plain words
-   * (null: the time is plainly said). A wrong pick costs the whole render. Absent from an older server's estimate.
+   * (null: the time is plainly said, or the owner chose). A wrong pick costs the whole render. `chosen` is the owner's
+   * own choice (null: none, the story decides); `choosable` whether they can still make one: the channel has both looks
+   * and nothing of the story is drawn yet. Absent from an older server's estimate.
    */
-  look?: { period: string; modern: boolean; unsure: string | null };
+  look?: { period: string; modern: boolean; unsure: string | null; chosen?: StoryLookChoice | null; choosable?: boolean };
 }
 
 export interface AnimationRenderView {

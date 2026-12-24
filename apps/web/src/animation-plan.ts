@@ -129,8 +129,29 @@ export function renderRequest(e: Pick<AnimationEstimateView, 'storyboardId' | 'v
 }
 
 /** The confirmation belongs to exactly this request and this estimate: another version, a new estimate or ceiling asks again. */
-export function confirmKey(e: Pick<AnimationEstimateView, 'storyboardId' | 'version' | 'totalUsd' | 'newImages' | 'aiCalls' | 'ceilingUsd'>): string {
-  return JSON.stringify({ ...renderRequest(e), totalUsd: e.totalUsd, newImages: e.newImages, aiCalls: e.aiCalls });
+export function confirmKey(e: Pick<AnimationEstimateView, 'storyboardId' | 'version' | 'totalUsd' | 'newImages' | 'aiCalls' | 'ceilingUsd' | 'look'>): string {
+  return JSON.stringify({ ...renderRequest(e), totalUsd: e.totalUsd, newImages: e.newImages, aiCalls: e.aiCalls, ...(e.look ? { modern: e.look.modern } : {}) });
+}
+
+/** NS-2: the look the render will draw the story in, and what the owner can do about it, in words (null: an older server). */
+export function lookWords(e: Pick<AnimationEstimateView, 'look'>): { line: string; unsure: string | null; other: { look: 'MODERN' | 'PERIOD'; label: string } | null; undo: string | null } | null {
+  const l = e.look;
+  if (!l) return null;
+  const when = l.modern ? 'a story of today' : 'a story of the past';
+  const line = `Drawn as ${when} (${l.period})${l.chosen ? ', as you chose' : ''}.`;
+  const other = !l.choosable ? null : l.modern ? { look: 'PERIOD' as const, label: 'Draw it as a story of the past' } : { look: 'MODERN' as const, label: 'Draw it as a story of today' };
+  return { line, unsure: l.unsure, other, undo: l.choosable && l.chosen ? 'Let the story decide' : null };
+}
+
+/**
+ * NS-4: what the channel's last render like this one really cost, beside the estimate (null: none yet). The estimate
+ * counts each new picture once, and a first render draws many of them again.
+ */
+export function lastLikeText(e: Pick<AnimationEstimateView, 'lastLike' | 'ceilingUsd'>): string | null {
+  const l = e.lastLike;
+  if (!l) return null;
+  const more = l.spentUsd > l.estimateUsd * 1.1;
+  return `The last render like this one was estimated at ${usd(l.estimateUsd)} and cost ${usd(l.spentUsd)}${more ? `, as many pictures are drawn again until they pass their check${l.spentUsd <= e.ceilingUsd ? '. Plan for about that much' : ''}` : ''}. This one stops at ${usd(e.ceilingUsd)}.`;
 }
 
 /** The confirmation's words. */

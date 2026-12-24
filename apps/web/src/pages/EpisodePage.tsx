@@ -561,6 +561,8 @@ const DOT: Record<JourneyTone, string> = {
  */
 function Following({ e, notice }: { e: EpisodePageView; notice: string | null }) {
   const p = e.progress;
+  // PH-5: a note that only says why the stories wait (Manual, the Autopilot off) goes under what there is to do.
+  const waits = p.channelNote?.kind === 'L0' || p.channelNote?.kind === 'AUTOPILOT_OFF';
   return (
     <>
       {notice && (
@@ -569,11 +571,12 @@ function Following({ e, notice }: { e: EpisodePageView; notice: string | null })
         </p>
       )}
       <ProgressNow now={p.now} />
-      {/* The paused channel's sentence is the now sentence itself; the note under it is its way back (and L0's words). */}
-      <ChannelNote note={p.channelNote} />
+      {/* The paused channel's sentence is the now sentence itself; the note under it is its way back. */}
+      {!waits && <ChannelNote note={p.channelNote} />}
       {p.shows.needsYou && <NeedsYouStack e={e} />}
       {/* "Make one story first" (PILOT-SAFE-1): where story 1 stands, and its two stops answered here. */}
       <FirstStoryPanel e={e} stop={answeredHere(e) && !EPISODE_NOT_STOPPABLE.includes(e.status) ? <StopEpisode e={e} /> : null} />
+      {waits && <ChannelNote note={p.channelNote} />}
       {p.shows.rail && (
         <section className="rounded-lg border border-stone-200 bg-white px-3 py-4" aria-label="Where it is" data-journey>
           <JourneyRail j={e.journey} />

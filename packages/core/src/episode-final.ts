@@ -12,6 +12,13 @@ import type { EpisodeCost } from './journey.ts';
 export type EpisodePrivacy = 'public' | 'unlisted' | 'private';
 
 /**
+ * How the refusal of a second upload ends when an earlier one may have left a video on the platform: what the owner is
+ * asked to confirm (EpisodeApproveInput.checkedNoCopy). One text for the server that asks it and the page that offers
+ * the confirmation, so the two cannot drift apart.
+ */
+export const CONFIRM_NO_COPY = 'approve the episode again and confirm that the channel holds no copy of it';
+
+/**
  * The Director's newest wait sentence for an episode (its newest EPISODE_DIRECTOR_WAITING event), in the owner's words.
  * Present only while the episode is not held and its status is still the one the sentence was written for.
  */
@@ -75,6 +82,8 @@ export interface EpisodeFinalPackageView {
   /** The proposed thumbnail's layout (null: none was drawn, it goes out without a custom one). */
   proposedThumbnail: string | null;
   description: string;
+  /** The package's note that its description had no room for every music credit: the owner's to check before it goes out. */
+  creditsNote: string | null;
 }
 
 /** What the approval will really send to YouTube. */

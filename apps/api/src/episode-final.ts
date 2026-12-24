@@ -18,7 +18,7 @@ import {
   type EpisodesOutView,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
-import { isPilot, type ConnectionView, type EpisodePackageView } from '@docengine/judge';
+import { creditsNoteOf, isPilot, type ConnectionView, type EpisodePackageView } from '@docengine/judge';
 import { NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
 import { judgeLine, qaLine } from './episode-words.ts';
@@ -118,7 +118,7 @@ export function packageView(pkg: EpisodePackageView): EpisodeFinalPackageView {
   const passed = pkg.thumbnails.filter((t) => t.paysOff === true);
   const proposed = passed.find((t) => t.layout === pkg.chosenThumbnail) ?? passed.find((t) => t.url === pkg.thumbnailUrl) ?? passed[0] ?? null;
   const thumbnails = [...(proposed ? [proposed] : []), ...passed.filter((t) => t !== proposed)].slice(0, 3).map((t) => ({ layout: t.layout, url: t.url, text: t.text }));
-  return { id: pkg.id, titles, proposedTitle, thumbnails, proposedThumbnail: proposed?.layout ?? null, description: pkg.description };
+  return { id: pkg.id, titles, proposedTitle, thumbnails, proposedThumbnail: proposed?.layout ?? null, description: pkg.description, creditsNote: creditsNoteOf(pkg.notes) };
 }
 
 /** What the approval will really send (SW-028): the pilot private at once with no date; from episode 2 public on the proposed date. */

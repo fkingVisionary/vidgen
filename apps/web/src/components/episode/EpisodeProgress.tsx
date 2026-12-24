@@ -77,7 +77,7 @@ export function ChannelNote({ note, compact = false }: { note: EpisodeChannelNot
     return (
       <p className="text-xs leading-snug break-words text-amber-900" data-channel-note={note.kind}>
         {note.kind === 'L0' || note.kind === 'AUTOPILOT_OFF' ? `${note.sentence} ` : ''}
-        <Link to={note.href} className="relative z-10 font-semibold underline">
+        <Link to={note.href} className="relative z-10 inline-flex min-h-11 items-center text-sm font-semibold underline">
           {note.link}
         </Link>
       </p>
@@ -477,10 +477,10 @@ export function CostAgainstCap({ budget, stories, children }: { budget: EpisodeP
         <i className="absolute inset-y-0 left-0 bg-stone-400" style={{ width: `${committed}%` }} />
         <i className={`absolute inset-y-0 left-0 ${budget.over ? 'bg-red-600' : 'bg-stone-800'}`} style={{ width: `${spent}%` }} />
       </div>
-      <p className="mt-1.5 text-xs break-words text-stone-600 tabular-nums">
+      <p className="mt-1.5 text-sm break-words text-stone-600 tabular-nums">
         <AboutLocal usd={budget.spentUsd} ofUsd={budget.capUsd} className="inline-block first-letter:uppercase" />
       </p>
-      <p className="text-xs break-words text-stone-600 tabular-nums">
+      <p className="text-sm break-words text-stone-600 tabular-nums">
         {[
           `${usd(budget.spentUsd)} ${P.spent}`,
           budget.committedUsd !== null ? `${usd(budget.committedUsd)} ${P.committed}` : null,

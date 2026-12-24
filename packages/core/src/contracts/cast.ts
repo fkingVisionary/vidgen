@@ -151,6 +151,11 @@ export const CastQaRecord = z.object({
    * was kept, and it is not drawn again for that model (MODEL-2, SW-050). Absent: never tried.
    */
   modelRedraw: z.object({ model: z.string().max(100), at: z.iso.datetime(), passed: z.boolean() }).optional(),
+  /**
+   * NS-3: this is the one round more a rejected item gets in a render asked for after its rejection. Rejected again, it
+   * is not tried again in the same words. Absent: it was not given one.
+   */
+  freshRound: z.boolean().optional(),
   checkedAt: z.iso.datetime(),
 });
 export type CastQaRecord = z.infer<typeof CastQaRecord>;

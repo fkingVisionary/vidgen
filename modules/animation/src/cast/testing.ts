@@ -119,7 +119,7 @@ export interface Ledger {
 }
 
 /** One channel's library over the memory db: the channel's guide with its two anchors, the mock pictures, the scripted QA. */
-export async function library(o: { channel?: 'say-what' | 'history'; verdicts: Record<string, unknown>[]; rechecks?: RecheckScript[]; budget?: (slot: 'image' | 'ai', n: number) => boolean; memory?: Awaited<ReturnType<typeof world>> }) {
+export async function library(o: { channel?: 'say-what' | 'history'; verdicts: Record<string, unknown>[]; rechecks?: RecheckScript[]; budget?: (slot: 'image' | 'ai', n: number) => boolean; memory?: Awaited<ReturnType<typeof world>>; rejectedBefore?: Date }) {
   const w = o.memory ?? (await world(o.channel ?? 'say-what'));
   const ai = new ScriptedVision(o.verdicts, o.rechecks ?? []);
   const base = createProviders(ALL_MOCK);
@@ -137,7 +137,7 @@ export async function library(o: { channel?: 'say-what' | 'history'; verdicts: R
   }) as CallProvider;
   const asked = { image: 0, ai: 0 };
   const budget = async (slot: 'image' | 'ai') => (o.budget ? o.budget(slot, ++asked[slot]) : true);
-  const lib = await CastLibrary.forChannel({ db: w.memory.db, providers, callProvider: call, budget, guide: w.guide, period: 'Stockholm, 2009' }, CHANNEL_ID);
+  const lib = await CastLibrary.forChannel({ db: w.memory.db, providers, callProvider: call, budget, guide: w.guide, period: 'Stockholm, 2009', ...(o.rejectedBefore ? { rejectedBefore: o.rejectedBefore } : {}) }, CHANNEL_ID);
   return { lib, ai, requests, ledger, asked, memory: w.memory, storage: w.storage, guide: w.guide };
 }
 

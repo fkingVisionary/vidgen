@@ -12,6 +12,7 @@ import {
   type CastQaAttempt,
   type CastQaKeyout,
   type SpriteBox,
+  type StoryLookChoice,
 } from '@docengine/core';
 import type { CastCharacter, CastPose, CastProp, CastSet, Database, MediaAsset, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
@@ -131,7 +132,14 @@ export interface CastLibraryDeps {
   qaModel?: string;
   /** The period the QA judges costumes and objects against (the video's setting). */
   period?: string | null;
+  /** The look the owner chose for the story (NS-2), over the one its period says. */
+  look?: StoryLookChoice | null;
   signal?: AbortSignal;
+  /**
+   * NS-3: a person, a pose or a thing rejected before this moment (when the render was asked for) is drawn again once
+   * more in it, though nothing about it changed. Unset: a rejected one is never tried again in the same words.
+   */
+  rejectedBefore?: Date;
   /** The guide version to draw with: a render's, the version its project is pinned to (unset: the channel's newest). */
   guide?: EffectiveGuide;
 }
@@ -385,6 +393,13 @@ export function qaCallTokens(images: number, promptChars: number): { input: numb
   return { input: images * 1600 + Math.ceil(promptChars / 4), output: 1500 };
 }
 
+/** NS-3: whether a rejected item already had its one round more (shouldPaint). */
+const hadFreshRound = (qa: unknown): boolean => !!qa && typeof qa === 'object' && (qa as { freshRound?: unknown }).freshRound === true;
+
+/** How shouldPaint's answer is painted: on from the stored round, a round of its own again, or as any other. */
+const roundOf = (paint: boolean | { earlier: CastQaAttempt[] } | { again: string[] }): { earlier?: CastQaAttempt[]; furtherOnly?: boolean; again?: string[] } =>
+  typeof paint !== 'object' ? {} : 'again' in paint ? { again: paint.again } : { earlier: paint.earlier, furtherOnly: true };
+
 /** A set's spec as it is painted and checked (CUTAWAY-1): never asked for as a cutaway, the painter and the QA told the same words. */
 const withinSpec = (spec: CastSetSpec): CastSetSpec => ({ ...spec, description: seenFromWithin(spec.description) });
 
@@ -418,7 +433,7 @@ export class CastLibrary {
   /** The guide's anchors for the library's period (storyAnchors: a modern story's modern ones) with their bytes (read once per guide version). */
   async anchors(guide?: EffectiveGuide): Promise<LoadedAnchors> {
     const g = guide ?? (await this.guide());
-    if (this.anchorsCache?.guideId !== g.guideId) this.anchorsCache = { guideId: g.guideId, anchors: await loadAnchors(this.deps.db, this.deps.providers.storage, storyAnchors(g.content, this.deps.period).anchors) };
+    if (this.anchorsCache?.guideId !== g.guideId) this.anchorsCache = { guideId: g.guideId, anchors: await loadAnchors(this.deps.db, this.deps.providers.storage, storyAnchors(g.content, this.deps.period, this.deps.look).anchors) };
     return this.anchorsCache.anchors;
   }
 
@@ -530,7 +545,7 @@ export class CastLibrary {
         notes,
         model: imageModelOf(guide),
         ...(withoutReference ? { further: { withoutReference, shots: opts.shots } } : {}),
-        ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
+        ...roundOf(paint),
       }),
     );
     if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
@@ -630,7 +645,7 @@ export class CastLibrary {
         notes,
         model: imageModelOf(guide),
         ...(withoutReference ? { further: { withoutReference } } : {}),
-        ...(typeof paint === 'object' ? { earlier: paint.earlier, furtherOnly: true } : {}),
+        ...roundOf(paint),
       }),
     );
     if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
@@ -677,7 +692,8 @@ export class CastLibrary {
     // An approved prop drawn from a description that put it somewhere (story 1's GPS on a park bench) is drawn again
     // once as the object alone; one that fails its QA keeps the approved drawing, marked so (placeRedrawn).
     const placed = !!existing && !opts.force && this.owesAlone(existing);
-    if (existing && !placed && !(await this.shouldPaint(existing, guide, opts, `prop ${spec.key}`, undefined, propAsked))) return { item: existing, created: false };
+    const paint = existing && !placed ? await this.shouldPaint(existing, guide, opts, `prop ${spec.key}`, undefined, propAsked) : true;
+    if (existing && !paint) return { item: existing, created: false };
     const anchors = await this.anchors(guide);
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
@@ -688,7 +704,7 @@ export class CastLibrary {
     const painted = await this.forModel(
       forModelOnly ? existing : null,
       (id, qa) => db.castProp.update({ where: { id }, data: { qa } }),
-      () => this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: described, notes, model: imageModelOf(guide) }),
+      () => this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: described, notes, model: imageModelOf(guide), ...roundOf(paint) }),
       placed ? 'placeRedraw' : 'modelRedraw',
     );
     if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
@@ -1160,8 +1176,13 @@ export class CastLibrary {
    * furtherAttempt allows them (PILOT-FIX-5b: a person rejected before the
    * attempt without the style reference existed gets it once): `earlier` holds
    * the stored attempts, and only the further ones are painted.
+   *
+   * NS-3: one rejected by the same version in the same words, with no attempt left, gets one round more in a render
+   * asked for after it (`rejectedBefore`; never in a Retry of the render that rejected it): `again` holds what its last
+   * pictures failed for, told to the first new one. Once: the record says so (freshRound), and it stays out from then
+   * on, until a newer guide version or other words ask for it.
    */
-  private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string; prompt?: string }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string, askedNow?: () => Promise<string>, further?: (attempts: readonly CastQaAttempt[]) => Promise<boolean>): Promise<boolean | { earlier: CastQaAttempt[] }> {
+  private async shouldPaint(row: { status: string; qa?: unknown; styleGuideId?: string; prompt?: string; updatedAt?: Date }, guide: EffectiveGuide, opts: EnsureOptions, what: string, guideOf?: string, askedNow?: () => Promise<string>, further?: (attempts: readonly CastQaAttempt[]) => Promise<boolean>): Promise<boolean | { earlier: CastQaAttempt[] } | { again: string[] }> {
     if (opts.force) return true;
     // A marked defect, or a picture drawn with another image model than the channel's now (MODEL-2, SW-050).
     if (row.status === 'APPROVED') return markedDefects(row.qa).length > 0 || (await this.owesModel(row));
@@ -1180,6 +1201,8 @@ export class CastLibrary {
           const stored = CastQaRecord.safeParse(row.qa);
           if (stored.success && (await further(stored.data.attempts))) return { earlier: [...(row.qa as CastQaRecord).attempts] };
         }
+        // NS-3: a render asked for after the rejection gives it one round more, in new pictures, once.
+        if (this.deps.rejectedBefore && row.updatedAt && row.updatedAt < this.deps.rejectedBefore && !hadFreshRound(row.qa)) return { again: rejectionReasons(row.qa).slice(0, 4) };
         throw new CastRejectedError(what, rejectionReasons(row.qa));
       }
     }
@@ -1219,6 +1242,8 @@ export class CastLibrary {
     further?: { withoutReference: { prompt: CastPrompt; references: ImageReference[] }; shots?: number | undefined };
     /** With `earlier` (a person's stored round, shouldPaint): only the attempts furtherAttempt allows, never the round again. */
     furtherOnly?: boolean;
+    /** NS-3: a round given again to a rejected item: its pictures get seeds of their own, and the first is told this. */
+    again?: readonly string[];
     /** One attempt and no retry (the drawing model comparison: how a model draws it the first time). */
     once?: boolean;
     /** A set painted from its place's picture before a change (KI-836): that picture, which it must stay the place of. */
@@ -1235,7 +1260,9 @@ export class CastLibrary {
     // One attempt (`path`: an attempt beyond the round): painted, keyed and judged. False: the budget refused its picture.
     const attempt = async (n: number, path: FurtherAttempt | null): Promise<boolean> => {
       const without = path === WITHOUT_STYLE_REFERENCE;
-      const seed = path ? castSeed(this.channelId, ...a.seedParts, notesPart, `retry-${n}`, path) : castSeed(this.channelId, ...a.seedParts, notesPart, n === 0 ? '' : `retry-${n}`);
+      // A round given again never paints the pictures of the round before it: the same words and seeds make the same ones.
+      const parts = a.again ? [...a.seedParts, 'again'] : a.seedParts;
+      const seed = path ? castSeed(this.channelId, ...parts, notesPart, `retry-${n}`, path) : castSeed(this.channelId, ...parts, notesPart, n === 0 ? '' : `retry-${n}`);
       const { image } = this.deps.providers;
       const refs = (without ? a.further!.withoutReference.references : a.references).slice(0, MAX_PAINT_REFERENCES).length;
       const price = image.estimateCostUsd({ ...a.size, ...(a.model ? { model: a.model } : {}), ...(refs ? { references: refs } : {}) });
@@ -1251,7 +1278,7 @@ export class CastLibrary {
       // picture without the anchor is not: what the anchor's pictures were rejected for names the anchor's clothes.
       const before = attempts.at(-1);
       const asked = without ? a.further!.withoutReference.prompt : a.prompt;
-      const told = before && before.reasons.length && (!without || before.withoutStyleReference) ? before.reasons : [];
+      const told = before && before.reasons.length && (!without || before.withoutStyleReference) ? before.reasons : !before && a.again ? a.again : [];
       const prompt = told.length ? retryPrompt(asked, told, a.kind) : asked;
       // Where a person can be painted without the anchor, the ledger says how each of its pictures and checks was made.
       const ledger = a.further ? { path: path ?? WITH_STYLE_REFERENCE, ...(path ? { beyondRound: whyFurther(attempts, path, a.further.shots) } : {}) } : {};
@@ -1324,6 +1351,7 @@ export class CastLibrary {
       ...(checked ? { recheck: { version: RECHECK_VERSION, at, passed: true, reasons: [] } } : {}),
       // The model it was drawn with: a later change of the channel's model draws it again (MODEL-2, SW-050).
       model: a.model ?? this.deps.providers.image.defaults.model,
+      ...(a.again ? { freshRound: true } : {}),
       checkedAt: at,
     };
     return { painted: last!.painted, key: last!.key, qa, status, seed: last!.seed };

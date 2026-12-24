@@ -3,7 +3,8 @@ import { subject } from '@docengine/storyboard/testing';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { mockPainting } from '@docengine/providers';
-import { storyLook } from './direction.ts';
+import { storyAnchors } from '../cast/anchors.ts';
+import { periodAs, storyLook } from './direction.ts';
 import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, periodOf } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
 import type { CastIndex, ShotInput } from './types.ts';
@@ -110,6 +111,26 @@ describe('the art director', () => {
     expect(look(of(['2009, Stockholm', 5]), 'the topic', guide)).toEqual({
       period: '2009, Stockholm', modern: false, unsure: "This is a story of today, and the channel has no modern figure and place yet: it is drawn with the channel's usual ones.",
     });
+  });
+
+  it("NS-2: the owner's own choice of look stands over what the story says, and a place alone is told it is of today", () => {
+    const of = (era: string, n = 4) => Array.from({ length: n }, () => ({ ...THIJS, spec: { ...THIJS.spec, era } }));
+    const anchor = '00000000-0000-7000-8000-000000000001';
+    const twoLooks: typeof guide = { ...guide, visualStyle: { ...guide.visualStyle, modernAnchors: { character: anchor, set: anchor } } };
+    expect(storyLook(of('Tokyo'), 't', twoLooks, 2026, 'MODERN')).toEqual({ period: 'Tokyo, present day', modern: true, unsure: null });
+    expect(storyLook(of('Tokyo'), 't', twoLooks, 2026, 'PERIOD')).toEqual({ period: 'Tokyo', modern: false, unsure: null });
+    expect(storyLook(of('2009, Stockholm'), 't', twoLooks, 2026, 'PERIOD')).toEqual({ period: '2009, Stockholm', modern: false, unsure: null });
+    // The render picks the same: the anchors of the choice.
+    expect(storyAnchors(twoLooks, 'Haarlem, 1637', 'MODERN')).toEqual({ anchors: { character: anchor, set: anchor }, modern: true });
+    expect(storyAnchors(twoLooks, '2009, Stockholm', 'PERIOD')).toEqual({ anchors: guide.visualStyle.anchors, modern: false });
+    // On a channel with one look a choice changes nothing, and it still says so.
+    expect(storyLook(of('2009, Stockholm'), 't', guide, 2026, 'MODERN')).toMatchObject({ modern: false, unsure: expect.stringContaining('no modern figure and place yet') });
+    expect(storyAnchors(guide, '2009, Stockholm', 'MODERN').modern).toBe(false);
+    // Only a label that says no time at all is given one.
+    expect(periodAs('Tokyo', 'MODERN')).toBe('Tokyo, present day');
+    for (const said of ['1970s Japan', 'Dutch Golden Age', 'modern-day Tokyo', 'present day']) expect(periodAs(said, 'MODERN')).toBe(said);
+    for (const c of ['PERIOD', null, undefined] as const) expect(periodAs('Tokyo', c)).toBe('Tokyo');
+    expect(periodAs('x'.repeat(200), 'MODERN').length).toBeLessThanOrEqual(200);
   });
 
   it('KI-929: an era that says when is never outranked, whether or not its year can be read', () => {

@@ -99,6 +99,47 @@ describe('a person the QA finds in the style anchor’s clothes gets one attempt
     expect(t.ai.seen).toHaveLength(ROUND + 1);
   });
 
+  it('NS-3: a render asked for after the rejection gives the person one round more, in new pictures, once', async () => {
+    const t = await library({ verdicts: [OFF] });
+    const first = await t.lib.ensureCharacter(JUDGE);
+    expect(first.item.status).toBe('REJECTED');
+    const later = new Date(first.item.updatedAt.getTime() + 1);
+
+    // The Retry of the render that rejected them (it was asked for before): nothing is painted.
+    const retry = await library({ verdicts: [{}], memory: t, rejectedBefore: new Date(first.item.createdAt.getTime() - 60_000) });
+    await expect(retry.lib.ensureCharacter(JUDGE)).rejects.toBeInstanceOf(CastRejectedError);
+    expect(retry.requests).toHaveLength(0);
+
+    // A later render whose budget refuses the picture: nothing is painted, and the round is still theirs.
+    const broke = await library({ verdicts: [{}], budget: (slot) => slot === 'ai', memory: t, rejectedBefore: later });
+    await expect(broke.lib.ensureCharacter(JUDGE)).rejects.toThrow("over the render's ceiling");
+
+    // A later render: a whole round, no picture of the round before it, and the first is told what failed.
+    const next = await library({ verdicts: [OFF], memory: t, rejectedBefore: later });
+    const again = await next.lib.ensureCharacter(JUDGE);
+    expect(again).toMatchObject({ created: true, item: { status: 'REJECTED' }, qa: { status: 'REJECTED', freshRound: true } });
+    expect(next.requests).toHaveLength(ROUND + 1);
+    const seeds = new Set(t.requests.map((r) => r.seed));
+    expect(next.requests.filter((r) => seeds.has(r.seed))).toEqual([]);
+    expect(next.requests[0]!.prompt).toContain('rejected because');
+
+    // Failed again: they stay out, however often the story is rendered.
+    const last = await library({ verdicts: [{}], memory: t, rejectedBefore: new Date(again.item.updatedAt.getTime() + 1) });
+    await expect(last.lib.ensureCharacter(JUDGE)).rejects.toBeInstanceOf(CastRejectedError);
+    expect(last.requests).toHaveLength(0);
+  });
+
+  it('NS-3: the round given again that passes puts the person in the render, and keeps them as any other', async () => {
+    const t = await library({ verdicts: [OFF] });
+    const first = await t.lib.ensureCharacter(JUDGE);
+    const next = await library({ verdicts: [{}], memory: t, rejectedBefore: new Date(first.item.updatedAt.getTime() + 1) });
+    const made = await next.lib.ensureCharacter(JUDGE);
+    expect(made).toMatchObject({ created: true, item: { status: 'APPROVED' } });
+    expect(next.requests).toHaveLength(1);
+    expect((await next.lib.ensureCharacter(JUDGE)).created).toBe(false);
+    expect(next.requests).toHaveLength(1);
+  });
+
   it('a round rejected for anything but the brief (text, a second figure, a drawing defect) gets no attempt without the anchor', async () => {
     const t = await library({ verdicts: [{ noText: false }, { singleFigure: false }, { drawingDefects: ['a third arm'] }] });
     const made = await t.lib.ensureCharacter(JUDGE);

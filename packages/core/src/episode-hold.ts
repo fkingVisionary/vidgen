@@ -455,8 +455,13 @@ function plainDetails(raw: string, titles: OwnerHoldInput['titles']): string | n
   return s && !DETAIL_CODES.test(s) ? s : null;
 }
 
-/** The longest list of faults a render hold's sentence says (a phone's screen); the rest is in the hold's details. */
-const RENDER_LEFT_SAID_MAX = 420;
+/**
+ * The longest list of faults a render hold's sentence says; the rest is in the hold's details. PH-6: at 420 the sentence
+ * ran to 629 characters and the choices under it began a screen further down; the first fault or two is what is read.
+ */
+const RENDER_LEFT_SAID_MAX = 220;
+/** PH-6: a scene in a sentence by its number, never its key ("in shot SH002" → "in scene 2"). */
+const scenesSaid = (text: string): string => text.replace(/\b(?:(?:shot|scene)s? )?SH0*(\d+)([a-z]?)\b/gi, (_, n: string, part: string) => `scene ${n}${part.toLowerCase()}`);
 const RENDER_LEFT_LEAD = 'The render fixed what it could while it was made; these are left: ';
 
 /**
@@ -485,10 +490,11 @@ function renderLeft(raw: string): { said: string; whole: string } | undefined {
   else if (at > 0) body = `${body.slice(0, at).replace(/[\s.]+$/, '')}; ${body.slice(at + RENDER_LEFT_LEAD.length)}`;
   body = body.trim();
   if (!body) return undefined;
-  if (body.length <= RENDER_LEFT_SAID_MAX) return { said: body, whole: body };
-  const cut = Math.max(body.lastIndexOf('; ', RENDER_LEFT_SAID_MAX), body.lastIndexOf(' · ', RENDER_LEFT_SAID_MAX));
-  const head = cut > 80 ? body.slice(0, cut) : `${body.slice(0, RENDER_LEFT_SAID_MAX - 1).trimEnd()}…`;
-  return { said: `${head}; ${OWNER_HOLD_WORDS.renderMore}`, whole: body };
+  const plain = scenesSaid(body);
+  if (plain.length <= RENDER_LEFT_SAID_MAX) return { said: plain, whole: plain };
+  const cut = Math.max(plain.lastIndexOf('; ', RENDER_LEFT_SAID_MAX), plain.lastIndexOf(' · ', RENDER_LEFT_SAID_MAX));
+  const head = cut > 80 ? plain.slice(0, cut) : `${plain.slice(0, RENDER_LEFT_SAID_MAX - 1).trimEnd()}…`;
+  return { said: `${head}; ${OWNER_HOLD_WORDS.renderMore}`, whole: plain };
 }
 /** A title or a line in quotes, shortened like the Director's own labels (60 characters). */
 export const quoted = (s: string) => `“${s.length > 60 ? `${s.slice(0, 59)}…` : s}”`;

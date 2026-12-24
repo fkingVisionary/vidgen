@@ -179,10 +179,10 @@ export const AUTONOMY_WORDS = {
     running: "The studio's autopilot is switched off, so the stories of this episode wait for you at every step.",
   },
   l0: {
-    before: '{name} is set to L0 (you approve every step), so once you tap Start its stories wait for you at every step.',
-    running: '{name} is set to L0 (you approve every step), so the stories of this episode wait for you at every step.',
+    before: '{name} is set to Manual, so once you tap Start its stories wait for you at every step.',
+    running: '{name} is set to Manual, so the stories of this episode wait for you at every step.',
   },
-  raise: 'Set it to L1 on the channel page to have the episode made on its own up to the finished video, which still waits for your approval.',
+  raise: 'Set it to Two gates on the channel page to have the episode made on its own up to the finished video, which still waits for your approval.',
 } as const;
 
 /** The statuses in which an episode's stories are being made: the channel's level decides whether they wait for the owner. */

@@ -311,3 +311,27 @@ describe('held per section (MUSIC-2: Say What?\'s story beds)', () => {
     expect(planMusicCues({ scenes: STORY, words, profile: beds, tracks: LIBRARY })).toEqual(planMusicCues({ scenes: [...STORY].reverse(), words, profile: beds, tracks: [...LIBRARY].reverse() }));
   });
 });
+
+describe('NS-10: the stories of one episode do not share one tune', () => {
+  const plan = (heard?: ReadonlySet<string>, tracks: CueTrack[] = LIBRARY) => planMusicCues({ scenes: EXPLAINER, words: EXPLAINER_WORDS, profile: history, tracks, ...(heard ? { heard } : {}) });
+  const picks = (p: ReturnType<typeof plan>) => p.cues.map((c) => c.trackId);
+
+  it('a track an earlier story played gives way to one as fit, or a step of energy off, that nobody has heard', () => {
+    const TWINS = [track('a-drama', ['dramatic'], 4), track('b-drama', ['dramatic'], 4), track('c-drama', ['dramatic'], 3), track('far-drama', ['dramatic'], 1), track('a-serious', ['serious', 'curious', 'melancholy', 'wonder', 'tense'], 2)];
+    const first = picks(plan(undefined, TWINS));
+    expect(first).toContain('a-drama');
+    const second = picks(plan(new Set(first), TWINS));
+    expect(second).not.toEqual(first);
+    expect(second.some((id) => id === 'b-drama' || id === 'c-drama')).toBe(true);
+    // The same spans carry music: only which tune plays has changed.
+    expect(plan(new Set(first), TWINS).cues.map((c) => c.startMs)).toEqual(plan(undefined, TWINS).cues.map((c) => c.startMs));
+  });
+
+  it('where nothing else suits it is played again, never left dry; none heard changes nothing', () => {
+    const before = plan();
+    expect(plan(new Set())).toEqual(before);
+    expect(plan(new Set(['a-track-of-another-channel']))).toEqual(before);
+    const all = plan(new Set(LIBRARY.map((t) => t.id)));
+    expect(all.cues.map((c) => [c.trackId, c.startMs, c.endMs])).toEqual(before.cues.map((c) => [c.trackId, c.startMs, c.endMs]));
+  });
+});

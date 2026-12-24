@@ -10,6 +10,7 @@ import {
   HIDDEN_INTERNAL_HEADER,
   ImportTrackInput,
   SetChannelProfileInput,
+  StoryLookChoice,
   type AnimationEstimateView,
   type AnimationRenderSummaryView,
 } from '@docengine/core';
@@ -54,6 +55,7 @@ const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
 const IdParams = z.object({ id: z.uuid() });
 const ChannelParams = z.object({ ref: z.string().trim().min(1).max(100) });
 const EstimateQuery = z.object({ storyboardId: z.uuid().optional(), v: z.coerce.number().int().min(1).optional() });
+const LookBody = z.object({ look: StoryLookChoice.nullable() }).strict();
 const NoteBody = z.object({ text: z.string().trim().min(1).max(4000) }).strict();
 const RuleBody = z.object({ area: z.enum(GUIDE_RULE_AREAS), text: z.string().trim().min(1).max(1000).optional(), id: GuideRuleId.optional() }).strict();
 const ChannelBody = z.object({ channel: z.string().trim().min(1).max(100).nullable() }).strict();
@@ -182,6 +184,16 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     if (!storyboardId) throw new ConflictError('The project has no approved storyboard version to render');
     // The channel's cap per render, when lower than the platform's, is the ceiling the form offers and the one a render is held to.
     return withRenderCap(await c.animation.estimate(project.id, storyboardId, q.v), await capsOf(project.id));
+  });
+
+  /** NS-2: the look the owner chooses for the story before its first render (null: its time and place decide). */
+  app.put('/api/projects/:id/animation/look', async (req) => {
+    const project = await requireProject(req.params);
+    const { look } = LookBody.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const chosen = await c.animation.chooseLook(project.id, look, actor);
+    req.log.info({ actor, projectId: project.id, look: chosen }, 'story look chosen');
+    return { projectId: project.id, look: chosen };
   });
 
   /** Render an approved version (confirmed, with the most it may spend): 202 with the render and its job. */

@@ -21,7 +21,9 @@ import {
   guessArea,
   hasAnimationPage,
   informs,
+  lastLikeText,
   levelsText,
+  lookWords,
   megabytes,
   pacingText,
   pillWord,
@@ -133,8 +135,34 @@ describe('choosing the version and confirming', () => {
     const key = confirmKey(estimate());
     expect(confirmKey(estimate())).toBe(key);
     for (const other of [estimate({ version: 2 }), estimate({ storyboardId: '01900000-0000-7000-8000-000000000002' }), estimate({ totalUsd: 0.5 }), estimate({ newImages: 7 }), estimate({ ceilingUsd: 2 })]) expect(confirmKey(other)).not.toBe(key);
+    // NS-2: another look is another film: a confirmation given for the first does not carry over.
+    const look = { period: 'Tokyo', modern: false, unsure: null };
+    expect(confirmKey(estimate({ look: { ...look, modern: true } }))).not.toBe(confirmKey(estimate({ look })));
     // What does not change the request or the cost does not ask again.
     expect(confirmKey(estimate({ eligibleTracks: 3 }))).toBe(key);
+  });
+
+  it('NS-2: the look is said before the render is paid for, with the one change that is still open', () => {
+    const look = { period: 'Tokyo', modern: false, unsure: 'Its time and place name no year, so it is taken for a story of the past.' };
+    expect(lookWords(estimate({ look: { ...look, chosen: null, choosable: true } }))).toEqual({
+      line: 'Drawn as a story of the past (Tokyo).', unsure: look.unsure, other: { look: 'MODERN', label: 'Draw it as a story of today' }, undo: null,
+    });
+    expect(lookWords(estimate({ look: { period: 'Tokyo, present day', modern: true, unsure: null, chosen: 'MODERN', choosable: true } }))).toEqual({
+      line: 'Drawn as a story of today (Tokyo, present day), as you chose.', unsure: null, other: { look: 'PERIOD', label: 'Draw it as a story of the past' }, undo: 'Let the story decide',
+    });
+    // Its first render has started: said, with nothing to press.
+    expect(lookWords(estimate({ look: { ...look, unsure: null, chosen: 'PERIOD', choosable: false } }))).toEqual({ line: 'Drawn as a story of the past (Tokyo), as you chose.', unsure: null, other: null, undo: null });
+    // An older server says no look, or no choice.
+    expect(lookWords(estimate({}))).toBeNull();
+    expect(lookWords(estimate({ look }))).toMatchObject({ other: null, undo: null });
+  });
+
+  it('NS-4: what the last render like this one really cost is said beside the estimate', () => {
+    const lastLike = { estimateUsd: 12.12, spentUsd: 23.8, limitUsd: 25, newImages: 120, finishedAt: '2026-12-20T00:00:00.000Z' };
+    expect(lastLikeText(estimate({ ceilingUsd: 25, lastLike }))).toMatch(/^The last render like this one was estimated at .*12\.12.* and cost .*23\.80.*, as many pictures are drawn again until they pass their check\. Plan for about that much\. This one stops at .*25.*\.$/);
+    expect(lastLikeText(estimate({ ceilingUsd: 25, lastLike: { ...lastLike, spentUsd: 12.5 } }))).not.toContain('drawn again');
+    expect(lastLikeText(estimate({ lastLike: null }))).toBeNull();
+    expect(lastLikeText(estimate({}))).toBeNull();
   });
 
   it("server reasons without operators' codes", () => {

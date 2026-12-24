@@ -270,6 +270,8 @@ export {
   type PayOffPromptInput,
   type ScriptClaim,
   type ThumbnailInput,
+  creditsLeftOutNote,
+  creditsNoteOf,
 } from './packaging.ts';
 export { PublishError, YOUTUBE_SCOPES, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, type YouTubeConfig } from './youtube.ts';
 export { ApprovePublishInput, Publisher, toPublicationView, type ConnectionView, type PublicationView, type PublisherDeps } from './publisher.ts';

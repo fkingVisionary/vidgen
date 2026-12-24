@@ -6881,3 +6881,61 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-954). Reversible: the co
 -  **What it does not do.** Nothing is ever sent on a sign-in that cannot be read, and nothing is sent again by itself:
   a video that may already have gone out is still never re-sent (SW-162).
 -  **Its money.** None.
+
+## SW-184: The look of a story is said before its first render, and the owner may choose the other (KI-956)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-956). Reversible: the code; a choice, until the first render.
+
+-  **What happened.** A story is drawn with the channel's modern or its period drawing guides, picked from the story's
+  own subjects when the render starts. Nothing said which before the render, and a wrong pick would have been seen
+  only in a finished video that cost a story's whole cast.
+-  **What is decided.** The Animation page says which look the render will use and why, marked where the pick is not
+  sure, and the owner may choose the other one there or go back to the system's pick. A choice stands over the pick
+  everywhere it is read: the drawing guides, the period the pictures are checked against, and the words the
+  storyboard's places are described in.
+-  **Until when.** Until the story's first render is asked for. A story keeps its own drawings from render to render,
+  so a look changed after that would mix two looks or pay for the cast twice; the page then says it, without a choice.
+-  **What it does not do.** Nothing waits for a choice: with none made, a render picks as it did. A channel with one
+  look only is offered none.
+-  **Its money.** None.
+
+## SW-185: A rejected person, pose or thing gets one round more in the next render (KI-957)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-957). Reversible: the code.
+
+-  **What is decided.** An item whose pictures all failed their check is drawn once more in the next render that is
+  asked for after the rejection: new seeds, and the first picture told what the last ones failed for. Its record says
+  that it had this round, and it then stays out until the guide or its words change, as before.
+-  **Why only once, and never in a Retry.** The owner's rule is that a render fixes what it can within its bounds, and
+  that paid work is not repeated. A Retry is the same render going on, so what it rejected minutes ago is not tried
+  again. A second whole round that also fails says that the words are at fault, not the luck.
+-  **Places are not part of it.** They have a second try of their own.
+-  **Its money.** At most one more round for each rejected item, inside the render's own limit; the estimate already
+  counts a rejected item as a new picture.
+
+## SW-186: The stories of one episode do not share one tune (KI-958)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-958). Reversible: the code.
+
+-  **What is decided.** When a story's music is planned, the tracks played by the episode's stories that finished
+  before it give way to tracks nobody has heard yet, where one fits as well or is one step of energy further off. A
+  mood is never changed for variety, and a section is never left dry for it.
+-  **What stays the same.** Which stories count as earlier is settled by this story's own first finished render, so
+  a story rendered again keeps the music it had, whatever was finished since. A single film and an episode's first
+  story are planned as before: story 1 does not change.
+-  **Its money.** None.
+
+## SW-187: A storyboard answer that is cut off is asked once more, as two halves (KI-960)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-960). Reversible: the code.
+
+-  **What is decided.** A planning call whose answer runs into its length limit is never made again as it was. What it
+  was to plan is split at the middle and asked as two calls, the second told what the first proposed, and code gives
+  the parts their keys after the two are joined, so the result is the storyboard one whole answer would have been.
+-  **Why not a higher limit.** The limit bounds what one call can cost, and an answer that filled it once would often
+  fill a higher one too. Two halves cost about what one whole answer would have.
+-  **When a half is cut off too.** The job stops and says which section is too long and what to do. That half is not
+  asked in quarters: a section more than twice what a call can plan is a script to
+  shorten, and a Retry of it costs nothing.
+-  **Its money.** At most the two halves for a call that was already paid and lost, each checked against the job's own
+  limit first. No limit is changed.
