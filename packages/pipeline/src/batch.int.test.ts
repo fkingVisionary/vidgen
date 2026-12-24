@@ -12,7 +12,7 @@ import {
 } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { askInBatch, BATCH_OPERATION, batchCustomId, type BatchItem } from './batch.ts';
+import { askInBatch, BATCH_OPERATION, BATCH_UNUSED_NOTE, BATCH_UNUSED_YET_NOTE, batchCustomId, type BatchItem } from './batch.ts';
 import { createStageContext, type StageContext } from './context.ts';
 import { silentLogger, type Logger } from './logger.ts';
 import { ProjectService } from './project-service.ts';
@@ -82,7 +82,20 @@ async function setup(opts: SimulatedBatchOptions = {}) {
       .map((r) => ({ n: (r.request as { n: number }).n, batch: r.providerJobId, status: r.status, error: r.error, cost: r.estimatedCostUsd?.toNumber() ?? null }))
       .sort((a, b) => a.n - b.n || a.batch!.localeCompare(b.batch!));
   const closing = async () => (await db.projectEvent.findFirstOrThrow({ where: { projectId: project.id, type: 'JOB_PROGRESS', message: { startsWith: 'Batch answered' } }, orderBy: { createdAt: 'desc' } })).data;
-  return { ai, project, newJob, contextFor, rows, notes, attempts, closing, warnings };
+  /** What the ledger counts for the project (a render sums its spend the same way, over every job of it). */
+  const spend = async () => Number((await db.$queryRaw<{ spent: string | null }[]>`SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd))::text AS spent FROM provider_calls WHERE project_id = ${project.id}::uuid`)[0]!.spent ?? 0);
+  /**
+   * The owner's Retry of a job that failed for good, as the product makes it (ProjectService.retryJob): a new job,
+   * named as its retry by the event that queued it, here claimed at once.
+   */
+  const retryOf = async (old: { id: string }) => {
+    await db.job.update({ where: { id: old.id }, data: { status: 'FAILED', error: 'failed for good (test)', completedAt: new Date() } });
+    const retry = await projects.retryJob(old.id, 'owner');
+    return db.job.update({ where: { id: retry.id }, data: { status: 'RUNNING' } });
+  };
+  /** Every ledger row of a job, as it stands (to see that nothing of it was written again). */
+  const ledgerOf = async (jobId: string) => JSON.stringify(await db.providerCall.findMany({ where: { jobId }, orderBy: { id: 'asc' } }));
+  return { ai, project, newJob, contextFor, rows, notes, attempts, closing, warnings, spend, retryOf, ledgerOf };
 }
 
 describe('askInBatch', () => {
@@ -200,10 +213,93 @@ describe('askInBatch', () => {
     const ctx = s.contextFor(await s.newJob());
     await askInBatch(ctx, [item(2)], { sleep: instant });
     const rows = await s.rows();
-    expect(rows[0]).toMatchObject({ jobId: stopped.id, status: 'SUCCEEDED', providerJobId: 'simbatch_1', costNote: expect.stringMatching(/batch price.*answered after its job had stopped, so nothing used it/) });
+    // A cancelled job can still be retried, and its Retry would read this answer: it is not said that nothing used it.
+    expect(rows[0]).toMatchObject({ jobId: stopped.id, status: 'SUCCEEDED', providerJobId: 'simbatch_1', costNote: expect.stringMatching(/batch price.*answered after its job had stopped, before the job used it; a Retry of the job can still use it$/) });
+    expect(rows[0]!.costNote).toContain(BATCH_UNUSED_YET_NOTE);
     expect(rows[0]!.estimatedCostUsd?.toNumber()).toBe(0.001);
     expect(rows[0]!.response).toBeNull();
     expect(rows[1]).toMatchObject({ jobId: ctx.job.id, status: 'SUCCEEDED', providerJobId: 'simbatch_2' });
+
+    // A job that finished cannot be retried: of its batch, nothing used the answer.
+    const done = await s.newJob();
+    const halt = new AbortController();
+    await expect(askInBatch(s.contextFor(done, halt.signal), [item(3)], { sleep: async () => halt.abort(new Error('shutdown')) })).rejects.toThrow('shutdown');
+    await db.job.update({ where: { id: done.id }, data: { status: 'SUCCEEDED' } });
+    await askInBatch(ctx, [item(4)], { sleep: instant });
+    const left = (await s.rows())[2]!;
+    expect(left).toMatchObject({ jobId: done.id, status: 'SUCCEEDED', costNote: expect.stringMatching(/batch price.*answered after its job had stopped, so nothing used it$/) });
+    expect(left.costNote).toContain(BATCH_UNUSED_NOTE);
+  });
+
+  describe("an owner's Retry (ProjectService.retryJob) and the batch of the job it retries", () => {
+    it('takes over the batch that job left out: its rows become the Retry\'s, answered and charged once', async () => {
+      const s = await setup({ pollsBeforeEnd: 1 });
+      const old = await s.newJob();
+      const stop = new AbortController();
+      await expect(askInBatch(s.contextFor(old, stop.signal), [item(1), item(2)], { sleep: async () => stop.abort(new Error('shutdown')) })).rejects.toThrow('shutdown');
+      expect((await s.rows()).map((r) => [r.jobId, r.status])).toEqual([[old.id, 'RUNNING'], [old.id, 'RUNNING']]);
+
+      const retry = await s.retryOf(old);
+      // The event that queued it names the job it retries: what the helper follows.
+      expect((await db.projectEvent.findFirstOrThrow({ where: { jobId: retry.id, type: 'JOB_QUEUED' } })).data).toMatchObject({ retryOf: old.id });
+      const answers = await askInBatch(s.contextFor(retry), [item(1), item(2)], { sleep: instant });
+      expect([...answers.keys()].sort()).toEqual(['item-1', 'item-2']);
+      expect(s.ai.batch.submitted).toBe(1);
+      expect(s.ai.calls).toBe(2);
+      const rows = await s.rows();
+      expect(rows.map((r) => [r.jobId, r.status, r.providerJobId, r.estimatedCostUsd?.toNumber()])).toEqual([[retry.id, 'SUCCEEDED', 'simbatch_1', 0.001], [retry.id, 'SUCCEEDED', 'simbatch_1', 0.001]]);
+      expect(rows.every((r) => !/used/.test(r.costNote ?? ''))).toBe(true);
+      expect(await s.spend()).toBe(0.002);
+    });
+
+    it('reads again what that job was answered and charged for: nothing is sent, recorded or charged a second time', async () => {
+      // The batch answers 1, 2, 4 and 5 and leaves 3 unanswered; the job then fails for good with 4 and 5 not saved.
+      const s = await setup({ unanswered: (_id, req) => req.messages[0]!.content === 'n=3' });
+      const old = await s.newJob();
+      const first = await askInBatch(s.contextFor(old), [1, 2, 3, 4, 5].map(item), { sleep: instant });
+      expect([...first.keys()].sort()).toEqual(['item-1', 'item-2', 'item-4', 'item-5']);
+      expect(await s.spend()).toBe(0.004);
+
+      const retry = await s.retryOf(old);
+      const charged = await s.ledgerOf(old.id);
+      const answers = await askInBatch(s.contextFor(retry), [item(3), item(4), item(5)], { sleep: instant });
+      expect([...answers.keys()].sort()).toEqual(['item-4', 'item-5']);
+      expect(answers.get('item-4')).toMatchObject({ object: { n: 4, double: 8 }, meta: { priceFactor: 0.5 } });
+      // Only 3, never answered, is sent again; the model answered four requests in all.
+      expect(s.ai.batch.submitted).toBe(2);
+      expect(s.ai.batch.batches.get('simbatch_2')!.requests.map((r) => r.request.messages[0]!.content)).toEqual(['n=3']);
+      expect(s.ai.calls).toBe(4);
+      // The old job's rows are as they were settled, and the Retry's only row is the request it sent.
+      expect(await s.ledgerOf(old.id)).toBe(charged);
+      expect((await db.providerCall.findMany({ where: { jobId: retry.id } })).map((r) => [(r.request as { n: number }).n, r.status, r.providerJobId, r.estimatedCostUsd])).toEqual([[3, 'FAILED', 'simbatch_2', null]]);
+      // The spend of the two jobs together counts each answer once.
+      expect(await s.spend()).toBe(0.004);
+      expect(await s.notes()).toContain("Found 2 requests sent to the AI's batch service before the job stopped; taking their answers");
+    });
+
+    it("still takes the answers when another job of the project settled that job's batch first", async () => {
+      const s = await setup({ pollsBeforeEnd: 1 });
+      const old = await s.newJob();
+      const stop = new AbortController();
+      await expect(askInBatch(s.contextFor(old, stop.signal), [item(1), item(2)], { sleep: async () => stop.abort(new Error('shutdown')) })).rejects.toThrow('shutdown');
+      await db.job.update({ where: { id: old.id }, data: { status: 'FAILED' } });
+      // Another job of the project asks in a batch before the owner presses Retry: the failed job's rows are settled.
+      const other = await s.newJob();
+      await askInBatch(s.contextFor(other), [item(9)], { sleep: instant });
+      await db.job.update({ where: { id: other.id }, data: { status: 'SUCCEEDED' } });
+      expect((await s.rows()).slice(0, 2).map((r) => [r.jobId, r.status, r.estimatedCostUsd?.toNumber(), r.costNote?.endsWith(BATCH_UNUSED_YET_NOTE)])).toEqual([[old.id, 'SUCCEEDED', 0.001, true], [old.id, 'SUCCEEDED', 0.001, true]]);
+      expect(await s.spend()).toBe(0.003);
+
+      const retry = await s.retryOf(old);
+      const settled = await s.ledgerOf(old.id);
+      const answers = await askInBatch(s.contextFor(retry), [item(1), item(2)], { sleep: instant });
+      expect([...answers.keys()].sort()).toEqual(['item-1', 'item-2']);
+      expect(s.ai.batch.submitted).toBe(2);
+      expect(s.ai.calls).toBe(3);
+      expect(await s.ledgerOf(old.id)).toBe(settled);
+      expect(await db.providerCall.count({ where: { jobId: retry.id } })).toBe(0);
+      expect(await s.spend()).toBe(0.003);
+    });
   });
 
   describe('a request the service refused for a reason the AI provider has since worked around (KI-686)', () => {

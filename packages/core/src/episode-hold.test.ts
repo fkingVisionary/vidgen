@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, failedStepSentence, frameHoldHref, frameHoldStepOf, ownerHold, ownerNamedSentence, type OwnerHoldInput } from './episode-hold.ts';
+import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, failedStepSentence, frameHoldHref, frameHoldStepOf, ownerHold, ownerNamedSentence, wholeEpisodeBudgetUsd, type OwnerHoldInput } from './episode-hold.ts';
 
 const TITLES = { K3: 'The Cobra Effect', K5: 'The Great Hanoi Rat Hunt', K7: 'Prohibition in Chicago' };
 const COSTS = { researchUsd: 4.5, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
@@ -26,6 +26,50 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
   });
 
+  it("KI-924: the research service's own refusal is never said as tried again, and a used-up plan or credit is said as that", () => {
+    const of = (error: string) =>
+      hold({
+        kind: 'job-failed',
+        code: 'job-failed',
+        message: `The research of K5 "The Great Hanoi Rat Hunt" failed after its retries: ${error}`,
+        choices: [{ action: 'CONTINUE', label: 'Retry its research' }, { action: 'REPLACE', label: 'Replace K5', candidateKey: 'K5' }],
+      });
+    const used = of("NonRetryableError: The research provider refused the request: its plan limit or credit is used up ([tavily] /extract HTTP 432: This request exceeds your plan's set usage limit)");
+    expect(used.sentence).toBe('The research of “The Great Hanoi Rat Hunt” could not run: the research service’s plan or credit is used up. Top it up, then try its research again.');
+    const refused = of('NonRetryableError: The research provider refused the request ([tavily] /search HTTP 401: Unauthorized: missing or invalid API key.)');
+    expect(refused.sentence).toBe('The research of “The Great Hanoi Rat Hunt” could not run: the research service refused the request.');
+    for (const h of [used, refused]) {
+      expect(h.choices.map((c) => c.label)).toEqual(['Retry the research of “The Great Hanoi Rat Hunt”', 'Replace “The Great Hanoi Rat Hunt” with another story']);
+      clean(h);
+    }
+    // An outage that outlasted its retries is said as before.
+    expect(of('ProviderError: [tavily] /extract HTTP 503: unavailable').sentence).toBe('The research of “The Great Hanoi Rat Hunt” stopped with an error, even after trying again.');
+  });
+
+  it('KI-910: a hold with the undecided-commission code that is about the final cut or the running order says so, with its own button', () => {
+    const tooLong = hold({
+      kind: 'final',
+      code: 'judge-escalated',
+      message: "The episode is too large to judge: what the Judge reads of it for the final review runs 31250 characters, over the Judge's 24000. Watch it yourself at Gate 2.",
+      choices: [{ action: 'CONTINUE', label: "Take it to Gate 2: I'll watch it myself" }],
+    });
+    expect(tooLong.sentence).toBe('The finished episode is too long for the studio to check by itself. Watch it yourself before it goes out: nothing is published until you approve it.');
+    expect(tooLong.choices.map((c) => [c.action, c.label, c.aboutUsd])).toEqual([['CONTINUE', 'I will watch it myself', null]]);
+    expect(tooLong.sentence).not.toMatch(/research|Gate 2|Judge/);
+
+    const order = [{ action: 'PROCEED' as const, label: 'Go on with running order v3' }, { action: 'REPLACE' as const, label: 'Replace K3', candidateKey: 'K3' }];
+    const undecided = hold({ kind: 'order', code: 'judge-escalated', message: 'The Judge did not decide running order v3: the middle sags either way', choices: order });
+    expect(undecided.sentence).toBe('The studio could not settle the order of the stories on its own. Go on with this order, or replace a story.');
+    expect(undecided.choices.map((c) => [c.action, c.label])).toEqual([['PROCEED', 'Go on with this order'], ['REPLACE', 'Replace “The Cobra Effect” with another story']]);
+    const unpaid = hold({ kind: 'order', code: 'judge-escalated', message: "The frame's reserve cannot pay for the Judge's look at running order v3, so it was not judged: The Judge's call (about $0.15) would take the frame over its share", choices: order });
+    expect(unpaid.sentence).toBe('The order of the stories was not checked: this episode’s budget could not pay for the check. Go on with this order, or replace a story.');
+    const sentBack = hold({ kind: 'order', code: 'rounds-exhausted', message: 'The Judge sent running order v3 back again and its 2 send-backs are used: two money stories still sit side by side', choices: order });
+    expect(sentBack.sentence).toBe('The studio’s own check was not happy with the order of the stories, and it has re-ordered them as often as it may on its own. Go on with this order, or replace a story.');
+    expect(sentBack.sentence).not.toMatch(/fewer stories/);
+    expect(sentBack.choices[0]!.label).toBe('Go on with this order');
+    for (const h of [tooLong, undecided, unpaid, sentBack]) clean(h);
+  });
+
   it('the Judge left a commission undecided', () => {
     const h = hold({ kind: 'research', code: 'judge-escalated', message: 'The Judge did not decide the commission of K3 "The Cobra Effect": the scores split. Approve its research on the story\'s project to keep it, or replace it', choices: [{ action: 'CONTINUE', label: 'Go on: I decide K3 on its project' }, { action: 'REPLACE', label: 'Replace K3', candidateKey: 'K3' }] });
     expect(h.sentence).toBe('The studio could not decide on its own whether to keep “The Cobra Effect”. Look at its research and approve it to keep it, or replace it.');
@@ -43,14 +87,15 @@ describe('ownerHold: every hold in the owner words', () => {
     const h = hold({ kind: 'config', code: 'render-escalated', message, choices });
     expect(h).toEqual({
       sentence: "“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
-      details: message,
+      // The sentence says the whole list: "Details" has nothing more, and never the stored message (its key, "Autopilot").
+      details: null,
       choices: [
         { action: 'ACCEPT', label: 'Keep “The Great Hanoi Rat Hunt” as it is', aboutUsd: null },
         { action: 'CONTINUE', label: 'Go on: I re-planned the shot on its storyboard page', aboutUsd: null },
       ],
     });
     clean(h);
-    // Words the sentence cannot find (another escalation's): the sentence without them, the details keep them.
+    // Words the sentence cannot find (another escalation's): the sentence without them.
     const other = hold({ kind: 'config', code: 'render-escalated', message: 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (rounds-exhausted). Judge would send it back again', choices });
     expect(other.sentence).toBe('“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
     clean(other);
@@ -71,12 +116,42 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(b);
   });
 
+  it('KI-910: a long list of what a render left names its first faults whole and says there is more; a list cut on its way still names them', () => {
+    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
+    const story = 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (judge-escalated). Judge escalated the animated render of storyboard v1 (render 1) to you: ';
+    const fault = (n: number) => `the people rule (the story's people on screen for most of every shot) still broken in shot SH${String(n).padStart(3, '0')} (nobody is on screen of its 3.5 s)`;
+    const faults = Array.from({ length: 12 }, (_, i) => fault(i + 1));
+    const lead = 'The render fixed what it could while it was made; these are left: ';
+    const long = hold({ kind: 'config', code: 'render-escalated', message: `${story}${lead}${faults.join('; ')}. Watch those shots and decide whether to keep the render or re-plan them in the storyboard`, choices });
+    expect(long.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: ${faults.slice(0, 3).join('; ')}; and more (the whole list is under Details). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
+    // "Details" holds the whole list in the Judge's words, and nothing of the stored message around it.
+    expect(long.details).toBe(faults.join('; '));
+    clean(long);
+    // The list cut on its way here (a line once held 600 characters of it): no decision after it, and it still names
+    // the faults it holds, up to the last whole one.
+    const cutList = `${lead}${faults.join('; ')}`.slice(0, 599);
+    const cut = hold({ kind: 'config', code: 'render-escalated', message: `${story}${cutList}…`, choices });
+    expect(cut.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: ${faults.slice(0, 3).join('; ')}; and more (the whole list is under Details). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
+    clean(cut);
+    // What the Judge escalated before its list (scenes nobody judged) is kept, joined to the list.
+    const unseen = 'The look judge did not see 2 scene(s) (SH004, SH009), so nobody has checked their pictures: watch them yourself';
+    const both = hold({ kind: 'config', code: 'render-escalated', message: `${story}${unseen}. ${lead}${fault(2)}. Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard`, choices });
+    expect(both.sentence).toBe(`“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the look judge did not see 2 scene(s) (SH004, SH009), so nobody has checked their pictures: watch them yourself; ${fault(2)}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.`);
+    clean(both);
+    // A fault's own words may hold "Watch the…": the decision is the last one, so the fault is said whole.
+    const faultsOf = 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (render-faults). Judge found faults in the animated render of storyboard v1 (render 1). A finished render is not rendered again on its own, so they are yours to decide: ';
+    const own = hold({ kind: 'config', code: 'render-escalated', message: `${faultsOf}SH003: The hat changes colour. Watch the brim · SH007: Hold the last shot a second longer. Watch those shots and decide whether to keep the render or re-plan them in the storyboard`, choices });
+    expect(own.sentence).toBe('“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: SH003: The hat changes colour. Watch the brim · SH007: Hold the last shot a second longer. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.');
+    clean(own);
+  });
+
   it("a story over its share of the episode's budget: the step it cannot start, and what giving it more may spend (PILOT-DRY)", () => {
     const message = "Story K7 \"Prohibition in Chicago\" would go over its share of the episode's budget: the script (about $2.00) would take it to $17.40 of its $16.00; the episode has $12.00 of its $66.00 not yet committed: give it $6.00 more, or replace it";
     const h = hold({ kind: 'budget', code: 'story-over-share', message, choices: [{ action: 'GRANT', label: "Give K7 $6.00 more from the episode's budget" }, { action: 'CONTINUE', label: "Try K7's step again" }, { action: 'REPLACE', label: 'Replace K7', candidateKey: 'K7' }] });
     expect(h).toEqual({
       sentence: '“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script. Give it more from the episode’s budget, or replace it.',
-      details: message,
+      // The figures, with the story by its title (never its key).
+      details: "“Prohibition in Chicago” would go over its share of the episode's budget: the script (about $2.00) would take it to $17.40 of its $16.00; the episode has $12.00 of its $66.00 not yet committed: give it $6.00 more, or replace it",
       choices: [
         { action: 'GRANT', label: 'Give “Prohibition in Chicago” more from the episode’s budget', aboutUsd: 6 },
         { action: 'CONTINUE', label: 'Try that step again', aboutUsd: null },
@@ -94,7 +169,8 @@ describe('ownerHold: every hold in the owner words', () => {
     const h = hold({ kind: 'job-failed', code: 'stalled', message, choices: [{ action: 'CONTINUE', label: 'Go on: look again' }] });
     expect(h).toEqual({
       sentence: 'Nothing has moved on this episode for 4 minutes, and nothing is running. Go on, and it looks again and starts what comes next.',
-      details: message,
+      // Its stored reason names a status, a count of looks and the parts by their keys: none of it is shown.
+      details: null,
       choices: [{ action: 'CONTINUE', label: 'Go on: look again', aboutUsd: null }],
     });
     expect(h.sentence).not.toMatch(/error/);
@@ -108,7 +184,7 @@ describe('ownerHold: every hold in the owner words', () => {
     const h = hold({ kind: 'config', code: 'names', message: one, choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided' }] });
     expect(h).toEqual({
       sentence: 'The narrator needs you to decide how to say “Alkmaar” in “The Great Hanoi Rat Hunt”. Decide it on its voice page; the narration starts once it is decided.',
-      details: one,
+      details: null,
       choices: [{ action: 'CONTINUE', label: 'Go on: the names are decided', aboutUsd: null }],
     });
     clean(h);
@@ -140,7 +216,16 @@ describe('ownerHold: every hold in the owner words', () => {
       message: 'The episode\'s budget does not cover K7 "Prohibition in Chicago": committing 6 USD would take the episode over its cap (40 of 42 USD committed)',
       choices: [{ action: 'CONTINUE', label: 'Go on: the episode cap is raised' }, { action: 'PROCEED', label: 'Go on with the 3 stories at hand' }],
     });
-    expect(budget.sentence).toBe('There is not enough left in this episode’s budget to start “Prohibition in Chicago”.');
+    // KI-910: the figure to raise it to is said. A hold written before the Director wrote it is read from its numbers.
+    expect(budget.sentence).toBe('There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $46 to start it.');
+    const said = (message: string) => hold({ kind: 'budget', code: 'budget', message, choices: [{ action: 'CONTINUE', label: 'Go on: the episode cap is raised' }] }).sentence;
+    const START = 'The episode\'s budget does not cover K7 "Prohibition in Chicago": committing 16 USD would take the episode over its cap (79.2 of 88 USD committed). ';
+    expect(said(`${START}A budget of 96 USD covers it, and 128 USD covers the 3 stories still to start`)).toBe(
+      'There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $96 to start it, or $128 to start all 3 stories still to come.',
+    );
+    expect(said(`${START}A budget of 96 USD covers it`)).toBe('There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $96 to start it.');
+    // A budget hold that names no figure (a fix the cap is short for) keeps its plain sentence.
+    expect(said('The episode\'s budget does not cover K7 "Prohibition in Chicago": its cap is reached')).toBe('There is not enough left in this episode’s budget to start “Prohibition in Chicago”.');
     expect(budget.choices.map((c) => [c.label, c.aboutUsd])).toEqual([
       ['Go on: I have raised its budget', 4.5],
       ['Make it with the 3 stories it has', null],
@@ -151,6 +236,273 @@ describe('ownerHold: every hold in the owner words', () => {
     const unreadable = hold({ kind: 'config', code: 'config', message: "The episode's budget cannot be read (a grant is malformed): nothing is committed until the grant is repaired", choices: [{ action: 'CONTINUE', label: 'Go on: the grant is repaired' }] });
     expect(unreadable.sentence).toBe('This episode’s budget could not be read, so nothing more is spent on it until it is fixed.');
     for (const h of [budget, exhausted, unreadable]) clean(h);
+  });
+
+  it('a budget hold tells one story about money: the least that starts the next story, one figure for the whole episode, and what "Go on" starts', () => {
+    const START = 'The episode\'s budget does not cover K7 "Prohibition in Chicago": committing 16 USD would take the episode over its cap (79.2 of 88 USD committed). ';
+    const choices = [{ action: 'CONTINUE' as const, label: 'Go on: the episode cap is raised' }];
+    const of = (message: string, expectedTotalUsd: number | null) => ownerHold({ kind: 'budget', code: 'budget', message, choices, titles: TITLES }, { ...COSTS, expectedTotalUsd });
+    // The estimate of the whole episode is the one "Make the rest" reads: the figure is the same one (wholeEpisodeBudgetUsd).
+    const three = of(`${START}A budget of 96 USD covers it, and 128 USD covers the 3 stories still to start`, 177.42);
+    expect(three.sentence).toBe(
+      'There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $96 to start it. To start all 3 stories still to come and finish the episode, it needs to be about $178 (an estimate of what the whole episode costs).',
+    );
+    expect(three.sentence).not.toContain('$128');
+    // "Go on" starts the research of every story still to come that the raised budget covers: three, not one.
+    expect(three.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: 13.5 }]);
+    // Never less than what starting them all sets aside, where the estimate is under it.
+    expect(of(`${START}A budget of 96 USD covers it, and 128 USD covers the 3 stories still to start`, 101).sentence).toContain('it needs to be about $128 (an estimate');
+    // One story still to come: the whole episode's figure only where it is more than what starts it.
+    expect(of(`${START}A budget of 96 USD covers it`, 109.2).sentence).toBe(
+      'There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $96 to start it. To finish the episode, it needs to be about $110 (an estimate of what the whole episode costs).',
+    );
+    expect(of(`${START}A budget of 96 USD covers it`, 90).sentence).toBe('There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $96 to start it.');
+    expect(of(`${START}A budget of 96 USD covers it`, 109.2).choices[0]!.aboutUsd).toBe(4.5);
+    // No estimate known (null, or a caller that passes none): what starting them all sets aside, said as that.
+    expect(of(`${START}A budget of 96 USD covers it, and 128 USD covers the 3 stories still to start`, null).sentence).toBe(
+      'There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $96 to start it, or $128 to start all 3 stories still to come.',
+    );
+    // One story more for the runtime starts a story's research too.
+    const more = of('The episode\'s budget does not cover one story more, which the runtime needs: committing 16 USD would take the episode over its cap (79.2 of 88 USD committed). A budget of 96 USD covers it', null);
+    expect(more.sentence).toBe('There is not enough left in this episode’s budget to start one more story, which the episode needs to be long enough. It needs to be at least $96 to start it.');
+    expect(more.choices[0]!.aboutUsd).toBe(4.5);
+    // Its figures are in the sentence: "Details" never shows the stored message ("16 USD", the story's key).
+    for (const h of [three, more]) expect(h.details).toBeNull();
+    clean(three);
+  });
+
+  it('the budget that is enough for the whole episode: the estimate, never under what is set aside, in whole dollars rounded up', () => {
+    expect(wholeEpisodeBudgetUsd(177.42, 127.2)).toBe(178);
+    expect(wholeEpisodeBudgetUsd(101, 127.2)).toBe(128);
+    expect(wholeEpisodeBudgetUsd(null, 127.2)).toBe(128);
+    expect(wholeEpisodeBudgetUsd(undefined, 96)).toBe(96);
+    // Whole dollars already: not pushed up by a rounding error.
+    expect(wholeEpisodeBudgetUsd(0.1 + 0.2 + 95.7, 0)).toBe(96);
+  });
+
+  it("a step short of its own part of the budget: what is short, by how much, and that “Go on” allows exactly the amount its choice names", () => {
+    const grant = (message: string, label: string) => hold({ kind: 'budget', code: 'budget', message, choices: [{ action: 'CONTINUE', label }] });
+    const ALLOW = (usd: string) => `“Go on” allows ${usd} more for this one step, out of the episode’s budget, and starts it.`;
+    const PARTS = 'the money set aside for the presenter’s parts';
+    // The presenter's lines (PRODUCING): the shortfall is the amount.
+    const script = grant("Writing the frame's script for running order v1 (about $2.00) would take the frame's spend to $6.50, over its cap of $6.00 (its reserve and grants; $4.50 spent so far). Grant the frame more to write it", 'Grant the frame $0.50 and write it');
+    expect(script).toEqual({
+      sentence: `Writing the presenter’s lines costs about $2, which is $0.50 more than is left of ${PARTS}. ${ALLOW('$0.50')}`,
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Go on: allow $0.50 more for this step', aboutUsd: 2 }],
+    });
+    const revision = grant("Revising the frame's script for K5's new script (about $2.10) would take the frame's spend to $7.00, over its cap of $6.00 (its reserve and grants; $4.90 spent so far). Grant the frame more to revise it", 'Grant the frame $1.00 and revise it');
+    expect(revision.sentence).toBe(`Rewriting the presenter’s lines for the new script of “The Great Hanoi Rat Hunt” costs about $2.10, which is $1 more than is left of ${PARTS}. ${ALLOW('$1')}`);
+    // Their render: its price is a ceiling, and the money is spent already.
+    const render = grant('The frame has spent $6.10 of its $6.00 cap, so its render cannot start: grant the frame more to render it (it may spend up to $0.50 on its presenter pictures)', 'Grant the frame $0.60 and render it');
+    expect(render.sentence).toBe(`Rendering the presenter’s parts may cost up to $0.50, and ${PARTS} is used up. ${ALLOW('$0.60')}`);
+    expect(render.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: allow $0.60 more for this step', aboutUsd: 0.5 }]);
+    // A story's script cut for the runtime: from that story's share.
+    const tighten = grant(
+      "K7's script is to be cut to 420 s for the runtime, and the story's budget does not cover it: Cutting K7's script and narrating it again (about $4.00) would take this video to $17.00, over its budget of $16.00 (the episode's cap per story; $13.00 spent so far). Grant the story more to cut it",
+      'Grant the story $1.00 and cut it',
+    );
+    expect(tighten.sentence).toBe(
+      `Shortening the script of “Prohibition in Chicago” so the episode is not too long, and recording its narration again costs about $4, which is $1 more than is left of that story’s share of the budget. ${ALLOW('$1')}`,
+    );
+    expect(tighten.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: allow $1 more for this step', aboutUsd: 4 }]);
+    // The final check, the packaging and the Judge's look at the finished video are paid from the same money.
+    const SHARED = `${PARTS}, which pays for this step too`;
+    expect(grant('QA could not make the vision review of cut v1 in full: the review was held to $0.20 of up to $1.00', 'Grant the frame $0.80 and run QA again').sentence).toBe(`The final check of the video needs more than is left of ${SHARED}. ${ALLOW('$0.80')}`);
+    expect(grant("Packaging the episode (about $0.75) would take this video to $6.60, over its budget of $6.00 (the frame's reserve and its grants; $5.85 spent so far): cut v1 is not packaged", 'Grant the frame $0.60 and package it').sentence).toBe(
+      `Packaging the video (its titles and thumbnails) costs about $0.75, which is $0.60 more than is left of ${SHARED}. ${ALLOW('$0.60')}`,
+    );
+    expect(
+      grant("The Judge's final review of cut v1 does not fit the frame's budget: The Judge's call (about $0.15) would take this video to $6.05, over its budget of $6.00 (the episode's reserve for its frame, with its grants; $5.90 spent so far)", 'Grant the frame $0.15 and judge it again').sentence,
+    ).toBe(`The Judge’s check of the finished video costs about $0.15, more than is left of ${SHARED}. ${ALLOW('$0.15')}`);
+    // A step these words do not know: still what is short and what the tap allows.
+    const other = grant('Something new does not fit', 'Grant the story $2.00 and do it');
+    expect(other.sentence).toBe(`A step of this episode needs more than is left of that story’s share of the budget. ${ALLOW('$2')}`);
+    expect(other.choices[0]).toMatchObject({ label: 'Go on: allow $2 more for this step', aboutUsd: 2 });
+    // None of them is answered by raising the episode's budget: none offers "I have raised its budget".
+    for (const h of [script, revision, render, tighten, other]) {
+      expect(h.choices.map((c) => c.label)).not.toContain('Go on: I have raised its budget');
+      expect(h.sentence).not.toMatch(/to start the next (?:story|step)|frame|\bcap\b|running order|\bv\d/);
+      clean(h);
+    }
+  });
+
+  it("the episode's budget has no room for the amount “Go on” was to allow, or for a fix: raise it, by how much, then go on", () => {
+    const afford = hold({ kind: 'budget', code: 'budget', message: "The episode cannot afford to grant the frame $0.50 for writing the frame's script for running order v1: it has $87.60 committed of its $88.00 cap. Raise the episode's cap, then go on", choices: [{ action: 'CONTINUE', label: "Go on: the episode's cap is raised" }] });
+    expect(afford).toEqual({
+      sentence: 'There is not enough left in this episode’s budget to allow $0.50 more for one step. It needs to be at least $89.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: null }],
+    });
+    const fix = hold({ kind: 'budget', code: 'budget', message: "Cut v2 needs K5's pictures rendered again, which commits about $16.55: the episode has $80.00 committed of its $88.00 cap, so nothing is started. Raise the episode's cap, then go on", choices: [{ action: 'CONTINUE', label: 'Try the fix again: the episode can afford it now' }] });
+    expect(fix.sentence).toBe('There is not enough left in this episode’s budget to fix the video. It needs to be at least $97.');
+    expect(fix.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: null }]);
+    // A budget hold these words do not know (one written before a choice named its amount, a ceiling only a setting
+    // changes): no cause is claimed, and "I have raised its budget" is not offered for what raising it does not answer.
+    const old = hold({ kind: 'budget', code: 'budget', message: "Writing the frame's script for running order v1 (about $2.00) would take the frame's spend to $6.50, over its cap of $6.00 (its reserve and grants; $4.50 spent so far). Grant the frame more to write it", choices: [{ action: 'CONTINUE', label: "Go on: the frame's budget is raised" }] });
+    expect(old).toEqual({ sentence: 'A step of this episode has not started, because of a limit on what it may spend.', details: null, choices: [{ action: 'CONTINUE', label: 'Go on', aboutUsd: null }] });
+    for (const h of [afford, fix, old]) clean(h);
+    // A limit on one step that no budget changes: what does change it, and never "I have raised its budget".
+    const render = hold({ kind: 'budget', code: 'budget', message: "Story S2's render again for its fix (about $18.20) is over the most one render may cost ($15.00, the channel's or the platform's ceiling): a grant changes nothing. Raise that ceiling, or shorten the storyboard, then go on", choices: [{ action: 'CONTINUE', label: 'Go on: the ceiling is raised' }] });
+    expect(render).toEqual({
+      sentence: 'Rendering a story again for its fix costs about $18.20, more than the most one render may cost ($15). Shorten its storyboard or have that limit raised, then tap “Go on”.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Go on', aboutUsd: null }],
+    });
+    const check = hold({
+      kind: 'budget',
+      code: 'budget',
+      message: "QA could not make the vision review of cut v1 in full: the review was held to $1.00. The frame can afford the review ($2.00 spent of its $6.00), so a grant changes nothing: the review's own ceiling ($1.00 a QA run) or the QA model's price has to change first",
+      choices: [{ action: 'CONTINUE', label: "Run QA again: the review's ceiling or the model's price was changed (up to $1.00)" }, { action: 'PROCEED', label: 'Go to approval without it: I will watch the whole video myself' }],
+    });
+    // KI-937 (H3): trying again as it is changes nothing, so the way on that needs no limit raised is offered and said.
+    expect(check.sentence).toBe(
+      'The final check did not look at the pictures of the video: that look could not be kept within the most one check may cost ($1), and a bigger budget does not change that. Go to approval without it and watch the whole video yourself, or try the check again once that limit is raised.',
+    );
+    expect(check.choices).toEqual([
+      { action: 'CONTINUE', label: 'Try the check again', aboutUsd: 1 },
+      { action: 'PROCEED', label: 'Go to approval without it: I will watch the whole video myself', aboutUsd: null },
+    ]);
+    for (const h of [render, check]) clean(h);
+  });
+
+  it('KI-937: the final check without its look at the pictures: the owner may go to approval without it, whichever hold says so', () => {
+    const WITHOUT = { action: 'PROCEED' as const, label: 'Go to approval without it: I will watch the whole video myself' };
+    // The presenter's money is short of the look: the grant, and the way on without it (never "Make it with the stories it has").
+    const short = hold({ kind: 'budget', code: 'budget', message: 'QA could not make the vision review of cut v1 in full: the review may cost up to $1.00 and the frame has $0.40 left', choices: [{ action: 'CONTINUE', label: 'Grant the frame $0.60 and run QA again' }, WITHOUT] });
+    expect(short.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: allow $0.60 more for this step', aboutUsd: 0.6 }, { ...WITHOUT, aboutUsd: null }]);
+    // M5a: the look kept failing: never "This episode has fewer stories than it needs".
+    const reruns = hold({ kind: 'qa', code: 'rounds-exhausted', message: 'The vision review of cut v1 is still not complete after 3 runs of QA: the review did not answer', choices: [{ action: 'CONTINUE', label: 'Run QA once more (up to $1.00)' }, WITHOUT] });
+    expect(reruns).toEqual({
+      sentence: 'The final check could not finish its look at the pictures of the video, even after trying again. Try it once more, or go to approval without it and watch the whole video yourself.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Try the check once more', aboutUsd: 1 }, { ...WITHOUT, aboutUsd: null }],
+    });
+    for (const h of [short, reruns]) {
+      clean(h);
+      expect(`${h.sentence} ${h.choices.map((c) => c.label).join(' ')}`).not.toMatch(/QA|vision|Gate|stories/);
+    }
+  });
+
+  it('KI-937 (M1): the Judge could not answer for the finished video: asking again says its price, and the owner may watch it instead', () => {
+    const h = hold({
+      kind: 'final',
+      code: 'judge-unavailable',
+      message: 'The Judge could not be asked for its final verdict on cut v1: ProviderError: 529 overloaded_error',
+      choices: [{ action: 'CONTINUE', label: 'Ask the Judge again (about $0.15)' }, { action: 'PROCEED', label: "Take it to Gate 2: I'll watch it myself" }],
+    });
+    expect(h.sentence).toBe('The Judge could not answer, so the Judge has not checked the finished video. Ask again, or watch it yourself: nothing is published until you approve it.');
+    expect(h.choices).toEqual([{ action: 'CONTINUE', label: 'Ask the Judge again', aboutUsd: 0.15 }, { action: 'PROCEED', label: 'I will watch it myself', aboutUsd: null }]);
+    clean(h);
+    expect(h.sentence).not.toMatch(/Gate|cut v/);
+  });
+
+  it("KI-937 (M5): the episode's settings are not its budget; the running time's choices say what they do", () => {
+    const settings = hold({ kind: 'config', code: 'config', message: "The episode's settings cannot be read (targetMinutes: expected number): nothing is narrated until they are repaired", choices: [{ action: 'CONTINUE', label: 'Go on: the settings are repaired' }] });
+    expect(settings.sentence).toBe('This episode’s settings could not be read, so it cannot go on until they are fixed.');
+    expect(settings.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: it is fixed', aboutUsd: null }]);
+    // A part of the studio that is not set up claims neither.
+    const wiring = hold({ kind: 'config', code: 'config', message: 'The Director has no Judge to ask: the deployment is not wired for it', choices: [{ action: 'CONTINUE', label: 'Go on: it is wired' }] });
+    expect(wiring.sentence).not.toMatch(/budget|settings/);
+    const choices = [{ action: 'PROCEED' as const, label: 'Go on at 21.3 min' }, { action: 'CONTINUE' as const, label: 'I changed a story: measure again' }];
+    const over = hold({ kind: 'runtime', code: 'runtime-window', message: "The stories' narration measures 21.3 min with the frame's planned parts, over the episode's 8 min–12 min, and the Director cannot cut more on its own", choices });
+    expect(over).toMatchObject({
+      sentence: 'This episode comes to about 21.3 min, longer than the 8 to 12 minutes set for it. Go on at that length, or change something and have it measured again.',
+      choices: [{ action: 'PROCEED', label: 'Go on at 21.3 min', aboutUsd: null }, { action: 'CONTINUE', label: 'I changed something: measure it again', aboutUsd: null }],
+    });
+    const under = hold({ kind: 'runtime', code: 'runtime-window', message: "The stories' scripts are estimated at 5 min, under the episode's 8 min–12 min, and the Director cannot add more on its own", choices });
+    expect(under.sentence).toBe('This episode comes to about 5 min, shorter than the 8 to 12 minutes set for it. Go on at that length, or change something and have it measured again.');
+    for (const h of [settings, over, under]) clean(h);
+    for (const h of [over, under]) expect(h.choices.map((c) => c.label).join(' ')).not.toMatch(/stories it has/);
+  });
+
+  it("KI-937 (H1, H2): the presenter's lines turned down, and a failed step of the presenter's tried again from here, each at its price", () => {
+    const rejected = (notes: string) =>
+      hold({ kind: 'config', code: 'frame-script-rejected', message: `The frame's script v2 for running order v1 was rejected (${notes}), and nothing was started since: it is written again only when the owner asks`, choices: [{ action: 'CONTINUE', label: 'Write them again (about $2.00)' }] });
+    expect(rejected('with notes')).toEqual({
+      sentence: 'The presenter’s lines were turned down, so the episode waits for new ones. “Write them again” has them written anew, with the notes left when they were turned down.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Write them again', aboutUsd: 2 }],
+    });
+    expect(rejected('no notes').sentence).toBe('The presenter’s lines were turned down, so the episode waits for new ones. “Write them again” has them written anew.');
+    // A failed step: "Try that step again" with what it may spend (M6); where nothing can be tried from here, no price.
+    const failed = hold({ kind: 'job-failed', code: 'job-failed', message: "The frame's narration failed: ProviderError: 529 overloaded_error", choices: [{ action: 'CONTINUE', label: 'Try it again (about $2.00)' }] });
+    expect(failed).toMatchObject({ sentence: 'Recording the presenter’s lines stopped with an error.', choices: [{ action: 'CONTINUE', label: 'Try that step again', aboutUsd: 2 }] });
+    const render = hold({ kind: 'job-failed', code: 'job-failed', message: 'The frame render of running order v1 failed: boom', choices: [{ action: 'CONTINUE', label: 'Render it again (up to $0.50)' }] });
+    expect(render.choices).toEqual([{ action: 'CONTINUE', label: 'Try that step again', aboutUsd: 0.5 }]);
+    const free = hold({ kind: 'job-failed', code: 'job-failed', message: 'The frame render of running order v1 failed: boom', choices: [{ action: 'CONTINUE', label: 'Render it again' }] });
+    expect(free.choices).toEqual([{ action: 'CONTINUE', label: 'Try that step again', aboutUsd: null }]);
+    const noJob = hold({ kind: 'job-failed', code: 'job-failed', message: "The frame's narration failed", choices: [{ action: 'CONTINUE', label: 'Go on: I tried it again on its page' }] });
+    expect(noJob.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: I tried it again on the presenter’s page', aboutUsd: null }]);
+    const check = hold({ kind: 'job-failed', code: 'job-failed', message: 'The QA of cut v1 finished without a report that can be read: the cut is not judged without it', choices: [{ action: 'CONTINUE', label: 'Run QA again (up to $1.00)' }] });
+    expect(check).toMatchObject({ sentence: 'The final check of the video finished, but its result could not be read.', choices: [{ label: 'Try that step again', aboutUsd: 1 }] });
+    const pack = hold({ kind: 'job-failed', code: 'job-failed', message: 'Cut v1 could not be packaged: 3 tries failed, and each may have paid for its call to the Packager. The last: boom', choices: [{ action: 'CONTINUE', label: 'Package it once more (about $0.75)' }] });
+    expect(pack.choices).toEqual([{ action: 'CONTINUE', label: 'Try that step again', aboutUsd: 0.75 }]);
+    // The retry that could not be made from here: where it is made, and that the episode then goes on by itself.
+    const refused = hold({ kind: 'job-failed', code: 'frame-retry-refused', message: "The frame's narration could not be tried again from here: Job j1 is not FAILED", choices: [{ action: 'CONTINUE', label: 'Go on: I tried it again there' }] });
+    expect(refused).toEqual({
+      sentence: 'Recording the presenter’s lines stopped with an error, and it could not be tried again from here. Open the presenter’s page and tap “Retry” there: the episode goes on by itself once it runs again.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Go on: I tried it again on the presenter’s page', aboutUsd: null }],
+    });
+    for (const h of [rejected('with notes'), rejected('no notes'), failed, render, free, noJob, check, pack, refused]) {
+      clean(h);
+      expect(`${h.sentence} ${h.details ?? ''} ${h.choices.map((c) => c.label).join(' ')}`).not.toMatch(/frame|QA|script v|order v|j1|FAILED/);
+    }
+  });
+
+  it("KI-937: the presenter's failed step tried again, or pictures the channel does not have yet, short of the presenter's money: the amount “Go on” allows", () => {
+    const retry = hold({
+      kind: 'budget',
+      code: 'budget',
+      message: "Trying the frame's narration again (about $2.00) would take the frame's spend to $7.20, over its cap of $6.00 (its reserve and grants; $5.20 spent so far). Grant the frame more to try it again",
+      choices: [{ action: 'CONTINUE', label: 'Grant the frame $1.20 and try it again' }],
+    });
+    expect(retry).toEqual({
+      sentence: 'Recording the presenter’s lines costs about $2, which is $1.20 more than is left of the money set aside for the presenter’s parts. “Go on” allows $1.20 more for this one step, out of the episode’s budget, and starts it.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Go on: allow $1.20 more for this step', aboutUsd: 2 }],
+    });
+    // M3: not used up, but short of what the pictures may cost: never "is used up".
+    const pictures = hold({
+      kind: 'budget',
+      code: 'budget',
+      message: 'The frame has spent $5.70 of its $6.00 cap, and its render may spend up to $0.50 on presenter pictures the channel does not have yet: grant the frame more to render it',
+      choices: [{ action: 'CONTINUE', label: 'Grant the frame $0.20 and render it' }],
+    });
+    expect(pictures.sentence).toBe('Rendering the presenter’s parts may cost up to $0.50, which is $0.20 more than is left of the money set aside for the presenter’s parts. “Go on” allows $0.20 more for this one step, out of the episode’s budget, and starts it.');
+    expect(pictures.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: allow $0.20 more for this step', aboutUsd: 0.5 }]);
+    for (const h of [retry, pictures]) clean(h);
+  });
+
+  it('"Details" never shows the stored message as it was written: a story by its title, dollars, no codes; nothing where a code is left', () => {
+    const details = (message: string, o: Partial<OwnerHoldInput> = {}) => hold({ kind: 'runtime', code: 'runtime-window', message, choices: [], ...o }).details;
+    // The frame's runtime: plain already, but for "the frame".
+    expect(details('With the frame narrated the episode measures 23.4 min, over its 15 min–21.5 min: dropping a story now means writing the frame again, which is your call')).toBe(
+      'With the presenter’s parts narrated the episode measures 23.4 min, over its 15 min–21.5 min: dropping a story now means writing the presenter’s parts again, which is your call',
+    );
+    // A story's key (with or without its title after it), an amount in USD, a version of the order, a verdict's code, a status with its looks.
+    expect(details('K3 "The Cobra Effect" would cost 16 USD more in running order v2 (ESCALATE), after waiting in PRODUCING (5 looks)')).toBe('“The Cobra Effect” would cost $16 more in the order of the stories, after waiting');
+    expect(details('Story K5 runs long; standby K9 is not needed')).toBe('“The Great Hanoi Rat Hunt” runs long; a story is not needed');
+    // What is left that reads as a code is not shown at all: a part's key, a status, a job, a page's address, JSON.
+    for (const coded of ['S2 is not rendered', 'The story is at SCRIPT_APPROVED', 'its job stopped', 'decide on /projects/p-1/voice', 'it said {"error":1}', 'its Autopilot escalated it', 'maxCostUsd is too low', 'Gate 1 waits']) expect(details(coded), coded).toBeNull();
+    // Nothing more than the sentence: no fold.
+    expect(hold({ message: 'something odd' }).details).toBe('something odd');
+    expect(hold({ kind: 'first-watch', code: 'first-watch', message: 'Story K5 "The Great Hanoi Rat Hunt" is finished and passed the Judge: watch it before the other stories are made', choices: [] }).details).toBeNull();
+  });
+
+  it('"Make the rest" says what its tap starts straight away (every other story\'s research) and what then runs by itself, from the caller\'s figures', () => {
+    const input = { kind: 'first-watch' as const, code: 'first-watch', message: 'Story K5 "The Great Hanoi Rat Hunt" is finished and passed the Judge: watch it before the other stories are made', choices: [{ action: 'CONTINUE' as const, label: 'Make the rest: start the other stories' }, { action: 'CHANGE' as const, label: 'Fix this: render it again as I say' }], titles: TITLES };
+    expect(ownerHold(input, { ...COSTS, restStories: 3, restLaterUsd: 3.9 }).choices).toEqual([
+      { action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5, laterUsd: 3.9 },
+      { action: 'CHANGE', label: 'Fix this', aboutUsd: null },
+    ]);
+    // No figure it was not given: a caller without them (the Needs-you card), an episode of one story.
+    expect(ownerHold(input, COSTS).choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: null });
+    expect(ownerHold(input, { ...COSTS, restStories: 0, restLaterUsd: 0 }).choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: null });
+    expect(ownerHold(input).choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: null });
+    // "Looks good" (the first stop) starts no research.
+    expect(ownerHold({ ...input, kind: 'first-script', code: 'first-script', choices: [{ action: 'CONTINUE', label: 'Looks good' }] }, { ...COSTS, restStories: 3, restLaterUsd: 3.9 }).choices[0]).toEqual({ action: 'CONTINUE', label: 'Looks good', aboutUsd: null });
   });
 
   it('nothing can start on a paused channel', () => {
@@ -179,13 +531,15 @@ describe('ownerHold: every hold in the owner words', () => {
     const FFMPEG = 'ffmpeg exited with code 1: [libx264 @ 0x55d] height not divisible by 2 (1080x607) Error initializing output stream 0:0';
     const ISSUES = 'Invalid package: [{"code":"too_small","path":["titles"],"message":"Array must contain at least 5 element(s)"}]';
     const cases: [Partial<OwnerHoldInput> & Pick<OwnerHoldInput, 'message'>, string][] = [
-      [{ message: `Cut v1 of the episode could not be assembled (${FFMPEG}): a failed cut is never assembled again by itself` }, 'Assembling the video stopped with an error, even after trying again.'],
+      // A cut that failed at its first assembly is not said to have been tried again; one given several assemblies is.
+      [{ message: `Cut v1 of the episode could not be assembled (${FFMPEG}): a failed cut is never assembled again by itself` }, 'Assembling the video stopped with an error.'],
+      [{ message: `Cut v1 of the episode could not be assembled (3 assembly jobs did not finish it; the last: ${FFMPEG}): a failed cut is never assembled again by itself` }, 'Assembling the video stopped with an error, even after trying again.'],
       [{ message: `Cut v2's fix could not be made (S1: the cold open's words): it failed 2 times, the last: ${FFMPEG}` }, 'Making the change you asked for stopped with an error, even after trying again.'],
-      [{ message: `The QA of cut v1 failed (${FFMPEG}): the cut is not judged without it` }, 'The final check of the video stopped with an error, even after trying again.'],
+      [{ message: `The QA of cut v1 failed (${FFMPEG}): the cut is not judged without it` }, 'The final check of the video stopped with an error.'],
       [{ message: 'The QA of cut v1 was stopped: the cut is not judged without it' }, 'The final check of the video was stopped before it finished.'],
       [{ message: `Cut v1 could not be packaged: 3 tries failed, and each may have paid for its call to the Packager. The last: ${ISSUES}` }, 'Packaging the video (its titles and thumbnails) stopped with an error, even after trying again.'],
-      [{ message: `The frame's script for running order v1 failed: ${ISSUES}` }, 'Writing the presenter’s lines stopped with an error, even after trying again.'],
-      [{ message: `The frame render of running order v1 failed: ${FFMPEG}` }, 'Rendering the presenter’s parts stopped with an error, even after trying again.'],
+      [{ message: `The frame's script for running order v1 failed: ${ISSUES}` }, 'Writing the presenter’s lines stopped with an error.'],
+      [{ message: `The frame render of running order v1 failed: ${FFMPEG}` }, 'Rendering the presenter’s parts stopped with an error.'],
       [{ message: 'The frame render of running order v1 was cancelled' }, 'Rendering the presenter’s parts was stopped before it finished.'],
       [{ message: 'The frame render of running order v1 finished, and COLD_OPEN, T1 are still not rendered' }, 'Rendering the presenter’s parts finished, but some of them are still not rendered.'],
       [{ code: 'member-escalated', message: `Story K5 "The Great Hanoi Rat Hunt" waits for you: its Autopilot escalated it (job-failed). ANIMATION_RENDER failed in VISUAL_PLAN_APPROVED: ${FFMPEG}. Retry it or rewind the project.` }, 'Rendering “The Great Hanoi Rat Hunt” stopped with an error, even after trying again.'],
@@ -201,8 +555,26 @@ describe('ownerHold: every hold in the owner words', () => {
     }
     // A pitch that failed: its provider error is not in the details either.
     expect(hold({ kind: 'pitch', code: 'job-failed', message: "The episode's pitch failed after its retries: ProviderError: 529 overloaded_error", choices: [] }).details).toBe('What the error said is kept with the episode’s record, for whoever looks into it.');
-    // A hold that is not a failure keeps its own words in the details.
-    expect(hold({ kind: 'job-failed', code: 'stalled', message: 'The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: the frame render. Look at what it waits for', choices: [] }).details).toMatch(/^The episode has waited 4 min/);
+    // A hold that is not a failure keeps its reason in the details, in plain words: no status name, no count of looks.
+    expect(hold({ kind: 'job-failed', code: 'stalled', message: 'The episode has waited 4 min in PRODUCING (6 looks) with nothing running and nothing changed: the frame render. Look at what it waits for', choices: [] }).details).toBe(
+      'The episode has waited 4 min with nothing running and nothing changed: the presenter’s parts render. Look at what it waits for',
+    );
+  });
+
+  it('an assembly that ran out of time or of disk space says so, in the words the assembly ended on, where any other failure is only named', () => {
+    const of = (why: string) => hold({ kind: 'job-failed', code: 'job-failed', message: `Cut v2 of the episode could not be assembled (${why}): a failed cut is never assembled again by itself`, choices: [{ action: 'CONTINUE', label: 'Assemble it again' }] });
+    // The Director keeps the assembly's last words without their full stop (assemblySaid), alone or after how many were tried.
+    expect(of('Mixing the sound took more than 3 hours and was stopped').sentence).toBe('Mixing the sound took more than 3 hours and was stopped.');
+    expect(of('3 assembly jobs did not finish it; the last: Encoding the video took more than 1.5 hours and was stopped').sentence).toBe('Encoding the video took more than 1.5 hours and was stopped.');
+    expect(of('Joining the parts took more than 1 minute and was stopped').sentence).toBe('Joining the parts took more than 1 minute and was stopped.');
+    expect(of('The server does not have enough free disk space to put this episode together: 3.2 GB free, about 12.0 GB needed').sentence).toBe(
+      'The server does not have enough free disk space to put this episode together: 3.2 GB free, about 12.0 GB needed.',
+    );
+    // Its details are where the error is kept, as any failed step's.
+    expect(of('Mixing the sound took more than 3 hours and was stopped').details).toBe('What the error said is kept with the episode’s record, for whoever looks into it.');
+    // Any other failure keeps the plain sentence: nothing of its error is shown.
+    expect(of('ffmpeg exited with code 1: Conversion took more than expected').sentence).toBe('Assembling the video stopped with an error.');
+    expect(of('its assembly failed').sentence).toBe('Assembling the video stopped with an error.');
   });
 
   it("a story's failed render: one choice renders it again, says what that costs, and what happens then (KI-510); no retry is claimed that did not happen (KI-512)", () => {
@@ -252,7 +624,8 @@ describe('ownerHold: every hold in the owner words', () => {
       COSTS,
     );
     expect(h.sentence).toBe('We could not confirm 2 of the stories you asked for: “Diocletian\'s price edict, 301 AD” and “The Cobra Effect in Delhi”. Choose what to do with each, then pick the stories.');
-    expect(h.details).toBe(message);
+    // Its stored reason names "Gate 1" and a schema error: nothing of it is shown.
+    expect(h.details).toBeNull();
     expect(h.choices).toEqual([
       { action: 'KEEP_LOOKING', named: 1, label: 'Look again for “Diocletian\'s price edict, 301 AD”', aboutUsd: LOOK_AGAIN_ESTIMATE_USD },
       { action: 'DROP', named: 1, label: 'Drop “Diocletian\'s price edict, 301 AD”', aboutUsd: null },
@@ -262,7 +635,7 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
   });
 
-  it("the pitch's own note (no choice), and a hold it does not know: said by its kind, the raw reason kept", () => {
+  it("the pitch's own note (no choice), and a hold it does not know: said by its kind, its reason kept in plain words", () => {
     expect(hold({ kind: 'pitch', message: 'pitch: not enough distinct candidates' }).sentence).toBe('A note on these stories: they are less varied than usual. You can still pick them, or turn them down and pitch again.');
     expect(hold({ kind: 'pitch', message: 'pitch: the topic you asked for ("Fixes that backfired") repeats an episode denied 3 days ago' }).sentence).toBe(
       'A note on these stories: the topic you asked for (“Fixes that backfired”) is close to another episode’s, open or turned down lately.',
@@ -270,7 +643,7 @@ describe('ownerHold: every hold in the owner words', () => {
     const unknown = hold({ kind: 'runtime', code: 'too-long', message: 'K3 runs 14 min over the RUNTIME window', choices: [{ action: 'CONTINUE', label: 'Go on: I trimmed K3' }] });
     expect(unknown).toEqual({
       sentence: 'This episode is longer or shorter than the channel allows. It is about “The Cobra Effect”.',
-      details: 'K3 runs 14 min over the RUNTIME window',
+      details: '“The Cobra Effect” runs 14 min over the RUNTIME window',
       choices: [{ action: 'CONTINUE', label: 'Go on', aboutUsd: null }],
     });
     expect(hold({ message: 'something odd' }).sentence).toBe('This episode is on hold and needs you.');

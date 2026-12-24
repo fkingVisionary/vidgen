@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import {
   BlockMeter,
   type CueGains,
@@ -19,6 +19,10 @@ import {
   SAMPLE_RATE,
   type Span,
   speechFromGaps,
+  speechRatioMiddle,
+  type SpeechSpread,
+  speechSpread,
+  SPREAD_RULE,
   voiceLevelLufs,
 } from './loudness.ts';
 import { levelEffects, type EffectCue, type EffectLevelReport, type EffectLevelRule, type PlannedEffect } from './effects.ts';
@@ -142,12 +146,30 @@ export interface MusicLevelReport {
   voiceLufs: number | null;
   gaps: Span[];
   cues: MusicCueReport[];
-  /** All cues together (the music bus before the duck), over the whole timeline. */
-  bus: CueRatios & { ok: boolean };
+  /**
+   * All cues together (the music bus before the duck), over the whole timeline. `speechMiddleDb` is information only:
+   * the middle of voice − music over the windows `speechRatioDb` is the smallest of (absent: no music under speech).
+   */
+  bus: CueRatios & { ok: boolean; speechMiddleDb?: number };
   /** Every cue and the bus keep the rule. */
   ok: boolean;
   /** As heard (MUSIC-2): the music played without the voice's duck, so its figures are what is heard. */
   heard?: true;
+  /** Information only: how even the narration is over its speech (speechSpread). Absent: not measured. */
+  voiceSpread?: SpeechSpread;
+  /** Information only (LevelInformation): never part of `ok`, never a reason for a mix to fail. */
+  information?: LevelInformation;
+}
+
+/**
+ * What the levels' measurement found beyond its rule, in plain words for a render's report: sentences its owner
+ * reads. Nothing here is counted or changes the mix.
+ */
+export interface LevelInformation {
+  /** Where the music sits under the voice, at its loudest and in the middle of its range (null: none under speech). */
+  music: string | null;
+  /** How even the narration is; `ok` false: something to read (a stretch far from the rest, or it was not measured). */
+  narration: { ok: boolean; said: string };
 }
 
 /** The sound effects of a mix and the figures they keep (a channel's `sfx` setting). */
@@ -177,6 +199,15 @@ export interface MixAudioOptions {
   effects?: MixEffects;
   /** The channel's music levels (MUSIC-2; absent: MUSIC_LEVEL_RULE, set before the duck, as before). */
   musicLevels?: MusicLevels;
+  /**
+   * 'speech': the gain is set by the loudness of the speech alone. What sounds in the narration's gaps (a sting after
+   * the last word, music risen in a pause, an effect there) is left out of the measurement, so the voice lands on the
+   * target as it does in a story, whose loudness is its speech's. For a short segment that ends on music: measured
+   * whole, its sting counts as quiet programme and the voice is pushed up to make the figure (1.5 dB over a story's
+   * with 3.6 s of speech and a 1.7 s tail, 2.5 dB with a 2.5 s tail, 4 dB with 5 s). Absent: the whole mix is measured,
+   * as it always was, with the very same commands (a story's mix).
+   */
+  levelBy?: 'speech';
   signal?: AbortSignal;
 }
 
@@ -190,9 +221,16 @@ export interface Loudness {
 export interface MixAudioResult {
   out: string;
   durationSec: number;
-  /** Measured on the encoded output. */
+  /** Measured on the encoded output (the whole of it, however the gain was set). */
   loudness: Loudness;
+  /** Levelled by its speech (levelBy 'speech'): the speech's loudness on the encoded output, which set the gain. */
+  speechLufs?: number;
   gainDb: number;
+  /**
+   * Information only: the most the limiter takes off (dB; 0: it never works), from the mix's true peak before it.
+   * Absent where the mix was not measured whole (levelBy 'speech').
+   */
+  limiterDb?: number;
   passes: number;
   /** Null without music. */
   music: MusicLevelReport | null;
@@ -202,25 +240,138 @@ export interface MixAudioResult {
 
 // ── Process helper ───────────────────────────────────────────────────────────
 
-/** Runs a binary with an argument array (never a shell); resolves with its output, rejects with the last lines of stderr. */
-export const run = (bin: string, args: readonly string[], signal?: AbortSignal) =>
+/**
+ * KI-933: no run of this package had a deadline, so one that hung (a stalled read, a filter that never ends) held its
+ * job for ever: a story's render stayed "running" with nothing to retry. Every run now ends after `timeoutMs`. This
+ * default is a backstop for a run nobody sized, never shorter than a deadline a caller joins into its signal (the
+ * episode's assembly sizes its runs at six times their media, 3.2 hours for a 32-minute episode, and its encodes of the
+ * whole picture at 24 times, never over this backstop), so it never cuts a run that is still working; a mix is sized by
+ * its own length (mixTimeoutMs).
+ */
+export const RUN_BACKSTOP_MS = 6 * 3_600_000;
+
+/**
+ * KI-933: how long the runs of one mix may take in all: six times what is mixed, never under 30 minutes (audio is
+ * measured and mixed many times faster than it plays: a story's mix takes about a minute). The backstop when nobody
+ * knows the length.
+ */
+export const mixTimeoutMs = (durationMs?: number | null) => (durationMs && durationMs > 0 ? Math.min(RUN_BACKSTOP_MS, Math.max(30 * 60_000, 6 * durationMs)) : RUN_BACKSTOP_MS);
+
+/**
+ * How long a deadline was, as it is said: whole minutes up to 90, hours past it, in half hours and never rounded up, so
+ * that "took more than …" is true of the run ("3 hours" of 192 minutes). The episode's assembly says its own deadlines
+ * the same way (its tools.ts, whose test holds the two together).
+ */
+export function deadlineWords(timeoutMs: number): string {
+  const minutes = timeoutMs / 60_000;
+  if (minutes > 90) return `${Math.floor(minutes / 30) / 2} hours`;
+  if (minutes >= 1) return Math.floor(minutes) === 1 ? '1 minute' : `${Math.floor(minutes)} minutes`;
+  const seconds = Math.floor(timeoutMs / 10) / 100;
+  return seconds === 1 ? '1 second' : `${seconds} seconds`;
+}
+
+/**
+ * A run that was stopped at its deadline (KI-933), as code reads it: which program, which deadline, which step. The
+ * same fields as the assembly's own stopped runs carry, so its logs read both.
+ */
+export interface RunDeadline {
+  code: 'RUN_DEADLINE';
+  /** The program that was stopped ("ffmpeg"): for the logs, never in the words. */
+  tool: string;
+  timeoutMs: number;
+  /** What was being done, in plain words ("mixing the sound"); null when the caller did not say. */
+  step: string | null;
+}
+
+/** The deadline an error is about, or null: any other failure. */
+export const runDeadlineOf = (err: unknown): RunDeadline | null => {
+  const e = err as Partial<RunDeadline> | null;
+  return e instanceof Error && e.code === 'RUN_DEADLINE' && typeof e.tool === 'string' && typeof e.timeoutMs === 'number' ? { code: e.code, tool: e.tool, timeoutMs: e.timeoutMs, step: e.step ?? null } : null;
+};
+
+/** What the words say was being done when nobody named the step. */
+const SOME_STEP = 'one step of making the video';
+
+/**
+ * What a run stopped by its deadline fails with: a plain error, as any failed run's (its job is retried as before).
+ * Its words can end up in front of the owner (a failed render keeps its job's error), so they are a plain sentence
+ * that names what was being done and no program (review: it read "ffmpeg did not finish in 60 minutes"). What a
+ * program needs is on the error itself (RunDeadline).
+ */
+const lateError = (step: string | null, tool: string, timeoutMs: number): Error => {
+  const doing = step ?? SOME_STEP;
+  const deadline: RunDeadline = { code: 'RUN_DEADLINE', tool, timeoutMs, step };
+  return Object.assign(new Error(`${doing[0]!.toUpperCase()}${doing.slice(1)} took more than ${deadlineWords(timeoutMs)} and was stopped.`), deadline);
+};
+
+/**
+ * A process of this package, started under the caller's signal and a deadline (KI-933). Stopped by either, it is
+ * killed outright (SIGKILL): an abort used to ask it to end (SIGTERM), a process that hangs may not listen, and its
+ * caller had already been told it was gone while it held the processor and its file (review). `ended(err)`: call it
+ * when the process has ended badly; it clears the timer and gives the error to fail with, the deadline's own when it
+ * was the deadline that stopped it (the caller's abort is told as it always was). `done()`: it ended well. `step`: what
+ * the process does, in plain words that start a sentence once capitalised ("mixing the sound"): the deadline's failure
+ * names it.
+ */
+export const spawnWithin = (bin: string, args: readonly string[], signal?: AbortSignal, timeoutMs: number = RUN_BACKSTOP_MS, step: string | null = null) => {
+  const deadline = new AbortController();
+  const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], killSignal: 'SIGKILL', signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal });
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const done = () => clearTimeout(timer);
+  const ended = (err: Error): Error => {
+    done();
+    return deadline.signal.aborted && !signal?.aborted ? lateError(step, basename(bin), timeoutMs) : err;
+  };
+  return { child, ended, done };
+};
+
+/**
+ * Runs a binary with an argument array (never a shell); resolves with its output, rejects with the last lines of
+ * stderr, or, stopped at its deadline (KI-933), saying in plain words that `step` took too long.
+ */
+export const run = (bin: string, args: readonly string[], signal?: AbortSignal, timeoutMs: number = RUN_BACKSTOP_MS, step: string | null = null) =>
   new Promise<{ stdout: string; stderr: string }>((res, rej) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
+    const { child, ended, done } = spawnWithin(bin, args, signal, timeoutMs, step);
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
     child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
-    child.on('error', rej);
+    child.on('error', (err) => rej(ended(err)));
     child.on('close', (code) => {
-      if (code === 0) res({ stdout, stderr });
-      else rej(new Error(`${bin} exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`));
+      if (code !== 0) return rej(ended(new Error(`${bin} exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`)));
+      done();
+      res({ stdout, stderr });
     });
   });
 
+/**
+ * KI-933: work of several runs under one deadline: `work` is given the caller's signal joined with it, and work the
+ * deadline stopped fails saying so (the caller's own abort is passed on as it is). `what`: the work in plain words
+ * that start a sentence once capitalised ("mixing the sound").
+ */
+export async function withinDeadline<T>(signal: AbortSignal | undefined, timeoutMs: number, what: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  try {
+    return await work(signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal);
+  } catch (err) {
+    if (deadline.signal.aborted && !signal?.aborted) throw lateError(what, 'ffmpeg', timeoutMs);
+    // A run of the work that reached a deadline of its own first and named no step: the same failure, with the work named.
+    const own = runDeadlineOf(err);
+    if (own && own.step === null && !signal?.aborted) throw lateError(what, own.tool, own.timeoutMs);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What the runs that only measure are called when one is stopped at its deadline. */
+const MEASURING = 'measuring the sound';
+
 /** Run ffmpeg writing f32le stereo 48 kHz to stdout and meter it into K-weighted 100 ms block energies. */
-const meter = (args: readonly string[], signal?: AbortSignal) =>
+const meter = (args: readonly string[], signal?: AbortSignal, timeoutMs: number = RUN_BACKSTOP_MS) =>
   new Promise<Float64Array>((res, rej) => {
-    const child = spawn(ffmpegBin(), args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
+    const { child, ended, done } = spawnWithin(ffmpegBin(), args, signal, timeoutMs, MEASURING);
     const m = new BlockMeter();
     let rest = Buffer.alloc(0);
     let stderr = '';
@@ -232,10 +383,11 @@ const meter = (args: readonly string[], signal?: AbortSignal) =>
       rest = Buffer.from(buf.subarray(whole));
     });
     child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
-    child.on('error', rej);
+    child.on('error', (err) => rej(ended(err)));
     child.on('close', (code) => {
-      if (code === 0) res(m.energies());
-      else rej(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`));
+      if (code !== 0) return rej(ended(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`)));
+      done();
+      res(m.energies());
     });
   });
 
@@ -249,15 +401,38 @@ const STEREO = `aresample=${SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layout
 const cueLen = (c: Pick<MusicCue, 'startMs' | 'endMs'>) => sec(c.endMs - c.startMs);
 
 /**
+ * A fade of this length or shorter is made sample by sample (cueFades). A longer one is part of the envelope
+ * (cueEnvelope), which is worked out once per audio frame: 21 to 93 ms of sound, by the file's format. Per frame, a
+ * 20 ms fade in was no fade at all: the whole first frame played at the level of its first sample (none, or next to
+ * none) and the next at full level, so a spot effect lost its attack (the first 25 ms of an MP3 29 dB down, the first
+ * 45 ms of a WAV silent). A long fade's steps are small beside its length and it stays as it was.
+ */
+export const SAMPLE_FADE_MAX_MS = 100;
+
+const sampleFade = (ms: number) => ms > 0 && ms <= SAMPLE_FADE_MAX_MS;
+
+/**
+ * A cue's short fades (SAMPLE_FADE_MAX_MS), each a filter that fades sample by sample on the cue's own clock, in a
+ * straight line as the envelope's fades are. Only its type, start and length are given: the three options the
+ * episode's join fades (normalise.ts) already run with.
+ */
+export const cueFades = (c: Pick<PlannedCue, 'startMs' | 'endMs' | 'fadeInMs' | 'fadeOutMs'>): string[] => [
+  ...(sampleFade(c.fadeInMs) ? [`afade=t=in:st=0:d=${num(sec(c.fadeInMs))}`] : []),
+  ...(sampleFade(c.fadeOutMs) ? [`afade=t=out:st=${num(Math.max(0, cueLen(c) - sec(c.fadeOutMs)))}:d=${num(sec(c.fadeOutMs))}`] : []),
+];
+
+/**
  * A cue's gain over its own time t (s from the cue start), linear: fades in
- * and out, the speech gain, rising to the gap gain inside each gap (up over
- * GAP_RAMP_SEC after it starts, back down GAP_LEAD_SEC before it ends).
+ * and out (the long ones: a short fade is cueFades'), the speech gain, rising
+ * to the gap gain inside each gap (up over GAP_RAMP_SEC after it starts, back
+ * down GAP_LEAD_SEC before it ends).
  */
 export const cueEnvelope = (c: Pick<PlannedCue, 'startMs' | 'endMs' | 'fadeInMs' | 'fadeOutMs' | 'speechGainDb' | 'gapGainDb' | 'gaps'>) => {
   const len = cueLen(c);
+  // A short fade is not here: cueFades makes it, sample by sample.
   const fades = [
-    ...(c.fadeInMs > 0 ? [`clip(t/${num(sec(c.fadeInMs))},0,1)`] : []),
-    ...(c.fadeOutMs > 0 ? [`clip((${num(len)}-t)/${num(sec(c.fadeOutMs))},0,1)`] : []),
+    ...(c.fadeInMs > 0 && !sampleFade(c.fadeInMs) ? [`clip(t/${num(sec(c.fadeInMs))},0,1)`] : []),
+    ...(c.fadeOutMs > 0 && !sampleFade(c.fadeOutMs) ? [`clip((${num(len)}-t)/${num(sec(c.fadeOutMs))},0,1)`] : []),
   ];
   const gs = 10 ** (c.speechGainDb / 20);
   const gg = 10 ** (c.gapGainDb / 20);
@@ -276,14 +451,15 @@ const num6 = (n: number) => String(+n.toPrecision(6));
 
 /**
  * One cue's chain from its input to a stem placed on the timeline: from the
- * track offset (looped input), cut to the cue, enveloped, delayed to its
- * start (relative to `originMs`) and padded to `padSec`.
+ * track offset (looped input), cut to the cue, its short fades made sample by
+ * sample, enveloped, delayed to its start (relative to `originMs`) and padded
+ * to `padSec`. A cue without a short fade has the chain it always had.
  */
 export const cueChain = (input: number, c: Pick<PlannedCue, 'startMs' | 'endMs' | 'fadeInMs' | 'fadeOutMs' | 'speechGainDb' | 'gapGainDb' | 'gaps'>, offsetSec: number, originMs: number, padSec: number, label: string) => {
   const delay = Math.max(0, c.startMs - originMs);
   return (
     `[${input}:a]${STEREO},atrim=start=${num(offsetSec)}:duration=${num(cueLen(c))},asetpts=N/SR/TB,` +
-    `volume='${cueEnvelope(c)}':eval=frame` +
+    [...cueFades(c), `volume='${cueEnvelope(c)}':eval=frame`].join(',') +
     (delay > 0 ? `,adelay=delays=${delay}:all=1` : '') +
     `,apad=whole_dur=${num(padSec)}[${label}]`
   );
@@ -389,6 +565,13 @@ const inputs = (narration: string, cues: readonly Pick<MusicCue, 'file'>[], effe
 
 const loudnormJson = (targetLufs: number, truePeak: number) => `loudnorm=I=${num(targetLufs)}:TP=${num(truePeak)}:LRA=11:print_format=json`;
 
+/**
+ * Ahead of a loudness measurement: the spans (on the mix's clock) silenced, so that only what is outside them is
+ * measured (silence is under the measurement's gate and counts for nothing). '' for no span. Worked out per audio
+ * frame, so a span's edge is good to a frame (21 ms of an encoded mix): nothing a loudness figure can show.
+ */
+export const leftOut = (spans: readonly Span[]) => (spans.length ? `volume='1-clip(${spans.map((g) => `between(t,${num(sec(g.startMs))},${num(sec(g.endMs))})`).join('+')},0,1)':eval=frame,` : '');
+
 interface MixArgsBase {
   narration: string;
   cues?: readonly PlannedCue[];
@@ -400,13 +583,13 @@ interface MixArgsBase {
   musicDucked?: boolean;
 }
 
-/** Pass 1: measure the mix. */
-export const measureMixArgs = (o: MixArgsBase & { targetLufs: number; truePeak: number }) => [
+/** Pass 1: measure the mix (`leaveOut`: without these spans, levelBy 'speech'). */
+export const measureMixArgs = (o: MixArgsBase & { targetLufs: number; truePeak: number; leaveOut?: readonly Span[] }) => [
   '-hide_banner',
   '-nostats',
   ...inputs(o.narration, o.cues ?? [], o.effects),
   '-filter_complex',
-  `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects, o.musicDucked ?? true)};[mix]${loudnormJson(o.targetLufs, o.truePeak)}[out]`,
+  `${mixGraph(o.durationSec, o.cues, o.offsetsSec, o.effects, o.musicDucked ?? true)};[mix]${leftOut(o.leaveOut ?? [])}${loudnormJson(o.targetLufs, o.truePeak)}[out]`,
   '-map',
   '[out]',
   '-f',
@@ -419,6 +602,13 @@ export const limiterChain = (gainDb: number, truePeak: number) => {
   const limit = num(Math.min(1, 10 ** ((truePeak - LIMITER_MARGIN_DB) / 20)));
   return `volume=${num(gainDb)}dB,aresample=192000,alimiter=limit=${limit}:attack=1:release=60:level=false:latency=true,aresample=${SAMPLE_RATE}`;
 };
+
+/**
+ * Information only: the most the limiter of limiterChain takes off (dB, never negative), from the true peak of the
+ * mix before the gain (pass 1 measures it, oversampled as the limiter's input is): what of the peak, once the gain is
+ * on it, stands over the limiter's ceiling.
+ */
+export const limiterReductionDb = (mixTruePeakDb: number, gainDb: number, truePeak: number) => +Math.max(0, mixTruePeakDb + gainDb - Math.min(0, truePeak - LIMITER_MARGIN_DB)).toFixed(1);
 
 /** Pass 2: the mix at a linear gain through an oversampled (≈ true-peak) limiter, encoded. */
 export const renderMixArgs = (o: MixArgsBase & { gainDb: number; truePeak: number; out: string }) => {
@@ -568,8 +758,8 @@ export const cueProblems = (cues: readonly MusicCue[], durationMs: number): stri
 /** Gaps on the timeline that overlap a cue. */
 export const gapsIn = (gaps: readonly Span[], c: Span) => gaps.filter((g) => g.endMs > c.startMs && g.startMs < c.endMs);
 
-/** Measure a file's loudness. */
-export const measureFileArgs = (file: string, targetLufs: number, truePeak: number) => ['-hide_banner', '-nostats', '-i', file, '-af', loudnormJson(targetLufs, truePeak), '-f', 'null', '-'];
+/** Measure a file's loudness (`leaveOut`: without these spans of it, levelBy 'speech'). */
+export const measureFileArgs = (file: string, targetLufs: number, truePeak: number, leaveOut: readonly Span[] = []) => ['-hide_banner', '-nostats', '-i', file, '-af', `${leftOut(leaveOut)}${loudnormJson(targetLufs, truePeak)}`, '-f', 'null', '-'];
 
 /** Mux the silent render with the mix: streams copied, SAR stamped 1:1, moov atom first. */
 export const muxArgs = (video: string, audio: string, out: string) => [
@@ -606,6 +796,15 @@ export const probeArgs = (file: string) => [
   file,
 ];
 
+/** A loudness measurement, or null where there was nothing to measure (silence: parseLoudnorm's refusal). */
+const loudnessOrNull = (stderr: string): Loudness | null => {
+  try {
+    return parseLoudnorm(stderr);
+  } catch {
+    return null;
+  }
+};
+
 /** loudnorm's measurement JSON, the last {...} block of ffmpeg's log. */
 export const parseLoudnorm = (stderr: string): Loudness => {
   const start = stderr.lastIndexOf('{');
@@ -623,7 +822,7 @@ export const parseLoudnorm = (stderr: string): Loudness => {
 // ── Mix, mux, probe ──────────────────────────────────────────────────────────
 
 const mediaDuration = async (file: string, signal?: AbortSignal) => {
-  const { stdout } = await run(ffprobeBin(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], signal);
+  const { stdout } = await run(ffprobeBin(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], signal, RUN_BACKSTOP_MS, 'reading a sound file');
   const d = Number(stdout.trim());
   if (!Number.isFinite(d) || d <= 0) throw new Error(`Cannot read the duration of ${file}`);
   return d;
@@ -654,7 +853,7 @@ const analyseVoice = async (o: { narration: string; durationMs: number; words?: 
   const durationSec = o.durationMs / 1000;
   const gaps = o.words
     ? gapsFromWords(o.words, o.durationMs)
-    : parseSilences((await run(ffmpegBin(), silenceArgs(o.narration, durationSec), o.signal)).stderr, o.durationMs).filter((g) => g.endMs - g.startMs > MUSIC_LEVEL_RULE.gapMinMs - 50);
+    : parseSilences((await run(ffmpegBin(), silenceArgs(o.narration, durationSec), o.signal, RUN_BACKSTOP_MS, MEASURING)).stderr, o.durationMs).filter((g) => g.endMs - g.startMs > MUSIC_LEVEL_RULE.gapMinMs - 50);
   const speech = speechFromGaps(gaps, o.durationMs);
   const voice = prefixSums(await meter(voicePcmArgs(o.narration, durationSec), o.signal));
   return { gaps, speech, voice, voiceLufs: voiceLevelLufs(voice, speech), speechSource: o.words ? 'words' : 'silencedetect' };
@@ -748,6 +947,8 @@ export const planMusicLevels = async (o: {
     passes: st.passes,
   }));
   const { gapMinMs, windowMs } = MUSIC_LEVEL_RULE;
+  // Information only: the music's middle level under the voice, and how even the narration is.
+  const info = levelInformation({ voice, voiceLufs, speech, music: energies, durationMs: o.durationMs, busSpeechRatioDb: round(bus.speechRatioDb), heard: !!o.levels?.heard });
   return {
     planned,
     offsetsSec,
@@ -757,12 +958,68 @@ export const planMusicLevels = async (o: {
       voiceLufs: voiceLufs === null ? null : +voiceLufs.toFixed(2),
       gaps,
       cues: reports,
-      bus: { speechRatioDb: round(bus.speechRatioDb), gapRatioDb: round(bus.gapRatioDb), ok: ratiosPass(bus, rule) },
+      bus: { speechRatioDb: round(bus.speechRatioDb), gapRatioDb: round(bus.gapRatioDb), ok: ratiosPass(bus, rule), ...(info.speechMiddleDb !== null ? { speechMiddleDb: info.speechMiddleDb } : {}) },
       ok: reports.every((r) => r.ok) && ratiosPass(bus, rule),
       ...(o.levels?.heard ? { heard: true as const } : {}),
+      ...(info.spread ? { voiceSpread: info.spread } : {}),
+      information: info.information,
     },
     energies,
   };
+};
+
+/** A level figure as it is said: to a tenth of a dB, a whole number without its ".0". */
+const figure = (db: number) => String(+db.toFixed(1));
+
+/**
+ * Information: where the music bus sits under the voice while he talks. A cue's gain is set by its loudest 3 seconds,
+ * so the first figure is the rule's; a track that swells sits lower most of the time, and the second figure says where.
+ * Not as heard (`heard` false), the voice's duck takes the music lower than both.
+ */
+export const musicUnderVoiceWords = (bus: { speechRatioDb: number | null; speechMiddleDb?: number }, heard: boolean): string | null => {
+  if (bus.speechRatioDb === null || bus.speechMiddleDb === undefined) return null;
+  return `under the voice the music is ${figure(bus.speechRatioDb)} dB down at its loudest and ${figure(bus.speechMiddleDb)} dB down in the middle of its range${heard ? '' : ', before the voice pushes it down further'}`;
+};
+
+/** Under this many stretches there is no middle one to hold the others against. */
+const SPREAD_MIN_STRETCHES = 3;
+
+/**
+ * Information: how even the narration is (speechSpread). The mix is not told where one take ends and the next begins,
+ * so the sentence says what was measured in their place.
+ */
+export const narrationSpreadWords = (spread: SpeechSpread | null): LevelInformation['narration'] => {
+  if (!spread || spread.stretches < SPREAD_MIN_STRETCHES) return { ok: true, said: 'The narration has too little speech to tell how even its level is.' };
+  const apart = spread.apart === 0 ? `none is more than ${SPREAD_RULE.apartDb} dB away` : `${spread.apart} ${spread.apart === 1 ? 'is' : 'are'} more than ${SPREAD_RULE.apartDb} dB away`;
+  return {
+    ok: spread.apart === 0,
+    said: `The narration's level, read in stretches of about ${SPREAD_RULE.stretchMs / 1000} seconds of speech (where one take ends and the next begins is not known here): ${spread.stretches} measured; the quietest is ${figure(spread.quietestDb)} dB under the middle one, the loudest ${figure(spread.loudestDb)} dB over; ${apart}.`,
+  };
+};
+
+/**
+ * The levels' information (LevelInformation), each part measured on its own: one that cannot be had says so in its
+ * sentence or is left out, and the levels stand as they are.
+ */
+export const levelInformation = (o: { voice: Float64Array; voiceLufs: number | null; speech: readonly Span[]; music: Float64Array; durationMs: number; busSpeechRatioDb: number | null; heard: boolean }): { speechMiddleDb: number | null; spread: SpeechSpread | null; information: LevelInformation } => {
+  let speechMiddleDb: number | null = null;
+  let music: string | null = null;
+  try {
+    const middle = speechRatioMiddle(o.voice, prefixSums(o.music), o.voiceLufs, o.speech, { startMs: 0, endMs: o.durationMs });
+    speechMiddleDb = middle === null ? null : +middle.toFixed(1);
+    music = speechMiddleDb === null ? null : musicUnderVoiceWords({ speechRatioDb: o.busSpeechRatioDb, speechMiddleDb }, o.heard);
+  } catch {
+    // Left out: the music's line says what it always said.
+  }
+  let spread: SpeechSpread | null = null;
+  let narration: LevelInformation['narration'];
+  try {
+    spread = speechSpread(o.voice, o.speech);
+    narration = narrationSpreadWords(spread);
+  } catch {
+    narration = { ok: false, said: "The narration's level could not be read: the mix stands as it is." };
+  }
+  return { speechMiddleDb, spread, information: { music, narration } };
 };
 
 /** Sets every sound effect's levels by measurement against the voice and the music (effects.ts). */
@@ -792,7 +1049,17 @@ export const planEffectLevels = async (o: {
   });
 };
 
-export const mixAudio = async (opts: MixAudioOptions): Promise<MixAudioResult> => {
+/** What a mix is called when it, or one of its own runs, is stopped at its deadline. */
+const MIXING = 'mixing the sound';
+
+/**
+ * The mix (below), all its runs under one deadline sized by what is mixed (KI-933, mixTimeoutMs): a mix that hangs
+ * ends saying "Mixing the sound took more than N minutes and was stopped.", and its job is retried as any failed
+ * step's.
+ */
+export const mixAudio = (opts: MixAudioOptions): Promise<MixAudioResult> => withinDeadline(opts.signal, mixTimeoutMs(opts.durationMs), MIXING, (signal) => mix({ ...opts, signal }));
+
+const mix = async (opts: MixAudioOptions): Promise<MixAudioResult> => {
   const targetLufs = opts.targetLufs ?? -14;
   const truePeak = opts.truePeak ?? -1;
   const durationSec = opts.durationMs !== undefined ? opts.durationMs / 1000 : await mediaDuration(opts.narration, opts.signal);
@@ -807,24 +1074,64 @@ export const mixAudio = async (opts: MixAudioOptions): Promise<MixAudioResult> =
   const levels = cues.length ? await planMusicLevels({ narration: opts.narration, cues, durationMs, words: opts.words, ...(voice ? { voice } : {}), ...(opts.musicLevels ? { levels: opts.musicLevels } : {}), signal: opts.signal }) : null;
   const fx = fxCues.length && opts.effects ? await planEffectLevels({ narration: opts.narration, effects: opts.effects, durationMs, words: opts.words, voice, music: levels ? { ...levels, ducked: musicDucked } : null, signal: opts.signal }) : null;
   const base = { narration: opts.narration, cues: levels?.planned ?? [], offsetsSec: levels?.offsetsSec ?? [], ...(fx ? { effects: fx.planned } : {}), durationSec, musicDucked };
-  const measured = parseLoudnorm((await run(ffmpegBin(), measureMixArgs({ ...base, targetLufs, truePeak }), opts.signal)).stderr);
+  // Levelled by its speech (levelBy): the narration's gaps are left out of every measurement the gain is set by. They
+  // are the gaps the music and the effects were set in; a mix of the voice alone has nothing in them to leave out.
+  let leaveOut: readonly Span[] = opts.levelBy === 'speech' ? (levels?.report.gaps ?? voice?.gaps ?? []) : [];
+  const measureMix = async (without: readonly Span[]) => (await run(ffmpegBin(), measureMixArgs({ ...base, targetLufs, truePeak, ...(without.length ? { leaveOut: without } : {}) }), opts.signal, RUN_BACKSTOP_MS, MIXING)).stderr;
+  const measureOut = async (without: readonly Span[]) => (await run(ffmpegBin(), measureFileArgs(opts.out, targetLufs, truePeak, without), opts.signal, RUN_BACKSTOP_MS, MIXING)).stderr;
+  // No speech outside the gaps to read a loudness from (no words, a silent take): the whole mix sets the gain, as
+  // before.
+  let measured = leaveOut.length ? loudnessOrNull(await measureMix(leaveOut)) : null;
+  if (!measured) {
+    leaveOut = [];
+    measured = parseLoudnorm(await measureMix([]));
+  }
+  const whole = !leaveOut.length;
   let gainDb = targetLufs - measured.integratedLufs;
   let loudness = measured;
   let passes = 0;
   while (passes < MAX_GAIN_PASSES) {
     passes++;
-    await run(ffmpegBin(), renderMixArgs({ ...base, gainDb, truePeak, out: opts.out }), opts.signal);
-    loudness = parseLoudnorm((await run(ffmpegBin(), measureFileArgs(opts.out, targetLufs, truePeak), opts.signal)).stderr);
+    await run(ffmpegBin(), renderMixArgs({ ...base, gainDb, truePeak, out: opts.out }), opts.signal, RUN_BACKSTOP_MS, MIXING);
+    const speech = leaveOut.length ? loudnessOrNull(await measureOut(leaveOut)) : null;
+    if (!speech) leaveOut = [];
+    loudness = speech ?? parseLoudnorm(await measureOut([]));
     const miss = targetLufs - loudness.integratedLufs;
     if (Math.abs(miss) <= LOUDNESS_TOLERANCE_LU) break;
     gainDb += miss;
   }
-  return { out: opts.out, durationSec, loudness, gainDb: +gainDb.toFixed(2), passes, music: levels?.report ?? null, ...(opts.effects ? { effects: fx?.report ?? null } : {}) };
+  // Levelled by its speech: `loudness` is still the whole file's, and the speech's own figure goes beside it.
+  const speechLufs = leaveOut.length ? loudness.integratedLufs : null;
+  if (speechLufs !== null) loudness = parseLoudnorm(await measureOut([]));
+  return {
+    out: opts.out,
+    durationSec,
+    loudness,
+    ...(speechLufs !== null ? { speechLufs } : {}),
+    gainDb: +gainDb.toFixed(2),
+    ...(whole ? { limiterDb: limiterReductionDb(measured.truePeakDb, gainDb, truePeak) } : {}),
+    passes,
+    music: levels?.report ?? null,
+    ...(opts.effects ? { effects: fx?.report ?? null } : {}),
+  };
 };
+
+/**
+ * KI-933: how long a mux may take. It copies its streams and re-encodes nothing, so it runs as fast as the disk reads
+ * and writes: a story's takes seconds, an episode's 4K master (a few gigabytes) a minute or two. An hour is far past
+ * any file this system makes, and far short of the package's backstop.
+ */
+export const MUX_TIMEOUT_MS = 60 * 60_000;
+
+/**
+ * KI-933: how long a probe may take. It reads a file's headers and decodes nothing: well under a second on a local
+ * file. Ten minutes is a stalled read, said as that; it was the six-hour backstop.
+ */
+export const PROBE_TIMEOUT_MS = 10 * 60_000;
 
 export const muxVideo = async (video: string, audio: string, out: string, signal?: AbortSignal): Promise<void> => {
   await mkdir(dirname(resolve(out)), { recursive: true });
-  await run(ffmpegBin(), muxArgs(video, audio, out), signal);
+  await run(ffmpegBin(), muxArgs(video, audio, out), signal, MUX_TIMEOUT_MS, 'putting picture and sound together');
 };
 
 export interface VideoProbe {
@@ -929,6 +1236,6 @@ export const checkVideo = (probe: VideoProbe, expect: VideoExpectation): VideoCh
 
 /** ffprobe a file; with an expectation, the post-render check too (null without one). */
 export const probeVideo = async (file: string, expect?: VideoExpectation, signal?: AbortSignal): Promise<VideoProbe & { check: VideoCheck | null }> => {
-  const probe = parseProbe((await run(ffprobeBin(), probeArgs(file), signal)).stdout);
+  const probe = parseProbe((await run(ffprobeBin(), probeArgs(file), signal, PROBE_TIMEOUT_MS, 'reading the video file')).stdout);
   return { ...probe, check: expect ? checkVideo(probe, expect) : null };
 };

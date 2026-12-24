@@ -214,7 +214,11 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(storyLaneOf(l0({ status: 'SCRIPT_APPROVED', episodeStatus: 'SCRIPTING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.ORDER });
     expect(storyLaneOf(l0({ status: 'VOICE_COMPLETE', episodeStatus: 'NARRATING' }))).toMatchObject({ state: 'WAIT', doing: W.wait.RUNTIME });
     const base = l0({ status: 'STORYBOARD_APPROVED', episodeStatus: 'PRODUCING' });
-    expect(storyLaneOf({ ...base, otherRendering: true })).toMatchObject({ state: 'WAIT', doing: W.wait.ONE_RENDER });
+    // KI-937: another story's render does not hide the owner's step (nothing refuses theirs); once they started it, it
+    // waits in the queue, and says so.
+    expect(storyLaneOf({ ...base, otherRendering: true })).toMatchObject({ state: 'YOU', doing: 'Waits for you: start its animation', you: { kind: 'START', job: 'ANIMATION_RENDER' } });
+    expect(storyLaneOf({ ...base, otherRendering: true, render: { status: 'QUEUED', passed: false } })).toMatchObject({ state: 'WAIT', doing: 'Waiting its turn: another story is being animated now' });
+    expect(storyLaneOf({ ...base, otherRendering: true, queued: ['ANIMATION_RENDER'] }).you).toBeUndefined();
     expect(storyLaneOf({ ...base, render: { status: 'QUEUED', passed: false } })).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
     expect(storyLaneOf({ ...base, render: { status: 'RUNNING', passed: false } })).toMatchObject({ state: 'WORKING', doing: 'Animating' });
     // A finished render: the Judge advises on it, then the episode's hold asks the owner to keep it.

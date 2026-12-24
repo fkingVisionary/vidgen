@@ -362,6 +362,9 @@ export class RunwareImageProvider implements ImageProvider {
       bytes = await this.download(found.imageURL, req.signal);
     } catch (err) {
       if (req.signal?.aborted) throw billed('Cancelled while downloading the image', false, err);
+      // Retryable also where the file was over the size cap (KI-923): the next generation is a new picture at a new
+      // address, a caller tries at most three and stays under its render's ceiling, and a drawing left out of a
+      // render costs more than the few cents another one does.
       throw billed(`Downloading the image failed: ${err instanceof Error ? err.message : String(err)}`, true, err);
     }
     let image = sniffImage(bytes);
@@ -417,13 +420,42 @@ export class RunwareImageProvider implements ImageProvider {
   /** The CDN needs no authorisation (none is sent there). A GET is safe to repeat: once more on a connection failure. */
   private async download(url: string, signal?: AbortSignal): Promise<Uint8Array> {
     if (!/^https:\/\//i.test(url)) throw new Error(`not an https URL: ${url.slice(0, 80)}`);
+    // KI-923: a painted picture is a few MB, and the body used to be read whole whatever its size. A declared length
+    // over the cap is refused unread, and the bytes are counted as they arrive: the length can be absent or wrong.
+    const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
+    const tooLarge = () => new Error(`the file is larger than ${MAX_IMAGE_BYTES} bytes`);
     for (let attempt = 0; ; attempt++) {
       try {
         const res = await this.fetchImpl(url, { method: 'GET', signal: this.signal(signal) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return new Uint8Array(await res.arrayBuffer());
+        if (Number(res.headers.get('content-length')) > MAX_IMAGE_BYTES) {
+          await res.body?.cancel().catch(() => undefined);
+          throw tooLarge();
+        }
+        if (!res.body) return new Uint8Array(await res.arrayBuffer());
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_IMAGE_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            throw tooLarge();
+          }
+          chunks.push(value);
+        }
+        const bytes = new Uint8Array(total);
+        let at = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, at);
+          at += chunk.byteLength;
+        }
+        return bytes;
       } catch (err) {
-        if (signal?.aborted || attempt >= 1 || (err instanceof Error && /^HTTP 4/.test(err.message))) throw err;
+        // Too large is the file, not the connection: it is not fetched a second time.
+        if (signal?.aborted || attempt >= 1 || (err instanceof Error && /^(HTTP 4|the file is larger than )/.test(err.message))) throw err;
       }
     }
   }

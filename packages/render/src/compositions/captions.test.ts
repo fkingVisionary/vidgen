@@ -103,3 +103,124 @@ describe('clean captions (SW-031: "fifteen died a day The records They don\'t sa
   });
 });
 
+describe('a full stop that ends no sentence (KI-916: "...asked Dr." / "Snow to look.")', () => {
+  const STYLES = ['subtitle', 'bold', 'shorts'] as const;
+  /** The cue each word is in, for every style: `a` and `b` are shown together. */
+  const together = (line: string, a: string, b: string) =>
+    STYLES.map((style) => {
+      const cue = buildCaptionCues(words(line), style).find((c) => c.words.some((x) => x.text === a))!;
+      return `${style}: ${cue.words.some((x) => x.text === b)}`;
+    });
+  const ALL = ['subtitle: true', 'bold: true', 'shorts: true'];
+
+  it('keeps a title with its name: "Dr. Snow", "Mr. and Mrs. Smith", "St. Louis"', () => {
+    expect(texts(buildCaptionCues(words('The mayor asked Dr. Snow to look. He did.'), 'subtitle'))).toEqual(['The mayor asked Dr. Snow to look.', 'He did.']);
+    expect(texts(buildCaptionCues(words('The mayor asked Dr. Snow to look. He did.'), 'bold'))).toEqual(['The mayor asked Dr. Snow to look.', 'He did.']);
+    expect(together('The mayor asked Dr. Snow to look.', 'Dr.', 'Snow')).toEqual(ALL);
+    expect(texts(buildCaptionCues(words('Mr. and Mrs. Smith left St. Louis that night.'), 'subtitle'))).toEqual(['Mr. and Mrs. Smith left St. Louis that night.']);
+    expect(together('Mr. and Mrs. Smith left St. Louis that night.', 'Mr.', 'and')).toEqual(ALL);
+    expect(together('Mr. and Mrs. Smith left St. Louis that night.', 'Mrs.', 'Smith')).toEqual(ALL);
+    expect(together('Mr. and Mrs. Smith left St. Louis that night.', 'St.', 'Louis')).toEqual(ALL);
+  });
+
+  it('keeps initials with what they name: "U.S. troops", "J. P. Morgan"', () => {
+    expect(texts(buildCaptionCues(words('Then U.S. troops arrived. J. P. Morgan paid.'), 'subtitle'))).toEqual(['Then U.S. troops arrived.', 'J. P. Morgan paid.']);
+    expect(together('Then U.S. troops arrived.', 'U.S.', 'troops')).toEqual(ALL);
+    expect(together('In the end J. P. Morgan paid.', 'J.', 'P.')).toEqual(ALL);
+    expect(together('In the end J. P. Morgan paid.', 'P.', 'Morgan')).toEqual(ALL);
+  });
+
+  it('keeps a list number with its item', () => {
+    expect(texts(buildCaptionCues(words('1. Wash the bulbs. 2. Plant them.'), 'subtitle'))).toEqual(['1. Wash the bulbs.', '2. Plant them.']);
+    // A year at a sentence end still ends it.
+    expect(texts(buildCaptionCues(words('It began in 1637. Then it fell.'), 'subtitle'))).toEqual(['It began in 1637.', 'Then it fell.']);
+  });
+
+  it('still breaks at a real sentence end, and at one inside a closing quote', () => {
+    expect(texts(buildCaptionCues(words('The price fell. Nobody paid.'), 'subtitle'))).toEqual(['The price fell.', 'Nobody paid.']);
+    expect(texts(buildCaptionCues(words('He said, “Take a look.” She did. He said no. Then he left.'), 'subtitle'))).toEqual(['He said, “Take a look.”', 'She did.', 'He said no.', 'Then he left.']);
+    expect(texts(buildCaptionCues(words('"Ask Dr. Snow." They did.'), 'subtitle'))).toEqual(['"Ask Dr. Snow."', 'They did.']);
+  });
+
+  it('never ends a full cue on such a word: it goes on with the next cue', () => {
+    // Three words fill a shorts cue: "Dr." would be its last.
+    expect(texts(buildCaptionCues(words('He asked Dr. Snow to look.'), 'shorts'))).toEqual(['He asked', 'Dr. Snow to', 'look.']);
+    expect(texts(buildCaptionCues(words('So then J. P. Morgan paid.'), 'shorts'))).toEqual(['So then', 'J. P. Morgan', 'paid.']);
+    expect(texts(buildCaptionCues(words('Then J. P. Morgan paid.'), 'shorts'))).toEqual(['Then', 'J. P. Morgan', 'paid.']);
+    // Nor is it punctuation to cut a long cue at.
+    const long = buildCaptionCues(words('The mayor of the old town asked Dr. Snow to look at the pump on Broad Street that week'), 'subtitle');
+    expect(long.every((c) => c.words.at(-1)!.text !== 'Dr.')).toBe(true);
+    // A pause after it does not break there either (shorts break at 400 ms): the name is still to come.
+    expect(texts(buildCaptionCues(words('He asked Dr. Snow to look.', { 2: 600 }), 'shorts'))).toEqual(['He asked', 'Dr. Snow to', 'look.']);
+    expect(texts(buildCaptionCues(words('He asked Dr. Snow to look.', { 1: 600 }), 'shorts'))).toEqual(['He asked', 'Dr. Snow to', 'look.']);
+    expect(texts(buildCaptionCues(words('He asked Dr. Snow to look.', { 3: 600 }), 'shorts'))).toEqual(['He asked', 'Dr. Snow', 'to look.']);
+    // A scene cut after it still breaks there: a cue never spans a cut.
+    const w = words('The mayor asked Dr. Snow to look.');
+    expect(texts(buildCaptionCues(w, 'subtitle', [w.find((x) => x.text === 'Snow')!.startMs - 10]))).toEqual(['The mayor asked Dr.', 'Snow to look.']);
+  });
+
+  it('breaks at a sentence that really ends on an initialism or an abbreviation, in every style', () => {
+    /** Whether `a` closes its cue and `b` opens the next, for every style. */
+    const apart = (w: RenderCaptionWord[], a: string, b: string) =>
+      STYLES.map((style) => {
+        const cues = buildCaptionCues(w, style);
+        const i = cues.findIndex((c) => c.words.at(-1)!.text === a);
+        return `${style}: ${i >= 0 && cues[i + 1]?.words[0]!.text === b}`;
+      });
+    const APART = ['subtitle: true', 'bold: true', 'shorts: true'];
+    // The next word opens a sentence: no pause is needed to tell.
+    expect(texts(buildCaptionCues(words('The crown passed to Henry V. He was nine months old.', { 5: 2000 }), 'subtitle'))).toEqual(['The crown passed to Henry V.', 'He was nine months old.']);
+    expect(texts(buildCaptionCues(words('The crown passed to Henry V. He was nine months old.'), 'subtitle'))).toEqual(['The crown passed to Henry V.', 'He was nine months old.']);
+    expect(apart(words('The crown passed to Henry V. He was nine months old.', { 5: 2000 }), 'V.', 'He')).toEqual(APART);
+    const rome = words('The city was founded in 753 B.C. It fell in 476 A.D. Nobody noticed.', { 6: 900, 11: 900 });
+    expect(texts(buildCaptionCues(rome, 'subtitle'))).toEqual(['The city was founded in 753 B.C.', 'It fell in 476 A.D.', 'Nobody noticed.']);
+    expect(texts(buildCaptionCues(rome, 'bold'))).toEqual(['The city was founded in 753 B.C.', 'It fell in 476 A.D.', 'Nobody noticed.']);
+    expect(apart(rome, 'B.C.', 'It')).toEqual(APART);
+    expect(apart(rome, 'A.D.', 'Nobody')).toEqual(APART);
+    expect(texts(buildCaptionCues(words('They sold tulips, roses, etc. The market fell. He was King Jr. He spoke. It was Plan B. It failed.'), 'subtitle'))).toEqual([
+      'They sold tulips, roses, etc.',
+      'The market fell.',
+      'He was King Jr.',
+      'He spoke.',
+      'It was Plan B.',
+      'It failed.',
+    ]);
+    // The next word says nothing ("Ten"): the voice does, by stopping for long.
+    const moved = words('He moved to the U.S. Ten years later he was rich.', { 4: 1500 });
+    expect(texts(buildCaptionCues(moved, 'subtitle'))).toEqual(['He moved to the U.S.', 'Ten years later he was rich.']);
+    expect(texts(buildCaptionCues(moved, 'bold'))).toEqual(['He moved to the U.S.', 'Ten years later he was rich.']);
+    expect(apart(moved, 'U.S.', 'Ten')).toEqual(APART);
+    // Said straight on, it stays one cue (nothing tells the two readings apart), as "U.S. troops" does.
+    expect(texts(buildCaptionCues(words('He moved to the U.S. Ten years later he was rich.'), 'subtitle'))).toEqual(['He moved to the U.S. Ten years later he was rich.']);
+  });
+
+  it('a long stop after such a word breaks there (twice the style’s pause, a second at least); a breath does not', () => {
+    const gap = (ms: number) => ({ 2: ms - 50 });
+    const dr = (style: (typeof STYLES)[number], ms: number) => texts(buildCaptionCues(words('He asked Dr. Snow to look.', gap(ms)), style));
+    // subtitle: 700 ms is its pause; "Dr." takes 1,400 ms.
+    expect(dr('subtitle', 1399)).toEqual(['He asked Dr. Snow to look.']);
+    expect(dr('subtitle', 1400)).toEqual(['He asked Dr.', 'Snow to look.']);
+    // bold (500 ms) and shorts (400 ms): a second.
+    expect(dr('bold', 999)).toEqual(['He asked Dr. Snow to look.']);
+    expect(dr('bold', 1000)).toEqual(['He asked Dr.', 'Snow to look.']);
+    expect(dr('shorts', 999)).toEqual(['He asked', 'Dr. Snow to', 'look.']);
+    expect(dr('shorts', 1000)).toEqual(['He asked Dr.', 'Snow to look.']);
+    // Any other word breaks at the style's own pause, as before.
+    expect(texts(buildCaptionCues(words('He asked Dr. Snow to look.', { 1: 650 }), 'subtitle'))).toEqual(['He asked', 'Dr. Snow to look.']);
+  });
+
+  it('keeps a time of day with what follows it in lower case: "5 p.m. and left"', () => {
+    expect(texts(buildCaptionCues(words('They met at 5 p.m. and left. It was 5 a.m. Nobody woke.'), 'subtitle'))).toEqual(['They met at 5 p.m. and left.', 'It was 5 a.m.', 'Nobody woke.']);
+  });
+
+  it('only groups the words differently: every word is still shown, as written, at its own time', () => {
+    const line = 'The mayor asked Dr. Snow to look. Mr. and Mrs. Smith left St. Louis. Then U.S. troops met J. P. Morgan. “Look.” 1. Wash the bulbs.';
+    const w = words(line);
+    for (const style of STYLES) {
+      const cues = buildCaptionCues(w, style);
+      expect(cues.flatMap((c) => c.words), style).toEqual(w);
+      for (const c of cues) expect(c.startMs, style).toBe(c.words[0]!.startMs);
+      expect(cues.every((c, i) => i === 0 || c.startMs >= cues[i - 1]!.endMs), style).toBe(true);
+    }
+  });
+});

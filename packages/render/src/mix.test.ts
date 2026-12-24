@@ -1,21 +1,30 @@
 import { describe, expect, it } from 'vitest';
+import { prefixSums } from './loudness.ts';
 import {
   bedCues,
   checkVideo,
   cueChain,
   cueEnvelope,
+  cueFades,
   cuePcmArgs,
   cueProblems,
+  effectPcmArgs,
   gapsIn,
+  leftOut,
+  levelInformation,
+  limiterReductionDb,
   measureFileArgs,
   measureMixArgs,
   mixGraph,
+  musicUnderVoiceWords,
   muxArgs,
+  narrationSpreadWords,
   parseLoudnorm,
   parseProbe,
   type PlannedCue,
   probeArgs,
   renderMixArgs,
+  SAMPLE_FADE_MAX_MS,
   silenceArgs,
   type VideoProbe,
   voicePcmArgs,
@@ -74,6 +83,61 @@ describe('mix arguments', () => {
       `[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start=30:duration=10,asetpts=N/SR/TB,volume='${cueEnvelope(cue())}':eval=frame,adelay=delays=2000:all=1,apad=whole_dur=20[c1]`,
     );
     expect(cueChain(1, cue(), 0, 2000, 10, 'x')).not.toContain('adelay');
+  });
+
+  it('a short fade is made sample by sample, ahead of the envelope, which no longer holds it: a spot effect keeps its attack', () => {
+    expect(SAMPLE_FADE_MAX_MS).toBe(100);
+    // A spot effect: 5 ms in, 300 ms out, one level. The fade in is its own filter; the long fade out stays in the envelope.
+    const spot = { startMs: 7200, endMs: 8400, fadeInMs: 5, fadeOutMs: 300, speechGainDb: -6, gapGainDb: -6, gaps: [] };
+    expect(cueFades(spot)).toEqual(['afade=t=in:st=0:d=0.005']);
+    expect(cueEnvelope(spot)).toBe('clip((1.2-t)/0.3,0,1)*0.501187');
+    expect(cueChain(1, spot, 0, 7200, 1.2, 'e0')).toBe(
+      "[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start=0:duration=1.2,asetpts=N/SR/TB,afade=t=in:st=0:d=0.005,volume='clip((1.2-t)/0.3,0,1)*0.501187':eval=frame,apad=whole_dur=1.2[e0]",
+    );
+    // Both fades short (a title flash's sound): both sample by sample, the fade out ending with the cue, and a flat envelope.
+    const flash = { ...spot, endMs: 7400, fadeInMs: 10, fadeOutMs: 100 };
+    expect(cueFades(flash)).toEqual(['afade=t=in:st=0:d=0.01', 'afade=t=out:st=0.1:d=0.1']);
+    expect(cueEnvelope(flash)).toBe('0.501187');
+    // The measurement of an effect reads the same chain, so its level is set on what is heard.
+    const pcm = effectPcmArgs({ ...spot, file: 'door.mp3', role: 'spot', loop: false });
+    expect(pcm[pcm.indexOf('-filter_complex') + 1]).toContain(",asetpts=N/SR/TB,afade=t=in:st=0:d=0.005,volume='clip((1.2-t)/0.3,0,1)*0.501187':eval=frame,");
+  });
+
+  it('a long fade stays in the envelope, per frame as it was: a cue without a short fade has the chain it always had', () => {
+    // 101 ms is long; the music's fades (300 ms and more) and an ambience bed's (300 to 800 ms) are.
+    for (const c of [cue(), cue({ fadeInMs: 101, fadeOutMs: 300 }), cue({ fadeInMs: 0, fadeOutMs: 0 })]) {
+      expect(cueFades(c)).toEqual([]);
+      expect(cueChain(2, c, 30, 0, 20, 'c1')).toBe(
+        `[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start=30:duration=10,asetpts=N/SR/TB,volume='${cueEnvelope(c)}':eval=frame,adelay=delays=2000:all=1,apad=whole_dur=20[c1]`,
+      );
+    }
+    expect(cueEnvelope(cue({ fadeInMs: 101, fadeOutMs: 300 }))).toMatch(/^clip\(t\/0\.101,0,1\)\*clip\(\(10-t\)\/0\.3,0,1\)\*/);
+    expect(cueFades(cue({ fadeInMs: 100, fadeOutMs: 100 }))).toEqual(['afade=t=in:st=0:d=0.1', 'afade=t=out:st=9.9:d=0.1']);
+  });
+
+  it('levelled by its speech: the gaps are silenced ahead of the loudness measurement, and nowhere else', () => {
+    const gaps = [{ startMs: 0, endMs: 1500 }, { startMs: 4000, endMs: 5700 }];
+    expect(leftOut([])).toBe('');
+    expect(leftOut(gaps)).toBe("volume='1-clip(between(t,0,1.5)+between(t,4,5.7),0,1)':eval=frame,");
+    const base = { narration: 'n.wav', durationSec: 5.7, targetLufs: -14, truePeak: -1 };
+    const graph = (a: string[]) => a[a.indexOf('-filter_complex') + 1]!;
+    expect(graph(measureMixArgs({ ...base, leaveOut: gaps }))).toMatch(/\[mix\]volume='1-clip\(between\(t,0,1\.5\)\+between\(t,4,5\.7\),0,1\)':eval=frame,loudnorm=I=-14:TP=-1:LRA=11:print_format=json\[out\]$/);
+    expect(measureFileArgs('out.m4a', -14, -1, gaps)).toEqual(['-hide_banner', '-nostats', '-i', 'out.m4a', '-af', `${leftOut(gaps)}loudnorm=I=-14:TP=-1:LRA=11:print_format=json`, '-f', 'null', '-']);
+    // Without them (a story's mix): the commands it always ran.
+    expect(measureMixArgs({ ...base, leaveOut: [] })).toEqual(measureMixArgs(base));
+    expect(graph(measureMixArgs(base))).toBe('[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:5.7,asetpts=N/SR/TB[mix];[mix]loudnorm=I=-14:TP=-1:LRA=11:print_format=json[out]');
+    expect(measureFileArgs('out.m4a', -14, -1)).toEqual(['-hide_banner', '-nostats', '-i', 'out.m4a', '-af', 'loudnorm=I=-14:TP=-1:LRA=11:print_format=json', '-f', 'null', '-']);
+    // The render itself never leaves anything out: only what the gain is set by does.
+    expect(graph(renderMixArgs({ narration: 'n.wav', durationSec: 5.7, gainDb: 3, truePeak: -1, out: 'o.m4a' }))).not.toContain('between');
+  });
+
+  it('says how hard the limiter works: what of the peak stands over its ceiling once the gain is on it', () => {
+    // The ceiling is the true peak asked for less the 0.5 dB margin: −1.5 dBFS.
+    expect(limiterReductionDb(-6.3, 8.74, -1)).toBe(3.9);
+    expect(limiterReductionDb(-12, 8.74, -1)).toBe(0);
+    expect(limiterReductionDb(-10.24, 8.74, -1)).toBe(0);
+    // A ceiling over full scale is full scale.
+    expect(limiterReductionDb(-3, 5, 2)).toBe(2);
   });
 
   it('cues: each looped from its own input, summed, ducked under the voice, mixed', () => {
@@ -141,6 +205,46 @@ describe('mix arguments', () => {
     expect(parseLoudnorm(`noise\n${LOUDNORM_LOG}`)).toEqual({ integratedLufs: -24.1, truePeakDb: -6.3, lra: 5.2, thresholdLufs: -34.6 });
     expect(() => parseLoudnorm('nothing')).toThrow(/no loudness/);
     expect(() => parseLoudnorm(LOUDNORM_LOG.replace('"-24.10"', '"-inf"'))).toThrow(/silent/);
+  });
+});
+
+describe('what the levels say beyond their rule (information only)', () => {
+  it('the music under the voice: at its loudest, and in the middle of its range', () => {
+    expect(musicUnderVoiceWords({ speechRatioDb: 22, speechMiddleDb: 27.3 }, true)).toBe('under the voice the music is 22 dB down at its loudest and 27.3 dB down in the middle of its range');
+    // Not as heard: the figures are the music's before the voice's duck.
+    expect(musicUnderVoiceWords({ speechRatioDb: 24, speechMiddleDb: 24 }, false)).toBe('under the voice the music is 24 dB down at its loudest and 24 dB down in the middle of its range, before the voice pushes it down further');
+    expect(musicUnderVoiceWords({ speechRatioDb: null }, true)).toBeNull();
+    expect(musicUnderVoiceWords({ speechRatioDb: 22 }, true)).toBeNull();
+  });
+
+  it('how even the narration is, in stretches of speech; one far from the rest is a note to read', () => {
+    expect(narrationSpreadWords({ stretches: 58, middleLufs: -22.9, quietestDb: 2.1, loudestDb: 1.4, apart: 0 })).toEqual({
+      ok: true,
+      said: "The narration's level, read in stretches of about 3 seconds of speech (where one take ends and the next begins is not known here): 58 measured; the quietest is 2.1 dB under the middle one, the loudest 1.4 dB over; none is more than 3 dB away.",
+    });
+    expect(narrationSpreadWords({ stretches: 41, middleLufs: -23, quietestDb: 6, loudestDb: 2, apart: 1 })).toMatchObject({ ok: false, said: expect.stringMatching(/the quietest is 6 dB under the middle one, the loudest 2 dB over; 1 is more than 3 dB away\.$/) });
+    expect(narrationSpreadWords({ stretches: 41, middleLufs: -23, quietestDb: 6, loudestDb: 4.5, apart: 4 }).said).toMatch(/; 4 are more than 3 dB away\.$/);
+    // Too little speech to hold one stretch against the others: said, and nothing to act on.
+    const little = { ok: true, said: 'The narration has too little speech to tell how even its level is.' };
+    expect(narrationSpreadWords(null)).toEqual(little);
+    expect(narrationSpreadWords({ stretches: 2, middleLufs: -23, quietestDb: 1, loudestDb: 1, apart: 0 })).toEqual(little);
+  });
+
+  it('reads both from the measured stems, and a part that cannot be read never fails the levels', () => {
+    const e = (lufs: number) => 10 ** ((lufs + 0.691) / 10);
+    // 30 s of speech at −20 LUFS, its last 6 s a take 6 dB down; music −42 for 6 s, then −50.
+    const voice = prefixSums(Float64Array.from({ length: 300 }, (_, i) => e(i >= 240 ? -26 : -20)));
+    const music = Float64Array.from({ length: 300 }, (_, i) => e(i < 60 ? -42 : -50));
+    const speech = [{ startMs: 0, endMs: 30_000 }];
+    const info = levelInformation({ voice, voiceLufs: -20, speech, music, durationMs: 30_000, busSpeechRatioDb: 22, heard: true });
+    expect(info.speechMiddleDb).toBe(30);
+    expect(info.spread).toEqual({ stretches: 10, middleLufs: -20, quietestDb: 6, loudestDb: 0, apart: 2 });
+    expect(info.information.music).toBe('under the voice the music is 22 dB down at its loudest and 30 dB down in the middle of its range');
+    expect(info.information.narration).toMatchObject({ ok: false, said: expect.stringContaining('10 measured; the quietest is 6 dB under the middle one, the loudest 0 dB over; 2 are more than 3 dB away.') });
+    // No music under speech: no sentence for it. Stems that cannot be read at all: said, and nothing thrown.
+    expect(levelInformation({ voice, voiceLufs: -20, speech, music: new Float64Array(300), durationMs: 30_000, busSpeechRatioDb: null, heard: true }).information.music).toBeNull();
+    const broken = levelInformation({ voice: null as unknown as Float64Array, voiceLufs: null, speech, music, durationMs: 30_000, busSpeechRatioDb: 22, heard: true });
+    expect(broken).toMatchObject({ speechMiddleDb: null, spread: null, information: { music: null, narration: { ok: false, said: "The narration's level could not be read: the mix stands as it is." } } });
   });
 });
 

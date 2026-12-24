@@ -1,4 +1,4 @@
-import type { RenderCaptionStyle, RenderCaptionWord } from '@docengine/core';
+import { sentenceEndMarks, type RenderCaptionStyle, type RenderCaptionWord } from '@docengine/core';
 
 /**
  * Captions are cut into cues on the output timeline. A cue is shown from its
@@ -10,7 +10,12 @@ import type { RenderCaptionStyle, RenderCaptionWord } from '@docengine/core';
  * Every style breaks at every sentence end and at every scene cut, so a cue
  * never carries a word of one sentence or one scene into the next (SW-031:
  * "so In the end the dancers…" read across both), and a cue's hold never runs
- * on over the cut after it.
+ * on over the cut after it. What ends a sentence is the shared test
+ * (sentenceEndMarks): the full stop of "Dr.", of an initial or of a list number
+ * does not, and such a word stays with the word after it (KI-916), unless the
+ * voice stops there for long: twice the style's pause and a second at least
+ * says the sentence did end on it ("…to the U.S." and, 1.5 s on, "Ten years
+ * later…"), where a breath after "Dr." does not.
  */
 export interface CaptionCue {
   words: RenderCaptionWord[];
@@ -25,7 +30,7 @@ export const CAPTION_RULES = {
 } as const;
 
 const TAG = /\[[^\]]*\]/g;
-const SENTENCE_END = /[.!?…]["'”’)]*$/;
+const FULL_STOP = /\.["'”’)\]]*$/;
 const CLAUSE_END = /[,;:—–]["'”’)]*$/;
 const PUNCTUATED = /[.!?…,;:—–]["'”’)]*$/;
 
@@ -50,14 +55,19 @@ export const buildCaptionCues = (input: readonly RenderCaptionWord[], style: Ren
   const sorted = [...cuts].sort((a, b) => a - b);
   const cutBetween = (a: RenderCaptionWord, b: RenderCaptionWord) => sorted.some((c) => c > a.startMs && c <= b.startMs);
   const cutAfter = (w: RenderCaptionWord) => sorted.find((c) => c > w.startMs);
+  const ends = sentenceEndMarks(words.map((w) => w.text));
+  // A full stop that ends no sentence ("Dr.", "J.", a list's "1."): its word goes with the next; no cue is cut there.
+  const tied = new Set(words.filter((w, i) => !ends[i] && FULL_STOP.test(w.text)));
   const groups: RenderCaptionWord[][] = [];
   let cur: RenderCaptionWord[] = [];
   words.forEach((w, i) => {
     if (cur.length && (textLength([...cur, w]) > rules.maxChars || cur.length >= rules.maxWords)) {
-      // Full: cut after the last punctuation that leaves a fair first part, else here.
+      // Full: cut after the last punctuation that leaves a fair first part, else here (before words tied to the next).
       let j = cur.length - 1;
-      while (j > 0 && !(PUNCTUATED.test(cur[j - 1]!.text) && textLength(cur.slice(0, j)) >= rules.maxChars / 3)) j--;
-      const cut = j > 0 ? j : cur.length;
+      while (j > 0 && !(PUNCTUATED.test(cur[j - 1]!.text) && !tied.has(cur[j - 1]!) && textLength(cur.slice(0, j)) >= rules.maxChars / 3)) j--;
+      let here = cur.length;
+      while (here > 1 && tied.has(cur[here - 1]!)) here--;
+      const cut = j > 0 ? j : here;
       groups.push(cur.slice(0, cut));
       cur = cur.slice(cut);
       if (cur.length && textLength([...cur, w]) > rules.maxChars) {
@@ -68,9 +78,11 @@ export const buildCaptionCues = (input: readonly RenderCaptionWord[], style: Ren
     cur.push(w);
     const len = textLength(cur);
     const next = words[i + 1];
-    const pause = next ? next.startMs - w.endMs >= rules.pauseMs : false;
+    // A breath after "Dr." is no place to break either; a long stop is (the sentence ended on it, KI-916), and so is
+    // a scene cut (a cue never spans one).
+    const pause = next ? next.startMs - w.endMs >= (tied.has(w) ? Math.max(2 * rules.pauseMs, 1000) : rules.pauseMs) : false;
     const cut = next ? cutBetween(w, next) : false;
-    if (pause || cut || SENTENCE_END.test(w.text) || (CLAUSE_END.test(w.text) && len >= rules.clauseMin)) {
+    if (pause || cut || ends[i] || (CLAUSE_END.test(w.text) && len >= rules.clauseMin)) {
       groups.push(cur);
       cur = [];
     }

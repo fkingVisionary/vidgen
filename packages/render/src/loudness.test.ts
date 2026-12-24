@@ -7,6 +7,8 @@ import {
   cueRatios,
   energyToLufs,
   gapsFromWords,
+  gatedLufs,
+  median,
   MUSIC_LEVEL_RULE,
   MUSIC_ROLE_TARGETS,
   musicRoleTargets,
@@ -16,6 +18,10 @@ import {
   regionWindows,
   SAMPLE_RATE,
   speechFromGaps,
+  speechRatioMiddle,
+  speechSpread,
+  speechStretches,
+  SPREAD_RULE,
   voiceLevelLufs,
   windowLufs,
 } from './loudness.ts';
@@ -86,6 +92,57 @@ describe('speech and gaps', () => {
     expect(gapsFromWords([], 4000)).toEqual([{ startMs: 0, endMs: 4000 }]);
   });
 
+  it('a pause of exactly 1.5 s is a gap (the figure is where a gap begins), one a millisecond shorter is speech', () => {
+    // The presenter's take ends on its last word and the segment leaves 1500 ms for the sting: that tail is a gap.
+    expect(gapsFromWords([{ startMs: 400, endMs: 4000 }], 5500)).toEqual([{ startMs: 4000, endMs: 5500 }]);
+    expect(gapsFromWords([{ startMs: 400, endMs: 4000 }], 5499)).toEqual([]);
+    // Likewise before the first word and between two words.
+    expect(gapsFromWords([{ startMs: 1500, endMs: 2000 }, { startMs: 3500, endMs: 4000 }], 4100)).toEqual([
+      { startMs: 0, endMs: 1500 },
+      { startMs: 2000, endMs: 3500 },
+    ]);
+    expect(gapsFromWords([{ startMs: 1499, endMs: 2000 }, { startMs: 3499, endMs: 4000 }], 4100)).toEqual([]);
+  });
+
+  it('cuts speech into stretches of about 3 s, none from a run under 1.5 s', () => {
+    expect(SPREAD_RULE).toEqual({ stretchMs: 3000, minMs: 1500, gateDb: 10, minBlocks: 5, apartDb: 3 });
+    expect(speechStretches([{ startMs: 1000, endMs: 10_000 }])).toEqual([
+      { startMs: 1000, endMs: 4000 },
+      { startMs: 4000, endMs: 7000 },
+      { startMs: 7000, endMs: 10_000 },
+    ]);
+    // 7.4 s: two stretches of 3.7 s; 4.4 s: one; 1.4 s: none.
+    expect(speechStretches([{ startMs: 0, endMs: 7400 }, { startMs: 10_000, endMs: 14_400 }, { startMs: 20_000, endMs: 21_400 }])).toEqual([
+      { startMs: 0, endMs: 3700 },
+      { startMs: 3700, endMs: 7400 },
+      { startMs: 10_000, endMs: 14_400 },
+    ]);
+  });
+
+  it("reads a stretch's loudness without its pauses, and nothing from one with too little left", () => {
+    // 3 s at −20 LUFS with a second of near silence in it: the pause does not pull the figure down.
+    const p = prefixSums(blocks((i) => (i >= 10 && i < 20 ? -60 : -20), 30));
+    expect(windowLufs(p, 0, 30)).toBeCloseTo(-21.76, 1);
+    expect(gatedLufs(p, { startMs: 0, endMs: 3000 })).toBeCloseTo(-20, 6);
+    // Silence, or four blocks of sound: not a level.
+    expect(gatedLufs(prefixSums(blocks(() => -Infinity, 30)), { startMs: 0, endMs: 3000 })).toBe(-Infinity);
+    expect(gatedLufs(prefixSums(blocks((i) => (i < 4 ? -20 : -Infinity), 30)), { startMs: 0, endMs: 3000 })).toBe(-Infinity);
+    expect(gatedLufs(prefixSums(blocks((i) => (i < 5 ? -20 : -Infinity), 30)), { startMs: 0, endMs: 3000 })).toBeCloseTo(-20, 6);
+  });
+
+  it('says how even the narration is: two takes 6 dB apart are read 6 dB apart', () => {
+    const speech = [{ startMs: 0, endMs: 30_000 }];
+    // Ten stretches: seven at −20, one take 6 dB down (two stretches), one stretch 2 dB up.
+    const level = (i: number) => (i >= 90 && i < 150 ? -26 : i >= 270 ? -18 : -20);
+    expect(speechSpread(prefixSums(blocks(level, 300)), speech)).toEqual({ stretches: 10, middleLufs: -20, quietestDb: 6, loudestDb: 2, apart: 2 });
+    // An even narration: nothing apart. Its pauses change nothing.
+    expect(speechSpread(prefixSums(blocks((i) => (i % 10 === 0 ? -70 : -20), 300)), speech)).toEqual({ stretches: 10, middleLufs: -20, quietestDb: 0, loudestDb: 0, apart: 0 });
+    // Exactly 3 dB from the middle is not apart; no speech, or silence: nothing to say.
+    expect(speechSpread(prefixSums(blocks((i) => (i < 30 ? -23 : -20), 300)), speech)).toMatchObject({ quietestDb: 3, apart: 0 });
+    expect(speechSpread(prefixSums(blocks(() => -20, 300)), [])).toBeNull();
+    expect(speechSpread(prefixSums(blocks(() => -Infinity, 300)), speech)).toBeNull();
+  });
+
   it('parses silencedetect, an open silence running to the end', () => {
     const log = `[silencedetect @ 0x1] silence_start: 3.5\n[silencedetect @ 0x1] silence_end: 6.25 | silence_duration: 2.75\n[silencedetect @ 0x1] silence_start: 9.1\n`;
     expect(parseSilences(log, 12_000)).toEqual([
@@ -154,6 +211,22 @@ describe('windows and ratios', () => {
     // A cue only in the gap has no speech ratio; a silent cue has none at all.
     expect(cueRatios(voice, music, -20, speech, gaps, { startMs: 4500, endMs: 6500 }).speechRatioDb).toBeNull();
     expect(cueRatios(voice, prefixSums(new Float64Array(100)), -20, speech, gaps, { startMs: 0, endMs: 10_000 })).toEqual({ speechRatioDb: null, gapRatioDb: null });
+  });
+
+  it('reads the middle of the music under the voice beside its loudest (information: a track that swells)', () => {
+    // Speech 0–20 s at −20 LUFS. The music swells: −60 for 12 s, then −42 for 8 s. Its loudest 3 s window sets its gain.
+    const all = [{ startMs: 0, endMs: 20_000 }];
+    const v = prefixSums(blocks(() => -20, 200));
+    const swell = prefixSums(blocks((i) => (i < 120 ? -60 : -42), 200));
+    const whole = { startMs: 0, endMs: 20_000 };
+    expect(cueRatios(v, swell, -20, all, [], whole).speechRatioDb).toBeCloseTo(22, 6);
+    expect(speechRatioMiddle(v, swell, -20, all, whole)).toBeCloseTo(40, 6);
+    // A steady track: the middle is its loudest. No music under speech: nothing to say.
+    expect(speechRatioMiddle(v, prefixSums(blocks(() => -42, 200)), -20, all, whole)).toBeCloseTo(22, 6);
+    expect(speechRatioMiddle(v, prefixSums(new Float64Array(200)), -20, all, whole)).toBeNull();
+    expect(median([3, 1, 2])).toBe(2);
+    expect(median([4, 1, 2, 3])).toBe(2.5);
+    expect(median([])).toBeNull();
   });
 
   it('sets gains to the role targets, never louder under speech than in gaps, within the ceiling', () => {

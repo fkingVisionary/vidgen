@@ -204,7 +204,7 @@ export class TavilyResearchProvider implements ResearchProvider {
       }
       // 429 rate limit and 5xx are transient; 400/401/422/432 (plan limit)/433 (pay-as-you-go limit) are not.
       const retryable = res.status === 429 || res.status >= 500;
-      throw new ProviderError('tavily', `${path} HTTP ${res.status}: ${detail}`, retryable);
+      throw new ProviderError('tavily', `${path} HTTP ${res.status}: ${detail}`, retryable, { status: res.status });
     }
     try {
       return JSON.parse(text) as T;

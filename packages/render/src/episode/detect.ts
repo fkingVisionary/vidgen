@@ -1,8 +1,7 @@
-import { spawn } from 'node:child_process';
 import type { RenderSpec } from '@docengine/core';
 import { pictureCover, sceneTimings } from '../compositions/timing.ts';
 import { FFMPEG_NUMBER as NUM, parseSilences, type Span } from '../loudness.ts';
-import { ffmpegBin, run } from '../mix.ts';
+import { ffmpegBin, run, RUN_BACKSTOP_MS, spawnWithin } from '../mix.ts';
 import { FRAME_SCAN, FrameReducer, type FrameStats } from './frame-scan.ts';
 import type { SegmentTiming } from './normalise.ts';
 
@@ -140,9 +139,12 @@ export const parseDetections = (stderr: string, durationMs: number): Detections 
   loudness: stderr.includes('Summary:') ? parseEbur128(stderr) : null,
 });
 
+/** What a pass over a finished file is called when it is stopped at its deadline. */
+const SCANNING = 'looking through the finished video';
+
 /** Run the one-pass detector over a master. */
 export const detectMaster = async (input: string, durationMs: number, signal?: AbortSignal): Promise<Detections> =>
-  parseDetections((await run(ffmpegBin(), detectArgs(input), signal)).stderr, durationMs);
+  parseDetections((await run(ffmpegBin(), detectArgs(input), signal, RUN_BACKSTOP_MS, SCANNING)).stderr, durationMs);
 
 /** What one scan of a finished file reads: the detectors' log parsed, and a few numbers of every frame. */
 export interface FileScan {
@@ -158,14 +160,16 @@ export interface FileScan {
  */
 export const scanFile = (input: string, durationMs: number, signal?: AbortSignal, backFloor?: number) =>
   new Promise<FileScan>((res, rej) => {
-    const child = spawn(ffmpegBin(), fileScanArgs(input), { stdio: ['ignore', 'pipe', 'pipe'], signal });
+    // KI-933: under the package's deadline, and killed outright when stopped (spawnWithin).
+    const { child, ended, done } = spawnWithin(ffmpegBin(), fileScanArgs(input), signal, RUN_BACKSTOP_MS, SCANNING);
     const frames = new FrameReducer(backFloor);
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => frames.push(d));
     child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
-    child.on('error', rej);
+    child.on('error', (err) => rej(ended(err)));
     child.on('close', (code) => {
-      if (code !== 0) return rej(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`));
+      if (code !== 0) return rej(ended(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`)));
+      done();
       try {
         res({ detections: parseDetections(stderr, durationMs), stats: frames.end() });
       } catch (e) {

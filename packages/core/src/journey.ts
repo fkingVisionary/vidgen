@@ -264,7 +264,9 @@ export const JOURNEY_WORDS = {
     REDOING: "Redoing {noun} with the Judge's fixes",
     EPISODE_HOLD: 'Waiting for the other stories',
     GOES_PUBLIC: 'Uploaded: it goes public at the set time',
-    UPLOAD_WAITING: 'Waiting to upload: the platform asked for a pause',
+    // KI-937: true of every wait, as the film card's own words are (PROGRESS_WORDS.reasons.UPLOAD_WAITING): an upload
+    // also waits after an interrupted fetch, or with the video up and only its thumbnail left.
+    UPLOAD_WAITING: 'Publishing is not finished: tried again by itself',
     IDLE: 'Stuck: nothing is moving',
     NO_WORKER: 'Stuck: nothing is taking work',
     WORKER_GONE: 'Stuck: {noun} stopped and did not restart',

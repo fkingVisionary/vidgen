@@ -4,6 +4,7 @@ import { limiterChain, type Loudness, muxArgs, renderMixArgs } from '../mix.ts';
 import {
   concatArgs,
   concatList,
+  MASTER_AUDIO_BITRATE,
   MASTER_CEILING_FLOOR_DB,
   MASTER_MAX_PASSES,
   masterAudioArgs,
@@ -14,6 +15,7 @@ import {
   nextMasterGain,
   nextMasterPass,
 } from './concat.ts';
+import { TARGET_STREAM } from './normalise.ts';
 
 describe('concat lists', () => {
   it('lists the files in order, quoted, with their exact durations when given', () => {
@@ -53,17 +55,25 @@ describe('concat lists', () => {
 });
 
 describe('the master', () => {
-  it('masters the sound with the mix chain (gain, oversampled limiter at the ceiling less the margin) to AAC 192k 48 kHz stereo', () => {
+  it('masters the sound with the mix chain (gain, oversampled limiter at the ceiling less the margin) to AAC 384k 48 kHz stereo', () => {
     const args = masterAudioArgs({ input: 'audio.wav', gainDb: 0.42, truePeak: -1, out: 'master.m4a' });
     expect(args).toEqual([
       '-hide_banner', '-v', 'error', '-y', '-i', 'audio.wav',
       '-af', 'volume=0.42dB,aresample=192000,alimiter=limit=0.8414:attack=1:release=60:level=false:latency=true,aresample=48000',
-      '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-fflags', '+bitexact', '-flags:a', '+bitexact', 'master.m4a',
+      '-c:a', 'aac', '-b:a', '384k', '-ar', '48000', '-ac', '2', '-fflags', '+bitexact', '-flags:a', '+bitexact', 'master.m4a',
     ]);
     // The same chain the render's mix applies.
     expect(args[7]).toBe(limiterChain(0.42, -1));
     const mix = renderMixArgs({ narration: 'n.wav', durationSec: 10, gainDb: 0.42, truePeak: -1, out: 'm.m4a' });
     expect(mix[mix.indexOf('-filter_complex') + 1]).toContain(`[mix]${limiterChain(0.42, -1)}[out]`);
+  });
+
+  it("only the master's sound is at 384 kb/s (what YouTube recommends for stereo): a story's mix and the segments keep 192", () => {
+    expect(MASTER_AUDIO_BITRATE).toBe('384k');
+    const rate = (args: string[]) => args[args.indexOf('-b:a') + 1];
+    expect(rate(masterAudioArgs({ input: 'audio.wav', gainDb: 0, truePeak: -1, out: 'master.m4a' }))).toBe('384k');
+    expect(rate(renderMixArgs({ narration: 'n.wav', durationSec: 10, gainDb: 0, truePeak: -1, out: 'm.m4a' }))).toBe('192k');
+    expect(TARGET_STREAM.audio.bitrate).toBe('192k');
   });
 
   it('puts the limiter at a lowered ceiling when asked: the limit is the ceiling less the AAC margin', () => {

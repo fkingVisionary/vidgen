@@ -140,7 +140,7 @@ describe('TavilyResearchProvider', () => {
     const t = new TavilyResearchProvider({ apiKey: 'k', usdPerCredit: 0.008, fetch: f.fn });
     const err = await t.search({ query: 'q' }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ProviderError);
-    expect(err).toMatchObject({ retryable });
+    expect(err).toMatchObject({ retryable, status });
     expect((err as Error).message).toMatch(new RegExp(`HTTP ${status}: upstream says no`));
   });
 

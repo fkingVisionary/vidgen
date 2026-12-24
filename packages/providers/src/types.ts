@@ -112,9 +112,10 @@ export class ProviderError extends Error {
 }
 
 /**
- * Whether a provider failure means the account has no credit left (its status 402, which each provider sets for every
- * answer that says so, whatever HTTP status it came with): nothing more can be bought until someone adds credit, so a
- * job stops and says so rather than going on without what it could not buy (KI-893).
+ * Whether a provider failure means the account has no credit left, or (the AI provider) has reached a spending limit:
+ * its status 402, which each provider sets for every answer that says so, whatever HTTP status it came with. Nothing
+ * more can be bought until someone adds credit or raises the limit, so a job stops and says so rather than going on
+ * without what it could not buy (KI-893).
  */
 export const outOfCredit = (err: unknown): err is ProviderError => err instanceof ProviderError && err.status === 402;
 

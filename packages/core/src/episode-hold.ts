@@ -27,6 +27,15 @@ export interface HoldChoiceEstimates {
   pitchUsd: number;
   /** One more look for a story the owner named. */
   lookUsd: number;
+  /**
+   * What the whole episode is expected to cost in all, an estimate (the budget view's own, as "Make the rest" reads it;
+   * null or absent: none known here). A budget hold says the budget that is enough for the whole episode from it.
+   */
+  expectedTotalUsd?: number | null;
+  /** "Make the rest" (the second stop of "Make one story first"): how many stories it starts, each with its research. */
+  restStories?: number;
+  /** "Make the rest": about what the steps the studio then runs by itself, with no tap, come to in all. */
+  restLaterUsd?: number;
 }
 
 /** A hold as it was set: its escalation's kind, code, message and choices (the hold reason alone when it has none). */
@@ -52,13 +61,18 @@ export interface OwnerHoldChoice {
   label: string;
   /** About what it may spend (null: it starts nothing paid by itself). */
   aboutUsd: number | null;
+  /** About what the studio then runs by itself because of it, with no other tap (absent: nothing it knows of). */
+  laterUsd?: number;
 }
 
 /** A hold in the owner's words. */
 export interface OwnerHold {
   /** What happened and what the owner can do, naming each story by its title. */
   sentence: string;
-  /** The raw reason, as it was written (for the "Details" fold; null: nothing more than the sentence). */
+  /**
+   * More than the sentence says, in plain words, for the "Details" fold (null: nothing more). Never the hold's stored
+   * message as it was written: that names stories by their keys, statuses and verdicts by their codes.
+   */
   details: string | null;
   choices: OwnerHoldChoice[];
 }
@@ -73,7 +87,8 @@ export const OWNER_HOLD_WORDS = {
     qa: 'A check on the finished episode needs you.',
     final: 'The finished episode needs your look.',
     config: 'Something needs fixing before this episode can go on.',
-    'job-failed': 'A step of this episode stopped with an error, even after trying again.',
+    // Said of a step that failed at its first try too, so it claims no retry.
+    'job-failed': 'A step of this episode stopped with an error.',
     pitch: 'The stories for this episode need you.',
     'first-script': 'The first story’s script is ready for you to read before anything is recorded.',
     'first-watch': 'The first story is finished: watch it before the other stories are made.',
@@ -83,8 +98,64 @@ export const OWNER_HOLD_WORDS = {
   /** "It is about "…"." after a sentence by kind alone, when the hold names a story. */
   about: 'It is about {story}.',
   budget: 'There is not enough left in this episode’s budget to start {what}.',
+  /** KI-910: the figure to raise the budget to (one story; all the stories still to start), never only "not enough". */
+  budgetRaiseOne: 'It needs to be at least ${one} to start it.',
+  /** Only where no estimate of the whole episode is known (the caller passed none): what starting them all sets aside. */
+  budgetRaiseAll: 'It needs to be at least ${one} to start it, or ${all} to start all {n} stories still to come.',
+  /**
+   * With the estimate of the whole episode: one figure for the whole of it, after the least that starts the next story.
+   * It is the figure "Make the rest" names before the tap (wholeEpisodeBudgetUsd), so the two never disagree.
+   */
+  budgetWholeAll: 'To start all {n} stories still to come and finish the episode, it needs to be about ${whole} (an estimate of what the whole episode costs).',
+  budgetWholeOne: 'To finish the episode, it needs to be about ${whole} (an estimate of what the whole episode costs).',
+  /** A step the episode's budget has no room for (a change to the finished video; more allowed for one step). */
+  budgetShortFor: 'There is not enough left in this episode’s budget to {what}.',
+  budgetRaiseTo: 'It needs to be at least ${one}.',
+  budgetFor: { fix: 'fix the video', allow: 'allow {usd} more for one step' },
+  /**
+   * A step that needs more than is left of its own part of the budget (the presenter's parts, or one story's share).
+   * Raising the episode's budget does not answer it: "Go on" allows the amount its choice names, for that step alone.
+   */
+  stepShortBy: '{Step} costs about {cost}, which is {grant} more than is left of {pot}.',
+  stepShortCost: '{Step} costs about {cost}, more than is left of {pot}.',
+  stepShortUsedUp: '{Step} may cost up to {cost}, and {pot} is used up.',
+  /** KI-937: a step priced by a ceiling, with less than that left of its part of the budget (not used up). */
+  stepShortUpTo: '{Step} may cost up to {cost}, which is {grant} more than is left of {pot}.',
+  stepShort: '{Step} needs more than is left of {pot}.',
+  stepAllow: '“Go on” allows {grant} more for this one step, out of the episode’s budget, and starts it.',
+  /** `frameShared`: a step that is not the presenter's own, paid from the same money (the final check, the packaging). */
+  pots: { frame: 'the money set aside for the presenter’s parts', frameShared: 'the money set aside for the presenter’s parts, which pays for this step too', story: 'that story’s share of the budget' },
+  /** A budget hold these words do not know: said without a cause it cannot be sure of. */
+  budgetOther: 'A step of this episode has not started, because of a limit on what it may spend.',
+  /** A limit on one step, which neither the episode's budget nor "Go on" changes: what does, then "Go on". */
+  renderOverLimit: '{Step} costs about {cost}, more than the most one render may cost ({limit}). Shorten its storyboard or have that limit raised, then tap “Go on”.',
+  /**
+   * KI-937: the final check's look at the pictures, which has no price or does not fit the most one check may cost.
+   * Neither the budget nor trying again as it is changes that, so the owner may go to approval without that look.
+   */
+  checkOverLimit:
+    'The final check did not look at the pictures of the video: that look could not be kept within the most one check may cost ({limit}), and a bigger budget does not change that. Go to approval without it and watch the whole video yourself, or try the check again once that limit is raised.',
+  /** KI-937: that look kept failing (the Director ran the check again as often as it may on its own). */
+  checkNoPictures: 'The final check could not finish its look at the pictures of the video, even after trying again. Try it once more, or go to approval without it and watch the whole video yourself.',
+  /** KI-937: the Judge did not answer for the finished video (kind final). */
+  judgeNoAnswer: 'The Judge could not answer, so the Judge has not checked the finished video. Ask again, or watch it yourself: nothing is published until you approve it.',
   researchFailed: 'The research of {story} stopped with an error, even after trying again.',
+  /**
+   * KI-924: the research service's own refusal (modules/research failure.ts providerFailure) is never tried again, so
+   * it is not said as tried again; and a used-up plan or credit is said as that, with what puts it right.
+   */
+  researchRefused: 'The research of {story} could not run: the research service refused the request.',
+  researchNoCredit: 'The research of {story} could not run: the research service’s plan or credit is used up. Top it up, then try its research again.',
   undecided: 'The studio could not decide on its own whether to keep {story}. Look at its research and approve it to keep it, or replace it.',
+  /**
+   * KI-910: the two other holds that carry the same code as an undecided commission. The finished episode too long for
+   * the studio's own final check, and the running order its check did not settle (not decided, sent back as often as
+   * it may be, or not paid for by the episode's budget): each said for what it is, never as a story's research.
+   */
+  finalUnjudged: 'The finished episode is too long for the studio to check by itself. Watch it yourself before it goes out: nothing is published until you approve it.',
+  orderUndecided: 'The studio could not settle the order of the stories on its own. Go on with this order, or replace a story.',
+  orderSentBack: 'The studio’s own check was not happy with the order of the stories, and it has re-ordered them as often as it may on its own. Go on with this order, or replace a story.',
+  orderUnchecked: 'The order of the stories was not checked: this episode’s budget could not pay for the check. Go on with this order, or replace a story.',
   pitchFailed: 'Finding stories for this episode stopped with an error, even after trying again.',
   repitchFailed: 'Finding more stories for this episode stopped with an error, even after trying again.',
   pitchEmpty: 'Finding stories ended without any stories for this episode.',
@@ -93,6 +164,11 @@ export const OWNER_HOLD_WORDS = {
   channelOff: '{channel} is {state}, so {what} cannot start. Make the channel active again, then go on.',
   cannotStart: '{What} cannot start yet.',
   budgetUnreadable: 'This episode’s budget could not be read, so nothing more is spent on it until it is fixed.',
+  /** KI-937: the episode's own settings, said as that (never as its budget). */
+  settingsUnreadable: 'This episode’s settings could not be read, so it cannot go on until they are fixed.',
+  /** KI-937: the running time outside the window, at the length the hold's own words give. */
+  runtimeOver: 'This episode comes to about {length}, longer than the {min} to {max} minutes set for it. Go on at that length, or change something and have it measured again.',
+  runtimeUnder: 'This episode comes to about {length}, shorter than the {min} to {max} minutes set for it. Go on at that length, or change something and have it measured again.',
   rewound: '{story} was moved back by hand on its own page, but the episode already has it finished. The episode goes on with the finished version.',
   stuck: 'The next step of this episode keeps stopping with the same error, so it is not tried again on its own.',
   /**
@@ -111,6 +187,8 @@ export const OWNER_HOLD_WORDS = {
   stepStopped: '{Step} was stopped before it finished.',
   stepStuck: '{Step} keeps stopping with the same error, so it is not tried again on its own.',
   stepMissing: '{Step} finished, but some of them are still not rendered.',
+  /** KI-937: a step that finished with no result the studio can read (the final check with no report). */
+  stepUnread: '{Step} finished, but its result could not be read.',
   /** The details of a failed step's hold: where the error went (never the error itself). */
   errorKept: 'What the error said is kept with the episode’s record, for whoever looks into it.',
   /** Each step by what failed: the episode's own (by the hold's words), a story's or the frame's (by its job). */
@@ -123,6 +201,12 @@ export const OWNER_HOLD_WORDS = {
     frameNarration: 'recording the presenter’s lines',
     frameRender: 'rendering the presenter’s parts',
     judge: 'the Judge’s check of {story}',
+    /** The steps a budget hold names (the ones paid from the presenter's parts' money, or from one story's share). */
+    frameRevision: 'rewriting the presenter’s lines for the new script of {story}',
+    tighten: 'shortening the script of {story} so the episode is not too long',
+    tightenVoiced: 'shortening the script of {story} so the episode is not too long, and recording its narration again',
+    finalJudge: 'the Judge’s check of the finished video',
+    renderForFix: 'rendering {story} again for its fix',
     byJob: {
       RESEARCH: 'the research of {story}',
       STORY_MINING: 'finding the story in the research of {story}',
@@ -168,10 +252,14 @@ export const OWNER_HOLD_WORDS = {
    */
   renderHeld: '{Story} has faults its render could not fix while it was made: {what}. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
   renderHeldShort: '{Story} has faults its render could not fix while it was made. Watch it, then keep the render as it is or re-plan the shot on its storyboard page.',
+  /** KI-910: a list too long for the sentence ends on this; the whole list is in the hold's details. */
+  renderMore: 'and more (the whole list is under Details)',
   /** L0-EP: a story's render the Judge only advised on (the channel at L0): its owner keeps it, or re-plans it. */
   renderAdvised: '{Story} is rendered, and {judge}. Watch it, then keep it as the story in the episode, or re-plan it on its storyboard page and render it again.',
   judgeLikedIt: 'the Judge would pass it',
   judgeFoundProblems: 'the Judge found problems with it (its notes are on the story’s Animation page)',
+  /** KI-910: the Judge's look was refused for the story's budget (its judgement is the refusal): nobody looked at it. */
+  judgeDidNotLook: 'the Judge did not look at it, because the story’s budget did not cover the look',
   /** A story over its share of the episode's budget (story-over-share, PILOT-DRY): the step it cannot start. */
   overShare: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget, or replace it.',
   overShareNoRoom: '{Story} needs more than its share of the episode’s budget to start {what}, and the episode’s budget has no room left to give it more.',
@@ -203,15 +291,26 @@ export const OWNER_HOLD_WORDS = {
   frameVoice: 'The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoicePart: 'Only part of the presenter’s lines is voiced. Have all of them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoiceReview: 'The presenter’s lines are voiced, and the narration waits for your approval. Listen to it on the presenter’s voice page and approve it: the episode goes on by itself once you have.',
-  what: { pitch: 'finding stories', repitch: 'finding more stories', look: 'the second look for {line}', story: '{story}', unknown: 'the next step' },
+  /**
+   * KI-937: the presenter's lines turned down on their own page. Nothing is written until the owner asks here; the
+   * writer gets the notes left with the rejection, where there are any.
+   */
+  frameRejected: 'The presenter’s lines were turned down, so the episode waits for new ones. “Write them again” has them written anew.',
+  frameRejectedNotes: 'The presenter’s lines were turned down, so the episode waits for new ones. “Write them again” has them written anew, with the notes left when they were turned down.',
+  /** KI-937: a failed step of the presenter's that could not be tried again from the episode's page. */
+  frameRetryRefused: '{Step} stopped with an error, and it could not be tried again from here. Open the presenter’s page and tap “Retry” there: the episode goes on by itself once it runs again.',
+  what: { pitch: 'finding stories', repitch: 'finding more stories', look: 'the second look for {line}', story: '{story}', oneMore: 'one more story, which the episode needs to be long enough', unknown: 'the next step' },
   states: { paused: 'paused', archived: 'archived' },
   choice: {
     raiseCap: 'Go on: I have raised its budget',
+    allowMore: 'Go on: allow {grant} more for this step',
     proceed: 'Make it with the {n} stories it has',
     proceedAny: 'Make it with the stories it has',
     retryResearch: 'Retry the research of {story}',
     replace: 'Replace {story} with another story',
     decideOnPage: 'I will decide {story} on its own page',
+    watchMyself: 'I will watch it myself',
+    keepOrder: 'Go on with this order',
     pitchAgain: 'Try finding stories again',
     repitchAgain: 'Try finding more stories again',
     moreStories: 'Find more stories',
@@ -235,6 +334,15 @@ export const OWNER_HOLD_WORDS = {
     makeTheRest: 'Make the rest',
     fixThis: 'Fix this',
     changedThere: 'Go on: I made the change on the story’s page',
+    /** KI-937 */
+    writeAgain: 'Write them again',
+    askJudgeAgain: 'Ask the Judge again',
+    checkAgain: 'Try the check again',
+    checkOnceMore: 'Try the check once more',
+    approveWithout: 'Go to approval without it: I will watch the whole video myself',
+    goOnAt: 'Go on at {length}',
+    measureAgain: 'I changed something: measure it again',
+    triedThere: 'Go on: I tried it again on the presenter’s page',
   },
   named: {
     missing: 'We could not confirm {line}: {why}.',
@@ -272,6 +380,116 @@ const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{
 const upper = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 /** "The people rule …" inside a sentence: "the people rule …" (a word in capitals, a shot key, is left as it is). */
 const lowerFirst = (s: string) => (/^[A-Z][a-z]/.test(s) ? s[0]!.toLowerCase() + s.slice(1) : s);
+/** An amount as the owner reads it: "$96", "$0.50". */
+const money = (usd: number) => (Number.isInteger(usd) ? `$${usd}` : `$${usd.toFixed(2)}`);
+
+/**
+ * The budget that is enough for the whole episode, in whole dollars rounded up: what the episode is expected to cost in
+ * all (an estimate; null: none known), and never less than what is set aside once every story still to come has
+ * started. "Make the rest" names it before the tap (apps/web first-story-plan.ts) and the budget hold names it after
+ * (ownerHold), both from here: one rule, so the owner is never told two figures to raise the budget to.
+ */
+export function wholeEpisodeBudgetUsd(expectedTotalUsd: number | null | undefined, setAsideUsd: number): number {
+  return Math.ceil(Math.round(Math.max(expectedTotalUsd ?? 0, setAsideUsd) * 100) / 100);
+}
+
+/**
+ * A budget hold that the episode's budget does not answer: a step that needs more than is left of its own part of the
+ * budget (the presenter's parts, kept apart for them; or one story's share). Its "Go on" names the amount it allows
+ * ("Grant the frame $0.50 and write it"), and the Director allows exactly that for the one step. Each rule reads how the
+ * Director's message begins. `exact`: the amount is the shortfall itself, so the sentence can say "which is $0.50 more
+ * than is left"; `upTo`: its price is a ceiling, and the part's money is spent already; `priced`: the message says what
+ * the step costs, and no more than that is known; `shared`: not the presenter's own step, paid from the same money.
+ */
+const GRANT_LABEL = /^Grant the (frame|story) \$(\d+(?:\.\d+)?) and /;
+const GRANT_STEPS: readonly { match: RegExp; step: (m: RegExpExecArray, S: typeof OWNER_HOLD_WORDS.steps) => string; exact?: true; upTo?: true; left?: true; priced?: true; shared?: true }[] = [
+  { match: /^Writing the frame's script for running order v\d+ /, step: (_, S) => S.frameScript, exact: true },
+  // KI-937: the presenter's failed step tried again; and a render whose pictures do not fit what is left (`left`).
+  { match: /^Trying the frame's (script|narration) again /, step: (m, S) => (m[1] === 'script' ? S.frameScript : S.frameNarration), exact: true },
+  { match: /^The frame has spent \$[\d.]+ of its \$[\d.]+ cap, and its render may spend up to /, step: (_, S) => S.frameRender, upTo: true, left: true },
+  { match: /^Revising the frame's script for (K\d+)'s new script /, step: (_, S) => S.frameRevision, exact: true },
+  { match: /^The frame has spent \$[\d.]+ of its \$[\d.]+ cap, so its render cannot start/, step: (_, S) => S.frameRender, upTo: true },
+  { match: /^(K\d+)'s script is to be cut to \d+ s for the runtime, and the story's budget does not cover it: Cutting K\d+'s script( and narrating it again)? /, step: (m, S) => (m[2] ? S.tightenVoiced : S.tighten), exact: true },
+  { match: /^QA could not make the vision review of cut v\d+ in full/, step: (_, S) => S.qa, shared: true },
+  { match: /^Packaging the episode /, step: (_, S) => S.package, exact: true, shared: true },
+  { match: /^The Judge's final review of cut v\d+ does not fit the frame's budget/, step: (_, S) => S.finalJudge, priced: true, shared: true },
+  { match: /'s render again for its fix \(about \$[\d.]+\) is over what the story has left/, step: (_, S) => S.renderForFix, exact: true },
+];
+
+/** What a step is said to cost in the Director's message: "(about $2.00)", or a ceiling's "up to $0.50" (null: neither). */
+const costSaid = (raw: string): number | null => {
+  const n = Number((/\(about \$(\d+(?:\.\d+)?)\)/.exec(raw) ?? /\bup to \$(\d+(?:\.\d+)?)/.exec(raw))?.[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/**
+ * KI-937: what a choice's own label says it may spend, as the Director wrote it: "Write it again (about $2.00)", or a
+ * ceiling's "Render it again (up to $0.50)" (null: it names none, so it starts nothing paid that is known).
+ */
+const priceSaid = (label: string): number | null => {
+  const n = Number(/\((?:about|up to) \$(\d+(?:\.\d+)?)\)/.exec(label)?.[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/**
+ * What the "Details" fold may show of a hold's stored message: the same reason with its codes put in plain words (a
+ * story by its title, never its key; dollars; no version numbers, verdict codes, status names or counts of looks), or
+ * nothing where a code is left that these words cannot put plainly. The message itself stays in the hold's record.
+ */
+const DETAIL_CODES = /\bK\d+\b|\bS\d+\b|\bv\d+\b|\bUSD\b|\b[A-Z]{2,}(?:_[A-Z]+)+\b|\b(?:PITCHING|PITCHED|COMMISSIONING|SCRIPTING|ORDERING|NARRATING|PRODUCING|ASSEMBLING|ESCALATE|REJECT|PASS|MOCK|QA)\b|\b[a-z]+[A-Z][A-Za-z]*\b|\bKI-\d+|\bjobs?\b|\bledger\b|\bcheckpoint\b|[{}[\]]|\/projects\/|\b[0-9a-f]{8}-[0-9a-f]{4}-|\bDirector\b|\bAutopilot\b|\bGate [12]\b/;
+function plainDetails(raw: string, titles: OwnerHoldInput['titles']): string | null {
+  const title = (key: string, said?: string) => (titles[key] ? quoted(titles[key]!) : said ? quoted(said) : 'a story');
+  const s = raw
+    .replace(/\b(?:[Ss]tory |[Ss]tandby )?(K[1-9]\d?)\b(?: "([^"]+)")?/g, (_, key: string, said?: string) => title(key, said))
+    .replace(/\bS\d+ \((“[^”]*”|a story)\)/g, '$1')
+    .replace(/(\d+(?:\.\d+)?) USD\b/g, (_, n: string) => money(Number(n)))
+    .replace(/ \((?:PASS|SEND_BACK|ESCALATE|REJECT)\)/g, '')
+    .replace(/ in [A-Z][A-Z_]+ \(\d+ looks?\)/g, '')
+    .replace(/\b([Rr])unning order v\d+/g, (_, r: string) => (r === 'R' ? 'The order of the stories' : 'the order of the stories'))
+    .replace(/\b([Cc])ut v\d+/g, (_, c: string) => (c === 'C' ? 'The video' : 'the video'))
+    .replace(/\b(script|storyboard|architecture) v\d+/g, '$1')
+    .replace(/\b([Tt])he frame's\b/g, '$1he presenter’s')
+    .replace(/\b([Tt])he frame\b/g, '$1he presenter’s parts')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s && !DETAIL_CODES.test(s) ? s : null;
+}
+
+/** The longest list of faults a render hold's sentence says (a phone's screen); the rest is in the hold's details. */
+const RENDER_LEFT_SAID_MAX = 420;
+const RENDER_LEFT_LEAD = 'The render fixed what it could while it was made; these are left: ';
+
+/**
+ * What a render hold names (KI-910): the Judge's own words after "…to you: " (an escalation) or "…so they are yours to
+ * decide: " (its faults shot by shot), without the decision they end on ("Watch the shot and decide…", "The render
+ * re-staged…": the sentence has its own) and without the pre-check's lead; anything it escalated before its list
+ * (the narrator, scenes nobody judged) stays, joined to the list. Read to the end of the message, so a list that was
+ * cut on its way here still names its faults; a long one is said up to its last whole fault, and says there is more.
+ * Undefined: the message is not the Judge's escalation (its send-backs used up, say).
+ */
+function renderLeftSaid(raw: string): string | undefined {
+  return renderLeft(raw)?.said;
+}
+
+/** renderLeftSaid's list, as the sentence says it (`said`) and whole (`whole`: what "Details" shows of a long one). */
+function renderLeft(raw: string): { said: string; whole: string } | undefined {
+  const m = /(?:to you|so they are yours to decide): (.+)$/s.exec(raw);
+  if (!m) return undefined;
+  // The decision is the message's end: the last "Watch the…" (a fault's own words may hold one), else a render's "The
+  // render re-staged…". None: the list was cut before it, and is read to its end.
+  const watch = [...m[1]!.matchAll(/(?:^|\. )Watch (?:the|those|them) /g)].pop()?.index;
+  const end = watch ?? /(?:^|\. )(?:The render re-staged |A new render would also fix )/.exec(m[1]!)?.index;
+  let body = (end === undefined ? m[1]! : m[1]!.slice(0, end)).replace(/[\s.…]+$/, '');
+  const at = body.indexOf(RENDER_LEFT_LEAD);
+  if (at === 0) body = body.slice(RENDER_LEFT_LEAD.length);
+  else if (at > 0) body = `${body.slice(0, at).replace(/[\s.]+$/, '')}; ${body.slice(at + RENDER_LEFT_LEAD.length)}`;
+  body = body.trim();
+  if (!body) return undefined;
+  if (body.length <= RENDER_LEFT_SAID_MAX) return { said: body, whole: body };
+  const cut = Math.max(body.lastIndexOf('; ', RENDER_LEFT_SAID_MAX), body.lastIndexOf(' · ', RENDER_LEFT_SAID_MAX));
+  const head = cut > 80 ? body.slice(0, cut) : `${body.slice(0, RENDER_LEFT_SAID_MAX - 1).trimEnd()}…`;
+  return { said: `${head}; ${OWNER_HOLD_WORDS.renderMore}`, whole: body };
+}
 /** A title or a line in quotes, shortened like the Director's own labels (60 characters). */
 export const quoted = (s: string) => `“${s.length > 60 ? `${s.slice(0, 59)}…` : s}”`;
 
@@ -297,6 +515,7 @@ function whatOf(what: string, titles: OwnerHoldInput['titles']): string {
   if (/^the episode's pitch$/.test(what)) return w.pitch;
   const look = /^the second look for "(.+)"$/.exec(what);
   if (look) return fill(w.look, { line: quoted(look[1]!) });
+  if (/^one story more\b/.test(what)) return w.oneMore;
   const story = storyIn(what, titles);
   return story ?? w.unknown;
 }
@@ -348,8 +567,15 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
     switch (c.action) {
       case 'REPLACE':
         return choice(c, fill(C.replace, { story: nameOf(c, input.titles, story) }), research);
-      case 'PROCEED':
+      case 'PROCEED': {
+        // KI-937: a PROCEED that is not about the number of stories says what it does: the length it goes on at, the
+        // approval it goes to without the picture check, or the video the owner watches unjudged.
+        const at = /^Go on at (\d+(?:\.\d+)? min)\b/.exec(c.label)?.[1];
+        if (at) return choice(c, fill(C.goOnAt, { length: at }), null);
+        if (/^Go to approval without it\b/.test(c.label)) return choice(c, C.approveWithout, null);
+        if (/I'll watch it myself/.test(c.label)) return choice(c, C.watchMyself, null);
         return choice(c, proceedLabel(c.label), null);
+      }
       case 'REPITCH':
         return choice(c, C.moreStories, pitch);
       case 'KEEP_LOOKING':
@@ -364,12 +590,74 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
   };
   let sentence: string | null = null;
   let choices: OwnerHoldChoice[] | null = null;
+  // What "Details" shows, where a hold says it itself (undefined: the stored reason in plain words, plainDetails).
+  let details: string | null | undefined;
 
   switch (input.code) {
     case 'budget': {
-      const what = /does not cover (.+?): /.exec(raw)?.[1];
-      sentence = fill(W.budget, { what: what ? whatOf(what, input.titles) : 'the next story' });
-      const starts = what && storyIn(what, input.titles) ? research : null;
+      // Nothing of a budget hold's own message is for "Details": its figures are in the sentence.
+      details = null;
+      // A step short of its own part of the budget: "Go on" allows the amount its choice names, for that step alone.
+      const grant = input.choices.map((c) => (c.action === 'CONTINUE' ? GRANT_LABEL.exec(c.label) : null)).find((m) => m);
+      if (grant) {
+        const usd = Number(grant[2]);
+        const rule = GRANT_STEPS.map((r) => ({ r, m: r.match.exec(raw) })).find((x) => x.m);
+        const step = upper(rule ? fill(rule.r.step(rule.m!, W.steps), { story: story ?? W.steps.aStory }) : W.steps.some);
+        const pot = grant[1] === 'story' ? W.pots.story : rule?.r.shared ? W.pots.frameShared : W.pots.frame;
+        // What the step costs is said only where the message is known to say it of this step.
+        const cost = rule && (rule.r.exact || rule.r.upTo || rule.r.priced) ? costSaid(raw) : null;
+        const vars = { Step: step, pot, grant: money(usd), cost: cost === null ? '' : money(cost) };
+        const short = cost === null ? W.stepShort : rule?.r.upTo ? (rule.r.left ? W.stepShortUpTo : W.stepShortUsedUp) : rule?.r.exact ? W.stepShortBy : W.stepShortCost;
+        sentence = `${fill(short, vars)} ${fill(W.stepAllow, vars)}`;
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' && GRANT_LABEL.test(c.label) ? choice(c, fill(C.allowMore, vars), cost ?? usd) : generic(c)));
+        break;
+      }
+      const committed = /\bit has \$(\d+(?:\.\d+)?) committed of its \$\d+(?:\.\d+)? cap\b|\bthe episode has \$(\d+(?:\.\d+)?) committed of its \$\d+(?:\.\d+)? cap\b/.exec(raw);
+      const raiseTo = (more: number) => (committed && Number.isFinite(more) ? ` ${fill(W.budgetRaiseTo, { one: Math.ceil(Math.round((Number(committed[1] ?? committed[2]) + more) * 100) / 100) })}` : '');
+      // The episode's budget has no room for the amount "Go on" was to allow: it is raised first, then "Go on" again.
+      const afford = /^The episode cannot afford to grant .+? \$(\d+(?:\.\d+)?) for /.exec(raw);
+      // …nor for a change to the finished video (a cut sent back to be fixed).
+      const fix = afford ? null : /^Cut v\d+ needs .+, which commits about \$(\d+(?:\.\d+)?): /.exec(raw);
+      if (afford || fix) {
+        const more = Number((afford ?? fix)![1]);
+        sentence = `${fill(W.budgetShortFor, { what: fix ? W.budgetFor.fix : fill(W.budgetFor.allow, { usd: money(more) }) })}${raiseTo(more)}`;
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.raiseCap, null) : generic(c)));
+        break;
+      }
+      const what = /^The episode['’]s budget does not cover (.+?)(?:: |\.$)/.exec(raw)?.[1];
+      // Not the episode's budget at all: a limit on one step that neither the budget nor "Go on" changes (the most one
+      // render, or one final check, may cost). Any other budget hold these words do not know claims no cause. None of
+      // them offers "I have raised its budget".
+      if (!what) {
+        const render = /'s render again for its fix \(about \$(\d+(?:\.\d+)?)\) is over the most one render may cost \(\$(\d+(?:\.\d+)?),/.exec(raw);
+        const check = render ? null : /^QA could not make the vision review of cut v\d+ in full: .*the review's own ceiling \(\$(\d+(?:\.\d+)?) a QA run\)/s.exec(raw);
+        if (render) sentence = fill(W.renderOverLimit, { Step: upper(fill(W.steps.renderForFix, { story: story ?? W.steps.aStory })), cost: money(Number(render[1])), limit: money(Number(render[2])) });
+        else sentence = check ? fill(W.checkOverLimit, { limit: money(Number(check[1])) }) : W.budgetOther;
+        // KI-937: "Go on" here runs the check again, at what its label says that may cost.
+        if (check) choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.checkAgain, priceSaid(c.label)) : generic(c)));
+        break;
+      }
+      sentence = fill(W.budget, { what: whatOf(what, input.titles) });
+      // KI-910: the budget that covers it, as the Director wrote it; a hold written before it did is read from its
+      // own numbers ("committing 16 USD … (54 of 66 USD committed)": 70).
+      const need = /A budget of (\d+(?:\.\d+)?) USD covers it(?:, and (\d+(?:\.\d+)?) USD covers the (\d+) stories still to start)?/.exec(raw);
+      const old = need ? null : /committing (\d+(?:\.\d+)?) USD would take the episode over its cap \((\d+(?:\.\d+)?) of \d+(?:\.\d+)? USD committed\)/.exec(raw);
+      const one = need ? Number(need[1]) : old ? Math.ceil(Math.round((Number(old[1]) + Number(old[2])) * 100) / 100) : null;
+      // The stories "Go on" starts once the budget is raised: every one still to come that it then covers.
+      const n = need?.[3] ? Number(need[3]) : 1;
+      if (one !== null && Number.isFinite(one)) {
+        const all = need?.[2] ? Number(need[2]) : one;
+        const expected = estimates?.expectedTotalUsd ?? null;
+        if (expected === null) {
+          sentence += ` ${n > 1 ? fill(W.budgetRaiseAll, { one, all, n }) : fill(W.budgetRaiseOne, { one })}`;
+        } else {
+          // One figure for the whole episode, the one "Make the rest" names: never a second one beside it.
+          const whole = wholeEpisodeBudgetUsd(expected, all);
+          sentence += ` ${fill(W.budgetRaiseOne, { one })}${whole > one ? ` ${fill(n > 1 ? W.budgetWholeAll : W.budgetWholeOne, { whole, n })}` : ''}`;
+        }
+      }
+      // What "Go on" may spend: the research of every story it starts, not of one.
+      const starts = research !== null && (storyIn(what, input.titles) || /^one story more\b/.test(what)) ? Math.round(research * n * 100) / 100 : null;
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.raiseCap, starts) : generic(c)));
       break;
     }
@@ -381,22 +669,88 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
           c.action === 'CONTINUE' ? choice(c, C.pitchAgain, pitch) : c.action === 'REPITCH' ? choice(c, repitch ? C.repitchAgain : C.pitchAgain, pitch) : generic(c),
         );
       } else if (story && /^The research of /.test(raw)) {
-        sentence = fill(W.researchFailed, { story });
+        sentence = fill(/its plan limit or credit is used up/.test(raw) ? W.researchNoCredit : /The research provider refused the request/.test(raw) ? W.researchRefused : W.researchFailed, { story });
         choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, fill(C.retryResearch, { story }), research) : generic(c)));
       } else {
         // The episode's own step (KI-369): assembling, the fix, the final check, packaging, the presenter's lines and parts.
         const step = episodeStepOf(raw);
-        if (step) sentence = fill(/ finished, and .+ still not rendered/.test(raw) ? W.stepMissing : / was (?:cancelled|stopped)\b/.test(raw) ? W.stepStopped : W.stepFailed, { Step: upper(step) });
+        // An assembly that stopped for a cause the owner can read (it ran out of time, or of disk space) says that cause.
+        const stopped = assemblyStopOf(raw);
+        if (stopped) sentence = `${stopped}.`;
+        else if (step) {
+          // "Even after trying again" only where the Director's words say it was tried again: a cut that failed at its
+          // first try, on an error that is not tried again, is not said to have been.
+          const failed = episodeStepTriedAgain(raw) ? W.stepFailed : W.stepFailedOnce;
+          const unread = / finished without a report that can be read\b/.test(raw);
+          sentence = fill(unread ? W.stepUnread : / finished, and .+ still not rendered/.test(raw) ? W.stepMissing : / was (?:cancelled|stopped)\b/.test(raw) ? W.stepStopped : failed, { Step: upper(step) });
+        }
+        // KI-937 (M6): a choice that tries the step again says so, with what its label says that may cost; one that
+        // only goes on ("Go on: …") stays "Go on".
+        choices = input.choices.map((c) =>
+          c.action !== 'CONTINUE' ? generic(c) : /^Go on: I tried it again\b/.test(c.label) ? choice(c, C.triedThere, null) : /^Go on\b/.test(c.label) ? generic(c) : choice(c, C.tryAgain, priceSaid(c.label)),
+        );
       }
       break;
     }
+    case 'judge-unavailable': {
+      // KI-937 (M1): asking the Judge again is paid, and at the final check the owner may watch the video instead.
+      if (kind === 'final') sentence = W.judgeNoAnswer;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.askJudgeAgain, priceSaid(c.label)) : generic(c)));
+      break;
+    }
+    case 'runtime-window': {
+      // KI-937 (M5c): "… measures 21.3 min, over its 8 min–12 min …": the length, and choices that say what they do.
+      const m = / (\d+(?:\.\d+)? min)(?: with the frame's planned parts)?, (over|under) (?:its|the episode's) (\d+(?:\.\d+)?) min–(\d+(?:\.\d+)?) min\b/.exec(raw);
+      if (m) sentence = fill(m[2] === 'over' ? W.runtimeOver : W.runtimeUnder, { length: m[1]!, min: m[3]!, max: m[4]! });
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.measureAgain, null) : generic(c)));
+      break;
+    }
+    case 'frame-script-rejected': {
+      // KI-937 (H1): "The frame's script v2 for running order v1 was rejected (with notes), and nothing was started…"
+      sentence = /\(with notes\)/.test(raw) ? W.frameRejectedNotes : W.frameRejected;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.writeAgain, priceSaid(c.label)) : generic(c)));
+      details = null;
+      break;
+    }
+    case 'frame-retry-refused': {
+      // KI-937 (H2): "The frame's narration could not be tried again from here: …"
+      const what = /^The frame's (script|narration)\b/.exec(raw)?.[1];
+      sentence = fill(W.frameRetryRefused, { Step: upper(what === 'script' ? W.steps.frameScript : what === 'narration' ? W.steps.frameNarration : W.steps.some) });
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.triedThere, null) : generic(c)));
+      details = null;
+      break;
+    }
     case 'judge-escalated': {
+      if (kind === 'final') {
+        // KI-910: only the too-long final cut holds an episode at its final check with this code.
+        sentence = W.finalUnjudged;
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.watchMyself, null) : generic(c)));
+        break;
+      }
+      if (kind === 'order') {
+        sentence = /cannot pay for the Judge's look/.test(raw) ? W.orderUnchecked : W.orderUndecided;
+        choices = input.choices.map((c) => (c.action === 'PROCEED' ? choice(c, C.keepOrder, null) : generic(c)));
+        break;
+      }
       const s = story ?? 'a story';
       sentence = fill(W.undecided, { story: s });
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, fill(C.decideOnPage, { story: s }), null) : generic(c)));
       break;
     }
     case 'rounds-exhausted': {
+      if (kind === 'order') {
+        // KI-910: the running order's send-backs are used, which is not "fewer stories than it needs".
+        sentence = W.orderSentBack;
+        choices = input.choices.map((c) => (c.action === 'PROCEED' ? choice(c, C.keepOrder, null) : generic(c)));
+        break;
+      }
+      if (kind === 'qa') {
+        // KI-937 (M5a): the final check's own reruns are used, which is not "fewer stories than it needs".
+        sentence = W.checkNoPictures;
+        choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.checkOnceMore, priceSaid(c.label)) : generic(c)));
+        details = null;
+        break;
+      }
       const m = /has (\d+) of the (\d+) stories/.exec(raw);
       sentence = m ? fill(W.exhausted, { live: m[1]!, target: m[2]! }) : W.exhaustedShort;
       // "More replacements": the stories already suggested are researched first (a story's research), then more are found.
@@ -417,11 +771,16 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       // they are yours to decide: <what>. Watch …" (render-faults), or a render's before it: "…to you: <what>. The render
       // re-staged …".
       const s = story ?? 'A story';
-      const what = (/(?:these are left|so they are yours to decide): (.+?)\. Watch (?:the|those) /s.exec(raw) ?? /to you: (.+?)\.(?: The render re-staged| A new render would also fix|$)/s.exec(raw))?.[1]?.trim();
+      const left = renderLeft(raw);
+      const what = left?.said;
+      // The whole list, in the Judge's own words, where the sentence had to cut it ("the whole list is under Details").
+      details = left && left.whole !== left.said ? left.whole : null;
       // L0-EP: "… The Judge only advised on it (VERDICT): …": a render nobody but its owner decides.
       const advised = /The Judge only advised on it \(([A-Z_]+)\)/.exec(raw)?.[1];
+      // KI-910: its "advice" is the budget's refusal of the look ("The Judge's call (about $0.25) would take …").
+      const unseen = /The Judge only advised on it \([A-Z_]+\): The Judge's call \(about /.test(raw);
       sentence = advised
-        ? fill(W.renderAdvised, { Story: upper(s), judge: advised === 'PASS' ? W.judgeLikedIt : W.judgeFoundProblems })
+        ? fill(W.renderAdvised, { Story: upper(s), judge: unseen ? W.judgeDidNotLook : advised === 'PASS' ? W.judgeLikedIt : W.judgeFoundProblems })
         : what
           ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) })
           : fill(W.renderHeldShort, { Story: upper(s) });
@@ -465,9 +824,15 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const s = story ?? (/^Story K\d+ "([^"]+)"/.exec(raw)?.[1] ? quoted(/^Story K\d+ "([^"]+)"/.exec(raw)![1]!) : 'the first story');
       const script = input.code === 'first-script';
       sentence = fill(script ? W.firstScript : W.firstWatch, { story: s });
+      // "Make the rest" starts the research of every other story straight away (their sum), and the studio then runs a
+      // few steps by itself (`laterUsd`): both from the caller's estimates, neither said where it passed none.
+      const rest = !script && research !== null && estimates?.restStories ? Math.round(research * estimates.restStories * 100) / 100 : null;
+      const later = !script && estimates?.restLaterUsd ? { laterUsd: estimates.restLaterUsd } : {};
       choices = input.choices.map((c) =>
-        c.action === 'CONTINUE' ? choice(c, script ? C.looksGood : C.makeTheRest, null) : c.action === 'CHANGE' ? choice(c, script ? C.changeThis : C.fixThis, null) : generic(c),
+        c.action === 'CONTINUE' ? { ...choice(c, script ? C.looksGood : C.makeTheRest, rest), ...later } : c.action === 'CHANGE' ? choice(c, script ? C.changeThis : C.fixThis, null) : generic(c),
       );
+      // The stop's own page says the rest (the Judge's view is there): nothing more for "Details".
+      details = null;
       break;
     }
     case 'first-refused': {
@@ -486,7 +851,9 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       sentence = W.frameVoiceReview;
       break;
     case 'config': {
-      sentence = W.budgetUnreadable;
+      // KI-937 (M5b): only the budget's own hold is said as the budget; the settings' as the settings; any other (a
+      // part of the studio that is not set up) by its kind, claiming no cause.
+      sentence = /^The episode's budget cannot be read\b/.test(raw) ? W.budgetUnreadable : /^The episode's settings cannot be read\b/.test(raw) ? W.settingsUnreadable : null;
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.fixed, null) : generic(c)));
       break;
     }
@@ -547,8 +914,9 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
   // A failed step's error (an ffmpeg log, a provider's message, a list of validation issues) is never shown (KI-369).
   const failedStep = kind === 'job-failed' && (input.code === 'job-failed' || input.code === 'stuck' || input.code === 'member-escalated');
   const failedPitch = kind === 'pitch' && input.code === 'job-failed';
-  const details = failedStep || failedPitch ? W.errorKept : raw && raw !== sentence ? raw : null;
-  return { sentence, details, choices: choices ?? input.choices.map(generic) };
+  // A hold's own details where it set them; else its stored reason with its codes put in plain words, or nothing.
+  const plain = details !== undefined ? details : raw && raw !== sentence ? plainDetails(raw, input.titles) : null;
+  return { sentence, details: failedStep || failedPitch ? W.errorKept : plain !== sentence ? plain : null, choices: choices ?? input.choices.map(generic) };
 }
 
 /**
@@ -573,6 +941,26 @@ export function storyStepFailedSentence(job: JobType, story: string): string {
   const words = S.byJob[job];
   return fill(OWNER_HOLD_WORDS.stepFailedOnce, { Step: upper(words ? fill(words, { story }) : S.some) });
 }
+
+/**
+ * Why a cut could not be assembled, where the assembly's own last words are plain and say what happened: it ran out of
+ * time ("Mixing the sound took more than 3 hours and was stopped"), or the server out of disk space. The Director keeps
+ * them in its message without their full stop (steps/assembling.ts assemblySaid), after how many assemblies were tried
+ * where more than one was. Null: any other failure (its error is never shown).
+ */
+function assemblyStopOf(raw: string): string | null {
+  const m =
+    /^Cut v\d+ of the episode could not be assembled \((?:\d+ assembly jobs did not finish it; the last: )?(.+ took more than [\d.]+ (?:hours|minutes|minute) and was stopped|The server does not have enough free disk space to put this episode together: .+ needed)\): a failed cut/s.exec(
+      raw,
+    );
+  return m ? m[1]! : null;
+}
+
+/**
+ * Whether the Director's words say an episode's own step was tried again before it was given to the owner: several
+ * assemblies or packaging tries, or a count of retries. Words that say neither are not said to have been tried again.
+ */
+const episodeStepTriedAgain = (raw: string): boolean => /\b(?:[2-9]|\d{2,}) (?:assembly jobs did not finish it|tries failed)\b|\bfailed (?:[2-9]|\d{2,}) times\b|\bafter (?:its retries|\d+ tries)\b/.test(raw);
 
 /** The episode's own step a job-failed hold is about, from the Director's words (null: not one it names). */
 function episodeStepOf(raw: string): string | null {

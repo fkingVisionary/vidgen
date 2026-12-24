@@ -60,7 +60,9 @@ export const EPISODE_PROGRESS_WORDS = {
     ORDER: 'Waits for the running order',
     RUNTIME: 'Waits for the running time check',
     ONE_RENDER: 'Waits: one story is animated at a time',
-    PASSED: 'Passed by the Judge: it joins the episode at the next look',
+    /** KI-937: its render was started by its owner while another story's runs: it waits in the queue for its turn. */
+    QUEUED_BEHIND_RENDER: 'Waiting its turn: another story is being animated now',
+    PASSED: 'Passed by the Judge. It joins the episode shortly.',
     RETRY: 'Being tried again',
     /** A render a restart (a deploy) stopped, waiting for the next worker: it carries on where it stopped (KI-23). */
     RESTART: 'Waits to carry on after a restart',
@@ -286,7 +288,7 @@ export interface StoryFacts {
   render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean } | null;
   /** Its part of the running order in force (null: no order yet). */
   segment?: { status: EpisodeSegmentStatus } | null;
-  /** Another story of the episode is being animated now (one render at a time). */
+  /** Another story of the episode is being animated now (the Autopilot starts one render at a time; an owner's own waits in the queue). */
   otherRendering?: boolean;
   /** An escalation open on it (the Autopilot asked the owner since it came to its status). */
   escalation?: { kind: EscalationKind | 'other' } | null;
@@ -449,7 +451,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
     const render = f.render ?? null;
     // KI-656: where nobody but the owner moves the story on, its gate or a step only they start is theirs once nothing
     // of its own runs or is queued, said as what they do. The episode's planned waits stay (the running order, the
-    // running time check, one animation at a time), except for the story made ahead of the others.
+    // running time check), except for the story made ahead of the others.
     const ahead = !!f.owner && !!f.ahead;
     const planned = !ahead && ((eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus)) || (eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus)));
     const mine = f.owner && !failed && !anyRuns && !anyQueued && !planned ? storyOwnerStepOf(eff) : null;
@@ -482,8 +484,11 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
         else doing = w.failed.RENDER;
       } else if (render?.status === 'RUNNING' || running.has('ANIMATION_RENDER')) [state, doing] = ['WORKING', render?.resumed ? fill(w.resumed, render.resumed) : w.working.RENDER];
       else if (render?.status === 'SUCCEEDED') [state, doing] = render.passed ? ['WAIT', w.wait.PASSED] : ['JUDGE', w.judge.RENDER];
-      else if (f.otherRendering) [state, doing] = ['WAIT', w.wait.ONE_RENDER];
-      else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', render?.interrupted ? w.wait.RESTART : w.wait.QUEUED];
+      // KI-937: "one story is animated at a time" is the Autopilot's own rule for the renders it starts. Where only the
+      // owner starts a story's steps nothing holds theirs back: the step stays theirs to take while another story
+      // renders, and a render they started then waits in the queue for a worker, which is said as that.
+      else if (f.otherRendering && !f.owner) [state, doing] = ['WAIT', w.wait.ONE_RENDER];
+      else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', render?.interrupted ? w.wait.RESTART : f.otherRendering ? w.wait.QUEUED_BEHIND_RENDER : w.wait.QUEUED];
       else if (mine) [state, doing, you] = ['YOU', fill(w.you.lane, { what: storyOwnerWords(mine) }), mine];
       else [state, doing] = ['WAIT', w.wait.TURN];
     } else if (stepRuns || runningStep) {
@@ -885,9 +890,10 @@ export interface EpisodeStoryProgressView extends EpisodeStoryLineView {
   /**
    * Its newest finished animation (ranged MP4): passed by the Judge and in the episode, or not yet. Captions come from
    * its narration's timeline (`timelineUrl`, words on the narration's clock) shifted by where the narration starts in
-   * the MP4 (`narrationOffsetMs`).
+   * the MP4 (`narrationOffsetMs`). `soundNote` (KI-935): what to say under it when it was made without sound effects
+   * it was planned with (soundNoteOf).
    */
-  video: { url: string; seconds: number | null; inEpisode: boolean; captions: { timelineUrl: string; narrationOffsetMs: number } | null } | null;
+  video: { url: string; seconds: number | null; inEpisode: boolean; captions: { timelineUrl: string; narrationOffsetMs: number } | null; soundNote?: string | null } | null;
   /** The story's own page. */
   href: string | null;
 }

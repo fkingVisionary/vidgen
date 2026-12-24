@@ -2,9 +2,11 @@ import type { JobType, ProjectStatus } from '@docengine/core';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { describe, expect, it, vi } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { BATCH_OPERATION } from './batch.ts';
 import { NonRetryableError } from './errors.ts';
 import type { StageHandler, StageHandlers } from './handlers.ts';
-import { ProjectService } from './project-service.ts';
+import { INTERRUPTED_CALL_NOTE } from './interrupted-calls.ts';
+import { ProjectService, RENDER_ABANDONED_NOTE } from './project-service.ts';
 import { PostgresJobQueue } from './queue.ts';
 import { JobRunner, isRetryable, retryDelayMs, type JobRunnerOptions } from './runner.ts';
 import { createMockStageHandlers } from './stages/mock-stages.ts';
@@ -312,6 +314,82 @@ describe('queue mechanics', () => {
     expect(released).toMatchObject({ status: 'QUEUED', attempts: 0, lockedBy: null });
     // KI-513: it keeps its place, ahead of the jobs queued while it ran.
     expect(released.runAfter.getTime()).toBe(queuedAt.getTime());
+  });
+});
+
+describe('what a stopped attempt left behind (the ledger rows and the render row, in the real tables)', () => {
+  const callRow = (projectId: string, jobId: string, over: Record<string, unknown> = {}) =>
+    db.providerCall.create({ data: { projectId, jobId, kind: 'AI', provider: 'mock-ai', operation: 'generateObject', status: 'RUNNING', ...over } });
+  const callOf = (id: string) => db.providerCall.findUniqueOrThrow({ where: { id } });
+
+  it('closes the calls a dead worker left open when its job is taken back, never a batch still out or a call already answered', async () => {
+    const { projects, queue, runner } = setup();
+    const p = await projects.createProject(tulipInput, 'test');
+    const job = await projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
+    await queue.claim('dead-worker');
+    const open = await callRow(p.id, job.id);
+    const estimated = await callRow(p.id, job.id, { estimatedCostUsd: 0.25 });
+    const batch = await callRow(p.id, job.id, { operation: BATCH_OPERATION, providerJobId: 'batch-1' });
+    const answered = await callRow(p.id, job.id, { status: 'SUCCEEDED', estimatedCostUsd: 0.5, completedAt: new Date() });
+    const other = await projects.createProject({ ...tulipInput, title: 'Another film' }, 'test');
+    const otherJob = await db.job.create({ data: { projectId: other.id, type: 'RESEARCH', status: 'SUCCEEDED', phaseSeq: 0 } });
+    const elsewhere = await callRow(other.id, otherJob.id);
+    const spent = async () => Number((await db.$queryRaw<{ spent: string | null }[]>`SELECT SUM(COALESCE(actual_cost_usd, estimated_cost_usd))::text AS spent FROM provider_calls`)[0]!.spent ?? 0);
+    const before = await spent();
+
+    await db.$executeRaw`UPDATE jobs SET locked_at = now() - interval '1 hour' WHERE id = ${job.id}::uuid`;
+    expect(await runner.recoverAbandoned()).toBe(1);
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'QUEUED', lockedBy: null });
+
+    expect(await callOf(open.id)).toMatchObject({ status: 'FAILED', error: INTERRUPTED_CALL_NOTE, estimatedCostUsd: null, actualCostUsd: null, completedAt: expect.any(Date) });
+    expect((await callOf(estimated.id)).estimatedCostUsd?.toNumber()).toBe(0.25);
+    expect(await callOf(estimated.id)).toMatchObject({ status: 'FAILED', error: INTERRUPTED_CALL_NOTE });
+    expect(await callOf(batch.id)).toMatchObject({ status: 'RUNNING', error: null, completedAt: null });
+    expect(await callOf(answered.id)).toMatchObject({ status: 'SUCCEEDED', error: null });
+    expect(await callOf(elsewhere.id)).toMatchObject({ status: 'RUNNING', error: null });
+    // No sum changed: no cost is made up for a call nobody saw answered.
+    expect(await spent()).toBe(before);
+  });
+
+  it('closes the calls an earlier try left open before the job runs again (a try released by a shutdown)', async () => {
+    const seen: string[] = [];
+    let left = '';
+    const handler: StageHandler = { type: 'RESEARCH', mock: true, run: async () => (seen.push((await callOf(left)).status), {}) };
+    const { projects, runner } = setup({ RESEARCH: handler });
+    const p = await projects.createProject(tulipInput, 'test');
+    const job = await projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
+    left = (await callRow(p.id, job.id)).id;
+    await runner.drain();
+    expect(seen).toEqual(['FAILED']);
+    expect(await callOf(left)).toMatchObject({ status: 'FAILED', error: INTERRUPTED_CALL_NOTE });
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'SUCCEEDED' });
+  });
+
+  it("fails for good a render whose worker died on its last try: its row is closed saying so, and its open calls with it", async () => {
+    const { projects, queue, runner } = setup();
+    const p = await projects.createProject(tulipInput, 'test');
+    const script = await db.script.create({ data: { projectId: p.id, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: p.id, scriptId: script.id, version: 1 } });
+    const job = await db.job.create({ data: { projectId: p.id, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 0 } });
+    const renderRow = (over: Record<string, unknown>) => db.animationRender.create({ data: { projectId: p.id, storyboardId: board.id, storyboardVersion: 1, maxCostUsd: 1, ...over } });
+    const running = await renderRow({ status: 'RUNNING', jobId: job.id });
+    // A render no job is making, and one its job's own code closed, are left as they are.
+    const unowned = await renderRow({ status: 'RUNNING' });
+    const closed = await renderRow({ status: 'FAILED', jobId: job.id, error: 'closed by the render' });
+    expect(await queue.claim('dead-worker')).toMatchObject({ id: job.id });
+    const open = await callRow(p.id, job.id);
+    await db.$executeRaw`UPDATE jobs SET attempts = max_attempts, locked_at = now() - interval '1 hour' WHERE id = ${job.id}::uuid`;
+    expect(await runner.recoverAbandoned()).toBe(1);
+
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'FAILED', lockedBy: null });
+    const row = await db.animationRender.findUniqueOrThrow({ where: { id: running.id } });
+    expect(row).toMatchObject({ status: 'FAILED', error: RENDER_ABANDONED_NOTE, finishedAt: expect.any(Date) });
+    expect(row.error).toBe('The server making this render stopped before it finished, and the render had no tries left. What it has made so far is kept. Retry it: it goes on from where it stopped.');
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: unowned.id } })).toMatchObject({ status: 'RUNNING', error: null, finishedAt: null });
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: closed.id } })).toMatchObject({ status: 'FAILED', error: 'closed by the render' });
+    expect(await callOf(open.id)).toMatchObject({ status: 'FAILED', error: INTERRUPTED_CALL_NOTE });
+    // A render is a side job: its failure leaves the project where it is.
+    expect(await statusOf(p.id)).toBe('IDEA');
   });
 });
 

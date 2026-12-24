@@ -5,6 +5,7 @@ import { guardGeneration, orderManaged, OrderSpendError } from '../order-guard.t
 import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
 import { renderSegments } from '../voice-markup.ts';
 import { normalizeVoiceSettings, sentVoiceSettings, settingProblem } from '../voice-settings.ts';
+import { saysOutOfCredits } from './credits.ts';
 import { ELEVENLABS_MODELS, UNKNOWN_MODEL } from './models.ts';
 import { ELEVENLABS_SETTINGS } from './settings.ts';
 import { generateSoundEffect, soundEffectsRate, soundEffectUsd, SOUND_EFFECTS_RATE_MODEL, SOUND_EFFECTS_USD_PER_MINUTE } from './sound-effects.ts';
@@ -133,6 +134,60 @@ interface PhonemeRuleBody {
 
 /** A connectivity check answers quickly or not at all: one attempt each. */
 const CHECK_TIMEOUT_MS = 10_000;
+/**
+ * The account lookup a page waits on (`licence({ quick: true })`) answers quickly or not at all (KI-913): it is asked
+ * for every plan and every variant of a comparison while the owner waits for the Voice page, and nothing is held back
+ * when it cannot be read. One attempt. A job's own guard (KI-867) asks without `quick` and is given the check's full
+ * time and one more try: it lets the job go on when it cannot tell, so it is not made to give up early.
+ */
+const LICENCE_TIMEOUT_MS = 4_000;
+/** How a refusal for want of credits reads ("quota_exceeded: … You have 0 credits remaining"), sent with HTTP 401. */
+const OUT_OF_CREDITS = /quota|credit/i;
+
+/** The plan with the account's credits, which the same answer carries (KI-913). */
+export interface ElevenLabsLicence extends VoiceLicence {
+  /**
+   * Credits left in the billing period (`character_limit` less `character_count`); null: the answer had no such
+   * numbers, or the plan may go past its limit.
+   */
+  creditsLeft: number | null;
+  /** When the period's credits are counted from zero again (ISO time), when the answer says. */
+  creditsResetAt?: string;
+}
+
+interface Subscription {
+  tier?: unknown;
+  status?: unknown;
+  character_count?: unknown;
+  character_limit?: unknown;
+  next_character_count_reset_unix?: unknown;
+  can_extend_character_limit?: unknown;
+}
+
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+/**
+ * The credits a subscription has left (KI-913). When the answer has `can_extend_character_limit: true` no number is
+ * given. What that field means is NOT verified: it is read here as "the plan may go past its limit" (usage-based
+ * billing), which is a guess from its name. The guess fails open on purpose: with no number, no narration is held
+ * back or warned about, and an account that does run out stops its run with what was made kept (Retry finishes it).
+ * Read the other way, a plan that could have gone past its limit would be held back for nothing.
+ *
+ * For the same reason a count is firm only when the answer says outright that the limit cannot be passed
+ * (`can_extend_character_limit: false`). With the field missing the count is given as unsure (`creditsUnsure`): it is
+ * worth a warning, and never a refusal.
+ */
+function creditsOf(sub: Subscription | null | undefined): Pick<ElevenLabsLicence, 'creditsLeft' | 'creditsUnsure' | 'creditsResetAt'> {
+  const used = sub?.character_count;
+  const limit = sub?.character_limit;
+  const reset = sub?.next_character_count_reset_unix;
+  const counted = count(used) && count(limit) && sub?.can_extend_character_limit !== true;
+  return {
+    creditsLeft: counted ? Math.max(0, Math.round(limit - used)) : null,
+    ...(counted && sub?.can_extend_character_limit !== false ? { creditsUnsure: true as const } : {}),
+    ...(count(reset) && reset > 0 ? { creditsResetAt: new Date(reset * 1000).toISOString() } : {}),
+  };
+}
 /** Plans whose audio may not be used commercially: the Free plan (named `free`, or `trial` on older accounts). */
 const FREE_TIERS = new Set(['free', 'trial']);
 const FREE_STATUSES = new Set(['free', 'free_disabled']);
@@ -266,22 +321,36 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
   /**
    * The account's plan (GET /v1/user/subscription: `tier`, `status`), looked up without generating anything. The Free
    * plan's audio may be used "non-commercially with attribution" only (elevenlabs.io/pricing; KI-633): a free tier or
-   * status reads as not commercial, every other plan as commercial. Never throws, never contains the key.
+   * status reads as not commercial, every other plan as commercial. The same answer says what the account has left
+   * (`creditsOf`, KI-913). With `quick`, one short attempt (LICENCE_TIMEOUT_MS); else the check's own time and one
+   * more try. A lookup that fails reads as "could not tell". Never throws, never contains the key.
    */
-  async licence(): Promise<VoiceLicence> {
+  async licence(opts: { quick?: boolean } = {}): Promise<ElevenLabsLicence> {
     try {
-      const sub = await this.request<{ tier?: unknown; status?: unknown }>('GET', '/v1/user/subscription', undefined, { timeoutMs: CHECK_TIMEOUT_MS, retries: 1 });
+      const sub = await this.request<Subscription>('GET', '/v1/user/subscription', undefined, opts.quick ? { timeoutMs: LICENCE_TIMEOUT_MS, retries: 0 } : { timeoutMs: CHECK_TIMEOUT_MS, retries: 1 });
+      const credits = creditsOf(sub);
       const tier = typeof sub?.tier === 'string' && sub.tier ? sub.tier : null;
       const status = typeof sub?.status === 'string' && sub.status ? sub.status : null;
-      if (tier === null && status === null) return { commercial: null, plan: null, detail: 'the plan could not be told: the subscription named no tier or status' };
+      if (tier === null && status === null) return { commercial: null, plan: null, detail: 'the plan could not be told: the subscription named no tier or status', ...credits };
       const free = (tier !== null && FREE_TIERS.has(tier.toLowerCase())) || (status !== null && FREE_STATUSES.has(status.toLowerCase()));
       const plan = tier ?? status;
       return free
-        ? { commercial: false, plan, detail: `ElevenLabs' ${plan} plan (status ${status ?? 'unknown'}): its audio may be used non-commercially only` }
-        : { commercial: true, plan, detail: `ElevenLabs' ${plan} plan (status ${status ?? 'unknown'}): commercial use included` };
+        ? { commercial: false, plan, detail: `ElevenLabs' ${plan} plan (status ${status ?? 'unknown'}): its audio may be used non-commercially only`, ...credits }
+        : { commercial: true, plan, detail: `ElevenLabs' ${plan} plan (status ${status ?? 'unknown'}): commercial use included`, ...credits };
     } catch (err) {
-      return { commercial: null, plan: null, detail: this.redact(`the plan could not be looked up: ${(err instanceof Error ? err.message : String(err)).replace(/^\[elevenlabs\] /, '')}`) };
+      return { commercial: null, plan: null, detail: this.redact(`the plan could not be looked up: ${(err instanceof Error ? err.message : String(err)).replace(/^\[elevenlabs\] /, '')}`), creditsLeft: null };
     }
+  }
+
+  /**
+   * KI-913: about how many credits a character costs with this model, from the rate table above: a model at the full
+   * list price is counted at one credit a character, a turbo or flash model (half the price) at half. Null: a model
+   * with no price here. What the account is really charged is not verified (the `character-cost` header read 1,606
+   * for 7,315 characters on eleven_v4, KI-633): an estimate for a warning, never a reason to refuse.
+   */
+  creditsPerCharacter(model: string): number | null {
+    const usd = Object.hasOwn(ELEVENLABS_PRICES_PER_1K, model) ? ELEVENLABS_PRICES_PER_1K[model]! : null;
+    return usd === null ? null : usd / Math.max(...Object.values(ELEVENLABS_PRICES_PER_1K));
   }
 
   async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
@@ -476,8 +545,14 @@ export class ElevenLabsVoiceProvider implements VoiceProvider {
         continue;
       }
       if (!res.ok) {
-        const retryable = res.status === 429 || res.status >= 500;
-        const error = new ProviderError('elevenlabs', `${op}: HTTP ${res.status}: ${errorDetail(text)}`, retryable, { status: res.status, attempts });
+        const detail = errorDetail(text);
+        // Out of credits is told from a refused key by its words, and carried as status 402 (outOfCredit; KI-913),
+        // whatever 4xx it came with: said with a 429 it is not a rate limit, and asking again would change nothing
+        // (KI-915). A 429 that says nothing of a quota or credits is a rate limit and is tried again, as is every 5xx.
+        const credits = saysOutOfCredits(res.status, detail, OUT_OF_CREDITS);
+        const retryable = !credits && (res.status === 429 || res.status >= 500);
+        const status = credits ? 402 : res.status;
+        const error = new ProviderError('elevenlabs', `${op}: HTTP ${res.status}: ${detail}`, retryable, { status, attempts });
         if (retryable && attempt < retries) {
           const after = Number(res.headers.get('retry-after'));
           await this.sleep(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 30_000) : backoff(attempt));

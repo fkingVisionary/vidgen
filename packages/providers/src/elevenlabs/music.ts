@@ -3,6 +3,7 @@ import { audioMetadata } from '../audio.ts';
 import { checkMusicRequest, type MusicCheck, type MusicProvider, type MusicRequest, type MusicResult } from '../music.ts';
 import { guardGeneration, orderManaged, OrderSpendError } from '../order-guard.ts';
 import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
+import { saysOutOfCredits } from './credits.ts';
 import { errorDetail } from './elevenlabs.ts';
 
 /**
@@ -166,8 +167,10 @@ function describeFailure(err: unknown, timeoutMs: number): string {
 
 function musicError(status: number, detail: string): ProviderError {
   const details = { status, attempts: 1 };
+  // Credits first: ElevenLabs answers "quota exceeded" with 401 too, and that is not a refused key (KI-913). It is
+  // carried as status 402 whatever it came with, which is how every provider says "out of credit" (outOfCredit, KI-915).
+  if (saysOutOfCredits(status, detail, /quota|credit|payment|insufficient/i)) return new ProviderError('elevenlabs', `/v1/music: not enough ElevenLabs credits for this music — add credits or upgrade the plan (${detail})`, false, { ...details, status: 402 });
   if (status === 401) return new ProviderError('elevenlabs', `/v1/music: ElevenLabs refused the API key (ELEVENLABS_API_KEY): ${detail}`, false, details);
-  if (status === 402 || /quota|credit|payment|insufficient/i.test(detail)) return new ProviderError('elevenlabs', `/v1/music: not enough ElevenLabs credits for this music — add credits or upgrade the plan (${detail})`, false, details);
   const retryable = status === 429 || status >= 500;
   return new ProviderError('elevenlabs', `/v1/music: HTTP ${status}: ${detail}`, retryable, details);
 }

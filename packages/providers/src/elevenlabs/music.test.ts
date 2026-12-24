@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runMusicContract } from '../contract/index.ts';
+import { outOfCredit } from '../types.ts';
 import { ElevenLabsMusicProvider } from './music.ts';
 
 /**
@@ -70,10 +71,26 @@ describe('ElevenLabsMusicProvider', () => {
       message: expect.stringMatching(/refused the API key.*bad \[redacted\]/),
     });
     await expect(status(402, { status: 'quota_exceeded', message: 'Not enough credits' }).provider().compose({ prompt: 'x', lengthMs: 5_000, instrumental: true })).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/not enough ElevenLabs credits/) });
+    // Out of credits answered with 401 (as ElevenLabs does) is worded as credits, not as a refused key (KI-913), and
+    // carried as status 402, which is what "out of credit" is told by (outOfCredit, KI-915).
+    const empty = await status(401, { status: 'quota_exceeded', message: 'This request exceeds your quota. You have 0 credits remaining.' }).provider().compose({ prompt: 'x', lengthMs: 5_000, instrumental: true }).catch((e: unknown) => e);
+    expect(empty).toMatchObject({
+      retryable: false,
+      status: 402,
+      message: expect.stringMatching(/^\[elevenlabs\] \/v1\/music: not enough ElevenLabs credits for this music/),
+    });
+    expect(outOfCredit(empty)).toBe(true);
+    // A refused key is not out of credit.
+    expect(outOfCredit(await status(401, { status: 'invalid_api_key', message: 'bad key' }).provider().compose({ prompt: 'x', lengthMs: 5_000, instrumental: true }).catch((e: unknown) => e))).toBe(false);
     await expect(status(422, [{ loc: ['body', 'prompt'], msg: 'bad prompt' }]).provider().compose({ prompt: 'x', lengthMs: 5_000, instrumental: true })).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/body\.prompt: bad prompt/) });
     const down = status(503, 'busy');
     await expect(down.provider().compose({ prompt: 'x', lengthMs: 5_000, instrumental: true })).rejects.toMatchObject({ retryable: true, status: 503 });
     expect(down.sent).toHaveLength(1);
+    // A server error is never read as the account's, whatever words it carries.
+    const capacity = await status(503, { status: 'busy', message: 'Insufficient capacity, payment service degraded' }).provider().compose({ prompt: 'x', lengthMs: 5_000, instrumental: true }).catch((e: unknown) => e);
+    expect(capacity).toMatchObject({ retryable: true, status: 503, message: expect.not.stringMatching(/not enough ElevenLabs credits/) });
+    expect(outOfCredit(capacity)).toBe(false);
+    expect(outOfCredit(await status(429, { status: 'quota_exceeded', message: 'You have 0 credits remaining.' }).provider().compose({ prompt: 'x', lengthMs: 5_000, instrumental: true }).catch((e: unknown) => e))).toBe(true);
   });
 
   it('audio it cannot read keeps the billed usage', async () => {

@@ -1,4 +1,5 @@
 import type { JobStatus, JobType, ProjectStatus } from './enums.ts';
+import { UPLOAD_WAIT_WORDS, aboutIn, uploadWaitWords } from './episode-final.ts';
 import { STATUS_DEFINITIONS, statusIndex } from './pipeline.ts';
 import type { AutonomyLevel, JudgeGate, JudgeVerdict } from './contracts/judge.ts';
 
@@ -469,7 +470,10 @@ export const PROGRESS_WORDS = {
     REDOING: "Redoing it with the Judge's fixes",
     EPISODE_HOLD: 'Waiting for the other stories',
     GOES_PUBLIC: 'Uploaded. It goes public at the set time',
-    UPLOAD_WAITING: 'The platform asked us to wait. It is tried again later',
+    // True of every wait, as the episode page's own sentence for one is (EPISODE_FINAL_WORDS.publication.WAITING, too
+    // long for a card): a film's upload also waits after an interrupted fetch, or with the video already up and only
+    // its thumbnail left, and "the platform asked us to wait" was said of them all.
+    UPLOAD_WAITING: 'Publishing is not finished yet. It is tried again by itself',
     IDLE: 'Nothing is running. Nudge the Autopilot to carry on.',
     NO_WORKER: 'No worker is taking jobs',
     WORKER_GONE: 'The worker stopped and the job was not picked up again',
@@ -889,6 +893,18 @@ const firstLine = (s: string | null | undefined, max = 240): string | null => {
   if (!line) return null;
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
+
+/**
+ * The line under a waiting upload's sentence. A waiting publication's stored error is the platform's or the Publisher's
+ * own text (the platform's JSON included): it stays in the record and is never shown. The one wait a film's snapshot
+ * can tell apart is said in the episode page's words: the video is up and its thumbnail is tried again (the
+ * Publisher's own note says so). Any other wait has its sentence alone, which is true of them all: whether the video
+ * went up is not in the snapshot, and a line that guessed would say "nothing was sent" of a video that is out.
+ */
+export function uploadWaitDetail(pub: Pick<SnapshotPublication, 'error' | 'notBefore'>, now: number): string | null {
+  if (!UPLOAD_WAIT_WORDS.out.thumbnail.match.test(pub.error ?? '')) return null;
+  return uploadWaitWords({ error: pub.error, videoOut: true, when: aboutIn(pub.notBefore, new Date(now)) }).details;
+}
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const idx = (s: ProjectStatus) => statusIndex(s);
 
@@ -1166,7 +1182,7 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
       if ((pub.status === 'SCHEDULED' || pub.status === 'WAITING') && s.channel !== null && s.channel.status !== 'ACTIVE') {
         return { who: 'OWNER', code: 'CHANNEL_PAUSED', vars: { channel: s.channel.name, state: s.channel.status === 'ARCHIVED' ? 'archived' : 'paused' }, since: pub.updatedAt, action: 'OPEN_CHANNEL', step: 'PUBLISH', health: 'OK' };
       }
-      if (pub.status === 'WAITING') return { who: 'SCHEDULE', code: 'UPLOAD_WAITING', detail: firstLine(pub.error), since: pub.updatedAt, until: pub.notBefore, action: 'OPEN', step: 'PUBLISH' };
+      if (pub.status === 'WAITING') return { who: 'SCHEDULE', code: 'UPLOAD_WAITING', detail: uploadWaitDetail(pub, now), since: pub.updatedAt, until: pub.notBefore, action: 'OPEN', step: 'PUBLISH' };
       const still = now - (ms(pub.updatedAt) ?? now) > uploadStuckMs && (ms(pub.notBefore) ?? 0) <= now;
       if (still) return { who: 'STALLED', code: 'UPLOAD_STUCK', since: pub.updatedAt, action: 'OPEN', step: 'PUBLISH', health: 'STUCK' };
       if (pub.status === 'UPLOADING') return { who: 'WORKER', code: 'UPLOADING', since: pub.updatedAt, action: 'OPEN', step: 'PUBLISH' };

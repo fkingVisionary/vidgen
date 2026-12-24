@@ -5,6 +5,7 @@ import { createStageContext } from './context.ts';
 import { NonRetryableError } from './errors.ts';
 import { EVENT } from './events.ts';
 import type { StageHandlers } from './handlers.ts';
+import { closeInterruptedCalls } from './interrupted-calls.ts';
 import { silentLogger, type Logger } from './logger.ts';
 import type { ProjectService } from './project-service.ts';
 import type { JobClaim, JobQueue } from './queue.ts';
@@ -178,6 +179,9 @@ export class JobRunner {
     log.info({}, 'job started');
 
     try {
+      // Calls an earlier attempt of this job left open (its worker was replaced, or died, while they were out) are closed
+      // before it runs again: nothing else ever would, and they read as still on their way, at no cost.
+      await this.closeCalls(job.id, log);
       const handler = this.o.handlers[job.type];
       if (!handler) throw new NonRetryableError(`No stage handler registered for ${job.type}`);
 
@@ -291,6 +295,15 @@ export class JobRunner {
             data: { status: 'CANCELLED', error: message, completedAt: new Date(), lockedAt: null, lockedBy: null },
           });
           if (n.count === 0) return false;
+          // A render's own code leaves its row waiting for the next try when a try fails ("Retrying: …"). There is no
+          // next try, so the row is closed here, as onJobFailed closes the row of a job that failed for good: left
+          // open, all that reads it (the story's page, the episode's lanes) waited for a render nobody was making.
+          if (job.type === 'ANIMATION_RENDER') {
+            await tx.animationRender.updateMany({
+              where: { jobId: job.id, status: { in: ['QUEUED', 'RUNNING'] } },
+              data: { status: 'FAILED', error: RENDER_STOPPED_NOTE[stopped], finishedAt: new Date() },
+            });
+          }
           await tx.projectEvent.create({
             data: {
               projectId: job.projectId,
@@ -335,7 +348,7 @@ export class JobRunner {
               data: { attempt: job.attempts, error: message, retryable: isRetryable(err) },
             },
           });
-          await this.o.projects.onJobFailed(tx, failed);
+          await this.o.projects.onJobFailed(tx, failed, { abandoned: abandoned === true });
           log.error({ durationMs, status: 'FAILED', err: message }, 'job failed');
         }
         return true;
@@ -345,6 +358,9 @@ export class JobRunner {
       log.error({ err: errorMessage(dbErr), original: message }, 'could not record job failure');
       return false;
     }
+    // A worker that died left the calls it had out open. A job that is not tried again is never claimed again, so they
+    // are closed here (one that is tried again has them closed when it is claimed, too).
+    if (abandoned) await this.closeCalls(job.id, log);
     if (retry) {
       const queued = await this.o.db.job.findUnique({ where: { id: job.id } });
       if (queued?.status === 'QUEUED') await this.o.queue.notify(queued);
@@ -352,6 +368,16 @@ export class JobRunner {
       await this.settled(job, log);
     }
     return true;
+  }
+
+  /** Closes the calls a stopped attempt of the job left open (never throws: the ledger's note is no reason to fail a job). */
+  private async closeCalls(jobId: string, log: Logger): Promise<void> {
+    try {
+      const closed = await closeInterruptedCalls(this.o.db, jobId);
+      if (closed > 0) log.warn({ closed }, 'provider calls left open by an interrupted attempt closed: they may have been charged, and no cost is counted for them');
+    } catch (err) {
+      log.warn({ err: errorMessage(err) }, 'provider calls left open by an interrupted attempt could not be closed');
+    }
   }
 
   /** The job's outcome is committed: hand it to the settle hook (never throws). */
@@ -369,6 +395,15 @@ export class JobRunner {
 /** Why a member of an episode is stopped: its episode was cancelled, or the member itself archived (replaced, or closed with its episode). */
 type Stopped = 'EPISODE_CANCELLED' | 'ARCHIVED';
 const STOPPED_WORDS: Record<Stopped, string> = { EPISODE_CANCELLED: 'its episode was stopped', ARCHIVED: 'its project is archived' };
+/**
+ * What a render says when a try of it failed and it is not tried again, its episode or its project having been
+ * stopped meanwhile (the render's page shows it). It says what happened and no more: whether the work goes on is the
+ * owner's decision about the episode.
+ */
+export const RENDER_STOPPED_NOTE: Record<Stopped, string> = {
+  EPISODE_CANCELLED: 'This render was not finished: its episode was stopped while the render was being made.',
+  ARCHIVED: 'This render was not finished: its project was archived while the render was being made.',
+};
 
 /** Whether a project is an episode's member (story or frame) that is stopped; null for a film, or a member that goes on. */
 async function stoppedMemberOf(tx: Tx, projectId: string): Promise<Stopped | null> {

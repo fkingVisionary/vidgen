@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ChannelProfile, HISTORY_ECONOMICS_PROFILE, NewChannelProfile } from './channel-profile.ts';
 import { ScriptStyleKeySchema } from './script-style.ts';
 import { MUSIC_TONES, type MusicTone } from './music.ts';
+import { eraPoints } from '../era.ts';
 
 /**
  * Channels and their style guides (Animation Engine, Revision 1 R5). A
@@ -68,19 +69,74 @@ export type ChannelStylePack = z.infer<typeof ChannelStylePack>;
 /** The modern band's length when the channel has no era setting (EraPolicy.recentYears' default). */
 export const DEFAULT_RECENT_YEARS = 50;
 
-/** The latest year (1000-2999, never one BC) a story's time and place names ("Stockholm, September 2009" → 2009; null: none). */
+const DECADE_WORDS: Readonly<Record<string, number>> = { twenties: 20, thirties: 30, forties: 40, fifties: 50, sixties: 60, seventies: 70, eighties: 80, nineties: 90 };
+const DECADE_CENTURIES: Readonly<Record<string, number>> = { seventeen: 1700, eighteen: 1800, nineteen: 1900, twenty: 2000 };
+/** A decade in words ("the nineties", "the eighteen-nineties", "the twenty-twenties"). */
+const DECADE_IN_WORDS = new RegExp(`\\b(?:(${Object.keys(DECADE_CENTURIES).join('|')})[-\\s]+)?(${Object.keys(DECADE_WORDS).join('|')})\\b`, 'gi');
+/** People's ages, which are no decade: "in her nineties", "a couple in their late seventies and eighties". */
+const AGES_IN_WORDS = (() => {
+  const decade = `(?:(?:early|mid|late)[-\\s]+)?(?:${Object.keys(DECADE_WORDS).join('|')})`;
+  return new RegExp(`\\b(?:his|her|their|my|your|our|its)\\s+${decade}(?:\\s*(?:,|and|or|to|-)\\s*${decade})*\\b`, 'gi');
+})();
+/** A decade of the last century in two digits, marked so ("the '90s", "the early 70s"): "90s" alone may be seconds. */
+const DECADE_IN_TWO_DIGITS = /(?:(?<![\p{L}\d])['’]|\bthe\s+(?:(?:early|mid|late)[-\s]+)?)([2-9])0s\b/giu;
+const CENTURY_WORDS = ['eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth'];
+/** A century, with the part of it named before it ("late 20th century", "the end of the nineteenth century"). */
+const CENTURY = new RegExp(String.raw`\b(?:(early|beginning of the|turn of the)|(late|end of the))?[-\s]*((?:\d{1,2}(?:st|nd|rd|th)|${CENTURY_WORDS.join('|')})[-\s]+centur(?:y|ies)(?:\s+B\.?C\.?(?:E\.?)?)?)`, 'gi');
+
+/**
+ * The latest year (1000-2999, never one BC) a story's time and place names ("Stockholm, September 2009" → 2009;
+ * null: none).
+ * KI-929: a time named with no four-digit year is read too, by the era labels' parser (eraPoints), so a story of "the
+ * nineties" or "the late twentieth century" is not drawn as a period piece for want of a year. A decade in words is
+ * its first year, as "the 1990s" is 1990; a century is its middle year, or the middle of its first or last third when
+ * the label says early or late. A time named as today's ("the 21st century") is left to storyIsModern, as before.
+ */
 export function storyYear(period: string | null | undefined): number | null {
-  const years = [...(period ?? '').matchAll(/(?<!\d)([12]\d{3})(?!\d)(?!\s*(?:BCE?\b|B\.C\.))/gi)].map((m) => Number(m[1]));
-  return years.length ? Math.max(...years) : null;
+  const text = period ?? '';
+  const years = [...text.matchAll(/(?<!\d)([12]\d{3})(?!\d)(?!\s*(?:BCE?\b|B\.C\.))/gi)].map((m) => Number(m[1]));
+  if (years.length) return Math.max(...years);
+  if (NOW_WORDS.test(text)) return null;
+  for (const m of text.replace(AGES_IN_WORDS, ' ').matchAll(DECADE_IN_WORDS)) years.push((DECADE_CENTURIES[m[1]?.toLowerCase() ?? ''] ?? 1900) + DECADE_WORDS[m[2]!.toLowerCase()]!);
+  for (const m of text.matchAll(DECADE_IN_TWO_DIGITS)) years.push(1900 + Number(m[1]) * 10);
+  for (const m of text.matchAll(CENTURY)) {
+    const label = m[3]!.replace(new RegExp(`^(?:${CENTURY_WORDS.join('|')})`, 'i'), (w) => `${CENTURY_WORDS.indexOf(w.toLowerCase()) + 11}th`);
+    const century = eraPoints(label, new Date().getUTCFullYear()).find((p) => p.to > p.from);
+    if (!century) continue;
+    const third = (century.to - century.from + 1) / 3;
+    years.push(m[1] ? Math.round(century.from + third / 2) : m[2] ? Math.round(century.to - third / 2) : Math.floor((century.from + century.to) / 2));
+  }
+  const named = years.filter((y) => y >= 1000 && y <= 2999);
+  return named.length ? Math.max(...named) : null;
 }
 
 /** A time named in words that is today's ("the present day", "contemporary London", "the 21st century"). */
 const NOW_WORDS = /\b(?:present[- ]day|today|nowadays|contemporary|21st[- ]century|twenty-first[- ]century)\b/i;
 
+/**
+ * A time an era names that storyYear cannot put a year to: a date BC or AD, a year or century before 1000 ("the 800s",
+ * "9th century"), a named age ("Dutch Golden Age", "Victorian London", "the Roman Empire"). Such an era says when, and
+ * it is a period.
+ */
+const NAMED_AGE =
+  /\b(?:centur(?:y|ies)|millenni(?:um|a)|ages?|era|epoch|ancient|antiquity|classical|medieval|renaissance|baroque|enlightenment|victorian|edwardian|georgian|regency|tudor|elizabethan|jacobean|colonial|dynasty|reign|empire|prehistoric|neolithic|wartime|interwar|post-?war|pre-?war|revolution|reformation|crusades?)\b|\b\d{1,3}0s\b/i;
+const DATED_BC_AD = /\b(?:B\.?C\.?(?:E\.?)?|A\.?D\.?|C\.?E\.?)(?![\p{L}\d])/u;
+export const namesAnAge = (era: string): boolean => NAMED_AGE.test(era) || DATED_BC_AD.test(era);
+
+/**
+ * NS-2: looser words for today's time ("modern-day Tokyo", "the present", "current", "recent years"). Read only where
+ * the label names no other time at all: no year, decade or century that storyYear reads, no age (namesAnAge) and no
+ * figure ("a recent dig at a 9th-century site" is still of its century). Not "modern" by itself: "early modern Europe"
+ * and "the modern era" are the past.
+ */
+const NOW_WORDS_LOOSE = /\b(?:modern[- ]day|the present|current(?:ly)?|recent(?:ly)?|this (?:year|decade|century))\b/i;
+
 /** Whether a story is in the modern band: its year within the channel's last `recentYears`, or, with no year named, a time named as today's. */
 export function storyIsModern(period: string | null | undefined, recentYears: number = DEFAULT_RECENT_YEARS, now: number = new Date().getUTCFullYear()): boolean {
   const year = storyYear(period);
-  return year === null ? NOW_WORDS.test(period ?? '') : year >= now - recentYears;
+  if (year !== null) return year >= now - recentYears;
+  const text = period ?? '';
+  return NOW_WORDS.test(text) || (NOW_WORDS_LOOSE.test(text) && !/\d/.test(text) && !namesAnAge(text));
 }
 
 /**

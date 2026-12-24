@@ -1220,8 +1220,11 @@ export interface EpisodeFirstStoryView {
   terms: { term: string; sayAs: string | null; why: string | null; aboutUsd: number | null; sample: { url: string; mock: boolean } | null }[];
   /** What a term's sample costs at most (about, in US$; null: the voice has no price) and the voice it is made with. */
   termSample: { aboutUsd: number | null; voice: string; mock: boolean } | null;
-  /** The finished story (the second stop): its video, with captions from the narration it was timed on. */
-  video: { url: string; seconds: number | null; captions: { timelineUrl: string; narrationOffsetMs: number } | null; mock: boolean } | null;
+  /**
+   * The finished story (the second stop): its video, with captions from the narration it was timed on. `soundNote`
+   * (KI-935): what to say under it when it was made without sound effects it was planned with (soundNoteOf).
+   */
+  video: { url: string; seconds: number | null; captions: { timelineUrl: string; narrationOffsetMs: number } | null; mock: boolean; soundNote?: string | null } | null;
   /** The owner's notes on the first story, oldest first. */
   notes: FirstStoryNoteView[];
   /** The stop's choices, labelled (empty: no stop waits). */
@@ -1385,6 +1388,11 @@ export interface EpisodeOpenHoldView {
   at: string | null;
   /** Gate 1 decides it (a pitch hold with no choices): approving the stories clears it. */
   atGate1: boolean;
+  /**
+   * KI-910: where the owner looks at the story a hold about one story's render is about (its Animation page), so
+   * "watch it, then keep it" is one tap away; null or absent: the hold names no story's render.
+   */
+  storyHref?: string | null;
 }
 
 /** What the owner's ask for more stories did (EpisodeService.suggestMore): accepted, and the Director finds them. */

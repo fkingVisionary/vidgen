@@ -220,6 +220,15 @@ export interface ProjectServiceOptions {
 /** Who performed an action, recorded on events and approvals. */
 export type Actor = string;
 
+/**
+ * What a render says when its job failed for good because the server making it stopped. The render's page shows it,
+ * and says where Retry is (on the render's failed job): the sentence names no button and no place of its own.
+ */
+export const RENDER_ABANDONED_NOTE =
+  'The server making this render stopped before it finished, and the render had no tries left. What it has made so far is kept. Retry it: it goes on from where it stopped.';
+/** What a render says when its job failed for good without saying how the render ended. */
+export const RENDER_UNFINISHED_NOTE = 'This render stopped before it finished. What it has made so far is kept. Retry it: it goes on from where it stopped.';
+
 /** The target a project without one of its own follows: its format's minutes, as the channel module sets them when it pins a project. */
 function followedMinutes(format: ChannelFormat): { targetMinutesMin: number; targetMinutesMax: number } {
   const m = productionMinutes(format);
@@ -1321,8 +1330,20 @@ export class ProjectService {
     }
   }
 
-  /** A job exhausted its attempts: fail the project if the job belongs to its current phase. */
-  async onJobFailed(tx: Tx, job: Job): Promise<void> {
+  /**
+   * A job exhausted its attempts: fail the project if the job belongs to its current phase. `abandoned`: the runner
+   * failed it because its worker stopped answering, so the job's own code did not get to say how it ended.
+   */
+  async onJobFailed(tx: Tx, job: Job, how: { abandoned?: boolean } = {}): Promise<void> {
+    // A render's row is closed by its job's own code. A job failed for good without that code reaching its end (its
+    // worker died on the job's last try) left the row RUNNING, and all that reads the row (the story's page, the
+    // episode's lanes) waited for a render nobody was making. A row the job's code has closed is left as it is.
+    if (job.type === 'ANIMATION_RENDER') {
+      await tx.animationRender.updateMany({
+        where: { jobId: job.id, status: { in: ['QUEUED', 'RUNNING'] } },
+        data: { status: 'FAILED', error: how.abandoned ? RENDER_ABANDONED_NOTE : RENDER_UNFINISHED_NOTE, finishedAt: new Date() },
+      });
+    }
     if (isSideJob(job.type)) return; // a failed side job leaves the project where it is (the job shows the error)
     const project = await this.lockProject(tx, job.projectId);
     if (this.isStale(project, job) || project.status === 'FAILED') return;

@@ -176,8 +176,8 @@ export const ATTENTION_WORDS = {
   title: 'Needs you',
   /** What waits, in a few words: the card's label. */
   kinds: {
-    GATE_1_IDEA: 'Gate 1: a new idea',
-    GATE_2_FILM: 'Gate 2: a finished video',
+    GATE_1_IDEA: 'A new idea',
+    GATE_2_FILM: 'A finished video',
     STAGE_GATE: 'Your call',
     NEXT_STEP: 'Next step',
     JUDGE_ESCALATED: 'Passed to you by the Judge',
@@ -278,9 +278,9 @@ export const ATTENTION_WORDS = {
   unavailable: 'The queue could not be read just now. It is read again within half a minute; the lists below are up to date.',
   /** The two lists below the queue, and why they are there: a decision is made in them (each note shown when a card opens it). */
   ideasTitle: 'Ideas waiting',
-  ideasNote: 'Each Gate 1 card above opens its idea here, where it is approved or denied.',
+  ideasNote: 'Each “A new idea” card above opens its idea here, where it is approved or denied.',
   videosTitle: 'Videos to watch',
-  videosNote: 'Each Gate 2 card above opens its video here, where it is watched and approved for publishing.',
+  videosNote: 'Each “A finished video” card above opens its video here, where it is watched and approved for publishing.',
   /** What a screen reader hears after "Home" for the badge (the number itself is shown). */
   badge: { one: '1 thing needs you', many: '{n} things need you' },
   activityLink: 'Activity',
@@ -296,11 +296,12 @@ export const moneyWords = (usd: number) => `$${(Math.round(usd * 100) / 100).toF
 
 /**
  * A failure's reason in one plain sentence: its first line, without the provider's raw body (a parenthesised or bare
- * JSON object or list, as an API error carries it), capitalised, cut at `max`. Null when nothing is left.
+ * JSON object or list, as an API error carries it) and without the code's own name for the error (a job's error is
+ * stored as "NonRetryableError: <sentence>"), capitalised, cut at `max`. Null when nothing is left.
  * "the sign-in no longer works ({"error":"invalid_grant"}): reconnect the channel" → "The sign-in no longer works: reconnect the channel".
  */
 export function plainError(text: string | null | undefined, max = 200): string | null {
-  let line = (text ?? '').split('\n')[0]!;
+  let line = (text ?? '').split('\n')[0]!.replace(/^(?:[A-Z][A-Za-z]*)?Error: /, '');
   line = line.replace(/\s*\([^()]*[{}[\]][^()]*\)/g, '').replace(/\s*[{[].*[}\]]/g, '');
   line = line.replace(/\s+/g, ' ').replace(/\s+([:;,.])/g, '$1').trim().replace(/[:;,]$/, '').trim();
   if (!line) return null;

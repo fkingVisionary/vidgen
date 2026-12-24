@@ -154,6 +154,18 @@ export interface VoiceLicence {
   plan: string | null;
   /** Short and readable: the plan and what it allows, or why it could not be told. */
   detail: string;
+  /**
+   * KI-913: the credits the account has left for this period, where the provider says (null or absent: it does not, or
+   * the account may run past its limit). What a narration is checked against before it starts.
+   */
+  creditsLeft?: number | null;
+  /**
+   * true: `creditsLeft` is a number, but the provider did not say that the account stops at its limit (it may be able
+   * to go past it). Such a count is a reason to warn, never to refuse a narration: a wrongful refusal has no way round.
+   */
+  creditsUnsure?: true;
+  /** When the credits are next filled up (ISO time), where the provider says. */
+  creditsResetAt?: string;
 }
 
 /** The lengths a sound effect may be asked for (seconds). */
@@ -215,9 +227,18 @@ export interface VoiceProvider {
   check?(): Promise<VoiceCheck>;
   /**
    * The account's plan and whether its audio may go in a public video (absent: the provider does not say). Generates
-   * nothing; never throws (a failed lookup reads as `commercial: null`).
+   * nothing; never throws (a failed lookup reads as `commercial: null`). `quick`: one short attempt, for a page the
+   * owner waits on (KI-913); without it the lookup is given its full time and one more try, as a job's own guard
+   * against a plan whose audio may not be published needs (KI-867: a guard that could not tell lets the job go on).
    */
-  licence?(): Promise<VoiceLicence>;
+  licence?(opts?: { quick?: boolean }): Promise<VoiceLicence>;
+  /**
+   * KI-913: about how many of the account's credits one character sent costs with this model, from the provider's own
+   * rate card (absent: the provider has no credits; null: a model it has no rate for). An estimate, for telling the
+   * owner what a narration is likely to need: what the provider really counts is not verified (KI-633), so nothing
+   * is refused on it alone. Pure.
+   */
+  creditsPerCharacter?(model: string): number | null;
   /**
    * Generates a sound effect with the narration's account (absent: the provider makes none). Billed per
    * generation, so it is never sent twice here; a failure says whether the job may try again.

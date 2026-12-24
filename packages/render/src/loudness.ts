@@ -7,7 +7,7 @@
  *
  * The rule: wherever narration is speaking, every 3 s window of a music cue
  * is ≥ 20 dB under the voice in the same window; in gaps between narration
- * longer than 1.5 s, ≥ 8 dB under the voice's level (its loudness over all
+ * of 1.5 s or longer, ≥ 8 dB under the voice's level (its loudness over all
  * speech). Music never exceeds the voice.
  */
 
@@ -16,7 +16,7 @@ export const MUSIC_LEVEL_RULE = {
   speechDb: 20,
   /** In gaps: music at least this far below the voice's level. */
   gapDb: 8,
-  /** A pause in the narration longer than this is a gap; shorter ones count as speech. */
+  /** A pause in the narration of this length or longer is a gap; shorter ones count as speech. */
   gapMinMs: 1500,
   /** Short-term loudness window and its step. */
   windowMs: 3000,
@@ -120,16 +120,21 @@ export const windowLufs = (prefix: Float64Array, from: number, to: number) => {
 
 // ── Speech and gaps ──────────────────────────────────────────────────────────
 
-/** Gaps in the narration longer than gapMinMs (leading and trailing silence included), from word timings. */
+/**
+ * Gaps in the narration of gapMinMs or longer (leading and trailing silence included), from word timings. A pause of
+ * exactly gapMinMs is a gap: the figure is where a gap begins. (It was a strict "longer than", so the 1500 ms the
+ * presenter leaves after his last word for the sting was no gap when his take ended on that word, and the sting
+ * played at the level music has under speech, about 10 dB lower than in a gap.)
+ */
 export const gapsFromWords = (words: readonly Span[], durationMs: number, gapMinMs: number = MUSIC_LEVEL_RULE.gapMinMs): Span[] => {
   const sorted = [...words].sort((a, b) => a.startMs - b.startMs);
   const gaps: Span[] = [];
   let cursor = 0;
   for (const w of sorted) {
-    if (w.startMs - cursor > gapMinMs) gaps.push({ startMs: cursor, endMs: Math.min(w.startMs, durationMs) });
+    if (w.startMs - cursor >= gapMinMs) gaps.push({ startMs: cursor, endMs: Math.min(w.startMs, durationMs) });
     cursor = Math.max(cursor, w.endMs);
   }
-  if (durationMs - cursor > gapMinMs) gaps.push({ startMs: cursor, endMs: durationMs });
+  if (durationMs - cursor >= gapMinMs) gaps.push({ startMs: cursor, endMs: durationMs });
   return gaps.filter((g) => g.endMs > g.startMs);
 };
 
@@ -233,6 +238,120 @@ export const cueRatios = (voice: Float64Array, music: Float64Array, voiceLevel: 
     }
   }
   return { speechRatioDb: minFinite(sp), gapRatioDb: minFinite(gp) };
+};
+
+/** The middle value of some numbers (the mean of the two middle ones of an even count); null of none. */
+export const median = (xs: readonly number[]): number | null => {
+  const s = xs.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!s.length) return null;
+  const mid = s.length >> 1;
+  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+};
+
+/**
+ * Information only (no rule reads it): the middle of voice − music over the speech windows cueRatios takes its
+ * smallest from. A cue's gain is set by its loudest window, so a track that swells sits lower than its figure most of
+ * the time; this says by how much. Null when the music never sounds under speech.
+ */
+export const speechRatioMiddle = (voice: Float64Array, music: Float64Array, voiceLevel: number | null, speech: readonly Span[], cue: Span): number | null => {
+  const sp: number[] = [];
+  for (const r of speech) {
+    for (const [a, b] of regionWindows(r, cue)) {
+      const m = windowLufs(music, a, b);
+      if (m === -Infinity) continue;
+      const v = windowLufs(voice, a, b);
+      sp.push((v === -Infinity ? (voiceLevel ?? -Infinity) : v) - m);
+    }
+  }
+  return median(sp);
+};
+
+/**
+ * How even the narration is (information only): its speech cut into stretches of about `stretchMs`, each one's
+ * loudness measured on its own, and the stretches held against the middle one. A stretch's loudness leaves its pauses
+ * out the way BS.1770 does a programme's, on this file's 100 ms blocks: blocks under −70 LUFS are dropped, then blocks
+ * more than `gateDb` under the mean of the rest. Nothing levels one take against the next, so two takes made 6 dB
+ * apart are heard 6 dB apart; the mix does not know where the takes are, so it reads stretches of speech instead.
+ */
+export interface SpreadRule {
+  /** A stretch of speech is about this long (ms)... */
+  stretchMs: number;
+  /** ...and speech shorter than this between two gaps is not measured (too little to read a level from). */
+  minMs: number;
+  /** Blocks this far under a stretch's mean are its pauses (dB). */
+  gateDb: number;
+  /** A stretch needs this many blocks left after the gate. */
+  minBlocks: number;
+  /** A stretch further than this from the middle one is counted as apart (dB). */
+  apartDb: number;
+}
+export const SPREAD_RULE: SpreadRule = { stretchMs: 3000, minMs: 1500, gateDb: 10, minBlocks: 5, apartDb: 3 };
+
+export interface SpeechSpread {
+  /** Stretches measured. */
+  stretches: number;
+  /** The middle stretch's loudness (LUFS, before the mix's gain). */
+  middleLufs: number;
+  /** How far the quietest stretch is under the middle one, and the loudest over it (dB, never negative). */
+  quietestDb: number;
+  loudestDb: number;
+  /** Stretches more than SPREAD_RULE.apartDb from the middle one. */
+  apart: number;
+}
+
+/** Each run of speech cut into equal stretches of about `stretchMs` (a run under `minMs` gives none). */
+export const speechStretches = (speech: readonly Span[], rule: Pick<SpreadRule, 'stretchMs' | 'minMs'> = SPREAD_RULE): Span[] =>
+  speech.flatMap((r) => {
+    const len = r.endMs - r.startMs;
+    if (len < rule.minMs) return [];
+    const n = Math.max(1, Math.round(len / rule.stretchMs));
+    return Array.from({ length: n }, (_, i) => ({ startMs: Math.round(r.startMs + (len * i) / n), endMs: Math.round(r.startMs + (len * (i + 1)) / n) }));
+  });
+
+/**
+ * A span's loudness without its pauses (see SPREAD_RULE), from prefixSums of block energies; −Infinity when too little
+ * is left.
+ */
+export const gatedLufs = (prefix: Float64Array, span: Span, rule: Pick<SpreadRule, 'gateDb' | 'minBlocks'> = SPREAD_RULE): number => {
+  const n = prefix.length - 1;
+  const from = Math.min(n, Math.max(0, Math.ceil(span.startMs / MUSIC_LEVEL_RULE.blockMs)));
+  const to = Math.min(n, Math.floor(span.endMs / MUSIC_LEVEL_RULE.blockMs));
+  const mean = (floor: number) => {
+    let sum = 0;
+    let count = 0;
+    for (let i = from; i < to; i++) {
+      const e = prefix[i + 1]! - prefix[i]!;
+      if (energyToLufs(e) > floor) {
+        sum += e;
+        count++;
+      }
+    }
+    return { lufs: count ? energyToLufs(sum / count) : -Infinity, count };
+  };
+  const heard = mean(-70);
+  if (heard.lufs === -Infinity) return -Infinity;
+  const gated = mean(Math.max(-70, heard.lufs - rule.gateDb));
+  return gated.count >= rule.minBlocks ? gated.lufs : -Infinity;
+};
+
+/**
+ * The narration's evenness over its speech (prefixSums of its block energies); null when no stretch could be
+ * measured.
+ */
+export const speechSpread = (voice: Float64Array, speech: readonly Span[], rule: SpreadRule = SPREAD_RULE): SpeechSpread | null => {
+  const levels = speechStretches(speech, rule)
+    .map((s) => gatedLufs(voice, s, rule))
+    .filter(Number.isFinite);
+  const middle = median(levels);
+  if (middle === null) return null;
+  const db = (n: number) => +Math.max(0, n).toFixed(1);
+  return {
+    stretches: levels.length,
+    middleLufs: +middle.toFixed(1),
+    quietestDb: db(middle - Math.min(...levels)),
+    loudestDb: db(Math.max(...levels) - middle),
+    apart: levels.filter((l) => Math.abs(l - middle) > rule.apartDb).length,
+  };
 };
 
 /** The voice's level (from prefixSums of its block energies): loudness over all speech blocks (null when there is no speech or it is silent). */

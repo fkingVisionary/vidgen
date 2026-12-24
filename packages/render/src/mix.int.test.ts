@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MUSIC_LEVEL_RULE } from './loudness.ts';
-import { type MusicCue, mixAudio, parseLoudnorm } from './mix.ts';
+import { effectPcmArgs, type MusicCue, mixAudio, parseLoudnorm } from './mix.ts';
 
 /**
  * Music levels on real ffmpeg with generated tone stems. "Narration": a
@@ -74,6 +74,15 @@ describe('music cue levels', () => {
     expect(music.bus.ok).toBe(true);
     expect(Math.abs(mix.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.5);
     expect(mix.loudness.truePeakDb).toBeLessThanOrEqual(-0.9);
+    // Information only, beside the rule's figures: the middle of the music under the voice (a steady bed: near its
+    // loudest), how even the narration is, and how hard the limiter worked. A mix measured whole has no speech figure.
+    expect(music.bus.speechMiddleDb!).toBeGreaterThanOrEqual(music.bus.speechRatioDb!);
+    expect(music.bus.speechMiddleDb!).toBeLessThan(music.bus.speechRatioDb! + 3);
+    expect(music.information!.music).toBe(`under the voice the music is ${music.bus.speechRatioDb} dB down at its loudest and ${music.bus.speechMiddleDb} dB down in the middle of its range, before the voice pushes it down further`);
+    expect(music.voiceSpread).toMatchObject({ stretches: 3, apart: 0 });
+    expect(music.information!.narration).toEqual({ ok: true, said: expect.stringMatching(/^The narration's level, read in stretches of about 3 seconds of speech .*: 3 measured; .*; none is more than 3 dB away\.$/) });
+    expect(mix.limiterDb).toBeGreaterThanOrEqual(0);
+    expect(mix.speechLufs).toBeUndefined();
 
     // Independent check on the encoded mix with ffmpeg's meter, each source isolated by its band.
     const voice = measureBand(out, 0.5, 3.5, 220);
@@ -103,6 +112,83 @@ describe('music cue levels', () => {
     const before = await mixAudio({ narration: join(dir, 'narration.wav'), cues: [cues[0]!], words, out: ducked, durationMs: 12_000 });
     expect(before.music!.heard).toBeUndefined();
     expect(measureBand(ducked, 0.5, 3.5, 220) - measureBand(ducked, 0.5, 3.5, 1000)).toBeGreaterThan(heard + 4);
+  });
+
+  it("levelled by its speech, a segment that ends on its sting has its voice where a story's is; measured whole, louder", { timeout: 240_000 }, async () => {
+    // The presenter's segment: his words to 3.95 s, then exactly 1500 ms for the sting (his take ends on its last word).
+    const said = words.slice(0, 10);
+    const durationMs = 3950 + 1500;
+    const narration = join(dir, 'narration.wav');
+    const sting: MusicCue[] = [{ ...cues[1]!, startMs: 3950, endMs: durationMs }];
+    const musicLevels = { speechDb: 18, gapDb: 8, heard: true };
+    const voice = (file: string) => measureBand(file, 0.5, 3.5, 220);
+    // The reference: the same words with nothing after them (a story's loudness is its speech's).
+    const alone = await mixAudio({ narration, words: said, out: join(dir, 'seg-alone.m4a'), durationMs });
+    const bySpeech = await mixAudio({ narration, cues: sting, words: said, out: join(dir, 'seg-speech.m4a'), durationMs, musicLevels, levelBy: 'speech' });
+    const whole = await mixAudio({ narration, cues: sting, words: said, out: join(dir, 'seg-whole.m4a'), durationMs, musicLevels });
+    // A tail of exactly 1500 ms is a gap: the sting plays at its gap figure, not 10 dB lower as music under speech.
+    for (const mix of [bySpeech, whole]) {
+      expect(mix.music!.gaps).toEqual([{ startMs: 3950, endMs: durationMs }]);
+      expect(mix.music!.cues[0]).toMatchObject({ speechRatioDb: null, ok: true });
+      expect(mix.music!.cues[0]!.gapRatioDb!).toBeGreaterThanOrEqual(8);
+      expect(mix.music!.cues[0]!.gapRatioDb!).toBeLessThan(8 + 3);
+    }
+    // By its speech: the speech is on the target, the voice within 0.3 dB of the reference's, and the whole file reads
+    // lower (its sting is quiet programme). The true peak is held as ever.
+    expect(Math.abs(bySpeech.speechLufs! - -14)).toBeLessThanOrEqual(0.3);
+    expect(Math.abs(voice(bySpeech.out) - voice(alone.out))).toBeLessThanOrEqual(0.3);
+    expect(Math.abs(bySpeech.gainDb - alone.gainDb)).toBeLessThanOrEqual(0.3);
+    expect(bySpeech.loudness.integratedLufs).toBeLessThan(-14.5);
+    expect(bySpeech.loudness.truePeakDb).toBeLessThanOrEqual(-0.9);
+    // Measured whole: on the target as a file, with the voice pushed up to make it.
+    expect(Math.abs(whole.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.3);
+    expect(whole.speechLufs).toBeUndefined();
+    expect(voice(whole.out) - voice(alone.out)).toBeGreaterThan(0.7);
+    expect(whole.gainDb - bySpeech.gainDb).toBeGreaterThan(0.7);
+    // A mix of the voice alone has nothing in its gaps to leave out: levelled by its speech or whole, the same.
+    const aloneBySpeech = await mixAudio({ narration, words: said, out: join(dir, 'seg-alone-speech.m4a'), durationMs, levelBy: 'speech' });
+    expect(aloneBySpeech.gainDb).toBe(alone.gainDb);
+    expect(aloneBySpeech.speechLufs).toBeUndefined();
+    // No words at all (every moment a gap): nothing to read a speech level from, so the whole mix sets the gain.
+    const wordless = await mixAudio({ narration, cues: [{ ...cues[1]!, startMs: 0, endMs: 2900 }], words: [], out: join(dir, 'seg-wordless.m4a'), durationMs: 3000, levelBy: 'speech' });
+    expect(wordless.speechLufs).toBeUndefined();
+    expect(Math.abs(wordless.loudness.integratedLufs - -14)).toBeLessThanOrEqual(0.5);
+  });
+
+  it("a spot effect keeps its attack: a short fade is a straight line sample by sample, not a muted first frame", { timeout: 120_000 }, async () => {
+    // A steady tone as the sound-effects files are (mono 44.1 kHz), as WAV and as MP3, through the effect's own chain.
+    const make = (name: string, codec: string[]) => execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', "aevalsrc='0.5*sin(2*PI*1000*t)':s=44100:d=1", '-ac', '1', ...codec, join(dir, name)]);
+    make('spot.wav', []);
+    make('spot.mp3', ['-c:a', 'libmp3lame', '-b:a', '128k']);
+    /** The effect's stem from its start (48 kHz stereo floats), and a stretch's level against the stem at full level. */
+    const stem = (file: string, fadeInMs: number, fadeOutMs: number, lengthMs: number) => {
+      const e = { id: 'spot', file: join(dir, file), startMs: 1000, endMs: 1000 + lengthMs, role: 'spot' as const, loop: false, fadeInMs, fadeOutMs, speechGainDb: 0, gapGainDb: 0, gaps: [] };
+      const r = spawnSync(ffmpeg, effectPcmArgs(e), { maxBuffer: 1 << 28 });
+      expect(r.status).toBe(0);
+      const x = new Float32Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 4));
+      const power = (fromMs: number, toMs: number) => {
+        let sum = 0;
+        for (let i = Math.round(fromMs * 48) * 2; i < Math.round(toMs * 48) * 2; i++) sum += x[i]! ** 2;
+        return 10 * Math.log10(sum / ((toMs - fromMs) * 96) || 1e-12);
+      };
+      return (fromMs: number, toMs: number) => power(fromMs, toMs) - power(100, 200);
+    };
+    for (const file of ['spot.wav', 'spot.mp3']) {
+      // 5 ms in (a story's spot effect): a straight line's first 5 ms are 4.8 dB down, and everything after is whole.
+      // (Worked out per frame, the WAV's first 43 ms were silent and the MP3's first 25 ms 17 dB down.)
+      const spot = stem(file, 5, 300, 900);
+      expect(spot(0, 5), file).toBeGreaterThan(-6);
+      expect(spot(0, 5), file).toBeLessThan(-3.5);
+      expect(Math.abs(spot(5, 25)), file).toBeLessThan(0.3);
+      expect(Math.abs(spot(25, 50)), file).toBeLessThan(0.3);
+      // 10 ms in and 100 ms out (a title flash's sound): both straight lines.
+      const flash = stem(file, 10, 100, 400);
+      expect(flash(0, 5), file).toBeCloseTo(-10.8, 0);
+      expect(flash(5, 10), file).toBeCloseTo(-2.3, 0);
+      expect(Math.abs(flash(10, 25)), file).toBeLessThan(0.3);
+      expect(flash(300, 320), file).toBeCloseTo(-0.9, 0);
+      expect(flash(380, 400), file).toBeCloseTo(-18.8, 0);
+    }
   });
 
   it('finds the gaps by silence detection without word timings', { timeout: 120_000 }, async () => {

@@ -519,6 +519,34 @@ function textOf(msg: Anthropic.Beta.Messages.BetaMessage): string {
     .join('');
 }
 
+/** What a reply's body says beyond its type: its own sentence, and the code some errors carry (error.details.error_code). */
+function replyOf(err: InstanceType<typeof Anthropic.APIError>): { message: string; code: string | null } {
+  const body = err.error as { error?: { message?: unknown; details?: { error_code?: unknown } } } | undefined;
+  const said = body?.error?.message;
+  const code = body?.error?.details?.error_code;
+  return { message: `${typeof said === 'string' ? said : ''} ${err.message}`, code: typeof code === 'string' ? code : null };
+}
+
+/** The API's code for the monthly cap of the account's usage tier: no retry gets past it before the next month. */
+const SPEND_CAP_CODE = 'enforced_spend_limit_reached';
+
+/**
+ * Whether the API's reply says the account pays for no further call until someone acts on the account, and nothing
+ * else. Its credit is used up: HTTP 402, the error type the API gives a billing problem, or its own sentence for an
+ * empty balance (which has come with HTTP 400). Or a spending limit is reached: the limit the account's admin set
+ * (HTTP 400, whose sentence starts "You have reached your specified API usage limits", or "…specified workspace API
+ * usage limits"), or the monthly cap of its usage tier (HTTP 429 with the code enforced_spend_limit_reached, sent with
+ * no time to try again at). A refused key (401, 403) and a rate limit (any other 429) are not this: neither credit nor
+ * a higher limit would help them.
+ */
+function saysOutOfCredit(err: InstanceType<typeof Anthropic.APIError>): boolean {
+  if (err.status === 401 || err.status === 403) return false;
+  const said = replyOf(err);
+  if (err.status === 429) return said.code === SPEND_CAP_CODE;
+  if (err.status === 402 || err.type === 'billing_error') return true;
+  return err.status === 400 && /credit balance is too low|You have reached your specified (?:workspace )?API usage limits/i.test(said.message);
+}
+
 function toProviderError(task: string, err: unknown): ProviderError {
   if (err instanceof ProviderError) return err;
   if (err instanceof Anthropic.APIConnectionError) {
@@ -526,9 +554,14 @@ function toProviderError(task: string, err: unknown): ProviderError {
   }
   if (err instanceof Anthropic.APIError) {
     const status = err.status ?? 0;
+    // The account has no credit left, or is at a spending limit: carried as status 402 whatever status the reply came
+    // with, as every provider does (outOfCredit in types.ts), so a job stops and says so instead of going on without
+    // the answer, or asking again for nothing.
+    if (saysOutOfCredit(err)) return new ProviderError('anthropic', `${task}: HTTP ${status || '?'}: ${err.message}`, false, { cause: err, status: 402 });
     // 429 rate limit, 529 overloaded, other 5xx: transient. 400/401/403/404/413/422: fix the request or config.
     const retryable = status === 408 || status === 409 || status === 429 || status >= 500;
-    return new ProviderError('anthropic', `${task}: HTTP ${status || '?'}: ${err.message}`, retryable, { cause: err });
+    // The reply's own status goes with the error (a refused key stays 401 or 403): callers tell failures apart by it.
+    return new ProviderError('anthropic', `${task}: HTTP ${status || '?'}: ${err.message}`, retryable, { cause: err, ...(status ? { status } : {}) });
   }
   if (err instanceof Error && err.name === 'AbortError') {
     return new ProviderError('anthropic', `${task}: aborted`, false, { cause: err });

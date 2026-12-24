@@ -1,8 +1,7 @@
-import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ffmpegBin, ffprobeBin, probeVideo, run } from '../mix.ts';
+import { ffmpegBin, ffprobeBin, probeVideo, run, RUN_BACKSTOP_MS, spawnWithin } from '../mix.ts';
 import { episodeChapters, episodeCues, toSrt, toVtt } from '../subtitles.ts';
 import { concatFiles, masterLoudness, muxMaster } from './concat.ts';
 import { assessDetections, detectMaster, scanFile } from './detect.ts';
@@ -82,16 +81,20 @@ const partArgs = (p: Part, out: string) => {
   ];
 };
 
-/** ffmpeg's raw output (bytes on stdout). */
-const rawOutput = (args: readonly string[], signal: AbortSignal) =>
+/** ffmpeg's raw output (bytes on stdout). Exported for its test: it is stopped as every run of this package is. */
+export const rawOutput = (args: readonly string[], signal: AbortSignal) =>
   new Promise<Buffer>((resolve, reject) => {
-    const child = spawn(ffmpegBin(), args, { stdio: ['ignore', 'pipe', 'pipe'], signal });
+    const { child, ended, done } = spawnWithin(ffmpegBin(), args, signal, RUN_BACKSTOP_MS, 'checking the video tools');
     const out: Buffer[] = [];
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => out.push(d));
     child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
-    child.on('error', reject);
-    child.on('close', (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-3).join(' ')}`))));
+    child.on('error', (err) => reject(ended(err)));
+    child.on('close', (code) => {
+      if (code !== 0) return reject(ended(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-3).join(' ')}`)));
+      done();
+      resolve(Buffer.concat(out));
+    });
   });
 
 /** The frames (decode order) whose picture is nearly white: the flashes. */

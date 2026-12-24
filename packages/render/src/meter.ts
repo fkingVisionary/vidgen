@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process';
 import { BlockMeter, SAMPLE_RATE } from './loudness.ts';
-import { ffmpegBin } from './mix.ts';
+import { ffmpegBin, RUN_BACKSTOP_MS, spawnWithin } from './mix.ts';
 import { MOUTH_RULE, type LoudnessEnvelope } from './mouth.ts';
 
 /**
@@ -13,7 +12,8 @@ import { MOUTH_RULE, type LoudnessEnvelope } from './mouth.ts';
 export const meterFrames = (file: string, signal?: AbortSignal): Promise<LoudnessEnvelope> =>
   new Promise((res, rej) => {
     const args = ['-hide_banner', '-nostats', '-v', 'error', '-i', file, '-f', 'f32le', '-acodec', 'pcm_f32le', '-ar', String(SAMPLE_RATE), '-ac', '2', '-'];
-    const child = spawn(ffmpegBin(), args, { stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? { signal } : {}) });
+    // KI-933: under the package's deadline, and killed outright when stopped (spawnWithin).
+    const { child, ended, done } = spawnWithin(ffmpegBin(), args, signal, RUN_BACKSTOP_MS, 'measuring the narration');
     const meter = new BlockMeter(MOUTH_RULE.blockSamples);
     let rest = Buffer.alloc(0);
     let stderr = '';
@@ -25,9 +25,10 @@ export const meterFrames = (file: string, signal?: AbortSignal): Promise<Loudnes
       rest = Buffer.from(buf.subarray(whole));
     });
     child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
-    child.on('error', rej);
+    child.on('error', (err) => rej(ended(err)));
     child.on('close', (code) => {
-      if (code === 0) res({ energies: meter.energies(), blockMs: 1000 / MOUTH_RULE.fps });
-      else rej(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`));
+      if (code !== 0) return rej(ended(new Error(`ffmpeg exited with ${code}: ${stderr.trim().split('\n').slice(-6).join('\n')}`)));
+      done();
+      res({ energies: meter.energies(), blockMs: 1000 / MOUTH_RULE.fps });
     });
   });

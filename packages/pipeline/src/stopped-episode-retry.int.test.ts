@@ -6,7 +6,7 @@ import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import type { StageHandler } from './handlers.ts';
 import { ProjectService } from './project-service.ts';
 import { PostgresJobQueue } from './queue.ts';
-import { JobRunner } from './runner.ts';
+import { JobRunner, RENDER_STOPPED_NOTE } from './runner.ts';
 import { createMockStageHandlers } from './stages/mock-stages.ts';
 
 /**
@@ -110,6 +110,33 @@ describe("a job of a stopped episode's member that fails with retries left (KI-3
     await runner.drain();
     expect(await jobOf(job.id)).toMatchObject({ status: 'CANCELLED', attempts: 1 });
     expect((await eventsOf(job.id)).map((e) => e.message)).toEqual(['RESEARCH attempt 1/3 failed and is not tried again: its project is archived: Error: transient (test)']);
+  });
+
+  it("closes the render of a story whose episode is stopped while a try of the render fails: no row waits for a try nobody makes", async () => {
+    const projects = new ProjectService({ db });
+    const ep = await episodeWithStory(projects);
+    const script = await db.script.create({ data: { projectId: ep.storyId, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: ep.storyId, scriptId: script.id, version: 1 } });
+    const job = await db.job.create({ data: { projectId: ep.storyId, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 0 } });
+    const render = await db.animationRender.create({ data: { projectId: ep.storyId, storyboardId: board.id, storyboardVersion: 1, status: 'RUNNING', jobId: job.id, maxCostUsd: 1 } });
+    const handler: StageHandler = {
+      type: 'ANIMATION_RENDER',
+      mock: true,
+      async run() {
+        // The owner stops the episode while the render runs; the try then fails with tries left, and the render's own
+        // code leaves its row waiting for the next one.
+        await db.episode.update({ where: { id: ep.episodeId }, data: { status: 'CANCELLED' } });
+        await db.animationRender.update({ where: { id: render.id }, data: { status: 'QUEUED', error: 'Retrying: Error: transient (test)' } });
+        throw new Error('transient (test)');
+      },
+    };
+    const runner = new JobRunner({ db, queue: new PostgresJobQueue(db), projects, handlers: { ...createMockStageHandlers(), ANIMATION_RENDER: handler }, providers: createProviders(ALL_MOCK), retryBaseDelayMs: 0 });
+    await runner.drain();
+
+    expect(await jobOf(job.id)).toMatchObject({ status: 'CANCELLED', attempts: 1, error: 'Error: transient (test)' });
+    const closed = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+    expect(closed).toMatchObject({ status: 'FAILED', error: 'This render was not finished: its episode was stopped while the render was being made.', finishedAt: expect.any(Date) });
+    expect(closed.error).toBe(RENDER_STOPPED_NOTE.EPISODE_CANCELLED);
   });
 
   it("is retried as before while its episode goes on, and a film's is retried as it always was", async () => {

@@ -2,6 +2,7 @@ import { estimateCost } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { audioMetadata } from '../audio.ts';
 import { MockVoiceProvider } from '../mock/voice.ts';
+import { outOfCredit } from '../types.ts';
 import { ElevenLabsVoiceProvider } from './elevenlabs.ts';
 import { SOUND_EFFECTS_LICENCE, SOUND_EFFECTS_RATE_MODEL } from './sound-effects.ts';
 
@@ -93,10 +94,25 @@ describe('the voice provider makes sound effects', () => {
     const ask = { description: 'door', seconds: 1.5, loop: false };
     await expect(status(401, { status: 'invalid_api_key', message: `bad ${KEY}` }).provider().soundEffect(ask)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/refused the API key.*bad \[redacted\]/) });
     await expect(status(402, { status: 'quota_exceeded', message: 'Not enough credits' }).provider().soundEffect(ask)).rejects.toMatchObject({ retryable: false, status: 402, message: expect.stringMatching(/not enough credits/) });
+    // Out of credits answered with 401 (as ElevenLabs does) is worded as credits, not as a refused key (KI-913), and
+    // carried as status 402, which is what "out of credit" is told by (outOfCredit, KI-915).
+    const empty = await status(401, { status: 'quota_exceeded', message: 'This request exceeds your quota. You have 0 credits remaining.' }).provider().soundEffect(ask).catch((e: unknown) => e);
+    expect(empty).toMatchObject({ retryable: false, status: 402, message: expect.stringMatching(/^\[elevenlabs\] \/v1\/sound-generation: not enough credits for this sound/) });
+    expect(outOfCredit(empty)).toBe(true);
+    // A refused key is not out of credit.
+    expect(outOfCredit(await status(401, { status: 'invalid_api_key', message: 'bad key' }).provider().soundEffect(ask).catch((e: unknown) => e))).toBe(false);
     await expect(status(422, [{ loc: ['body', 'text'], msg: 'bad text' }]).provider().soundEffect(ask)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/body\.text: bad text/) });
     const down = status(503, 'busy');
     await expect(down.provider().soundEffect(ask)).rejects.toMatchObject({ retryable: true, status: 503 });
     expect(down.sent).toHaveLength(1);
+    // A server error and a rejected body are never read as the account's, whatever words they carry: the owner is not
+    // told to add credits they have, and the server error is still one to try again.
+    const capacity = await status(503, { status: 'busy', message: 'Insufficient capacity, payment service degraded' }).provider().soundEffect(ask).catch((e: unknown) => e);
+    expect(capacity).toMatchObject({ retryable: true, status: 503, message: expect.not.stringMatching(/not enough credits/) });
+    expect(outOfCredit(capacity)).toBe(false);
+    expect(outOfCredit(await status(422, [{ loc: ['body', 'text'], msg: 'insufficient detail in the text' }]).provider().soundEffect(ask).catch((e: unknown) => e))).toBe(false);
+    // A rate-limit status that says the quota is used up is the account's, as for narration.
+    expect(outOfCredit(await status(429, { status: 'quota_exceeded', message: 'You have 0 credits remaining.' }).provider().soundEffect(ask).catch((e: unknown) => e))).toBe(true);
     const unreadable = fake(() => new Response('<html>oops</html>', { status: 200 }));
     await expect(unreadable.provider().soundEffect(ask)).rejects.toMatchObject({ retryable: true, meta: { usage: [{ unit: 'AUDIO_SECONDS', quantity: 1.5 }] } });
     const hang = new ElevenLabsVoiceProvider({ apiKey: KEY, model: 'eleven_v4', outputFormat: 'mp3_44100_128', fetch: async () => Promise.reject(Object.assign(new Error(`socket ${KEY}`), { name: 'Error' })) });

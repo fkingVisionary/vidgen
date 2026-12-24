@@ -7,9 +7,16 @@ import { TARGET_STREAM } from './normalise.ts';
  * Assembly (design §8.2–§8.3): the segments' TS pictures and PCM sounds are
  * joined by the concat demuxer with stream copy (sample-exact for the WAVs),
  * the joined sound is brought to −14 LUFS / −1 dBTP by the loudness pass and
- * encoded AAC 192k at 48 kHz, and the picture and sound are muxed into the
- * master MP4. Everything is written with +bitexact.
+ * encoded AAC at MASTER_AUDIO_BITRATE and 48 kHz, and the picture and sound
+ * are muxed into the master MP4. Everything is written with +bitexact.
  */
+
+/**
+ * The master's sound: AAC-LC at 384 kb/s, what YouTube recommends for stereo. It was the segments' 192 kb/s
+ * (TARGET_STREAM.audio.bitrate), which the segments and the stories keep: they are decoded and joined as PCM, and only
+ * the master is what is uploaded. QA holds the master's codec, sample rate and channels, not its bit rate.
+ */
+export const MASTER_AUDIO_BITRATE = '384k';
 
 /** Render passes of the master loudness (each followed by a measurement). */
 export const MASTER_MAX_PASSES = 4;
@@ -61,9 +68,9 @@ export const concatList = (entries: readonly ConcatEntry[]): string =>
  */
 export const concatArgs = (list: string, out: string) => ['-hide_banner', '-nostats', '-v', 'warning', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-fflags', '+bitexact', out];
 
-/** The joined sound at a linear gain through the true-peak limiter (the mix's chain) at the ceiling `truePeak` (dBTP), encoded AAC 192k 48 kHz stereo. */
+/** The joined sound at a linear gain through the true-peak limiter (the mix's chain) at the ceiling `truePeak` (dBTP), encoded AAC at MASTER_AUDIO_BITRATE, 48 kHz stereo. */
 export const masterAudioArgs = (o: { input: string; gainDb: number; truePeak: number; out: string }) => {
-  const { sampleRate, channels, bitrate } = TARGET_STREAM.audio;
+  const { sampleRate, channels } = TARGET_STREAM.audio;
   return [
     '-hide_banner',
     '-v',
@@ -76,7 +83,7 @@ export const masterAudioArgs = (o: { input: string; gainDb: number; truePeak: nu
     '-c:a',
     'aac',
     '-b:a',
-    bitrate,
+    MASTER_AUDIO_BITRATE,
     '-ar',
     String(sampleRate),
     '-ac',
@@ -223,7 +230,7 @@ export const nextMasterPass = (passes: readonly MasterPass[], t: MasterTargets):
 /**
  * The episode's loudness pass: measure the joined sound (loudnorm), apply the
  * gain to the target through the oversampled limiter at the true-peak
- * ceiling, encode AAC 192k 48 kHz, and measure the result. While it misses
+ * ceiling, encode AAC (MASTER_AUDIO_BITRATE) 48 kHz, and measure the result. While it misses
  * (loudness outside LOUDNESS_TOLERANCE_LU, or a true peak over the ceiling,
  * which the AAC encoder can overshoot by several dB on hard transients) the
  * next pass corrects it (nextMasterPass), at most MASTER_MAX_PASSES encodes.

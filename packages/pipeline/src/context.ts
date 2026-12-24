@@ -135,6 +135,9 @@ export function createStageContext(args: {
           where: { id: call.id },
           data: {
             status: 'SUCCEEDED',
+            // A row closed as interrupted while this call was still out (its job was claimed again: closeInterruptedCalls)
+            // is this call's all the same: answered, it says so, and its cost is counted on this one row.
+            error: null,
             model: meta.model ?? null,
             isMock: meta.mock,
             providerJobId: 'providerJobId' in result && typeof result.providerJobId === 'string' ? result.providerJobId : (meta.providerJobId ?? null),

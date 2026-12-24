@@ -2,6 +2,7 @@ import type { Rate } from '@docengine/core';
 import { audioMetadata } from '../audio.ts';
 import { orderManaged } from '../order-guard.ts';
 import { ProviderError, type CallMeta } from '../types.ts';
+import { saysOutOfCredits } from './credits.ts';
 import { soundEffectProblem, type SoundEffectRequest, type SoundEffectResult } from '../voice.ts';
 
 /**
@@ -95,8 +96,10 @@ export async function generateSoundEffect(call: SoundEffectCall, req: SoundEffec
   if (!res.ok) {
     const detail = redact(call.detail(await res.text().catch(() => '')));
     const details = { status: res.status, attempts: 1 };
+    // Credits first: ElevenLabs answers "quota exceeded" with 401 too, and that is not a refused key (KI-913). It is
+    // carried as status 402 whatever it came with, which is how every provider says "out of credit" (outOfCredit, KI-915).
+    if (saysOutOfCredits(res.status, detail, /quota|credit|payment|insufficient/i)) throw new ProviderError('elevenlabs', `/v1/sound-generation: not enough credits for this sound (add credits or upgrade the plan): ${detail}`, false, { ...details, status: 402 });
     if (res.status === 401) throw new ProviderError('elevenlabs', `/v1/sound-generation: the provider refused the API key: ${detail}`, false, details);
-    if (res.status === 402 || /quota|credit|payment|insufficient/i.test(detail)) throw new ProviderError('elevenlabs', `/v1/sound-generation: not enough credits for this sound (add credits or upgrade the plan): ${detail}`, false, details);
     throw new ProviderError('elevenlabs', `/v1/sound-generation: HTTP ${res.status}: ${detail}`, res.status === 429 || res.status >= 500, details);
   }
   let bytes: Uint8Array;

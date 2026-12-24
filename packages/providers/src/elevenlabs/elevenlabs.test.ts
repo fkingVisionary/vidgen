@@ -1,6 +1,6 @@
 import { estimateCost } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { ProviderError } from '../types.ts';
+import { ProviderError, outOfCredit } from '../types.ts';
 import type { NarrationRequest } from '../voice.ts';
 import { ElevenLabsVoiceProvider, type ElevenLabsOptions } from './elevenlabs.ts';
 
@@ -302,6 +302,20 @@ describe('ElevenLabs failures', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('tells out of credits from a rejected key: the same HTTP 401, carried as status 402 (KI-913)', async () => {
+    const quota = { detail: { status: 'quota_exceeded', message: 'This request exceeds your quota of 10000. You have 0 credits remaining, while 39 credits are required for this request.' } };
+    const { p, calls } = provider([fail(401, quota)]);
+    const err = (await p.generateNarration(request('Hello.')).catch((e: unknown) => e)) as ProviderError;
+    expect(err.message).toBe('[elevenlabs] /v1/text-to-speech/voice-abc/with-timestamps: HTTP 401: quota_exceeded: This request exceeds your quota of 10000. You have 0 credits remaining, while 39 credits are required for this request.');
+    expect(err).toMatchObject({ retryable: false, status: 402, attempts: 1 });
+    expect(outOfCredit(err)).toBe(true);
+    expect(calls).toHaveLength(1);
+    // A key without a permission is still a refused key.
+    const denied = (await provider([fail(401, { detail: { status: 'missing_permissions', message: 'The API key is missing the permission text_to_speech' } })]).p.generateNarration(request('Hello.')).catch((e: unknown) => e)) as ProviderError;
+    expect(denied.status).toBe(401);
+    expect(outOfCredit(denied)).toBe(false);
+  });
+
   it('retries a rate limit (honouring Retry-After) and a server error, then gives up', async () => {
     const audio = Buffer.from(fakeMp3(5)).toString('base64');
     const busy = new Response(JSON.stringify({ detail: { code: 'concurrent_limit_exceeded', message: 'Too many concurrent requests' } }), { status: 429, headers: { 'retry-after': '2' } });
@@ -319,6 +333,36 @@ describe('ElevenLabs failures', () => {
     // Nothing was served, so nothing is costed.
     expect(err.meta).toBeUndefined();
     expect(calls).toHaveLength(3);
+  });
+
+  it('out of credits said with a rate-limit status is not tried again; a rate limit and a server error that say nothing of it still are (KI-915)', async () => {
+    const audio = Buffer.from(fakeMp3(5)).toString('base64');
+    // HTTP 429 that says the quota is used up: asking again would change nothing. One request, carried as status 402.
+    const quota = { detail: { status: 'quota_exceeded', message: 'This request exceeds your quota of 10000. You have 0 credits remaining.' } };
+    const spent = provider([fail(429, quota), ok({ audio_base64: audio, alignment: null })]);
+    const err = (await spent.p.generateNarration(request('Hello.')).catch((e: unknown) => e)) as ProviderError;
+    expect(err).toMatchObject({ retryable: false, status: 402, attempts: 1 });
+    expect(err.message).toMatch(/HTTP 429: quota_exceeded/);
+    expect(outOfCredit(err)).toBe(true);
+    expect(spent.calls).toHaveLength(1);
+    expect(spent.sleeps).toEqual([]);
+    // A plain rate limit (nothing about a quota or credits) is tried again, as before.
+    const busy = provider([fail(429, { detail: { status: 'too_many_concurrent_requests', message: 'Too many concurrent requests. Try again shortly.' } }), ok({ audio_base64: audio, alignment: null })]);
+    await expect(busy.p.generateNarration(request('Hello.'))).resolves.toMatchObject({ meta: { attempts: 2 } });
+    expect(busy.calls).toHaveLength(2);
+    // A server error is never read as the account's, whatever words it carries: tried again, and still a 5xx at the end.
+    const down = () => fail(503, { detail: { status: 'service_unavailable', message: 'The credit service is down' } });
+    const broken = provider([down(), down(), down()]);
+    const last = (await broken.p.generateNarration(request('Hello.')).catch((e: unknown) => e)) as ProviderError;
+    expect(last).toMatchObject({ retryable: true, status: 503, attempts: 3 });
+    expect(outOfCredit(last)).toBe(false);
+    // A body the provider would not read (422) and a voice that is not there (404) are not the account's either, though
+    // their words say "credit" (a 422 can quote the narration itself): the run is not stopped as out of credits.
+    for (const [status, detail] of [[422, [{ loc: ['body', 'text'], msg: 'text "the credit crunch" is not valid' }]], [404, { status: 'voice_not_found', message: 'No voice for this quota tier' }]] as const) {
+      const refused = (await provider([fail(status, { detail })]).p.generateNarration(request('Hello.')).catch((e: unknown) => e)) as ProviderError;
+      expect(refused).toMatchObject({ retryable: false, status });
+      expect(outOfCredit(refused)).toBe(false);
+    }
   });
 
   it('turns a timeout into a retryable error after its retries', async () => {
@@ -535,24 +579,79 @@ describe("ElevenLabs plan and licence (KI-867)", () => {
   const plan = (body: unknown) => providerOn({ 'GET /v1/user/subscription': () => ok(body) });
 
   it('reads the Free plan as not commercial, by its tier or its status, with one free lookup', async () => {
-    const { p, calls } = plan({ tier: 'free', status: 'free', character_count: 0, character_limit: 10000 });
-    expect(await p.licence()).toEqual({ commercial: false, plan: 'free', detail: "ElevenLabs' free plan (status free): its audio may be used non-commercially only" });
+    const { p, calls } = plan({ tier: 'free', status: 'free', character_count: 0, character_limit: 10000, can_extend_character_limit: false });
+    expect(await p.licence()).toEqual({ commercial: false, plan: 'free', detail: "ElevenLabs' free plan (status free): its audio may be used non-commercially only", creditsLeft: 10000 });
     expect(calls.map((c) => `${c.method} ${c.url.replace('https://api.elevenlabs.io', '')}`)).toEqual(['GET /v1/user/subscription']);
     expect((await plan({ tier: 'trial', status: 'free' }).p.licence()).commercial).toBe(false);
     expect((await plan({ tier: 'starter', status: 'free_disabled' }).p.licence()).commercial).toBe(false);
   });
 
   it('reads a paid plan as commercial', async () => {
-    expect(await plan({ tier: 'creator', status: 'active' }).p.licence()).toEqual({ commercial: true, plan: 'creator', detail: "ElevenLabs' creator plan (status active): commercial use included" });
+    expect(await plan({ tier: 'creator', status: 'active' }).p.licence()).toEqual({ commercial: true, plan: 'creator', detail: "ElevenLabs' creator plan (status active): commercial use included", creditsLeft: null });
     expect((await plan({ tier: 'pro', status: 'trialing' }).p.licence()).commercial).toBe(true);
   });
 
   it('cannot tell when the lookup fails or names no plan, and never reports the key', async () => {
     const { p, calls } = providerOn({ 'GET /v1/user/subscription': () => fail(401, { detail: 'invalid key test-key-secret' }) });
     const refused = await p.licence();
-    expect(refused).toEqual({ commercial: null, plan: null, detail: 'the plan could not be looked up: /v1/user/subscription: HTTP 401: invalid key [redacted]' });
+    expect(refused).toEqual({ commercial: null, plan: null, detail: 'the plan could not be looked up: /v1/user/subscription: HTTP 401: invalid key [redacted]', creditsLeft: null });
     expect(calls).toHaveLength(1);
-    expect(await plan({}).p.licence()).toEqual({ commercial: null, plan: null, detail: 'the plan could not be told: the subscription named no tier or status' });
+    expect(await plan({}).p.licence()).toEqual({ commercial: null, plan: null, detail: 'the plan could not be told: the subscription named no tier or status', creditsLeft: null });
+  });
+
+  it('reads the credits left and when they are counted again from the same answer, with no second lookup (KI-913)', async () => {
+    const { p, calls } = plan({ tier: 'creator', status: 'active', character_count: 17_231, character_limit: 100_000, next_character_count_reset_unix: 1_798_761_600 });
+    expect(await p.licence()).toMatchObject({ commercial: true, creditsLeft: 82_769, creditsResetAt: '2027-01-01T00:00:00.000Z' });
+    expect(calls).toHaveLength(1);
+    // Used up, or counted past the limit: none left, never a negative number.
+    expect((await plan({ tier: 'creator', status: 'active', character_count: 100_000, character_limit: 100_000 }).p.licence()).creditsLeft).toBe(0);
+    expect((await plan({ tier: 'creator', status: 'active', character_count: 100_400, character_limit: 100_000 }).p.licence()).creditsLeft).toBe(0);
+    // No such numbers (or not numbers): unknown, and no reset time is made up.
+    const bare = await plan({ tier: 'creator', status: 'active', character_count: '17231', next_character_count_reset_unix: 0 }).p.licence();
+    expect(bare.creditsLeft).toBeNull();
+    expect(bare).not.toHaveProperty('creditsResetAt');
+    // A plan that may go past its limit has no fixed number left.
+    const extends_ = await plan({ tier: 'pro', status: 'active', character_count: 499_000, character_limit: 500_000, can_extend_character_limit: true }).p.licence();
+    expect(extends_.creditsLeft).toBeNull();
+    expect(extends_).not.toHaveProperty('creditsUnsure');
+    // The count is firm only when the answer says outright that the limit cannot be passed; with the field missing it
+    // is given as unsure (a narration is then warned about, never refused: accountLook).
+    const firm = await plan({ tier: 'creator', status: 'active', character_count: 99_000, character_limit: 100_000, can_extend_character_limit: false }).p.licence();
+    expect(firm.creditsLeft).toBe(1_000);
+    expect(firm).not.toHaveProperty('creditsUnsure');
+    expect(await plan({ tier: 'creator', status: 'active', character_count: 99_000, character_limit: 100_000 }).p.licence()).toMatchObject({ creditsLeft: 1_000, creditsUnsure: true });
+    expect(bare).not.toHaveProperty('creditsUnsure');
+  });
+
+  it("a page's lookup asks the account once and briefly: one that fails or hangs is not tried again, and reads as \"could not tell\" (KI-913)", async () => {
+    const down = providerOn({ 'GET /v1/user/subscription': () => fail(503, { detail: 'busy' }) });
+    expect(await down.p.licence({ quick: true })).toEqual({ commercial: null, plan: null, detail: 'the plan could not be looked up: /v1/user/subscription: HTTP 503: busy', creditsLeft: null });
+    expect(down.calls).toHaveLength(1);
+    expect(down.sleeps).toEqual([]);
+    // A provider that does not answer: one attempt of 4 s, whatever the provider's own timeout and retries are.
+    const hung = providerOn({ 'GET /v1/user/subscription': () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }) }, { timeoutMs: 120_000, maxRetries: 2 });
+    expect(await hung.p.licence({ quick: true })).toEqual({ commercial: null, plan: null, detail: 'the plan could not be looked up: /v1/user/subscription: timed out after 4000 ms', creditsLeft: null });
+    expect(hung.calls).toHaveLength(1);
+    expect(hung.sleeps).toEqual([]);
+  });
+
+  it("a job's own guard is given the lookup's full time and one more try, so a slow answer does not let a Free plan through (KI-867)", async () => {
+    let n = 0;
+    const slow = providerOn({ 'GET /v1/user/subscription': () => (++n === 1 ? fail(503, { detail: 'busy' }) : ok({ tier: 'free', status: 'free' })) });
+    expect(await slow.p.licence()).toMatchObject({ commercial: false, plan: 'free' });
+    expect(slow.calls).toHaveLength(2);
+    const hung = providerOn({ 'GET /v1/user/subscription': () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }) }, { timeoutMs: 120_000, maxRetries: 2 });
+    expect(await hung.p.licence()).toEqual({ commercial: null, plan: null, detail: 'the plan could not be looked up: /v1/user/subscription: timed out after 10000 ms', creditsLeft: null });
+    expect(hung.calls).toHaveLength(2);
+  });
+
+  it('says about how many credits a character costs, from its own rate table: one for a full model, half for a turbo or flash one (KI-913)', () => {
+    const { p } = plan({});
+    expect(['eleven_v4', 'eleven_v3', 'eleven_multilingual_v2'].map((m) => p.creditsPerCharacter(m))).toEqual([1, 1, 1]);
+    expect(['eleven_v4_turbo', 'eleven_v3_conversational', 'eleven_flash_v2_5', 'eleven_flash_v2'].map((m) => p.creditsPerCharacter(m))).toEqual([0.5, 0.5, 0.5, 0.5]);
+    // A model with no rate here: not known (the caller counts it at the full rate).
+    expect(p.creditsPerCharacter('eleven_v9')).toBeNull();
+    expect(p.creditsPerCharacter('toString')).toBeNull();
   });
 });
 

@@ -22,8 +22,11 @@ interface Sent {
 
 type Answer = (task: Record<string, unknown>) => Response | Promise<Response>;
 
-/** A fake Runware: `answer` replies to the inference POST; the CDN serves a real PNG of the task's size (or `cdnSize`). */
-function fake(answer?: Answer, opts: { cdnSize?: [number, number]; cdnStatus?: number } = {}) {
+/**
+ * A fake Runware: `answer` replies to the inference POST; the CDN serves a real PNG of the task's size (or `cdnSize`),
+ * or whatever `cdn` answers.
+ */
+function fake(answer?: Answer, opts: { cdnSize?: [number, number]; cdnStatus?: number; cdn?: () => Response | Promise<Response> } = {}) {
   const sent: Sent[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = String(input);
@@ -32,6 +35,7 @@ function fake(answer?: Answer, opts: { cdnSize?: [number, number]; cdnStatus?: n
     sent.push({ url, method: init?.method ?? 'GET', headers, body });
     if (url.startsWith(CDN)) {
       if (opts.cdnStatus) return new Response('nope', { status: opts.cdnStatus });
+      if (opts.cdn) return opts.cdn();
       const [w, h] = opts.cdnSize ?? (url.split('/').pop()!.replace('.png', '').split('x').map(Number) as [number, number]);
       return new Response(Buffer.from(await mockPainting('cdn', 1, w, h)), { status: 200, headers: { 'content-type': 'image/png' } });
     }
@@ -281,6 +285,75 @@ describe('RunwareImageProvider errors', () => {
     expect(small).toMatchObject({ retryable: false, meta: { actualCostUsd: 0.0019 } });
     expect((small as Error).message).toMatch(/1024×576, not the requested 1920×1088/);
     await expect(fake((task) => ok(task, { imageURL: undefined })).provider().generate(req)).rejects.toThrow(/no image URL/);
+  });
+
+  it('KI-923: a download over 40 MB is refused by its declared length before it is read, keeps the billed usage and is not fetched again', async () => {
+    const CAP = 40 * 1024 * 1024;
+    const seen = { sent: 0, cancelled: false };
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        seen.sent++;
+        controller.enqueue(new Uint8Array(1024));
+      },
+      cancel() {
+        seen.cancelled = true;
+      },
+    }, { highWaterMark: 0 });
+    const f = fake(undefined, { cdn: () => new Response(stream, { status: 200, headers: { 'content-type': 'image/png', 'content-length': String(CAP + 1) } }) });
+    const err = await f.provider().generate(req).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err).toMatchObject({ retryable: true, meta: { actualCostUsd: 0.0019 } });
+    expect((err as Error).message).toBe(`[runware] Downloading the image failed: the file is larger than ${CAP} bytes`);
+    expect(seen).toEqual({ sent: 0, cancelled: true });
+    // The inference POST and one GET: unlike a dropped connection, a file that is too large is not asked for twice.
+    expect(f.sent.map((s) => s.method)).toEqual(['POST', 'GET']);
+  });
+
+  it('KI-923: a download over 40 MB is refused while it arrives when its length is missing or a lie', async () => {
+    const CAP = 40 * 1024 * 1024;
+    const block = new Uint8Array(1024 * 1024);
+    for (const declared of [undefined, '2048', '0', 'not-a-number']) {
+      const seen = { sent: 0, cancelled: false };
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (seen.sent >= 200) return controller.close();
+          seen.sent++;
+          controller.enqueue(block);
+        },
+        cancel() {
+          seen.cancelled = true;
+        },
+      }, { highWaterMark: 0 });
+      const f = fake(undefined, { cdn: () => new Response(stream, { status: 200, headers: { 'content-type': 'image/png', ...(declared === undefined ? {} : { 'content-length': declared }) } }) });
+      const err = await f.provider().generate(req).catch((e: unknown) => e);
+      expect(err, String(declared)).toBeInstanceOf(ProviderError);
+      expect(err, String(declared)).toMatchObject({ retryable: true, meta: { actualCostUsd: 0.0019 } });
+      expect((err as Error).message, String(declared)).toBe(`[runware] Downloading the image failed: the file is larger than ${CAP} bytes`);
+      // Stopped at the block that crossed the cap: the other 159 MB were never read.
+      expect(seen, String(declared)).toEqual({ sent: 41, cancelled: true });
+      expect(f.sent.map((s) => s.method), String(declared)).toEqual(['POST', 'GET']);
+    }
+  });
+
+  it('KI-923: an image under the cap arrives whole, whatever blocks it comes in and whether or not its length is declared', async () => {
+    const png = new Uint8Array(await mockPainting('cdn', 1, req.width, req.height));
+    for (const declared of [true, false]) {
+      const blocks: Uint8Array[] = [];
+      for (let at = 0, n = 1; at < png.byteLength; at += n, n = n * 3 + 7) blocks.push(png.subarray(at, Math.min(png.byteLength, at + n)));
+      let next = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (next >= blocks.length) controller.close();
+          else controller.enqueue(blocks[next++]!);
+        },
+      });
+      const f = fake(undefined, { cdn: () => new Response(stream, { status: 200, headers: { 'content-type': 'image/png', ...(declared ? { 'content-length': String(png.byteLength) } : {}) } }) });
+      const r = await f.provider().generate(req);
+      expect(blocks.length).toBeGreaterThan(3);
+      expect(r.bytes.constructor).toBe(Uint8Array);
+      expect(Buffer.from(r.bytes).equals(Buffer.from(png))).toBe(true);
+      expect(r).toMatchObject({ mimeType: 'image/png', width: req.width, height: req.height });
+    }
   });
 
   it('check() calls nothing and reports the configuration only', async () => {

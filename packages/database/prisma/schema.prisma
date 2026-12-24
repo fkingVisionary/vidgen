@@ -979,6 +979,9 @@ model ProjectEvent {
   job     Job?    @relation(fields: [jobId], references: [id], onDelete: SetNull)
 
   @@index([projectId, createdAt])
+  // One project's events of one type, in time order: the Judge panel's actions, the autopilot's last action, an
+  // episode's holds and grants. Without it each of these reads walks every event of the project.
+  @@index([projectId, type, createdAt])
   @@index([jobId, createdAt])
   @@map("project_events")
 }

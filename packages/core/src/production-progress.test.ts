@@ -26,6 +26,7 @@ import {
   needsOwner,
   seedDuration,
   stepOfStatus,
+  uploadWaitDetail,
   type FilmSnapshot,
   type ProductionProgress,
   type ProgressContext,
@@ -333,6 +334,23 @@ describe('who it is waiting on', () => {
     const retry = derive(SCENARIOS['failed once, retrying']!.snapshot);
     expect(retry.waitingOn).toMatchObject({ who: 'QUEUE', reason: 'It failed. Try 2 of 3 is waiting', detail: 'The model timed out', until: later(0.7) });
     expect(retry.activity).toMatchObject({ attempt: 2, maxAttempts: 3 });
+  });
+
+  it('a waiting upload: a sentence true of every wait, and never the stored text of what the platform answered', () => {
+    const waiting = (error: string | null) => {
+      const s = SCENARIOS['the platform asked us to wait']!.snapshot;
+      return derive({ ...s, publication: { ...s.publication!, error } }).waitingOn;
+    };
+    // What the platform answered is kept in the record: the card shows nothing of it.
+    const refused = waiting('the platform answered 503: {"error":{"code":503,"errors":[{"reason":"backendError"}]}}');
+    expect(refused).toMatchObject({ who: 'SCHEDULE', code: 'UPLOAD_WAITING', reason: 'Publishing is not finished yet. It is tried again by itself', detail: null, until: later(55) });
+    expect(waiting('the account\'s upload limit for now ({"error":{"errors":[{"reason":"uploadLimitExceeded"}]}})').detail).toBeNull();
+    expect(waiting(null).detail).toBeNull();
+    // The one wait the snapshot can tell apart: the video is up and its thumbnail is tried again, in the episode page's words.
+    const thumbnail = waiting('the thumbnail could not be set yet (the platform answered 503: {"error":{"code":503}})');
+    expect(thumbnail.detail).toBe('The video is on YouTube, but its thumbnail could not be set yet. That is tried again by itself in about 55 minutes, and the video is not sent again.');
+    expect(uploadWaitDetail({ error: 'The thumbnail could not be set yet (timeout)', notBefore: null }, Date.parse(NOW))).toBe('The video is on YouTube, but its thumbnail could not be set yet. That is tried again by itself, and the video is not sent again.');
+    for (const w of [refused, thumbnail]) expect(`${w.reason} ${w.detail ?? ''}`).not.toMatch(/[{}"]|\b503\b|asked us to wait|platform answered/);
   });
 
   it('adds the wait for the jobs ahead to the work left when every worker is busy', () => {

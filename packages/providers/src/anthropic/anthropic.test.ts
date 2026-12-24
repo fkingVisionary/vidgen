@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { estimateCost } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ProviderError } from '../types.ts';
+import { ProviderError, outOfCredit } from '../types.ts';
 import { ANTHROPIC_RATES, AnthropicAIProvider, type AnthropicClientLike } from './anthropic.ts';
 
 type Msg = Anthropic.Beta.Messages.BetaMessage;
@@ -262,5 +262,48 @@ describe('AnthropicAIProvider', () => {
   ])('classifies %s (retryable=%s)', async (sdkError, retryable) => {
     const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(sdkError).client });
     await expect(ai.generateText({ task: 't', messages: [] })).rejects.toMatchObject({ retryable });
+  });
+
+  // Built as the SDK builds an error from a reply: its status, and the body's error type.
+  const reply = (status: number, type: string, text: string, code?: string) =>
+    Anthropic.APIError.generate(status, { type: 'error', error: { type, message: text, ...(code ? { details: { error_code: code } } : {}) } }, text, new Headers());
+  const failure = async (sdkError: Error) =>
+    (await new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(sdkError).client }).generateText({ task: 't', messages: [] }).catch((e: unknown) => e)) as ProviderError;
+
+  it.each([
+    ['HTTP 402', reply(402, 'billing_error', 'There is a problem with your billing')],
+    ['a billing error under another status', reply(400, 'billing_error', 'There is a problem with your billing')],
+    ["the API's sentence for an empty balance (HTTP 400)", reply(400, 'invalid_request_error', 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.')],
+    // A spending limit: nothing more is answered until the limit is raised or its month ends, so it is the same stop.
+    ["the limit the account's admin set (HTTP 400)", reply(400, 'invalid_request_error', 'You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')],
+    ["the limit set for a workspace (HTTP 400)", reply(400, 'invalid_request_error', 'You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')],
+    ["the monthly cap of the usage tier (HTTP 429 with its code)", reply(429, 'rate_limit_error', 'You have reached your API usage limits: your organization has crossed its monthly API usage threshold.', 'enforced_spend_limit_reached')],
+  ])('carries a reply that says the account has no credit left, or is at a spending limit, as status 402, not worth asking again: %s', async (_name, sdkError) => {
+    const err = await failure(sdkError);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err).toMatchObject({ status: 402, retryable: false });
+    expect(outOfCredit(err)).toBe(true);
+  });
+
+  it.each([
+    ['a refused key', reply(401, 'authentication_error', 'invalid x-api-key'), 401, false],
+    ['a key without permission', reply(403, 'permission_error', 'Your API key does not have permission to use the specified resource'), 403, false],
+    // A key refused with words about credit is still a refused key; a rate limit is worth asking again, whatever its
+    // words or its code: only the code of the monthly cap is the stop.
+    ['a refused key whose words mention credit', reply(403, 'permission_error', 'Your credit balance is too low to access the Anthropic API'), 403, false],
+    ['a rate limit whose words mention a spend limit', reply(429, 'rate_limit_error', 'This request would exceed your spend limit'), 429, true],
+    ['a rate limit with another code', reply(429, 'rate_limit_error', 'This request would exceed your ramp limit', 'ramp_limit_exceeded'), 429, true],
+    ['a rate limit whose words are the monthly cap\'s, without its code', reply(429, 'rate_limit_error', 'You have reached your API usage limits'), 429, true],
+    ['a bad request', reply(400, 'invalid_request_error', 'messages: at least one message is required'), 400, false],
+    ['an overloaded service', reply(529, 'overloaded_error', 'Overloaded'), 529, true],
+  ])('carries the status of %s and does not call it out of credit', async (_name, sdkError, status, retryable) => {
+    const err = await failure(sdkError);
+    expect(err).toMatchObject({ status, retryable });
+    expect(outOfCredit(err)).toBe(false);
+  });
+
+  it('carries no status when no reply arrived', async () => {
+    expect((await failure(new Anthropic.APIConnectionError({ message: 'socket hang up' }))).status).toBeUndefined();
+    expect((await failure(new Anthropic.APIUserAbortError())).status).toBeUndefined();
   });
 });

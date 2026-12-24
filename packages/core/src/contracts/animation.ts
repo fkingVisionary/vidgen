@@ -156,6 +156,10 @@ export const LookReviewReport = z.object({
   scenes: z.array(LookSceneScore),
   ok: z.boolean(),
   notes: z.array(z.string()),
+  /**
+   * The scenes asked of the look judge that got no score in any round (KI-908; a report written before it has none).
+   */
+  unjudged: z.array(z.object({ id: z.string(), shotKey: z.string().nullable() })).optional(),
 });
 export type LookReviewReport = z.infer<typeof LookReviewReport>;
 
@@ -479,6 +483,20 @@ export interface AnimationEstimateView {
   /** Why a render would be refused now (null: it can start). */
   blocked: string | null;
   mock: { ai: boolean; image: boolean; storage: boolean };
+  /**
+   * What the channel's last finished render like this one really cost (NS-4): one that drew about as many new pictures
+   * (from half to twice as many). The estimate counts each new picture once; a render draws again the ones that fail
+   * their check, so a story's first render has cost about twice its estimate. Shown beside the estimate; no check
+   * reads it. Null where there is none yet; absent from an older server's estimate.
+   */
+  lastLike?: { estimateUsd: number; spentUsd: number; limitUsd: number; newImages: number; finishedAt: string } | null;
+  /**
+   * The look the render will pick for this story (NS-2), said before it is paid for: `period` is the story's time and
+   * place as the render reads it from its people and places (else its topic); `modern` whether it is drawn with the
+   * channel's modern figure and place or with its usual ones; `unsure` why that reading may be wrong, in plain words
+   * (null: the time is plainly said). A wrong pick costs the whole render. Absent from an older server's estimate.
+   */
+  look?: { period: string; modern: boolean; unsure: string | null };
 }
 
 export interface AnimationRenderView {
@@ -502,3 +520,14 @@ export interface AnimationRenderView {
   createdAt: string;
   finishedAt: string | null;
 }
+
+/** How many of a project's renders its list carries: the newest ones (GET /api/projects/:id/animation/renders). */
+export const ANIMATION_RENDER_LIST_LIMIT = 30;
+
+/**
+ * A render as the project's list carries it: every field of the render but its report, of which the list shows the
+ * video's length alone (`durationMs`; null: no report yet, or none that can be read). A report is the size of the
+ * whole film's scene list, so it is read with the one render that is shown (GET /api/animation/renders/:id), never
+ * with every render of the project.
+ */
+export type AnimationRenderSummaryView = Omit<AnimationRenderView, 'report'> & { durationMs: number | null };

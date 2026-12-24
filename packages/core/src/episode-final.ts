@@ -121,6 +121,15 @@ export interface EpisodeFinalPublicationView {
    * text stays in the record and the logs, KI-383); when it waits, their words; else null.
    */
   error: string | null;
+  /** Its custom thumbnail is on the video (KI-931). False too when none was drawn (`thumbnailSentence` is null). */
+  thumbnailSet: boolean;
+  /**
+   * It is out and its thumbnail could not be set (KI-931): "Out on YouTube, but its thumbnail was not set. Set it in
+   * YouTube Studio." Null when the thumbnail is on, when none was drawn, and while it is not out.
+   */
+  thumbnailSentence: string | null;
+  /** With `thumbnailSentence`, for "Details": why it was not set, in plain words (thumbnailFailureDetails), or null. */
+  thumbnailNote: string | null;
 }
 
 /** One place the owner can say is wrong ("Not this one"): what decideFinal's REJECT targets. */
@@ -198,7 +207,17 @@ export const EPISODE_FINAL_WORDS = {
   watchCopy: 'You are watching a lighter copy made for your phone. YouTube gets the full 4K video.',
   cannot: {
     notYet: 'It is not finished yet: it comes here once the Judge has watched it',
+    /**
+     * An approved episode whose upload has not failed. Review: "it is being uploaded" was said of every one of them,
+     * also while the upload waited (for a sign-in, a quota, a paused channel) and with the video already on YouTube.
+     * Each sentence is said only of the publications it is true of: the view chooses by the publication's row, and
+     * `approvedUnderWay`, true of them all, is for an episode with no row to go by.
+     */
     approved: 'You approved it: it is being uploaded to YouTube',
+    approvedWaiting: 'You approved it: the upload to YouTube is waiting, and is tried again by itself',
+    approvedVideoOut: 'You approved it: the video is on YouTube, and only the last steps of its upload are left',
+    approvedPaused: 'You approved it, but {channel} is paused: the upload to YouTube waits until it is resumed',
+    approvedUnderWay: 'You approved it: publishing to YouTube is under way, and is tried again by itself if it has to wait',
     published: 'It is out already',
     closed: 'This episode is closed',
     held: 'The episode is on hold: answer it on this page first',
@@ -229,10 +248,27 @@ export const EPISODE_FINAL_WORDS = {
   publication: {
     SCHEDULED: 'Uploading to YouTube…',
     UPLOADING: 'Uploading to YouTube…',
-    WAITING: 'YouTube asked us to wait: the upload is tried again shortly',
+    /**
+     * True of every wait (review: it said "YouTube asked us to wait: the upload is tried again shortly" of waits of two
+     * and six hours, of an interrupted fetch and of a video already out). What a publication waits for, and until when,
+     * is its own sentence: uploadWaitWords.
+     */
+    WAITING: 'Publishing to YouTube is not finished yet: it is tried again by itself',
     PUBLISHED: 'Out on YouTube',
     FAILED: 'The upload did not go through',
   } satisfies Record<EpisodePublicationStatus, string>,
+  /** The thumbnail of a video that is out (KI-931). */
+  thumbnail: {
+    notSet: 'Out on YouTube, but its thumbnail was not set. Set it in YouTube Studio.',
+    /** The video is up and the publication waits only to try its thumbnail again. */
+    pending: 'The video is on YouTube: its thumbnail is still being set',
+    /**
+     * Under `pending`, in place of what the platform said (that stays in the publication's record). `{when}`: when the
+     * next try is due (" in about 2 hours"), or nothing where that is not known (review: "shortly" was said of a wait
+     * of six hours).
+     */
+    pendingDetails: 'The video is on YouTube, but its thumbnail could not be set yet. That is tried again by itself{when}, and the video is not sent again.',
+  },
   /** "Not this one": where it is wrong. */
   places: {
     PACKAGE: 'The title or thumbnail',
@@ -266,8 +302,18 @@ export const UPLOAD_FAILURE_WORDS = {
     { key: 'copy', match: /may already hold a copy/i, words: 'The upload stopped part way, and the video may already be on your channel. Look at the channel before you approve it again, so it does not go up twice.' },
     { key: 'unsaved', match: /the platform holds (?:it|the video) as/i, words: 'The video did go up to your channel, though its upload is marked as failed here. Look at the channel: keep that video, or remove it before you approve the episode again.' },
     { key: 'otherAccount', match: /connected to another account/i, words: 'The channel is now connected to a different account from the one you approved it for, so nothing was sent.' },
-    { key: 'signIn', match: /sign-in no longer works|not connected|refresh token|reconnect the channel/i, words: 'The channel’s sign-in to the platform stopped working. Connect it again on the channel’s page.' },
+    // Review: "not connected" alone also read a socket's error ("write ENOTCONN: socket is not connected") as the
+    // sign-in's. The rule names what the Publisher and the platform client say of a sign-in, old wordings included.
+    { key: 'signIn', match: /sign-in no longer works|the channel is not connected|refresh token|reconnect the channel|saved YouTube sign-in can no longer be read/i, words: 'The channel’s sign-in to the platform stopped working. Connect it again on the channel’s page.' },
     { key: 'notSetUp', match: /publishing is not set up/i, words: 'Publishing is not set up on this server yet, so nothing was sent.' },
+    // KI-930 (review): text the platform would refuse is refused before anything is sent, never cut.
+    { key: 'description', match: /description is longer than YouTube allows/i, words: 'The description is longer than YouTube allows, so nothing was sent. Send the title and thumbnail back with “Not this one”: they are made again, with a description that fits.' },
+    { key: 'title', match: /title has nothing in it that YouTube can show/i, words: 'The title has nothing in it that YouTube can show, so nothing was sent. Write another title, then approve it again.' },
+    // Review: a title over the platform's limit is refused before anything is sent (it was cut, without a word).
+    { key: 'titleLong', match: /title is longer than the hundred characters YouTube allows/i, words: 'The title is longer than the hundred characters YouTube allows, so nothing was sent. Send the title and thumbnail back with “Not this one”: they are made again.' },
+    // KI-110. Said of the last try only (review: "several times in a row" was said after one interrupted fetch that
+    // followed three waits for the platform).
+    { key: 'interrupted', match: /nothing was sent to YouTube/i, words: 'The upload was tried several times without getting through. At the last try the server restarted while it was getting the video ready, and nothing was sent to YouTube. Approve it again to try once more.' },
     { key: 'limit', match: /upload limit|API quota/i, words: 'The channel reached the platform’s upload limit for now.' },
     { key: 'refused', match: /the platform refused it/i, words: 'The platform refused the video.' },
     { key: 'busy', match: /the platform answered \d|came back without a location|finished without a video id/i, words: 'The platform kept failing to take the video, even after trying again.' },
@@ -275,12 +321,138 @@ export const UPLOAD_FAILURE_WORDS = {
     { key: 'mismatch', match: /nothing is sent|has no master|uploaded only as its cut approved|no Gate 2 approval|another publication of cut|another channel than|not a render of its project|configuration cannot be read/i, words: 'Nothing was sent: what was to go up no longer matched what you approved.' },
   ],
   other: 'Something went wrong while it was uploading.',
+  /**
+   * A failed publication that holds a video (review): its upload went through and only its last steps did not (the
+   * thumbnail, the record), so nothing above that says "nothing was sent" is true of it.
+   */
+  videoOut: 'The video went up to YouTube, but the last steps of its upload were not finished, so its thumbnail may not be set. Look at the channel: keep that video and set its thumbnail in YouTube Studio, or remove it before you approve the episode again.',
+  /** The headline of such a publication, in place of "The upload did not go through". */
+  videoOutSentence: 'The video went up to YouTube, but its upload did not finish here',
   kept: 'What the platform said is kept with the episode’s record, for whoever looks into it.',
 } as const;
 
-/** The failure in plain words, then where its text is kept: what Gate 2's Details fold shows for a failed upload. */
-export function uploadFailureDetails(error: string | null | undefined): string {
+/**
+ * The failure in plain words, then where its text is kept: what Gate 2's Details fold shows for a failed upload.
+ * `videoOut`: the publication holds a video's id, so the video went up whatever its error says.
+ */
+export function uploadFailureDetails(error: string | null | undefined, o: { videoOut?: boolean } = {}): string {
   const W = UPLOAD_FAILURE_WORDS;
-  const said = (error ? W.rules.find((r) => r.match.test(error))?.words : null) ?? W.other;
+  const rule = error ? W.rules.find((r) => r.match.test(error)) : undefined;
+  const said = o.videoOut ? (rule?.key === 'unsaved' ? rule.words : W.videoOut) : (rule?.words ?? W.other);
   return error ? `${said} ${W.kept}` : said;
+}
+
+/**
+ * How long until `at`, in the owner's words (review): " in about 15 minutes", " in about 2 hours" (with the space
+ * before it, to go straight into a sentence's `{when}`). Nothing for a time that is not known or has come: the try is
+ * then due at the Publisher's next look.
+ *
+ * Review: from an hour and a half on it is said to the half hour. Rounded to the hour, 90 to 104 minutes read "in
+ * about 2 hours", up to half an hour more than it was.
+ */
+export function aboutIn(at: Date | string | null | undefined, now: Date): string {
+  const ms = at ? new Date(at).getTime() - now.getTime() : Number.NaN;
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const minutes = ms / 60_000;
+  if (minutes < 1.5) return ' in about a minute';
+  if (minutes < 90) return ` in about ${Math.round(minutes)} minutes`;
+  const halves = Math.round(minutes / 30);
+  const hours = Math.floor(halves / 2);
+  if (halves % 2 === 0) return ` in about ${hours} hours`;
+  return hours === 1 ? ' in about an hour and a half' : ` in about ${hours} and a half hours`;
+}
+
+/**
+ * Why an episode's upload is waiting, in the owner's words (review): the headline and the Details fold of a WAITING
+ * publication, never the platform's or the Publisher's text. Each sentence is true of every publication its rule
+ * matches; `{when}` is when the next try is due (aboutIn), or nothing.
+ *
+ * `out`: the publication holds a video's id, so the video is up and only its last steps wait (KI-931). Its thumbnail's
+ * next try is told from any other last step by the Publisher's own note (an upload interrupted after the platform
+ * stored the video has no thumbnail to wait for when its package drew none).
+ */
+export const UPLOAD_WAIT_WORDS = {
+  out: {
+    thumbnail: { match: /thumbnail could not be set yet/i, sentence: EPISODE_FINAL_WORDS.thumbnail.pending, details: EPISODE_FINAL_WORDS.thumbnail.pendingDetails },
+    other: {
+      sentence: 'The video is on YouTube: the last steps of its upload are being finished',
+      details: 'The video is on YouTube, but the last steps of its upload are not finished. They are tried again by themselves{when}, and the video is not sent again.',
+    },
+  },
+  rules: [
+    // KI-919: the stored sign-in could not be decrypted with this server's key. Nothing is claimed, fetched or sent.
+    // Review: the wait has an end (about an hour, then the upload fails for the owner), and the details say so.
+    {
+      key: 'signIn',
+      match: /saved YouTube sign-in could not be read/i,
+      sentence: 'The saved YouTube sign-in could not be read: the upload waits',
+      details: 'The saved YouTube sign-in could not be read, so nothing was sent. The upload waits, and goes on by itself as soon as the sign-in can be read again. Connecting YouTube again on the channel’s page puts it right too. If the sign-in still cannot be read after about an hour, the upload stops and has to be approved again.',
+    },
+    // KI-110: released after a restart while the video was only being fetched.
+    {
+      key: 'interrupted',
+      match: /starts again by itself/i,
+      sentence: 'The upload was interrupted and starts again by itself',
+      details: 'The server restarted while the video was still being fetched, before anything was sent to YouTube. The upload starts again by itself.',
+    },
+    {
+      key: 'limit',
+      match: /^the account's upload limit for now|^the API quota for today/i,
+      sentence: 'YouTube asked us to wait: the upload is tried again by itself{when}',
+      details: 'The channel reached YouTube’s limit for now, so YouTube did not take the video. The upload is tried again by itself{when}.',
+    },
+  ],
+  other: { sentence: 'The upload did not go through yet: it is tried again by itself{when}', details: 'The upload did not go through at this try. It is tried again by itself{when}.' },
+} as const;
+
+/** A waiting upload in the owner's words. `when`: aboutIn of the publication's next try. */
+export function uploadWaitWords(p: { error: string | null | undefined; videoOut: boolean; when: string }): { key: string; sentence: string; details: string } {
+  const W = UPLOAD_WAIT_WORDS;
+  const error = p.error ?? '';
+  const said = p.videoOut
+    ? W.out.thumbnail.match.test(error)
+      ? { key: 'thumbnail', ...W.out.thumbnail }
+      : { key: 'out', ...W.out.other }
+    : (W.rules.find((r) => r.match.test(error)) ?? { key: 'other', ...W.other });
+  const fill = (s: string) => s.replace('{when}', p.when);
+  return { key: said.key, sentence: fill(said.sentence), details: fill(said.details) };
+}
+
+/** A thumbnail note's reason: the words the Publisher's note opens its parenthesis with (its own, or the platform client's). */
+const noted = (why: string) => new RegExp(`^the thumbnail could not be set(?:, even after trying again)? \\((?:${why})`, 'i');
+
+/**
+ * Why a video went out without its thumbnail, in the owner's words (KI-931), for the Details fold: what the platform or
+ * the Publisher said stays in the publication's record. The first rule whose pattern the stored note matches says it.
+ *
+ * Review: each rule reads only how the note's reason begins, which is the Publisher's or the platform client's own
+ * wording. Words found anywhere in it ("forbidden", "permission", "403", "phone", "another account") also matched a
+ * storage error and the platform's own text, and told the owner to verify the account by phone for a failure that had
+ * nothing to do with it.
+ *
+ * Review: every 403 was said to be the unverified account. The owner is told to verify by phone only where the
+ * platform's refusal says that the account may not set custom thumbnails; any other 403 says what is true of them all.
+ */
+export const THUMBNAIL_FAILURE_WORDS = {
+  rules: [
+    { key: 'limit', match: noted("the account's upload limit for now|the API quota for today"), words: 'The channel reached YouTube’s limit for now before the thumbnail was set. Set it in YouTube Studio.' },
+    { key: 'notAllowed', match: noted('the platform refused it: 403\\b[\\s\\S]*?permissions? to upload and set custom (?:video )?thumbnails'), words: 'YouTube did not allow a custom thumbnail for this account. Verify the account by phone in YouTube Studio, then set the thumbnail there.' },
+    { key: 'forbidden', match: noted('the platform refused it: 403\\b'), words: 'YouTube did not allow a custom thumbnail for this account. Try to set it in YouTube Studio. If YouTube Studio does not offer a custom thumbnail either, the account may have to be verified by phone first.' },
+    // The second wording is the Publisher's note of today; the first is the one it left before (old records hold it).
+    { key: 'unreadable', match: noted('The YouTube connection can no longer be read|the saved YouTube sign-in could not be read'), words: 'The saved YouTube sign-in could not be read when the thumbnail was to be set. Set the thumbnail in YouTube Studio.' },
+    { key: 'otherAccount', match: noted('the channel is now connected to another account'), words: 'The channel was connected to a different YouTube account before the thumbnail was set. Set the thumbnail in YouTube Studio, in the account the video went up to.' },
+    { key: 'signIn', match: noted('the sign-in no longer works|the channel is not connected to its publishing account any more'), words: 'The channel’s sign-in to YouTube stopped working before the thumbnail was set. Set the thumbnail in YouTube Studio, and connect the channel again on its page.' },
+    { key: 'picture', match: noted('the platform refused it: (?:400|413|415)\\b'), words: 'YouTube did not accept the thumbnail picture. Set one in YouTube Studio.' },
+  ],
+  other: 'The thumbnail could not be sent to YouTube. Set it in YouTube Studio.',
+  /** Only where the Publisher's note says that an earlier try had failed too (review: it was said of a first try as well). */
+  otherAgain: 'The thumbnail could not be sent to YouTube, even after trying again. Set it in YouTube Studio.',
+  again: /^the thumbnail could not be set, even after trying again \(/i,
+} as const;
+
+/** Why the thumbnail was not set, in plain words, then where the text is kept: Details, under `thumbnailSentence`. */
+export function thumbnailFailureDetails(note: string | null | undefined): string {
+  const W = THUMBNAIL_FAILURE_WORDS;
+  const said = (note ? W.rules.find((r) => r.match.test(note))?.words : null) ?? (note && W.again.test(note) ? W.otherAgain : W.other);
+  return note ? `${said} ${UPLOAD_FAILURE_WORDS.kept}` : said;
 }

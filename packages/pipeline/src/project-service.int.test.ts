@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { ConflictError, NonRetryableError, NotFoundError } from './errors.ts';
 import type { StageHandler } from './handlers.ts';
-import { ProjectService, slugify } from './project-service.ts';
+import { ProjectService, RENDER_ABANDONED_NOTE, RENDER_UNFINISHED_NOTE, slugify } from './project-service.ts';
 import { PostgresJobQueue } from './queue.ts';
 import { JobRunner } from './runner.ts';
 import { createMockStageHandlers } from './stages/mock-stages.ts';
@@ -700,5 +700,35 @@ describe("an anthology episode's projects (PostgreSQL)", () => {
     expect(await outcome).toBeInstanceOf(ConflictError);
     expect(await db.job.count({ where: { projectId: frame.id } })).toBe(0);
     expect(await projectOf(frame.id)).toMatchObject({ status: 'IDEA', phaseSeq: 0 });
+  });
+});
+
+describe('a render job that failed for good and the render row it left open (onJobFailed)', () => {
+  it.each([
+    ['its worker stopped answering', { abandoned: true }, RENDER_ABANDONED_NOTE, 'The server making this render stopped before it finished, and the render had no tries left. What it has made so far is kept. Retry it: it goes on from where it stopped.'],
+    ['it ended without saying how', {}, RENDER_UNFINISHED_NOTE, 'This render stopped before it finished. What it has made so far is kept. Retry it: it goes on from where it stopped.'],
+  ] as const)('closes the row saying what happened when %s, and leaves every other row as it is', async (_how, how, note, words) => {
+    const p = await service.createProject(tulipInput, 'test');
+    const script = await db.script.create({ data: { projectId: p.id, version: 1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: p.id, scriptId: script.id, version: 1 } });
+    const job = await db.job.create({ data: { projectId: p.id, type: 'ANIMATION_RENDER', status: 'FAILED', phaseSeq: 0, error: 'Error: its last try failed' } });
+    const other = await db.job.create({ data: { projectId: p.id, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 0 } });
+    const row = (over: Record<string, unknown>) => db.animationRender.create({ data: { projectId: p.id, storyboardId: board.id, storyboardVersion: 1, maxCostUsd: 1, ...over } });
+    const running = await row({ status: 'RUNNING', jobId: job.id });
+    const waiting = await row({ status: 'QUEUED', jobId: job.id, error: 'Retrying: Error: its last try failed' });
+    const closed = await row({ status: 'FAILED', jobId: job.id, error: 'closed by the render', finishedAt: new Date(0) });
+    const finished = await row({ status: 'SUCCEEDED', jobId: job.id });
+    const anothers = await row({ status: 'RUNNING', jobId: other.id });
+
+    await db.$transaction((tx) => service.onJobFailed(tx, job, how));
+
+    const of = (id: string) => db.animationRender.findUniqueOrThrow({ where: { id } });
+    expect(note).toBe(words);
+    for (const open of [running, waiting]) expect(await of(open.id)).toMatchObject({ status: 'FAILED', error: words, finishedAt: expect.any(Date) });
+    expect(await of(closed.id)).toMatchObject({ status: 'FAILED', error: 'closed by the render', finishedAt: new Date(0) });
+    expect(await of(finished.id)).toMatchObject({ status: 'SUCCEEDED', error: null });
+    expect(await of(anothers.id)).toMatchObject({ status: 'RUNNING', error: null, finishedAt: null });
+    // A render is a side job: the project stays where it is.
+    expect((await db.project.findUniqueOrThrow({ where: { id: p.id } })).status).toBe('IDEA');
   });
 });

@@ -11,6 +11,7 @@ import {
   type ObjectGenerationResult,
 } from '@docengine/providers';
 import { priceCall, type StageContext } from './context.ts';
+import { EVENT } from './events.ts';
 
 /**
  * Structured requests asked through the AI's batch service at its reduced price (SW-044), with a bounded wait.
@@ -27,7 +28,12 @@ import { priceCall, type StageContext } from './context.ts';
  * - The custom id is a hash of the request, so a job that stopped and resumed finds its own batch rows by it and
  *   takes their answers, waiting for a batch still out or reading an ended one's results again; it never sends a
  *   request twice. On abort nothing is cancelled: the wait stops and the rows stay RUNNING for the resumed job.
- * - Before anything is sent, batch rows of the project whose job no longer runs are settled (best effort).
+ * - Before anything is sent, batch rows of the project whose job no longer runs are settled (best effort). The rows
+ *   still out of the job an owner's Retry replaced with this one are taken over first (adoptRetriedBatches), so the
+ *   Retry waits for that batch instead of paying for a second one.
+ * - What the job an owner's Retry replaced was already answered (and charged) is not sent again either: the Retry reads
+ *   those answers from the ended batch again, as a job reads its own after a restart. Their rows stay as they are, on
+ *   the job that was charged: nothing is recorded or charged a second time.
  */
 
 export const BATCH_OPERATION = 'generateObject.batch';
@@ -95,6 +101,13 @@ export async function askInBatch<T>(ctx: StageContext, items: readonly BatchItem
   const sleep = opts.sleep ?? sleepFor;
   const info = ctx.providers.ai.info;
 
+  // An owner's Retry is a new job. What the job it retries left with the batch service is taken over first, or the line
+  // after this one would book those answers as used by nobody, and this job would send, and pay for, them again.
+  const retried = await stoppedRetriedJobs(ctx).catch((err: unknown) => {
+    ctx.logger.warn({ err: errorMessage(err) }, 'the jobs this one retries could not be read: their batches are not taken over');
+    return [] as string[];
+  });
+  await adoptRetriedBatches(ctx, retried).catch((err: unknown) => ctx.logger.warn({ err: errorMessage(err) }, 'batch rows of the retried job could not be taken over'));
   await settleOrphanBatches(ctx, { maxWaitMs }).catch((err: unknown) => ctx.logger.warn({ err: errorMessage(err) }, 'batch rows of stopped jobs could not be settled'));
 
   // Items by custom id: identical requests share one request and its answer.
@@ -125,6 +138,22 @@ export async function askInBatch<T>(ctx: StageContext, items: readonly BatchItem
   for (const row of own) {
     const customId = customIdOf(row.request);
     if (!customId || !byId.has(customId) || covered.has(customId) || (row.status !== 'RUNNING' && row.status !== 'SUCCEEDED')) continue;
+    covered.add(customId);
+    track(tracked, row, maxWaitMs).wanted.add(customId);
+  }
+  // Answered, and charged, to a job this one retries (it failed after its batch answered and before it had saved what
+  // it made of the answers): read from that batch again, never sent or paid for a second time. Read only: the row
+  // stays on the job that was charged, as it was settled (it is not among the batch's rows to settle below).
+  const inherited = retried.length
+    ? await ctx.db.providerCall.findMany({
+        where: { jobId: { in: retried }, projectId: ctx.job.projectId, operation: BATCH_OPERATION, provider: info.name, status: 'SUCCEEDED', providerJobId: { not: null } },
+        select: { id: true, providerJobId: true, status: true, request: true, startedAt: true },
+        orderBy: { startedAt: 'desc' },
+      })
+    : [];
+  for (const row of inherited) {
+    const customId = customIdOf(row.request);
+    if (!customId || !byId.has(customId) || covered.has(customId)) continue;
     covered.add(customId);
     track(tracked, row, maxWaitMs).wanted.add(customId);
   }
@@ -273,10 +302,71 @@ export async function askInBatch<T>(ctx: StageContext, items: readonly BatchItem
   return answers;
 }
 
+/** How far back a chain of Retries is followed (a Retry of a Retry of …). */
+const RETRY_CHAIN_MAX = 20;
+
+/**
+ * The jobs this job carries on from, nearest first: the job an owner's Retry replaced with this one, the job that one
+ * replaced, and so on. A Retry is a new job with the old one's input and saved steps (ProjectService.retryJob); the
+ * event that queued it, written with it in one transaction, names the job it retries.
+ */
+async function retriedJobsOf(ctx: StageContext): Promise<string[]> {
+  const out: string[] = [];
+  let current = ctx.job.id;
+  for (let hop = 0; hop < RETRY_CHAIN_MAX; hop++) {
+    const queued = await ctx.db.projectEvent.findFirst({ where: { jobId: current, projectId: ctx.job.projectId, type: EVENT.JOB_QUEUED }, orderBy: { createdAt: 'asc' }, select: { data: true } });
+    const retryOf = (queued?.data as { retryOf?: unknown } | null | undefined)?.retryOf;
+    if (typeof retryOf !== 'string' || retryOf === ctx.job.id || out.includes(retryOf)) break;
+    out.push(retryOf);
+    current = retryOf;
+  }
+  return out;
+}
+
+/** Of the jobs this job carries on from, those of the same kind and project that have stopped for good. */
+async function stoppedRetriedJobs(ctx: StageContext): Promise<string[]> {
+  if (!ctx.providers.ai.batch) return [];
+  const retried = await retriedJobsOf(ctx);
+  if (!retried.length) return [];
+  const stopped = await ctx.db.job.findMany({ where: { id: { in: retried }, projectId: ctx.job.projectId, type: ctx.job.type, status: { in: ['FAILED', 'CANCELLED'] } }, select: { id: true } });
+  return stopped.map((j) => j.id);
+}
+
+/**
+ * Takes over the requests still out with the batch service that the job this one retries sent: their rows become this
+ * job's, so it finds them as it finds its own after a restart, waits for their answers and sends nothing twice. Only
+ * rows not answered yet are taken, and only from a job of the same kind and project that has stopped for good. An
+ * answered row keeps its cost on the job that got it, and askInBatch reads its answer from the batch again where this
+ * job asks the same request. Returns how many rows were taken over. `from`: those jobs, where the caller has read them.
+ */
+export async function adoptRetriedBatches(ctx: StageContext, from?: readonly string[]): Promise<number> {
+  if (!ctx.providers.ai.batch) return 0;
+  from ??= await stoppedRetriedJobs(ctx);
+  if (!from.length) return 0;
+  const { count } = await ctx.db.providerCall.updateMany({
+    where: { jobId: { in: [...from] }, projectId: ctx.job.projectId, operation: BATCH_OPERATION, provider: ctx.providers.ai.info.name, status: 'RUNNING', providerJobId: { not: null } },
+    data: { jobId: ctx.job.id },
+  });
+  if (count > 0) ctx.logger.info({ adopted: count, from }, 'batch rows of the retried job taken over');
+  return count;
+}
+
+/** What the ledger says of an answer that came once its job had finished or was gone: no job is left to use it. */
+export const BATCH_UNUSED_NOTE = 'answered after its job had stopped, so nothing used it';
+/**
+ * And of one that came once its job had failed or been cancelled. An owner's Retry of that job reads the answer from
+ * the batch again instead of paying for it a second time (askInBatch), so it is not said that nothing used it.
+ */
+export const BATCH_UNUSED_YET_NOTE = 'answered after its job had stopped, before the job used it; a Retry of the job can still use it';
+
 /**
  * Settles the batch rows of this project whose job no longer runs or waits to (finished, failed, cancelled or gone):
- * an ended batch's answers are recorded at their honest cost, with a note that nobody used them; a batch still out
- * past the wait limit is cancelled, and a later sweep collects it. Returns how many rows were settled.
+ * an ended batch's answers are recorded at their honest cost, with a note that the job did not use them; a batch still
+ * out past the wait limit is cancelled, and a later sweep collects it. Returns how many rows were settled.
+ *
+ * The rows of a job that failed or was cancelled are settled too, though an owner may still press Retry on it: left
+ * out, an answer that was charged would have no cost in the ledger for as long as nobody did. The Retry loses nothing
+ * by it: it reads a settled answer from the batch again (askInBatch), and takes over a row that is still out.
  */
 export async function settleOrphanBatches(ctx: StageContext, opts: { maxWaitMs?: number } = {}): Promise<number> {
   const service = ctx.providers.ai.batch;
@@ -292,9 +382,12 @@ export async function settleOrphanBatches(ctx: StageContext, opts: { maxWaitMs?:
       providerJobId: { not: null },
       OR: [{ jobId: null }, { job: { status: { in: ['SUCCEEDED', 'FAILED', 'CANCELLED'] } } }],
     },
-    select: { id: true, providerJobId: true, status: true, request: true, startedAt: true },
+    select: { id: true, jobId: true, providerJobId: true, status: true, request: true, startedAt: true },
   });
-  const byBatch = new Map<string, BatchRow[]>();
+  // The jobs among them an owner can still press Retry on (ProjectService.retryJob: a failed or a cancelled one).
+  const jobIds = [...new Set(rows.flatMap((r) => (r.jobId ? [r.jobId] : [])))];
+  const retryable = new Set(jobIds.length ? (await ctx.db.job.findMany({ where: { id: { in: jobIds }, status: { in: ['FAILED', 'CANCELLED'] } }, select: { id: true } })).map((j) => j.id) : []);
+  const byBatch = new Map<string, (BatchRow & { jobId: string | null })[]>();
   for (const row of rows) {
     const list = byBatch.get(row.providerJobId!);
     if (list) list.push(row);
@@ -318,7 +411,7 @@ export async function settleOrphanBatches(ctx: StageContext, opts: { maxWaitMs?:
       const results = await service.results(batchId, want, ctx.signal);
       for (const row of list) {
         const id = customIdOf(row.request);
-        if (await settleRow(ctx, row, id ? results.get(id) : undefined, info.rates, undefined, 'answered after its job had stopped, so nothing used it')) settled++;
+        if (await settleRow(ctx, row, id ? results.get(id) : undefined, info.rates, undefined, row.jobId && retryable.has(row.jobId) ? BATCH_UNUSED_YET_NOTE : BATCH_UNUSED_NOTE)) settled++;
       }
     } catch (err) {
       ctx.signal.throwIfAborted();

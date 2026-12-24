@@ -237,6 +237,10 @@ describe('a film', () => {
     expect(states(uploading)).toMatchObject({ FINISH: 'DONE', OUT: 'NOW' });
     expect(uploading.now.text).toBe('Uploading');
     expect(uploading.lanes[0]!.word).toBe('done');
+    // KI-937: an upload that waits says what is true of every wait, never that the platform asked for it.
+    const waiting = journey(packaged(publication('WAITING', { updatedAt: ago(1) })));
+    expect(waiting.now.text).toBe('Publishing is not finished: tried again by itself');
+    expect(waiting.now.text).not.toMatch(/platform|pause/);
 
     const scheduled = journey(packaged(publication('PUBLISHED', { publishAt: new Date(Date.parse(ago(0)) + 3_600_000).toISOString() })));
     expect(states(scheduled)).toMatchObject({ FINISH: 'DONE', OUT: 'WAITING' });

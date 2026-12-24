@@ -95,6 +95,15 @@ describe("the queue's order", () => {
 });
 
 describe('the words', () => {
+  it('names an idea and a finished video as what they are, never by a gate number (KI-911)', () => {
+    expect(ATTENTION_WORDS.kinds.GATE_1_IDEA).toBe('A new idea');
+    expect(ATTENTION_WORDS.kinds.GATE_2_FILM).toBe('A finished video');
+    // The two lists under the queue point at those cards by the same words.
+    expect(ATTENTION_WORDS.ideasNote).toBe('Each “A new idea” card above opens its idea here, where it is approved or denied.');
+    expect(ATTENTION_WORDS.videosNote).toBe('Each “A finished video” card above opens its video here, where it is watched and approved for publishing.');
+    expect(JSON.stringify(ATTENTION_WORDS)).not.toMatch(/Gate [12]/);
+  });
+
   it('says how many productions are running in one plain sentence', () => {
     expect(runningWords(0)).toBe('Nothing is running.');
     expect(runningWords(1)).toBe('1 production is running.');
@@ -117,6 +126,9 @@ describe('the words', () => {
     expect(plainError('invalid_grant: the sign-in has expired or was revoked')).toBe('invalid_grant: the sign-in has expired or was revoked');
     expect(plainError('Request failed with status 400 {"error":{"code":400,"message":"quota"}}')).toBe('Request failed with status 400');
     expect(plainError('Cost overrun: the render (about $6.00) is above the cap')).toBe('Cost overrun: the render (about $6.00) is above the cap');
+    // A job's error is stored with the code's name for it: the sentence alone is shown.
+    expect(plainError('NonRetryableError: The AI account is out of credit, so this render stopped.')).toBe('The AI account is out of credit, so this render stopped.');
+    expect(plainError('Error: the render (about $6.00) is above the cap')).toBe('The render (about $6.00) is above the cap');
     expect(plainError('  \n')).toBeNull();
     expect(plainError('x'.repeat(300), 20)).toHaveLength(20);
   });

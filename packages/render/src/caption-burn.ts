@@ -30,8 +30,13 @@ export const captionFontsDir = (): string => join(renderPackageDir(), 'fonts', '
  */
 export const CAPTION_ASS_FONT: Record<CaptionLook['font'], string> = { 'Montserrat ExtraBold': 'Montserrat Captions' };
 
-/** Bumped whenever the ASS this module writes for the same cues and look changes: part of what a burn is keyed on. */
-export const CAPTION_BURN_VERSION = 'caption-burn.1';
+/**
+ * Bumped whenever the ASS this module writes for the same cues and look changes, or the way the cues are cut from the
+ * narration's words does: part of what a burn is keyed on, so a picture burned under the older rules is not taken for
+ * the same burn. `.2`: a caption no longer ends at an abbreviation's full stop ("Dr.", "U.S.", an initial, "No. 5"),
+ * so the same words break at other places than they did (sentenceEndMarks, KI-916).
+ */
+export const CAPTION_BURN_VERSION = 'caption-burn.2';
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
 
@@ -225,7 +230,7 @@ export async function burnCaptions(a: { input: string; out: string; cues: readon
   await writeFile(ass, text);
   const t0 = Date.now();
   const encode: PictureEncodeOptions = { ...(a.scale ? { scale: true } : {}), ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) };
-  await run(ffmpegBin(), burnCaptionsArgs(a.input, ass, a.fontsDir ?? captionFontsDir(), a.out, target, { audio: a.audio === true, ...encode }), a.signal);
+  await run(ffmpegBin(), burnCaptionsArgs(a.input, ass, a.fontsDir ?? captionFontsDir(), a.out, target, { audio: a.audio === true, ...encode }), a.signal, undefined, 'Burning in the captions');
   return { ass, events: text.split('\n').filter((l) => l.startsWith('Dialogue:')).length, ms: Date.now() - t0 };
 }
 
@@ -233,7 +238,7 @@ export async function burnCaptions(a: { input: string; out: string; cues: readon
 export async function scalePicture(a: { input: string; out: string; target: VideoTarget; signal?: AbortSignal } & Omit<PictureEncodeOptions, 'scale'>): Promise<{ ms: number }> {
   await mkdir(dirname(a.out), { recursive: true });
   const t0 = Date.now();
-  await run(ffmpegBin(), scalePictureArgs(a.input, a.out, a.target, { ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) }), a.signal);
+  await run(ffmpegBin(), scalePictureArgs(a.input, a.out, a.target, { ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) }), a.signal, undefined, 'Enlarging the picture');
   return { ms: Date.now() - t0 };
 }
 
@@ -241,6 +246,6 @@ export async function scalePicture(a: { input: string; out: string; target: Vide
 export async function shrinkPicture(a: { input: string; out: string; target: VideoTarget; signal?: AbortSignal } & Omit<PictureEncodeOptions, 'scale'>): Promise<{ ms: number }> {
   await mkdir(dirname(a.out), { recursive: true });
   const t0 = Date.now();
-  await run(ffmpegBin(), shrinkPictureArgs(a.input, a.out, a.target, { ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) }), a.signal);
+  await run(ffmpegBin(), shrinkPictureArgs(a.input, a.out, a.target, { ...(a.crf !== undefined ? { crf: a.crf } : {}), ...(a.maxrateKbps !== undefined ? { maxrateKbps: a.maxrateKbps } : {}) }), a.signal, undefined, 'Making a smaller copy of the picture');
   return { ms: Date.now() - t0 };
 }
