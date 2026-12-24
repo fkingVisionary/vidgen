@@ -5980,7 +5980,8 @@ Date: 2026-12-23. Status: LIVE at `288a747` (deployed 2026-12-23 10:59 UTC while
 
 ## SW-151: A story's staging is kept between renders, first as a report only (STAGEKEEP-1)
 
-Date: 2026-12-23. Status: in code, not yet deployed (KI-896). Reversible: `ANIMATION_KEEP_STAGING=off`.
+Date: 2026-12-23. Status: LIVE at `2396f11` (deployed 2026-12-24 04:35 UTC while nothing rendered; logs clean)
+(KI-896); not yet run through a real render. Reversible: `ANIMATION_KEEP_STAGING=off`.
 
 -  **What happened.** The owner on story 1's eighth render: "the cast and crew should not have to be re made between
   renders". KEEP-1 (SW-139) keeps the cast. The choreographer's answers were kept only inside one job, so renders 9 and
@@ -6026,7 +6027,8 @@ Date: 2026-12-23. Status: in code, not yet deployed (KI-896). Reversible: `ANIMA
 
 ## SW-152: "Said and shown" is read in every story render, as information (SHOWN-1)
 
-Date: 2026-12-23. Status: in code, not yet deployed (KI-901). Reversible: the code.
+Date: 2026-12-23. Status: LIVE at `2396f11` (deployed 2026-12-24 04:35 UTC while nothing rendered; logs clean)
+(KI-901); not yet run through a real render. Reversible: the code.
 
 -  **What happened.** The owner on render 7: "billion" said with no cash shown. SHOWN-1's check (a thing the words name,
   and the cast has a drawing for, is in the picture on its word) was built and reviewed and called by nothing.
@@ -6052,7 +6054,8 @@ Date: 2026-12-23. Status: in code, not yet deployed (KI-901). Reversible: the co
 
 ## SW-153: The captions re-framing gives way wherever it would cost someone popping in or out (CAPFACE-2)
 
-Date: 2026-12-23. Status: in code, not yet deployed (KI-894). Reversible: the code.
+Date: 2026-12-23. Status: LIVE at `2396f11` (deployed 2026-12-24 04:35 UTC while nothing rendered; logs clean)
+(KI-894); not yet run through a real render. Reversible: the code.
 
 -  **What happened.** CAPFACE-1 (SW-150) cleared faces from under the captions and, in 4 shots of 2,100 stress stories,
   cost a person shrinking away or popping up. The owner has called people blinking away the worse fault.
