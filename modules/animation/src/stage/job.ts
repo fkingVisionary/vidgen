@@ -46,7 +46,7 @@ import { flairOf, mixEffectsOf, spotsOverSpeech } from '../sfx/flair.ts';
 import { soundStaging, type SoundStaging } from '../sfx/preview.ts';
 import { SOUND_EFFECT_OPERATION, ensureSounds } from '../sfx/library.ts';
 import { planSounds } from '../sfx/plan.ts';
-import { ChoreographyWithSoundOutput, ERA_RENDER_PROMPT_SUFFIX, SFX_PROMPT_VERSION, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
+import { ChoreographyWithSoundOutput, ERA_RENDER_PROMPT_SUFFIX, SFX_PROMPT_VERSION, SceneWithSoundOutput, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, loadRenderInputs, type RenderInputs as LoadedRenderInputs, type RenderSource } from './inputs.ts';
 import { CHOREOGRAPHY_MAX_TOKENS, aiCallUsd, choreographyOutputTokens } from './estimate.ts';
 import {
@@ -103,18 +103,20 @@ import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUn
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largeKindOf, largePropNote, largeSprites } from './scale.ts';
 import { sentencesOver } from './aboard.ts';
 import { heardOver, type DrawnFill } from './closeups.ts';
+import { SHOWN_RESTAGE_MAX, shownCheck, shownFixes, shownFlags, type ShownInput, type ShownKind, type ShownReport } from './shown.ts';
 import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { KEEP_VERSION, asReused, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
+import { KEEP_STAGING_DEFAULT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, keptCallsOf, keptLine, keptOutput, lostKept, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledOf, keptShownOf, stagingTold, staleWhy, takeKept, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
 import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
-import { ChoreographyOutput, type SceneOutput } from './schemas.ts';
+import { ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
 import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
-import { castKeysCheck, decideStoryKeys, heldDrawings, ownAnswer, ownCast, ownNeed, ownPath, ownPlan, ownsKey, redirectedIn, taggedRows } from './story-keys.ts';
+import { castKeysCheck, decideStoryKeys, heldDrawings, ownAnswer, ownCast, ownKey, ownNeed, ownPath, ownPlan, ownsKey, redirectedIn, taggedRows } from './story-keys.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput, type StoryKeys } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
@@ -179,6 +181,13 @@ export interface AnimationRenderConfig {
    */
   lookRestage?: boolean;
   /**
+   * SHOWN-1 (KI-901), built and switched off: the shots the 'shown' check flags (a thing their words name or their
+   * brief asks for is not in the picture) are staged again in the first re-staging round with its reasons, at most
+   * SHOWN_RESTAGE_MAX of them for this alone. Off (the default; no setting turns it on yet): the check is a line of the
+   * render's report and nothing is staged again for it. It is for after its flags have been judged on a real render.
+   */
+  shownRestage?: boolean;
+  /**
    * ANIMATION_DIRECTOR_REVIEW (DIRECT-REVIEW, SW-133, KI-874): where the channel has staging rules, a director reads the
    * first staging of every scene (text only, before anything is drawn) and the scenes it scores under the bar are staged
    * again once with its notes. Off (the default): the first staging is the render's, as before.
@@ -203,6 +212,25 @@ export interface AnimationRenderConfig {
    */
   keyGuard?: 'on' | 'off';
   /**
+   * ANIMATION_KEEP_STAGING (STAGEKEEP-1, KI-896): a story's staging kept between its renders (keep-staging.ts).
+   * 'report' (the default): a finished render keeps what it settled on for each shot and the next says how many it
+   * would take, while every shot is staged by the choreographer as before. 'on': those shots are taken with no model
+   * call. 'off': nothing is kept, read or said (a job carried on keeps the take an earlier attempt of it saved). Never
+   * on a sample or with a MOCK provider.
+   */
+  keepStaging?: KeepStagingMode;
+  /**
+   * ANIMATION_KEEP_STAGING_FROM (STAGEKEEP-1, KI-896): the finished render whose kept staging is taken on purpose,
+   * whatever the story's last finished render is. Unset (the default): only the last finished render's.
+   */
+  keepStagingFrom?: string;
+  /**
+   * STAGEKEEP-1 (KI-896, F10): a kept scene the director scored under its bar in an earlier render is read by the
+   * director again (and may be sent back). Off (the default, and set by no variable): its earlier read stands and is
+   * said.
+   */
+  directKeptRedo?: boolean;
+  /**
    * About this much video per chunk of the silent render (default CHUNK_TARGET_MS, 60 s; KI-23,
    * docs/design/RENDER_RESUME.md): a restart loses at most the chunk in hand. A video up to 1.5 of it is one chunk.
    */
@@ -223,7 +251,7 @@ export const runStep = (name: string, i: number): string => (i ? `${name}.${i + 
  */
 export const runSteps = (name: string, shots: number): string[] => Array.from({ length: Math.max(1, Math.ceil(shots / CHOREOGRAPHY_SHOTS_PER_CALL)) }, (_, i) => runStep(name, i));
 
-export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD, lookRestage: false, directReview: false };
+export const DEFAULT_ANIMATION_RENDER_CONFIG: Omit<AnimationRenderConfig, 'narrationAudio'> = { width: 1920, height: 1080, effort: 'medium', maxTokens: CHOREOGRAPHY_MAX_TOKENS, lookThreshold: DEFAULT_LOOK_THRESHOLD, lookRestage: false, shownRestage: false, directReview: false };
 
 export function createAnimationRenderStage(config: Partial<Omit<AnimationRenderConfig, 'narrationAudio'>> & Pick<AnimationRenderConfig, 'narrationAudio'>): StageHandler {
   const cfg: AnimationRenderConfig = { ...DEFAULT_ANIMATION_RENDER_CONFIG, ...config };
@@ -469,7 +497,16 @@ class RenderRun {
     // before anything is drawn; its reads and the scenes it sends back are saved after the first staging. Such a
     // render's saved progress is its own; every other render's version is what it was.
     const reviewed = !!cfg.directReview && !!staging;
-    this.steps = new StepCheckpoint(ctx, ['direct', ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, ...prechecks2, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'], `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
+    // STAGEKEEP-1 (KI-896): a render that may keep a story's staging (a real one of a storyboard) has a step for what
+    // it takes of it ('take', F5) and steps for the shots a kept scene has to be staged again for ('kept'). They are in
+    // the order whatever the switch says, so a take an earlier attempt saved is carried on; a step never asked changes
+    // nothing that is saved, and the version below is as it was.
+    const keeps = !isSample(input) && !ctx.providers.ai.info.mock && !ctx.providers.image.info.mock;
+    // The prompt versions that reach the choreographer, under the conditions of the version below (never the art
+    // director's, the look judge's or the director's review's): part of what a kept scene was staged with.
+    const toldVersions = [CHOREOGRAPHY_PROMPT_VERSION, ...(sfx ? [SFX_PROMPT_VERSION] : []), ...(staging ? [STAGING_PROMPT_VERSION] : []), ...(era ? [ERA_RENDER_PROMPT_SUFFIX] : []), ...(coherentGroups(visualPolicy(inputs.guide.content.profile)) ? [MEMBERS_PROMPT_SUFFIX] : []), ...(scaled ? [SCALE_PROMPT_SUFFIX] : []), ...(maps ? [STAGED_MAPS_SUFFIX] : []), ...(charts ? [STAGED_CHARTS_SUFFIX] : []), ...(captioned ? [CAPTIONS_STAGING_SUFFIX] : [])];
+    const stepOrder = ['direct', ...(keeps ? ['take'] : []), ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), ...(keeps ? runSteps('kept', staged.length) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, ...prechecks2, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'];
+    this.steps = new StepCheckpoint(ctx, stepOrder, `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place`, { step: 'direct' });
@@ -485,6 +522,9 @@ class RenderRun {
     // Every prompt, every check of a key, the twins and the places after a change are made from this index, so a key
     // of another story is never offered, found or staged. The switch off: the whole library, as before.
     if (this.keyGuard) inputs = { ...inputs, cast: ownCast(this.keyGuard.keys, inputs.cast) };
+    // STAGEKEEP-1 (KI-896): what this render takes of the story's kept staging, decided once and saved (the 'take'
+    // step).
+    await this.takeStaging({ keeps, order: stepOrder, inputs, staged, directed, title, versions: toldVersions });
     // A set painted with a vehicle the story casts as its own prop is staged without it (KI-803, set-vehicles.ts): a
     // library set's twin, painted once and kept, or a new set described without the vehicle. The choreographer stages
     // with the plan as this story would stage it. On the cut-out cartoon without a guide, as every rule of where a
@@ -498,9 +538,10 @@ class RenderRun {
     const afterSkip = new Set<string>();
     const briefAfter = scaled ? placesAfter(briefed?.plan ?? directed, inputs.shots, inputs.words, inputs.cast) : null;
     const briefPlan = briefAfter?.plan ?? briefed?.plan ?? directed;
+    this.keptPlaces(briefAfter?.after, briefed?.origins);
 
     // 2. Choreography: one call per section, with the planned cast only.
-    const answers = await this.timed('choreograph', async () => {
+    let answers = await this.timed('choreograph', async () => {
       const out: (ChoreographyOutput | null)[] = [];
       // A render again after the Judge sent the last one back stages with its fixes (per shot, and "*" for every scene).
       const judged = (isSample(this.input) ? undefined : this.input.fixes) ?? {};
@@ -510,10 +551,16 @@ class RenderRun {
       });
       // SW-044: the sections not staged yet go to the AI's batch service first, as one batch at its price; each
       // section below then takes its answer as its call, and one the batch did not answer is asked as before.
-      const batched = await this.stageInBatch(calls, inputs, title, briefPlan);
-      for (const call of calls) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
+      // STAGEKEEP-1 (KI-896): with the staging kept, only the shots it has no settled answer for are asked ('on'); in
+      // every other mode these are the calls as they were.
+      const asked = this.keptCalls(calls);
+      const batched = await this.stageInBatch(asked, inputs, title, briefPlan);
+      for (const call of asked) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
       // DIRECT-REVIEW (SW-133): the director reads the first staging; the scenes it sends back are staged again once.
-      const staging = reviewed ? await this.directReview(out, inputs, title, briefPlan, staged.length) : out;
+      // The kept scenes join the answers as one more answer (and a shot sent back with a note the call gave no scene
+      // keeps its earlier staging, F8): from here on a kept scene is planned, repaired and checked as any answer is.
+      const first = this.keptAnswers(out, staged);
+      const staging = reviewed ? await this.directReview(first, inputs, title, briefPlan, staged.length, this.keptReads()) : first;
       // Every answer with the story's own keys before a set, a twin or a person is looked up by one (KI-895): an answer
       // saved before a restart, one from the batch service or one of the director's round is read the same way.
       const final = this.keyGuard ? staging.map((o) => ownAnswer(this.keyGuard!.keys, o)) : staging;
@@ -540,6 +587,7 @@ class RenderRun {
       this.places = this.after?.after.size ? { ...places, ...(places.parked ? { parked: withAfterPictures(places.parked, this.after.after, spritePath.set) } : {}) } : places;
       this.setOrigins = new Map([...(now?.cleared.origins ?? [])].map(([twin, original]) => [spritePath.set(twin), spritePath.set(original)]));
       this.castPlan = castPlan;
+      this.keptPlaces(this.after?.after, now?.cleared.origins);
     };
     settle(settled);
     // Said once the story is staged: what was planned before it may not be what the story is made with.
@@ -549,9 +597,26 @@ class RenderRun {
     // 3. Plan (pure), 4. the cast the scenes need (anchors as references, asset QA, regenerations).
     // Every section's answer is planned at once: one person asked for by two sections is added once, and the render's
     // extra people are counted across them (PILOT-FIX-6).
-    let planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+    let planCtx = { shots: inputs.shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan: castPlan, extras: { limit: this.extraLimit, added: this.keptExtras } };
     let plan = planScenes(planCtx, outputs);
     this.extras = plan.extras ?? [];
+    // STAGEKEEP-1 (KI-896): the net (F13) and the reserve (F8). A taken shot whose kept scene today's plan could not
+    // stage, or stages with less than it showed, is staged afresh alone; a shot sent back with a note whose new answer
+    // could not be staged gets its earlier staging back. Then the story is planned once more with those answers first.
+    // Each shot's settled answer is noted for the story's next render (F3). Nothing happens here with the switch off.
+    const netted = await this.keptNet(plan.scenes, answers, inputs, title, briefPlan, staged, (o) => {
+      const own = this.keyGuard ? ownAnswer(this.keyGuard.keys, o) : o;
+      return briefAfter ? outOfAfterSets(own, briefAfter.after) : own;
+    });
+    if (netted) {
+      answers = netted;
+      settled = briefed ? setsStaged(directed, inputs.cast, briefed, answers) : null;
+      settle(settled);
+      planCtx = { ...planCtx, plan: castPlan };
+      plan = planScenes(planCtx, outputs);
+      this.extras = plan.extras ?? [];
+    }
+    this.settleFirst(answers, staged);
     const lib = await this.library(period, inputs.guide);
     // The story's own vehicles the sets are made without are drawn first (KI-803): a place made without its vehicle
     // whose own one cannot be had (it failed its checks after its tries, the budget, a refusal) would show none in any
@@ -565,7 +630,7 @@ class RenderRun {
       const before = new Set(settled!.cleared.notes);
       settled = unheld;
       settle(settled);
-      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: this.keptExtras } };
       plan = planScenes(planCtx, outputs);
       this.extras = plan.extras ?? [];
       for (const note of unheld.cleared.notes.filter((n) => !before.has(n))) await ctx.progress(`Sets: ${note}`, { step: 'cast' });
@@ -581,7 +646,7 @@ class RenderRun {
       const before = new Set(settled!.cleared.notes);
       settled = back;
       settle(settled);
-      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: this.keptExtras } };
       plan = planScenes(planCtx, outputs);
       this.extras = plan.extras ?? [];
       await this.timed('cast', () => this.ensureCast(lib, plan.scenes, cast));
@@ -598,7 +663,7 @@ class RenderRun {
       for (const key of lost) afterSkip.add(key);
       const before = new Set(this.after.notes);
       settle(settled);
-      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: [] } };
+      planCtx = { ...planCtx, plan: castPlan, extras: { limit: this.extraLimit, added: this.keptExtras } };
       plan = planScenes(planCtx, outputs);
       this.extras = plan.extras ?? [];
       await this.timed('cast', () => this.ensureCast(lib, plan.scenes, cast));
@@ -678,6 +743,7 @@ class RenderRun {
     let restagePlan = castPlan;
     const ownLost = mockRun ? [] : unshowable.filter((u) => u.kind === 'own-place');
     if (ownLost.length) {
+      for (const u of ownLost) if (u.shotKey) this.keptAway.add(u.shotKey);
       await ctx.progress(ownPlaceProgress(ownLost), { step: 'ownset', shots: ownLost.map((u) => ({ shotKey: u.shotKey, lost: u.lost, why: u.why })) });
       const round = ownPlaceRestaging(ownLost, castPlan);
       restagePlan = round.plan;
@@ -702,6 +768,18 @@ class RenderRun {
     if (staging) {
       const problems = this.stagingProblems(built, inputs, cast.missing, cast.aspects);
       firstProblems = problems;
+      // Said and shown (SHOWN-1, KI-901): what the first staging does not show of what its words name and its briefs
+      // ask, said before any round changes a shot. The report's 'shown' check is read on the scenes as rendered: this
+      // is the figure it is held against. Information: it decides nothing, and a note that cannot be written is never
+      // a reason to fail the render.
+      if (built.shown?.flags.length) {
+        try {
+          await ctx.progress(shownFirstLine(built.shown), { step: 'precheck', shown: built.shown.flags.map((f) => ({ shotKey: f.shotKey, kind: f.kind })) });
+        } catch (err) {
+          ctx.signal.throwIfAborted();
+          ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the 'Said and shown' note could not be written: the render goes on");
+        }
+      }
       // A round keeps a shot's new staging only where it breaks no more of the rules than the staging it had (JUDGE-1,
       // KI-882): a shot is staged again from its brief, and an answer that mends one rule can break two.
       const noWorse = (before: readonly StagingProblem[]) => {
@@ -711,14 +789,27 @@ class RenderRun {
       // A map holds nobody (MAP-2): the people rule is not staged again for a map shot; the narrator presents it (KI-891).
       const first = mendable(problems, built.maps);
       if (first.maps.length) await ctx.progress(`Staging rules: ${mapsKeptNote(first.maps)}`, { step: 'precheck', maps: first.maps });
-      if (first.restage.length) {
+      // SHOWN-1 (KI-901), built and switched off (cfg.shownRestage): the 'shown' check's reasons for this round, by
+      // shot. Off, the default, there are none: the round is gathered and sent word for word as before the check.
+      const shownAsk = cfg.shownRestage && built.shown ? shownReasons(built.shown, (key) => ownKey(this.keyGuard?.keys, key)) : null;
+      if (first.restage.length || shownAsk?.lines.size) {
         const fixes = stagingFixes(first.restage);
+        // The shots going back for what they do not show alone (KI-901): none while the fix is off.
+        const shownAlone: string[] = [];
+        if (shownAsk?.lines.size) {
+          // A shot going back for a rule is told what it does not show too, and a few more go back for that alone. All
+          // else of the round is as it is: a shot whose people cannot be drawn is dropped below, a new staging that
+          // breaks more of the rules is not kept, and the second round reads the rules only.
+          const { joined, told } = addShownReasons(fixes, shownAsk, inputs.shots.map((s) => s.key));
+          shownAlone.push(...joined);
+          await ctx.progress(`Said and shown: ${joined.length} shot(s) go back to be staged again for what they do not show alone${joined.length ? ` (${joined.join(', ')})` : ''}; ${told.length} going back for a rule are told it too`, { step: 'precheck', shown: { joined, told } });
+        }
         // A shot left with nobody because its people could not be drawn is not re-staged: nobody can come back (KI-616).
         const split = withoutLostToCast([...fixes.keys()].map((shotKey) => ({ shotKey })), built, cast.missing);
         for (const l of split.lost) fixes.delete(l.item.shotKey);
         if (split.lost.length) await ctx.progress(`Staging rules: ${lostToCastNote(split.lost)}`, { step: 'precheck', lost: split.lost.map((l) => ({ shotKey: l.item.shotKey, people: l.people })) });
         if (fixes.size) {
-          await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${first.restage.filter((p) => fixes.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`).join(', ')}): re-staged with the reasons`, { step: 'precheck', problems: first.restage });
+          await ctx.progress(`Staging rules: ${fixes.size} shot(s) break one before the render (${[...first.restage.filter((p) => fixes.has(p.shotKey)).map((p) => `${p.shotKey} ${p.check}`), ...shownAlone.filter((k) => fixes.has(k)).map((k) => `${k} shown`)].join(', ')}): re-staged with the reasons`, { step: 'precheck', problems: first.restage });
           const restaged = await this.timed('restage', () => this.restage([...fixes].map(([shotKey, issues]) => ({ shotKey, issues })), inputs, title, restagePlan, lib, cast, built, maxHold, 'precheck', noWorse(problems)));
           if (restaged) {
             built = restaged.built;
@@ -1130,6 +1221,9 @@ class RenderRun {
         ...(built.narrated ? [built.narrated.check] : []),
         // Continuity at the cuts within one place (information: KI-740).
         ...(built.continuity ? [continuityCheck(built.continuity)] : []),
+        // What a shot's words name or its brief asks for that is not in the picture (information: SHOWN-1, KI-901):
+        // where the story has a cast plan. None for a sample, and none where the check could not be read.
+        ...(built.shown ? [shownCheck(built.shown)] : []),
         // What flies (information: KI-802): none where the story asked for no flight.
         ...(built.flights?.check ? [built.flights.check] : []),
         // Who is left standing in a solid thing at their feet (information: KI-816): none where no set was read for them.
@@ -1182,6 +1276,9 @@ class RenderRun {
         },
       });
       const costs = await this.spent();
+      // STAGEKEEP-1 (KI-896, F6): the story's staging is kept before the render is recorded as finished, so the file
+      // the next render reads is never older than the last finished render. Never a reason to fail or change this one.
+      const stagingKept = await this.keepStaging({ inputs, staged, final: spec.scenes, reports, left: stagingLeft });
       const report: AnimationRenderReport = {
         width: spec.width,
         height: spec.height,
@@ -1226,6 +1323,7 @@ class RenderRun {
         ...(built.narrated ? { presenter: built.narrated.report, publicFiles: await this.publicFilesOf(publicFiles) } : {}),
         // The channel's staging rules (SW-031): each shot and rule still broken, which the Judge names to the owner (KI-353).
         ...(staging ? { staging: { problems: stagingLeft.map((p) => ({ check: p.check, sceneId: p.sceneId, shotKey: p.shotKey, reason: p.reason })) } } : {}),
+        ...(stagingKept ? { stagingKept } : {}),
       };
       // Sound effects (SW-030): what was placed, the levels and what the sounds cost (generation; the voice slot's calls).
       const stored = sfxStep ? { ...report, sfx: { ...sfxStep, costUsd: costs.sfx } satisfies SfxReport } : report;
@@ -1959,6 +2057,20 @@ class RenderRun {
       ? continuityFlags(assembled.spec.scenes, poseHead ? headPlaceOf(poseHead) : undefined, seated, { ...(this.poseSizes.size ? { headSize: (sprite: string) => this.poseSizes.get(sprite)?.disc } : {}), ...(this.largeProps.size ? { large: (sprite: string) => this.largeProps.has(sprite) } : {}), aspect: spriteAspect, ...(about?.size ? { about } : {}), ...(heard?.size ? { heard, motion } : {}), ...(sentences?.size && sized.places ? { aboard: { sentences, vehicles: sized.places.vehicles } } : {}), glides: true })
       : null;
     for (const c of continuity ?? []) reports.find((r) => r.id === c.scene)?.notes.push(`continuity: ${c.detail}`);
+    // Said and shown (SHOWN-1, KI-901): what a shot's words name or its brief asks for that is not in the picture, in
+    // the 'shown' check, which is information only, with a note on each such scene. Read for a story's render where
+    // the look stages its scenes in places, never for a channel's sample: a sample is staged from a cast plan like any
+    // render, so it is left out by name (no check, which is not a pass: its page counts a flagged check against it).
+    // The words are on the narration clock, so each scene's time is its planned one: a title scene put first moves
+    // every built scene. A throw in it never fails a render.
+    const shown =
+      sized.places && this.castPlan && !isSample(this.input)
+        ? shownOf(
+            () => ({ scenes: assembled.spec.scenes, clock: planned, words: inputs.words, shots: inputs.shots, subjects: inputs.subjects, plan: this.castPlan!, links: this.answeredLinks(planned), wordless: stagingRules(inputs.guide.content.profile)?.pops === false, aspect: spriteAspect }),
+            (err) => this.shownUnread(err),
+          )
+        : null;
+    for (const f of shown?.flags ?? []) reports.find((r) => r.id === f.scene)?.notes.push(`shown: ${f.detail}`);
     // The story's flights as rendered (KI-802): what is in the air, and what was asked to fly where it cannot, in the
     // 'flight' check, which is information only.
     const lost: FlightsLost = lostBy.get(roomsKey(narrated?.rooms ?? [])) ?? built.flights;
@@ -1971,7 +2083,7 @@ class RenderRun {
     // the 'heads' check, which is information only. None where no set's picture was read.
     const headsLeft = heads ? headsOnLines(assembled.spec.scenes, heads.field, heads.shape, spriteAspect) : null;
     for (const x of headsLeft ?? []) reports.find((r) => r.id === x.scene)?.notes.push(`on the set's lines: ${x.who}'s head (${Math.round(x.contact * 100)}% of the band round it on them, KI-829)`);
-    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, flights, solids, heads: headsLeft, dangers: built.dangers ?? null, poseApart, maps: built.maps ?? null };
+    return { planned: [...planned], final, assembled, stills, reports, fallbacks, narrated, caught: built.caught, continuity, shown, flights, solids, heads: headsLeft, dangers: built.dangers ?? null, poseApart, maps: built.maps ?? null };
   }
 
   /**
@@ -2198,7 +2310,7 @@ class RenderRun {
    * scene it did not answer keeps the one it had. The reads are a judge's spend (they stop short of what is kept for the
    * fixes, FIX-WITHIN); the re-staging is a fix's. Through the batch service at its price where there is one.
    */
-  private async directReview(answers: (ChoreographyOutput | null)[], inputs: RenderInputs, title: string, plan: CastPlan, staged: number): Promise<(ChoreographyOutput | null)[]> {
+  private async directReview(answers: (ChoreographyOutput | null)[], inputs: RenderInputs, title: string, plan: CastPlan, staged: number, kept: ReadonlyMap<string, KeptDirectorRead> = new Map()): Promise<(ChoreographyOutput | null)[]> {
     const { ctx, cfg } = this;
     const info = ctx.providers.ai.info;
     if (info.mock) return answers;
@@ -2206,8 +2318,16 @@ class RenderRun {
     const shotKeys = new Set(inputs.shots.map((s) => s.key));
     const scenes = new Map<string, SceneOutput>();
     for (const o of answers) for (const sc of o?.scenes ?? []) if (shotKeys.has(sc.shotKey) && !scenes.has(sc.shotKey)) scenes.set(sc.shotKey, sc);
-    const items: DirectReviewShot[] = inputs.shots.filter((s) => scenes.has(s.key)).map((shot) => ({ shot, brief: briefOf(shot), scene: scenes.get(shot.key)! }));
-    if (!items.length) return answers;
+    // STAGEKEEP-1 (KI-896, F10): a kept scene comes with the director's read of it: it is not read again, its score is
+    // reported as kept, and one under the bar is said (never sent back here: directKeptRedo is off).
+    const keptScores = [...kept].map(([shotKey, r]) => ({ shotKey, score: r.score, issues: [...r.issues], kept: true }));
+    const keptUnder = keptScores.filter((s) => s.score < DIRECT_REVIEW_BAR);
+    const keptNotes = keptUnder.length ? [`${keptUnder.map((s) => `${s.shotKey} (${s.score})`).join(', ')}: kept scene(s) the director scored under ${DIRECT_REVIEW_BAR} in an earlier render; not staged again`] : [];
+    const items: DirectReviewShot[] = inputs.shots.filter((s) => scenes.has(s.key) && !kept.has(s.key)).map((shot) => ({ shot, brief: briefOf(shot), scene: scenes.get(shot.key)! }));
+    if (!items.length) {
+      if (kept.size) this.director = { bar: DIRECT_REVIEW_BAR, scores: keptScores, sentBack: [], restaged: [], notes: keptNotes };
+      return answers;
+    }
     const names = namesOf(plan, answers);
     const system = directReviewSystemPrompt();
     const reads = reviewRuns(items).map((run, i) => {
@@ -2268,7 +2388,7 @@ class RenderRun {
     const sent = toRedirect(scores, inputs.shots.map((s) => s.key), staged);
     const under = scores.filter((s) => s.score < DIRECT_REVIEW_BAR).length;
     const report = (restaged: readonly string[]) => {
-      this.director = { bar: DIRECT_REVIEW_BAR, scores: scores.map((s) => ({ shotKey: s.shotKey, score: s.score, issues: [...s.issues] })), sentBack: sent.map((s) => s.shotKey), restaged: [...restaged], notes };
+      this.director = { bar: DIRECT_REVIEW_BAR, scores: [...scores.map((s) => ({ shotKey: s.shotKey, score: s.score, issues: [...s.issues] })), ...keptScores], sentBack: sent.map((s) => s.shotKey), restaged: [...restaged], notes: keptNotes.length ? [...notes, ...keptNotes] : notes };
     };
     for (const note of notes) await ctx.progress(note, { step: 'direct.review' });
     await ctx.progress(
@@ -2321,7 +2441,7 @@ class RenderRun {
     const system = choreographySystemPrompt(inputs.guide.content);
     // A re-staging is told the people the render added before it (PILOT-FIX-6): in the cast list by key, and how many
     // more it may add. A section's first call is asked as it was (the sections are asked together, as one batch).
-    const extras = step && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - genericExtrasOf(this.extras).length), limit: this.extraLimit } : null;
+    const extras = (step || this.keptExtras.length) && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - genericExtrasOf(this.extras).length), limit: this.extraLimit } : null;
     const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}) });
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
     const sound = sfxOf(inputs.guide.content.profile) !== null;
@@ -2432,10 +2552,420 @@ class RenderRun {
     return saved.output;
   }
 
+  // ── STAGEKEEP-1 (KI-896): a story's staging kept between its renders (keep-staging.ts) ─────────────────────────────
+
+  /**
+   * What this render takes of the story's kept staging; null: nothing is kept, read or said (off, a sample, a MOCK
+   * provider).
+   */
+  private kept: KeptTake | null = null;
+  /**
+   * The people the choreographer added in the render the taken scenes are of: carried into this render's plans ('on').
+   */
+  private keptExtras: CastPlanCharacter[] = [];
+  /**
+   * Each staged shot's settled answer (F3): what the first staging, the net or an accepted re-staging round gave it.
+   */
+  private readonly settled = new Map<string, { scene: SceneOutput; poses: NewPoseOutput[]; from: string; round: string; director: KeptDirectorRead | null }>();
+  /**
+   * What the write at the end needs of the start: the art director's plan, the basis, each shot's key, the taken file's
+   * extras.
+   */
+  private keptWrite: { directed: CastPlan; basis: StagingBasis; ids: Map<string, string>; fileExtras: CastPlanCharacter[] } | null = null;
+  /**
+   * Every map the render made from a place as the story left it, and from a twin, back to the art director's set (F4).
+   */
+  private readonly keptAfters: ReadonlyMap<string, { of: string }>[] = [];
+  private readonly keptOrigins: ReadonlyMap<string, string>[] = [];
+  /**
+   * What happened to single shots on the way, for the report; the shots the net staged afresh; those whose reserve was
+   * put back.
+   */
+  private readonly keptNotes: string[] = [];
+  private readonly keptNetted = new Set<string>();
+  private readonly keptBack = new Set<string>();
+  /**
+   * The shots staged again for want of their own place or thing (KI-876). Every later round is briefed from the plan
+   * without what could not be had, so whatever round such a shot ends on, its scene is kept as the 'ownset' round's:
+   * a later render does not take it (takeKept), and stages the shot afresh.
+   */
+  private readonly keptAway = new Set<string>();
+
+  /** A map of places the render made, noted for the write (F4). Pure bookkeeping, in every mode. */
+  private keptPlaces(after?: ReadonlyMap<string, { of: string }> | null, origins?: ReadonlyMap<string, string> | null): void {
+    if (after?.size) this.keptAfters.push(new Map(after));
+    if (origins?.size) this.keptOrigins.push(new Map(origins));
+  }
+
+  /**
+   * A kept scene as an answered one: for the staging checks and, with sound effects, its sound (as choreograph does).
+   */
+  private registerKept(scene: SceneOutput): void {
+    this.answered.set(scene.shotKey, scene);
+    const sound = (scene as { sound?: SceneSoundOutput }).sound;
+    if (sound) this.sounds.set(scene.shotKey, sound);
+  }
+
+  /**
+   * Decides what the render takes of the story's kept staging, once: the 'take' step (F5). The file, the switch, the
+   * basis and the story's last finished render (F6) are read only when the take is computed; a Retry or a restart
+   * carries on with the saved take. A job that saved a later step before this step existed takes nothing and is not
+   * asked it (one that had saved none is asked it, and loses nothing). With 'report' the take is counted and said and
+   * nothing is taken. Any failure here takes nothing: the render goes on.
+   */
+  private async takeStaging(a: { keeps: boolean; order: readonly string[]; inputs: RenderInputs; staged: readonly ShotInput[]; directed: CastPlan; title: string; versions: readonly string[] }): Promise<void> {
+    const { ctx, cfg, input } = this;
+    if (!a.keeps || isSample(input)) return;
+    const saved = this.steps.has('take');
+    const setting = cfg.keepStaging ?? KEEP_STAGING_DEFAULT;
+    // The switch off: nothing is read, written or said (a take an earlier attempt of this job saved is carried on).
+    if (!saved && setting === 'off') return;
+    const mode = setting === 'on' ? 'on' : 'report';
+    const of = a.staged.length;
+    try {
+      // Decision 3: what every call is told apart from its shots, and what it is told of each shot, by their content
+      // (stagingTold: one function, so what its tests hold against the prompt is what this render keys by).
+      const { basis, ids, sound, popsOff } = stagingTold({ guide: a.inputs.guide.content, title: a.title, plan: a.directed, shots: a.staged, words: a.inputs.words, subjects: a.inputs.subjects, versions: a.versions, provider: ctx.providers.ai.info.name, model: cfg.model ?? cfg.priceModel ?? '', effort: cfg.effort, maxTokens: cfg.maxTokens });
+      this.keptWrite = { directed: a.directed, basis, ids, fileExtras: [] };
+      const later = a.order.slice(a.order.indexOf('take') + 1);
+      if (!saved && later.some((s) => this.steps.has(s))) {
+        // F5: asking the new step of a job that saved later steps before it existed would drop every one of them.
+        this.kept = emptyTake(mode, of, 'this job began before the staging was kept: all staged as before');
+      } else {
+        this.kept = await this.steps.step('take', KeptTake, async () => {
+          let file: KeptStaging | null = null;
+          let stale: string | null = null;
+          try {
+            if (cfg.keepStagingFrom) {
+              // Taken on purpose (ANIMATION_KEEP_STAGING_FROM): the named render's own copy, whatever the last render
+              // is.
+              // A copy that is there and cannot be used is said as that, as the story's own file is below.
+              const read = await readKeptStagingOfRender(ctx.providers.storage, ctx.project.id, cfg.keepStagingFrom);
+              file = read.file;
+              if (read.problem) {
+                ctx.logger.warn({ renderId: input.renderId, from: cfg.keepStagingFrom, problem: read.problem }, "the named render's kept staging could not be read: every shot is staged");
+                stale = KEPT_UNREADABLE;
+              } else if (!file) stale = `render ${cfg.keepStagingFrom} has no kept staging of this story: all staged`;
+            } else {
+              // A file that is there and cannot be used (the storage failed, it is cut off, it is another format) is
+              // said as that and logged, never as a story with nothing kept yet.
+              const read = await readKeptStaging(ctx.providers.storage, ctx.project.id);
+              file = read.file;
+              if (read.problem) {
+                ctx.logger.warn({ renderId: input.renderId, problem: read.problem }, "the story's kept staging could not be read: every shot is staged");
+                stale = KEPT_UNREADABLE;
+              }
+              if (file) {
+                // F6: only the staging of the story's last finished render is taken (a file a failed write left behind,
+                // or one a later render never replaced, is not what the owner last saw).
+                const last = await ctx.db.animationRender.findFirst({ where: { projectId: ctx.project.id, status: 'SUCCEEDED', id: { not: input.renderId } }, orderBy: { finishedAt: 'desc' }, select: { id: true } });
+                stale = staleWhy(file, last?.id ?? null);
+              }
+            }
+          } catch (err) {
+            ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the story's kept staging could not be read: every shot is staged");
+            file = null;
+            stale = KEPT_UNREADABLE;
+          }
+          return takeKept({
+            mode,
+            fresh: input.freshStaging === true,
+            file,
+            stale,
+            basis,
+            shots: a.staged.map((s) => ({ key: s.key, id: ids.get(s.key)! })),
+            sent: sentBack(input.fixes, a.staged.map((s) => s.key)),
+            plan: a.directed,
+            cast: a.inputs.cast,
+            // F1: the scene of a saved answer for this guide (with its sound where the channel has sound effects).
+            scene: (sound ? SceneWithSoundOutput : SceneOutput) as unknown as z.ZodType<SceneOutput>,
+            popsOff,
+            keys: this.keyGuard?.keys ?? null,
+          });
+        });
+      }
+      const take = this.kept;
+      if (take.mode === 'on') {
+        this.keptExtras = take.extras as unknown as CastPlanCharacter[];
+        this.keptWrite.fileExtras = this.keptExtras;
+        this.extras = [...this.keptExtras];
+        for (const record of Object.values(take.taken)) this.registerKept(record.scene as SceneOutput);
+      }
+      const line = keptLine(take);
+      ctx.logger.info({ renderId: input.renderId, mode: take.mode, kept: take.wouldKeep, of: take.of, from: take.from, why: take.why }, line);
+      await ctx.progress(line, { step: 'take', mode: take.mode, kept: take.wouldKeep, of: take.of, from: take.from });
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the story's kept staging could not be taken: every shot is staged");
+      // A take that was decided stands (only saying it failed); with none, nothing is taken.
+      this.kept ??= emptyTake(mode, of, 'the kept staging could not be taken: all staged');
+    }
+  }
+
+  /**
+   * The first staging's calls with the staging kept ('on'): each section's shots that are not taken, a section with
+   * none left out, and a Judge's notes as they are read now (F7: a note for every scene that names shots is for those
+   * shots). In every other mode: the calls as given.
+   */
+  private keptCalls<T extends { section: string; shots: RenderInputs['shots']; fixes?: ReadonlyMap<string, readonly string[]> }>(calls: T[]): T[] {
+    if (isSample(this.input)) return calls;
+    // Where nothing is taken and nothing is in reserve the calls are the ones given, untouched (keptCallsOf).
+    return keptCallsOf(calls, this.kept, this.input.fixes);
+  }
+
+  /**
+   * The first staging's answers with the kept scenes ('on'): the taken scenes as one answer before them, and after them
+   * the earlier staging of each shot sent back with a note that the call gave no scene (F8). Every other mode: as
+   * given.
+   */
+  private keptAnswers(out: (ChoreographyOutput | null)[], staged: readonly ShotInput[]): (ChoreographyOutput | null)[] {
+    const take = this.kept;
+    if (take?.mode !== 'on') return out;
+    const order = staged.map((s) => s.key);
+    const taken = keptOutput(order.flatMap((k) => (take.taken[k] ? [take.taken[k]] : [])));
+    const answered = new Set(out.flatMap((o) => o?.scenes.map((sc) => sc.shotKey) ?? []));
+    const back = order.filter((k) => take.reserve[k] && !answered.has(k));
+    const reserve = this.putBack(back);
+    return [...(taken ? [taken] : []), ...out, ...(reserve ? [reserve] : [])];
+  }
+
+  /** F8: the earlier staging of shots whose note could not be staged, as one answer; said once per shot. */
+  private putBack(shots: readonly string[]): ChoreographyOutput | null {
+    const take = this.kept;
+    const back = shots.filter((k) => take?.reserve[k] && !this.keptBack.has(k));
+    for (const k of back) {
+      this.keptBack.add(k);
+      this.keptNotes.push(`${k}: the note could not be staged; its earlier staging kept`);
+      this.registerKept(take!.reserve[k]!.scene as SceneOutput);
+    }
+    return keptOutput(back.map((k) => take!.reserve[k]!));
+  }
+
+  /**
+   * The director's reads the kept scenes came with (F10), by shot: such a scene is not read again. One read with
+   * another version of the review is no read (the scene is read now, as a new one is); with directKeptRedo, a kept
+   * scene under the bar is read again too.
+   */
+  private keptReads(): Map<string, KeptDirectorRead> {
+    const out = new Map<string, KeptDirectorRead>();
+    const take = this.kept;
+    if (take?.mode !== 'on') return out;
+    const records = [...Object.entries(take.taken), ...[...this.keptBack].flatMap((k) => (take.reserve[k] ? [[k, take.reserve[k]] as const] : []))];
+    for (const [key, record] of records) {
+      const read = record.director;
+      if (read?.version !== DIRECT_REVIEW_PROMPT_VERSION) continue;
+      if (this.cfg.directKeptRedo && read.score < DIRECT_REVIEW_BAR) continue;
+      out.set(key, read);
+    }
+    return out;
+  }
+
+  /**
+   * The net and the reserve, after the first plan ('on'; null in every other mode, and where neither has anything to
+   * do). F13: a taken shot whose kept scene the plan could not stage, or stages with less than the scene showed when it
+   * was kept, is staged afresh by the choreographer, alone (the 'kept' steps: a model call for those shots only). F8: a
+   * shot sent back with a note whose new answer the plan could not stage gets its earlier staging back. The answers
+   * come back with these first, so the plan takes them for their shots.
+   */
+  private async keptNet(planned: readonly PlannedScene[], answers: (ChoreographyOutput | null)[], inputs: RenderInputs, title: string, plan: CastPlan, staged: readonly ShotInput[], mapped: (o: ChoreographyOutput | null) => ChoreographyOutput | null): Promise<(ChoreographyOutput | null)[] | null> {
+    const take = this.kept;
+    if (take?.mode !== 'on') return null;
+    const front: (ChoreographyOutput | null)[] = [];
+    try {
+      const byShot = new Map(planned.map((p) => [p.shotKey ?? p.id, p] as const));
+      const reserve = this.putBack(staged.map((s) => s.key).filter((k) => take.reserve[k] && byShot.get(k)?.source === 'fallback'));
+      if (reserve) front.push(reserve);
+      // A kept scene the director read and sent back this render is no longer the kept one.
+      const redirected = new Set(this.director?.restaged ?? []);
+      const lost = staged.flatMap((s) => {
+        const record = take.taken[s.key];
+        const why = record && !redirected.has(s.key) ? lostKept(record.shown, byShot.get(s.key)) : null;
+        return why ? [{ shot: s, why }] : [];
+      });
+      if (lost.length) {
+        const shots = lost.map((l) => l.shot);
+        const runs: { section: string; shots: typeof shots; step: string }[] = [];
+        for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
+          const step = runStep('kept', i / CHOREOGRAPHY_SHOTS_PER_CALL);
+          runs.push({ section: step, shots: shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL), step });
+        }
+        const batched = await this.stageInBatch(runs, inputs, title, plan);
+        const wanted = new Set(shots.map((s) => s.key));
+        for (const run of runs) {
+          const output = await this.choreograph(run.section, run.shots, inputs, title, plan, undefined, run.step, batched);
+          for (const scene of output?.scenes ?? []) if (wanted.has(scene.shotKey)) this.keptNetted.add(scene.shotKey);
+          if (output) front.push(output);
+        }
+        for (const l of lost) this.keptNotes.push(`${l.shot.key}: ${l.why}; ${this.keptNetted.has(l.shot.key) ? 'staged afresh' : 'the choreographer gave no new scene for it'}`);
+        await this.ctx.progress(`Kept staging: ${lost.length} taken shot(s) lost what their kept scene gave and were staged afresh (${this.keptNetted.size} answered)`, { step: 'kept', shots: lost.map((l) => l.shot.key) });
+      }
+    } catch (err) {
+      this.ctx.signal.throwIfAborted();
+      // Never a reason to fail a render: the kept scenes stand as they were planned, and the coded checks still read
+      // them.
+      this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the kept scenes could not be staged afresh: the render goes on with them as planned');
+    }
+    return front.length ? [...front.map(mapped), ...answers] : null;
+  }
+
+  /**
+   * F3: each staged shot's settled answer after the first staging (and the net): whose it is, and the director's read
+   * of it.
+   */
+  private settleFirst(answers: readonly (ChoreographyOutput | null)[], staged: readonly ShotInput[]): void {
+    const take = this.kept;
+    if (!take) return;
+    try {
+      const renderId = this.input.renderId;
+      const redirected = new Set(this.director?.restaged ?? []);
+      const sentBackNow = new Set(this.director?.sentBack ?? []);
+      const reads = new Map((this.director?.scores ?? []).filter((s) => !(s as { kept?: boolean }).kept).map((s) => [s.shotKey, s] as const));
+      for (const [key, s] of settledOf(answers, staged.map((x) => x.key))) {
+        const read = reads.get(key);
+        const mine: KeptDirectorRead | null = read ? { version: DIRECT_REVIEW_PROMPT_VERSION, score: read.score, issues: [...read.issues], sentBack: sentBackNow.has(key) } : null;
+        const record = take.mode === 'on' ? (take.taken[key] ?? (this.keptBack.has(key) ? take.reserve[key] : undefined)) : undefined;
+        if (redirected.has(key)) this.settled.set(key, { ...s, from: renderId, round: 'director', director: mine ?? record?.director ?? null });
+        // F10: a scene the net staged was read by no director: the next render's reads it.
+        else if (this.keptNetted.has(key)) this.settled.set(key, { ...s, from: renderId, round: 'net', director: null });
+        else if (record) this.settled.set(key, { ...s, from: record.from, round: record.round, director: record.director ?? mine });
+        else this.settled.set(key, { ...s, from: renderId, round: 'first', director: mine });
+      }
+    } catch (err) {
+      // Bookkeeping for the story's next render: never a reason to fail this one.
+      this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the first staging's answers could not be noted for the story's next render");
+    }
+  }
+
+  /**
+   * F3: the shots a re-staging round was accepted for are settled on that round's own answers. A kept scene a round
+   * staged again (it broke a coded rule, or a judge sent it back) is no longer the kept one, and the report says so.
+   */
+  private settleRound(accepted: readonly string[], outputs: readonly ChoreographyOutput[], round: string): void {
+    if (!this.kept || !accepted.length) return;
+    try {
+      const renderId = this.input.renderId;
+      for (const [key, s] of settledOf(outputs, accepted)) {
+        const was = this.settled.get(key);
+        if (this.kept.mode === 'on' && was && was.from !== renderId) this.keptNotes.push(`${key}: its kept scene was staged again by the choreographer in the "${round}" round`);
+        this.settled.set(key, { ...s, from: renderId, round: this.keptAway.has(key) ? 'ownset' : round, director: was?.director ?? null });
+      }
+    } catch (err) {
+      // Bookkeeping for the story's next render: never a reason to fail this one.
+      this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "a re-staging round's answers could not be noted for the story's next render");
+    }
+  }
+
+  /**
+   * Keeps the story's staging for its next render, and says what this render took (the report's `stagingKept`). A shot
+   * is written with its settled answer where the render ended on that answer's own staging, its place leads back to the
+   * art director's plan (F4), everything it names is in the plan (F2) and its scene plans on its own. Every other shot
+   * is listed with its reason (F14). Undefined: nothing is kept (off, a sample, a MOCK provider). Never throws, but
+   * on a cancelled render.
+   */
+  private async keepStaging(a: { inputs: RenderInputs; staged: readonly ShotInput[]; final: readonly { id: string; template: string; params: unknown }[]; reports: readonly { id: string; shotKey: string | null; source: string }[]; left: readonly StagingProblem[] }): Promise<AnimationRenderReport['stagingKept'] | undefined> {
+    const { ctx, input } = this;
+    const take = this.kept;
+    const w = this.keptWrite;
+    if (!take || !w || isSample(input)) return undefined;
+    const notWritten: { shotKey: string; why: string }[] = [];
+    let written = 0;
+    let saved = false;
+    try {
+      const extras = [...this.extras, ...w.fileExtras.filter((e) => !this.extras.some((x) => x.key === e.key))];
+      const sets = new Set(w.directed.sets.map((s) => s.key));
+      const reportOf = new Map(a.reports.flatMap((r) => (r.shotKey ? [[r.shotKey, r] as const] : [])));
+      const finalOf = new Map(a.final.map((s) => [s.id, s] as const));
+      const records = new Map<string, KeptShot>();
+      for (const shot of a.staged) {
+        const s = this.settled.get(shot.key);
+        const report = reportOf.get(shot.key);
+        const id = w.ids.get(shot.key);
+        const skip = (why: string) => notWritten.push({ shotKey: shot.key, why });
+        if (!s || !id) { skip('the choreographer gave it no scene'); continue; }
+        if (report?.source !== 'choreography') { skip(report ? `it ended ${report.source === 'fallback' ? 'simply staged' : `as "${report.source}"`}, not on its own staging` : 'it has no scene in the video'); continue; }
+        const built = finalOf.get(report.id);
+        const background = built?.template === 'stage' ? ((built.params as { set?: { background?: string | null } }).set?.background ?? null) : null;
+        const need = background ? needOfPath(background) : null;
+        const set = artSetKey(s.scene.set, { afters: this.keptAfters, origins: this.keptOrigins, sets, shown: need?.kind === 'set' ? need.key : null });
+        if (set === undefined) { skip("its place does not lead back to the art director's plan"); continue; }
+        const scene: SceneOutput = { ...s.scene, set };
+        const uses = usesOf(scene, w.directed, extras, a.inputs.cast);
+        if ('why' in uses) { skip(uses.why); continue; }
+        records.set(shot.key, { key: id, scene, uses: uses.uses, poses: s.poses, shown: keptShownOf(built), from: s.from, round: s.round, director: s.director, left: [...new Set(a.left.filter((p) => p.shotKey === shot.key).map((p) => String(p.check)))] });
+      }
+      // Each kept scene planned on its own, as the next render will plan it: one that does not plan is not kept, and
+      // what the net compares (F13) is never more than such a plan shows (the cast a render could not draw is left out
+      // of a built scene, and a rule may add to one).
+      try {
+        const alone = keptOutput([...records.values()]);
+        const own = this.after ? inAfterSets(inClearedSets(alone, this.twins), this.after) : inClearedSets(alone, this.twins);
+        const dry = planScenes({ shots: a.inputs.shots, subjects: a.inputs.subjects, words: a.inputs.words, guide: a.inputs.guide.content, cast: a.inputs.cast, plan: this.castPlan, extras: { limit: this.extraLimit, added: extras } }, [own]);
+        const byShot = new Map(dry.scenes.map((p) => [p.shotKey ?? p.id, p] as const));
+        for (const [key, record] of [...records]) {
+          const p = byShot.get(key);
+          if (!p || p.source === 'fallback') {
+            records.delete(key);
+            notWritten.push({ shotKey: key, why: 'its scene does not plan on its own' });
+            continue;
+          }
+          const now = keptShownOf(p);
+          records.set(key, { ...record, shown: { people: Math.min(record.shown.people, now.people), props: Math.min(record.shown.props, now.props), set: record.shown.set && now.set } });
+        }
+      } catch (err) {
+        ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the kept scenes could not be planned on their own: kept as they were shown');
+      }
+      const named = new Set([...records.values()].flatMap((r) => r.uses.extras));
+      const file: KeptStaging = {
+        version: STAGE_KEEP_VERSION,
+        projectId: ctx.project.id,
+        renderId: input.renderId,
+        storyboardVersion: input.version,
+        guide: { id: a.inputs.guide.guideId, version: a.inputs.guide.version },
+        basis: w.basis,
+        extras: extras.filter((e) => named.has(e.key)) as unknown as KeptStaging['extras'],
+        shots: Object.fromEntries(records),
+        savedAt: new Date().toISOString(),
+      };
+      written = records.size;
+      saved = await saveKeptStaging(ctx.providers.storage, file);
+      // In 'report' the next render stages every shot whatever is kept: the line says what the file is for.
+      const reportOnly = take.mode === 'report';
+      const unsaved = reportOnly ? '; the file could not be stored, so the next render has nothing to count against' : '; the file could not be stored, so the next render stages every shot';
+      const line = `Kept staging${reportOnly ? ' (report only)' : ''}: ${written} of ${a.staged.length} shot(s) kept for the story's next render${reportOnly ? ' to count against; it stages every shot all the same' : ''}${notWritten.length ? ` (not kept: ${reasonCounts(notWritten)})` : ''}${saved ? '' : unsaved}`;
+      ctx.logger[saved ? 'info' : 'warn']({ renderId: input.renderId, written, notWritten: notWritten.length, saved }, line);
+      // Said under a late step: the dashboard places a running render by its newest note's step (core's
+      // renderFraction), and 'take' is in its staging range.
+      await ctx.progress(line, { step: 'store', written, saved });
+    } catch (err) {
+      // A cancelled render stops as it always does; anything else here is never a reason to fail one.
+      ctx.signal.throwIfAborted();
+      ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the story's staging could not be kept for its next render");
+    }
+    // The shots that ended on a kept answer: taken (or put back) and staged again by no round of this render.
+    const kept = take.mode === 'on' ? [...Object.keys(take.taken), ...this.keptBack].filter((k) => { const s = this.settled.get(k); return !!s && s.from !== input.renderId; }).length : undefined;
+    return { mode: take.mode, of: take.of, ...(kept === undefined ? { wouldKeep: take.wouldKeep } : { kept }), from: take.from, why: take.why, fresh: take.fresh, notes: this.keptNotes, written, notWritten, saved };
+  }
+
   /** With sound effects: each answered scene's sound, by shot. */
   private readonly sounds = new Map<string, SceneSoundOutput>();
-  /** Each answered scene by shot (the newest answer wins), for the staging checks. */
-  private readonly answered = new Map<string, { pops?: readonly { text: string }[] }>();
+  /** Each answered scene by shot (the newest answer wins), for the staging checks; its actors for 'shown' (KI-901). */
+  private readonly answered = new Map<string, { pops?: readonly { text: string }[]; actors?: readonly { character: string; subjectKey?: string | null }[] }>();
+  /** The answer each planned scene was staged by, held from the first time it is built (KI-901: answeredLinks). */
+  private readonly stagedBy = new WeakMap<object, AnsweredActors | null>();
+  /** The 'shown' check could not be read in this render: said once, and every build reads it (KI-901). */
+  private shownFailed = false;
+
+  /** Who plays whom in these scenes as the choreographer answered them, for the 'shown' check's people (KI-901). */
+  private answeredLinks(planned: readonly PlannedScene[]): Map<string, Map<string, Set<string>>> {
+    return answeredLinks(planned, this.answered, this.stagedBy);
+  }
+
+  /** The 'shown' check threw (KI-901): it is information, so the render goes on without it and says so once. */
+  private shownUnread(err: unknown): void {
+    if (this.shownFailed) return;
+    this.shownFailed = true;
+    this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the 'shown' check could not be read: the render goes on without it (KI-901)");
+  }
 
   /**
    * The channel's staging rules (SW-031) on a build's scenes: what breaks one, per shot (none without the rules). The
@@ -3198,6 +3728,8 @@ class RenderRun {
     }
     const kept = answered.filter((y) => !bad.has(y.id)).map((y) => y.shotKey ?? y.id);
     restore(kept);
+    // STAGEKEEP-1 (KI-896, F3): the shots this round was accepted for are settled on its answers.
+    this.settleRound(kept, outputs, step);
     return kept.length ? { built: next, shots: kept } : null;
   }
 }
@@ -3421,6 +3953,99 @@ function countBy(items: readonly string[]): Record<string, number> {
  */
 export const CAST_PROGRESS_EVERY = 10;
 export const castProgressDue = (done: number, of: number): boolean => done === 1 || done === of || done % CAST_PROGRESS_EVERY === 0;
+/** What the 'shown' check reads of an answered scene: who of the cast plays whom in it (KI-901). */
+export interface AnsweredActors {
+  actors?: readonly { character: string; subjectKey?: string | null }[];
+}
+
+/**
+ * SHOWN-1 (KI-901): who plays whom as the choreographer answered it, for the 'shown' check's people: shot key, then
+ * character key, then the subjects that character was staged as in that shot (an actor who plays nobody the story
+ * lists links nobody). A scene's answer is the one it was staged by, held in `stagedBy` from the first time the scene
+ * is built, not its shot's newest: a re-staging round writes its new answers before it builds, and gives the shots that
+ * keep the staging they had their old answers back only after, so a build in between would read a kept scene's people
+ * from an answer that never staged it.
+ */
+export function answeredLinks(planned: readonly { shotKey: string | null }[], answered: ReadonlyMap<string, AnsweredActors>, stagedBy: WeakMap<object, AnsweredActors | null>): Map<string, Map<string, Set<string>>> {
+  const links = new Map<string, Map<string, Set<string>>>();
+  for (const x of planned) {
+    if (!x.shotKey) continue;
+    if (!stagedBy.has(x)) stagedBy.set(x, answered.get(x.shotKey) ?? null);
+    for (const a of stagedBy.get(x)?.actors ?? []) {
+      if (!a.subjectKey) continue;
+      const shot = links.get(x.shotKey) ?? new Map<string, Set<string>>();
+      links.set(x.shotKey, shot);
+      shot.set(a.character, (shot.get(a.character) ?? new Set<string>()).add(a.subjectKey));
+    }
+  }
+  return links;
+}
+
+/**
+ * SHOWN-1 (KI-901): the 'shown' check as the render reads it. It is information, read on every build, and nothing in it
+ * may fail a render: a throw in the check, or in putting together what it reads, gives no check (null, as for a story
+ * with no cast plan) and tells the caller.
+ */
+export function shownOf(input: () => ShownInput, failed: (err: unknown) => void): ShownReport | null {
+  try {
+    return shownFlags(input());
+  } catch (err) {
+    failed(err);
+    return null;
+  }
+}
+
+const SHOWN_KINDS: readonly ShownKind[] = ['ABSENT', 'OFF-WORD', 'PERSON', 'WORDS'];
+
+/** The first staging's 'shown' line (KI-901): how many shots it flags, and how many of them for each kind of flag. */
+export function shownFirstLine(report: ShownReport): string {
+  const shotsOf = (kind?: ShownKind) => new Set(report.flags.filter((f) => !kind || f.kind === kind).map((f) => f.shotKey)).size;
+  const kinds = SHOWN_KINDS.flatMap((k) => (shotsOf(k) ? [`${shotsOf(k)} ${k}`] : []));
+  return `Said and shown: ${shotsOf()} shot(s) as first staged do not show what their words name or their brief asks: ${kinds.join(', ')} (information)`;
+}
+
+/** SHOWN-1 (KI-901), built and switched off: what the 'shown' check asks a re-staging round for. */
+export interface ShownAsk {
+  /** Each shot's reasons, as its choreographer is told them. */
+  lines: Map<string, string[]>;
+  /** How many of a shot's flags a staging can mend (its reasons speak for them): the shots with most go first. */
+  flags: Map<string, number>;
+}
+
+/**
+ * SHOWN-1 (KI-901), built and switched off: the 'shown' check's reasons for a re-staging, by shot. They are shownFixes'
+ * own (none for a person nobody plays, none for a shot left empty: no staging mends those). A reason that asks for a
+ * prop names it by the key the check reads it under, which is the plain one; the choreographer of a story with its own
+ * keys (KEYGUARD-1, KI-895) is given the story's own key and must answer with it, so `own` writes that one.
+ */
+export function shownReasons(report: ShownReport, own: (key: string) => string): ShownAsk {
+  const lines = new Map<string, string[]>();
+  for (const [shotKey, reasons] of shownFixes(report)) lines.set(shotKey, reasons.map((line) => line.replace(/: put prop (\S+) on stage /, (_all, key: string) => `: put prop ${own(key)} on stage `)));
+  const flags = new Map<string, number>();
+  for (const f of report.flags) if (!f.empty && f.kind !== 'PERSON') flags.set(f.shotKey, (flags.get(f.shotKey) ?? 0) + 1);
+  return { lines, flags };
+}
+
+/**
+ * SHOWN-1 (KI-901), built and switched off: the 'shown' reasons joined to a first re-staging round's fixes (changed in
+ * place). A shot already going back for a rule is told what it does not show as well, after its rules. Of the shots
+ * that would go back for this alone at most SHOWN_RESTAGE_MAX do (the check is new, and not every flag of it is a
+ * fault): those with most to mend first and, of equals, the earliest in the story (`order`: the shots' keys in story
+ * order).
+ */
+export function addShownReasons(fixes: Map<string, string[]>, ask: ShownAsk, order: readonly string[]): { joined: string[]; told: string[] } {
+  const at = new Map(order.map((key, i) => [key, i]));
+  const place = (key: string) => at.get(key) ?? order.length;
+  const told = [...ask.lines.keys()].filter((key) => fixes.has(key));
+  for (const key of told) fixes.set(key, [...fixes.get(key)!, ...ask.lines.get(key)!]);
+  const joined = [...ask.lines.keys()]
+    .filter((key) => !fixes.has(key))
+    .sort((a, b) => (ask.flags.get(b) ?? 0) - (ask.flags.get(a) ?? 0) || place(a) - place(b))
+    .slice(0, SHOWN_RESTAGE_MAX);
+  for (const key of joined) fixes.set(key, [...ask.lines.get(key)!]);
+  return { joined, told };
+}
+
 /** The cast step's progress line: how far through the pictures these scenes need, and how many it has drawn new. */
 export function castProgressLine(done: number, of: number, created: number, item: string): string {
   return `Drawing the cast: picture ${done} of ${of} (${item}); ${created} drawn new so far, the rest already in the library`;

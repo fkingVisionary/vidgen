@@ -460,6 +460,18 @@ export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
   };
 }
 
+/**
+ * SHOWN-1 (KI-901): what the Judge is not shown of a render's report yet. The 'shown' check and its scene notes are
+ * new, and not every flag of them is a fault: until they have been held against real renders they stay in the render's
+ * own report and on the owner's pages, and a paid verdict reads the report as it did before them.
+ */
+export const JUDGE_UNREAD_CHECKS: readonly string[] = ['shown'];
+const JUDGE_UNREAD_NOTE = /^shown: /;
+/** A report's checks as the Judge's digest lists them. */
+export const judgedChecks = <T extends { name: string }>(checks: readonly T[]): T[] => checks.filter((c) => !JUDGE_UNREAD_CHECKS.includes(c.name));
+/** A scene's notes as the Judge's digest lists (and ranks) them. */
+export const judgedNotes = (notes: readonly string[]): string[] => notes.filter((n) => !JUDGE_UNREAD_NOTE.test(n));
+
 /** A check's line in the digest: an information check that is not ok (sound effects that could not be had) is no failure (KI-320). */
 const checkLabel = (c: { name: string; ok: boolean }) => (c.ok ? 'PASS' : INFORMATION_CHECKS.includes(c.name) ? 'INFO' : 'FAIL');
 
@@ -472,6 +484,9 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
   const report = (row.report ?? {}) as ReportShape;
   const facts = renderFactsOf(row.report, row.spec);
   const look = report.look?.scenes ?? [];
+  // SHOWN-1 (KI-901): the checks and the scenes' notes as the Judge reads them (judgedChecks, judgedNotes).
+  const checks = judgedChecks(report.checks ?? []);
+  const scenes = (report.scenes?.list ?? []).map((x) => ({ ...x, notes: judgedNotes(x.notes) }));
   // KI-899: what each scene's line carries, so a digest over its bound leaves out scenes that passed and never these.
   // A fault: nobody on stage, under the look bar, a staging rule still broken. A flag: an issue the look judge noted,
   // a change by code, the simple staging standing in.
@@ -486,7 +501,7 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
     label: `the animated render of storyboard v${board.version} (render ${n})`,
     ...bounded([
       section('Facts', `${Math.round((report.durationMs ?? 0) / 1000)} s; spent $${(report.costs?.spentUsd ?? 0).toFixed(2)} of $${report.costs?.ceilingUsd ?? '?'}; ${facts.emptyScenes.length} empty scene(s); ${facts.missingCast.length} missing cast item(s)`),
-      section('Automatic checks', (report.checks ?? []).map((c) => `- [${checkLabel(c)}] ${c.name}: ${c.detail}`).join('\n') || '- none recorded'),
+      section('Automatic checks', checks.map((c) => `- [${checkLabel(c)}] ${c.name}: ${c.detail}`).join('\n') || '- none recorded'),
       {
         title: `Look judge (bar ${facts.lookThreshold}/10)`,
         unit: 'scene',
@@ -500,7 +515,7 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
         title: 'Scenes (what code changed)',
         unit: 'scene',
         fault: 'a measured fault, a change by code or the simple staging standing in',
-        lines: (report.scenes?.list ?? []).map((x) => ({ text: `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`, rank: sceneRank(x) })),
+        lines: scenes.map((x) => ({ text: `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`, rank: sceneRank(x) })),
       },
     ]),
     facts: { gate: 'ANIMATION', render: facts },

@@ -171,6 +171,7 @@ export function flairReport(placed: readonly Pick<PlacedSound, 'role' | 'kind'>[
  * THREAT-1, KI-835, the shots after a lasting change to a place left in the place as it was: STATE-1, KI-836, the props that were another
  * thing of their kind: KIND-1, KI-838, whose drawings the render's are: KEYGUARD-1, KI-895, the finished file's black,
  * frozen and silent stretches, whose limits were set for an episode's master and are not yet measured on a story, and
- * whether the file's scan ran: FILECHECK-1, KI-897; its flash and blank frames are counted).
+ * whether the file's scan ran: FILECHECK-1, KI-897; its flash and blank frames are counted; what a shot's words name or
+ * its brief asks for that is not in the picture: SHOWN-1, KI-901, a new check whose flags are not all faults).
  */
-export const INFORMATION_CHECKS: readonly string[] = ['music', 'sfx', 'continuity', 'flight', 'solids', 'heads', 'groups', 'danger', 'state', 'kinds', 'cast-keys', 'file-picture', 'file-sound', 'file-scan'];
+export const INFORMATION_CHECKS: readonly string[] = ['music', 'sfx', 'continuity', 'flight', 'solids', 'heads', 'groups', 'danger', 'state', 'kinds', 'cast-keys', 'file-picture', 'file-sound', 'file-scan', 'shown'];

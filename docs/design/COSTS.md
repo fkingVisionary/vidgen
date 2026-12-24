@@ -312,6 +312,10 @@ What brings it down, at the same quality:
   now takes its kept cast with no art director call and paints only what is missing. The ninth render, the first with
   it, kept the seventh's people and places, painted 41 new pictures (poses and props its staging asked for) and cost
   US$6.20 in all, against US$6.07 for the eighth, which was short of 19 pictures when the drawing account ran dry.
+- **A story's staging is kept between renders, as a report for now** (STAGEKEEP-1, KI-896, SW-151): a finished render
+  writes what each shot's staging settled on, and the next one says how many shots it would take from it. It still
+  stages every shot, so a render costs what it did. Taking the unchanged shots (the staging calls of a second render
+  not paid again) is built and waits for one real render's report; its saving is not claimed before it is measured.
 - **No re-staging is paid for nothing** (STAY-1, KI-887): in the ninth render eleven hangar shots were sent back to
   the choreographer twice, and their crews' poses drawn, only for the scene builder to leave the crews out again; a
   danger's watchers now stay where leaving them out would empty the shot.

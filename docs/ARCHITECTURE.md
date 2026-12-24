@@ -5839,7 +5839,7 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
 `blinksOut`, the arrivals pass and the continuity check's `blinkFlags`
 (`o.large`) pass it on.
 
-### Checks and guards from the pipeline cards (SW-147 to SW-150)
+### Checks and guards from the pipeline cards (SW-147 to SW-153)
 
 - A story's own drawings (KEYGUARD-1, KI-895, SW-148,
   `stage/story-keys.ts`): `storyTag` gives a story its tag;
@@ -5888,8 +5888,44 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `modules/judge/src/artifacts.ts`): a listing that does not fit the bound
   drops its clean lines first and says how many; the cut is recorded with
   the judgement.
-- Said and shown (SHOWN-1, KI-901, `stage/shown.ts`): built and tested,
-  called by nothing yet.
+- Said and shown (SHOWN-1, KI-901, SW-152, `stage/shown.ts`): `shownOf` in
+  `stage/job.ts` calls `shownFlags` in `build()` after the continuity
+  notes, for a render whose look stages scenes in places and that is not a
+  sample. Its clock is the planned scenes (a title scene put first shifts
+  the built ones); `answeredLinks` maps staged actors back to subjects.
+  `shownCheck` gives the check `shown` (in `INFORMATION_CHECKS`,
+  `sfx/checks.ts`); flagged scenes get a `shown:` note; the Judge's digest
+  leaves both out for now (`judgedChecks`, `judgedNotes`,
+  `JUDGE_UNREAD_CHECKS` in `modules/judge/src/artifacts.ts`).
+  `shownRestage` (config, default false) adds `shownFixes` to the first
+  re-staging round (`shownReasons`, `addShownReasons`, at most
+  `SHOWN_RESTAGE_MAX` other shots).
+- A story's staging between renders (STAGEKEEP-1, KI-896, SW-151,
+  `stage/keep-staging.ts`): `stagingTold` gives the basis of every call
+  and each shot's key (`stagingBasis`, `shotKeyOf`); `takeKept` decides
+  per shot from the kept file (`readKeptStaging`,
+  `readKeptStagingOfRender`, `staleWhy`, `sentBack`, `planEntryId`,
+  `sameEntry`, `usesOf`); `saveKeptStaging` writes
+  `animation/keep/<projectId>/staging.json` and `staging/<renderId>.json`.
+  In `job.ts`: `takeStaging` (the checkpoint step `take`), `keepStaging`
+  (before the render row is recorded; `stagingKept` on the report; a shot
+  re-staged for want of its own place is kept as round `ownset`,
+  `keptAway`, and never taken), and for `on` only `keptCalls`,
+  `keptAnswers`, `putBack`, `keptReads`, `keptNet`, `settleFirst`,
+  `settleRound`. `ANIMATION_KEEP_STAGING` (`off`, `report`, `on`; default
+  `report`, also `KEEP_STAGING_DEFAULT`) and
+  `ANIMATION_KEEP_STAGING_FROM`; a stage built without the setting uses
+  the default, and a sample or a mock provider keeps nothing.
+  `StepCheckpoint.has` (`modules/story/src/checkpoint.ts`) tells a job
+  that began before the step existed.
+- The captions pass gives way (CAPFACE-2, KI-894, SW-153): `buildScenes`
+  in `stage/build.ts` wraps `storyBuilt` (the build, which returns
+  `refaced`, the shots whose re-framing was kept). `popsShown` counts POP
+  and GONE per shot and person in the story as built and in each play
+  (`playsOf`, over both builds); where the build with the pass has more,
+  `facesOff` leaves the re-framing out of those shots and the story is
+  built again, at most `GIVE_WAY_ROUNDS` (2) times, then with the pass off
+  everywhere.
 
 ## 20. Decisions
 

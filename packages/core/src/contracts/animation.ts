@@ -49,6 +49,11 @@ export const AnimationRenderJobInput = z.object({
   requestedBy: z.string().min(1).max(200),
   /** A render again after the Judge sent the last one back: fixes per shot key ("*": every scene), given to the choreographer. */
   fixes: z.record(z.string().max(64), z.array(z.string().min(1).max(500)).max(8)).optional(),
+  /**
+   * STAGEKEEP-1 (KI-896): stage every scene again, whatever the story's kept staging has (as a note for every scene
+   * does). Set by nothing in the product yet.
+   */
+  freshStaging: z.boolean().optional(),
 });
 export type AnimationRenderJobInput = z.infer<typeof AnimationRenderJobInput>;
 
@@ -384,7 +389,9 @@ export const AnimationRenderReport = z.object({
   director: z
     .object({
       bar: z.number(),
-      scores: z.array(z.object({ shotKey: z.string(), score: z.number(), issues: z.array(z.string()) })),
+      // `kept` (STAGEKEEP-1, KI-896): the read is the one a kept scene came with, made by an earlier render (not read
+      // again).
+      scores: z.array(z.object({ shotKey: z.string(), score: z.number(), issues: z.array(z.string()), kept: z.boolean().optional() })),
       sentBack: z.array(z.string()),
       restaged: z.array(z.string()),
       notes: z.array(z.string()),
@@ -411,6 +418,31 @@ export const AnimationRenderReport = z.object({
    * (empty when none is broken); absent elsewhere, and on every report made before it.
    */
   staging: AnimationStagingReport.optional(),
+  /**
+   * STAGEKEEP-1 (KI-896): what the render took of the story's kept staging, and what it kept for the next. `mode`
+   * 'report': nothing was taken (every shot staged by the choreographer as before) and `wouldKeep` of `of` staged shots
+   * would have been; 'on': `kept` of them were staged by their kept answer with no model call. `from`: the render the
+   * kept staging was of; `why`: what kept the whole of it from being taken; `fresh`: each shot staged again and why
+   * (F14); `notes`: what happened to single shots on the way; `written` / `notWritten` / `saved`: the shots kept for
+   * the story's next render, those that were not and why, and whether the file was stored. Absent where the switch is
+   * off (but on a job carried on with a take it had saved), on a sample, with a MOCK provider, and on every report
+   * made before it.
+   */
+  stagingKept: z
+    .object({
+      mode: z.enum(['report', 'on']),
+      of: z.number().int().min(0),
+      wouldKeep: z.number().int().min(0).optional(),
+      kept: z.number().int().min(0).optional(),
+      from: z.string().nullable(),
+      why: z.array(z.string()),
+      fresh: z.array(z.object({ shotKey: z.string(), why: z.string() })),
+      notes: z.array(z.string()),
+      written: z.number().int().min(0),
+      notWritten: z.array(z.object({ shotKey: z.string(), why: z.string() })),
+      saved: z.boolean(),
+    })
+    .optional(),
 });
 export type AnimationRenderReport = z.infer<typeof AnimationRenderReport>;
 

@@ -919,7 +919,12 @@ export function checkNewCast(answered: ChoreographyOutput['newCast'], ctx: Pick<
         // A second member (GROUP-1) is carried on even once the library holds its drawing (reused, or drawn earlier in
         // the render): it plays its first's repeats and counts against the render's second members.
         const carried = isSecondMember(c) && !ctx.plan.characters.some((p) => p.key === c.key) && !req.extras.some((e) => e.key === c.key);
-        if (!carried && (planned('characters', c.key) || req.characters.has(c.key))) continue;
+        // A person an earlier render of the story added, whose drawing the library holds by now (STAGEKEEP-1, KI-896,
+        // F2): a kept scene stages them by key with no request of its own, so they are carried on as the render's extra
+        // people (told to a re-staging, counted against what it may add), never dropped for being in the library.
+        // Nobody a render adds itself is held by the library it started with, so every other render is as it was.
+        const held = !isSecondMember(c) && !ctx.plan.characters.some((p) => p.key === c.key) && ctx.cast.characters.some((x) => x.key === c.key) && !req.extras.some((e) => e.key === c.key);
+        if (!carried && !held && (planned('characters', c.key) || req.characters.has(c.key))) continue;
         // A second member the library already holds is no new picture.
         if (!c.reuse && !ctx.cast.characters.some((x) => x.key === c.key)) req.characters.set(c.key, needOfPlanCharacter(c));
         req.extras.push(c);

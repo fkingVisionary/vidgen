@@ -85,6 +85,14 @@ export class StepCheckpoint<S extends string> {
     return out;
   }
 
+  /**
+   * Whether `step` is saved by the attempt being carried on. Read only: nothing is computed, saved or dropped (a render
+   * asks it of a step added after a job began, so that job is never asked the new step: STAGEKEEP-1, KI-896).
+   */
+  has(step: S): boolean {
+    return this.resuming && step in this.saved.steps;
+  }
+
   /** Record that a step was not needed this time, so later steps can still be reused. */
   async skip(step: S): Promise<void> {
     const prior = this.saved.steps[step];

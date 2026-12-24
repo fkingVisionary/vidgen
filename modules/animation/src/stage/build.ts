@@ -243,13 +243,144 @@ export function buildScenes(a: {
    * moment of the story alike across places (KI-778, light.ts). Absent: none is read.
    */
   sentences?: ReadonlyMap<string, readonly string[]>;
-}): BuiltScenes {
+}, facesOff?: FacesOff): BuiltScenes {
+  // Faces above the captions never cost a person popping up from nothing or shrinking away to nothing (KI-894, second
+  // step). Once the camera pass has re-framed a shot, a later step that lets someone with no way off stay to the shot's
+  // end, or be there from its first frame (KI-884, KI-827, KI-828), can refuse: staying would put them back under the
+  // captions. They then blink in or out, which is the worse fault of the two. So the story is never worse in that for
+  // the pass, by construction. It is built as ever, and where the pass kept no re-framing, or no one pops in it at all,
+  // that is the story: nothing more is built. Otherwise it is built once more without the pass (`facesOff` 'all') and
+  // the two are compared by who pops up or shrinks away in each shot, as the continuity check reports them (popsShown):
+  // in the story as built, and as it is played where the narrator steps aside for a shot or stays on for it all the
+  // same (the build's asides), for the pass can cost such a play of a shot and leave the shot as built untouched.
+  // Where the story with the pass has one the story without it lacks, the pass gives way and the story is built again,
+  // and compared again: up to GIVE_WAY_ROUNDS times, and then, or with no re-framing of that shot's place left to give
+  // way, the story without the pass is the one shown. So no rule for where it gives way is trusted: only a build seen
+  // to have no such pop is ever returned. Each shot the pass gave way in says so.
+  // With `facesOff` (tests only) the story is built once as told, unguarded.
+  if (facesOff !== undefined) return storyBuilt(a, facesOff).built;
+  const first = storyBuilt(a, NO_SHOTS);
+  if (!first.refaced.size) return first.built;
+  const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
+  // The shots any of these builds has another play of than the one built. Two builds are read over the plays of both:
+  // one that lacks a play the other has shows that shot as built, and that is what its play is held against.
+  const playsOf = (...bs: BuiltScenes[]) => [...new Set(bs.flatMap((b) => [...(b.asides?.keys() ?? [])]))];
+  const shown = (b: BuiltScenes, plays: readonly string[]) => popsShown(b, plays, headAt, a.seated);
+  let cur = first;
+  if (!shown(first.built, playsOf(first.built)).size) return first.built;
+  const plain = storyBuilt(a, 'all');
+  // A shot's place (its own id where its set shows none: it gives way alone).
+  const placeIn = (b: BuiltScenes, id: string): string => ((x) => (x?.template === 'stage' ? placeOfSet((x.params as RenderStageParams).set) : null) ?? id)(b.final.find((s) => s.id === id));
+  const said = (f: { up: string[]; away: string[] }) => [...(f.up.length ? [`pop up from nothing in ${f.up.join(', ')}`] : []), ...(f.away.length ? [`shrink away to nothing in ${f.away.join(', ')}`] : [])].join(' and someone ');
+  // The shots the pass gave way in, each with its note, and every shot some build of the story had re-framed.
+  const gave = new Map<string, string>();
+  const tried = new Set(first.refaced);
+  // The places whose own popping shots have given way already.
+  const narrowed = new Set<string>();
+  const noted = (b: BuiltScenes): BuiltScenes => {
+    for (const [id, note] of gave) b.reports.find((r) => r.id === id)?.notes.push(note);
+    return b;
+  };
+  for (let round = 0; ; round++) {
+    // Who pops in this build more often than in the story without the pass: by place, the shots they pop up in and
+    // those they shrink away in.
+    const plays = playsOf(cur.built, plain.built);
+    const without = shown(plain.built, plays);
+    const fresh = new Map<string, { up: string[]; away: string[] }>();
+    for (const [key, p] of shown(cur.built, plays)) {
+      if (p.n <= (without.get(key)?.n ?? 0)) continue;
+      const place = placeIn(cur.built, p.id);
+      const at = fresh.get(place) ?? { up: [], away: [] };
+      const ids = p.away ? at.away : at.up;
+      if (!ids.includes(p.id)) ids.push(p.id);
+      fresh.set(place, at);
+    }
+    if (!fresh.size) return noted(cur.built);
+    // Where it gives way: the first time a place has such a pop, in the shots they pop in that the pass re-framed (the
+    // step that would have kept them there refused for that shot's own framing: one shot's faces for one pop); the
+    // next time, or where it re-framed none of those, in every shot of the place it re-framed (a re-framing carries on
+    // into the shots cut to after it and moves the end of the shot cut from, so any of the place's can be the cause).
+    const more = new Map<string, string>();
+    for (const [place, f] of round < GIVE_WAY_ROUNDS ? fresh : []) {
+      const left = [...cur.refaced].filter((id) => !gave.has(id) && placeIn(cur.built, id) === place);
+      const own = narrowed.has(place) ? [] : left.filter((id) => f.up.includes(id) || f.away.includes(id));
+      narrowed.add(place);
+      // A shot that gives way for a pop of its own says so. Where every re-framing of the place gives way, which of
+      // them would have cost the person is not known, and each says that.
+      for (const id of own.length ? own : left) more.set(id, own.length ? `re-framing for the captions left out: it would have had someone ${said(f)} (KI-739, KI-894)` : `re-framing for the captions left out: the re-framings of its place together would have had someone ${said(f)}, and which of them would is not known (KI-739, KI-894)`);
+    }
+    if (!more.size) {
+      // No build kept a re-framing without it: the story without the pass, every shot a build had re-framed saying so.
+      const all = { up: [...fresh.values()].flatMap((f) => f.up), away: [...fresh.values()].flatMap((f) => f.away) };
+      for (const id of tried) gave.set(id, `re-framing for the captions left out: the story would still have had someone ${said(all)}, so none is kept in it (KI-739, KI-894)`);
+      return noted(plain.built);
+    }
+    for (const [id, note] of more) gave.set(id, note);
+    cur = storyBuilt(a, new Set(gave.keys()));
+    for (const id of cur.refaced) tried.add(id);
+  }
+}
+
+/**
+ * The shots a story is built in without the camera's captions pass (KI-894), by their ids; 'all': every shot. Internal
+ * to the build (the whole-story guard's own builds in buildScenes, and its tests): not a setting, and no part of any
+ * stored config or contract.
+ */
+export type FacesOff = ReadonlySet<string> | 'all';
+const NO_SHOTS: ReadonlySet<string> = new Set();
+
+/**
+ * How many times at most the captions pass gives way and the story is built again (KI-894) before the story without
+ * the pass is the one shown: once in the shots that had someone pop, once more in every shot of their place.
+ */
+const GIVE_WAY_ROUNDS = 2;
+
+/**
+ * Who a viewer is shown popping up from nothing or shrinking away to nothing (KI-894), as the continuity check reports
+ * them: its POP and its GONE (KI-827, KI-828), found by the check's own finders with the heads the render gives it
+ * (popsIn, less whoever is back where they stood at the cut, who is the check's VANISH; popsAway). In the story as
+ * built, and in each other way a viewer can be shown it (narrator.ts narrate, CornerAside): with the narrator away for
+ * one of the shots `plays` names (the build's aside for it, the next shot as the aside carries into it), and with him
+ * on for it all the same (its stay, the cuts it names dipping through black). A build with no such play of a shot
+ * shows it as built, and is read so. By play, shot, way and person: the shot's id, whether they go away, and how many
+ * times.
+ */
+function popsShown(b: BuiltScenes, plays: readonly string[], headAt: ReturnType<typeof headPlaceOf> | undefined, seated?: (sprite: string) => boolean): Map<string, { id: string; away: boolean; n: number }> {
+  const out = new Map<string, { id: string; away: boolean; n: number }>();
+  const found = (scenes: readonly SpecScene[]): { id: string; away: boolean; who: string | null }[] => {
+    const at = (j: number, index: number, away: boolean) => ({ id: scenes[j]!.id, away, who: personOf((scenes[j]!.params as RenderStageParams).actors[index]!) });
+    return [...[...popsIn(scenes, headAt)].flatMap(([j, ps]) => ps.filter((p) => !p.returning).map((p) => at(j, p.index, false))), ...[...popsAway(scenes, headAt, seated)].flatMap(([j, ws]) => ws.map((w) => at(j, w.index, true)))];
+  };
+  const built = found(b.final);
+  const count = (play: string, pops: readonly { id: string; away: boolean; who: string | null }[]): void => {
+    for (const p of pops) {
+      const key = JSON.stringify([play, p.id, p.away, p.who]);
+      out.set(key, { id: p.id, away: p.away, n: (out.get(key)?.n ?? 0) + 1 });
+    }
+  };
+  count('', built);
+  for (const id of plays) {
+    const aside = b.asides?.get(id);
+    const stay = aside?.stay;
+    count(`away for ${id}`, aside ? found(b.final.map((s) => (s.id === id ? { ...s, params: aside.params } : s.id === aside.next?.id ? { ...s, params: aside.next.params } : s))) : built);
+    count(`on for ${id}`, stay ? found(b.final.map((s) => (s.id === id ? { ...s, params: stay.params, ...(stay.dips ? { transitionIn: 'dip' as const } : {}) } : s.id === stay.dipsNext ? { ...s, transitionIn: 'dip' as const } : s))) : built);
+  }
+  return out;
+}
+
+/**
+ * The story built once (buildScenes), the camera's captions pass left out of the shots `facesOff` names (KI-894), and
+ * the shots whose re-framing for the captions any of its builds kept (`refaced`): with none, the story is the very one
+ * built with the pass off everywhere, but for the pass's own notes.
+ */
+function storyBuilt(a: Parameters<typeof buildScenes>[0], facesOff: FacesOff): { built: BuiltScenes; refaced: Set<string> } {
   // With places, people stand from their first shot of a place where a later shot of it needs them (KI-774): the story
   // is built again with the spots the last build moved someone to at a cut within a place, as long as that moves people
   // less at those cuts, up to SPOT_PASSES builds. A spot found once is kept (the first shot to need it decides).
   // A map's people are drawn on it as small figures (KI-840): every step reads a map set as a map.
   const m = a.places?.maps?.size ? { ...a, surfaces: withMaps(a.surfaces, a.places.maps) } : a;
-  let run = buildPass(m, new Map());
+  let run = buildPass(m, new Map(), facesOff);
+  const refaced = new Set(run.refaced);
   let spots: Spots = new Map();
   for (let pass = 1; pass < SPOT_PASSES && run.needs.size; pass++) {
     const more = new Map<string, Map<string, number>>([...spots].map(([place, need]) => [place, new Map(need)]));
@@ -264,12 +395,13 @@ export function buildScenes(a: {
       more.set(place, into);
     }
     if (!added) break;
-    const next = buildPass(m, more);
+    const next = buildPass(m, more, facesOff);
+    for (const id of next.refaced) refaced.add(id);
     if (next.jumps >= run.jumps - 1e-9) break;
     spots = more;
     run = next;
   }
-  return run.built;
+  return { built: run.built, refaced };
 }
 
 /** How many times at most buildScenes builds the story to stand people where a later shot needs them (KI-774). */
@@ -405,12 +537,14 @@ function seatedKept<T extends { params: RenderStageParams; notes: string[] }>(wa
  * One build of the story (buildScenes), with people new to a place standing where `spots` says a later shot of it needs
  * them (KI-774). Also what it found: where a shot moved someone already seen in its place at its cut (`needs`: place →
  * person → their head there, the first shot to move them deciding) and by how much in all (`jumps`, a share of the
- * frame's width).
+ * frame's width). With `facesOff` (KI-894, internal: buildScenes' whole-story guard), the camera's captions pass is
+ * left out of those shots; `refaced`: the shots whose re-framing for the captions this build kept, by their ids.
  */
-function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built: BuiltScenes; needs: Map<string, Map<string, number>>; jumps: number } {
+function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff: FacesOff = NO_SHOTS): { built: BuiltScenes; needs: Map<string, Map<string, number>>; jumps: number; refaced: string[] } {
   const { has, maxHold, motion } = a;
   const needs = new Map<string, Map<string, number>>();
   let jumps = 0;
+  const refaced: string[] = [];
   const stills: BuiltScenes['stills'] = [];
   const reports: BuiltScenes['reports'] = [];
   const fallbacks: BuiltScenes['fallbacks'] = [];
@@ -1223,9 +1357,10 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       if (lastFraming && placeOfSet(before.set) === lastFraming.place && !lastFraming.short && plainChange(k0, lastFraming) && !plainChange(q0, lastFraming) && !sameFraming(q0, lastFraming)) return false;
       return thoughtsKept(after) || !thoughtsKept(before);
     };
-    // A shot pulled wide for a flight is not touched. After a straight cut within the place, opening on the last shot's
-    // framing is one of the ways tried.
-    const facing = a.captions && !wide[i] ? facesClear(paced, sceneMs, a.captions, { ...look, carry: lastFraming && !lastFraming.short && placeOfSet(paced.set) === lastFraming.place && x.transitionIn !== 'dip' ? lastFraming : null, ok: facesOk }) : null;
+    // A shot pulled wide for a flight is not touched, nor one the whole-story guard has the pass give way in
+    // (`facesOff`, buildScenes). After a straight cut within the place, opening on the last shot's framing is one of
+    // the ways tried.
+    const facing = a.captions && !wide[i] && !(facesOff === 'all' || facesOff.has(x.id)) ? facesClear(paced, sceneMs, a.captions, { ...look, carry: lastFraming && !lastFraming.short && placeOfSet(paced.set) === lastFraming.place && x.transitionIn !== 'dip' ? lastFraming : null, ok: facesOk }) : null;
     const facesKept = facing?.changed ? guarded(paced, 'keeping faces and hands above the captions', facing) : null;
     // A cut within one place joined (KI-760): when keeping everyone in frame or the corner clear eased the carried
     // framing again, this shot opens on the last one's all the same and moves on from it, or the last one ends on this
@@ -1272,6 +1407,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
     const noGain = !!withFaces && (!rankLess(withFaces.rank, asPaced.rank) || withFaces.lastUnder > asPaced.lastUnder);
     const done = withFaces && !cutWorse && !noGain ? withFaces : asPaced;
     if (withFaces && done === withFaces) f.notes.push(...facing!.notes);
+    if (withFaces && done === withFaces) refaced.push(x.id);
     if (facing && !facing.changed) f.notes.push(...facing.notes);
     // The note names what the cut would have been left with: a jump, a wobble, a move off the camera's pace.
     const worse = withFaces && cutWorse ? [...(withFaces.jump && !asPaced.jump ? ['a jump at the cut'] : []), ...(withFaces.wob > asPaced.wob ? ['a wobble of the camera'] : []), ...(withFaces.pace > asPaced.pace || (withFaces.whip && !asPaced.whip) ? ["a move off the camera's pace"] : [])] : [];
@@ -2056,7 +2192,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots): { built:
       });
     }
   }
-  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights, ...(dangers.size ? { dangers } : {}), ...(maps.size ? { maps } : {}) }, needs, jumps };
+  return { built: { final, stills, reports, fallbacks, notes: dressed.notes, caught, ...(corners ? { corners } : {}), ...(asides.size ? { asides } : {}), flights, ...(dangers.size ? { dangers } : {}), ...(maps.size ? { maps } : {}) }, needs, jumps, refaced };
 }
 
 /** How long the camera takes to move into a joined framing (KI-760), the calmer first; never faster than a snap. */

@@ -216,6 +216,20 @@ describe("the look review's re-staging setting (COST-3, KI-632)", () => {
     expect(() => parseEnv({ ...base, ANIMATION_KEY_GUARD: 'no' })).toThrow(/ANIMATION_KEY_GUARD/);
   });
 
+  it('reports on a story\'s kept staging unless ANIMATION_KEEP_STAGING says off or on (STAGEKEEP-1, KI-896), and refuses other values at start-up', () => {
+    expect(parseEnv(base).ANIMATION_KEEP_STAGING).toBe('report');
+    expect(parseEnv({ ...base, ANIMATION_KEEP_STAGING: '' }).ANIMATION_KEEP_STAGING).toBe('report');
+    expect(parseEnv({ ...base, ANIMATION_KEEP_STAGING: ' Off ' }).ANIMATION_KEEP_STAGING).toBe('off');
+    expect(parseEnv({ ...base, ANIMATION_KEEP_STAGING: 'report' }).ANIMATION_KEEP_STAGING).toBe('report');
+    expect(parseEnv({ ...base, ANIMATION_KEEP_STAGING: 'ON' }).ANIMATION_KEEP_STAGING).toBe('on');
+    for (const bad of ['yes', 'true', 'reporting', '1']) expect(() => parseEnv({ ...base, ANIMATION_KEEP_STAGING: bad })).toThrow(/ANIMATION_KEEP_STAGING/);
+    // The render to take from on purpose: unset unless it is a render's id.
+    expect(parseEnv(base).ANIMATION_KEEP_STAGING_FROM).toBeUndefined();
+    expect(parseEnv({ ...base, ANIMATION_KEEP_STAGING_FROM: '' }).ANIMATION_KEEP_STAGING_FROM).toBeUndefined();
+    expect(parseEnv({ ...base, ANIMATION_KEEP_STAGING_FROM: ' 3f2b8c1e-5d4a-4b6f-9e7a-1c2d3e4f5a6b ' }).ANIMATION_KEEP_STAGING_FROM).toBe('3f2b8c1e-5d4a-4b6f-9e7a-1c2d3e4f5a6b');
+    expect(() => parseEnv({ ...base, ANIMATION_KEEP_STAGING_FROM: 'render-7' })).toThrow(/ANIMATION_KEEP_STAGING_FROM/);
+  });
+
   it('is off unless ANIMATION_DIRECTOR_REVIEW is on (DIRECT-REVIEW), and refuses other values', () => {
     expect(parseEnv(base).ANIMATION_DIRECTOR_REVIEW).toBe('off');
     expect(parseEnv({ ...base, ANIMATION_DIRECTOR_REVIEW: '' }).ANIMATION_DIRECTOR_REVIEW).toBe('off');

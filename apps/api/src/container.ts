@@ -288,6 +288,10 @@ export function createContainer(
       ...(env.ANIMATION_KEEP_CAST_FROM ? { keepCastFrom: env.ANIMATION_KEEP_CAST_FROM } : {}),
       // Each story keeps its own drawings unless the variable says off (KEYGUARD-1, KI-895).
       keyGuard: env.ANIMATION_KEY_GUARD,
+      // A story's staging is kept between its renders as the variable says: off, report (the default) or on
+      // (STAGEKEEP-1, KI-896).
+      keepStaging: env.ANIMATION_KEEP_STAGING,
+      ...(env.ANIMATION_KEEP_STAGING_FROM ? { keepStagingFrom: env.ANIMATION_KEEP_STAGING_FROM } : {}),
       lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
       lookRestage: env.ANIMATION_LOOK_RESTAGE === 'on',
       directReview: env.ANIMATION_DIRECTOR_REVIEW === 'on',

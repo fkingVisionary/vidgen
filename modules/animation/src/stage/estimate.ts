@@ -208,6 +208,8 @@ export function estimateRender(given: Omit<RenderInputs, 'storyboard'>, provider
   const inputs = storyInputs(given, opts);
   const staged = inputs.shots.filter(choreographed);
   const sound = sfxOf(inputs.guide.content.profile) !== null;
+  // STAGEKEEP-1 (KI-896, F11): the estimate is not changed here: it prices a call for every section, though a render
+  // that takes kept scenes ('on') asks fewer. A kept story's estimate would count only the shots not taken.
   const calls = callGroups(staged);
   const system = choreographySystemPrompt(inputs.guide.content).length;
   const mock = providers.ai.info.mock;

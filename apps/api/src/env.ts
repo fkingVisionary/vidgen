@@ -255,6 +255,20 @@ export const EnvSchema = z
      * found by its key alone, as before.
      */
     ANIMATION_KEY_GUARD: opt(z.string().trim().toLowerCase().pipe(z.enum(['on', 'off'])).default('on')),
+    /**
+     * A story's staging is kept between its renders (STAGEKEEP-1, KI-896). `report` (the default: nothing has to be
+     * set): a finished render keeps what it settled on for each shot, and the next one says how many shots it would
+     * take from that, while every shot is still staged by the choreographer as before. `on`: those shots are taken
+     * with no model call, and only a shot told something new is staged. `off`: nothing is kept, read or said (a job
+     * carried on with Retry keeps the take an earlier attempt of it saved).
+     */
+    ANIMATION_KEEP_STAGING: opt(z.string().trim().toLowerCase().pipe(z.enum(['off', 'report', 'on'])).default('report')),
+    /**
+     * Optional (STAGEKEEP-1, KI-896): the render (its id) whose kept staging the story's next render takes on purpose,
+     * whatever its last finished render is. Unset (the default): only the staging of the story's last finished render
+     * is taken. Where the named render has no kept copy of this story, nothing is taken: every shot is staged.
+     */
+    ANIMATION_KEEP_STAGING_FROM: opt(z.string().trim().uuid().optional()),
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */
     ANIMATION_LOOK_THRESHOLD: opt(z.coerce.number().min(0).max(10).default(6)),
     /**

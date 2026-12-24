@@ -5977,3 +5977,108 @@ Date: 2026-12-23. Status: LIVE at `288a747` (deployed 2026-12-23 10:59 UTC while
   flag if it ever happens.
 -  **Its money.** None. Build time up by nothing measurable on plain stories and 4% to 8% on rich ones. No setting, no
   migration.
+
+## SW-151: A story's staging is kept between renders, first as a report only (STAGEKEEP-1)
+
+Date: 2026-12-23. Status: in code, not yet deployed (KI-896). Reversible: `ANIMATION_KEEP_STAGING=off`.
+
+-  **What happened.** The owner on story 1's eighth render: "the cast and crew should not have to be re made between
+  renders". KEEP-1 (SW-139) keeps the cast. The choreographer's answers were kept only inside one job, so renders 9 and
+  10 staged all 107 scenes anew: a fault the owner did not have in one render can appear in the next with no change of
+  theirs, the staging is paid for again, and the look judge cannot be measured against itself while the staging moves
+  under it (KI-900).
+-  **What is decided.** At the end of a real render what each shot's staging settled on is written to the story's
+  storage, with what it was made from: what the choreographer is told for every shot, the shot's own brief, and the plan
+  entries, place, added people and poses its scene uses. A later render may take a shot whose every one of those is
+  unchanged, from the file the story's last finished render wrote, and ask the choreographer only about the rest.
+-  **It ships as a report, and that is the default.** `ANIMATION_KEEP_STAGING` is `off`, `report` or `on`. In `report` a
+  render reads the kept file, says how many shots it would take and why not the others, stages every shot exactly as
+  before, and writes the file at its end. It was measured against the commit before it through the real job: the same
+  requests in the same order, the same batches, steps, scenes and costs, also with storage refusing every read and
+  write. Taking shots (`on`) is built and tested and is switched on by a later code change, after one real render's
+  report has been read and the open points in KI-896 are settled, at a moment when nothing renders.
+-  **Why not straight to `on`.** A staging taken wrongly is a fault the owner sees and nobody asked for; a report that
+  is wrong costs nothing. The two adversarial reviews each found a case the build had wrong in `on` only (a note for
+  every scene told to one shot; calls rewritten with nothing taken) and none that changes a render in `report`.
+-  **What always stages again.** A shot a "Fix this" note names; every shot where the note is for the whole story, where
+  fresh staging is asked for, or where what every shot is told changed (a prompt, the model, the title); a shot whose
+  storyboard line, plan entry, place, added people or poses changed; everything where the kept file is not from the
+  story's last finished render or cannot be read. An unreadable file is said as that, with a log line, and never as a
+  story with nothing kept.
+-  **It can never fail or change a render.** The owner's rule: fix within the render, never fail out. Every read, the
+  take and the write are caught; a failure means every shot is staged as before and the report says why. Never on a
+  channel's sample, never with a mock provider.
+-  **What a shot's key leaves out, on purpose.** A call's section label and its neighbouring shots, plan entries the
+  scene does not use, pose lists beyond the poses used, and the words of a plan entry whose drawing the library already
+  holds: a change to one of these alone does not stage a kept shot again. Keys are the story's own (SW-148).
+-  **What the cross-review changed.** Four reviewers read the three changes of this batch together, each finding
+  attacked by a second. Nothing changes a render in `report`. Fixed before shipping: the end-of-render note sat under a
+  staging step, so the dashboard's percentage fell back for a moment at the very end (it is now said under `store`, and
+  says it is a report); a scene staged around a place the render could not draw was kept as the shot's own (it is now
+  never taken); a named render's unreadable copy was said as a render with nothing kept. Left for `on`, in KI-896: a
+  carried-on job writes its saved answers under today's keys, the director's read of a replaced scene is carried onto
+  the new one, and the net swallows a provider's passing failure. The file format number goes up when `on` ships, so no
+  report-mode file is ever taken.
+-  **Its money.** In `report`: no paid call more or fewer; one storage read and one database read at the start, two
+  small files written at the end. In `on` a render pays the choreographer only for the shots it stages; how much that
+  saves is not claimed until a real render has been read. No migration; two settings, `ANIMATION_KEEP_STAGING` (default
+  `report`) and `ANIMATION_KEEP_STAGING_FROM` (optional: a named render's copy).
+
+## SW-152: "Said and shown" is read in every story render, as information (SHOWN-1)
+
+Date: 2026-12-23. Status: in code, not yet deployed (KI-901). Reversible: the code.
+
+-  **What happened.** The owner on render 7: "billion" said with no cash shown. SHOWN-1's check (a thing the words name,
+  and the cast has a drawing for, is in the picture on its word) was built and reviewed and called by nothing.
+-  **What is decided.** Every story render reads it: one information check `shown` and a note on each flagged scene, on
+  the scenes as rendered, and one progress line with the first staging's figure to hold them against. It is never
+  counted: not in the render's pass mark, not in the Judge's facts or pre-check, not in delivery or cost. A channel's
+  sample has no such check. A fault inside it gives no check and one log line, a progress note that cannot be written
+  is caught, and the render goes on.
+-  **The Judge does not read it yet.** The Judge's digest lists every information check and every scene's notes, so the
+  first wiring listed `shown` too. The cross-review named that as the one request to a paid model this batch changed on
+  the default path, and about one flag in three was not a fault when a reviewer read story 1's frames. So the check line
+  and the `shown:` notes are left out of the digest (`JUDGE_UNREAD_CHECKS`): the Judge reads, to the byte, the digest of
+  the same render without the check. They go in once a real render's flags have been read.
+-  **Its fix stays off.** Sending flagged shots back to the choreographer with what is missing is built (`shownRestage`,
+  no environment variable) and off. On, it adds at most one staging call a render and a drawing with its picture check
+  for each thing staged for the first time (about US$0.4 a render), and nothing yet proves a re-staged shot is no worse.
+  It waits for one real render's flags to be read and for the owner's yes.
+-  **Its limits.** It sees only things the cast has a drawing for (story 1 offline: 10 or 11 of 107 scenes flagged; a
+  reviewer reading frames judged about two in three of the flags real): a thing with no drawing of its own stays the art
+  director's and the look judge's.
+-  **Its money.** None with the fix off: measured through the real job, with the check taken out and with it wired, the
+  scenes, the requests and the cost are the same. No setting, no migration.
+
+## SW-153: The captions re-framing gives way wherever it would cost someone popping in or out (CAPFACE-2)
+
+Date: 2026-12-23. Status: in code, not yet deployed (KI-894). Reversible: the code.
+
+-  **What happened.** CAPFACE-1 (SW-150) cleared faces from under the captions and, in 4 shots of 2,100 stress stories,
+  cost a person shrinking away or popping up. The owner has called people blinking away the worse fault.
+-  **What is decided.** The whole story is guarded, not the shot. The story is built; where the pass kept a re-framing
+  and someone pops, the story is built again with the pass off and the two are compared, as built and in every way the
+  narrator's plan can play a shot. Where the pass adds a pop, its re-framing gives way, and the result is compared again
+  before it is returned.
+-  **Narrow first.** The re-framing gives way first in the re-framed shots of the place where the pop is, then in every
+  re-framed shot of the place, at most twice; failing that the story is built with no re-framing. Giving way everywhere
+  at once would throw away re-framings that cost nothing; every build is compared before it is returned, so the narrow
+  rule cannot let a pop through.
+-  **The review found the hole.** The first build compared only the story as built. The narrator's plan can play a shot
+  another way (stepped aside, or staying on), and 5 of 4,800 new-seed stories had a pop only there. The guard now reads
+  every play of both builds; after that, 9,600 stress stories have no pop the story without the pass lacks.
+-  **What it gives back.** A shot given way is as it was without the pass, so a face can be under the words there again:
+  moments under the captions in the ten runs 17,347 before the pass, 4,984 with CAPFACE-1, 5,086 with the guard. The
+  smaller fault, by the owner's own ranking.
+-  **What it guarantees, exactly.** No more people popping up or shrinking away than without the pass, in the story as
+  built and as the narrator may play each shot, per build. Other kinds of continuity flag and the assembled render are
+  measured (never more frequent in 12,986 stories), not guaranteed. Where the pop is in a shot the pass did not
+  re-frame, every re-framing of that place gives way at once (15 of 21 in one seeded story of 107 shots), and each such
+  shot's note says that which of them would have cost the person is not known.
+-  **Its money and its time.** No paid call, no setting, no migration. Time: where the pass keeps no re-framing in a
+  story, or nobody pops in it, nothing more is built; otherwise the whole story is built a second time, and a third or
+  fourth where the pass gives way, on every scene build of the render. The first measure (1.06 to 1.11 times) was on
+  stories of 2 to 4 shots; the cross-review measured stories of 107 shots, where the second build ran in 26 of 28 and a
+  build took 1.7 to 2.3 times as long. A render can be minutes longer and none fails for it; story 1 as staged offline
+  keeps no re-framing and is built once. The first real render's step timings will show the real figure; skipping the
+  guard in the two builds that only ask what cannot be shown is the cheap reduction if it is wanted.
