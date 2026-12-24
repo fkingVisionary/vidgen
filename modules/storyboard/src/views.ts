@@ -586,9 +586,12 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
       entriesOf.set(a.id, entries);
       for (const x of entries) takeIds.add(x.generationId);
     }
-  const takes = await db.voiceGeneration.findMany({ where: { id: { in: [...takeIds] } }, select: { id: true, status: true, alignment: true, audioAsset: { select: { isMock: true } } } });
+  const takes = await db.voiceGeneration.findMany({ where: { id: { in: [...takeIds] } }, select: { id: true, status: true, audioAsset: { select: { isMock: true } } } });
   const takeOf = new Map(takes.map((t) => [t.id, t]));
-  const mockTake = (t: (typeof takes)[number] | undefined) => !t || !!t.audioAsset?.isMock || (t.alignment as { source?: unknown } | null)?.source === 'MOCK';
+  // A take whose word timings are a stand-in's is MOCK too. Only that one word of its alignment is asked for, of the
+  // database: the alignment itself (every word and character of the take, timed) is not read here.
+  const mockAligned = new Set((await db.voiceGeneration.findMany({ where: { id: { in: [...takeIds] }, alignment: { path: ['source'], equals: 'MOCK' } }, select: { id: true } })).map((t) => t.id));
+  const mockTake = (t: (typeof takes)[number] | undefined) => !t || !!t.audioAsset?.isMock || mockAligned.has(t.id);
   const production = await loadVisualProduction({ db, catalog: deps.catalog }, project.id);
   const activeJob = await db.job.findFirst({ where: { projectId: project.id, type: { in: ['VISUAL_PLAN', 'STORYBOARD_PREVIEW'] }, status: { in: ['QUEUED', 'RUNNING'] } }, select: { type: true } });
   const runViews: StoryboardInputsView['runs'] = runs.map((r) => {

@@ -1120,7 +1120,11 @@ class FrameRenderRun {
     // A title flash's sounds: a whoosh or an impact on each word (or line), the theme's sting as the people run off.
     const sounds = flash ? await this.flashSounds(flash, key, a.episodeId) : null;
     const effects: MixEffects | null = sounds?.cues.length ? { cues: sounds.cues, rule: this.flashRule } : null;
-    const mix = await mixAudio({ narration, cues, words: built.words, out: mixed, durationMs: spec.durationMs, musicLevels: a.musicLevels, signal: ctx.signal, ...(effects ? { effects } : {}) });
+    // The voice is levelled as a story's is, by the loudness of its speech alone (levelBy): what sounds in its gaps
+    // (the sting after the last word) is not counted. Counted, a segment that ends on its sting at the level a gap's
+    // music has comes out with the presenter 0.4 to 1.5 dB louder than the narrator of the story beside it (2.5 dB
+    // with 2.5 s of music after the last word, 4 dB with 5 s); so levelled, 0.1 dB or less.
+    const mix = await mixAudio({ narration, cues, words: built.words, out: mixed, durationMs: spec.durationMs, musicLevels: a.musicLevels, levelBy: 'speech', signal: ctx.signal, ...(effects ? { effects } : {}) });
     await muxVideo(silent, mixed, out, ctx.signal);
     const probe = await probeVideo(out, { width: spec.width, height: spec.height, durationMs: spec.durationMs }, ctx.signal);
     if (!probe.check?.ok) throw new Error(`${key}'s render is not what its spec asks for: ${probe.check?.problems.join('; ') ?? 'not checked'}`);

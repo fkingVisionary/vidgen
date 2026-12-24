@@ -75,6 +75,42 @@ export async function masterResolutionFor(db: Database, frameProjectId: string):
   return masterResolutionOf(guide?.content.profile ?? null);
 }
 
+/** KI-932: what an assembly's work files weigh (assemblyDiskNeed). The segments' sound: float PCM, 48 kHz stereo. */
+export const WAV_BYTES_PER_SEC = 48_000 * 2 * 4;
+/** A 2160p master's picture is counted at this rate (about 13 Mb/s measured on the pilot), or at its cap when lower. */
+export const UHD_ESTIMATE_KBPS = 15_000;
+/** The copy to watch is counted at this rate (about 2.8 Mb/s measured; its cap is WATCH_MAX_KBPS). */
+export const WATCH_ESTIMATE_KBPS = 4_000;
+/** What is asked for over the sum: the MPEG-TS pieces weigh a few percent more than the MP4s they are cut from. */
+export const DISK_MARGIN = 1.15;
+
+/**
+ * KI-932: the most disk one assembly holds in its work directory at a time, in bytes, estimated before anything is
+ * fetched. With S the fetched segments (s the largest), W their sound as PCM (WAV_BYTES_PER_SEC), A the master's sound
+ * (192 kb/s), M the master's picture (an upscaled master's at UHD_ESTIMATE_KBPS or its cap; else the segments' own
+ * size) and T the copy to watch (WATCH_ESTIMATE_KBPS, upscaled masters only), and each file removed as soon as its
+ * last reader has ended, the directory holds at most:
+ *   bringing a segment to the target   S + 2s + W   (the sources, the pieces so far, one re-encoded picture and its TS)
+ *   joining the pictures               2S + W       (the pieces and the joined picture)
+ *   joining the sound                  S + 2W       (the joined picture, the pieces and the joined sound)
+ *   burning or upscaling               S + M + A    (the joined picture, the new one, the mastered sound)
+ *   the mux and the copy to watch      2M + T + 2A  (the picture, the master, the copy's picture, the sound)
+ * The estimate is the largest of these times DISK_MARGIN. A 32-minute 2160p master at 15 Mb/s: M 3.6 GB, T 1.0 GB,
+ * W 0.74 GB, A 0.05 GB, so 8.3 GB at the mux whatever the segments weigh up to 3.7 GB: about 9.5 GB asked for.
+ * (Before KI-932 nothing was removed until the end: 3S + 2W + 2M + 2T + 3A, about 15 GB with 1.5 GB of segments.)
+ */
+export function assemblyDiskNeed(a: { sourceBytes: readonly number[]; durationMs: number; master: Pick<EpisodeMaster, 'scale' | 'maxrateKbps'> }): number {
+  const sec = Math.max(0, a.durationMs) / 1000;
+  const S = a.sourceBytes.reduce((sum, b) => sum + b, 0);
+  const s = Math.max(0, ...a.sourceBytes);
+  const W = sec * WAV_BYTES_PER_SEC;
+  const A = (sec * AUDIO_KBPS * 1000) / 8;
+  const upscaled = a.master.scale > 1;
+  const M = upscaled ? (sec * Math.min(UHD_ESTIMATE_KBPS, a.master.maxrateKbps ?? UHD_ESTIMATE_KBPS) * 1000) / 8 : S;
+  const T = upscaled ? (sec * WATCH_ESTIMATE_KBPS * 1000) / 8 : 0;
+  return Math.ceil(Math.max(S + 2 * s + W, 2 * S + W, S + 2 * W, S + M + A, 2 * M + T + 2 * A) * DISK_MARGIN);
+}
+
 /** What the cut's manifest records of its master (`master`, SW-055); absent on a cut made before it (a 1080p master). */
 export const CutMaster = z.looseObject({
   resolution: z.enum(MASTER_RESOLUTIONS),

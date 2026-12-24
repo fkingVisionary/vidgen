@@ -1,5 +1,5 @@
 export { createVoiceStage, DEFAULT_VOICE_CONFIG, VoiceJobInput, type VoiceStageConfig } from './stage.ts';
-export { VoiceService, liveRunQa, type VoiceServiceConfig, type VoiceServiceDeps } from './service.ts';
+export { ACCOUNT_BLOCK, FREE_PLAN_BLOCK, VoiceService, liveRunQa, type VoiceServiceConfig, type VoiceServiceDeps } from './service.ts';
 export { voiceGate } from './gate.ts';
 export * from './views.ts';
 export {

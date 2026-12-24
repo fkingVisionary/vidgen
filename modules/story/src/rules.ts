@@ -1,6 +1,6 @@
 import type { ClaimImportance, ClaimVerdict } from '@docengine/core';
 import type { EvidenceBase } from './evidence.ts';
-import { WordIndex, extractFigures, isYear, nameGrounded, nameTokens } from './text.ts';
+import { WordIndex, extractFigures, figureSupport, isYear, nameGrounded, nameTokens, statedFigures, type StatedFigure } from './text.ts';
 
 /**
  * The evidence rules shared by mining, architecture and both quality gates.
@@ -33,6 +33,11 @@ export interface EvidenceScope {
   linkFrom?: readonly string[];
   /** Years must also come from the cited or linkable evidence, not merely appear somewhere in the dossier. */
   strictYears?: boolean;
+  /**
+   * KI-925: the texts are narration. Its figures are read as it says them: in words too (10 and more, or with a scale
+   * word), and each together with its scale word, so "39 thousand" is not the evidence's "39 million".
+   */
+  spoken?: boolean;
 }
 
 export interface FigureCheck {
@@ -54,13 +59,20 @@ export function checkFigures(texts: readonly string[], claimKeys: readonly strin
   const unsupported: string[] = [];
   const links: FigureCheck['links'] = [];
   // Candidate and claim keys (S10, C014) are references, not figures.
-  for (const figure of extractFigures(texts.join('\n').replace(/\b[CSM]\d{2,4}\b/g, ' '))) {
-    if (isYear(figure) && !scope.strictYears) {
+  const text = texts.join('\n').replace(/\b[CSM]\d{2,4}\b/g, ' ');
+  // KI-925: narration is read as it is said; any other text by its digits alone, as always.
+  const stated = scope.spoken ? evidence.statedFor(claimKeys) : null;
+  const figures: StatedFigure[] = scope.spoken ? statedFigures(text) : extractFigures(text).map((figure) => ({ figure, said: null, multiplier: null, step: 0 }));
+  for (const f of figures) {
+    // A figure in words or with a scale word is named as the script says it ("thirty-nine billion").
+    const figure = f.said ?? f.figure;
+    if (f.said === null && isYear(figure) && !scope.strictYears) {
       if (!evidence.inDossier(figure)) unsupported.push(figure);
       continue;
     }
-    if (cited.has(figure)) continue;
-    const from = evidence.claimsWithFigure(figure).filter((k) => !allowed || allowed.has(k));
+    if ((f.said === null && cited.has(figure)) || (stated && figureSupport(f, stated) > 0)) continue;
+    const having = f.said === null ? evidence.claimsWithFigure(figure) : [];
+    const from = (stated ? orderedKeys([...having, ...evidence.claimsStating(f, allowed)], evidence) : having).filter((k) => !allowed || allowed.has(k));
     const others = strongestFirst(evidence, from).slice(0, MAX_AUTO_LINKS);
     if (others.length > 0) links.push({ figure, claimKeys: others });
     else unsupported.push(figure);

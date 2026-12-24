@@ -1,6 +1,6 @@
 import { TARGET_STREAM } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
-import { MASTER_MAX_BYTES, UHD_MASTER_CRF, UHD_MAX_KBPS, UHD_MIN_KBPS, cutMasterOf, cutWatchOf, masterFor, masterMaxrateKbps, masterResolutionRecorded, masterSizeOf, masterStreamOf, masterUpscaled, sameMasterSize } from './master.ts';
+import { DISK_MARGIN, MASTER_MAX_BYTES, UHD_ESTIMATE_KBPS, UHD_MASTER_CRF, UHD_MAX_KBPS, UHD_MIN_KBPS, WATCH_ESTIMATE_KBPS, WAV_BYTES_PER_SEC, assemblyDiskNeed, cutMasterOf, cutWatchOf, masterFor, masterMaxrateKbps, masterResolutionRecorded, masterSizeOf, masterStreamOf, masterUpscaled, sameMasterSize } from './master.ts';
 
 /**
  * The finished episode's picture (SW-055): '1080p' is the segments' own stream; '2160p' twice its size each way, at its
@@ -101,5 +101,61 @@ describe("an upscaled master's copy to watch (KI-751: cutWatchOf, masterUpscaled
     expect(masterUpscaled({ master: cutMasterOf(masterFor(HD, '2160p', 120 * MIN)) })).toBe(false);
     expect(masterUpscaled({})).toBe(false);
     expect(masterUpscaled(null)).toBe(false);
+  });
+});
+
+describe("the disk an assembly's work directory needs at most (KI-932)", () => {
+  const GB = 1e9;
+  /** The parts of the sum, as the estimate's comment names them. */
+  const parts = (minutes: number, kbps = UHD_ESTIMATE_KBPS) => {
+    const sec = minutes * 60;
+    return { W: sec * WAV_BYTES_PER_SEC, A: (sec * 192_000) / 8, M: (sec * kbps * 1000) / 8, T: (sec * WATCH_ESTIMATE_KBPS * 1000) / 8 };
+  };
+
+  it('a 32-minute 2160p episode at 15 Mb/s: 8.3 GB at the mux, so about 9.5 GB is asked for (about 15 GB were held before)', () => {
+    const master = masterFor(HD, '2160p', 32 * MIN);
+    // Its cap is above 15 Mb/s, so the picture is counted at 15.
+    expect(master.maxrateKbps).toBeGreaterThan(UHD_ESTIMATE_KBPS);
+    const { W, A, M, T } = parts(32);
+    expect(M).toBe(3.6 * GB);
+    expect(W).toBe(737_280_000);
+    // Four stories and the frame's parts, 1.5 GB in all.
+    const sourceBytes = [60e6, 90e6, 330e6, 15e6, 330e6, 15e6, 330e6, 15e6, 285e6, 30e6];
+    const S = sourceBytes.reduce((a, b) => a + b, 0);
+    expect(S).toBe(1.5 * GB);
+    const need = assemblyDiskNeed({ sourceBytes, durationMs: 32 * MIN, master });
+    expect(need).toBe(Math.ceil((2 * M + T + 2 * A) * DISK_MARGIN));
+    expect((2 * M + T + 2 * A) / GB).toBeCloseTo(8.25, 2);
+    expect((need / GB).toFixed(1)).toBe('9.5');
+    // What the directory held when nothing was removed until the end.
+    expect((3 * S + 2 * W + 2 * M + 2 * T + 3 * A) / GB).toBeCloseTo(15.2, 1);
+  });
+
+  it('is the largest of the steps: heavy segments make the join the peak, and long sound the join of the sound', () => {
+    const master = masterFor(HD, '2160p', 32 * MIN);
+    const { W, A, M } = parts(32);
+    // 5 GB of segments: joining the pictures (2S + W) holds more than the mux, then burning (S + M + A) less.
+    expect(assemblyDiskNeed({ sourceBytes: [2.5 * GB, 2.5 * GB], durationMs: 32 * MIN, master })).toBe(Math.ceil(Math.max(2 * 5 * GB + W, 5 * GB + 2 * 2.5 * GB + W, 5 * GB + M + A) * DISK_MARGIN));
+    // One segment alone: every source, its re-encoded picture and its piece (S + 2s + W) is more than the join.
+    expect(assemblyDiskNeed({ sourceBytes: [6 * GB], durationMs: 32 * MIN, master })).toBe(Math.ceil((6 * GB + 2 * 6 * GB + W) * DISK_MARGIN));
+    // Hardly any picture (a still frame): the two copies of the sound are the peak of a 1080p master.
+    const hd = masterFor(HD, '1080p', 32 * MIN);
+    expect(assemblyDiskNeed({ sourceBytes: [10e6, 10e6], durationMs: 32 * MIN, master: hd })).toBe(Math.ceil((20e6 + 2 * W) * DISK_MARGIN));
+  });
+
+  it('a master at the segments\' size weighs what they do, and has no copy to watch', () => {
+    const hd = masterFor(HD, '1080p', 32 * MIN);
+    const { W } = parts(32);
+    // 2S + W (joining) is above S + M + A and 2M + 2A with M = S.
+    expect(assemblyDiskNeed({ sourceBytes: [1 * GB, 1 * GB], durationMs: 32 * MIN, master: hd })).toBe(Math.ceil((4 * GB + W) * DISK_MARGIN));
+  });
+
+  it('counts a long 2160p master at its cap when that is under the estimate, and nothing for lengths nobody recorded', () => {
+    const long = masterFor(HD, '2160p', 60 * MIN);
+    expect(long.maxrateKbps).toBeLessThan(UHD_ESTIMATE_KBPS);
+    const { A, M, T } = parts(60, long.maxrateKbps);
+    expect(assemblyDiskNeed({ sourceBytes: [1 * GB], durationMs: 60 * MIN, master: long })).toBe(Math.ceil((2 * M + T + 2 * A) * DISK_MARGIN));
+    expect(assemblyDiskNeed({ sourceBytes: [], durationMs: 0, master: masterFor(HD, '2160p', 0) })).toBe(0);
+    expect(assemblyDiskNeed({ sourceBytes: [1000, 3000], durationMs: 0, master: masterFor(HD, '1080p', 0) })).toBe(Math.ceil((4000 + 2 * 3000) * DISK_MARGIN));
   });
 });

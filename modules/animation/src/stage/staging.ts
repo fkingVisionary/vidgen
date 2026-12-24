@@ -353,6 +353,16 @@ export function mendable(problems: readonly StagingProblem[], maps: ReadonlySet<
   return { restage: problems.filter((p) => !onMap(p)), maps: [...new Set(problems.filter(onMap).map((p) => p.shotKey))] };
 }
 
+/**
+ * KI-896: the problems that count against a shot's staging at the end of its render. Not the people rule of a map
+ * shot, which no staging can mend (KI-891), nor of a scene the narrator steps in large to present, which the people
+ * check passes (KI-799, KI-882): both are staged as well as they can be. Counted, such a shot's staging was never kept
+ * for the story's next render, which paid to stage it again every time and could not clear the rule either.
+ */
+export function stagingFaults(problems: readonly StagingProblem[], o: { maps?: ReadonlySet<string> | null; presented?: ReadonlySet<string> | null }): StagingProblem[] {
+  return mendable(problems, o.maps).restage.filter((p) => !(p.check === 'people' && !!o.presented?.has(p.sceneId)));
+}
+
 /** The note for map shots not staged again for the people rule (KI-891). */
 export const mapsKeptNote = (shots: readonly string[]): string =>
   `${shots.length} map shot(s) not staged again for the people rule (${shots.join(', ')}): people are left off a map (MAP-2), so no staging can put them on it; the narrator presents a map with nobody on it (KI-891)`;

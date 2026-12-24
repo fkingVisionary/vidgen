@@ -61,8 +61,10 @@ export const CAPTIONS_BRAND_RULE =
 export const SHEETS_PER_CALL = 3;
 /** The most contact sheets one review looks at (12 calls): a longer cut's frames are sampled evenly down to them. */
 export const MAX_REVIEW_SHEETS = 36;
+/** The frames one contact sheet shows. */
+export const FRAMES_PER_SHEET = CONTACT_SHEET.columns * CONTACT_SHEET.rows;
 /** The most frames one review looks at. */
-export const MAX_REVIEW_FRAMES = MAX_REVIEW_SHEETS * CONTACT_SHEET.columns * CONTACT_SHEET.rows;
+export const MAX_REVIEW_FRAMES = MAX_REVIEW_SHEETS * FRAMES_PER_SHEET;
 /** A call's answer is cut off at this many tokens: the output a call is estimated at. */
 export const REVIEW_MAX_TOKENS = 4000;
 /** What one review (a job, every attempt of it) may spend when the stage is not told otherwise, in USD: four times the design's estimate (§9.2). */
@@ -91,6 +93,25 @@ export function capReviewFrames<T>(samples: readonly T[], max: number = MAX_REVI
   if (samples.length <= max) return { kept: [...samples], leftOut: 0 };
   const kept = Array.from({ length: max }, (_, i) => samples[Math.floor(((i + 0.5) * samples.length) / max)]!);
   return { kept, leftOut: samples.length - max };
+}
+
+/**
+ * The frames a review looks at so that all of its calls fit what its ceilings leave: the cap's frames, or fewer,
+ * sampled evenly across the cut, one call's worth fewer at a time until `fits` says the review's estimate does. A
+ * review that did not fit was not started at all, and running QA again changed nothing: a long episode on a dear model
+ * stopped for its owner with no way on. One call's frames are always kept: a review whose single call does not fit is
+ * still refused by reviewFrames, with its reason. `leftOut` counts every sampled frame the review does not look at,
+ * `forPrice` those of them left out for the price alone.
+ */
+export function fitReviewFrames<T>(samples: readonly T[], max: number, fits: (kept: readonly T[]) => boolean): { kept: T[]; leftOut: number; forPrice: number } {
+  const perCall = SHEETS_PER_CALL * FRAMES_PER_SHEET;
+  let { kept, leftOut } = capReviewFrames(samples, max);
+  const capped = kept.length;
+  while (kept.length > perCall && !fits(kept)) {
+    // Whole calls only, one fewer each time.
+    ({ kept, leftOut } = capReviewFrames(samples, (Math.ceil(kept.length / perCall) - 1) * perCall));
+  }
+  return { kept, leftOut, forPrice: capped - kept.length };
 }
 
 export const VISION_FINDING_KINDS = ['off-model-mascot', 'photoreal', 'text-artifact', 'irrelevant-to-narration', 'continuity', 'illegible-lower-third', 'other'] as const;
@@ -203,6 +224,37 @@ export function reviewPrompt(a: { segmentMap: readonly string[]; claims: readonl
     '',
     ...a.sheetLabels.flatMap((labels, i) => [`Sheet ${i + 1} shows, left to right and top to bottom:`, ...labels.map((l) => `- ${l}: "${a.frames.find((f) => f.label === l)?.transcript ?? ''}"`)]),
   ].join('\n');
+}
+
+/**
+ * What a review of these frames is estimated at before a sheet is drawn, in USD: its calls as reviewFrames plans them
+ * (SHEETS_PER_CALL sheets a call, the same prompts), each sheet at the size contactSheets gives it. Null when the model
+ * has no price.
+ */
+export function reviewEstimateUsd(a: {
+  frames: readonly ReviewFrame[];
+  segmentMap: readonly string[];
+  claims: readonly string[];
+  brandRules: readonly string[];
+  narrator?: boolean;
+  estimateUsd: ReviewBudget['estimateUsd'];
+}): number | null {
+  const system = reviewSystemPrompt(a.brandRules, { narrator: !!a.narrator });
+  const cellHeight = CONTACT_SHEET.labelHeight + CONTACT_SHEET.tileHeight;
+  const sheets: { width: number; height: number; labels: string[] }[] = [];
+  for (let first = 0; first < a.frames.length; first += FRAMES_PER_SHEET) {
+    const group = a.frames.slice(first, first + FRAMES_PER_SHEET);
+    sheets.push({ width: CONTACT_SHEET.columns * CONTACT_SHEET.tileWidth, height: Math.ceil(group.length / CONTACT_SHEET.columns) * cellHeight, labels: group.map((f) => f.label) });
+  }
+  let whole = 0;
+  for (let first = 0; first < sheets.length; first += SHEETS_PER_CALL) {
+    const group = sheets.slice(first, first + SHEETS_PER_CALL);
+    const content = reviewPrompt({ segmentMap: a.segmentMap, claims: a.claims, frames: a.frames, sheetLabels: group.map((x) => x.labels) });
+    const estimate = a.estimateUsd(reviewCallTokens(group, system.length + content.length));
+    if (estimate === null) return null;
+    whole += estimate;
+  }
+  return +whole.toFixed(6);
 }
 
 /** The segment map lines (key, role, where it plays, a story's title). */

@@ -8,8 +8,9 @@ import type { ChunkManifest, ChunkStore } from '@docengine/render';
  * Where a story render keeps the chunks of its silent picture between
  * attempts (docs/design/RENDER_RESUME.md, KI-23): the project storage, under
  * `render-chunks/<renderId>/<digest>.mp4` with its manifest beside it,
- * written after it. They are deleted when the render's MP4 is stored or it
- * fails for good, and otherwise by the sweep after CHUNK_TTL_MS.
+ * written after it. They are deleted when the render's MP4 is stored. A
+ * render that failed keeps them, so Retry on its job takes the parts already
+ * made; the sweep clears them after CHUNK_TTL_MS when nobody comes back.
  */
 
 export const CHUNK_PREFIX = 'render-chunks';

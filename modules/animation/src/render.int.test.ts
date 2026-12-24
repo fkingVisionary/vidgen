@@ -22,7 +22,7 @@ import { seedAnimationLibrary } from './channel/seed.ts';
 import { setProjectChannel } from './channel/service.ts';
 import { importTrack } from './music/library.ts';
 import { CHUNK_PREFIX } from './stage/chunk-store.ts';
-import { INTERRUPTED_NOTE, createAnimationRenderStage } from './stage/job.ts';
+import { INTERRUPTED_NOTE, createAnimationRenderStage, rowAfterTry, writeRowAfterTry } from './stage/job.ts';
 import { SEX_CLAIMS } from './stage/sex.ts';
 import type { ChoreographyOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
@@ -330,7 +330,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(estimate).toMatchObject({ blocked: null, shots: 2, stageShots: 2, sections: 1, imagesUsd: 0, ceilingUsd: 3, eligibleTracks: 1 });
     expect(estimate.aiCalls).toBe(1 + 1 + estimate.newImages + 1 + 2 + 1);
     expect(estimate.newImages).toBeGreaterThan(0);
-    await expect(s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 4 }, 'editor')).rejects.toThrow(/above the ceiling/);
+    await expect(s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 4 }, 'editor')).rejects.toThrow(/more than the most one render may cost/);
     await expect(s.animation.render(projectId, { storyboardId, version, confirm: false as true, maxCostUsd: 2 }, 'editor')).rejects.toThrow();
     await expect(s.animation.render(projectId, { storyboardId, version: version + 1, confirm: true, maxCostUsd: 2 }, 'editor')).rejects.toThrow(/not v/);
 
@@ -550,7 +550,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     // That a later render does not paint the quay again is the cast library's test (library.int.test.ts).
   });
 
-  it('KI-893: an image service with no credit left stops the render, asked for nothing more, saying to add credit and press Retry; Retry then carries on, the pictures already drawn kept', { timeout: 600_000 }, async () => {
+  it('KI-893: an image service with no credit left stops the render, asked for nothing more, saying to add credit and retry it; Retry then carries on, the pictures already drawn kept', { timeout: 600_000 }, async () => {
     const priced = pricedImages(0.001);
     const s = setup(priced.image);
     s.ai.lookCalls = 1;
@@ -561,7 +561,16 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
 
     const stopped = await db.job.findUniqueOrThrow({ where: { id: job.id } });
     expect(stopped.status).toBe('FAILED');
-    expect(stopped.error).toMatch(/no credit left: add credit, then press Retry on this render; it carries on from where it stopped/);
+    const said = /The image provider has no credit left, so this render stopped\. Everything it has made so far is kept\. Add credit to the image provider's account, then retry it: it goes on from where it stopped\. The provider said: /;
+    expect(stopped.error).toMatch(said);
+    // The render's own row says the same: written by the render's code, while the job was still that try's.
+    const row = await db.animationRender.findUniqueOrThrow({ where: { id: render.id } });
+    expect(row).toMatchObject({ status: 'FAILED', jobId: job.id, finishedAt: expect.any(Date) });
+    expect(row.error).toMatch(new RegExp(`^${said.source}`));
+    // A try that no longer holds the job (the job has failed for good since) leaves the row as it is.
+    const late = rowAfterTry(new Error('late'), { interrupted: true, attempts: stopped.attempts, maxAttempts: stopped.maxAttempts });
+    expect(await writeRowAfterTry(db, { id: job.id, attempts: stopped.attempts, lockedBy: 'a-worker-that-lost-the-job' }, render.id, late)).toBe(false);
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: render.id } })).toMatchObject({ status: 'FAILED', error: row.error });
     // Nothing asked for after the service said it had no credit (render 8 went on asking, and without 19 pictures).
     expect(priced.fail.brokeAt).toBeDefined();
     expect(priced.prompts).toHaveLength(priced.fail.brokeAt!);

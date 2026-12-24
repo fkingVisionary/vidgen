@@ -30,6 +30,7 @@ import {
   reencodeReasons,
   sampleFrameTimes,
   type DetectFinding,
+  type FrameSample,
   type SegmentTiming,
   type VideoProbe,
   type VideoTarget,
@@ -40,9 +41,9 @@ import { burnKeyOf } from './caption-burn.ts';
 import { masterSizeOf, masterStreamOf, sameMasterSize } from './master.ts';
 import { openingStyleOf } from './frame-render-flash.ts';
 import { connectivePaddingMs, type ConnectiveRole } from './presenter-spec.ts';
-import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, ledgerSpendUsd } from './spend.ts';
-import { removeDir } from './tools.ts';
-import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, brandRulesOf, capReviewFrames, reviewFrames, segmentMapOf, type ReviewFrame, type VisionFindingKind, type VisionReviewResult } from './vision-review.ts';
+import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, fitsUnder, ledgerSpendUsd, usd } from './spend.ts';
+import { removeDir, runTimeoutMs, withDeadline } from './tools.ts';
+import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, brandRulesOf, fitReviewFrames, reviewEstimateUsd, reviewFrames, segmentMapOf, type ReviewBudget, type ReviewFrame, type VisionFindingKind, type VisionReviewResult } from './vision-review.ts';
 
 /**
  * EPISODE_QA (design §9): the independent final QA of one READY cut. The
@@ -566,6 +567,23 @@ const ReviewState = z.looseObject({ review: z.looseObject({ status: z.enum(['don
 const isUniqueViolation = (err: unknown): boolean => !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002';
 const reviewDone = (findings: unknown) => ReviewState.safeParse(findings).data?.review.status === 'done';
 
+/**
+ * KI-933 (review): the QA's runs over the master, each with a deadline. They were given the job's signal alone, so
+ * one that hung (a stalled read, a filter that never ends) held its job, and the master in the work directory, for
+ * ever: the assembly's runs had a deadline and these did not. Each gets the job's signal joined with a deadline sized
+ * from the master's length as the assembly's are (six times it, 30 minutes at least; two hours when nobody knows the
+ * length), and one stopped there fails in plain words that say what it was doing. Its job is retried as before.
+ */
+export const masterRuns = (signal: AbortSignal | undefined) => ({
+  /** The master's streams and length. `expectedMs`: the length its cut records (the probe is what measures it). */
+  probe: (master: string, expectedMs: number | null | undefined) => withDeadline(signal, runTimeoutMs(expectedMs), (s) => probeVideo(master, undefined, s), 'reading the finished video'),
+  /** The one decode pass over the whole master. */
+  detect: (master: string, masterMs: number) => withDeadline(signal, runTimeoutMs(masterMs), (s) => detectMaster(master, masterMs, s), 'looking through the finished video'),
+  /** The frames the review looks at. */
+  frames: (master: string, samples: Parameters<typeof extractFrames>[1], dir: string, o: { width: number; masterMs: number }) =>
+    withDeadline(signal, runTimeoutMs(o.masterMs), (s) => extractFrames(master, samples, dir, { width: o.width, signal: s }), 'taking pictures from the finished video'),
+});
+
 async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<string, unknown>> {
   const parsed = EpisodeCutJobInput.safeParse(ctx.job.input ?? {});
   if (!parsed.success) throw new NonRetryableError(`The QA's input cannot be read: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
@@ -644,11 +662,12 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
     await storage.getToFile(keyOf(cut.srtAssetId), join(dir, 'captions.srt'), { signal: ctx.signal });
     await storage.getToFile(keyOf(cut.vttAssetId), join(dir, 'captions.vtt'), { signal: ctx.signal });
 
-    // §9.1: one decode pass, the streams, the timing, the order, the captions.
-    const probe = await probeVideo(master, undefined, ctx.signal);
+    // §9.1: one decode pass, the streams, the timing, the order, the captions. Each run over the master has a deadline (KI-933).
+    const runs = masterRuns(ctx.signal);
+    const probe = await runs.probe(master, cut.durationMs);
     const masterMs = Math.round(probe.durationSec * 1000);
     const segmentsMs = timeline.reduce((n, s) => n + s.durationMs, 0);
-    const detections = await detectMaster(master, masterMs, ctx.signal);
+    const detections = await runs.detect(master, masterMs);
     const order: OrderSegment[] = rows.map((r) => ({ segmentKey: r.segmentKey, role: r.role, position: r.position, plannedSec: PlannedRange.safeParse(r.plannedSec).data ?? null }));
     const rowOf = new Map(rows.map((r) => [r.segmentKey, r]));
     let narrationWords = 0;
@@ -697,30 +716,41 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
       claims.push(...approved.map((c) => `${s.key} ${c.claimKey}: ${c.statement.slice(0, 200)}`));
     }
     const sampled = sampleFrameTimes(timeline, target.fps).filter((x) => x.atMs < masterMs);
-    // The review's size is capped: a longer cut's frames are sampled evenly down to the cap, and the report says how many were left out.
-    const { kept: samples, leftOut } = capReviewFrames(sampled, deps.maxReviewFrames ?? MAX_REVIEW_FRAMES);
-    await ctx.progress(`QA of cut v${cut.version}: the vision review of ${samples.length} frames${leftOut ? ` (${leftOut} of the ${sampled.length} sampled were left out: the review looks at ${samples.length} at most)` : ''}`, { cutId: cut.id, frames: samples.length, framesLeftOut: leftOut });
-    const extracted = await extractFrames(master, samples, join(dir, 'frames'), { width: deps.frameWidth ?? FRAME_WIDTH, signal: ctx.signal });
-    const frames: ReviewFrame[] = extracted.map((x) => ({ sample: x, label: frameLabel(x), transcript: spokenAt(srt, x.atMs) }));
-    const sheets = await contactSheets(extracted.map((x) => ({ image: x.file, label: frameLabel(x) })));
     const ceilingUsd = deps.maxReviewCostUsd ?? DEFAULT_MAX_REVIEW_COST_USD;
     const frameCapUsd = deps.frameCapUsd ? await deps.frameCapUsd(ctx) : DEFAULT_FRAME_CAP_USD;
+    const budget: ReviewBudget & { project: NonNullable<ReviewBudget['project']> } = {
+      ceilingUsd,
+      spentUsd: () => ledgerSpendUsd(ctx.db, { projectId: ctx.project.id, jobId: ctx.job.id }),
+      estimateUsd: (tokens) => aiCallEstimateUsd(ctx.providers.ai.info, deps.qaModel, tokens),
+      project: { capUsd: frameCapUsd, spentUsd: () => ledgerSpendUsd(ctx.db, { projectId: ctx.project.id }) },
+    };
+    const segmentMap = segmentMapOf(timeline, titles);
+    const brandRules = brandRulesOf(guide.content.profile);
+    const reviewFrameOf = (x: FrameSample): ReviewFrame => ({ sample: x, label: frameLabel(x), transcript: spokenAt(srt, x.atMs) });
+    // The review's size is capped, and fitted to what it may cost: a longer cut's frames are sampled evenly down to the
+    // cap, and further until every call of the review fits its ceilings (a review that did not fit was not started, and
+    // the episode stopped with no way on). The report says how many frames were left out.
+    const [spentJob, spentProject] = [await budget.spentUsd(), await budget.project.spentUsd()];
+    const { kept: samples, leftOut, forPrice } = fitReviewFrames(sampled, deps.maxReviewFrames ?? MAX_REVIEW_FRAMES, (kept) => {
+      const estimate = reviewEstimateUsd({ frames: kept.map(reviewFrameOf), segmentMap, claims, brandRules, narrator: !!guide.content.profile.visual.narrator, estimateUsd: budget.estimateUsd });
+      // No price: nothing fits, and the review says so itself.
+      return estimate === null || (fitsUnder(spentJob, estimate, ceilingUsd) && fitsUnder(spentProject, estimate, frameCapUsd));
+    });
+    await ctx.progress(`QA of cut v${cut.version}: the vision review of ${samples.length} frames${leftOut ? ` (${leftOut} of the ${sampled.length} sampled were left out: the review looks at ${samples.length} at most${forPrice ? `, ${forPrice} fewer than its size allows so that it fits the ${usd(ceilingUsd)} it may cost` : ''})` : ''}`, { cutId: cut.id, frames: samples.length, framesLeftOut: leftOut });
+    const extracted = await runs.frames(master, samples, join(dir, 'frames'), { width: deps.frameWidth ?? FRAME_WIDTH, masterMs });
+    const frames: ReviewFrame[] = extracted.map(reviewFrameOf);
+    const sheets = await contactSheets(extracted.map((x) => ({ image: x.file, label: frameLabel(x) })));
     const review = await reviewFrames(ctx, {
       qaModel: deps.qaModel,
       sheets,
       frames,
-      segmentMap: segmentMapOf(timeline, titles),
+      segmentMap,
       claims,
-      brandRules: brandRulesOf(guide.content.profile),
+      brandRules,
       narrator: !!guide.content.profile.visual.narrator,
       segmentKeys: new Set(segs.map((s) => s.key)),
       retry: ctx.job.attempts < ctx.job.maxAttempts,
-      budget: {
-        ceilingUsd,
-        spentUsd: () => ledgerSpendUsd(ctx.db, { projectId: ctx.project.id, jobId: ctx.job.id }),
-        estimateUsd: (tokens) => aiCallEstimateUsd(ctx.providers.ai.info, deps.qaModel, tokens),
-        project: { capUsd: frameCapUsd, spentUsd: () => ledgerSpendUsd(ctx.db, { projectId: ctx.project.id }) },
-      },
+      budget,
     });
     findings.push(...fromReview(review));
 
@@ -746,6 +776,8 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
         // The cap is never silent: how many frames were sampled, and how many of them the review did not look at.
         framesSampled: sampled.length,
         framesLeftOut: leftOut,
+        // Of those, the frames left out so that the review fits what it may cost (KI-937).
+        framesLeftOutForPrice: forPrice,
         failures: review.failures,
         estimatedUsd: review.estimatedUsd,
         ceilingUsd,

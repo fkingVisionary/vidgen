@@ -2,7 +2,7 @@ import { SAY_WHAT_CAPTION_LOOK, SAY_WHAT_PROFILE } from '@docengine/channel';
 import { CARTOON_RENDER_STYLE, ChannelProfile, historyEconomicsGuide, type ChannelStyleGuideContent } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { DRAMATIC_LOOK_PROFILE_V1, SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
-import { assembleSpec, renderLookOf, renderVariantOf, TITLE_CARD_MS, TRANSITION_MS, type SpecScene } from './spec.ts';
+import { assembleSpec, renderLookOf, renderVariantOf, sentencesOf, TITLE_CARD_MS, TRANSITION_MS, type SpecScene } from './spec.ts';
 import type { StageWord } from './types.ts';
 
 /** The render spec's look: the channel's render style and caption preset, captions its profile can leave out of the picture. */
@@ -147,5 +147,33 @@ describe('the caption look', () => {
     const portrait = assembleSpec({ ...base, width: 1080, height: 1920, ...look }).spec;
     expect(portrait.captions).toMatchObject({ style: 'bold' });
     expect(portrait.captions).not.toHaveProperty('look');
+  });
+});
+
+describe('the sentences of the narration (KI-916: one test of what ends a sentence, shared with the captions)', () => {
+  /** Words 400 ms apart, each 300 ms long. */
+  const timed = (line: string) => line.split(' ').map((text, i) => ({ text, startMs: i * 400, endMs: i * 400 + 300 }));
+  /** Each sentence as its words. */
+  const sentences = (line: string) => {
+    const w = timed(line);
+    return sentencesOf(w).map((s) => `${w.filter((x) => x.startMs >= s.startMs && x.endMs <= s.endMs).map((x) => x.text).join(' ')} [${s.mark}]`);
+  };
+
+  it('does not end one at a title, an initial or a list number: "Dr. Snow", "Mr. and Mrs. Smith", "St. Louis", "U.S. troops", "J. P. Morgan"', () => {
+    expect(sentences('The mayor asked Dr. Snow to look. He did.')).toEqual(['The mayor asked Dr. Snow to look. [.]', 'He did. [.]']);
+    expect(sentences('Mr. and Mrs. Smith left St. Louis. Why?')).toEqual(['Mr. and Mrs. Smith left St. Louis. [.]', 'Why? [?]']);
+    expect(sentences('Then U.S. troops arrived! J. P. Morgan paid.')).toEqual(['Then U.S. troops arrived! [!]', 'J. P. Morgan paid. [.]']);
+    expect(sentences('1. Wash the bulbs. 2. Plant them.')).toEqual(['1. Wash the bulbs. [.]', '2. Plant them. [.]']);
+  });
+
+  it('still ends one at a real sentence end, inside a closing quote too, and leaves a last one without a mark open', () => {
+    expect(sentences('The price fell. He said, “Take a look.” She said no. And then')).toEqual(['The price fell. [.]', 'He said, “Take a look.” [.]', 'She said no. [.]', 'And then [null]']);
+    // Times are the words' own: from the first word's start to the last word's end.
+    expect(sentencesOf(timed('Ask Dr. Snow. Now.'))).toEqual([
+      { startMs: 0, endMs: 1100, mark: '.' },
+      { startMs: 1200, endMs: 1500, mark: '.' },
+    ]);
+    // The narration's last word ends its sentence whatever it is.
+    expect(sentences('They asked Dr.')).toEqual(['They asked Dr. [.]']);
   });
 });

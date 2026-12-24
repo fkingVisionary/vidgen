@@ -56,6 +56,7 @@ export const SubjectOutput = z
     anonymous: z.boolean(),
     name: Title,
     description: Description,
+    /** KI-929: when before where, as a year or a decade ("1998, Stockholm"): the render reads its look from it. */
     era: Field.nullable(),
     location: Field.nullable(),
     approximateAge: Field.nullable(),

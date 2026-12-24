@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { choreographySchema } from '../sfx/prompt.ts';
 import { derivedCastPlan } from './direction.ts';
-import { basisChanges, emptyTake, keptCallsOf, keptStagingKey, loadKeptStaging, loadKeptStagingOfRender, planEntryId, saveKeptStaging, sentBack, stagingTold, staleWhy, takeKept, usesOf, type KeptShot, type KeptStaging, type KeptTake } from './keep-staging.ts';
+import { STAGE_KEEP_VERSION, basisChanges, emptyTake, keptCallsOf, keptStagingKey, loadKeptStaging, loadKeptStagingOfRender, planEntryId, saveKeptStaging, sentBack, stagingTold, staleWhy, takeKept, usesOf, type KeptShot, type KeptStaging, type KeptTake } from './keep-staging.ts';
 import { choreographyPrompt, choreographySystemPrompt, planBrief } from './prompts.ts';
 import { SceneOutput } from './schemas.ts';
 import { popFreeSchema } from './staging.ts';
@@ -294,7 +294,7 @@ describe("STAGEKEEP-1 (KI-896), reviewed: the first staging's calls", () => {
 });
 
 describe('STAGEKEEP-1 (KI-896), reviewed: a file that cannot be used is no file, and no storage fault is thrown', () => {
-  const FILE: KeptStaging = { version: 1, projectId: 'project-1', renderId: 'render-a', storyboardVersion: 1, guide: { id: 'guide-1', version: 1 }, savedAt: '2026-12-23T00:00:00.000Z', basis: BASE_TOLD.basis, extras: [], shots: {} };
+  const FILE: KeptStaging = { version: STAGE_KEEP_VERSION, projectId: 'project-1', renderId: 'render-a', storyboardVersion: 1, guide: { id: 'guide-1', version: 1 }, savedAt: '2026-12-23T00:00:00.000Z', basis: BASE_TOLD.basis, extras: [], shots: {} };
   const storageOf = (body: string | null, o: { head?: () => Promise<unknown>; get?: () => Promise<Uint8Array> } = {}) => ({
     head: o.head ?? (async () => (body === null ? null : { key: 'k' })),
     get: o.get ?? (async () => new TextEncoder().encode(body ?? '')),
@@ -316,8 +316,8 @@ describe('STAGEKEEP-1 (KI-896), reviewed: a file that cannot be used is no file,
     expect(await load(storageOf('[]'))).toBeNull();
     expect(await load(storageOf(JSON.stringify({ ...FILE, shots: { SH001: { scene: 'not a record' } } })))).toBeNull();
     expect(await load(storageOf(good), 'project-2')).toBeNull();
-    expect(await load(storageOf(JSON.stringify({ ...FILE, version: 0 })))).toBeNull();
-    expect(await load(storageOf(JSON.stringify({ ...FILE, version: 2 })))).toBeNull();
+    expect(await load(storageOf(JSON.stringify({ ...FILE, version: STAGE_KEEP_VERSION - 1 })))).toBeNull();
+    expect(await load(storageOf(JSON.stringify({ ...FILE, version: STAGE_KEEP_VERSION + 1 })))).toBeNull();
     // A render's own copy under another render's name is not that render's.
     expect(await loadKeptStagingOfRender(storageOf(good) as never, 'project-1', 'render-b')).toBeNull();
     expect(await loadKeptStagingOfRender(storageOf(good) as never, 'project-1', 'render-a')).not.toBeNull();

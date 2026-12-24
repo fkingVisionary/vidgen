@@ -179,4 +179,36 @@ describe('a defect the judge names is mapped to a cast item on screen', () => {
     // No answer, no defects.
     expect(castDefectsOf(one, undefined)).toEqual({ defects: [], notes: [] });
   });
+
+  it("a new story's item named without the story's tag is the item on screen, where exactly one is named so (KI-907)", () => {
+    // The judge is shown the story's own keys ("pose the-judge-sab12cd/point") and often answers without the tag.
+    const court: LookScene = { id: 'SH020', shotKey: 'SH020', startMs: 0, endMs: 3000, brief: '', cast: [['character the-judge-sab12cd', 'prop gavel-sab12cd'], ['pose the-judge-sab12cd/point', 'prop gavel-sab12cd']] };
+    const seen = (item: string) => castDefectsOf(court, { id: 'SH020', ...scored, castDefects: [{ item, defect: 'a sixth finger' }] });
+    for (const item of ['pose the-judge/point', 'the-judge/point', 'the pointing pose (the-judge/point) in frame 2']) {
+      expect(seen(item), item).toEqual({ defects: [{ scene: 'SH020', kind: 'pose', key: 'the-judge-sab12cd/point', defect: 'a sixth finger' }], notes: [] });
+    }
+    expect(seen('character the-judge').defects).toEqual([{ scene: 'SH020', kind: 'character', key: 'the-judge-sab12cd', defect: 'a sixth finger' }]);
+    expect(seen('prop gavel').defects).toEqual([{ scene: 'SH020', kind: 'prop', key: 'gavel-sab12cd', defect: 'a sixth finger' }]);
+    // Named with the tag, it is found as it always was.
+    expect(seen('pose the-judge-sab12cd/point').defects).toEqual([{ scene: 'SH020', kind: 'pose', key: 'the-judge-sab12cd/point', defect: 'a sixth finger' }]);
+    // A pose that is not on screen is still never taken for its person, nor a longer key for a shorter one.
+    for (const item of ['pose the-judge/sitting', 'the-judge-s-clerk', 'the old man']) {
+      expect(seen(item).defects, item).toEqual([]);
+      expect(seen(item).notes, item).toHaveLength(1);
+    }
+  });
+
+  it('two items on screen that are the same without their tags: nothing is marked, and the note is as it was (KI-907)', () => {
+    const two: LookScene = { id: 'SH021', shotKey: 'SH021', startMs: 0, endMs: 3000, brief: '', cast: [['character the-judge-sab12cd', 'character the-judge-s9f8e7d'], ['character the-judge-sab12cd', 'character the-judge-s9f8e7d']] };
+    const found = castDefectsOf(two, { id: 'SH021', ...scored, castDefects: [{ item: 'character the-judge', defect: 'two pupils in one eye' }] });
+    expect(found.defects).toEqual([]);
+    expect(found.notes).toEqual(['SH021: the judge saw a drawing defect ("two pupils in one eye") in "character the-judge", which is no cast picture on screen in this scene (one of: character the-judge-sab12cd, character the-judge-s9f8e7d): nothing was marked']);
+    // Named in full, each is still its own.
+    expect(castDefectsOf(two, { id: 'SH021', ...scored, castDefects: [{ item: 'character the-judge-s9f8e7d', defect: 'two pupils in one eye' }] }).defects).toEqual([{ scene: 'SH021', kind: 'character', key: 'the-judge-s9f8e7d', defect: 'two pupils in one eye' }]);
+    // Words that name two different items of the scene without their tags name neither.
+    const both: LookScene = { id: 'SH022', shotKey: 'SH022', startMs: 0, endMs: 3000, brief: '', cast: [['character the-judge-sab12cd', 'character the-clerk-sab12cd'], ['character the-judge-sab12cd', 'character the-clerk-sab12cd']] };
+    const vague = castDefectsOf(both, { id: 'SH022', ...scored, castDefects: [{ item: 'the-judge or the-clerk', defect: 'a melted hand' }] });
+    expect(vague.defects).toEqual([]);
+    expect(vague.notes).toHaveLength(1);
+  });
 });

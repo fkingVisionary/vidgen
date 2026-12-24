@@ -2,6 +2,7 @@ import {
   SubjectKey,
   TREATMENT_METHODS,
   beatKey as makeBeatKey,
+  eraPoints,
   shotKey as makeShotKey,
   type ShotSubjectDetail,
   type StoryboardQaFinding,
@@ -16,7 +17,7 @@ import { droppedNote, emptyContent, nextKey, type DraftBeat, type DraftShot, typ
 import { beatBases, blockFacts, claimAllowed, inheritedMustShow, narrativeClass } from './inherit.ts';
 import { planStoryboard } from './plan.ts';
 import { drawnInstead, excludedTreatment } from './route.ts';
-import type { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput } from './schemas.ts';
+import type { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, SubjectOutput } from './schemas.ts';
 import type { CutPoint, Spine } from './spine.ts';
 import { minDurationMs } from './timing.ts';
 
@@ -35,6 +36,85 @@ export const REPAIR_FIX_LIMIT = 2;
 
 const flat = (s: string) => flatten(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 
+// ── One person, one place: one subject (KI-926) ──────────────────────────────
+// A section of a long film proposes its subjects knowing only the keys given before it. The same person or place under
+// a second key is drawn as someone or somewhere else; a key used again for another subject shows the wrong one.
+
+type SubjectIdentity = Pick<SubjectOutput, 'kind' | 'castId' | 'name' | 'location' | 'description' | 'era'>;
+
+/** A subject's name as two sections may write it: case, articles and punctuation aside ("The Tavern." is "tavern"). */
+const subjectName = (s: Pick<SubjectOutput, 'name'>) => flat(s.name).replace(/\b(?:the|an?)\b/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Both say where they are, and neither place is within the other ("Haarlem" is within "Haarlem, Holland"). */
+function placedApart(a: SubjectIdentity, b: SubjectIdentity): boolean {
+  const [x, y] = [flat(a.location ?? ''), flat(b.location ?? '')];
+  return x !== '' && y !== '' && !x.includes(y) && !y.includes(x);
+}
+
+/** The share of the words of a description that another one does not have: over half, it describes something else. */
+function describedApart(held: string, later: string): boolean {
+  const have = new Set(flat(held).split(' '));
+  const words = flat(later).split(' ').filter((w) => w.length > 3);
+  return words.length > 0 && words.filter((w) => !have.has(w)).length > words.length / 2;
+}
+
+/**
+ * Two looks: each description says, in more than half of its words, what the other does not. An empty description, or
+ * one the other holds (the same subject told shorter, or again in slightly other words), tells nothing apart.
+ */
+const looksApart = (a: SubjectIdentity, b: SubjectIdentity) => describedApart(a.description, b.description) && describedApart(b.description, a.description);
+
+/** More years than this between two eras: another time, and another picture under the same name. */
+const ERA_APART_YEARS = 50;
+/** The year "present day" stands for, and the last an era is read to name: the pure core reads no clock. */
+const PRESENT_YEAR = 2030;
+
+/** The years an era names, first to last ("1637, Amsterdam", "the 1630s", "17th century", "44 BC", "present day"); null: it does not say when. */
+function eraSpan(era: string | null): { from: number; to: number } | null {
+  const points = eraPoints(era ?? '', PRESENT_YEAR);
+  return points.length ? { from: Math.min(...points.map((p) => p.from)), to: Math.max(...points.map((p) => p.to)) } : null;
+}
+
+/** Both say when, and the times are more than half a century apart ("1637, Amsterdam" and "2008, Amsterdam"). */
+function erasApart(a: SubjectIdentity, b: SubjectIdentity): boolean {
+  const [x, y] = [eraSpan(a.era), eraSpan(b.era)];
+  return x !== null && y !== null && Math.max(x.from - y.to, y.from - x.to) > ERA_APART_YEARS;
+}
+
+/**
+ * Why two subjects are one, or null: the same cast member, or (neither a cast member) the same kind under the same
+ * name. Two of a name that say they are in different places stay two: "the tavern" of one town is not the other's.
+ * So do two that are described apart or dated apart, cast members too: two unnamed figures of one generic name, one
+ * place in 1637 and in 2008, one cast member as a boy and as an old man are two pictures, and merging them loses the
+ * second. The same subject proposed twice (in much the same words, or with no description) is still one.
+ */
+export function sameSubject(a: SubjectIdentity, b: SubjectIdentity): string | null {
+  if (looksApart(a, b) || erasApart(a, b)) return null;
+  if (a.castId || b.castId) return a.castId === b.castId ? `the cast member ${a.castId}` : null;
+  const name = subjectName(a);
+  return a.kind === b.kind && name !== '' && name === subjectName(b) && !placedApart(a, b) ? `the ${a.kind.toLowerCase()} of that name` : null;
+}
+
+/**
+ * A section's subjects added to those the sections before it proposed. A key an earlier section holds keeps its
+ * subject, and the record says when that loses something: the section used the key for another subject (its beats
+ * naming the key show the first), or described the same subject anew (that description is not kept).
+ */
+export function addSectionSubjects(held: SubjectOutput[], proposed: readonly SubjectOutput[], section: number, notes: string[]): void {
+  for (const s of proposed) {
+    const first = held.find((x) => x.key === s.key);
+    // Under one key a longer name is the same subject ("The tavern", "The tavern in Haarlem"), and so is a cast member.
+    const [x, y] = [` ${subjectName(first ?? s)} `, ` ${subjectName(s)} `];
+    const named = first?.castId ? true : x.includes(y) || y.includes(x);
+    if (!first) held.push(s);
+    else if (first.kind !== s.kind || (first.castId ?? null) !== (s.castId ?? null) || !named) {
+      notes.push(droppedNote(s.key, `the subject "${s.name}" of section ${section}`, `the key is already the ${first.kind.toLowerCase()} "${first.name}", which the beats naming it show`));
+    } else if (describedApart(first.description, s.description)) {
+      notes.push(droppedNote(s.key, `the description section ${section} gives of "${s.name}"`, 'it differs from the one an earlier section gave, which stands'));
+    }
+  }
+}
+
 /** The script blocks of a narration range (or a silence's neighbours). */
 function blocksOf(spine: Spine, from: number, to: number): DraftBlock[] {
   return [...new Set(spine.words.slice(from, to).map((w) => w.blockKey))].map((k) => spine.block(k)!.block);
@@ -44,7 +124,8 @@ const sequenceOf = (facts: StoryboardFacts, b: DraftBlock): StorySequenceV2 | nu
 // ── S3: beats ────────────────────────────────────────────────────────────────
 
 /**
- * The beats call resolved: subjects checked against the cast; beats on
+ * The beats call resolved: subjects checked against the cast, and one person
+ * or place proposed twice made one subject; beats on
  * known cut points, sorted and repaired to partition the narration (a gap
  * goes to the beat before it, an overlap is trimmed), keyed VB01… in clock
  * order; their architecture beats, claims and subjects resolved, a
@@ -55,17 +136,28 @@ export function resolveBeats(out: BeatsOutput, facts: StoryboardFacts, notes: st
   const spine = facts.spine;
   const scope = facts.scope;
   const subjects: DraftSubject[] = [];
+  /** The key of a subject merged into an earlier one → that one's key. */
+  const merged = new Map<string, string>();
   for (const s of out.subjects) {
     if (!SubjectKey.safeParse(s.key).success) {
       notes.push(droppedNote(s.key, `the subject "${s.name}"`, 'its key is not a subject key such as "CS01"'));
       continue;
     }
-    if (subjects.some((x) => x.key === s.key)) {
+    if (subjects.some((x) => x.key === s.key) || merged.has(s.key)) {
       notes.push(droppedNote(s.key, `the second subject "${s.name}"`, 'the key is used twice'));
       continue;
     }
     const resolved = resolveSubject({ ...s, castId: s.castId }, scope, notes);
-    if (resolved) subjects.push(resolved);
+    if (!resolved) continue;
+    // KI-926: the same cast member, or the same place or thing by name, under a second key is the first subject,
+    // unless the two are described or dated apart.
+    const first = subjects.map((x) => ({ key: x.key, why: sameSubject(x.spec, resolved.spec) })).find((x) => x.why !== null);
+    if (first) {
+      merged.set(resolved.key, first.key);
+      notes.push(droppedNote(first.key, `the second subject "${resolved.spec.name}" (${resolved.key})`, `it is ${first.why}; the beats naming ${resolved.key} show ${first.key}`));
+      continue;
+    }
+    subjects.push(resolved);
   }
   const known = new Map(subjects.map((s) => [s.key, s]));
 
@@ -126,7 +218,7 @@ export function resolveBeats(out: BeatsOutput, facts: StoryboardFacts, notes: st
       return false;
     });
     const documented = beatBases(scope, blocks).includes('DOCUMENTED');
-    const subjectKeys = [...new Set(r.out.subjectKeys)].filter((k) => {
+    const subjectKeys = [...new Set(r.out.subjectKeys.map((k) => merged.get(k) ?? k))].filter((k) => {
       const s = known.get(k);
       if (!s) notes.push(droppedNote(key, `the subject ${k}`, 'no such continuity subject'));
       else if (documented && isFictional(s.spec)) notes.push(droppedNote(key, `the subject ${k} (${s.spec.name})`, 'a fictional character is never in a documented scene'));

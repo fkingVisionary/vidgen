@@ -13,7 +13,7 @@ import { droppedNote, type DraftBeat, type DraftSubject, type PlannedStoryboard,
 import { versionChanges } from './edits.ts';
 import { InputError, resolveInputs, type ResolvedInputs } from './inputs.ts';
 import { summaryLine } from './log.ts';
-import { applyBeatRevisions, applyRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots } from './normalize.ts';
+import { addSectionSubjects, applyBeatRevisions, applyRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { resolveVisualProduction } from './profiles.ts';
 import { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
@@ -114,7 +114,7 @@ class StoryboardRun {
     let replanned: string[] = [];
     if (input.mode === 'GENERATE') {
       // S2–S3: the beats.
-      const out = await this.beats(facts, title, sequences, batched, candidates);
+      const out = await this.beats(facts, title, sequences, batched, candidates, notes);
       const { beats, subjects } = resolveBeats(out, facts, notes);
       if (!beats.length) throw NoBeats('Storyboard planning');
       draft = { approach: chooseApproach(input.approach, facts.profile.effective.approach), beats, shots: [], subjects, normalization: notes };
@@ -204,7 +204,7 @@ class StoryboardRun {
   }
 
   /** S2: the beats call, or one per section on a long scope (each told the subjects proposed before it). */
-  private async beats(facts: StoryboardFacts, title: string, sequences: readonly number[], batched: boolean, candidates: StoryboardInputs['candidates']): Promise<BeatsOutput> {
+  private async beats(facts: StoryboardFacts, title: string, sequences: readonly number[], batched: boolean, candidates: StoryboardInputs['candidates'], notes: string[]): Promise<BeatsOutput> {
     const system = beatsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken);
     const summarize = (x: BeatsOutput) => ({ beats: x.beats.length, subjects: x.subjects.length });
     if (!batched) {
@@ -217,7 +217,8 @@ class StoryboardRun {
       const subjects = all.subjects.map((s) => ({ key: s.key, spec: { ...s, castKind: null, basis: 'RECONSTRUCTION' as const, referenceAsset: { required: false, status: 'MISSING' as const, note: '' } } })) as DraftSubject[];
       const out = await this.call(`beats.${n}`, 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, sequence: n, subjects, candidates, ...this.ownerNotes() }), summarize, `the visual beats of section ${n}`, sequences.length > 1);
       all.beats.push(...out.beats);
-      for (const s of out.subjects) if (!all.subjects.some((x) => x.key === s.key)) all.subjects.push(s);
+      // KI-926: a key an earlier section holds keeps its subject; the notes say when this section meant another.
+      addSectionSubjects(all.subjects, out.subjects, n, notes);
     }
     return all;
   }

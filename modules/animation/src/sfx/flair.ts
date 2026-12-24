@@ -1,4 +1,4 @@
-import type { ChannelSfx } from '@docengine/core';
+import { sentenceEndMarks, type ChannelSfx } from '@docengine/core';
 import type { EffectCue, MixEffects } from '@docengine/render';
 import type { SpotLength } from './prompt.ts';
 
@@ -99,15 +99,15 @@ export interface FlairMoment {
   word?: string;
 }
 
-/** A sentence ends on this word. */
-const SENTENCE_END = /[.!?…]["'”’)]*$/;
 /** The purposes the script stresses as its twist. */
 const REVEALS: ReadonlySet<string> = new Set(['reveal', 'turn']);
 
 /**
  * The sentence a reveal scene stresses: of the sentences wholly inside it, the shortest (the script writes its reveals
  * short: "Silence.", "Nobody bought."), the later of equals; its last word is where an impact lands. Null: no written
- * words, or no sentence ends inside the scene.
+ * words, or no sentence ends inside the scene. Where a sentence ends is the one test the captions and the renderer
+ * use (sentenceEndMarks, KI-916): the full stop of "Dr.", of an initial or of a list number ends none, so an impact
+ * never lands on "Mr." as if it were the scene's shortest sentence.
  */
 export function stressedSentence<W extends FlairWord>(scene: Span, words: readonly W[]): { word: W; text: string } | null {
   const own = words.filter((w) => (w.startMs + w.endMs) / 2 >= scene.startMs && (w.startMs + w.endMs) / 2 < scene.endMs).sort((a, b) => a.startMs - b.startMs);
@@ -115,10 +115,13 @@ export function stressedSentence<W extends FlairWord>(scene: Span, words: readon
   let open: W[] = [];
   // A sentence begun before the scene is not wholly inside it: the scene's words up to its first end are left out.
   const before = own.length ? [...words].filter((w) => w.startMs < own[0]!.startMs).sort((a, b) => a.startMs - b.startMs).at(-1) : undefined;
-  let whole = !before || !!(before.text && SENTENCE_END.test(before.text.trim()));
+  const inOrder = [...words].sort((a, b) => a.startMs - b.startMs);
+  const marks = sentenceEndMarks(inOrder.map((w) => (w.text ?? '').trim()));
+  const ends = new Set(inOrder.filter((_, i) => marks[i] !== null));
+  let whole = !before || ends.has(before);
   for (const w of own) {
     open.push(w);
-    if (w.text && SENTENCE_END.test(w.text.trim())) {
+    if (ends.has(w)) {
       if (whole) sentences.push(open);
       open = [];
       whole = true;

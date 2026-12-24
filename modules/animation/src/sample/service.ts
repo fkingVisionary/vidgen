@@ -144,8 +144,10 @@ const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 /** A job's failure in plain words (its own text kept as the detail). */
 export function ownerFailure(error: string | null): string | null {
   if (!error) return null;
-  const e = error.replace(/^Error: /, '');
-  if (/cap|ceiling/i.test(e)) return `It stopped so as not to spend more than its limit: ${e}`;
+  // A job's error is stored with the code's name for it ("NonRetryableError: …"): the sentence alone is shown.
+  const e = error.replace(/^(?:[A-Z][A-Za-z]*)?Error: /, '');
+  // "cap" as a word of its own: "captions" and "captured" are not a spending limit.
+  if (/\bcaps?\b|ceiling/i.test(e)) return `It stopped so as not to spend more than its limit: ${e}`;
   if (/storage/i.test(e)) return `It stopped because its files could not be kept: ${e}`;
   if (/voice|narrat/i.test(e)) return `It stopped while making the narration: ${e}`;
   if (/ffmpeg|remotion|render|browser|frames?/i.test(e)) return 'It stopped while the video was being put together (a technical fault, not something you did). Try again; if it happens again, the detail below says what broke.';

@@ -473,6 +473,8 @@ export class CastLibrary {
     try {
       done = await paint();
     } catch (err) {
+      // Nor is a job being stopped (a deploy): its next run draws it.
+      this.deps.signal?.throwIfAborted();
       // No credit left is not a failed redraw: the render stops on it (KI-893).
       if (outOfCredit(err)) throw err;
       if (err instanceof CastBudgetError || err instanceof CastUnpricedError || err instanceof ProviderError) return { kept: existing };
@@ -985,6 +987,10 @@ export class CastLibrary {
         );
         answer = r.object;
       } catch (err) {
+        // A job being stopped (a deploy) or an AI account with no credit left is not a check that gave no answer:
+        // thrown, so nothing is recorded as unchecked for it.
+        this.deps.signal?.throwIfAborted();
+        if (outOfCredit(err)) throw err;
         if (err instanceof ProviderError) return unchecked(sheet);
         throw err;
       }
@@ -1365,6 +1371,10 @@ export class CastLibrary {
       );
       return r.object;
     } catch (err) {
+      // A job being stopped (a deploy) or an AI account with no credit left is not a picture nobody could check:
+      // thrown, so the picture is not kept as unchecked for it.
+      this.deps.signal?.throwIfAborted();
+      if (outOfCredit(err)) throw err;
       if (err instanceof ProviderError) return 'unchecked';
       throw err;
     }

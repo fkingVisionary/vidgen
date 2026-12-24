@@ -128,13 +128,39 @@ const RUN_INCLUDE = {
 type RunRow = NonNullable<Awaited<ReturnType<typeof loadRun>>>;
 const loadRun = (db: Database, where: { id: string }) => db.voiceRun.findUnique({ where, include: RUN_INCLUDE });
 
+/**
+ * What a run's line in the runs list reads: the run's own columns, its profile's and its script's names, each chunk's
+ * current take's status and length, and each take's characters with its ledger row. No take's text, word timings or
+ * prepared narration: those are read for the one run the page shows (RUN_INCLUDE), not for every run of the project.
+ * The order of the chunks and of the takes is RUN_INCLUDE's, so a line reads the same from either.
+ */
+const RUN_SUMMARY_SELECT = {
+  id: true,
+  number: true,
+  kind: true,
+  experiment: true,
+  variant: true,
+  scope: true,
+  scriptId: true,
+  strategy: true,
+  createdAt: true,
+  profile: { select: { id: true, name: true, version: true, modelId: true, voiceId: true, familyId: true, family: { select: { name: true } } } },
+  script: { select: { version: true } },
+  chunks: { orderBy: { chunkIndex: 'asc' as const }, select: { currentGenerationId: true, current: { select: { id: true, status: true, durationMs: true } } } },
+  generations: { orderBy: { generation: 'desc' as const }, select: { characters: true, providerCall: LEDGER } },
+};
+
+type RunSummaryRow = Awaited<ReturnType<typeof loadRunSummaries>>[number];
+const loadRunSummaries = (db: Database, projectId: string) => db.voiceRun.findMany({ where: { projectId }, orderBy: { number: 'desc' }, select: RUN_SUMMARY_SELECT });
+
 function runLabel(r: { kind: string; experiment: string | null; variant: string | null; scope: unknown }): string {
   const scope = r.scope as { description?: string };
   if (r.experiment) return `${r.experiment} — ${r.variant ?? ''}`.trim();
   return scope.description ?? r.kind;
 }
 
-function summary(r: RunRow, approved: { id: string } | null, voice: VoiceProvider): VoiceRunSummaryView {
+/** A run's line in the runs list, from its summary row (a run read in full has every column of one). */
+function summary(r: RunSummaryRow, approved: { id: string } | null, voice: VoiceProvider): VoiceRunSummaryView {
   const takes: Partial<Record<VoiceGenerationStatus, number>> = {};
   for (const c of r.chunks) {
     if (!c.current) continue;
@@ -417,8 +443,11 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
   const production = await loadProduction(deps, project);
   if (!production) throw new Error(`Project ${project.slug} has no ${project.masterLanguage} language version`);
   const library = (await familyViews(db, voice, await listFamilies(db, false))).filter((f) => f.provider === voice.info.name && f.language === project.masterLanguage);
-  const runsRows = await db.voiceRun.findMany({ where: { projectId: project.id }, orderBy: { number: 'desc' }, include: RUN_INCLUDE });
-  const selected = runNumber !== undefined ? runsRows.find((r) => r.number === runNumber) : runsRows[0];
+  // Every run as its line in the list needs it; the one run shown is then read in full (every take's text, word
+  // timings and prepared narration). Its line is taken from that full read, so the list and the run always agree.
+  const runsRows = await loadRunSummaries(db, project.id);
+  const shown = runNumber !== undefined ? runsRows.find((r) => r.number === runNumber) : runsRows[0];
+  const selected = shown ? await loadRun(db, { id: shown.id }) : null;
   const pronunciations = await db.voicePronunciation.findMany({ where: { projectId: project.id, language: project.masterLanguage }, orderBy: [{ status: 'asc' }, { term: 'asc' }] });
   // Entries the term detector has replaced in the approved script's text ("Meet Thijs" → Thijs): no longer to decide.
   const approvedScriptText = approved ? await loadScriptForVoice(db, approved.id) : null;
@@ -460,7 +489,7 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
     },
     production,
     library,
-    runs: runsRows.map((r) => summary(r, approved, voice)),
+    runs: runsRows.map((r) => summary(selected && r.id === selected.id ? selected : r, approved, voice)),
     run: selected ? await runView(db, selected, approved, voice) : null,
     pronunciations: pronunciations.map((p) => ({
       id: p.id,
@@ -482,4 +511,4 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
   };
 }
 
-export { loadRun };
+export { loadRun, RUN_SUMMARY_SELECT, summary as runSummary };

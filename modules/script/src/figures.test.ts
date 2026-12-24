@@ -1,0 +1,152 @@
+import { EvidenceBase } from '@docengine/story/shared';
+import { fakeEvidenceInput } from '@docengine/story/testing';
+import { describe, expect, it } from 'vitest';
+import { allBlocks } from './draft.ts';
+import { bareNumberWords, blockFigures } from './figures.ts';
+import { SCRIPT_BLOCKING, SCRIPT_WARNINGS, checkScript } from './rules.ts';
+import { buildScope, type ScriptScope } from './scope.ts';
+import { fixtureArchitecture, fixtureBlock, fixtureDraft, fixtureScope } from './testing.ts';
+
+/** The fixture with the craftsman's wage (C018) cited beside the court case: its evidence supports money context. */
+function moneyScope(): ScriptScope {
+  const architecture = fixtureArchitecture();
+  const court = architecture.sequences[1]!;
+  court.beats[0]!.claimKeys.push('C018');
+  court.claimKeys.push('C018');
+  return buildScope({ architectureId: 'arch-test', architectureVersion: 1, architecture, evidence: new EvidenceBase(fakeEvidenceInput()) });
+}
+
+/** Nothing found: no figure without a claim, no claim to link, no number in words to warn of. */
+const NONE = { unsupported: [], links: [], unstated: [] };
+
+describe('a block’s figures, read as narration says them (KI-925)', () => {
+  const scope = fixtureScope();
+  // C003: "An auction in Alkmaar on 5 February 1637 sold bulbs for a total of 90,000 guilders."
+  const auction = (text: string, claimKeys = ['C003']) => blockFigures(text, claimKeys, scope);
+
+  it('checks a figure in words, and a figure with its scale word, against the claims', () => {
+    expect(auction('The Alkmaar sale raised ninety thousand guilders.')).toEqual(NONE);
+    expect(auction('The Alkmaar sale raised 90 thousand guilders.')).toEqual(NONE);
+    expect(auction('The Alkmaar sale raised ninety million guilders.').unsupported).toEqual(['ninety million']);
+    expect(auction('The Alkmaar sale raised 90 million guilders.').unsupported).toEqual(['90 million']);
+    // No scale word from a thousand up: a number in words to warn of (KI-925).
+    expect(auction('The Alkmaar sale raised nine hundred guilders.')).toEqual({ ...NONE, unstated: ['nine hundred'] });
+    // What it never read, it still does not: small counts, ordinals, a year said in words.
+    expect(auction('Six buyers came on the fifth of February, in sixteen thirty-seven.')).toEqual(NONE);
+  });
+
+  it('links the claim of the architecture that states an uncited figure in words', () => {
+    // C008 (cited by the architecture): "... bulbs he had bought for 1,200 guilders."
+    const text = 'It seems one buyer had agreed to pay twelve hundred guilders.';
+    expect(blockFigures(text, ['C002'], scope).links).toEqual([{ figure: 'twelve hundred', claimKeys: ['C008'] }]);
+    expect(fixtureBlock(scope, { text, infoClass: 'UNCERTAIN', beatIds: ['2.1'], claimKeys: ['C002'] }).claimKeys).toEqual(['C002', 'C008']);
+    // A claim the architecture does not cite (C003, the 90,000 guilders) is not linked: the figure stays unsupported.
+    expect(auction('The Alkmaar sale raised ninety thousand guilders.', ['C002'])).toEqual({ ...NONE, unsupported: ['ninety thousand'] });
+  });
+
+  it('asks no claim for the comparison the evidence’s money context works out, and does for any other number in its place', () => {
+    const mscope = moneyScope();
+    const said = 'It appears a single bulb was offered for 5,500 guilders.';
+    // 5,500 guilders over a wage of 300 a year: "more than eighteen years' pay" is in neither claim.
+    expect(blockFigures(`${said} That was more than eighteen years' pay for a skilled craftsman.`, ['C009', 'C018'], mscope)).toEqual(NONE);
+    expect(blockFigures(`${said} That was more than eighteen years’ pay for a skilled craftsman.`, ['C009', 'C018'], mscope)).toEqual(NONE);
+    // Any other number in its place is asked for: a bare number in words, so as a warning (KI-925).
+    expect(blockFigures(`${said} That was more than eighty years' pay for a skilled craftsman.`, ['C009', 'C018'], mscope)).toEqual({ ...NONE, unstated: ['eighty'] });
+    expect(blockFigures(`${said} That was eighteen times what a bulb had cost.`, ['C009', 'C018'], mscope)).toEqual({ ...NONE, unstated: ['eighteen'] });
+    // Where the evidence supports no such context, the words are a figure like any other.
+    expect(blockFigures(`${said} That was more than eighteen years' pay for a skilled craftsman.`, ['C009'], scope)).toEqual({ ...NONE, unstated: ['eighteen'] });
+  });
+
+  it('KI-925: stops approval for a figure with a scale word or in digits; a bare number in words only warns', () => {
+    // C003: 90,000 guilders, 5 February 1637. A scale word, in words or after digits (also digits under 10): blocking.
+    for (const [text, figure] of [
+      ['The Alkmaar sale raised ninety billion guilders.', 'ninety billion'],
+      ['The Alkmaar sale raised 90 thousand million guilders.', '90 thousand million'],
+      ['The Alkmaar sale raised nine thousand guilders.', 'nine thousand'],
+      ['The Alkmaar sale raised 9 thousand guilders.', '9 thousand'],
+      ['The Alkmaar sale raised about 7 million dollars.', '7 million'],
+      ['The Alkmaar sale raised a million guilders.', 'a million'],
+      ['The Alkmaar sale raised 45,000 guilders.', '45000'],
+      ['The Alkmaar sale drew 45 buyers.', '45'],
+    ] as const) {
+      expect(auction(text), text).toEqual({ ...NONE, unsupported: [figure] });
+    }
+    // The writer's own arithmetic, a conversion, a count no claim gives: bare numbers in words, warned of.
+    for (const [text, number] of [
+      ['Eleven years later the bulbs were worth nothing.', 'eleven'],
+      ['Within forty-eight hours the buyers were gone.', 'forty-eight'],
+      ['He was nineteen years old.', 'nineteen'],
+      ['Over two hundred years later the story was told again.', 'two hundred'],
+      ['Twelve times a craftsman’s yearly wage.', 'twelve'],
+      ['Thirteen buyers stood in the room.', 'thirteen'],
+    ] as const) {
+      expect(auction(text), text).toEqual({ ...NONE, unstated: [number] });
+    }
+    expect(['eleven', 'forty-eight', 'two hundred', 'a hundred', 'twenty two'].every(bareNumberWords)).toBe(true);
+    expect(['four thousand', 'a thousand', 'thirty-nine billion', '39 thousand', '5 million', '4000', '22'].some(bareNumberWords)).toBe(false);
+  });
+
+  it('KI-925: finds nothing in a decade, a year or a range of years said in words, hyperbole, or a count', () => {
+    for (const text of [
+      'In the sixteen thirties Haarlem traded bulbs.',
+      'By the eighteen hundreds the story had hardened into legend.',
+      'In sixteen oh five nobody in Alkmaar traded bulbs.',
+      'In the winter of sixteen thirty-six to thirty-seven prices peaked.',
+      'It was not the year two thousand.',
+      'The auctioneer had said it a thousand times, and there were a million ways it could go wrong.',
+      'The taverns traded twenty-four hours a day.',
+      'Alkmaar was in the top ten of the bulb towns.',
+      'Ten. Nine. Eight. The hammer falls.',
+    ]) {
+      expect(auction(text), text).toEqual(NONE);
+    }
+  });
+});
+
+describe('the script rules on figures in words (KI-925)', () => {
+  const scope = fixtureScope();
+  const target = { minSec: 40, maxSec: 80, targetSec: 60 };
+  const found = (text: string) => {
+    const d = fixtureDraft(scope);
+    const s = d.sections.find((x) => x.sequence === 2)!;
+    s.blocks[1] = { ...fixtureBlock(scope, { text, infoClass: 'DOCUMENTED', beatIds: ['2.2'], claimKeys: ['C007'] }), key: s.blocks[1]!.key };
+    return checkScript(d, scope, { target });
+  };
+  const blocking = (text: string) =>
+    found(text)
+      .filter((f) => SCRIPT_BLOCKING.includes(f.kind))
+      .map((f) => `${f.kind} ${f.detail}`);
+  /** The findings about figures, blocking or not. */
+  const figures = (text: string) =>
+    found(text)
+      .filter((f) => f.kind === 'UNSUPPORTED_FIGURE' || f.kind === 'NUMBER_IN_WORDS_UNSTATED')
+      .map((f) => `${f.kind} ${f.detail}`);
+
+  it('block a figure in words that no claim states, and name it as the script says it', () => {
+    expect(blocking('In April 1637 the courts sent four thousand unsettled contracts back to the towns.')).toEqual(['UNSUPPORTED_FIGURE Block 2.2: four thousand is in no claim of the approved architecture']);
+    expect(blocking('In April 1637 the courts sent the unsettled contracts back to the towns, all six of them.')).toEqual([]);
+  });
+
+  it('find nothing new in the fixture script, whose every figure passed before', () => {
+    const d = fixtureDraft(scope);
+    expect(allBlocks(d).length).toBeGreaterThan(5);
+    expect(checkScript(d, scope, { target }).filter((f) => f.kind === 'UNSUPPORTED_FIGURE' || f.kind === 'NUMBER_IN_WORDS_UNSTATED')).toEqual([]);
+  });
+
+  it('KI-925: warn of a bare number in words that no claim states, and never stop approval for it', () => {
+    expect(SCRIPT_WARNINGS).toContain('NUMBER_IN_WORDS_UNSTATED');
+    expect(SCRIPT_BLOCKING).not.toContain('NUMBER_IN_WORDS_UNSTATED');
+    const warned = 'NUMBER_IN_WORDS_UNSTATED Block 2.2 says "eleven", which no claim of the approved architecture states; check it against the evidence (the writer’s own sum or conversion stands when it is right)'.replace('’', "'");
+    expect(figures('Eleven years after April 1637 the courts had still not settled the contracts.')).toEqual([warned]);
+    expect(blocking('Eleven years after April 1637 the courts had still not settled the contracts.')).toEqual([]);
+    // A wrong count in words is a warning too (accepted: it cannot be told from the writer's arithmetic).
+    expect(figures('In April 1637 thirteen courts sent the unsettled contracts back, within forty-eight hours.')).toEqual([warned.replace('"eleven"', '"thirteen", "forty-eight"')]);
+    // A scale word beside it still stops approval, and each is reported under its own kind.
+    expect(figures('Eleven years after April 1637 the courts sent four thousand contracts back.')).toEqual(['UNSUPPORTED_FIGURE Block 2.2: four thousand is in no claim of the approved architecture', warned]);
+    // Digits are judged as they always were.
+    expect(figures('In April 1637 the courts sent 48 contracts back.')).toEqual(['UNSUPPORTED_FIGURE Block 2.2: 48 is in no claim of the approved architecture']);
+    // A decade, a year or a range said in words, hyperbole and a count: nothing at all.
+    expect(figures('In the sixteen thirties, and in sixteen thirty-six to thirty-seven, the courts heard it a thousand times. Three. Two. One.')).toEqual([]);
+    expect(figures('In April 1637 the courts sent the contracts back. Ten. Nine. Eight.')).toEqual([]);
+  });
+});

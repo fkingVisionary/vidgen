@@ -66,6 +66,11 @@ export class StepCheckpoint<S extends string> {
     }
     this.resuming = false;
     const value = await compute();
+    // A job being stopped (a deploy) saves nothing it worked out while stopping. A model call the stop cut short can
+    // come back as a stand-in ("the call failed: carried on without it"); saved, the job's next run would take that
+    // stand-in for the step's real answer and never ask again. Thrown instead, the next run works the step out again.
+    // (A context with no signal is a test's: it never stops.)
+    (this.ctx.signal as AbortSignal | undefined)?.throwIfAborted();
     await this.save(step, value);
     return value;
   }

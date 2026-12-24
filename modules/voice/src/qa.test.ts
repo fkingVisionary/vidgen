@@ -1,7 +1,7 @@
 import type { VoiceChunk, VoiceGeneration, VoiceGenerationStatus } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
-import { configurationFindings, takeQa } from './qa.ts';
-import { assemblyMismatch, runQa, takeStatus, usableTake, type RunChunk } from './runs.ts';
+import { DEAD_AIR_LIMITS, SILENCE_LIMITS, UNTIMED_WORD_MS, configurationFindings, takeQa } from './qa.ts';
+import { PACE_LIMITS, assemblyMismatch, paceFindings, runQa, speakingRate, takeStatus, usableTake, type RunChunk } from './runs.ts';
 import { toSpoken } from './spoken.ts';
 import { wordSpans } from './text.ts';
 
@@ -31,6 +31,171 @@ describe('speaking rate', () => {
     // A rushed take is still caught on spoken words.
     const rushed = words.map((w, i) => ({ ...w, startMs: 100 + i * 180, endMs: 100 + (i + 1) * 180 - 10 }));
     expect(takeQa({ ref: '#1', canonical, durationMs: 1900, hasAudio: true, alignment: { source: 'PROVIDER', words: rushed, characters: null, unmatchedWords: 0 }, forms: [], spokenText: spoken, checks: [], mock: false }).map((f) => `${f.kind}:${f.severity}`)).toEqual(['DURATION_ANOMALY:BLOCKING']);
+  });
+});
+
+describe('silence in a take (KI-915)', () => {
+  const canonical = 'One two three four five six seven eight nine ten.';
+  const spans = wordSpans(canonical);
+  /** Ten words of 400 ms from `from`; `gapBefore`: silence added before the word at that index. */
+  const timed = (from: number, gapBefore: { at: number; ms: number } | null = null) =>
+    spans.map((w, i) => {
+      const startMs = from + i * 400 + (gapBefore && i >= gapBefore.at ? gapBefore.ms : 0);
+      return { word: w.word, start: w.start, end: w.end, startMs, endMs: startMs + 400 };
+    });
+  type Words = ReturnType<typeof timed>;
+  const silences = (words: Words, durationMs: number, unmatchedWords = 0, renderedText?: string) =>
+    takeQa({ ref: '#4', canonical, durationMs, hasAudio: true, alignment: { source: 'PROVIDER', words, characters: null, unmatchedWords }, forms: [], spokenText: canonical, checks: [], mock: false, ...(renderedText === undefined ? {} : { renderedText }) })
+      .filter((f) => f.kind === 'EXCESSIVE_SILENCE')
+      .map((f) => `${f.severity} ${f.ref} ${f.detail}`);
+  /** The words end 4,000 ms after they start. */
+  const SPEECH = 4000;
+
+  it('names its limits, with dead air above the longest pause a script can ask for', () => {
+    expect(SILENCE_LIMITS).toEqual({ leadingMs: 1200, trailingMs: 1500, insideMs: 2500 });
+    expect(DEAD_AIR_LIMITS).toEqual({ leadingMs: 2500, trailingMs: 3000, insideMs: 5000 });
+    // A break tag is capped at 3 s (voice-markup.ts).
+    expect(DEAD_AIR_LIMITS.insideMs).toBeGreaterThanOrEqual(4000);
+  });
+
+  it('blocks audio that runs more than 3,000 ms past its last word, and only warns up to that', () => {
+    expect(silences(timed(200), 200 + SPEECH + 3001)).toEqual(['BLOCKING #4 3.0 s of silence after the last word: dead air, the chunk needs a new take']);
+    expect(silences(timed(200), 200 + SPEECH + 3000)).toEqual(['WARNING #4 3.0 s of silence after the last word']);
+    expect(silences(timed(200), 200 + SPEECH + 1501)).toEqual(['WARNING #4 1.5 s of silence after the last word']);
+    expect(silences(timed(200), 200 + SPEECH + 1500)).toEqual([]);
+    expect(silences(timed(200), 200 + SPEECH + 20_000)).toEqual(['BLOCKING #4 20.0 s of silence after the last word: dead air, the chunk needs a new take']);
+  });
+
+  it('blocks audio that starts more than 2,500 ms before its first word, and only warns up to that', () => {
+    expect(silences(timed(2501), 2501 + SPEECH + 200)).toEqual(['BLOCKING #4 2.5 s of silence before the first word: dead air, the chunk needs a new take']);
+    expect(silences(timed(2500), 2500 + SPEECH + 200)).toEqual(['WARNING #4 2.5 s of silence before the first word']);
+    expect(silences(timed(1201), 1201 + SPEECH + 200)).toEqual(['WARNING #4 1.2 s of silence before the first word']);
+    expect(silences(timed(1200), 1200 + SPEECH + 200)).toEqual([]);
+  });
+
+  it('blocks a gap between two words longer than 5,000 ms, and only warns up to that: a deliberate pause never blocks', () => {
+    expect(silences(timed(200, { at: 5, ms: 5001 }), 200 + SPEECH + 5001 + 200)).toEqual(['BLOCKING #4 5.0 s of silence before "six": dead air, the chunk needs a new take']);
+    expect(silences(timed(200, { at: 5, ms: 5000 }), 200 + SPEECH + 5000 + 200)).toEqual(['WARNING #4 5.0 s of silence before "six"']);
+    // The longest pause a script asks for (a 3 s break) warns at most.
+    expect(silences(timed(200, { at: 5, ms: 3000 }), 200 + SPEECH + 3000 + 200)).toEqual(['WARNING #4 3.0 s of silence before "six"']);
+    expect(silences(timed(200, { at: 5, ms: 2500 }), 200 + SPEECH + 2500 + 200)).toEqual([]);
+  });
+
+  it('reports each stretch of its own', () => {
+    expect(silences(timed(3000, { at: 5, ms: 6000 }), 3000 + SPEECH + 6000 + 4000).map((f) => f.split(' ')[0])).toEqual(['BLOCKING', 'BLOCKING', 'BLOCKING']);
+  });
+
+  it('counts as dead air only what a word with no timestamp there cannot account for (2,000 ms a word)', () => {
+    expect(UNTIMED_WORD_MS).toBe(2000);
+    // "ten" has no timestamp: up to 2,000 ms after "nine" may be the word itself. The missing word is its own finding.
+    const short = timed(200).slice(0, 9);
+    const spoken = 200 + 9 * 400;
+    expect(silences(short, spoken + 5000, 1)).toEqual(['WARNING #4 5.0 s of silence after the last word']);
+    expect(silences(short, spoken + 5001, 1)).toEqual(['BLOCKING #4 5.0 s of silence after the last word: dead air, the chunk needs a new take']);
+    // Likewise before the first timed word ("One" is not timed)…
+    expect(silences(timed(4100).slice(1), 4100 + SPEECH + 200, 1)).toEqual(['WARNING #4 4.5 s of silence before the first word']);
+    expect(silences(timed(4101).slice(1), 4101 + SPEECH + 200, 1)).toEqual(['BLOCKING #4 4.5 s of silence before the first word: dead air, the chunk needs a new take']);
+    // …and between two ("six" is not timed: the gap is its 400 ms and the silence added).
+    const holed = (ms: number) => timed(200, { at: 5, ms }).filter((_, i) => i !== 5);
+    expect(silences(holed(6600), 200 + SPEECH + 6600 + 200, 1)).toEqual(['WARNING #4 7.0 s of silence before "seven"']);
+    expect(silences(holed(6601), 200 + SPEECH + 6601 + 200, 1)).toEqual(['BLOCKING #4 7.0 s of silence before "seven": dead air, the chunk needs a new take']);
+  });
+
+  it('a tag sent before the first word may be what is heard there (KI-914): the stretch warns, and blocks only past what the tag accounts for', () => {
+    const leading = (from: number, renderedText?: string) => silences(timed(from), from + SPEECH + 200, 0, renderedText);
+    // A sigh of three seconds before the first word: said, never a take to buy again.
+    expect(leading(3000, `[sighs] ${canonical}`)).toEqual(['WARNING #4 3.0 s of silence before the first word']);
+    expect(leading(3000, canonical)).toEqual(['BLOCKING #4 3.0 s of silence before the first word: dead air, the chunk needs a new take']);
+    expect(leading(3000)).toEqual(['BLOCKING #4 3.0 s of silence before the first word: dead air, the chunk needs a new take']);
+    // The tag is counted like a word with no timestamp (2,000 ms): past that and the limit, it is dead air all the same.
+    expect(leading(4500, `[sighs] ${canonical}`)).toEqual(['WARNING #4 4.5 s of silence before the first word']);
+    expect(leading(4501, `[sighs] ${canonical}`)).toEqual(['BLOCKING #4 4.5 s of silence before the first word: dead air, the chunk needs a new take']);
+    // Each tag it opens with counts: a vocal action and the direction after it.
+    expect(leading(6500, `[sighs] [weary, slow] ${canonical}`)).toEqual(['WARNING #4 6.5 s of silence before the first word']);
+    expect(leading(6501, `[sighs] [weary, slow] ${canonical}`)).toEqual(['BLOCKING #4 6.5 s of silence before the first word: dead air, the chunk needs a new take']);
+    // A tag further in accounts for nothing before the first word, and a short stretch is still not a finding.
+    expect(leading(3000, canonical.replace('six', '[pause] six'))).toEqual(['BLOCKING #4 3.0 s of silence before the first word: dead air, the chunk needs a new take']);
+    expect(leading(1200, `[sighs] ${canonical}`)).toEqual([]);
+    // Only the leading stretch: the end of the take is judged as before.
+    expect(silences(timed(200), 200 + SPEECH + 3001, 0, `[sighs] ${canonical}`)).toEqual(['BLOCKING #4 3.0 s of silence after the last word: dead air, the chunk needs a new take']);
+  });
+});
+
+describe('a take read at another pace than its run (KI-915)', () => {
+  const text = 'The price of one bulb doubled again before the year was out.';
+  /** An approved take of `text` whose words each take `msPerWord`, `gapMs` apart: what a take already stores. */
+  const paced = (id: string, msPerWord: number, over: Partial<VoiceGeneration> = {}, gapMs = 40, source: 'PROVIDER' | 'MOCK' = 'PROVIDER') => {
+    const words = wordSpans(text).map((w, i) => ({ word: w.word, start: w.start, end: w.end, startMs: 100 + i * (msPerWord + gapMs), endMs: 100 + i * (msPerWord + gapMs) + msPerWord }));
+    return take(id, { status: 'APPROVED', canonicalText: text, spokenText: text, alignment: { source, words, characters: null, unmatchedWords: 0 }, ...over } as Partial<VoiceGeneration>);
+  };
+  const run = (...takes: VoiceGeneration[]) => takes.map((t, i) => chunk(i, t));
+  const pace = (chunks: RunChunk[]) => paceFindings(chunks).map((f) => `${f.kind}:${f.severity} ${f.ref} ${f.detail}`);
+
+  it('measures characters a second over the time the words take, so a deliberate pause between them changes nothing', () => {
+    // 49 characters said in 12 words of 300 ms: 3.6 s of speech.
+    expect(speakingRate(paced('t', 300))).toBeCloseTo(49 / 3.6, 5);
+    expect(speakingRate(paced('t', 300, {}, 2000))).toBeCloseTo(49 / 3.6, 5);
+    // What the voice says is what is counted, where it is stored.
+    expect(speakingRate(paced('t', 300, { spokenText: `${text} Sixteen thirty-seven.` }))).toBeCloseTo(69 / 3.6, 5);
+    expect(speakingRate(paced('t', 300, { spokenText: null }))).toBeCloseTo(49 / 3.6, 5);
+  });
+
+  it('counts each stretch of speech once: the words of one spoken form share its time (KI-914)', () => {
+    // "1637" is said as two words over one stretch of 800 ms: both carry its time.
+    const dated = 'In 1637 the price of one bulb doubled again before the year was out.';
+    const said = 'In sixteen thirty-seven the price of one bulb doubled again before the year was out.';
+    const words = wordSpans(said).map((w, i) => ({ word: w.word, start: w.start, end: w.end, startMs: 100 + i * 340, endMs: 400 + i * 340 }));
+    const [sixteen, thirtySeven] = [words[1]!, words[2]!];
+    Object.assign(sixteen, { endMs: thirtySeven.endMs });
+    Object.assign(thirtySeven, { startMs: sixteen.startMs });
+    const t = take('t', { status: 'APPROVED', canonicalText: dated, spokenText: said, alignment: { source: 'PROVIDER', words, characters: null, unmatchedWords: 0 } } as Partial<VoiceGeneration>);
+    // 13 words of 300 ms and the shared stretch of 640 ms, once: 4,540 ms (counted per word it was 5,180 ms).
+    const characters = said.replace(/\s+/g, '').length;
+    expect(speakingRate(t)).toBeCloseTo(characters / 4.54, 5);
+    // Words that overlap in part, or come out of order, are counted the same way: the time covered.
+    const overlapping = [
+      { word: 'a', start: 0, end: 1, startMs: 1000, endMs: 2000 },
+      { word: 'b', start: 2, end: 3, startMs: 0, endMs: 1500 },
+      { word: 'c', start: 4, end: 5, startMs: 1200, endMs: 1300 },
+      { word: 'd', start: 6, end: 7, startMs: 3000, endMs: 3500 },
+    ];
+    expect(speakingRate(take('t', { canonicalText: 'abcdefghij', spokenText: 'abcdefghij', alignment: { source: 'PROVIDER', words: overlapping, characters: null, unmatchedWords: 0 } } as Partial<VoiceGeneration>))).toBeCloseTo(10 / 2.5, 5);
+  });
+
+  it('measures nothing without provider timestamps for every word, or with too little speech', () => {
+    expect(speakingRate(take('t'))).toBeNull();
+    expect(speakingRate(paced('t', 300, {}, 40, 'MOCK'))).toBeNull();
+    const partial = paced('t', 300);
+    expect(speakingRate({ ...partial, alignment: { ...(partial.alignment as object), unmatchedWords: 1 } } as VoiceGeneration)).toBeNull();
+    // 12 words of 166 ms: under the 2,000 ms a rate is measured over.
+    expect(speakingRate(paced('t', 166))).toBeNull();
+    expect(speakingRate(paced('t', 167))).not.toBeNull();
+  });
+
+  it('warns, and never blocks, on a take more than 35% from the median of its run; a take at 35% or under is not named', () => {
+    expect(PACE_LIMITS).toEqual({ differsBy: 0.35, minTakes: 4, minSpeechMs: 2000 });
+    // Median pace: 300 ms a word. 220 ms is 36% faster; 470 ms is 36% slower; 225 ms and 460 ms are inside 35%.
+    expect(pace(run(paced('a', 300), paced('b', 300), paced('c', 300), paced('d', 220), paced('e', 470)))).toEqual([
+      'DURATION_ANOMALY:WARNING #4 Read 36% faster than the rest of this narration (18.6 characters a second against 13.6): listen to it',
+      'DURATION_ANOMALY:WARNING #5 Read 36% slower than the rest of this narration (8.7 characters a second against 13.6): listen to it',
+    ]);
+    expect(pace(run(paced('a', 300), paced('b', 300), paced('c', 300), paced('d', 225), paced('e', 460)))).toEqual([]);
+    // An even count: the median is the middle two's mean.
+    expect(pace(run(paced('a', 280), paced('b', 300), paced('c', 320), paced('d', 600))).map((f) => f.slice(0, 27))).toEqual(['DURATION_ANOMALY:WARNING #4']);
+  });
+
+  it('compares only current takes that can be heard and measured, and only in a run of at least four of them', () => {
+    expect(pace(run(paced('a', 300), paced('b', 300), paced('c', 600)))).toEqual([]);
+    // A failed take, one with no audio, and MOCK audio are no part of the run's pace.
+    const others = [paced('x', 600, { status: 'FAILED' }), paced('y', 600, { audioAssetId: null }), paced('z', 600, {}, 40, 'MOCK')];
+    expect(pace(run(paced('a', 300), paced('b', 300), paced('c', 300), ...others))).toEqual([]);
+    expect(pace(run(paced('a', 300), paced('b', 300), paced('c', 300), ...others, paced('d', 600))).map((f) => f.slice(0, 27))).toEqual(['DURATION_ANOMALY:WARNING #7']);
+  });
+
+  it('is part of the live QA of a run, beside the findings each take recorded', () => {
+    const slow = paced('d', 600, { qa: [{ kind: 'EXCESSIVE_SILENCE', severity: 'WARNING', ref: '#4', detail: '2.0 s of silence before the first word' }] } as Partial<VoiceGeneration>);
+    expect(kinds(qaOf(run(paced('a', 300), paced('b', 300), paced('c', 300), slow)))).toEqual(['EXCESSIVE_SILENCE #4', 'DURATION_ANOMALY #4']);
+    expect(qaOf(run(paced('a', 300), paced('b', 300), paced('c', 300), slow)).every((f) => f.severity === 'WARNING')).toBe(true);
   });
 });
 

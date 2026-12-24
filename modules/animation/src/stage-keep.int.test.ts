@@ -51,8 +51,8 @@ class StageAI extends FakeStoryboardAI {
   private order: string[] = [];
   /** Called when a render reaches its look judge: the staging is made and saved by then. */
   peek: (() => Promise<void>) | null = null;
-  /** The director scores every scene 8, or the second scene of a read 5 with a note; the shots of each of its reads. */
-  lowSecond = false;
+  /** The director scores every scene 8, or (`lowAll`) every scene of a read 5 with a note; the shots of each of its reads. */
+  lowAll = false;
   reads: string[][] = [];
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
@@ -91,7 +91,7 @@ class StageAI extends FakeStoryboardAI {
     if (req.task === 'animation.direct-review') {
       const keys = [...user.matchAll(/^## (SH\d+) \(/gm)].map((m) => m[1]!);
       this.reads.push(keys);
-      return answer({ scenes: keys.map((shotKey, i) => (this.lowSecond && i === 1 ? { shotKey, score: 5, issues: [DIRECTOR_NOTE] } : { shotKey, score: 8, issues: [] })) });
+      return answer({ scenes: keys.map((shotKey) => (this.lowAll ? { shotKey, score: 5, issues: [DIRECTOR_NOTE] } : { shotKey, score: 8, issues: [] })) });
     }
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     this.asked.push({ system: req.system ?? '', user, shots: shots.map((s) => s.key) });
@@ -463,6 +463,9 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     // 7. OLD CHECKPOINT (F5). A render job that began before the take step existed: its saved progress has the
     // choreographer's answers and no take. Carried on, it is not asked the new step (asking would drop the answers it
     // saved after it): it takes nothing of a kept staging it could take, and pays the choreographer for nothing again.
+    // KI-896 (K-1): it noted nothing of what its choreographer was told when those answers were given, so nothing says
+    // they answer what the choreographer is told today: no shot of it is kept, no file is written, and the story's
+    // kept staging is left as the render before it wrote it.
     const before = f.saved!;
     expect(Object.keys(before.steps)).toContain('take');
     const answered = Object.keys(before.steps).filter((k) => k.startsWith('choreograph.'));
@@ -471,46 +474,54 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     const g = await rendered(s, story, s.on, { before: async (jobId) => void (await db.job.update({ where: { id: jobId }, data: { checkpoint: old as unknown as Prisma.InputJsonValue } })) });
     expect(g.asked).toEqual([]);
     expect(g.calls[CHOREOGRAPH]).toBeUndefined();
-    expect(g.report.stagingKept).toMatchObject({ mode: 'on', of: 2, kept: 0, from: null, why: ['this job began before the staging was kept: all staged as before'], written: 2, saved: true });
+    const unknown = 'this job did not note what its choreographer was told when it began';
+    expect(g.report.stagingKept).toMatchObject({ mode: 'on', of: 2, kept: 0, from: null, why: ['this job began before the staging was kept: all staged as before'], written: 0, notWritten: shots.map((shotKey) => ({ shotKey, why: unknown })), saved: false });
+    expect((await keptOf(s, story)).renderId).toBe(f.id);
     expect(Object.keys(g.steps)).not.toContain('take');
     expect(Object.keys(g.steps)).toEqual(expect.arrayContaining(answered));
     expect(g.steps[answered[0]!]).toEqual(before.steps[answered[0]!]);
     expect(g.spec.scenes).toEqual(f.spec.scenes);
   });
 
-  it("DIRECTOR'S READ (F10): a kept scene comes with the director's read of it and is not read again; the report holds that read as kept and says the one under the bar; a scene staged again is read, alone", { timeout: 900_000 }, async () => {
+  it("DIRECTOR'S READ (F10): a kept scene comes with the director's read of it and is not read again; the report holds that read as kept and says the one under the bar; a scene staged again after its read is kept with no read, and read, alone, by the next render", { timeout: 900_000 }, async () => {
     const s = setup();
     const story = await approvedStory(s);
     const version = 'direct-review-2';
 
-    // 1. The story's first render: the director reads both scenes, scores the second under its bar and sends it back to
-    // the choreographer with its note; each scene is kept with the read it had (the second: the read that sent it back,
-    // of the staging before the one kept, as the report has it).
-    s.ai.lowSecond = true;
+    // 1. The story's first render: the director reads both scenes and scores both under its bar; it sends back the one
+    // its share allows (the first of two equally low), and the choreographer stages that one again with its note. The
+    // second scene is kept with the read it had. KI-896 (K-8): the first is kept with no read: the scene kept is the
+    // one staged again, which nobody read (it was kept with the read of the scene it replaced, so no later render
+    // read it).
+    s.ai.lowAll = true;
     const a = await rendered(s, story, s.reviewed);
-    s.ai.lowSecond = false;
+    s.ai.lowAll = false;
     const shots = a.staged.map((x) => x.shotKey);
     const [one, two] = shots as [string, string];
     expect(s.ai.reads).toEqual([[one, two]]);
-    expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [two]]);
+    expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [one]]);
     expect(a.asked[1]!.user).toContain(DIRECTOR_NOTE);
-    expect(a.report.director).toMatchObject({ bar: 7, scores: [{ shotKey: one, score: 8, issues: [] }, { shotKey: two, score: 5, issues: [DIRECTOR_NOTE] }], sentBack: [two], restaged: [two] });
+    expect(a.report.director).toMatchObject({ bar: 7, scores: [{ shotKey: one, score: 5, issues: [DIRECTOR_NOTE] }, { shotKey: two, score: 5, issues: [DIRECTOR_NOTE] }], sentBack: [one], restaged: [one] });
     const keptA = await keptOf(s, story);
-    expect(Object.values(keptA.shots).map((r) => [r.round, r.director])).toEqual([['first', { version, score: 8, issues: [], sentBack: false }], ['director', { version, score: 5, issues: [DIRECTOR_NOTE], sentBack: true }]]);
+    expect(Object.values(keptA.shots).map((r) => [r.round, r.director])).toEqual([['director', null], ['first', { version, score: 5, issues: [DIRECTOR_NOTE], sentBack: false }]]);
 
-    // 2. Its second render: both scenes are taken; the director reads neither again (no call), the report holds both
-    // reads as kept ones, and the scene still under the bar is said by its key (it is not staged again: that is off).
+    // 2. Its second render: both scenes are taken, and the choreographer is asked nothing. The second scene comes with
+    // its read: it is not read again, the report holds that read as a kept one, and as it is under the bar it is said
+    // by its key (it is not staged again: that is off). The first scene, staged again in the render before and read by
+    // nobody since, is read now, alone.
     const under = `${two} (5): kept scene(s) the director scored under 7 in an earlier render; not staged again`;
+    s.ai.reads = [];
     const b = await rendered(s, story, s.reviewed);
     expect(b.asked).toEqual([]);
     expect(b.calls[CHOREOGRAPH]).toBeUndefined();
-    expect(b.calls[DIRECT_REVIEW]).toBeUndefined();
-    expect(b.report.director).toEqual({ bar: 7, scores: [{ shotKey: one, score: 8, issues: [], kept: true }, { shotKey: two, score: 5, issues: [DIRECTOR_NOTE], kept: true }], sentBack: [], restaged: [], notes: [under] });
+    expect(s.ai.reads).toEqual([[one]]);
+    expect(b.calls[DIRECT_REVIEW]).toBe(1);
+    expect(b.report.director).toEqual({ bar: 7, scores: [{ shotKey: one, score: 8, issues: [] }, { shotKey: two, score: 5, issues: [DIRECTOR_NOTE], kept: true }], sentBack: [], restaged: [], notes: [under] });
     expect(b.report.stagingKept).toMatchObject({ mode: 'on', of: 2, kept: 2, from: a.id, fresh: [] });
     expect(b.spec.scenes).toEqual(a.spec.scenes);
-    // The reads are kept on with the scenes.
+    // The reads are kept on with the scenes: the first with the read it has now, the second with the one it came with.
     const keptB = await keptOf(s, story);
-    expect(Object.values(keptB.shots).map((r) => r.director)).toEqual([{ version, score: 8, issues: [], sentBack: false }, { version, score: 5, issues: [DIRECTOR_NOTE], sentBack: true }]);
+    expect(Object.values(keptB.shots).map((r) => [r.round, r.director])).toEqual([['director', { version, score: 8, issues: [], sentBack: false }], ['first', { version, score: 5, issues: [DIRECTOR_NOTE], sentBack: false }]]);
 
     // 3. The first shot is told something new: it alone is staged again and it alone is read by the director; the
     // second scene's kept read stands in the report beside the new one.

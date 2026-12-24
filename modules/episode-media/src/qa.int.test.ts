@@ -255,7 +255,7 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     // One review call (the frames fit on 2 sheets, 3 per call) on the QA model: the sheets, each frame's label and the
     // words spoken there, the segment map, the approved claims and the brand rules.
     const labels = sampleFrameTimes(timelineOf(manifest), TEST_TARGET.fps).map(frameLabel);
-    expect(doc.review).toEqual({ status: 'done', model: QA_MODEL, calls: 1, frames: labels.length, sheets: Math.ceil(labels.length / 12), framesSampled: labels.length, framesLeftOut: 0, failures: [], estimatedUsd: 0, ceilingUsd: 1, frameCapUsd: 6, budgetRefused: false });
+    expect(doc.review).toEqual({ status: 'done', model: QA_MODEL, calls: 1, frames: labels.length, sheets: Math.ceil(labels.length / 12), framesSampled: labels.length, framesLeftOut: 0, framesLeftOutForPrice: 0, failures: [], estimatedUsd: 0, ceilingUsd: 1, frameCapUsd: 6, budgetRefused: false });
     // The scores are for display: the gate is hasBlockingErrors.
     expect(doc.scoreUse).toBe('display-only');
     expect(job.result).toMatchObject({ hasBlockingErrors: false, scoreUse: 'display-only', review: 'done', framesLeftOut: 0 });

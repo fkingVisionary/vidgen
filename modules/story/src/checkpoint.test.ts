@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { CHECKPOINT_VERSION, StepCheckpoint } from './checkpoint.ts';
 
-/** A job whose saved progress is `checkpoint`; what the steps save is recorded. */
-function jobWith(checkpoint: unknown) {
+/** A job whose saved progress is `checkpoint`; what the steps save is recorded. `signal`: the job's own stop signal. */
+function jobWith(checkpoint: unknown, signal?: AbortSignal) {
   const saved: unknown[] = [];
   const ctx = {
     job: { id: 'job-1', type: 'ANIMATION_RENDER' },
+    ...(signal ? { signal } : {}),
     db: {
       job: {
         findUnique: async () => ({ checkpoint }),
@@ -52,5 +53,44 @@ describe('StepCheckpoint.toCompute', () => {
     const steps = new StepCheckpoint(ctx, ORDER, 'v1');
     await steps.load();
     expect(steps.toCompute(ORDER.map((step) => ({ step, schema: N })))).toEqual([...ORDER]);
+  });
+});
+
+describe('StepCheckpoint.step', () => {
+  it('saves nothing a job worked out while it was being stopped: the next run works the step out again', async () => {
+    const stop = new AbortController();
+    const { ctx, saved } = jobWith(null, stop.signal);
+    const steps = new StepCheckpoint(ctx, ORDER, 'v1');
+    await steps.load();
+    expect(await steps.step('a', N, async () => ({ n: 1 }))).toEqual({ n: 1 });
+    expect(saved).toHaveLength(1);
+
+    // The stop cuts the step's model call short, and the step carries on with a stand-in for the answer.
+    const standIn = steps.step('b', N, async () => {
+      stop.abort(new Error('shutdown'));
+      return { n: -1 };
+    });
+    await expect(standIn).rejects.toThrow('shutdown');
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ steps: { a: { n: 1 } } });
+
+    // The next run (the same saved progress, a job that is not being stopped) reuses a and asks b again.
+    const next = jobWith(saved[0]);
+    const again = new StepCheckpoint(next.ctx, ORDER, 'v1');
+    await again.load();
+    expect(again.toCompute([{ step: 'a', schema: N }, { step: 'b', schema: N }])).toEqual(['b']);
+    expect(await again.step('a', N, async () => ({ n: 0 }))).toEqual({ n: 1 });
+    expect(await again.step('b', N, async () => ({ n: 2 }))).toEqual({ n: 2 });
+    expect(next.saved).toEqual([expect.objectContaining({ steps: { a: { n: 1 }, b: { n: 2 } } })]);
+  });
+
+  it('still hands back a saved step to a job that is being stopped (nothing is worked out or saved)', async () => {
+    const stop = new AbortController();
+    stop.abort(new Error('shutdown'));
+    const { ctx, saved } = jobWith({ version: CHECKPOINT_VERSION, promptVersion: 'v1', job: 'ANIMATION_RENDER', steps: { a: { n: 1 } } }, stop.signal);
+    const steps = new StepCheckpoint(ctx, ORDER, 'v1');
+    await steps.load();
+    expect(await steps.step('a', N, async () => ({ n: 0 }))).toEqual({ n: 1 });
+    expect(saved).toEqual([]);
   });
 });

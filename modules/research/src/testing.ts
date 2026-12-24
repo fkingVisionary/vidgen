@@ -258,7 +258,7 @@ export class FakeResearchAI implements AIProvider {
         } satisfies ReadOutput;
       }
       case 'research.synthesize': {
-        const ids = [...user.matchAll(/^\[(S\d+\.E\d+)\] .*"(.*)"$/gm)].map((m) => ({ id: m[1]!, quote: m[2]! }));
+        const ids = [...user.matchAll(/^\[(S\d+\.E\d+)\] .*<quote>(.*)<\/quote>$/gm)].map((m) => ({ id: m[1]!, quote: m[2]! }));
         const find = (markers: string[] = []) => markers.flatMap((mk) => ids.filter((x) => x.quote.includes(mk)).map((x) => x.id));
         const claims = CLAIMS.map((c, i) => ({
           key: c.key, statement: c.statement, claimType: 'EVENT' as const, questionId: `Q${(i % 4) + 1}`, importance: c.importance, verdict: c.verdict,

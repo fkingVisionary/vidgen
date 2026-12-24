@@ -1,8 +1,9 @@
-import { historyEconomicsGuide, type ShotSpec } from '@docengine/core';
+import { historyEconomicsGuide, storyIsModern, type ShotSpec } from '@docengine/core';
 import { subject } from '@docengine/storyboard/testing';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { mockPainting } from '@docengine/providers';
+import { storyLook } from './direction.ts';
 import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, periodOf } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
 import type { CastIndex, ShotInput } from './types.ts';
@@ -65,6 +66,83 @@ describe('the art director', () => {
     expect(p).toContain('SH001: Florists argue');
     expect(artDirectionSystemPrompt(guide, { character: true, set: true })).toMatch(/ONE PERSON PER CHARACTER[\s\S]*PERIOD COSTUME[\s\S]*CHARACTER STYLE ANCHOR|CHARACTER STYLE ANCHOR[\s\S]*ONE PERSON PER CHARACTER/);
     expect(periodOf([THIJS, FLORISTS], 'x')).toBe('Haarlem, 1637');
+  });
+
+  it('KI-929: takes the period from the most named era that says when, and from the most named one where none does', () => {
+    const of = (...eras: (string | null)[]) => periodOf(eras.map((era) => ({ ...THIJS, spec: { ...THIJS.spec, era } })), 'the fallback');
+    expect(of('Sweden', 'Sweden', 'Sweden', '1998, Stockholm', 'the nineties', '1998, Stockholm')).toBe('1998, Stockholm');
+    expect(of('Sweden', 'Sweden', 'late twentieth century')).toBe('late twentieth century');
+    expect(of('Sweden', 'Sweden', 'contemporary Stockholm')).toBe('contemporary Stockholm');
+    // As before: the most named era, whether it says when or not, and the fallback when no subject has one.
+    expect(of('Haarlem, 1637', 'Haarlem, 1637', 'Amsterdam, 1636')).toBe('Haarlem, 1637');
+    expect(of('Sweden', 'Sweden', 'Stockholm')).toBe('Sweden');
+    expect(of(null, null)).toBe('the fallback');
+  });
+
+  it('NS-2: says the look a render will pick before it is paid for, and where the pick rests on weak ground', () => {
+    const of = (...eras: [string | null, number][]) => eras.flatMap(([era, n]) => Array.from({ length: n }, () => ({ ...THIJS, spec: { ...THIJS.spec, era } })));
+    // A channel with a modern figure and place approved, and one with its usual anchors only.
+    const anchor = '00000000-0000-7000-8000-000000000001';
+    const twoLooks: typeof guide = { ...guide, visualStyle: { ...guide.visualStyle, modernAnchors: { character: anchor, set: anchor } } };
+    const look = (subjects: ReturnType<typeof of>, topic = 'the topic', g = twoLooks) => storyLook(subjects, topic, g, 2026);
+
+    // Plainly said, either way: nothing to warn of.
+    expect(look(of(['2009, Stockholm', 6], ['Sweden', 3]))).toEqual({ period: '2009, Stockholm', modern: true, unsure: null });
+    expect(look(of(['Haarlem, 1637', 5], ['Dutch Republic', 2]))).toEqual({ period: 'Haarlem, 1637', modern: false, unsure: null });
+    expect(look(of(['Dutch Golden Age', 4]))).toEqual({ period: 'Dutch Golden Age', modern: false, unsure: null });
+    expect(look(of(['modern-day Tokyo', 4]))).toEqual({ period: 'modern-day Tokyo', modern: true, unsure: null });
+    // One subject of today beside a period story (a museum, a historian) is not a mix worth a warning.
+    expect(look(of(['Haarlem, 1637', 8], ['present day museum', 1])).unsure).toBeNull();
+
+    // A place and no time: taken for the past, and said so.
+    expect(look(of(['Tokyo', 5]))).toEqual({ period: 'Tokyo', modern: false, unsure: 'Its time and place name no year, so it is taken for a story of the past.' });
+    // No era on any subject: the topic is read (its latest year wins), and said so.
+    expect(look(of([null, 4]), 'A 1630s Dutch tulip contract that a court in 2008 finally ruled on')).toEqual({
+      period: 'A 1630s Dutch tulip contract that a court in 2008 finally ruled on', modern: true, unsure: 'None of its people and places says when the story is set, so its time is read from its topic.',
+    });
+    // Partly of today, partly of the past: the count is given.
+    expect(look(of(['1637, Haarlem', 4], ['2008, New York', 3]))).toEqual({ period: '1637, Haarlem', modern: false, unsure: 'Its people and places are partly of today and partly of the past: 3 of 7 name a recent time.' });
+    expect(look(of(['2008, New York', 4], ['1637, Haarlem', 2])).unsure).toBe('Its people and places are partly of today and partly of the past: 4 of 6 name a recent time.');
+
+    // A channel with one look has nothing to pick: only a story of today is remarked on.
+    expect(look(of(['Tokyo', 5]), 'the topic', guide)).toEqual({ period: 'Tokyo', modern: false, unsure: null });
+    expect(look(of(['Haarlem, 1637', 5]), 'the topic', guide)).toEqual({ period: 'Haarlem, 1637', modern: false, unsure: null });
+    expect(look(of(['2009, Stockholm', 5]), 'the topic', guide)).toEqual({
+      period: '2009, Stockholm', modern: false, unsure: "This is a story of today, and the channel has no modern figure and place yet: it is drawn with the channel's usual ones.",
+    });
+  });
+
+  it('KI-929: an era that says when is never outranked, whether or not its year can be read', () => {
+    const of = (...eras: [string, number][]) => periodOf(eras.flatMap(([era, n]) => Array.from({ length: n }, () => ({ ...THIJS, spec: { ...THIJS.spec, era } }))), 'the fallback');
+    // One subject of the present day (a museum, a historian) leaves a period story the period piece it is.
+    for (const [period, other] of [
+      ['Ancient Rome, 44 BC', 'present day, Rome'],
+      ['9th century, Wessex', 'today, the British Museum'],
+      ['800s, Scandinavia', 'contemporary Oslo'],
+      ['79 AD, Pompeii', '2019, Naples'],
+      ['Dutch Golden Age', 'present day'],
+      ['Victorian London', '2024, a London archive'],
+      ['the Roman Empire', '2019, a museum in Rome'],
+      ['third century BCE, Alexandria', 'the nineties, Cairo'],
+    ] as const) {
+      expect(of([period, 8], [other, 2])).toBe(period);
+      expect(storyIsModern(of([period, 8], [other, 2]), 50, 2026)).toBe(false);
+    }
+    // A year the parser reads is the same: the most named era stands.
+    expect(of(['1630s, Dutch Republic', 6], ['2008, New York', 2], ['present day', 1])).toBe('1630s, Dutch Republic');
+    expect(of(['2009, Stockholm', 6], ['Sweden', 3], ['present day courtroom', 1])).toBe('2009, Stockholm');
+  });
+
+  it('KI-929: where the most named era names only a place, the eras that say when are weighed, modern against period', () => {
+    const of = (...eras: [string, number][]) => periodOf(eras.flatMap(([era, n]) => Array.from({ length: n }, () => ({ ...THIJS, spec: { ...THIJS.spec, era } }))), 'the fallback');
+    expect(of(['Sweden', 5], ['2009, Stockholm', 3], ['present day courtroom', 1])).toBe('2009, Stockholm');
+    expect(of(['Stockholm, Sweden', 5], ['present day courtroom', 2])).toBe('present day courtroom');
+    expect(of(['Dutch Republic', 6], ['1630s, Haarlem', 3], ['present day museum', 1])).toBe('1630s, Haarlem');
+    expect(of(['Sweden', 6], ['1950s, Stockholm', 2], ['present day', 1])).toBe('1950s, Stockholm');
+    // Not the first era that happens to be readable: the look most of the dated subjects have.
+    expect(of(['Amsterdam', 5], ['2008, New York', 2], ['1637, Haarlem', 2], ['1636, Amsterdam', 1])).toBe('1637, Haarlem');
+    expect(of(['Amsterdam', 5], ['1637, Haarlem', 2], ['2008, New York', 2])).toBe('1637, Haarlem');
+    expect(of(['Sweden', 9], ['Stockholm, 23 September', 4], ['2009, Stockholm', 1])).toBe('2009, Stockholm');
   });
 
   it('checks the plan: groups split, reuse only of approved items, text refused, every shot a set', () => {

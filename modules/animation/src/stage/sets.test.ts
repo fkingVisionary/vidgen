@@ -168,6 +168,20 @@ describe('a malformed answer never fails the render', () => {
     expect(isSchemaMismatch(new ProviderError('anthropic', 'overloaded', true))).toBe(false);
     expect(schemaCorrection(err.message)).toMatch(/a word reference is a plain string id/);
   });
+
+  it('asks again for an answer that is not JSON at all, as the provider words it (KI-904)', async () => {
+    const { isSchemaMismatch, schemaCorrection } = await import('./job.ts');
+    const { ProviderError } = await import('@docengine/providers');
+    // The two messages the provider throws (retryable): each used up one of the render's three attempts.
+    const plain = new ProviderError('anthropic', 'animation.choreograph: output was not valid JSON', true);
+    const structured = new ProviderError('anthropic', 'animation.choreograph: structured output was not valid JSON', true);
+    expect(isSchemaMismatch(plain)).toBe(true);
+    expect(isSchemaMismatch(structured)).toBe(true);
+    expect(schemaCorrection(structured.message)).toContain('structured output was not valid JSON');
+    // Nothing else retryable is read as a malformed answer: it is still thrown, for the job's own retry.
+    expect(isSchemaMismatch(new ProviderError('anthropic', 'animation.choreograph: HTTP 529 overloaded', true))).toBe(false);
+    expect(isSchemaMismatch(new ProviderError('anthropic', 'animation.choreograph: output truncated at max_tokens=32000', false))).toBe(false);
+  });
 });
 
 describe('framing always leaves a valid scene', () => {

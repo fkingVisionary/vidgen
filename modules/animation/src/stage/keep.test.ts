@@ -88,6 +88,68 @@ describe('KEEP-1: a story keeps its cast from one render to the next', () => {
     ]);
   });
 
+  it("KI-896: held, the plan keeps the story's period and its things the size the story has them at; not held, it is the plan it always was", () => {
+    const kept = plan({
+      period: 'Haarlem and Amsterdam, 1634–1637',
+      props: [
+        { key: 'white-van', name: 'White van', description: 'a white van', reuse: true, sizeVsPerson: 1.4, large: true },
+        { key: 'jug', name: 'jug', description: 'a jug', reuse: true, sizeVsPerson: 0.2 },
+        { key: 'crate', name: 'crate', description: 'a crate', reuse: false, sizeVsPerson: 0.5 },
+      ],
+    });
+    const story = storyCastOfPlan(kept, 'the cast kept for this story');
+    expect(story.period).toBe('Haarlem and Amsterdam, 1634–1637');
+    // Asked again: the same story's period in other words, the van named anew and smaller, the jug by its key and
+    // larger, the crate (never drawn: not in the library) and a ladder the story did not have.
+    const answer = plan({
+      period: 'Amsterdam, 1634–1637',
+      props: [
+        { key: 'a-white-van-2', name: 'A white van', description: 'a van, white', reuse: false, sizeVsPerson: 1.1 },
+        { key: 'jug', name: 'jug', description: 'a jug', reuse: true, sizeVsPerson: 0.23, large: true },
+        { key: 'crate', name: 'crate', description: 'a crate', reuse: false, sizeVsPerson: 0.6 },
+        { key: 'ladder', name: 'ladder', description: 'a ladder', reuse: false, sizeVsPerson: 0.8 },
+      ],
+    });
+    const cast = library({ props: [['white-van', 'White van'], ['jug', 'jug']] });
+    const sized = (p: CastPlan) => p.props.map((x) => [x.key, x.reuse, x.sizeVsPerson, x.large ?? false]);
+
+    const held = withStoryCast(answer, story, { cast, shots, hold: true });
+    expect(held.plan.period).toBe('Haarlem and Amsterdam, 1634–1637');
+    expect(sized(held.plan)).toEqual([
+      ['white-van', true, 1.4, true],
+      ['jug', true, 0.2, false],
+      ['crate', false, 0.6, false],
+      ['ladder', false, 0.8, false],
+    ]);
+    expect(held.notes).toEqual([
+      '2 thing(s) of the story kept at the size the story has them at (the cast kept for this story): white-van, jug',
+      'the story\'s period kept as it was (the cast kept for this story): "Haarlem and Amsterdam, 1634–1637", where the new plan said "Amsterdam, 1634–1637"',
+    ]);
+    expect(held.plan.notes).toEqual(held.notes);
+
+    // Not held (the default, and what a render is made with unless it takes the story's kept staging).
+    for (const a of [{ cast, shots }, { cast, shots, hold: false }]) {
+      const plain = withStoryCast(answer, story, a);
+      expect(plain.plan.period).toBe('Amsterdam, 1634–1637');
+      expect(sized(plain.plan)).toEqual([
+        ['white-van', true, 1.1, false],
+        ['jug', true, 0.23, true],
+        ['crate', false, 0.6, false],
+        ['ladder', false, 0.8, false],
+      ]);
+      expect(plain.notes).toEqual([]);
+    }
+
+    // The plan already as the story has it: held, nothing is said and nothing moves.
+    const same = withStoryCast(plan({ period: kept.period, props: kept.props }), story, { cast, shots, hold: true });
+    expect([same.plan.period, sized(same.plan), same.notes]).toEqual([kept.period, [['white-van', true, 1.4, true], ['jug', true, 0.2, false], ['crate', false, 0.5, false]], []]);
+
+    // A story's cast read from a render's report holds no period and no sizes: the plan's own stand.
+    const fromReport: StoryCast = { from: 'render r7', characters: [], sets: [], props: [{ key: 'white-van', name: 'White van', description: 'a white van' }] };
+    const read = withStoryCast(answer, fromReport, { cast, shots, hold: true });
+    expect([read.plan.period, sized(read.plan)[0], read.notes]).toEqual(['Amsterdam, 1634–1637', ['white-van', true, 1.1, false], []]);
+  });
+
   it('the cast stays within its limit: the story-subject players first, extras last', () => {
     const story: StoryCast = { from: 'render r7', characters: Array.from({ length: 4 }, (_, i) => ({ ...person(`crowd-${i}`, null), alsoPlays: [] })), sets: [], props: [] };
     const answer = plan({ characters: Array.from({ length: 10 }, (_, i) => person(`p-${i}`, `CS0${(i % 7) + 1}`)) });

@@ -252,7 +252,7 @@ describe("the 'shown' check through the render job (scripted AI, MOCK images, st
     const one = await approvedStory(s, seeded.channelId);
     const first = await finished('1 plain keys, fix off', one, s.plain);
     expect(first.check).toMatchObject({ name: 'shown', ok: false });
-    expect(first.check!.detail).toMatch(/^2 shot\(s\) do not show what their words name or their brief asks \(2 ABSENT, 0 OFF-WORD, 0 PERSON, 0 WORDS; 0 in shots left empty\): /);
+    expect(first.check!.detail).toMatch(/^2 shot\(s\) do not show what their words name or their brief asks \(named but not in the scene: 2; 0 in shots left empty\): /);
     expect(first.check!.detail).toContain(`must show "${MUST_SHOW}" and ${TELESCOPE} is never in the picture`);
     // It stands right after 'continuity', as the other checks of the built scenes do.
     const names = first.report.checks.map((c) => c.name);

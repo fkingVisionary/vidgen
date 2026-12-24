@@ -68,7 +68,8 @@ interface ResolvedPreview {
 async function resolvePreview(db: Database, a: StoryPreviewSource): Promise<ResolvedPreview> {
   if (!a.storyProjectId && !a.renderId) throw new NotFoundError('Finished story render', 'neither a story project nor a render was named');
   const render = await db.animationRender.findFirst({
-    where: { status: 'SUCCEEDED', assetId: { not: null }, ...(a.storyProjectId ? { projectId: a.storyProjectId } : {}), ...(a.renderId ? { id: a.renderId } : {}) },
+    // KI-927: a story named without a render is its whole render, as the episode shows it; a render named is that one.
+    where: { status: 'SUCCEEDED', assetId: { not: null }, ...(a.storyProjectId ? { projectId: a.storyProjectId } : {}), ...(a.renderId ? { id: a.renderId } : { storyboard: { scope: 'FULL' } }) },
     orderBy: { createdAt: 'desc' },
     select: { id: true, assetId: true, projectId: true },
   });

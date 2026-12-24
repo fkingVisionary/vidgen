@@ -1,6 +1,7 @@
 import { NonRetryableError, isRetryable } from '@docengine/pipeline';
+import { ProviderError } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { CostCeilingError, RESEARCH_FAILURE_KINDS, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, researchFailureKind, type ResearchFailureKind } from './failure.ts';
+import { CostCeilingError, RESEARCH_FAILURE_KINDS, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, providerFailure, researchFailureKind, type ResearchFailureKind } from './failure.ts';
 
 /**
  * The research stage's quality failures, typed (§3.2): each throw site's error carries its kind, fails the job as it
@@ -53,5 +54,32 @@ describe('research quality failures', () => {
     expect(researchFailureKind('NonRetryableError: Research budget exhausted by a person')).toBeNull();
     expect(researchFailureKind(null)).toBeNull();
     expect(researchFailureKind('')).toBeNull();
+  });
+});
+
+describe('a failure of the research provider (KI-924)', () => {
+  it('is not retried when the provider refused, names a used-up plan or credit in plain words, and has no kind', () => {
+    for (const [message, status] of [['/extract HTTP 432: usage limit', undefined], ['/extract HTTP 433: pay-as-you-go limit', undefined], ['no credits left', 402]] as const) {
+      const refusal = new ProviderError('search', message, false, status ? { status } : undefined);
+      const err = providerFailure(refusal);
+      expect(err).toBeInstanceOf(NonRetryableError);
+      expect(err).not.toBeInstanceOf(ResearchInsufficientError);
+      expect(isRetryable(err)).toBe(false);
+      expect(err.message).toBe(`The research provider refused the request: its plan limit or credit is used up ([search] ${message})`);
+      expect(err.cause).toBe(refusal);
+      expect(researchFailureKind(stored(err))).toBeNull();
+    }
+  });
+
+  it('says only that the provider refused for any other refusal, and leaves a transient failure to the runner', () => {
+    const rejected = providerFailure(new ProviderError('search', '/extract HTTP 401: invalid API key', false));
+    expect(rejected.message).toBe('The research provider refused the request ([search] /extract HTTP 401: invalid API key)');
+    expect(researchFailureKind(stored(rejected))).toBeNull();
+    // A document count in the provider's own words is not read as the stage's "too few documents".
+    const worded = providerFailure(new ProviderError('search', 'Only 3 source documents could be retrieved; not enough to research from', false));
+    expect(researchFailureKind(stored(worded))).toBeNull();
+    const outage = new ProviderError('search', '/extract HTTP 503: unavailable', true);
+    expect(providerFailure(outage)).toBe(outage);
+    expect(isRetryable(outage)).toBe(true);
   });
 });

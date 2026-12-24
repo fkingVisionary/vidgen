@@ -22,7 +22,7 @@ import {
  * Bump PROMPT_VERSION whenever a prompt or output schema changes: saved
  * progress from another version is not reused.
  */
-export const PROMPT_VERSION = 'storyboard-1.0-2026-10-07.2';
+export const PROMPT_VERSION = 'storyboard-1.0-2026-12-24.1';
 
 const TAXONOMY = `THE TREATMENTS — what kind of picture a shot is (chosen by what the story needs, never by what a tool can make)
 ${VISUAL_TREATMENTS.map((t) => `- ${t}: ${VISUAL_TREATMENT_HELP[t]}`).join('\n')}`;
@@ -138,7 +138,7 @@ For each beat, in order from the start of the narration to its end with no gap a
 ${VISUAL_APPROACHES.map((a) => `  ${a}: ${VISUAL_APPROACH_HELP[a]}`).join('\n')}
   Each option must be allowed by the class matrix for the words it covers.
 
-Also propose the continuity subjects the film needs (key CS01, CS02…): the cast who appear (by cast id), anonymous figures, and recurring places, buildings, vehicles, objects, products, documents and maps — each with what must stay the same wherever it appears, and every design detail with its basis.
+Also propose the continuity subjects the film needs (key CS01, CS02…): the cast who appear (by cast id), anonymous figures, and recurring places, buildings, vehicles, objects, products, documents and maps — each with what must stay the same wherever it appears, and every design detail with its basis. A subject's era names when before where, as a year or a decade (for example "1998, Stockholm" or "1630s, Dutch Republic"): whether the film is drawn as of today or as of a past time is read from it.
 
 ${TAXONOMY}
 

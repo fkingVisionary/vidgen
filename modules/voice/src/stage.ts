@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DirectorMark, type VoiceQaFinding, type VoiceTakeConfig } from '@docengine/core';
-import type { Prisma, VoiceChunk, VoiceGeneration, VoiceGenerationStatus, VoiceRun } from '@docengine/database';
+import type { Prisma, Tx, VoiceChunk, VoiceGeneration, VoiceGenerationStatus, VoiceRun } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ProviderError, buildAssetKey, type NarrationResult, type PutOptions, type StorageProvider } from '@docengine/providers';
+import { ProviderError, buildAssetKey, outOfCredit, type NarrationResult, type PutOptions, type StorageProvider } from '@docengine/providers';
 import { z } from 'zod';
 import { alignTake } from './alignment.ts';
 import { describeOverrides, profileLabel, runConfig, takeConfig, takeSource, type ProfileRow } from './config.ts';
@@ -51,6 +51,36 @@ const STORE_ATTEMPTS = 3;
 /** HTTP statuses no other request would get past: a rejected key, no credits, no access, an unknown voice, model or bucket. */
 const FATAL_STATUS = new Set([401, 402, 403, 404]);
 
+/**
+ * How the error of a take the voice account itself refused opens: its key (HTTP 401) or its credits. Nothing was made
+ * or billed for such a take, so a retry of its job asks for it again (reopenRefused, KI-913, KI-914).
+ */
+export const ACCOUNT_REFUSAL = 'Not made: the voice account refused it';
+/**
+ * How the error of a take the provider refused for another reason no other take would get past opens (KI-913: no
+ * access, HTTP 403; a voice or a model it cannot find, HTTP 404). It is not the account's refusal and is not called
+ * one. Nothing was made or billed for it either, so a retry asks for it again once that is put right.
+ */
+export const PROVIDER_REFUSAL = 'Not made: the voice provider refused it';
+/** A take refused before any audio was made (either mark above): the only failed takes a retry asks for again. */
+const refusedUnmade = (g: Pick<VoiceGeneration, 'status' | 'error'>) => g.status === 'FAILED' && !!g.error && (g.error.startsWith(ACCOUNT_REFUSAL) || g.error.startsWith(PROVIDER_REFUSAL));
+
+/**
+ * What a refusal no other take would get past tells the owner (KI-913): what is wrong and what to do, by its status.
+ * A refused key keeps the sentence it always had.
+ */
+function refusalStop(status: number | undefined, said: string): string {
+  if (status === 404) return `the voice provider cannot find the voice or the model this narration uses (HTTP 404). Check that the voice is still in the voice account, then press Retry; or choose another voice and start the narration again. It said: ${said}`;
+  if (status === 403) return `the voice provider does not allow this narration with the account's key or plan (HTTP 403). Check the key and the plan, then press Retry. It said: ${said}`;
+  return `the voice provider answered HTTP ${status}, which no other take would get past: ${said}`;
+}
+
+/** What a run that stopped for want of credits says: what is kept and what to do, in plain words (KI-913). */
+export function creditStop(kept: number): string {
+  const takes = kept === 0 ? 'No take was made yet.' : kept === 1 ? 'The 1 take already made is kept.' : `The ${kept} takes already made are kept.`;
+  return `The voice account ran out of credits. ${takes} Add credits, then press Retry.`;
+}
+
 /** A current take of these is superseded by a newer one. */
 const SUPERSEDABLE = new Set<VoiceGenerationStatus>(['IN_REVIEW', 'GENERATED', 'APPROVED']);
 
@@ -67,6 +97,9 @@ interface Tally {
 
 /** A regeneration (chosen takes), a comparison (runs of one experiment) or a run. */
 type JobKind = 'REGENERATION' | 'EXPERIMENT' | 'RUN';
+
+/** The voice account has no credits left: every worker stops, and the run then says what is kept (creditStop). */
+class OutOfCredits extends NonRetryableError {}
 
 /** The job was interrupted (a shutdown): the runner hands it back to the queue. */
 class Interrupted extends Error {
@@ -149,7 +182,7 @@ async function requireCommercialLicence(ctx: StageContext): Promise<void> {
   if (voice.info.mock || !voice.licence) return;
   const licence = await voice.licence();
   if (licence.commercial === false) {
-    throw new NonRetryableError(`No narration was made: the voice account is on a plan whose audio may not be used in a public video (${licence.detail}). Move the account to a paid plan, then start the narration again; nothing was spent (KI-867).`);
+    throw new NonRetryableError(`No narration was made: the voice account is on a plan whose audio may not be used in a public video (${licence.detail}). Move the account to a paid plan, then start the narration again; nothing was spent.`);
   }
   if (licence.commercial === null) ctx.logger.warn({ detail: licence.detail }, 'voice plan not confirmed; narration goes on');
 }
@@ -168,8 +201,13 @@ const stitches = (ctx: StageContext, t: Take) => t.made.effective.context.stitch
 
 async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, only: readonly string[] | null, cfg: VoiceStageConfig, tally: Tally): Promise<void> {
   const { voice } = ctx.providers;
+  // The takes a regeneration was asked for, by chunk (null: a run or a comparison, which make every pending take).
+  const asked = only ? await askedFor(ctx, run.id, only) : null;
+  // A retry asks again for the takes that were refused before any audio was made: one Retry then finishes the job,
+  // whether it narrates a run (KI-914), one variant of a comparison or chosen chunks again (KI-913).
+  await reopenRefused(ctx, run.id, asked);
   const chunks = await ctx.db.voiceChunk.findMany({ where: { runId: run.id }, orderBy: { chunkIndex: 'asc' }, include: { current: true } });
-  const open = await openTakes(ctx, run.id, only);
+  const open = await openTakes(ctx, run.id, asked);
   const config = runConfig(run, voice);
   const takes: Take[] = [];
   for (const g of open) {
@@ -211,26 +249,36 @@ async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, 
   };
   await Promise.allSettled(Array.from({ length: stitching ? 1 : Math.max(1, cfg.concurrency) }, worker));
   if (ctx.signal.aborted) throw halt instanceof Interrupted ? halt : new Interrupted();
+  // Counted once every worker has stopped: a request in flight beside the refusal may still have come back (KI-913).
+  if (halt instanceof OutOfCredits) throw new NonRetryableError(creditStop(await ctx.db.voiceGeneration.count({ where: { runId: run.id, audioAssetId: { not: null } } })));
   if (halt instanceof NonRetryableError) throw new NonRetryableError(`Voice run ${run.number} stopped: ${halt.message}`);
   if (halt) throw halt;
 }
 
 /**
+ * The chunks of the takes a regeneration was asked for, each with the earliest generation asked for: those takes and
+ * every later take of the same chunk (one that replaced an interrupted or a refused one) are the job's.
+ */
+async function askedFor(ctx: StageContext, runId: string, only: readonly string[]): Promise<Map<string, number>> {
+  const chosen = await ctx.db.voiceGeneration.findMany({ where: { runId, id: { in: [...only] } }, select: { chunkId: true, generation: true } });
+  const floor = new Map<string, number>();
+  for (const g of chosen) floor.set(g.chunkId, Math.min(floor.get(g.chunkId) ?? g.generation, g.generation));
+  return floor;
+}
+
+/**
  * The takes a job generates: every pending take of the run, or the chosen
- * ones — and, for those, a take that replaced one of them after an
- * interruption (a later generation of the same chunk). A take still
+ * ones (`asked`) — and, for those, a take that replaced one of them after an
+ * interruption or a refusal (a later generation of the same chunk). A take still
  * GENERATING was caught mid-request by an attempt that did not finish.
  */
-async function openTakes(ctx: StageContext, runId: string, only: readonly string[] | null): Promise<(VoiceGeneration & { profile: ProfileRow })[]> {
-  const chosen = only ? await ctx.db.voiceGeneration.findMany({ where: { runId, id: { in: [...only] } }, select: { chunkId: true, generation: true } }) : null;
-  const floor = new Map<string, number>();
-  for (const g of chosen ?? []) floor.set(g.chunkId, Math.min(floor.get(g.chunkId) ?? g.generation, g.generation));
+async function openTakes(ctx: StageContext, runId: string, asked: ReadonlyMap<string, number> | null): Promise<(VoiceGeneration & { profile: ProfileRow })[]> {
   const open = await ctx.db.voiceGeneration.findMany({
-    where: { runId, status: { in: ['PENDING', 'GENERATING'] }, ...(chosen ? { chunkId: { in: [...floor.keys()] } } : {}) },
+    where: { runId, status: { in: ['PENDING', 'GENERATING'] }, ...(asked ? { chunkId: { in: [...asked.keys()] } } : {}) },
     orderBy: [{ createdAt: 'asc' }],
     include: { profile: { include: { family: true } } },
   });
-  return chosen ? open.filter((g) => g.generation >= floor.get(g.chunkId)!) : open;
+  return asked ? open.filter((g) => g.generation >= asked.get(g.chunkId)!) : open;
 }
 
 /**
@@ -246,30 +294,65 @@ async function replaceInterrupted(ctx: StageContext, g: VoiceGeneration): Promis
       where: { id: g.id },
       data: { status: 'FAILED', error: 'Interrupted mid-request: the voice provider may have received (and billed) it — see the ledger. A new take replaces it.', completedAt: new Date() },
     });
-    const last = await tx.voiceGeneration.findFirstOrThrow({ where: { chunkId: g.chunkId }, orderBy: { generation: 'desc' }, select: { generation: true } });
-    return tx.voiceGeneration.create({
-      data: {
-        chunkId: g.chunkId,
-        runId: g.runId,
-        projectId: g.projectId,
-        generation: last.generation + 1,
-        status: 'PENDING',
-        profileId: g.profileId,
-        provider: g.provider,
-        model: g.model,
-        voiceId: g.voiceId,
-        strategy: g.strategy,
-        ...(g.config !== null ? { config: g.config as Prisma.InputJsonValue } : {}),
-        variant: g.variant,
-        canonicalText: g.canonicalText,
-        textHash: g.textHash,
-        ...(g.directions !== null ? { directions: g.directions as Prisma.InputJsonValue } : {}),
-        note: g.note,
-        createdBy: g.createdBy,
-      },
-      include: { profile: { include: { family: true } } },
-    });
+    return nextTake(tx, g);
   });
+}
+
+/** The chunk's next generation, pending, to be made as `g` was: its configuration, directions, note and variant. */
+async function nextTake(tx: Tx, g: VoiceGeneration): Promise<VoiceGeneration & { profile: ProfileRow }> {
+  const last = await tx.voiceGeneration.findFirstOrThrow({ where: { chunkId: g.chunkId }, orderBy: { generation: 'desc' }, select: { generation: true } });
+  return tx.voiceGeneration.create({
+    data: {
+      chunkId: g.chunkId,
+      runId: g.runId,
+      projectId: g.projectId,
+      generation: last.generation + 1,
+      status: 'PENDING',
+      profileId: g.profileId,
+      provider: g.provider,
+      model: g.model,
+      voiceId: g.voiceId,
+      strategy: g.strategy,
+      ...(g.config !== null ? { config: g.config as Prisma.InputJsonValue } : {}),
+      variant: g.variant,
+      canonicalText: g.canonicalText,
+      textHash: g.textHash,
+      ...(g.directions !== null ? { directions: g.directions as Prisma.InputJsonValue } : {}),
+      note: g.note,
+      createdBy: g.createdBy,
+    },
+    include: { profile: { include: { family: true } } },
+  });
+}
+
+/**
+ * What a retry asks for again (KI-913, KI-914): a take that was refused before any audio was made (refusedUnmade: the
+ * account's key or credits, or another refusal no take would get past) and that no later take of its chunk and
+ * variant has replaced gets the chunk's next generation, pending, as replaceInterrupted gives an interrupted one.
+ * Where it looks: a run or a comparison's variant, in the chunks with no take to hear; a regeneration (`asked`), in
+ * the takes it was asked for, whatever take the chunk is heard with. A take that failed for its own text or audio
+ * stays failed (asking again would fail again), and so does one whose audio may have been made (it may be paid for).
+ *
+ * Never a second take beside one still to be made: where an older take of the chunk and variant is still open (the
+ * run never reached it, or it was interrupted) the job makes that one, so the refused take is not asked for again. A
+ * refused take reopened beside it bought the chunk twice on one Retry. And a run's own Retry asks only for the run's
+ * own takes: the variants of an A/B belong to the job that asked for them, and its Retry asks for them again.
+ */
+async function reopenRefused(ctx: StageContext, runId: string, asked: ReadonlyMap<string, number> | null): Promise<void> {
+  const chunkIds = asked ? [...asked.keys()] : (await ctx.db.voiceChunk.findMany({ where: { runId, currentGenerationId: null }, select: { id: true } })).map((c) => c.id);
+  for (const chunkId of chunkIds) {
+    await ctx.db.$transaction(async (tx) => {
+      const takes = (await tx.voiceGeneration.findMany({ where: { chunkId } })).filter((g) => g.generation >= (asked?.get(chunkId) ?? 0)).sort((a, b) => a.generation - b.generation);
+      // The newest take of each variant (null: the chunk's own take): an A/B's variants are each asked for.
+      const newest = new Map<string | null, VoiceGeneration>();
+      for (const g of takes) newest.set(g.variant, g);
+      const open = new Set(takes.filter((g) => g.status === 'PENDING' || g.status === 'GENERATING').map((g) => g.variant));
+      for (const g of [...newest.values()].sort((a, b) => a.generation - b.generation)) {
+        if (!asked && g.variant !== null) continue;
+        if (refusedUnmade(g) && !open.has(g.variant)) await nextTake(tx, g);
+      }
+    });
+  }
 }
 
 /** Errors no other take would get past, by the provider's HTTP status (never by its wording). */
@@ -390,9 +473,19 @@ async function generateTake(
       await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { providerCallId: callId } });
       throw new Interrupted();
     }
-    await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { status: 'FAILED', error: reason(err), providerCallId: callId, completedAt: new Date() } });
+    const refusal = err instanceof ProviderError && isFatal(err) ? err : null;
+    const noCredits: boolean = outOfCredit(refusal);
+    // The account's refusal is its credits or its key (KI-913); a voice the provider cannot find is not the account's.
+    const account = !!refusal && (noCredits || refusal.status === 401);
+    // Marked as a refusal, not the take's fault: nothing was made, and a retry of the job asks for it again
+    // (reopenRefused).
+    const error = refusal
+      ? `${account ? ACCOUNT_REFUSAL : PROVIDER_REFUSAL} (${noCredits ? 'it ran out of credits' : `HTTP ${refusal.status}`}). Retry asks for it again${account ? '' : ' once that is put right'}. ${reason(err)}`
+      : reason(err);
+    await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { status: 'FAILED', error, providerCallId: callId, completedAt: new Date() } });
     tally.failed++;
-    if (err instanceof ProviderError && isFatal(err)) throw new NonRetryableError(`the voice provider answered HTTP ${err.status}, which no other take would get past: ${err.message}`);
+    if (refusal && noCredits) throw new OutOfCredits(refusal.message);
+    if (refusal) throw new NonRetryableError(refusalStop(refusal.status, refusal.message));
     if (err instanceof ProviderError) return; // this take failed; the others go on
     throw err;
   }
@@ -458,7 +551,7 @@ async function generateTake(
 async function commitTake(ctx: StageContext, take: Take, result: NarrationResult, alignment: ReturnType<typeof alignTake>, prepared: ReturnType<typeof prepareTake>, key: string, assetId: string): Promise<void> {
   const { voice } = ctx.providers;
   const { run, chunk } = take;
-  const qa = takeQa({ ref: `#${chunk.chunkIndex + 1}`, canonical: chunk.sourceText, durationMs: result.durationMs, hasAudio: true, alignment, forms: prepared.prepared.spokenForms, spokenText: prepared.spokenText, checks: prepared.prepared.checks, mock: voice.info.mock });
+  const qa = takeQa({ ref: `#${chunk.chunkIndex + 1}`, canonical: chunk.sourceText, renderedText: prepared.rendered.text, durationMs: result.durationMs, hasAudio: true, alignment, forms: prepared.prepared.spokenForms, spokenText: prepared.spokenText, checks: prepared.prepared.checks, mock: voice.info.mock });
   // An A/B variant is kept beside the chunk's current take: the editor chooses.
   const current = !take.variant;
 

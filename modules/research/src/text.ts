@@ -148,6 +148,24 @@ export function cleanText(s: string): string {
   return s.replace(CONTROL_CHARS, '');
 }
 
+// KI-928: the tags a prompt places web text between. A page that carries one would end its block early, and the rest
+// of the page would read as the prompt's own words.
+const FENCE = /<(?=\s*\/?\s*(?:document|quote)\b)/gi;
+const FENCED = /‹(?=\s*\/?\s*(?:document|quote)\b)/gi;
+
+/**
+ * KI-928: web text as a prompt shows it between <document> or <quote> tags: the "<" of such a tag inside the text
+ * becomes "‹". Only the prompt's copy: the stored document, and the text quotes are matched against, stay as retrieved.
+ */
+export function fenced(text: string): string {
+  return text.replace(FENCE, '‹');
+}
+
+/** A quote the reader copied from fenced text, as the document has it: it is matched against the stored text. */
+export function unfenced(quote: string): string {
+  return quote.replace(FENCED, '<');
+}
+
 /** cleanText applied to every string inside a JSON-like value (model outputs, before they are stored). */
 export function cleanJson<T>(value: T): T {
   if (typeof value === 'string') return cleanText(value) as T;

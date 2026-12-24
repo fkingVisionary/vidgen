@@ -1,4 +1,4 @@
-import { CAST_BASES, CastKey, groupWords, type ChannelStyleGuideContent } from '@docengine/core';
+import { CAST_BASES, CastKey, DEFAULT_RECENT_YEARS, anchorsFor, groupWords, namesAnAge, storyIsModern, storyYear, type AnimationEstimateView, type ChannelStyleGuideContent } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
@@ -138,6 +138,15 @@ export const ALSO_PLAYS_RULE = `WHO PLAYS WHOM: a character is staged ONLY in th
 const Ref = z.string().trim().min(1).max(64);
 const Text = (max: number) => z.string().trim().min(1).max(max);
 
+/**
+ * KI-905: how long each list of the art director's answer may be. An answer over one does not match the schema: the
+ * whole designed cast was thrown away for a plan derived by code. A set lists every shot staged in it, so a story told
+ * mostly in one room needs room for all of its shots (the limit was 60; a story of eight minutes has over a hundred).
+ */
+export const CAST_PLAN_LIMITS = { characters: 16, alsoPlays: 12, props: 16, sets: 12, setShots: 400, unseen: 12, notes: 10 } as const;
+/** The limits in words, as an art director asked again is told them (KI-905). */
+export const CAST_PLAN_LIMITS_LINE = `THE LISTS OF THE CAST PLAN HAVE LIMITS: at most ${CAST_PLAN_LIMITS.characters} characters (each with at most ${CAST_PLAN_LIMITS.alsoPlays} alsoPlays), ${CAST_PLAN_LIMITS.props} props, ${CAST_PLAN_LIMITS.sets} sets (each listing at most ${CAST_PLAN_LIMITS.setShots} shot keys), ${CAST_PLAN_LIMITS.unseen} unseen and ${CAST_PLAN_LIMITS.notes} notes. An answer over any of them is rejected whole: design the same cast within them (one set for each place the story comes back to, one prop for a thing shown more than once).`;
+
 export const ArtDirectionOutput = z
   .object({
     /** The video's period and place in a few words ("Haarlem and Amsterdam, 1634–1637"). */
@@ -151,7 +160,7 @@ export const ArtDirectionOutput = z
             /** The storyboard subject it plays (null: an extra the shots need). */
             subjectKey: Ref.nullable(),
             /** The other storyboard subjects this one person also plays (KI-793): it is staged only in shots of its subjects. */
-            alsoPlays: z.array(Ref).max(12),
+            alsoPlays: z.array(Ref).max(CAST_PLAN_LIMITS.alsoPlays),
             basis: z.enum(CAST_BASES),
             /** An APPROVED library character used as it is (its key from the index). */
             reuse: z.boolean(),
@@ -167,25 +176,78 @@ export const ArtDirectionOutput = z
           })
           .strict(),
       )
-      .max(16),
-    props: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), sizeVsPerson: z.number() }).strict()).max(16),
-    sets: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), shots: z.array(Ref).max(60) }).strict()).max(12),
+      .max(CAST_PLAN_LIMITS.characters),
+    props: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), sizeVsPerson: z.number() }).strict()).max(CAST_PLAN_LIMITS.props),
+    sets: z.array(z.object({ key: Ref, name: Text(120), description: Text(600), reuse: z.boolean(), shots: z.array(Ref).max(CAST_PLAN_LIMITS.setShots) }).strict()).max(CAST_PLAN_LIMITS.sets),
     /** The real people the video never shows (UNSEEN_RULE): no character is cast for them. */
-    unseen: z.array(z.object({ subjectKey: Ref, why: Text(300) }).strict()).max(12),
-    notes: z.array(Text(300)).max(10),
+    unseen: z.array(z.object({ subjectKey: Ref, why: Text(300) }).strict()).max(CAST_PLAN_LIMITS.unseen),
+    notes: z.array(Text(300)).max(CAST_PLAN_LIMITS.notes),
   })
   .strict();
 export type ArtDirectionOutput = z.infer<typeof ArtDirectionOutput>;
 
-/** The period a video is set in: its subjects' most named era, else the given fallback. */
+/**
+ * The period a video is set in: its subjects' most named era, else the given fallback. The story's look (modern or
+ * period) is read from this.
+ *
+ * KI-929: where the most named era names only a place ("Sweden"), the story's time is what its other subjects say, or
+ * a modern story would be drawn as a period piece: the eras that say when are weighed by how many subjects name them,
+ * modern against period, and the most named era of the heavier look is the period (the period look on a tie). An era
+ * that says when is never outranked, readable or not: one subject of the present day (a museum, a historian) beside
+ * eight of "Ancient Rome, 44 BC" leaves the story the period piece it is.
+ */
 export function periodOf(subjects: readonly SubjectInput[], fallback: string): string {
   const counts = new Map<string, number>();
   for (const s of subjects) {
     const era = s.spec.era?.trim();
     if (era) counts.set(era, (counts.get(era) ?? 0) + 1);
   }
-  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const saysWhen = (era: string) => storyYear(era) !== null || storyIsModern(era);
+  let best = ranked[0];
+  if (best && !saysWhen(best[0]) && !namesAnAge(best[0])) {
+    const said = ranked.filter(([era]) => saysWhen(era));
+    const weight = (modern: boolean) => said.reduce((n, [era, count]) => (storyIsModern(era) === modern ? n + count : n), 0);
+    const modern = weight(true) > weight(false);
+    best = said.find(([era]) => storyIsModern(era) === modern) ?? best;
+  }
   return (best?.[0] ?? fallback).slice(0, 200);
+}
+
+/**
+ * The look a render will pick for a story, with why the pick may be wrong (NS-2), for the page to say before the render
+ * is paid for. The pick itself is the render's own (periodOf, then the channel's anchors for that period): this only
+ * reads it, and says where it rests on weak ground:
+ *  - none of the story's people and places names an era, so its time is read from its topic (where the latest year
+ *    named wins: a topic about an old thing that names a recent year reads as a story of today);
+ *  - the time and place name no year, no age and no "today" ("Tokyo"), which is taken for the past;
+ *  - the people and places are partly of today and partly of the past, the lesser side a third of them or more;
+ *  - the story is of today and the channel has no modern figure and place, so its usual ones are used.
+ * A channel with one look has nothing to pick: only the last is ever said for it.
+ */
+export function storyLook(
+  subjects: readonly SubjectInput[],
+  fallback: string,
+  guide: Pick<ChannelStyleGuideContent, 'visualStyle' | 'profile'>,
+  now: number = new Date().getUTCFullYear(),
+): NonNullable<AnimationEstimateView['look']> {
+  const period = periodOf(subjects, fallback);
+  const recentYears = guide.profile.editorial.commissioning.era?.recentYears ?? DEFAULT_RECENT_YEARS;
+  const { modern } = anchorsFor(guide.visualStyle, period, recentYears, now);
+  const today = storyIsModern(period, recentYears, now);
+  if (!guide.visualStyle.modernAnchors.character) {
+    return { period, modern, unsure: today ? "This is a story of today, and the channel has no modern figure and place yet: it is drawn with the channel's usual ones." : null };
+  }
+  const eras = subjects.map((s) => s.spec.era?.trim() ?? '').filter(Boolean);
+  const saysWhen = (era: string) => storyYear(era) !== null || storyIsModern(era, recentYears, now);
+  if (!eras.length) return { period, modern, unsure: 'None of its people and places says when the story is set, so its time is read from its topic.' };
+  const said = eras.filter(saysWhen);
+  const recent = said.filter((era) => storyIsModern(era, recentYears, now)).length;
+  if (Math.min(recent, said.length - recent) * 3 >= said.length && said.length > 0) {
+    return { period, modern, unsure: `Its people and places are partly of today and partly of the past: ${recent} of ${said.length} name a recent time.` };
+  }
+  if (!saysWhen(period) && !namesAnAge(period)) return { period, modern, unsure: 'Its time and place name no year, so it is taken for a story of the past.' };
+  return { period, modern, unsure: null };
 }
 
 /**

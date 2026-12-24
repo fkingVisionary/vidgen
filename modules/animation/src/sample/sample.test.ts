@@ -83,6 +83,9 @@ describe("a sample's refusals while something renders (409)", () => {
     expect(ownerFailure('The voice provider refused the take: quota')).toMatch(/^It stopped while making the narration: /);
     expect(ownerFailure('ffmpeg exited with code 1')).toMatch(/^It stopped while the video was being put together \(a technical fault, not something you did\)/);
     expect(ownerFailure('something else')).toBe('It stopped: something else');
+    // The code's own name for the error is not shown, and "captions" is not a spending limit.
+    expect(ownerFailure('NonRetryableError: The sample is over its cap of $3.00')).toBe('It stopped so as not to spend more than its limit: The sample is over its cap of $3.00');
+    expect(ownerFailure('Error: The captions could not be read')).toBe('It stopped: The captions could not be read');
   });
 });
 

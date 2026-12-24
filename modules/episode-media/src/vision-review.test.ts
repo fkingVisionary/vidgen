@@ -19,8 +19,10 @@ import {
   brandRulesOf,
   capReviewFrames,
   episodeQaPromptVersion,
+  fitReviewFrames,
   placeFinding,
   reviewCallTokens,
+  reviewEstimateUsd,
   reviewFrames,
   reviewPrompt,
   reviewSystemPrompt,
@@ -324,6 +326,46 @@ describe('the frame-sample vision review', () => {
     expect([kept.length, leftOut, new Set(kept).size]).toEqual([432, 568, 432]);
     expect(kept.every((x, i) => i === 0 || x > kept[i - 1]!)).toBe(true);
     expect([kept[0], kept.at(-1)]).toEqual([1, 998]);
+  });
+
+  it('fits the frames to what the review may cost: a call fewer at a time, evenly across the cut, one call at the least', () => {
+    const all = Array.from({ length: 400 }, (_, i) => i);
+    // Everything fits: the cap alone decides.
+    expect(fitReviewFrames(all, 432, () => true)).toEqual({ kept: all, leftOut: 0, forPrice: 0 });
+    // Room for three calls (36 frames each) of the twelve the cut would take.
+    const three = fitReviewFrames(all, 432, (kept) => kept.length <= 3 * 36);
+    expect([three.kept.length, three.leftOut, three.forPrice]).toEqual([108, 292, 292]);
+    expect(three.kept.every((x, i) => i === 0 || x > three.kept[i - 1]!)).toBe(true);
+    expect([three.kept[0], three.kept.at(-1)]).toEqual([1, 398]);
+    // Nothing fits: one call's frames are kept, and the review refuses itself with its reason.
+    const none = fitReviewFrames(all, 432, () => false);
+    expect([none.kept.length, none.leftOut, none.forPrice]).toEqual([36, 364, 364]);
+    // A cut of one call or less is never cut for its price.
+    expect(fitReviewFrames(all.slice(0, 30), 432, () => false)).toEqual({ kept: all.slice(0, 30), leftOut: 0, forPrice: 0 });
+    // What the cap leaves out is counted apart from what the price does.
+    const long = Array.from({ length: 1000 }, (_, i) => i);
+    expect(fitReviewFrames(long, 432, (kept) => kept.length <= 72)).toMatchObject({ leftOut: 928, forPrice: 360 });
+  });
+
+  it('estimates a review before a sheet is drawn at what its calls will be estimated at', async () => {
+    // 40 frames: three full sheets of 12 (one call) and a sheet of 4, two rows high (a second call).
+    const many = Array.from({ length: 40 }, (_, i) => frame(i < 20 ? 'S1' : 'S2', 20_000 * (i + 1)));
+    const drawn = [0, 12, 24, 36].map((first): ContactSheet => {
+      const group = many.slice(first, first + 12);
+      return { image: new Uint8Array([0xff, 0xd8]), width: 1920, height: Math.ceil(group.length / 3) * 400, labels: group.map((f) => f.label) };
+    });
+    // A price that moves with the tokens, so a sheet's size and a prompt's length both count.
+    const perToken = (tokens: { input: number; output: number }) => (tokens.input + 5 * tokens.output) / 1e6;
+    const asked: number[] = [];
+    const budget: ReviewBudget = { ceilingUsd: 100, spentUsd: async () => 0, estimateUsd: (tokens) => (asked.push(perToken(tokens)), perToken(tokens)) };
+    const { ctx, requests } = contextOf(() => ({ findings: [] }));
+    const out = await reviewFrames(ctx, { qaModel: 'test-qa-model', sheets: drawn, frames: many, segmentMap: ['S1 (story) 00:00–07:00'], claims: ['S1 C001: a claim'], brandRules: ['Illustrated only.'], segmentKeys: new Set(['S1', 'S2']), retry: false, budget });
+    expect(requests).toHaveLength(2);
+    const before = reviewEstimateUsd({ frames: many, segmentMap: ['S1 (story) 00:00–07:00'], claims: ['S1 C001: a claim'], brandRules: ['Illustrated only.'], estimateUsd: perToken });
+    expect(before).toBe(+asked.reduce((n, x) => n + x, 0).toFixed(6));
+    expect(before).toBe(out.estimatedUsd);
+    // No price: no estimate.
+    expect(reviewEstimateUsd({ frames: many, segmentMap: [], claims: [], brandRules: [], estimateUsd: () => null })).toBeNull();
   });
 
   it("rethrows what is not the reviewer's silence: a defect, or a cancelled job", async () => {

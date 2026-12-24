@@ -117,6 +117,281 @@ export function isYear(figure: string): boolean {
   return Number.isInteger(n) && n >= 1000 && n <= 2100;
 }
 
+// ── Figures as narration says them (KI-925) ──────────────────────────────────
+// A script says figures in words ("thirty-nine billion") and with scale words ("39 million"), which the digits above
+// do not read: a figure in words was never checked, and "39 thousand" matched evidence of "39 million". The number
+// words are read whole, after modules/writing/src/money.ts (parseAmount) and modules/script/src/episode.ts
+// (spokenNumbers, NUMBER_IDIOMS): those packages depend on this one, so their readers cannot be imported here.
+
+const UNIT_WORDS = new Map(Object.entries({ one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 }));
+const TEN_WORDS = new Map(Object.entries({ twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 }));
+const SCALE_WORDS = new Map(Object.entries({ hundred: 100, thousand: 1_000, million: 1_000_000, billion: 1_000_000_000, trillion: 1_000_000_000_000 }));
+const isNumberWord = (w: string) => UNIT_WORDS.has(w) || TEN_WORDS.has(w) || SCALE_WORDS.has(w);
+/** A part of something, before a scale word: "half a million" is not a million. */
+const FRACTION_WORDS = new Set(['half', 'quarter', 'quarters', 'third', 'thirds']);
+/** Ordinals after a number make it one ("twenty first", "the one hundred and first"): a place in a row, no figure. */
+const ORDINAL_WORDS = new Set(
+  'first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth fortieth fiftieth sixtieth seventieth eightieth ninetieth hundredth thousandth millionth billionth'.split(' '),
+);
+/** After a number, they make it a decade or a century said in words ("the nineteen nineties", "the eighteen hundreds"). */
+const DECADE_WORDS = new Set(['twenties', 'thirties', 'forties', 'fifties', 'sixties', 'seventies', 'eighties', 'nineties', 'hundreds']);
+/** Between two years said in words, they make a range of them ("sixteen thirty-six to thirty-seven"). */
+const YEAR_RANGE_WORDS = new Set(['to', 'and', 'or', 'through']);
+/** Only marks and white space, and at least one mark: what stands between the numbers of a count ("Ten. Nine. Eight."). */
+const COUNT_MARKS = /^\s*[.,;:!?…—–-][\s.,;:!?…—–-]*$/;
+const idioms = (phrases: readonly string[]) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${phrases.join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+const FIGURES_OF_SPEECH = [
+  'one in a (?:hundred|thousand|million|billion)',
+  '(?:a|one) (?:hundred|thousand|million|billion)[- ]to[- ]one',
+  'a thousand times (?:no|yes)',
+  'nine times out of ten',
+  'ten out of ten',
+  '(?:a|one) hundred(?: and ten)? per ?cent',
+  'a (?:hundred|thousand) years (?:later|on)',
+  'in a million years',
+  'worth a thousand words',
+  'a (?:hundred|thousand|million) and one',
+  'forty winks',
+  'fifty[- ]fifty',
+];
+/** Figures of speech that state no figure ("one in a million", "a hundred percent", "nine times out of ten"). */
+const NUMBER_IDIOMS = idioms(FIGURES_OF_SPEECH);
+/**
+ * In narration, hyperbole and rankings as well ("a thousand times", "a million ways", "twenty-four hours a day", "top
+ * ten"). Evidence is read without them: there the words may be the figure a script restates ("a thousand times the wage").
+ */
+const NARRATION_IDIOMS = idioms([...FIGURES_OF_SPEECH, 'a (?:hundred|thousand|million) (?:times|ways|reasons)', 'twenty[- ]four hours a day', 'top (?:ten|twenty|thirty|forty|fifty|hundred)']);
+
+/** A figure a text states, read the way narration says it. */
+export interface StatedFigure {
+  /** As a number: plain digits as extractFigures gives them; the whole value of one in words or with a scale word. */
+  figure: string;
+  /** As written, when it is in words or has a scale word ("thirty-nine billion", "39 thousand"); null: plain digits. */
+  said: string | null;
+  /** The number its scale word multiplies ("39 million" and "thirty-nine million": "39"); null without a scale word. */
+  multiplier: string | null;
+  /** The size of its last stated digit ("forty million": 10,000,000; "39.5 million": 100,000): what it may round to. */
+  step: number;
+}
+
+/** What some evidence states: every figure's value, the digits that stand with no scale word, and those with one. */
+export interface FigureEvidence {
+  values: ReadonlySet<number>;
+  plain: ReadonlySet<string>;
+  scaled: ReadonlySet<string>;
+}
+
+interface NumberToken {
+  at: number;
+  end: number;
+  /** Digits as written; absent for a word. */
+  digits?: string;
+  /** A word's parts, lower-cased ("thirty-nine": thirty, nine). */
+  parts: string[];
+}
+
+interface NumberRun {
+  /** The token after its last. */
+  to: number;
+  value: number;
+  /** Its largest scale word (1: none). */
+  top: number;
+  /** It opens on "a" or "an" ("a hundred"). */
+  article: boolean;
+}
+
+/** The size of a number's last digit that is not zero: 40,000,000 is said to the ten million, 39,500,000 to 100,000. */
+function lastDigit(value: number): number {
+  let step = 1;
+  while (value % (step * 10) === 0) step *= 10;
+  return step;
+}
+
+const NUMBER_TOKENS = /\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\p{L}+(?:[-‐]\p{L}+)*/gu;
+
+/**
+ * The figures of a text. `narration`: it is a script, where a date said in words, a count and hyperbole are not
+ * figures to ask a claim for; evidence is read without those exceptions, so nothing it states is lost to them.
+ */
+function readFigures(source: string, narration: boolean): { figures: StatedFigure[]; plain: Set<string> } {
+  const text = source.replace(narration ? NARRATION_IDIOMS : NUMBER_IDIOMS, (m) => ' '.repeat(m.length));
+  const tokens: NumberToken[] = [...text.matchAll(NUMBER_TOKENS)].map((m) => {
+    const token = { at: m.index, end: m.index + m[0].length };
+    return /^\d/.test(m[0]) ? { ...token, digits: m[0], parts: [] } : { ...token, parts: m[0].toLowerCase().split(/[-‐]/) };
+  });
+  /** Token i follows the one before it with only white space between (no blank line): the two can be one number. */
+  const near = (i: number) => i > 0 && i < tokens.length && /^(?!.*\n.*\n)\s+$/s.test(text.slice(tokens[i - 1]!.end, tokens[i]!.at));
+  const one = (i: number) => (tokens[i]?.parts.length === 1 ? tokens[i]!.parts[0] : undefined);
+  const numeric = (i: number) => (tokens[i]?.parts.length ?? 0) > 0 && tokens[i]!.parts.every(isNumberWord);
+  const written = (from: number, to: number) => text.slice(tokens[from]!.at, tokens[to - 1]!.end).replace(/\s+/g, ' ').toLowerCase();
+
+  // Each run of number words, read as one sum ("a hundred and twenty thousand"), by its first token.
+  const runs = new Map<number, NumberRun>();
+  /** The token after a run → the run's first token. */
+  const ends = new Map<number, number>();
+  for (let i = 0; i < tokens.length; ) {
+    const article = (one(i) === 'a' || one(i) === 'an') && near(i + 1) && numeric(i + 1) && SCALE_WORDS.has(tokens[i + 1]!.parts[0]!);
+    let [total, current, top, words, to] = [0, article ? 1 : 0, 1, 0, article ? i + 1 : i];
+    /** The sum before an "and": "two hundred and three hundred" is two sums, and the first ends there. */
+    let before: [number, number, number, number, number] | null = null;
+    run: for (let j = to; (article || numeric(i)) && j < tokens.length; j++) {
+      if (j > i && !near(j)) break;
+      if (one(j) === 'and' && words > 0 && SCALE_WORDS.has(tokens[j - 1]!.parts.at(-1)!) && near(j + 1) && numeric(j + 1)) {
+        before = [total, current, top, words, to];
+        continue;
+      }
+      if (!numeric(j)) break;
+      let [t, c, s] = [total, current, top];
+      for (const w of tokens[j]!.parts) {
+        const scale = SCALE_WORDS.get(w);
+        if (scale === 100) {
+          if (c >= 100) {
+            if (before) [total, current, top, words, to] = before;
+            break run;
+          }
+          [c, s] = [(c || 1) * 100, Math.max(s, 100)];
+        } else if (scale) {
+          [t, c, s] = [t + (c || 1) * scale, 0, Math.max(s, scale)];
+        } else {
+          const v = UNIT_WORDS.get(w) ?? TEN_WORDS.get(w)!;
+          const rest = c % 100;
+          // A second number starts where this one cannot go on ("two three", "nineteen eighty").
+          if (v >= 10 ? rest !== 0 : rest !== 0 && (rest < 20 || rest % 10 !== 0)) break run;
+          c += v;
+        }
+      }
+      [total, current, top, to] = [t, c, s, j + 1];
+      words += tokens[j]!.parts.length;
+    }
+    if (words === 0) {
+      i += 1;
+      continue;
+    }
+    runs.set(i, { to, value: total + current, top, article });
+    ends.set(to, i);
+    i = to;
+  }
+
+  // "Ten. Nine. Eight.": three or more numbers, each a word by itself between marks, counted up or down by one.
+  const counted = new Set<number>();
+  /** The value of a run that is one plain number word ("ten"), else null. */
+  const lone = (i: number) => (runs.get(i)?.to === i + 1 && runs.get(i)!.top === 1 && !runs.get(i)!.article ? runs.get(i)!.value : null);
+  const marked = (i: number) => i < tokens.length && COUNT_MARKS.test(text.slice(tokens[i - 1]!.end, tokens[i]!.at));
+  for (let i = 0; narration && i + 2 < tokens.length; i++) {
+    const [first, second] = [lone(i), lone(i + 1)];
+    if (first === null || second === null || Math.abs(second - first) !== 1 || !marked(i + 1)) continue;
+    let j = i + 1;
+    while (lone(j + 1) === lone(j)! + (second - first) && marked(j + 1)) j++;
+    if (j - i >= 2) for (let k = i; k <= j; k++) counted.add(k);
+    i = j - 1;
+  }
+
+  /** A run that is no figure of its own, or one that is read as today: not at all. */
+  const skipped = (from: number, r: NumberRun): boolean => {
+    const prev = near(from) ? one(from - 1) : undefined;
+    const next = near(r.to) ? one(r.to) : undefined;
+    if (r.value < 10 && r.top === 1) return true; // a small count ("six men")
+    if (counted.has(from)) return true;
+    // "several hundred", "half million": no number of its own.
+    if (!r.article && SCALE_WORDS.has(tokens[from]!.parts[0]!)) return true;
+    // "nineteen eighty": a year, said in words.
+    if ((near(from) && ends.has(from)) || (near(r.to) && runs.has(r.to))) return true;
+    if (narration && r.top === 1 && r.value >= 10 && r.value <= 21 && next) {
+      // "the nineteen nineties", "the eighteen hundreds": a decade or a century, said in words.
+      if (DECADE_WORDS.has(next)) return true;
+      // "nineteen oh five": a year, said in words.
+      if ((next === 'oh' || next === 'o') && near(r.to + 1) && numeric(r.to + 1)) return true;
+    }
+    // "sixteen thirty-six to thirty-seven": the second year of a range, its century said once before the first.
+    const firstYear = narration && near(from) && near(from - 1) && YEAR_RANGE_WORDS.has(prev ?? '') ? ends.get(from - 1) : undefined;
+    if (r.top === 1 && r.value >= 10 && firstYear !== undefined && near(firstYear) && ends.has(firstYear)) return true;
+    // "the year two thousand": a year, said in words.
+    if (narration && prev === 'year' && near(from - 1) && one(from - 2) === 'the' && isYear(String(r.value))) return true;
+    if (prev === 'point' || next === 'point') return true; // a decimal, said in words
+    if ((prev && FRACTION_WORDS.has(prev)) || (prev === 'of' && near(from - 1) && FRACTION_WORDS.has(one(from - 2) ?? ''))) return true;
+    if (next && ORDINAL_WORDS.has(next)) return true;
+    // "forty to fifty thousand", "between forty and fifty thousand": the scale is said once, after the second.
+    if (r.top === 1 && (next === 'to' || next === 'or') && near(r.to + 1) && (numeric(r.to + 1) || tokens[r.to + 1]!.digits !== undefined || runs.has(r.to + 1))) return true;
+    return r.top === 1 && next === 'and' && near(r.to + 1) && (runs.get(r.to + 1)?.top ?? 1) > 1;
+  };
+
+  const figures: StatedFigure[] = [];
+  const plain = new Set<string>();
+  const seen = new Set<string>();
+  const add = (f: StatedFigure) => {
+    const key = f.said ?? f.figure;
+    if (!seen.has(key)) figures.push(f);
+    seen.add(key);
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const run = runs.get(i);
+    if (run) {
+      if (!skipped(i, run)) add({ figure: String(run.value), said: written(i, run.to), multiplier: run.top > 1 ? String(run.value / run.top) : null, step: lastDigit(run.value) });
+      i = run.to - 1;
+      continue;
+    }
+    const raw = tokens[i]!.digits;
+    if (raw === undefined) continue;
+    const digits = /^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, '');
+    const n = Number(digits);
+    if (!Number.isFinite(n)) continue;
+    let scale = 1;
+    let j = i + 1;
+    // A year before a scale word is a date ("in 1998 million-dollar deals"), not a sum.
+    while (!/^(?:1\d|20)\d\d$/.test(raw) && near(j) && SCALE_WORDS.has(one(j) ?? '')) scale *= SCALE_WORDS.get(one(j++)!)!;
+    if (scale === 1) {
+      plain.add(String(n));
+      if (n >= 10) add({ figure: String(n), said: null, multiplier: null, step: 0 });
+      continue;
+    }
+    const value = Math.round(n * scale * 1000) / 1000;
+    if (value >= 10) add({ figure: String(value), said: written(i, j), multiplier: String(n), step: lastDigit(value) });
+    i = j - 1;
+  }
+  return { figures, plain };
+}
+
+/**
+ * KI-925: the figures of a text as narration says them. Digits as extractFigures reads them (10 and more), and also
+ * a figure in words when it is 10 or more or has a scale word ("forty-two", "two hundred", "thirty-nine billion"),
+ * and digits with their scale word as one figure ("39 million" is 39,000,000). Small counts in words ("six men"),
+ * ordinals, years said in words, fractions and figures of speech are not figures here, as before; nor are a decade or
+ * a century in words ("the nineteen nineties", "the eighteen hundreds"), a year with "oh" ("nineteen oh five"), the
+ * second year of a range ("sixteen thirty-six to thirty-seven"), "the year two thousand", a count ("Ten. Nine.
+ * Eight."), hyperbole ("a thousand times", "a million ways") or a ranking ("top ten").
+ */
+export function statedFigures(text: string): StatedFigure[] {
+  return readFigures(text, true).figures;
+}
+
+/** A number and a half of a scale, as evidence may write a sum ("one and a half million"): a script's "1.5 million". */
+const AND_A_HALF = new RegExp(`(?<![\\p{L}\\p{N}‐-])(${[...UNIT_WORDS.keys(), ...TEN_WORDS.keys()].join('|')}|\\d+)\\s+and\\s+a\\s+half\\s+(${[...SCALE_WORDS.keys()].join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+
+/**
+ * KI-925: what a piece of evidence states, to compare a script's figures with: read the same way, but with none of
+ * narration's own exceptions (a number in "the nineteen nineties" or "a thousand times" stays a value it states).
+ */
+export function figureEvidence(text: string): FigureEvidence {
+  const { figures, plain } = readFigures(text, false);
+  const halves = [...text.matchAll(AND_A_HALF)].map((m) => ((UNIT_WORDS.get(m[1]!.toLowerCase()) ?? TEN_WORDS.get(m[1]!.toLowerCase()) ?? Number(m[1])) + 0.5) * SCALE_WORDS.get(m[2]!.toLowerCase())!);
+  // The small numbers too: "about ten" may round a 9.
+  return { values: new Set([...figures.map((f) => Number(f.figure)), ...[...plain].map(Number), ...halves]), plain, scaled: new Set(figures.flatMap((f) => (f.multiplier === null ? [] : [f.multiplier]))) };
+}
+
+/**
+ * KI-925: how some evidence states a figure. 3: its value, in any form ("39 million", "39,000,000", "thirty-nine
+ * million"). 2: a figure in words or with a scale word is the evidence's, rounded to its last stated digit, to the
+ * nearest or downwards ("forty million" for 39 or 47 million, never for 39 thousand). 1: the evidence gives the number
+ * with no scale word that can be read ("39 Mio.") and with no other scale, which is all that was ever compared. 0: not.
+ */
+export function figureSupport(f: StatedFigure, evidence: FigureEvidence): 0 | 1 | 2 | 3 {
+  const value = Number(f.figure);
+  if (evidence.values.has(value)) return 3;
+  if (f.said === null) return 0;
+  for (const v of evidence.values) if (v >= value - f.step / 2 && v < value + f.step) return 2;
+  return f.multiplier !== null && !evidence.scaled.has(f.multiplier) && evidence.plain.has(f.multiplier) ? 1 : 0;
+}
+
 // ── Similarity ───────────────────────────────────────────────────────────────
 
 export function jaccard<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): number {

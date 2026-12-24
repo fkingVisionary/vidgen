@@ -9,7 +9,8 @@ import {
   type ScriptSectionPlan,
   type SectionReviewStatus,
 } from '@docengine/core';
-import { SECOND_PERSON, checkFigures, orderedKeys, wordTokens } from '@docengine/story/shared';
+import { SECOND_PERSON, orderedKeys, wordTokens } from '@docengine/story/shared';
+import { blockFigures } from './figures.ts';
 import type { PerformanceOutput, WriterBlock, WriterOutput } from './schemas.ts';
 import { fictionalCast, type ScriptScope } from './scope.ts';
 
@@ -111,7 +112,7 @@ export function normalizeBlock(raw: WriterBlock, scope: ScriptScope, notes: stri
   });
   // A figure the text uses that another architecture claim has: link that claim (the rules judge the rest).
   if (raw.infoClass !== 'FRAMING' && raw.infoClass !== 'FICTION') {
-    const figures = checkFigures([text], claimKeys, scope.evidence, { linkFrom: scope.claims, strictYears: true });
+    const figures = blockFigures(text, claimKeys, scope);
     for (const l of figures.links) {
       for (const k of l.claimKeys) if (!claimKeys.includes(k)) claimKeys.push(k);
       notes.push(`${at}: the figure ${l.figure} comes from ${l.claimKeys.join(', ')}; linked`);

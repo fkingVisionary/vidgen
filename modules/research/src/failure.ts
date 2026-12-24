@@ -1,4 +1,5 @@
 import { NonRetryableError } from '@docengine/pipeline';
+import { ProviderError } from '@docengine/providers';
 
 /**
  * The research stage's quality failures, typed (docs/design/ANTHOLOGY_EPISODES.md §3.2): a run that could not find
@@ -64,4 +65,35 @@ export function researchFailureKind(jobError: string | null | undefined): Resear
   if (tagged && (RESEARCH_FAILURE_KINDS as readonly string[]).includes(tagged[1]!)) return tagged[1] as ResearchFailureKind;
   for (const kind of RESEARCH_FAILURE_KINDS) if (RECOGNISED[kind].test(message)) return kind;
   return null;
+}
+
+/**
+ * The HTTP status a provider's error carries: its own `status`, else the one its message opens with
+ * (`[name] /path HTTP nnn`). Never one from further in: the message quotes the provider's answer, which may name any.
+ */
+const httpStatus = (err: ProviderError): number | null => err.status ?? (Number(/^\[[^\]]+\] \S+ HTTP (\d{3})\b/.exec(err.message)?.[1]) || null);
+
+/** The provider's answer that its plan limit or credit is used up: 402, or its own 432 and 433. */
+const PLAN_LIMIT: readonly number[] = [402, 432, 433];
+
+/**
+ * A refusal about the account, whatever was asked: a key the provider does not take (401), or a used-up plan or
+ * credit. Any other refusal (400, 403, 422…) may be about the one request: a web address the provider will not read.
+ */
+export function accountRefusal(err: ProviderError): boolean {
+  const status = httpStatus(err);
+  return !err.retryable && status !== null && (status === 401 || PLAN_LIMIT.includes(status));
+}
+
+/**
+ * KI-924: a call the research provider failed as a whole (a refused key, a used-up plan, an outage) says nothing about
+ * the story's evidence. The job fails with it and no kind (researchFailureKind reads null), so the Director asks the
+ * owner to retry or replace instead of rejecting the story as too thinly sourced. A transient failure is thrown as it
+ * is (the runner retries it); a refusal is not retried, and one for a used-up plan or credit says so in plain words.
+ */
+export function providerFailure(err: ProviderError): Error {
+  if (err.retryable) return err;
+  const status = httpStatus(err);
+  const limit = status !== null && PLAN_LIMIT.includes(status);
+  return new NonRetryableError(`The research provider refused the request${limit ? ': its plan limit or credit is used up' : ''} (${err.message})`, { cause: err });
 }

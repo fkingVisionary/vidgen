@@ -6,8 +6,8 @@ import { countWords } from './text.ts';
 
 /**
  * Deterministic voice QA. Per take: audio and timestamps present and
- * complete, a plausible speaking rate, no long silences, spoken forms worth
- * hearing, performance warnings. Per run: failed, rejected or unreviewed
+ * complete, a plausible speaking rate, no long silences (dead air blocks),
+ * spoken forms worth hearing, performance warnings. Per run: failed, rejected or unreviewed
  * takes, takes of other text, missing or duplicated chunks, stale script,
  * unresolved pronunciations, incomplete narration, current takes made with
  * another voice than their run's. BLOCKING findings stop
@@ -17,10 +17,37 @@ import { countWords } from './text.ts';
 /** Documentary narration runs about 130–170 words a minute; far outside means truncated, garbled or padded audio. */
 export const RATE_LIMITS = { warnBelow: 100, warnAbove: 200, blockBelow: 70, blockAbove: 260 } as const;
 export const SILENCE_LIMITS = { leadingMs: 1200, trailingMs: 1500, insideMs: 2500 } as const;
+/**
+ * Dead air: silence so long that the take is not approved unheard, and a new take of the chunk is asked for (KI-915).
+ * Nothing listens to a take, so this is read from its word timings: before the first timed word, after the last, or
+ * between two. Inside a take it stands clear of every pause a script can ask for: a break tag is capped at 3 s
+ * (voice-markup.ts) and a tag model's "[long pause]" has no stated length.
+ */
+export const DEAD_AIR_LIMITS = { leadingMs: 2500, trailingMs: 3000, insideMs: 5000 } as const;
+/**
+ * What a word with no timestamp may take of a silent stretch it lies in (a long number said in full): that much of the
+ * stretch is not known to be silent, so it is never counted as dead air, and no new take is bought for it.
+ */
+export const UNTIMED_WORD_MS = 2000;
+
+/**
+ * Bracketed tags a text as sent opens with, before its first word: "[sighs] [weary, slow] The bulb…" has two (KI-914).
+ * A tag model performs such a tag (a sigh, a breath) before it says the first word, and gives it no timestamp.
+ */
+function leadingTags(rendered: string): number {
+  let tags = 0;
+  for (let rest = rendered.trimStart(); /^\[[^\]\n]*\]/.test(rest); tags++) rest = rest.replace(/^\[[^\]\n]*\]\s*/, '');
+  return tags;
+}
 
 export interface TakeQaInput {
   ref: string;
   canonical: string;
+  /**
+   * The text as it was sent, with the model's markup (absent: nothing but the words was sent). A tag it opens with
+   * may be what is heard before the first word, so that stretch is not called dead air for it (KI-914).
+   */
+  renderedText?: string;
   durationMs: number | null;
   hasAudio: boolean;
   alignment: NarrationAlignment | null;
@@ -52,12 +79,20 @@ export function takeQa(t: TakeQaInput): VoiceQaFinding[] {
     const wpm = Math.round((spoken / speechMs) * 60_000);
     if (wpm < RATE_LIMITS.blockBelow || wpm > RATE_LIMITS.blockAbove) add('DURATION_ANOMALY', 'BLOCKING', `${wpm} words a minute over ${(speechMs / 1000).toFixed(1)} s: far outside narration pace — listen for missing, repeated or garbled words`);
     else if (wpm < RATE_LIMITS.warnBelow || wpm > RATE_LIMITS.warnAbove) add('DURATION_ANOMALY', 'WARNING', `${wpm} words a minute: ${wpm < RATE_LIMITS.warnBelow ? 'slow' : 'fast'} for documentary narration`);
-    if (first.startMs > SILENCE_LIMITS.leadingMs) add('EXCESSIVE_SILENCE', 'WARNING', `${(first.startMs / 1000).toFixed(1)} s of silence before the first word`);
-    const trailing = t.durationMs - last.endMs;
-    if (trailing > SILENCE_LIMITS.trailingMs) add('EXCESSIVE_SILENCE', 'WARNING', `${(trailing / 1000).toFixed(1)} s of silence after the last word`);
+    // `between`: the chunk's text the silence falls in. A word there with no timestamp may be what is heard: dead air
+    // is what such words cannot account for. `tags`: tags sent in that stretch and performed there, counted as a word
+    // each (KI-914: a take that opens on "[sighs]" is a warning, not a take to buy again, until the sigh cannot be it).
+    const silence = (ms: number, where: string, warnAbove: number, deadAbove: number, between: readonly [number, number], tags = 0) => {
+      if (ms <= warnAbove) return;
+      const dead = ms - (countWords(t.canonical.slice(between[0], between[1])) + tags) * UNTIMED_WORD_MS > deadAbove;
+      add('EXCESSIVE_SILENCE', dead ? 'BLOCKING' : 'WARNING', `${(ms / 1000).toFixed(1)} s of silence ${where}${dead ? ': dead air, the chunk needs a new take' : ''}`);
+    };
+    silence(first.startMs, 'before the first word', SILENCE_LIMITS.leadingMs, DEAD_AIR_LIMITS.leadingMs, [0, first.start], leadingTags(t.renderedText ?? ''));
+    silence(t.durationMs - last.endMs, 'after the last word', SILENCE_LIMITS.trailingMs, DEAD_AIR_LIMITS.trailingMs, [last.end, t.canonical.length]);
     for (let i = 1; i < t.alignment.words.length; i++) {
-      const gap = t.alignment.words[i]!.startMs - t.alignment.words[i - 1]!.endMs;
-      if (gap > SILENCE_LIMITS.insideMs) add('EXCESSIVE_SILENCE', 'WARNING', `${(gap / 1000).toFixed(1)} s of silence before "${t.alignment.words[i]!.word}"`);
+      const before = t.alignment.words[i - 1]!;
+      const word = t.alignment.words[i]!;
+      silence(word.startMs - before.endMs, `before "${word.word}"`, SILENCE_LIMITS.insideMs, DEAD_AIR_LIMITS.insideMs, [before.end, word.start]);
     }
   } else if (t.durationMs && spoken) {
     const wpm = Math.round((spoken / t.durationMs) * 60_000);

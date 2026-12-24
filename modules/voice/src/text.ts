@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SENTENCE_ABBREVIATIONS } from '@docengine/core';
 
 /**
  * Text helpers for narration: sentences with exact character offsets (so a
@@ -10,10 +11,8 @@ export interface TextSpan {
   end: number;
 }
 
-/** Abbreviations whose full stop does not end a sentence. */
-const ABBREVIATIONS = new Set(
-  'mr mrs ms dr st mt jr sr prof gen col capt lt sgt rev hon vs etc eg ie approx c ca no vol pp p fig ed eds inc ltd co corp dept est fl cf al'.split(' '),
-);
+/** Abbreviations whose full stop does not end a sentence: the list the captions break by too (KI-916). */
+const ABBREVIATIONS = SENTENCE_ABBREVIATIONS;
 const CLOSERS = `"'”’)]`;
 
 /**

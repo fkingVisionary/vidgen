@@ -634,7 +634,7 @@ describe("the 'shown' check line and the re-staging reasons", () => {
     });
   });
 
-  it('flags: shots counted once, the kinds in their order, the first details and then an ellipsis', () => {
+  it('flags: shots counted once, the kinds in their order and in words (none with no flag: KI-911), the first details and then an ellipsis', () => {
     const flags = [
       flagOf('SH042', 'ABSENT'),
       flagOf('SH042', 'WORDS'),
@@ -649,10 +649,10 @@ describe("the 'shown' check line and the re-staging reasons", () => {
       name: 'shown',
       ok: false,
       detail:
-        '5 shot(s) do not show what their words name or their brief asks (3 ABSENT, 1 OFF-WORD, 1 PERSON, 2 WORDS; 1 in shots left empty): SH042: ABSENT; SH042: WORDS; SH109: OFF-WORD; SH010: PERSON; SH079: ABSENT; … (48 thing(s), 22 person(s), 11 words-only shot(s) asked; 14 not judged)',
+        '5 shot(s) do not show what their words name or their brief asks (named but not in the scene: 3, in the scene but not on screen when it is said: 1, a person named but not on screen: 1, asked for in the brief but not shown: 2; 1 in shots left empty): SH042: ABSENT; SH042: WORDS; SH109: OFF-WORD; SH010: PERSON; SH079: ABSENT; … (48 thing(s), 22 person(s), 11 words-only shot(s) asked; 14 not judged)',
     });
     const few = shownCheck(reportOf(flags.slice(0, 2)));
-    expect(few.detail).toBe('1 shot(s) do not show what their words name or their brief asks (1 ABSENT, 0 OFF-WORD, 0 PERSON, 1 WORDS; 0 in shots left empty): SH042: ABSENT; SH042: WORDS (48 thing(s), 22 person(s), 11 words-only shot(s) asked; 14 not judged)');
+    expect(few.detail).toBe('1 shot(s) do not show what their words name or their brief asks (named but not in the scene: 1, asked for in the brief but not shown: 1; 0 in shots left empty): SH042: ABSENT; SH042: WORDS (48 thing(s), 22 person(s), 11 words-only shot(s) asked; 14 not judged)');
   });
 
   it('a reason for each ABSENT, OFF-WORD and WORDS flag, in the form the counted rules take', () => {
@@ -694,7 +694,7 @@ describe("the 'shown' check line and the re-staging reasons", () => {
       wordless: true,
     });
     expect(shownCheck(r).detail).toBe(
-      '1 shot(s) do not show what their words name or their brief asks (1 ABSENT, 0 OFF-WORD, 0 PERSON, 0 WORDS; 0 in shots left empty): SH047: must show "Balance scale: blinking boxes against the jet-fuel tank and the hangar doors" and balance-scale is never in the picture (1 thing(s), 0 person(s), 0 words-only shot(s) asked; 0 not judged)',
+      '1 shot(s) do not show what their words name or their brief asks (named but not in the scene: 1; 0 in shots left empty): SH047: must show "Balance scale: blinking boxes against the jet-fuel tank and the hangar doors" and balance-scale is never in the picture (1 thing(s), 0 person(s), 0 words-only shot(s) asked; 0 not judged)',
     );
     expect(shownFixes(r).get('SH047')).toEqual(['SHOWN: the shot must show balance scale and it is never in the picture: put prop balance-scale on stage where the camera shows it']);
   });

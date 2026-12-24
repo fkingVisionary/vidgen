@@ -197,6 +197,17 @@ describe('the generic accents: only where they mean something, never a pop', () 
     expect(flairMoments(scenes, words.map(({ text: _t, ...w }) => w)).filter((m) => m.kind === 'impact')).toEqual([]);
   });
 
+  it('KI-916: the full stop of "Mr.", of an initial or of a list number ends no sentence, so no impact lands on it', () => {
+    const said = (texts: string[]) => texts.map((text, i) => ({ id: `w${i}`, text, startMs: i * 400, endMs: i * 400 + 300 }));
+    const scene = { startMs: 0, endMs: 60_000 };
+    // "Mr." read as a sentence was the shortest of the scene: the impact landed on it.
+    expect(stressedSentence(scene, said(['Then', 'Mr.', 'Graanhout', 'sold', 'every', 'bulb.', 'Nobody', 'paid.']))!.text).toBe('Nobody paid.');
+    expect(stressedSentence(scene, said(['It', 'went', 'to', 'J.', 'P.', 'Morgan', 'in', 'the', 'end.', 'He', 'kept', 'it.']))!.text).toBe('He kept it.');
+    expect(stressedSentence(scene, said(['Three', 'steps:', '1.', 'Buy', 'the', 'bulbs.', '2.', 'Wait.']))!.text).toBe('2. Wait.');
+    // A real one-word sentence is still the stressed one.
+    expect(stressedSentence(scene, said(['The', 'hall', 'was', 'full.', 'Silence.']))!.text).toBe('Silence.');
+  });
+
   it('there are no pops, and the plan has only actions, whooshes and impacts', () => {
     expect(FLAIR_KINDS).toEqual(['whoosh', 'impact']);
     expect(Object.keys(FLAIR_SOUNDS)).toEqual(['whoosh', 'impact']);

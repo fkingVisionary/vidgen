@@ -179,6 +179,11 @@ describe('voice engine (MOCK voice, real database)', () => {
     const joined = await s.service.assemblyAudio(asm.id);
     expect(joined.mimeType).toBe('audio/wav');
     expect((await view(s, projectId)).run!.qa.map((f) => f.kind)).not.toContain('ASSEMBLY_MISMATCH');
+    // Two asks at once share one join: one file and one row, not two with one of them left pointing at nothing.
+    await db.voiceAssembly.update({ where: { id: asm.id }, data: { audioAssetId: null } });
+    const filesBefore = await db.mediaAsset.count({ where: { projectId, kind: 'NARRATION_AUDIO' } });
+    await Promise.all([s.service.assemblyAudio(asm.id), s.service.assemblyAudio(asm.id)]);
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'NARRATION_AUDIO' } })).toBe(filesBefore + 1);
     // A joined file whose clips land away from the timeline's clock is reported.
     const shifted = asm.entries.map((e, i) => (i === 1 ? { ...e, startMs: e.startMs + 200, endMs: e.endMs + 200 } : e));
     await db.voiceAssembly.update({ where: { id: asm.id }, data: { entries: shifted, audioAssetId: null } });

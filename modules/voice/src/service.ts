@@ -32,7 +32,7 @@ import {
 } from '@docengine/core';
 import type { Database, Job, Prisma, Project, Tx, VoiceChunk } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, captureFact, type ProjectService } from '@docengine/pipeline';
-import { joinClips, buildAssetKey, type ProviderSet, type VoiceProvider } from '@docengine/providers';
+import { joinClips, buildAssetKey, type ProviderSet, type VoiceLicence, type VoiceProvider } from '@docengine/providers';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { clipDrift, formatClock, whatIsSaidAt } from './assembly.ts';
@@ -102,6 +102,81 @@ function costWords(voice: VoiceProvider, parts: readonly { model: string; charac
     usd += cost.costUsd;
   }
   return usd < 0.01 ? 'under $0.01 estimated' : `about $${usd.toFixed(2)} estimated`;
+}
+
+/**
+ * Credits a narration is likely to need: what it sends, at the model's credits a character, and a quarter more (a
+ * retake, a provider that counts more than was sent). The owner is warned below it; nothing is refused on it (KI-913).
+ */
+export const CREDIT_MARGIN = 1.25;
+/**
+ * The least a character can cost in credits (KI-913): just under the lowest the provider has been seen to count (its
+ * `character-cost` header read 1,606 for a narration of 7,315 characters on eleven_v4, 0.22 a character: KI-633). How
+ * credits are counted is not verified, so a narration is refused only when the account has fewer left than even this
+ * would take. A wrongful refusal has no way round (no Generate button, and the Autopilot waits); a wrongful start
+ * stops with what was made kept, and one Retry finishes it.
+ */
+export const LEAST_CREDITS_PER_CHARACTER = 0.2;
+/** A refill of the account's credits is said when it is this close ("They refill on Friday, 1 January."). */
+const REFILL_SAID_WITHIN_MS = 3 * 24 * 60 * 60 * 1000;
+/** Why no narration starts on a plan whose audio may not go in a public video (KI-913; the job checks again). */
+export const FREE_PLAN_BLOCK = 'The voice account is on the Free plan, which cannot be used for a published video. Upgrade the plan, then start the narration.';
+/**
+ * How a plan's blocked reason opens when it is the voice account's (its plan, its credits): what a caller that would
+ * ask again later looks for. Asking again costs nothing (accountLook).
+ */
+export const ACCOUNT_BLOCK = /^The voice account\b/;
+/** A whole number as a person reads it ("12,500"). */
+const whole = (n: number) => Math.round(n).toLocaleString('en-US');
+
+/**
+ * " They refill on Friday, 1 January." (the day in UTC) when the account says its credits are filled up again within
+ * three days; else nothing (KI-913).
+ */
+function refillSaid(resetAt: string | undefined, now: Date): string {
+  const at = resetAt ? new Date(resetAt) : null;
+  if (!at || Number.isNaN(at.getTime()) || at.getTime() <= now.getTime() || at.getTime() - now.getTime() > REFILL_SAID_WITHIN_MS) return '';
+  const part = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...options }).format(at);
+  return ` They refill on ${part({ weekday: 'long' })}, ${at.getUTCDate()} ${part({ month: 'long' })}.`;
+}
+
+/** What the voice account says of a narration before it starts (KI-913). */
+export interface AccountLook {
+  /** Why it cannot start now, in words the owner can act on: the plan, or credits that are certainly too few. */
+  blocked: string | null;
+  /** What the owner should know though it may start: the credits may not last. Never a reason to refuse. */
+  warning: string | null;
+}
+
+/**
+ * The voice account, asked before a narration of these characters starts (KI-913). It blocks when the plan's audio may
+ * not go in a public video, or when the account certainly has too few credits: fewer than the least the narration
+ * could take (LEAST_CREDITS_PER_CHARACTER). With more than that but fewer than it is likely to need (the model's
+ * credits a character, with CREDIT_MARGIN) it warns and blocks nothing: the run stops if the credits end, keeps what
+ * was made, and Retry finishes it. A count the provider did not call firm (`creditsUnsure`: the account may be able to
+ * go past its limit) only ever warns, however few it shows. One free lookup and nothing else; a mock voice is never
+ * asked, and a plan or a count that cannot be read blocks and warns of nothing (the request itself then says what is
+ * wrong). Never throws.
+ */
+export async function accountLook(voice: Pick<VoiceProvider, 'info' | 'licence' | 'creditsPerCharacter'>, narration: { characters: number; model: string }, now: Date = new Date()): Promise<AccountLook> {
+  const clear: AccountLook = { blocked: null, warning: null };
+  if (voice.info.mock || !voice.licence) return clear;
+  let licence: VoiceLicence;
+  try {
+    licence = await voice.licence({ quick: true });
+  } catch {
+    return clear;
+  }
+  if (licence.commercial === false) return { blocked: FREE_PLAN_BLOCK, warning: null };
+  const left = licence.creditsLeft;
+  // A model the provider has no rate for is counted at a credit a character.
+  const needed = Math.ceil(narration.characters * (voice.creditsPerCharacter?.(narration.model) ?? 1) * CREDIT_MARGIN);
+  if (typeof left !== 'number' || left >= needed) return clear;
+  const refill = refillSaid(licence.creditsResetAt, now);
+  if (!licence.creditsUnsure && left < Math.ceil(narration.characters * LEAST_CREDITS_PER_CHARACTER)) {
+    return { blocked: `The voice account has ${whole(left)} credit${Math.round(left) === 1 ? '' : 's'} left; this narration needs about ${whole(needed)}.${refill} Add credits, then start the narration.`, warning: null };
+  }
+  return { blocked: null, warning: `The voice account may run out of credits during this narration: ${whole(left)} left, about ${whole(needed)} needed. If it does, what was made is kept and Retry finishes it after you add credits.${refill}` };
 }
 
 /** A refusal the editor can act on (409): a scope or profile problem, or a version, name or selection saved at the same time elsewhere. */
@@ -249,6 +324,9 @@ export class VoiceService {
       const planned = planRun(script, scope.blocks, effective, this.deps.providers.voice, words);
       const unresolved = unresolvedIn(scope.blocks.map((b) => b.text).join('\n'), words, effective.pronunciation.rules);
       const needsConfirmation = input.scope.kind === 'FULL' || planned.estimate.characters > this.deps.config.confirmCharacters;
+      const refused = blocked ?? this.blockedReason(input.scope.kind, planned.estimate.characters, unresolved, planned.takes.filter((t) => !t.passed).length);
+      // The voice account is asked last, and only for a plan nothing else blocks: one free lookup a plan (KI-913).
+      const account = refused ? null : await accountLook(this.deps.providers.voice, { characters: planned.estimate.characters, model: effective.model });
       return {
         scope: input.scope,
         description: scope.description,
@@ -257,10 +335,12 @@ export class VoiceService {
         chunking: effective.chunking,
         context: effective.context,
         chunks: planned.views,
-        estimate: { ...planned.estimate, needsConfirmation },
+        // The plan has no place of its own for a warning: the account's is said before the cost note, which the Voice
+        // page shows under the plan (KI-913).
+        estimate: { ...planned.estimate, ...(account?.warning ? { costNote: `${account.warning} ${planned.estimate.costNote}` } : {}), needsConfirmation },
         coverage: auditionCoverage(script, scope.blocks, words),
         unresolvedPronunciations: unresolved,
-        blocked: blocked ?? this.blockedReason(input.scope.kind, planned.estimate.characters, unresolved, planned.takes.filter((t) => !t.passed).length),
+        blocked: refused ?? account?.blocked ?? null,
         configuration: {
           effective,
           provenance: config.provenance,
@@ -757,8 +837,23 @@ export class VoiceService {
     }
   }
 
-  /** The assembled narration as one file: built from its takes (with the pauses) the first time it is asked for. */
-  async assemblyAudio(assemblyId: string): Promise<{ bytes: Uint8Array; mimeType: string; mock: boolean }> {
+  /** The assemblies being joined right now, by id: a second ask waits for the first instead of joining again. */
+  private readonly joining = new Map<string, Promise<{ bytes: Uint8Array; mimeType: string; mock: boolean }>>();
+
+  /**
+   * The assembled narration as one file: built from its takes (with the pauses) the first time it is asked for. Two
+   * asks at once (the page and a render, or the player's first two requests) share one join: each used to join, store
+   * and record its own file, and the loser's file and row were left with nothing pointing at them.
+   */
+  assemblyAudio(assemblyId: string): Promise<{ bytes: Uint8Array; mimeType: string; mock: boolean }> {
+    const going = this.joining.get(assemblyId);
+    if (going) return going;
+    const made = this.joinAssembly(assemblyId).finally(() => this.joining.delete(assemblyId));
+    this.joining.set(assemblyId, made);
+    return made;
+  }
+
+  private async joinAssembly(assemblyId: string): Promise<{ bytes: Uint8Array; mimeType: string; mock: boolean }> {
     const assembly = await this.db.voiceAssembly.findUnique({ where: { id: assemblyId }, include: { run: { include: { profile: true } } } });
     if (!assembly) throw new NotFoundError('Assembly', assemblyId);
     if (assembly.audioAssetId) return this.audio(assembly.audioAssetId);

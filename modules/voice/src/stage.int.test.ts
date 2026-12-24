@@ -531,7 +531,8 @@ describe('voice stage (MOCK voice, real database)', () => {
     const { run: number } = await s.service.createRun(projectId, { scope: AUDITION }, 'editor');
     await s.runner.drain();
     const run = await runOf(projectId, number);
-    expect((await voiceJob(projectId)).error).toMatch(/stopped: the voice provider answered HTTP 402/);
+    // Out of credits is said in plain words, with the take that came back beside the refusal counted as kept (KI-913).
+    expect((await voiceJob(projectId)).error).toMatch(/The voice account ran out of credits\. The 1 take already made is kept\. Add credits, then press Retry\./);
     expect(s.voice.calls).toHaveLength(2);
     const takes = await db.voiceGeneration.findMany({ where: { runId: run.id } });
     expect(takes.filter((t) => t.status === 'GENERATING')).toEqual([]);

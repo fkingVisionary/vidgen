@@ -18,7 +18,7 @@ import { SCRIPT_BLOCKING, type ScriptFinding, type ScriptFindingKind } from './r
 
 const GROUPS: { id: string; label: string; kinds: ScriptFindingKind[] }[] = [
   { id: 'evidence', label: 'Every fact traces to the approved architecture', kinds: ['CLAIM_OUTSIDE_ARCHITECTURE', 'NOT_IN_ARCHITECTURE', 'BLOCK_WITHOUT_EVIDENCE'] },
-  { id: 'figures_names', label: 'Figures, dates and names come from the evidence', kinds: ['UNSUPPORTED_FIGURE', 'PERSON_OUTSIDE_ARCHITECTURE', 'UNKNOWN_NAME'] },
+  { id: 'figures_names', label: 'Figures, dates and names come from the evidence', kinds: ['UNSUPPORTED_FIGURE', 'NUMBER_IN_WORDS_UNSTATED', 'PERSON_OUTSIDE_ARCHITECTURE', 'UNKNOWN_NAME'] },
   { id: 'assertions', label: 'Every factual assertion rests on a claim the block cites', kinds: ['PERSON_WITHOUT_EVIDENCE', 'ASSERTION_UNCITED', 'CLAIM_LINK_LOST', 'PERSON_WITHOUT_EVIDENCE_SCENE', 'UNCITED_CLAIM_MATCH'] },
   { id: 'information_classes', label: 'Information classes are preserved', kinds: ['CLASS_MISMATCH', 'DOCUMENTED_NOT_ESTABLISHED', 'FRAMING_WITH_FACTS', 'FICTION_NOT_ALLOWED'] },
   { id: 'uncertainty', label: 'Uncertain history is worded as uncertain, never upgraded', kinds: ['MYTH_AS_FACT', 'DISPUTED_AS_FACT', 'UNVERIFIED_AS_FACT', 'PROBABLE_UNHEDGED', 'UNCERTAINTY_UPGRADED'] },

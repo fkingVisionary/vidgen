@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import type { ChannelStyleGuideContent } from '@docengine/core';
+import { LOOK_BROKEN_MAX, type ChannelStyleGuideContent } from '@docengine/core';
 import type { StorageProvider } from '@docengine/providers';
 import { sfxOf } from '../sfx/prompt.ts';
 import { stagingRules } from '../visual-policy.ts';
@@ -29,8 +29,13 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Stor
  * nothing and one that cannot be written is said, and neither stops or changes a render.
  */
 
-/** The kept staging's format: a file of another version is not read. */
-export const STAGE_KEEP_VERSION = 1;
+/**
+ * The kept staging's format: a file of another version is not read. Version 2 (KI-896): a take notes what the
+ * choreographer was told when it was decided, a thing is keyed by its size as the choreographer is told it (a whole
+ * percent), a scene staged again is kept with no director's read, and a shot the render itself flagged is not kept. A
+ * file of version 1 was kept by none of these rules: it is said as one of an older format (KEPT_OLDER), never taken.
+ */
+export const STAGE_KEEP_VERSION = 2;
 
 /** Where a story's kept staging is stored: the one its next render reads. */
 export const keptStagingKey = (projectId: string) => `animation/keep/${projectId}/staging.json`;
@@ -116,8 +121,12 @@ export const KeptShot = z.object({
   /** The render whose model call staged it, and in which round of it. */
   from: z.string(),
   round: z.string(),
+  /** The director's read of this very scene; null for one nobody read, and for one staged again after its read. */
   director: KeptDirectorRead.nullable(),
-  /** The staging rules it still broke at the end of that render (said, not acted on: the checks run again). */
+  /**
+   * The staging rules it still broke at the end of that render. KI-896: such a shot is no longer kept (flaggedWhy), so
+   * a render writes none; a record that names one is never taken (takeKept).
+   */
   left: z.array(z.string()),
 });
 export type KeptShot = z.infer<typeof KeptShot>;
@@ -156,6 +165,14 @@ export const KeptTake = z.object({
   extras: z.array(Extra),
   taken: z.record(z.string(), KeptShot),
   reserve: z.record(z.string(), KeptShot),
+  /**
+   * KI-896: what the choreographer was told when the take was decided: the basis (its key) and each staged shot's key
+   * (shotKeyOf). A job carried on reuses the answers its earlier attempt saved, so the write at the end holds what
+   * today's attempt is told against these (keptWriteStop). Absent: a take saved before they were noted, or a take of
+   * nothing that was never decided (emptyTake).
+   */
+  basis: z.string().optional(),
+  ids: z.record(z.string(), z.string()).optional(),
 });
 export type KeptTake = z.infer<typeof KeptTake>;
 
@@ -171,10 +188,17 @@ export function emptyTake(mode: 'report' | 'on', of: number, why: string): KeptT
 export interface KeptRead {
   file: KeptStaging | null;
   problem: string | null;
+  /**
+   * KI-896: the problem is the file's format alone: it was kept by an older version of the kept staging (a lower
+   * `version`). Nothing failed, and the render that finds it replaces it with its own.
+   */
+  older?: true;
 }
 
 /** The reason a render gives where the story's kept staging is there and could not be read (never 'none yet'). */
 export const KEPT_UNREADABLE = 'the kept staging could not be read: all staged';
+/** The reason it gives where the file there was kept by an older version of the kept staging (KI-896). */
+export const KEPT_OLDER = 'the kept staging is of an older format: all staged';
 
 async function read(storage: Pick<StorageProvider, 'get' | 'head'>, key: string, projectId: string): Promise<KeptRead> {
   let step = 'the storage did not answer';
@@ -182,8 +206,15 @@ async function read(storage: Pick<StorageProvider, 'get' | 'head'>, key: string,
     if (!(await storage.head(key))) return { file: null, problem: null };
     const bytes = await storage.get(key);
     step = 'the file is cut off or is not JSON';
-    const parsed = KeptStaging.safeParse(JSON.parse(Buffer.from(bytes).toString('utf8')));
-    if (!parsed.success) return { file: null, problem: 'the file is not a kept staging this version reads' };
+    const raw: unknown = JSON.parse(Buffer.from(bytes).toString('utf8'));
+    const parsed = KeptStaging.safeParse(raw);
+    if (!parsed.success) {
+      // KI-896: a file of a lower version is one this build's earlier versions kept: said as an older format, with
+      // the two versions, where it was said as a file that is no kept staging at all.
+      const version = raw !== null && typeof raw === 'object' ? (raw as { version?: unknown }).version : undefined;
+      if (typeof version === 'number' && version < STAGE_KEEP_VERSION) return { file: null, problem: `the file is of an older format (version ${version}; this version keeps and reads version ${STAGE_KEEP_VERSION})`, older: true };
+      return { file: null, problem: 'the file is not a kept staging this version reads' };
+    }
     if (parsed.data.projectId !== projectId) return { file: null, problem: "the file is another story's" };
     return { file: parsed.data, problem: null };
   } catch (err) {
@@ -321,7 +352,9 @@ type PlanSet = CastPlan['sets'][number];
  * basis, group and figure; a thing's key and size; a place's key and the change it shows. The words (name, description,
  * costume, features, role) count only for an entry the library holds no drawing of: a drawing in the library is what
  * the viewer sees whatever the words say now (sameEntry). Who else a person plays is left out: it changes which shots
- * they may be staged in, which the planner checks on every scene, kept or new.
+ * they may be staged in, which the planner checks on every scene, kept or new. A thing's size is the whole percent of a
+ * person's height the choreographer is told (KI-896: the art director's own fraction was keyed, so a thing it sized
+ * 0.334 where it had said 0.33 was another thing, though the choreographer is told 33% both times).
  */
 export function planEntryId(kind: 'character', entry: PlanCharacter): string;
 export function planEntryId(kind: 'prop', entry: PlanProp): string;
@@ -333,7 +366,7 @@ export function planEntryId(kind: 'character' | 'prop' | 'set', entry: PlanChara
   }
   if (kind === 'prop') {
     const p = entry as PlanProp;
-    return `${short([p.key, p.sizeVsPerson, p.large ?? false])}.${short([p.name, p.description])}`;
+    return `${short([p.key, Math.round(p.sizeVsPerson * 100), p.large ?? false])}.${short([p.name, p.description])}`;
   }
   const s = entry as PlanSet;
   return `${short([s.key, s.after ? [s.after.of, s.after.change] : null])}.${short([s.name, s.description])}`;
@@ -448,6 +481,17 @@ export function staleWhy(file: Pick<KeptStaging, 'renderId'>, last: string | nul
   return last !== file.renderId ? `the kept staging is from render ${file.renderId}, not from the last finished render: all staged` : null;
 }
 
+/**
+ * KI-896: the render ANIMATION_KEEP_STAGING_FROM names, as one render reads the setting. It is one setting for every
+ * story and names a render of one of them: that story's renders read the named render's own copy, and a render of any
+ * other story reads its own kept staging, as with no render named (null). `of`: the story the named render is of
+ * (null: there is no such render). Every other story's render was told "render X has no kept staging of this story" and
+ * staged every shot for as long as the setting stood. `finished`: the named render ended well. Its copy is written
+ * just before the render is recorded as finished, so a render that failed after that point has a copy too: a render
+ * that did not finish is not one to take from, and the story's own kept staging is read.
+ */
+export const namedRenderOf = (named: string | undefined, of: string | null, projectId: string, finished: boolean): string | null => (named && of === projectId && finished ? named : null);
+
 /** A Judge's notes as the next render stages them (F7). */
 export interface SentBack {
   /** A note for every scene that names no shot: every scene is staged again. */
@@ -501,7 +545,8 @@ export function keptCallsOf<T extends { shots: readonly { key: string }[]; fixes
 /**
  * The take (the reasons in this order): fresh staging asked for; a note for every scene; no file; the file not of the
  * story's last finished render (F6, `stale`); the basis changed (which part); then per shot: no kept answer; what the
- * choreographer is told of it changed; the kept scene no longer has the answer's shape (F1: read with today's scene
+ * choreographer is told of it changed; it was staged around what a render could not draw (KI-876) or still broke a
+ * staging rule when it was kept (KI-896); the kept scene no longer has the answer's shape (F1: read with today's scene
  * shape, its pops then emptied where the channel draws none); it names a key the plan does not have (KEYGUARD-1: every
  * key goes through the one mapping of an answer's keys first); an entry it uses changed (F12); a pose it used is gone
  * from the library (F9); and a shot sent back with a note is staged again, its kept answer held in reserve (F8).
@@ -524,7 +569,9 @@ export function takeKept(a: {
 }): KeptTake {
   const of = a.shots.length;
   const asked = a.fresh ? ['fresh staging was asked for: all staged again'] : [];
-  const none = (why: string, each = why): KeptTake => ({ mode: a.mode, from: a.file?.renderId ?? null, of, wouldKeep: 0, why: [...asked, why], fresh: a.shots.map((s) => ({ shotKey: s.key, why: each })), extras: [], taken: {}, reserve: {} });
+  // KI-896: every take that is decided notes what the choreographer is told today, whatever it takes (keptWriteStop).
+  const told = { basis: a.basis.key, ids: Object.fromEntries(a.shots.map((s) => [s.key, s.id] as const)) };
+  const none = (why: string, each = why): KeptTake => ({ mode: a.mode, from: a.file?.renderId ?? null, of, wouldKeep: 0, why: [...asked, why], fresh: a.shots.map((s) => ({ shotKey: s.key, why: each })), extras: [], taken: {}, reserve: {}, ...told });
   if (!a.file) return none(a.stale ?? 'the story has no kept staging yet: all staged');
   if (a.stale) return none(a.stale);
   const changed = basisChanges(a.file.basis, a.basis);
@@ -538,6 +585,9 @@ export function takeKept(a: {
     // KI-876: a scene staged again for want of the shot's own place or thing was told to keep away from what that
     // render could not draw. It is not the shot's own staging: the shot is staged afresh.
     if (record.round === 'ownset') return { why: 'it was staged around a place or thing an earlier render could not draw' };
+    // KI-896: a scene that still broke a staging rule when its render ended was flagged by that render, not settled
+    // on. Taken, it was staged the same way again by every later render: it is staged afresh.
+    if (record.left.length) return { why: 'it still broke a staging rule when it was kept' };
     const parsed = a.scene.safeParse(record.scene);
     if (!parsed.success || parsed.data.shotKey !== shot.key) return { why: "its kept scene no longer has the answer's shape" };
     const scene = ownScene(a.keys, a.popsOff ? { ...parsed.data, pops: [] } : parsed.data);
@@ -557,7 +607,7 @@ export function takeKept(a: {
     if (gone) return { why: `a pose it uses is no longer in the library (${gone})` };
     return { record: { ...record, scene } };
   };
-  const take: KeptTake = { mode: a.mode, from: file.renderId, of, wouldKeep: 0, why: [], fresh: [], extras: [], taken: {}, reserve: {} };
+  const take: KeptTake = { mode: a.mode, from: file.renderId, of, wouldKeep: 0, why: [], fresh: [], extras: [], taken: {}, reserve: {}, ...told };
   if (a.fresh) take.why.push('fresh staging was asked for: all staged again');
   else if (a.sent.all) take.why.push('the note was for every scene: all staged again');
   const named = new Set<string>();
@@ -593,6 +643,71 @@ export function keptOutput(records: readonly KeptShot[]): ChoreographyOutput | n
 }
 
 /**
+ * KI-896: a step that reads or applies the kept staging, made safe for the render: its result, or, where it faults,
+ * `without` (what the render goes on with, as if nothing was kept) once `failed` was told the fault (it logs it, and
+ * lets go of what was taken). Never throws: a fault in the kept staging is no reason to fail a render or to change one.
+ */
+export function keptSafe<T>(step: () => T, without: T, failed: (err: unknown) => void): T {
+  try {
+    return step();
+  } catch (err) {
+    try {
+      failed(err);
+    } catch {
+      // Saying it failed is no reason to fail the render either.
+    }
+    return without;
+  }
+}
+
+/** A kept record as the scene of its shot; one that holds no scene of that shot is a fault of the record (thrown). */
+function readRecord(key: string, record: KeptShot): KeptShot {
+  const scene = record.scene as Partial<SceneOutput> | null | undefined;
+  if (!scene || typeof scene !== 'object' || scene.shotKey !== key) throw new Error(`the kept record of ${key} holds no scene of that shot`);
+  return record;
+}
+
+/**
+ * KI-896: what the first staging takes of the take ('on'), read whole before any call is made: the calls still to ask
+ * (keptCallsOf) and the taken scenes as one answer, in the story's order. Every taken and reserved record is read here,
+ * so one that cannot be read is found while every shot can still be asked: the render then lets go of the take and asks
+ * the calls it was given (keptSafe, takeOfNothing). Read after the calls, as it was, such a record failed a render that
+ * had already left its shot out of every call. In every other mode, and with nothing taken: the calls as given, and
+ * no answer.
+ */
+export function keptFirstOf<T extends { shots: readonly { key: string }[]; fixes?: ReadonlyMap<string, readonly string[]> }>(calls: T[], take: Pick<KeptTake, 'mode' | 'taken' | 'reserve'> | null, fixes: Readonly<Record<string, readonly string[]>> | undefined, order: readonly string[]): { asked: T[]; taken: ChoreographyOutput | null } {
+  if (take?.mode !== 'on') return { asked: calls, taken: null };
+  for (const [key, record] of Object.entries(take.reserve)) readRecord(key, record);
+  for (const [key, record] of Object.entries(take.taken)) readRecord(key, record);
+  const taken = keptOutput(order.flatMap((k) => (take.taken[k] ? [take.taken[k]] : [])));
+  return { asked: keptCallsOf(calls, take, fixes), taken };
+}
+
+/**
+ * F8, read whole (KI-896): the reserved records of these shots as one answer, and the shots it is for. Every record is
+ * read before anything is noted of a shot: one that cannot be read throws with no shot put back, where a shot was
+ * noted as put back and then given no scene.
+ */
+export function keptBackOf(take: Pick<KeptTake, 'reserve'> | null, shots: readonly string[]): { back: string[]; answer: ChoreographyOutput | null } {
+  const back = shots.filter((k) => take?.reserve[k]);
+  return { back, answer: keptOutput(back.map((k) => readRecord(k, take!.reserve[k]!))) };
+}
+
+/** KI-896: the reason a render gives where what it took could not be applied (a fault in reading a kept record). */
+export const KEPT_NOT_APPLIED = 'the kept staging could not be applied: all staged';
+
+/**
+ * KI-896: a take the render lets go of: the same take with nothing taken and nothing in reserve, the reason added, and
+ * each shot it had taken listed as staged again. What it says of the file (`from`) and of what the choreographer was
+ * told (`basis`, `ids`) stays, so the render's own answers are still kept for the story's next render.
+ */
+export function takeOfNothing(take: KeptTake, why: string = KEPT_NOT_APPLIED): KeptTake {
+  const listed = new Set(take.fresh.map((f) => f.shotKey));
+  const again = Object.keys(take.taken).filter((k) => !listed.has(k)).map((shotKey) => ({ shotKey, why: 'its kept staging could not be applied' }));
+  return { ...take, wouldKeep: 0, why: [...take.why, why], fresh: [...take.fresh, ...again], extras: [], taken: {}, reserve: {} };
+}
+
+/**
  * Each shot's settled answer in a list of answers (F3): the first scene that stages it, as the planner takes it, with
  * the poses that answer asked for which the scene uses. A scene for a shot that was not asked for is nobody's.
  */
@@ -607,6 +722,38 @@ export function settledOf(answers: readonly (ChoreographyOutput | null)[], shots
     }
   }
   return out;
+}
+
+/**
+ * F3 and F10: whose a shot's settled answer is after the first staging, and the director's read it is kept with: a
+ * read of that very scene, or none. `redirected`: the director sent the shot back and the choreographer staged it
+ * again; `netted`: the net staged it afresh; `record`: the kept scene it is staged by ('on': taken, or put back from
+ * the reserve), which keeps the render and round it is of; `mine`: this render's read of the shot's scene in the first
+ * staging, which stands before the read the record came with (a kept scene is read again only when its read is of
+ * another version of the review: kept with the old read, it was read again, and paid for, by every later render);
+ * `netBack`: the net put the reserve back after the director read the answer it replaces, so `mine` is the read of a
+ * scene that was thrown away and is not kept with this one.
+ *
+ * KI-896: a scene staged again after the director read the shot was read by nobody. It was kept with the read of the
+ * scene it replaced (this render's, else the kept scene's), so the story's next render took the new scene as one
+ * already read and sent back, and never read it: it is kept with no read, and read then.
+ */
+export function settledFirst(a: { renderId: string; redirected: boolean; netted: boolean; record: Pick<KeptShot, 'from' | 'round' | 'director'> | undefined; mine: KeptDirectorRead | null; netBack?: boolean }): { from: string; round: string; director: KeptDirectorRead | null } {
+  if (a.redirected) return { from: a.renderId, round: 'director', director: null };
+  // F10: a scene the net staged was read by no director: the next render's reads it.
+  if (a.netted) return { from: a.renderId, round: 'net', director: null };
+  if (a.record) return { from: a.record.from, round: a.record.round, director: (a.netBack ? null : a.mine) ?? a.record.director };
+  return { from: a.renderId, round: 'first', director: a.mine };
+}
+
+/**
+ * F3: a shot a re-staging round was accepted for is settled on that round's own answer. `away`: the shot was staged
+ * again for want of its own place or thing (KI-876: its scene is kept as the 'ownset' round's whatever round it ends
+ * on). KI-896: the round's scene is a new one, read by no director: the read of the scene it replaced was kept with
+ * it, and is not any more.
+ */
+export function settledByRound(a: { renderId: string; round: string; away: boolean }): { from: string; round: string; director: KeptDirectorRead | null } {
+  return { from: a.renderId, round: a.away ? 'ownset' : a.round, director: null };
 }
 
 /**
@@ -630,6 +777,64 @@ export function lostKept(shown: KeptShown, planned: { template?: string; params?
   if (now.props < shown.props) return 'its kept scene shows fewer things than it did';
   if (shown.set && !now.set) return 'its kept scene has no place where it had one';
   return null;
+}
+
+/**
+ * KI-896: whether a failure in the net (F13) is thrown on, so that the job runs again, where the net caught every
+ * failure and left the kept scenes as they were planned. Only a failure of its model calls (`calling`) that a retry may
+ * fix (`retryable`: the runner's isRetryable), and only while the job has an attempt left: every other choreographer
+ * call of a render throws such a failure on, and one provider timeout left a taken shot found short as it was for
+ * good. On the job's last attempt, and for a fault in the net's own bookkeeping, the render goes on with the kept
+ * scenes as planned: never a reason to fail one.
+ */
+export const netFailureThrown = (a: { calling: boolean; retryable: boolean; attempts: number; maxAttempts: number }): boolean => a.calling && a.retryable && a.attempts < a.maxAttempts;
+
+/** KI-896: why nothing of a render is kept where its take does not say what the choreographer was told. */
+export const KEPT_WRITE_UNKNOWN = 'this job did not note what its choreographer was told when it began';
+/** KI-896: why nothing of a render is kept where what the choreographer is told changed between the job's attempts. */
+export const KEPT_WRITE_CHANGED = 'what the choreographer is told changed while this job was carried on';
+
+/**
+ * KI-896: whether the write at the end of a render is stopped, and why (null: it goes ahead). A job carried on after a
+ * failure or a restart reuses the choreographer's answers its earlier attempt saved, asked with what that attempt was
+ * told, and the write keys every answer by what today's attempt is told. Where the two differ (the guide, the plan or
+ * the model changed between the attempts), or the take does not say what was told when it was decided (a take saved
+ * before that was noted, a job that began before the take existed), nothing is written: an answer filed under words it
+ * was not asked with was taken by every later render of the story, as the answer to them.
+ */
+export function keptWriteStop(take: Pick<KeptTake, 'basis' | 'ids'>, now: { basis: Pick<StagingBasis, 'key'>; ids: ReadonlyMap<string, string> }): string | null {
+  const then = take.ids;
+  if (take.basis === undefined || then === undefined) return KEPT_WRITE_UNKNOWN;
+  const same = take.basis === now.basis.key && Object.keys(then).length === now.ids.size && [...now.ids].every(([key, id]) => then[key] === id);
+  return same ? null : KEPT_WRITE_CHANGED;
+}
+
+/** KI-896: why a taken shot's staging is not kept where it lost what it showed and no new staging could be had. */
+export const KEPT_SHORT = 'its kept scene lost what it showed and could not be staged afresh';
+/**
+ * KI-896: the taken shots the net found short and could not stage afresh (its call failed for good, or was refused by
+ * the ceiling, or gave no scene for them). Such a shot is rendered short. Written back, it was kept with what it shows
+ * now, so the story's next render found nothing lost and it stayed short for good: it is not written, and the next
+ * render stages it.
+ */
+export const shortOf = (lost: readonly string[], netted: ReadonlySet<string>): string[] => lost.filter((k) => !netted.has(k));
+
+/** KI-896: why a shot's staging is not kept where it still breaks a staging rule at the end of its render. */
+export const KEPT_RULE_BROKEN = 'it still breaks a staging rule';
+/** KI-896: why it is not kept where the look check scored its scene broken. */
+export const KEPT_LOOK_BROKEN = 'the look check scored its scene broken';
+
+/**
+ * KI-896: why a shot's staging is not kept though the render ended on it (null: it is kept). A staging the render
+ * itself flagged is not one it settled on: a shot that still breaks a staging rule (`left`), and one whose scene the
+ * look check scored broken (under the bar with a score of LOOK_BROKEN_MAX or lower, as the report's tiers have it).
+ * Kept, it was taken by every later render with no call, and so staged the same way for good. A scene the look check
+ * did not score, or scored short of the bar and not broken, is kept as before.
+ */
+export function flaggedWhy(shot: { key: string; scene?: string | null }, a: { left: readonly { shotKey: string }[]; look: readonly { id: string; shotKey: string | null; score: number; ok: boolean }[] }): string | null {
+  if (a.left.some((p) => p.shotKey === shot.key)) return KEPT_RULE_BROKEN;
+  const broken = a.look.some((x) => (x.shotKey === shot.key || (!!shot.scene && x.id === shot.scene)) && !x.ok && x.score <= LOOK_BROKEN_MAX);
+  return broken ? KEPT_LOOK_BROKEN : null;
 }
 
 /** The reasons of a list, counted, the commonest first ("12 what the choreographer is told of it changed; 3 …"). */

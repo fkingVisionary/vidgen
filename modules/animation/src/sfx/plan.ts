@@ -103,8 +103,13 @@ export interface SoundPlan {
 export const MIN_BED_MS = 3000;
 /** A spot effect with less room than this before its scene ends is left out. */
 export const MIN_SPOT_MS = 500;
-/** A spot effect's fade in: its attack is kept. */
-export const SPOT_FADE_IN_MS = 20;
+/**
+ * A spot effect's fade in: long enough that a file starting off zero does not click (one that starts at its crest
+ * leaves 49 dB less than itself above 2 kHz), short enough that its attack is kept (an impact's first 5 ms come out
+ * 3.4 dB down and everything after whole). It was 20 ms: as a straight line, made sample by sample as the mixer now
+ * makes it (its cueFades), that takes 15 dB off the first 5 ms, 9 off the next 5 and 2 off the 15 after.
+ */
+export const SPOT_FADE_IN_MS = 5;
 /** The library key's version: a change to how a sound is asked for starts new keys. */
 export const SFX_CACHE_VERSION = 'sfx-1';
 

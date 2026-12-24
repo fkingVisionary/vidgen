@@ -9,7 +9,7 @@ import { choreographySystemPrompt } from '../stage/prompts.ts';
 import { ChoreographyOutput } from '../stage/schemas.ts';
 import { INFORMATION_CHECKS, effectCues, sfxChecks } from './checks.ts';
 import { ensureSounds, type SoundLibraryDeps, type SoundScope } from './library.ts';
-import { MIN_BED_MS, normaliseSound, planSounds, sfxCacheKey, soundRequestText, type SoundScene, type SoundWord } from './plan.ts';
+import { MIN_BED_MS, SPOT_FADE_IN_MS, normaliseSound, planSounds, sfxCacheKey, soundRequestText, type SoundScene, type SoundWord } from './plan.ts';
 import { AMBIENCE_LOOP_SECONDS, ChoreographyWithSoundOutput, SFX_PROMPT_VERSION, choreographySchema, soundSection, sfxOf, type SceneSoundOutput } from './prompt.ts';
 
 /**
@@ -144,9 +144,11 @@ describe('the plan', () => {
   it('puts spot effects on their words inside their scenes, never over a section’s first words, attack kept', () => {
     const spots = plan.sounds.filter((s) => s.role === 'spot');
     expect(spots.map((s) => [s.id, s.description, s.startMs, s.endMs, s.fadeInMs, s.fadeOutMs, s.seconds, s.word])).toEqual([
-      ['spot-1', 'a door creaks open', 7200, 9000, 20, 300, 3, wordAt(7000)],
-      ['spot-2', 'a typewriter', 16_200, 21_000, 20, 300, 5, wordAt(16_000)],
+      ['spot-1', 'a door creaks open', 7200, 9000, 5, 300, 3, wordAt(7000)],
+      ['spot-2', 'a typewriter', 16_200, 21_000, 5, 300, 5, wordAt(16_000)],
     ]);
+    // 5 ms: no click from a file that starts off zero, and the attack kept (it was 20 ms, which took the attack off).
+    expect(SPOT_FADE_IN_MS).toBe(5);
     expect(plan.dropped).toEqual([{ what: `"coins on a table" on ${wordAt(4000)} (s1)`, why: "over the narrator's first words of section A" }]);
   });
 
@@ -196,7 +198,7 @@ describe('the effects the mixer takes, and the checks', () => {
     const got = effectCues(plan, { files: new Map([file(bed!.key, 20_000, true), file(door!.key, 1200)]) }, (k) => `/tmp/${k.length}`);
     expect(got.cues.map((c) => [c.id, c.role, c.loop, c.startMs, c.endMs, c.fadeInMs, c.fadeOutMs])).toEqual([
       ['amb-1', 'ambience', true, 5700, 15_000, 800, 800],
-      ['spot-1', 'spot', false, 7200, 8400, 20, 300],
+      ['spot-1', 'spot', false, 7200, 8400, 5, 300],
     ]);
     expect(got.placed.map((p) => [p.id, p.reused])).toEqual([
       ['amb-1', true],
@@ -239,7 +241,7 @@ describe('the effects the mixer takes, and the checks', () => {
     expect(lv).toEqual({ name: 'sfx-levels', ok: true, detail: 'no sound effects in the mix' });
     expect(info).toEqual({ name: 'sfx', ok: false, detail: '0 ambience bed(s) and 0 spot effect(s) in the mix (0 generated, 0 reused); 2 could not be had (the provider failed: down): the story renders without them' });
     expect(sfxChecks({ ...none, missing: [], mixedWithout: 'the mix with them failed: x' })[1]).toMatchObject({ ok: false, detail: expect.stringContaining('mixed without them: the mix with them failed: x') });
-    expect(INFORMATION_CHECKS).toEqual(['music', 'sfx', 'continuity', 'flight', 'solids', 'heads', 'groups', 'danger', 'state', 'kinds', 'cast-keys', 'file-picture', 'file-sound', 'file-scan', 'shown']);
+    expect(INFORMATION_CHECKS).toEqual(['music', 'sfx', 'continuity', 'flight', 'solids', 'heads', 'groups', 'danger', 'state', 'kinds', 'cast-keys', 'file-picture', 'file-sound', 'file-scan', 'shown', 'narration-level']);
   });
 });
 

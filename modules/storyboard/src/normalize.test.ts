@@ -3,7 +3,7 @@ import { fixtureDraft, fixtureScope } from '@docengine/script/testing';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { StoryboardDraft, StoryboardFacts } from './draft.ts';
-import { applyBeatRevisions, applyRepair, beatsToRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots } from './normalize.ts';
+import { addSectionSubjects, applyBeatRevisions, applyRepair, beatsToRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sameSubject } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, type BeatOutput, type SubjectOutput } from './schemas.ts';
 import { DOMAIN_FILMS, FakeStoryboardAI, domainFilm, fakeBeats, fakeShot, syntheticFacts, withRowIds, type DomainName } from './testing.ts';
@@ -135,6 +135,169 @@ describe('beats: references resolved, the partition repaired', () => {
     ]);
     // Mira's own reconstructed scene keeps her; an archival option there survives (sourced, the matrix allows it).
     expect(beats[1]!.content.options.A.treatment).toBe('ARCHIVAL_IMAGE');
+  });
+});
+
+describe('one person or place is one continuity subject (KI-926)', () => {
+  const { facts } = domainFilm('history');
+  const place = (key: string, name: string, o: Partial<SubjectOutput> = {}) => mira({ key, kind: 'LOCATION', castId: null, name, description: 'A timber quay with a crane (test).', ...o });
+  const three = (o: [string[], string[], string[]]) => [beat('⟨start⟩', '1.2:end', { subjectKeys: o[0] }), beat('1.2:end', '1.3:end', { subjectKeys: o[1] }), beat('1.3:end', '⟨end⟩', { subjectKeys: o[2] })];
+
+  it('merges a character whose cast member an earlier subject already is, and shows the first in every beat naming the second', () => {
+    const notes: string[] = [];
+    const { beats, subjects } = resolveBeats({ beats: three([[], ['CS01'], ['CS04', 'CS01']]), subjects: [mira(), place('CS02', 'The quay'), mira({ key: 'CS04', name: 'Mira the dock worker', description: 'Older now (test).' })] }, facts, notes);
+    expect(subjects.map((s) => `${s.key} ${s.spec.name}`)).toEqual(['CS01 Mira', 'CS02 The quay']);
+    expect(subjects[0]!.spec.description).toBe('A dock worker (test).');
+    expect(beats.map((b) => b.content.continuity.subjectKeys)).toEqual([[], ['CS01'], []]);
+    expect(notes).toEqual([
+      'CS01: dropped the second subject "Mira" (CS04) — it is the cast member F1; the beats naming CS04 show CS01',
+      // Both keys in one beat are one subject there; she is fictional, and the last beat is over documented narration.
+      'VB03: dropped the subject CS01 (Mira) — a fictional character is never in a documented scene',
+    ]);
+  });
+
+  it('merges two subjects of one kind under one name — case, articles and punctuation aside — and remaps their beats', () => {
+    const notes: string[] = [];
+    const { beats, subjects } = resolveBeats(
+      { beats: three([['CS02'], ['CS03'], ['CS05', 'CS02']]), subjects: [place('CS02', 'The Quay'), place('CS03', 'quay.', { description: 'A timber quay, its crane at dawn (test).' }), place('CS05', 'A quay', { kind: 'BUILDING' })] },
+      facts,
+      notes,
+    );
+    expect(subjects.map((s) => `${s.key} ${s.spec.kind} ${s.spec.name}`)).toEqual(['CS02 LOCATION The Quay', 'CS05 BUILDING A quay']);
+    expect(beats.map((b) => b.content.continuity.subjectKeys)).toEqual([['CS02'], ['CS02'], ['CS05', 'CS02']]);
+    expect(notes).toEqual(['CS02: dropped the second subject "quay." (CS03) — it is the location of that name; the beats naming CS03 show CS02']);
+    // A key merged away is not free for another subject.
+    const again: string[] = [];
+    const twice = resolveBeats({ beats: three([[], [], ['CS03']]), subjects: [place('CS02', 'The quay'), place('CS03', 'Quay'), place('CS03', 'The warehouse')] }, facts, again);
+    expect(twice.subjects.map((s) => s.key)).toEqual(['CS02']);
+    expect(twice.beats[2]!.content.continuity.subjectKeys).toEqual(['CS02']);
+    expect(again.at(-1)).toBe('CS03: dropped the second subject "The warehouse" — the key is used twice');
+  });
+
+  it('keeps apart what is not one subject: another name, another kind, a cast member and a figure, two places of a name', () => {
+    const notes: string[] = [];
+    const subjects = [
+      mira(),
+      mira({ key: 'CS02', castId: null, anonymous: true, name: 'A dock worker' }),
+      mira({ key: 'CS03', castId: null, anonymous: true, name: 'A clerk' }),
+      place('CS04', 'The quay', { location: 'Haarlem' }),
+      place('CS05', 'The quay', { location: 'Alkmaar' }),
+      place('CS06', 'The old quay'),
+      place('CS07', 'The quay', { location: 'Haarlem, Holland' }),
+    ];
+    const out = resolveBeats({ beats: three([[], [], []]), subjects }, facts, notes);
+    expect(out.subjects.map((s) => s.key)).toEqual(['CS01', 'CS02', 'CS03', 'CS04', 'CS05', 'CS06']);
+    expect(notes).toEqual(['CS04: dropped the second subject "The quay" (CS07) — it is the location of that name; the beats naming CS07 show CS04']);
+    const bare = { location: null, description: '', era: null };
+    expect(sameSubject({ ...bare, kind: 'CHARACTER', castId: 'F1', name: 'Mira' }, { ...bare, kind: 'CHARACTER', castId: null, name: 'Mira' })).toBeNull();
+    expect(sameSubject({ ...bare, kind: 'OBJECT', castId: null, name: 'The' }, { ...bare, kind: 'OBJECT', castId: null, name: 'A' })).toBeNull();
+  });
+
+  describe('two pictures under one name stay two; one subject proposed twice is still one (KI-926)', () => {
+    const figure = (key: string, name: string, description: string, o: Partial<SubjectOutput> = {}) => mira({ key, castId: null, anonymous: true, name, description, ...o });
+    const resolved = (subjects: SubjectOutput[], keys: [string[], string[], string[]] = [[], [], []]) => {
+      const notes: string[] = [];
+      const out = resolveBeats({ beats: three(keys), subjects }, facts, notes);
+      return { keys: out.subjects.map((s) => s.key), beats: out.beats.map((b) => b.content.continuity.subjectKeys), notes };
+    };
+
+    it('keeps two unnamed figures of one name whose descriptions differ, and each beat shows its own', () => {
+      const out = resolved(
+        [
+          figure('CS02', 'A masked robber', 'Tall, in a black balaclava and blue overalls, carrying a sledgehammer (test).', { location: 'The depot' }),
+          figure('CS03', 'a masked robber.', 'Short and stocky, a grey ski mask, an automatic rifle; keeps watch on the roof (test).', { location: 'The depot' }),
+          figure('CS04', 'A guard', 'A night guard in his fifties, heavyset, in a dark uniform at the monitors (test).'),
+          figure('CS05', 'The guard', 'A young woman in a yellow vest at the loading gate (test).'),
+        ],
+        [[], ['CS02', 'CS03'], ['CS04', 'CS05']],
+      );
+      expect(out.keys).toEqual(['CS02', 'CS03', 'CS04', 'CS05']);
+      expect(out.beats).toEqual([[], ['CS02', 'CS03'], ['CS04', 'CS05']]);
+      expect(out.notes).toEqual([]);
+    });
+
+    it('still merges the same subject proposed twice: the same description, much the same words, a shorter telling, or none', () => {
+      const depot = 'The cash depot: a squat grey concrete building with a glass pyramid on its roof (test).';
+      const out = resolved(
+        [
+          place('CS02', 'The depot', { description: depot }),
+          place('CS03', 'The Depot', { description: depot }),
+          place('CS04', 'depot', { description: 'A cash depot, a low grey concrete building topped by a glass pyramid (test).' }),
+          place('CS05', 'A depot', { description: 'The depot (test).' }),
+          place('CS06', 'The depot.', { description: '' }),
+          figure('CS07', 'A guard', ''),
+          figure('CS08', 'a guard', 'A night guard in his fifties, heavyset, in a dark uniform at the monitors (test).'),
+          figure('CS09', 'The guard', 'The heavyset night guard at the monitors, in his fifties (test).'),
+        ],
+        [['CS03'], ['CS06', 'CS09'], ['CS05', 'CS08']],
+      );
+      expect(out.keys).toEqual(['CS02', 'CS07']);
+      expect(out.beats).toEqual([['CS02'], ['CS02', 'CS07'], ['CS02', 'CS07']]);
+      expect(out.notes).toHaveLength(6);
+      expect(out.notes[0]).toBe('CS02: dropped the second subject "The Depot" (CS03) — it is the location of that name; the beats naming CS03 show CS02');
+    });
+
+    it('keeps one place name at two eras, and merges it within one', () => {
+      const exchange = 'The trading floor of the stock exchange (test).';
+      const at = (key: string, era: string | null, o: Partial<SubjectOutput> = {}) => place(key, 'The Stock Exchange', { kind: 'BUILDING', location: 'Amsterdam', description: exchange, era, ...o });
+      expect(resolved([at('CS02', '1637, Amsterdam'), at('CS03', '2008, Amsterdam')]).keys).toEqual(['CS02', 'CS03']);
+      expect(resolved([at('CS02', '1637, Amsterdam'), at('CS03', 'present day, Amsterdam')]).keys).toEqual(['CS02', 'CS03']);
+      expect(resolved([at('CS02', '17th century, Amsterdam'), at('CS03', '1841')]).keys).toEqual(['CS02', 'CS03']);
+      expect(resolved([at('CS02', '44 BC, Amsterdam'), at('CS03', 'today')]).keys).toEqual(['CS02', 'CS03']);
+      // An unnamed figure of one name three centuries on is another person.
+      expect(resolved([figure('CS02', 'A clerk', '', { era: '1637, Amsterdam' }), figure('CS03', 'A clerk', '', { era: '2008, Amsterdam' })]).keys).toEqual(['CS02', 'CS03']);
+      // One time written twice, neighbouring years of one story, or one that does not say when: one place.
+      expect(resolved([at('CS02', '1637, Amsterdam'), at('CS03', '1637')]).keys).toEqual(['CS02']);
+      expect(resolved([at('CS02', '1636, Amsterdam'), at('CS03', 'February 1637')]).keys).toEqual(['CS02']);
+      expect(resolved([at('CS02', 'the 1630s, Amsterdam'), at('CS03', '1637')]).keys).toEqual(['CS02']);
+      expect(resolved([at('CS02', '17th century, Amsterdam'), at('CS03', '1637')]).keys).toEqual(['CS02']);
+      expect(resolved([at('CS02', '2009, Amsterdam'), at('CS03', 'present day')]).keys).toEqual(['CS02']);
+      expect(resolved([at('CS02', '1637, Amsterdam'), at('CS03', null)]).keys).toEqual(['CS02']);
+      expect(resolved([at('CS02', '1637, Amsterdam'), at('CS03', 'Amsterdam')]).keys).toEqual(['CS02']);
+    });
+
+    it('keeps a cast member under two looks, and merges the cast member proposed twice', () => {
+      const boy = 'A barefoot boy of ten in a patched linen shirt, carrying baskets of bulbs (test).';
+      const old = 'White-bearded and stooped, in a black merchant’s coat with a silver chain (test).';
+      const two = resolved([mira({ description: boy }), mira({ key: 'CS04', description: old })], [[], ['CS01'], ['CS04']]);
+      expect(two.keys).toEqual(['CS01', 'CS04']);
+      expect(two.notes.filter((n) => n.includes('second subject'))).toEqual([]);
+      // Half a century between two entries of one cast member is two looks as well, whatever the descriptions say.
+      expect(resolved([mira({ era: '1637, Haarlem' }), mira({ key: 'CS04', era: '1690, Haarlem' })]).keys).toEqual(['CS01', 'CS04']);
+      // Proposed twice in much the same words, or with nothing said: one subject, as before.
+      const one = resolved([mira({ description: boy }), mira({ key: 'CS04', description: 'A barefoot boy in a patched linen shirt (test).' }), mira({ key: 'CS05', description: '' })]);
+      expect(one.keys).toEqual(['CS01']);
+      expect(one.notes.slice(0, 2)).toEqual([
+        'CS01: dropped the second subject "Mira" (CS04) — it is the cast member F1; the beats naming CS04 show CS01',
+        'CS01: dropped the second subject "Mira" (CS05) — it is the cast member F1; the beats naming CS05 show CS01',
+      ]);
+    });
+  });
+
+  it('notes a later section’s subject under a key an earlier section holds when it is another subject, or described anew', () => {
+    const notes: string[] = [];
+    const held: SubjectOutput[] = [mira(), place('CS02', 'The quay')];
+    addSectionSubjects(
+      held,
+      [
+        // The same subjects again, much as before: nothing to record.
+        mira({ name: 'Mira, the dock worker' }),
+        place('CS02', 'The quay at dawn', { description: 'A timber quay with a crane, at dawn (test).' }),
+        place('CS03', 'The warehouse'),
+      ],
+      2,
+      notes,
+    );
+    expect(held.map((s) => `${s.key} ${s.name}`)).toEqual(['CS01 Mira', 'CS02 The quay', 'CS03 The warehouse']);
+    expect(notes).toEqual([]);
+    addSectionSubjects(held, [place('CS02', 'The counting house', { kind: 'BUILDING' }), place('CS03', 'The warehouse', { description: 'Burnt to its stone walls, roofless and black (test).' }), mira({ castId: 'R1', name: 'Captain Jorn' })], 3, notes);
+    expect(held.map((s) => `${s.key} ${s.name}`)).toEqual(['CS01 Mira', 'CS02 The quay', 'CS03 The warehouse']);
+    expect(held[2]!.description).toBe('A timber quay with a crane (test).');
+    expect(notes).toEqual([
+      'CS02: dropped the subject "The counting house" of section 3 — the key is already the location "The quay", which the beats naming it show',
+      'CS03: dropped the description section 3 gives of "The warehouse" — it differs from the one an earlier section gave, which stands',
+      'CS01: dropped the subject "Captain Jorn" of section 3 — the key is already the character "Mira", which the beats naming it show',
+    ]);
   });
 });
 

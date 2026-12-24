@@ -67,3 +67,27 @@ describe('the fact check is required (fail closed)', () => {
     expect(report(null).checks.find((c) => c.id === 'fact_checked')?.detail).toMatch(/^Not fact-checked: approval waits/);
   });
 });
+
+describe('a number said in words that no claim states (KI-925)', () => {
+  const report = (kinds: ('NUMBER_IN_WORDS_UNSTATED' | 'UNSUPPORTED_FIGURE')[]) => {
+    const d = fixtureDraft();
+    return computeScriptReport({
+      findings: kinds.map((kind) => ({ kind, ref: '2.2', detail: kind === 'UNSUPPORTED_FIGURE' ? 'Block 2.2: 4321 is in no claim of the approved architecture' : 'Block 2.2 says "eleven", which no claim of the approved architecture states' })),
+      timing: scriptTiming(allBlocks(d), target),
+      content: { editor: null, factCheck: null, provenance: provenance('DRAFT') },
+      notes: [],
+    }).checks.find((c) => c.id === 'figures_names')!;
+  };
+
+  it('is shown with the figures check as a warning: it never fails the check on its own', () => {
+    expect(report(['NUMBER_IN_WORDS_UNSTATED'])).toMatchObject({ status: 'WARN', metric: 1, detail: expect.stringContaining('says "eleven"') });
+    expect(report([])).toMatchObject({ status: 'PASS', detail: 'No findings' });
+  });
+
+  it('stands after a figure that does fail the check, which is said first', () => {
+    const both = report(['NUMBER_IN_WORDS_UNSTATED', 'UNSUPPORTED_FIGURE']);
+    expect(both).toMatchObject({ status: 'FAIL', metric: 2 });
+    expect(both.detail.indexOf('4321')).toBeGreaterThanOrEqual(0);
+    expect(both.detail.indexOf('4321')).toBeLessThan(both.detail.indexOf('eleven'));
+  });
+});

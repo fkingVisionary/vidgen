@@ -9,6 +9,7 @@ import { clearOfCornerX } from './narrator.ts';
 import { lightOfTint } from '../cast/prompts.ts';
 import { propAt } from '@docengine/render';
 import { flies } from './rules.ts';
+import { untagged } from './story-keys.ts';
 import { needOfPath, type ShotInput, type UnseenPerson } from './types.ts';
 
 /**
@@ -397,11 +398,34 @@ function holdsKey(text: string, key: string): boolean {
   return false;
 }
 
+/** A cast key without its story's tag (a pose's, "the-judge-sab12cd/point": its person's without it, then the pose). */
+const plainKey = (key: string): string => {
+  const [who, ...pose] = key.split('/');
+  return [untagged(who!), ...pose].join('/');
+};
+
+/**
+ * KI-907: the one on-screen item the judge's words name once the story's tag is left out of both. A new story's keys
+ * end in its tag (story-keys.ts) and the judge is shown "pose the-judge-sab12cd/point"; one that answers "pose
+ * the-judge/point" named a picture that is on screen, and its defect was noted and never drawn again. Taken only where
+ * exactly one item on screen is named so (by its line, by its key, or held as a whole key): two is nobody's.
+ */
+function plainHit(onScreen: readonly string[], named: string): string | undefined {
+  const said = named.split(' ').map(plainKey).join(' ');
+  const matches = onScreen.filter((item) => {
+    const at = item.indexOf(' ');
+    const key = plainKey(item.slice(at + 1));
+    return said === `${item.slice(0, at)} ${key}` || said === key || holdsKey(said, key);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * The drawing defects of cast pictures in one scene's answer, each mapped to a cast item that is on screen in that
  * scene: by the item's line exactly, else by its key, else by the one on-screen key the judge's words contain as a
  * whole key (the longest; "the-physician/shrugging" does not contain the key "the-physician", so a pose that is not
- * on screen is never taken for its character). What cannot be mapped is not marked: it becomes a note that
+ * on screen is never taken for its character), else by the same without the story's tag where that names exactly one
+ * (plainHit, KI-907). What cannot be mapped is not marked: it becomes a note that
  * names the item it most likely belongs to. An issue that reads like a drawing defect where the judge named no cast
  * item is noted the same way.
  */
@@ -416,7 +440,7 @@ export function castDefectsOf(s: LookScene, answer: LookJudgeAnswer | undefined)
   for (const d of answer?.castDefects ?? []) {
     const named = norm(d.item);
     const contained = onScreen.filter((i) => holdsKey(named, keyOf(i))).sort((a, b) => keyOf(b).length - keyOf(a).length);
-    const hit = onScreen.find((i) => i === named) ?? onScreen.find((i) => keyOf(i) === named) ?? (contained.length && (contained.length === 1 || keyOf(contained[0]!).length > keyOf(contained[1]!).length) ? contained[0] : undefined);
+    const hit = onScreen.find((i) => i === named) ?? onScreen.find((i) => keyOf(i) === named) ?? (contained.length && (contained.length === 1 || keyOf(contained[0]!).length > keyOf(contained[1]!).length) ? contained[0] : undefined) ?? plainHit(onScreen, named);
     if (!hit) {
       notes.push(`${s.id}: the judge saw a drawing defect ("${d.defect}") in "${d.item}", which is no cast picture on screen in this scene${likely}: nothing was marked`);
       continue;

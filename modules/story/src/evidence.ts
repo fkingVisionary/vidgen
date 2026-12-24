@@ -9,7 +9,7 @@ import {
   type StoryEvidenceClaim,
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
-import { WordIndex, extractFigures, normalize } from './text.ts';
+import { WordIndex, extractFigures, figureEvidence, figureSupport, normalize, type FigureEvidence, type StatedFigure } from './text.ts';
 
 export interface EvidenceCitation {
   sourceId: string;
@@ -70,6 +70,8 @@ export class EvidenceBase {
   private readonly texts = new Map<string, string>();
   private readonly figures = new Map<string, Set<string>>();
   private readonly allFigures = new Set<string>();
+  /** KI-925: each claim's figures as narration says them (in words too, each with its scale word), for a script's. */
+  private readonly stated = new Map<string, FigureEvidence>();
 
   constructor(input: EvidenceInput) {
     this.dossierId = input.dossierId;
@@ -101,6 +103,7 @@ export class EvidenceBase {
       const figs = new Set(extractFigures(text));
       this.figures.set(claim.key, figs);
       for (const f of figs) this.allFigures.add(f);
+      this.stated.set(claim.key, figureEvidence(text));
     }
     const unlinked = [input.summary ?? '', JSON.stringify(input.content)].join('\n');
     for (const f of extractFigures(unlinked)) this.allFigures.add(f);
@@ -168,6 +171,7 @@ export class EvidenceBase {
     for (const { prefix, base } of parts) {
       for (const [k, text] of base.texts) union.texts.set(key(prefix, k), text);
       for (const [k, figures] of base.figures) union.figures.set(key(prefix, k), new Set(figures));
+      for (const [k, stated] of base.stated) union.stated.set(key(prefix, k), stated);
       for (const f of base.allFigures) union.allFigures.add(f);
     }
     union.dossierIndex = new WordIndex([...parts.flatMap(({ base }) => [base.summary ?? '', JSON.stringify(base.content)]), ...union.texts.values()].join('\n'));
@@ -227,6 +231,25 @@ export class EvidenceBase {
 
   figuresFor(keys: readonly string[]): Set<string> {
     return new Set(keys.flatMap((k) => [...(this.figures.get(k) ?? [])]));
+  }
+
+  /** KI-925: what the evidence of these claims states, as one, read the way narration says figures. */
+  statedFor(keys: readonly string[]): FigureEvidence {
+    const of = keys.flatMap((k) => this.stated.get(k) ?? []);
+    const all = <T>(pick: (e: FigureEvidence) => ReadonlySet<T>) => new Set(of.flatMap((e) => [...pick(e)]));
+    return { values: all((e) => e.values), plain: all((e) => e.plain), scaled: all((e) => e.scaled) };
+  }
+
+  /**
+   * KI-925: the claims (of `among`, when given) whose evidence states the figure most closely: its value, else the
+   * value it rounds. A number with no scale word that can be read counts only for a figure in digits, as it always did
+   * ("39 million" for a claim's "39 Mio."): for one in words it would be any "5" for "five hundred".
+   */
+  claimsStating(figure: StatedFigure, among?: ReadonlySet<string> | null): string[] {
+    const support = [...this.stated].filter(([key]) => !among || among.has(key)).map(([key, e]) => ({ key, level: figureSupport(figure, e) }));
+    const best = Math.max(0, ...support.map((s) => s.level));
+    if (best === 0 || (best === 1 && !/^\d/.test(figure.said ?? ''))) return [];
+    return support.filter((s) => s.level === best).map((s) => s.key);
   }
 
   /** Does the figure appear anywhere in the dossier? */

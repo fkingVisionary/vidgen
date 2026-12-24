@@ -12,9 +12,10 @@ import {
 import type { Database, Prisma, Project, Tx } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, captureFact } from '@docengine/pipeline';
 import { resolveChannelConfig } from '@docengine/channel';
-import { EvidenceBase, checkFigures, configScriptStyle } from '@docengine/story/shared';
+import { EvidenceBase, configScriptStyle } from '@docengine/story/shared';
 import { factIssuesOf } from './carry.ts';
 import { allBlocks, derive, sectionDurationSec, sectionWords, type DraftBlock } from './draft.ts';
+import { blockFigures } from './figures.ts';
 import { computeScriptReport } from './quality.ts';
 import { checkScript } from './rules.ts';
 import { buildScope, type ScriptScope } from './scope.ts';
@@ -153,7 +154,7 @@ export class ScriptEditing {
       };
       // A figure the new text takes from another claim of the architecture links that claim.
       if (input.text && next.infoClass !== 'FRAMING' && next.infoClass !== 'FICTION') {
-        const fig = checkFigures([next.text], next.claimKeys, scope.evidence, { linkFrom: scope.claims, strictYears: true });
+        const fig = blockFigures(next.text, next.claimKeys, scope);
         const added = fig.links.flatMap((l) => l.claimKeys).filter((k) => !next.claimKeys.includes(k));
         if (added.length) next = { ...next, claimKeys: [...next.claimKeys, ...added] };
       }

@@ -59,8 +59,33 @@ async function download(url: string, f: typeof fetch): Promise<Uint8Array> {
   const res = await f(url, { redirect: 'follow' });
   if (REFUSED_STATUSES.includes(res.status)) throw new DownloadRefusedError(res.status, url);
   if (!res.ok) throw new TrackImportError(`Download failed: HTTP ${res.status} for ${url}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > MAX_TRACK_BYTES) throw new TrackImportError(`The file is larger than ${MAX_TRACK_BYTES} bytes`);
+  // KI-923: the size used to be checked only once the whole body was in memory. A declared length over the cap is
+  // refused unread, and the bytes are counted as they arrive, since the length can be absent or wrong.
+  const tooLarge = () => new TrackImportError(`The file is larger than ${MAX_TRACK_BYTES} bytes`);
+  if (Number(res.headers.get('content-length')) > MAX_TRACK_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_TRACK_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
   return bytes;
 }
 

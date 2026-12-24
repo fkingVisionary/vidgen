@@ -3,7 +3,6 @@ import {
   INTERACTION_VERBS,
   MENTAL_VERBS,
   SECOND_PERSON,
-  checkFigures,
   extractFigures,
   nameTokens,
   peopleMentioned,
@@ -17,6 +16,7 @@ import {
 import { stockPhrases } from '@docengine/writing';
 import { openCritical, spokenText } from './carry.ts';
 import { editorialFindings } from './editorial.ts';
+import { blockFigures } from './figures.ts';
 import { evidenceInvariants } from './evidence.ts';
 import { craftFindings, humanIn, inEscalation, partOfRefrain, protectedBlocks, renderTrimPlan, trimPlan, type Refrain, type TrimPlan } from './craft.ts';
 import { allBlocks, fictionalMentions, sectionDurationSec, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
@@ -105,6 +105,7 @@ export const SCRIPT_FINDING_KINDS = [
   'PRONUNCIATION_REVIEW', // pronunciation notes still to be confirmed
   'NAME_WITHOUT_PRONUNCIATION', // a name in the script without a pronunciation note
   'VISUAL_WITHOUT_EVIDENCE', // a historical detail to show, without its claims
+  'NUMBER_IN_WORDS_UNSTATED', // a number said in words, with no scale word, that no claim states ("eleven years later")
   // Script quality rules (craft.ts): warnings
   'RETOLD_CONTENT', // a block that says again what an earlier block said
   'RECAP_SECTION', // a section that spends a large share of its time retelling earlier sections
@@ -331,8 +332,10 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
     const figures = extractFigures(text);
     if (figures.length) f('FICTION_WITH_FACTS', `fiction carries no facts, but it states ${figures.join(', ')}`);
   } else if (b.infoClass !== 'FRAMING') {
-    const fig = checkFigures([text], b.claimKeys, scope.evidence, { linkFrom: scope.claims, strictYears: true });
+    const fig = blockFigures(text, b.claimKeys, scope);
     if (fig.unsupported.length) f('UNSUPPORTED_FIGURE', `${fig.unsupported.join(', ')} is in no claim of the approved architecture`);
+    // KI-925: a bare number in words is as often the writer's own arithmetic or a turn of phrase as a mistake: a warning.
+    if (fig.unstated.length) out.push({ kind: 'NUMBER_IN_WORDS_UNSTATED', ref: b.key, detail: `${at} says ${fig.unstated.map((n) => `"${n}"`).join(', ')}, which no claim of the approved architecture states; check it against the evidence (the writer's own sum or conversion stands when it is right)` });
   }
   const outsiders = peopleMentioned([text], scope.outsiders);
   if (outsiders.length) f('PERSON_OUTSIDE_ARCHITECTURE', `names ${outsiders.join(', ')}, whom the approved architecture does not include`);

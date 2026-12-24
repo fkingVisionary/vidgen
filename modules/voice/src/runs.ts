@@ -122,6 +122,52 @@ export interface RunQaInput {
   unresolved: readonly string[];
 }
 
+/**
+ * A take read at another pace than the rest of its run (KI-915): only ever a warning, for an ear to judge. `differsBy`:
+ * how far from the run's median, as a share of it; a run of fewer takes has no pace to compare with, and a take
+ * of less speech is too short to measure.
+ */
+export const PACE_LIMITS = { differsBy: 0.35, minTakes: 4, minSpeechMs: 2000 } as const;
+
+/**
+ * A take's speaking rate, from what it already stores: the characters it says a second of timed speech, the time its
+ * words themselves take (a pause between two words is not speech, so a deliberate pause does not slow it). Each
+ * stretch of speech is counted once (KI-914): the words of one spoken form share its time ("1637", said as two
+ * words, is two words over the same stretch), and counted per word a take with many dates read as slow. Null when it
+ * cannot be measured: no provider timestamps, a word without one, or too little speech.
+ */
+export function speakingRate(take: Pick<VoiceGeneration, 'alignment' | 'spokenText' | 'canonicalText'>): number | null {
+  const alignment = readAlignment(take.alignment);
+  if (!alignment || alignment.source !== 'PROVIDER' || alignment.unmatchedWords > 0) return null;
+  let speechMs = 0;
+  let until = Number.NEGATIVE_INFINITY;
+  for (const w of [...alignment.words].sort((a, b) => a.startMs - b.startMs)) {
+    const from = Math.max(w.startMs, until);
+    if (w.endMs > from) speechMs += w.endMs - from;
+    until = Math.max(until, w.endMs);
+  }
+  const characters = (take.spokenText ?? take.canonicalText).replace(/\s+/g, '').length;
+  return speechMs >= PACE_LIMITS.minSpeechMs && characters ? characters / (speechMs / 1000) : null;
+}
+
+/** The current takes of a run whose speaking rate differs from the run's median by more than PACE_LIMITS.differsBy. */
+export function paceFindings(chunks: readonly RunChunk[]): VoiceQaFinding[] {
+  const rates = chunks.flatMap((c) => {
+    const rate = usableTake(c.current) ? speakingRate(c.current) : null;
+    return rate === null ? [] : [{ ref: `#${c.chunkIndex + 1}`, rate }];
+  });
+  if (rates.length < PACE_LIMITS.minTakes) return [];
+  const sorted = rates.map((r) => r.rate).sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  const median = sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  return rates.flatMap(({ ref, rate }) => {
+    const differs = (rate - median) / median;
+    if (Math.abs(differs) <= PACE_LIMITS.differsBy) return [];
+    const detail = `Read ${Math.round(Math.abs(differs) * 100)}% ${differs > 0 ? 'faster' : 'slower'} than the rest of this narration (${rate.toFixed(1)} characters a second against ${median.toFixed(1)}): listen to it`;
+    return [{ kind: 'DURATION_ANOMALY' as const, severity: 'WARNING' as const, ref, detail }];
+  });
+}
+
 /** QA of a run as it stands: per-take findings of its current takes, and the run-level checks. */
 export function runQa(input: RunQaInput): VoiceQaFinding[] {
   const out: VoiceQaFinding[] = [];
@@ -149,6 +195,7 @@ export function runQa(input: RunQaInput): VoiceQaFinding[] {
       add({ kind: 'STALE_TEXT', severity: 'BLOCKING', ref, detail: `The script's text for chunk ${c.chunkIndex + 1} changed in v${input.approved?.version}` });
     }
   }
+  for (const f of paceFindings(input.chunks)) add(f);
   const covered = new Set(input.chunks.flatMap((c) => c.blockKeys));
   const missing = input.allBlockKeys.filter((k) => !covered.has(k));
   if (missing.length) add({ kind: 'INCOMPLETE_NARRATION', severity: 'BLOCKING', ref: null, detail: input.kind === 'FULL' ? `Blocks without narration: ${missing.slice(0, 12).join(', ')}${missing.length > 12 ? '…' : ''}` : `${input.kind === 'AUDITION' ? 'An audition' : `A ${input.kind.toLowerCase()}`} run narrates ${covered.size} of ${input.allBlockKeys.length} blocks: only a full run can be approved as the narration` });

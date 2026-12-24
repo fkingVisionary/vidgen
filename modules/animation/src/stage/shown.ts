@@ -77,6 +77,13 @@ const QUOTED_MOST = 100;
 /** ABSENT: not in the scene (or never seen in it). OFF-WORD: in the scene, not in the picture on its word. */
 export type ShownKind = 'ABSENT' | 'OFF-WORD' | 'PERSON' | 'WORDS';
 const KINDS: readonly ShownKind[] = ['ABSENT', 'OFF-WORD', 'PERSON', 'WORDS'];
+/** KI-911: each kind as the check's detail line says it (the flags keep their codes). */
+const KIND_WORDS: Record<ShownKind, string> = {
+  ABSENT: 'named but not in the scene',
+  'OFF-WORD': 'in the scene but not on screen when it is said',
+  PERSON: 'a person named but not on screen',
+  WORDS: 'asked for in the brief but not shown',
+};
 
 export interface ShownFlag {
   /** The scene's id, and its shot's key. */
@@ -535,7 +542,11 @@ export function shownCheck(report: ShownReport): AnimationCheck {
     };
   }
   const scenes = new Set(report.flags.map((f) => f.scene));
-  const kinds = KINDS.map((k) => `${report.flags.filter((f) => f.kind === k).length} ${k}`).join(', ');
+  // KI-911: the owner reads this line on the render's page: each kind is in words, and one with no flag is left out.
+  const kinds = KINDS.flatMap((k) => {
+    const n = report.flags.filter((f) => f.kind === k).length;
+    return n ? [`${KIND_WORDS[k]}: ${n}`] : [];
+  }).join(', ');
   const empty = new Set(report.flags.filter((f) => f.empty).map((f) => f.scene)).size;
   const named = report.flags.slice(0, SHOWN_NAMED).map((f) => f.detail).join('; ');
   return {

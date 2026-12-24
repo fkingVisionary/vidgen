@@ -11,7 +11,7 @@ import {
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { askInBatch, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError } from './failure.ts';
+import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, accountRefusal, providerFailure } from './failure.ts';
 import { ProviderError, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo } from '@docengine/providers';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
 import { EXCLUDED_DOMAINS, isExcludedDomain, preferredDomains, sourceTypeHint } from './domains.ts';
@@ -20,12 +20,16 @@ import {
   PROMPT_VERSION,
   eraKeyOf,
   isDefaultFraming,
+  openCopyNote,
   planSystemPrompt,
   planUserPrompt,
+  quoted,
   readSystemPrompt,
+  candidateLine,
   readUserPrompt,
   researchFramingOf,
   reviewSystemPrompt,
+  sourceRow,
   synthesisSystemPrompt,
   synthesisUserPrompt,
   triageSystemPrompt,
@@ -36,7 +40,7 @@ import { emptyCheckpoint, readCheckpoint, type PlanQuestion, type ResearchCheckp
 import { computeQualityReport } from './quality.ts';
 import { GeneralSynthesisOutput, NO_ECONOMICS, PlanOutput, ReadOutput, ReviewOutput, SynthesisOutput, TriageOutput } from './schemas.ts';
 import { SAME_WORK_THRESHOLD, openAccessLookup, sameWorkScore, titleTokens, type OpenAccessLookup } from './open-access.ts';
-import { cleanJson, cleanText, normalizeForMatch, relevantExcerpt, sha256, textSimilarity, topicKeywords, verifyQuote } from './text.ts';
+import { cleanJson, cleanText, normalizeForMatch, relevantExcerpt, sha256, textSimilarity, topicKeywords, unfenced, verifyQuote } from './text.ts';
 import { domainOf, normalizeUrl } from './urls.ts';
 import { countBy, errorMessage, mapLimit } from './util.ts';
 
@@ -474,10 +478,16 @@ class ResearchRun {
       }
     });
 
-    if (this.stats.searchFailures === tasks.length) {
-      const first = results.find((r) => !r.ok) as { ok: false; error: unknown } | undefined;
+    const failures = results.flatMap((r) => (r.ok ? [] : [r.error as unknown]));
+    // KI-924: a search refused for the account (a key not taken, a used-up plan) is the provider's failure even when
+    // earlier searches got through. Going on would research the story from the part of the searches that ran: the
+    // candidates are not saved, so the retry searches in full.
+    const account = failures.find((e): e is ProviderError => e instanceof ProviderError && accountRefusal(e));
+    if (account) throw providerFailure(account);
+    if (failures.length === tasks.length) {
+      const first = failures[0];
       // Every search failing usually means an outage or credential problem: surface the provider's error (it says whether a retry can help).
-      throw first?.error instanceof Error ? first.error : new Error('All searches failed');
+      throw first instanceof ProviderError ? providerFailure(first) : first instanceof Error ? first : new Error('All searches failed');
     }
     const candidates = [...byUrl.values()];
     this.stats.candidates = candidates.length;
@@ -494,9 +504,7 @@ class ResearchRun {
     if (candidates.length === 0) throw new ResearchInsufficientError('NO_SOURCES', RESEARCH_FAILURE_MESSAGES.NO_SOURCES());
     // Keep the prompt bounded: strongest-first by coverage and score.
     const shortlist = [...candidates].sort((a, b) => b.questionIds.size - a.questionIds.size || b.score - a.score).slice(0, 220);
-    const lines = shortlist
-      .map((c) => `${c.id} | ${c.domain} | ${c.hint} | ${[...c.questionIds].join(',')} | ${c.title.slice(0, 140)} | ${c.url} | ${c.snippet.replace(/\s+/g, ' ').slice(0, 220)}`)
-      .join('\n');
+    const lines = shortlist.map((c) => candidateLine(c)).join('\n');
     const r = await this.ctx.callProvider(
       'ai',
       'generateObject',
@@ -631,45 +639,85 @@ class ResearchRun {
     return { sourceId: source.id, cand, doc: existing?.document ?? null, error: null, note: null };
   }
 
-  /** Retrieve full text for rows without a document, in provider-sized batches. */
+  /** Fetch calls the research provider answered in this run. While there is none, a refusal may be the provider's own. */
+  private fetchesAnswered = 0;
+
+  /**
+   * Retrieve full text for rows without a document, in provider-sized batches.
+   *
+   * KI-924: the provider failing a call as a whole is the provider's failure and fails the job as one (marking each
+   * URL unretrievable instead ended as "too few documents", and the story was rejected for its evidence). But a
+   * refusal that is not about the account (a 400 or 422) may be about one web address in the batch, and one bad
+   * address never fails a story's research: the batch's URLs are asked for one by one and only those still refused
+   * are unretrievable. It is the provider's failure where it refuses every one of several, or the only one asked
+   * for before any call of the run was answered.
+   */
   private async fetchInto(toFetch: Row[]) {
     const { research } = this.ctx.providers;
     for (let i = 0; i < toFetch.length; i += research.maxBatchSize) {
       this.ctx.signal.throwIfAborted();
       const batch = toFetch.slice(i, i + research.maxBatchSize);
-      let res;
-      try {
-        res = await this.ctx.callProvider('research', 'fetchDocuments', () => research.fetchDocuments(batch.map((b) => b.cand.url), { depth: 'advanced' }), {
-          request: { urls: batch.map((b) => b.cand.url) },
-          summarize: (r) => ({ documents: r.documents.length, failed: r.failed }),
-        });
-      } catch (err) {
-        if (err instanceof ProviderError && err.retryable) throw err;
+      const refusal = await this.fetchBatch(batch);
+      if (!refusal) continue;
+      const refused: Array<{ row: Row; err: ProviderError }> = [];
+      if (batch.length === 1) refused.push({ row: batch[0]!, err: refusal });
+      else {
+        this.ctx.logger.warn({ urls: batch.length, err: errorMessage(refusal) }, 'fetch refused for a batch: asking for its URLs one by one');
+        for (const row of batch) {
+          this.ctx.signal.throwIfAborted();
+          const err = await this.fetchBatch([row]);
+          if (err) refused.push({ row, err });
+        }
+      }
+      if (refused.length === batch.length && (batch.length > 1 || this.fetchesAnswered === 0)) throw providerFailure(refusal);
+      for (const { row, err } of refused) await this.markFailed(row, errorMessage(err));
+    }
+  }
+
+  /**
+   * One fetch call for these rows: their documents stored, the URLs the provider could not read marked unretrievable.
+   * Returns the provider's refusal of the call as a whole where the request itself may be at fault (no row is touched);
+   * a transient failure, or a refusal about the account, fails the job (KI-924).
+   */
+  private async fetchBatch(batch: Row[]): Promise<ProviderError | null> {
+    const { research } = this.ctx.providers;
+    let res;
+    try {
+      res = await this.ctx.callProvider('research', 'fetchDocuments', () => research.fetchDocuments(batch.map((b) => b.cand.url), { depth: 'advanced' }), {
+        request: { urls: batch.map((b) => b.cand.url) },
+        summarize: (r) => ({ documents: r.documents.length, failed: r.failed }),
+      });
+    } catch (err) {
+      if (!(err instanceof ProviderError)) {
         for (const b of batch) await this.markFailed(b, errorMessage(err));
+        return null;
+      }
+      if (err.retryable || accountRefusal(err)) throw providerFailure(err);
+      return err;
+    }
+    this.fetchesAnswered++;
+    const byUrl = new Map(batch.map((b) => [b.cand.url, b]));
+    for (const d of res.documents) {
+      const b = byUrl.get(d.url);
+      if (!b) continue;
+      const text = cleanText(d.text);
+      if (text.trim().length < this.cfg.minDocumentChars) {
+        await this.markFailed(b, `retrieved only ${text.trim().length} characters (paywall, stub or blocked page)`);
         continue;
       }
-      const byUrl = new Map(batch.map((b) => [b.cand.url, b]));
-      for (const d of res.documents) {
-        const b = byUrl.get(d.url);
-        if (!b) continue;
-        const text = cleanText(d.text);
-        if (text.trim().length < this.cfg.minDocumentChars) {
-          await this.markFailed(b, `retrieved only ${text.trim().length} characters (paywall, stub or blocked page)`);
-          continue;
-        }
-        const doc = await this.storeDocument(b.sourceId, d.contentType, text);
-        if (!doc.ok) {
-          await this.markFailed(b, `retrieved text could not be stored: ${doc.error}`);
-          continue;
-        }
-        b.doc = doc.doc;
-        this.stats.retrievedNew++;
+      const doc = await this.storeDocument(b.sourceId, d.contentType, text);
+      if (!doc.ok) {
+        await this.markFailed(b, `retrieved text could not be stored: ${doc.error}`);
+        continue;
       }
-      for (const f of res.failed) {
-        const b = byUrl.get(f.url);
-        if (b && !b.doc) await this.markFailed(b, f.error);
-      }
+      b.doc = doc.doc;
+      this.stats.retrievedNew++;
     }
+    for (const f of res.failed) {
+      const b = byUrl.get(f.url);
+      if (b && !b.doc) await this.markFailed(b, f.error);
+    }
+    return null;
   }
 
   /**
@@ -718,7 +766,8 @@ class ResearchRun {
       this.stats.searches++;
       this.stats.openAccessLookups++;
       if (!res.ok) {
-        if (res.error instanceof ProviderError && res.error.retryable) throw res.error;
+        // KI-924: a transient failure is the runner's to retry, a refusal about the account the provider's failure: neither is a missing copy.
+        if (res.error instanceof ProviderError && (res.error.retryable || accountRefusal(res.error))) throw providerFailure(res.error);
         this.stats.searchFailures++;
         this.ctx.logger.warn({ query: w.lookup.query, err: errorMessage(res.error) }, 'open-access lookup failed');
         return [];
@@ -754,7 +803,7 @@ class ResearchRun {
           if (text.trim().length >= this.cfg.minDocumentChars) fetched.set(d.url, { contentType: d.contentType, text });
         }
       } catch (err) {
-        if (err instanceof ProviderError && err.retryable) throw err;
+        if (err instanceof ProviderError && (err.retryable || accountRefusal(err))) throw providerFailure(err);
         this.ctx.logger.warn({ urls, err: errorMessage(err) }, 'retrieving open-access copies failed');
       }
     }
@@ -794,7 +843,7 @@ class ResearchRun {
         copy.doc = doc.doc;
         this.stats.retrievedNew++;
       }
-      copy.note = `Found as an open-access copy of "${first.cand.title}" (${first.cand.url}), which could not be retrieved. Check that this document is that work; if it is not, say so in reliabilityNotes and judge it on its own merits.`;
+      copy.note = openCopyNote(first.cand);
       rows.set(cand.normalizedUrl, copy);
       this.stats.openAccessRecovered++;
       for (const o of w.originals) {
@@ -864,7 +913,14 @@ class ResearchRun {
           output = cleanJson(res.object);
         }
 
-        const checked = output.evidence.map((e) => ({ ...e, check: verifyQuote(r.normalized, e.quote) }));
+        // KI-928: the reader saw the page with its tags fenced; a quote of one is checked and kept as the page has it.
+        // A quote the page holds just as the reader gave it is left alone: the page's own "‹" is no fence of ours.
+        const checked = output.evidence.map((e) => {
+          const asRead = verifyQuote(r.normalized, e.quote);
+          if (asRead.verified) return { ...e, check: asRead };
+          const quote = unfenced(e.quote);
+          return { ...e, quote, check: quote === e.quote ? asRead : verifyQuote(r.normalized, quote) };
+        });
         await db.sourceDocument.update({
           where: { id: r.documentId },
           data: {
@@ -949,7 +1005,7 @@ class ResearchRun {
     const sourcesTable = usedSources
       .map((r) => {
         const s = metaById.get(r.sourceId)!;
-        return `${r.key} | ${s.sourceType} | ${s.reliability ?? '?'} | ${[s.author, s.publisher].filter(Boolean).join(' / ') || '—'} | ${s.publishedDate ?? '—'} | ${s.title} | ${s.domain}`;
+        return sourceRow({ ...s, key: r.key });
       })
       .join('\n');
 
@@ -963,7 +1019,7 @@ class ResearchRun {
         const lines = groups.get(id)!.map((e) => {
           const src = bySource.get(e.sourceId)!;
           const also = e.focusAreas.filter((f) => f !== id);
-          return `[${e.id}] ${src.key} | ${e.kind} | ${e.attribution} | ${e.statement}${also.length ? ` (also ${also.join(',')})` : ''} | "${e.quote}"`;
+          return `[${e.id}] ${src.key} | ${e.kind} | ${e.attribution} | ${e.statement}${also.length ? ` (also ${also.join(',')})` : ''} | ${quoted(e.quote)}`;
         });
         return `## ${id}: ${title}\n${lines.join('\n')}`;
       })
@@ -1011,7 +1067,7 @@ class ResearchRun {
     const claimsText = draft.claims
       .map((c) => {
         const cites = c.citations
-          .map((x) => `${x.stance.toLowerCase()} ${x.evidenceId} (${typeOf(x.sourceId)}): "${(evidence.get(x.evidenceId)?.quote ?? x.quote).slice(0, 200)}"`)
+          .map((x) => `${x.stance.toLowerCase()} ${x.evidenceId} (${typeOf(x.sourceId)}): ${quoted((evidence.get(x.evidenceId)?.quote ?? x.quote).slice(0, 200))}`)
           .join('; ');
         return `${c.key} [${c.importance}|${c.verdict}|${c.confidence}] ${c.statement}${c.popularVersion ? ` | popular: ${c.popularVersion}` : ''}${c.notes ? ` | notes: ${c.notes}` : ''}${cites ? ` | ${cites}` : ''}`;
       })

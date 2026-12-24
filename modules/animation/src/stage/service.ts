@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { AnimationRenderReport, AnimationRenderRequest, type AnimationEstimateView, type AnimationRenderStatus, type AnimationRenderView } from '@docengine/core';
+import { ANIMATION_RENDER_LIST_LIMIT, AnimationRenderReport, AnimationRenderRequest, type AnimationEstimateView, type AnimationRenderStatus, type AnimationRenderSummaryView, type AnimationRenderView } from '@docengine/core';
 import type { AnimationRender, Database, Job, Project } from '@docengine/database';
 import { ConflictError, NotFoundError, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import { CastLibrary } from '../cast/service.ts';
 import { eligibleTracks } from '../music/library.ts';
+import { storyLook } from './direction.ts';
 import { estimateRender, unpricedImageModel } from './estimate.ts';
 import { loadRenderInputs } from './inputs.ts';
 import { loadKeptCast } from './keep.ts';
 import { withoutOwed } from './owed.ts';
+import { lastRenderLike } from './render-history.ts';
 
 /**
  * Animated renders for the API: the estimate shown before a render is
@@ -41,8 +43,55 @@ export interface AnimationServiceDeps {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+/** An amount as a refusal says it: "$3", "$4.10". */
+const usd = (n: number) => (Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`);
 
-type RenderRow = AnimationRender & { job: Pick<Job, 'status' | 'error'> | null };
+/**
+ * Why a render does not start for what it would cost, as its owner reads it (the Animation page and an episode's hold
+ * show these words as they are): what it is estimated at, the limit that is in its way, and what can be done about it.
+ * No setting's or field's name is in them. The figures stay in the estimate's own fields (totalUsd, ceilingUsd) and in
+ * the request, for whoever reads the record.
+ */
+export const RENDER_COST_REFUSALS = {
+  /** The estimate is over the most any render may cost here (the server's ceiling per render). */
+  overCeiling: (estimateUsd: number, ceilingUsd: number) =>
+    `This render is estimated at ${usd(estimateUsd)}, more than the most one render may cost (${usd(ceilingUsd)}): shorten the storyboard, or raise that limit in the studio's server settings`,
+  /** The limit asked for this one render is itself over that ceiling. */
+  limitOverCeiling: (limitUsd: number, ceilingUsd: number) => `The limit set for this render (${usd(limitUsd)}) is more than the most one render may cost (${usd(ceilingUsd)}): set it to ${usd(ceilingUsd)} or less`,
+  /** The estimate is over the limit asked for this one render. */
+  overLimit: (estimateUsd: number, limitUsd: number, ceilingUsd: number) =>
+    `This render is estimated at ${usd(estimateUsd)}, more than the limit set for it (${usd(limitUsd)}): raise that limit (up to ${usd(ceilingUsd)}) or shorten the storyboard`,
+} as const;
+
+/**
+ * The columns of a render that every view of it reads, with its job's status: all but the two large ones. The report
+ * (the whole film's scene list and checks) is read for one render at a time (get); the spec only where it is asked for.
+ */
+const RENDER_COLUMNS = {
+  id: true,
+  projectId: true,
+  storyboardId: true,
+  storyboardVersion: true,
+  voiceAssemblyId: true,
+  status: true,
+  jobId: true,
+  assetId: true,
+  estimatedCostUsd: true,
+  maxCostUsd: true,
+  costUsd: true,
+  checksPassed: true,
+  error: true,
+  createdBy: true,
+  createdAt: true,
+  finishedAt: true,
+  job: { select: { status: true, error: true } },
+} as const;
+
+type SummaryRow = Pick<AnimationRender, Exclude<keyof typeof RENDER_COLUMNS, 'job'>> & { job: Pick<Job, 'status' | 'error'> | null };
+type RenderRow = SummaryRow & Pick<AnimationRender, 'report'>;
+
+/** A project's renders in the order its list shows them (ids are made in time order, so they settle a tie). */
+const NEWEST_FIRST = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
 
 /** A render row as the dashboard reads it (a queued render whose job was cancelled or failed reads FAILED, with the job's error). */
 export function toRenderView(r: RenderRow): AnimationRenderView {
@@ -68,6 +117,12 @@ export function toRenderView(r: RenderRow): AnimationRenderView {
     createdAt: r.createdAt.toISOString(),
     finishedAt: r.finishedAt ? r.finishedAt.toISOString() : null,
   };
+}
+
+/** The same render as its project's list carries it: without its report, of which only the video's length is said. */
+export function toRenderSummary(r: SummaryRow, durationMs: number | null): AnimationRenderSummaryView {
+  const { report: _unread, ...fields } = toRenderView({ ...r, report: null });
+  return { ...fields, durationMs };
 }
 
 export class AnimationService {
@@ -138,10 +193,14 @@ export class AnimationService {
       const modelRedraws = owed.owed ? e.newImages - estimateRender(loaded, providers, project.title, opts).newImages : 0;
       const tracks = await eligibleTracks(db, inputs.guide);
       Object.assign(base, { shots: inputs.shots.length, stageShots: e.stageShots, mappedShots: e.mappedShots, sections: e.sections, aiCalls: e.aiCalls, aiUsd: e.aiUsd, newImages: e.newImages, imageUsdEach: e.imageUsdEach, imagesUsd: e.imagesUsd, totalUsd: e.totalUsd, modelRedraws, eligibleTracks: tracks.length });
+      // NS-2: the look the render will pick, as the render itself reads it (its period from the same words).
+      base.look = storyLook(inputs.subjects, project.topic ?? project.title, inputs.guide.content);
+      // NS-4: what the last render like this one really cost, beside the estimate. Shown only: nothing below reads it.
+      if (project.channelId && e.totalUsd !== null) base.lastLike = await lastRenderLike(db, project.channelId, e.newImages);
       const unpriced = unpricedImageModel(inputs.guide, providers.image);
       if (unpriced) blocked.push(unpriced);
       else if (e.totalUsd === null) blocked.push('The render cannot be priced (the AI or image provider has no price for it): a render whose spend cannot be bounded is not started');
-      else if (e.totalUsd > ceilingUsd) blocked.push(`The estimate ($${e.totalUsd.toFixed(2)}) is above the ceiling per render ($${ceilingUsd}, ANIMATION_MAX_COST_USD)`);
+      else if (e.totalUsd > ceilingUsd) blocked.push(RENDER_COST_REFUSALS.overCeiling(e.totalUsd, ceilingUsd));
     } catch (err) {
       if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
       blocked.push(err.message);
@@ -154,11 +213,11 @@ export class AnimationService {
     const input = AnimationRenderRequest.parse(raw);
     const { db, ceilingUsd } = this.deps;
     if (!this.deps.realStage) throw new ConflictError('An animated render needs the real choreographer: configure the AI provider (it is a MOCK stage here)');
-    if (input.maxCostUsd > ceilingUsd) throw new ConflictError(`maxCostUsd $${input.maxCostUsd} is above the ceiling per render ($${ceilingUsd}, ANIMATION_MAX_COST_USD)`);
+    if (input.maxCostUsd > ceilingUsd) throw new ConflictError(RENDER_COST_REFUSALS.limitOverCeiling(input.maxCostUsd, ceilingUsd));
     const project = await this.project(projectRef);
     const estimate = await this.estimate(project.id, input.storyboardId, input.version);
     if (estimate.blocked) throw new ConflictError(estimate.blocked);
-    if (estimate.totalUsd !== null && estimate.totalUsd > input.maxCostUsd) throw new ConflictError(`The estimate ($${estimate.totalUsd.toFixed(2)}) is above the render's maxCostUsd ($${input.maxCostUsd}): raise it (up to $${ceilingUsd}) or render a shorter storyboard`);
+    if (estimate.totalUsd !== null && estimate.totalUsd > input.maxCostUsd) throw new ConflictError(RENDER_COST_REFUSALS.overLimit(estimate.totalUsd, input.maxCostUsd, ceilingUsd));
     const renderId = randomUUID();
     const job = await this.deps.projects.animationRenderJob(project.id, actor, `Animated render of storyboard v${estimate.version} confirmed (estimate $${(estimate.totalUsd ?? 0).toFixed(2)}, ceiling $${input.maxCostUsd})`, async (tx) => {
       // Checked again under the project's lock: the version is still approved.
@@ -178,15 +237,49 @@ export class AnimationService {
     return { render: await this.get(renderId), job };
   }
 
-  /** A project's renders, newest first. */
-  async list(projectRef: string): Promise<AnimationRenderView[]> {
+  /**
+   * A project's renders as its list shows them, newest first: the newest ANIMATION_RENDER_LIST_LIMIT, each without its
+   * report or its spec (the page asks every two seconds while a render runs, and a film's report is large).
+   *
+   * The page also shows the render under way, and opens on the newest finished one, whatever their age. Where the list
+   * is full and holds neither, each is added after it (they are older than all of it, so it stays newest first).
+   */
+  async list(projectRef: string): Promise<AnimationRenderSummaryView[]> {
+    const { db } = this.deps;
     const project = await this.project(projectRef);
-    const rows = await this.deps.db.animationRender.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, include: { job: { select: { status: true, error: true } } } });
-    return rows.map(toRenderView);
+    const rows = await db.animationRender.findMany({ where: { projectId: project.id }, orderBy: NEWEST_FIRST, take: ANIMATION_RENDER_LIST_LIMIT, select: RENDER_COLUMNS });
+    if (rows.length === ANIMATION_RENDER_LIST_LIMIT) {
+      // As the page reads a row: one left QUEUED or RUNNING by a job that was cancelled or failed reads FAILED.
+      const reads = (r: SummaryRow, ...statuses: AnimationRenderStatus[]) => statuses.includes(toRenderSummary(r, null).status);
+      const older = { projectId: project.id, id: { notIn: rows.map((r) => r.id) } };
+      const underWay = rows.some((r) => reads(r, 'QUEUED', 'RUNNING'))
+        ? undefined
+        : (await db.animationRender.findMany({ where: { ...older, status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: NEWEST_FIRST, take: ANIMATION_RENDER_LIST_LIMIT, select: RENDER_COLUMNS })).find((r) => reads(r, 'QUEUED', 'RUNNING'));
+      const finished = rows.some((r) => reads(r, 'SUCCEEDED')) ? null : await db.animationRender.findFirst({ where: { ...older, status: 'SUCCEEDED' }, orderBy: NEWEST_FIRST, select: RENDER_COLUMNS });
+      const added = [underWay, finished].filter((r): r is NonNullable<typeof r> => !!r);
+      rows.push(...added.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1)));
+    }
+    const lengths = await this.videoLengths(rows.map((r) => r.id));
+    return rows.map((r) => toRenderSummary(r, lengths.get(r.id) ?? null));
   }
 
+  /**
+   * The length of each of these renders' videos as its report says it (ms), picked out of the report by the database:
+   * the report itself is not read. A render with no report, or whose report does not give a whole number of
+   * milliseconds (such a report cannot be read: get shows none), has no length here.
+   */
+  private async videoLengths(ids: readonly string[]): Promise<Map<string, number>> {
+    if (!ids.length) return new Map();
+    const rows = await this.deps.db.$queryRaw<{ id: string; durationMs: number | null }[]>`
+      SELECT id::text AS id, (report->>'durationMs')::float8 AS "durationMs"
+        FROM animation_renders
+       WHERE id = ANY(${ids}::uuid[]) AND jsonb_typeof(report->'durationMs') = 'number'`;
+    return new Map(rows.flatMap((r) => (typeof r.durationMs === 'number' && Number.isSafeInteger(r.durationMs) && r.durationMs >= 0 ? [[r.id, r.durationMs] as const] : [])));
+  }
+
+  /** One render with its report. Not its spec, the other large column: the route reads that only where asked. */
   async get(renderId: string): Promise<AnimationRenderView> {
-    const row = await this.deps.db.animationRender.findUnique({ where: { id: renderId }, include: { job: { select: { status: true, error: true } } } });
+    const row = await this.deps.db.animationRender.findUnique({ where: { id: renderId }, select: { ...RENDER_COLUMNS, report: true } });
     if (!row) throw new NotFoundError('Animated render', renderId);
     return toRenderView(row);
   }

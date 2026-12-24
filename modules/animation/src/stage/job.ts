@@ -63,6 +63,7 @@ import {
   artDirectionSystemPrompt,
   castReviewPrompt,
   castReviewSystemPrompt,
+  CAST_PLAN_LIMITS_LINE,
   checkCastPlan,
   contactSheet,
   derivedCastPlan,
@@ -111,8 +112,8 @@ import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { KEEP_VERSION, asReused, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
-import { KEEP_STAGING_DEFAULT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, keptCallsOf, keptLine, keptOutput, lostKept, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledOf, keptShownOf, stagingTold, staleWhy, takeKept, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
-import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
+import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
+import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
 import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
@@ -223,7 +224,8 @@ export interface AnimationRenderConfig {
   keepStaging?: KeepStagingMode;
   /**
    * ANIMATION_KEEP_STAGING_FROM (STAGEKEEP-1, KI-896): the finished render whose kept staging is taken on purpose,
-   * whatever the story's last finished render is. Unset (the default): only the last finished render's.
+   * whatever the story's last finished render is. Unset (the default): only the last finished render's. It names a
+   * render of one story: a render of any other story reads its own kept staging, as with it unset.
    */
   keepStagingFrom?: string;
   /**
@@ -267,11 +269,25 @@ const sampleIdOf = (input: unknown): string | null => (isSampleInput(input) ? St
 export { narrationArgs } from './audio.ts';
 
 const Called = z.object({ output: ChoreographyOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
+/** A choreographer's answer with nothing in it: what a run that has none of its own puts another run's scene in (forRound). */
+const NO_ANSWER: ChoreographyOutput = { scenes: [], newCast: { characters: [], poses: [], props: [], sets: [] } };
 /** A channel with sound effects saves each scene's sound with it (SW-030). */
 const CalledWithSound = z.object({ output: ChoreographyWithSoundOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
 /** The map shots a render showed as the plain map (PILOT-FIX-5a), saved as the 'maps' step: a resumed render shows the same. */
 const PlainMapsStep = z.object({ plain: z.array(z.object({ shotKey: z.string(), why: z.string() })) });
 const sha = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+
+/** The provider a finished film's media asset is filed under. */
+const FILM_PROVIDER = 'remotion';
+
+/**
+ * KI-907: of a project's stored videos, the finished film of this render with these bytes: a VIDEO_CLIP MP4 the render
+ * job stored, whose metadata names the render and whose checksum is the file's in hand. Null where none is: another
+ * render's film, other bytes (a spec that changed between attempts) or a row without the render's id is never taken.
+ */
+export function storedFilmOf<T extends { mimeType: string; provider: string | null; checksumSha256: string | null; metadata: unknown }>(assets: readonly T[], renderId: string, checksum: string): T | null {
+  return assets.find((a) => a.mimeType === 'video/mp4' && a.provider === FILM_PROVIDER && a.checksumSha256 === checksum && (a.metadata as { renderId?: unknown } | null)?.renderId === renderId) ?? null;
+}
 
 /** Where the narrator's vector set sits in a render's public directory (spec.narrator.files name it there). */
 export const NARRATOR_DIR = 'mascot';
@@ -370,7 +386,11 @@ class RenderRun {
     if (!parsed.success) throw new NonRetryableError(`The render job's input cannot be read: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
     this.input = parsed.data;
     // A sample has no animation_renders row: its job is its record (sample/service.ts reads it).
-    if (isSample(this.input)) return this.work();
+    if (isSample(this.input)) {
+      return this.work().catch((err: unknown) => {
+        throw aiCreditStopOr(err, ctx.providers);
+      });
+    }
     const row = await ctx.db.animationRender.findUnique({ where: { id: this.input.renderId } });
     if (!row || row.projectId !== ctx.project.id) throw new NonRetryableError(`Render ${this.input.renderId} is not this project's`);
     // A render already recorded as finished is never rendered, or paid for, again (KI-22): its job ran again because the
@@ -380,15 +400,16 @@ class RenderRun {
     await ctx.db.animationRender.update({ where: { id: row.id }, data: { status: 'RUNNING', jobId: ctx.job.id, startedAt: new Date(), error: null } });
     try {
       return await this.work();
-    } catch (err) {
-      // A shutdown (a deploy) aborts the job: the runner hands it back without using an attempt, so it is never the last
-      // one; the next worker resumes it from its stored chunks (KI-23).
-      const interrupted = ctx.signal.aborted;
-      const final = !interrupted && (!isRetryable(err) || ctx.job.attempts >= ctx.job.maxAttempts);
-      const message = err instanceof Error ? err.message : String(err);
-      await ctx.db.animationRender.update({ where: { id: row.id }, data: final ? { status: 'FAILED', error: message, finishedAt: new Date() } : { status: 'QUEUED', error: interrupted ? INTERRUPTED_NOTE : `Retrying: ${message}` } });
-      // A render that failed for good keeps no chunks (a new render is a new job).
-      if (final) await deleteChunks(ctx.providers.storage, row.id).catch(() => 0);
+    } catch (caught) {
+      // An AI account with no credit left, at whichever model call it was met, is reported as the stop that says so.
+      const err = aiCreditStopOr(caught, ctx.providers);
+      // The row says how this try ended (rowAfterTry), and is written only while the job is still this try's
+      // (writeRowAfterTry).
+      const written = await writeRowAfterTry(ctx.db, ctx.job, row.id, rowAfterTry(err, { interrupted: ctx.signal.aborted, attempts: ctx.job.attempts, maxAttempts: ctx.job.maxAttempts }));
+      if (!written) ctx.logger.warn({ renderId: row.id, attempt: ctx.job.attempts }, "this try no longer holds the render's job: the render's row is left as it is");
+      // A render that failed keeps its chunks: Retry on its job runs this same render again and takes the parts already
+      // made (only those of the same film: a part is stored under a digest of what it shows, chunk-store.ts). Chunks
+      // nobody comes back for are cleared by the sweep after a week.
       throw err;
     }
   }
@@ -555,7 +576,7 @@ class RenderRun {
       // section below then takes its answer as its call, and one the batch did not answer is asked as before.
       // STAGEKEEP-1 (KI-896): with the staging kept, only the shots it has no settled answer for are asked ('on'); in
       // every other mode these are the calls as they were.
-      const asked = this.keptCalls(calls);
+      const asked = this.keptCalls(calls, staged);
       const batched = await this.stageInBatch(asked, inputs, title, briefPlan);
       for (const call of asked) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
       // DIRECT-REVIEW (SW-133): the director reads the first staging; the scenes it sends back are staged again once.
@@ -1010,6 +1031,8 @@ class RenderRun {
         look.rounds = 1;
         look.scenes = judged.scores;
         look.notes.push(...judged.notes);
+        // KI-908: what each look asked and scored, for the scenes no round scored (look.unjudged, below).
+        const looks: (typeof judged | null)[] = [judged];
         // The drawings first: a picture drawn again changes every scene that shows it, and what the re-staging works from.
         const drawn = await this.timed('cast', () => this.fixDrawings('redraw.1', judged.defects, lib, cast, built));
         look.notes.push(...drawn.notes);
@@ -1054,6 +1077,7 @@ class RenderRun {
           // again with them.
           await refetch(false);
           const again = await this.timed('look', () => this.judge('look.2', built, pub, inputs, dir, redone));
+          looks.push(again);
           look.rounds = 2;
           if (again) {
             look.notes.push(...again.notes);
@@ -1083,6 +1107,9 @@ class RenderRun {
           });
         }
         look.ok = look.scenes.every((x) => x.ok);
+        // KI-908: the scenes asked that no round scored are named (80 of 107 once became notes and the check passed on
+        // the 27 that were scored). They are flagged by the 'look' check; nothing is asked, staged or failed for them.
+        look.unjudged = unjudgedScenes(looks);
       } else look.notes.push(ctx.providers.ai.info.mock ? 'not run: the AI provider is MOCK (no vision)' : 'not run: the look judge call could not be made (over the ceiling or it failed)');
 
       // 9. The silent render, once (checkpointed in storage).
@@ -1205,20 +1232,22 @@ class RenderRun {
       const bare = bareScenes(spec.scenes);
       // What still breaks one of the channel's staging rules after the re-staging (none without them): its checks, and the report's staging for the Judge.
       const stagingLeft = staging ? this.stagingProblems(built, inputs, cast.missing, cast.aspects) : [];
+      // What the mix read beyond its rule (information only: the mixer's LevelInformation). None from a mix without
+      // music, or from one saved before it was read.
+      const mixInfo = (mix.levels as MixAudioResult['music'])?.information;
       const checks: AnimationCheck[] = [
         { name: 'probe', ok: probe.check?.ok ?? false, detail: probe.check?.ok ? `${probe.width}×${probe.height}, SAR ${probe.sar}, ${probe.durationSec.toFixed(2)} s, ${probe.videoCodec}/${probe.audioCodec}` : (probe.check?.problems.join('; ') ?? 'not checked') },
         { name: 'music-levels', ok: narrationOnly || levels?.ok === true, detail: narrationOnly ? 'narration only: no eligible track for the channel (flagged)' : levels?.ok ? 'every cue and the bus keep the level rule' : 'a cue or the bus breaks the level rule (see the levels report)' },
         { name: 'motion', ok: stillOk, detail: stillOk ? `no stage scene holds still longer than ${maxHold} ms` : `${stills.filter((x) => !x.ok).map((x) => `${x.id} (${x.longestStillMs} ms)`).join(', ')} hold still longer than ${maxHold} ms` },
-        { name: 'music', ok: !narrationOnly, detail: narrationOnly ? 'no music: narration only' : `${cuePlan.cues.length} cue(s), ${Math.round(cuePlan.coverage * 100)}% of the video` },
+        // With where the music sits under the voice, as the mix read it (information).
+        { name: 'music', ok: !narrationOnly, detail: narrationOnly ? 'no music: narration only' : `${cuePlan.cues.length} cue(s), ${Math.round(cuePlan.coverage * 100)}% of the video${typeof mixInfo?.music === 'string' ? `; ${mixInfo.music}` : ''}` },
+        // How even the narration's level is over its speech (information: nothing levels one take against the next).
+        ...(typeof mixInfo?.narration?.said === 'string' ? [{ name: 'narration-level', ok: mixInfo.narration.ok === true, detail: mixInfo.narration.said }] : []),
         { name: 'sets', ok: bare.length === 0, detail: bare.length ? `${bare.length} stage scene(s) have no set (no set could be had and the channel has no set anchor): ${bare.join(', ')}` : 'every stage scene stands in a set' },
         { name: 'style-anchors', ok: !!this.anchors.character, detail: this.anchors.character ? `cast drawn from the channel's style anchor(s)${this.anchors.set ? ' (character and set)' : ' (character)'}` : anchorNotes.join('; ') },
         { name: 'cast-qa', ok: rejected.length === 0 && cast.missing.length === 0, detail: rejected.length || cast.missing.length ? `${rejected.length} item(s) rejected by the asset QA${rejected.length ? ` (${rejected.map((q) => `${q.kind}:${q.key}`).join(', ')})` : ''}, ${cast.missing.length} missing: their scenes avoid them` : `${cast.qa.length} new item(s) passed the asset QA` },
-        {
-          name: 'look',
-          ok: look.ran ? look.ok : ctx.providers.ai.info.mock,
-          // Under the bar in tiers (KI-900): the scenes the judge calls broken by name, the ones only short of the bar counted.
-          detail: look.ran ? (look.ok ? `every judged scene scores ${threshold}+ of 10` : lookTiersLine(look.scenes, threshold)) : look.notes.join('; '),
-        },
+        // The look review; a scene it asked about and never scored fails it too (lookCheck, KI-908).
+        lookCheck(look, ctx.providers.ai.info.mock),
         // The narrator on screen: at least the profile's floor, his corner meeting no face, pop or label.
         ...(built.narrated ? [built.narrated.check] : []),
         // Continuity at the cuts within one place (information: KI-740).
@@ -1255,32 +1284,41 @@ class RenderRun {
 
       // 12. The MP4 as a media asset, the row.
       const bytes = await readFile(out);
-      const assetId = randomUUID();
-      const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId, ext: 'mp4' });
+      const checksum = createHash('sha256').update(bytes).digest('hex');
+      // KI-907: a restart between storing the film and recording the render stored it twice (a new id, the bytes and a
+      // row on each attempt). The film an earlier attempt of this render stored, byte for byte, is used as it is.
+      const already = await this.storedFilm(checksum, bytes.byteLength);
+      const assetId = already?.id ?? randomUUID();
+      const storageKey = already?.storageKey ?? buildAssetKey({ projectId: ctx.project.id, kind: 'VIDEO_CLIP', assetId, ext: 'mp4' });
       const mock = ctx.usedMockProvider() || ctx.providers.storage.info.mock || ctx.providers.image.info.mock || ctx.providers.ai.info.mock;
-      await this.timed('store', () => ctx.providers.storage.put(storageKey, bytes, { contentType: 'video/mp4', metadata: { render: input.renderId } }));
-      await ctx.db.mediaAsset.create({
-        data: {
-          id: assetId,
-          projectId: ctx.project.id,
-          languageVersionId: ctx.job.languageVersionId,
-          kind: 'VIDEO_CLIP',
-          storageKey,
-          mimeType: 'video/mp4',
-          sizeBytes: BigInt(bytes.byteLength),
-          durationMs: Math.round(probe.durationSec * 1000),
-          width: probe.width,
-          height: probe.height,
-          checksumSha256: createHash('sha256').update(bytes).digest('hex'),
-          provider: 'remotion',
-          isMock: mock,
-          metadata: { renderId: input.renderId, ...source.metadata, attributions: used.map((t) => t.attribution).filter(Boolean) } as Prisma.InputJsonValue,
-        },
-      });
+      if (already) await ctx.progress(`The finished video was stored by an earlier attempt of this render (asset ${assetId}): it is not stored again`, { step: 'store', assetId, reused: true });
+      else {
+        await this.timed('store', () => ctx.providers.storage.put(storageKey, bytes, { contentType: 'video/mp4', metadata: { render: input.renderId } }));
+        await ctx.db.mediaAsset.create({
+          data: {
+            id: assetId,
+            projectId: ctx.project.id,
+            languageVersionId: ctx.job.languageVersionId,
+            kind: 'VIDEO_CLIP',
+            storageKey,
+            mimeType: 'video/mp4',
+            sizeBytes: BigInt(bytes.byteLength),
+            durationMs: Math.round(probe.durationSec * 1000),
+            width: probe.width,
+            height: probe.height,
+            checksumSha256: checksum,
+            provider: FILM_PROVIDER,
+            isMock: mock,
+            metadata: { renderId: input.renderId, ...source.metadata, attributions: used.map((t) => t.attribution).filter(Boolean) } as Prisma.InputJsonValue,
+          },
+        });
+      }
       const costs = await this.spent();
       // STAGEKEEP-1 (KI-896, F6): the story's staging is kept before the render is recorded as finished, so the file
       // the next render reads is never older than the last finished render. Never a reason to fail or change this one.
-      const stagingKept = await this.keepStaging({ inputs, staged, final: spec.scenes, reports, left: stagingLeft });
+      // KI-896: what counts against a shot's staging is what the render itself counts (stagingFaults): a map shot's
+      // people rule and a presented scene's are not faults of the staging.
+      const stagingKept = await this.keepStaging({ inputs, staged, final: spec.scenes, reports, left: stagingFaults(stagingLeft, { maps: built.maps, presented: new Set(built.narrated?.modes?.presented ?? []) }), look: look.scenes });
       const report: AnimationRenderReport = {
         width: spec.width,
         height: spec.height,
@@ -1366,6 +1404,24 @@ class RenderRun {
       return { renderId: input.renderId, assetId, ...summary.data };
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * KI-907: the finished film an earlier attempt of this render stored before a restart, or null: the same bytes (their
+   * checksum), filed for this render, and still in storage at their size. Anything else, and a lookup that fails,
+   * stores the film as before.
+   */
+  private async storedFilm(checksum: string, size: number): Promise<{ id: string; storageKey: string } | null> {
+    const { ctx, input } = this;
+    try {
+      const rows = await ctx.db.mediaAsset.findMany({ where: { projectId: ctx.project.id, kind: 'VIDEO_CLIP', checksumSha256: checksum }, orderBy: { createdAt: 'asc' }, take: 20, select: { id: true, storageKey: true, mimeType: true, provider: true, checksumSha256: true, metadata: true } });
+      const film = storedFilmOf(rows, input.renderId, checksum);
+      return film && (await ctx.providers.storage.head(film.storageKey))?.size === size ? { id: film.id, storageKey: film.storageKey } : null;
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the videos stored for this render could not be looked up: the finished video is stored as before');
+      return null;
     }
   }
 
@@ -1703,6 +1759,8 @@ class RenderRun {
       } catch (err) {
         // Surfaces are an aid, never a reason to fail the render: unknown → props rest on the floor.
         ctx.signal.throwIfAborted();
+        // An AI account with no credit left is: every later answer would be missing too, so the render stops on it.
+        if (outOfCredit(err)) throw err;
         ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set surfaces could not be read');
         this.surfaces.set(path, null);
       }
@@ -1778,6 +1836,7 @@ class RenderRun {
       return { key: got.key, bytes: got.bytes, gaps: got, failed: false, ran: got.read };
     } catch (err) {
       ctx.signal.throwIfAborted();
+      if (outOfCredit(err)) throw err;
       ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a drawing's paper gaps could not be read: it is drawn as it is");
       // A failed run may still have loaded the model: its memory is let go of with the others'.
       return { key, bytes: null, gaps: null, failed: true, ran: true };
@@ -2234,35 +2293,40 @@ class RenderRun {
     const saved = await this.steps.step('direct', Saved, async () => {
       if (ctx.providers.ai.info.mock) return { output: null, note: 'the AI provider is MOCK: the cast plan is derived from the continuity specs' };
       const estimate = aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length + 2 * 6400, artDirectionMaxTokens(inputs.shots.length), cfg.model ?? cfg.priceModel);
-      if (!(await this.fits(estimate))) return { output: null, note: estimate === null ? 'the art director call has no price (the AI provider lists none for its model): the cast plan is derived' : `the art director call (≈ $${estimate.toFixed(3)}) would pass the ceiling: the cast plan is derived` };
-      await ctx.progress('Art direction: designing the cast of this video (a model call)', { step: 'direct' });
-      const images = [
+      const anchors = async () => [
         ...(this.anchors.character ? [{ mimeType: 'image/png' as const, data: await forVision(this.anchors.character.bytes), label: 'CHARACTER STYLE ANCHOR' }] : []),
         ...(this.anchors.set ? [{ mimeType: 'image/png' as const, data: await forVision(this.anchors.set.bytes, 768), label: 'SET STYLE ANCHOR' }] : []),
       ];
-      try {
-        const r = await ctx.callProvider(
-          'ai',
-          'generateObject',
-          () =>
-            ctx.providers.ai.generateObject({
-              task: ART_DIRECTION_TASK,
-              schema: ArtDirectionOutput,
-              schemaName: 'ArtDirection',
-              system,
-              messages: [{ role: 'user', content, ...(images.length ? { images } : {}) }],
-              effort: cfg.effort,
-              maxTokens: artDirectionMaxTokens(inputs.shots.length),
-              ...(cfg.model ? { model: cfg.model } : {}),
-              signal: ctx.signal,
-            }),
-          { request: { task: ART_DIRECTION_TASK, promptVersion: ART_DIRECTION_PROMPT_VERSION, images: images.length }, summarize: (x) => ({ characters: x.object.characters.length, props: x.object.props.length, sets: x.object.sets.length, unseen: x.object.unseen.length }) },
-        );
-        return { output: r.object, note: null };
-      } catch (err) {
-        if (err instanceof ProviderError && (!err.retryable || isSchemaMismatch(err))) return { output: null, note: `the art director call failed (${err.message.slice(0, 300)}): the cast plan is derived` };
-        throw err;
-      }
+      let images: Awaited<ReturnType<typeof anchors>> | null = null;
+      // KI-905: an answer that does not match its schema is asked for again once, told its errors and the lists' limits
+      // (artDirectorAsks), each ask after the budget check. What comes back is saved: a job carried on never asks again.
+      return artDirectorAsks<ArtDirectionOutput>({
+        content,
+        fits: () => this.fits(estimate),
+        refused: estimate === null ? 'the art director call has no price (the AI provider lists none for its model): the cast plan is derived' : `the art director call (≈ $${estimate.toFixed(3)}) would pass the ceiling: the cast plan is derived`,
+        call: async (said, attempt) => {
+          await ctx.progress(attempt > 1 ? 'Art direction: the first answer did not match its schema; asked once more with its errors (a model call)' : 'Art direction: designing the cast of this video (a model call)', { step: 'direct' });
+          const shown = (images ??= await anchors());
+          const r = await ctx.callProvider(
+            'ai',
+            'generateObject',
+            () =>
+              ctx.providers.ai.generateObject({
+                task: ART_DIRECTION_TASK,
+                schema: ArtDirectionOutput,
+                schemaName: 'ArtDirection',
+                system,
+                messages: [{ role: 'user', content: said, ...(shown.length ? { images: shown } : {}) }],
+                effort: cfg.effort,
+                maxTokens: artDirectionMaxTokens(inputs.shots.length),
+                ...(cfg.model ? { model: cfg.model } : {}),
+                signal: ctx.signal,
+              }),
+            { request: { task: ART_DIRECTION_TASK, promptVersion: ART_DIRECTION_PROMPT_VERSION, images: shown.length, ...(attempt > 1 ? { attempt } : {}) }, summarize: (x) => ({ characters: x.object.characters.length, props: x.object.props.length, sets: x.object.sets.length, unseen: x.object.unseen.length }) },
+          );
+          return r.object;
+        },
+      });
     });
     if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
     const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people };
@@ -2270,7 +2334,10 @@ class RenderRun {
     if (saved.note) plan.notes.unshift(saved.note);
     // The answer held to the story's cast (KEEP-1): the same people for the same subjects, the same places for the same shots.
     if (story) {
-      const held = withStoryCast(plan, story, { cast, shots: inputs.shots });
+      // KI-896: a render that takes the story's kept staging ('on') keeps the story's period and its things' sizes too
+      // (`hold`): the art director words both anew on every ask, and the choreographer is told both. Only then: with
+      // the switch off or on 'report' the plan is the one the render was always made with.
+      const held = withStoryCast(plan, story, { cast, shots: inputs.shots, hold: cfg.keepStaging === 'on' });
       // Whatever the story's cast so far was filed under, the plan leaves here with the story's own keys (KI-895).
       plan = keys ? ownPlan(keys, held.plan) : held.plan;
       for (const n of held.notes) await ctx.progress(`Art direction: ${n}`, { step: 'direct' });
@@ -2378,6 +2445,9 @@ class RenderRun {
           const x = await ctx.callProvider('ai', 'generateObject', () => ctx.providers.ai.generateObject(r.request), { request: r.ledger, summarize });
           return { scores: x.object.scenes, note: null };
         } catch (err) {
+          // A stop of the job (a deploy) or an AI account with no credit left is not a read the director did not make.
+          ctx.signal.throwIfAborted();
+          if (outOfCredit(err)) throw err;
           if (!(err instanceof ProviderError)) throw err;
           return { scores: [], note: `${r.keys.join(', ')}: not read by the director (${err.message.slice(0, 300)})` };
         }
@@ -2402,6 +2472,8 @@ class RenderRun {
     // The scenes sent back, in runs of the choreographer's size, each with the director's notes as its fixes.
     const fixes = new Map(sent.map((s) => [s.shotKey, s.issues] as const));
     const shots = inputs.shots.filter((s) => fixes.has(s.key));
+    // KI-907 (review): a saved run's answer is read for every scene sent back, whichever run it now falls in.
+    const round = restageRound<SceneOutput>(shots.map((s) => s.key));
     const runs: { section: string; shots: typeof shots; fixes: typeof fixes; step: string }[] = [];
     for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
       const step = redirectStep(i / CHOREOGRAPHY_SHOTS_PER_CALL);
@@ -2410,12 +2482,8 @@ class RenderRun {
     // A scene the re-staging does not answer keeps the staging it had, with its pops and its sound (as KI-870).
     const priorAnswered = new Map(this.answered);
     const priorSounds = new Map(this.sounds);
-    const batchedRuns = await this.stageInBatch(runs, inputs, title, plan);
-    const redirected: ChoreographyOutput[] = [];
-    for (const run of runs) {
-      const output = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batchedRuns);
-      if (output) redirected.push(output);
-    }
+    // The round's runs (redirectStep names them as runStep('redirect', i) does), saved, asked or left unasked.
+    const redirected = (await this.roundAnswers('redirect', runs, round, inputs, title, plan)).filter((o): o is ChoreographyOutput => !!o);
     const merged = withRedirected(answers, redirected, new Set(fixes.keys()));
     const replaced = new Set(merged.replaced);
     for (const key of new Set([...shots.map((s) => s.key), ...redirected.flatMap((o) => o.scenes.map((sc) => sc.shotKey))])) {
@@ -2446,15 +2514,20 @@ class RenderRun {
     const extras = (step || this.keptExtras.length) && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - genericExtrasOf(this.extras).length), limit: this.extraLimit } : null;
     const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}) });
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
-    const sound = sfxOf(inputs.guide.content.profile) !== null;
+    const { sound, savedAs } = this.savedCall(inputs);
     // A channel whose pops are off is asked for none: its answer schema has no pops field (SW-031).
     const popFree = popFreeSchema(inputs.guide.content);
     const schema = (popFree ?? choreographySchema(inputs.guide.content)) as typeof ChoreographyOutput;
+    // KI-907: a re-staging run is saved under its round and run number alone, and a job carried on after a restart may
+    // ask its round for other shots. The answer an earlier attempt saved stands all the same, whatever shots it is of:
+    // it was paid for, and asking again would drop every step saved after it (the look reviews, the redraws, the
+    // render), all paid for again. Its round reads it for the shots it stages now (forRound): a scene of any other
+    // shot is left out, and a shot it has no scene for keeps the staging it has.
     return {
       stepName: step ?? `choreograph.${section}`,
       sound,
       popFree,
-      savedAs: sound ? (CalledWithSound as unknown as typeof Called) : Called,
+      savedAs,
       estimate: ctx.providers.ai.info.mock ? 0 : aiCallUsd(ctx.providers.ai.info.name, ctx.providers.ai.info.rates, system.length + content.length, choreographyOutputTokens(shots.length, sound), cfg.model ?? cfg.priceModel),
       request: (correction: string | null): ObjectGenerationRequest<ChoreographyOutput> => ({
         task: 'animation.choreograph',
@@ -2472,6 +2545,12 @@ class RenderRun {
       }),
       ledger: (attempt: number) => ({ task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step, attempt }),
     };
+  }
+
+  /** How a choreographer call's answer is saved, and whether each scene's sound is saved with it (SW-030). */
+  private savedCall(inputs: RenderInputs) {
+    const sound = sfxOf(inputs.guide.content.profile) !== null;
+    return { sound, savedAs: sound ? (CalledWithSound as unknown as typeof Called) : Called };
   }
 
   /**
@@ -2503,7 +2582,7 @@ class RenderRun {
    * One section's choreography: a model call (checkpointed), or null when it cannot be made (over the ceiling, refused).
    * With an answer from the batch service for its step (`batched`), that answer is the call, paid for already.
    */
-  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string, batched?: ReadonlyMap<string, ObjectGenerationResult<ChoreographyOutput>>): Promise<ChoreographyOutput | null> {
+  private async choreograph(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string, batched?: ReadonlyMap<string, ObjectGenerationResult<ChoreographyOutput>>, round?: RestageRound<SceneOutput>): Promise<ChoreographyOutput | null> {
     const { ctx } = this;
     const call = this.choreographyCall(section, shots, inputs, title, plan, fixes, step);
     const { stepName, sound, popFree, estimate } = call;
@@ -2528,6 +2607,10 @@ class RenderRun {
           // An answer without pops is kept as every answer is read: each scene with an empty pops list.
           return { output: popFree ? withEmptyPops(r.object) : r.object, model: r.meta.model ?? null, note: attempt > 1 ? `section ${section}: the first answer did not match the schema; the second did` : null };
         } catch (err) {
+          // A call the job's stop (a deploy) cut short is not a failed call: thrown, so the section is not saved as simply
+          // staged and the job's next run asks again. Nor is an AI account with no credit left: the render stops on it.
+          ctx.signal.throwIfAborted();
+          if (outOfCredit(err)) throw err;
           if (err instanceof ProviderError && isSchemaMismatch(err)) {
             if (attempt === 1) {
               correction = schemaCorrection(err.message);
@@ -2543,15 +2626,78 @@ class RenderRun {
     });
     if (!called) await ctx.progress(`Choreographing section ${section}: the saved answer of an earlier attempt is reused (no model call)`, { step: stepName, reused: true });
     if (saved.note) await ctx.progress(saved.note, { step: stepName });
+    // KI-907: a re-staging run's answer (one an earlier attempt saved under the same run number too) is read for the
+    // shots its round stages again (forRound; this run's alone when no round is given): a scene of any other shot
+    // replaced that shot's answer and its sound.
+    const keys = shots.map((x) => x.key);
+    const output = step ? forRound(round ?? restageRound<SceneOutput>(keys), keys, saved.output, NO_ANSWER) : saved.output;
+    this.taken(output, sound);
+    return output;
+  }
+
+  /** An answer's scenes, taken: each for the staging checks, and its sound where the channel has sound effects. */
+  private taken(output: ChoreographyOutput | null, sound: boolean): void {
     // Each answered scene, for the staging checks (the newest answer for a shot wins).
-    for (const scene of saved.output?.scenes ?? []) this.answered.set(scene.shotKey, scene);
+    for (const scene of output?.scenes ?? []) this.answered.set(scene.shotKey, scene);
     // Each scene's sound (the newest answer for a shot wins: a re-staging's replaces the first).
-    if (sound) for (const scene of saved.output?.scenes ?? []) {
+    if (sound) for (const scene of output?.scenes ?? []) {
       const answer = (scene as { sound?: SceneSoundOutput }).sound;
       if (answer) this.sounds.set(scene.shotKey, answer);
       else this.sounds.delete(scene.shotKey);
     }
-    return saved.output;
+  }
+
+  /**
+   * A re-staging round's answers: one for each of its runs, in order, then what an earlier attempt saved under run
+   * numbers the round no longer has (pastRuns). `name`: the round's ('redirect', 'kept', 'precheck', …), whose runs are
+   * saved as runStep(name, i).
+   *
+   * A run an earlier attempt saved is read, never asked again, whatever shots the round has now. Of the runs that are
+   * not saved, a job carried on asks only those roundAsks allows: never one whose save would drop a step saved after
+   * it, nor one whose shots all have a scene an earlier attempt saved. A run not asked saves nothing: its shots take
+   * the scenes the saved runs hold for them, and a shot with none keeps the staging it has (the staging checks still
+   * read it). A job that carries nothing on (a first render) asks every run, as it always did.
+   */
+  private async roundAnswers(name: RestageRoundName, runs: readonly { section: string; shots: RenderInputs['shots']; fixes?: ReadonlyMap<string, readonly string[]>; step: string }[], round: RestageRound<SceneOutput>, inputs: RenderInputs, title: string, plan: CastPlan): Promise<(ChoreographyOutput | null)[]> {
+    const { sound, savedAs } = this.savedCall(inputs);
+    const asks = await roundAsks(this.steps, savedAs, runs.map((r) => ({ step: r.step, shots: r.shots.map((s) => s.key) })), { round: runSteps(name, inputs.shots.length), later: stepsAfterRound(name, inputs.shots.length) });
+    // SW-044: the runs asked now as one batch first (the same as the first staging's sections).
+    const batched = await this.stageInBatch(runs.filter((r) => asks.get(r.step) === 'ask'), inputs, title, plan);
+    const out: (ChoreographyOutput | null)[] = [];
+    for (const run of runs) {
+      const how = asks.get(run.step);
+      if (how !== 'later' && how !== 'held') {
+        out.push(await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batched, round));
+        continue;
+      }
+      // Not asked: read as a run with no answer of its own, which takes the scenes the saved runs gave for its shots.
+      const output = forRound(round, run.shots.map((s) => s.key), null, NO_ANSWER);
+      const why = how === 'later' ? 'an earlier attempt of this render went on past this round, and asking now would throw away the steps it saved after it' : 'an earlier attempt saved a scene for each of them';
+      await this.ctx.progress(`Re-staging section ${run.section}: ${run.shots.length} shot(s) not asked (${why}; no model call)`, { step: run.step, asked: false, why: how });
+      this.taken(output, sound);
+      out.push(output);
+    }
+    out.push(...(await this.pastRuns((i) => runStep(name, i), runs.length, round, inputs)));
+    return out;
+  }
+
+  /**
+   * KI-907 (review): the scenes an earlier attempt saved under run numbers this round no longer has (savedPastRuns),
+   * for the shots the round stages again that have no scene yet. Read after the round's own runs; never asked for.
+   * `name`: the round's step for a run number.
+   */
+  private async pastRuns(name: (i: number) => string, from: number, round: RestageRound<SceneOutput>, inputs: RenderInputs): Promise<ChoreographyOutput[]> {
+    const { sound, savedAs } = this.savedCall(inputs);
+    const names = Array.from({ length: Math.max(0, Math.ceil(inputs.shots.length / CHOREOGRAPHY_SHOTS_PER_CALL) - from) }, (_, i) => name(from + i));
+    const out: ChoreographyOutput[] = [];
+    for (const { step, value } of await savedPastRuns(this.steps, names, savedAs)) {
+      const output = forRound(round, [], value.output, NO_ANSWER);
+      if (!output?.scenes.length) continue;
+      await this.ctx.progress(`Choreographing section ${step}: the saved answer of an earlier attempt is reused (no model call)`, { step, reused: true });
+      this.taken(output, sound);
+      out.push(output);
+    }
+    return out;
   }
 
   // ── STAGEKEEP-1 (KI-896): a story's staging kept between its renders (keep-staging.ts) ─────────────────────────────
@@ -2565,6 +2711,8 @@ class RenderRun {
    * The people the choreographer added in the render the taken scenes are of: carried into this render's plans ('on').
    */
   private keptExtras: CastPlanCharacter[] = [];
+  /** KI-896: the taken scenes as one answer, read before the first staging's calls are made (keptCalls). */
+  private keptFirst: ChoreographyOutput | null = null;
   /**
    * Each staged shot's settled answer (F3): what the first staging, the net or an accepted re-staging round gave it.
    */
@@ -2586,6 +2734,10 @@ class RenderRun {
   private readonly keptNotes: string[] = [];
   private readonly keptNetted = new Set<string>();
   private readonly keptBack = new Set<string>();
+  /** KI-896: the shots whose reserve the net put back, after the director read the answer it replaces (settledFirst). */
+  private readonly keptNetBack = new Set<string>();
+  /** KI-896: the taken shots the net found short and could not stage afresh: not kept for the next render (shortOf). */
+  private readonly keptShort = new Set<string>();
   /**
    * The shots staged again for want of their own place or thing (KI-876). Every later round is briefed from the plan
    * without what could not be had, so whatever round such a shot ends on, its scene is kept as the 'ownset' round's:
@@ -2638,24 +2790,34 @@ class RenderRun {
           let file: KeptStaging | null = null;
           let stale: string | null = null;
           try {
-            if (cfg.keepStagingFrom) {
+            // KI-896: the setting is one for every story and names a render of one of them. Only that story's renders
+            // read the named render's copy; a render of any other story reads its own kept staging, as with no render
+            // named (it was told the named render has no kept staging of this story, and staged every shot).
+            // Only a render that finished is taken from: its copy is written just before it is recorded as finished.
+            const namedRow = cfg.keepStagingFrom ? await ctx.db.animationRender.findUnique({ where: { id: cfg.keepStagingFrom }, select: { projectId: true, status: true } }) : null;
+            const named = namedRenderOf(cfg.keepStagingFrom, namedRow?.projectId ?? null, ctx.project.id, namedRow?.status === 'SUCCEEDED');
+            if (cfg.keepStagingFrom && namedRow?.projectId === ctx.project.id && !named) ctx.logger.warn({ renderId: input.renderId, from: cfg.keepStagingFrom, status: namedRow.status }, "the named render did not finish: the story's own kept staging is read");
+            if (named) {
               // Taken on purpose (ANIMATION_KEEP_STAGING_FROM): the named render's own copy, whatever the last render
               // is.
               // A copy that is there and cannot be used is said as that, as the story's own file is below.
-              const read = await readKeptStagingOfRender(ctx.providers.storage, ctx.project.id, cfg.keepStagingFrom);
+              const read = await readKeptStagingOfRender(ctx.providers.storage, ctx.project.id, named);
               file = read.file;
               if (read.problem) {
-                ctx.logger.warn({ renderId: input.renderId, from: cfg.keepStagingFrom, problem: read.problem }, "the named render's kept staging could not be read: every shot is staged");
-                stale = KEPT_UNREADABLE;
-              } else if (!file) stale = `render ${cfg.keepStagingFrom} has no kept staging of this story: all staged`;
+                // KI-896: a copy kept by an older version of the kept staging is said as that: nothing failed.
+                ctx.logger[read.older ? 'info' : 'warn']({ renderId: input.renderId, from: named, problem: read.problem }, read.older ? "the named render's kept staging is of an older format: every shot is staged" : "the named render's kept staging could not be read: every shot is staged");
+                stale = read.older ? KEPT_OLDER : KEPT_UNREADABLE;
+              } else if (!file) stale = `render ${named} has no kept staging of this story: all staged`;
             } else {
               // A file that is there and cannot be used (the storage failed, it is cut off, it is another format) is
               // said as that and logged, never as a story with nothing kept yet.
               const read = await readKeptStaging(ctx.providers.storage, ctx.project.id);
               file = read.file;
               if (read.problem) {
-                ctx.logger.warn({ renderId: input.renderId, problem: read.problem }, "the story's kept staging could not be read: every shot is staged");
-                stale = KEPT_UNREADABLE;
+                // KI-896: a file kept by an older version of the kept staging is said as that: nothing failed, and
+                // this render's own file replaces it.
+                ctx.logger[read.older ? 'info' : 'warn']({ renderId: input.renderId, problem: read.problem }, read.older ? "the story's kept staging is of an older format: every shot is staged" : "the story's kept staging could not be read: every shot is staged");
+                stale = read.older ? KEPT_OLDER : KEPT_UNREADABLE;
               }
               if (file) {
                 // F6: only the staging of the story's last finished render is taken (a file a failed write left behind,
@@ -2686,13 +2848,19 @@ class RenderRun {
           });
         });
       }
-      const take = this.kept;
-      if (take.mode === 'on') {
-        this.keptExtras = take.extras as unknown as CastPlanCharacter[];
-        this.keptWrite.fileExtras = this.keptExtras;
-        this.extras = [...this.keptExtras];
-        for (const record of Object.values(take.taken)) this.registerKept(record.scene as SceneOutput);
+      if (this.kept.mode === 'on') {
+        // KI-896: a fault in applying what was taken lets go of all of it (dropKept): every shot is then staged.
+        try {
+          const taken = this.kept;
+          this.keptExtras = taken.extras as unknown as CastPlanCharacter[];
+          this.keptWrite.fileExtras = this.keptExtras;
+          this.extras = [...this.keptExtras];
+          for (const record of Object.values(taken.taken)) this.registerKept(record.scene as SceneOutput);
+        } catch (err) {
+          this.dropKept(err);
+        }
       }
+      const take = this.kept;
       const line = keptLine(take);
       ctx.logger.info({ renderId: input.renderId, mode: take.mode, kept: take.wouldKeep, of: take.of, from: take.from, why: take.why }, line);
       await ctx.progress(line, { step: 'take', mode: take.mode, kept: take.wouldKeep, of: take.of, from: take.from });
@@ -2709,10 +2877,40 @@ class RenderRun {
    * none left out, and a Judge's notes as they are read now (F7: a note for every scene that names shots is for those
    * shots). In every other mode: the calls as given.
    */
-  private keptCalls<T extends { section: string; shots: RenderInputs['shots']; fixes?: ReadonlyMap<string, readonly string[]> }>(calls: T[]): T[] {
+  private keptCalls<T extends { section: string; shots: RenderInputs['shots']; fixes?: ReadonlyMap<string, readonly string[]> }>(calls: T[], staged: readonly ShotInput[]): T[] {
     if (isSample(this.input)) return calls;
+    const fixes = this.input.fixes;
     // Where nothing is taken and nothing is in reserve the calls are the ones given, untouched (keptCallsOf).
-    return keptCallsOf(calls, this.kept, this.input.fixes);
+    // KI-896: everything the first staging reads of the take is read here, before a call is made (keptFirstOf). A
+    // fault in it lets go of the take while every shot can still be asked: the calls are then the ones given.
+    const first = keptSafe(() => keptFirstOf(calls, this.kept, fixes, staged.map((s) => s.key)), { asked: calls, taken: null }, (err) => this.dropKept(err));
+    this.keptFirst = first.taken;
+    return first.asked;
+  }
+
+  /**
+   * KI-896: a fault in reading or applying the kept staging is never a reason to fail or change a render. What was
+   * taken is let go of before any call is made (the take is one of nothing, takeOfNothing): no shot is left out of a
+   * call, the people the kept scenes came with are forgotten, and the kept scenes are no answered ones. Every shot is
+   * then staged as with nothing kept. Logged, and the report's take says why.
+   */
+  private dropKept(err: unknown): void {
+    const take = this.kept;
+    if (take) {
+      for (const key of [...Object.keys(take.taken), ...this.keptBack]) {
+        this.answered.delete(key);
+        this.sounds.delete(key);
+      }
+      this.kept = takeOfNothing(take);
+    }
+    this.keptBack.clear();
+    this.keptNetBack.clear();
+    this.keptShort.clear();
+    this.keptFirst = null;
+    this.keptExtras = [];
+    this.extras = [];
+    if (this.keptWrite) this.keptWrite.fileExtras = [];
+    this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the kept staging could not be applied: every shot is staged as if nothing was kept');
   }
 
   /**
@@ -2723,43 +2921,59 @@ class RenderRun {
   private keptAnswers(out: (ChoreographyOutput | null)[], staged: readonly ShotInput[]): (ChoreographyOutput | null)[] {
     const take = this.kept;
     if (take?.mode !== 'on') return out;
-    const order = staged.map((s) => s.key);
-    const taken = keptOutput(order.flatMap((k) => (take.taken[k] ? [take.taken[k]] : [])));
-    const answered = new Set(out.flatMap((o) => o?.scenes.map((sc) => sc.shotKey) ?? []));
-    const back = order.filter((k) => take.reserve[k] && !answered.has(k));
-    const reserve = this.putBack(back);
-    return [...(taken ? [taken] : []), ...out, ...(reserve ? [reserve] : [])];
+    // KI-896: the taken scenes were read before the calls (keptCalls). A fault in putting a reserve back puts none
+    // back: those shots stay as their call left them, as with nothing kept.
+    const reserve = keptSafe(
+      () => {
+        const answered = new Set(out.flatMap((o) => o?.scenes.map((sc) => sc.shotKey) ?? []));
+        return this.putBack(staged.map((s) => s.key).filter((k) => take.reserve[k] && !answered.has(k)));
+      },
+      null,
+      (err) => this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the earlier staging of the shots sent back with a note could not be put back: they stay as their call left them'),
+    );
+    return [...(this.keptFirst ? [this.keptFirst] : []), ...out, ...(reserve ? [reserve] : [])];
   }
 
-  /** F8: the earlier staging of shots whose note could not be staged, as one answer; said once per shot. */
+  /**
+   * F8: the earlier staging of shots whose note could not be staged, as one answer; said once per shot. KI-896: the
+   * records are read whole first (keptBackOf throws with nothing noted), so no shot is noted as put back without its
+   * scene; its callers catch the fault (keptAnswers, the net).
+   */
   private putBack(shots: readonly string[]): ChoreographyOutput | null {
     const take = this.kept;
-    const back = shots.filter((k) => take?.reserve[k] && !this.keptBack.has(k));
+    const { back, answer } = keptBackOf(take, shots.filter((k) => !this.keptBack.has(k)));
     for (const k of back) {
       this.keptBack.add(k);
       this.keptNotes.push(`${k}: the note could not be staged; its earlier staging kept`);
       this.registerKept(take!.reserve[k]!.scene as SceneOutput);
     }
-    return keptOutput(back.map((k) => take!.reserve[k]!));
+    return answer;
   }
 
   /**
    * The director's reads the kept scenes came with (F10), by shot: such a scene is not read again. One read with
    * another version of the review is no read (the scene is read now, as a new one is); with directKeptRedo, a kept
-   * scene under the bar is read again too.
+   * scene under the bar is read again too. KI-896: a fault in reading them gives none (the director reads every scene,
+   * as with nothing kept), never a failed render.
    */
   private keptReads(): Map<string, KeptDirectorRead> {
-    const out = new Map<string, KeptDirectorRead>();
-    const take = this.kept;
-    if (take?.mode !== 'on') return out;
-    const records = [...Object.entries(take.taken), ...[...this.keptBack].flatMap((k) => (take.reserve[k] ? [[k, take.reserve[k]] as const] : []))];
-    for (const [key, record] of records) {
-      const read = record.director;
-      if (read?.version !== DIRECT_REVIEW_PROMPT_VERSION) continue;
-      if (this.cfg.directKeptRedo && read.score < DIRECT_REVIEW_BAR) continue;
-      out.set(key, read);
-    }
-    return out;
+    return keptSafe(
+      () => {
+        const out = new Map<string, KeptDirectorRead>();
+        const take = this.kept;
+        if (take?.mode !== 'on') return out;
+        const records = [...Object.entries(take.taken), ...[...this.keptBack].flatMap((k) => (take.reserve[k] ? [[k, take.reserve[k]] as const] : []))];
+        for (const [key, record] of records) {
+          const read = record.director;
+          if (read?.version !== DIRECT_REVIEW_PROMPT_VERSION) continue;
+          if (this.cfg.directKeptRedo && read.score < DIRECT_REVIEW_BAR) continue;
+          out.set(key, read);
+        }
+        return out;
+      },
+      new Map<string, KeptDirectorRead>(),
+      (err) => this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the director's reads of the kept scenes could not be read: every scene is read as if nothing was kept"),
+    );
   }
 
   /**
@@ -2773,9 +2987,15 @@ class RenderRun {
     const take = this.kept;
     if (take?.mode !== 'on') return null;
     const front: (ChoreographyOutput | null)[] = [];
+    // KI-896: true while the net's model calls are being made (netFailureThrown, in the catch below).
+    let calling = false;
+    // KI-896: the taken shots found short, whatever becomes of the calls for them (shortOf, after the catch).
+    let lostKeys: string[] = [];
     try {
       const byShot = new Map(planned.map((p) => [p.shotKey ?? p.id, p] as const));
+      const backBefore = new Set(this.keptBack);
       const reserve = this.putBack(staged.map((s) => s.key).filter((k) => take.reserve[k] && byShot.get(k)?.source === 'fallback'));
+      for (const k of this.keptBack) if (!backBefore.has(k)) this.keptNetBack.add(k);
       if (reserve) front.push(reserve);
       // A kept scene the director read and sent back this render is no longer the kept one.
       const redirected = new Set(this.director?.restaged ?? []);
@@ -2784,29 +3004,40 @@ class RenderRun {
         const why = record && !redirected.has(s.key) ? lostKept(record.shown, byShot.get(s.key)) : null;
         return why ? [{ shot: s, why }] : [];
       });
+      lostKeys = lost.map((l) => l.shot.key);
       if (lost.length) {
         const shots = lost.map((l) => l.shot);
+        // KI-907 (review): a saved run's answer is read for every shot staged afresh, whichever run it now falls in.
+        const round = restageRound<SceneOutput>(shots.map((s) => s.key));
         const runs: { section: string; shots: typeof shots; step: string }[] = [];
         for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
           const step = runStep('kept', i / CHOREOGRAPHY_SHOTS_PER_CALL);
           runs.push({ section: step, shots: shots.slice(i, i + CHOREOGRAPHY_SHOTS_PER_CALL), step });
         }
-        const batched = await this.stageInBatch(runs, inputs, title, plan);
+        calling = true;
         const wanted = new Set(shots.map((s) => s.key));
-        for (const run of runs) {
-          const output = await this.choreograph(run.section, run.shots, inputs, title, plan, undefined, run.step, batched);
+        const netted = (output: ChoreographyOutput | null) => {
           for (const scene of output?.scenes ?? []) if (wanted.has(scene.shotKey)) this.keptNetted.add(scene.shotKey);
           if (output) front.push(output);
-        }
+        };
+        for (const output of await this.roundAnswers('kept', runs, round, inputs, title, plan)) netted(output);
+        calling = false;
         for (const l of lost) this.keptNotes.push(`${l.shot.key}: ${l.why}; ${this.keptNetted.has(l.shot.key) ? 'staged afresh' : 'the choreographer gave no new scene for it'}`);
         await this.ctx.progress(`Kept staging: ${lost.length} taken shot(s) lost what their kept scene gave and were staged afresh (${this.keptNetted.size} answered)`, { step: 'kept', shots: lost.map((l) => l.shot.key) });
       }
     } catch (err) {
       this.ctx.signal.throwIfAborted();
+      // An AI account with no credit left stops the render, here as at every other model call.
+      if (outOfCredit(err)) throw err;
+      // KI-896: a failure of the net's model calls that a retry may fix is thrown on while the job has an attempt left,
+      // as every other choreographer call's is: the job runs again from its saved steps and the net is asked again. It
+      // was caught here with every other failure, and one provider timeout left a taken shot found short as it was.
+      if (netFailureThrown({ calling, retryable: isRetryable(err), attempts: this.ctx.job.attempts, maxAttempts: this.ctx.job.maxAttempts })) throw err;
       // Never a reason to fail a render: the kept scenes stand as they were planned, and the coded checks still read
       // them.
       this.ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the kept scenes could not be staged afresh: the render goes on with them as planned');
     }
+    for (const k of shortOf(lostKeys, this.keptNetted)) this.keptShort.add(k);
     return front.length ? [...front.map(mapped), ...answers] : null;
   }
 
@@ -2826,11 +3057,9 @@ class RenderRun {
         const read = reads.get(key);
         const mine: KeptDirectorRead | null = read ? { version: DIRECT_REVIEW_PROMPT_VERSION, score: read.score, issues: [...read.issues], sentBack: sentBackNow.has(key) } : null;
         const record = take.mode === 'on' ? (take.taken[key] ?? (this.keptBack.has(key) ? take.reserve[key] : undefined)) : undefined;
-        if (redirected.has(key)) this.settled.set(key, { ...s, from: renderId, round: 'director', director: mine ?? record?.director ?? null });
-        // F10: a scene the net staged was read by no director: the next render's reads it.
-        else if (this.keptNetted.has(key)) this.settled.set(key, { ...s, from: renderId, round: 'net', director: null });
-        else if (record) this.settled.set(key, { ...s, from: record.from, round: record.round, director: record.director ?? mine });
-        else this.settled.set(key, { ...s, from: renderId, round: 'first', director: mine });
+        // Whose the answer is and the read it is kept with (settledFirst). KI-896: a scene the director sent back and
+        // the choreographer staged again is kept with no read; it was kept with the read of the scene it replaced.
+        this.settled.set(key, { ...s, ...settledFirst({ renderId, redirected: redirected.has(key), netted: this.keptNetted.has(key), record, mine, netBack: this.keptNetBack.has(key) }) });
       }
     } catch (err) {
       // Bookkeeping for the story's next render: never a reason to fail this one.
@@ -2849,7 +3078,9 @@ class RenderRun {
       for (const [key, s] of settledOf(outputs, accepted)) {
         const was = this.settled.get(key);
         if (this.kept.mode === 'on' && was && was.from !== renderId) this.keptNotes.push(`${key}: its kept scene was staged again by the choreographer in the "${round}" round`);
-        this.settled.set(key, { ...s, from: renderId, round: this.keptAway.has(key) ? 'ownset' : round, director: was?.director ?? null });
+        // KI-896: the round's scene is a new one: the director's read of the scene it replaced is not kept with it
+        // (settledByRound; it was).
+        this.settled.set(key, { ...s, ...settledByRound({ renderId, round, away: this.keptAway.has(key) }) });
       }
     } catch (err) {
       // Bookkeeping for the story's next render: never a reason to fail this one.
@@ -2863,8 +3094,13 @@ class RenderRun {
    * art director's plan (F4), everything it names is in the plan (F2) and its scene plans on its own. Every other shot
    * is listed with its reason (F14). Undefined: nothing is kept (off, a sample, a MOCK provider). Never throws, but
    * on a cancelled render.
+   *
+   * KI-896: a shot the render itself flagged is not kept (`left`: it still breaks a staging rule; `look`: the look
+   * check scored its scene broken; flaggedWhy). And where the take does not hold today's basis and shot keys (a job
+   * carried on whose choreographer was told something else when its answers were given, or one that noted neither),
+   * no shot is kept and no file is written: the story's kept staging is left as it was (keptWriteStop).
    */
-  private async keepStaging(a: { inputs: RenderInputs; staged: readonly ShotInput[]; final: readonly { id: string; template: string; params: unknown }[]; reports: readonly { id: string; shotKey: string | null; source: string }[]; left: readonly StagingProblem[] }): Promise<AnimationRenderReport['stagingKept'] | undefined> {
+  private async keepStaging(a: { inputs: RenderInputs; staged: readonly ShotInput[]; final: readonly { id: string; template: string; params: unknown }[]; reports: readonly { id: string; shotKey: string | null; source: string }[]; left: readonly StagingProblem[]; look: readonly LookSceneScore[] }): Promise<AnimationRenderReport['stagingKept'] | undefined> {
     const { ctx, input } = this;
     const take = this.kept;
     const w = this.keptWrite;
@@ -2873,6 +3109,7 @@ class RenderRun {
     let written = 0;
     let saved = false;
     try {
+      const stop = keptWriteStop(take, w);
       const extras = [...this.extras, ...w.fileExtras.filter((e) => !this.extras.some((x) => x.key === e.key))];
       const sets = new Set(w.directed.sets.map((s) => s.key));
       const reportOf = new Map(a.reports.flatMap((r) => (r.shotKey ? [[r.shotKey, r] as const] : [])));
@@ -2883,8 +3120,12 @@ class RenderRun {
         const report = reportOf.get(shot.key);
         const id = w.ids.get(shot.key);
         const skip = (why: string) => notWritten.push({ shotKey: shot.key, why });
+        if (stop) { skip(stop); continue; }
         if (!s || !id) { skip('the choreographer gave it no scene'); continue; }
         if (report?.source !== 'choreography') { skip(report ? `it ended ${report.source === 'fallback' ? 'simply staged' : `as "${report.source}"`}, not on its own staging` : 'it has no scene in the video'); continue; }
+        if (this.keptShort.has(shot.key)) { skip(KEPT_SHORT); continue; }
+        const flagged = flaggedWhy({ key: shot.key, scene: report.id }, a);
+        if (flagged) { skip(flagged); continue; }
         const built = finalOf.get(report.id);
         const background = built?.template === 'stage' ? ((built.params as { set?: { background?: string | null } }).set?.background ?? null) : null;
         const need = background ? needOfPath(background) : null;
@@ -2929,10 +3170,11 @@ class RenderRun {
         savedAt: new Date().toISOString(),
       };
       written = records.size;
-      saved = await saveKeptStaging(ctx.providers.storage, file);
+      // KI-896: where the write is stopped no file is written, neither the render's copy nor the story's.
+      saved = stop ? false : await saveKeptStaging(ctx.providers.storage, file);
       // In 'report' the next render stages every shot whatever is kept: the line says what the file is for.
       const reportOnly = take.mode === 'report';
-      const unsaved = reportOnly ? '; the file could not be stored, so the next render has nothing to count against' : '; the file could not be stored, so the next render stages every shot';
+      const unsaved = stop ? "; no file is written, and the story's kept staging is left as it was" : reportOnly ? '; the file could not be stored, so the next render has nothing to count against' : '; the file could not be stored, so the next render stages every shot';
       const line = `Kept staging${reportOnly ? ' (report only)' : ''}: ${written} of ${a.staged.length} shot(s) kept for the story's next render${reportOnly ? ' to count against; it stages every shot all the same' : ''}${notWritten.length ? ` (not kept: ${reasonCounts(notWritten)})` : ''}${saved ? '' : unsaved}`;
       ctx.logger[saved ? 'info' : 'warn']({ renderId: input.renderId, written, notWritten: notWritten.length, saved }, line);
       // Said under a late step: the dashboard places a running render by its newest note's step (core's
@@ -3092,9 +3334,11 @@ class RenderRun {
     // plans only the shots it stages again): a person in many gets one attempt more at the asset QA (PILOT-FIX-5b).
     for (const [who, shots] of shotsOfPeople(scenes)) state.shots.set(who, new Set([...(state.shots.get(who) ?? []), ...shots]));
     const realImages = !ctx.providers.image.info.mock;
-    const put = async (path: string, assetId: string) => {
+    const put = async (path: string, need: Pick<CastNeed, 'kind' | 'key'>, assetId: string) => {
       const asset = await ctx.db.mediaAsset.findUniqueOrThrow({ where: { id: assetId }, select: { storageKey: true, isMock: true, width: true, height: true } });
       state.files.set(path, asset.storageKey);
+      // KI-906: an item an earlier pass of this render could not have is here now, so it is no longer missing.
+      hadAfterAll(state.missing, need.kind, need.key);
       noteAspect(state.aspects, path, asset);
       // A placeholder an earlier mock run left in the library must never be shown by a run that paints for real.
       if (realImages && asset.isMock) state.mockPictures.add(path);
@@ -3126,12 +3370,14 @@ class RenderRun {
           }
           return r.item;
         } catch (err) {
+          // A drawing the job's stop (a deploy) cut short is not one the provider refused: the next run draws it.
+          ctx.signal.throwIfAborted();
           if (kind === 'set' && err instanceof CastRejectedError) state.rejectedSets.set(key, { attempts: 0, reasons: err.reasons });
           if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError) {
             miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
             return null;
           }
-          if (outOfCredit(err)) throw creditStop(err);
+          if (outOfCredit(err)) throw creditStopOf(err, ctx.providers);
           if (err instanceof ProviderError && err.retryable) {
             if (tries < 3) {
               await new Promise((resolve) => setTimeout(resolve, tries * 4000));
@@ -3202,7 +3448,8 @@ class RenderRun {
         }
         return r.item;
       } catch (err) {
-        if (outOfCredit(err)) throw creditStop(err);
+        ctx.signal.throwIfAborted();
+        if (outOfCredit(err)) throw creditStopOf(err, ctx.providers);
         if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) {
           if (!person || !marks.length) return row;
           miss(kind, key, `${failed} and it could not be drawn again (${err.message.slice(0, 200)})`);
@@ -3224,10 +3471,12 @@ class RenderRun {
         const row = found && again?.kind === 'set' ? await redrawn('set', need.key, found, () => lib.ensureSet(afterOf && !again.spec.after ? { ...again.spec, after: afterOf } : again.spec), true) : found;
         // Where the anchors are style only, a set an earlier render left rejected is painted again, told why (bounded); still
         // rejected, its shot fails (never blank). On any other channel ensureSetAgain is ensureSet: the scene borrows a set.
-        const item = row ?? (requested?.kind === 'set' ? await attempt('set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
+        // KI-906: never one the asset QA rejected earlier in this render: every later pass over the cast gave it one
+        // more bounded round (up to three pictures and their checks, on up to six passes). It stays missing, as said.
+        const item = row ?? (requested?.kind === 'set' && setAskedAgain(state.rejectedSets, need.key) ? await attempt('set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
         if (!row && requested?.kind !== 'set') miss('set', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'set') state.specs.set(`set:${need.key}`, requested);
-        if (item) await put(path, item.imageAssetId);
+        if (item) await put(path, need, item.imageAssetId);
       } else if (need.kind === 'character') {
         const found = approved(await ctx.db.castCharacter.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const marked = !!found && markedDefects(found.qa).length > 0;
@@ -3251,7 +3500,7 @@ class RenderRun {
         if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
         if (item) {
           state.characters.set(need.key, item.id);
-          await put(path, item.baseAssetId);
+          await put(path, need, item.baseAssetId);
         }
       } else if (need.kind === 'pose') {
         const [character, pose] = need.key.split('/') as [string, string];
@@ -3260,7 +3509,7 @@ class RenderRun {
         const description = requested?.kind === 'pose' && requested.description ? { description: requested.description } : {};
         const item = await attempt('pose', need.key, () => lib.ensurePose(characterId, pose, description));
         if (item) {
-          await put(path, item.spriteAssetId);
+          await put(path, need, item.spriteAssetId);
           // Drawn sitting on a seat (its words say so): the stage keeps its person seated in it through a visit (SYS-1g).
           if (sitsOnASeat(item.description)) state.seated.add(path);
           else state.seated.delete(path);
@@ -3273,11 +3522,11 @@ class RenderRun {
         const item = row ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, () => lib.ensureProp(requested.spec)) : null);
         if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);
-        if (item) await put(path, item.spriteAssetId);
+        if (item) await put(path, need, item.spriteAssetId);
       }
     }
     state.available = new Set(state.files.keys());
-    // Drop "missing" entries an item later had after all (a fallback path found it).
+    // A "missing" entry of an item a later pass had after all is dropped where the item is stored (put, KI-906).
     return state;
   }
 
@@ -3361,6 +3610,9 @@ class RenderRun {
         );
         out = r.object;
       } catch (err) {
+        // A stop of the job (a deploy) or an AI account with no credit left is not a review that failed.
+        ctx.signal.throwIfAborted();
+        if (outOfCredit(err)) throw err;
         if (err instanceof ProviderError) return { report: { ...empty(`the review call failed (${err.message})`), sheetAssetId: sheetAsset } };
         throw err;
       }
@@ -3417,6 +3669,7 @@ class RenderRun {
             const n = needOfPath(path);
             if (n?.kind !== 'pose' || !n.key.startsWith(`${key}/`)) continue;
             const pose = await lib.ensurePose(r.item.id, n.key.split('/')[1]!).catch((err: unknown) => {
+              ctx.signal.throwIfAborted();
               if (outOfCredit(err)) throw err;
               return null;
             });
@@ -3427,7 +3680,8 @@ class RenderRun {
       }
       return false;
     } catch (err) {
-      if (outOfCredit(err)) throw creditStop(err);
+      ctx.signal.throwIfAborted();
+      if (outOfCredit(err)) throw creditStopOf(err, ctx.providers);
       if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return null;
       throw err;
     }
@@ -3591,16 +3845,17 @@ class RenderRun {
    * screen (never History & Economics' judge, which is asked what it always was) is returned, for fixDrawings to check
    * and draw again before the video is rendered.
    */
-  private async judge(step: 'look.1' | 'look.2', built: Built, pub: string, inputs: RenderInputs, dir: string, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[]; defects: LookCastDefect[] } | null> {
+  private async judge(step: 'look.1' | 'look.2', built: Built, pub: string, inputs: RenderInputs, dir: string, only?: ReadonlySet<string>): Promise<{ scores: LookSceneScore[]; notes: string[]; defects: LookCastDefect[]; asked: LookAsked[] } | null> {
     const { ctx, cfg } = this;
     const threshold = lookThresholdOf(inputs.guide.content, cfg.lookThreshold);
     const Saved = z.object({ scores: z.array(z.unknown()), notes: z.array(z.string()), defects: z.array(z.unknown()), ran: z.boolean() });
+    // KI-908: the scenes this look asks the judge about, whatever comes back: one whose batch could not be judged (the
+    // ceiling, the provider) or that the judge gave no score only became a note, and the review read as complete.
+    const asking = built.assembled.spec.scenes.filter((x) => x.id !== 'title' && (!only || only.has(x.id)));
     const saved = await this.steps.step(step, Saved, async () => {
       if (ctx.providers.ai.info.mock) return { scores: [], notes: [], defects: [], ran: false };
       const shots = new Map(inputs.shots.map((x) => [x.key, x]));
-      const scenes: LookScene[] = built.assembled.spec.scenes
-        .filter((x) => x.id !== 'title' && (!only || only.has(x.id)))
-        .map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined), cast: sceneCast(inputs.guide.content, x) }));
+      const scenes: LookScene[] = asking.map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined), cast: sceneCast(inputs.guide.content, x) }));
       if (!scenes.length) return { scores: [], notes: [], defects: [], ran: false };
       const frames = await stillFrames(built.assembled.spec, scenes, join(dir, `frames-${step}`), { publicDir: pub, ...(cfg.browserExecutable ? { browserExecutable: cfg.browserExecutable } : {}), signal: ctx.signal });
       const anchor = this.anchors.character ? await forVision(this.anchors.character.bytes) : null;
@@ -3645,6 +3900,9 @@ class RenderRun {
             defects.push(...seen.defects);
           }
         } catch (err) {
+          // A stop of the job (a deploy) or an AI account with no credit left is not a scene the judge could not score.
+          ctx.signal.throwIfAborted();
+          if (outOfCredit(err)) throw err;
           if (!(err instanceof ProviderError)) throw err;
           notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (${err.message})`);
         }
@@ -3652,8 +3910,10 @@ class RenderRun {
       return { scores, notes, defects, ran: scores.length > 0 };
     });
     if (!saved.ran) return null;
-    await ctx.progress(`Look review${step === 'look.2' ? ' (after re-staging)' : ''}: ${saved.scores.length} scene(s) scored: ${lookTiersCount(saved.scores as LookSceneScore[], threshold)}`, { step, scores: saved.scores });
-    return { scores: saved.scores as LookSceneScore[], notes: saved.notes, defects: saved.defects as LookCastDefect[] };
+    const asked: LookAsked[] = asking.map((x) => ({ id: x.id, shotKey: x.shotKey ?? null }));
+    const left = unjudgedScenes([{ asked, scores: saved.scores as LookSceneScore[] }]).length;
+    await ctx.progress(`Look review${step === 'look.2' ? ' (after re-staging)' : ''}: ${saved.scores.length} scene(s) scored: ${lookTiersCount(saved.scores as LookSceneScore[], threshold)}${left ? `; ${left} of the ${asked.length} scene(s) asked were not judged` : ''}`, { step, scores: saved.scores, ...(left ? { unjudged: left } : {}) });
+    return { scores: saved.scores as LookSceneScore[], notes: saved.notes, defects: saved.defects as LookCastDefect[], asked };
   }
 
   /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
@@ -3662,6 +3922,8 @@ class RenderRun {
     if (!shots.length) return null;
     const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
     // In runs of at most CHOREOGRAPHY_SHOTS_PER_CALL shots (one call for all of them was cut off at the output budget).
+    // KI-907 (review): a saved run's answer is read for every shot of the round, whichever run it now falls in.
+    const round = restageRound<SceneOutput>(shots.map((x) => x.key));
     const runs: { section: string; shots: typeof shots; fixes: typeof fixes; step: string }[] = [];
     for (let i = 0; i < shots.length; i += CHOREOGRAPHY_SHOTS_PER_CALL) {
       const name = runStep(step, i / CHOREOGRAPHY_SHOTS_PER_CALL);
@@ -3682,11 +3944,10 @@ class RenderRun {
         else this.sounds.delete(sh.key);
       }
     };
-    // SW-044: the round's runs as one batch first (the same as the first staging's sections).
-    const batched = await this.stageInBatch(runs, inputs, title, plan);
+    // The round's runs: those an earlier attempt saved are read, the others asked where a job carried on may ask them.
+    const answers = await this.roundAnswers(step, runs, round, inputs, title, plan);
     const outputs: ChoreographyOutput[] = [];
-    for (const run of runs) {
-      const answer = await this.choreograph(run.section, run.shots, inputs, title, plan, run.fixes, run.step, batched);
+    for (const answer of answers) {
       // As the first staging's answers (KI-895): the story's own keys before a place's other picture (without its
       // vehicle, as the story left it) is looked up by one, so a round that names a place by its plain key is staged in
       // the same picture of it as a round that names the story's own.
@@ -3743,12 +4004,104 @@ const choreographySummary = (x: ObjectGenerationResult<ChoreographyOutput>) => (
 /**
  * The render stopped because the image provider has no credit left (KI-893): every picture after it would fail too, so
  * it stops rather than going on without them (render 8 of story 1 went on without 19), and says how to carry on. Its
- * saved steps are kept: Retry on the job carries on from where it stopped, the pictures already drawn kept.
+ * saved steps are kept: Retry on the job carries on from where it stopped, the pictures already drawn kept. The
+ * sentence names no button and no place: the render's page says once where Retry is (on the render's failed job).
  */
 export const creditStop = (err: ProviderError) =>
-  new NonRetryableError(`The image provider has no credit left: add credit, then press Retry on this render; it carries on from where it stopped, keeping what is drawn (${err.message.slice(0, 300)})`);
+  new NonRetryableError(
+    `The image provider has no credit left, so this render stopped. Everything it has made so far is kept. Add credit to the image provider's account, then retry it: it goes on from where it stopped. The provider said: ${err.message.slice(0, 300)}`,
+  );
 
-export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json/i.test(err.message);
+/**
+ * What a render that stopped because the AI account has no credit left, or is at a spending limit, says to its owner
+ * (the AI provider reports both as the one stop). It names no button and no place, as the image provider's above.
+ */
+export const AI_CREDIT_STOP =
+  'The AI account is out of credit or has reached its spending limit, so this render stopped. Everything it has made so far is kept. Add credit or raise the limit in the AI account, then retry it: it goes on from where it stopped.';
+
+/**
+ * The same stop for the AI account: every answer after it would be missing too, and a render that went on would be
+ * staged, reviewed and judged by nothing, with that saved as its steps' answers. It stops instead and saves nothing for
+ * the step in hand, so Retry asks again. The provider's own words stay with the failure it is made from (its cause).
+ */
+export const aiCreditStop = (err: ProviderError) => new NonRetryableError(AI_CREDIT_STOP, { cause: err });
+
+/**
+ * The stop for the account that is empty: the AI's where the failure is the AI provider's, the image provider's
+ * otherwise (a drawing's catch sees both: its picture is the image provider's, its check the AI's).
+ */
+export const creditStopOf = (err: ProviderError, providers: { ai: { info: { name: string } }; image: { info: { name: string } } }) =>
+  err.provider === providers.ai.info.name && err.provider !== providers.image.info.name ? aiCreditStop(err) : creditStop(err);
+
+/**
+ * A failure as its render reports it: the AI provider's answer that its account has no credit left (thrown on, as it
+ * came, by every model call of the render) as the stop that says so in plain words; any other failure as it is.
+ */
+export const aiCreditStopOr = (err: unknown, providers: { ai: { info: { name: string } } }): unknown =>
+  outOfCredit(err) && err.provider === providers.ai.info.name ? aiCreditStop(err) : err;
+
+/**
+ * How a try of a render that failed leaves the render's row: failed for good, saying what the failure says; or waiting
+ * for the next try. A shutdown (a deploy) aborts the job: the runner hands it back without using an attempt, so it is
+ * never the last one; the next worker resumes it from its stored chunks (KI-23).
+ */
+export function rowAfterTry(err: unknown, at: { interrupted: boolean; attempts: number; maxAttempts: number }): { status: 'FAILED'; error: string; finishedAt: Date } | { status: 'QUEUED'; error: string } {
+  const final = !at.interrupted && (!isRetryable(err) || at.attempts >= at.maxAttempts);
+  const message = err instanceof Error ? err.message : String(err);
+  return final ? { status: 'FAILED', error: message, finishedAt: new Date() } : { status: 'QUEUED', error: at.interrupted ? INTERRUPTED_NOTE : `Retrying: ${message}` };
+}
+
+/**
+ * Writes that on the render's row, only while the job is still this try's: running, at the same attempt, held by the
+ * same worker (what the runner asks of its own writes). A try that lost its job and is still alive (its worker stopped
+ * answering for a while, and the runner failed the job for good or gave it to another try) wrote over what had been
+ * said of the render since: one failed for good went back to queued, "Interrupted by a restart". Returns whether the
+ * row was written.
+ */
+export async function writeRowAfterTry(db: Pick<StageContext['db'], 'animationRender'>, job: Pick<StageContext['job'], 'id' | 'attempts' | 'lockedBy'>, renderId: string, data: ReturnType<typeof rowAfterTry>): Promise<boolean> {
+  const written = await db.animationRender.updateMany({ where: { id: renderId, job: { id: job.id, status: 'RUNNING', attempts: job.attempts, lockedBy: job.lockedBy } }, data });
+  return written.count > 0;
+}
+
+/**
+ * KI-904: an answer that is not JSON at all ("<task>: output was not valid JSON", "<task>: structured output was not
+ * valid JSON") is a mismatch too, asked again with the error: unmatched, it used up one of the render's attempts.
+ */
+export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json|not valid json/i.test(err.message);
+
+/** A scene the look judge was asked about (KI-908). */
+export type LookAsked = { id: string; shotKey: string | null };
+
+/**
+ * KI-908: the scenes asked of the look judge that got no score in any round: each round's asked scenes (null: a round
+ * that scored nothing) less every scene any round scored, in the order they were asked. A batch whose call would pass
+ * the ceiling or failed, and a scene the judge gave no score, only became a note: when 80 of a story's 107 scenes could
+ * not be judged, the review read as complete and its check passed on the 27 that were.
+ */
+export function unjudgedScenes(rounds: readonly ({ asked: readonly LookAsked[]; scores: readonly { id: string }[] } | null)[]): LookAsked[] {
+  const scored = new Set(rounds.flatMap((r) => r?.scores.map((x) => x.id) ?? []));
+  const out = new Map<string, LookAsked>();
+  for (const r of rounds) for (const a of r?.asked ?? []) if (!scored.has(a.id) && !out.has(a.id)) out.set(a.id, { id: a.id, shotKey: a.shotKey });
+  return [...out.values()];
+}
+
+/** How many of the scenes the look review did not judge are named in its check's detail (the rest are counted). */
+export const UNJUDGED_NAMED = 8;
+
+/**
+ * The render's 'look' check. Under the bar in tiers (KI-900): the scenes the judge calls broken by name, the ones only
+ * short of the bar counted. KI-908: where the review ran and left scenes unjudged, the check is not ok and says how
+ * many and which (it only flags: the render is neither failed nor staged again for it). `mock`: the AI provider is
+ * MOCK, where a review that did not run is as expected.
+ */
+export function lookCheck(look: LookReviewReport, mock: boolean): AnimationCheck {
+  if (!look.ran) return { name: 'look', ok: mock, detail: look.notes.join('; ') };
+  const detail = look.ok ? `every judged scene scores ${look.threshold}+ of 10` : lookTiersLine(look.scenes, look.threshold);
+  const left = look.unjudged ?? [];
+  if (!left.length) return { name: 'look', ok: look.ok, detail };
+  const named = left.slice(0, UNJUDGED_NAMED).map((x) => x.shotKey ?? x.id).join(', ');
+  return { name: 'look', ok: false, detail: `${detail}; ${left.length} scene(s) were not judged: ${named}${left.length > UNJUDGED_NAMED ? ` and ${left.length - UNJUDGED_NAMED} more` : ''}` };
+}
 
 /** The changes of pose moved sideways to keep a head in place (KI-735), over a spec's stage scenes. */
 function posesMoved(scenes: readonly Pick<SpecScene, 'template' | 'params'>[]): number {
@@ -3760,6 +4113,224 @@ function posesMoved(scenes: readonly Pick<SpecScene, 'template' | 'params'>[]): 
 /** The note a second attempt carries: the validation errors of the first answer. */
 export function schemaCorrection(message: string): string {
   return `YOUR PREVIOUS ANSWER WAS REJECTED by validation: ${message.slice(0, 1500)}. Return the same staging with every field exactly as the schema defines it (a word reference is a plain string id such as "w12", never an object).`;
+}
+
+/**
+ * The note the art director's second ask carries (review): the first answer's errors, what to send back, and the
+ * lists' limits. It was the choreographer's note, which asks for "the same staging" and explains a word reference: a
+ * cast plan has neither.
+ */
+export function castPlanCorrection(message: string): string {
+  return `YOUR PREVIOUS ANSWER WAS REJECTED by validation: ${message.slice(0, 1500)}. Return the same cast plan with that problem put right and nothing else changed, as one JSON object of the same shape, with every field exactly as the schema defines it.\n${CAST_PLAN_LIMITS_LINE}`;
+}
+
+/**
+ * KI-905: the art director's answer, asked at most twice. One that does not match its schema (a list over its limit, a
+ * field left out, not JSON at all) threw the whole designed cast away for a plan derived by code: a set painted for
+ * every shot's place and no designed people. It is asked for again once with its errors, after the same budget check
+ * as the first ask. Only a second mismatch, an ask the ceiling refuses or a call the provider fails for good leaves
+ * `output` null with the reason (the plan is then derived); any other failure is thrown, for the job's own retry.
+ */
+export async function askArtDirector<T>(o: {
+  /** Whether one more ask fits under the render's ceiling: asked before each of the two. */
+  fits: () => Promise<boolean>;
+  /** One ask: `correction` is null for the first, and for the second the note of what the first answer broke. */
+  ask: (correction: string | null) => Promise<T>;
+  /** Why the plan is derived when the first ask does not fit. */
+  refused: string;
+  /** The note a second ask carries, from the first answer's error. */
+  correct: (message: string) => string;
+}): Promise<{ output: T | null; note: string | null }> {
+  let correction: string | null = null;
+  let first = '';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    if (!(await o.fits())) return { output: null, note: attempt === 1 ? o.refused : `the art director's answer did not match its schema (${first}) and asking again would pass the ceiling: the cast plan is derived` };
+    try {
+      return { output: await o.ask(correction), note: null };
+    } catch (err) {
+      // An AI account with no credit left is not a plan to derive: thrown, the render stops on it and nothing is saved.
+      if (outOfCredit(err)) throw err;
+      if (!(err instanceof ProviderError)) throw err;
+      if (isSchemaMismatch(err)) {
+        if (attempt === 1) {
+          first = err.message.slice(0, 300);
+          correction = o.correct(err.message);
+          continue;
+        }
+        return { output: null, note: `the art director's answer did not match its schema twice (${err.message.slice(0, 300)}): the cast plan is derived` };
+      }
+      if (!err.retryable) return { output: null, note: `the art director call failed (${err.message.slice(0, 300)}): the cast plan is derived` };
+      throw err;
+    }
+  }
+  return { output: null, note: 'the art director gave no answer: the cast plan is derived' };
+}
+
+/**
+ * The art director's asks as the render makes them (KI-905), all but the call itself: the ceiling is asked before each
+ * ask, the first ask is the prompt as it is, and the second is the same prompt followed by what the first answer broke
+ * (castPlanCorrection). `call` makes one call with those words and is told which ask it is, for the ledger.
+ */
+export const artDirectorAsks = <T>(o: {
+  /** The first ask's words: the art direction prompt. */
+  content: string;
+  fits: () => Promise<boolean>;
+  refused: string;
+  call: (content: string, attempt: 1 | 2) => Promise<T>;
+}): Promise<{ output: T | null; note: string | null }> =>
+  askArtDirector<T>({
+    fits: o.fits,
+    refused: o.refused,
+    correct: castPlanCorrection,
+    ask: (correction) => (correction === null ? o.call(o.content, 1) : o.call(`${o.content}\n\n${correction}`, 2)),
+  });
+
+/** A re-staging round of a render, by the name its runs are saved under (runStep). */
+export type RestageRoundName = 'redirect' | 'kept' | 'ownset' | 'precheck' | 'precheck2' | 'restage';
+
+/**
+ * The steps a render saves after its first staging, in the order of its checkpoint (the `stepOrder` of RenderRun's
+ * work, from the director's fixes on): a re-staging round by its name (each of its runs is a step of its own), any
+ * other step as it is named. Kept in step with that order: job-audit.test.ts reads the two against each other.
+ */
+export const STEPS_AFTER_STAGING = ['redirect', 'kept', 'review', 'maps', 'ownset', 'precheck', 'precheck2', 'look.1', 'redraw.1', 'restage', 'look.2', 'redraw.2', 'render', 'mix'] as const;
+
+const RESTAGE_ROUNDS: ReadonlySet<string> = new Set<RestageRoundName>(['redirect', 'kept', 'ownset', 'precheck', 'precheck2', 'restage']);
+
+/**
+ * Every step a render of `shots` shots may save after the re-staging round `name`: what the save of one of the round's
+ * runs drops from the checkpoint (a saved step keeps only the steps before it).
+ */
+export const stepsAfterRound = (name: RestageRoundName, shots: number): string[] =>
+  STEPS_AFTER_STAGING.slice(STEPS_AFTER_STAGING.indexOf(name) + 1).flatMap((s) => (RESTAGE_ROUNDS.has(s) ? runSteps(s, shots) : [s]));
+
+/** A job's saved steps as its rounds read them (StepCheckpoint). */
+interface SavedSteps {
+  toCompute(steps: readonly { step: string; schema: z.ZodType<unknown> }[]): string[];
+  has(step: string): boolean;
+  step<V>(step: string, schema: z.ZodType<V>, compute: () => Promise<V>): Promise<V>;
+}
+
+/** What a re-staging round does with one of its runs: reads its saved answer, asks it, or leaves it unasked. */
+export type RunAsk = 'saved' | 'ask' | 'later' | 'held';
+
+/**
+ * Which runs of a re-staging round a job asks (review), by step. 'saved': an earlier attempt's answer is read. 'ask':
+ * a model call. 'later' and 'held': not asked, and nothing is saved for it.
+ *
+ * A round's shots are worked out afresh by each attempt (what breaks a rule depends on the pictures the cast has by
+ * then) and cut into runs in order. A job carried on can so find its round one run longer than the attempt before it
+ * saved, or with other shots in its runs. A run that was not saved was asked whatever came after it, and its save
+ * dropped every step saved after it (the look reviews, the redraws, the render): all of them paid for again, often for
+ * a shot whose scene was held already under another run's step. So a run that is not saved is asked only where
+ * nothing paid for is lost by it:
+ * - never while a step after it is saved ('later'): an earlier attempt went on past this round, and what it saved
+ *   after it stands;
+ * - never when each of its shots has a scene in what the round's saved steps hold ('held').
+ * A run with a shot no saved step has a scene for, and nothing saved after it, is asked: the ordinary first pass, and
+ * a round the attempt before did not get to the end of. A job that carries nothing on asks every run.
+ *
+ * Read only: nothing is computed, saved or dropped. `order.round`: every step the round may save, in order;
+ * `order.later`: every step of the render after them.
+ */
+export async function roundAsks<V extends { output: { scenes: readonly { shotKey: string }[] } | null }>(
+  saved: SavedSteps,
+  schema: z.ZodType<V>,
+  runs: readonly { step: string; shots: readonly string[] }[],
+  order: { round: readonly string[]; later: readonly string[] },
+): Promise<Map<string, RunAsk>> {
+  const open = new Set(runs.filter((r) => saved.toCompute([{ step: r.step, schema }]).length > 0).map((r) => r.step));
+  // The shots the round's saved steps hold a scene for (its runs' and those past them): read only where a run is open.
+  const held = new Set(open.size ? (await savedPastRuns(saved, order.round, schema)).flatMap((x) => x.value.output?.scenes.map((sc) => sc.shotKey) ?? []) : []);
+  const out = new Map<string, RunAsk>();
+  for (const run of runs) {
+    if (!open.has(run.step)) {
+      out.set(run.step, 'saved');
+      continue;
+    }
+    const after = [...order.round.slice(order.round.indexOf(run.step) + 1), ...order.later];
+    out.set(run.step, after.some((s) => saved.has(s)) ? 'later' : run.shots.every((k) => held.has(k)) ? 'held' : 'ask');
+  }
+  return out;
+}
+
+/**
+ * A re-staging round while its runs' answers are read, one run after another (KI-907, review): which of its shots have
+ * a scene by now, and the scenes kept back for a shot whose own run is still to be read.
+ */
+export interface RestageRound<S extends { shotKey: string } = { shotKey: string }> {
+  /** Every shot the round stages again, whichever of its runs asks for it. */
+  readonly shots: readonly string[];
+  /** The shots whose own run has been read. */
+  readonly read: Set<string>;
+  /** The shots a scene has been taken for. */
+  readonly staged: Set<string>;
+  /** A scene another run gave for a shot whose own run is still to be read: taken if that run gives none. */
+  readonly held: Map<string, S>;
+}
+
+/** A re-staging round of these shots, none of its runs read yet. */
+export const restageRound = <S extends { shotKey: string } = { shotKey: string }>(shots: readonly string[]): RestageRound<S> => ({ shots, read: new Set(), staged: new Set(), held: new Map() });
+
+/**
+ * KI-907 (review): a re-staging run's answer as its round reads it. A scene is kept for every shot the round stages
+ * again, whichever run that shot now falls in. Read for its own run's shots alone, a saved answer lost the scene of
+ * each shot a restart had moved to another run, and that shot kept the staging the round was there to put right. A
+ * scene of a shot outside the round is still left out (it replaced that shot's answer and its sound). Each shot gets
+ * one scene: its own run's where that run gives one, so a round whose shots did not move is read exactly as it was;
+ * else the first another run gave. `blank`: an answer with nothing in it, for a run that has none of its own and
+ * takes a scene another run gave. The answer itself where every scene of it is taken.
+ */
+export function forRound<S extends { shotKey: string }, T extends { scenes: readonly S[] }>(round: RestageRound<S>, run: readonly string[], output: T | null, blank: T): T | null {
+  const own = new Set(run);
+  const scenes: S[] = [];
+  for (const sc of output?.scenes ?? []) {
+    const key = sc.shotKey;
+    if (own.has(key)) {
+      scenes.push(sc);
+      round.staged.add(key);
+    } else if (!round.shots.includes(key) || round.staged.has(key)) {
+      continue;
+    } else if (round.read.has(key)) {
+      // Its own run was read and gave it nothing: this scene is the shot's.
+      scenes.push(sc);
+      round.staged.add(key);
+    } else if (!round.held.has(key)) {
+      round.held.set(key, sc);
+    }
+  }
+  for (const key of run) {
+    const kept = round.held.get(key);
+    if (kept && !round.staged.has(key)) {
+      scenes.push(kept);
+      round.staged.add(key);
+    }
+    round.held.delete(key);
+    round.read.add(key);
+  }
+  if (!output) return scenes.length ? { ...blank, scenes } : null;
+  return scenes.length === output.scenes.length && scenes.every((sc, i) => sc === output.scenes[i]) ? output : { ...output, scenes };
+}
+
+/**
+ * KI-907 (review): what an earlier attempt saved under run numbers its round no longer has. A round that stages fewer
+ * shots again than it did before a restart has fewer runs, and a shot of its last runs then sits in an earlier one,
+ * whose saved answer has nothing for it: its scene is in a step the round would never read. Each of `steps` that is
+ * saved and would be reused as it stands is read. None is ever asked for, and nothing is saved or dropped: a step
+ * that is not saved, no longer reads as `schema`, or follows a step worked out afresh is passed over.
+ */
+export async function savedPastRuns<T>(
+  saved: Pick<SavedSteps, 'toCompute' | 'step'>,
+  steps: readonly string[],
+  schema: z.ZodType<T>,
+): Promise<{ step: string; value: T }[]> {
+  const out: { step: string; value: T }[] = [];
+  for (const step of steps) {
+    // Asked of one step at a time, right before it is read: only a step that would be reused now is read.
+    if (saved.toCompute([{ step, schema }]).length) continue;
+    out.push({ step, value: await saved.step(step, schema, () => Promise.reject(new Error(`${step}: a saved answer was to be read, never asked for`))) });
+  }
+  return out;
 }
 
 /** Where each section starts on the output timeline (its first scene), with the first words heard from there. */
@@ -3859,6 +4430,23 @@ interface CastState {
   seated: Set<string>;
   /** The people ("kind:key") this render checked again already: never checked twice in one render. */
   rechecked: Set<string>;
+}
+
+/**
+ * KI-906: whether a set with no approved picture is asked of the library on this pass over the cast: never one the
+ * asset QA rejected earlier in this render (`rejected`, CastState.rejectedSets). The cast is asked for again on every
+ * later pass (a set gone back to its picture, a place after a change, a re-staging round), and the library gives a
+ * rejected set one more bounded round each time it is asked: the same picture was painted and checked on each pass.
+ */
+export const setAskedAgain = (rejected: ReadonlyMap<string, unknown>, key: string): boolean => !rejected.has(key);
+
+/**
+ * KI-906: an item stored now is taken off the render's missing cast (in place: the same kind and key). The list only
+ * grew, so an item a first pass could not have (the provider failing, not asked for yet) and a later pass drew was
+ * still reported missing, counted by the 'cast-qa' check and told to the Judge.
+ */
+export function hadAfterAll(missing: { kind: string; key: string }[], kind: string, key: string): void {
+  for (let i = missing.length - 1; i >= 0; i--) if (missing[i]!.kind === kind && missing[i]!.key === key) missing.splice(i, 1);
 }
 
 /**

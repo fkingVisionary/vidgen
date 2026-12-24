@@ -38,7 +38,7 @@ describe('the voice plan comes first (KI-867)', () => {
     const err = await run(ctx).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(NonRetryableError);
     expect((err as Error).message).toBe(
-      "No narration was made: the voice account is on a plan whose audio may not be used in a public video (ElevenLabs' free plan (status free): its audio may be used non-commercially only). Move the account to a paid plan, then start the narration again; nothing was spent (KI-867).",
+      "No narration was made: the voice account is on a plan whose audio may not be used in a public video (ElevenLabs' free plan (status free): its audio may be used non-commercially only). Move the account to a paid plan, then start the narration again; nothing was spent.",
     );
     expect(asked.licence).toBe(1);
   });

@@ -5,6 +5,7 @@ import {
   RENDER_LIMITS,
   RENDER_SPEC_VERSION,
   RenderSpec,
+  sentenceEndMarks,
   TRANSITION_MS,
   type ChannelStyleGuideContent,
   type RenderCaptionWord,
@@ -100,18 +101,19 @@ export interface SpecSentence {
   mark: '.' | '?' | '!' | null;
 }
 
-/** A word that ends a sentence (as the captions break: a full stop, a question or an exclamation mark, an ellipsis, then any closing quote or bracket). */
-const SENTENCE_END = /([.!?…])["'”’)\]]*$/;
-
-/** The sentences of words in time order (written forms: "day.", "records?"). */
+/**
+ * The sentences of words in time order (written forms: "day.", "records?"). A word ends one as the captions break
+ * (sentenceEndMarks, the shared test): not at the full stop of "Dr.", of an initial or of a list number (KI-916).
+ */
 export function sentencesOf(words: readonly { text: string; startMs: number; endMs: number }[]): SpecSentence[] {
   const out: SpecSentence[] = [];
+  const marks = sentenceEndMarks(words.map((w) => w.text));
   let start: number | null = null;
-  for (const w of words) {
+  for (const [i, w] of words.entries()) {
     start ??= w.startMs;
-    const end = SENTENCE_END.exec(w.text);
-    if (!end) continue;
-    out.push({ startMs: start, endMs: w.endMs, mark: end[1] === '?' ? '?' : end[1] === '!' ? '!' : '.' });
+    const mark = marks[i];
+    if (!mark) continue;
+    out.push({ startMs: start, endMs: w.endMs, mark });
     start = null;
   }
   if (start !== null && words.length) out.push({ startMs: start, endMs: words[words.length - 1]!.endMs, mark: null });
