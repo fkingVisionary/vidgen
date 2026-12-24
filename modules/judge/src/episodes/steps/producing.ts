@@ -1,13 +1,14 @@
-import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
+import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, TransitionError, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
-import { ConflictError, EVENT } from '@docengine/pipeline';
+import { ConflictError, EVENT, NotFoundError } from '@docengine/pipeline';
 import { budgetCheck, spentUsd, stepEstimateUsd } from '../../budget.ts';
 import { EpisodeBudgetUnreadableError, frameCapUsd } from '../budget.ts';
 import { catalogueEntry, loadCatalogueFacts, staleCatalogue, upsertCatalogue, type CatalogueEntry } from '../catalogue.ts';
-import { DIRECTOR_ACTOR, lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
+import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck, reopenings, standbyOf, type ProductionView } from '../production-facts.ts';
 import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
-import { applyFix, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
+import { centsUp, grantFor } from '../fix-routes.ts';
+import { applyFix, grantAnswer, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { EPISODE_RENDER_ACCEPTED, MEMBER_ESCALATED, cannotStartHold, renderAgainAsked, resumedFor, unreadableBudgetHold } from './common.ts';
 import { firstWatchOfKey, renderAdvice } from './first-story.ts';
@@ -38,14 +39,19 @@ import { watched } from './waiting.ts';
  *      its hook, payoff or the claims the frame cites has the frame's adjacent parts revised); the FRAME runtime check
  *      once the frame is narrated (outside the window: the owner, `runtime`). The frame's script and its revision are
  *      paid from the frame's cap (frameCapUsd): each is checked against it before it starts (its SCRIPT estimate), and
- *      held `budget` when it does not fit; a frame script job FAILED or CANCELLED holds `job-failed` ("Write it again");
+ *      held `budget` when it does not fit. That hold's choice names what the step is short of, and the owner's "go on"
+ *      grants the frame exactly that for the one step (one answer, one grant, as QA's budget holds: grantAnswer): nothing
+ *      else raises the frame's cap, so a hold that only waited for it came straight back at every "go on". A frame
+ *      script job FAILED or CANCELLED holds `job-failed` ("Write it again");
  *   5. once every story segment is RENDERED and the frame narrated: the frame render (EPISODE_FRAME_RENDER for the
  *      order in force, under the frame's cap, frameCapUsd), ensured once. Its jobs are read before anything else: a
  *      live one is waited for; the newest one FAILED or CANCELLED holds the episode (job-failed, "Render it again"),
  *      even with the parts still RENDERED from an earlier render. It is asked for again when the frame was narrated
  *      again after its last render, or when a story's segment was marked RENDERED with a new render after it (a
  *      reopened story rendered again: the cold open's clips and the transitions' stills follow the story's render;
- *      the job renders only the parts whose input changed). CPU only: no grant, and asked once per such change;
+ *      the job renders only the parts whose input changed). Asked once per such change. A frame that has spent its cap
+ *      is held `budget` before the render starts; the owner's "go on" grants it what its presenter pictures may cost
+ *      at most (FRAME_RENDER_SETS_CEILING_USD) over what it has spent, and the render starts;
  *   6. every segment RENDERED by a frame render newer than the frame's narration and the stories' renders: ASSEMBLING.
  *
  * A superseded order is never rendered: the frame render is asked for the order in force only, re-checked under the
@@ -142,6 +148,20 @@ export interface FrameFacts {
   review?: { id: string; version: number; qualityPassed: boolean } | null;
   /** At L0: the approved script's narration as the VOICE gate reads it (absent: not read). */
   narration?: FrameNarration | null;
+  /**
+   * KI-937: the frame's newest script, when a person rejected it (their notes, as the approval keeps them). The frame
+   * went back to SCRIPT_DRAFT with nothing started: only its owner's "write them again" writes it anew (null or absent:
+   * its newest script is not a rejected one, or it was not read).
+   */
+  rejected?: { id: string; version: number; notes: string | null } | null;
+  /** What a VOICE job of the frame is reckoned to cost (stepEstimateUsd; absent: not read). */
+  voiceEstimateUsd?: number;
+  /**
+   * KI-937: how many of the presenter's sets the channel's library does not hold approved yet. The frame render pays
+   * for those (a picture and its check, FRAME_RENDER_SETS_CEILING_USD at most in all); with every set approved it pays
+   * for nothing (absent: not read).
+   */
+  setsOwed?: number;
 }
 
 export interface ProducingExtra {
@@ -161,10 +181,33 @@ export type ProducingAction =
   | ReleaseStandbyStep
   | RuntimeActionStep
   | { kind: 'SEGMENTS'; orderVersion: number; marks: SegmentMark[]; catalogue: CatalogueEntry[] }
-  | { kind: 'FRAME_SCRIPT'; orderVersion: number }
-  | { kind: 'FRAME_STALENESS'; fact: StaleFact; frameScriptId: string; baseVersion: number }
-  | { kind: 'FRAME_RENDER'; orderVersion: number }
+  | ({ kind: 'FRAME_SCRIPT'; orderVersion: number; notes?: string; rewind?: true } & FrameGrant)
+  | ({ kind: 'FRAME_RETRY'; jobId: string; step: 'script' | 'narration' } & FrameGrant)
+  | ({ kind: 'FRAME_STALENESS'; fact: StaleFact; frameScriptId: string; baseVersion: number } & FrameGrant)
+  | ({ kind: 'FRAME_RENDER'; orderVersion: number } & FrameGrant)
   | { kind: 'FIX'; fix: FixAction };
+
+/**
+ * The owner's answer to a frame budget hold, carried by the step it lets go on: the amount the hold's choice named is
+ * granted to the frame first (grantFor: checked against the episode's cap, recorded with the hold's key).
+ */
+export interface FrameGrant {
+  grantUsd?: number;
+  holdKey?: string;
+}
+
+/**
+ * What one frame render may spend on presenter pictures (USD), its only paid calls that can stop it:
+ * @docengine/episode-media's DEFAULT_MAX_SET_COST_USD (no deployment sets another; the judge package does not depend on
+ * episode-media, and l0-frame.test.ts reads that the two agree).
+ */
+export const FRAME_RENDER_SETS_CEILING_USD = 0.5;
+
+/**
+ * The presenter's sets a channel's library holds (their keys): @docengine/episode-media's PRESENTER_SETS (the judge
+ * package does not depend on episode-media; l0-frame.test.ts reads that the two agree).
+ */
+export const PRESENTER_SET_KEYS = ['presenter-studio', 'presenter-archive', 'presenter-map-room'] as const;
 
 const ACTIVE: readonly JobStatus[] = ['QUEUED', 'RUNNING'];
 const minutes = (s: number) => `${(s / 60).toFixed(1).replace(/\.0$/, '')} min`;
@@ -172,35 +215,141 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 const list = (keys: readonly string[]) => (keys.length === 1 ? `${keys[0]} is` : `${keys.join(', ')} are`);
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
-/** A frame job's failure, as the owner sees it. */
-function frameJobHold(kind: 'script' | 'narration' | 'render', job: Pick<FrameJobFact, 'id' | 'error'> & { status?: JobStatus } | null, key: string, v: number): HoldSpec {
+/**
+ * A frame job's failure, as the owner sees it. KI-937: its choice says what trying the step again may cost (`price`:
+ * " (about $2.00)", or a ceiling's " (up to $0.50)"; none: it is free, or its price is not known).
+ */
+function frameJobHold(kind: 'script' | 'narration' | 'render', job: Pick<FrameJobFact, 'id' | 'error'> & { status?: JobStatus } | null, key: string, v: number, o: { label?: string; price?: string } = {}): HoldSpec {
   const what = kind === 'script' ? `The frame's script for running order v${v}` : kind === 'narration' ? "The frame's narration" : `The frame render of running order v${v}`;
   return {
     kind: 'job-failed',
     code: 'job-failed',
     key,
     message: `${what} ${job?.status === 'CANCELLED' ? 'was cancelled' : 'failed'}${job?.error ? `: ${job.error.slice(0, 600)}` : ''}`,
-    choices: [{ action: 'CONTINUE', label: kind === 'render' ? 'Render it again' : kind === 'script' ? 'Write it again' : 'Go on: I retried it' }],
+    choices: [{ action: 'CONTINUE', label: `${o.label ?? (kind === 'render' ? 'Render it again' : kind === 'script' ? 'Write it again' : 'Try it again')}${o.price ?? ''}` }],
+  };
+}
+
+/** " (about $2.00)": what a paid step is reckoned to cost, as its choice says it (nothing for none known). */
+const about = (n: number | null | undefined) => (n && n > 0 ? ` (about ${usd(n)})` : '');
+
+/** The owner's own "go on" to the hold with `key`: never the Director's clearing of a hold the facts answered. */
+function ownerSaid(snap: Pick<EpisodeSnapshot, 'resumes'>, key: string) {
+  return snap.resumes.filter((r) => r.escalationKey === key && r.action === 'CONTINUE' && r.by !== DIRECTOR_ACTOR).at(-1) ?? null;
+}
+
+/** The keys of the frame holds the frame's own status answers (frameFactsAnswered). */
+const FRAME_FAILED = 'frame-failed:';
+const FRAME_RETRY_REFUSED = 'frame-retry-refused:';
+const FRAME_SCRIPT_REJECTED = 'frame-script-rejected:';
+
+/**
+ * KI-937 (H1): the owner turned the frame's script down, so the frame is back at SCRIPT_DRAFT with nothing started. The
+ * hold says so and offers to write it again, at what a frame script is reckoned to cost; nothing is written until the
+ * owner taps it.
+ */
+function frameRejectedHold(f: Pick<FrameFacts, 'scriptEstimateUsd'>, r: NonNullable<FrameFacts['rejected']>, v: number): HoldSpec {
+  return {
+    kind: 'config',
+    code: 'frame-script-rejected',
+    key: `${FRAME_SCRIPT_REJECTED}${r.id}`,
+    message: `The frame's script v${r.version} for running order v${v} was rejected (${r.notes ? 'with notes' : 'no notes'}), and nothing was started since: it is written again only when the owner asks`,
+    choices: [{ action: 'CONTINUE', label: `Write them again${about(f.scriptEstimateUsd)}` }],
+    numbers: { estimateUsd: f.scriptEstimateUsd },
   };
 }
 
 /**
+ * KI-937 (H2): the retry of the frame's failed job was refused (the project page's own Retry would be too). The owner
+ * is sent to the frame's page, where the step is started again, and the hold goes once the frame has left FAILED.
+ */
+function frameRetryRefusedHold(a: { jobId: string; step: 'script' | 'narration' }, why: string): HoldSpec {
+  return {
+    kind: 'job-failed',
+    code: 'frame-retry-refused',
+    key: `${FRAME_RETRY_REFUSED}${a.jobId}`,
+    message: `The frame's ${a.step} could not be tried again from here: ${why.slice(0, 600)}`,
+    choices: [{ action: 'CONTINUE', label: 'Go on: I tried it again there' }],
+  };
+}
+
+/**
+ * A hold about the frame's failed step or its rejected script, when the frame itself answered it since (null: it has
+ * not, or the hold is not one of them): the frame left FAILED (its step was tried again on its own page), or it left
+ * SCRIPT_DRAFT or its script is being written (it was asked for there). The Director clears the hold itself
+ * (DirectorCtx.clearAnsweredHold) and decides again; its clearing is never read as the owner's tap (ownerSaid).
+ */
+export function frameFactsAnswered(snap: Pick<EpisodeSnapshot, 'frame' | 'escalations' | 'episode'>): { escalationId: string; heldAt: Date; why: string } | null {
+  const { holdReason, heldAt } = snap.episode;
+  if (!holdReason || !heldAt) return null;
+  const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  if (!escalation) return null;
+  const { status, activeJobs } = snap.frame;
+  const failed = escalation.key.startsWith(FRAME_FAILED) || escalation.key.startsWith(FRAME_RETRY_REFUSED);
+  if (failed && status !== 'FAILED') return { escalationId: escalation.id, heldAt, why: `the presenter's failed step was tried again on its own page (it is at ${status} now)` };
+  if (escalation.key.startsWith(FRAME_SCRIPT_REJECTED) && (status !== 'SCRIPT_DRAFT' || activeJobs.includes('SCRIPT'))) {
+    return { escalationId: escalation.id, heldAt, why: `the presenter's lines were asked for again on their own page (${activeJobs.includes('SCRIPT') ? 'they are being written' : `it is at ${status} now`})` };
+  }
+  return null;
+}
+
+/**
  * The frame's cap before a SCRIPT job of its own starts (the frame's script, or its revision for a changed story): its
- * spend plus the SCRIPT estimate within frameCapUsd (null: it fits). The owner's grant raises the cap, and so the key.
+ * spend plus the SCRIPT estimate within frameCapUsd (null: it fits). Its choice names what the step is short of, to the
+ * cent (`grantUsd`): the owner's "go on" grants the frame that (frameGrantOf). The grant raises the cap, and so the key:
+ * the next shortfall asks again.
  */
 export function frameScriptBudgetHold(f: Pick<FrameFacts, 'spentUsd' | 'scriptEstimateUsd' | 'capUsd' | 'capProblem'>, what: string, to: string, key: string): HoldSpec | null {
   if (f.capUsd === null) return unreadableBudgetHold(f.capProblem ?? "the frame's grants cannot be read");
   const b = budgetCheck(f.spentUsd, f.scriptEstimateUsd, f.capUsd, what, "the frame's cap");
   if (b.ok) return null;
   const after = f.spentUsd + f.scriptEstimateUsd;
+  const need = centsUp(after - f.capUsd);
   return {
     kind: 'budget',
     code: 'budget',
     key: `${key}:${f.capUsd}`,
     message: `${what} (about ${usd(f.scriptEstimateUsd)}) would take the frame's spend to ${usd(after)}, over its cap of ${usd(f.capUsd)} (its reserve and grants; ${usd(f.spentUsd)} spent so far). Grant the frame more to ${to}`,
-    choices: [{ action: 'CONTINUE', label: "Go on: the frame's budget is raised" }],
-    numbers: { spentUsd: b.spentUsd, estimateUsd: f.scriptEstimateUsd, capUsd: f.capUsd },
+    choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and ${to}` }],
+    numbers: { spentUsd: b.spentUsd, estimateUsd: f.scriptEstimateUsd, capUsd: f.capUsd, grantUsd: need },
   };
+}
+
+/**
+ * The owner's "go on" to a frame budget hold whose choice names its amount, while no grant was booked for it since
+ * (grantAnswer: one answer, one grant): the grant its step carries. Null: not answered yet, or answered and granted.
+ */
+function frameGrantOf(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'fix'>, hold: HoldSpec): Required<FrameGrant> | null {
+  const grantUsd = hold.numbers?.grantUsd ?? 0;
+  return grantUsd > 0 && grantAnswer(snap, { grants: x.fix?.grants ?? [] }, hold.key) ? { grantUsd, holdKey: hold.key } : null;
+}
+
+/**
+ * The frame's script asked for (the order in force), within the frame's cap: its hold when it does not fit, the grant
+ * its owner's "go on" named when they gave it. `notes`: the owner's words for the writer; `rewind`: the frame leaves its
+ * narration of an earlier script first.
+ */
+function writeFrameScript(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'frame' | 'fix'>, why: string, more: { notes?: string; rewind?: true } = {}): Decision<ProducingAction> {
+  const v = snap.episode.orderVersion;
+  const hold = frameScriptBudgetHold(x.frame, `Writing the frame's script for running order v${v}`, 'write it', `frame-grant:script:v${v}`);
+  if (!hold) return { kind: 'act', action: { kind: 'FRAME_SCRIPT', orderVersion: v, ...more }, why };
+  const grant = frameGrantOf(snap, x, hold);
+  return grant ? { kind: 'act', action: { kind: 'FRAME_SCRIPT', orderVersion: v, ...more, ...grant }, why: `the owner granted the frame ${usd(grant.grantUsd)} for it: ${why}` } : { kind: 'hold', hold };
+}
+
+/**
+ * KI-937 (H1): the frame at SCRIPT_DRAFT with nothing running and its newest script rejected by a person (null: it is
+ * not). Held until the owner taps "Write them again"; then the script is written anew for the order in force, with
+ * their notes as the writer's brief, within the frame's cap like its first writing.
+ */
+function frameRejected(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'frame' | 'fix'>): Decision<ProducingAction> | null {
+  const f = x.frame;
+  if (snap.frame.status !== 'SCRIPT_DRAFT' || !f.rejected) return null;
+  if (snap.frame.activeJobs.includes('SCRIPT') || f.jobs.some((j) => j.type === 'SCRIPT' && ACTIVE.includes(j.status))) return null;
+  const hold = frameRejectedHold(f, f.rejected, snap.episode.orderVersion);
+  if (!ownerSaid(snap, hold.key)) return { kind: 'hold', hold };
+  const notes = f.rejected.notes?.trim().slice(0, 5000);
+  return writeFrameScript(snap, x, `the owner turned the frame's script v${f.rejected.version} down and asked for it to be written again`, notes ? { notes } : {});
 }
 
 /**
@@ -209,7 +358,7 @@ export function frameScriptBudgetHold(f: Pick<FrameFacts, 'spentUsd' | 'scriptEs
  * approved) is a hold that asks the owner for it instead (frameOwnerHold); above L0 the lane waits for the frame's
  * Autopilot as before.
  */
-export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view' | 'frame'>): Decision<ProducingAction> | null {
+export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view' | 'frame' | 'fix'>): Decision<ProducingAction> | null {
   const { view, frame: f } = x;
   const v = snap.episode.orderVersion;
   const frameStatus = snap.frame.status;
@@ -217,39 +366,61 @@ export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view
     const jobs = f.jobs.filter((j) => j.type === 'SCRIPT' && j.orderVersion === v);
     if (jobs.some((j) => ACTIVE.includes(j.status))) return { kind: 'wait', why: `the frame's script for running order v${v} is being written` };
     const last = jobs.at(-1);
-    const write = (why: string): Decision<ProducingAction> => {
-      const hold = frameScriptBudgetHold(f, `Writing the frame's script for running order v${v}`, 'write it', `frame-cap:script:v${v}`);
-      return hold ? { kind: 'hold', hold } : { kind: 'act', action: { kind: 'FRAME_SCRIPT', orderVersion: v }, why };
-    };
+    const write = (why: string, more: { notes?: string; rewind?: true } = {}): Decision<ProducingAction> => writeFrameScript(snap, x, why, more);
     // Its job FAILED (the frame project FAILED with it) or CANCELLED: the owner is asked, never a silent wait.
     if (last && (last.status === 'CANCELLED' || (last.status === 'FAILED' && frameStatus === 'FAILED'))) {
       const key = `frame-script-failed:${last.id}`;
       if (resumedFor(snap, key, 'CONTINUE')) return write(`the owner asked for the frame's script for running order v${v} again`);
-      return { kind: 'hold', hold: frameJobHold('script', last, key, v) };
+      return { kind: 'hold', hold: frameJobHold('script', last, key, v, { price: about(f.scriptEstimateUsd) }) };
     }
     // L0-FRAME: its script under review waits for the owner (nobody else approves it at L0).
     const owner = frameOwnerHold(snap, f, null);
     if (owner) return { kind: 'hold', hold: owner };
+    // KI-937 (H1): its script for this order was turned down by the owner: said so, and written again when they ask.
+    const rejected = last ? frameRejected(snap, x) : null;
+    if (rejected) return rejected;
     if (last) return { kind: 'wait', why: `the frame's script for running order v${v} is with the Judge (its SCRIPT gate) or being revised` };
-    if (frameStatus === 'VOICE_GENERATING' || frameStatus === 'VOICE_REVIEW') return { kind: 'wait', why: `the frame's narration of its earlier script finishes before its script is written for running order v${v}` };
+    if (frameStatus === 'VOICE_GENERATING' || frameStatus === 'VOICE_REVIEW') {
+      // KI-937 (M4): at L0 nobody but the owner finishes the narration of the earlier script, and it is of no use to
+      // the new order: with nothing recording, it is set aside (the frame goes back to its approved script) and the
+      // script is written for the order in force, as it is from any other status. Above L0 the frame's Autopilot
+      // finishes it.
+      const voicing = snap.frame.activeJobs.includes('VOICE') || f.jobs.some((j) => j.type === 'VOICE' && ACTIVE.includes(j.status));
+      if (f.level !== 'L0' || voicing) return { kind: 'wait', why: `the frame's narration of its earlier script finishes before its script is written for running order v${v}` };
+      return write(`the running order changed while the frame's narration of its earlier script waited for the owner: it is set aside, and the frame's script is written for running order v${v}`, { rewind: true });
+    }
     return write(`the frame's script is written for running order v${v}`);
   }
   const pending = f.stale.find((s) => !f.checkedStale.includes(s.key));
   // The revision is paid from the frame's cap (KI-285): checked before it starts.
-  const revisionHold = pending?.stale ? frameScriptBudgetHold(f, `Revising the frame's script for ${pending.candidateKey}'s new script`, 'revise it', `frame-cap:stale:${pending.key}`) : null;
-  if (revisionHold) return { kind: 'hold', hold: revisionHold };
-  if (pending) return { kind: 'act', action: { kind: 'FRAME_STALENESS', fact: pending, frameScriptId: f.script.id, baseVersion: f.script.version }, why: `${pending.candidateKey}'s script moved from v${pending.fromVersion} to v${pending.toVersion} since the frame was written: ${pending.stale ? `the frame's ${pending.reasons.join('; ')}` : 'the frame is not affected'}` };
+  const revisionHold = pending?.stale ? frameScriptBudgetHold(f, `Revising the frame's script for ${pending.candidateKey}'s new script`, 'revise it', `frame-grant:stale:${pending.key}`) : null;
+  const revisionGrant = revisionHold ? frameGrantOf(snap, x, revisionHold) : null;
+  if (revisionHold && !revisionGrant) return { kind: 'hold', hold: revisionHold };
+  if (pending) return { kind: 'act', action: { kind: 'FRAME_STALENESS', fact: pending, frameScriptId: f.script.id, baseVersion: f.script.version, ...revisionGrant }, why: `${pending.candidateKey}'s script moved from v${pending.fromVersion} to v${pending.toVersion} since the frame was written: ${pending.stale ? `the frame's ${pending.reasons.join('; ')}` : 'the frame is not affected'}` };
   if (f.jobs.some((j) => j.type === 'SCRIPT' && ACTIVE.includes(j.status))) return { kind: 'wait', why: "the frame's script is being revised" };
   if (frameStatus === 'FAILED') {
-    const failed = f.jobs.filter((j) => j.status === 'FAILED').at(-1) ?? null;
-    const key = `frame-failed:${f.failedFromStatus ?? 'unknown'}:${failed?.id ?? 'none'}`;
-    if (!resumedFor(snap, key)) return { kind: 'hold', hold: frameJobHold(f.failedFromStatus === 'SCRIPT_DRAFT' ? 'script' : 'narration', failed, key, v) };
-    return { kind: 'wait', why: `the frame project is FAILED in ${f.failedFromStatus ?? 'its last step'}: retry its job on the frame project` };
+    // KI-937 (H2): the owner's "try it again" retries the failed job as the frame's own page does (ProjectService
+    // retryJob), at what the step is reckoned to cost and within the frame's cap. Until then, and whenever the retry is
+    // refused, the episode stays held and says so: never a wait nobody ends.
+    const step = f.failedFromStatus === 'SCRIPT_DRAFT' ? 'script' : 'narration';
+    const failures = f.jobs.filter((j) => j.status === 'FAILED' && j.type !== 'EPISODE_FRAME_RENDER');
+    const failed = failures.filter((j) => j.type === (step === 'script' ? 'SCRIPT' : 'VOICE')).at(-1) ?? failures.at(-1) ?? f.jobs.filter((j) => j.status === 'FAILED').at(-1) ?? null;
+    const key = `${FRAME_FAILED}${f.failedFromStatus ?? 'unknown'}:${failed?.id ?? 'none'}`;
+    const estimateUsd = step === 'script' ? f.scriptEstimateUsd : (f.voiceEstimateUsd ?? 0);
+    if (!failed || !ownerSaid(snap, key)) return { kind: 'hold', hold: frameJobHold(step, failed, key, v, { label: failed ? 'Try it again' : 'Go on: I tried it again on its page', price: failed ? about(estimateUsd) : '' }) };
+    const short = estimateUsd > 0 ? frameScriptBudgetHold({ ...f, scriptEstimateUsd: estimateUsd }, `Trying the frame's ${step} again`, 'try it again', `frame-grant:retry:${failed.id}`) : null;
+    const grant = short ? frameGrantOf(snap, x, short) : null;
+    if (short && !grant) return { kind: 'hold', hold: short };
+    const why = `the owner asked for the frame's ${step} to be tried again`;
+    return { kind: 'act', action: { kind: 'FRAME_RETRY', jobId: failed.id, step, ...grant }, why: grant ? `the owner granted the frame ${usd(grant.grantUsd)} for it: ${why}` : why };
   }
   if (frameStatus !== 'VOICE_COMPLETE' || !f.voice) {
     // L0-FRAME: its revision under review, its lines to voice, or its narration to approve wait for the owner.
     const owner = frameOwnerHold(snap, f, f.script);
     if (owner) return { kind: 'hold', hold: owner };
+    // KI-937 (H1): its revision was turned down by the owner: said so, and the script written again when they ask.
+    const rejected = frameRejected(snap, x);
+    if (rejected) return rejected;
     return { kind: 'wait', why: `the frame's script v${f.script.version} for running order v${v} is approved: its narration is under way` };
   }
 
@@ -346,11 +517,14 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
   }
   const last = jobs.at(-1) ?? null;
   const failedParts = connective.filter((s) => s.status === 'FAILED');
+  // KI-937: a render pays only for the presenter's sets the channel's library does not hold approved yet.
+  const setsOwed = (x.frame.setsOwed ?? 0) > 0;
+  const renderPrice = setsOwed ? ` (up to ${usd(FRAME_RENDER_SETS_CEILING_USD)})` : '';
   let again = false;
   if (last?.status === 'FAILED' || last?.status === 'CANCELLED' || failedParts.length) {
     const key = `frame-render-failed:${last && last.status !== 'SUCCEEDED' ? last.id : failedParts.map((s) => s.segmentKey).join(',')}`;
     if (!resumedFor(snap, key, 'CONTINUE')) {
-      const hold = frameJobHold('render', last?.status === 'SUCCEEDED' ? null : last, key, v);
+      const hold = frameJobHold('render', last?.status === 'SUCCEEDED' ? null : last, key, v, { price: renderPrice });
       if (failedParts.length && (last?.status === 'SUCCEEDED' || !last?.error)) hold.message = `The frame render of running order v${v} failed: ${list(failedParts.map((s) => s.segmentKey))} not rendered`;
       return { kind: 'hold', hold };
     }
@@ -360,23 +534,30 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
   } else if (last?.status === 'SUCCEEDED' && !renarrated && !restoried.length) {
     const missing = connective.filter((s) => s.status !== 'RENDERED').map((s) => s.segmentKey);
     const key = `frame-render-incomplete:${last.id}`;
-    if (!resumedFor(snap, key, 'CONTINUE')) return { kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key, message: `The frame render of running order v${v} finished, and ${list(missing)} still not rendered`, choices: [{ action: 'CONTINUE', label: 'Render it again' }] } };
+    if (!resumedFor(snap, key, 'CONTINUE')) return { kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key, message: `The frame render of running order v${v} finished, and ${list(missing)} still not rendered`, choices: [{ action: 'CONTINUE', label: `Render it again${renderPrice}` }] } };
     again = true;
   }
   if (x.frame.capUsd === null) return { kind: 'hold', hold: unreadableBudgetHold(x.frame.capProblem ?? "the frame's grants cannot be read") };
-  if (x.frame.spentUsd >= x.frame.capUsd) {
-    const key = `frame-cap:v${v}:${x.frame.capUsd}`;
-    return {
-      kind: 'hold',
-      hold: {
-        kind: 'budget',
-        code: 'budget',
-        key,
-        message: `The frame has spent ${usd(x.frame.spentUsd)} of its ${usd(x.frame.capUsd)} cap, so its render cannot start: grant the frame more to render it`,
-        choices: [{ action: 'CONTINUE', label: "Go on: the frame's budget is raised" }],
-        numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd },
-      },
+  let grant: Required<FrameGrant> | null = null;
+  // KI-937 (M3): the render job refuses a presenter picture that does not fit the frame's cap, and fails for good. So
+  // with a set still to pay for, what the pictures may cost at most has to fit before the job starts, not only once
+  // the cap is spent: the job is never started only to fail.
+  const usedUp = x.frame.spentUsd >= x.frame.capUsd;
+  if (usedUp || (setsOwed && x.frame.spentUsd + FRAME_RENDER_SETS_CEILING_USD > x.frame.capUsd)) {
+    // What the render's presenter pictures may cost at most, over what the frame has spent: the owner's "go on" grants it.
+    const need = centsUp(x.frame.spentUsd + FRAME_RENDER_SETS_CEILING_USD - x.frame.capUsd);
+    const hold: HoldSpec = {
+      kind: 'budget',
+      code: 'budget',
+      key: `frame-grant:render:v${v}:${x.frame.capUsd}`,
+      message: usedUp
+        ? `The frame has spent ${usd(x.frame.spentUsd)} of its ${usd(x.frame.capUsd)} cap, so its render cannot start: grant the frame more to render it (it may spend up to ${usd(FRAME_RENDER_SETS_CEILING_USD)} on its presenter pictures)`
+        : `The frame has spent ${usd(x.frame.spentUsd)} of its ${usd(x.frame.capUsd)} cap, and its render may spend up to ${usd(FRAME_RENDER_SETS_CEILING_USD)} on presenter pictures the channel does not have yet: grant the frame more to render it`,
+      choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and render it` }],
+      numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, ceilingUsd: FRAME_RENDER_SETS_CEILING_USD, grantUsd: need },
     };
+    grant = frameGrantOf(snap, x, hold);
+    if (!grant) return { kind: 'hold', hold };
   }
   const why = again
     ? `the frame render of running order v${v} is asked for again`
@@ -385,7 +566,7 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
       : restoried.length
         ? `${list(restoried)} rendered again after the frame render: the frame's parts of running order v${v} that show ${restoried.length === 1 ? 'it' : 'them'} are rendered again`
         : `every story is rendered and the frame narrated: the frame's ${connective.length} parts of running order v${v} are rendered`;
-  return { kind: 'act', action: { kind: 'FRAME_RENDER', orderVersion: v }, why };
+  return { kind: 'act', action: { kind: 'FRAME_RENDER', orderVersion: v, ...grant }, why: grant ? `the owner granted the frame ${usd(grant.grantUsd)} for its render: ${why}` : why };
 }
 
 // ── Loading ──────────────────────────────────────────────────────────────────
@@ -436,13 +617,14 @@ function watchedJudgements(snap: Pick<EpisodeSnapshot, 'resumes'>): string[] {
  * A render is the story's segment once the Judge passed it and its Autopilot gave it the episode, or once the owner
  * kept it: from a render hold (ACCEPT, EPISODE_RENDER_ACCEPTED), or as story 1 by "Make the rest" at Stop 2.
  */
-async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<ProductionView, 'segments' | 'stories'>): Promise<{ marks: SegmentMark[]; advised: AdvisedRender[] }> {
-  const none = { marks: [], advised: [] };
+async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<ProductionView, 'segments' | 'stories'>): Promise<{ marks: SegmentMark[]; advised: AdvisedRender[]; unadvised: string[] }> {
+  const none = { marks: [], advised: [], unadvised: [] };
   const open = view.segments.filter((s) => s.role === 'STORY' && s.storyProjectId && s.status !== 'RENDERED' && s.status !== 'SUPERSEDED');
   if (!open.length) return none;
   const ids = open.map((s) => s.storyProjectId!);
   const renders = await db.animationRender.findMany({
-    where: { projectId: { in: ids }, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
+    // KI-927: of the whole story's storyboard, as its Autopilot renders it: a render of an approved preview is not it.
+    where: { projectId: { in: ids }, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL', status: 'APPROVED' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, projectId: true, assetId: true, voiceAssemblyId: true, report: true, createdAt: true, asset: { select: { durationMs: true } } },
   });
@@ -468,6 +650,9 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
   const reopened = await reopenings(db, snap.episode.frameProjectId);
   const out: SegmentMark[] = [];
   const advised: AdvisedRender[] = [];
+  // KI-910: the stories whose finished render nobody advised on (its look was missed, or the line about it was never
+  // written): their Autopilot is nudged (loadProducing), which asks the Judge within its tries or writes the line.
+  const unadvised: string[] = [];
   for (const s of open) {
     const r = newest.get(s.storyProjectId!);
     if (!r) continue;
@@ -486,7 +671,13 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
       const m = snap.members.find((x) => x.projectId === s.storyProjectId);
       if (!m || m.archived || m.activeJobs.length) continue;
       const advice = await renderAdvice({ db }, s.storyProjectId!, r.id);
-      if (!advice || resumedFor(snap, `${MEMBER_ESCALATED}${s.storyProjectId!}:${advice.eventId}`)) continue;
+      if (!advice) {
+        // Not a render the Judge decided at its gate (sent back or escalated above L0): that one is its Autopilot's.
+        const judged = await db.judgement.findFirst({ where: { projectId: s.storyProjectId!, gate: 'ANIMATION', artifactId: r.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { advisory: true } });
+        if (!judged || judged.advisory) unadvised.push(s.storyProjectId!);
+        continue;
+      }
+      if (resumedFor(snap, `${MEMBER_ESCALATED}${s.storyProjectId!}:${advice.eventId}`)) continue;
       advised.push({ projectId: s.storyProjectId!, candidateKey: key ?? '?', title: m.title, segmentKey: s.segmentKey, renderId: r.id, eventId: advice.eventId, judgementId: advice.judgementId, verdict: advice.verdict, summary: advice.summary });
       continue;
     }
@@ -507,7 +698,7 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
       ...(owned.includes(j.id) && (j.advisory || j.verdict !== 'PASS') ? { kept: true as const, ...(j.advisory ? { advised: j.verdict } : {}) } : {}),
     });
   }
-  return { marks: out, advised };
+  return { marks: out, advised, unadvised };
 }
 
 /**
@@ -521,7 +712,7 @@ export function advisedRenderHold(a: AdvisedRender): HoldSpec {
     kind: 'config',
     code: 'render-escalated',
     key: `${MEMBER_ESCALATED}${a.projectId}:${a.eventId}`,
-    message: `Story ${a.candidateKey} "${a.title}" is rendered: keep it as the story in the episode, or re-plan it on its storyboard page and render it again. The Judge only advised on it (${a.verdict}): ${a.summary}`.slice(0, 1900),
+    message: `Story ${a.candidateKey} "${a.title}" is rendered: keep it as the story in the episode, or re-plan it on its storyboard page and render it again. The Judge only advised on it (${a.verdict}): ${a.summary}`.slice(0, 2200),
     choices: [
       { action: 'ACCEPT', label: `Keep ${a.candidateKey}'s render as it is` },
       { action: 'CONTINUE', label: `Go on: I re-planned ${a.candidateKey} on its storyboard page` },
@@ -617,6 +808,16 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
   // L0-FRAME: the channel's level, as qa.ts reads it (a paused or archived channel acts on nothing by itself: L0).
   const channel = await db.channel.findUnique({ where: { id: e.channelId }, select: { status: true, autonomyLevel: true } });
   const level: AutonomyLevel = channel?.status === 'ACTIVE' ? channel.autonomyLevel : 'L0';
+  // KI-937: the frame's newest script, when a person rejected it, with the notes they left (the SCRIPT gate's
+  // approval).
+  const newest = await db.script.findFirst({ where: { projectId: e.frameProjectId }, orderBy: { version: 'desc' }, select: { id: true, version: true, status: true } });
+  let rejected: FrameFacts['rejected'] = null;
+  if (newest?.status === 'REJECTED') {
+    const said = await db.approval.findFirst({ where: { projectId: e.frameProjectId, scriptId: newest.id, gate: 'SCRIPT', decision: 'REJECTED' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { notes: true } });
+    // Only a rejection that was recorded as one is said as "turned down".
+    if (said) rejected = { id: newest.id, version: newest.version, notes: said.notes?.trim() || null };
+  }
+  const setsApproved = await db.castSet.count({ where: { channelId: e.channelId, key: { in: [...PRESENTER_SET_KEYS] }, status: 'APPROVED' } });
   return {
     failedFromStatus: project?.failedFromStatus ?? null,
     jobs,
@@ -630,6 +831,9 @@ export async function loadFrameFacts(db: Database, snap: EpisodeSnapshot, view: 
     capUsd,
     capProblem,
     level,
+    rejected,
+    voiceEstimateUsd: await stepEstimateUsd(db, e.frameProjectId, 'VOICE'),
+    setsOwed: Math.max(0, PRESENTER_SET_KEYS.length - setsApproved),
     ...(level === 'L0' ? { review: await frameReview(db, snap), narration: script ? await frameNarration(db, e.frameProjectId, script.id) : null } : {}),
   };
 }
@@ -660,7 +864,8 @@ async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<P
   const view = await loadProductionView(db, snap);
   const turn = renderTurnWaiting(snap, view);
   if (turn.length) ctx.nudgeMembers(turn, "the episode's render turn is free");
-  const { marks, advised } = await storyRenderFacts(db, snap, view);
+  const { marks, advised, unadvised } = await storyRenderFacts(db, snap, view);
+  if (unadvised.length) ctx.nudgeMembers(unadvised, 'a finished render the Judge has not advised on');
   // Catalogue rows: a story marked now, or rendered (carried over, or marked before a crash) with its row missing or behind.
   const rendered = view.segments.filter((s) => s.role === 'STORY' && s.status === 'RENDERED' && s.storyProjectId && s.animationRenderId).map((s) => ({ projectId: s.storyProjectId!, renderId: s.animationRenderId! }));
   const wanted = await staleCatalogue(db, [...rendered, ...marks.map((m) => ({ projectId: m.projectId, renderId: m.renderId }))]);
@@ -713,16 +918,57 @@ async function applySegments(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract
   return 'did';
 }
 
+/**
+ * Grants the frame what the owner's "go on" allowed for this step (FrameGrant), before the step starts: nothing when it
+ * carries none; a budget hold when the episode's cap has no room for it (nothing is granted, and the step does not start).
+ */
+async function grantFrame(ctx: DirectorCtx, snap: EpisodeSnapshot, a: FrameGrant, what: string): Promise<HoldSpec | null> {
+  if (!a.grantUsd || !a.holdKey) return null;
+  return grantFor(ctx, { projectId: snap.episode.frameProjectId, usd: a.grantUsd, to: 'the frame', what, holdKey: a.holdKey, lockEpisode });
+}
+
 async function applyFrameScript(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<ProducingAction, { kind: 'FRAME_SCRIPT' }>): Promise<Applied> {
   const scripts = ctx.deps.scripts;
   if (!scripts) return { hold: scriptsMissingHold("write the frame's script") };
   if (!(await ctx.renewLease())) return { wait: "the lease was lost before the frame's script was asked for" };
+  const short = await grantFrame(ctx, snap, a, `writing the frame's script for running order v${a.orderVersion}`);
+  if (short) return { hold: short };
   try {
-    await scripts.generateFrameScript(snap.episode.frameProjectId, { episodeId: snap.episode.id, orderVersion: a.orderVersion }, DIRECTOR_ACTOR);
+    // KI-937 (M4): the narration of an earlier script that waited for the owner is set aside first (the frame goes back
+    // to its approved script, from where a script is written), only while the frame is still there.
+    if (a.rewind) {
+      const frame = await ctx.db.project.findUnique({ where: { id: snap.episode.frameProjectId }, select: { status: true } });
+      if (frame?.status === 'VOICE_GENERATING' || frame?.status === 'VOICE_REVIEW') {
+        await scripts.rewind(snap.episode.frameProjectId, { to: 'SCRIPT_APPROVED', reason: `Running order v${a.orderVersion} replaced the one this narration was made for: the episode's Director writes the frame's script for it` }, DIRECTOR_ACTOR);
+      }
+    }
+    // KI-937 (H1): the owner's notes on the script they turned down are the writer's brief.
+    await scripts.generateFrameScript(snap.episode.frameProjectId, { episodeId: snap.episode.id, orderVersion: a.orderVersion, ...(a.notes ? { notes: a.notes } : {}) }, DIRECTOR_ACTOR);
   } catch (err) {
-    if (err instanceof ConflictError) return { wait: `refused: the frame's script cannot be asked for now: ${err.message}` };
+    if (err instanceof ConflictError || err instanceof TransitionError) return { wait: `refused: the frame's script cannot be asked for now: ${err.message}` };
     throw err;
   }
+  return 'did';
+}
+
+/**
+ * KI-937 (H2): the frame's failed job is tried again as its own page's Retry does (ProjectService.retryJob: the frame
+ * goes back to the step it failed in, and the new job resumes what the failed one saved). A retry that is refused (the
+ * step was tried again since, or its order is not the one in force) holds the episode with why, and where it is done.
+ */
+async function applyFrameRetry(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<ProducingAction, { kind: 'FRAME_RETRY' }>): Promise<Applied> {
+  if (!(await ctx.renewLease())) return { wait: `the lease was lost before the frame's ${a.step} was tried again` };
+  const refused = await startRefusal(ctx.db, snap.episode.frameProjectId);
+  if (refused) return { hold: cannotStartHold(refused, `the frame's ${a.step}`) };
+  const short = await grantFrame(ctx, snap, a, `trying the frame's ${a.step} again`);
+  if (short) return { hold: short };
+  try {
+    await ctx.projects.retryJob(a.jobId, DIRECTOR_ACTOR);
+  } catch (err) {
+    if (err instanceof ConflictError || err instanceof NotFoundError || err instanceof TransitionError) return { hold: frameRetryRefusedHold(a, err.message) };
+    throw err;
+  }
+  ctx.logger.info({ episodeId: snap.episode.id, jobId: a.jobId, step: a.step }, "the Director tried the frame's failed step again for its owner");
   return 'did';
 }
 
@@ -732,6 +978,8 @@ async function applyStaleness(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extrac
     const scripts = ctx.deps.scripts;
     if (!scripts) return { hold: scriptsMissingHold("revise the frame's script") };
     if (!(await ctx.renewLease())) return { wait: "the lease was lost before the frame's revision was asked for" };
+    const short = await grantFrame(ctx, snap, a, `revising the frame's script for ${fact.candidateKey}'s new script`);
+    if (short) return { hold: short };
     try {
       await scripts.reviseScript(
         snap.episode.frameProjectId,
@@ -757,6 +1005,8 @@ async function applyStaleness(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extrac
 
 async function applyFrameRender(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<ProducingAction, { kind: 'FRAME_RENDER' }>): Promise<Applied> {
   type Queued = Awaited<ReturnType<DirectorCtx['projects']['enqueueJob']>>;
+  const short = await grantFrame(ctx, snap, a, `the frame render of running order v${a.orderVersion}`);
+  if (short) return { hold: short };
   const done = await ctx.db.$transaction(async (tx): Promise<{ wait: string } | { hold: HoldSpec } | { job: Queued | null }> => {
     const e = await stillProducing(tx, snap, a.orderVersion);
     if (!e) return { wait: 'the episode changed meanwhile' };
@@ -784,6 +1034,8 @@ export async function applyProducing(ctx: DirectorCtx, snap: EpisodeSnapshot, ac
       return applySegments(ctx, snap, action);
     case 'FRAME_SCRIPT':
       return applyFrameScript(ctx, snap, action);
+    case 'FRAME_RETRY':
+      return applyFrameRetry(ctx, snap, action);
     case 'FRAME_STALENESS':
       return applyStaleness(ctx, snap, action);
     case 'FRAME_RENDER':

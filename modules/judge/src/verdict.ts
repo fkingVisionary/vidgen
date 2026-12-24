@@ -1,6 +1,6 @@
 import { clearOfCornerX } from '@docengine/animation';
 import { ANIMATION_STAGING_CHECKS, AnimationPresenterReport, LOOK_BROKEN_MAX, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, narratorZone, type NarratorBleed, type NarratorSpan } from '@docengine/core';
-import type { AnimationStagingCheck, CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
+import type { AnimationStagingCheck, CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, RiskFlag, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
 import type { FrameCheckKind, FrameFinding } from '@docengine/script';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
 
@@ -69,6 +69,11 @@ export interface RenderFacts {
   /** Scenes the look judge scored under its bar, after the render's own re-staging. */
   lookFailing: { id: string; shotKey: string | null; score: number; issues: string[] }[];
   lookThreshold: number;
+  /**
+   * Scenes asked of the look judge that got no score in any round (KI-908: its call would have passed the render's
+   * ceiling, failed, or came back without them); absent or empty: none. Nobody has checked their pictures.
+   */
+  lookUnjudged?: { id: string; shotKey: string | null }[];
   /**
    * The narrator on screen (SW-024), when the render carries one (its stored spec's `narrator`: narratorFactsOf);
    * absent: no narrator, and the 'presenter' pre-check never runs.
@@ -391,6 +396,7 @@ const whatIsWrong = (reason: string) => (reason.lastIndexOf(': ') > 0 ? reason.s
 const ESCALATION_SUMMARY_MAX = 1800;
 /** Text cut to `n` characters, an ellipsis marking the cut. */
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
+const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Shots in a list ("SH003, SH007"), at most `n` of them. */
 const shotList = (xs: readonly string[], n = 6) => `${[...new Set(xs)].slice(0, n).join(', ')}${new Set(xs).size > n ? ', …' : ''}`;
 /** "a, b and c". */
@@ -451,6 +457,35 @@ export function renderDecision(fixes: readonly JudgeFix[]): string {
 }
 
 /**
+ * KI-908: the counted checks the render pre-check reads by name, each given its own fix and part of the list below. A
+ * failed counted check that is none of these was never said to anyone: the paid Judge was asked, and could pass a
+ * render whose own checks had failed. Every other failed check is now said in the same list (unreadChecks).
+ */
+const READ_CHECKS: ReadonlySet<string> = new Set<string>(['probe', 'sets', 'music-levels', 'sfx-levels', 'flash', 'blank', 'presenter', ...ANIMATION_STAGING_CHECKS]);
+/** What such a check found, in the owner's words (a check not listed here is said by its own name). */
+const CHECK_SAID: Readonly<Record<string, string>> = {
+  motion: 'scenes that hold still too long',
+  'style-anchors': "the channel's style drawings could not be used for the cast",
+  'cast-qa': 'drawings that were rejected or could not be had',
+};
+const checkSaid = (name: string) => CHECK_SAID[name] ?? `the render's "${name}" check failed`;
+
+/**
+ * The failed counted checks nothing else of the pre-check reads (KI-908). 'look' is read through its scenes (under the
+ * bar, or never scored) and is left to lookNotRun when it has none; 'presenter' is read through the narrator's
+ * measurements (narratorPrecheck: a render whose spec carries no narrator never trips it).
+ */
+function unreadChecks(r: RenderFacts): RenderFacts['failedChecks'] {
+  return r.failedChecks.filter((c) => !READ_CHECKS.has(c.name) && c.name !== 'look');
+}
+
+/** The look judge's failed check when it names no scene (it did not run, or scored nothing): nobody checked the pictures. */
+function lookNotRun(r: RenderFacts): { name: string; detail: string } | null {
+  if (r.lookFailing.length || r.lookUnjudged?.length) return null;
+  return r.failedChecks.find((c) => c.name === 'look') ?? null;
+}
+
+/**
  * The render pre-check (ANIMATION). A finished render is never sent back for a new render: the channel owner decided
  * (2026-12-07) that faults are fixed inside the render, at the step that causes them, and not by rendering again until
  * nothing fails. So whatever its measured checks still find goes to the owner, named shot by shot, for them to decide
@@ -466,6 +501,10 @@ export function renderDecision(fixes: readonly JudgeFix[]): string {
  *   of them, so the cap of 20 drops those first (KI-900).
  *   The flash and blank frames the scan of the finished file found (FILECHECK-1, KI-897) are named with their shots as
  *   the render's own fault: the storyboard is not at fault for them, and rendering again is the cure for now.
+ *   Every other counted check that failed (scenes holding still, drawings rejected, the style drawings not used: KI-908)
+ *   is a part of the list too, in plain words with the check's own detail, so no failed check is left to the model.
+ * - the scenes the look judge never scored, or a look judge that did not run (KI-908): an escalation, its own sentence
+ *   (nobody checked those pictures, and no re-plan cures that).
  */
 export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | null {
   if (!r) return { verdict: 'ESCALATE', summary: 'The render has no report to judge: look at it yourself', fixes: [], risks: [] };
@@ -496,12 +535,21 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
   // The finished file's flash and blank frames, each with its shot: the render's fault, never the storyboard's.
   const fileFaults = fileFaultsOf(r);
   for (const f of fileFaults.slice(0, FILE_FAULT_FIXES)) fixes.push(fix(`${FILE_FAULT_LEAD}${clip(f.detail.replace(/\.+$/, ''), 400)} (${FILE_FAULT_CURE})`, f.shotKey ?? '*'));
+  // KI-908: every other counted check that failed, in the check's own words: ahead of the scenes only short of the
+  // look bar, so the cap never drops one.
+  const unread = unreadChecks(r);
+  for (const c of unread) fixes.push(fix(`${upperFirst(checkSaid(c.name))}: ${clip(c.detail.replace(/\.+$/, ''), 400)}`, '*'));
   // Last, the scenes only short of the look bar: on a channel whose bar nearly no scene reaches they are a hundred
   // fixes, and the cap of 20 must drop them before a set, a level rule or a fault of the file (KI-900).
   for (const s of lookUnder) fixes.push(fix(`${s.id} scored ${s.score}/10 (bar ${r.lookThreshold}): ${list(s.issues, 3)}`, s.shotKey ?? '*'));
-  const escalations = narrator?.escalations ?? [];
-  if (!fixes.length && !escalations.length) return null;
   const shotOf = (s: { id: string; shotKey: string | null }) => s.shotKey ?? s.id;
+  const escalations = [...(narrator?.escalations ?? [])];
+  // KI-908: pictures nobody checked. Not a fault of the plan, so no fix: its own sentence, as the narrator's are.
+  const unjudged = r.lookUnjudged ?? [];
+  if (unjudged.length) escalations.push(`The look judge did not see ${unjudged.length} scene(s) (${shotList(unjudged.map(shotOf))}), so nobody has checked their pictures: watch them yourself`);
+  const noLook = lookNotRun(r);
+  if (noLook) escalations.push(`The look judge gave no verdict on any scene (${clip(noLook.detail.replace(/\.+$/, ''), 300)}), so nobody has checked the pictures: watch the render yourself`);
+  if (!fixes.length && !escalations.length) return null;
   // Each staging rule still broken: its shots, and what is wrong in each in the render's own words.
   const rules = ANIMATION_STAGING_CHECKS.filter((c) => staging.some((p) => p.check === c)).map((c) => {
     const of = staging.filter((p) => p.check === c);
@@ -509,7 +557,8 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
     return where.length ? `${STAGING_RULE_WORDS[c]} still broken in shot${where.length > 1 ? 's' : ''} ${andList(where)}` : `${STAGING_RULE_WORDS[c]} still broken: ${of.map((p) => p.reason).join('; ')}`;
   });
   const parts = [
-    r.missingCast.length ? `${r.missingCast.length} cast item(s) missing` : null,
+    // Where the drawing check's own failed check is said below, its words cover the missing cast too (KI-908).
+    r.missingCast.length && !unread.some((c) => c.name === 'cast-qa') ? `${r.missingCast.length} cast item(s) missing` : null,
     r.emptyScenes.length ? `${r.emptyScenes.length} scene(s) with nobody on stage (${shotList(r.emptyScenes.map(shotOf))})` : null,
     lookBroken.length ? `${lookBroken.length} scene(s) the look judge calls broken (${shotList(lookBroken.map(shotOf))})` : null,
     lookUnder.length ? `${lookUnder.length} scene(s) under the look bar (${shotList(lookUnder.map(shotOf))})` : null,
@@ -517,6 +566,7 @@ export function renderPrecheck(r: RenderFacts | undefined): PrecheckResult | nul
     ...rules,
     levels ? 'the music level rule broken' : null,
     sfxLevels ? "the sound effects' level rule broken" : null,
+    ...unread.map((c) => `${checkSaid(c.name)} (${clip(c.detail.replace(/\.+$/, ''), 160)})`),
     ...(narrator?.parts ?? []),
     fileFaults.length ? `${fileFaultsSaid(fileFaults)} (a fault of the render, not of the storyboard: ${FILE_FAULT_CURE})` : null,
   ].filter((x): x is string => !!x);
@@ -587,6 +637,24 @@ const COMMISSION_VERDICTS: Readonly<Record<CommissioningOutcome, JudgeVerdict>> 
  * facts) and the outcome is the verdict (COMMISSION_VERDICTS), not decided: ESCALATE. A MORE_RESEARCH send-back's
  * fixes are the further round's brief.
  */
+/**
+ * A risk the Judge flags, in the owner's words (KI-910). What code overrode is appended to the summary, and the summary
+ * is read on the activity line and on a hold card: so it names a criterion by its label and a risk by these words with
+ * the Judge's own detail, never by the rubric's ids or the flag's name.
+ */
+export const RISK_WORDS: Readonly<Record<RiskFlag, string>> = {
+  FACTUAL_UNCERTAINTY: 'a fact that may be wrong',
+  SENSITIVE_TOPIC: 'a sensitive subject',
+  REAL_PERSON_LIKENESS: 'the likeness of a real person',
+  COST_OVERRUN: 'the cost',
+};
+const RISK_DETAIL_MAX = 140;
+function riskSaid(r: JudgeRisk): string {
+  const detail = r.detail.replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '');
+  if (!detail) return RISK_WORDS[r.flag];
+  return `${RISK_WORDS[r.flag]} (${detail.length > RISK_DETAIL_MAX ? `${detail.slice(0, RISK_DETAIL_MAX - 1).trimEnd()}…` : detail})`;
+}
+
 export function finalizeJudgement(rubric: Rubric, out: JudgeOutput): FinalVerdict;
 export function finalizeJudgement(rubric: Rubric, out: CommissionOutput, commission: CommissionFacts | undefined): CommissionVerdict;
 export function finalizeJudgement(rubric: Rubric, out: JudgeOutput | CommissionOutput, commission?: CommissionFacts): FinalVerdict | CommissionVerdict {
@@ -596,7 +664,7 @@ export function finalizeJudgement(rubric: Rubric, out: JudgeOutput | CommissionO
   const overrides: string[] = [];
   let verdict = out.verdict;
   let fixes = out.fixes;
-  const missing = rubric.criteria.filter((c) => !scores.some((s) => s.criterion === c.id)).map((c) => c.id);
+  const missing = rubric.criteria.filter((c) => !scores.some((s) => s.criterion === c.id)).map((c) => c.label);
   const failing = rubric.criteria.filter((c) => {
     const s = scores.find((x) => x.criterion === c.id);
     return s !== undefined && s.score < c.passAt;
@@ -608,11 +676,11 @@ export function finalizeJudgement(rubric: Rubric, out: JudgeOutput | CommissionO
   }
   if (verdict !== 'ESCALATE' && high.length) {
     verdict = 'ESCALATE';
-    overrides.push(`high risk: ${high.map((r) => r.flag).join(', ')}`);
+    overrides.push(`high risk: ${high.map(riskSaid).join('; ')}`);
   }
   if (verdict === 'PASS' && (failing.length || (score !== null && score < rubric.passScore))) {
     verdict = 'SEND_BACK';
-    overrides.push(failing.length ? `below the bar: ${failing.map((c) => c.id).join(', ')}` : `score ${score} below ${rubric.passScore}`);
+    overrides.push(failing.length ? `below the bar: ${failing.map((c) => c.label).join(', ')}` : `score ${score} below ${rubric.passScore}`);
   }
   if (verdict === 'SEND_BACK' && !fixes.length) {
     // The criteria below their bar, else those below the pass score: what holds the work back.

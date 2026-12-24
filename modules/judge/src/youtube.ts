@@ -41,6 +41,113 @@ export function classify(status: number, body: string): PublishError {
   return new PublishError('REJECTED', `the platform refused it: ${status} ${text}`);
 }
 
+// ── Text the platform takes (KI-930) ──────────────────────────────────────────
+
+/** The description's budget in UTF-8 bytes, which the packaging writes within: under the platform's limit (KI-930). */
+export const YT_DESCRIPTION_MAX_BYTES = 4900;
+/** The platform's own limit for a description: 5,000 bytes of UTF-8, not characters. Over it the whole upload is refused (KI-930). */
+export const YT_DESCRIPTION_LIMIT_BYTES = 5000;
+/** The tags' budget as the platform counts them (its limit is 500): see ytTags (KI-930). */
+export const YT_TAGS_MAX = 480;
+/** A title's limit in characters. */
+export const YT_TITLE_MAX = 100;
+
+/** Control characters, a line break and a tab aside: the platform refuses or mangles them (KI-930). */
+const CONTROL_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+/**
+ * Half of a two-unit character (review): a first half with no second after it, or a second with no first before it.
+ * A cut made somewhere before leaves one, it is no character, and it went out as it was.
+ */
+const HALF_CHARS = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Text as the platform takes it (KI-930): it refuses a title, a description or a tag that holds `<` or `>` (a source
+ * titled "Home > History" would fail the whole upload, with the text frozen at approval), so each becomes the single
+ * angle quote that looks like it, and control characters are dropped, as is half of a two-unit character. Line breaks
+ * and tabs stay.
+ */
+export const ytText = (s: string): string => s.replace(/</g, '‹').replace(/>/g, '›').replace(/\r\n?/g, '\n').replace(CONTROL_CHARS, '').replace(HALF_CHARS, '');
+
+/** One line of ytText: a title or a tag (line breaks and runs of spaces become one space). */
+export const ytLine = (s: string): string => ytText(s).replace(/\s+/g, ' ').trim();
+
+/** `s` cut to at most `maxBytes` of UTF-8, never inside a character (KI-930: the platform's limit counts bytes). */
+export function ytCutBytes(s: string, maxBytes: number): string {
+  const bytes = Buffer.from(s, 'utf8');
+  if (bytes.byteLength <= maxBytes) return s;
+  let end = Math.max(0, maxBytes);
+  // A continuation byte at the cut belongs to a character that starts before it: step back to that character's start.
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString('utf8');
+}
+
+/**
+ * A title as the platform takes it: one clean line of at most 100 characters, never half of a two-unit character. The
+ * cut is for a title that is still to be shown to the owner (the packaging's options). One that was approved is never
+ * cut: uploadTextProblem refuses it instead.
+ */
+export function ytTitle(s: string): string {
+  const line = ytLine(s);
+  if (line.length <= YT_TITLE_MAX) return line;
+  const cut = line.slice(0, YT_TITLE_MAX);
+  return (/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut).trimEnd();
+}
+
+/**
+ * The tags the platform takes, in order (KI-930). It allows 500 characters for all of them, counted its own way: each
+ * tag's length, two more for a tag with a space (it is sent in quotes), one for each separator. A tag is kept when the
+ * total stays within `max` with it; one that does not fit is left out and the next is looked at (review: one long tag
+ * ended the list, and every tag after it was lost). Never more than 15, as before.
+ */
+export function ytTags(tags: readonly string[], max: number = YT_TAGS_MAX): string[] {
+  const kept: string[] = [];
+  let total = 0;
+  for (const raw of tags) {
+    if (kept.length >= 15) break;
+    const tag = ytLine(raw);
+    if (!tag) continue;
+    const cost = tag.length + (tag.includes(' ') ? 2 : 0) + (kept.length ? 1 : 0);
+    if (total + cost > max) continue;
+    total += cost;
+    kept.push(tag);
+  }
+  return kept;
+}
+
+/**
+ * What the owner is told when a video's text cannot go out as it is (KI-930, review). True at the approval and at the
+ * upload alike: both refuse before anything is sent.
+ *
+ * A description over the platform's limit is never cut at the upload: what goes out is what was approved, whole, and a
+ * cut could take the credits, the fiction note or the disclosure line. A package made again fits (the packaging writes
+ * within YT_DESCRIPTION_MAX_BYTES). An episode's package is made again by sending it back at its Gate 2.
+ */
+export const UPLOAD_TEXT_REFUSED = {
+  /** Nothing is left of the title once it is cleaned (only spaces, or characters the platform drops). */
+  title: 'The title has nothing in it that YouTube can show, so nothing was sent. Write another title, then approve it again.',
+  /**
+   * Review: a title over the platform's 100 characters was cut to fit as it was sent, without a word, so what went out
+   * was not the title that was approved. It is refused like a description that is too long. An episode's titles are
+   * made again when its package is sent back (the packaging cuts the titles it offers to fit; a title the episode
+   * opens on is the owner's own, so no fit is promised).
+   */
+  titleTooLong: 'The title is longer than the hundred characters YouTube allows, so nothing was sent. Choose a shorter title or make the package again, then approve it again.',
+  episodeTitleTooLong: 'The title is longer than the hundred characters YouTube allows, so nothing was sent. Send the title and thumbnail back with “Not this one”: they are made again.',
+  description: 'The description is longer than YouTube allows, so nothing was sent. Make the package again, then approve it again.',
+  episodeDescription: 'The description is longer than YouTube allows, so nothing was sent. Send the title and thumbnail back with “Not this one”: they are made again, with a description that fits.',
+} as const;
+
+/**
+ * Why a video's text cannot go out as it is, in the owner's words, or null when it can (KI-930, review). Asked at Gate 2's
+ * approval, before the video is fetched, and once more by upload() itself before its first request.
+ */
+export function uploadTextProblem(v: { title: string; description: string }, episode = false): string | null {
+  if (!ytTitle(v.title)) return UPLOAD_TEXT_REFUSED.title;
+  if (ytLine(v.title).length > YT_TITLE_MAX) return episode ? UPLOAD_TEXT_REFUSED.episodeTitleTooLong : UPLOAD_TEXT_REFUSED.titleTooLong;
+  if (Buffer.byteLength(ytText(v.description), 'utf8') > YT_DESCRIPTION_LIMIT_BYTES) return episode ? UPLOAD_TEXT_REFUSED.episodeDescription : UPLOAD_TEXT_REFUSED.description;
+  return null;
+}
+
 export interface YouTubeConfig {
   clientId: string;
   clientSecret: string;
@@ -68,8 +175,8 @@ export interface UploadDetails {
 }
 
 /**
- * An upload: the video in memory (`bytes`, a film's render, sent as before) or a local file streamed from disk
- * (`file`, an episode's master, too big to hold in memory).
+ * An upload: a local file streamed from disk (`file`: every video the Publisher sends, a film's as an episode's since
+ * KI-922, too big to hold in memory), or a body held in memory (`bytes`: no video is sent that way any more).
  */
 export type UploadRequest = UploadDetails & ({ bytes: Uint8Array; file?: undefined } | { file: UploadFile; bytes?: undefined });
 
@@ -120,14 +227,26 @@ export class YouTubeClient {
   /**
    * A resumable session, then the whole file in one PUT (a failure retries the whole upload later). A `file` is streamed
    * from disk in that PUT with its content-length; `bytes` are sent as they always were.
+   *
+   * Review: a PUT of `bytes` that ended with no video's id (or an error, or no answer at all) was still tried again,
+   * which can leave a second video. It ends as a file's does: UNCONFIRMED. Nothing says how much of a body held in
+   * memory went out, so every answer to it is read as if all of it did.
+   *
+   * KI-930 (review): a description or a title over the platform's limit, or a title with nothing in it, is refused
+   * here, before the first request, and is not tried again by itself (the text is frozen at the approval: a second try
+   * sends the same). Neither is ever cut: each goes out whole, as it was approved.
    */
   async upload(accessToken: string, v: UploadRequest): Promise<string> {
+    const problem = uploadTextProblem(v);
+    if (problem) throw new PublishError('REJECTED', problem);
     // Unset: the default profile's category, language and made-for-kids flag.
     const defaults = { ...HISTORY_ECONOMICS_PROFILE.publishing, language: HISTORY_ECONOMICS_PROFILE.identity.language };
     const status: Record<string, unknown> = { privacyStatus: v.publishAt ? 'private' : v.privacy, selfDeclaredMadeForKids: v.madeForKids ?? defaults.madeForKids, containsSyntheticMedia: true };
     if (v.publishAt) status.publishAt = v.publishAt.toISOString();
     const meta = {
-      snippet: { title: v.title.slice(0, 100), description: v.description.slice(0, 4900), tags: v.tags.slice(0, 15), categoryId: v.categoryId ?? defaults.categoryId, defaultLanguage: v.language ?? defaults.language, defaultAudioLanguage: v.language ?? defaults.language },
+      // KI-930: cleaned here too, whatever the approval froze. The description and the title are whole (checked above),
+      // never cut.
+      snippet: { title: ytTitle(v.title), description: ytText(v.description), tags: ytTags(v.tags), categoryId: v.categoryId ?? defaults.categoryId, defaultLanguage: v.language ?? defaults.language, defaultAudioLanguage: v.language ?? defaults.language },
       status,
     };
     const init = await this.f(`${UPLOAD}/videos?uploadType=resumable&part=snippet,status`, {
@@ -138,13 +257,10 @@ export class YouTubeClient {
     if (!init.ok) throw classify(init.status, await init.text());
     const location = init.headers.get('location');
     if (!location) throw new PublishError('TRANSIENT', 'the upload session came back without a location');
-    if (v.file) return this.streamedVideoId(location, v.file);
-    const put = await this.f(location, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(v.bytes.byteLength) }, body: v.bytes as unknown as RequestInit["body"] });
-    const text = await put.text();
-    if (!put.ok) throw classify(put.status, text);
-    const id = (JSON.parse(text) as { id?: string }).id;
-    if (!id) throw new PublishError('TRANSIENT', 'the upload finished without a video id');
-    return id;
+    if (v.file) return this.streamedVideoId(accessToken, location, v.file);
+    const bytes = v.bytes;
+    const put = () => this.f(location, { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(bytes.byteLength) }, body: bytes as unknown as RequestInit["body"] });
+    return this.videoIdOf(put, () => true);
   }
 
   /**
@@ -155,51 +271,58 @@ export class YouTubeClient {
    * the platform kept). Only a failure while the file is still being sent leaves no video, and is classified and
    * retried as before.
    */
-  private async streamedVideoId(location: string, file: UploadFile): Promise<string> {
+  private async streamedVideoId(accessToken: string, location: string, file: UploadFile): Promise<string> {
     const body = createReadStream(file.path);
-    const sentAll = () => body.bytesRead >= file.size;
-    const unconfirmed = (what: string) => new PublishError('UNCONFIRMED', `the whole video was sent, and ${what}`);
-    const reason = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
     try {
-      let put: Response;
-      let text: string;
-      try {
-        put = await this.putStreamed(location, file, body);
-        text = await put.text();
-      } catch (err) {
-        if (sentAll()) throw unconfirmed(`the platform's answer was lost (${reason(err)})`);
-        throw err;
-      }
-      if (!put.ok) {
-        if (sentAll()) throw unconfirmed(`the platform answered ${put.status} without naming a video (${text.slice(0, 300)})`);
-        throw classify(put.status, text);
-      }
-      let id: unknown;
-      try {
-        id = (JSON.parse(text) as { id?: unknown }).id;
-      } catch {
-        throw unconfirmed(`the platform's answer could not be read (${text.slice(0, 200)})`);
-      }
-      if (typeof id !== 'string' || !id) throw unconfirmed("the platform's answer named no video");
-      return id;
+      return await this.videoIdOf(() => this.putStreamed(accessToken, location, file, body), () => body.bytesRead >= file.size);
     } finally {
       body.destroy();
     }
   }
 
+  /** The answer to a session's PUT, read as streamedVideoId says. `sentAll`: whether the whole video has gone out. */
+  private async videoIdOf(send: () => Promise<Response>, sentAll: () => boolean): Promise<string> {
+    const unconfirmed = (what: string) => new PublishError('UNCONFIRMED', `the whole video was sent, and ${what}`);
+    const reason = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+    let put: Response;
+    let text: string;
+    try {
+      put = await send();
+      text = await put.text();
+    } catch (err) {
+      if (sentAll()) throw unconfirmed(`the platform's answer was lost (${reason(err)})`);
+      throw err;
+    }
+    if (!put.ok) {
+      if (sentAll()) throw unconfirmed(`the platform answered ${put.status} without naming a video (${text.slice(0, 300)})`);
+      throw classify(put.status, text);
+    }
+    let id: unknown;
+    try {
+      id = (JSON.parse(text) as { id?: unknown }).id;
+    } catch {
+      throw unconfirmed(`the platform's answer could not be read (${text.slice(0, 200)})`);
+    }
+    if (typeof id !== 'string' || !id) throw unconfirmed("the platform's answer named no video");
+    return id;
+  }
+
   /**
    * The session's one PUT with the file as a stream: the bytes are read from disk as they are sent, with the file's
    * content-length. Redirects are refused: to follow one, fetch would first copy the request, teeing the streamed body
-   * into a buffer nobody reads, and the whole master would end up in memory.
+   * into a buffer nobody reads, and the whole master would end up in memory. It carries the session's own sign-in
+   * (KI-930): the platform's protocol asks for it on the PUT, and a session opened by one request is not a promise that
+   * the next is taken without it.
    */
-  private putStreamed(location: string, file: UploadFile, body: ReadStream): Promise<Response> {
-    const init = { method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': String(file.size) }, body, duplex: 'half', redirect: 'error' };
+  private putStreamed(accessToken: string, location: string, file: UploadFile, body: ReadStream): Promise<Response> {
+    const headers = { authorization: `Bearer ${accessToken}`, 'content-type': 'video/mp4', 'content-length': String(file.size) };
+    const init = { method: 'PUT', headers, body, duplex: 'half', redirect: 'error' };
     return this.f(location, init as unknown as RequestInit);
   }
 
-  /** The custom thumbnail (a 403 means the account is not phone-verified). */
-  async setThumbnail(accessToken: string, videoId: string, png: Uint8Array): Promise<void> {
-    const res = await this.f(`${UPLOAD}/thumbnails/set?videoId=${encodeURIComponent(videoId)}&uploadType=media`, { method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'image/png' }, body: png as unknown as RequestInit["body"] });
+  /** The custom thumbnail, sent as the type it is stored as (KI-931: a PNG, or the JPEG a heavy one was made into). */
+  async setThumbnail(accessToken: string, videoId: string, image: Uint8Array, mimeType: string = 'image/png'): Promise<void> {
+    const res = await this.f(`${UPLOAD}/thumbnails/set?videoId=${encodeURIComponent(videoId)}&uploadType=media`, { method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-type': mimeType }, body: image as unknown as RequestInit["body"] });
     if (!res.ok) throw classify(res.status, await res.text());
   }
 }
@@ -225,23 +348,32 @@ export function seal(key: Buffer, plain: string): string {
 
 export function unseal(key: Buffer, sealed: string): string {
   const [iv, tag, body] = sealed.split('.').map((x) => Buffer.from(x, 'base64'));
-  if (!iv || !tag || !body) throw new Error('a sealed secret cannot be read');
-  const d = createDecipheriv('aes-256-gcm', key, iv);
+  // KI-919: only the full 16-byte tag is taken (a shorter one is far easier to forge, and Node would accept it).
+  if (!iv || !tag || !body || tag.length !== 16) throw new Error('a sealed secret cannot be read');
+  const d = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   d.setAuthTag(tag);
   return Buffer.concat([d.update(body), d.final()]).toString('utf8');
 }
 
+/**
+ * The key a sign-in's state is signed with: made from the token key, never the token key itself. One key for two jobs
+ * (sealing the saved sign-in, signing a value that travels through the browser and Google) ties the two together for
+ * no reason; a key of its own costs nothing. A state lives fifteen minutes, so only a sign-in under way at a deploy
+ * has to be started again.
+ */
+const stateKey = (key: Buffer): Buffer => createHmac('sha256', key).update('docengine-oauth-state-v1').digest();
+
 /** A signed, time-limited OAuth state (the channel being connected and the redirect it used). */
 export function signState(key: Buffer, data: { channelId: string; redirectUri: string; at: number }): string {
   const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
-  const mac = createHmac('sha256', key).update(payload).digest('base64url');
+  const mac = createHmac('sha256', stateKey(key)).update(payload).digest('base64url');
   return `${payload}.${mac}`;
 }
 
 export function readState(key: Buffer, state: string, now = Date.now(), maxAgeMs = 15 * 60_000): { channelId: string; redirectUri: string; at: number } {
   const [payload, mac] = state.split('.');
   if (!payload || !mac) throw new PublishError('REJECTED', 'the sign-in came back without a valid state');
-  const want = createHmac('sha256', key).update(payload).digest();
+  const want = createHmac('sha256', stateKey(key)).update(payload).digest();
   const got = Buffer.from(mac, 'base64url');
   if (got.length !== want.length || !timingSafeEqual(got, want)) throw new PublishError('REJECTED', 'the sign-in state does not match (start the connection again)');
   const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { channelId: string; redirectUri: string; at: number };

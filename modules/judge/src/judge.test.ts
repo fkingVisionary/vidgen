@@ -5,9 +5,9 @@ import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopi
 import { RESEARCH_ESTIMATE_USD, SEND_BACK_LIMITS, STEP_ESTIMATES_USD, budgetCheck, recordedCeilingUsd, researchEstimateFrom, sendBackAllowed } from './budget.ts';
 import { excerpt, renderFactsOf } from './artifacts.ts';
 import { commissionRubric, commissionRuntime, type CommissionFacts } from './commissioning.ts';
-import { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, commissionEraLine, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeTask } from './prompts.ts';
+import { COMMISSION_ERA_PROMPT_VERSION, COMMISSION_PROMPT_VERSION, commissionEraLine, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgeMaxTokens, judgePrompt, judgeTask } from './prompts.ts';
 import { narratorDigest } from './judge.ts';
-import { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, baseRubricFor, rubricFor } from './rubrics.ts';
+import { BASE_RUBRICS, FRAME_SCRIPT_RUBRIC, RUBRIC_MAX_CRITERIA, baseRubricFor, rubricFor } from './rubrics.ts';
 import { CLEAR_RIGHTS, FakeStudioAI, commissionAnswer, criteriaIn, judgeAnswer, type ScriptedCommission } from './testing.ts';
 import { FRAME_FACT_CHECK_FIX, finalizeJudgement, precheck, weightedScore, type FrameFinding, type PrecheckResult } from './verdict.ts';
 
@@ -44,6 +44,39 @@ describe('rubrics', () => {
     expect(prompt).toContain('# The work\n## Facts\n12 shots');
     expect(judgeTask('STORY_SELECTION')).toBe('judge.story-selection');
     expect(JudgeOutput.parse(judgeAnswer(prompt)).scores).toHaveLength(rubric.criteria.length);
+  });
+
+  it("KI-910 (J10): one criterion an id, and the guide's rules that do not fit the rubric are counted in its version", () => {
+    const rule = (id: string, text: string) => ({ id, area: 'visual' as const, text, source: 'manual' as const, createdAt: '2026-11-30T00:00:00.000Z' });
+    const withRules = (rules: ReturnType<typeof rule>[]) => ({ version: 3, content: { ...guide.content, rules } });
+    const base = BASE_RUBRICS.STORYBOARD.criteria.length;
+    // Two rules whose ids cut to the same 80 characters were one criterion id twice: the Judge's answer could score only one.
+    const long = 'a'.repeat(90);
+    const twins = rubricFor('STORYBOARD', withRules([rule(`${long}-one`, 'First.'), rule(`${long}-two`, 'Second.')]));
+    expect(new Set(twins.criteria.map((c) => c.id)).size).toBe(twins.criteria.length);
+    expect(twins.criteria.filter((c) => c.id.startsWith('rule-'))).toHaveLength(1);
+    expect(twins.version).toBe('storyboard.1+guide.3');
+    // A guide with more rules than the rubric has room for: the base criteria all stay, and the version says how many rules went unjudged.
+    const many = Array.from({ length: 70 }, (_, i) => rule(`rule-${i}`, `Rule ${i}.`));
+    const full = rubricFor('STORYBOARD', withRules(many));
+    expect(full.criteria).toHaveLength(RUBRIC_MAX_CRITERIA);
+    expect(full.criteria.slice(0, base)).toEqual(BASE_RUBRICS.STORYBOARD.criteria);
+    expect(full.version).toBe(`storyboard.1+guide.3+cut.${70 - (RUBRIC_MAX_CRITERIA - base)}`);
+    expect(Rubric.parse(full)).toEqual(full);
+    // Rules that all fit: nothing is said as cut.
+    expect(rubricFor('STORYBOARD', withRules(many.slice(0, 5))).version).toBe('storyboard.1+guide.3');
+  });
+
+  it("KI-910 (J8): the room for the Judge's answer grows with its rubric, and is never under what a short rubric had", () => {
+    expect(judgeMaxTokens(1)).toBe(4_000);
+    expect(judgeMaxTokens(14)).toBe(4_000);
+    for (const gate of JUDGE_GATES) expect(judgeMaxTokens(BASE_RUBRICS[gate].criteria.length)).toBeGreaterThanOrEqual(4_000);
+    // A full rubric: a score with a reason for each of 60 criteria, the summary, 12 fixes and 10 risks.
+    expect(judgeMaxTokens(RUBRIC_MAX_CRITERIA)).toBe(11_800);
+    expect(judgeMaxTokens(30)).toBe(6_700);
+    for (let n = 1; n < 200; n++) expect(judgeMaxTokens(n + 1)).toBeGreaterThanOrEqual(judgeMaxTokens(n));
+    expect(judgeMaxTokens(10_000)).toBe(16_000);
+    expect(judgeMaxTokens(Number.NaN)).toBe(4_000);
   });
 
   it('cuts a long excerpt with a marker', () => {
@@ -106,7 +139,8 @@ describe('the recorded verdict', () => {
   it('turns a PASS below a criterion’s bar or the pass score into a SEND_BACK with the failing criteria as fixes', () => {
     const low = finalizeJudgement(rubric, out({ scores: scores(8, { accuracy: 6 }) }));
     expect(low).toMatchObject({ verdict: 'SEND_BACK', fixes: [{ instruction: 'Accuracy and hedging: r', target: null }] });
-    expect(low.summary).toMatch(/below the bar: accuracy/);
+    // KI-910: by the criterion's label, never its id.
+    expect(low.summary).toBe('Fine. [below the bar: Accuracy and hedging]');
     // Every criterion at its bar, the mean below the pass score: the criteria below it are the fixes.
     const mean = finalizeJudgement(rubric, out({ scores: scores(7, { ending: 5, clarity: 6 }) }));
     expect(mean).toMatchObject({ verdict: 'SEND_BACK', score: 6.77 });
@@ -116,6 +150,11 @@ describe('the recorded verdict', () => {
   it('escalates a missing score, a high risk, or a send-back with nothing to fix', () => {
     expect(finalizeJudgement(rubric, out({ scores: scores(8).slice(1) })).verdict).toBe('ESCALATE');
     expect(finalizeJudgement(rubric, out({ risks: [{ flag: 'REAL_PERSON_LIKENESS', severity: 'HIGH', detail: 'd' }] })).verdict).toBe('ESCALATE');
+    // KI-910: what code overrode is said in the owner's words: the criterion's label, the risk with the Judge's detail.
+    expect(finalizeJudgement(rubric, out({ scores: scores(8).slice(1) })).summary).toBe(`Fine. [not scored: ${rubric.criteria[0]!.label}]`);
+    const risky = finalizeJudgement(rubric, out({ risks: [{ flag: 'REAL_PERSON_LIKENESS', severity: 'HIGH', detail: 'The mayor is drawn  from a press photo.' }, { flag: 'FACTUAL_UNCERTAINTY', severity: 'HIGH', detail: 'x'.repeat(400) }, { flag: 'COST_OVERRUN', severity: 'LOW', detail: 'low' }] }));
+    expect(risky.summary).toBe(`Fine. [high risk: the likeness of a real person (The mayor is drawn from a press photo); a fact that may be wrong (${'x'.repeat(139)}…)]`);
+    expect(risky.summary).not.toMatch(/[A-Z]{4,}_[A-Z]+/);
     expect(finalizeJudgement(rubric, out({ risks: [{ flag: 'SENSITIVE_TOPIC', severity: 'LOW', detail: 'd' }] })).verdict).toBe('PASS');
     expect(finalizeJudgement(rubric, out({ verdict: 'SEND_BACK', fixes: [] })).verdict).toBe('ESCALATE');
     expect(finalizeJudgement(rubric, out({ verdict: 'SEND_BACK', fixes: [{ instruction: 'Hedge C008 in 2.3', target: '2' }] }))).toMatchObject({ verdict: 'SEND_BACK', overrides: [] });

@@ -35,6 +35,18 @@ export function resumedFor(snap: Pick<EpisodeSnapshot, 'resumes'>, key: string, 
   return snap.resumes.filter((r) => r.escalationKey === key && (!action || r.action === action)).at(-1) ?? null;
 }
 
+/** The Director's name on a hold it cleared itself (director-ctx.ts DIRECTOR_ACTOR). */
+const DIRECTOR_RESUMER = 'director';
+
+/**
+ * The owner's own newest answer to the hold escalated with `key`: what a grant of money is read from. The Director
+ * clears a hold itself when the facts have answered it (DirectorCtx.clearAnsweredHold), under its own name and with the
+ * same "go on"; that clearing is nobody's tap on a priced choice, and it never grants anything.
+ */
+export function ownerAnswer(snap: Pick<EpisodeSnapshot, 'resumes'>, key: string, action?: EpisodeResumeAction): ResumeSnap | null {
+  return snap.resumes.filter((r) => r.escalationKey === key && (!action || r.action === action) && r.by !== DIRECTOR_RESUMER).at(-1) ?? null;
+}
+
 /** Where a rendered story's project is at least (its render's status): one in a RENDERED segment earlier than this was rewound by hand. */
 const RENDERED_AT = statusIndex('STORYBOARD_APPROVED');
 
@@ -181,7 +193,9 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
         kind: 'config',
         code: 'render-escalated',
         key,
-        message: `Story ${label} waits for you at ${JUDGE_GATE_LABELS.ANIMATION}: its Autopilot escalated it (${x.code}). ${x.message.slice(0, 1200)}`,
+        // KI-910: the Autopilot's line whole (a pre-check's list of what the render left runs to 1,800 characters):
+        // cut at 1,200 the owner's sentence lost the faults it names.
+        message: `Story ${label} waits for you at ${JUDGE_GATE_LABELS.ANIMATION}: its Autopilot escalated it (${x.code}). ${x.message}`.slice(0, 2200),
         choices: [
           { action: 'ACCEPT', label: `Accept ${who}'s render as it is` },
           { action: 'CONTINUE', label: `Go on: I re-planned ${who} on its storyboard page` },
@@ -261,9 +275,6 @@ export function renderAgainAsked(snap: Pick<EpisodeSnapshot, 'resumes'>, m: Pick
   if (!x || x.code !== 'render-failed') return false;
   return snap.resumes.some((r) => r.escalationKey === `${MEMBER_ESCALATED}${m.projectId}:${x.eventId}` && r.action === 'CONTINUE' && r.by !== DIRECTOR_RESUMER);
 }
-
-/** The Director's name on a hold it cleared itself (director-ctx.ts DIRECTOR_ACTOR). */
-const DIRECTOR_RESUMER = 'director';
 
 /**
  * The member escalation the episode is held for, when the facts have answered it since (null: they have not): its

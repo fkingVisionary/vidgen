@@ -481,9 +481,11 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
  * running order back and code has no other order the rules allow (A5b2, KI-280); a step that has waited with nothing
  * in progress for STALL_LOOKS looks (A5b2, steps/waiting.ts); a story's or the frame's Autopilot escalated it to a person
  * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold); at L0, the frame's script waits for the owner's
- * approval, its lines for voicing, or its narration for approval (L0-FRAME, KI-640, steps/frame-l0.ts).
+ * approval, its lines for voicing, or its narration for approval (L0-FRAME, KI-640, steps/frame-l0.ts); the frame's
+ * script was rejected and is written again only when the owner asks, or its failed step could not be tried again from
+ * the episode (KI-937, steps/producing.ts).
  */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share', 'first-script', 'first-watch', 'first-refused', 'frame-script', 'frame-voice', 'frame-voice-review'] as const;
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share', 'first-script', 'first-watch', 'first-refused', 'frame-script', 'frame-voice', 'frame-voice-review', 'frame-script-rejected', 'frame-retry-refused'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {

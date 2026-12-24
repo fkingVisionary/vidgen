@@ -121,6 +121,25 @@ const fixesOfPlan = (plan: FixPlan): JudgeFix[] =>
 const costOverrun = (risks: unknown) => Array.isArray(risks) && risks.some((r) => (r as JudgeRisk | null)?.flag === 'COST_OVERRUN');
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
+/** KI-937: what one more run of QA may cost at most (its vision review, its only paid call), as its choice says it. */
+const QA_AGAIN_PRICE = ` (up to ${usd(QA_REVIEW_CEILING_USD)})`;
+
+/**
+ * KI-937 (H3): the choice beside "run QA again" on a hold about the vision review, which a run of QA may never clear
+ * (the review has no price, or does not fit its own ceiling; its provider keeps failing): the cut goes on to its
+ * packaging, the Judge and Gate 2 without the review, and its owner watches all of it.
+ */
+const WITHOUT_REVIEW = { action: 'PROCEED', label: 'Go to approval without it: I will watch the whole video myself' } as const;
+const REVIEW_HOLDS = ['qa-budget:', 'qa-reruns:'] as const;
+
+/** The owner's "go to approval without it" to a hold about this cut's vision review (null: not chosen). */
+export function reviewWaived(snap: Pick<EpisodeSnapshot, 'resumes'>, cutId: string) {
+  return snap.resumes.filter((r) => r.action === 'PROCEED' && !!r.escalationKey && REVIEW_HOLDS.some((p) => r.escalationKey!.startsWith(`${p}${cutId}:`))).at(-1) ?? null;
+}
+
+/** What a cut that goes to Gate 2 without its vision review says of it (its status change keeps it). */
+const UNREVIEWED = 'QA did not finish its look at the pictures: the whole video is to be watched before it is approved';
+
 export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> {
   const fix = fixDecision(snap, x, 'QA');
   if (fix) return fix;
@@ -137,23 +156,27 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   const runQa = (why: string): Decision<QaAction> => ({ kind: 'act', action: { type: 'qa', cutId: cut.id }, why });
   if (!x.report) {
     const last = qaJobs.at(-1);
-    if (last?.status === 'FAILED' || last?.status === 'CANCELLED') {
-      const hold: HoldSpec = { kind: 'job-failed', code: 'job-failed', key: `qa-failed:${last.id}`, message: `The QA of cut v${cut.version} ${last.error ? `failed (${last.error.slice(0, 400)})` : last.status === 'CANCELLED' ? 'was stopped' : 'failed without saying why'}: the cut is not judged without it`, choices: [{ action: 'CONTINUE', label: 'Run QA again' }] };
+    // KI-937 (M2): a QA job that finished with no report the Director can read is a failed check, like one that failed:
+    // the owner is asked, never a wait that nothing ends.
+    if (last?.status === 'FAILED' || last?.status === 'CANCELLED' || last?.status === 'SUCCEEDED') {
+      const how = last.status === 'SUCCEEDED' ? 'finished without a report that can be read' : last.error ? `failed (${last.error.slice(0, 400)})` : last.status === 'CANCELLED' ? 'was stopped' : 'failed without saying why';
+      const hold: HoldSpec = { kind: 'job-failed', code: 'job-failed', key: `qa-failed:${last.id}`, message: `The QA of cut v${cut.version} ${how}: the cut is not judged without it`, choices: [{ action: 'CONTINUE', label: `Run QA again${QA_AGAIN_PRICE}` }] };
       return resumedFor(snap, hold.key) ? runQa('QA again, as the owner chose') : { kind: 'hold', hold };
     }
-    if (last?.status === 'SUCCEEDED') return { kind: 'wait', why: `cut v${cut.version}'s QA finished without a report it can read` };
     return runQa(`QA of cut v${cut.version}`);
   }
   const blocking = x.report.blocking;
   const budgetFinding = blocking.find((b) => b.check === 'vision-review-budget');
-  if (budgetFinding) {
+  // KI-937 (H3): the owner chose to go on without the vision review: the holds about it are not set again for this cut.
+  const waived = !!reviewWaived(snap, cut.id);
+  if (budgetFinding && !waived) {
     // The review is held to its own ceiling and to the frame's cap: a grant to the frame makes room when the frame's cap
     // is what binds (one answer, one grant); otherwise the ceiling or the model's price has to change first.
     const key = `qa-budget:${cut.id}:${qaJobs.length}`;
     const need = centsUp(x.frame.spentUsd + QA_REVIEW_CEILING_USD - x.frame.capUsd);
     const detail = `QA could not make the vision review of cut v${cut.version} in full: ${budgetFinding.detail.slice(0, 500)}`;
     if (need > 0) {
-      const hold: HoldSpec = { kind: 'budget', code: 'budget', key, message: detail, choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and run QA again` }], numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, reviewCeilingUsd: QA_REVIEW_CEILING_USD, grantUsd: need } };
+      const hold: HoldSpec = { kind: 'budget', code: 'budget', key, message: detail, choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and run QA again` }, WITHOUT_REVIEW], numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, reviewCeilingUsd: QA_REVIEW_CEILING_USD, grantUsd: need } };
       return grantAnswer(snap, x, key) ? { kind: 'act', action: { type: 'qa', cutId: cut.id, grantUsd: need, holdKey: key }, why: `grant the frame ${usd(need)} and run QA of cut v${cut.version} again` } : { kind: 'hold', hold };
     }
     const hold: HoldSpec = {
@@ -161,15 +184,15 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
       code: 'budget',
       key,
       message: `${detail}. The frame can afford the review (${usd(x.frame.spentUsd)} spent of its ${usd(x.frame.capUsd)}), so a grant changes nothing: the review's own ceiling (${usd(QA_REVIEW_CEILING_USD)} a QA run) or the QA model's price has to change first`,
-      choices: [{ action: 'CONTINUE', label: "Run QA again: the review's ceiling or the model's price was changed" }],
+      choices: [{ action: 'CONTINUE', label: `Run QA again: the review's ceiling or the model's price was changed${QA_AGAIN_PRICE}` }, WITHOUT_REVIEW],
       numbers: { spentUsd: x.frame.spentUsd, capUsd: x.frame.capUsd, reviewCeilingUsd: QA_REVIEW_CEILING_USD },
     };
-    return resumedFor(snap, key) ? runQa('QA again after the budget hold') : { kind: 'hold', hold };
+    return resumedFor(snap, key, 'CONTINUE') ? runQa('QA again after the budget hold') : { kind: 'hold', hold };
   }
-  if (blocking.length && blocking.every((b) => b.target === 'QA')) {
+  if (!waived && blocking.length && blocking.every((b) => b.target === 'QA')) {
     if (qaJobs.length <= EPISODE_LOOPS.qaReruns) return runQa(`the vision review of cut v${cut.version} is not complete: QA again (${qaJobs.length} of ${EPISODE_LOOPS.qaReruns} reruns)`);
-    const hold: HoldSpec = { kind: 'qa', code: 'rounds-exhausted', key: `qa-reruns:${cut.id}:${qaJobs.length}`, message: `The vision review of cut v${cut.version} is still not complete after ${qaJobs.length} runs of QA: ${blocking[0]!.detail.slice(0, 400)}`, choices: [{ action: 'CONTINUE', label: 'Run QA once more' }], numbers: { runs: qaJobs.length, reruns: EPISODE_LOOPS.qaReruns } };
-    return resumedFor(snap, hold.key) ? runQa('QA once more, as the owner chose') : { kind: 'hold', hold };
+    const hold: HoldSpec = { kind: 'qa', code: 'rounds-exhausted', key: `qa-reruns:${cut.id}:${qaJobs.length}`, message: `The vision review of cut v${cut.version} is still not complete after ${qaJobs.length} runs of QA: ${blocking[0]!.detail.slice(0, 400)}`, choices: [{ action: 'CONTINUE', label: `Run QA once more${QA_AGAIN_PRICE}` }, WITHOUT_REVIEW], numbers: { runs: qaJobs.length, reruns: EPISODE_LOOPS.qaReruns } };
+    return resumedFor(snap, hold.key, 'CONTINUE') ? runQa('QA once more, as the owner chose') : { kind: 'hold', hold };
   }
 
   // 2. The pre-check: blocking QA findings.
@@ -190,7 +213,7 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
     const { failures, lastError } = x.packaging;
     if (failures >= MAX_PACKAGE_TRIES) {
       const key = `package-failed:${cut.id}:${failures}`;
-      const hold: HoldSpec = { kind: 'job-failed', code: 'job-failed', key, message: `Cut v${cut.version} could not be packaged: ${failures} tries failed, and each may have paid for its call to the Packager. The last: ${(lastError ?? 'it stopped without saying why').slice(0, 500)}`, choices: [{ action: 'CONTINUE', label: 'Package it once more' }], numbers: { tries: failures } };
+      const hold: HoldSpec = { kind: 'job-failed', code: 'job-failed', key, message: `Cut v${cut.version} could not be packaged: ${failures} tries failed, and each may have paid for its call to the Packager. The last: ${(lastError ?? 'it stopped without saying why').slice(0, 500)}`, choices: [{ action: 'CONTINUE', label: `Package it once more (about ${usd(EPISODE_PACKAGING_ESTIMATE_USD)})` }], numbers: { tries: failures } };
       if (!resumedFor(snap, key)) return { kind: 'hold', hold };
     }
     const check = budgetCheck(x.frame.spentUsd, EPISODE_PACKAGING_ESTIMATE_USD, x.frame.capUsd, 'Packaging the episode', "the frame's reserve and its grants");
@@ -209,18 +232,41 @@ export function decideQa(snap: EpisodeSnapshot, x: QaExtra): Decision<QaAction> 
   if (faults.length || unmendable.length || x.package.shortfall) {
     const listed = [...faults.map((f) => `${f.target}: ${f.instruction}`), ...unmendable.map((b) => `${b.target}: ${b.check}: ${b.detail}`), ...(x.package.shortfall ? [`PACKAGE: ${x.package.shortfall}`] : [])];
     const why = yours ? `its faults: ${RENDER_AGAIN_IS_YOURS}` : faults.length || x.package.shortfall ? 'its faults (the send-backs are used up)' : 'faults no fix of the Director\'s mends (a new cut of the same segments would have them too)';
-    const summary = `Cut v${cut.version} goes to Gate 2 with ${why}: ${listed.join('; ')}`.slice(0, 1800);
+    const summary = `Cut v${cut.version} goes to Gate 2 with ${why}${waived ? ` (${UNREVIEWED})` : ''}: ${listed.join('; ')}`.slice(0, 1800);
     return { kind: 'act', action: { type: 'gate2', cutId: cut.id, reason: summary, judgementId: null, faults: { summary, fixes: listed.slice(0, 12).map((l) => ({ target: l.split(':')[0]!, instruction: l.slice(0, 1500) })) } }, why: 'Gate 2 with the faults' };
   }
 
   // 5. The FINAL verdict.
   if (!x.judge) return { kind: 'wait', why: 'the final review needs the Judge, and none is wired to the Director' };
+  // KI-937 (M1): the Judge could not answer and the owner chose to watch the cut themselves: it goes to Gate 2
+  // unjudged, and its judgement row says so (Gate 2 reads one of every cut).
+  if (resumedFor(snap, judgeUnavailableKey(cut.id), 'PROCEED')) {
+    const summary = `The Judge could not answer for cut v${cut.version}, so it was not judged: you chose to watch it yourself${waived ? `. ${UNREVIEWED}` : ''}`;
+    return { kind: 'act', action: { type: 'gate2', cutId: cut.id, reason: summary, judgementId: null, faults: { summary, fixes: [] } }, why: 'Gate 2 unjudged, as the owner chose' };
+  }
   return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: false }, why: `the final review of cut v${cut.version}` };
+}
+
+const judgeUnavailableKey = (cutId: string) => `final-judge:${cutId}`;
+
+/**
+ * What the Judge's refused final review was reckoned to cost, from its refusal's own words ("… (about $0.25) would
+ * take …": budgetCheck), else the Judge's usual call.
+ */
+function judgeCostSaid(summary: string): number {
+  const n = Number(/\(about \$(\d+(?:\.\d+)?)\)/.exec(summary)?.[1]);
+  return Number.isFinite(n) && n > 0 ? n : STEP_ESTIMATES_USD.JUDGE;
 }
 
 function decideVerdict(snap: EpisodeSnapshot, x: QaExtra, cut: CutState, j: NonNullable<QaExtra['judgement']>): Decision<QaAction> {
   const scored = j.score !== null ? ` (${j.score.toFixed(1)}/10)` : '';
-  const gate2 = (reason: string): Decision<QaAction> => ({ kind: 'act', action: { type: 'gate2', cutId: cut.id, reason: reason.slice(0, 1800), judgementId: j.id, faults: null }, why: 'Gate 2' });
+  // KI-937 (H3): a cut whose vision review its owner went on without says so where its move to Gate 2 is kept.
+  const unreviewed = reviewWaived(snap, cut.id) && !j.summary.includes(UNREVIEWED) ? `. ${UNREVIEWED}` : '';
+  const gate2 = (reason: string): Decision<QaAction> => ({
+    kind: 'act',
+    action: { type: 'gate2', cutId: cut.id, reason: unreviewed ? `${reason.slice(0, 1800 - unreviewed.length).replace(/[.\s]+$/, '')}${unreviewed}` : reason.slice(0, 1800), judgementId: j.id, faults: null },
+    why: 'Gate 2',
+  });
   if (j.verdict === 'PASS') return gate2(`The Judge passed cut v${cut.version}${scored}: ${j.summary}`);
   if (j.verdict === 'SEND_BACK') {
     const { items, unroutable } = fixesFromJudge((Array.isArray(j.fixes) ? j.fixes : []) as JudgeFix[]);
@@ -237,8 +283,13 @@ function decideVerdict(snap: EpisodeSnapshot, x: QaExtra, cut: CutState, j: NonN
   if (costOverrun(j.risks)) {
     const key = `final-budget:${j.id}`;
     if (x.frameGrantAt && x.frameGrantAt > j.createdAt) return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: true }, why: `the frame was granted more since the Judge was refused for its budget: judge cut v${cut.version} again (KI-121)` };
-    if (grantAnswer(snap, x, key)) return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: true, grantUsd: STEP_ESTIMATES_USD.JUDGE, holdKey: key }, why: `grant the frame the Judge's call and judge cut v${cut.version} again (KI-121)` };
-    return { kind: 'hold', hold: { kind: 'budget', code: 'budget', key, message: `The Judge's final review of cut v${cut.version} does not fit the frame's budget: ${j.summary}`.slice(0, 900), choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(STEP_ESTIMATES_USD.JUDGE)} and judge it again` }], numbers: { capUsd: x.frame.capUsd, spentUsd: x.frame.spentUsd } } };
+    // KI-937: the grant is what the review is short of, as its refusal priced it (the frame's spend and that price,
+    // less its cap), to the cent; the Judge's usual call where that cannot be worked out. The choice names it, and the
+    // owner's "go on" grants exactly that.
+    const short = centsUp(x.frame.spentUsd + judgeCostSaid(j.summary) - x.frame.capUsd);
+    const need = short > 0 ? short : STEP_ESTIMATES_USD.JUDGE;
+    if (grantAnswer(snap, x, key)) return { kind: 'act', action: { type: 'judge', cutId: cut.id, again: true, grantUsd: need, holdKey: key }, why: `grant the frame ${usd(need)} for the Judge's call and judge cut v${cut.version} again (KI-121)` };
+    return { kind: 'hold', hold: { kind: 'budget', code: 'budget', key, message: `The Judge's final review of cut v${cut.version} does not fit the frame's budget: ${j.summary}`.slice(0, 900), choices: [{ action: 'CONTINUE', label: `Grant the frame ${usd(need)} and judge it again` }], numbers: { capUsd: x.frame.capUsd, spentUsd: x.frame.spentUsd, grantUsd: need } } };
   }
   return gate2(`The Judge escalated cut v${cut.version} to you${scored}: ${j.summary}`);
 }
@@ -383,7 +434,16 @@ export async function applyQa(ctx: DirectorCtx, snap: EpisodeSnapshot, action: Q
         return r ? 'did' : { wait: 'nothing is under the final review' };
       } catch (err) {
         if (!(err instanceof JudgeUnavailableError)) throw err;
-        return { hold: { kind: 'final', code: 'judge-unavailable', key: `final-judge:${cut.id}`, message: `${err.message.slice(0, 600)}: cut v${cut.version} is not judged`, choices: [{ action: 'CONTINUE', label: 'Ask the Judge again' }] } };
+        // KI-937 (M1): asking again is paid (the Judge's call), and the owner may watch the cut themselves instead.
+        return {
+          hold: {
+            kind: 'final',
+            code: 'judge-unavailable',
+            key: judgeUnavailableKey(cut.id),
+            message: `${err.message.slice(0, 600)}: cut v${cut.version} is not judged`,
+            choices: [{ action: 'CONTINUE', label: `Ask the Judge again (about ${usd(STEP_ESTIMATES_USD.JUDGE)})` }, { action: 'PROCEED', label: "Take it to Gate 2: I'll watch it myself" }],
+          },
+        };
       }
     }
   }

@@ -287,6 +287,9 @@ describe('FINAL', () => {
     const s = studio();
     const f = await renderedEpisode(db);
     const warnings = Array.from({ length: Math.ceil(DIGEST_MAX_CHARS / 100) + 20 }, (_, i) => ({ ref: `S${(i % 2) + 1}`, message: `Frame ${i}: the caption sits a little low over the picture and could move up a line (test).` }));
+    // KI-910: QA's warnings alone no longer make a digest too large (the first of them are listed, the rest counted),
+    // so what is too long here is the episode's own text, which the digest carries whole.
+    await db.episode.update({ where: { id: f.episodeId }, data: { logline: 'A line the Judge reads whole (test). '.repeat(Math.ceil(DIGEST_MAX_CHARS / 36) + 1) } });
     const { r, cut } = await throughQa(s, f, warnings);
     expect(r).toMatchObject({ outcome: 'HELD', status: 'QA' });
     expect(r.waiting).toContain(TOO_LARGE_PREFIX);

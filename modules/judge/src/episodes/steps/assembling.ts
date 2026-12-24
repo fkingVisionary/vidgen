@@ -4,7 +4,7 @@ import type { Database, Job, Tx } from '@docengine/database';
 import { EPISODE_BUDGET_GRANTED } from '../budget.ts';
 import { lockEpisode, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec, type ResumeSnap } from '../director-ctx.ts';
 import { EPISODE_FIX_ROUTED, GATE2_REJECTED, Gate2RejectedData, MAKES_AGAIN, ROUTE_WORDS, fixesFromOwner, nextRoute, planRoutes, requestRoute, routedFix, startFix, type FixSource, type RoutedFix } from '../fix-routes.ts';
-import { cannotStartHold, resumedFor } from './common.ts';
+import { cannotStartHold, ownerAnswer, resumedFor } from './common.ts';
 import { watched } from './waiting.ts';
 
 /**
@@ -102,7 +102,7 @@ export interface GrantSeen {
  * Null: the hold was never answered, or a grant was booked for it since the newest answer (the next shortfall asks again).
  */
 export function grantAnswer(snap: Pick<EpisodeSnapshot, 'resumes'>, s: Pick<FinishState, 'grants'>, key: string): ResumeSnap | null {
-  const answer = resumedFor(snap, key);
+  const answer = ownerAnswer(snap, key);
   if (!answer) return null;
   return s.grants.some((g) => g.holdKey === key && g.createdAt >= answer.createdAt) ? null : answer;
 }
@@ -289,6 +289,13 @@ export function producingFixDecision(snap: EpisodeSnapshot, s: FinishState): Dec
 
 export type AssembleAction = FixAction | { type: 'cut'; after: number; manifest: Manifest } | { type: 'job'; cutId: string };
 
+/**
+ * What a failed assembly job said, as the hold keeps it (review): the job stores its error with the error's class in
+ * front ("Error: …", "NonRetryableError: …"), which is nobody's words. What follows is kept as it is: a run stopped at
+ * its deadline (KI-933) and a disk too full (KI-932) say themselves in a plain sentence that names no program.
+ */
+export const assemblySaid = (error: string): string => error.replace(/^[A-Za-z]*Error: /, '').replace(/\.$/, '');
+
 /** A cut that could not be assembled (FAILED, or given MAX_ASSEMBLE_JOBS jobs that did not finish it): the owner's. */
 export function cutFailedHold(cut: Pick<CutState, 'id' | 'version'>, why: string): HoldSpec {
   return { kind: 'job-failed', code: 'job-failed', key: `cut-failed:${cut.id}`, message: `Cut v${cut.version} of the episode could not be assembled (${why.slice(0, 400)}): a failed cut is never assembled again by itself`, choices: [{ action: 'CONTINUE', label: 'Assemble the episode again (a new cut)' }] };
@@ -314,13 +321,14 @@ export function decideAssembling(snap: EpisodeSnapshot, s: FinishState): Decisio
   if (cut.status === 'ASSEMBLING') {
     const jobs = jobsOf(s, 'EPISODE_ASSEMBLE', cut.id);
     if (jobs.length >= MAX_ASSEMBLE_JOBS) {
-      const hold = cutFailedHold(cut, `${jobs.length} assembly jobs did not finish it${jobs.at(-1)?.error ? `; the last: ${jobs.at(-1)!.error}` : ': the last one stopped without saying why'}`);
+      const hold = cutFailedHold(cut, `${jobs.length} assembly jobs did not finish it${jobs.at(-1)?.error ? `; the last: ${assemblySaid(jobs.at(-1)!.error!)}` : ': the last one stopped without saying why'}`);
       return resumedFor(snap, hold.key) ? make(`a new cut after cut v${cut.version}, as the owner chose`) : { kind: 'hold', hold };
     }
     return { kind: 'act', action: { type: 'job', cutId: cut.id }, why: `cut v${cut.version} has no assembly running: a new job takes it over (KI-134)` };
   }
   if (cut.status === 'FAILED') {
-    const hold = cutFailedHold(cut, jobsOf(s, 'EPISODE_ASSEMBLE', cut.id).at(-1)?.error ?? 'its assembly failed');
+    const lastError = jobsOf(s, 'EPISODE_ASSEMBLE', cut.id).at(-1)?.error;
+    const hold = cutFailedHold(cut, lastError ? assemblySaid(lastError) : 'its assembly failed');
     return resumedFor(snap, hold.key) ? make(`a new cut after failed cut v${cut.version}, as the owner chose`) : { kind: 'hold', hold };
   }
   // REJECTED (its fix asked for) or APPROVED: the same segments make a new cut (its master is reused, nothing encoded).

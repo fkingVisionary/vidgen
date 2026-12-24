@@ -98,7 +98,10 @@ export function capsFor(production: Pick<ChannelProfile['production'], 'videoCap
 export function withRenderCap(estimate: AnimationEstimateView, caps: Pick<ProjectCaps, 'animationUsd' | 'animation'>): AnimationEstimateView {
   if (caps.animation === 'platform') return estimate;
   const over = estimate.totalUsd !== null && estimate.totalUsd > caps.animationUsd && estimate.totalUsd <= estimate.ceilingUsd;
-  const blocked = over ? `The estimate ($${estimate.totalUsd!.toFixed(2)}) is above the channel's cap per render ($${caps.animationUsd}, set by its profile)` : null;
+  // KI-937: as the owner reads it, in the words of the render's own refusals (RENDER_COST_REFUSALS): no setting's name.
+  const blocked = over
+    ? `This render is estimated at ${usd(estimate.totalUsd!)}, more than the most one render may cost on this channel (${usd(caps.animationUsd)}): shorten the storyboard, or raise the channel's limit for one render`
+    : null;
   return { ...estimate, ceilingUsd: caps.animationUsd, blocked: [estimate.blocked, blocked].filter(Boolean).join('; ') || null };
 }
 

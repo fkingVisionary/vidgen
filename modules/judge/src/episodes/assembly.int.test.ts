@@ -337,7 +337,7 @@ describe('QA', () => {
     const e = await db.episode.findUniqueOrThrow({ where: { id: f.episodeId }, select: { holdReason: true } });
     expect(e.holdReason).not.toBeNull();
     expect(paid).toBe(MAX_PACKAGE_TRIES);
-    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `package-failed:${cutId}:${MAX_PACKAGE_TRIES}`, choices: [{ action: 'CONTINUE', label: 'Package it once more' }] });
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `package-failed:${cutId}:${MAX_PACKAGE_TRIES}`, choices: [{ action: 'CONTINUE', label: 'Package it once more (about $0.75)' }] });
 
     // A refusal that lasts past one packaging lease is a failed try, not a wait for ever.
     const g = await renderedEpisode();

@@ -257,9 +257,11 @@ describe('COMMISSIONING', () => {
 
   it('waits on a budget that does not cover the next story while research is in flight, and holds (budget) once none is', () => {
     const short = { committedUsd: 100, capUsd: 110, headroomUsd: 10, storyCapUsd: 16 };
-    expect(decideCommissioning(commissioned(4, { budget: short }))).toMatchObject({ kind: 'wait', why: 'the budget does not cover K5 "The Dancing Plague" yet: 4 stories are still in research' });
+    // KI-910: the wait and the hold both say the budget that covers the story (116 USD: 100 committed and its 16).
+    expect(decideCommissioning(commissioned(4, { budget: short }))).toMatchObject({ kind: 'wait', why: 'the budget does not cover K5 "The Dancing Plague" yet (a budget of 116 USD covers it): 4 stories are still in research' });
     const held = decideCommissioning(accepted(4, { budget: short }));
-    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'budget', code: 'budget', key: 'budget:commission:K5', numbers: { requestedUsd: 16, committedUsd: 100, capUsd: 110, headroomUsd: 10 } } });
+    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'budget', code: 'budget', key: 'budget:commission:K5', numbers: { requestedUsd: 16, committedUsd: 100, capUsd: 110, headroomUsd: 10, raiseToUsd: 116 } } });
+    expect((held as { hold: { message: string } }).hold.message).toBe('The episode\'s budget does not cover K5 "The Dancing Plague": committing 16 USD would take the episode over its cap (100 of 110 USD committed). A budget of 116 USD covers it');
     expect((held as { hold: { choices: { action: string }[] } }).hold.choices.map((c) => c.action)).toEqual(['CONTINUE', 'PROCEED']);
     expect(decideCommissioning(accepted(4, { budget: { unreadable: 'The budget grant e1 …' } }))).toMatchObject({ kind: 'hold', hold: { kind: 'config', code: 'config' } });
   });

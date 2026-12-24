@@ -7,7 +7,7 @@ import type { ProviderSet } from '@docengine/providers';
 import { commissioningSource, loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
 import { commissionRecord, commissionRecordOf, shownMean, type CommissionRecord } from './commissioning.ts';
-import { JUDGE_MAX_TOKENS, JUDGE_PROMPT_VERSION, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
+import { JUDGE_PROMPT_VERSION, commissionPrompt, commissionPromptVersion, commissionSystemPrompt, judgeMaxTokens, judgePrompt, judgeSystemPrompt, judgeTask } from './prompts.ts';
 import { baseRubricFor, rubricFor, type RubricOptions, type StagePresence } from './rubrics.ts';
 import { finalizeJudgement, narratorFactsOf, precheck, type FinalVerdict, type NarratorFacts } from './verdict.ts';
 
@@ -255,7 +255,7 @@ export class Judge {
             messages: [{ role: 'user', content: judgePrompt({ gate, label: artifact.label, project, channel: project.channel?.name ?? null, rubric, digest: artifact.digest }) }],
             schema: JudgeOutput,
             schemaName: 'JudgeOutput',
-            maxTokens: JUDGE_MAX_TOKENS,
+            maxTokens: judgeMaxTokens(rubric.criteria.length),
             effort: 'medium',
             ...(this.deps.model ? { model: this.deps.model } : {}),
           }),
@@ -298,7 +298,7 @@ export class Judge {
             messages: [{ role: 'user', content: commissionPrompt({ label: artifact.label, project, channel: project.channel?.name ?? null, rubric, hardFailures: facts?.profile?.hardFailures ?? [], digest: artifact.digest }) }],
             schema: CommissionOutput,
             schemaName: 'CommissionOutput',
-            maxTokens: JUDGE_MAX_TOKENS,
+            maxTokens: judgeMaxTokens(rubric.criteria.length),
             effort: 'medium',
             ...(this.deps.model ? { model: this.deps.model } : {}),
           }),

@@ -24,6 +24,7 @@ import {
   type AttentionSummary,
   type EpisodeHoldKind,
   type FilmSnapshot,
+  type HoldChoiceEstimates,
   type FrameHoldStep,
   type JobType,
   type ProductionProgress,
@@ -120,6 +121,11 @@ export interface AttentionEpisode {
   /** The channel's status: a paused one's episode cannot be started, so it makes no Gate 1 card (its holds still do). */
   channelStatus: string;
   mock: boolean;
+  /**
+   * KI-937: the estimates its hold is said with, the same as its own page reads them (AttentionLoad.holdMoney; absent:
+   * none were read, and the hold's words name no figure that needs them).
+   */
+  money?: HoldChoiceEstimates;
 }
 
 export interface AttentionSources {
@@ -332,7 +338,7 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
         choices,
         titles: e.titles,
         named: Object.fromEntries(e.named.map((s) => [s.named, s.line])),
-      })
+      }, e.money)
     : null;
   return {
     id: `${kind}:${e.id}`,
@@ -380,7 +386,7 @@ function gate2Card(e: AttentionEpisode, href: string): AttentionCard {
  */
 function frameHoldCard(e: AttentionEpisode, href: string, step: FrameHoldStep): AttentionCard {
   const kind = 'EPISODE_HOLD';
-  const hold = ownerHold({ kind: e.escalation?.kind ?? null, code: e.escalation?.code ?? null, message: e.escalation?.message ?? e.holdReason!, choices: [], titles: e.titles });
+  const hold = ownerHold({ kind: e.escalation?.kind ?? null, code: e.escalation?.code ?? null, message: e.escalation?.message ?? e.holdReason!, choices: [], titles: e.titles }, e.money);
   return {
     id: `${kind}:${e.id}`,
     kind,
@@ -433,6 +439,11 @@ export interface AttentionLoad {
   estimate?: RetryEstimator;
   /** Anthology episodes are switched on (EPISODES_ENABLED): their cards are read (none: not read). */
   episodes?: boolean;
+  /**
+   * KI-937: the estimates the held episodes' holds are said with, by episode id, as their own pages read them (none:
+   * the holds are said without, and a budget hold's card may name another figure than its page).
+   */
+  holdMoney?: (episodeIds: readonly string[]) => Promise<ReadonlyMap<string, HoldChoiceEstimates>>;
 }
 
 /**
@@ -481,13 +492,18 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
       if (usd !== null) estimates.set(call.jobId, { usd, basis: retryBasis(call.type, usd) });
     }
   }
+  // KI-937: the held episodes' holds are said with the estimates their own pages read. A reading that fails leaves them
+  // out (the cards still say the holds) rather than taking the whole queue with it.
+  const held = episodes.filter((e) => e.holdReason !== null).map((e) => e.id);
+  const money = load.holdMoney && held.length ? await load.holdMoney(held).catch(() => null) : null;
+  const withMoney = money ? episodes.map((e) => (money.has(e.id) ? { ...e, money: money.get(e.id)! } : e)) : episodes;
   return {
     serverNow: now.toISOString(),
     films: attentionFilms,
     ideas: ideas.map((i) => ({ id: i.id, title: i.title, createdAt: i.created_at.toISOString(), channel: { id: i.channel_id, slug: i.slug, name: i.name }, mock: i.mock === true })),
     connections: connections.map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, error: c.last_error, since: c.updated_at.toISOString() })),
     costumes: costumes.filter((c) => c.n > 0).map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, count: c.n, since: c.since.toISOString(), mock: c.mock === true })),
-    ...(load.episodes ? { episodes } : {}),
+    ...(load.episodes ? { episodes: withMoney } : {}),
     home,
     estimates,
   };

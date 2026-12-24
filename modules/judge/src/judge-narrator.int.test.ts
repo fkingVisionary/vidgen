@@ -5,7 +5,7 @@ import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { loadGateArtifact } from './artifacts.ts';
+import { loadGateArtifact, renderArtifact } from './artifacts.ts';
 import { Judge } from './judge.ts';
 import { NARRATOR_ANIMATION_RUBRIC } from './rubrics.ts';
 import { NARRATOR_CORNER_FIX } from './verdict.ts';
@@ -85,6 +85,36 @@ async function story(ai = new FakeStudioAI()) {
   const judge = new Judge({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } });
   return { projectId: p.id, ai, judge, render };
 }
+
+describe("the render the ANIMATION gate is about (KI-927)", () => {
+  const deps = { db, voice: { qaOf: unused }, storyboards: { view: unused } };
+  const spec = { fps: 30, durationMs: DURATION_MS, scenes: SCENES, captions: { words: WORDS, style: 'bold' } };
+
+  /** A preview of the story (a storyboard of part of its script), approved and rendered: newer than every render so far. */
+  async function preview(projectId: string) {
+    const script = await db.script.findFirstOrThrow({ where: { projectId } });
+    const board = await db.storyboard.create({ data: { projectId, scriptId: script.id, version: 2, status: 'APPROVED', scope: 'PARTIAL' } });
+    const r = await db.animationRender.create({
+      data: { projectId, storyboardId: board.id, storyboardVersion: 2, status: 'SUCCEEDED', report: json(REPORT), spec: json(spec), maxCostUsd: 3, costUsd: 0.01, checksPassed: true, createdBy: 'editor', createdAt: new Date(Date.now() + 60_000), finishedAt: new Date() },
+    });
+    return r.id;
+  }
+
+  it("is the whole story's newest finished render, not a preview rendered after it; the preview only when asked by its id", async () => {
+    const s = await story();
+    const film = await s.render(REPORT, spec);
+    const partial = await preview(s.projectId);
+    expect((await loadGateArtifact(deps, s.projectId, 'ANIMATION'))!.id).toBe(film);
+    expect((await renderArtifact(deps, s.projectId, partial))!.id).toBe(partial);
+    expect((await renderArtifact(deps, s.projectId, film))!.id).toBe(film);
+  });
+
+  it('is a preview where the project has no other finished render (a preview is rendered and judged too)', async () => {
+    const s = await story();
+    const partial = await preview(s.projectId);
+    expect((await loadGateArtifact(deps, s.projectId, 'ANIMATION'))!.id).toBe(partial);
+  });
+});
 
 describe('the ANIMATION review of a render with no narrator', () => {
   it('is exactly as before: animation-presenter.1, the same digest, no narrator facts', async () => {

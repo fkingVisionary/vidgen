@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PublishError, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal } from './youtube.ts';
+import { PublishError, UPLOAD_TEXT_REFUSED, YT_DESCRIPTION_LIMIT_BYTES, YT_DESCRIPTION_MAX_BYTES, YT_TAGS_MAX, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, uploadTextProblem, ytCutBytes, ytLine, ytTags, ytText, ytTitle } from './youtube.ts';
 
 const key = randomBytes(32);
 
@@ -21,11 +21,37 @@ describe('the publishing account', () => {
     expect(() => tokenKey({ TOKEN_ENCRYPTION_KEY: 'c2hvcnQ=' })).toThrow(/32 bytes/);
   });
 
+  it('reads a sealed secret only with its whole 16-byte tag and its own key (KI-919)', () => {
+    const sealed = seal(key, '1//refresh-token');
+    const [iv, tag, body] = sealed.split('.') as [string, string, string];
+    expect(Buffer.from(tag, 'base64')).toHaveLength(16);
+    // A shortened tag (4, 8, 12 or 15 bytes of the real one) is refused before anything is decrypted; a longer one too.
+    for (const n of [0, 4, 8, 12, 15]) {
+      const short = Buffer.from(tag, 'base64').subarray(0, n).toString('base64');
+      expect(() => unseal(key, [iv, short, body].join('.')), String(n)).toThrow('a sealed secret cannot be read');
+    }
+    const long = Buffer.concat([Buffer.from(tag, 'base64'), Buffer.from([1])]).toString('base64');
+    expect(() => unseal(key, [iv, long, body].join('.'))).toThrow('a sealed secret cannot be read');
+    expect(() => unseal(key, 'not-sealed')).toThrow('a sealed secret cannot be read');
+    // Another key (the studio's password or key changed): it throws, it never returns other text.
+    expect(() => unseal(randomBytes(32), sealed)).toThrow();
+    expect(unseal(key, sealed)).toBe('1//refresh-token');
+  });
+
   it('signs the sign-in state, and refuses a forged or stale one', () => {
     const s = signState(key, { channelId: 'c1', redirectUri: 'https://x/cb', at: 1000 });
     expect(readState(key, s, 2000)).toEqual({ channelId: 'c1', redirectUri: 'https://x/cb', at: 1000 });
     expect(() => readState(randomBytes(32), s, 2000)).toThrow(/does not match/);
     expect(() => readState(key, s, 1000 + 16 * 60_000)).toThrow(/too long/);
+    // The state is signed with a key made from the token key, never with the token key itself: a signature made with
+    // the token key directly (as a state was signed before) is no state.
+    const [payload] = s.split('.') as [string];
+    const withTokenKey = `${payload}.${createHmac('sha256', key).update(payload).digest('base64url')}`;
+    expect(() => readState(key, withTokenKey, 2000)).toThrow(/does not match/);
+    // A changed payload under the same signature, and a state with a part missing.
+    const other = Buffer.from(JSON.stringify({ channelId: 'c2', redirectUri: 'https://x/cb', at: 1000 })).toString('base64url');
+    expect(() => readState(key, `${other}.${s.split('.')[1]}`, 2000)).toThrow(/does not match/);
+    expect(() => readState(key, payload, 2000)).toThrow(/without a valid state/);
   });
 
   it('waits out a platform limit, needs the person for a revoked sign-in', () => {
@@ -60,6 +86,202 @@ describe('the publishing account', () => {
     // Scheduled: private until publishAt, then public by itself; synthetic media declared.
     expect(meta.status).toMatchObject({ privacyStatus: 'private', publishAt: at.toISOString(), containsSyntheticMedia: true });
     expect((init.init.headers as Record<string, string>)['x-upload-content-length']).toBe('3');
+  });
+});
+
+// ── Text the platform takes (KI-930) ─────────────────────────────────────────
+
+describe('text the platform takes (KI-930)', () => {
+  const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
+
+  it('replaces < and > and drops control characters, keeping line breaks', () => {
+    expect(ytText('Home > History > The <i>Vasa</i>')).toBe('Home › History › The ‹i›Vasa‹/i›');
+    expect(ytText('one\r\ntwo\rthree\u0000\u0007\u001b[0m\u007f\u0085 end\tx')).toBe('one\ntwo\nthree[0m end\tx');
+    expect(ytText('Tulips, 1637: “a mania” — nothing to clean')).toBe('Tulips, 1637: “a mania” — nothing to clean');
+    expect(ytLine('  The\n <b>Vasa</b> \t sank  ')).toBe('The ‹b›Vasa‹/b› sank');
+  });
+
+  it('drops half of a two-unit character, and keeps every whole one (review)', () => {
+    const [first, second] = ['😀'[0]!, '😀'[1]!];
+    // A cut made somewhere before left half of the character: it is no character, and it went out as it was.
+    expect(ytText(`Tulips ${first}`)).toBe('Tulips ');
+    expect(ytText(`${second} Tulips`)).toBe(' Tulips');
+    expect(ytText(`a${first}b${second}c`)).toBe('abc');
+    expect(ytText(`${first}${first}${second}${second}`)).toBe('😀');
+    expect(ytText(`${second}${first}`)).toBe('');
+    // Whole ones stay, wherever they stand.
+    expect(ytText('😀 Tulips 😀😀 — “mania” 𝒳')).toBe('😀 Tulips 😀😀 — “mania” 𝒳');
+    for (const clean of [ytText(`a${first}`), ytLine(`${second}a ${first}`), ytTitle(`Five ${first}Bubbles${second}`), ...ytTags([`tag${first}`, `${second}`])]) {
+      expect(clean).toBe(Buffer.from(clean, 'utf8').toString('utf8'));
+      expect(clean).not.toMatch(/[\uD800-\uDFFF]|\uFFFD/);
+    }
+    expect(ytTitle(`Five ${first}Bubbles${second}`)).toBe('Five Bubbles');
+    expect(ytTags([`tag${first}`, `${second}`])).toEqual(['tag']);
+    // A title of nothing else has nothing in it that the platform can show.
+    expect(uploadTextProblem({ title: `${first} ${second}`, description: '' })).toBe(UPLOAD_TEXT_REFUSED.title);
+  });
+
+  it('cuts by UTF-8 bytes, never inside a character', () => {
+    expect(ytCutBytes('abc', 10)).toBe('abc');
+    // The dash takes bytes 4,899 to 4,901: a cut at 4,900 bytes stops before it.
+    const dashAtTheCut = `${'a'.repeat(4899)}—${'b'.repeat(50)}`;
+    expect(ytCutBytes(dashAtTheCut, 4900)).toBe('a'.repeat(4899));
+    expect(ytCutBytes(`${'a'.repeat(4897)}—bbb`, 4900)).toBe(`${'a'.repeat(4897)}—`);
+    // A four-byte character (two UTF-16 units) is kept whole or not at all.
+    for (const max of [1, 2, 3, 4, 5]) expect(ytCutBytes('😀😀', max), String(max)).toBe(max >= 4 ? '😀' : '');
+    expect(ytCutBytes('abc', 0)).toBe('');
+    expect(ytCutBytes('abc', -5)).toBe('');
+  });
+
+  it('keeps a title to one clean line of 100 characters', () => {
+    expect(ytTitle('Home > History > The <i>Vasa</i>')).toBe('Home › History › The ‹i›Vasa‹/i›');
+    expect(ytTitle('x'.repeat(140))).toHaveLength(100);
+    // The 100th unit would be the first half of a two-unit character: it goes whole.
+    const cut = ytTitle(`${'x'.repeat(99)}😀 and more`);
+    expect(cut).toBe('x'.repeat(99));
+    expect(ytTitle('Five Bubbles')).toBe('Five Bubbles');
+  });
+
+  it('counts tags as the platform does and keeps them in order within 480', () => {
+    // 15 tags of 35 characters: 13 of them and their 12 separators make 467; a 14th would make 503.
+    const tags = Array.from({ length: 15 }, (_, i) => `${String(i).padStart(2, '0')}${'t'.repeat(33)}`);
+    expect(tags.every((t) => t.length === 35)).toBe(true);
+    expect(ytTags(tags)).toEqual(tags.slice(0, 13));
+    // A tag with a space counts two more (it goes in quotes): 12 of 37 and their 11 separators make 455; a 13th, 493.
+    const spaced = tags.map((t) => `${t.slice(0, 17)} ${t.slice(18)}`);
+    expect(ytTags(spaced)).toEqual(spaced.slice(0, 12));
+    // Short tags: all of them, cleaned, the empty ones gone, never more than 15.
+    expect(ytTags(['history', ' <b>bubbles</b> ', '\u0000', 'south sea'])).toEqual(['history', '‹b›bubbles‹/b›', 'south sea']);
+    expect(ytTags(Array.from({ length: 20 }, (_, i) => `tag${i}`))).toHaveLength(15);
+  });
+
+  it('leaves out a tag that does not fit and keeps the ones after it, within the limit (review)', () => {
+    // As the platform counts: each tag's length, two more for one with a space, one for each separator.
+    const counted = (kept: string[]) => kept.reduce((n, t, i) => n + t.length + (t.includes(' ') ? 2 : 0) + (i ? 1 : 0), 0);
+    expect(ytTags(['a'.repeat(481), 'short'])).toEqual(['short']);
+    expect(ytTags(['history', 'x'.repeat(600), 'south sea', 'tulips'])).toEqual(['history', 'south sea', 'tulips']);
+    // 13 tags of 35 make 467: the 14th (503 with it) is left out, and a short one after it still fits (470).
+    const tags = Array.from({ length: 15 }, (_, i) => `${String(i).padStart(2, '0')}${'t'.repeat(33)}`);
+    const kept = ytTags([...tags.slice(0, 14), 'ab', tags[14]!, 'south sea']);
+    expect(kept).toEqual([...tags.slice(0, 13), 'ab']);
+    expect(counted(kept)).toBe(470);
+    // Whatever is given, in whatever order: never over the limit, never more than 15, and in the order given.
+    const mixed = Array.from({ length: 40 }, (_, i) => (i % 3 === 0 ? `long ${'y'.repeat(90 + i)}` : `t${i}`));
+    const out = ytTags(mixed);
+    expect(counted(out)).toBeLessThanOrEqual(YT_TAGS_MAX);
+    expect(out.length).toBeLessThanOrEqual(15);
+    expect(out).toEqual(mixed.filter((t) => out.includes(t)));
+    expect(out).toContain('t1');
+  });
+
+  /** A client whose platform takes everything: what each session was opened with, and every request made. */
+  const taking = () => {
+    const sent: { snippet: { title: string; description: string; tags: string[] } }[] = [];
+    const requests: string[] = [];
+    const fake = (async (url: string, init: RequestInit = {}) => {
+      requests.push(url);
+      if (url.includes('uploadType=resumable')) {
+        sent.push(JSON.parse(String(init.body)) as (typeof sent)[number]);
+        return new Response('', { status: 200, headers: { location: 'https://upload.example/session' } });
+      }
+      return new Response(JSON.stringify({ id: 'vid' }));
+    }) as unknown as typeof fetch;
+    return { sent, requests, yt: new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: fake }) };
+  };
+  // 4,880 characters, 60 of them curly quotes and dashes of three bytes each: 5,000 bytes, the platform's limit exactly.
+  const atTheLimit = `${'“Tulips” — a mania. '.repeat(20)}${'a'.repeat(4880 - 20 * 20)}`;
+  const tags = Array.from({ length: 15 }, (_, i) => `${String(i).padStart(2, '0')}${'t'.repeat(33)}`);
+
+  it('cleans what an upload sends, whatever it was given, and sends the description whole (review)', async () => {
+    const { sent, yt } = taking();
+    expect(atTheLimit).toHaveLength(4880);
+    expect(atTheLimit.match(/[“”—]/g)).toHaveLength(60);
+    expect(bytes(atTheLimit)).toBe(YT_DESCRIPTION_LIMIT_BYTES);
+    const withSources = `Sources\n- Home > History > The <i>Vasa</i>\n${'“Tulips” — a mania. '.repeat(20)}\n\nMade with AI-assisted tools.`;
+    await yt.upload('at', { bytes: new Uint8Array([1]), title: 'Home > History > The <i>Vasa</i>', description: withSources, tags: [...tags.slice(0, 2), 'a <b> tag'], privacy: 'private', publishAt: null });
+    await yt.upload('at', { bytes: new Uint8Array([1]), title: 'Five Bubbles', description: atTheLimit, tags, privacy: 'private', publishAt: null });
+    const [first, second] = sent as [(typeof sent)[number], (typeof sent)[number]];
+    expect(first.snippet.title).toBe('Home › History › The ‹i›Vasa‹/i›');
+    // Every line of it, to its last one: cleaned, never cut.
+    expect(first.snippet.description).toBe(`Sources\n- Home › History › The ‹i›Vasa‹/i›\n${'“Tulips” — a mania. '.repeat(20)}\n\nMade with AI-assisted tools.`);
+    expect(first.snippet.tags).toEqual([...tags.slice(0, 2), 'a ‹b› tag']);
+    for (const m of sent) expect(`${m.snippet.title}${m.snippet.description}${m.snippet.tags.join('')}`).not.toMatch(/[<>]/);
+    // Exactly the platform's 5,000 bytes: it goes out whole (it was cut to 4,900 before, silently).
+    expect(second.snippet.description).toBe(atTheLimit);
+    expect(bytes(second.snippet.description)).toBeGreaterThan(YT_DESCRIPTION_MAX_BYTES);
+    expect(second.snippet.title).toBe('Five Bubbles');
+    expect(second.snippet.tags).toEqual(tags.slice(0, 13));
+  });
+
+  it('refuses a description over 5,000 bytes before any request, and says what to do (review)', async () => {
+    const { requests, yt } = taking();
+    const refused = async (description: string, title = 'Five Bubbles') => {
+      const err = await yt.upload('at', { bytes: new Uint8Array([1]), title, description, tags, privacy: 'private', publishAt: null }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(PublishError);
+      // Not tried again by itself: the text is frozen at the approval, and a second try would send the same.
+      expect((err as PublishError).kind).toBe('REJECTED');
+      return (err as PublishError).message;
+    };
+    // One byte over; and one that is over only once it is cleaned (each < becomes a three-byte angle quote).
+    expect(await refused(`${atTheLimit}a`)).toBe(UPLOAD_TEXT_REFUSED.description);
+    const grows = `${'a'.repeat(4998)}<`;
+    expect(bytes(grows)).toBe(4999);
+    expect(bytes(ytText(grows))).toBe(5001);
+    expect(await refused(grows)).toBe(UPLOAD_TEXT_REFUSED.description);
+    // A title with nothing left once it is cleaned.
+    expect(await refused('Fine.', ' \u0000\n\t ')).toBe(UPLOAD_TEXT_REFUSED.title);
+    expect(requests).toEqual([]);
+    // The words: plain, with what to do, and no claim that anything went out.
+    expect(UPLOAD_TEXT_REFUSED.description).toBe('The description is longer than YouTube allows, so nothing was sent. Make the package again, then approve it again.');
+    for (const words of Object.values(UPLOAD_TEXT_REFUSED)) {
+      expect(words).toMatch(/nothing was sent/);
+      expect(words).not.toMatch(/may|copy|bytes|\d/i);
+    }
+    // The same question, asked at the approval: an episode's package is made again by sending it back.
+    expect(uploadTextProblem({ title: 'Five Bubbles', description: atTheLimit })).toBeNull();
+    expect(uploadTextProblem({ title: 'Five Bubbles', description: `${atTheLimit}a` })).toBe(UPLOAD_TEXT_REFUSED.description);
+    expect(uploadTextProblem({ title: 'Five Bubbles', description: `${atTheLimit}a` }, true)).toBe(UPLOAD_TEXT_REFUSED.episodeDescription);
+    expect(uploadTextProblem({ title: '\u0007', description: '' }, true)).toBe(UPLOAD_TEXT_REFUSED.title);
+  });
+
+  it('refuses a title over 100 characters before any request, and never cuts one that was approved (review)', async () => {
+    const { requests, sent, yt } = taking();
+    const long = `${'The Tulip Crash That Never Happened, '.repeat(3)}and what it cost`;
+    expect(long.length).toBeGreaterThan(100);
+    const err = await yt.upload('at', { bytes: new Uint8Array([1]), title: long, description: 'd', tags, privacy: 'private', publishAt: null }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PublishError);
+    // Not tried again by itself: the title is frozen at the approval. It was cut to 100 as it was sent, without a word.
+    expect(err).toMatchObject({ kind: 'REJECTED', message: UPLOAD_TEXT_REFUSED.titleTooLong });
+    expect(requests).toEqual([]);
+    expect(UPLOAD_TEXT_REFUSED.titleTooLong).toBe('The title is longer than the hundred characters YouTube allows, so nothing was sent. Choose a shorter title or make the package again, then approve it again.');
+    expect(UPLOAD_TEXT_REFUSED.episodeTitleTooLong).toBe('The title is longer than the hundred characters YouTube allows, so nothing was sent. Send the title and thumbnail back with “Not this one”: they are made again.');
+    // The same question at the approval: one character over is refused, in the words of what is being approved.
+    expect(uploadTextProblem({ title: 'x'.repeat(101), description: '' })).toBe(UPLOAD_TEXT_REFUSED.titleTooLong);
+    expect(uploadTextProblem({ title: 'x'.repeat(101), description: '' }, true)).toBe(UPLOAD_TEXT_REFUSED.episodeTitleTooLong);
+    // As the platform takes it: counted once it is cleaned (spaces around it and runs of them are not the title's).
+    expect(uploadTextProblem({ title: 'x'.repeat(100), description: '' })).toBeNull();
+    expect(uploadTextProblem({ title: `  ${'x'.repeat(50)}  \n ${'y'.repeat(49)}  `, description: '' })).toBeNull();
+    // Exactly 100 goes out whole.
+    const exact = `${'The Tulip Crash '.repeat(6)}1637`;
+    expect(exact).toHaveLength(100);
+    await yt.upload('at', { bytes: new Uint8Array([1]), title: exact, description: 'd', tags, privacy: 'private', publishAt: null });
+    expect(sent[0]!.snippet.title).toBe(exact);
+  });
+
+  it('sends a thumbnail as the type it is stored as', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fake = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, init });
+      return new Response('{}');
+    }) as unknown as typeof fetch;
+    const yt = new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: fake });
+    await yt.setThumbnail('at', 'vid', new Uint8Array([1]));
+    await yt.setThumbnail('at', 'vid', new Uint8Array([2]), 'image/jpeg');
+    expect(calls.map((c) => (c.init.headers as Record<string, string>)['content-type'])).toEqual(['image/png', 'image/jpeg']);
+    expect(calls.every((c) => c.url.includes('/thumbnails/set?videoId=vid'))).toBe(true);
   });
 });
 
@@ -133,6 +355,7 @@ describe('the upload body', () => {
     // The same request as before streaming existed: method, headers and the bytes themselves, nothing else.
     expect(Object.keys(put.init)).toEqual(['method', 'headers', 'body']);
     expect(put.init).toMatchObject({ method: 'PUT', headers: { 'content-type': 'video/mp4', 'content-length': '5' } });
+    expect(put.init.headers).toEqual({ 'content-type': 'video/mp4', 'content-length': '5' });
     expect(put.init.body).toBe(bytes);
   });
 
@@ -151,10 +374,14 @@ describe('the upload body', () => {
       expect(typeof put.init.body).not.toBe('string');
       expect(Symbol.asyncIterator in (put.init.body as object)).toBe(true);
       expect(put.init).toMatchObject({ method: 'PUT', duplex: 'half', redirect: 'error', headers: { 'content-type': 'video/mp4', 'content-length': String(master.size) } });
+      // KI-930: the PUT carries the same sign-in as the request that opened the session.
+      expect((init.init.headers as Record<string, string>).authorization).toBe('Bearer at');
+      expect((put.init.headers as Record<string, string>).authorization).toBe('Bearer at');
       // On the wire: one PUT with a content-length (no chunked transfer), every byte, arriving in pieces.
       expect(server.received).toHaveLength(1);
       const got = server.received[0]!;
       expect(got.method).toBe('PUT');
+      expect(got.headers.authorization).toBe('Bearer at');
       expect(got.headers['content-length']).toBe(String(master.size));
       expect(got.headers['transfer-encoding']).toBeUndefined();
       expect(got.bytes).toBe(master.size);
@@ -248,11 +475,30 @@ describe('the upload body', () => {
     }
   });
 
-  it("leaves a film's bytes upload that ends without a video id as it was: tried again", async () => {
-    const fake = (async (url: string) => (url.includes(RESUMABLE) ? new Response('', { status: 200, headers: { location: 'https://upload.example/session' } }) : new Response('{}'))) as unknown as typeof fetch;
-    const err = await new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: fake }).upload('at', { ...details, bytes: new Uint8Array([1, 2, 3]) }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(PublishError);
-    expect(err).toMatchObject({ kind: 'TRANSIENT', message: 'the upload finished without a video id' });
+  it('never tries a bytes upload again once its PUT was made and no answer named a video: it ends as a file’s does (review)', async () => {
+    const session = () => new Response('', { status: 200, headers: { location: 'https://upload.example/session' } });
+    /** The session opens; the PUT is answered by `answer` (one that throws is the connection dropping). */
+    const ended = async (answer: () => Response) => {
+      const urls: string[] = [];
+      const fake = (async (url: string) => (urls.push(url), url.includes(RESUMABLE) ? session() : answer())) as unknown as typeof fetch;
+      const err = await new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: fake }).upload('at', { ...details, bytes: new Uint8Array([1, 2, 3]) }).catch((e: unknown) => e);
+      expect(urls).toHaveLength(2);
+      expect(err).toBeInstanceOf(PublishError);
+      return err as PublishError;
+    };
+    // It was TRANSIENT ("the upload finished without a video id"): tried again, which can leave a second video.
+    expect(await ended(() => new Response('{}'))).toMatchObject({ kind: 'UNCONFIRMED', message: "the whole video was sent, and the platform's answer named no video" });
+    expect(await ended(() => new Response('<html>ok</html>'))).toMatchObject({ kind: 'UNCONFIRMED', message: "the whole video was sent, and the platform's answer could not be read (<html>ok</html>)" });
+    expect(await ended(() => new Response('backend error', { status: 503 }))).toMatchObject({ kind: 'UNCONFIRMED', message: 'the whole video was sent, and the platform answered 503 without naming a video (backend error)' });
+    expect(
+      await ended(() => {
+        throw new TypeError('fetch failed (test: the connection dropped)');
+      }),
+    ).toMatchObject({ kind: 'UNCONFIRMED', message: "the whole video was sent, and the platform's answer was lost (fetch failed (test: the connection dropped))" });
+    // Before the PUT nothing has gone out: a session that does not open is classified and tried again as before.
+    const busy = (async () => new Response('backend error', { status: 503 })) as unknown as typeof fetch;
+    const early = await new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: busy }).upload('at', { ...details, bytes: new Uint8Array([1, 2, 3]) }).catch((e: unknown) => e);
+    expect(early).toMatchObject({ kind: 'TRANSIENT', message: 'the platform answered 503 (backend error)' });
   });
 
   it('refuses to follow a redirect with a streamed body', async () => {

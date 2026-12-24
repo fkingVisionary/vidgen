@@ -16,7 +16,7 @@ import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame, seedSayWhatCh
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { EPISODE_PACKAGE_TASK, EPISODE_PACKAGING_LEASE_MS, Packager, SPOKEN_TITLE_REASON, loadEpisodeEvidence } from './packaging.ts';
 import { COSTUME_DRAW_TASK, COSTUME_JUDGE_TASK } from './thumbnails/costume-maker.ts';
-import { CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, Publisher, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
+import { CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, INTERRUPTED_BEFORE_SENDING, PUBLICATION_UPLOAD_STEP, Publisher, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
 import { buildFinalDigest } from './episodes/final-artifact.ts';
 import { EpisodeService, isPilot } from './episodes/service.ts';
 import { YouTubeClient, seal } from './youtube.ts';
@@ -1544,7 +1544,7 @@ describe('UPLOADING is the point of no return (withdrawEpisodePublication)', () 
 });
 
 describe('an interrupted or unanswered upload never blocks the owner, and is never sent twice by itself', () => {
-  const NEEDS_THE_OWNERS_WORD = /Look at the channel in YouTube Studio: once it holds no copy \(or you removed it\), approve the episode again and confirm that the channel holds no copy of it \(checkedNoCopy\)$/;
+  const NEEDS_THE_OWNERS_WORD = /Look at the channel in YouTube Studio: once it holds no copy \(or you removed it\), approve the episode again and confirm that the channel holds no copy of it$/;
 
   it('fails a publication left UPLOADING with no sign of life, with a warning to look for a copy; the cut is approved again only with the owner’s word that the channel holds no copy', async () => {
     resetPlatform();
@@ -1641,7 +1641,7 @@ describe('an interrupted or unanswered upload never blocks the owner, and is nev
     await db.publication.update({ where: { id }, data: { status: 'FAILED', error: 'the last step failed (test)' } });
     resetPlatform();
     await expect(s.publisher.approveEpisode(e.episode.id, approval(e.cut.id), 'owner')).rejects.toThrow(
-      /^Cut v1 is already on the platform \(video video-kept\), though its publication failed \(the last step failed \(test\)\)\. Look at it in YouTube Studio: keep that video, or remove it and approve the episode again and confirm that the channel holds no copy of it \(checkedNoCopy\)$/,
+      /^Cut v1 is already on the platform \(video video-kept\), though its publication failed \(the last step failed \(test\)\)\. Look at it in YouTube Studio: keep that video, or remove it and approve the episode again and confirm that the channel holds no copy of it$/,
     );
     expect(await db.publication.count({ where: { episodeCutId: e.cut.id } })).toBe(1);
     expect(platform.requests).toEqual([]);
@@ -1905,6 +1905,116 @@ describe('an interrupted or unanswered upload never blocks the owner, and is nev
     expect((await approvedEpisodePublication(db, published))!.checkedNoCopy!.publications).toEqual([{ id: lost.id, videoId: null }, { id: noId.id, videoId: null }]);
   });
 
+  it('never both releases an interrupted upload as "nothing was sent" and starts to send it: on two connections, each waits for the other on the row (review)', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const id = await approvedAndWaiting(s, e);
+    const { projectId } = await db.publication.findUniqueOrThrow({ where: { id } });
+    const row = () => db.publication.findUniqueOrThrow({ where: { id } });
+    /** What the tries of this number recorded of their upload. */
+    const stepsOf = async (attempt: number) =>
+      (await db.projectEvent.findMany({ where: { projectId, type: PUBLICATION_UPLOAD_STEP } }))
+        .map((ev) => (ev.data as { upload: { attempt: number; step: string } }).upload)
+        .filter((u) => u.attempt === attempt)
+        .map((u) => u.step)
+        .sort();
+    /** A try that was fetching its video, and has given no sign of life for longer than an upload may. */
+    const fetchingLongAgo = async (attempt: number) => {
+      await db.publication.update({ where: { id }, data: { status: 'UPLOADING', attempts: attempt, notBefore: null, error: null, updatedAt: new Date(Date.now() - UPLOAD_STALE_MS - 60_000) } });
+      await db.projectEvent.create({ data: { projectId, type: PUBLICATION_UPLOAD_STEP, message: 'The video is being fetched (test)', data: { upload: { publication: id, attempt, step: 'fetching' } } } });
+      return { id, status: 'UPLOADING' as const, attempts: attempt };
+    };
+    /** The two steps under test, which the loop and Gate 2 reach by themselves. */
+    type Steps = { markSending(p: { id: string; projectId: string }, mine: { id: string; status: 'UPLOADING'; attempts: number }): Promise<boolean>; releaseInterrupted(where: { episodeCutId?: string }, now: number, client: unknown): Promise<void> };
+    const gate = () => {
+      let open!: () => void;
+      const opened = new Promise<void>((done) => (open = done));
+      return { open, opened };
+    };
+    /** Whether a step is still not over after a while (it waits for the other's transaction to end). */
+    const stillWaits = async (step: Promise<unknown>) => {
+      let over = false;
+      void step.then(() => (over = true), () => (over = true));
+      await new Promise((done) => setTimeout(done, 400));
+      return !over;
+    };
+    const long = { timeout: 30_000, maxWait: 15_000 };
+
+    // 1. The send starts first: its transaction has written the row and its record, and has not ended yet.
+    const second = await fetchingLongAgo(2);
+    const wrote = gate();
+    const mayEnd = gate();
+    const holding = new Proxy(db, {
+      get(target, prop) {
+        if (prop === '$transaction')
+          return (run: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+            target.$transaction(async (tx) => {
+              const out = await run(tx);
+              wrote.open();
+              await mayEnd.opened;
+              return out;
+            }, long);
+        const v = Reflect.get(target, prop, target) as unknown;
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    }) as unknown as Database;
+    const sender = s.publisherWith({ publisherDb: holding }) as unknown as Steps;
+    const another = s.publisherWith() as unknown as Steps;
+    const sending = sender.markSending({ id, projectId }, second);
+    await wrote.opened;
+    // Another process looks for interrupted uploads now. It reads the row as it was (silent for too long, only its
+    // fetch on record), and cannot call it unsent while the send's record is being written: it waits on the row.
+    const releasing = another.releaseInterrupted({}, Date.now(), db);
+    expect(await stillWaits(releasing)).toBe(true);
+    mayEnd.open();
+    expect(await sending).toBe(true);
+    await releasing;
+    // The send goes on, and the release left the row alone: it is not waiting to be sent a second time.
+    expect(await row()).toMatchObject({ status: 'UPLOADING', attempts: 2, notBefore: null, error: null });
+    expect(await stepsOf(2)).toEqual(['fetching', 'sending']);
+
+    // 2. The release comes first: its transaction has moved the row back to waiting, and has not ended yet.
+    const third = await fetchingLongAgo(3);
+    const released = gate();
+    const mayCommit = gate();
+    const releasingFirst = db.$transaction(async (tx) => {
+      await another.releaseInterrupted({}, Date.now(), tx);
+      released.open();
+      await mayCommit.opened;
+    }, long);
+    await released.opened;
+    // The interrupted try was not dead after all, and reaches the point where it would send: it waits on the row too.
+    const sendingLate = (s.publisher as unknown as Steps).markSending({ id, projectId }, third);
+    expect(await stillWaits(sendingLate)).toBe(true);
+    mayCommit.open();
+    await releasingFirst;
+    // The row is no longer its own, so it sends nothing and records no send; the publication starts again by itself.
+    expect(await sendingLate).toBe(false);
+    expect(await row()).toMatchObject({ status: 'WAITING', attempts: 3, error: INTERRUPTED_BEFORE_SENDING });
+    expect(await stepsOf(3)).toEqual(['fetching']);
+
+    // 3. Why the send's last look writes the row. One that only read it would not make the release wait: the look
+    // would find the row its own and go on to send, the release would call the same try unsent, and the video would
+    // be sent a second time by itself. (This is what the two cases above would fail on.)
+    await fetchingLongAgo(3);
+    const looked = gate();
+    const lookEnds = gate();
+    const onlyLooking = db.$transaction(async (tx) => {
+      const own = await tx.publication.count({ where: { ...third, externalVideoId: null } });
+      looked.open();
+      await lookEnds.opened;
+      return own > 0;
+    }, long);
+    await looked.opened;
+    await another.releaseInterrupted({}, Date.now(), db);
+    lookEnds.open();
+    expect(await onlyLooking).toBe(true);
+    expect(await row()).toMatchObject({ status: 'WAITING', error: INTERRUPTED_BEFORE_SENDING });
+    // Nothing went to the platform in any of this.
+    expect(platform.sessions()).toHaveLength(0);
+  });
+
   it('removes the copies interrupted uploads left on disk, and none that gave a sign of life within the bound', async () => {
     const s = studio({ platform });
     const leftover = mkdtempSync(join(tmpdir(), 'episode-upload-'));
@@ -1921,6 +2031,54 @@ describe('an interrupted or unanswered upload never blocks the owner, and is nev
     } finally {
       for (const dir of [leftover, running, unrelated]) rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('a saved sign-in that cannot be read holds an upload back for about an hour, and no longer (review)', () => {
+  it('keeps the time the wait began on the row through every look, and fails for a person once the hour is over', async () => {
+    resetPlatform();
+    const s = studio({ platform });
+    const e = await gate2Episode(s);
+    const id = await approvedAndWaiting(s, e);
+    const row = () => db.publication.findUniqueOrThrow({ where: { id } });
+    const connection = () => db.channelConnection.findUniqueOrThrow({ where: { channelId: e.channel.channelId } });
+    /** The publication is due for its next look, its wait having begun so many minutes ago. */
+    const dueAfter = (minutes: number) => db.publication.update({ where: { id }, data: { notBefore: new Date(Date.now() - 1_000), updatedAt: new Date(Date.now() - minutes * 60_000) } });
+    // The stored sign-in was sealed with another key than this server's (a wrong key in a deploy).
+    await db.channelConnection.update({ where: { channelId: e.channel.channelId }, data: { refreshTokenEnc: seal(randomBytes(32), 'refresh-token') } });
+
+    // The first look: it waits, unclaimed, and the row's own time is when the wait began.
+    await dueNow(id);
+    const before = Date.now();
+    await s.publisher.tick();
+    const first = await row();
+    expect(first).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: null });
+    expect(first.error).toMatch(/^The saved YouTube sign-in could not be read, so nothing was sent\./);
+    expect(first.updatedAt.getTime()).toBeGreaterThanOrEqual(before - 1_000);
+
+    // A look half an hour into the wait: still waiting, and the time the wait began is kept, to the millisecond.
+    const began = (await dueAfter(30)).updatedAt;
+    await s.publisher.tick();
+    const later = await row();
+    expect(later).toMatchObject({ status: 'WAITING', attempts: 1, error: first.error });
+    expect(later.updatedAt.getTime()).toBe(began.getTime());
+    expect(later.notBefore!.getTime()).toBeGreaterThan(Date.now() + 10 * 60_000);
+    expect((await connection()).status).toBe('CONNECTED');
+
+    // The last look before the hour is over is never later than its end.
+    const late = (await dueAfter(55)).updatedAt;
+    await s.publisher.tick();
+    const last = await row();
+    expect(last.updatedAt.getTime()).toBe(late.getTime());
+    expect(last.notBefore!.getTime()).toBe(late.getTime() + 60 * 60_000);
+
+    // The hour is over: the upload fails for a person, the connection says why, and nothing went to the platform.
+    await dueAfter(61);
+    await s.publisher.tick();
+    await s.publisher.settled();
+    expect(await row()).toMatchObject({ status: 'FAILED', attempts: 2, externalVideoId: null, error: 'The saved YouTube sign-in can no longer be read, so nothing was sent. Connect YouTube again on the channel page, then approve the video again.' });
+    expect(await connection()).toMatchObject({ status: 'ERROR', lastError: expect.stringMatching(/^The saved YouTube sign-in can no longer be read/) });
+    expect(platform.sessions()).toHaveLength(0);
   });
 });
 
@@ -2021,23 +2179,57 @@ describe('a film at Gate 2, as before', () => {
     expect(platform.puts()).toHaveLength(1);
   });
 
-  it('approves the newest render and uploads its bytes in one PUT, as it always did', async () => {
+  it('approves the newest render and streams it from a file in one PUT, as an episode is (KI-922)', async () => {
     const { s, film, render, bytes, asset } = await filmReady();
     const view = await s.publisher.approve(film.id, { privacy: 'unlisted' }, 'owner');
     expect(view).not.toHaveProperty('episodeCutId');
     expect(view).toMatchObject({ projectId: film.id, renderId: render.id, title: 'The Tulip Crash That Never Happened', privacy: 'unlisted' });
     await s.publisher.settled();
 
+    // KI-922: never read into memory. The body is a stream from the downloaded file, with the sign-in and its length.
     const [put] = platform.puts();
-    expect(Object.keys(put!.init)).toEqual(['method', 'headers', 'body']);
-    expect(put!.init.headers).toEqual({ 'content-type': 'video/mp4', 'content-length': String(bytes.byteLength) });
-    expect(put!.init.body).toBeInstanceOf(Uint8Array);
-    expect(Buffer.from(put!.init.body as Uint8Array).equals(bytes)).toBe(true);
+    expect(put!.init).toMatchObject({ method: 'PUT', duplex: 'half', redirect: 'error', headers: { authorization: 'Bearer access-token', 'content-type': 'video/mp4', 'content-length': String(bytes.byteLength) } });
+    expect(put!.init.body).not.toBeInstanceOf(Uint8Array);
+    expect(platform.requests.map((r) => r.kind)).toEqual(['token', 'session', 'put']);
     expect(platform.received[0]).toMatchObject({ bytes: bytes.byteLength, sha256: sha256(bytes) });
     expect(platform.sessions()[0]!.status).toMatchObject({ privacyStatus: 'unlisted' });
-    expect(s.gets).toContain(asset.storageKey);
+    expect(s.streamed).toContain(asset.storageKey);
+    expect(s.gets).not.toContain(asset.storageKey);
     expect(await db.publication.findUniqueOrThrow({ where: { id: view.id } })).toMatchObject({ status: 'PUBLISHED', externalVideoId: 'video-1', episodeCutId: null, thumbnailSet: false });
     expect(await db.approval.count()).toBe(0);
+  });
+
+  /** A preview of the film (a storyboard of part of its script), approved and rendered after the film's own render. */
+  async function previewRendered(s: Studio, filmId: string) {
+    const script = await db.script.findFirstOrThrow({ where: { projectId: filmId } });
+    const board = await db.storyboard.create({ data: { projectId: filmId, scriptId: script.id, version: 2, status: 'APPROVED', scope: 'PARTIAL' } });
+    const asset = await storedAsset(s, { projectId: filmId, kind: 'RENDER', bytes: randomBytes(50_000), mimeType: 'video/mp4', durationMs: 20_000 });
+    const render = await db.animationRender.create({ data: { projectId: filmId, storyboardId: board.id, storyboardVersion: 2, status: 'SUCCEEDED', assetId: asset.id, maxCostUsd: 3, checksPassed: true, createdAt: new Date(Date.now() + 60_000) } });
+    await db.videoPackage.create({ data: { projectId: filmId, renderId: render.id, titles: ['A preview'], description: 'A preview (test).', chapters: [], tags: [] } });
+    return { render, asset };
+  }
+
+  it("never sends a preview: a preview rendered after the film leaves the film's own render the one approved (KI-927)", async () => {
+    const { s, film, render, bytes, asset } = await filmReady();
+    const preview = await previewRendered(s, film.id);
+    const view = await s.publisher.approve(film.id, { privacy: 'unlisted' }, 'owner');
+    expect(view).toMatchObject({ renderId: render.id, title: 'The Tulip Crash That Never Happened' });
+    await s.publisher.settled();
+    expect(platform.received[0]).toMatchObject({ bytes: bytes.byteLength, sha256: sha256(bytes) });
+    expect(s.streamed).toContain(asset.storageKey);
+    expect(s.streamed).not.toContain(preview.asset.storageKey);
+    expect(await db.publication.count({ where: { renderId: preview.render.id } })).toBe(0);
+  });
+
+  it('a film with only a preview rendered has no finished render to publish: refused, nothing sent (KI-927)', async () => {
+    const { s, film, render } = await filmReady();
+    await previewRendered(s, film.id);
+    await db.videoPackage.deleteMany({ where: { renderId: render.id } });
+    await db.animationRender.delete({ where: { id: render.id } });
+    await expect(s.publisher.approve(film.id, { privacy: 'unlisted' }, 'owner')).rejects.toThrow(ConflictError);
+    await s.publisher.settled();
+    expect(await db.publication.count()).toBe(0);
+    expect(platform.puts()).toHaveLength(0);
   });
 });
 

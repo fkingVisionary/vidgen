@@ -1,7 +1,7 @@
 import { EPISODE_CANDIDATE_STATUSES, EPISODE_STATUSES, JUDGE_GATES, PROJECT_STATUSES, type EpisodeCandidateStatus, type EpisodeStatus, type ProjectStatus } from '@docengine/core';
 import type { Judgement, Project } from '@docengine/database';
 import { describe, expect, it, vi } from 'vitest';
-import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, Autopilot, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, gateOf, memberCapUsd, memberHold, memberOut, renderFaultsMessage, type AutopilotDeps, type MemberState } from './autopilot.ts';
+import { APPROVAL_GATE_OF, AUTOPILOT_LEASE_SECONDS, Autopilot, ESCALATION_CODES, GATE_OF_STATUS, HUMAN_GATES, escalationSaid, gateOf, memberCapUsd, memberHold, memberOut, renderFaultsMessage, reusesAdvice, type AutopilotDeps, type MemberState } from './autopilot.ts';
 import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 
 /**
@@ -256,5 +256,30 @@ describe('a finished render is never rendered again on its own (the channel owne
       expect(events.map((e) => [e.data.action, e.data.code])).toEqual([['ESCALATED', 'render-faults']]);
       expect(events.map((e) => e.data.action)).not.toContain('SENT_BACK');
     }
+  });
+});
+
+describe('reusesAdvice: a verdict that only advised is never the one the Autopilot acts on (KI-910)', () => {
+  it('while the Autopilot decides, advice is judged again at every gate but a finished render', () => {
+    for (const gate of JUDGE_GATES) expect(reusesAdvice(gate, true), gate).toBe(gate === 'ANIMATION');
+  });
+
+  it('with the kill switch off it acts on nothing, so the advice already given is not asked for twice', () => {
+    for (const gate of JUDGE_GATES) expect(reusesAdvice(gate, false), gate).toBe(true);
+  });
+});
+
+describe("escalationSaid: an escalation's reason on the activity line (KI-910)", () => {
+  it("a pre-check's list of what the render left is said whole; the model's own prose keeps its 600 characters", () => {
+    const faults = Array.from({ length: 14 }, (_, i) => `the people rule still broken in shot SH${String(i + 1).padStart(3, '0')} (nobody is on screen of its 3.5 s)`);
+    const summary = `The render fixed what it could while it was made; these are left: ${faults.join('; ')}. Watch those shots and decide whether to keep the render or re-plan them in the storyboard`;
+    expect(summary.length).toBeGreaterThan(1200);
+    expect(summary.length).toBeLessThanOrEqual(1800);
+    expect(escalationSaid({ summary, precheck: true })).toBe(summary);
+    const cut = escalationSaid({ summary, precheck: false });
+    expect(cut).toHaveLength(600);
+    expect(cut.endsWith('…')).toBe(true);
+    // A pre-check's summary is never longer than its own bound; one that were is still bounded here.
+    expect(escalationSaid({ summary: 'x'.repeat(4000), precheck: true })).toHaveLength(1800);
   });
 });

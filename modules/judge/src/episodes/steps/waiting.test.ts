@@ -112,9 +112,10 @@ describe("KI-656: a story waiting for its owner's step is theirs, never a stall"
     // Rendered: the Judge has it, then the episode's hold asks the owner. Failed: theirs to start again (KI-658).
     expect(ownerWaitsOf(producing, new Map([['p-K1', 'SUCCEEDED']]))).toEqual(['K2']);
     expect(ownerWaitsOf(producing, new Map([['p-K1', 'FAILED']]))).toEqual(['K1', 'K2']);
-    // Another story animated now: it waits its turn.
+    // KI-937: another story animated now does not take the owner's step away (theirs is not refused: it waits in the queue).
     const two = episodeAt('PRODUCING', [story('K1', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' }), story('K2', 'STORYBOARD_APPROVED', { segmentStatus: 'PLANNED' })]);
-    expect(ownerWaitsOf(two, new Map([['p-K2', 'RUNNING']]))).toEqual([]);
+    expect(ownerWaitsOf(two, new Map([['p-K2', 'RUNNING']]))).toEqual(['K1']);
+    expect(ownerWaitsOf(two, new Map([['p-K2', 'RUNNING'], ['p-K1', 'QUEUED']]))).toEqual([]);
   });
 
   it('keeps the wait while a story waits for its owner, for hours, and never holds the episode as stalled', () => {

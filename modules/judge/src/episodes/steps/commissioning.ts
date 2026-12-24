@@ -71,15 +71,36 @@ function proceedChoice(live: number): EpisodeHoldChoice[] {
   return live >= PILOT_MIN_STORIES ? [{ action: 'PROCEED', label: `Go on with the ${live} stories at hand` }] : [];
 }
 
-/** A commitment canCommit refused: the episode's budget hold (COST_OVERRUN), with its numbers. */
-export function budgetHold(check: Pick<CommitCheck, 'reason' | 'requestedUsd' | 'committedUsd' | 'capUsd' | 'headroomUsd'>, what: string, key: string, live: number): HoldSpec {
+/**
+ * The budget that covers a refused commitment (KI-910), in whole USD: what is committed and the commitment itself, and,
+ * where more stories are still to start, as much again for each of them. The owner is told the figure to raise the
+ * budget to, never only that it is short.
+ */
+export function budgetNeeded(check: Pick<CommitCheck, 'requestedUsd' | 'committedUsd'>, toStart = 1): { oneUsd: number; allUsd: number; toStart: number } {
+  const n = Math.max(1, Math.floor(toStart));
+  const whole = (usd: number) => Math.ceil(Math.round(usd * 100) / 100);
+  return { oneUsd: whole(check.committedUsd + check.requestedUsd), allUsd: whole(check.committedUsd + check.requestedUsd * n), toStart: n };
+}
+
+/**
+ * "A budget of 70 USD covers it, and 102 USD covers the 3 stories still to start": the owner's sentences read it
+ * (packages/core episode-hold.ts for a hold, apps/api episode-words.ts for a wait, whose clauses are split at "; ").
+ */
+const budgetNeededWords = (need: ReturnType<typeof budgetNeeded>) => `A budget of ${need.oneUsd} USD covers it${need.toStart > 1 ? `, and ${need.allUsd} USD covers the ${need.toStart} stories still to start` : ''}`;
+
+/**
+ * A commitment canCommit refused: the episode's budget hold (COST_OVERRUN), with its numbers and the budget that would
+ * cover it (`toStart`: the stories still to start, this one counted).
+ */
+export function budgetHold(check: Pick<CommitCheck, 'reason' | 'requestedUsd' | 'committedUsd' | 'capUsd' | 'headroomUsd'>, what: string, key: string, live: number, toStart = 1): HoldSpec {
+  const need = budgetNeeded(check, toStart);
   return {
     kind: 'budget',
     code: 'budget',
     key: `budget:${key}`,
-    message: `The episode's budget does not cover ${what}: ${check.reason ?? 'its cap is reached'}`,
+    message: `The episode's budget does not cover ${what}: ${check.reason ?? 'its cap is reached'}. ${budgetNeededWords(need)}`,
     choices: [{ action: 'CONTINUE', label: 'Go on: the episode cap is raised' }, ...proceedChoice(live)],
-    numbers: { requestedUsd: check.requestedUsd, committedUsd: check.committedUsd, capUsd: check.capUsd, headroomUsd: check.headroomUsd },
+    numbers: { requestedUsd: check.requestedUsd, committedUsd: check.committedUsd, capUsd: check.capUsd, headroomUsd: check.headroomUsd, raiseToUsd: need.oneUsd, ...(need.toStart > 1 ? { storiesToStart: need.toStart, raiseToAllUsd: need.allUsd } : {}) },
   };
 }
 
@@ -92,8 +113,11 @@ const inResearch = (snap: Pick<EpisodeSnapshot, 'candidates'>) => snap.candidate
  */
 function budgetShort(snap: EpisodeSnapshot, check: Parameters<typeof budgetHold>[0], what: string, key: string, live: number): { wait: string } | { hold: HoldSpec } {
   const researching = inResearch(snap);
-  if (researching) return { wait: `the budget does not cover ${what} yet: ${researching} ${researching === 1 ? 'story is' : 'stories are'} still in research` };
-  return { hold: budgetHold(check, what, key, live) };
+  // KI-910: the stories still to start (this one counted), so the owner reads the budget that covers them all.
+  const toStart = Math.max(1, snap.episode.storiesTarget - live);
+  // The wait says the figure too: the owner who raises the budget meanwhile starts the story without a hold.
+  if (researching) return { wait: `the budget does not cover ${what} yet (${budgetNeededWords(budgetNeeded(check, toStart)).replace(/^A budget/, 'a budget')}): ${researching} ${researching === 1 ? 'story is' : 'stories are'} still in research` };
+  return { hold: budgetHold(check, what, key, live, toStart) };
 }
 
 // ── The decision ─────────────────────────────────────────────────────────────

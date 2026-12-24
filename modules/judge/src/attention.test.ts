@@ -1,4 +1,4 @@
-import { boardCounts, deriveProgress, type FilmSnapshot } from '@docengine/core';
+import { boardCounts, deriveProgress, ownerHold, type FilmSnapshot } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { CTX, SCENARIOS, ago, approvedFilm, escalation, film, job, publication, render, verdict } from '../../../packages/core/src/production-progress.fixtures.ts';
 import { connectionCard, deriveAttention, episodeCard, ideaCard, productionCard, retryBasis, retryCall, type AttentionEpisode, type AttentionFilm, type AttentionHome, type RetryEstimate } from './attention.ts';
@@ -297,6 +297,21 @@ describe("an episode's cards (V3)", () => {
   it('nothing for an episode that waits on nothing of the owner', () => {
     expect(episodeCard(episode({ status: 'COMMISSIONING' }))).toBeNull();
     expect(episodeCard(episode({ status: 'PITCHING' }))).toBeNull();
+  });
+
+  it("KI-937: a budget hold's card says the figures its own page says (the whole-episode estimate), where they were read", () => {
+    const message =
+      'The episode\'s budget does not cover K7 "The Cobra Effect": committing 16 USD would take the episode over its cap (79.2 of 88 USD committed). A budget of 96 USD covers it, and 128 USD covers the 3 stories still to start';
+    const choices = [{ action: 'CONTINUE' as const, label: 'Go on: the episode cap is raised' }];
+    const held: Partial<AttentionEpisode> = { status: 'COMMISSIONING', holdReason: `budget: ${message}`, heldAt: ago(5), escalation: { kind: 'budget', code: 'budget', message, choices } };
+    const money = { researchUsd: 4.5, pitchUsd: 1, lookUsd: 0.5, expectedTotalUsd: 150 };
+    const page = ownerHold({ kind: 'budget', code: 'budget', message, choices, titles: episode().titles, named: {} }, money).sentence;
+    expect(page).toMatch(/\$150/);
+    expect(episodeCard(episode({ ...held, money }))!.sentence).toBe(page);
+    // Not read (the queue was given no reading of them): the Director's own two figures, as before.
+    const bare = episodeCard(episode(held))!.sentence;
+    expect(bare).toBe('There is not enough left in this episode’s budget to start “The Cobra Effect”. It needs to be at least $96 to start it, or $128 to start all 3 stories still to come.');
+    expect(bare).not.toBe(page);
   });
 
   it("an L0 frame hold (L0-FRAME): one card for the presenter's step, opening the frame's own page where it is done", () => {

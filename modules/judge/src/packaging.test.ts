@@ -11,6 +11,8 @@ import {
   composeEpisodeDescription,
   composeEpisodeThumbnail,
   composeThumbnail,
+  creditsLeftOut,
+  creditsLeftOutNote,
   episodeChapters,
   episodeNames,
   episodePackagePrompt,
@@ -19,9 +21,13 @@ import {
   episodeVocabulary,
   figuresIn,
   keyArtMoment,
+  notesWithCredits,
+  optionsOf,
   payoffCheck,
   proposeSchedule,
   sameTitle,
+  SOURCE_TITLE_MAX,
+  sourceLine,
   spokenTitleConflict,
   spokenTitleOf,
   thumbLines,
@@ -51,6 +57,23 @@ describe('the Packager', () => {
     expect(youtubeChapters([{ startMs: 0, title: 'a' }, { startMs: 60_000, title: 'b' }], 120_000)).toEqual([]);
   });
 
+  it("a source's title is one cut line of the description: a web page cannot start a line of its own in it, or take its room", () => {
+    expect(sourceLine({ title: 'Tulipmania: Money, Honor, and Knowledge', url: 'https://example.com/tulipmania' })).toBe('Tulipmania: Money, Honor, and Knowledge: https://example.com/tulipmania');
+    expect(sourceLine({ title: 'A book with no address', url: null })).toBe('A book with no address');
+    // A title with lines and tags of its own, and an address with a break in it.
+    const line = sourceLine({ title: 'A page\n\nSubscribe to another channel:\r\nhttps://elsewhere.example <b>now</b>', url: 'https://example.com/a\n b' });
+    expect(line).toBe('A page Subscribe to another channel: https://elsewhere.example ‹b›now‹/b›: https://example.com/ab');
+    expect(line.split('\n')).toHaveLength(1);
+    // A paragraph for a title is cut, with a mark, at whole characters.
+    const long = sourceLine({ title: `${'😀'.repeat(400)}`, url: 'https://example.com/long' });
+    expect([...long.slice(0, long.indexOf(': https://'))]).toHaveLength(SOURCE_TITLE_MAX);
+    expect(long).toMatch(/…: https:\/\/example\.com\/long$/);
+    expect(long).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    const d = composeDescription({ lead: 'Hook.', summary: 'Summary.', chapters: [], sources: [sourceLine({ title: `Real title\nMusic\n- A credit nobody gave`, url: 'https://example.com/x' })], music: ['Song by Artist'], fiction: [] });
+    expect(d).toContain('Sources\n- Real title Music - A credit nobody gave: https://example.com/x');
+    expect(d.match(/^Music$/gm)).toHaveLength(1);
+  });
+
   it('writes the description with chapters, sources, music, the fiction note and the AI disclosure', () => {
     const d = composeDescription({ lead: 'Hook.', summary: 'Summary.', chapters: [{ startMs: 0, title: 'One' }, { startMs: 65_000, title: 'Two' }, { startMs: 3_725_000, title: 'Three' }], sources: ['Goldgar, Tulipmania'], music: ['Song by Artist'], fiction: ['Thijs'] });
     expect(d).toMatch(/^Hook\.\n\nSummary\.\n\nChapters\n0:00 One\n1:05 Two\n1:02:05 Three/);
@@ -58,6 +81,50 @@ describe('the Packager', () => {
     expect(d).toMatch(/Music\n- Song by Artist/);
     expect(d).toMatch(/Thijs is an invented character/);
     expect(d).toMatch(/AI-assisted/);
+  });
+
+  it("fits a film's description in bytes with its credits, fiction note and disclosure line whole (KI-930, review)", () => {
+    const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
+    const disclosure = { disclosureLine: 'Illustrated and animated with AI-assisted tools — the history is researched from the sources above.' };
+    const chapters = [{ startMs: 0, title: 'A canal at night' }, { startMs: 65_000, title: 'The <tavern>' }, { startMs: 200_000, title: 'The slate' }];
+    const music = ['“Canal Fog” — Anna de Vries (CC BY 4.0)', 'Slate & Chalk by The Tavern Band, licensed under CC BY 4.0'];
+    const fiction = ['Thijs', 'Maartje'];
+    const tail = `Music\n- “Canal Fog” — Anna de Vries (CC BY 4.0)\n- Slate & Chalk by The Tavern Band, licensed under CC BY 4.0\n\nThijs, Maartje are invented characters, a guide through the story; everyone else is from the record.\n\n${disclosure.disclosureLine}`;
+    // Eight sources as the Packager lists them (title: link), each of about 900 bytes with its curly quotes and dashes.
+    const source = (i: number) => `Goldgar, “Tulipmania” — money, honor and knowledge, part ${i} ${'“x” — '.repeat(80)}: https://example.org/tulipmania/${i}`;
+    const sources = Array.from({ length: 8 }, (_, i) => source(i + 1));
+    expect(bytes(sources.join(''))).toBeGreaterThan(7000);
+    const lead = 'In 1637 a single bulb cost more than a house on the “Herengracht”.';
+    const summary = 'How a flower became a currency — and what was left when the music stopped.';
+    const d = composeDescription({ lead, summary, chapters, sources, music, fiction }, disclosure);
+    expect(bytes(d)).toBeLessThanOrEqual(4900);
+    // The tail is whole and last; the lead, the summary and the chapters are whole and first.
+    expect(d.endsWith(`\n\n${tail}`)).toBe(true);
+    expect(d.startsWith(`${lead}\n\n${summary}\n\nChapters\n0:00 A canal at night\n1:05 The ‹tavern›\n3:20 The slate\n\nSources\n- Goldgar`)).toBe(true);
+    // Sources gave way, whole lines only, the first ones kept: every line of the block is one of the list, to its link.
+    const block = d.slice(d.indexOf('Sources\n') + 'Sources\n'.length, d.indexOf('\n\nMusic\n')).split('\n');
+    expect(block.length).toBeGreaterThan(0);
+    expect(block.length).toBeLessThan(8);
+    expect(block).toEqual(sources.slice(0, block.length).map((x) => `- ${x}`));
+    // One more source would not have fitted.
+    expect(bytes(d) + bytes(`\n- ${sources[block.length]!}`)).toBeGreaterThan(4900);
+    expect(d).not.toMatch(/[<>\uFFFD]/);
+
+    // A summary too long by itself: no source is listed, the summary ends at a word with an ellipsis, the tail is whole.
+    const long = composeDescription({ lead, summary: 'The “tulip” trade — and its end. '.repeat(400), chapters, sources, music, fiction }, disclosure);
+    expect(bytes(long)).toBeLessThanOrEqual(4900);
+    expect(bytes(long)).toBeGreaterThan(4800);
+    expect(long.endsWith(`\n\n${tail}`)).toBe(true);
+    expect(long.startsWith(`${lead}\n\nThe “tulip” trade — and its end. `)).toBe(true);
+    expect(long).not.toContain('Sources');
+    expect(long).toMatch(/…\n\nChapters\n0:00 A canal at night/);
+    // 5,000 characters of it were over the platform's 5,000 bytes: the old cut's result is refused by the platform.
+    expect(bytes([lead, 'The “tulip” trade — and its end. '.repeat(400)].join('\n\n').slice(0, 5000))).toBeGreaterThan(5000);
+
+    // Nothing to give way: as it always was.
+    expect(composeDescription({ lead: 'Hook.', summary: 'Summary.', chapters: [], sources: ['Goldgar, Tulipmania'], music: [], fiction: ['Thijs'] }, disclosure)).toBe(
+      `Hook.\n\nSummary.\n\nSources\n- Goldgar, Tulipmania\n\nThijs is an invented character, a guide through the story; everyone else is from the record.\n\n${disclosure.disclosureLine}`,
+    );
   });
 
   it('balances the thumbnail words over two lines', () => {
@@ -412,6 +479,176 @@ describe("an episode's chapters and description", () => {
     expect(fitted.length).toBeLessThanOrEqual(4900);
     expect(fitted.endsWith('Made with AI-assisted tools.')).toBe(true);
     for (const line of fitted.split('\n').filter((l) => l.startsWith('- A source'))) expect(line).toMatch(/x{200}$/);
+  });
+
+  // KI-930: what the platform refuses or counts otherwise.
+  const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
+  const disclosure = { disclosureLine: 'Made with AI-assisted tools.' };
+  const tail = 'Music\n- “Night Watch” by A. Player (CC BY 4.0)\n- Track by Artist\n\nPieter is an invented character, a guide through the story; everyone else is from the record.\n\nMade with AI-assisted tools.';
+  const withTail = { music: ['“Night Watch” by A. Player (CC BY 4.0)', 'Track by Artist'], fiction: ['Pieter'] };
+
+  it('cleans every piece: a source titled "Home > History > The <i>Vasa</i>" goes out without < or >', () => {
+    const d = composeEpisodeDescription(
+      {
+        lead: 'A ship <sank> in 1628.',
+        summary: 'It sailed 1,300 m\u0007 > and no further.',
+        chapters: [{ startMs: 0, title: 'Intro' }, { startMs: 60_000, title: 'The <Vasa>' }],
+        sources: [{ story: 'The <Vasa>', lines: ['Home > History > The <i>Vasa</i>: https://example.org/vasa', '\u0000'] }],
+        music: ['Track <one> by Artist'],
+        fiction: ['Pieter <the> clerk'],
+      },
+      { disclosureLine: 'Made with <AI-assisted> tools.' },
+    );
+    expect(d).not.toMatch(/[<>\u0000-\u0008\u000B-\u001F]/);
+    expect(d).toContain('Sources\nThe ‹Vasa›\n- Home › History › The ‹i›Vasa‹/i›: https://example.org/vasa\n\nMusic');
+    expect(d).toContain('A ship ‹sank› in 1628.\n\nIt sailed 1,300 m › and no further.\n\nChapters\n0:00 Intro\n1:00 The ‹Vasa›');
+    expect(d.endsWith('Music\n- Track ‹one› by Artist\n\nPieter ‹the› clerk is an invented character, a guide through the story; everyone else is from the record.\n\nMade with ‹AI-assisted› tools.')).toBe(true);
+  });
+
+  it('fits the upload in bytes, not characters: curly quotes and dashes take three each', () => {
+    // 4,880 characters with 60 curly quotes and dashes: 5,000 bytes, which the platform refuses.
+    const summary = `${'“Tulips” — a mania. '.repeat(20)}${'word '.repeat(880)}`;
+    const lead = 'x'.repeat(4880 - summary.length - 'Made with AI-assisted tools.'.length - 4);
+    const args = { lead, summary: summary.trimEnd(), chapters: [], sources: [], music: [], fiction: [] };
+    const before = [lead, summary.trimEnd(), disclosure.disclosureLine].join('\n\n');
+    expect(before.length).toBeLessThanOrEqual(4900);
+    expect(bytes(before)).toBeGreaterThan(4900);
+    const d = composeEpisodeDescription(args, disclosure);
+    expect(bytes(d)).toBeLessThanOrEqual(4900);
+    expect(d).not.toContain('\uFFFD');
+    expect(d.endsWith('…\n\nMade with AI-assisted tools.')).toBe(true);
+    // Sources are dropped by their size in bytes too: each of these lines is 100 characters and 298 bytes.
+    const heavy = Array.from({ length: 4 }, (_, i) => ({ story: `Story ${i + 1}`, lines: Array.from({ length: 5 }, (_, j) => `${i}${j}${'—'.repeat(98)}`) }));
+    const fitted = composeEpisodeDescription({ lead: 'Lead.', summary: 'Summary.', chapters: [], sources: heavy, music: [], fiction: [] }, disclosure);
+    expect(bytes(fitted)).toBeLessThanOrEqual(4900);
+    // By characters all twenty would have gone out (about 2,100 characters); by bytes the same number is kept a story.
+    const kept = fitted.split('\n').filter((l) => l.startsWith('- ')).length;
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(20);
+    expect(kept % 4).toBe(0);
+    expect(bytes(composeEpisodeDescription({ lead: 'Lead.', summary: 'Summary.', chapters: [], sources: heavy.map((g) => ({ ...g, lines: g.lines.slice(0, kept / 4 + 1) })), music: [], fiction: [] }, disclosure))).toBe(bytes(fitted));
+    for (const line of fitted.split('\n').filter((l) => l.startsWith('- '))) expect(line).toMatch(/^- \d\d—{98}$/);
+  });
+
+  it('keeps the tail whole when a long summary alone is too long: the summary is shortened, at a word', () => {
+    const summary = Array.from({ length: 1200 }, (_, i) => `word${i}`).join(' ');
+    const chapters = [{ startMs: 0, title: 'Intro' }, { startMs: 90_000, title: 'The Tulip Crash' }, { startMs: 600_000, title: 'The Mississippi Bubble' }];
+    const d = composeEpisodeDescription({ lead: 'Three bubbles, one lesson.', summary, chapters, sources: [], ...withTail }, disclosure);
+    expect(bytes(d)).toBeLessThanOrEqual(4900);
+    expect(bytes(d)).toBeGreaterThan(4880);
+    // The music credits, the fiction note and the disclosure line are all there, as is every chapter.
+    expect(d.endsWith(`\n\nChapters\n0:00 Intro\n1:30 The Tulip Crash\n10:00 The Mississippi Bubble\n\n${tail}`)).toBe(true);
+    // The summary ends at a whole word, with an ellipsis.
+    const said = d.split('\n\n')[1]!;
+    expect(said).toMatch(/^word0 word1 .* word\d+…$/);
+    expect(summary.startsWith(said.slice(0, -1))).toBe(true);
+    expect(summary[said.length - 1]).toBe(' ');
+    // With sources too, the sources go first and the tail still stays.
+    const sources = [{ story: 'The Tulip Crash', lines: ['Goldgar, Tulipmania'] }];
+    const both = composeEpisodeDescription({ lead: 'Three bubbles, one lesson.', summary, chapters, sources, ...withTail }, disclosure);
+    expect(both).toBe(d);
+  });
+
+  it('keeps the disclosure line and the credits even when nothing else fits', () => {
+    const credits = Array.from({ length: 30 }, (_, i) => `Track ${i} by an artist with a long name, under a licence that asks for this line (CC BY 4.0) ${'x'.repeat(40)}`);
+    const d = composeEpisodeDescription({ lead: 'L'.repeat(3000), summary: 'S'.repeat(3000), chapters: [{ startMs: 0, title: 'Intro' }], sources: [], music: credits, fiction: [] }, disclosure);
+    expect(bytes(d)).toBeLessThanOrEqual(4900);
+    for (const c of credits) expect(d).toContain(`- ${c}`);
+    expect(d.endsWith('\n\nMade with AI-assisted tools.')).toBe(true);
+    // Credits that could never fit, even alone: as many whole lines as fit, and the disclosure line.
+    const many = Array.from({ length: 60 }, (_, i) => `Track ${i} ${'y'.repeat(100)}`);
+    const most = composeEpisodeDescription({ lead: `The lead of the episode ${'z'.repeat(300)}`, summary: 'Summary', chapters: [{ startMs: 0, title: 'Intro' }], sources: [], music: many, fiction: [] }, disclosure);
+    expect(bytes(most)).toBeLessThanOrEqual(4900);
+    expect(most.endsWith('\n\nMade with AI-assisted tools.')).toBe(true);
+    const credited = most.split('\n').filter((l) => l.startsWith('- '));
+    expect(credited.length).toBeGreaterThan(30);
+    credited.forEach((line, i) => expect(line).toBe(`- Track ${i} ${'y'.repeat(100)}`));
+    // Before the credits: the lead shortened at a word (or gone), then the chapters (or gone). Never half a word.
+    const top = most.slice(0, most.indexOf('Music\n'));
+    expect(top).toMatch(/^(The( lead| of| the| episode)*…\n\n)?(Chapters\n0:00 Intro\n\n)?$/);
+  });
+
+  it('keeps the summary when the chapters have to go: the lead whole, the summary shortened to the room it leaves (review)', () => {
+    // Credits of about 2,700 bytes and chapters of about 2,900: the chapters do not fit before the tail at all.
+    const credits = Array.from({ length: 20 }, (_, i) => `Track ${i} by an artist with a long name, under a licence that asks for this line (CC BY 4.0) ${'x'.repeat(40)}`);
+    const chapters = Array.from({ length: 60 }, (_, i) => ({ startMs: i * 60_000, title: `Chapter ${i}: ${'c'.repeat(30)}` }));
+    const tailOf = `Music\n${credits.map((c) => `- ${c}`).join('\n')}\n\nPieter is an invented character, a guide through the story; everyone else is from the record.\n\nMade with AI-assisted tools.`;
+    expect(bytes(tailOf) + bytes(`Chapters\n${chapters.map((c) => `0:00 ${c.title}`).join('\n')}`)).toBeGreaterThan(4900);
+    const lead = 'Three bubbles, one lesson.';
+    const summary = Array.from({ length: 600 }, (_, i) => `word${i}`).join(' ');
+    const composers = [
+      (said: string, opening = lead) => composeEpisodeDescription({ lead: opening, summary: said, chapters, sources: [], music: credits, fiction: ['Pieter'] }, disclosure),
+      (said: string, opening = lead) => composeDescription({ lead: opening, summary: said, chapters, sources: [], music: credits, fiction: ['Pieter'] }, disclosure),
+    ];
+    for (const compose of composers) {
+      const d = compose(summary);
+      expect(bytes(d)).toBeLessThanOrEqual(4900);
+      // The tail whole and last, the chapters gone, the lead whole and first.
+      expect(d.endsWith(`\n\n${tailOf}`)).toBe(true);
+      expect(d).not.toContain('Chapters');
+      expect(d.startsWith(`${lead}\n\nword0 word1 `)).toBe(true);
+      // The summary fills the room that is left, to a whole word and an ellipsis. It was dropped whole, and the
+      // description went out as the lead and the tail with two thousand bytes to spare.
+      const said = d.split('\n\n')[1]!;
+      expect(said).toMatch(/^word0 word1 .* word\d+…$/);
+      expect(summary.startsWith(said.slice(0, -1))).toBe(true);
+      expect(summary[said.length - 1]).toBe(' ');
+      expect(bytes(d)).toBeGreaterThan(4900 - 16);
+      // A summary that fits goes whole.
+      expect(compose('A short summary.')).toBe(`${lead}\n\nA short summary.\n\n${tailOf}`);
+      // Where the lead itself does not fit before the tail it is shortened, as before, and no summary follows it.
+      const longLead = compose('A short summary.', `Lead ${'z'.repeat(40)} `.repeat(60).trim());
+      expect(longLead).toMatch(/^Lead z+ Lead z+ /);
+      expect(longLead.endsWith(`…\n\n${tailOf}`)).toBe(true);
+      expect(longLead).not.toContain('A short summary.');
+      expect(bytes(longLead)).toBeLessThanOrEqual(4900);
+    }
+  });
+
+  it('counts the music credits that could not fit, for the note the owner reads in the package (review)', () => {
+    expect(creditsLeftOut({ music: ['Song by Artist'], fiction: ['Thijs'] }, disclosure)).toBe(0);
+    expect(notesWithCredits(['The backwards clock is the strongest image.'], { music: ['Song by Artist'], fiction: [] }, disclosure)).toEqual(['The backwards clock is the strongest image.']);
+    // Credits that could never fit, even alone: the last ones are left out, and that many are counted.
+    const many = Array.from({ length: 60 }, (_, i) => `Track ${i} ${'y'.repeat(100)}`);
+    const left = creditsLeftOut({ music: many, fiction: ['Thijs'] }, disclosure);
+    expect(left).toBeGreaterThan(0);
+    expect(left).toBeLessThan(30);
+    for (const d of [
+      composeDescription({ lead: 'Lead.', summary: 'Summary.', chapters: [], sources: [], music: many, fiction: ['Thijs'] }, disclosure),
+      composeEpisodeDescription({ lead: 'Lead.', summary: 'Summary.', chapters: [], sources: [], music: many, fiction: ['Thijs'] }, disclosure),
+    ]) {
+      expect(bytes(d)).toBeLessThanOrEqual(4900);
+      expect(d.split('\n').filter((l) => l.startsWith('- '))).toEqual(many.slice(0, many.length - left).map((m) => `- ${m}`));
+      expect(d.endsWith('Thijs is an invented character, a guide through the story; everyone else is from the record.\n\nMade with AI-assisted tools.')).toBe(true);
+    }
+    // The owner is told in the package's notes, first of them (an episode's are cut to twelve: this one always stays).
+    const note = `The description had no room for every music credit: the last ${left} were left out. Check what the music’s licence asks for before you publish.`;
+    expect(notesWithCredits(['A note.'], { music: many, fiction: ['Thijs'] }, disclosure)).toEqual([note, 'A note.']);
+    expect(creditsLeftOutNote(1)).toBe('The description had no room for every music credit: the last one was left out. Check what the music’s licence asks for before you publish.');
+    // An episode's later cut takes over the notes of the package before it. That package's note is not said again of a
+    // description it is not true of: it is replaced by this one's, or dropped where every credit now fits.
+    const carried = ['A note.', creditsLeftOutNote(2), 'Another note.'];
+    expect(notesWithCredits(carried, { music: many, fiction: ['Thijs'] }, disclosure)).toEqual([note, 'A note.', 'Another note.']);
+    expect(notesWithCredits(carried, { music: ['Song by Artist'], fiction: [] }, disclosure)).toEqual(['A note.', 'Another note.']);
+    // One credit too many is one left out.
+    const kept = many.slice(0, many.length - left);
+    expect(creditsLeftOut({ music: kept, fiction: ['Thijs'] }, disclosure)).toBe(0);
+    expect(creditsLeftOut({ music: [...kept, many[kept.length]!], fiction: ['Thijs'] }, disclosure)).toBe(1);
+  });
+
+  it('offers titles as the platform takes them', () => {
+    const out = EpisodePackageOutput.parse({
+      titles: [...Array.from({ length: EPISODE_TITLE_OPTIONS - 1 }, (_, i) => ({ text: `A plain title ${i}`, claimKeys: ['C1'] })), { text: 'Home > History > The <i>Vasa</i>', claimKeys: ['C1'] }],
+      lead: 'A lead that is long enough to pass as a lead for the episode.',
+      summary: 'A summary that is long enough to pass as a summary for the episode, with a little more to be safe about any minimum.',
+      thumbnails: [{ layout: 'subject-dominant', text: 'IT SANK', claimKeys: ['C1'], story: 'S1', mascotPose: null }],
+      tags: ['history', 'ships'],
+      notes: [],
+    });
+    const titles = optionsOf(out, 1).filter((o) => o.kind === 'title').map((o) => o.text);
+    expect(titles).toHaveLength(EPISODE_TITLE_OPTIONS);
+    expect(titles.at(-1)).toBe('Home › History › The ‹i›Vasa‹/i›');
+    expect(titles.slice(0, 2)).toEqual(['A plain title 0', 'A plain title 1']);
   });
 });
 

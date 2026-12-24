@@ -5,7 +5,31 @@ import type { Autopilot } from './autopilot.ts';
 
 /** Judgements and autopilot actions as the dashboard's Judge panel reads them. */
 
-export function toJudgementView(j: Judgement): JudgementView {
+/**
+ * The columns of a judgement its view is made of. Not the rubric it was scored with (the whole rubric, kept on every
+ * judgement), which no view returns: the panel reads fifty judgements at a time.
+ */
+export const JUDGEMENT_VIEW_SELECT = {
+  id: true,
+  gate: true,
+  artifactKind: true,
+  artifactId: true,
+  artifactVersion: true,
+  verdict: true,
+  summary: true,
+  score: true,
+  scores: true,
+  fixes: true,
+  risks: true,
+  precheck: true,
+  rubricVersion: true,
+  model: true,
+  costUsd: true,
+  advisory: true,
+  createdAt: true,
+} as const satisfies { [K in keyof Judgement]?: true };
+
+export function toJudgementView(j: Pick<Judgement, keyof typeof JUDGEMENT_VIEW_SELECT>): JudgementView {
   return {
     id: j.id,
     gate: j.gate,
@@ -37,7 +61,7 @@ export async function loadJudgePanel(db: Database, autopilot: Pick<Autopilot, 's
   const project = await db.project.findUnique({ where: { id: projectId }, select: { channel: { select: { id: true, slug: true, name: true, autonomyLevel: true } } } });
   if (!project) throw new NotFoundError('Project', projectId);
   const [judgements, events, state] = await Promise.all([
-    db.judgement.findMany({ where: { projectId }, orderBy: { createdAt: 'desc' }, take: limit }),
+    db.judgement.findMany({ where: { projectId }, orderBy: { createdAt: 'desc' }, take: limit, select: JUDGEMENT_VIEW_SELECT }),
     db.projectEvent.findMany({ where: { projectId, type: EVENT.AUTOPILOT_ACTION }, orderBy: { createdAt: 'desc' }, take: limit }),
     autopilot.state(projectId),
   ]);

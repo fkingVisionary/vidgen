@@ -185,6 +185,11 @@ describe('PRODUCING at L0: a render the Judge only advised on waits for its owne
     expect(said.sentence).toMatch(/is rendered, and the Judge found problems with it .+ keep it as the story in the episode, or re-plan it/);
     const passed = advisedRenderHold({ ...owed, verdict: 'PASS' });
     expect(ownerHold({ kind: passed.kind, code: passed.code, message: passed.message, choices: passed.choices as never, titles: {} }).sentence).toMatch(/the Judge would pass it/);
+    // KI-910: a look the story's budget refused is recorded as the Judge's own ESCALATE; nobody looked, and it says so.
+    const refused = advisedRenderHold({ ...owed, summary: "The Judge's call (about $0.25) would take this video to $16.10, over its budget of $16.00 (the story's share; $15.85 spent so far)" });
+    const unseen = ownerHold({ kind: refused.kind, code: refused.code, message: refused.message, choices: refused.choices as never, titles: { K1: 'The Robbers (test)' } }).sentence;
+    expect(unseen).toMatch(/is rendered, and the Judge did not look at it, because the story’s budget did not cover the look\. Watch it, then keep it/);
+    expect(unseen).not.toMatch(/found problems/);
     expect(said.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CONTINUE']);
   });
 

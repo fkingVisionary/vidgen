@@ -323,6 +323,9 @@ export interface RubricOptions {
   subscribeAsk?: boolean;
 }
 
+/** The most criteria a rubric holds (the Rubric contract, and the Judge's answer). */
+export const RUBRIC_MAX_CRITERIA = 60;
+
 /**
  * The rubric a gate is judged with: its base rubric for the production's
  * format and the channel's stage (baseRubricFor: a single film's, or a story's
@@ -355,6 +358,10 @@ export function rubricFor(
   const extra = [
     ...styled,
     ...rules.map((r) => c(`rule-${r.id}`.slice(0, 80), `Channel rule: ${r.id}`.slice(0, 120), `Does the work keep this rule of the channel's guide: "${r.text}"?`.slice(0, 1200), 1, 6)),
-  ].filter((x) => !taken.has(x.id));
-  return Rubric.parse({ ...base, version: `${base.version}+guide.${guide.version}${styled.length ? `+${style.key.toLowerCase()}` : ''}`, criteria: [...base.criteria, ...extra].slice(0, 60) });
+  ].filter((x) => !taken.has(x.id) && Boolean(taken.add(x.id)));
+  // KI-910 (J10): one criterion an id (two rules whose ids cut to the same 80 characters were one id twice), and where
+  // the guide's rules do not all fit the rubric's 60, its version says how many were left unjudged.
+  const room = Math.max(0, RUBRIC_MAX_CRITERIA - base.criteria.length);
+  const cut = extra.length > room ? `+cut.${extra.length - room}` : '';
+  return Rubric.parse({ ...base, version: `${base.version}+guide.${guide.version}${styled.length ? `+${style.key.toLowerCase()}` : ''}${cut}`, criteria: [...base.criteria, ...extra.slice(0, room)] });
 }

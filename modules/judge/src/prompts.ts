@@ -5,6 +5,14 @@ export const JUDGE_PROMPT_VERSION = 'judge.1';
 
 export const JUDGE_MAX_TOKENS = 4_000;
 
+/**
+ * KI-910 (J8): the room for the Judge's answer, by the size of its rubric. Every criterion is answered with a score and
+ * a reason, so a channel guide with many rules (a rubric of up to 60 criteria) did not fit the fixed 4,000 tokens: the
+ * answer was cut off and the gate failed for want of room. Never under the 4,000 a short rubric always had (up to 14
+ * criteria), and the room is paid for only as far as the answer fills it.
+ */
+export const judgeMaxTokens = (criteria: number): number => Math.min(16_000, Math.max(JUDGE_MAX_TOKENS, 1_600 + 170 * Math.max(0, Math.floor(criteria) || 0)));
+
 /** The task name of a gate's call ("judge.script"): logs, cost attribution and scripted fakes. */
 export const judgeTask = (gate: JudgeGate) => `judge.${gate.toLowerCase().replace(/_/g, '-')}`;
 

@@ -1,6 +1,7 @@
 import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
-import { ChannelProfile, EPISODE_LOOPS, RUNTIME_ACTIONS, RuntimeCheck, formatOf, scaledRuntimeWindow, type ChannelFormat, type RuntimeAction } from '@docengine/core';
+import { ChannelProfile, EPISODE_LOOPS, RUNTIME_ACTIONS, RuntimeCheck, formatOf, ownerHold, scaledRuntimeWindow, type ChannelFormat, type RuntimeAction } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
+import { DIRECTOR_ACTOR, type ResumeSnap } from './director-ctx.ts';
 import { connectiveMidpointsSec } from './running-order.ts';
 import {
   estimateAction,
@@ -20,6 +21,9 @@ import {
   type RuntimeContext,
   type RuntimeStory,
 } from './runtime.ts';
+import { grantAnswer } from './steps/assembling.ts';
+import { ownerAnswer, resumedFor } from './steps/common.ts';
+import { TIGHTEN_NOT_OPEN, tightenBudgetHold, tightenGrantOwed, tightenShort } from './steps/runtime-actions.ts';
 
 // The runtime rules on Say What?'s anthology before its title flash (SW-033): their numbers were worked out on its
 // 182.5 s frame (the rules are the same with the new opening; running-order.test.ts holds the new midpoints).
@@ -475,5 +479,78 @@ describe('runtimeCheckKey', () => {
     expect(runtimeCheckKey('MEASURED', 3, ['va-1', 'va-2', 'va-4'])).not.toBe(a);
     expect(runtimeCheckKey('FRAME', 3, ['va-1', 'va-2', 'va-3'])).not.toBe(a);
     expect(() => runtimeCheckKey('MEASURED', 0, [])).toThrow(RangeError);
+  });
+});
+
+/**
+ * A story's script cut for the runtime is paid from that story's own cap. Nothing but a grant raises it, and the hold's
+ * "go on" granted nothing: every look after it found the same shortfall and raised the same hold again. The choice
+ * names what the cut is short of now, and the owner's "go on" grants the story exactly that (applyTighten, once).
+ */
+describe("a tighten its story's budget does not cover", () => {
+  const step = { key: 'runtime:MEASURED:v2:abc', candidateKey: 'K7', sec: 420 };
+  const reason = "Cutting K7's script and narrating it again (about $4.00) would take this video to $17.00, over its budget of $16.00 (the episode's cap per story; $13.00 spent so far)";
+  const short = { spentUsd: 13, estimateUsd: 4, capUsd: 16, reason };
+  const goOn = (key: string, createdAt = new Date(1000)): ResumeSnap => ({ id: `resume-${key}`, action: 'CONTINUE', escalationKey: key, candidateKey: null, kind: 'budget', code: 'budget', createdAt });
+
+  it('is held with what the cut is short of, to the cent, on a choice that names it', () => {
+    const hold = tightenBudgetHold(step, short);
+    expect(hold).toEqual({
+      kind: 'budget',
+      code: 'budget',
+      key: 'story-grant:tighten:runtime:MEASURED:v2:abc:K7:16',
+      message: `K7's script is to be cut to 420 s for the runtime, and the story's budget does not cover it: ${reason}. Grant the story more to cut it`,
+      choices: [{ action: 'CONTINUE', label: 'Grant the story $1.00 and cut it' }],
+      numbers: { spentUsd: 13, estimateUsd: 4, capUsd: 16, grantUsd: 1 },
+    });
+    // What the owner reads: what is short, by how much, and what the tap allows.
+    expect(ownerHold({ kind: hold.kind, code: hold.code, message: hold.message, choices: hold.choices, titles: { K7: 'Prohibition in Chicago' } })).toEqual({
+      sentence:
+        'Shortening the script of “Prohibition in Chicago” so the episode is not too long, and recording its narration again costs about $4, which is $1 more than is left of that story’s share of the budget. “Go on” allows $1 more for this one step, out of the episode’s budget, and starts it.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Go on: allow $1 more for this step', aboutUsd: 4 }],
+    });
+    // A shortfall of a part of a cent is a cent; the raised cap is another hold's key.
+    expect(tightenBudgetHold(step, { ...short, spentUsd: 13.004 })).toMatchObject({ choices: [{ label: 'Grant the story $1.01 and cut it' }], numbers: { grantUsd: 1.01 } });
+    expect(tightenBudgetHold(step, { ...short, capUsd: 17, spentUsd: 15 }).key).toBe('story-grant:tighten:runtime:MEASURED:v2:abc:K7:17');
+  });
+
+  it("“go on” is owed exactly that amount: to this hold alone, and to no hold whose choice names none", () => {
+    const hold = tightenBudgetHold(step, short);
+    expect(tightenGrantOwed({ resumes: [] }, hold)).toBeNull();
+    expect(tightenGrantOwed({ resumes: [goOn(hold.key)] }, hold)).toEqual({ grantUsd: 1, answeredAt: new Date(1000) });
+    // The newest answer is the one a grant is booked against (grantedSince): one answer, one grant.
+    expect(tightenGrantOwed({ resumes: [goOn(hold.key), goOn(hold.key, new Date(5000))] }, hold)?.answeredAt).toEqual(new Date(5000));
+    expect(tightenGrantOwed({ resumes: [goOn('story-grant:tighten:runtime:MEASURED:v2:abc:K7:17')] }, hold)).toBeNull();
+    expect(tightenGrantOwed({ resumes: [{ ...goOn(hold.key), action: 'PROCEED' }] }, hold)).toBeNull();
+    // A hold whose choice named no amount is owed none.
+    expect(tightenGrantOwed({ resumes: [goOn(hold.key)] }, { ...hold, numbers: { spentUsd: 13, estimateUsd: 4, capUsd: 16 } })).toBeNull();
+  });
+
+  it('money is granted on the owner’s own tap only: a hold the Director cleared itself grants nothing', () => {
+    const hold = tightenBudgetHold(step, short);
+    const cleared = (at: Date) => ({ ...goOn(hold.key, at), by: DIRECTOR_ACTOR });
+    const tapped = (at: Date) => ({ ...goOn(hold.key, at), by: 'admin' });
+    // The Director's clearing alone answers the hold (resumedFor) and is no grant, whichever way a grant is read.
+    const only = { resumes: [cleared(new Date(1000))] };
+    expect(resumedFor(only, hold.key)).not.toBeNull();
+    expect(ownerAnswer(only, hold.key)).toBeNull();
+    expect(tightenGrantOwed(only, hold)).toBeNull();
+    expect(grantAnswer(only, { grants: [] }, hold.key)).toBeNull();
+    // The owner's tap stands beside it, before or after: its own time is the one a grant is booked against.
+    for (const resumes of [[tapped(new Date(1000)), cleared(new Date(5000))], [cleared(new Date(500)), tapped(new Date(1000))]]) {
+      expect(tightenGrantOwed({ resumes }, hold)).toEqual({ grantUsd: 1, answeredAt: new Date(1000) });
+      expect(grantAnswer({ resumes }, { grants: [] }, hold.key)?.createdAt).toEqual(new Date(1000));
+    }
+    // One tap, one grant.
+    expect(grantAnswer({ resumes: [tapped(new Date(1000))] }, { grants: [{ projectId: 'story', usd: 1, holdKey: hold.key, createdAt: new Date(2000) }] }, hold.key)).toBeNull();
+  });
+
+  it('KI-937: a story that is not an open member of the budget is not held with a "go on" that changes nothing: the cut is refused', () => {
+    expect(tightenShort(step, short, true)).toEqual({ hold: tightenBudgetHold(step, short) });
+    const closed = tightenShort(step, short, false);
+    expect(closed).toEqual({ refused: TIGHTEN_NOT_OPEN });
+    expect(closed).not.toHaveProperty('hold');
+    expect(TIGHTEN_NOT_OPEN).toBe("the story's budget does not cover it, and nothing can be granted to a story the episode is no longer making (it is finished or set aside)");
   });
 });

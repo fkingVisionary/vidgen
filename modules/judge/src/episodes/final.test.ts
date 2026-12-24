@@ -116,6 +116,14 @@ describe('the FINAL pre-check routes each blocking finding by its target', () =>
     expect(targetsOf({ target: null, instruction: 'The second title promises more than S2 says' })).toEqual(['PACKAGE']);
     expect(targetsOf({ target: 'section 3', instruction: 'S2 drags in the middle' })).toEqual(['S2']);
     expect(targetsOf({ target: null, instruction: 'pacing is uneven' })).toEqual([]);
+    // KI-910 (J7): a title on the screen of a part is that part's, not the package's.
+    expect(targetsOf({ target: null, instruction: "S3's title card misspells the town" })).toEqual(['S3']);
+    expect(targetsOf({ target: null, instruction: 'the lower-third title in S2 covers his face' })).toEqual(['S2']);
+    expect(targetsOf({ target: 'the title flash', instruction: 'INTRO: it runs too long' })).toEqual(['INTRO']);
+    expect(targetsOf({ target: null, instruction: 'the title card is misspelled' })).toEqual([]);
+    // The video's own title or thumbnail still is, whatever part the fix speaks of.
+    expect(targetsOf({ target: null, instruction: "The title and S3's title card disagree on the year" })).toEqual(['PACKAGE']);
+    expect(targetsOf({ target: 'thumbnail', instruction: 'S1 is not the story it shows' })).toEqual(['PACKAGE']);
     expect(kindOfInstruction('the backdrop is off-model')).toBe('visual');
     expect(kindOfInstruction('this line overstates the claim')).toBe('words');
     const { items, unroutable } = fixesFromJudge([
@@ -218,7 +226,7 @@ describe('the FINAL pre-check routes each blocking finding by its target', () =>
     const failing = (failures: number) => qaExtra({ package: null, packaging: { failures, lastError: 'the presenter pose file could not be read', refusedSince: null } });
     expect(decideQa(snap(), failing(2))).toMatchObject({ kind: 'act', action: { type: 'package' } });
     const held = decideQa(snap(), failing(3));
-    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key: 'package-failed:cut-1:3', choices: [{ action: 'CONTINUE', label: 'Package it once more' }] } });
+    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key: 'package-failed:cut-1:3', choices: [{ action: 'CONTINUE', label: 'Package it once more (about $0.75)' }] } });
     expect(held.kind === 'hold' && held.hold.message).toContain('the presenter pose file could not be read');
     expect(decideQa(snap('QA', [resume('package-failed:cut-1:3')]), failing(3))).toMatchObject({ kind: 'act', action: { type: 'package' } });
     expect(decideQa(snap('QA', [resume('package-failed:cut-1:3')]), failing(4))).toMatchObject({ kind: 'hold', hold: { key: 'package-failed:cut-1:4' } });
@@ -240,17 +248,52 @@ describe('the QA rerun rule', () => {
     const report = { id: 'r1', blocking: [{ check: 'vision-review-budget', target: 'EPISODE', detail: 'over the ceiling' }], reviewDone: false };
     // The frame can afford the review ($2 of $6 spent, the review's ceiling $1): a grant changes nothing, and the hold says what must change.
     const plain = decideQa(snap(), qaExtra({ report }));
-    expect(plain).toMatchObject({ kind: 'hold', hold: { kind: 'budget', key: 'qa-budget:cut-1:1', choices: [{ label: "Run QA again: the review's ceiling or the model's price was changed" }] } });
+    expect(plain).toMatchObject({ kind: 'hold', hold: { kind: 'budget', key: 'qa-budget:cut-1:1', choices: [{ action: 'CONTINUE', label: "Run QA again: the review's ceiling or the model's price was changed (up to $1.00)" }, { action: 'PROCEED', label: 'Go to approval without it: I will watch the whole video myself' }] } });
     expect(plain.kind === 'hold' && plain.hold.message).toContain('so a grant changes nothing');
     expect(decideQa(snap('QA', [resume('qa-budget:cut-1:1')]), qaExtra({ report }))).toMatchObject({ kind: 'act', action: { type: 'qa', cutId: 'cut-1' } });
     // The frame's cap binds ($5.60 of $6): the answer grants the frame what the review may need, once (review SHOULD-FIX 2).
     const short = qaExtra({ report, frame: { capUsd: 6, spentUsd: 5.6 } });
-    expect(decideQa(snap(), short)).toMatchObject({ kind: 'hold', hold: { key: 'qa-budget:cut-1:1', choices: [{ label: 'Grant the frame $0.60 and run QA again' }] } });
+    expect(decideQa(snap(), short)).toMatchObject({ kind: 'hold', hold: { key: 'qa-budget:cut-1:1', choices: [{ label: 'Grant the frame $0.60 and run QA again' }, { action: 'PROCEED' }] } });
     const answered = snap('QA', [{ ...resume('qa-budget:cut-1:1'), createdAt: new Date(1000) }]);
     expect(decideQa(answered, short)).toMatchObject({ kind: 'act', action: { type: 'qa', grantUsd: 0.6, holdKey: 'qa-budget:cut-1:1' } });
     expect(decideQa(answered, { ...short, grants: [{ projectId: 'frame', usd: 0.6, holdKey: 'qa-budget:cut-1:1', createdAt: new Date(2000) }] })).toMatchObject({ kind: 'hold' });
     expect(decideQa(snap(), qaExtra({ jobs: [{ ...qaJobs(1)[0]!, status: 'RUNNING' }], report: null }))).toMatchObject({ kind: 'wait' });
     expect(decideQa(snap(), qaExtra({ jobs: [], report: null }))).toMatchObject({ kind: 'act', action: { type: 'qa' } });
+  });
+
+  it('KI-937 (M2): a QA job that finished with no report it can read is a failed check: the owner is asked, and their answer runs it again', () => {
+    const none = qaExtra({ report: null });
+    const held = decideQa(snap(), none);
+    expect(held).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', code: 'job-failed', key: 'qa-failed:qa-1', choices: [{ action: 'CONTINUE', label: 'Run QA again (up to $1.00)' }] } });
+    expect(held.kind === 'hold' && held.hold.message).toBe('The QA of cut v1 finished without a report that can be read: the cut is not judged without it');
+    expect(decideQa(snap('QA', [resume('qa-failed:qa-1')]), none)).toMatchObject({ kind: 'act', action: { type: 'qa', cutId: 'cut-1' } });
+    // A job that failed says its price too.
+    expect(decideQa(snap(), qaExtra({ report: null, jobs: [{ ...qaJobs(1)[0]!, status: 'FAILED', error: 'boom' }] }))).toMatchObject({ kind: 'hold', hold: { key: 'qa-failed:qa-1', choices: [{ label: 'Run QA again (up to $1.00)' }] } });
+  });
+
+  it('KI-937 (H3): the owner may go to approval without the vision review; the cut is then packaged and judged, and its move to Gate 2 says the review was not made', () => {
+    const proceed = (key: string): ResumeSnap => ({ ...resume(key), action: 'PROCEED' });
+    const report = { id: 'r1', blocking: [{ check: 'vision-review-budget', target: 'EPISODE', detail: 'over the ceiling' }], reviewDone: false };
+    // Neither hold comes back for this cut once they chose it, whichever of them they answered: the Judge is asked.
+    for (const frame of [{ capUsd: 6, spentUsd: 2 }, { capUsd: 6, spentUsd: 5.6 }]) {
+      expect(decideQa(snap('QA', [proceed('qa-budget:cut-1:1')]), qaExtra({ report, frame }))).toMatchObject({ kind: 'act', action: { type: 'judge', cutId: 'cut-1', again: false } });
+    }
+    // Not packaged yet: packaged first, as any cut is.
+    expect(decideQa(snap('QA', [proceed('qa-budget:cut-1:1')]), qaExtra({ report, package: null }))).toMatchObject({ kind: 'act', action: { type: 'package' } });
+    // Another cut's answer is not this cut's.
+    expect(decideQa(snap('QA', [proceed('qa-budget:cut-9:1')]), qaExtra({ report }))).toMatchObject({ kind: 'hold', hold: { key: 'qa-budget:cut-1:1' } });
+    // The reruns' hold offers it too, with what one more run may cost.
+    const n = EPISODE_LOOPS.qaReruns + 1;
+    const stuck = qaExtra({ jobs: qaJobs(n), report: notComplete });
+    expect(decideQa(snap(), stuck)).toMatchObject({ kind: 'hold', hold: { key: `qa-reruns:cut-1:${n}`, choices: [{ action: 'CONTINUE', label: 'Run QA once more (up to $1.00)' }, { action: 'PROCEED', label: 'Go to approval without it: I will watch the whole video myself' }] } });
+    expect(decideQa(snap('QA', [proceed(`qa-reruns:cut-1:${n}`)]), stuck)).toMatchObject({ kind: 'act', action: { type: 'judge' } });
+    // The Judge's verdict takes it to Gate 2, and the reason kept with the move says the review was not made.
+    const judgement = { id: 'j1', verdict: 'PASS' as const, summary: 'Keeps its promises.', score: 8.2, precheck: false, fixes: [], risks: [], createdAt: new Date(1000) };
+    const moved = decideQa(snap('QA', [proceed('qa-budget:cut-1:1')]), qaExtra({ report, judgement }));
+    expect(moved).toMatchObject({ kind: 'act', action: { type: 'gate2', judgementId: 'j1' } });
+    expect(moved.kind === 'act' && moved.action.type === 'gate2' && moved.action.reason).toBe('The Judge passed cut v1 (8.2/10): Keeps its promises. QA did not finish its look at the pictures: the whole video is to be watched before it is approved');
+    const reviewed = decideQa(snap(), qaExtra({ judgement }));
+    expect(reviewed.kind === 'act' && reviewed.action.type === 'gate2' && reviewed.action.reason).toBe('The Judge passed cut v1 (8.2/10): Keeps its promises.');
   });
 });
 
@@ -270,6 +313,27 @@ describe('FINAL verdicts and send-back counting', () => {
     const refused = { verdict: 'ESCALATE' as const, precheck: true, summary: 'over the cap', risks: [{ flag: 'COST_OVERRUN', severity: 'HIGH', detail: 'x' }] };
     expect(decideQa(snap(), judged(refused))).toMatchObject({ kind: 'hold', hold: { kind: 'budget', key: 'final-budget:j1' } });
     expect(decideQa(snap(), { ...judged(refused), frameGrantAt: new Date(2000) })).toMatchObject({ kind: 'act', action: { type: 'judge', again: true } });
+  });
+
+  it("KI-937: the Judge's budget hold grants what the review is short of, as its refusal priced it; the Judge's usual call where it says no price", () => {
+    const refused = (summary: string) => judged({ verdict: 'ESCALATE', precheck: true, summary, risks: [{ flag: 'COST_OVERRUN', severity: 'HIGH', detail: 'x' }] });
+    const answered = snap('QA', [{ ...resume('final-budget:j1'), createdAt: new Date(1500) }]);
+    // $5.95 spent of $6, the call priced at $0.25: $0.20 short.
+    const priced = { ...refused("The Judge's call (about $0.25) would take this video to $6.20, over its budget of $6.00"), frame: { capUsd: 6, spentUsd: 5.95 } };
+    expect(decideQa(snap(), priced)).toMatchObject({ kind: 'hold', hold: { key: 'final-budget:j1', choices: [{ action: 'CONTINUE', label: 'Grant the frame $0.20 and judge it again' }], numbers: { grantUsd: 0.2 } } });
+    expect(decideQa(answered, priced)).toMatchObject({ kind: 'act', action: { type: 'judge', again: true, grantUsd: 0.2, holdKey: 'final-budget:j1' } });
+    // No price in its words, and the frame's money does not explain the refusal: the Judge's usual call, as before.
+    expect(decideQa(snap(), refused('over the cap'))).toMatchObject({ kind: 'hold', hold: { choices: [{ label: 'Grant the frame $0.15 and judge it again' }] } });
+    expect(decideQa(answered, refused('over the cap'))).toMatchObject({ kind: 'act', action: { type: 'judge', again: true, grantUsd: 0.15 } });
+  });
+
+  it("KI-937 (M1): when the Judge cannot answer, the owner's \"I'll watch it myself\" takes the cut to Gate 2 unjudged, with a judgement that says so", () => {
+    const watch: ResumeSnap = { ...resume('final-judge:cut-1'), action: 'PROCEED' };
+    const unjudged = decideQa(snap('QA', [watch]), qaExtra());
+    expect(unjudged).toMatchObject({ kind: 'act', action: { type: 'gate2', cutId: 'cut-1', judgementId: null, faults: { summary: 'The Judge could not answer for cut v1, so it was not judged: you chose to watch it yourself', fixes: [] } } });
+    // "Ask the Judge again" asks again; an answer about another cut is not this cut's.
+    expect(decideQa(snap('QA', [resume('final-judge:cut-1')]), qaExtra())).toMatchObject({ kind: 'act', action: { type: 'judge', again: false } });
+    expect(decideQa(snap('QA', [{ ...watch, escalationKey: 'final-judge:cut-0' }]), qaExtra())).toMatchObject({ kind: 'act', action: { type: 'judge' } });
   });
 
   it("counts the Director's send-backs since the owner's last rejection, by the events' source; the owner's are not counted, whatever the owner is called", () => {
@@ -298,6 +362,30 @@ describe('ASSEMBLING', () => {
     expect(decideAssembling(snap('ASSEMBLING'), failed)).toMatchObject({ kind: 'hold', hold: { kind: 'job-failed', key: 'cut-failed:cut-1' } });
     expect(decideAssembling(snap('ASSEMBLING', [resume('cut-failed:cut-1')]), failed)).toMatchObject({ kind: 'act', action: { type: 'cut', after: 1 } });
     expect(decideAssembling(snap('ASSEMBLING'), finish({ segments: segments({ S2: { status: 'PLANNED' } }) }))).toMatchObject({ kind: 'status', to: 'PRODUCING' });
+  });
+
+  it("a failed cut's hold keeps what its job said without the error's class, and names no program (KI-933, KI-932, review)", () => {
+    const job = (error: string | null, n = 1) => ({ id: `a${n}`, type: 'EPISODE_ASSEMBLE' as const, status: 'FAILED' as const, error, cutId: 'cut-1', createdAt: new Date(2026, 0, n) });
+    const message = (s: FinishState) => {
+      const d = decideAssembling(snap('ASSEMBLING'), s);
+      return d.kind === 'hold' ? d.hold.message : null;
+    };
+    // A run stopped at its deadline, and a disk too full: each is the job's plain sentence, as the job stored it.
+    const late = finish({ cuts: [cut(1, { status: 'FAILED' })], jobs: [job('Error: Burning in the captions took more than 3 hours and was stopped.')] });
+    expect(message(late)).toBe('Cut v1 of the episode could not be assembled (Burning in the captions took more than 3 hours and was stopped): a failed cut is never assembled again by itself');
+    const full = finish({ cuts: [cut(1, { status: 'FAILED' })], jobs: [job('Error: The server does not have enough free disk space to put this episode together: 1.0 GB free, about 9.5 GB needed.')] });
+    expect(message(full)).toBe('Cut v1 of the episode could not be assembled (The server does not have enough free disk space to put this episode together: 1.0 GB free, about 9.5 GB needed): a failed cut is never assembled again by itself');
+    for (const m of [message(late), message(full)]) expect(m).not.toMatch(/ffmpeg|Error:/);
+    // Any other error keeps its own words, less the class; a job that said nothing is said so, as before.
+    expect(message(finish({ cuts: [cut(1, { status: 'FAILED' })], jobs: [job("NonRetryableError: Cut v1's master is not what its segments make: 2 s short")] }))).toBe(
+      "Cut v1 of the episode could not be assembled (Cut v1's master is not what its segments make: 2 s short): a failed cut is never assembled again by itself",
+    );
+    expect(message(finish({ cuts: [cut(1, { status: 'FAILED' })] }))).toBe('Cut v1 of the episode could not be assembled (its assembly failed): a failed cut is never assembled again by itself');
+    // A cut that several jobs did not finish: the last one's words, the same way.
+    const many = finish({ cuts: [cut(1, { status: 'ASSEMBLING' })], jobs: [1, 2, 3].map((n) => job('Error: Joining the picture took more than 30 minutes and was stopped.', n)) });
+    expect(message(many)).toBe('Cut v1 of the episode could not be assembled (3 assembly jobs did not finish it; the last: Joining the picture took more than 30 minutes and was stopped): a failed cut is never assembled again by itself');
+    // The owner's page still finds the step by the hold's first words.
+    expect(message(late)).toMatch(/^Cut v\d+ of the episode could not be assembled/);
   });
 
   it("carries the re-encodes an ASSEMBLY fix asked for (all segments when it names none), and a rejected cut's own for unchanged segments", () => {

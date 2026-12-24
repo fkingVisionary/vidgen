@@ -89,7 +89,8 @@ export async function loadFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, li
   const revised = await db.projectEvent.findFirst({ where: { projectId, type: EVENT.SCRIPT_REVISION_REQUESTED }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
   const newest = await db.animationRender.findFirst({ where: { projectId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { createdAt: true } });
   const done = await db.animationRender.findFirst({
-    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
+    // KI-927: of the whole story's storyboard, as PRODUCING reads it: a render of an approved preview is not watched.
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL', status: 'APPROVED' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, storyboardId: true, voiceAssemblyId: true, storyboard: { select: { version: true } } },
   });
@@ -113,6 +114,9 @@ export async function loadFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, li
       // L0-EP: nobody decided it (the Judge only advised on it, AUTOPILOT_ACTION ADVISED): the owner does, at Stop 2.
       const advice = await renderAdvice(ctx, projectId, done.id);
       if (advice) render = { id: done.id, storyboardId: done.storyboardId, storyboardVersion: done.storyboard.version, judgementId: advice.judgementId, advice: { verdict: advice.verdict, summary: advice.summary } };
+      // KI-910: nobody advised on it (its look was missed, or the line about it was never written): its Autopilot is
+      // nudged, which asks the Judge within its tries or writes the line. Never for a render the Judge decided at its gate.
+      else if (!(await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: done.id, advisory: false }, select: { id: true } }))) ctx.nudgeMembers([projectId], 'a finished render the Judge has not advised on');
     }
   }
   return { projectId, script: script ? { id: script.id, version: script.version, judgementId: pass?.id ?? null } : null, render, revisedAt: revised?.createdAt ?? null, renderedAt: newest?.createdAt ?? null };

@@ -205,7 +205,7 @@
         "capSource": "channel",
         "capError": null,
         "committedUsd": null,
-        "expectedTotalUsd": 11.67,
+        "expectedTotalUsd": 28.07,
         "over": true,
         "enforced": false,
         "includesEstimates": true,

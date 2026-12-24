@@ -38,7 +38,9 @@ import { HAND_MADE_OFFERS, costumeDesigners, costumeForThumbnail, costumeOffers,
 import { POSE_FOR_EXPRESSION, POSE_PROPS, REACTION_EXPRESSIONS } from './thumbnails/figure.ts';
 import { STICKER_HALO, haloed, meanLuma, opaqueBox, rasterisedVector } from './thumbnails/halo.ts';
 import { readBrandSvg } from './thumbnails/brand-art.ts';
+import { fitThumbnail } from './thumbnails/fit.ts';
 import { SCENE_PAINT_CAP_USD, paintScene, type PaintedScene } from './thumbnails/scene.ts';
+import { YT_DESCRIPTION_MAX_BYTES, ytCutBytes, ytLine, ytTags, ytText, ytTitle } from './youtube.ts';
 
 export { STICKER_HALO, meanLuma } from './thumbnails/halo.ts';
 
@@ -182,6 +184,21 @@ export interface ScriptClaim {
 
 const factLines = (facts: readonly ScriptClaim[]) => facts.map((f) => `- [${f.verdict}] ${f.statement.slice(0, 400)}`).join('\n');
 
+/** The most of a source's title a description line carries. */
+export const SOURCE_TITLE_MAX = 160;
+
+/**
+ * One source as a line of the description: its title, then its address. The title is a web page's own words and the
+ * description is published: it is one line (no page can start a line of its own in the description) and it is cut, so
+ * a page with a paragraph for a title cannot take the room the summary, the chapters and the credits need.
+ */
+export function sourceLine(source: { title: string; url: string | null }): string {
+  const line = ytLine(source.title);
+  const title = line.length > SOURCE_TITLE_MAX ? `${[...line].slice(0, SOURCE_TITLE_MAX - 1).join('').trimEnd()}…` : line;
+  const url = source.url?.replace(/\s+/g, '') ?? '';
+  return url ? `${title}: ${url}` : title;
+}
+
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);
@@ -220,23 +237,83 @@ export function youtubeChapters(chapters: readonly { startMs: number; title: str
   return out.length >= 3 ? out : [];
 }
 
-/** The description as posted: lead, summary, chapters, sources, music credits, the fiction note and the channel's disclosure line (its profile's). */
+/**
+ * The tail of a description, which always goes out whole: the music credits (a licence asks for them), the fiction note
+ * and the channel's disclosure line. Only credits that could not fit even alone are ever dropped (last first); the
+ * fiction note and the disclosure line always stay. `leftOut`: how many credits were dropped.
+ */
+function descriptionTail(a: { music: readonly string[]; fiction: readonly string[] }, publishing: Pick<ChannelPublishing, 'disclosureLine'>): { tail: string; leftOut: number } {
+  const lines = (xs: readonly string[]) => xs.map(ytLine).filter((x) => x);
+  const joined = (parts: (string | null)[]) => parts.filter((x): x is string => !!x).join('\n\n');
+  const fiction = lines(a.fiction);
+  const note = fiction.length ? `${fiction.join(', ')} ${fiction.length === 1 ? 'is an invented character' : 'are invented characters'}, a guide through the story; everyone else is from the record.` : null;
+  const tailWith = (music: string[]) => joined([music.length ? `Music\n${music.map((m) => `- ${m}`).join('\n')}` : null, note, ytText(publishing.disclosureLine)]);
+  const credits = lines(a.music);
+  let music = credits;
+  while (music.length && Buffer.byteLength(tailWith(music), 'utf8') > YT_DESCRIPTION_MAX_BYTES) music = music.slice(0, -1);
+  return { tail: tailWith(music), leftOut: credits.length - music.length };
+}
+
+/**
+ * How many music credits a description made of these leaves out, and the note that tells the owner (review: credits
+ * that could not fit were dropped without a word).
+ */
+export const creditsLeftOut = (a: { music: readonly string[]; fiction: readonly string[] }, publishing: Pick<ChannelPublishing, 'disclosureLine'>): number => descriptionTail(a, publishing).leftOut;
+const CREDITS_LEFT_OUT = 'The description had no room for every music credit';
+export const creditsLeftOutNote = (n: number): string => `${CREDITS_LEFT_OUT}: the last ${n === 1 ? 'one was' : `${n} were`} left out. Check what the music’s licence asks for before you publish.`;
+/**
+ * A package's notes, with the note of what its own description leaves out of the music credits. The note comes first,
+ * so a list cut to a length keeps it. The same note of an earlier package is dropped: an episode's package takes over
+ * the notes of the one before it, and that note was said of another description.
+ */
+export function notesWithCredits(notes: readonly string[], a: { music: readonly string[]; fiction: readonly string[] }, publishing: Pick<ChannelPublishing, 'disclosureLine'>): string[] {
+  const others = notes.filter((n) => !n.startsWith(CREDITS_LEFT_OUT));
+  const leftOut = creditsLeftOut(a, publishing);
+  return leftOut ? [creditsLeftOutNote(leftOut), ...others] : others;
+}
+
+/**
+ * The description as posted: lead, summary, chapters, sources, music credits, the fiction note and the channel's
+ * disclosure line (its profile's).
+ *
+ * KI-930 (review): fitted the way an episode's is (composeEpisodeDescription). Every piece is cleaned as the platform
+ * takes it, and the whole is fitted in UTF-8 bytes, which is what the platform's limit counts. It was cut at 5,000
+ * characters from the end: with curly quotes and dashes (three bytes each) that is over the limit, and the cut took the
+ * credits, the fiction note and the disclosure line first. The tail always goes out whole: the music credits (a licence
+ * asks for them), the fiction note and the disclosure line. What gives way is, in order: source lines (the last first,
+ * never half a line), then the summary, then the lead, then the chapters.
+ *
+ * Review: when the chapters do not fit before the tail at all they go, and the summary went with them, though the
+ * lead and a summary shortened to the room left would fit. The summary is kept then, as long as there is room for it.
+ */
 export function composeDescription(
   a: { lead: string; summary: string; chapters: { startMs: number; title: string }[]; sources: string[]; music: string[]; fiction: string[] },
   publishing: Pick<ChannelPublishing, 'disclosureLine'> = HISTORY_ECONOMICS_PROFILE.publishing,
 ): string {
-  return [
-    a.lead,
-    a.summary,
-    a.chapters.length ? `Chapters\n${a.chapters.map((c) => `${clock(c.startMs)} ${c.title}`).join('\n')}` : null,
-    a.sources.length ? `Sources\n${a.sources.map((s) => `- ${s}`).join('\n')}` : null,
-    a.music.length ? `Music\n${a.music.map((m) => `- ${m}`).join('\n')}` : null,
-    a.fiction.length ? `${a.fiction.join(', ')} ${a.fiction.length === 1 ? 'is an invented character' : 'are invented characters'}, a guide through the story; everyone else is from the record.` : null,
-    publishing.disclosureLine,
-  ]
-    .filter((x): x is string => !!x)
-    .join('\n\n')
-    .slice(0, 5000);
+  const max = YT_DESCRIPTION_MAX_BYTES;
+  const size = (s: string) => Buffer.byteLength(s, 'utf8');
+  const lines = (xs: readonly string[]) => xs.map(ytLine).filter((x) => x);
+  const joined = (parts: (string | null)[]) => parts.filter((x): x is string => !!x).join('\n\n');
+  const lead = ytText(a.lead);
+  const summary = ytText(a.summary);
+  const chapters = a.chapters.length ? `Chapters\n${a.chapters.map((c) => `${clock(c.startMs)} ${ytLine(c.title)}`).join('\n')}` : null;
+  const { tail } = descriptionTail(a, publishing);
+  const cited = lines(a.sources);
+  const sources = (n: number) => (n > 0 ? `Sources\n${cited.slice(0, n).map((s) => `- ${s}`).join('\n')}` : null);
+  // Fewer sources (then none) until it fits what the packaging writes within (4,900 bytes); never a line cut in half.
+  for (let n = cited.length; n >= 0; n--) {
+    const text = joined([lead, summary, chapters, sources(n), tail]);
+    if (size(text) <= max) return text;
+  }
+  // Still too long with no source: the tail is reserved first and the summary is shortened to the room that is left.
+  // The two bytes are a blank line.
+  const room = (...kept: (string | null)[]) => max - size(joined([...kept, tail])) - 2;
+  if (room(lead, chapters) >= 0) return joined([lead, shortenedTo(summary, room(lead, chapters)), chapters, tail]);
+  // Not even the lead and the chapters fit before the tail: the lead is shortened too, and after it the chapters go.
+  if (room(chapters) >= 0) return joined([shortenedTo(lead, room(chapters)), chapters, tail]);
+  // The chapters went: the lead whole and the summary in the room it leaves, where the lead fits.
+  if (room(lead) >= 0) return joined([lead, shortenedTo(summary, room(lead)), tail]);
+  return joined([shortenedTo(lead, room()), tail]);
 }
 
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -768,7 +845,8 @@ export class Packager {
     if (!project) throw new NotFoundError('Project', projectId);
     // An anthology episode's story or frame is packaged only as the whole episode (packageEpisode): nothing is paid for a package nobody can publish.
     if (project.kind !== 'FILM') throw new ConflictError("This project is part of an anthology episode: it is packaged only as the whole episode, once its cut is ready");
-    const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' } });
+    // KI-927: the whole film's render. A preview rendered since (the film voiced and planned again) is never packaged.
+    const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED', storyboard: { scope: 'FULL' } }, orderBy: { createdAt: 'desc' } });
     if (!render) throw new ConflictError('The project has no finished render to package');
     const report = (render.report ?? {}) as ReportShape;
     // The guide version the project is made with (its pinned version), as every stage reads it.
@@ -829,7 +907,7 @@ export class Packager {
     // Chapters at the sections' real start times, named by the Packager, within YouTube's rules.
     const named = chapters.map((c) => ({ startMs: c.startMs, title: out.chapterTitles.find((t) => t.sectionKey === c.sectionKey)?.title ?? '' })).filter((c) => c.title);
     const yt = youtubeChapters(named, report.durationMs ?? 0);
-    const sources = (await db.source.findMany({ where: { projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 8, select: { title: true, url: true } })).map((s) => (s.url ? `${s.title}: ${s.url}` : s.title));
+    const sources = (await db.source.findMany({ where: { projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 8, select: { title: true, url: true } })).map(sourceLine);
     const fiction = planned.filter((c) => c.basis === 'FICTION').map((c) => c.name);
     const description = composeDescription({ lead: out.lead, summary: out.summary, chapters: yt, sources, music: report.music?.attributions ?? [], fiction }, profile.publishing);
 
@@ -861,9 +939,11 @@ export class Packager {
         pictures ??= { set: set ? await providers.storage.get(set.imageAsset.storageKey) : null, sprite: spriteKey ? await providers.storage.get(spriteKey) : null };
         const png = await composeThumbnailLayout(layout, { ...pictures, mascot: mascot && 'bytes' in mascot ? mascot.bytes : null, text: out.thumbnail.text, side: out.thumbnail.side }, profile.thumbnail);
         const assetId = randomUUID();
-        const storageKey = buildAssetKey({ projectId, kind: 'IMAGE', assetId, ext: 'png' });
-        await providers.storage.put(storageKey, png, { contentType: 'image/png', metadata: { role: 'thumbnail', render: render.id, layout } });
-        await db.mediaAsset.create({ data: { id: assetId, projectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock, metadata: { role: 'thumbnail', renderId: render.id, layout } as Prisma.InputJsonValue } });
+        // KI-931: stored as what the platform takes (a PNG over its 2 MB limit becomes a JPEG).
+        const file = await fitThumbnail(png);
+        const storageKey = buildAssetKey({ projectId, kind: 'IMAGE', assetId, ext: file.ext });
+        await providers.storage.put(storageKey, file.bytes, { contentType: file.mimeType, metadata: { role: 'thumbnail', render: render.id, layout } });
+        await db.mediaAsset.create({ data: { id: assetId, projectId, kind: 'IMAGE', storageKey, mimeType: file.mimeType, sizeBytes: BigInt(file.bytes.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock, metadata: { role: 'thumbnail', renderId: render.id, layout } as Prisma.InputJsonValue } });
         variants.push({ layout, assetId, text: out.thumbnail.text, paysOff: thumbVerdict?.paysOff ?? null, reason: thumbVerdict?.reason ?? null });
       } catch (err) {
         skipped.push({ layout, reason: `It could not be composed (${errText(err)})` });
@@ -885,7 +965,8 @@ export class Packager {
         thumbnails: variants as unknown as Prisma.InputJsonValue,
         skippedLayouts: skipped,
         ...(check ? { payOffCheck: check as unknown as Prisma.InputJsonValue } : {}),
-        notes: out.notes,
+        // Review: credits that could not fit were dropped without a word. The notes, which the owner reads, say so.
+        notes: notesWithCredits(out.notes, { music: report.music?.attributions ?? [], fiction }, profile.publishing),
         providerCallId: callId,
       },
     });
@@ -1054,13 +1135,15 @@ export class Packager {
               }
               notes.push(...drawn.notes);
               const assetId = randomUUID();
-              const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'IMAGE', assetId, ext: 'png' });
-              await providers.storage.put(storageKey, drawn.t.png, { contentType: 'image/png', metadata: { role: 'thumbnail', cut: cut.id, layout } });
+              // KI-931: stored as what the platform takes (a PNG over its 2 MB limit becomes a JPEG).
+              const file = await fitThumbnail(drawn.t.png);
+              const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'IMAGE', assetId, ext: file.ext });
+              await providers.storage.put(storageKey, file.bytes, { contentType: file.mimeType, metadata: { role: 'thumbnail', cut: cut.id, layout } });
               putKey = storageKey;
               const sceneRecord: SceneRecord = { source: scene.source, mock: scene.mock, costUsd: scene.costUsd, providerCallId: scene.providerCallId, capUsd: SCENE_PAINT_CAP_USD };
               const chosen = { mascotPose: drawn.pose, expression: drawn.expression, costume: drawn.costume, keyWord: drawn.keyWord };
               const costumeRecord = worn ? { costumeRecord: worn.record } : {};
-              await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(drawn.t.png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock || scene.mock || (worn?.record.mock ?? false), metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, ...chosen, halo: drawn.t.geometry.halo, scene: sceneRecord, ...costumeRecord } as unknown as Prisma.InputJsonValue } });
+              await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: file.mimeType, sizeBytes: BigInt(file.bytes.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock || scene.mock || (worn?.record.mock ?? false), metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, ...chosen, halo: drawn.t.geometry.halo, scene: sceneRecord, ...costumeRecord } as unknown as Prisma.InputJsonValue } });
               putKey = null;
               variants.push({ layout, assetId, text: option.text, paysOff: option.paysOff, reason: option.reason, story: story.key, claimKeys: option.claimKeys, ...chosen, halo: drawn.t.geometry.halo, scene: sceneRecord, ...costumeRecord });
             } catch (err) {
@@ -1084,10 +1167,12 @@ export class Packager {
           try {
             const t = await composeEpisodeThumbnail({ layout, keyArt: art.png, mascotPose: pose && 'svg' in pose ? pose.svg : null, text: option.text }, profile.thumbnail);
             const assetId = randomUUID();
-            const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'IMAGE', assetId, ext: 'png' });
-            await providers.storage.put(storageKey, t.png, { contentType: 'image/png', metadata: { role: 'thumbnail', cut: cut.id, layout } });
+            // KI-931: stored as what the platform takes (a PNG over its 2 MB limit becomes a JPEG).
+            const file = await fitThumbnail(t.png);
+            const storageKey = buildAssetKey({ projectId: frameProjectId, kind: 'IMAGE', assetId, ext: file.ext });
+            await providers.storage.put(storageKey, file.bytes, { contentType: file.mimeType, metadata: { role: 'thumbnail', cut: cut.id, layout } });
             putKey = storageKey;
-            await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(t.png.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock, metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false } as Prisma.InputJsonValue } });
+            await db.mediaAsset.create({ data: { id: assetId, projectId: frameProjectId, kind: 'IMAGE', storageKey, mimeType: file.mimeType, sizeBytes: BigInt(file.bytes.byteLength), width: THUMB.width, height: THUMB.height, provider: 'packager', isMock: providers.storage.info.mock, metadata: { role: 'thumbnail', episodeCutId: cut.id, layout, story: story.key, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false } as Prisma.InputJsonValue } });
             putKey = null;
             variants.push({ layout, assetId, text: option.text, paysOff: option.paysOff, reason: option.reason, story: story.key, claimKeys: option.claimKeys, mascotPose: t.mascot ? poseName : null, halo: t.mascot?.halo ?? false });
           } catch (err) {
@@ -1111,7 +1196,7 @@ export class Packager {
       const sources: { story: string; lines: string[] }[] = [];
       for (const s of material.stories) {
         const rows = await db.source.findMany({ where: { projectId: s.projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 5, select: { title: true, url: true } });
-        sources.push({ story: s.title, lines: rows.map((x) => (x.url ? `${x.title}: ${x.url}` : x.title)) });
+        sources.push({ story: s.title, lines: rows.map(sourceLine) });
       }
       const reports = material.stories.map((s) => (s.report ?? {}) as ReportShape);
       const music = [...new Set(reports.flatMap((r) => r.music?.attributions ?? []))];
@@ -1130,7 +1215,8 @@ export class Packager {
         titles: titles.map((t) => t.text),
         description,
         chapters,
-        tags: basis.tags,
+        // KI-930: as the platform takes and counts them (no `<` or `>`, within its 500 characters for all of them).
+        tags: ytTags(basis.tags),
         thumbnailText: used?.text ?? null,
         thumbnailAssetId: used?.assetId ?? null,
         thumbnails: variants as unknown as Prisma.InputJsonValue,
@@ -1143,7 +1229,8 @@ export class Packager {
           // The running order the keys are of: which story each "Sk" was, so a later cut never reads them by position.
           episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })), ...(spoken ? { spokenTitle: spoken } : {}) },
         } as unknown as Prisma.InputJsonValue,
-        notes: notes.slice(0, 12),
+        // Review: credits that could not fit were dropped without a word. The notes say so, of this description only.
+        notes: notesWithCredits(notes, { music, fiction }, profile.publishing).slice(0, 12),
         scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
         providerCallId: basis.callId ?? repairCallId,
       };
@@ -2182,31 +2269,55 @@ export function episodeChapters(chapters: readonly { startMs: number; title: str
   return youtubeChapters(folded, durationMs);
 }
 
-/** The episode's description: the lead, the summary, the chapters, the sources grouped under each story's title, the music credits, the fiction note and the channel's disclosure line. */
+/** `s` shortened to at most `maxBytes` of UTF-8 at the end of a word, with an ellipsis ('' when nothing of it fits). */
+function shortenedTo(s: string, maxBytes: number): string {
+  if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+  // The ellipsis takes three bytes of the budget.
+  const cutAt = ytCutBytes(s, maxBytes - 3);
+  const kept = (cutAt.replace(/\s+\S*$/, '') || cutAt).trimEnd();
+  return kept ? `${kept}…` : '';
+}
+
+/**
+ * The episode's description: the lead, the summary, the chapters, the sources grouped under each story's title, the
+ * music credits, the fiction note and the channel's disclosure line.
+ *
+ * KI-930: every piece is cleaned as the platform takes it (a source titled "Home > History" refused the whole upload,
+ * with the text frozen at approval), and it is fitted in UTF-8 bytes, which is what the platform's limit counts (curly
+ * quotes and dashes take three each). The tail always goes out whole: the music credits (a licence asks for them), the
+ * fiction note and the disclosure line. What gives way is, in order: source lines, then the summary, then the lead,
+ * then the chapters (review: with the chapters gone the summary is kept, shortened to the room the lead leaves).
+ */
 export function composeEpisodeDescription(
   a: { lead: string; summary: string; chapters: { startMs: number; title: string }[]; sources: { story: string; lines: string[] }[]; music: string[]; fiction: string[] },
   publishing: Pick<ChannelPublishing, 'disclosureLine'>,
 ): string {
-  const compose = (perStory: number) => {
-    const groups = a.sources.map((g) => ({ ...g, lines: g.lines.slice(0, perStory) })).filter((g) => g.lines.length);
-    return [
-      a.lead,
-      a.summary,
-      a.chapters.length ? `Chapters\n${a.chapters.map((c) => `${clock(c.startMs)} ${c.title}`).join('\n')}` : null,
-      groups.length ? `Sources\n${groups.map((g) => `${g.story}\n${g.lines.map((s) => `- ${s}`).join('\n')}`).join('\n\n')}` : null,
-      a.music.length ? `Music\n${a.music.map((m) => `- ${m}`).join('\n')}` : null,
-      a.fiction.length ? `${a.fiction.join(', ')} ${a.fiction.length === 1 ? 'is an invented character' : 'are invented characters'}, a guide through the story; everyone else is from the record.` : null,
-      publishing.disclosureLine,
-    ]
-      .filter((x): x is string => !!x)
-      .join('\n\n');
+  const max = YT_DESCRIPTION_MAX_BYTES;
+  const size = (s: string) => Buffer.byteLength(s, 'utf8');
+  const lines = (xs: readonly string[]) => xs.map(ytLine).filter((x) => x);
+  const joined = (parts: (string | null)[]) => parts.filter((x): x is string => !!x).join('\n\n');
+  const lead = ytText(a.lead);
+  const summary = ytText(a.summary);
+  const chapters = a.chapters.length ? `Chapters\n${a.chapters.map((c) => `${clock(c.startMs)} ${ytLine(c.title)}`).join('\n')}` : null;
+  const { tail } = descriptionTail(a, publishing);
+  const sources = (perStory: number) => {
+    const groups = a.sources.map((g) => ({ story: ytLine(g.story), lines: lines(g.lines).slice(0, perStory) })).filter((g) => g.lines.length);
+    return groups.length ? `Sources\n${groups.map((g) => `${g.story}\n${g.lines.map((s) => `- ${s}`).join('\n')}`).join('\n\n')}` : null;
   };
-  // Fewer sources per story until it fits what the upload sends (4,900 characters); never a line cut in half.
-  for (let n = 5; n > 0; n--) {
-    const text = compose(n);
-    if (text.length <= 4900) return text;
+  // Fewer sources per story (then none) until it fits what the upload sends (4,900 bytes); never a line cut in half.
+  for (let n = 5; n >= 0; n--) {
+    const text = joined([lead, summary, chapters, sources(n), tail]);
+    if (size(text) <= max) return text;
   }
-  return compose(0).slice(0, 4900);
+  // Still too long with no source: the tail is reserved first and the summary is shortened to the room that is left
+  // (a cut from the end, as before, dropped the credits and the disclosure line). The two bytes are a blank line.
+  const room = (...kept: (string | null)[]) => max - size(joined([...kept, tail])) - 2;
+  if (room(lead, chapters) >= 0) return joined([lead, shortenedTo(summary, room(lead, chapters)), chapters, tail]);
+  // Not even the lead and the chapters fit before the tail: the lead is shortened too, and after it the chapters go.
+  if (room(chapters) >= 0) return joined([shortenedTo(lead, room(chapters)), chapters, tail]);
+  // The chapters went: the lead whole and the summary in the room it leaves, where the lead fits.
+  if (room(lead) >= 0) return joined([lead, shortenedTo(summary, room(lead)), tail]);
+  return joined([shortenedTo(lead, room()), tail]);
 }
 
 // ── Scheduling (§10.5) ───────────────────────────────────────────────────────
@@ -2393,10 +2504,11 @@ async function videoFrame(video: string, atMs: number, out: string): Promise<Uin
 
 const sha256Hex = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 
-/** The Packager's answer as options: the titles, then the thumbnails. */
-function optionsOf(out: EpisodePackageOutput, round: number): EpisodeOption[] {
+/** The Packager's answer as options: the titles, then the thumbnails. Exported for its test. */
+export function optionsOf(out: EpisodePackageOutput, round: number): EpisodeOption[] {
   return [
-    ...out.titles.map((t): EpisodeOption => ({ kind: 'title', text: t.text, claimKeys: t.claimKeys, round })),
+    // KI-930: a title is offered as the platform takes it (no `<` or `>`): what is checked and approved is what goes.
+    ...out.titles.flatMap((t): EpisodeOption[] => (ytTitle(t.text) ? [{ kind: 'title', text: ytTitle(t.text), claimKeys: t.claimKeys, round }] : [])),
     ...out.thumbnails.map((t): EpisodeOption => ({ kind: 'thumbnail', text: t.text, claimKeys: t.claimKeys, layout: t.layout, story: t.story.trim().toUpperCase(), mascotPose: t.mascotPose, keyWord: t.keyWord ?? null, expression: t.expression ?? null, costume: t.costume ?? null, costumeDesign: t.costumeDesign ?? null, round })),
   ];
 }

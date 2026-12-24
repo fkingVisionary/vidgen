@@ -2,7 +2,7 @@ import { EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, Episod
 import { ConflictError, ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, type CandidateSpec, type Gate1Episode } from '../../../../test/fixtures/episode-director.ts';
-import { cancelQueued, frameNarrated, frameRenderSettled, narrated, renderPassed, rendered, scriptedEpisode, voiceProfile, withinCap } from '../../../../test/fixtures/episode-production.ts';
+import { cancelQueued, frameNarrated, frameRenderSettled, frameScriptWritten, narrated, renderPassed, rendered, scriptedEpisode, voiceProfile, withinCap } from '../../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { Autopilot } from '../autopilot.ts';
 import { Judge } from '../judge.ts';
@@ -155,6 +155,48 @@ describe('NARRATING: the measured runtime', () => {
     expect(calls.frame).toEqual([2]);
   });
 
+  it("KI-937: a tighten its story's own budget does not cover is held with what it is short of; the owner's go-on grants exactly that, once, and the cut is asked for", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    const stories = await scriptedEpisode(db, d, ep);
+    await db.storyArchitecture.updateMany({ where: { projectId: { in: Object.values(stories) } }, data: { engineVersion: 2 } });
+    await until(d, ep.episodeId, 'NARRATING');
+    const profile = await voiceProfile(db);
+    await narrated(db, stories.K1!, 400_000, profile);
+    await narrated(db, stories.K2!, 410_000, profile);
+    // K2 has spent $15 more of its $16: its cut and the narration made again after it do not fit.
+    await db.providerCall.create({ data: { projectId: stories.K2!, kind: 'AI', provider: 'test', operation: 'story.script', isMock: true, status: 'SUCCEEDED', actualCostUsd: 15 } });
+    await narrated(db, stories.K3!, 400_000, profile);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'NARRATING' });
+    expect(calls.rewound).toEqual([]);
+    expect(calls.revised).toEqual([]);
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ kind: 'budget', code: 'budget', key: expect.stringMatching(/^story-grant:tighten:runtime:MEASURED:v1:[^:]+:K2:16$/) });
+    const grantUsd = held.numbers!.grantUsd!;
+    expect(grantUsd).toBeGreaterThan(0);
+    expect(held.choices).toEqual([{ action: 'CONTINUE', label: `Grant the story $${grantUsd.toFixed(2)} and cut it` }]);
+    // To the cent: the story's spend and the estimate, less its cap.
+    const short = held.numbers!.spentUsd! + held.numbers!.estimateUsd! - held.numbers!.capUsd!;
+    expect(grantUsd).toBeGreaterThanOrEqual(short - 1e-9);
+    expect(grantUsd).toBeLessThan(short + 0.01);
+    expect(await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED)).toEqual([]);
+
+    // The owner's "go on" is the grant: exactly what the choice named, booked once with the hold's key, and the cut is
+    // asked for, once (a second look grants nothing more and asks for nothing more).
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING' });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    await advance(d, ep.episodeId);
+    const grants = await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED);
+    expect(grants).toHaveLength(1);
+    expect(grants[0]!.data).toMatchObject({ projectId: stories.K2, usd: grantUsd, holdKey: held.key });
+    expect(calls.rewound).toEqual([stories.K2]);
+    expect(calls.revised).toHaveLength(1);
+    expect(calls.revised[0]).toMatchObject({ projectId: stories.K2 });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+  });
+
   it('tightens the longest story when the measure runs over at the pitched count: rewound and revised once, measured again, then PRODUCING', async () => {
     const ai = new FakeStudioAI();
     const { d, calls } = director(ai);
@@ -295,7 +337,7 @@ describe('PRODUCING', () => {
     const failed = await frameRenderSettled(db, ep.episodeId, 1, 'FAILED');
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
     const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
-    expect(held).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `frame-render-failed:${failed}`, choices: [{ action: 'CONTINUE', label: 'Render it again' }] });
+    expect(held).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `frame-render-failed:${failed}`, choices: [{ action: 'CONTINUE', label: 'Render it again (up to $0.50)' }] });
     expect((await episodeRow(ep.episodeId)).holdReason).toBe('job-failed: The frame render of running order v1 failed: The renderer stopped (test)');
     await advance(d, ep.episodeId);
     expect(await frameRenders(ep.frameProjectId)).toHaveLength(1);
@@ -719,7 +761,7 @@ describe('PRODUCING: the frame lane checked before it moves on (the A5b2 review)
     const frame = await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId } });
     const failed = await db.job.create({ data: { projectId: ep.frameProjectId, phaseSeq: frame.phaseSeq, type: 'EPISODE_FRAME_RENDER', status: 'FAILED', input: { episodeId: ep.episodeId, orderVersion: 1, fixes: { P1: ['test'] } }, error: 'The renderer stopped (test)', completedAt: new Date() } });
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
-    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `frame-render-failed:${failed.id}`, choices: [{ action: 'CONTINUE', label: 'Render it again' }] });
+    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `frame-render-failed:${failed.id}`, choices: [{ action: 'CONTINUE', label: 'Render it again (up to $0.50)' }] });
     expect((await episodeRow(ep.episodeId)).holdReason).toBe('job-failed: The frame render of running order v1 failed: The renderer stopped (test)');
 
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
@@ -770,16 +812,26 @@ describe('PRODUCING: the frame lane checked before it moves on (the A5b2 review)
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
     expect(calls.frame).toEqual([]);
     expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } })).toBe(0);
-    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ kind: 'budget', code: 'budget', key: 'frame-cap:script:v1:6', choices: [{ action: 'CONTINUE', label: "Go on: the frame's budget is raised" }] });
+    // Its choice names what the script is short of, to the cent (the frame's spend and the estimate, less its cap).
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ kind: 'budget', code: 'budget', key: 'frame-grant:script:v1:6', choices: [{ action: 'CONTINUE', label: expect.stringMatching(/^Grant the frame \$0\.5\d and write it$/) }] });
+    const grantUsd = held.numbers!.grantUsd!;
+    expect(held.choices[0]!.label).toBe(`Grant the frame $${grantUsd.toFixed(2)} and write it`);
+    expect(grantUsd).toBeGreaterThanOrEqual(0.5);
+    expect(grantUsd).toBeLessThan(0.6);
     // (The Judge's look at the running order, a mock call, is paid from the frame too: a cent or so.)
     expect((await episodeRow(ep.episodeId)).holdReason).toMatch(
       /^budget: Writing the frame's script for running order v1 \(about \$2\.00\) would take the frame's spend to \$6\.5\d, over its cap of \$6\.00 \(its reserve and grants; \$4\.5\d spent so far\)\. Grant the frame more to write it$/,
     );
 
-    // The owner grants the frame $1.00: the script fits and is asked for, once.
-    await db.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_BUDGET_GRANTED, message: 'A grant to the frame (test)', data: { projectId: ep.frameProjectId, usd: 1, reason: "The frame's script (test)" } } });
+    // The owner's "go on" is the grant: exactly what the choice named, booked once with the hold's key, and the script
+    // is asked for, once (a second look grants nothing more and asks for nothing more).
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING', waiting: "0 of 3 stories are rendered (S1, S2, S3 are not yet); the frame's script for running order v1 is being written" });
+    await advance(d, ep.episodeId);
+    const grants = await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED);
+    expect(grants).toHaveLength(1);
+    expect(grants[0]!.data).toMatchObject({ projectId: ep.frameProjectId, usd: grantUsd, holdKey: 'frame-grant:script:v1:6' });
     expect(calls.frame).toEqual([1]);
   });
 
@@ -793,12 +845,97 @@ describe('PRODUCING: the frame lane checked before it moves on (the A5b2 review)
     await db.job.update({ where: { id: job.id }, data: { status: 'CANCELLED', completedAt: new Date() } });
     expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
     expect((await episodeRow(ep.episodeId)).holdReason).toBe("job-failed: The frame's script for running order v1 was cancelled");
-    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ key: `frame-script-failed:${job.id}`, choices: [{ action: 'CONTINUE', label: 'Write it again' }] });
+    expect(EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data)).toMatchObject({ key: `frame-script-failed:${job.id}`, choices: [{ action: 'CONTINUE', label: expect.stringMatching(/^Write it again \(about \$\d+\.\d\d\)$/) }] });
 
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
     await advance(d, ep.episodeId);
     expect(calls.frame).toEqual([1, 1]);
     expect((await db.job.findMany({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' }, orderBy: { createdAt: 'asc' } })).map((j) => j.status)).toEqual(['CANCELLED', 'QUEUED']);
+  });
+
+  it("KI-937 (H1): the presenter's lines turned down hold the episode, saying so; nothing is written until the owner asks, and then they are written anew with the notes", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    await producing(d, ep, await voiceProfile(db));
+    expect(calls.frame).toEqual([1]);
+    // The lines are written and under review; the owner reads them on the presenter's page and turns them down.
+    const { scriptId } = await frameScriptWritten(db, ep.episodeId, 1);
+    await new ProjectService({ db }).recordApproval(ep.frameProjectId, { gate: 'SCRIPT', decision: 'REJECTED', notes: 'Too stiff: let him joke.' }, 'owner');
+    expect((await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId } })).status).toBe('SCRIPT_DRAFT');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ kind: 'config', code: 'frame-script-rejected', key: `frame-script-rejected:${scriptId}`, choices: [{ action: 'CONTINUE', label: expect.stringMatching(/^Write them again \(about \$\d+\.\d\d\)$/) }] });
+    expect(ownerHold({ kind: held.kind, code: held.code, message: held.message, choices: held.choices, titles: {} })).toEqual({
+      sentence: 'The presenter’s lines were turned down, so the episode waits for new ones. “Write them again” has them written anew, with the notes left when they were turned down.',
+      details: null,
+      choices: [{ action: 'CONTINUE', label: 'Write them again', aboutUsd: expect.any(Number) }],
+    });
+    // A second look starts nothing: the lines are written again only when the owner asks.
+    await advance(d, ep.episodeId);
+    expect(calls.frame).toEqual([1]);
+    expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'SCRIPT', status: { in: ['QUEUED', 'RUNNING'] } } })).toBe(0);
+
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect(calls.frame).toEqual([1, 1]);
+    const again = await db.job.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: 'SCRIPT', status: 'QUEUED' } });
+    expect(again.input).toMatchObject({ notes: 'Too stiff: let him joke.' });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    // Being written: a further look asks for nothing more.
+    await advance(d, ep.episodeId);
+    expect(calls.frame).toEqual([1, 1]);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+  });
+
+  it("KI-937 (H2): a step of the presenter's that failed for good: the owner's “try it again” retries the failed job from the episode's page", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    await producing(d, ep, await voiceProfile(db));
+    const job = await db.job.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } });
+    // The script job fails for good, as the runner leaves it: the job FAILED, the frame FAILED from its script step.
+    await db.job.update({ where: { id: job.id }, data: { status: 'FAILED', error: 'The writer stopped (test)', completedAt: new Date() } });
+    await db.project.update({ where: { id: ep.frameProjectId }, data: { status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', statusChangedAt: new Date() } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ kind: 'job-failed', code: 'job-failed', key: `frame-failed:SCRIPT_DRAFT:${job.id}`, choices: [{ action: 'CONTINUE', label: expect.stringMatching(/^Try it again \(about \$\d+\.\d\d\)$/) }] });
+    expect(ownerHold({ kind: held.kind, code: held.code, message: held.message, choices: held.choices, titles: {} }).choices).toEqual([{ action: 'CONTINUE', label: 'Try that step again', aboutUsd: expect.any(Number) }]);
+
+    // "Go on" used to change nothing here. Now it is the retry: the frame is back at its script step, with a new job.
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect((await db.project.findUniqueOrThrow({ where: { id: ep.frameProjectId } })).status).toBe('SCRIPT_DRAFT');
+    const jobs = await db.job.findMany({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    expect(jobs.map((j) => j.status)).toEqual(['FAILED', 'QUEUED']);
+    expect(jobs[1]!.input).toEqual(job.input);
+    // A retry, not a new script asked for; and the hold does not come back.
+    expect(calls.frame).toEqual([1]);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    await advance(d, ep.episodeId);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    expect(await db.job.count({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } })).toBe(2);
+  });
+
+  it("KI-937 (H2): tried again on the presenter's own page instead: the sweep finds the held episode and its hold clears by itself", async () => {
+    const ai = new FakeStudioAI();
+    const { d, calls } = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT });
+    await producing(d, ep, await voiceProfile(db));
+    const job = await db.job.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' } });
+    await db.job.update({ where: { id: job.id }, data: { status: 'FAILED', error: 'The writer stopped (test)', completedAt: new Date() } });
+    await db.project.update({ where: { id: ep.frameProjectId }, data: { status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', statusChangedAt: new Date() } });
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    // Held, and nothing moved: the sweep looks at it and leaves the hold.
+    expect(await d.sweep()).toBe(1);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBe("job-failed: The frame's script for running order v1 failed: The writer stopped (test)");
+
+    // The owner taps Retry on the presenter's page: nobody tells the episode, and the next sweep sees it.
+    await new ProjectService({ db }).retryJob(job.id, 'owner');
+    expect(await d.sweep()).toBe(1);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    expect(calls.frame).toEqual([1]);
+    expect((await db.job.findMany({ where: { projectId: ep.frameProjectId, type: 'SCRIPT' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })).map((j) => j.status)).toEqual(['FAILED', 'QUEUED']);
   });
 });
 

@@ -5,11 +5,12 @@ import { budgetCheck, stepEstimateUsd } from '../../budget.ts';
 import { canCommit, commitmentUsd, episodeBudget } from '../budget.ts';
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { candidatesByKey, memberOf, narratedOrLater, openMembers, promoteStandby, recordRuntimeCheck, releaseStory, standbyOf, writeOrderVersion, type ProductionView } from '../production-facts.ts';
+import { centsUp, grantFor, grantedSince } from '../fix-routes.ts';
 import { nextByRank } from '../replacements.ts';
 import { proposeRunningOrder, type OrderStory } from '../running-order.ts';
 import { tightenToSec } from '../runtime.ts';
 import { budgetHold, EPISODE_STORY_COMMISSIONED, episodeOwnerNotes, liveStories } from './commissioning.ts';
-import { cannotStartHold } from './common.ts';
+import { cannotStartHold, ownerAnswer } from './common.ts';
 
 /**
  * Carrying out a runtime check (docs/design/ANTHOLOGY_EPISODES.md §5.2, §5.6): what ORDERING (the ESTIMATE check) and
@@ -222,13 +223,59 @@ export async function applyRuntime(ctx: DirectorCtx, snap: EpisodeSnapshot, view
 }
 
 /**
+ * A TIGHTEN the story's own cap does not cover (its spend and the estimate against its cap per story, with its grants).
+ * Its choice names what the story is short of, to the cent (`grantUsd`): the owner's "go on" grants the story exactly
+ * that (tightenGrantOwed). For a story that is an open member of the episode's budget alone (tightenShort).
+ */
+export function tightenBudgetHold(a: Pick<TightenStep, 'key' | 'candidateKey' | 'sec'>, b: { spentUsd: number; estimateUsd: number; capUsd: number; reason: string }): HoldSpec {
+  const need = centsUp(b.spentUsd + b.estimateUsd - b.capUsd);
+  return {
+    kind: 'budget',
+    code: 'budget',
+    key: `story-grant:tighten:${a.key}:${a.candidateKey}:${b.capUsd}`,
+    message: `${a.candidateKey}'s script is to be cut to ${a.sec} s for the runtime, and the story's budget does not cover it: ${b.reason}. Grant the story more to cut it`,
+    choices: [{ action: 'CONTINUE', label: `Grant the story $${need.toFixed(2)} and cut it` }],
+    numbers: { spentUsd: b.spentUsd, estimateUsd: b.estimateUsd, capUsd: b.capUsd, grantUsd: need },
+  };
+}
+
+/**
+ * KI-937: why a TIGHTEN its story's cap does not cover is refused where the story is not an open member of the
+ * episode's budget (finished, set aside, or not in it). Nothing can be granted to such a story, so no hold offers a
+ * "go on" for it: that hold came straight back at every tap.
+ */
+export const TIGHTEN_NOT_OPEN = "the story's budget does not cover it, and nothing can be granted to a story the episode is no longer making (it is finished or set aside)";
+
+/**
+ * A TIGHTEN its story's cap does not cover: the hold whose choice grants what it is short of (an open member of the
+ * episode's budget), or the refusal (TIGHTEN_NOT_OPEN: a refusal as any tighten that cannot be made, counted towards
+ * stuckHold).
+ */
+export function tightenShort(a: Pick<TightenStep, 'key' | 'candidateKey' | 'sec'>, b: { spentUsd: number; estimateUsd: number; capUsd: number; reason: string }, open: boolean): { hold: HoldSpec } | { refused: string } {
+  return open ? { hold: tightenBudgetHold(a, b) } : { refused: TIGHTEN_NOT_OPEN };
+}
+
+/**
+ * The owner's "go on" to a tighten budget hold whose choice names its amount: that amount, and when it was answered
+ * (the caller grants it once: grantedSince). Null: not answered, or the hold names no amount.
+ */
+export function tightenGrantOwed(snap: Pick<EpisodeSnapshot, 'resumes'>, hold: HoldSpec): { grantUsd: number; answeredAt: Date } | null {
+  const grantUsd = hold.numbers?.grantUsd ?? 0;
+  const answer = grantUsd > 0 ? ownerAnswer(snap, hold.key, 'CONTINUE') : null;
+  return answer ? { grantUsd, answeredAt: answer.createdAt } : null;
+}
+
+/**
  * Asks for a TIGHTEN's revision: the story's narration rewound to its approved script first when it has one, then "cut
  * to N s". Before anything moves: the story can start (startRefusal); its revision would be taken (the checks
  * reviseScript makes: an approved Story Engine 2.0 architecture, which the script tells); and the story's own cap
  * covers the revision and, when its narration is rewound, that narration made again (the SCRIPT and VOICE estimates,
- * as the Autopilot checks a member's step; `budget` when it does not). A refusal before the rewind throws no
- * narration away. A refusal (here, or the project's own after the rewind) is `refused:`, which the Director counts:
- * the same refusal on DIRECTOR_STUCK_AFTER sweeps in a row holds the episode (stuckHold).
+ * as the Autopilot checks a member's step; `budget` when it does not). That hold's choice names what the story is short
+ * of, to the cent, and the owner's "go on" grants the story exactly that for this cut (one answer, one grant, as QA's
+ * budget holds; nothing else raises a story's cap from this hold, so a hold that only waited for it came straight back
+ * at every "go on"). A refusal before the rewind throws no narration away. A refusal (here, or the project's own after
+ * the rewind) is `refused:`, which the Director counts: the same refusal on DIRECTOR_STUCK_AFTER sweeps in a row holds
+ * the episode (stuckHold).
  */
 export async function applyTighten(ctx: DirectorCtx, snap: EpisodeSnapshot, a: TightenStep): Promise<Applied> {
   const scripts = ctx.deps.scripts;
@@ -248,16 +295,16 @@ export async function applyTighten(ctx: DirectorCtx, snap: EpisodeSnapshot, a: T
   const estimateUsd = (await stepEstimateUsd(ctx.db, a.projectId, 'SCRIPT')) + (rewind ? await stepEstimateUsd(ctx.db, a.projectId, 'VOICE') : 0);
   const budget = budgetCheck(member?.spentUsd ?? 0, estimateUsd, capUsd, `Cutting ${a.candidateKey}'s script${rewind ? ' and narrating it again' : ''}`, "the episode's cap per story");
   if (!budget.ok) {
-    return {
-      hold: {
-        kind: 'budget',
-        code: 'budget',
-        key: `story-cap:tighten:${a.key}:${a.candidateKey}:${capUsd}`,
-        message: `${a.candidateKey}'s script is to be cut to ${a.sec} s for the runtime, and the story's budget does not cover it: ${budget.reason}. Grant the story more to cut it`,
-        choices: [{ action: 'CONTINUE', label: "Go on: the story's budget is raised" }],
-        numbers: { spentUsd: budget.spentUsd, estimateUsd, capUsd },
-      },
-    };
+    const stop = tightenShort(a, { spentUsd: budget.spentUsd, estimateUsd, capUsd, reason: budget.reason }, !!member?.open);
+    if ('refused' in stop) return cannot(stop.refused);
+    const { hold } = stop;
+    // The owner's "go on" to this hold, with no grant booked for it since: the amount its choice named is granted (the
+    // episode's cap checked under its lock), and the cut goes on. The grant raises the story's cap, and so the key.
+    const owed = tightenGrantOwed(snap, hold);
+    if (!owed || (await grantedSince(ctx.db, snap.episode.frameProjectId, hold.key, owed.answeredAt))) return { hold };
+    const what = `cutting its script to ${a.sec} s for the runtime${rewind ? ' and narrating it again' : ''}`;
+    const short = await grantFor(ctx, { projectId: a.projectId, usd: owed.grantUsd, to: a.candidateKey, what, holdKey: hold.key, lockEpisode });
+    if (short) return { hold: short };
   }
   const brief = `Cut this script to ${a.sec} seconds or less: the episode runs over its runtime window. Keep the hook, the payoff and every key claim; cut repetition and the least needed detail first. Do not go below ${a.floorSec} seconds.`;
   try {

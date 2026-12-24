@@ -11,7 +11,8 @@ import { fileStorage, type ProviderSet } from '@docengine/providers';
 import { z } from 'zod';
 import { packagingBudget } from './budget.ts';
 import type { Packager } from './packaging.ts';
-import { PublishError, YouTubeClient, readState, seal, signState, unseal } from './youtube.ts';
+import { fitThumbnail } from './thumbnails/fit.ts';
+import { PublishError, YouTubeClient, readState, seal, signState, unseal, uploadTextProblem, type UploadDetails } from './youtube.ts';
 
 /**
  * The Publisher (STUDIO_PLAN §2–§3, Gate 2): each channel connects its
@@ -38,6 +39,11 @@ import { PublishError, YouTubeClient, readState, seal, signState, unseal } from 
  * platform naming a video, is failed for the owner with a warning to look for
  * a copy; it is never sent twice by itself, and the cut is approved again only
  * with the owner's word that the channel holds no copy.
+ *
+ * A film's upload goes the same way (KI-922): streamed from a temporary file,
+ * with the same signs of life, the same retried write of the video's id, and
+ * the same end when the platform's answer is lost or the upload is interrupted
+ * (FAILED with the warning to look for a copy, never sent again by itself).
  */
 
 /** Over this an account must be allowed long uploads, or the platform removes the video within the hour. */
@@ -64,10 +70,81 @@ const UPLOAD_DIR_PREFIX = 'episode-upload-';
 const SAVE_RETRY_MS: readonly number[] = [500, 2000, 5000];
 /** The words every warning of a possible copy starts with: a failed publication whose error carries them ended with the platform's state in doubt. */
 const MAY_HOLD_A_COPY = 'The platform may already hold a copy of this video';
-/** What the owner is asked to confirm before a cut is uploaded a second time (EpisodeApproveInput.checkedNoCopy). */
-const CONFIRM_NO_COPY = 'approve the episode again and confirm that the channel holds no copy of it (checkedNoCopy)';
+/**
+ * What the owner is asked to confirm before a cut is uploaded a second time (EpisodeApproveInput.checkedNoCopy).
+ * Review: it ended with that field's name in brackets, and the owner reads these words (the refusal of an approval,
+ * and a failed publication's reason).
+ */
+const CONFIRM_NO_COPY = 'approve the episode again and confirm that the channel holds no copy of it';
 /** What the owner is told when an episode's video may be on the platform without the system knowing its id. */
 export const CHECK_FOR_A_COPY = `${MAY_HOLD_A_COPY}: look at the channel in YouTube Studio. Once it holds no copy (or you removed it), ${CONFIRM_NO_COPY}`;
+/** A film's (KI-922): its Gate 2 has nothing to confirm, so the owner is told to look before approving it again. */
+const APPROVE_FILM_AGAIN = 'approve the video again';
+export const CHECK_FOR_A_COPY_FILM = `${MAY_HOLD_A_COPY}: look at the channel in YouTube Studio. Once it holds no copy (or you removed it), ${APPROVE_FILM_AGAIN}`;
+/**
+ * How long a publication waits for a stored sign-in that cannot be read (review: it waited for ever, with no try
+ * counted and the connection never marked, so nobody was told). A wrong key during a deploy is put right well within
+ * this and is waited out. One that is still wrong after it is not coming back by itself: the publication is claimed and
+ * fails for a person as it did before the wait existed (FAILED, the connection marked, CONNECTION_UNREADABLE).
+ */
+export const SIGN_IN_WAIT_MAX_MS = 60 * 60_000;
+/** How the wait's words begin. A publication that waits with them is in that wait: its updated_at is when it began. */
+const SIGN_IN_WAIT_STARTS = 'The saved YouTube sign-in could not be read';
+/**
+ * What a publication says while the stored sign-in cannot be decrypted with this server's key (KI-919, review): it
+ * waits, with nothing claimed, fetched or sent, and goes on by itself once the sign-in can be read again (the key it
+ * was sealed with is back, or the channel was connected again). The wait ends after SIGN_IN_WAIT_MAX_MS, and the
+ * words say so.
+ */
+export const SIGN_IN_UNREADABLE = `${SIGN_IN_WAIT_STARTS}, so nothing was sent. The upload waits, and goes on by itself as soon as the sign-in can be read again. Connecting YouTube again on the channel page puts it right too. If the sign-in still cannot be read after about an hour, the upload stops and has to be approved again.`;
+/**
+ * The same, found once a publication is claimed (KI-919): the wait above is over, or the sign-in became unreadable
+ * between the look before the claim and the upload. The sign-in's failure, for a person; nothing was sent. Review: it
+ * named "the studio's password or key", which is nothing the owner can act on. A video that is already out never
+ * carries these words (they tell the owner to approve again): its thumbnail's note has its own, below.
+ */
+export const CONNECTION_UNREADABLE = 'The saved YouTube sign-in can no longer be read, so nothing was sent. Connect YouTube again on the channel page, then approve the video again.';
+/** Why a thumbnail was not set when the stored sign-in could not be read. The video is out: only what is true then. */
+export const THUMBNAIL_SIGN_IN_UNREADABLE = 'the saved YouTube sign-in could not be read';
+
+/**
+ * The stored sign-in could not be decrypted with this server's key (KI-919): the sign-in's failure, of its own kind so
+ * that a thumbnail's try can tell it from an account that refuses the sign-in.
+ */
+export class SignInUnreadableError extends PublishError {
+  constructor() {
+    super('AUTH', CONNECTION_UNREADABLE);
+    this.name = 'SignInUnreadableError';
+  }
+}
+
+/**
+ * How far an upload attempt got (KI-110), as events on the publication's project: 'fetching' when the attempt starts to
+ * fetch the video from storage, 'sending' just before the first request that can carry it to the platform. A restart
+ * while the video was only being fetched then leaves proof that nothing was sent, and the upload starts again by itself
+ * instead of ending as "may already hold a copy". Each names its publication and attempt under `upload` (never at the
+ * top level, where Gate 2's record names its publication).
+ */
+export const PUBLICATION_UPLOAD_STEP = 'PUBLICATION_UPLOAD_STEP';
+const UploadStepRecord = z.object({ upload: z.object({ publication: z.string(), attempt: z.number().int(), step: z.enum(['fetching', 'sending']) }) });
+/**
+ * What a publication says while its interrupted fetch starts again (KI-110), and when it was the last of its tries.
+ * Review: the second said "several times in a row", which is only what happened when every try was interrupted; the
+ * tries are counted whatever stopped each (a limit, a busy platform), so it says what is true of them all.
+ */
+export const INTERRUPTED_BEFORE_SENDING = 'The server restarted while the video was still being fetched, before anything was sent to YouTube. The upload starts again by itself.';
+export const INTERRUPTED_TOO_OFTEN = 'The upload was tried several times without getting through. At the last try the server restarted while the video was still being fetched, and nothing was sent to YouTube. Approve it again to try once more.';
+/** What a publication says while an interrupted upload whose video the platform stored is finished (its thumbnail, its record). */
+export const INTERRUPTED_AFTER_VIDEO = 'The upload was interrupted after the platform stored the video: it is finished without sending the video again';
+/**
+ * What a publication says while its video is out and its thumbnail waits for another try (KI-931). Review: it said
+ * "shortly" of a wait that is two hours for an upload limit and six for the quota; when the next try is due is the
+ * publication's not_before, and the owner's view says it from that.
+ */
+const THUMBNAIL_NOT_SET_YET = 'The video is on YouTube, but its thumbnail could not be set yet.';
+export const THUMBNAIL_TRIED_AGAIN = `${THUMBNAIL_NOT_SET_YET} That is tried again by itself later, and the video is not sent again.`;
+/** The note a publication is published with when its thumbnail could not be set; `again`: an earlier run had tried it too. */
+export const thumbnailNote = (why: string, again: boolean): string => `the thumbnail could not be set${again ? ', even after trying again' : ''} (${why})`;
 
 /**
  * What Gate 2 approved for one publication of an episode: a project event on the frame project, written in the
@@ -126,6 +203,25 @@ async function fileSha256(path: string): Promise<string> {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * A thumbnail that could not be set (KI-931): tried again on a later run when the platform was busy or over a limit, or
+ * when it was not the platform that failed (the network, the storage, the database); given up, with the real reason,
+ * when the platform refused it. A later run never sends the video again: its id is on the publication by then.
+ *
+ * Review: a stored sign-in that could not be read was given up at once like a refused sign-in, so a wrong key during a
+ * deploy published a video without its thumbnail. It is tried again like a passing failure (the key may be back by
+ * then), within the same tries. Its reason is the thumbnail's own: the upload's words say that nothing was sent and to
+ * approve again, and neither is true of a video that is out.
+ */
+export function thumbnailFailure(err: unknown): { retry: boolean; waitMs: number; why: string } {
+  if (err instanceof SignInUnreadableError) return { retry: true, waitMs: RETRY_WAIT_MS, why: THUMBNAIL_SIGN_IN_UNREADABLE };
+  const why = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+  if (!(err instanceof PublishError) || err.kind === 'TRANSIENT') return { retry: true, waitMs: RETRY_WAIT_MS, why };
+  if (err.kind === 'QUOTA') return { retry: true, waitMs: QUOTA_WAIT_MS, why };
+  if (err.kind === 'LIMIT') return { retry: true, waitMs: LIMIT_WAIT_MS, why };
+  return { retry: false, waitMs: 0, why };
+}
+
 /** An episode's cut approved at Gate 2, with its master's storage key, and what was approved for the publication. */
 interface ApprovedEpisode {
   cut: EpisodeCut & { asset: { storageKey: string } | null };
@@ -141,6 +237,16 @@ interface UploadClaim {
 
 /** A database client: the database itself, or a transaction of the caller's. */
 type DbClient = Database | Prisma.TransactionClient;
+
+/** What a sent video leaves for the rest of its upload: its id, how a token is asked for, the thumbnail to set. */
+interface SentVideo {
+  videoId: string;
+  token: () => Promise<string>;
+  thumbnailAssetId: string | null;
+}
+
+/** What goes with a video, as it was approved (the rest of the metadata is the channel's). */
+type ApprovedDetails = Pick<UploadDetails, 'title' | 'description' | 'tags' | 'privacy' | 'publishAt'>;
 
 /** A video's channel configuration for its upload; one that cannot be resolved stops the upload for a person (it does not fix itself). */
 async function channelProfile(db: Database, projectId: string): Promise<ChannelConfig> {
@@ -300,7 +406,8 @@ export class Publisher {
         throw err;
       }
     }
-    const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, orderBy: { createdAt: 'desc' }, include: { asset: { select: { durationMs: true } } } });
+    // KI-927: the whole film's render. A preview rendered since is never what goes out.
+    const render = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED', storyboard: { scope: 'FULL' } }, orderBy: { createdAt: 'desc' }, include: { asset: { select: { durationMs: true } } } });
     if (!render?.assetId) throw new ConflictError('The project has no finished render to publish');
     const assertUnpublished = async (client: DbClient) => {
       const open = await client.publication.findFirst({ where: { renderId: render.id, status: { in: OPEN_PUBLICATION } }, select: { status: true } });
@@ -314,6 +421,10 @@ export class Publisher {
     // The title: the person's, else the default (the first; with a pays-off check, the first that pays off, never a flagged one).
     const title = input.title ?? pkg.chosenTitle ?? pkg.defaultTitle ?? (pkg.payOffCheck ? null : project.title);
     if (!title) throw new ConflictError(pkg.payOffCheck?.status === 'FAILED' ? 'The pays-off check could not run, so no title is used by default: choose or write one' : 'Every title failed the pays-off check: choose or write one');
+    // KI-930 (review): text the platform would refuse (a description over its limit, a title with nothing in it) is
+    // refused here, before anything is approved: no publication is made, and the upload could only have failed on it.
+    const unsendable = uploadTextProblem({ title, description: pkg.description ?? '' });
+    if (unsendable) throw new ConflictError(unsendable);
     // A package with thumbnails but none in use: its words were flagged (or not checked), so the person picks one.
     if (pkg.thumbnails.length && !pkg.thumbnailUrl) throw new ConflictError(pkg.payOffCheck?.status === 'FAILED' ? 'The pays-off check could not run, so no thumbnail is used by default: choose one' : "The thumbnail's words failed the pays-off check: choose a thumbnail anyway, or package again");
     const publishAt = input.publishAt ? new Date(input.publishAt) : null;
@@ -417,6 +528,10 @@ export class Publisher {
     const strings = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []);
     const title = input.title ?? pkg.chosenTitle ?? strings(pkg.titles)[0];
     if (!title) throw new ConflictError('No title paid off: write one, or send the package back');
+    // KI-930 (review): text the platform would refuse is refused here, before the decision is recorded (the record
+    // freezes the description: the upload sends it whole or not at all, never cut).
+    const unsendable = uploadTextProblem({ title, description: pkg.description }, true);
+    if (unsendable) throw new ConflictError(unsendable);
     const variant = this.episodeThumbnail(pkg, input.thumbnail);
     let privacy = input.privacy;
     if (!privacy) {
@@ -576,23 +691,72 @@ export class Publisher {
   }
 
   /**
-   * An episode's upload that was interrupted (its publication UPLOADING with no sign of life for UPLOAD_STALE_MS: the
-   * server stopped or restarted while it ran) no longer blocks the owner, and is never sent again by itself. With no
-   * video id on record the platform may or may not hold the video: the publication is FAILED, saying so, and the cut is
+   * An upload that was interrupted (its publication UPLOADING with no sign of life for UPLOAD_STALE_MS: the server
+   * stopped or restarted while it ran) no longer blocks the owner, and is never sent again by itself. With no video id
+   * on record the platform may or may not hold the video: the publication is FAILED, saying so, and an episode's cut is
    * approved again only with the owner's word that the channel holds no copy. With the video's id on record nothing is
-   * in doubt: the loop finishes it (its thumbnail), sending no video again. A film's publication is left as it always
-   * was.
+   * in doubt: the loop finishes it (its thumbnail), sending no video again. A film's is released the same way (KI-922:
+   * it stayed UPLOADING for ever).
+   *
+   * KI-110: an attempt that recorded that it started to fetch its video, and never that it started to send it, sent
+   * nothing. Its publication goes back to waiting and starts again by itself (after MAX_ATTEMPTS tries it is failed,
+   * without the warning: nothing was sent). In any doubt the attempt counts as sent.
    */
   private async releaseInterrupted(where: { episodeCutId?: string } = {}, now = Date.now(), client: DbClient = this.deps.db): Promise<void> {
-    const stale = await client.publication.findMany({ where: { status: 'UPLOADING', episodeCutId: where.episodeCutId ?? { not: null }, updatedAt: { lt: new Date(now - UPLOAD_STALE_MS) } }, select: { id: true, updatedAt: true, externalVideoId: true } });
+    const stale = await client.publication.findMany({
+      where: { status: 'UPLOADING', ...(where.episodeCutId ? { episodeCutId: where.episodeCutId } : {}), updatedAt: { lt: new Date(now - UPLOAD_STALE_MS) } },
+      select: { id: true, projectId: true, episodeCutId: true, attempts: true, updatedAt: true, externalVideoId: true },
+    });
     for (const p of stale) {
+      const unsent = !p.externalVideoId && (await this.sentNothing(client, p));
       const data = p.externalVideoId
-        ? { status: 'WAITING', notBefore: new Date(now), error: 'The upload was interrupted after the platform stored the video: it is finished without sending the video again' }
-        : { status: 'FAILED', notBefore: null, error: `The upload was interrupted: the server stopped or restarted while it ran, and nothing was heard from it for over ${Math.round(UPLOAD_STALE_MS / 60_000)} minutes. ${CHECK_FOR_A_COPY}` };
-      // Only as it was read: an upload that gave a sign of life meanwhile is left alone.
+        ? { status: 'WAITING', notBefore: new Date(now), error: INTERRUPTED_AFTER_VIDEO }
+        : unsent
+          ? p.attempts < MAX_ATTEMPTS
+            ? { status: 'WAITING', notBefore: new Date(now), error: INTERRUPTED_BEFORE_SENDING }
+            : { status: 'FAILED', notBefore: null, error: INTERRUPTED_TOO_OFTEN }
+          : { status: 'FAILED', notBefore: null, error: `The upload was interrupted: the server stopped or restarted while it ran, and nothing was heard from it for over ${Math.round(UPLOAD_STALE_MS / 60_000)} minutes. ${p.episodeCutId ? CHECK_FOR_A_COPY : CHECK_FOR_A_COPY_FILM}` };
+      // Only as it was read: an upload that gave a sign of life meanwhile is left alone (one that starts to send writes
+      // the row first, markSending, so it can never be released as unsent and send as well).
       const moved = await client.publication.updateMany({ where: { id: p.id, status: 'UPLOADING', updatedAt: p.updatedAt }, data });
-      if (moved.count) this.logger.warn({ publicationId: p.id, videoId: p.externalVideoId }, p.externalVideoId ? 'an interrupted upload is finished' : 'an interrupted upload is failed for the owner');
+      if (moved.count) this.logger.warn({ publicationId: p.id, videoId: p.externalVideoId, unsent }, p.externalVideoId ? 'an interrupted upload is finished' : data.status === 'WAITING' ? 'an upload interrupted before anything was sent starts again' : 'an interrupted upload is failed for the owner');
     }
+  }
+
+  /**
+   * KI-110: whether an interrupted attempt is known to have sent nothing. It must have recorded that it began to fetch
+   * its video, and nothing may say that it, or any later attempt, started to send. Anything else counts as sent: an
+   * attempt of before these records, a record that cannot be read.
+   */
+  private async sentNothing(client: DbClient, p: { id: string; projectId: string; attempts: number }): Promise<boolean> {
+    const events = await client.projectEvent.findMany({ where: { projectId: p.projectId, type: PUBLICATION_UPLOAD_STEP, data: { path: ['upload', 'publication'], equals: p.id } }, select: { data: true } });
+    const records = events.map((e) => UploadStepRecord.safeParse(e.data));
+    if (records.some((r) => !r.success)) return false;
+    const steps = records.flatMap((r) => (r.success ? [r.data.upload] : [])).filter((u) => u.attempt >= p.attempts);
+    return steps.some((u) => u.attempt === p.attempts && u.step === 'fetching') && !steps.some((u) => u.step === 'sending');
+  }
+
+  /** KI-110: this attempt starts to fetch its video; nothing of it has gone to the platform. */
+  private async markFetching(p: Pick<Publication, 'id' | 'projectId'>, mine: UploadClaim): Promise<void> {
+    const data = { upload: { publication: p.id, attempt: mine.attempts, step: 'fetching' } };
+    await this.deps.db.projectEvent.create({ data: { projectId: p.projectId, type: PUBLICATION_UPLOAD_STEP, message: `The upload to YouTube started: the video is being fetched from storage (try ${mine.attempts}).`, data } });
+  }
+
+  /**
+   * KI-110: the point of no return, recorded before the first request that can carry the video to the platform, in one
+   * transaction with a last look at the claim. False: the publication is no longer this run's (failed, withdrawn, or
+   * released as interrupted), or it holds a video already, so nothing is sent. The look writes the row: of a release
+   * of this row as "nothing was sent" and the start of a send, only one can happen. A record that cannot be written
+   * throws, and nothing is sent.
+   */
+  private markSending(p: Pick<Publication, 'id' | 'projectId'>, mine: UploadClaim): Promise<boolean> {
+    return this.deps.db.$transaction(async (tx) => {
+      const still = await tx.publication.updateMany({ where: { ...mine, externalVideoId: null }, data: { updatedAt: new Date() } });
+      if (!still.count) return false;
+      const data = { upload: { publication: p.id, attempt: mine.attempts, step: 'sending' } };
+      await tx.projectEvent.create({ data: { projectId: p.projectId, type: PUBLICATION_UPLOAD_STEP, message: `The video is being sent to YouTube (try ${mine.attempts}).`, data } });
+      return true;
+    });
   }
 
   /**
@@ -651,7 +815,10 @@ export class Publisher {
     return removed;
   }
 
-  /** A running episode upload's sign of life, until the returned function is called: its publication's updated_at (while the row is still its claim) and its temporary directory's time. */
+  /**
+   * A running upload's sign of life, until the returned function is called: its publication's updated_at (while the
+   * row is still its claim) and its temporary directory's time.
+   */
   private heartbeat(mine: UploadClaim, at: { dir: string | null }): () => void {
     const timer = setInterval(() => {
       const now = new Date();
@@ -662,8 +829,54 @@ export class Publisher {
     return () => clearInterval(timer);
   }
 
+  /**
+   * KI-919 (review): a stored sign-in that cannot be decrypted with this server's key (a deploy with another
+   * TOKEN_ENCRYPTION_KEY, or another password where the key is derived from it) is not the account's failure. It failed
+   * every due publication at once and marked the connection, which then needed a reconnect even after the key was back.
+   * It is looked at before the publication is claimed: the publication waits, as it was read, with nothing claimed,
+   * fetched or sent and no try counted, and the connection is left as it is. Once the sign-in can be read again the next
+   * look uploads it as usual. True: the publication waits, and this look does nothing more with it.
+   *
+   * Review: the wait had no end. It is bounded by SIGN_IN_WAIT_MAX_MS, counted from the first look that could not read
+   * the sign-in, not from the approval (a publication that had waited hours for the platform's quota would fail at
+   * once under a wrong key, the very case the wait is for). The row itself says when that look was: the first look
+   * writes the wait's words and the row's updated_at is then set by the database; every later look finds those words
+   * and writes the row with the updated_at it read, so the time stays the first look's. Nothing else writes a waiting
+   * row. After the bound this answers false, and the claim that follows fails the publication for a person.
+   */
+  private async waitsForSignIn(p: Publication): Promise<boolean> {
+    const { db, key } = this.deps;
+    const conn = await db.channelConnection.findUnique({ where: { channelId: p.channelId } });
+    // No connection, or one that is not connected: the upload itself says so, as before.
+    if (!conn || conn.status !== 'CONNECTED') return false;
+    try {
+      unseal(key, conn.refreshTokenEnc);
+      return false;
+    } catch {
+      const now = Date.now();
+      // When this wait began, or null at its first look (whatever the publication waited for before is not counted).
+      const since = p.status === 'WAITING' && (p.error ?? '').startsWith(SIGN_IN_WAIT_STARTS) ? p.updatedAt.getTime() : null;
+      if (since !== null && now - since >= SIGN_IN_WAIT_MAX_MS) {
+        this.logger.error({ publicationId: p.id, channelId: p.channelId, waitedMs: now - since }, "THE CHANNEL'S STORED SIGN-IN STILL CANNOT BE DECRYPTED WITH THIS SERVER'S KEY: the publication is no longer held back and fails for a person; connect the channel again");
+        return false;
+      }
+      // The next look, and never later than the end of the wait.
+      const next = since === null ? now + RETRY_WAIT_MS : Math.min(now + RETRY_WAIT_MS, since + SIGN_IN_WAIT_MAX_MS);
+      // Only as it was read (the claim's own condition): a row another run took or changed is left to that run.
+      const waits = await db.publication.updateMany({
+        where: { id: p.id, status: p.status, attempts: p.attempts, notBefore: p.notBefore, externalVideoId: null },
+        data: { status: 'WAITING', notBefore: new Date(next), error: SIGN_IN_UNREADABLE, ...(since === null ? {} : { updatedAt: p.updatedAt }) },
+      });
+      this.logger.error({ publicationId: p.id, channelId: p.channelId, written: waits.count > 0 }, "THE CHANNEL'S STORED SIGN-IN CANNOT BE DECRYPTED WITH THIS SERVER'S KEY (TOKEN_ENCRYPTION_KEY, or the password it is derived from): the publication waits and nothing is sent; restore the key, or connect the channel again");
+      return true;
+    }
+  }
+
   private async upload(p: Publication): Promise<void> {
-    const { db, providers, key } = this.deps;
+    const { db } = this.deps;
+    // KI-919 (review): asked before the claim, and only where a video would be sent (a publication whose video is out
+    // has only its thumbnail left, and a server with no publishing client fails for a person: KI-371).
+    if (this.deps.youtube && !p.externalVideoId && (await this.waitsForSignIn(p))) return;
     // A stale poll can see WAITING again after another worker tried the
     // upload. Claim only the exact attempt and schedule the poll observed.
     const claimed = await db.publication.updateMany({
@@ -674,57 +887,33 @@ export class Publisher {
       data: { status: 'UPLOADING', attempts: { increment: 1 } },
     });
     if (!claimed.count) return;
-    const attempts = p.attempts + 1;
-    const mine: UploadClaim = { id: p.id, status: 'UPLOADING', attempts };
-    let episode: ApprovedEpisode | null = null;
-    // A film's publication is written as it always was; one refused below, only while it is still this run's claim.
-    let film = false;
+    const mine: UploadClaim = { id: p.id, status: 'UPLOADING', attempts: p.attempts + 1 };
+    let episode: ApprovedEpisode | null;
     try {
       // Gate 2 is absolute: an episode's publication goes out only as the owner approved it at Gate 2 (else nothing is sent).
       episode = await this.approvedEpisode(p);
-      if (!episode) {
-        film = true;
-        const yt = this.yt();
-        const conn = await db.channelConnection.findUnique({ where: { channelId: p.channelId } });
-        if (!conn || conn.status !== 'CONNECTED') throw new PublishError('AUTH', 'the channel is not connected');
-        const access = await yt.accessToken(unseal(key, conn.refreshTokenEnc));
-        const render = await db.animationRender.findUniqueOrThrow({ where: { id: p.renderId }, include: { asset: true } });
-        if (!render.asset) throw new PublishError('REJECTED', 'the render has no video file');
-        const pkg = p.packageId ? await db.videoPackage.findUnique({ where: { id: p.packageId } }) : null;
-        const bytes = await providers.storage.get(render.asset.storageKey);
-        const tags = Array.isArray(pkg?.tags) ? (pkg!.tags as unknown[]).filter((t): t is string => typeof t === 'string') : [];
-        // The channel's publishing settings, from the guide version the video was made with.
-        const profile = (await channelProfile(db, p.projectId)).profile;
-        const channel = { categoryId: profile.publishing.categoryId, language: profile.identity.language, madeForKids: profile.publishing.madeForKids };
-        const videoId = p.externalVideoId ?? (await yt.upload(access, { bytes, title: p.title, description: pkg?.description ?? '', tags, privacy: p.privacy as 'public' | 'unlisted' | 'private', publishAt: p.publishAt, ...channel }));
-        await db.publication.update({ where: { id: p.id }, data: { externalVideoId: videoId, url: `https://www.youtube.com/watch?v=${videoId}` } });
-        let thumbnailSet = false;
-        let note: string | null = null;
-        if (pkg?.thumbnailAssetId) {
-          try {
-            const thumb = await db.mediaAsset.findUniqueOrThrow({ where: { id: pkg.thumbnailAssetId } });
-            await yt.setThumbnail(access, videoId, await providers.storage.get(thumb.storageKey));
-            thumbnailSet = true;
-          } catch (err) {
-            note = `the thumbnail could not be set (${err instanceof Error ? err.message.slice(0, 300) : String(err)}): a custom thumbnail needs a phone-verified account`;
-          }
-        }
-        await db.publication.update({ where: { id: p.id }, data: { status: 'PUBLISHED', uploadedAt: new Date(), thumbnailSet, error: note } });
-        this.logger.info({ publicationId: p.id, videoId, thumbnailSet }, 'video uploaded');
-      }
     } catch (err) {
-      const e = err instanceof PublishError ? err : new PublishError('TRANSIENT', err instanceof Error ? err.message : String(err));
-      const wait = e.kind === 'LIMIT' ? LIMIT_WAIT_MS : e.kind === 'QUOTA' ? QUOTA_WAIT_MS : RETRY_WAIT_MS;
-      const failed = e.kind === 'AUTH' || e.kind === 'REJECTED' || (e.kind === 'TRANSIENT' && attempts >= MAX_ATTEMPTS);
-      const data = { status: failed ? 'FAILED' : 'WAITING', notBefore: failed ? null : new Date(Date.now() + wait), error: e.message.slice(0, 2000) };
-      if (film) await db.publication.update({ where: { id: p.id }, data });
-      else await db.publication.updateMany({ where: mine, data });
-      if (e.kind === 'AUTH') await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: e.message.slice(0, 2000) } });
-      this.logger.warn({ publicationId: p.id, kind: e.kind, attempts, err: e.message }, failed ? 'publication failed' : 'publication waits');
+      await this.failedOrWaits(p, mine, err);
       return;
     }
-    // An episode's upload deals with its own failures: none of them may ever lead to a second send.
-    if (episode) await this.publishEpisode(p, episode, mine);
+    // An upload deals with its own failures: none of them may ever lead to a second send (KI-922: a film's too).
+    await this.publish(p, episode, mine);
+  }
+
+  /**
+   * An upload that did not go through, written only while the publication is still this run's claim: failed for a
+   * person (the sign-in, a refusal, an answer that was lost, or too many tries), else waiting for its next try.
+   */
+  private async failedOrWaits(p: Publication, mine: UploadClaim, err: unknown): Promise<void> {
+    const { db } = this.deps;
+    const e = err instanceof PublishError ? err : new PublishError('TRANSIENT', err instanceof Error ? err.message : String(err));
+    const wait = e.kind === 'LIMIT' ? LIMIT_WAIT_MS : e.kind === 'QUOTA' ? QUOTA_WAIT_MS : RETRY_WAIT_MS;
+    // UNCONFIRMED (the whole video was sent, and no answer named a video): never tried again by itself (a second copy).
+    const failed = e.kind === 'AUTH' || e.kind === 'REJECTED' || e.kind === 'UNCONFIRMED' || (e.kind === 'TRANSIENT' && mine.attempts >= MAX_ATTEMPTS);
+    const message = e.kind === 'UNCONFIRMED' ? `${e.message}. ${p.episodeCutId ? CHECK_FOR_A_COPY : CHECK_FOR_A_COPY_FILM}` : e.message;
+    const moved = await db.publication.updateMany({ where: mine, data: { status: failed ? 'FAILED' : 'WAITING', notBefore: failed ? null : new Date(Date.now() + wait), error: message.slice(0, 2000) } });
+    if (e.kind === 'AUTH') await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: e.message.slice(0, 2000) } });
+    this.logger.warn({ publicationId: p.id, kind: e.kind, attempts: mine.attempts, err: e.message, written: moved.count > 0 }, !moved.count ? 'an upload failed after its publication was taken from it: nothing is written' : failed ? 'publication failed' : 'publication waits');
   }
 
   /**
@@ -814,18 +1003,29 @@ export class Publisher {
   }
 
   /**
-   * The channel's publishing account as it is connected now: the account the episode was approved for, or nothing is
-   * sent (a channel disconnected, or connected to another account, since the approval). Returns how its access token is
-   * asked for (when it is used: an upload can outlast a token).
+   * The channel's publishing account as it is connected now: for an episode the account it was approved for, or nothing
+   * is sent (a channel disconnected, or connected to another account, since the approval). Returns how its access token
+   * is asked for (when it is used: an upload can outlast a token).
+   *
+   * KI-919: the stored sign-in is decrypted here, before anything is fetched or sent. One that cannot be read (the key
+   * it was sealed with changed) is the sign-in's failure, for a person: it was retried four times as a passing error.
+   * A publication with no video out is not claimed while it waits for a sign-in that cannot be read (waitsForSignIn):
+   * it reaches this only once that wait is over, or when the sign-in became unreadable after that look.
    */
-  private async accountToken(p: Pick<Publication, 'channelId'>, approved: ApprovedEpisodePublication, yt: YouTubeClient): Promise<() => Promise<string>> {
+  private async accountToken(p: Pick<Publication, 'channelId'>, approved: ApprovedEpisodePublication | null, yt: YouTubeClient): Promise<() => Promise<string>> {
     const { db, key } = this.deps;
     const conn = await db.channelConnection.findUnique({ where: { channelId: p.channelId } });
-    if (!conn || conn.status !== 'CONNECTED') throw new PublishError('AUTH', 'the channel is not connected to its publishing account any more: connect it on the channel page, then approve the episode again');
-    if (conn.externalChannelId !== approved.account.externalChannelId) {
+    if (!conn || conn.status !== 'CONNECTED') throw new PublishError('AUTH', `the channel is not connected to its publishing account any more: connect it on the channel page, then approve the ${approved ? 'episode' : 'video'} again`);
+    if (approved && conn.externalChannelId !== approved.account.externalChannelId) {
       throw new PublishError('REJECTED', `the channel is now connected to another account ("${conn.externalTitle}") than the one this episode was approved for ("${approved.account.externalTitle}"): approve the episode again to publish it there`);
     }
-    return () => yt.accessToken(unseal(key, conn.refreshTokenEnc));
+    let refreshToken: string;
+    try {
+      refreshToken = unseal(key, conn.refreshTokenEnc);
+    } catch {
+      throw new SignInUnreadableError();
+    }
+    return () => yt.accessToken(refreshToken);
   }
 
   /** A write that must not be lost (an uploaded video's id): tried again after each wait of the backoff, then given up with the last error. */
@@ -843,18 +1043,23 @@ export class Publisher {
   }
 
   /**
-   * An episode's upload (§10.6), from its claim to its end. The master is streamed from storage to a temporary file;
-   * then, before the first request to the platform, everything is looked at again (sendMaster); then the file goes to
-   * the platform in the resumable session's one PUT, never held in memory, with the title, the description, the tags,
-   * the privacy and the time as Gate 2 approved them and the rest of the metadata from the channel's profile.
+   * An upload, from its claim to its end: an episode's (§10.6) and, the same way, a film's (KI-922: a film's whole
+   * file was held in memory, a lost answer sent it again, and nothing released one left UPLOADING). The video is
+   * streamed from storage to a temporary file; then, before the first request to the platform, everything is looked at
+   * again (sendVideo); then the file goes to the platform in the resumable session's one PUT, never held in memory,
+   * with the title, the description, the tags, the privacy and the time as Gate 2 approved them and the rest of the
+   * metadata from the channel's profile.
    *
    * Every write is made only while the publication is still this run's claim (UPLOADING, at this attempt). Once the
    * platform has returned a video's id no error leads to another send: the id's write is tried again; if it cannot be
    * written the id is logged and the publication can only end FAILED, with the warning; if the publication was taken
    * from this run meanwhile (failed as interrupted, or withdrawn), the id and what to do are recorded on it and its
    * status is left as it is.
+   *
+   * KI-931: a thumbnail that could not be set for a passing reason leaves the publication waiting, its video's id on
+   * it. The run that takes it up again comes here with that id, so it sends no video: it sets the thumbnail only.
    */
-  private async publishEpisode(p: Publication, episode: ApprovedEpisode, mine: UploadClaim): Promise<void> {
+  private async publish(p: Publication, episode: ApprovedEpisode | null, mine: UploadClaim): Promise<void> {
     const { db, providers } = this.deps;
     const at = { dir: null as string | null };
     const stopHeartbeat = this.heartbeat(mine, at);
@@ -864,84 +1069,145 @@ export class Publisher {
       // No publishing client on this server (KI-371): a failure for a person to fix, never a wait for the platform.
       if (!this.deps.youtube) throw new PublishError('REJECTED', PUBLISHING_NOT_SET_UP);
       const yt = this.deps.youtube;
-      let approved = episode.approved;
-      // The account as it is now, before the download: a master is not downloaded for a channel that cannot publish it.
-      let token = await this.accountToken(p, approved, yt);
+      let sent: SentVideo | null = null;
       let videoId = p.externalVideoId;
+      // The only way to a send: a publication with no video's id on it, as it was read when it was claimed.
       if (!videoId) {
-        const sent = await this.sendMaster(p, episode, mine, yt, at);
+        // The account as it is now, before the download: no video is downloaded for a channel that cannot publish it.
+        await this.accountToken(p, episode?.approved ?? null, yt);
+        sent = await this.sendVideo(p, episode, mine, yt, at);
         // The publication was taken from this run before anything was sent: nothing is sent, nothing is written.
         if (!sent) return;
         unsaved = videoId = sent.videoId;
-        approved = sent.approved;
-        token = sent.token;
         const url = `https://www.youtube.com/watch?v=${videoId}`;
-        const saved = await this.persisted(() => db.publication.updateMany({ where: mine, data: { externalVideoId: sent.videoId, url } }));
+        const saved = await this.persisted(() => db.publication.updateMany({ where: mine, data: { externalVideoId: videoId, url } }));
         unsaved = null;
         if (!saved.count) return await this.strayVideo(p, videoId);
       }
       let thumbnailSet = false;
       let note: string | null = null;
-      if (approved.thumbnail) {
-        try {
-          const thumb = await db.mediaAsset.findUniqueOrThrow({ where: { id: approved.thumbnail.assetId } });
-          await yt.setThumbnail(await token(), videoId, await providers.storage.get(thumb.storageKey));
+      try {
+        // A film's thumbnail is its package's; an episode's is the one Gate 2's record names.
+        const assetId = sent ? sent.thumbnailAssetId : episode ? (episode.approved.thumbnail?.assetId ?? null) : await this.filmThumbnail(p);
+        if (assetId) {
+          const thumb = await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } });
+          // KI-931: never over the platform's 2 MB (a thumbnail stored before that was looked at may be).
+          const file = await fitThumbnail(await providers.storage.get(thumb.storageKey), thumb.mimeType);
+          // A publication taken up again with its video already out asks for the account only here: whatever is wrong
+          // with it now is the thumbnail's failure, never the upload's (the video is on the platform).
+          const token = sent ? sent.token : await this.accountToken(p, episode?.approved ?? null, yt);
+          await yt.setThumbnail(await token(), videoId, file.bytes, file.mimeType);
           thumbnailSet = true;
-        } catch (err) {
-          note = `the thumbnail could not be set (${err instanceof Error ? err.message.slice(0, 300) : String(err)}): a custom thumbnail needs a phone-verified account`;
         }
+      } catch (err) {
+        const failure = thumbnailFailure(err);
+        if (failure.retry && mine.attempts < MAX_ATTEMPTS) {
+          const waits = await db.publication.updateMany({ where: mine, data: { status: 'WAITING', notBefore: new Date(Date.now() + failure.waitMs), error: `${THUMBNAIL_TRIED_AGAIN} (${failure.why})`.slice(0, 2000) } });
+          if (!waits.count) return await this.strayVideo(p, videoId);
+          this.logger.warn({ publicationId: p.id, videoId, attempts: mine.attempts, err: failure.why }, 'the thumbnail could not be set yet: the publication waits, and no video is sent again');
+          return;
+        }
+        // The real reason, as the platform (or what failed) gave it. "Even after trying again" only where that is what
+        // happened (review): this publication was taken up with an earlier run's failed try on it. The last of the
+        // tries can be the thumbnail's first (the tries before it were the upload's).
+        note = thumbnailNote(failure.why, (p.error ?? '').startsWith(THUMBNAIL_NOT_SET_YET));
       }
       const done = await db.publication.updateMany({ where: mine, data: { status: 'PUBLISHED', uploadedAt: new Date(), thumbnailSet, error: note } });
       if (!done.count) return await this.strayVideo(p, videoId);
       this.logger.info({ publicationId: p.id, videoId, thumbnailSet }, 'video uploaded');
     } catch (err) {
       if (unsaved) return await this.unsavedVideo(p, mine, unsaved, err);
-      const e = err instanceof PublishError ? err : new PublishError('TRANSIENT', err instanceof Error ? err.message : String(err));
-      const wait = e.kind === 'LIMIT' ? LIMIT_WAIT_MS : e.kind === 'QUOTA' ? QUOTA_WAIT_MS : RETRY_WAIT_MS;
-      // UNCONFIRMED (the whole video was sent, and no answer named a video): never tried again by itself, a second copy would follow.
-      const failed = e.kind === 'AUTH' || e.kind === 'REJECTED' || e.kind === 'UNCONFIRMED' || (e.kind === 'TRANSIENT' && mine.attempts >= MAX_ATTEMPTS);
-      const message = e.kind === 'UNCONFIRMED' ? `${e.message}. ${CHECK_FOR_A_COPY}` : e.message;
-      const moved = await db.publication.updateMany({ where: mine, data: { status: failed ? 'FAILED' : 'WAITING', notBefore: failed ? null : new Date(Date.now() + wait), error: message.slice(0, 2000) } });
-      if (e.kind === 'AUTH') await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: e.message.slice(0, 2000) } });
-      this.logger.warn({ publicationId: p.id, kind: e.kind, attempts: mine.attempts, err: e.message, written: moved.count > 0 }, !moved.count ? 'an upload failed after its publication was taken from it: nothing is written' : failed ? 'publication failed' : 'publication waits');
+      await this.failedOrWaits(p, mine, err);
     } finally {
       stopHeartbeat();
     }
   }
 
+  /** KI-930 (review): a title and a description the platform takes as they are, or the upload stops for the owner (not tried again by itself). */
+  private assertSendable(text: { title: string; description: string }, episode: boolean): void {
+    const problem = uploadTextProblem(text, episode);
+    if (problem) throw new PublishError('REJECTED', problem);
+  }
+
+  /** A film's video and what goes with it: its publication's render, title, privacy, time; its package's text, tags. */
+  private async filmVideo(p: Publication): Promise<{ storageKey: string; details: ApprovedDetails }> {
+    const { db } = this.deps;
+    const render = await db.animationRender.findUniqueOrThrow({ where: { id: p.renderId }, include: { asset: true } });
+    if (!render.asset) throw new PublishError('REJECTED', 'the render has no video file');
+    const pkg = p.packageId ? await db.videoPackage.findUnique({ where: { id: p.packageId } }) : null;
+    const tags = Array.isArray(pkg?.tags) ? (pkg!.tags as unknown[]).filter((t): t is string => typeof t === 'string') : [];
+    return { storageKey: render.asset.storageKey, details: { title: p.title, description: pkg?.description ?? '', tags, privacy: p.privacy as ApprovedDetails['privacy'], publishAt: p.publishAt } };
+  }
+
+  /** A film's thumbnail: its package's (null: it has none, and the video keeps the platform's own). */
+  private async filmThumbnail(p: Pick<Publication, 'packageId'>): Promise<string | null> {
+    if (!p.packageId) return null;
+    return (await this.deps.db.videoPackage.findUnique({ where: { id: p.packageId }, select: { thumbnailAssetId: true } }))?.thumbnailAssetId ?? null;
+  }
+
   /**
-   * The master's way to the platform. It is downloaded to a temporary file first, which can take long; then, before
+   * The video's way to the platform. It is downloaded to a temporary file first, which can take long; then, before
    * the first request to the platform, everything is looked at again: the publication is still this run's claim (else
-   * null: nothing is sent), Gate 2's guard holds as it did at the claim, the file downloaded is the file approved, and
-   * the channel's account is the one connected now and the one approved for. Any failure: no request is made. From the
-   * first request on the upload cannot be recalled.
+   * null: nothing is sent), Gate 2's guard holds as it did at the claim, the file downloaded is the file approved (an
+   * episode's master, by its size and checksum), and the channel's account is the one connected now and, for an
+   * episode, the one approved for. Any failure: no request is made. From the first request on the upload cannot be
+   * recalled; that moment is recorded first (markSending, KI-110).
    */
-  private async sendMaster(p: Publication, { cut }: ApprovedEpisode, mine: UploadClaim, yt: YouTubeClient, at: { dir: string | null }): Promise<{ videoId: string; approved: ApprovedEpisodePublication; token: () => Promise<string> } | null> {
+  private async sendVideo(p: Publication, episode: ApprovedEpisode | null, mine: UploadClaim, yt: YouTubeClient, at: { dir: string | null }): Promise<SentVideo | null> {
     const { db, providers } = this.deps;
-    if (!cut.asset) throw new PublishError('REJECTED', `cut v${cut.version} has no master`);
+    const cut = episode?.cut ?? null;
+    if (cut && !cut.asset) throw new PublishError('REJECTED', `cut v${cut.version} has no master`);
+    const film = cut ? null : await this.filmVideo(p);
+    const storageKey = cut ? cut.asset!.storageKey : film!.storageKey;
+    // KI-930 (review): text the platform would refuse (a description over its limit, a title with nothing in it) stops
+    // the upload here, before the video is fetched. It is never cut to fit, and it is not tried again by itself (the text
+    // is frozen at the approval): the publication fails for the owner, saying what to do, and nothing was sent.
+    this.assertSendable(episode ? episode.approved : film!.details, !!episode);
+    // The channel's publishing settings, from the guide version the video was made with.
     const profile = (await channelProfile(db, p.projectId)).profile;
     const channel = { categoryId: profile.publishing.categoryId, language: profile.identity.language, madeForKids: profile.publishing.madeForKids };
     const dir = await mkdtemp(join(tmpdir(), UPLOAD_DIR_PREFIX));
     at.dir = dir;
     try {
-      const path = join(dir, 'master.mp4');
-      await fileStorage(providers.storage).getToFile(cut.asset.storageKey, path);
+      const path = join(dir, cut ? 'master.mp4' : 'film.mp4');
+      await this.markFetching(p, mine);
+      await fileStorage(providers.storage).getToFile(storageKey, path);
       const { size } = await stat(path);
       const now = await db.publication.findUnique({ where: { id: p.id } });
       if (!now || now.status !== mine.status || now.attempts !== mine.attempts) {
-        this.logger.warn({ publicationId: p.id, status: now?.status ?? null }, "an episode's publication was taken from its upload before anything was sent: nothing is sent");
+        this.logger.warn({ publicationId: p.id, status: now?.status ?? null }, "a publication was taken from its upload before anything was sent: nothing is sent");
         return null;
       }
       const again = await this.approvedEpisode(now);
-      if (!again) throw new PublishError('REJECTED', "the publication is no longer an episode's: an episode is uploaded only as its cut approved at Gate 2");
-      const approved = again.approved;
-      if (again.cut.asset?.storageKey !== cut.asset.storageKey) throw new PublishError('REJECTED', `cut v${cut.version}'s master changed while it was downloaded: nothing is sent`);
-      if (approved.master.sizeBytes !== null && size !== approved.master.sizeBytes) throw new PublishError('REJECTED', `the master's stored file (${size} bytes) is not the file Gate 2 approved (${approved.master.sizeBytes} bytes): nothing is sent`);
-      if (approved.master.checksumSha256 !== null && (await fileSha256(path)) !== approved.master.checksumSha256) throw new PublishError('REJECTED', "the master's stored file is not the file Gate 2 approved (its checksum differs): nothing is sent");
-      const token = await this.accountToken(now, approved, yt);
+      let details: ApprovedDetails;
+      let thumbnailAssetId: string | null;
+      if (cut) {
+        if (!again) throw new PublishError('REJECTED', "the publication is no longer an episode's: an episode is uploaded only as its cut approved at Gate 2");
+        const approved = again.approved;
+        if (again.cut.asset?.storageKey !== storageKey) throw new PublishError('REJECTED', `cut v${cut.version}'s master changed while it was downloaded: nothing is sent`);
+        if (approved.master.sizeBytes !== null && size !== approved.master.sizeBytes) throw new PublishError('REJECTED', `the master's stored file (${size} bytes) is not the file Gate 2 approved (${approved.master.sizeBytes} bytes): nothing is sent`);
+        if (approved.master.checksumSha256 !== null && (await fileSha256(path)) !== approved.master.checksumSha256) throw new PublishError('REJECTED', "the master's stored file is not the file Gate 2 approved (its checksum differs): nothing is sent");
+        details = { title: approved.title, description: approved.description, tags: approved.tags, privacy: approved.privacy, publishAt: approved.publishAt ? new Date(approved.publishAt) : null };
+        thumbnailAssetId = approved.thumbnail?.assetId ?? null;
+      } else {
+        // A publication that names an episode's cut now is no film's any more: it goes out at the episode's Gate 2.
+        if (again) throw new PublishError('REJECTED', "the publication became an episode's while its video was downloaded: an episode is uploaded only as its cut approved at Gate 2");
+        const film = await this.filmVideo(now);
+        if (film.storageKey !== storageKey) throw new PublishError('REJECTED', "the film's video changed while it was downloaded: nothing is sent");
+        details = film.details;
+        thumbnailAssetId = await this.filmThumbnail(now);
+      }
+      // The text as it is now (a film's package may have changed while the video was fetched): asked again before any request.
+      this.assertSendable(details, !!cut);
+      const token = await this.accountToken(now, again?.approved ?? null, yt);
       // The access token only now: the session is opened with a token just made.
-      const videoId = await yt.upload(await token(), { file: { path, size }, title: approved.title, description: approved.description, tags: approved.tags, privacy: approved.privacy, publishAt: approved.publishAt ? new Date(approved.publishAt) : null, ...channel });
-      return { videoId, approved, token };
+      const access = await token();
+      if (!(await this.markSending(p, mine))) {
+        this.logger.warn({ publicationId: p.id }, 'a publication was taken from its upload just before its video was sent: nothing is sent');
+        return null;
+      }
+      const videoId = await yt.upload(access, { file: { path, size }, ...details, ...channel });
+      return { videoId, token, thumbnailAssetId };
     } finally {
       at.dir = null;
       // A copy that cannot be removed never fails an upload that went through (its video id would be lost); the sweep at start removes it.
@@ -958,10 +1224,11 @@ export class Publisher {
   private async unsavedVideo(p: Publication, mine: UploadClaim, videoId: string, err: unknown): Promise<void> {
     const url = `https://www.youtube.com/watch?v=${videoId}`;
     const why = err instanceof Error ? err.message : String(err);
-    this.logger.error({ publicationId: p.id, episodeCutId: p.episodeCutId, videoId, url, err: why }, 'AN EPISODE WAS UPLOADED AND ITS VIDEO ID COULD NOT BE SAVED: the video is on the platform under this id; the publication is failed and is never uploaded again by itself');
-    const error = `The video was uploaded, and its id could not be saved (${why.slice(0, 300)}): the platform holds it as ${videoId} (${url}). Look at it in YouTube Studio: keep that video, or remove it and ${CONFIRM_NO_COPY}`;
+    const what = p.episodeCutId ? 'AN EPISODE' : 'A FILM';
+    this.logger.error({ publicationId: p.id, episodeCutId: p.episodeCutId, videoId, url, err: why }, `${what} WAS UPLOADED AND ITS VIDEO ID COULD NOT BE SAVED: the video is on the platform under this id; the publication is failed and is never uploaded again by itself`);
+    const error = `The video was uploaded, and its id could not be saved (${why.slice(0, 300)}): the platform holds it as ${videoId} (${url}). Look at it in YouTube Studio: keep that video, or remove it and ${p.episodeCutId ? CONFIRM_NO_COPY : APPROVE_FILM_AGAIN}`;
     await this.deps.db.publication.updateMany({ where: mine, data: { status: 'FAILED', notBefore: null, externalVideoId: videoId, url, error: error.slice(0, 2000) } }).catch((last: unknown) => {
-      this.logger.error({ publicationId: p.id, videoId, url, err: last instanceof Error ? last.message : String(last) }, `THE PUBLICATION OF AN UPLOADED EPISODE COULD NOT BE WRITTEN AT ALL: it stays UPLOADING and is failed as interrupted in ${Math.round(UPLOAD_STALE_MS / 60_000)} minutes; the video is on the platform as ${videoId}`);
+      this.logger.error({ publicationId: p.id, videoId, url, err: last instanceof Error ? last.message : String(last) }, `THE PUBLICATION OF ${p.episodeCutId ? 'AN UPLOADED EPISODE' : 'AN UPLOADED FILM'} COULD NOT BE WRITTEN AT ALL: it stays UPLOADING and is failed as interrupted in ${Math.round(UPLOAD_STALE_MS / 60_000)} minutes; the video is on the platform as ${videoId}`);
     });
   }
 
@@ -973,7 +1240,7 @@ export class Publisher {
   private async strayVideo(p: Publication, videoId: string): Promise<void> {
     const { db } = this.deps;
     const url = `https://www.youtube.com/watch?v=${videoId}`;
-    this.logger.error({ publicationId: p.id, episodeCutId: p.episodeCutId, videoId, url }, "an episode's upload ended after its publication was taken from it: the video is on the platform under this id");
+    this.logger.error({ publicationId: p.id, episodeCutId: p.episodeCutId, videoId, url }, `${p.episodeCutId ? "an episode's" : "a film's"} upload ended after its publication was taken from it: the video is on the platform under this id`);
     try {
       await this.persisted(async () => {
         const row = await db.publication.findUnique({ where: { id: p.id } });

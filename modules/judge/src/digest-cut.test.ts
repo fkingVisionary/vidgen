@@ -382,3 +382,26 @@ describe('a recorded cut, read back (KI-899)', () => {
     expect(activityDetail({ source: 'STATUS_CHANGED', message: null, data: { digest: cut } })).toBeNull();
   });
 });
+
+describe('what nobody checked is never passed to the model as clean (KI-908)', () => {
+  const rowOf = (report: unknown) => ({ id: 'render-1', storyboardId: 'board-1', storyboardVersion: 2, createdAt: new Date('2026-12-20T00:00:00Z'), report, spec: { scenes: [] } });
+  const depsOf = (report: unknown) => ({ db: { animationRender: { findFirst: async () => rowOf(report), count: async () => 1 } } as unknown as Database });
+
+  it('a finished render without a report (none stored, or an empty one) carries no facts: the pre-check gives it to a person', async () => {
+    for (const report of [null, {}, []]) {
+      const a = (await renderArtifact(depsOf(report), 'project-1', 'render-1'))!;
+      expect(a.facts, JSON.stringify(report)).toEqual({ gate: 'ANIMATION' });
+    }
+    for (const report of [{ durationMs: 4000 }, { checks: [] }, { checks: [{ name: 'probe', ok: true, detail: 'h264' }] }]) {
+      const a = (await renderArtifact(depsOf(report), 'project-1', 'render-1'))!;
+      expect(a.facts, JSON.stringify(report)).toMatchObject({ gate: 'ANIMATION', render: { failedChecks: [] } });
+    }
+  });
+
+  it("the scenes the look judge never scored are counted in the digest's facts and carried in the render's", async () => {
+    const report = { checks: [{ name: 'probe', ok: true, detail: 'h264' }, { name: 'look', ok: false, detail: '2 scene(s) were not judged: SH004, SH009' }], look: { threshold: 6, scenes: [], unjudged: [{ id: 'S4', shotKey: 'SH004' }, { id: 'SH009', shotKey: null }] } };
+    const a = (await renderArtifact(depsOf(report), 'project-1', 'render-1'))!;
+    expect(a.digest).toContain('2 scene(s) the look judge never scored (SH004, SH009)');
+    expect(a.facts).toMatchObject({ render: { lookUnjudged: [{ id: 'S4', shotKey: 'SH004' }, { id: 'SH009', shotKey: null }] } });
+  });
+});

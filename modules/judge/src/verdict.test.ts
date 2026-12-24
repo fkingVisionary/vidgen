@@ -574,3 +574,71 @@ describe("the finished file's flash and blank frames (FILECHECK-1, KI-897): the 
     expect(renderFactsOf({ checks: [{ name: 'probe', ok: true, detail: '1920×1080' }], missingCast: [], look: { threshold: 6, scenes: [] } }, spec)).toEqual({ ...CLEAN });
   });
 });
+
+describe('no failed check of a render is left unsaid (KI-908)', () => {
+  const spec = { scenes: [{ id: 'SH002', shotKey: 'SH002', template: 'stage', startMs: 0, endMs: 3500, params: { actors: [{}] } }] };
+  const MOTION = { name: 'motion', detail: 'SH004 (9000 ms), SH009 (7200 ms) hold still longer than 6000 ms' };
+  const ANCHORS = { name: 'style-anchors', detail: 'the character anchor could not be read' };
+  const CAST_QA = { name: 'cast-qa', detail: '2 item(s) rejected by the asset QA (character:guard, prop:crate)' };
+
+  it('scenes holding still, drawings rejected and the style drawings not used are each said in plain words, with a fix kept', () => {
+    for (const c of [MOTION, ANCHORS, CAST_QA]) {
+      const r = renderPrecheck({ ...CLEAN, failedChecks: [c] })!;
+      expect(r, c.name).toMatchObject({ verdict: 'ESCALATE' });
+      expect(r.summary.startsWith(LEFT), c.name).toBe(true);
+      expect(r.summary, c.name).toContain(c.detail);
+      // The check's id is never the owner's word for it.
+      expect(r.summary, c.name).not.toMatch(/\b(motion|style-anchors|cast-qa)\b/);
+      expect(r.fixes, c.name).toEqual([{ instruction: expect.stringContaining(c.detail), target: '*' }]);
+    }
+    expect(renderPrecheck({ ...CLEAN, failedChecks: [MOTION] })!.summary).toBe(`${LEFT}scenes that hold still too long (${MOTION.detail}). ${WHOLE}`);
+  });
+
+  it('a failed check nobody named yet is said by its own name and detail, never passed to the model', () => {
+    const r = renderPrecheck({ ...CLEAN, failedChecks: [{ name: 'some-new-check', detail: 'three things are off.' }] })!;
+    expect(r.summary).toBe(`${LEFT}the render's "some-new-check" check failed (three things are off). ${WHOLE}`);
+    expect(r.fixes).toEqual([{ instruction: 'The render\'s "some-new-check" check failed: three things are off', target: '*' }]);
+  });
+
+  it('every counted check a render writes is read when it fails: none reaches the model as a clean render', () => {
+    // The counted checks of modules/animation/src/stage/job.ts (the information checks never count as failed).
+    const COUNTED = ['probe', 'music-levels', 'motion', 'sets', 'style-anchors', 'cast-qa', 'look', 'sfx-levels', 'flash', 'blank', 'people', 'no-pops', 'props-grounded', 'cast', 'captions', 'apart'];
+    for (const name of COUNTED) {
+      const f = renderFactsOf({ checks: [{ name: 'probe', ok: name !== 'probe', detail: 'x' }, ...(name === 'probe' ? [] : [{ name, ok: false, detail: `${name} went wrong` }])], missingCast: [], look: { threshold: 6, scenes: [] } }, spec);
+      expect(renderPrecheck(f), name).toMatchObject({ verdict: 'ESCALATE' });
+    }
+    // The narrator's check is read through his measurements: a render that carries no narrator never trips it.
+    expect(renderPrecheck({ ...CLEAN, failedChecks: [PRESENTER_FAILED] })).toBeNull();
+  });
+
+  it('the drawing check said beside missing cast: one part, not two', () => {
+    const r = renderPrecheck({ ...CLEAN, missingCast: ['character thijs'], failedChecks: [CAST_QA] })!;
+    expect(r.summary).toBe(`${LEFT}drawings that were rejected or could not be had (${CAST_QA.detail}). ${WHOLE}`);
+    expect(r.fixes.map((x) => x.instruction)).toEqual([expect.stringContaining('thijs'), expect.stringContaining(CAST_QA.detail)]);
+  });
+
+  it('scenes the look judge never scored: read from the report, and given to the owner as pictures nobody checked', () => {
+    const report = { checks: [{ name: 'probe', ok: true, detail: '1920×1080' }, { name: 'look', ok: false, detail: 'every judged scene scores 6+ of 10; 2 scene(s) were not judged: SH004, SH009' }], missingCast: [], look: { threshold: 6, scenes: [], unjudged: [{ id: 'S4', shotKey: 'SH004' }, { id: 'SH009', shotKey: null }] } };
+    const f = renderFactsOf(report, spec);
+    expect(f.lookUnjudged).toEqual([{ id: 'S4', shotKey: 'SH004' }, { id: 'SH009', shotKey: null }]);
+    expect(renderPrecheck(f)).toEqual({
+      verdict: 'ESCALATE',
+      summary: 'The look judge did not see 2 scene(s) (SH004, SH009), so nobody has checked their pictures: watch them yourself',
+      fixes: [],
+      risks: [],
+    });
+    // Beside a fault of the plan it is said first, its own sentence; the usual list and decision follow.
+    const both = renderPrecheck({ ...f, emptyScenes: [{ id: 'S3', shotKey: 'SH003' }] })!;
+    expect(both.summary).toBe(`The look judge did not see 2 scene(s) (SH004, SH009), so nobody has checked their pictures: watch them yourself. ${LEFT}1 scene(s) with nobody on stage (SH003). ${SHOT}`);
+    // A report written before the field existed has none.
+    expect(renderFactsOf({ checks: [{ name: 'probe', ok: true, detail: 'x' }], missingCast: [], look: { threshold: 6, scenes: [] } }, spec)).not.toHaveProperty('lookUnjudged');
+  });
+
+  it('a look judge that did not run on a real render: nobody checked the pictures, and the owner is told why', () => {
+    const r = renderPrecheck({ ...CLEAN, failedChecks: [{ name: 'look', detail: "the look judge's call would pass the render's ceiling." }] })!;
+    expect(r).toEqual({ verdict: 'ESCALATE', summary: "The look judge gave no verdict on any scene (the look judge's call would pass the render's ceiling), so nobody has checked the pictures: watch the render yourself", fixes: [], risks: [] });
+    // With scenes under its bar the check is read through them, as before.
+    const under = renderPrecheck({ ...CLEAN, failedChecks: [{ name: 'look', detail: '1 under the bar' }], lookFailing: [{ id: 'SH009', shotKey: 'SH009', score: 4, issues: ['too dark'] }] })!;
+    expect(under.summary).not.toContain('gave no verdict');
+  });
+});

@@ -32,6 +32,20 @@ export const FINAL_TARGET_RULE =
   "Name each fix's target with the key of the segment it concerns, exactly as the running order below writes it (COLD_OPEN, INTRO, S1…, T1…, CONCLUSION), or PACKAGE for a title or a thumbnail, or ASSEMBLY for the sound or picture of the whole master. Say in the instruction whether the words or the picture are at fault.";
 
 const line = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+/**
+ * KI-910: the most QA warnings the digest lists, and each one's length. A long episode's QA can carry hundreds of
+ * warnings (one per scene of every story), and they alone took the digest past what the Judge reads: the episode was
+ * then "too large to judge" and held for its owner, for notes that block nothing. Every blocking finding is still
+ * listed whole; of the warnings the first ones, with the count of the rest said, so the Judge knows the list is cut.
+ */
+export const QA_WARNINGS_LISTED = 30;
+const QA_WARNING_CHARS = 200;
+export function warningLines(lines: readonly string[]): string[] {
+  const listed = lines.slice(0, QA_WARNINGS_LISTED).map((l) => (l.length > QA_WARNING_CHARS ? `${l.slice(0, QA_WARNING_CHARS - 1)}…` : l));
+  const more = lines.length - listed.length;
+  return more > 0 ? [...listed, `- (${more} more warning${more === 1 ? '' : 's'} not listed here: none of them blocks)`] : listed;
+}
 const mmss = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`;
 const Score = z.number().nullable();
 
@@ -143,7 +157,7 @@ export async function buildFinalDigest(db: Db, cutId: string): Promise<FinalDige
       ? [
           `Score ${report.overallScore ?? '?'} (for display only); ${report.hasBlockingErrors ? `${findings?.blockingErrors.length ?? '?'} blocking finding(s)` : 'nothing blocks'}; review ${findings?.review?.status ?? 'unknown'}`,
           ...(findings?.blockingErrors ?? []).map((f) => `- BLOCKING ${f.ref ?? f.target ?? ''}: ${line(f.message)}`),
-          ...(findings?.warnings ?? []).map((f) => `- ${f.source === 'vision' ? 'vision' : 'warning'} ${f.ref ?? f.target ?? ''}: ${line(f.message)}`),
+          ...warningLines((findings?.warnings ?? []).map((f) => `- ${f.source === 'vision' ? 'vision' : 'warning'} ${f.ref ?? f.target ?? ''}: ${line(f.message)}`)),
         ].join('\n')
       : '(no QA report)',
   );

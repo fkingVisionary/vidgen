@@ -101,7 +101,8 @@ export function ownerWaitsOf(snap: Pick<EpisodeSnapshot, 'episode' | 'members' |
   const ahead = e.oneStoryFirst && !e.restStartedAt ? (e.firstStoryProjectId ?? null) : null;
   const slots = new Set(snap.candidates.filter((c) => c.status === 'ACCEPTED' || c.status === 'RESEARCHING').map((c) => c.id));
   const live = snap.members.filter((m) => !m.archived);
-  // One render at a time: a story waits its turn while another is animated (as the page says it).
+  // Another story being animated (as the page reads it: the owner's own render is theirs to start all the same,
+  // KI-937).
   const rendering = new Set(live.filter((m) => m.activeJobs.includes('ANIMATION_RENDER') || renders.get(m.projectId) === 'RUNNING').map((m) => m.projectId));
   return live
     .filter((m) => !m.autopilotBusy && m.candidateId !== null && slots.has(m.candidateId))
@@ -136,7 +137,8 @@ export async function loadOwnerWaits(ctx: DirectorCtx, snap: EpisodeSnapshot): P
   const boards = snap.members.filter((m) => !m.archived && m.status === 'STORYBOARD_APPROVED').map((m) => m.projectId);
   if (!boards.length) return ownerWaitsOf(snap);
   const rows = await ctx.db.animationRender.findMany({
-    where: { projectId: { in: boards } },
+    // KI-927: of a whole-script storyboard, as the lane reads it: a preview's render is not the story's.
+    where: { projectId: { in: boards }, storyboard: { scope: 'FULL' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { projectId: true, status: true, storyboard: { select: { status: true } } },
   });

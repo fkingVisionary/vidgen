@@ -53,9 +53,9 @@ describe('withRenderCap', () => {
   });
   it("offers the channel's lower cap as the ceiling and blocks an estimate above it", () => {
     expect(withRenderCap(estimate, { animationUsd: 1, animation: 'channel' })).toMatchObject({ ceilingUsd: 1, blocked: null });
-    expect(withRenderCap(estimate, { animationUsd: 0.5, animation: 'channel' })).toMatchObject({ ceilingUsd: 0.5, blocked: "The estimate ($0.80) is above the channel's cap per render ($0.5, set by its profile)" });
+    expect(withRenderCap(estimate, { animationUsd: 0.5, animation: 'channel' })).toMatchObject({ ceilingUsd: 0.5, blocked: "This render is estimated at $0.80, more than the most one render may cost on this channel ($0.50): shorten the storyboard, or raise the channel's limit for one render" });
     // A reason the stage already gave is kept, first.
-    expect(withRenderCap({ ...estimate, blocked: 'Storyboard v1 is draft' }, { animationUsd: 0.5, animation: 'channel' }).blocked).toBe("Storyboard v1 is draft; The estimate ($0.80) is above the channel's cap per render ($0.5, set by its profile)");
+    expect(withRenderCap({ ...estimate, blocked: 'Storyboard v1 is draft' }, { animationUsd: 0.5, animation: 'channel' }).blocked).toBe("Storyboard v1 is draft; This render is estimated at $0.80, more than the most one render may cost on this channel ($0.50): shorten the storyboard, or raise the channel's limit for one render");
   });
 });
 

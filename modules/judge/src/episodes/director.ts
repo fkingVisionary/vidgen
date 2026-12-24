@@ -8,6 +8,7 @@ import { pendingGuardRows, writeLedger } from './ledger.ts';
 import { answeredByFacts } from './steps/commissioning.ts';
 import { firstScriptAnswered, firstWatchAnswered } from './steps/first-story.ts';
 import { frameStepAnswered } from './steps/frame-l0.ts';
+import { frameFactsAnswered } from './steps/producing.ts';
 import { DIRECTOR_STUCK_AFTER, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, rewoundStoryHold, stuckHold, unreadableBudgetHold } from './steps/common.ts';
 import { CLOSED_STATUSES, HANDLERS, type AnyHandler } from './steps/index.ts';
 
@@ -146,10 +147,13 @@ export class EpisodeDirector {
            AND ((e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED') AND e.hold_reason IS NULL)
                 -- Held for names the pronunciation pass left: the owner decides them on a voice page, which tells no
                 -- one, so the sweep looks for the answer itself (namesAnswered; PILOT-DRY). So for an L0 frame hold
-                -- (L0-FRAME, KI-640): the owner's step on the frame's page answers it (frameStepAnswered).
+                -- (L0-FRAME, KI-640): the owner's step on the frame's page answers it (frameStepAnswered). And for the
+                -- frame's failed step or rejected script (KI-937): trying it again there answers it (frameFactsAnswered).
                 OR (e.status::text NOT IN ('DENIED', 'PUBLISHED', 'REJECTED', 'CANCELLED') AND e.hold_reason IS NOT NULL AND EXISTS (
                       SELECT 1 FROM project_events ev WHERE ev.project_id = e.frame_project_id AND ev.type = ${EPISODE_ESCALATED}
-                         AND ev.created_at = e.held_at AND (ev.data->>'code' = 'names' OR ev.data->>'kind' = 'frame')))
+                         AND ev.created_at = e.held_at
+                         AND (ev.data->>'code' = 'names' OR ev.data->>'kind' = 'frame' OR ev.data->>'key' LIKE 'frame-failed:%'
+                              OR ev.data->>'key' LIKE 'frame-retry-refused:%' OR ev.data->>'key' LIKE 'frame-script-rejected:%')))
                 OR (e.status::text IN ('REJECTED', 'CANCELLED') AND EXISTS (
                       SELECT 1 FROM projects p WHERE p.episode_id = e.id AND p.archived_at IS NULL
                          AND NOT EXISTS (SELECT 1 FROM catalogue_stories c WHERE c.project_id = p.id))))
@@ -291,7 +295,7 @@ export class EpisodeDirector {
       }
       if (snap.episode.holdReason !== null) {
         // A hold the facts answered since (a person decided the story on its project) is cleared, and the look goes on.
-        const answered = answeredByFacts(snap) ?? memberEscalationAnswered(snap) ?? namesAnswered(snap) ?? firstWatchAnswered(snap) ?? firstScriptAnswered(snap) ?? frameStepAnswered(snap);
+        const answered = answeredByFacts(snap) ?? memberEscalationAnswered(snap) ?? namesAnswered(snap) ?? firstWatchAnswered(snap) ?? firstScriptAnswered(snap) ?? frameStepAnswered(snap) ?? frameFactsAnswered(snap);
         if (answered && actions < budget && (await ctx.clearAnsweredHold(answered))) {
           actions++;
           // What waited on the hold (a narration for its names) is looked at again by its Autopilot.

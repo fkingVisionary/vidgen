@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { projectCaps, renderMaxCostUsd, spentUsd } from '../budget.ts';
 import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, commitmentUsd, episodeBudget, grantCommitment, reopenStory } from './budget.ts';
 import type { Applied, DirectorCtx, EpisodeSnapshot, HoldSpec } from './director-ctx.ts';
-import { resumedFor } from './steps/common.ts';
+import { ownerAnswer } from './steps/common.ts';
 
 /**
  * The fix routes of a cut sent back (docs/design/ANTHOLOGY_EPISODES.md §9.5): by QA (a blocking finding: the FINAL
@@ -98,6 +98,13 @@ export interface RoutableSegment {
 
 const ROUTABLE = /\b(COLD_OPEN|INTRO|CONCLUSION|ASSEMBLY|PACKAGE|[ST][1-9]\d?)\b/g;
 const PACKAGE_WORDS = /\b(titles?|thumbnails?|package)\b/i;
+/**
+ * KI-910 (J7): a "title" that is a thing on the screen of a part of the video (its title card, the title flash, a
+ * lower third's title), not the video's title. A fix about one is a fix to the part it names: it was read as one to
+ * the package for the word alone, and the part was never made again.
+ */
+const ON_SCREEN_TITLE = /\b(?:titles?[- ](?:cards?|flash(?:es)?|screens?|sequences?)|(?:on[- ]screen|lower[- ]thirds?)(?:['’]s)? titles?)\b/gi;
+const namesPackage = (s: string) => PACKAGE_WORDS.test(s.replace(ON_SCREEN_TITLE, ' '));
 const VISUAL_WORDS = /\b(visual|picture|image|backdrop|pose|lower[- ]third|on[- ]model|shot|render(?:ed|ing)?|colou?r|look|frame rate|black|freeze)\b/i;
 const WORDS_WORDS = /\b(words?|lines?|script|narration|says?|said|text|claims?|facts?|tease[sd]?|spoil(?:s|er|ed)?|wording|sentence)\b/i;
 
@@ -106,7 +113,7 @@ export function targetsOf(fix: Pick<JudgeFix, 'target' | 'instruction'>): string
   const from = (s: string) => [...new Set([...s.matchAll(ROUTABLE)].map((m) => m[1]!))];
   const named = fix.target ? from(fix.target) : [];
   if (named.length) return named;
-  if (PACKAGE_WORDS.test(fix.target ?? '') || PACKAGE_WORDS.test(fix.instruction)) return ['PACKAGE'];
+  if (namesPackage(fix.target ?? '') || namesPackage(fix.instruction)) return ['PACKAGE'];
   return from(fix.instruction).filter((k) => k !== 'ASSEMBLY' && k !== 'PACKAGE');
 }
 
@@ -638,7 +645,7 @@ async function renderStoryAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: Ro
   const key = `fix-render:${fix.data.cutId}:${projectId}`;
   const budgetKey = `fix-render-budget:${fix.data.cutId}:${projectId}`;
   // The owner's "go on" on the budget hold: the story is granted what the render lacks first (one answer, one grant).
-  const answer = resumedFor(snap, budgetKey);
+  const answer = ownerAnswer(snap, budgetKey);
   if (answer && !(await grantedSince(db, snap.episode.frameProjectId, budgetKey, answer.createdAt))) {
     const room = await renderRoom(db, ctx, snap, projectId, storyboard);
     if (room.shortUsd > 0) {

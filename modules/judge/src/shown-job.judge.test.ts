@@ -17,7 +17,7 @@ const report = (checks: { name: string; ok: boolean; detail: string }[]) => ({
   staging: { problems: [] },
   scenes: { list: [{ id: 'SH002', shotKey: 'SH002', template: 'stage', source: 'choreographed', notes: checks.some((c) => c.name === 'shown') ? ['shown: SH002: must show "A brass telescope on the quay" and brass-telescope is never in the picture'] : [] }] },
 });
-const SHOWN = { name: 'shown', ok: false, detail: '1 shot(s) do not show what their words name or their brief asks (1 ABSENT, 0 OFF-WORD, 0 PERSON, 0 WORDS; 0 in shots left empty): SH002: must show "A brass telescope on the quay" and brass-telescope is never in the picture (1 thing(s), 0 person(s), 0 words-only shot(s) asked; 0 not judged)' };
+const SHOWN = { name: 'shown', ok: false, detail: '1 shot(s) do not show what their words name or their brief asks (named but not in the scene: 1; 0 in shots left empty): SH002: must show "A brass telescope on the quay" and brass-telescope is never in the picture (1 thing(s), 0 person(s), 0 words-only shot(s) asked; 0 not judged)' };
 const LEVELS = { name: 'sfx-levels', ok: false, detail: 'S2 more than 3 dB short of the rule (see the sfx levels report)' };
 
 /** A finished render with that report, as the database returns it (a stand-in client: only the gate's queries). */

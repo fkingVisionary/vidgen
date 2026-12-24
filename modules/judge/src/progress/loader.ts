@@ -77,7 +77,20 @@ export interface LoadedProduction {
   readAt: string;
 }
 
-/** What each unit of a film usually costs: the Autopilot's step estimates (the expected total of a card). */
+/**
+ * KI-934: what a storyboard and a new story's first render cost, measured on the pilot's first story at today's engine
+ * (docs/design/COSTS.md Part 4 and the cost audit of 2026-12-24: the storyboard that was used US$3.37; a first render
+ * US$11 to US$19 for about 100 shots). The Autopilot's own figures for the two (US$1 each, STEP_ESTIMATES_USD) are what
+ * it holds back before a step has an estimate of its own, not what the step costs: a card that added them up said a
+ * story costs about US$15 when a new one costs US$25 to US$35. Shown figures only: no budget check reads them.
+ */
+export const TYPICAL_STORYBOARD_USD = 3.4;
+export const TYPICAL_RENDER_USD = 15;
+
+/**
+ * What each unit of a film usually costs (the expected total of a card): the Autopilot's step estimates, and for the
+ * storyboard and the render what they measure (KI-934).
+ */
 export const PROGRESS_UNIT_COSTS_USD: Readonly<Partial<Record<ProgressUnit, number>>> = {
   RESEARCH: STEP_ESTIMATES_USD.RESEARCH,
   RESEARCH_GATE: STEP_ESTIMATES_USD.JUDGE,
@@ -89,9 +102,9 @@ export const PROGRESS_UNIT_COSTS_USD: Readonly<Partial<Record<ProgressUnit, numb
   SCRIPT_GATE: STEP_ESTIMATES_USD.JUDGE,
   NARRATION: STEP_ESTIMATES_USD.VOICE,
   VOICE_GATE: STEP_ESTIMATES_USD.JUDGE,
-  STORYBOARD: STEP_ESTIMATES_USD.VISUAL_PLAN,
+  STORYBOARD: TYPICAL_STORYBOARD_USD,
   STORYBOARD_GATE: STEP_ESTIMATES_USD.JUDGE,
-  RENDER: STEP_ESTIMATES_USD.ANIMATION_RENDER,
+  RENDER: TYPICAL_RENDER_USD,
   RENDER_GATE: STEP_ESTIMATES_USD.JUDGE,
   PACKAGE: STEP_ESTIMATES_USD.PACKAGE,
 };

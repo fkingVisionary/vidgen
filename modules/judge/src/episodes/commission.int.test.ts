@@ -71,7 +71,7 @@ describe('commissioning the first stories', () => {
     // The frame's $6 and two stories' $16 each: $38 committed of a $48 cap, so a third story does not fit.
     const ep = await seedGate1Approved(db, { stories: 3, episodeCapUsd: 48 });
     const d = director();
-    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ actions: 2, waiting: 'the budget does not cover K3 "The Mouse Utopia" yet: 2 stories are still in research' });
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ actions: 2, waiting: 'the budget does not cover K3 "The Mouse Utopia" yet (a budget of 54 USD covers it): 2 stories are still in research' });
     expect(await db.project.count({ where: { episodeId: ep.episodeId, kind: 'EPISODE_STORY' } })).toBe(2);
     expect(await escalations(ep.frameProjectId)).toEqual([]);
 
@@ -83,7 +83,7 @@ describe('commissioning the first stories', () => {
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'COMMISSIONING' });
     expect(await db.project.count({ where: { episodeId: ep.episodeId, kind: 'EPISODE_STORY' } })).toBe(2);
     const [held] = await escalations(ep.frameProjectId);
-    expect(held).toMatchObject({ kind: 'budget', code: 'budget', key: 'budget:commission:K3', numbers: { requestedUsd: 16, committedUsd: 38, capUsd: 48, headroomUsd: 10 } });
+    expect(held).toMatchObject({ kind: 'budget', code: 'budget', key: 'budget:commission:K3', numbers: { requestedUsd: 16, committedUsd: 38, capUsd: 48, headroomUsd: 10, raiseToUsd: 54 } });
     // Two stories at hand: fewer than a pilot's three, so going on with them is not offered.
     expect(held!.choices.map((c) => c.action)).toEqual(['CONTINUE']);
     expect((await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).holdReason).toMatch(/^budget: The episode's budget does not cover K3 "The Mouse Utopia": /);

@@ -420,7 +420,7 @@ const DEFAULT_LOOK_BAR = 6;
 interface ReportShape {
   checks?: { name: string; ok: boolean; detail: string }[];
   missingCast?: { kind: string; key: string; reason: string }[];
-  look?: { threshold?: number; scenes?: { id: string; shotKey: string | null; score: number; ok: boolean; issues: string[] }[] };
+  look?: { threshold?: number; scenes?: { id: string; shotKey: string | null; score: number; ok: boolean; issues: string[] }[]; unjudged?: { id: string; shotKey: string | null }[] };
   castPlan?: { characters?: { key: string; name: string; basis: string }[] };
   costs?: { spentUsd?: number; ceilingUsd?: number };
   scenes?: { list?: { id: string; shotKey: string | null; template: string; source: string; notes: string[] }[] };
@@ -438,7 +438,8 @@ interface SpecShape {
  * still breaking a staging rule are read from the report's staging where it has some (KI-353). The flash and blank
  * frames of the finished file's scan (FILECHECK-1, KI-897) are read only where their counted check failed: a scan
  * whose findings were kept but not counted (a file not as long as its spec) names nothing here, and the file's black
- * and frozen stretches are information for now.
+ * and frozen stretches are information for now. The scenes the look judge never scored are read from the report's
+ * look (KI-908).
  */
 export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
   const r = (report ?? {}) as ReportShape;
@@ -449,12 +450,15 @@ export function renderFactsOf(report: unknown, spec: unknown): RenderFacts {
   const fileFaults = (r.fileScan?.findings ?? [])
     .filter((f): f is typeof f & { kind: FileFault['kind'] } => (f.kind === 'flash' || f.kind === 'blank') && failed.has(f.kind))
     .map((f) => ({ kind: f.kind, shotKey: f.shotKey ?? null, frames: f.frames ?? 1, detail: f.detail }));
+  // KI-908: the scenes asked of the look judge that it never scored (a report written before the field has none).
+  const lookUnjudged = (Array.isArray(r.look?.unjudged) ? r.look.unjudged : []).filter((x) => typeof x?.id === 'string').map((x) => ({ id: x.id, shotKey: x.shotKey ?? null }));
   return {
     failedChecks: (r.checks ?? []).filter((c) => !c.ok && !INFORMATION_CHECKS.includes(c.name)).map((c) => ({ name: c.name, detail: c.detail })),
     missingCast: (r.missingCast ?? []).filter((m) => m.kind === 'character' || m.kind === 'pose').map((m) => `${m.kind} ${m.key}`),
     emptyScenes: (s.scenes ?? []).filter((x) => x.template === 'stage' && x.endMs - x.startMs >= EMPTY_SCENE_MIN_MS && !(x.params?.actors ?? []).length).map((x) => ({ id: x.id, shotKey: x.shotKey ?? null })),
     lookFailing: (r.look?.scenes ?? []).filter((x) => !x.ok).map((x) => ({ id: x.id, shotKey: x.shotKey, score: x.score, issues: x.issues })),
     lookThreshold: threshold,
+    ...(lookUnjudged.length ? { lookUnjudged } : {}),
     ...(staging.length ? { staging } : {}),
     ...(fileFaults.length ? { fileFaults } : {}),
   };
@@ -476,13 +480,23 @@ export const judgedNotes = (notes: readonly string[]): string[] => notes.filter(
 const checkLabel = (c: { name: string; ok: boolean }) => (c.ok ? 'PASS' : INFORMATION_CHECKS.includes(c.name) ? 'INFO' : 'FAIL');
 
 async function finishedRender(db: Database, projectId: string, renderId?: string): Promise<GateArtifact | null> {
-  // The project's newest finished render (or the one named), whatever its storyboard's scope (an opening is rendered and judged too).
-  const row = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED', ...(renderId ? { id: renderId } : {}) }, orderBy: { createdAt: 'desc' } });
+  // The render named, whatever its storyboard's scope (a preview is rendered and judged too, when asked by its id).
+  // With none named, KI-927: the newest finished render of a whole-script storyboard, the one the gate is about; a
+  // preview's only where the project has no other. Read as "the newest of any scope", a preview rendered after the film
+  // (the story voiced and planned again) was judged, advised on and acted on as the finished video.
+  const finished = { projectId, status: 'SUCCEEDED' as const };
+  const newest = { orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }] };
+  const row = renderId
+    ? await db.animationRender.findFirst({ where: { ...finished, id: renderId } })
+    : ((await db.animationRender.findFirst({ where: { ...finished, storyboard: { scope: 'FULL' } }, ...newest })) ?? (await db.animationRender.findFirst({ where: finished, ...newest })));
   if (!row) return null;
   const board = { id: row.storyboardId, version: row.storyboardVersion };
   const n = await db.animationRender.count({ where: { storyboardId: board.id, createdAt: { lte: row.createdAt } } });
   const report = (row.report ?? {}) as ReportShape;
   const facts = renderFactsOf(row.report, row.spec);
+  // KI-908: a render with no report at all (none stored, or an empty one) has nothing measured to judge. Its facts are
+  // left out, and the pre-check gives it to a person as "no report" instead of asking the model about an empty digest.
+  const reported = !!row.report && typeof row.report === 'object' && !Array.isArray(row.report) && Object.keys(row.report).length > 0;
   const look = report.look?.scenes ?? [];
   // SHOWN-1 (KI-901): the checks and the scenes' notes as the Judge reads them (judgedChecks, judgedNotes).
   const checks = judgedChecks(report.checks ?? []);
@@ -504,7 +518,7 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
     version: n,
     label: `the animated render of storyboard v${board.version} (render ${n})`,
     ...bounded([
-      section('Facts', `${Math.round((report.durationMs ?? 0) / 1000)} s; spent $${(report.costs?.spentUsd ?? 0).toFixed(2)} of $${report.costs?.ceilingUsd ?? '?'}; ${facts.emptyScenes.length} empty scene(s); ${facts.missingCast.length} missing cast item(s)`),
+      section('Facts', `${Math.round((report.durationMs ?? 0) / 1000)} s; spent $${(report.costs?.spentUsd ?? 0).toFixed(2)} of $${report.costs?.ceilingUsd ?? '?'}; ${facts.emptyScenes.length} empty scene(s); ${facts.missingCast.length} missing cast item(s)${facts.lookUnjudged?.length ? `; ${facts.lookUnjudged.length} scene(s) the look judge never scored (${excerpt(facts.lookUnjudged.map((x) => x.shotKey ?? x.id).join(', '), 300)})` : ''}`),
       section('Automatic checks', checks.map((c) => `- [${checkLabel(c)}] ${c.name}: ${c.detail}`).join('\n') || '- none recorded'),
       {
         title: `Look judge (bar ${facts.lookThreshold}/10)`,
@@ -526,7 +540,7 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
         lines: scenes.map((x) => ({ text: `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`, rank: sceneRank(x) })),
       },
     ]),
-    facts: { gate: 'ANIMATION', render: facts },
+    facts: { gate: 'ANIMATION', ...(reported ? { render: facts } : {}) },
   };
 }
 

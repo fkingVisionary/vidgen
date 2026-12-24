@@ -29,7 +29,7 @@ import type { AnimationService } from '@docengine/animation';
 import type { Channel, Database, Judgement, Prisma, Project } from '@docengine/database';
 import { DomainError, EVENT, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { StoryboardService } from '@docengine/storyboard';
-import { familyCurrent, type VoiceService } from '@docengine/voice';
+import { ACCOUNT_BLOCK, FREE_PLAN_BLOCK, familyCurrent, type VoiceService } from '@docengine/voice';
 import { loadGateArtifact, type GateArtifact } from './artifacts.ts';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
 import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, factCheckEstimateUsd, packagingEstimateUsd, projectCaps, renderMaxCostUsd, researchEstimateUsd, sendBackAllowed, spentUsd, stepEstimateUsd, type JobStep, type PaidStep, type ProjectCaps } from './budget.ts';
@@ -255,6 +255,21 @@ const MAX_LOOKS = 4;
 /** A mark still pending at the bound of looks: the autopilot looks at the project again on its own this much later. */
 export const MARKED_AGAIN_MS = 5_000;
 
+/**
+ * KI-913: a narration the voice account blocks (its plan, its credits) is planned again this much later, for as long as
+ * the account blocks it and the project still waits at the narration: the plan is one free lookup, and the narration
+ * then starts without anyone pressing anything. In this process's memory only: after a restart the next look at the
+ * project (any event of its own, "Run the autopilot now") plans it again.
+ */
+export const VOICE_ACCOUNT_AGAIN_MS = 10 * 60_000;
+
+/**
+ * Whether the Autopilot may take a verdict that only advised as the one it acts on at this gate (KI-910): never while
+ * it decides (the kill switch on), except for a finished render. With the kill switch off it acts on nothing, so the
+ * advice already given is simply not asked for twice.
+ */
+export const reusesAdvice = (gate: JudgeGate, enabled: boolean): boolean => !enabled || gate === 'ANIMATION';
+
 /** What voice.plan answers when names block a whole narration (the pronunciation list is not decided). */
 const NAMES_BLOCK = /^Decide the pronunciation list\b/;
 
@@ -454,6 +469,15 @@ const unreadableConfig = (problem: string) => `the channel's configuration canno
 const sentence = (clause: string) => clause.charAt(0).toUpperCase() + clause.slice(1);
 const short = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
+/** A pre-check's summary at its longest (verdict.ts ESCALATION_SUMMARY_MAX): an activity line holds it whole. */
+const PRECHECK_SAID_MAX = 1800;
+/**
+ * KI-910: an escalation's reason as the activity line says it. A pre-check's summary is code's own list of what is
+ * left (what the render could not fix, shot by shot), so it is said whole: cut at 600 characters the list lost its end,
+ * and the owner's hold could name no fault at all. The model's own summary is prose, and keeps its 600.
+ */
+export const escalationSaid = (j: { summary: string; precheck: boolean }) => short(j.summary, j.precheck ? PRECHECK_SAID_MAX : 600);
+
 /** The Director's name on a hold it cleared itself (episodes/director-ctx.ts DIRECTOR_ACTOR): never the owner's answer. */
 const DIRECTOR_ACTOR = 'director';
 
@@ -542,6 +566,8 @@ export class Autopilot {
   private readonly marked = new Set<string>();
   /** The looks owed for a mark still pending at the bound of looks (one timer per project), until stop(). */
   private readonly markedAgain = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The looks owed to a narration the voice account blocks (KI-913; one timer per project), until stop(). */
+  private readonly accountAgain = new Map<string, ReturnType<typeof setTimeout>>();
   private stopped = false;
 
   constructor(private readonly deps: AutopilotDeps) {
@@ -731,11 +757,23 @@ export class Autopilot {
     this.markedAgain.set(projectId, timer);
   }
 
+  /** KI-913: one look at a project whose narration the voice account blocks, VOICE_ACCOUNT_AGAIN_MS from now (one pending per project). */
+  private lookAtAccountLater(projectId: string): void {
+    if (this.stopped || this.accountAgain.has(projectId)) return;
+    const timer = setTimeout(() => {
+      this.accountAgain.delete(projectId);
+      if (!this.stopped) void this.advance(projectId, 'the voice account is looked at again');
+    }, VOICE_ACCOUNT_AGAIN_MS);
+    timer.unref?.();
+    this.accountAgain.set(projectId, timer);
+  }
+
   /** Stops the looks owed for later (shutdown); advances already running finish (settled() waits for them). */
   stop(): void {
     this.stopped = true;
-    for (const timer of this.markedAgain.values()) clearTimeout(timer);
+    for (const timer of [...this.markedAgain.values(), ...this.accountAgain.values()]) clearTimeout(timer);
     this.markedAgain.clear();
+    this.accountAgain.clear();
   }
 
   /** Counts something done in the project's current advance (an action recorded, a call made). */
@@ -766,7 +804,12 @@ export class Autopilot {
       // person sees beside the video (at L1 with the autopilot on, the ANIMATION gate below judges it and acts). Never
       // for a member that is out of its episode, or a finished story: nothing is spent on those.
       const l0 = effectiveLevel(ctx.level) === 'L0';
-      if ((l0 || !this.enabled) && i === 0 && trigger.startsWith(RENDER_FINISHED) && !(await this.out(ctx))) await this.adviseOnRender(ctx);
+      // KI-910: at L0 nothing else ever asks, so a look the render's own nudge missed (the Judge could not answer, the
+      // process stopped between the render and the call) is asked on a later nudge while the project still stands at
+      // its render: adviseOnRender's `again` says which renders, and claimAdvice keeps its tries and their hour apart.
+      const finished = trigger.startsWith(RENDER_FINISHED);
+      const again = !finished && l0 && ctx.project.status === 'STORYBOARD_APPROVED';
+      if ((l0 || !this.enabled) && i === 0 && (finished || again) && !(await this.out(ctx))) await this.adviseOnRender(ctx, again);
       if (l0) return;
       if (!(await this.step(ctx, trigger))) return;
     }
@@ -924,7 +967,7 @@ export class Autopilot {
       const job = await db.job.findFirst({ where: { projectId: project.id, status: 'FAILED' }, orderBy: { completedAt: 'desc' }, select: { id: true, type: true, error: true, attempts: true } });
       // An episode's member says how many tries the job used (KI-512); a single film's message is as it always was.
       const tries = ctx.episode ? triesSaid(job?.attempts) : '';
-      await this.escalate(ctx, null, 'job-failed', `${job?.type ?? 'A job'} failed in ${project.failedFromStatus ?? 'a phase'}${tries}: ${short(job?.error ?? 'unknown error')}. Retry it or rewind the project.`, `failed:${job?.id ?? project.phaseSeq}`);
+      await this.escalate(ctx, null, 'job-failed', `${job?.type ?? 'A job'} failed in ${project.failedFromStatus ?? 'a phase'}${tries}: ${short(job?.error ?? 'unknown error').replace(/[.!?]+$/, '')}. Retry it or rewind the project.`, `failed:${job?.id ?? project.phaseSeq}`);
       return false;
     }
     const gate = gateOf(project.status, project.kind);
@@ -1002,9 +1045,12 @@ export class Autopilot {
       await this.escalate(ctx, gate, 'nothing-to-judge', `Nothing is under review at the gate for ${JUDGE_GATE_LABELS[gate]} (${project.status}): it is yours to look at`, `none:${gate}:${project.phaseSeq}`);
       return false;
     }
-    // A commission that only advised (the kill switch was off, or a person asked) is never acted on: its record is
-    // marked advisory and the Director derives nothing from it, so with the autopilot on the story is judged again.
-    const decisive = gate === 'COMMISSION' && this.enabled ? { advisory: false } : {};
+    // An opinion that only advised (the kill switch was off, or a person asked from the Judge panel) is never acted on:
+    // a commission's record is marked advisory and the Director derives nothing from it, and at every other gate the
+    // person asked what the Judge thinks, not for the step to be decided on it (KI-910). So with the autopilot on the
+    // artifact is judged again for the decision. A finished render is the one exception: its film cannot change under
+    // its id, it is the costliest thing the Judge looks at, and at L0 that advice is all there is.
+    const decisive = reusesAdvice(gate, this.enabled) ? {} : { advisory: false };
     const existing = await db.judgement.findFirst({ where: { projectId: project.id, gate, artifactId: artifact.id, ...decisive }, orderBy: { createdAt: 'desc' } });
     if (existing) {
       const acted = await this.actionOn(project.id, existing.id);
@@ -1082,7 +1128,7 @@ export class Autopilot {
     // A commission's score is shown with two decimals (a 7.45 under a bar of 7.5 never reads as 7.5); a stage gate's with one, as always.
     const score = gate === 'COMMISSION' ? commissionScore(j, commission, artifact) : j.score !== null ? j.score.toFixed(1) : null;
     if (verdict === 'ESCALATE' || verdict === 'REJECT') {
-      await this.escalated(ctx, gate, j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
+      await this.escalated(ctx, gate, j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${escalationSaid(j)}`);
       return false;
     }
     if (verdict === 'PASS') {
@@ -1258,7 +1304,13 @@ export class Autopilot {
       }
     }
     if (plan.blocked) {
-      await this.escalate(ctx, 'VOICE', NAMES_BLOCK.test(plan.blocked) ? 'pronunciation' : 'narration-blocked', `The whole-script narration cannot start: ${plan.blocked}`, `voice-blocked:${plan.blocked.slice(0, 120)}`);
+      // KI-913: the voice account's block is one card per kind (the credits left change between looks, the card does
+      // not), and the Autopilot plans the narration again by itself until the account lets it start.
+      const account = ACCOUNT_BLOCK.test(plan.blocked);
+      const key = account ? `voice-blocked:account-${plan.blocked === FREE_PLAN_BLOCK ? 'plan' : 'credits'}` : `voice-blocked:${plan.blocked.slice(0, 120)}`;
+      const said = account ? `${plan.blocked} The Autopilot also looks again by itself every ${VOICE_ACCOUNT_AGAIN_MS / 60_000} minutes.` : plan.blocked;
+      await this.escalate(ctx, 'VOICE', NAMES_BLOCK.test(plan.blocked) ? 'pronunciation' : 'narration-blocked', `The whole-script narration cannot start: ${said}`, key);
+      if (account) this.lookAtAccountLater(project.id);
       return false;
     }
     const narration = plan;
@@ -1396,14 +1448,32 @@ export class Autopilot {
    * decided (approved for publishing, or the project past it); at most RENDER_ADVICE_TRIES tries per render, an hour
    * apart, each claimed in the database before the call (claimAdvice), so a Judge that cannot answer is recorded and
    * not asked again on every nudge, and two processes never ask at once.
+   *
+   * KI-910: advice the Judge gave on an episode's story whose activity line was never written (the process stopped
+   * between the two, or the owner asked the Judge from the Animation page) has it written here, once: the episode
+   * offers the render to its owner from that line (renderAdvice), so without it the render could never be kept.
+   * `again` is a nudge that is not the render's own (L0): nothing is asked while a job of the project runs, and only
+   * about a story of an episode (its episode waits on the look) or a render whose look was tried before and promised
+   * again.
    */
-  private async adviseOnRender(ctx: Ctx): Promise<void> {
+  private async adviseOnRender(ctx: Ctx, again = false): Promise<void> {
     const { db, judge } = this.deps;
     const { project } = ctx;
     const artifact = await loadGateArtifact(this.deps, project.id, 'ANIMATION');
     if (!artifact) return;
-    if (await db.judgement.findFirst({ where: { projectId: project.id, gate: 'ANIMATION', artifactId: artifact.id }, select: { id: true } })) return;
+    const judged = await db.judgement.findFirst({ where: { projectId: project.id, gate: 'ANIMATION', artifactId: artifact.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, verdict: true, summary: true, advisory: true } });
+    if (judged) {
+      if (project.kind !== 'EPISODE_STORY' || !judged.advisory || (await this.gate2Decided(project, artifact.id))) return;
+      const said = await db.projectEvent.findFirst({ where: { projectId: project.id, type: EVENT.AUTOPILOT_ACTION, AND: [{ data: { path: ['action'], equals: 'ADVISED' } }, { data: { path: ['judgementId'], equals: judged.id } }] }, select: { id: true } });
+      if (!said) await this.record(ctx, 'ADVISED', 'ANIMATION', judged.id, `Judge on ${artifact.label}: ${judged.verdict} — ${short(judged.summary, 600)}`);
+      return;
+    }
     if (await this.gate2Decided(project, artifact.id)) return;
+    if (again) {
+      if (await db.job.findFirst({ where: { projectId: project.id, status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true } })) return;
+      const tried = project.kind === 'EPISODE_STORY' || !!(await db.projectEvent.findFirst({ where: { projectId: project.id, type: RENDER_ADVICE_EVENT, data: { path: ['renderId'], equals: artifact.id } }, select: { id: true } }));
+      if (!tried) return;
+    }
     // A member whose cap cannot be known is not judged (escalated once), and no try is used up on it.
     let options: JudgeOptions;
     try {
@@ -1515,7 +1585,7 @@ export class Autopilot {
       return false;
     }
     if (j.verdict === 'ESCALATE') {
-      await this.escalated(ctx, 'ANIMATION', j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${short(j.summary, 600)}`);
+      await this.escalated(ctx, 'ANIMATION', j.id, judgeEscalationCode(j), `Judge escalated ${artifact.label} to you: ${escalationSaid(j)}`);
       return false;
     }
     // A send-back: never a new render, the person decides what the Judge found.
@@ -1748,7 +1818,8 @@ export class Autopilot {
     const active = await db.job.findFirst({ where: { projectId, status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'desc' }, select: { type: true } });
     if (active) return { ...base, state: 'WORKING', stage: active.type === 'ANIMATION_RENDER' ? 'animation' : stageOf(project.status), reason: null };
     if (project.status === 'STORYBOARD_APPROVED' && !story) {
-      const done = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED' }, select: { id: true } });
+      // KI-927: the film's own render; a finished preview is no finished video.
+      const done = await db.animationRender.findFirst({ where: { projectId, status: 'SUCCEEDED', storyboard: { scope: 'FULL' } }, select: { id: true } });
       if (done) return waiting('Gate 2: the finished video', 'Watch the animated video and approve it: Gate 2 is yours (publishing comes later).');
     }
     const last = await db.projectEvent.findFirst({ where: { projectId, type: EVENT.AUTOPILOT_ACTION, createdAt: { gte: project.statusChangedAt } }, orderBy: { createdAt: 'desc' }, select: { message: true, data: true } });
