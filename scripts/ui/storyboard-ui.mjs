@@ -158,7 +158,7 @@ async function tabs(width) {
     check(/preview v1/.test(await text(pill)), `${tag}: the project nav has the Storyboard pill, "preview v1"`);
     const strip = page.locator('[data-inputs-strip]');
     const stripText = await text(strip);
-    check(/^Script v\d+ · Architecture v\d+ · Voice run \d+ \(audition, blocks [\d.]+–[\d.]+\) · assembly v1 · takes \d+\/\d+ approved · Visual profile .+ v1 · engine v1 · Nothing is generated in this milestone/.test(stripText), `${tag}: the inputs strip says what v1 was planned from, and that nothing is generated (${stripText.split('\n')[0]})`);
+    check(/^Script v\d+ · Architecture v\d+ · Voice run \d+ \(audition, blocks [\d.]+–[\d.]+\) · assembly v1 · takes \d+\/\d+ approved · Visual profile .+ v1 · engine v1 · A plan only: no picture or video is made at this step/.test(stripText), `${tag}: the inputs strip says what v1 was planned from, and that nothing is generated (${stripText.split('\n')[0]})`);
     check(/Visual profile for the next plan:\s*Cinematic History v1 · the library default/.test(stripText), `${tag}: the strip says the next plan uses the library default, Cinematic History v1`);
     check((await page.locator('[role="tablist"] [role="tab"]').count()) === 7, `${tag}: seven tabs`);
 
@@ -172,7 +172,7 @@ async function tabs(width) {
     const cardC = await text(page.locator('[data-approach="C"]'));
     check(/of the runtime/.test(cardC) && /By runtime \(the planned shots\):/.test(cardC) && /By runtime:/.test(await text(page.locator('[data-approach="A"]'))), `${tag}: an approach card says its shares are of the runtime`);
     check(/this version's shots/.test(cardC) && /kept beats as planned, changed beats at the profile's shot length/.test(await text(page.locator('[data-approach="A"]'))), `${tag}: an approach card says how its shots were counted`);
-    check((await page.locator('[data-version-row]').count()) >= 1 && /Actual cost: none yet, no assets/.test(await text(page.locator('[data-versions]'))), `${tag}: the versions list, with "actual cost: none yet"`);
+    check((await page.locator('[data-version-row]').count()) >= 1 && /Spent on pictures: nothing yet/.test(await text(page.locator('[data-versions]'))), `${tag}: the versions list, with nothing spent on pictures`);
     await overflow(page, `${tag} overview`);
     await tapTargetsIn(page, 'main', `${tag} overview`);
     await page.screenshot({ path: `${OUT}/${width}-overview.png`, fullPage: true });
@@ -517,13 +517,13 @@ async function planning() {
     check((await page.getByRole('button', { name: /Visual generation|Infographic/ }).count()) === 0, `${tag}: no visual generation button`);
     // An old placeholder generation job: its retry is held on the page, and refused by the server.
     const heldRow = page.locator('tr', { has: page.locator('[data-retry-held]') });
-    check((await heldRow.count()) === 1 && /held: the next milestone/.test(await text(heldRow)) && (await heldRow.getByRole('button', { name: 'Retry' }).count()) === 0, `${tag}: an old visual generation job offers no Retry ("held: the next milestone")`);
+    check((await heldRow.count()) === 1 && /not used/.test(await text(heldRow)) && (await heldRow.getByRole('button', { name: 'Retry' }).count()) === 0, `${tag}: an old visual generation job offers no Retry ("not used")`);
     expectedConflicts++;
     const refused = await apiOf(page)('POST', `/api/jobs/${fixture.heldJob}/retry`).then(
       () => null,
       (e) => e.message,
     );
-    check(/: 409 Visual generation is the next milestone/.test(refused ?? ''), `${tag}: the server refuses that retry too (${refused})`);
+    check(/: 409 This step is not used/.test(refused ?? ''), `${tag}: the server refuses that retry too (${refused})`);
     await overflow(page, `${tag} project page`);
     await page.screenshot({ path: `${OUT}/1280-project.png`, fullPage: true });
   } catch (err) {

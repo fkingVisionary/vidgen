@@ -1,6 +1,6 @@
 import { NarrationSpine, ShotTiming, StoryboardContent, VisualBeatContent, type JobType } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type Logger } from '@docengine/pipeline';
-import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
+import { ALL_MOCK, ProviderError, createProviders, type ProviderSet } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -219,6 +219,71 @@ describe('the storyboard job (scripted model, MOCK voice, real database)', () =>
     expect(job.error).toMatch(/Storyboard planning stopped: estimated spend \$[\d.]+ exceeds the per-job ceiling/);
     expect(s.ai.calls['storyboard.beats']).toBe(1);
     expect(s.ai.calls['storyboard.shots']).toBeUndefined();
+    expect(await db.storyboard.count({ where: { projectId } })).toBe(0);
+    expect((await db.project.findUniqueOrThrow({ where: { id: projectId } })).status).toBe('VOICE_REVIEW');
+  });
+
+  it('asks a section whose shots answer was cut off once more, as two halves: the job succeeds in one attempt and the version tiles the narration (NS-6)', async () => {
+    const s = setup();
+    const { projectId, runId } = await narrated(s);
+    await s.storyboards.generate(projectId, { narration: { runId }, selectionRevision: 0, confirm: true }, 'editor');
+    const answer = s.ai.generateObject.bind(s.ai);
+    const asked: string[][] = [];
+    const first: { cut: string[] | null } = { cut: null };
+    s.ai.generateObject = async (req) => {
+      if (req.task !== 'storyboard.shots') return answer(req);
+      const beats = req.messages.map((m) => m.content).join('\n').match(/Plan the shots of ([^:]+):/)![1]!.split(', ');
+      asked.push(beats);
+      // The first shots call for two beats or more runs into the output limit, in the provider's own words, billed.
+      if (!first.cut && beats.length > 1) {
+        first.cut = beats;
+        throw new ProviderError('acme', `storyboard.shots: output truncated at max_tokens=${req.maxTokens}`, false, { meta: { provider: 'acme', model: 'fake-model', mock: false, usage: [{ unit: 'OUTPUT_TOKENS', quantity: req.maxTokens ?? 0 }] } });
+      }
+      return answer(req);
+    };
+    await s.runner.drain();
+    const job = await jobOf(projectId, 'STORYBOARD_PREVIEW');
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    const cut = first.cut!;
+    expect(cut).not.toBeNull();
+    const at = asked.indexOf(cut);
+    const middle = Math.ceil(cut.length / 2);
+    // The section whole, then its first half and its second, and no beat asked for a third time.
+    expect(asked.slice(at + 1, at + 3)).toEqual([cut.slice(0, middle), cut.slice(middle)]);
+    expect(asked.flat().filter((k) => k === cut[0])).toHaveLength(2);
+    expect(await db.providerCall.count({ where: { jobId: job.id, status: 'FAILED', error: { contains: 'output truncated at max_tokens' } } })).toBe(1);
+
+    const row = await db.storyboard.findFirstOrThrow({ where: { projectId } });
+    const shots = await db.shot.findMany({ where: { storyboardId: row.id }, orderBy: { sortOrder: 'asc' } });
+    expect(shots[0]!.startMs).toBe(0);
+    expect(shots.at(-1)!.endMs).toBe(row.runtimeMs);
+    for (let i = 1; i < shots.length; i++) expect(shots[i]!.startMs).toBe(shots[i - 1]!.endMs);
+    // The version records the model of each half; the call that was cut off served nothing.
+    const models = Object.keys(StoryboardContent.parse(row.content).provenance.models);
+    const half = models.find((step) => /^shots\.\d+\.a$/.test(step))!;
+    expect(half).toBeDefined();
+    expect(models).toContain(half.replace(/a$/, 'b'));
+    expect(models).not.toContain(half.replace(/\.a$/, ''));
+    expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).checkpoint).toBeNull();
+  });
+
+  it('fails with a sentence the owner can act on when a half is cut off too; nothing is saved and the status is unchanged (NS-6)', async () => {
+    const s = setup();
+    const { projectId, runId } = await narrated(s);
+    await s.storyboards.generate(projectId, { narration: { runId }, selectionRevision: 0, confirm: true }, 'editor');
+    const answer = s.ai.generateObject.bind(s.ai);
+    let shotsCalls = 0;
+    s.ai.generateObject = async (req) => {
+      if (req.task !== 'storyboard.shots') return answer(req);
+      shotsCalls++;
+      throw new ProviderError('acme', `storyboard.shots: output truncated at max_tokens=${req.maxTokens}`, false, { meta: { provider: 'acme', model: 'fake-model', mock: false, usage: [{ unit: 'OUTPUT_TOKENS', quantity: req.maxTokens ?? 0 }] } });
+    };
+    await s.runner.drain();
+    const job = await jobOf(projectId, 'STORYBOARD_PREVIEW');
+    expect(job).toMatchObject({ status: 'FAILED', attempts: 1 });
+    // The whole section and its first half (or the whole alone, when the section is one beat): never the raw provider text.
+    expect(job.error).toMatch(/^NonRetryableError: Section \d+ of the script is too long to plan in one go: the answer was cut off, and (again when the section was asked in two halves|the section cannot be asked in smaller parts)\. Shorten that section, then plan the storyboard again\.$/);
+    expect(shotsCalls).toBeLessThanOrEqual(2);
     expect(await db.storyboard.count({ where: { projectId } })).toBe(0);
     expect((await db.project.findUniqueOrThrow({ where: { id: projectId } })).status).toBe('VOICE_REVIEW');
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_STORYBOARD_CONFIG, beatsPerSection, parseStoryboardModels, stepKind, storyboardSteps } from './config.ts';
+import { DEFAULT_STORYBOARD_CONFIG, beatsPerSection, halfSteps, parseStoryboardModels, stepKind, storyboardSteps } from './config.ts';
 import { PROMPT_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
 import { profileSnapshot } from './testing.ts';
 
@@ -12,9 +12,19 @@ import { profileSnapshot } from './testing.ts';
 
 describe('storyboard settings', () => {
   it('declares every step a job can save, in order: the beats call (or one per section), a shots call per section, the repair', () => {
-    expect(storyboardSteps([1, 2], false)).toEqual(['beats', 'shots.1', 'shots.2', 'repair']);
-    expect(storyboardSteps([1, 2, 3], true)).toEqual(['beats.1', 'beats.2', 'beats.3', 'shots.1', 'shots.2', 'shots.3', 'repair']);
+    // The calls themselves, as they have always been named and ordered: a checkpoint saved before the halves existed is reused.
+    const calls = (steps: string[]) => steps.filter((step) => !/\.[ab]$/.test(step));
+    expect(calls(storyboardSteps([1, 2], false))).toEqual(['beats', 'shots.1', 'shots.2', 'repair']);
+    expect(calls(storyboardSteps([1, 2, 3], true))).toEqual(['beats.1', 'beats.2', 'beats.3', 'shots.1', 'shots.2', 'shots.3', 'repair']);
     expect(['beats', 'beats.2', 'shots.4', 'repair'].map(stepKind)).toEqual(['beats', 'beats', 'shots', 'repair']);
+  });
+
+  it('declares, after each call, the two halves it is asked as when its one answer is cut off', () => {
+    expect(storyboardSteps([1, 2], false)).toEqual(['beats', 'beats.a', 'beats.b', 'shots.1', 'shots.1.a', 'shots.1.b', 'shots.2', 'shots.2.a', 'shots.2.b', 'repair', 'repair.a', 'repair.b']);
+    expect(storyboardSteps([3], true)).toEqual(['beats.3', 'beats.3.a', 'beats.3.b', 'shots.3', 'shots.3.a', 'shots.3.b', 'repair', 'repair.a', 'repair.b']);
+    expect(halfSteps('shots.3')).toEqual(['shots.3.a', 'shots.3.b']);
+    // A half is of its call's kind: the same model, effort and output limit.
+    expect(['beats.a', 'beats.2.b', 'shots.4.a', 'repair.b'].map(stepKind)).toEqual(['beats', 'beats', 'shots', 'repair']);
   });
 
   it('plans the beats once per section on many blocks, or on a long narration of several sections (KI-594)', () => {

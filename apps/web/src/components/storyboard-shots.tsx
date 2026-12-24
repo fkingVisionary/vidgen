@@ -44,6 +44,7 @@ import {
   type BeatImportance,
   type DetailBasis,
   type EditorialAction,
+  type JobView,
   type ShotView,
   type StoryboardVersionView,
   type VisualBeatView,
@@ -52,7 +53,8 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { cutPointsBetween, decisionText, lowerClasses, moved, nextInBeat, nextShot, rangeText, recommendationText, relationText, secondsText, shotCostText, shotForm, shotFormProblems, shotPatch, estimateUsd, type ShotForm, type SubjectRow } from '../storyboard-plan.ts';
-import { blockingFix } from '../storyboard-fix.ts';
+import { blockingFix, fixWords } from '../storyboard-fix.ts';
+import { sentJobWords } from '../storyboard-job-words.ts';
 import { ClassBadge } from './script.tsx';
 import { DepictionBadge, RaceNotice, ReviewBadge, StoryboardFindings, ToneChip, TreatmentBadge, WhyChain, useEdits, useStoryboardRequest, type EditContext } from './storyboard.tsx';
 import { approve, danger, input, link, pill, primary, secondary, summary } from './ui.ts';
@@ -259,9 +261,13 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
  * One tap for a version's blocking findings (KI-595): re-plan the beats they
  * fall in, with the findings as the planner's instructions — the same paid
  * re-plan as "Re-plan beats", without choosing beats or writing instructions.
- * A new version is saved and this one is kept.
+ * A new version is saved and this one is kept. The number it shows is the
+ * number of findings the request names (NS-7): when one request cannot hold
+ * them all, the title, the tick and the button say how many it fixes now.
+ * `job`: the project's storyboard job that is not finished, as the page has
+ * it — once sent, a job that only waits is said to wait.
  */
-export function FixBlockingFindings({ version: v, replan }: { version: StoryboardVersionView; replan: EditorialAction }) {
+export function FixBlockingFindings({ version: v, replan, job = null }: { version: StoryboardVersionView; replan: EditorialAction; job?: Pick<JobView, 'status' | 'attempts'> | null }) {
   const fix = blockingFix(v);
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const request = JSON.stringify({ id: v.id, keys: fix?.beatKeys ?? [] });
@@ -270,13 +276,14 @@ export function FixBlockingFindings({ version: v, replan }: { version: Storyboar
     () => setConfirmed(null),
   );
   if (!fix) return null;
-  const n = fix.findings.length;
+  const words = fixWords(fix);
   return (
     <div className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-3 text-sm" data-fix-blocking>
-      <p className="font-medium text-sky-900">Fix {n === 1 ? 'the blocking finding' : `the ${n} blocking findings`} in one go</p>
+      <p className="font-medium text-sky-900">{words.title}</p>
       <p className="text-xs text-sky-900">
         Re-plans {fix.beatKeys.length === 1 ? `beat ${fix.beatKeys[0]}` : `beats ${fix.beatKeys.join(', ')}`} — the {fix.beatKeys.length === 1 ? 'beat they are' : 'beats they are'} in — and tells the planner each finding. Everything else is copied unchanged; a new version is saved and this one is kept.
-        {fix.unplaced > 0 ? ` ${fix.unplaced} other blocking finding(s) are not in a beat, so this does not reach them.` : ''}
+        {words.rest ? ` ${words.rest}` : ''}
+        {fix.unplaced > 0 ? ` ${fix.unplaced} other blocking ${fix.unplaced === 1 ? 'finding is' : 'findings are'} not in a beat, so this does not reach ${fix.unplaced === 1 ? 'it' : 'them'}.` : ''}
       </p>
       {!replan.allowed ? (
         <p className="text-xs text-stone-600">{replan.reason}</p>
@@ -284,15 +291,17 @@ export function FixBlockingFindings({ version: v, replan }: { version: Storyboar
         <>
           <label className="flex items-start gap-2 text-xs">
             <input type="checkbox" className="mt-0.5" checked={confirmed === request} onChange={(e) => setConfirmed(e.target.checked ? request : null)} />
-            <span>I confirm a paid planning job for {fix.beatKeys.join(', ')}: model calls only, within the planning ceiling. Nothing is generated.</span>
+            <span>
+              I confirm a paid planning job for {fix.beatKeys.join(', ')}, {words.confirm}: model calls only, within the planning ceiling. Nothing is generated.
+            </span>
           </label>
           <button type="button" disabled={confirmed !== request || send.isPending} onClick={() => send.mutate(undefined)} className={primary}>
-            Fix {n === 1 ? 'it' : `these ${n}`}
+            {words.button}
           </button>
         </>
       )}
       {send.error && <p className="text-xs text-red-700">{send.error.message}</p>}
-      {send.isSuccess && <p className="text-xs text-sky-800">Queued: the page updates when the new version is saved (usually 10–20 minutes).</p>}
+      {send.isSuccess && <p className="text-xs text-sky-800">{sentJobWords(job)}</p>}
     </div>
   );
 }

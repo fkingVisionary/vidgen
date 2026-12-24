@@ -20,16 +20,23 @@ export function beatsPerSection(scope: { blocks: number; sections: number; durat
   return scope.blocks > BEATS_BATCH_BLOCKS || (scope.sections > 1 && scope.durationMs > BEATS_BATCH_SECONDS * 1000);
 }
 
+/** The two steps a call is asked as when its one answer was cut off at the output limit ("shots.3.a", "shots.3.b"). */
+export const halfSteps = (step: string): [string, string] => [`${step}.a`, `${step}.b`];
+
 /**
  * A job's steps, in the order a checkpoint keeps them: the beats call (or
  * one per section on a long scope), a shots call per section in scope, then
  * the repair call. Checkpoint steps must be declared before they are saved.
+ * Each call is followed by its two halves, which are saved only when its one
+ * answer was cut off (asking.ts): the calls keep their names and their order,
+ * so progress saved before the halves existed is reused as it was.
  */
 export function storyboardSteps(sequences: readonly number[], beatsPerSection: boolean): string[] {
-  return [...(beatsPerSection ? sequences.map((n) => `beats.${n}`) : ['beats']), ...sequences.map((n) => `shots.${n}`), 'repair'];
+  const calls = [...(beatsPerSection ? sequences.map((n) => `beats.${n}`) : ['beats']), ...sequences.map((n) => `shots.${n}`), 'repair'];
+  return calls.flatMap((step) => [step, ...halfSteps(step)]);
 }
 
-/** The kind of a step ("shots.3" → shots). */
+/** The kind of a step ("shots.3" → shots; a half is of its call's kind). */
 export const stepKind = (step: string): StoryboardStepKind => step.split('.')[0] as StoryboardStepKind;
 
 /**

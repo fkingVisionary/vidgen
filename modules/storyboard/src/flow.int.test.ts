@@ -193,7 +193,7 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
     const s = setup();
     const { projectId, runId, storyboardId } = await preview(s);
     const decide = (id: string, expectedVersion: number) => s.storyboards.decide(id, { decision: 'APPROVED', expectedVersion }, 'reviewer');
-    await expect(decide(storyboardId, 1)).rejects.toThrow(/cannot be approved yet: .*MOCK_NARRATION.*takes 0\/\d+ approved/);
+    await expect(decide(storyboardId, 1)).rejects.toThrow(/cannot be approved yet: \d+ blocking findings?: .*timed against mock narration: .*takes 0\/\d+ approved/);
     await realTakes(runId);
     await expect(decide(storyboardId, 1)).rejects.toThrow(/the narration it is timed against is not approved \(takes 0\/\d+ approved\)/);
     expect(await db.storyboardDecision.count({ where: { storyboardId, shotId: null } })).toBe(0);
@@ -302,7 +302,7 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
     expect(v1).toMatchObject({ scope: 'FULL', status: 'IN_REVIEW' });
 
     // Mock narration blocks the gate; a version-level decision is refused for a whole-script version outside it.
-    await expect(s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'APPROVED', artifactId: v1.id }, 'reviewer')).rejects.toThrow(/cannot pass the STORYBOARD gate: .*MOCK_NARRATION/);
+    await expect(s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'APPROVED', artifactId: v1.id }, 'reviewer')).rejects.toThrow(/cannot pass the STORYBOARD gate: .*timed against mock narration/);
     await realTakes(run.id);
     // The reviewer must name the version under review.
     await expect(s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'APPROVED', artifactId: run.id }, 'reviewer')).rejects.toThrow(/is not the one under review \(v1\)/);
@@ -402,8 +402,8 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
     // The preview restored: the version under review at the gate is a preview, and the gate says why it cannot pass.
     const v3 = await s.storyboards.restore(v1.id, { expectedVersion: 2 }, 'editor');
     expect(await db.storyboard.findUniqueOrThrow({ where: { id: v3.storyboardId } })).toMatchObject({ scope: 'PARTIAL', status: 'IN_REVIEW' });
-    await expect(s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'APPROVED', artifactId: v3.storyboardId }, 'reviewer')).rejects.toThrow(/Storyboard v3 cannot pass the STORYBOARD gate: .*SCOPE_INCOMPLETE: A preview of part of the script cannot pass the storyboard gate/);
-    await expect(s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'APPROVED' }, 'reviewer')).rejects.toThrow(/SCOPE_INCOMPLETE/);
+    await expect(s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'APPROVED', artifactId: v3.storyboardId }, 'reviewer')).rejects.toThrow(/Storyboard v3 cannot pass the STORYBOARD gate: .*not the whole script: A preview of part of the script cannot pass the storyboard gate/);
+    await expect(s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'APPROVED' }, 'reviewer')).rejects.toThrow(/not the whole script: /);
     expect((await db.project.findUniqueOrThrow({ where: { id: projectId } })).status).toBe('STORYBOARD_REVIEW');
     // Request changes at the gate is a decision on that version.
     const { approval } = await s.projects.recordApproval(projectId, { gate: 'STORYBOARD', decision: 'FLAGGED', artifactId: v3.storyboardId }, 'reviewer');
@@ -504,7 +504,7 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
     await s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
     expect(await live()).toContainEqual(expect.objectContaining({ kind: 'STALE_SCRIPT', severity: 'BLOCKING', detail: 'Another script version is now the approved one' }));
     expect((await s.storyboards.view(projectId, 1)).storyboard).toMatchObject({ status: 'APPROVED', stale: true });
-    await expect(s.storyboards.decide(v2.storyboardId, { decision: 'APPROVED', expectedVersion: 2 }, 'reviewer')).rejects.toThrow(/STALE_SCRIPT/);
+    await expect(s.storyboards.decide(v2.storyboardId, { decision: 'APPROVED', expectedVersion: 2 }, 'reviewer')).rejects.toThrow(/cannot be approved yet: .*script no longer the approved one/);
     await expect(s.storyboards.generate(projectId, { narration: { runId: run.id }, selectionRevision: 0, confirm: true }, 'editor')).rejects.toThrow(/narrates another script than the approved one/);
 
     // A take it is timed against rejected: its narration is stale too.

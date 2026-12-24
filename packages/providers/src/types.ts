@@ -112,6 +112,12 @@ export class ProviderError extends Error {
 }
 
 /**
+ * Whether a call failed because its answer ran into the output limit. An AI provider says so in words only (an error
+ * that is not retried and carries the billed usage), so the words are what is read; cut-off.test.ts keeps them its own.
+ */
+export const isOutputCutOff = (err: unknown): boolean => err instanceof ProviderError && /output truncated at max_tokens/.test(err.message);
+
+/**
  * Whether a provider failure means the account has no credit left, or (the AI provider) has reached a spending limit:
  * its status 402, which each provider sets for every answer that says so, whatever HTTP status it came with. Nothing
  * more can be bought until someone adds credit or raises the limit, so a job stops and says so rather than going on

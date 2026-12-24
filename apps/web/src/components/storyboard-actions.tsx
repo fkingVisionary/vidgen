@@ -1,5 +1,4 @@
 import {
-  JOB_TYPE_LABELS,
   VISUAL_APPROACH_LABELS,
   VISUAL_APPROACHES,
   type JobView,
@@ -14,6 +13,7 @@ import { Link } from 'react-router';
 import { api } from '../api.ts';
 import { withLocal } from '../format.ts';
 import { ANCHORS } from '../next-step.ts';
+import { APPROVED_NEXT, APPROVE_WHOLE, PLAN_ONLY, activeJobWords, failureWords } from '../storyboard-job-words.ts';
 import { approvalNeeds, assemblyText, blockRange, inputsStrip, planDefaults, planKind, planRunText, productionText, sameSettings, statusWords } from '../storyboard-plan.ts';
 import { FixBlockingFindings, ReplanBeats } from './storyboard-shots.tsx';
 import { RaceNotice, Why, useEdits, useStoryboardRequest, versionRace, type EditContext } from './storyboard.tsx';
@@ -40,8 +40,8 @@ const storyboardJobs = (p: ProjectDetailView) => p.jobs.filter((j) => j.type ===
 /**
  * "Script v5 · Architecture v3 · Voice run 3 (audition, blocks 1.1–1.10) ·
  * assembly v1 · takes 0/11 approved, provisional timing · Visual profile …
- * · engine v1 · Nothing is generated in this milestone", then the visual
- * profile the next plan would use, with Change.
+ * · engine v1 · A plan only: no picture or video is made at this step",
+ * then the visual profile the next plan would use, with Change.
  */
 export function InputsStrip({ project: p, inputs, version: v, ctx }: { project: ProjectDetailView; inputs: StoryboardInputsView; version: StoryboardVersionView | null; ctx: EditContext | null }) {
   const [changing, setChanging] = useState(false);
@@ -54,7 +54,7 @@ export function InputsStrip({ project: p, inputs, version: v, ctx }: { project: 
   return (
     <div className="space-y-2 rounded-lg border border-stone-200 bg-white p-3 text-xs text-stone-600" data-inputs-strip>
       <p className="break-words">
-        {parts.join(' · ')} · <strong className="text-stone-800">Nothing is generated in this milestone</strong>
+        {parts.join(' · ')} · <strong className="text-stone-800">{PLAN_ONLY}</strong>
       </p>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-profile-control>
         <span className="text-stone-500">Visual profile for the next plan:</span>
@@ -111,16 +111,16 @@ export function StoryboardActions({ project: p, view, inputs, named = null, onQu
   const jobs = storyboardJobs(p);
   const active = view.activeJob;
   const latest = jobs[0] ?? null;
-  const progress = active ? p.events.find((e) => e.type === 'JOB_PROGRESS') : null;
+  // A job that only waits is not said to be planning, and has no progress of its own yet (the latest is an earlier job's).
+  const activeWords = active ? activeJobWords(active) : null;
+  const progress = activeWords?.running ? p.events.find((e) => e.type === 'JOB_PROGRESS') : null;
   const sentBack = !active && p.status === 'VISUAL_PLANNING' && v?.scope === 'FULL';
   return (
     <section id={ANCHORS.plan} className={`scroll-mt-4 space-y-3 rounded-lg bg-white p-4 ${v ? 'border border-stone-200' : 'border-2 border-sky-300'}`} data-storyboard-actions>
       {!view.realStage && <p className="text-sm text-amber-800">The storyboard is planned by the model, which is not configured here (MOCK): nothing would be planned.</p>}
-      {active && (
+      {activeWords && (
         <div className="rounded-md bg-sky-50 p-3 text-sm text-sky-900" role="status" data-running>
-          <p className="font-medium">
-            Planning the storyboard{active.type === 'STORYBOARD_PREVIEW' ? ' (a preview)' : ''} — the visual beats, then each section's shots, then the checks… this page updates when the version is saved.
-          </p>
+          <p className="font-medium">{activeWords.text}</p>
           {progress && <p className="mt-1 text-xs">Latest: {progress.message}</p>}
         </div>
       )}
@@ -171,19 +171,18 @@ function MoreAction({ title, allowed, children }: { title: string; allowed: { al
   );
 }
 
-/** The last planning job failed (or was cancelled): why, and Retry, which reuses the model calls that completed. */
+/** The last planning job failed (or was cancelled): why, in words (never the error as stored), and what Retry does and costs. */
 function FailedJob({ job }: { job: JobView }) {
   const retry = useStoryboardRequest(() => api.retryJob(job.id));
+  const words = failureWords(job);
   return (
     <div className="rounded-md bg-red-50 p-3 text-sm text-red-800" data-failed-job>
-      <p>
-        The last planning job ({JOB_TYPE_LABELS[job.type]}) {job.status === 'CANCELLED' ? 'was cancelled' : 'failed'}.
-      </p>
-      {job.error && <p className="mt-1 text-xs break-words">{job.error}</p>}
+      <p>{words.lead}</p>
+      {words.detail && <p className="mt-1 text-xs break-words">{words.detail}</p>}
       <button type="button" disabled={retry.isPending} onClick={() => retry.mutate(undefined)} className={`${primary} mt-2 bg-red-700 hover:bg-red-600`}>
         Retry
       </button>
-      <p className="mt-1 text-xs">Retry continues from the last completed model call: completed calls are reused, not paid again.</p>
+      <p className="mt-1 text-xs">{words.retry}</p>
       {retry.error && <p className="mt-1 text-xs break-words">{retry.error.message}</p>}
     </div>
   );
@@ -262,7 +261,7 @@ function PlanForm({ project: p, inputs, allowed, named, onQueued, again = false 
         </select>
       </label>
       <p className="min-w-0 self-end text-xs break-words text-stone-500">
-        Visual profile: {productionText(inputs.profile)} (revision {inputs.profile.revision})
+        Visual profile: {productionText(inputs.profile)}
       </p>
     </div>
   );
@@ -428,7 +427,7 @@ function DecisionPanel({ project: p, view, version: v, onReload }: { project: Pr
         <div className="mt-1 space-y-2">
           <p className="text-sm text-violet-900">
             {gate
-              ? `Approve → ${statusWords('STORYBOARD_APPROVED')}: nothing is generated or queued (visual generation is the next milestone). Request changes keeps it in review for edits; Reject sends the project back to planning — a paid re-plan.`
+              ? APPROVE_WHOLE
               : `Approving this preview records your decision on v${v.version} and starts nothing: the film’s storyboard is approved later, on the whole script. Request changes keeps it open for edits; Reject is final for this version.`}
           </p>
           {needs.length > 0 && (
@@ -443,7 +442,7 @@ function DecisionPanel({ project: p, view, version: v, onReload }: { project: Pr
               </ul>
             </div>
           )}
-          <FixBlockingFindings version={v} replan={view.editorial.regenerateBeats} />
+          <FixBlockingFindings version={v} replan={view.editorial.regenerateBeats} job={view.activeJob} />
           <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} rows={2} placeholder="Note (optional) — what you checked, what to change" aria-label="Decision note" className="w-full rounded-md border border-violet-200 bg-white px-2 py-1.5 text-sm" />
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={decide.isPending || needs.length > 0} onClick={() => decide.mutate('APPROVED')} className={approve}>
@@ -468,7 +467,15 @@ function DecisionPanel({ project: p, view, version: v, onReload }: { project: Pr
           )}
         </div>
       )}
-      {p.status === 'STORYBOARD_APPROVED' && gate && <p className="mt-2 text-sm text-emerald-800">The film’s storyboard is approved. Visual generation is the next milestone: it starts only after the storyboard is reviewed and accepted.</p>}
+      {p.status === 'STORYBOARD_APPROVED' && gate && (
+        <p className="mt-2 text-sm text-emerald-800">
+          {APPROVED_NEXT.before}
+          <Link to={`/projects/${p.slug}/animation#${ANCHORS.render}`} className={link}>
+            {APPROVED_NEXT.link}
+          </Link>
+          {APPROVED_NEXT.after}
+        </p>
+      )}
     </div>
   );
 }

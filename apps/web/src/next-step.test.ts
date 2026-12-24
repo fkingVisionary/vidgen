@@ -116,7 +116,7 @@ describe("a project's next step", () => {
     expect(nextStep(project('VISUAL_PLANNING', { jobs: [job('VISUAL_PLAN')] }), REAL)?.tone).toBe('WAIT');
     expect(nextStep(project('VISUAL_PLANNING'), REAL)).toMatchObject({ text: 'The storyboard was sent back: plan it again.', action: { to: '/projects/tulip-mania/storyboard#plan' } });
     expect(nextStep(project('STORYBOARD_REVIEW', { storyboard: board({ version: 4, scope: 'FULL' }) }), REAL)).toMatchObject({ text: 'Review storyboard v4 and approve it.', action: { to: '/projects/tulip-mania/storyboard?v=4#decision' } });
-    expect(nextStep(project('STORYBOARD_APPROVED', { storyboard: board({ status: 'APPROVED', scope: 'FULL' }) }), REAL)).toEqual({ text: 'The storyboard is approved. Visual generation is the next milestone.', action: { label: 'Open the storyboard', to: '/projects/tulip-mania/storyboard' }, tone: 'DONE' });
+    expect(nextStep(project('STORYBOARD_APPROVED', { storyboard: board({ status: 'APPROVED', scope: 'FULL' }) }), REAL)).toEqual({ text: 'The storyboard is approved. The animated video is made from it, on the Animation page.', action: { label: 'Open the storyboard', to: '/projects/tulip-mania/storyboard' }, tone: 'DONE' });
   });
 
   it('a failed narration or planning job: start it again from its page (the Overview has no retry for it)', () => {

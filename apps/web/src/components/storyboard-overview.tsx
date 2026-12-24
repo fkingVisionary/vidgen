@@ -214,7 +214,7 @@ function Versions({ version: v, versions, onVersion }: { version: StoryboardVers
                     ))}
                   </ul>
                 )}
-                <p className="text-stone-500">Actual cost: none yet, no assets (nothing is generated in this milestone).</p>
+                <p className="text-stone-500">Spent on pictures: nothing yet. No picture or video is made at this step.</p>
               </div>
             )}
           </li>

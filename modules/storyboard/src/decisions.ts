@@ -5,6 +5,7 @@ import type { PlannedStoryboard } from './draft.ts';
 import { carriedDecisions, type DecidedShot } from './edits.ts';
 import { latestShotDecisions, loadStoryboard, lockProject, type LoadedStoryboard, type SavedVersion } from './store.ts';
 import { liveQa, type LiveQa } from './views.ts';
+import { blockingWords, decidedInReview } from './words.ts';
 
 /**
  * People's decisions on storyboards (§2.13). Every decision is a new row,
@@ -106,7 +107,7 @@ export async function approvalBlockers(db: Db, loaded: LoadedStoryboard, catalog
   const qa = await liveQa(db, loaded, catalog, o);
   const out: string[] = [];
   const blocking = qa.findings.filter((f) => f.severity === 'BLOCKING');
-  if (blocking.length) out.push(`${blocking.length} blocking finding(s): ${blocking.slice(0, 5).map((f) => `${f.ref ? `${f.ref} ` : ''}${f.kind}: ${f.detail}`).join('; ')}${blocking.length > 5 ? '; …' : ''}`);
+  if (blocking.length) out.push(blockingWords(blocking));
   const latest = await latestShotDecisions(db, loaded.row.id);
   const rejected = loaded.row.shots.filter((s) => latest.get(s.id)?.decision === 'REJECTED').map((s) => s.shotKey);
   if (rejected.length) out.push(`shot${rejected.length === 1 ? '' : 's'} ${rejected.join(', ')} ${rejected.length === 1 ? 'is' : 'are'} rejected: edit ${rejected.length === 1 ? 'it' : 'them'}, or clear the decision`);
@@ -129,7 +130,7 @@ export async function decideVersion(deps: DecisionDeps, storyboardId: string, ra
   const head = await deps.db.storyboard.findUnique({ where: { id: storyboardId }, select: { id: true, projectId: true, version: true, scope: true, project: { select: { status: true } } } });
   if (!head) throw new NotFoundError('Storyboard', storyboardId);
   if (head.scope === 'FULL') {
-    if (head.project.status !== 'STORYBOARD_REVIEW') throw new ConflictError(`Storyboard v${head.version} covers the whole script: it is decided at the STORYBOARD gate, which is open in STORYBOARD_REVIEW (the project is ${head.project.status})`);
+    if (head.project.status !== 'STORYBOARD_REVIEW') throw new ConflictError(`Storyboard v${head.version} covers the whole script: ${decidedInReview(head.project.status)}`);
     await requireNewest(deps.db, head.projectId, input.expectedVersion);
     const decision: ApprovalDecision = input.decision === 'CHANGES_REQUESTED' ? 'FLAGGED' : input.decision;
     await deps.projects.recordApproval(head.projectId, { gate: 'STORYBOARD', decision, ...(input.note ? { notes: input.note } : {}), artifactId: head.id }, actor);

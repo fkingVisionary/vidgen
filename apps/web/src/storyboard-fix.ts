@@ -2,50 +2,113 @@ import { STORYBOARD_LIMITS, type StoryboardQaFinding, type StoryboardVersionView
 
 /** What the one-tap fix re-plans: the beats the blocking findings fall in, with the findings as the planner's instructions. */
 export interface BlockingFix {
-  /** The beats to re-plan, in film order. */
+  /** The beats to re-plan, in film order: only beats whose every blocking finding is in the instructions. */
   beatKeys: string[];
-  /** The blocking findings it addresses (those on a shot or a beat). */
+  /** The blocking findings the instructions name: the ones this request fixes. */
   findings: StoryboardQaFinding[];
+  /** Every blocking finding on a shot or a beat, those not sent this time included (they wait for the next request). */
+  total: number;
   /** Blocking findings no beat can be named for (a subject, or the whole version): a re-plan of beats does not reach them. */
   unplaced: number;
   instructions: string;
 }
 
-const GUIDE =
-  "Fix every blocking QA finding listed below. Keep each beat's range and what its narration says, and change only what the findings need. " +
-  'Where a shot uses competing versions, show both accounts in the beat (a shot for each, each tied to its own claim) or name both accounts in a caption. ' +
-  "If the words over a beat give only one account, do not declare competing versions there: show where that account comes from instead (its claim as the shot's source, the device 'source shown'). " +
-  "A disputed or uncertain detail is never shown as plain fact: use competing versions, the source shown or a labelled legend, as the finding says, and let the narrator's words carry the doubt.";
+const LEAD = "Fix each blocking finding below. Keep each beat's range and what its narration says; change only what the findings need.";
+/** How a doubt is shown, said only when a finding sent is about one: it is the fixed text that costs the most room. */
+const DOUBT =
+  'Competing versions: show both accounts in the beat (a shot each, each tied to its own claim) or name both in a caption. ' +
+  "Words that give one account only: do not declare competing versions; show where that account comes from instead (its claim as the shot's source, the device 'source shown'). " +
+  "Never show a disputed or uncertain detail as plain fact: use the device the finding names, and let the narrator's words carry the doubt.";
+const DOUBT_KINDS: readonly StoryboardQaFinding['kind'][] = ['DEVICE_UNREALIZED', 'UNCERTAIN_AS_FACT'];
+
+/** What a finding says without the key it starts with ("SH004 declares …", "SH004: …"): the key is the line's own start. */
+const bodyOf = (f: StoryboardQaFinding): string => (f.ref && f.detail.startsWith(f.ref) ? f.detail.slice(f.ref.length).replace(/^[\s:]+/, '') : f.detail);
 
 /**
- * The one-tap fix for a version's blocking findings (KI-595): the beats they
- * fall in (a finding on a shot counts for its beat) and instructions that
- * name each finding, within the re-plan's limits. Null when nothing blocks,
- * or when no blocking finding falls in a beat.
+ * The planner's note for these findings: the fixed text, then one line per finding, findings that say the same thing
+ * about several shots on one line ("- SH002, SH003: …"). `clip`: no line's text is longer than this.
+ */
+function noteOf(findings: readonly StoryboardQaFinding[], clip = Infinity): string {
+  const lines = new Map<string, string[]>();
+  for (const f of findings) {
+    const body = bodyOf(f);
+    const text = body.length > clip ? `${body.slice(0, Math.max(0, clip - 1))}…` : body;
+    lines.set(text, [...(lines.get(text) ?? []), f.ref!]);
+  }
+  const fixed = findings.some((f) => DOUBT_KINDS.includes(f.kind)) ? `${LEAD} ${DOUBT}` : LEAD;
+  return `${fixed}\nFindings:${[...lines].map(([text, refs]) => `\n- ${refs.join(', ')}: ${text}`).join('')}`;
+}
+
+/**
+ * The one-tap fix for a version's blocking findings (KI-595, NS-7): the beats they fall in (a finding on a shot
+ * counts for its beat) and a note that names each finding sent. What it says it fixes is what it sends: when the note
+ * cannot hold every finding within the re-plan's limits, beats are taken in film order while all their findings fit,
+ * and only those beats are re-planned; the rest wait for the next request. A beat is never re-planned with one of its
+ * findings left out. Null when nothing blocks, or when no blocking finding falls in a beat.
  */
 export function blockingFix(v: Pick<StoryboardVersionView, 'qa' | 'shots' | 'beats'>): BlockingFix | null {
   const blocking = v.qa.live.filter((f) => f.severity === 'BLOCKING');
   if (!blocking.length) return null;
   const beatOfShot = new Map(v.shots.map((s) => [s.key, s.beatKey]));
   const beats = new Set(v.beats.map((b) => b.key));
-  const keys = new Set<string>();
-  const findings: StoryboardQaFinding[] = [];
+  const inBeat = new Map<string, StoryboardQaFinding[]>();
+  const seen = new Set<string>();
+  let placed = 0;
   for (const f of blocking) {
     const beat = f.ref ? (beatOfShot.get(f.ref) ?? (beats.has(f.ref) ? f.ref : null)) : null;
     if (!beat) continue;
-    keys.add(beat);
-    findings.push(f);
+    placed++;
+    // The same finding listed twice is one thing to tell the planner, and one thing fixed.
+    const same = `${f.ref}\u0000${f.detail}`;
+    if (seen.has(same)) continue;
+    seen.add(same);
+    inBeat.set(beat, [...(inBeat.get(beat) ?? []), f]);
   }
-  if (!keys.size) return null;
-  const beatKeys = v.beats
-    .map((b) => b.key)
-    .filter((k) => keys.has(k))
-    .slice(0, STORYBOARD_LIMITS.beatsPerSection);
-  let instructions = `${GUIDE}\nFindings:`;
-  for (const f of findings) {
-    const line = `\n- ${f.ref}: ${f.detail}`;
-    if (instructions.length + line.length > STORYBOARD_LIMITS.instructions) break;
-    instructions += line;
+  if (!inBeat.size) return null;
+  const order = v.beats.map((b) => b.key).filter((k) => inBeat.has(k));
+  const total = order.reduce((n, k) => n + inBeat.get(k)!.length, 0);
+  const fits = (findings: readonly StoryboardQaFinding[]) => noteOf(findings).length <= STORYBOARD_LIMITS.instructions;
+
+  let beatKeys: string[] = [];
+  let findings: StoryboardQaFinding[] = [];
+  for (const key of order) {
+    if (beatKeys.length >= STORYBOARD_LIMITS.beatsPerSection) break;
+    const next = [...findings, ...inBeat.get(key)!];
+    if (!fits(next)) continue;
+    beatKeys = [...beatKeys, key];
+    findings = next;
   }
-  return { beatKeys, findings, unplaced: blocking.length - findings.length, instructions };
+  let instructions = noteOf(findings);
+  if (!beatKeys.length) {
+    // Not even the first beat's findings fit whole: that beat alone, each finding cut to an equal share of the room.
+    beatKeys = [order[0]!];
+    findings = inBeat.get(order[0]!)!;
+    const room = STORYBOARD_LIMITS.instructions - noteOf([]).length - (findings.some((f) => DOUBT_KINDS.includes(f.kind)) ? DOUBT.length + 1 : 0);
+    const prefix = Math.max(...findings.map((f) => `\n- ${f.ref}: `.length));
+    instructions = noteOf(findings, Math.max(1, Math.floor(room / findings.length) - prefix)).slice(0, STORYBOARD_LIMITS.instructions);
+  }
+  return { beatKeys, findings, total, unplaced: blocking.length - placed, instructions };
+}
+
+/** The one-tap fix in the page's words. The number on the button is the number of findings the request names. */
+export interface FixWords {
+  title: string;
+  button: string;
+  /** What the tick confirms the paid job is for, after the beats it names ("to fix 9 of the 20 blocking findings now; the rest after"). */
+  confirm: string;
+  /** Said when some findings wait: how many, and how they are fixed. Null when every one is sent. */
+  rest: string | null;
+}
+
+export function fixWords(fix: Pick<BlockingFix, 'findings' | 'total'>): FixWords {
+  const n = fix.findings.length;
+  const left = fix.total - n;
+  const all = n === 1 ? 'the blocking finding' : `the ${n} blocking findings`;
+  if (left <= 0) return { title: `Fix ${all} in one go`, button: `Fix ${n === 1 ? 'it' : `these ${n}`}`, confirm: `to fix ${all}`, rest: null };
+  return {
+    title: `Fix ${n} of the ${fix.total} blocking findings now`,
+    button: `Fix ${n} of these ${fix.total} now; the rest after`,
+    confirm: `to fix ${n} of the ${fix.total} blocking findings now; the rest after`,
+    rest: `One request has room for ${n} of the ${fix.total}. The other ${left} ${left === 1 ? 'waits' : 'wait'}: fix ${left === 1 ? 'it' : 'them'} the same way once the new version is saved (a second paid job).`,
+  };
 }

@@ -1,5 +1,5 @@
 import { configScriptStyle, resolveChannelConfig } from '@docengine/channel';
-import { honestyLabelsOf, ownerNotesOf, scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { honestyLabelsOf, ownerNotesOf, scriptStyleProfile, type ScriptStyleProfile } from '@docengine/core';
 import { AssemblyEntry, StoryboardJobInput, type StoryboardInputs, type StoryboardProvenance } from '@docengine/core';
 import type { Prisma, Tx } from '@docengine/database';
 import { EVENT, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
@@ -7,18 +7,18 @@ import { CostCeiling, StepCheckpoint } from '@docengine/story/shared';
 import { approvedScript, narrationFingerprint } from '@docengine/voice';
 import { z } from 'zod';
 import { chooseApproach, switchApproach } from './approaches.ts';
-import { DEFAULT_STORYBOARD_CONFIG, beatsPerSection, stepKind, storyboardSteps, type StoryboardConfig } from './config.ts';
+import { askBeats, askRepair, askShots, type Asking } from './asking.ts';
+import { DEFAULT_STORYBOARD_CONFIG, beatsPerSection, storyboardSteps, type StoryboardConfig } from './config.ts';
 import { carryDecisions } from './decisions.ts';
-import { droppedNote, type DraftBeat, type DraftSubject, type PlannedStoryboard, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
+import { droppedNote, type DraftBeat, type PlannedStoryboard, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
 import { versionChanges } from './edits.ts';
 import { InputError, resolveInputs, type ResolvedInputs } from './inputs.ts';
 import { summaryLine } from './log.ts';
-import { addSectionSubjects, applyBeatRevisions, applyRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots } from './normalize.ts';
+import { applyBeatRevisions, applyRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { resolveVisualProduction } from './profiles.ts';
 import { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
-import { beatsPrompt, repairPrompt, shotsPrompt } from './render.ts';
-import { BeatsOutput, RepairOutput, ShotsOutput } from './schemas.ts';
+import type { BeatsOutput } from './schemas.ts';
 import { contentOf, loadStoryboard, lockProject, saveVersion, usedShotKeys, type LoadedStoryboard } from './store.ts';
 
 /**
@@ -36,6 +36,8 @@ import { contentOf, loadStoryboard, lockProject, saveVersion, usedShotKeys, type
  * hashes, so decisions on unchanged shots carry. The only paid calls are
  * the planning calls through the AI provider, under the job's ceiling;
  * each call's output is checkpointed, so a retry resumes after the last one.
+ * A call whose answer is cut off at the output limit is asked once more as
+ * two halves (asking.ts).
  * Every number is code's: times from the cut points, classes, evidence,
  * costs, rhythm and QA. The job succeeds with blocking findings: the
  * version is saved for review, and approval is what they block. Nothing
@@ -46,9 +48,6 @@ export function createStoryboardStage(type: 'VISUAL_PLAN' | 'STORYBOARD_PREVIEW'
   return { type, mock: false, run: (ctx) => new StoryboardRun(ctx, cfg).run() };
 }
 
-/** A model call's output as checkpointed: with the model that served it, so a resumed job records it too. */
-const Called = <T extends z.ZodType>(schema: T) => z.object({ output: schema, model: z.string() });
-
 /** Planning stops when the beats call gave no usable beat at all: a retry would only reuse the same output. */
 const NoBeats = (what: string) => new NonRetryableError(`${what}: the beats call returned no beat over the narration's cut points; plan again`);
 
@@ -57,6 +56,10 @@ class StoryboardRun {
   private readonly ceiling: CostCeiling;
   /** The model that served each step (as the provider reported it, or as checkpointed). */
   private readonly models: Record<string, string> = {};
+  /** What each planning call needs of this job: the ledger, the checkpoint, the ceiling checked before every paid call. */
+  private get asking(): Asking {
+    return { ctx: this.ctx, cfg: this.cfg, steps: this.steps, check: () => this.ceiling.check(), style: this.style, promptVersion: this.promptVersion, models: this.models };
+  }
 
   constructor(
     private readonly ctx: StageContext,
@@ -152,9 +155,8 @@ class StoryboardRun {
         partition,
         findings: toRepair.flatMap((k) => (found.get(k) ?? []).map((f) => ({ beatKey: k, kind: f.kind, ref: f.ref, detail: f.detail }))),
       });
-      await this.ceiling.check();
       const beats = draft.beats.filter((b) => toRepair.includes(b.key));
-      const out = await this.call('repair', 'storyboard.repair', RepairOutput, 'StoryboardRepair', repairSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), repairPrompt(facts, { title, beats, shots: draft.shots, subjects: draft.subjects, approach: draft.approach, findings: planned.qa, partition: needRepair }), (x) => ({ beats: x.beats.length, shots: x.beats.reduce((s, b) => s + b.shots.length, 0) }), `a repair of ${toRepair.join(', ')}`);
+      const out = await askRepair(this.asking, facts, { title, system: repairSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), beats, draft, findings: planned.qa, partition: needRepair, what: `a repair of ${toRepair.join(', ')}`, notes });
       // Only the beats it was asked to repair: an answer for another beat is dropped.
       for (const r of out.beats.filter((b) => !toRepair.includes(b.beatKey))) notes.push(droppedNote(`repair of ${r.beatKey}`, 'the replacement', 'the repair was not asked to re-plan this beat'));
       const repaired = applyRepair(draft, { beats: out.beats.filter((b) => toRepair.includes(b.beatKey)) }, facts, notes, { partition: needRepair, usedKeys: used });
@@ -203,27 +205,12 @@ class StoryboardRun {
     return notes.length ? { ownerNotes: notes } : {};
   }
 
-  /** S2: the beats call, or one per section on a long scope (each told the subjects proposed before it). */
-  private async beats(facts: StoryboardFacts, title: string, sequences: readonly number[], batched: boolean, candidates: StoryboardInputs['candidates'], notes: string[]): Promise<BeatsOutput> {
-    const system = beatsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken);
-    const summarize = (x: BeatsOutput) => ({ beats: x.beats.length, subjects: x.subjects.length });
-    if (!batched) {
-      await this.ceiling.check();
-      return this.call('beats', 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, candidates, ...this.ownerNotes() }), summarize, 'the visual beats');
-    }
-    const all: BeatsOutput = { beats: [], subjects: [] };
-    for (const n of sequences) {
-      await this.ceiling.check();
-      const subjects = all.subjects.map((s) => ({ key: s.key, spec: { ...s, castKind: null, basis: 'RECONSTRUCTION' as const, referenceAsset: { required: false, status: 'MISSING' as const, note: '' } } })) as DraftSubject[];
-      const out = await this.call(`beats.${n}`, 'storyboard.beats', BeatsOutput, 'StoryboardBeats', system, beatsPrompt(facts, { title, sequence: n, subjects, candidates, ...this.ownerNotes() }), summarize, `the visual beats of section ${n}`, sequences.length > 1);
-      all.beats.push(...out.beats);
-      // KI-926: a key an earlier section holds keeps its subject; the notes say when this section meant another.
-      addSectionSubjects(all.subjects, out.subjects, n, notes);
-    }
-    return all;
+  /** S2: the beats call, or one per section on a long scope (each told the subjects proposed before it); a call cut off is asked again as two halves. */
+  private beats(facts: StoryboardFacts, title: string, sequences: readonly number[], batched: boolean, candidates: StoryboardInputs['candidates'], notes: string[]): Promise<BeatsOutput> {
+    return askBeats(this.asking, facts, { title, system: beatsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), sequences, batched, candidates, owner: this.ownerNotes(), notes });
   }
 
-  /** S4: a shots call per section, for the beats given that start in it; each section's shots resolved and repaired to partition its beats. */
+  /** S4: a shots call per section, for the beats given that start in it (cut off, asked again as two halves); each section's shots resolved and repaired to partition its beats. */
   private async shots(facts: StoryboardFacts, title: string, draft: StoryboardDraft, beats: readonly DraftBeat[], used: readonly string[], replan: { instructions: string | undefined; current: StoryboardDraft['shots'] } | undefined, candidates: StoryboardInputs['candidates']): Promise<{ draft: StoryboardDraft; needRepair: string[] }> {
     const notes = draft.normalization;
     const needRepair: string[] = [];
@@ -234,8 +221,7 @@ class StoryboardRun {
     const sequences = [...new Set(beats.map(sequenceOf))];
     for (const n of sequences) {
       const section = beats.filter((b) => sequenceOf(b) === n);
-      await this.ceiling.check();
-      const out = await this.call(`shots.${n}`, 'storyboard.shots', ShotsOutput, 'StoryboardShots', shotsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), shotsPrompt(facts, { title, beats: section, subjects: draft.subjects, approach: draft.approach, candidates, ...this.ownerNotes(), ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => section.some((b) => b.key === s.beatKey)) } : {}) }), (x) => ({ shots: x.shots.length, beats: x.beats.length }), `the shots of section ${n} (${section.map((b) => b.key).join(', ')})`, sequences.length > 1);
+      const out = await askShots(this.asking, facts, { title, system: shotsSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), section: n, beats: section, draft, candidates, owner: this.ownerNotes(), replan, cache: sequences.length > 1 });
       let next = draft;
       if (replan && out.beats.length) next = { ...next, beats: applyBeatRevisions(next.beats, out.beats.filter((r) => section.some((b) => b.key === r.beatKey)), next.approach, facts, notes) };
       const sectionBeats = next.beats.filter((b) => section.some((x) => x.key === b.key));
@@ -264,43 +250,6 @@ class StoryboardRun {
       out = markUnplanned(out, [...new Set(untimed.filter((s) => s.narration).map((s) => s.beatKey))], facts, notes, used);
     }
     return out;
-  }
-
-  /**
-   * A model call through the ledger, checkpointed with the model that served it; each one, or its reuse, reported as
-   * progress. `cache`: this job sends the same system prompt again, one call after another (a shots call per section,
-   * a beats call per section of a long scope), so the provider caches it (COST-1; headers only, the words unchanged).
-   */
-  private async call<T>(step: string, task: string, schema: z.ZodType<T>, schemaName: string, system: string, content: string, summarize: (x: T) => Record<string, unknown>, what = step, cache = false): Promise<T> {
-    const { ctx, cfg } = this;
-    const kind = stepKind(step);
-    let called = false;
-    const saved = await this.steps.step<{ output: T; model: string }>(step, Called(schema) as z.ZodType<{ output: T; model: string }>, async () => {
-      called = true;
-      await ctx.progress(`Planning ${what} (a model call)`, { step });
-      const r = await ctx.callProvider(
-        'ai',
-        'generateObject',
-        () =>
-          ctx.providers.ai.generateObject({
-            task,
-            schema,
-            schemaName,
-            system: withScriptStyle(system, this.style, 'storyboard'),
-            ...(cache ? { cacheSystemPrompt: true } : {}),
-            messages: [{ role: 'user', content }],
-            effort: cfg.effort[kind],
-            maxTokens: cfg.maxTokens[kind],
-            ...(cfg.models[kind] ? { model: cfg.models[kind] } : {}),
-            signal: ctx.signal,
-          }),
-        { request: { task, step, promptVersion: this.promptVersion }, summarize: (x) => summarize(x.object) },
-      );
-      return { output: r.object, model: r.meta.model ?? 'the provider default' };
-    });
-    if (!called) await ctx.progress(`Planning ${what}: the saved answer of an earlier attempt is reused (no model call)`, { step, reused: true });
-    this.models[step] = saved.model;
-    return saved.output;
   }
 
   /** S7: the version saved in one transaction, after the pins are checked again; decisions on unchanged shots carried. */

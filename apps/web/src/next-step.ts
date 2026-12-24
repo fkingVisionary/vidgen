@@ -170,7 +170,7 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
         if (step) return step;
         if (realStages.includes('ANIMATION_RENDER') && renderState(p) === 'DONE')
           return { text: 'The animated video is rendered: watch it and leave review notes on the Animation page.', action: { label: 'Watch the animated video', to: `${base}/animation#${ANCHORS.open}` }, tone: 'DONE' };
-        return { text: 'The storyboard is approved. Visual generation is the next milestone.', action: { label: 'Open the storyboard', to: `${base}/storyboard` }, tone: 'DONE' };
+        return { text: 'The storyboard is approved. The animated video is made from it, on the Animation page.', action: { label: 'Open the storyboard', to: `${base}/storyboard` }, tone: 'DONE' };
       }
     }
   }

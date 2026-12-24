@@ -28,6 +28,7 @@ import { productionSnapshot, resolveVisualProduction } from './profiles.ts';
 import { SpineIntegrityError, buildSpine } from './spine.ts';
 import { narrationApprovalOf, type LiveFacts, type PinnedFacts } from './stale.ts';
 import type { StoryboardPins } from './store.ts';
+import { narrationMismatch } from './words.ts';
 
 /**
  * What a storyboard is planned against, resolved and pinned (§2.2, step S0):
@@ -167,7 +168,7 @@ export async function resolveInputs(db: Db, a: ResolveArgs): Promise<ResolvedInp
   try {
     spine = buildSpine(narration, draft as ScriptDraft);
   } catch (err) {
-    throw err instanceof SpineIntegrityError ? new InputError(`Assembly v${narration.assembly.version} of voice run ${run.number} does not fit script v${script.version}: ${err.message}`) : err;
+    throw err instanceof SpineIntegrityError ? new InputError(narrationMismatch({ run: run.number, assemblyVersion: narration.assembly.version, scriptVersion: script.version, detail: err.message })) : err;
   }
   let profile = a.profile;
   if (!profile) {
@@ -239,7 +240,7 @@ export async function versionFacts(
   try {
     spine = buildSpine(narration, draft);
   } catch (err) {
-    throw err instanceof SpineIntegrityError ? new InputError(`Assembly v${narration.assembly.version} of voice run ${narration.run.number} does not fit script v${row.version}: ${err.message}`) : err;
+    throw err instanceof SpineIntegrityError ? new InputError(narrationMismatch({ run: narration.run.number, assemblyVersion: narration.assembly.version, scriptVersion: row.version, detail: err.message })) : err;
   }
   const approval = narrationApprovalOf({ assemblyId: narration.assembly.id, assemblyStatus: narration.assembly.status, gateAssemblyId: await gateAssemblyId(db, v.projectId), takeStatuses: narration.takes.map((t) => t.status) });
   return { projectId: v.projectId, script: draft, scope, spine, profile: o.profile, catalog: o.catalog, scopeKind: v.scope, narrationApproval: approval, ...(await peopleRule(db, v.projectId)) };

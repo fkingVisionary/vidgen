@@ -166,7 +166,8 @@ describe('storyboard API (scripted model, MOCK voice)', () => {
     expect(twice.json().message).toMatch(/A storyboard job \(STORYBOARD_PREVIEW\) is already queued/);
     const queued = (await call('GET', `/api/projects/${projectId}/storyboard`)).json<StoryboardView>();
     expect(queued.activeJob).toMatchObject({ type: 'STORYBOARD_PREVIEW', status: 'QUEUED' });
-    expect(queued.editorial.generate).toMatchObject({ allowed: false, reason: expect.stringMatching(/is running: wait for it to finish/) });
+    // A job that has not started is said to be waiting, in words: no job type, and not "running".
+    expect(queued.editorial.generate).toMatchObject({ allowed: false, reason: 'A storyboard preview is waiting to be planned: wait for it to finish' });
     await c.runner.drain();
 
     // v1: a preview in review; the project's status is unchanged; only the model was called, and nothing was stored.
@@ -387,7 +388,7 @@ describe('storyboard API (scripted model, MOCK voice)', () => {
     for (const type of ['VISUAL_GENERATION', 'INFOGRAPHIC']) {
       const held = await call('POST', `/api/projects/${projectId}/jobs`, { type });
       expect(held.statusCode).toBe(409);
-      expect(held.json()).toMatchObject({ error: 'CONFLICT', message: 'Visual generation is the next milestone; it starts only after the storyboard is reviewed and accepted' });
+      expect(held.json()).toMatchObject({ error: 'CONFLICT', message: 'This step is not used: the animated video is made on the Animation page, once the storyboard is approved' });
     }
     expect((await call('POST', `/api/projects/${projectId}/jobs`, { type: 'VISUAL_PLAN' })).json().message).toMatch(/storyboard\/generate/);
     const project = await db.project.findUniqueOrThrow({ where: { id: projectId } });

@@ -50,6 +50,7 @@ import { checkStoryboard } from './rules.ts';
 import { staleFindings, type LiveFacts, type PinnedFacts } from './stale.ts';
 import { STORYBOARD_INCLUDE, latestShotDecisions, toLoaded, type LoadedStoryboard } from './store.ts';
 import { displayId } from './timing.ts';
+import { decidedInReview, planningNow } from './words.ts';
 
 /**
  * The Storyboard page's read models, the visual profile library and a
@@ -488,9 +489,10 @@ const ok: EditorialAction = { allowed: true, reason: null };
 const no = (reason: string): EditorialAction => ({ allowed: false, reason });
 
 /** What the editor can do on the page now, and why not. */
-function editorialOf(o: { project: Project; realStage: boolean; activeJob: { type: string } | null; approved: boolean; loaded: LoadedStoryboard | null; newest: number; underReview: string | null; canRetime: boolean }): StoryboardEditorialActions {
+export function editorialOf(o: { project: Project; realStage: boolean; activeJob: { type: string; status: string } | null; approved: boolean; loaded: LoadedStoryboard | null; newest: number; underReview: string | null; canRetime: boolean }): StoryboardEditorialActions {
   const { project, loaded } = o;
-  const busy = o.activeJob ? no(`A storyboard job (${o.activeJob.type}) is running: wait for it to finish`) : null;
+  // In words, and true of a job that has not started: the page shows this as the reason a button is off.
+  const busy = o.activeJob ? no(`${planningNow(o.activeJob)}: wait for it to finish`) : null;
   const notReal = o.realStage ? null : no('The storyboard is planned by the model, which is not configured here (MOCK): nothing would be planned');
   const generate = busy ?? notReal ?? (!o.approved ? no('Approve a script version and narrate it first: a storyboard is planned on the approved script\'s narration') : PREVIEW_STATUSES.includes(project.status as ProjectStatus) || phaseAllowed(project) ? ok : no(`A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation (the project is ${project.status})`));
   if (!loaded) {
@@ -507,7 +509,7 @@ function editorialOf(o: { project: Project; realStage: boolean; activeJob: { typ
   const decide =
     row.scope === 'FULL'
       ? project.status !== 'STORYBOARD_REVIEW'
-        ? no(`A whole-script storyboard is decided at the STORYBOARD gate, open in STORYBOARD_REVIEW (the project is ${project.status})`)
+        ? no(`A storyboard of the whole script: ${decidedInReview(project.status)}`)
         : o.underReview !== row.id
           ? no('Another version is under review at the gate')
           : ok
@@ -593,7 +595,7 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
   const mockAligned = new Set((await db.voiceGeneration.findMany({ where: { id: { in: [...takeIds] }, alignment: { path: ['source'], equals: 'MOCK' } }, select: { id: true } })).map((t) => t.id));
   const mockTake = (t: (typeof takes)[number] | undefined) => !t || !!t.audioAsset?.isMock || mockAligned.has(t.id);
   const production = await loadVisualProduction({ db, catalog: deps.catalog }, project.id);
-  const activeJob = await db.job.findFirst({ where: { projectId: project.id, type: { in: ['VISUAL_PLAN', 'STORYBOARD_PREVIEW'] }, status: { in: ['QUEUED', 'RUNNING'] } }, select: { type: true } });
+  const activeJob = await db.job.findFirst({ where: { projectId: project.id, type: { in: ['VISUAL_PLAN', 'STORYBOARD_PREVIEW'] }, status: { in: ['QUEUED', 'RUNNING'] } }, select: { type: true, status: true } });
   const runViews: StoryboardInputsView['runs'] = runs.map((r) => {
     const scope = z.object({ blockKeys: z.array(z.string()) }).safeParse(r.scope);
     return {
@@ -632,7 +634,7 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
       : !runViews.some((r) => r.current && r.assemblies.length)
         ? `No narration of script v${approved.version} yet: generate one on the Voice page`
         : activeJob
-          ? `A storyboard job (${activeJob.type}) is running`
+          ? planningNow(activeJob)
           : !kind
             ? `A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation (the project is ${project.status})`
             : production.mode === 'CHANNEL' && !production.family

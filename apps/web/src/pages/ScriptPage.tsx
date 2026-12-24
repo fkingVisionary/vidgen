@@ -256,7 +256,7 @@ function ScriptActions({ project: p, view: v, running, onQueued }: { project: Pr
         </div>
       )}
 
-      {p.status === 'SCRIPT_APPROVED' && <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-900">Script approved. Nothing proceeds automatically: voice is the next milestone.</p>}
+      {p.status === 'SCRIPT_APPROVED' && <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-900">Script approved. Nothing starts by itself: its narration is the next step, on the Voice page.</p>}
 
       {failed && (
         <div className="rounded-md bg-red-50 p-3 text-sm text-red-800">

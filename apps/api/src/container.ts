@@ -78,7 +78,7 @@ export interface ConnectivityCheck {
 export const CONNECTIVITY_TIMEOUT_MS = 15_000;
 
 /** Why visual generation does not run (the hard stop after the storyboard). */
-export const VISUAL_GENERATION_HELD = 'Visual generation is the next milestone; it starts only after the storyboard is reviewed and accepted';
+export const VISUAL_GENERATION_HELD = 'This step is not used: the animated video is made on the Animation page, once the storyboard is approved';
 
 /**
  * The hard stop while the storyboard is real: VISUAL_GENERATION and

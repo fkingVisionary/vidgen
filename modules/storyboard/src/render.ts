@@ -198,9 +198,12 @@ function ownerNotesBrief(notes: readonly string[] | undefined): string[] {
   return notes?.length ? [`## The owner's notes on this episode's first story (follow them where they apply)\n${notes.map((n) => `- ${n}`).join('\n')}`] : [];
 }
 
-/** The beats call's brief: the whole scope, or one section of a long one (with the subjects proposed so far). */
-export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence?: number; subjects?: readonly DraftSubject[]; candidates?: StoryboardInputs['candidates']; ownerNotes?: readonly string[] }): string {
-  const blocks = facts.spine.blocks.filter((b) => o.sequence === undefined || b.sequence === o.sequence);
+/**
+ * The beats call's brief: the whole scope, or one section of a long one (with the subjects proposed so far). `blocks`:
+ * only these blocks of it, in order (one half of a call whose one answer was cut off: the task then names their range).
+ */
+export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence?: number; blocks?: readonly string[]; subjects?: readonly DraftSubject[]; candidates?: StoryboardInputs['candidates']; ownerNotes?: readonly string[] }): string {
+  const blocks = facts.spine.blocks.filter((b) => (o.sequence === undefined || b.sequence === o.sequence) && (!o.blocks || o.blocks.includes(b.key)));
   // A section's edge beside an untimed word is no cut point: the nearest ones outside it are.
   const points = facts.spine.points;
   const first = points.filter((p) => p.position <= blocks[0]!.first).at(-1)!;
@@ -216,7 +219,7 @@ export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence
     continuityBrief(facts, sequences),
     ...(o.subjects?.length ? [`${subjectsBrief(o.subjects)}\nKeep these keys for the same subjects; number new ones after them.`] : []),
     ...ownerNotesBrief(o.ownerNotes),
-    `# Task\nPlan the visual beats from ${first.id} to ${last.id}${o.sequence !== undefined ? ` (section ${o.sequence} only)` : ''}: every word in exactly one beat, beats in order, each from and to a cut point above. Give each beat its three approach options, and propose the continuity subjects.`,
+    `# Task\nPlan the visual beats from ${first.id} to ${last.id}${o.blocks ? ` (this part${o.sequence !== undefined ? ` of section ${o.sequence}` : ''} only)` : o.sequence !== undefined ? ` (section ${o.sequence} only)` : ''}: every word in exactly one beat, beats in order, each from and to a cut point above. Give each beat its three approach options, and propose the continuity subjects.`,
   ].join('\n\n');
 }
 

@@ -426,7 +426,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
 
         {heldJobs.length > 0 && (
           <p className="rounded-md bg-stone-100 p-3 text-sm text-stone-700" data-generation-held>
-            Visual generation is the next milestone: it starts only after the storyboard is reviewed and accepted.
+            This step is not used: the animated video is made on the Animation page, once the storyboard is approved.
           </p>
         )}
 
@@ -628,8 +628,8 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
 function JobRetry({ jobId, held, busy, cards, onRetry }: { jobId: string; held: boolean; busy: boolean; cards: Parameters<typeof retryAsk>[1]; onRetry: () => void }) {
   if (held) {
     return (
-      <span className="text-xs text-stone-500" data-retry-held title="Visual generation is the next milestone: it starts only after the storyboard is reviewed and accepted.">
-        held: the next milestone
+      <span className="text-xs text-stone-500" data-retry-held title="This step is not used: the animated video is made on the Animation page, once the storyboard is approved.">
+        not used
       </span>
     );
   }
