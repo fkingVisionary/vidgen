@@ -6,6 +6,7 @@ import {
   SUPPORTED_LANGUAGES,
   fmtClock,
   isLanguageCode,
+  plainError,
   type ApprovalDecision,
   type ProductionWithJourney,
   type JobType,
@@ -17,17 +18,21 @@ import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
+import { ASK_WORDS, retryAsk, tookWords } from '../ask-plan.ts';
+import { AskFirst } from '../components/ask-first.tsx';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
 import { NextStepCard, useAnchor, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav, hasScriptPage, hasStoryPage, hasVoicePage } from '../components/ProjectNav.tsx';
 import { AboutLocal, JourneyLanes, JourneyNowCard, JourneyRail, JourneySpend, StepStrip, useServerNow } from '../components/progress.tsx';
 import { JudgePanel } from '../components/judge.tsx';
 import { ArchiveFilmAction, FilmHoldBanner } from '../components/lifecycle.tsx';
+import { RefreshNote, whyOf } from '../components/refresh-note.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
-import { formatDate, formatDuration, formatRuntime, formatUsd, withLocal } from '../format.ts';
+import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
 import { ANCHORS } from '../next-step.ts';
+import { refreshState } from '../refresh-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
 
 export function ProjectPage() {
@@ -39,19 +44,32 @@ export function ProjectPage() {
     refetchInterval: (q) => (q.state.data?.jobs.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING') ? 1_500 : 10_000),
   });
 
-  const progress = useQuery({ queryKey: ['progress', id], queryFn: () => api.projectProgress(id), refetchInterval: (q) => pollInterval(q.state.data ? [q.state.data] : undefined, 2_000, 30_000) });
+  // Only a film has steps of its own: an episode's story has them on its episode's page, and the server answers this
+  // question for one with a refusal, so it is not asked (it was asked twice a load, and its refusal shown as an error).
+  const film = project.data?.kind === 'FILM';
+  const progress = useQuery({
+    queryKey: ['progress', id],
+    queryFn: () => api.projectProgress(id),
+    enabled: film,
+    refetchInterval: (q) => pollInterval(q.state.data ? [q.state.data] : undefined, 2_000, 30_000),
+  });
   // A link to a part of this page (#judge) scrolls there once the page and its strip have loaded, so nothing above it
   // moves it afterwards.
-  useAnchor(project.isSuccess && !progress.isPending);
+  // Once the project has been read once, a read that fails does not move the page's anchor again.
+  useAnchor(!!project.data && (!film || !progress.isPending));
 
   if (project.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
-  if (project.isError) return <p className="text-sm text-red-700">Could not load project: {project.error.message}</p>;
+  // KI-912: a refresh that fails (the signal dropped for a moment) keeps the page as it was last read, with one line
+  // saying so. Only a project that was never read has nothing to show but the error.
+  if (!project.data) return <p className="text-sm break-words text-red-700">Could not load project: {plainReason(project.error.message)}</p>;
   const p = project.data;
   // An archived film starts nothing: its next step and its action buttons leave the page until it is brought back.
   const archivedFilm = p.kind === 'FILM' && !!p.archivedAt;
 
   return (
     <div className="space-y-6">
+      {/* KI-911: also while a read waits for the signal, and with what the server answered folded under the line. */}
+      {refreshState(project) === 'STALE' && <RefreshNote why={whyOf(project.error)} />}
       <ProjectTop project={p} progress={progress} actions={!archivedFilm} />
       {/* Everything that was here before the journey: the stage links, the sixteen steps, the facts. One tap away. */}
       <details id="details" className="group rounded-lg border border-stone-200 bg-white" data-all-details>
@@ -108,7 +126,7 @@ export function ProjectPage() {
               <p className={`text-xs ${p.research.qualityPassed ? 'text-emerald-700' : 'text-red-700'}`}>
                 Quality gate {p.research.qualityPassed ? 'passed' : 'failed'}
               </p>
-              <Link to={`/projects/${p.slug}/research`} className="mt-2 inline-block rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
+              <Link to={`/projects/${p.slug}/research`} className="mt-2 inline-flex min-h-11 items-center rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
                 Open dossier →
               </Link>
             </Card>
@@ -120,7 +138,7 @@ export function ProjectPage() {
               {p.costs.includesEstimates && <span className="ml-2 align-middle text-xs font-normal text-amber-700">estimated</span>}
             </p>
             <p className="text-xs text-stone-500">
-              {p.costs.providerCalls} provider call(s) · {p.costs.mockCalls} MOCK · {p.costs.failedCalls} failed
+              {p.costs.providerCalls} {p.costs.providerCalls === 1 ? 'call' : 'calls'} to outside services · {p.costs.mockCalls} {p.costs.mockCalls === 1 ? 'practice run' : 'practice runs'} · {p.costs.failedCalls} failed
               {p.costs.unpricedCalls > 0 && <span className="text-red-700"> · {p.costs.unpricedCalls} unpriced (missing from total)</span>}
             </p>
             {p.costs.byProvider.length > 0 && (
@@ -131,15 +149,13 @@ export function ProjectPage() {
                       <td className="py-0.5 text-stone-600">{b.provider}</td>
                       <td className="py-0.5 text-right tabular-nums">{b.calls} calls</td>
                       <td className="py-0.5 text-right tabular-nums">{withLocal(formatUsd(b.totalUsd), b.totalUsd)}</td>
-                      <td className="py-0.5 pl-2 text-right text-stone-400">{b.costBases.map((x) => x.toLowerCase().replace('_', ' ')).join(', ')}</td>
+                      <td className="py-0.5 pl-2 text-right text-stone-600">{b.costBases.map((x) => x.toLowerCase().replace('_', ' ')).join(', ')}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             )}
-            <p className="mt-1 text-[11px] text-stone-400">
-              Estimates = reported usage × configured list prices. Vendor-reported amounts are used when a provider returns them.
-            </p>
+            <p className="mt-1 text-xs text-stone-600">An estimate is what was used, times each service's list price. Where a service reports what it charged, that amount is used instead.</p>
           </Card>
           <Card title="Approvals">
             {p.approvals.length === 0 ? (
@@ -160,7 +176,7 @@ export function ProjectPage() {
             <ul className="max-h-96 space-y-2 overflow-y-auto text-xs">
               {p.events.map((e) => (
                 <li key={e.id}>
-                  <span className="text-stone-400">{formatDate(e.createdAt)}</span>
+                  <span className="text-stone-600">{formatDate(e.createdAt)}</span>
                   <div className="text-stone-700">{e.message}</div>
                 </li>
               ))}
@@ -175,7 +191,7 @@ export function ProjectPage() {
 function Meta({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex gap-2">
-      <dt className="w-24 shrink-0 text-stone-400">{label}</dt>
+      <dt className="w-24 shrink-0 text-stone-600">{label}</dt>
       <dd>{children}</dd>
     </div>
   );
@@ -233,7 +249,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-const button = 'rounded-md px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40';
+const button = 'min-h-11 rounded-md px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40';
 
 /** Button text for starting a job, where "Run <job>" is not the clearest. */
 const ACTION_LABELS: Partial<Record<JobType, string>> = {
@@ -250,7 +266,7 @@ function ScriptCard({ project: p }: { project: ProjectDetailView }) {
         {s.targetDurationSec ? ` (target ${fmtClock(s.targetDurationSec)})` : ''}
       </p>
       <p className={`text-xs ${s.qualityPassed ? 'text-emerald-700' : 'text-red-700'}`}>Script gate {s.qualityPassed ? 'passed' : 'has blocking findings'}</p>
-      <Link to={`/projects/${p.slug}/script`} className="mt-2 inline-block rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
+      <Link to={`/projects/${p.slug}/script`} className="mt-2 inline-flex min-h-11 items-center rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
         Open script →
       </Link>
     </Card>
@@ -280,7 +296,7 @@ function StoryCard({ project: p }: { project: ProjectDetailView }) {
           Content opportunities: {a.opportunities.shorts} short-form, {a.opportunities.longForm} long-form · {a.opportunities.approved} approved
         </p>
       )}
-      <Link to={`/projects/${p.slug}/story`} className="mt-2 inline-block rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
+      <Link to={`/projects/${p.slug}/story`} className="mt-2 inline-flex min-h-11 items-center rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
         Open story →
       </Link>
     </Card>
@@ -307,7 +323,7 @@ function StoryboardCard({ project: p }: { project: ProjectDetailView }) {
       ) : (
         <p className="text-sm text-stone-500">No storyboard yet: it is planned on the narration's real audio.</p>
       )}
-      <Link to={`/projects/${p.slug}/storyboard`} className="mt-2 inline-block rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
+      <Link to={`/projects/${p.slug}/storyboard`} className="mt-2 inline-flex min-h-11 items-center rounded-md bg-stone-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-stone-700">
         {s ? 'Open storyboard →' : 'Plan the storyboard →'}
       </Link>
     </Card>
@@ -376,7 +392,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
               Story mining found {p.story.pack?.candidateCount ?? 0} story candidates; {p.story.pack?.selectedCount ?? 0} are selected for the documentary so far. On the Story page,
               read them, approve, reject or flag each one, keep {selection.min}–{selection.max} selected, then generate the story architecture there.
             </p>
-            <Link to={storyPage} className={`${button} mt-2 inline-block bg-sky-700 text-white hover:bg-sky-600`}>
+            <Link to={storyPage} className={`${button} mt-2 inline-flex items-center bg-sky-700 text-white hover:bg-sky-600`}>
               Review story candidates →
             </Link>
           </div>
@@ -395,7 +411,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
           <div className="rounded-md border border-sky-200 bg-sky-50 p-3">
             <p className="text-sm font-medium text-sky-950">{p.status === 'STORY_APPROVED' ? 'Your turn: write the script' : active.some((j) => j.type === 'SCRIPT') ? 'The script is being written' : 'The script is back with you'}</p>
             <p className="mt-1 text-sm text-sky-900">The Script Engine turns the approved story architecture into narration, section by section, and stops for your review. No voice is generated.</p>
-            <Link to={scriptPage} className={`${button} mt-2 inline-block bg-sky-700 text-white hover:bg-sky-600`}>
+            <Link to={scriptPage} className={`${button} mt-2 inline-flex items-center bg-sky-700 text-white hover:bg-sky-600`}>
               Open the Script page →
             </Link>
           </div>
@@ -419,21 +435,22 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
             <div className="flex flex-wrap gap-2">
               {runnableJobs.map((type) => {
                 const busy = active.some((j) => j.type === type);
+                const label = ACTION_LABELS[type] ?? `Run ${JOB_TYPE_LABELS[type]}`;
+                // KI-911: the step can spend money and the button names no price: asked once before it is started.
                 return (
-                  <button
-                    key={type}
-                    disabled={busy || enqueue.isPending}
-                    onClick={() => enqueue.mutate(type)}
-                    className={`${button} bg-sky-700 text-white hover:bg-sky-600`}
-                  >
-                    {busy ? `${JOB_TYPE_LABELS[type]}: running…` : (ACTION_LABELS[type] ?? `Run ${JOB_TYPE_LABELS[type]}`)}
-                  </button>
+                  <AskFirst key={type} question={ASK_WORDS.run(label)} onYes={() => enqueue.mutate(type)} off={busy || enqueue.isPending}>
+                    {(askFirst) => (
+                      <button disabled={busy || enqueue.isPending} onClick={askFirst} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+                        {busy ? `${JOB_TYPE_LABELS[type]}: running…` : label}
+                      </button>
+                    )}
+                  </AskFirst>
                 );
               })}
             </div>
             <p className="mt-1 text-xs text-stone-500">
               {p.actions.startsPhase ? `Starts the “${STATUS_LABELS[p.actions.startsPhase]}” phase. ` : ''}
-              {runnableJobs.map((t) => `${JOB_TYPE_LABELS[t]}: ${realStages.includes(t) ? 'real' : 'MOCK placeholder'}`).join(' · ')}
+              {runnableJobs.map((t) => `${JOB_TYPE_LABELS[t]}: ${realStages.includes(t) ? 'real' : 'practice run'}`).join(' · ')}
             </p>
           </div>
         )}
@@ -454,7 +471,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
             {p.actions.gate.gate === 'RESEARCH' && p.research && (
               <div className="mt-1">
                 <p className="text-xs text-violet-800">Read the dossier before deciding.</p>
-                <Link to={`/projects/${p.slug}/research`} className={`${button} mt-1 inline-block bg-violet-700 text-white hover:bg-violet-600`}>
+                <Link to={`/projects/${p.slug}/research`} className={`${button} mt-1 inline-flex items-center bg-violet-700 text-white hover:bg-violet-600`}>
                   Open research dossier v{p.research.version} →
                 </Link>
               </div>
@@ -462,7 +479,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
             {p.actions.gate.gate === 'STORY' && p.story.architecture && (
               <div className="mt-1">
                 <p className="text-xs text-violet-800">Read the story architecture before deciding.</p>
-                <Link to={storyPage} className={`${button} mt-1 inline-block bg-violet-700 text-white hover:bg-violet-600`}>
+                <Link to={storyPage} className={`${button} mt-1 inline-flex items-center bg-violet-700 text-white hover:bg-violet-600`}>
                   Open story architecture v{p.story.architecture.version} →
                 </Link>
               </div>
@@ -470,7 +487,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
             {p.actions.gate.gate === 'SCRIPT' && p.script && (
               <div className="mt-1">
                 <p className="text-xs text-violet-800">Read the script before deciding: blocking findings and rejected sections stop approval.</p>
-                <Link to={scriptPage} className={`${button} mt-1 inline-block bg-violet-700 text-white hover:bg-violet-600`}>
+                <Link to={scriptPage} className={`${button} mt-1 inline-flex items-center bg-violet-700 text-white hover:bg-violet-600`}>
                   Open script v{p.script.version} →
                 </Link>
               </div>
@@ -478,7 +495,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
             {storyboardGate && (
               <div className="mt-1">
                 <p className="text-xs text-violet-800">Decide on the Storyboard page: the decision names the version you reviewed, and blocking findings, rejected shots and unapproved narration stop approval there.</p>
-                <Link to={storyboardPage} className={`${button} mt-1 inline-block bg-violet-700 text-white hover:bg-violet-600`}>
+                <Link to={storyboardPage} className={`${button} mt-1 inline-flex items-center bg-violet-700 text-white hover:bg-violet-600`}>
                   Open the storyboard →
                 </Link>
               </div>
@@ -533,7 +550,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
           </details>
         )}
 
-        {error && <p className="text-sm text-red-700">{error.message}</p>}
+        {error && <p className="text-sm break-words text-red-700">{plainReason(error.message)}</p>}
       </div>
     </Card>
   );
@@ -543,6 +560,12 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   const realStages = health.data?.realStages ?? [];
   const retry = useProjectMutation(p, (jobId: string) => api.retryJob(jobId));
+  // The queue's card for a failed job carries the question Home asks before its Retry (what it may spend, and what the
+  // video has spent): read only where a job can be tried again, so the same question is asked here.
+  const again = p.jobs.some((j) => j.status === 'FAILED' || j.status === 'CANCELLED');
+  const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, enabled: again });
+  const way = (j: ProjectDetailView['jobs'][number]) =>
+    (j.status === 'FAILED' || j.status === 'CANCELLED') && <JobRetry jobId={j.id} held={generationHeld(realStages, j.type)} busy={retry.isPending} cards={inbox.data?.cards} onRetry={() => retry.mutate(j.id)} />;
   return (
     <Card title="Jobs">
       {p.jobs.length === 0 ? (
@@ -557,7 +580,7 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
                 <th className="py-1 pr-3 font-medium">Attempts</th>
                 <th className="py-1 pr-3 font-medium">Duration</th>
                 <th className="py-1 pr-3 font-medium">Created</th>
-                <th className="py-1 font-medium" />
+                <th className="hidden py-1 font-medium sm:table-cell" />
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 align-top">
@@ -567,7 +590,9 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
                     <div className="flex items-center gap-1.5">
                       {JOB_TYPE_LABELS[j.type]} {j.isMock && <MockBadge />}
                     </div>
-                    {j.error && <div className="mt-1 max-w-md text-xs break-words text-red-700">{j.error}</div>}
+                    {j.error && <div className="mt-1 max-w-md text-xs break-words text-red-700">{plainError(j.error) ?? j.error}</div>}
+                    {/* On a phone the table's last column is four columns off the screen: the way on stands here, under the job. */}
+                    <div className="mt-2 empty:hidden sm:hidden">{way(j)}</div>
                     {j.result !== null && (
                       <details className="mt-1 text-xs text-stone-500">
                         <summary className="cursor-pointer">Result</summary>
@@ -579,30 +604,47 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
                     <JobStatusBadge status={j.status} />
                   </td>
                   <td className="py-2 pr-3 tabular-nums">
-                    {j.attempts}/{j.maxAttempts}
+                    {j.attempts} of {j.maxAttempts}
                   </td>
-                  <td className="py-2 pr-3 tabular-nums text-stone-600">{formatDuration(j.startedAt, j.completedAt)}</td>
+                  <td className="py-2 pr-3 tabular-nums text-stone-600">{tookWords(j.startedAt, j.completedAt)}</td>
                   <td className="py-2 pr-3 text-stone-600">{formatDate(j.createdAt)}</td>
-                  <td className="py-2 text-right">
-                    {(j.status === 'FAILED' || j.status === 'CANCELLED') &&
-                      (generationHeld(realStages, j.type) ? (
-                        <span className="text-xs text-stone-500" data-retry-held title="Visual generation is the next milestone: it starts only after the storyboard is reviewed and accepted.">
-                          held: the next milestone
-                        </span>
-                      ) : (
-                        <button disabled={retry.isPending} onClick={() => retry.mutate(j.id)} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`}>
-                          Retry
-                        </button>
-                      ))}
-                  </td>
+                  <td className="hidden py-2 text-right sm:table-cell">{way(j)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      {retry.error && <p className="mt-2 text-sm text-red-700">{retry.error.message}</p>}
+      {retry.error && <p className="mt-2 text-sm break-words text-red-700">{plainReason(retry.error.message)}</p>}
     </Card>
+  );
+}
+
+/**
+ * A failed job's way on: Retry, or why it is held. KI-911: a retry can spend money, so it is asked once before it is
+ * sent, with the question and the price Home's card for the same job shows (retryAsk); with no card for it, only that
+ * it can spend money. The button is a full finger tall.
+ */
+function JobRetry({ jobId, held, busy, cards, onRetry }: { jobId: string; held: boolean; busy: boolean; cards: Parameters<typeof retryAsk>[1]; onRetry: () => void }) {
+  if (held) {
+    return (
+      <span className="text-xs text-stone-500" data-retry-held title="Visual generation is the next milestone: it starts only after the storyboard is reviewed and accepted.">
+        held: the next milestone
+      </span>
+    );
+  }
+  const ask = retryAsk(jobId, cards);
+  return (
+    <AskFirst question={ask.question} onYes={onRetry} off={busy}>
+      {(askFirst) => (
+        <span className="inline-flex flex-col items-start gap-1 sm:items-end">
+          <button disabled={busy} onClick={askFirst} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`} data-retry-job={jobId}>
+            Retry
+          </button>
+          {ask.price && <span className="text-sm font-normal text-stone-600 tabular-nums">{ask.price}</span>}
+        </span>
+      )}
+    </AskFirst>
   );
 }
 
@@ -630,6 +672,7 @@ function ProjectTop({ project, progress, actions }: { project: ProjectDetailView
       el.scrollIntoView({ block: 'start', behavior: 'smooth' });
     }
   };
+  const film = project.kind === 'FILM';
   const d = progress.data;
   const what = d ? [d.channel?.name, d.journey.what].filter(Boolean).join(' · ') : project.channel?.name;
   return (
@@ -647,10 +690,22 @@ function ProjectTop({ project, progress, actions }: { project: ProjectDetailView
         {what && <p className="mt-0.5 text-sm text-stone-500">{what}</p>}
       </div>
       <FilmHoldBanner project={project} />
-      {progress.isPending && <p className="text-sm text-stone-500">Loading where this stands…</p>}
+      {!film && (
+        <>
+          {/* The project's view carries no id of its episode, so the link goes to the list the episode is on. */}
+          <div data-episode-part>
+            <p className="text-sm break-words text-stone-700">{project.kind === 'EPISODE_STORY' ? 'This story is part of an episode' : 'This is part of an episode'}: its steps are on the episode's page.</p>
+            <Link to="/making" className="inline-flex min-h-11 items-center text-sm font-medium text-stone-900 underline underline-offset-2">
+              Find the episode in Making
+            </Link>
+          </div>
+          {actions && <NextStepCard project={project} />}
+        </>
+      )}
+      {film && progress.isPending && <p className="text-sm text-stone-500">Loading where this stands…</p>}
       {progress.isError && (
         <>
-          <p className="text-sm break-words text-stone-600">Where this stands cannot be shown: {progress.error.message}</p>
+          <p className="text-sm break-words text-stone-600">Where this stands cannot be shown: {plainReason(progress.error.message)}</p>
           {actions && <NextStepCard project={project} />}
         </>
       )}

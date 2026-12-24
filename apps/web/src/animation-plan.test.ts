@@ -1,4 +1,4 @@
-import { ImportTrackInput, type AnimationEstimateView, type AnimationRenderReport, type JobView, type ProjectStoryboardView } from '@docengine/core';
+import { INFORMATION_CHECKS, ImportTrackInput, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type JobView, type ProjectStoryboardView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { EMPORIUM_TRACKS, emporiumFileName, emporiumImport } from '../../../modules/animation/src/music/emporium.ts';
 import {
@@ -6,6 +6,8 @@ import {
   approvedVersion,
   audioType,
   checkName,
+  checkWord,
+  checksLine,
   confirmKey,
   confirmText,
   costText,
@@ -18,10 +20,13 @@ import {
   estimateText,
   guessArea,
   hasAnimationPage,
+  informs,
   levelsText,
   megabytes,
   pacingText,
+  pillWord,
   plainReason,
+  progressWords,
   renderLabel,
   renderLine,
   renderRequest,
@@ -33,6 +38,8 @@ import {
   versionChoices,
   EMPTY_UPLOAD,
 } from './animation-plan.ts';
+import { NO_FULL_PRICE, mockText, noFullPrice } from './animation-plan.ts';
+import { linkedOutside, linkedRender, openRender, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
 
 const job = (status: JobView['status']) => ({ id: `job-${status}`, type: 'ANIMATION_RENDER', status }) as JobView;
 const board = (over: Partial<ProjectStoryboardView> = {}) => ({ id: 'sb-1', version: 1, status: 'IN_REVIEW', scope: 'PARTIAL', approved: null, ...over }) as ProjectStoryboardView;
@@ -138,10 +145,96 @@ describe('choosing the version and confirming', () => {
   });
 });
 
+const rid = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+/** A render read by itself (with its report). */
+const full = (over: Partial<AnimationRenderView> = {}): AnimationRenderView => ({
+  id: rid(1),
+  projectId: 'project-1',
+  storyboardId: 'sb-1',
+  storyboardVersion: 1,
+  voiceAssemblyId: null,
+  status: 'FAILED',
+  jobId: null,
+  assetId: null,
+  videoUrl: null,
+  estimateUsd: 0.4,
+  maxCostUsd: 3,
+  costUsd: null,
+  error: null,
+  checksPassed: null,
+  report: null,
+  createdBy: null,
+  createdAt: '2026-03-01T10:00:00.000Z',
+  finishedAt: null,
+  ...over,
+});
+/** The same render as the list carries it. */
+const line = (n: number, over: Partial<AnimationRenderSummaryView> = {}): AnimationRenderSummaryView => ({ ...renderSummary(full({ id: rid(n), createdAt: `2026-03-${String(n).padStart(2, '0')}T10:00:00.000Z` })), ...over });
+
+describe('the render the page opens (the list carries the newest renders, each without its report)', () => {
+  it('a render of the list and its report, read apart, make the render the page shows; and back', () => {
+    const one = full({ status: 'SUCCEEDED', checksPassed: true, costUsd: 0.25, videoUrl: '/api/assets/a/content', report: report() });
+    const listed = renderSummary(one);
+    expect(listed).not.toHaveProperty('report');
+    expect(listed.durationMs).toBe(report().durationMs);
+    expect(renderWithReport(listed, one.report)).toEqual(one);
+    expect(renderWithReport(renderSummary(full()), null)).toEqual(full());
+  });
+
+  it('opens the render its link names, else the newest while it is being made or has failed, else the newest finished one', () => {
+    const list = [line(5, { status: 'RUNNING' }), line(4, { status: 'FAILED' }), line(3, { status: 'SUCCEEDED' }), line(2, { status: 'SUCCEEDED' })];
+    expect(openRender(list, rid(2))?.id).toBe(rid(2));
+    // The newest is being made: it is the one opened (how far it is), not the older finished video.
+    expect(openRender(list, null)?.id).toBe(rid(5));
+    expect(openRender(list, rid(99))?.id).toBe(rid(5));
+    expect(openRender([line(5, { status: 'QUEUED' }), ...list.slice(2)], null)?.id).toBe(rid(5));
+    // The newest failed: it is the one opened (why it failed), though an older one finished.
+    expect(openRender(list.slice(1), null)?.id).toBe(rid(4));
+    // The newest finished: it is opened, whatever failed before it.
+    expect(openRender([line(6, { status: 'SUCCEEDED' }), ...list], null)?.id).toBe(rid(6));
+    expect(openRender(list.slice(2), null)?.id).toBe(rid(3));
+    expect(openRender(list.slice(0, 2), null)?.id).toBe(rid(5));
+    expect(openRender([], null)).toBeNull();
+    // The link's render is being read by itself: no other render is opened in the meantime.
+    expect(openRender(list, rid(99), true)).toBeNull();
+    expect(openRender(list, rid(2), true)?.id).toBe(rid(2));
+  });
+
+  it('a render the link names is read by itself only where the list does not hold it', () => {
+    const list = [line(5), line(4)];
+    expect(linkedOutside(list, rid(1))).toBe(true);
+    expect(linkedOutside(list, rid(4))).toBe(false);
+    expect(linkedOutside(list, null)).toBe(false);
+    expect(linkedOutside(list, 'not-a-render')).toBe(false);
+  });
+
+  it('what that read gives: this project\'s render, none, or wait', () => {
+    const old = full({ id: rid(1), status: 'SUCCEEDED', report: report() });
+    expect(linkedRender({ data: old, failed: false, listReading: false }, 'project-1')).toEqual(renderSummary(old));
+    expect(linkedRender({ data: old, failed: false, listReading: false }, 'project-2')).toBeNull();
+    expect(linkedRender({ data: undefined, failed: true, listReading: false }, 'project-1')).toBeNull();
+    // A render just started: its link is set while the list is read again, and the page opens what it did before.
+    expect(linkedRender({ data: undefined, failed: false, listReading: true }, 'project-1')).toBeNull();
+    expect(linkedRender({ data: undefined, failed: false, listReading: false }, 'project-1')).toBeUndefined();
+  });
+
+  it('the link\'s render takes its place in the list, newest first', () => {
+    const list = [line(5), line(4), line(2)];
+    expect(withLinked(list, line(1)).map((r) => r.id)).toEqual([rid(5), rid(4), rid(2), rid(1)]);
+    expect(withLinked(list, line(3)).map((r) => r.id)).toEqual([rid(5), rid(4), rid(3), rid(2)]);
+    expect(withLinked(list, line(6)).map((r) => r.id)).toEqual([rid(6), rid(5), rid(4), rid(2)]);
+    expect(withLinked(list, line(4)).map((r) => r.id)).toEqual([rid(5), rid(4), rid(2)]);
+    expect(withLinked(list, null)).toEqual(list);
+  });
+});
+
 describe('a render in words', () => {
   it('the line in the list', () => {
-    expect(renderLine({ storyboardVersion: 1, status: 'SUCCEEDED', checksPassed: true, costUsd: 0.25, report: report() })).toBe('Storyboard v1 · Finished · 1:50 · checks passed · spent $0.25');
-    expect(renderLine({ storyboardVersion: 2, status: 'RUNNING', checksPassed: null, costUsd: null, report: null })).toBe('Storyboard v2 · Rendering');
+    expect(renderLine({ storyboardVersion: 1, status: 'SUCCEEDED', checksPassed: true, costUsd: 0.25, durationMs: report().durationMs })).toBe('Storyboard v1 · Finished · 1:50 · checks passed · spent $0.25');
+    expect(renderLine({ storyboardVersion: 2, status: 'RUNNING', checksPassed: null, costUsd: null, durationMs: null })).toBe('Storyboard v2 · Rendering');
+    // The list carries a render without its report: the line reads the same off the length alone as off the report.
+    expect(renderLine(renderSummary(full({ status: 'SUCCEEDED', checksPassed: true, costUsd: 0.25, report: report() })))).toBe('Storyboard v1 · Finished · 1:50 · checks passed · spent $0.25');
+    expect(renderLine(renderSummary(full({ status: 'SUCCEEDED' })))).toBe('Storyboard v1 · Finished');
   });
 
   it('scenes by type and how they were staged', () => {
@@ -166,7 +259,7 @@ describe('a render in words', () => {
     expect(checkName({ name: 'state' })).toBe('Places shown as the story left them');
     // One particular thing's drawing never another of its kind (KIND-1, KI-838).
     expect(checkName({ name: 'kinds' })).toBe('Right drawing for each thing');
-    expect(checkName({ name: 'continuity' })).toBe('Continuity');
+    expect(checkName({ name: 'continuity' })).toBe('Cuts within a place');
     // The checks of the finished file, a story's own drawings and what is said against what is shown (KI-895, KI-897, KI-901).
     expect(checkName({ name: 'cast-keys' })).toBe("This story's own drawings");
     expect(checkName({ name: 'flash' })).toBe('Flash frames');
@@ -175,6 +268,84 @@ describe('a render in words', () => {
     expect(checkName({ name: 'file-sound' })).toBe('Finished file: sound');
     expect(checkName({ name: 'file-scan' })).toBe('Finished file check');
     expect(checkName({ name: 'shown' })).toBe('Said and shown');
+  });
+
+  /** Every check a render writes (the names its job and its stages give), each with a name of its own (KI-911). */
+  const WRITTEN = [
+    'probe', 'music-levels', 'motion', 'music', 'sets', 'style-anchors', 'cast-qa', 'look', 'presenter', 'continuity', 'shown', 'flight', 'solids', 'heads', 'groups', 'kinds',
+    'state', 'cast-keys', 'danger', 'sfx-levels', 'sfx', 'people', 'no-pops', 'props-grounded', 'cast', 'captions', 'apart', 'flash', 'blank', 'file-picture', 'file-sound', 'file-scan',
+    'narration-level',
+  ];
+
+  it('no check is shown by its id (KI-911)', () => {
+    expect(checkName({ name: 'props-grounded' })).toBe('Things rest on something');
+    expect(checkName({ name: 'presenter' })).toBe('Narrator on screen');
+    expect(checkName({ name: 'sfx-levels' })).toBe('Sound effect loudness');
+    expect(checkName({ name: 'sfx' })).toBe('Sound effects');
+    expect(checkName({ name: 'flight' })).toBe('Flying things');
+    expect(checkName({ name: 'heads' })).toBe('Heads clear');
+    expect(checkName({ name: 'apart' })).toBe('People not on top of each other');
+    expect(checkName({ name: 'sets' })).toBe('Every scene has a place');
+    expect(checkName({ name: 'people' })).toBe('People in every scene');
+    expect(checkName({ name: 'cast' })).toBe("Only the story's people");
+    expect(checkName({ name: 'captions' })).toBe('Nothing hidden by captions');
+    expect(checkName({ name: 'narration-level' })).toBe('How even the voice is');
+    // The check is of words left floating on the picture, whatever its id says.
+    expect(checkName({ name: 'no-pops' })).toBe('No words floating on the picture');
+    const names = WRITTEN.map((name) => checkName({ name }));
+    // A name of its own, in words: no dashes of an id, none of its short forms.
+    expect(new Set(names).size).toBe(WRITTEN.length);
+    for (const said of names) expect(said).not.toMatch(/[-_]|\b(sfx|qa|pops|props|probe)\b/i);
+    for (const name of INFORMATION_CHECKS) expect(WRITTEN).toContain(name);
+    // One added later still reads as words.
+    expect(checkName({ name: 'new-check' })).toBe('New check');
+  });
+
+  it('a check that only informs is a note, never a failure (KI-911)', () => {
+    expect(informs({ name: 'shown' })).toBe(true);
+    expect(informs({ name: 'probe' })).toBe(false);
+    // The report's pill for a check: its result, and whether it only informs.
+    const pill = (c: { name: string; ok: boolean }) => pillWord(c.ok, informs(c));
+    expect(pill({ name: 'shown', ok: false })).toBe('note');
+    expect(pill({ name: 'shown', ok: true })).toBe('pass');
+    expect(pill({ name: 'probe', ok: false })).toBe('fail');
+    for (const name of INFORMATION_CHECKS) {
+      expect(pill({ name, ok: false })).toBe('note');
+      expect(checkWord({ name, ok: false })).toBe('note');
+    }
+    expect(checkWord({ name: 'motion', ok: false })).toBe('flagged');
+    expect(checkWord({ name: 'motion', ok: true })).toBe('passed');
+    // A row of the report: the music's row is information too, and a row nothing was checked on has no pill.
+    expect(pillWord(false, true)).toBe('note');
+    expect(pillWord(false, false)).toBe('fail');
+    expect(pillWord(true, true)).toBe('pass');
+    expect(pillWord(null, false)).toBeNull();
+    expect(pillWord(undefined, true)).toBeNull();
+  });
+
+  it('the sample counts only the checks that count, each by its plain name (KI-911)', () => {
+    const checks = [
+      { name: 'probe', ok: true, detail: '1280×720' },
+      { name: 'motion', ok: false, detail: 'a still hold of 4.2 s' },
+      { name: 'music', ok: false, detail: 'narration only' },
+      { name: 'shown', ok: false, detail: 'named but not in the scene: 2' },
+      { name: 'people', ok: true, detail: 'every scene has its people' },
+    ];
+    expect(checksLine(checks)).toBe('1 of 3 flagged: Motion check (a still hold of 4.2 s).');
+    expect(checksLine(checks.filter((c) => c.name !== 'motion'))).toBe('All 2 checks passed.');
+  });
+
+  it('what a render is doing now, without frames, parts or scene numbers (KI-911)', () => {
+    expect(progressWords('Rendering: 60% (2166/3384 frames)')).toBe('Putting the video together: 60%');
+    expect(progressWords('Rendering: 100% (3384/3384 frames)')).toBe('Putting the video together: 100%');
+    // The video is being put together, with no percentage on the line.
+    expect(progressWords('Rendering 12 scenes, 64.0 s at 1280×720')).toBe('Putting the video together');
+    expect(progressWords('Rendering: resumed at scene 4 of 12 after a restart (3 of 6 parts were already drawn)')).toBe('Putting the video together');
+    expect(progressWords('Rendering again: 2 of 6 parts are unchanged and kept; drawing from scene 5 of 12')).toBe('Putting the video together');
+    // Anything else: the work before and after it.
+    expect(progressWords('Choreographing SH004 (4/12)')).toBe('Working on the pictures and sound');
+    expect(progressWords('Said and shown: 2 ABSENT, 1 PERSON')).toBe('Working on the pictures and sound');
+    expect(progressWords('')).toBe('Working on the pictures and sound');
   });
 
   it('render speed and cost', () => {
@@ -278,5 +449,31 @@ describe('channels and the music library', () => {
     expect(uploadSize(12_158_718, max)).toEqual({ problem: null, note: null });
     expect(uploadSize(186_048_000, max).note).toBe('The file is about 186 MB: from a phone, send it over Wi-Fi and keep this page open until it says it is in the library. An MP3 of the same track works too and is about a tenth of the size.');
     expect(uploadSize(300e6, max)).toEqual({ problem: 'The file is about 300 MB: the server takes up to 250 MB. Upload an MP3 of it instead (about a tenth of the size).', note: null });
+  });
+});
+
+describe('a render’s stand-ins and a price that is not there yet, in the owner’s words (KI-911)', () => {
+  it('calls stand-ins a practice run, never by their code name', () => {
+    expect(mockText({ ai: false, image: false, storage: false })).toBeNull();
+    expect(mockText({ ai: true, image: false, storage: false })).toBe('Practice run: the choreographer is a stand-in here. Its pictures are labelled placeholders.');
+    expect(mockText({ ai: true, image: true, storage: false })).toBe('Practice run: the choreographer and the image generator are stand-ins here. Its pictures are labelled placeholders.');
+    expect(mockText({ ai: true, image: true, storage: true })).toBe(
+      'Practice run: the choreographer, the image generator and storage are stand-ins here. Its pictures are labelled placeholders, and its files are lost when the server restarts.',
+    );
+    for (const m of [{ ai: true, image: false, storage: false }, { ai: false, image: true, storage: true }, { ai: true, image: true, storage: true }]) expect(mockText(m)).not.toMatch(/mock/i);
+  });
+
+  it('says there is no price for the full video yet where the server refused the estimate (409), and nothing for any other failure', () => {
+    expect(NO_FULL_PRICE).toBe('The full storyboard is not approved yet, so there is no price for the full video yet.');
+    expect(noFullPrice(Object.assign(new Error('The project has no approved storyboard version to render'), { status: 409 }))).toBe(NO_FULL_PRICE);
+    // Never the server's own refusal.
+    expect(noFullPrice(Object.assign(new Error('The project has no approved storyboard version to render'), { status: 409 }))).not.toMatch(/version to render/);
+    // Another refusal is not this one: nothing is said in its place.
+    expect(noFullPrice(Object.assign(new Error('The channel’s profile cannot be read'), { status: 409 }))).toBeNull();
+    expect(noFullPrice(Object.assign(new Error('The project has no approved storyboard version to render'), { status: 404 }))).toBeNull();
+    expect(noFullPrice(Object.assign(new Error('HTTP 500'), { status: 500 }))).toBeNull();
+    expect(noFullPrice(new TypeError('Failed to fetch'))).toBeNull();
+    expect(noFullPrice(null)).toBeNull();
+    expect(noFullPrice(undefined)).toBeNull();
   });
 });

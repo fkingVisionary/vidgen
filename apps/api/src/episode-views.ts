@@ -65,6 +65,7 @@ import {
   type EpisodeStoryProgressView,
   type EscalationKind,
   type FrameHoldStep,
+  type HoldChoiceEstimates,
   type JobType,
   type Journey,
   type ProjectStatus,
@@ -74,6 +75,7 @@ import {
   type StoryLaneStep,
   type StoryOwnerStep,
   STORY_LANE_STEPS,
+  soundNoteOf,
 } from '@docengine/core';
 import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { channelConfigById } from '@docengine/channel';
@@ -81,11 +83,13 @@ import { Prisma, type Database } from '@docengine/database';
 import { cutWatchOf } from '@docengine/episode-media';
 import {
   FRAME_RESERVE_USD,
+  FIX_TAIL_USD,
   PROGRESS_UNIT_COSTS_USD,
   EPISODE_DIRECTOR_WAITING,
   EPISODE_NAMED_STORIES,
   EPISODE_ORDER_OVERRIDDEN,
   EPISODE_ORDER_SENT_BACK,
+  EPISODE_PACKAGING_ESTIMATE_USD,
   EPISODE_PRONUNCIATIONS_NEEDED,
   EPISODE_RUNTIME_CHECKED,
   EpisodeBudgetUnreadableError,
@@ -278,8 +282,9 @@ export async function episodeReadiness(deps: ReadinessDeps, ref: string): Promis
 const cents = (usd: number) => Math.round(usd * 100) / 100;
 
 /**
- * The Autopilot's own step estimates (what a film's card adds up for its expected total, PROGRESS_UNIT_COSTS_USD) by
- * the seven steps of a story's lane, each with its Judge's check. No packaging: an episode is packaged once, on its frame.
+ * What each step usually costs (what a film's card adds up for its expected total, PROGRESS_UNIT_COSTS_USD: the
+ * Autopilot's step estimates, and the storyboard and the render at what they measure, KI-934) by the seven steps of a
+ * story's lane, each with its Judge's check. No packaging: an episode is packaged once, on its frame.
  */
 const LANE_UNITS: Readonly<Record<StoryLaneStep, readonly ProgressUnit[]>> = {
   RESEARCH: ['RESEARCH'],
@@ -291,25 +296,28 @@ const LANE_UNITS: Readonly<Record<StoryLaneStep, readonly ProgressUnit[]>> = {
   RENDER: ['RENDER', 'RENDER_GATE'],
 };
 
-/** A story's step as the Autopilot estimates it (USD). */
+/** What a story's step usually costs (USD). */
 export const STORY_STEP_ESTIMATES_USD: Readonly<Record<StoryLaneStep, number>> = Object.fromEntries(
   STORY_LANE_STEPS.map((step) => [step, cents(LANE_UNITS[step].reduce((n, u) => n + (PROGRESS_UNIT_COSTS_USD[u] ?? 0), 0))]),
 ) as Record<StoryLaneStep, number>;
 
-/** One story, all seven steps, as the Autopilot estimates them (USD). */
+/** One story, all seven steps, at what they usually cost (USD). */
 export const STORY_ESTIMATE_USD = cents(STORY_LANE_STEPS.reduce((n, step) => n + STORY_STEP_ESTIMATES_USD[step], 0));
 
 /**
- * What an episode of `stories` is expected to cost before Start, an estimate: each story at the Autopilot's step
- * estimates, and the presenter's parts at their share of the budget (FRAME_RESERVE_USD, the pitch's spend inside it).
+ * What an episode of `stories` is expected to cost before Start, an estimate: each story at what its steps usually
+ * cost, and the presenter's parts at their share of the budget (FRAME_RESERVE_USD, the pitch's spend inside it). It
+ * may be more than the episode's cap (KI-934): the cap is where the episode stops and asks, not what it costs.
  */
 export const expectedBeforeStartUsd = (stories: number) => cents(stories * STORY_ESTIMATE_USD + FRAME_RESERVE_USD);
 
 /**
  * What an open episode is expected to cost in all, an estimate: what it has spent; each open story's steps not yet
- * done at the Autopilot's estimates, never more than its share has left; a whole story for each place no story fills
- * yet (all of them before Start); and what the presenter's share has left. The shares are the Director's (the budget's
- * open members and their headroom); a member that is archived or finished adds nothing more.
+ * done at what they usually cost; a whole story for each place no story fills yet (all of them before Start); and what
+ * the presenter's share has left. The members are the Director's (the budget's open members); one that is archived or
+ * finished adds nothing more. KI-934: a story's steps are not held to what its share has left. A story over its share
+ * stops and asks, the owner gives it more (GRANT) and it goes on, so the share is not the end of what it costs: held to
+ * it, the total said the three stories to come would cost half of what they do.
  */
 export function expectedTotalUsdOf(f: {
   spentUsd: number;
@@ -324,7 +332,7 @@ export function expectedTotalUsdOf(f: {
   for (const lane of f.lanes) {
     const m = lane.projectId ? member.get(lane.projectId) : undefined;
     if (!lane.projectId) more += STORY_ESTIMATE_USD;
-    else if (m?.open) more += Math.min(m.headroomUsd, lane.left.reduce((n, step) => n + STORY_STEP_ESTIMATES_USD[step], 0));
+    else if (m?.open) more += lane.left.reduce((n, step) => n + STORY_STEP_ESTIMATES_USD[step], 0);
   }
   for (const m of f.budget.members) if (m.role === 'FRAME' && m.open) more += m.headroomUsd;
   return cents(f.spentUsd + more);
@@ -349,6 +357,21 @@ interface EventRow {
 
 /** What the owner's paid hold choices may spend: a story's research as the Autopilot estimates it, a pitch, one more look. */
 export const HOLD_ESTIMATES = { researchUsd: STEP_ESTIMATES_USD.RESEARCH, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
+
+/** The figures an open hold's words say that only the episode's own facts give (ownerHold's estimates beyond HOLD_ESTIMATES). */
+export type HoldMoney = Pick<HoldChoiceEstimates, 'expectedTotalUsd' | 'restStories' | 'restLaterUsd'>;
+
+/**
+ * About what the studio runs by itself, with no tap, after "Make the rest" starts `stories` more stories, where only
+ * the owner starts a story's paid steps (the channel at L0, or the Autopilot off): the Judge's look at each of those
+ * stories once it is rendered and at the order they are told in, the presenter's lines the Director has written, the
+ * final check with the Judge's look at the finished video (FIX_TAIL_USD), and its packaging. Each at the estimate its
+ * own call is checked against. Not in it, because only some episodes owe them: one more story researched for the
+ * runtime, a script cut or the presenter's lines rewritten for it, and presenter pictures the channel does not have yet
+ * (KI-937: the page says those beside this figure, as "plus up to" what their render may spend at most).
+ */
+export const restLaterUsdOf = (stories: number) =>
+  cents(Math.max(0, stories) * STEP_ESTIMATES_USD.JUDGE + STEP_ESTIMATES_USD.JUDGE + STEP_ESTIMATES_USD.SCRIPT + FIX_TAIL_USD + EPISODE_PACKAGING_ESTIMATE_USD);
 
 /**
  * How lately the episode's status changed (or its hold was answered) for its step to count as starting: the Director
@@ -424,6 +447,7 @@ interface RenderRow {
   status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
   asset_id: string | null;
   voice_assembly_id: string | null;
+  /** Of its report, only `durationMs`, `narrationOffsetMs` and `sfx` (placed, missing, mixedWithout): what the page reads. */
   report: unknown;
   created_at: Date;
   /** SUCCEEDED with its MP4. */
@@ -567,9 +591,18 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
       SELECT DISTINCT p.episode_id FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.is_mock`,
     Promise.all(episodes.filter((e) => e.status === 'PITCHED').map(async (e) => [e.id, await ownerTopUps(db, e.id)] as const)),
-    // V4: each story's newest render, and its newest finished one.
+    // V4: each story's newest render, and its newest finished one. KI-927: of a whole-script storyboard; a preview's
+    // render is not the story's (the Director's steps and the owner's waits read the same). KI-937: of its report only
+    // what the page reads (its length, where its narration starts, and what soundNoteOf reads of its sound effects):
+    // a report runs to every scene of the story, and the page is read every few seconds.
     db.$queryRaw<RenderRow[]>`
-      SELECT DISTINCT ON (r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id, r.report, r.created_at,
+      SELECT DISTINCT ON (r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id,
+             CASE WHEN jsonb_typeof(r.report) = 'object' THEN jsonb_build_object(
+               'durationMs', r.report -> 'durationMs',
+               'narrationOffsetMs', r.report -> 'narrationOffsetMs',
+               'sfx', CASE WHEN jsonb_typeof(r.report -> 'sfx') = 'object' THEN jsonb_build_object(
+                 'placed', r.report #> '{sfx,placed}', 'missing', r.report #> '{sfx,missing}', 'mixedWithout', r.report #> '{sfx,mixedWithout}') END) END AS report,
+             r.created_at,
              (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished,
              COALESCE(r.error = ${INTERRUPTED_NOTE}, false) AS interrupted,
              (SELECT e.data FROM project_events e
@@ -579,6 +612,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
              EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.status = 'APPROVED') AS current_board
         FROM animation_renders r JOIN projects p ON p.id = r.project_id
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
+         AND EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.scope = 'FULL')
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
     // KI-510: with whether a failed render's escalation was answered by the owner's "Render it again" on its hold.
@@ -711,7 +745,7 @@ const readBudget = (db: Database, id: string): Promise<EpisodeBudget | null> =>
 
 // ── The views ────────────────────────────────────────────────────────────────
 
-function decisionView(d: Prisma.CommissioningDecisionGetPayload<object>): CommissioningDecisionView {
+function decisionView(d: Omit<Prisma.CommissioningDecisionGetPayload<object>, 'evidence'>): CommissioningDecisionView {
   return {
     id: d.id,
     decisionKey: d.decisionKey,
@@ -791,7 +825,7 @@ export function playedOf(cut: { assetId: string | null; manifest: unknown }): { 
   return watch ? { videoUrl: mediaUrl(watch.assetId), watchCopy: true } : { videoUrl: mediaUrl(cut.assetId), watchCopy: false };
 }
 
-function cutView(c: Prisma.EpisodeCutGetPayload<object>): EpisodeCutView {
+function cutView(c: Omit<Prisma.EpisodeCutGetPayload<object>, 'manifest'> & { manifest: unknown }): EpisodeCutView {
   return {
     id: c.id,
     version: c.version,
@@ -820,22 +854,27 @@ const titlesOf = (candidates: readonly Pick<CandidateRow, 'candidateKey' | 'titl
 /**
  * The open hold in the owner's words (ownerHold: the sentence naming each story by title, the raw reason for the
  * "Details" fold, each choice labelled with what it does and what it may spend), from its escalation's message and
- * choices (the hold reason alone when it has none).
+ * choices (the hold reason alone when it has none). `money`: the figures its words say from the episode's own facts
+ * (what the whole episode is expected to cost, what "Make the rest" starts); without them those words are left out.
  */
 export function openHoldOf(
   e: Pick<EpisodeRow, 'holdReason' | 'heldAt'>,
   escalation: { data: EpisodeEscalatedData } | undefined,
   titles: Record<string, string>,
   named: readonly Pick<NamedStory, 'named' | 'line'>[],
+  money: HoldMoney = {},
 ): EpisodeOpenHoldView | null {
   if (!e.holdReason) return null;
   const kind = escalation?.data.kind ?? holdKindOf(e.holdReason);
   const code = escalation?.data.code ?? null;
   const raw = escalation?.data.choices ?? [];
-  const hold = ownerHold({ kind, code, message: escalation?.data.message ?? holdSentenceOf(e.holdReason), choices: raw, titles, named: Object.fromEntries(named.map((s) => [s.named, s.line])) }, HOLD_ESTIMATES);
+  const hold = ownerHold({ kind, code, message: escalation?.data.message ?? holdSentenceOf(e.holdReason), choices: raw, titles, named: Object.fromEntries(named.map((s) => [s.named, s.line])) }, { ...HOLD_ESTIMATES, ...money });
+  // KI-910: a hold about one story's render ("member-escalated:<the story's project>:<event>") links to its Animation page.
+  const member = code === 'render-escalated' || code === 'render-failed' ? /^member-escalated:([0-9a-f-]{36}):/.exec(escalation?.data.key ?? '')?.[1] : undefined;
   return {
     kind,
     code,
+    storyHref: member ? `/projects/${member}/animation` : null,
     sentence: hold.sentence,
     details: hold.details,
     message: escalation?.data.message ?? null,
@@ -949,8 +988,51 @@ function storyTitles(e: EpisodeRow, l: Loaded): StoryTitles {
 /** The Director's newest wait sentence, while the episode is not held and still at the status it was written for (V5). */
 const waitingOf = (e: EpisodeRow, l: Loaded) => waitingViewOf(e, l.waiting.get(e.frameProjectId) ?? null, storyTitles(e, l), l.now);
 
-/** The open hold of a listed episode. */
-const holdOf = (e: EpisodeRow, l: Loaded) => openHoldOf(e, l.escalation.get(e.frameProjectId), titlesOf(l.candidates.get(e.id) ?? []), l.named.get(e.frameProjectId)?.stories ?? []);
+/** The open hold of a listed episode, as its escalation alone says it (`money`: the figures moneyHoldOf adds). */
+const holdOf = (e: EpisodeRow, l: Loaded, money: HoldMoney = {}) =>
+  openHoldOf(e, l.escalation.get(e.frameProjectId), titlesOf(l.candidates.get(e.id) ?? []), l.named.get(e.frameProjectId)?.stories ?? [], money);
+
+/**
+ * The open hold of a listed episode with the money its words say. A budget hold says what the whole episode is expected
+ * to cost by the estimate the page's budget and "Make the rest" read (expectedOf, on the same lanes), so the two can
+ * never name different figures. The stop after the first story says what "Make the rest" starts (the research of every
+ * other story) and, where only the owner starts a story's paid steps, about what then runs by itself. The lanes read
+ * nothing of a hold's words (its choices about a named story alone), so the ones built on the hold as first read are
+ * the ones the page shows.
+ */
+function moneyHoldOf(e: EpisodeRow, view: EpisodeView, l: Loaded): EpisodeOpenHoldView | null {
+  const hold = holdOf(e, l);
+  const money = holdMoneyOf(e, view, l, hold);
+  return money ? holdOf(e, l, money) : hold;
+}
+
+/** The money an open hold's words say (null: its words say none), from the hold as first read. */
+function holdMoneyOf(e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeOpenHoldView | null): HoldMoney | null {
+  if (hold?.kind === 'budget' && hold.code === 'budget') return { expectedTotalUsd: expectedOf(e, l, lanesOf(e, journeyOf(e, view, l, hold), l)) };
+  if (hold?.kind === 'first-watch') {
+    const restStories = Math.max(0, e.storiesTarget - 1);
+    const channel = l.channels.get(e.channelId) ?? null;
+    const ownerStarts = !!channel && channel.status === 'ACTIVE' && (!l.autopilot || effectiveLevel(channel.autonomyLevel) === 'L0');
+    return { restStories, ...(ownerStarts ? { restLaterUsd: restLaterUsdOf(restStories) } : {}) };
+  }
+  return null;
+}
+
+/**
+ * KI-937: the estimates the open holds of these episodes are said with, the same as their own pages read them
+ * (HOLD_ESTIMATES and moneyHoldOf's figures), for the Needs-you cards (the attention queue's `holdMoney`): a card and
+ * the episode's page never name different figures for one hold. One reading for them all (loadRows).
+ */
+export async function episodeHoldEstimates(db: Database, ids: readonly string[], o: EpisodeViewOptions = {}): Promise<Map<string, HoldChoiceEstimates>> {
+  const out = new Map<string, HoldChoiceEstimates>();
+  const wanted = [...new Set(ids)].filter((id) => UUID.test(id));
+  if (!wanted.length) return out;
+  const rows = await db.episode.findMany({ where: { id: { in: wanted }, holdReason: { not: null } }, include: EPISODE_INCLUDE });
+  if (!rows.length) return out;
+  const l = await loadRows(db, rows, o);
+  for (const e of l.episodes) out.set(e.id, { ...HOLD_ESTIMATES, ...holdMoneyOf(e, episodeView(e, l), l, holdOf(e, l)) });
+  return out;
+}
 
 // ── V4: the episode as a progress view ──────────────────────────────────────
 
@@ -1046,6 +1128,8 @@ export function needsYouOf(f: {
   const out: EpisodeNeedView[] = [];
   const frameStep = f.hold && f.frameProjectId ? frameHoldStepOf(f.hold.code) : null;
   if (f.hold && frameStep) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: frameHoldHref(frameStep, f.frameProjectId!), action: w.frameStep[frameStep], since: f.hold.at });
+  // KI-937 (H2): a failed step of the presenter's that could not be tried again from here is tried again on their page.
+  else if (f.hold && f.frameProjectId && f.hold.code === 'frame-retry-refused') out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: `/projects/${f.frameProjectId}`, action: w.frameAction, since: f.hold.at });
   else if (f.hold) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: null, action: w.answerAction, since: f.hold.at });
   else if (f.status === 'PITCHED' && !f.finding) out.push({ kind: 'GATE_1', title: w.gate1, detail: null, story: null, href: null, action: w.answerAction, since: null });
   else if (f.status === 'AWAITING_APPROVAL') out.push({ kind: 'GATE_2', title: w.gate2, detail: null, story: null, href: null, action: w.watchAction, since: null });
@@ -1267,7 +1351,11 @@ async function progressRows(db: Database, e: EpisodeRow, l: Loaded) {
            WHERE s.project_id IN (${idList}) AND s.status = 'APPROVED' AND s.estimated_duration_sec IS NOT NULL
            ORDER BY s.project_id, s.version DESC`
       : Promise.resolve([]),
-    db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: EPISODE_RUNTIME_CHECKED }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, data: true, createdAt: true } }),
+    // KI-937: the newest of them, read newest first and put back in the order they were recorded (an episode records a
+    // handful: one for each estimate, measurement and check of a running order).
+    db.projectEvent
+      .findMany({ where: { projectId: e.frameProjectId, type: EPISODE_RUNTIME_CHECKED }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: RUNTIME_CHECKS_READ, select: { id: true, data: true, createdAt: true } })
+      .then((rows) => rows.reverse()),
     db.projectEvent.findMany({ where: { projectId: e.frameProjectId, type: { in: [EPISODE_ORDER_SENT_BACK, EPISODE_ORDER_OVERRIDDEN] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 40, select: { type: true, data: true } }),
     l.budgets.has(e.id) ? Promise.resolve(l.budgets.get(e.id) ?? null) : readBudget(db, e.id),
   ]);
@@ -1284,6 +1372,9 @@ async function progressRows(db: Database, e: EpisodeRow, l: Loaded) {
     budget,
   };
 }
+
+/** How many of an episode's runtime checks the page reads, the newest (KI-937: it read them all, every few seconds). */
+const RUNTIME_CHECKS_READ = 200;
 
 /** Why the running order in force is this one, in the owner's words (its version and the changes recorded on it). */
 export function orderWhy(version: number, events: readonly { type: string; orderVersion: number }[]): string {
@@ -1367,7 +1458,7 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
       runtime,
       narration,
       video: videoAsset
-        ? { url: mediaUrl(videoAsset), seconds: renderMs !== null ? Math.round(renderMs / 1000) : null, inEpisode, captions: assemblyId ? { timelineUrl: `/api/voice/assemblies/${assemblyId}/timeline`, narrationOffsetMs: offsetMs ?? 0 } : null }
+        ? { url: mediaUrl(videoAsset), seconds: renderMs !== null ? Math.round(renderMs / 1000) : null, inEpisode, captions: assemblyId ? { timelineUrl: `/api/voice/assemblies/${assemblyId}/timeline`, narrationOffsetMs: offsetMs ?? 0 } : null, soundNote: soundNoteOf(finished?.report ?? null) }
         : null,
       href: p ? `/projects/${p}` : null,
     };
@@ -1429,7 +1520,7 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
 
 function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
   const view = episodeView(e, l);
-  const hold = holdOf(e, l);
+  const hold = moneyHoldOf(e, view, l);
   const settings = EpisodeSettings.safeParse(e.settings);
   const topic = settings.success ? (settings.data.topic ?? null) : null;
   const waiting = waitingOf(e, l);
@@ -1484,10 +1575,13 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
   const e = UUID.test(id) ? await db.episode.findUnique({ where: { id }, include: { ...EPISODE_INCLUDE, channel: { select: { id: true, slug: true, name: true, internal: true } } } }) : null;
   if (!e || e.channel.internal) throw new NotFoundError('Episode', id);
   const row: EpisodeRow = { ...e, channel: { id: e.channel.id, slug: e.channel.slug, name: e.channel.name } };
-  const [l, ledger, cuts, channel, firstDefault] = await Promise.all([
+  // KI-937: the page reads nothing of a decision's evidence, and of a cut's manifest (every segment it was made of)
+  // only its copy to watch (playedOf): neither is loaded whole for a page that is read every few seconds.
+  const [l, ledger, cutRows, watches, channel, firstDefault] = await Promise.all([
     loadRows(db, [row], o),
-    db.commissioningDecision.findMany({ where: { episodeId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
-    db.episodeCut.findMany({ where: { episodeId: id }, orderBy: { version: 'asc' } }),
+    db.commissioningDecision.findMany({ where: { episodeId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], omit: { evidence: true } }),
+    db.episodeCut.findMany({ where: { episodeId: id }, orderBy: { version: 'asc' }, omit: { manifest: true } }),
+    db.$queryRaw<{ id: string; watch: unknown }[]>`SELECT c.id, c.manifest -> 'watch' AS watch FROM episode_cuts c WHERE c.episode_id = ${id}::uuid`,
     db.channel.findUniqueOrThrow({ where: { id: row.channelId }, select: { status: true } }),
     row.status === 'PITCHED' || row.status === 'PITCHING' ? oneStoryFirstDefault(db, row.channelId) : Promise.resolve(false),
   ]);
@@ -1498,9 +1592,11 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
     list.push(decisionView(d));
     decisions.set(d.candidateId, list);
   }
+  const watchOf = new Map(watches.map((w) => [w.id, w.watch]));
+  const cuts = cutRows.map((c) => ({ ...c, manifest: { watch: watchOf.get(c.id) ?? null } }));
   const view = episodeView(row, l, { decisions, cuts: cuts.map(cutView) });
   const settings = EpisodeSettings.safeParse(row.settings);
-  const openHold = holdOf(row, l);
+  const openHold = moneyHoldOf(row, view, l);
   const namedStories = l.named.get(row.frameProjectId)?.stories ?? [];
   const named = namedStories.map((s) => namedView(s, openHold));
   const waiting = waitingOf(row, l);

@@ -164,6 +164,22 @@ describe('topic ideas on readiness', () => {
     expect(await topicCalls()).toHaveLength(0);
   });
 
+  it("starts nothing for a read that comes from another site: it is answered, and a set is made only once the studio's own page reads", async () => {
+    const s = await start();
+    await sayWhat();
+    const from = async (site: string) => {
+      const res = await s.app.inject({ method: 'GET', url: '/api/channels/say-what/episodes/readiness', headers: { 'sec-fetch-site': site } });
+      expect(res.statusCode, res.body.slice(0, 400)).toBe(200);
+      return res.json<EpisodeReadinessView>().topicIdeas;
+    };
+    // A picture or a link on someone else's page (the browser sends the password it holds), or the address typed in.
+    for (const site of ['cross-site', 'same-site', 'none']) expect(await from(site), site).toMatchObject({ topics: [], making: false });
+    expect(await topicCalls()).toHaveLength(0);
+    expect(await from('same-origin')).toMatchObject({ making: true });
+    await s.settled();
+    expect(await topicCalls()).toHaveLength(1);
+  });
+
   it("leaves out the topics the channel's episodes were pitched with; fewer than five unused starts one set (never two at once) with the Ideas agent's model", async () => {
     const ai = new ScriptedTopicAI();
     const s = await start({ ai, env: { IDEAS_MODEL: 'ideas-model' } });

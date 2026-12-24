@@ -1,12 +1,12 @@
 import { HISTORY_ECONOMICS_CHANNEL, QualityReport, historyEconomicsGuide, packSelectionLimits, type JudgePanelView, type ProjectDetailView } from '@docengine/core';
 import { createChannel, seedAnimationLibrary, setProjectChannel } from '@docengine/animation';
-import { STEP_ESTIMATES_USD, factCheckEstimateUsd, spentUsd } from '@docengine/judge';
+import { STEP_ESTIMATES_USD, VOICE_ACCOUNT_AGAIN_MS, factCheckEstimateUsd, spentUsd } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
-import { ALL_MOCK, MockStorageProvider, MockVoiceProvider, ProviderError, createProviders, type NarrationRequest, type NarrationResult } from '@docengine/providers';
+import { ALL_MOCK, MockStorageProvider, MockVoiceProvider, ProviderError, createProviders, type NarrationRequest, type NarrationResult, type VoiceLicence } from '@docengine/providers';
 import { seedFakeDossier } from '@docengine/story/testing';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { truncateAll } from '@docengine/database/testing';
 import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
@@ -45,6 +45,8 @@ class PricedVoice extends MockVoiceProvider {
   failFirst: 'once' | 'always' | null = null;
   private failing: string | null = null;
   private failed = 0;
+  /** The voice account as the provider would answer for it (KI-913); unset: a provider that cannot be asked. */
+  licence?: () => Promise<VoiceLicence>;
   override async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
     if (this.failFirst && (this.failing === null || this.failing === req.text) && (this.failFirst === 'always' || this.failed === 0)) {
       this.failing = req.text;
@@ -132,6 +134,54 @@ const status = async (id: string) => (await db.project.findUniqueOrThrow({ where
 const actions = async (id: string) => (await db.projectEvent.findMany({ where: { projectId: id, type: 'AUTOPILOT_ACTION' }, orderBy: { createdAt: 'asc' } })).map((e) => ({ ...(e.data as { action: string; gate: string | null }), message: e.message }));
 
 describe('the Judge and the L1 autopilot (scripted model, nothing paid, real database)', () => {
+  it('KI-913: a narration the voice account blocks is one card per kind of block; the autopilot plans it again by itself and starts it once the account allows it', { timeout: 180_000 }, async () => {
+    const s = await start();
+    const id = await approvedDossier(s);
+    const paid = (creditsLeft: number | null): VoiceLicence => ({ commercial: true, plan: 'creator', detail: 'creator (test)', creditsLeft });
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      // The story, the script and their gates need no voice: the walk stops where the narration would start.
+      s.voice.licence = async () => ({ commercial: false, plan: 'free', detail: 'free (test)' });
+      const cards = async () => (await actions(id)).filter((a) => a.action === 'ESCALATED' && a.gate === 'VOICE');
+      await s.c.autopilot.advance(id);
+      await drive(s.c);
+      expect(await status(id)).toBe('SCRIPT_APPROVED');
+      expect(await db.voiceRun.count({ where: { projectId: id } })).toBe(0);
+      const first = await cards();
+      expect(first).toHaveLength(1);
+      expect(first[0]!.message).toBe(
+        'The whole-script narration cannot start: The voice account is on the Free plan, which cannot be used for a published video. Upgrade the plan, then start the narration. The Autopilot also looks again by itself every 10 minutes.',
+      );
+      // Looked at again while nothing changed: no second card.
+      await s.c.autopilot.advance(id);
+      await s.c.autopilot.settled();
+      expect(await cards()).toHaveLength(1);
+
+      // A paid plan with too few credits is another kind of block: one more card, and not one per count.
+      s.voice.licence = async () => paid(3);
+      await s.c.autopilot.advance(id);
+      await s.c.autopilot.settled();
+      s.voice.licence = async () => paid(7);
+      await s.c.autopilot.advance(id);
+      await s.c.autopilot.settled();
+      const second = await cards();
+      expect(second).toHaveLength(2);
+      expect(second[1]!.message).toMatch(/^The whole-script narration cannot start: The voice account has 3 credits left; this narration needs about [\d,]+\. Add credits, then start the narration\. The Autopilot also looks again by itself every 10 minutes\.$/);
+      expect(await db.voiceRun.count({ where: { projectId: id } })).toBe(0);
+
+      // The look it owes itself: one timer for the project, and when it fires on an account that can narrate, the narration starts.
+      const owed = timers.mock.calls.filter((c) => c[1] === VOICE_ACCOUNT_AGAIN_MS);
+      expect(owed).toHaveLength(1);
+      s.voice.licence = async () => paid(null);
+      (owed[0]![0] as () => void)();
+      await s.c.autopilot.settled();
+      expect(await status(id)).toBe('VOICE_GENERATING');
+      expect((await actions(id)).at(-1)!.message).toMatch(/^Autopilot started the whole-script narration \(voice run 1, /);
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
   it('walks an approved dossier to the animated render request: the Judge approves every gate and sends the architecture back once', { timeout: 240_000 }, async () => {
     const s = await start();
     s.ai.judgements.STORY = [{ verdict: 'SEND_BACK', summary: 'The cold open buries the question (test).', fixes: [{ instruction: 'Open on the Proefman court case and pose the central question in the first sequence (test).', target: '1' }], score: 6 }];
@@ -304,6 +354,33 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
     expect((await s.call('GET', `/api/projects/${id}/judge`)).json<JudgePanelView>().autopilot.state).toBe('OFF');
     const channels = (await s.call('GET', '/api/channels')).json<{ slug: string; autonomyLevel: string }[]>();
     expect(channels.find((ch) => ch.slug === HISTORY_ECONOMICS_CHANNEL.slug)!.autonomyLevel).toBe('L0');
+  });
+
+  it('KI-910: an opinion a person asked for is never the verdict the autopilot acts on; it judges the same artifact again for its decision', { timeout: 120_000 }, async () => {
+    const s = await start();
+    const id = await approvedDossier(s, 'L0');
+    // At L0 the person starts mining and asks what the Judge thinks of the selection: advice, nothing moves.
+    await s.c.projects.enqueueJob(id, { type: 'STORY_MINING' }, 'editor');
+    await drive(s.c);
+    expect(await status(id)).toBe('STORY_SELECTION');
+    expect(await db.judgement.count({ where: { projectId: id } })).toBe(0);
+    const asked = await s.call('POST', `/api/projects/${id}/judge`, {});
+    expect(asked.statusCode).toBe(201);
+    const advice = await db.judgement.findFirstOrThrow({ where: { projectId: id } });
+    expect(advice).toMatchObject({ gate: 'STORY_SELECTION', verdict: 'PASS', advisory: true });
+    await s.c.autopilot.settled();
+    expect(await status(id)).toBe('STORY_SELECTION');
+
+    // The channel goes to L1: the autopilot decides the gate on a verdict of its own, not on the advice.
+    expect((await s.call('PUT', `/api/channels/${HISTORY_ECONOMICS_CHANNEL.slug}/autonomy`, { level: 'L1' })).statusCode).toBe(200);
+    await s.c.autopilot.advance(id);
+    await s.c.autopilot.settled();
+    const judged = await db.judgement.findMany({ where: { projectId: id, gate: 'STORY_SELECTION' }, orderBy: { createdAt: 'asc' } });
+    expect(judged.map((j) => j.advisory)).toEqual([true, false]);
+    expect(judged[1]!.artifactId).toBe(advice.artifactId);
+    const approved = (await db.projectEvent.findMany({ where: { projectId: id, type: 'AUTOPILOT_ACTION' }, orderBy: { createdAt: 'asc' } })).map((e) => e.data as { action: string; judgementId?: string }).filter((a) => a.action === 'APPROVED');
+    expect(approved.map((a) => a.judgementId)).toEqual([judged[1]!.id]);
+    expect(await status(id)).not.toBe('STORY_SELECTION');
   });
 
   it("sends a script back for a fact check of it as it stands when all it lacks is the fact checker's verdict on changed narration, priced as a fact check", { timeout: 120_000 }, async () => {

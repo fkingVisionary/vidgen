@@ -1,0 +1,110 @@
+import { ANIMATION_RENDER_LIST_LIMIT, type AnimationRenderSummaryView, type AnimationRenderView } from '@docengine/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
+import { describe, expect, it } from 'vitest';
+import { renderSummary, renderWithReport } from './animation-plan.ts';
+import { RenderDetail, RendersList } from './components/animation.tsx';
+
+/** A part of the Animation page as the server would draw it: no queries run, no effects. */
+function drawn(part: ReactElement): string {
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, part)));
+}
+
+const rid = (n: number) => `01900000-0000-7000-8000-${String(n).padStart(12, '0')}`;
+const render = (n: number, over: Partial<AnimationRenderView> = {}): AnimationRenderView => ({
+  id: rid(n),
+  projectId: 'project-1',
+  storyboardId: 'sb-1',
+  storyboardVersion: 2,
+  voiceAssemblyId: null,
+  status: 'SUCCEEDED',
+  jobId: null,
+  assetId: `asset-${n}`,
+  videoUrl: `/api/media/asset-${n}`,
+  estimateUsd: 0.4,
+  maxCostUsd: 3,
+  costUsd: 0.25,
+  error: null,
+  checksPassed: true,
+  report: null,
+  createdBy: null,
+  createdAt: '2026-03-01T10:00:00.000Z',
+  finishedAt: '2026-03-01T10:09:00.000Z',
+  ...over,
+});
+const row = (n: number, over: Partial<AnimationRenderSummaryView> = {}): AnimationRenderSummaryView => ({ ...renderSummary(render(n)), ...over });
+
+/**
+ * The list carries the project's newest renders without their reports; the report of the render that is open is read
+ * by itself. While it is on its way the page must not say that the render has none.
+ */
+describe('the renders of the Animation page', () => {
+  it('a row says the same of a render as before: its version, where it stands, its length, its checks and its cost', () => {
+    const html = drawn(createElement(RendersList, { renders: [row(2, { durationMs: 110_000 }), row(1, { status: 'FAILED', checksPassed: null, costUsd: null })], selected: rid(2), onSelect: () => {} }));
+    expect(html).toContain('Storyboard v2 · Finished · 1:50 · checks passed · spent $0.25');
+    expect(html).toContain('Storyboard v2 · Failed');
+    expect(html).toMatch(new RegExp(`aria-current="true"[^>]*data-render-row="${rid(2)}"`));
+    expect(html).not.toContain('data-renders-newest');
+  });
+
+  it('says that it shows the newest renders only where it is full', () => {
+    const full = Array.from({ length: ANIMATION_RENDER_LIST_LIMIT }, (_, i) => row(ANIMATION_RENDER_LIST_LIMIT - i));
+    expect(drawn(createElement(RendersList, { renders: full, selected: null, onSelect: () => {} }))).toContain(`The list shows the newest ${ANIMATION_RENDER_LIST_LIMIT} renders.`);
+    expect(drawn(createElement(RendersList, { renders: full.slice(1), selected: null, onSelect: () => {} }))).not.toContain('The list shows the newest');
+    expect(drawn(createElement(RendersList, { renders: [], selected: null, onSelect: () => {} }))).toContain('No render yet.');
+  });
+
+  it('the open render says its report is loading, or why it is not here, and only then that it has none', () => {
+    const open = renderWithReport(row(1, { durationMs: 110_000 }), null);
+    const reading = drawn(createElement(RenderDetail, { render: open, channel: undefined, reportRead: { state: 'READING' } }));
+    expect(reading).toContain('Loading the report…');
+    expect(reading).not.toContain('This render has no report.');
+    // The rest of the render is on the page meanwhile: its video, its heading and its checks.
+    expect(reading).toContain('Render of storyboard v2');
+    expect(reading).toContain('every check passed');
+    expect(reading).toContain('data-render-video');
+
+    const failed = drawn(createElement(RenderDetail, { render: open, channel: undefined, reportRead: { state: 'FAILED', why: 'HTTP 502' } }));
+    expect(failed).toContain('Could not load the report: HTTP 502');
+    expect(failed).not.toContain('This render has no report.');
+
+    // Read, and there is none (or none was to be read): as before.
+    for (const html of [drawn(createElement(RenderDetail, { render: open, channel: undefined, reportRead: { state: 'READ' } })), drawn(createElement(RenderDetail, { render: open, channel: undefined }))]) {
+      expect(html).toContain('This render has no report.');
+      expect(html).not.toContain('Loading the report…');
+    }
+    // A render that is not finished never said it has no report, and does not say that one is loading.
+    const running = drawn(createElement(RenderDetail, { render: render(1, { status: 'RUNNING', assetId: null, videoUrl: null, checksPassed: null, costUsd: null, finishedAt: null }), channel: undefined }));
+    expect(running).not.toContain('report');
+  });
+
+  it('a failed render says why in the words stored with it, and where Retry is once: the stored words name no button and no place', () => {
+    const failed = (error: string) => {
+      const html = drawn(createElement(RenderDetail, { render: render(1, { status: 'FAILED', assetId: null, videoUrl: null, checksPassed: null, costUsd: null, error }), channel: undefined }));
+      return (/<p[^>]*data-render-error[^>]*>(.*?)<\/p>/s.exec(html)?.[1] ?? '').replace(/&#x27;/g, "'");
+    };
+    const where = " Retry is on its failed job in the project's Jobs list, and reuses the planning and drawings already paid for. Rendering it again with the form above reuses the drawings, but pays for the planning again.";
+    // The sentences the server stores for a render that stopped (the render job's and the job runner's), as they are.
+    const stored = [
+      'The AI account is out of credit or has reached its spending limit, so this render stopped. Everything it has made so far is kept. Add credit or raise the limit in the AI account, then retry it: it goes on from where it stopped.',
+      "The image provider has no credit left, so this render stopped. Everything it has made so far is kept. Add credit to the image provider's account, then retry it: it goes on from where it stopped. The provider said: [runware] Runware account has insufficient credits",
+      'The server making this render stopped before it finished, and the render had no tries left. What it has made so far is kept. Retry it: it goes on from where it stopped.',
+      'This render stopped before it finished. What it has made so far is kept. Retry it: it goes on from where it stopped.',
+    ];
+    for (const error of stored) {
+      const text = failed(error);
+      expect(text).toBe(`The render failed: ${error.replace(/\.$/, '')}.${where}`);
+      // The owner reads where Retry is once, and that the render goes on from where it stopped once.
+      expect(text.match(/Jobs list/g)).toHaveLength(1);
+      expect(text.match(/from where it stopped/g)).toHaveLength(1);
+      expect(text).not.toMatch(/[Pp]ress Retry|Retry on this render|\.\./);
+    }
+    // Any other failure, as it was stored.
+    expect(failed('ffmpeg exited with code 1')).toBe(`The render failed: ffmpeg exited with code 1.${where}`);
+    // A render that did not fail says none of it.
+    expect(drawn(createElement(RenderDetail, { render: render(1), channel: undefined }))).not.toContain('data-render-error');
+  });
+});

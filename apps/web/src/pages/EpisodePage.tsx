@@ -11,6 +11,7 @@ import { ChannelNote, CostAgainstCap, Cuts, FrameLane, NeedsYouStack, ProgressNo
 import { FirstStoryPanel, OneStoryFirstOption, answeredHere } from '../components/episode/FirstStory.tsx';
 import { JourneyRail, MockLabel } from '../components/progress.tsx';
 import { ConfirmSheet } from '../components/lifecycle.tsx';
+import { RefreshNote, whyOf } from '../components/refresh-note.tsx';
 import { PendingWhy, WhyChips, rememberWhy, sendWhyTags } from '../components/WhyRow.tsx';
 import {
   BUDGET_WORDS,
@@ -44,6 +45,7 @@ import {
   topUpEnded,
   waitingNamed,
 } from '../episode-plan.ts';
+import { refreshState, retryingMs } from '../refresh-plan.ts';
 
 /**
  * An episode's page (/episodes/:id): step two of the New video sheet while its stories are found and picked (Gate 1),
@@ -58,13 +60,20 @@ export function EpisodePage() {
     queryFn: () => episodesApi.episode(id),
     // Every 4 s while stories are being found, 5 s while a job runs or something waits for the owner, 30 s otherwise;
     // never once it has ended (design §4.3).
-    refetchInterval: (query) => (query.state.data ? episodeRefetchMs(query.state.data) : 5_000),
+    // KI-912: and again after a read that failed, on an ended episode too, until one goes through.
+    refetchInterval: (query) => (query.state.data ? retryingMs(episodeRefetchMs(query.state.data), query.state.status === 'error') : 5_000),
   });
   // Said once the page has moved on: a Start this tab sent after the episode had started elsewhere.
   const [notice, setNotice] = useState<string | null>(null);
   const e = q.data;
   if (q.isPending) return <p className="text-sm text-stone-500">Loading…</p>;
-  if (q.isError) {
+  // KI-912: a refresh that fails (the signal dropped for a moment) keeps the page as it was last read, with one line
+  // saying so. Only an episode that was never read has nothing to show but the error.
+  // KI-911: a read put on hold while the phone is offline says so too, and what the server answered (an error that may
+  // last) is folded under the line.
+  const read = refreshState(q);
+  const why = whyOf(q.error);
+  if (q.isError && read === 'NOTHING') {
     const missing = q.error instanceof ApiError && q.error.status === 404;
     return (
       <div className="space-y-2">
@@ -76,9 +85,16 @@ export function EpisodePage() {
     );
   }
   const picking = e!.status === 'PITCHING' || e!.status === 'PITCHED';
-  if (FINAL_STATUSES.has(e!.status)) return <Final e={e!} />;
+  if (FINAL_STATUSES.has(e!.status))
+    return (
+      <>
+        {read === 'STALE' && <RefreshNote className="mb-3" why={why} />}
+        <Final e={e!} />
+      </>
+    );
   return (
     <div className="space-y-5" data-episode-page={e!.status}>
+      {read === 'STALE' && <RefreshNote why={why} />}
       <Header e={e!} picking={picking} />
       <PendingWhy scope={e!.id} />
       {e!.status === 'PITCHING' && <Finding e={e!} />}

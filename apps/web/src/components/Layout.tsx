@@ -160,7 +160,7 @@ export function Layout({ children }: { children: ReactNode }) {
       <OpsNotifications />
       <header className="sticky top-0 z-30 border-b border-stone-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur">
         <div className="flex h-12 items-center justify-between pr-1 pl-4 md:pl-5">
-          <Link to="/" className="mr-auto min-w-0 truncate text-base font-semibold tracking-tight text-stone-900">
+          <Link to="/" className="mr-auto min-w-0 truncate text-base leading-11 font-semibold tracking-tight text-stone-900">
             {user ? workspace.name : PRODUCT_NAME}
           </Link>
           <Link className="inline-flex min-h-11 shrink-0 items-center px-2 text-xs font-semibold text-stone-700 hover:text-stone-950" to="/operations">Operations</Link>

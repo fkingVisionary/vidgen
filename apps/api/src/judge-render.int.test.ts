@@ -157,6 +157,45 @@ describe("the Judge's advice on a render is asked for with care", () => {
     expect(s.ai.judgePrompts.ANIMATION).toHaveLength(2);
   });
 
+  it('at L0 a look the Judge could not give is asked again on a later nudge, an hour on (KI-910)', async () => {
+    const s = await start();
+    const p = await rendered(s, 'L0');
+    s.ai.judgeDown = true;
+    await s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    expect((await tries(p.id)).map((t) => [t.attempt, t.outcome])).toEqual([[1, 'ASKED'], [1, 'FAILED']]);
+    // Nudged at once: not asked again.
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
+    // An hour on, any nudge asks: the promise in the failed try's line is kept at L0 too.
+    await age(p.id, 61);
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(await animationJudgements(p.id)).toEqual([expect.objectContaining({ artifactId: p.renders[0], advisory: true })]);
+    expect(await actions(p.id)).toEqual([expect.objectContaining({ action: 'ADVISED', gate: 'ANIMATION' })]);
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(2);
+    expect(await actions(p.id)).toHaveLength(1);
+  });
+
+  it('at L0 a plain nudge never asks about a film\'s render nobody tried, and nothing is asked while a job runs (KI-910)', async () => {
+    const s = await start();
+    const p = await rendered(s, 'L0');
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toBeUndefined();
+    expect(await tries(p.id)).toEqual([]);
+    // A look that was tried and failed is asked again an hour on, but never while a job of the project runs.
+    s.ai.judgeDown = true;
+    await s.c.autopilot.advance(p.id, 'ANIMATION_RENDER succeeded');
+    await age(p.id, 61);
+    const job = await db.job.create({ data: { projectId: p.id, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 9 } });
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(1);
+    await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED' } });
+    await s.c.autopilot.advance(p.id, 'nudge');
+    expect(s.ai.judgePrompts.ANIMATION).toHaveLength(2);
+    // Asking from the Animation page writes no line for a film: the advice is on its page.
+    expect(await actions(p.id)).toEqual([expect.objectContaining({ action: 'ADVISED', gate: 'ANIMATION' })]);
+  });
+
   it('never advises on a render Gate 2 has decided', async () => {
     const s = await start({ AUTOPILOT_ENABLED: 'false' });
     const p = await rendered(s, 'L1');

@@ -7,6 +7,13 @@ import { api } from '../api.ts';
 import { ideaDecisions } from '../lifecycle-plan.ts';
 
 const pill = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap';
+
+/**
+ * KI-911: the words on the button of a channel's page that asks for ideas. Home names the button by these same words
+ * where a batch of ideas could not be made, so "try again" says what to tap.
+ */
+export const PITCH_IDEAS_LABEL = 'Pitch 5 new ideas';
+
 const RISK_LABELS: Record<string, string> = {
   SENSITIVE_TOPIC: 'Sensitive topic',
   THIN_SOURCES: 'Thin sources',

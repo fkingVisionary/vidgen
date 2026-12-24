@@ -139,11 +139,17 @@ export function NeedsYouStack({ e }: { e: EpisodePageView }) {
               episodeId={e.id}
               hold={e.openHold}
               note={
-                budgetHint && (
+                budgetHint ? (
                   <a href="#episode-budget" className="inline-flex min-h-11 items-center text-sm font-semibold break-words text-amber-950 underline" data-hold-budget>
                     {budgetHint}
                   </a>
-                )
+                ) : n.href ? (
+                  // KI-937: a hold answered here whose step is done on another page (the presenter's failed step, tried
+                  // again there).
+                  <Link to={n.href} className="inline-flex min-h-11 items-center text-sm font-semibold break-words text-amber-950 underline" data-hold-link>
+                    {n.action}
+                  </Link>
+                ) : undefined
               }
             />
           ) : (
@@ -205,6 +211,11 @@ function StoryVideo({ video }: { video: NonNullable<EpisodeStoryProgressView['vi
         {video.inEpisode ? P.inEpisode : P.notYetChecked}
         {timeline.isSuccess && !vtt ? ` · ${P.noCaptions}` : ''}
       </p>
+      {video.soundNote && (
+        <p className="text-xs text-amber-800" data-sound-note>
+          {video.soundNote}
+        </p>
+      )}
     </div>
   );
 }

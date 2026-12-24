@@ -207,7 +207,10 @@ describe('POST /api/episodes/:id/cap', () => {
     expect(await changes()).toBe(0);
 
     const right = Buffer.from('admin:a-long-enough-secret').toString('base64');
-    const res = await cap(s.app, ep.episodeId, { capUsd: 140 }, { authorization: `Basic ${right}` });
+    // KI-917: the right password alone is not enough for a write; it must come from the studio page.
+    expect((await cap(s.app, ep.episodeId, { capUsd: 140 }, { authorization: `Basic ${right}` })).statusCode).toBe(403);
+    expect(await capOf(ep)).toBe(88);
+    const res = await cap(s.app, ep.episodeId, { capUsd: 140 }, { authorization: `Basic ${right}`, 'x-studio-action': '1' });
     expect(res.statusCode, res.body.slice(0, 400)).toBe(200);
     expect(res.json()).toMatchObject({ changedBy: 'admin', toUsd: 140 });
     const event = await db.projectEvent.findFirstOrThrow({ where: { type: EPISODE_CAP_CHANGED } });

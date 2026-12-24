@@ -59,7 +59,7 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
    */
   app.post('/api/animation/renders/:id/judge', async (req, reply) => {
     const { id } = RenderParams.parse(req.params);
-    const render = await c.db.animationRender.findUnique({ where: { id }, select: { id: true, projectId: true, status: true, project: { select: { channel: { select: { autonomyLevel: true } } } } } });
+    const render = await c.db.animationRender.findUnique({ where: { id }, select: { id: true, projectId: true, status: true, project: { select: { kind: true, channel: { select: { autonomyLevel: true } } } } } });
     if (!render) throw new NotFoundError('Render', id);
     const artifact = await renderArtifact(c, render.projectId, render.id);
     if (!artifact) throw new ConflictError(`The render is ${render.status.toLowerCase()}: only a finished render can be judged`);
@@ -68,6 +68,9 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
       const r = await c.judge.judge(render.projectId, 'ANIMATION', { level: render.project.channel?.autonomyLevel ?? 'L0', advisory: true, capUsd: c.env.STUDIO_MAX_VIDEO_COST_USD, artifact });
       if (!r) throw new ConflictError('Only a finished render can be judged');
       req.log.info({ actor, projectId: render.projectId, renderId: render.id, judgementId: r.judgement.id, verdict: r.judgement.verdict }, 'judge asked about a render');
+      // KI-910: an episode offers a story's render to its owner from the Autopilot's line about the Judge's advice, so
+      // the Autopilot of an episode's story looks now and writes it (adviseOnRender). Not waited for; a failure is logged.
+      if (render.project.kind === 'EPISODE_STORY') void c.autopilot.look(render.projectId, 'the Judge was asked about a render').catch((err: unknown) => req.log.warn({ projectId: render.projectId, err: err instanceof Error ? err.message : String(err) }, 'the autopilot could not look after the Judge was asked about a render'));
       return reply.code(201).send({ judgement: toJudgementView(r.judgement), panel: await loadJudgePanel(c.db, c.autopilot, render.projectId) });
     } catch (err) {
       if (err instanceof JudgeUnavailableError) throw new DomainError(err.message, 503, 'JUDGE_UNAVAILABLE');

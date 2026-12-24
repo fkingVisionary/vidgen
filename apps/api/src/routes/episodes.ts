@@ -49,13 +49,18 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
     if (!service(reply)) return;
     const { ref } = ChannelParams.parse(req.params);
     const actor = actorOf(req);
+    // This read can start a paid set of ideas, and a read needs no x-studio-action (KI-917). So it starts one only for
+    // the studio's own page: a request the browser marks as coming from another site (a link or a picture on someone
+    // else's page, sent with the password the browser holds) still gets its answer, and makes nothing.
+    const site = req.headers['sec-fetch-site'];
+    const fromStudio = site === undefined || site === 'same-origin';
     return episodeReadiness(
       {
         db: c.db,
         videoCeilingUsd: c.env.STUDIO_MAX_VIDEO_COST_USD,
         connection: (channelId) => c.publisher.connection(channelId),
         autopilotEnabled: c.env.AUTOPILOT_ENABLED,
-        ...(topics ? { topicIdeas: (channel, ready) => topics.view(channel, { ready: ready && c.env.STUDIO_AUTH === 'legacy', actor }) } : {}),
+        ...(topics ? { topicIdeas: (channel, ready) => topics.view(channel, { ready: ready && fromStudio && c.env.STUDIO_AUTH === 'legacy', actor }) } : {}),
       },
       ref,
     );

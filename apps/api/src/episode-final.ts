@@ -2,7 +2,11 @@ import {
   EPISODE_FINAL_WORDS,
   EPISODE_PUBLICATION_STATUSES,
   EpisodeChapter,
+  UPLOAD_FAILURE_WORDS,
+  aboutIn,
+  thumbnailFailureDetails,
   uploadFailureDetails,
+  uploadWaitWords,
   type EpisodeFinalPackageView,
   type EpisodeFinalPrivacyView,
   type EpisodeFinalPublicationView,
@@ -50,14 +54,61 @@ export interface FinalDeps {
   now?: () => Date;
 }
 
-/** A publication in the owner's words. */
-export function publicationView(p: Prisma.PublicationGetPayload<object>): EpisodeFinalPublicationView {
+/**
+ * A publication in the owner's words. `now`: the time its next try is counted from ("in about 2 hours").
+ *
+ * Review: every sentence here is true of the row it is said of. A waiting publication says what it waits for, and
+ * until when (it said "YouTube asked us to wait: the upload is tried again shortly" of a six-hour wait and of an upload
+ * that a restart had interrupted, and showed the platform's own text under it). One that holds a video's id says that
+ * the video is up: its thumbnail's next try only where the Publisher's note says so (KI-931: an upload interrupted
+ * after the platform stored the video, or a package with no thumbnail, waits for no thumbnail), and, failed, never
+ * that nothing was sent.
+ */
+export function publicationView(p: Prisma.PublicationGetPayload<object>, now: Date = new Date()): EpisodeFinalPublicationView {
   const status = statusOf(p.status);
   const privacy = privacyOf(p.privacy);
-  const sentence = status === 'PUBLISHED' ? `${EPISODE_FINAL_WORDS.publication.PUBLISHED}, ${privacy}` : EPISODE_FINAL_WORDS.publication[status];
-  // A failed upload is said in plain words; its text stays in the publication's record and the Publisher's logs (KI-383).
-  const error = status === 'FAILED' ? uploadFailureDetails(p.error) : status === 'WAITING' ? p.error : null;
-  return { id: p.id, status, sentence, title: p.title, privacy, publishAt: p.publishAt?.toISOString() ?? null, url: p.url, uploadedAt: p.uploadedAt?.toISOString() ?? null, error };
+  const videoOut = !!p.externalVideoId;
+  const waits = status === 'WAITING' ? uploadWaitWords({ error: p.error, videoOut, when: aboutIn(p.notBefore, now) }) : null;
+  const sentence =
+    status === 'PUBLISHED' ? `${EPISODE_FINAL_WORDS.publication.PUBLISHED}, ${privacy}` : waits ? waits.sentence : status === 'FAILED' && videoOut ? UPLOAD_FAILURE_WORDS.videoOutSentence : EPISODE_FINAL_WORDS.publication[status];
+  // A failed or waiting upload is said in plain words; its text stays in the publication's record and the Publisher's logs (KI-383).
+  const error = status === 'FAILED' ? uploadFailureDetails(p.error, { videoOut }) : waits ? waits.details : null;
+  // KI-931: out without its thumbnail. The Publisher leaves its note on a published publication only then (one whose
+  // package drew no thumbnail has none), so the owner is told once, with what to do.
+  const thumbnailMissing = status === 'PUBLISHED' && !p.thumbnailSet && !!p.error;
+  return {
+    id: p.id,
+    status,
+    sentence,
+    title: p.title,
+    privacy,
+    publishAt: p.publishAt?.toISOString() ?? null,
+    url: p.url,
+    uploadedAt: p.uploadedAt?.toISOString() ?? null,
+    error,
+    thumbnailSet: p.thumbnailSet,
+    thumbnailSentence: thumbnailMissing ? EPISODE_FINAL_WORDS.thumbnail.notSet : null,
+    thumbnailNote: thumbnailMissing ? thumbnailFailureDetails(p.error) : null,
+  };
+}
+
+/**
+ * Why an approved episode whose upload has not failed has nothing more to approve, by where its publication is.
+ *
+ * Review: "it is being uploaded to YouTube" was said of every one of them: also while the upload waited (for a sign-in
+ * that could not be read, for the platform's quota), while the channel was paused (an upload not started yet does not
+ * start then), with the video already on YouTube and only its thumbnail left, and once it was out. Each sentence is
+ * said only of the publications it is true of; with no publication to go by, the one that is true of them all.
+ */
+export function approvedWords(p: Pick<Prisma.PublicationGetPayload<object>, 'status' | 'externalVideoId'> | null, channel: { name: string; status: string }): string {
+  const w = EPISODE_FINAL_WORDS.cannot;
+  if (!p) return w.approvedUnderWay;
+  if (p.status === 'PUBLISHED') return w.published;
+  if (p.externalVideoId) return w.approvedVideoOut;
+  // An upload in progress finishes whatever its channel is now.
+  if (p.status === 'UPLOADING') return w.approved;
+  if (channel.status !== 'ACTIVE') return fill(channel.status === 'PAUSED' ? w.approvedPaused : w.archived, { channel: channel.name });
+  return p.status === 'WAITING' ? w.approvedWaiting : p.status === 'SCHEDULED' ? w.approved : w.approvedUnderWay;
 }
 
 /** The titles and thumbnails Gate 2 offers: the ones that passed the pays-off check, up to three, the proposed one first. */
@@ -129,7 +180,7 @@ export async function loadEpisodeFinal(deps: FinalDeps, id: string): Promise<Epi
   const stale = !!cut && (cut.id !== newest?.id || !['READY', 'APPROVED'].includes(cut.status));
   const pack = pkg ? packageView(pkg) : null;
   const proposedPublishAt = pkg?.scheduleProposal?.publishAt ?? null;
-  const pub = publication ? publicationView(publication) : null;
+  const pub = publication ? publicationView(publication, now) : null;
   const status = e.status;
   const channel = { id: e.channel.id, slug: e.channel.slug, name: e.channel.name, status: e.channel.status };
 
@@ -141,7 +192,7 @@ export async function loadEpisodeFinal(deps: FinalDeps, id: string): Promise<Epi
     status === 'PUBLISHED'
       ? w.published
       : status === 'APPROVED' && !reapproval
-        ? w.approved
+        ? approvedWords(publication, channel)
         : status !== 'AWAITING_APPROVAL' && !reapproval
           ? ['DENIED', 'REJECTED', 'CANCELLED'].includes(status)
             ? w.closed
@@ -209,10 +260,10 @@ export async function loadEpisodeFinal(deps: FinalDeps, id: string): Promise<Epi
   };
 }
 
-/** "18 min · private on YouTube". */
-export function outLine(durationMs: number | null, p: Pick<EpisodeFinalPublicationView, 'status' | 'privacy'>): string {
+/** "18 min · private on YouTube". One that is not out yet says its own sentence where it has one (what it waits for). */
+export function outLine(durationMs: number | null, p: Pick<EpisodeFinalPublicationView, 'status' | 'privacy'> & { sentence?: string }): string {
   const length = durationMs ? `${Math.max(1, Math.round(durationMs / 60_000))} min · ` : '';
-  return p.status === 'PUBLISHED' ? `${length}${p.privacy} on YouTube` : `${length}${EPISODE_FINAL_WORDS.publication[p.status].replace(/…$/, '')}`;
+  return p.status === 'PUBLISHED' ? `${length}${p.privacy} on YouTube` : `${length}${(p.sentence ?? EPISODE_FINAL_WORDS.publication[p.status]).replace(/…$/, '')}`;
 }
 
 /**
@@ -257,7 +308,7 @@ export async function loadEpisodesOut(db: Database, now: Date = new Date()): Pro
   }
   const items = newest.map((r): EpisodeOutView => {
     const c = cutOf.get(r.episodeCutId!)!;
-    const p = publicationView(r);
+    const p = publicationView(r, now);
     const first = firstOut.get(c.episode.channelId);
     return {
       episodeId: c.episode.id,

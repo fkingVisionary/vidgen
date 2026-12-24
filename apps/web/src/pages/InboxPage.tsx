@@ -2,19 +2,25 @@ import { ATTENTION_WORDS, HOME_ANCHORS } from '@docengine/core';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Link } from 'react-router';
+import { plainReason } from '../animation-plan.ts';
 import { api, episodesApi } from '../api.ts';
 import { listNotes } from '../attention-plan.ts';
 import { AttentionQueue } from '../components/attention.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { EpisodeCard } from '../components/episode/EpisodeCard.tsx';
-import { IdeaCard } from '../components/ideas.tsx';
+import { IdeaCard, PITCH_IDEAS_LABEL } from '../components/ideas.tsx';
 import { useAnchor } from '../components/NextStep.tsx';
 import { PackagePanel } from '../components/package.tsx';
+import { Details } from '../components/episode/sheet.tsx';
 import { VideoPlayer } from '../components/player.tsx';
 import { PublishControl } from '../components/publish.tsx';
+import { RefreshNote, whyOf } from '../components/refresh-note.tsx';
 import { clockOffset } from '../making-plan.ts';
 import { boardRefetchMs } from '../episode-plan.ts';
+import { spokenTime } from '../first-story-plan.ts';
 import { withLocal } from '../format.ts';
+import { verdictLine } from '../judge-plan.ts';
+import { refreshState } from '../refresh-plan.ts';
 
 const VERDICT_TONE: Record<string, string> = { PASS: 'bg-emerald-100 text-emerald-800', SEND_BACK: 'bg-amber-100 text-amber-800', ESCALATE: 'bg-red-100 text-red-800' };
 
@@ -46,6 +52,9 @@ export function InboxPage() {
   const episodes = useQuery({ queryKey: ['episodes', 'open'], queryFn: () => episodesApi.list(true), refetchInterval: (q) => boardRefetchMs(q.state.data), enabled: health.data?.episodes === true });
   const beingMade = episodes.data ?? [];
   const d = inbox.data;
+  // KI-911: the channel of the batch that failed, where an idea of it is on the page: its own page has the button.
+  const failedBatch = d?.batches[0]?.status === 'FAILED' ? d.batches[0] : null;
+  const failedChannel = failedBatch ? (d?.ideas.find((i) => i.channel.id === failedBatch.channelId)?.channel ?? null) : null;
   useRunningBatches((d?.batches ?? []).filter((b) => b.status === 'RUNNING').map((b) => b.id));
   const offsetMs = clockOffset(d?.attention?.serverNow, inbox.dataUpdatedAt);
   const notes = listNotes(d?.cards ?? []);
@@ -58,7 +67,9 @@ export function InboxPage() {
         <NewVideoButton />
       </div>
       {inbox.isPending && <p className="text-sm text-stone-500">Loading…</p>}
-      {inbox.isError && <p className="text-sm text-red-700">Could not load the inbox: {inbox.error.message}</p>}
+      {/* KI-911: a refresh that fails keeps the page as it was last read, with the one line every page shows. Only a
+          page never read shows the error alone, in the owner's words. */}
+      {refreshState(inbox) === 'STALE' ? <RefreshNote why={whyOf(inbox.error)} /> : inbox.isError && <p className="text-sm break-words text-red-700">Could not load the inbox: {plainReason(inbox.error.message)}</p>}
       {d && (
         <>
           <AttentionQueue inbox={d} offsetMs={offsetMs} />
@@ -85,7 +96,20 @@ export function InboxPage() {
               {notes.ideas && <p className="mt-0.5 text-xs text-stone-600">{ATTENTION_WORDS.ideasNote}</p>}
             </div>
             {d.batches.some((b) => b.status === 'RUNNING') && <p className="text-sm text-stone-600">An Ideas agent is working on a batch…</p>}
-            {d.batches[0]?.status === 'FAILED' && <p className="text-sm break-words text-red-700">The last batch failed: {d.batches[0].error}</p>}
+            {/* KI-911: what to do, in plain words, naming the button to tap and the page it is on; the error as the
+                system recorded it is folded under "Details". */}
+            {failedBatch && (
+              <div data-batch-failed>
+                <p className="text-sm break-words text-red-700">
+                  The last batch of ideas could not be made. To try again, tap “{PITCH_IDEAS_LABEL}” on{' '}
+                  <Link to={failedChannel ? `/channels/${failedChannel.slug}` : '/channels'} className="underline">
+                    {failedChannel ? `${failedChannel.name}’s page` : 'the channel’s page'}
+                  </Link>
+                  .
+                </p>
+                <Details text={failedBatch.error} />
+              </div>
+            )}
             {(d.ideasPaused ?? []).map((p) => (
               <p key={p.channel.slug} className="text-sm break-words text-amber-800" data-ideas-paused={p.channel.slug}>
                 {p.channel.name}: {p.message} No new batch starts on its own before {new Date(p.until).toLocaleString()};{' '}
@@ -131,14 +155,13 @@ export function InboxPage() {
                       </div>
                       {v.judge && (
                         <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${VERDICT_TONE[v.judge.verdict] ?? 'bg-stone-100'}`}>
-                          Judge: {v.judge.verdict === 'SEND_BACK' ? 'not ready' : v.judge.verdict.toLowerCase()}
-                          {v.judge.score !== null ? ` ${v.judge.score.toFixed(1)}/10` : ''}
+                          {verdictLine(v.judge.verdict, v.judge.score)}
                         </span>
                       )}
                     </div>
                     {v.videoUrl && <VideoPlayer src={v.videoUrl} className="aspect-video w-full rounded bg-black" />}
                     <p className="text-xs text-stone-500">
-                      {v.durationMs ? `${Math.round(v.durationMs / 1000)} s` : ''}
+                      {v.durationMs ? spokenTime(Math.round(v.durationMs / 1000)) : ''}
                       {v.costUsd !== null ? ` · ${withLocal(`$${v.costUsd.toFixed(2)}`, v.costUsd)}` : ''}
                     </p>
                     {v.judge && <p className="text-xs break-words text-stone-600">{v.judge.summary}</p>}

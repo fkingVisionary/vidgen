@@ -1,6 +1,6 @@
-import type { EpisodeFinalView } from '@docengine/core';
+import { UPLOAD_FAILURE_WORDS, type EpisodeFinalView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { approveRequest, chapterTime, episodeCounts, episodeMatches, finalRefusal, nextEpisodeChannels, confirmRows, dayWords, finalMode, fromLocalInput, initialChoice, needsKind, rejectRequest, timeProblem, toLocalInput, togglePlace, whenWords } from './episode-final-plan.ts';
+import { WATCH_WORDS, approveRequest, chapterTime, episodeCounts, episodeMatches, failedWords, finalRefusal, uploadingTitleOf, nextEpisodeChannels, confirmRows, dayWords, finalMode, fromLocalInput, initialChoice, needsKind, rejectRequest, timeProblem, toLocalInput, togglePlace, whenWords } from './episode-final-plan.ts';
 
 const CUT = '0190a5a4-0000-7000-8000-0000000000c1';
 const DATE = '2026-12-08T17:00:00.000Z';
@@ -119,6 +119,28 @@ describe('words and modes', () => {
     expect(finalMode({ status: 'APPROVED', publication: { status: 'PUBLISHED' } as never })).toBe('OUT');
     expect(finalMode({ status: 'PUBLISHED', publication: null })).toBe('OUT');
     expect(finalMode({ status: 'PRODUCING', publication: null })).toBeNull();
+  });
+
+  it('a failed upload is headed by what the view says of it: one whose video went up never reads "did not go through"', () => {
+    // The usual failure: the view's own headline, and approve again once its cause is fixed.
+    expect(failedWords({ sentence: 'The upload did not go through' })).toEqual({ title: 'The upload did not go through', note: 'Approve it again below once the cause is fixed.' });
+    // The video is on the channel though the upload is marked failed here: said so, and never "approve it again" alone.
+    const out = failedWords({ sentence: UPLOAD_FAILURE_WORDS.videoOutSentence });
+    expect(out).toEqual({ title: 'The video went up to YouTube, but its upload did not finish here', note: 'Before you approve it again, look at your channel: the video may already be on it.' });
+    expect(`${out.title} ${out.note}`).not.toMatch(/did not go through/);
+    // No sentence in the view: the page's own headline.
+    expect(failedWords({ sentence: '' }).title).toBe(WATCH_WORDS.failedTitle);
+  });
+
+  it('a waiting upload is headed by what it waits for and when it is tried again, as the view says it', () => {
+    const waits = 'YouTube asked us to wait: the upload is tried again by itself in about 2 hours';
+    expect(uploadingTitleOf({ status: 'WAITING', sentence: waits })).toBe(waits);
+    expect(uploadingTitleOf({ status: 'WAITING', sentence: 'The video is on YouTube: the last steps of its upload are being finished' })).toBe('The video is on YouTube: the last steps of its upload are being finished');
+    expect(uploadingTitleOf({ status: 'UPLOADING', sentence: 'Uploading to YouTube…' })).toBe('Uploading to YouTube…');
+    // Nothing from the view yet (approved a moment ago), or no sentence: the page's own.
+    expect(uploadingTitleOf(null)).toBe(WATCH_WORDS.uploadingTitle);
+    expect(uploadingTitleOf({ status: 'WAITING', sentence: ' ' })).toBe(WATCH_WORDS.waitingTitle);
+    expect(uploadingTitleOf({ status: 'SCHEDULED', sentence: '' })).toBe('Uploading to YouTube…');
   });
 });
 

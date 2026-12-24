@@ -2,6 +2,7 @@ import type {
   AnimationCheck,
   AnimationEstimateView,
   AnimationRenderReport,
+  AnimationRenderSummaryView,
   AnimationRenderView,
   CastAssetStatus,
   CastBasis,
@@ -14,7 +15,7 @@ import type {
   ProjectDetailView,
   StoryboardSummaryView,
 } from '@docengine/core';
-import { ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
+import { ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, INFORMATION_CHECKS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
 import { formatLength, withLocal } from './format.ts';
 
 /**
@@ -138,10 +139,33 @@ export function confirmText(e: Pick<AnimationEstimateView, 'totalUsd' | 'newImag
   return `I confirm a paid render of storyboard v${e.version}: ${est} for ${plural(e.newImages, 'new image')} and ${plural(e.aiCalls, 'model call')}, never more than ${usd(e.ceilingUsd)}. The project's status does not change.`;
 }
 
-/** Which providers are mocks here, in words (null: none). */
+/**
+ * Which parts of a render are stand-ins here, in words (null: none). KI-911: a "Practice run" to the owner, as the
+ * label on what was made with stand-ins says (progress.tsx).
+ */
 export function mockText(m: AnimationEstimateView['mock']): string | null {
-  const names = [m.ai ? 'the choreographer' : null, m.image ? 'the image generator' : null, m.storage ? 'storage' : null].filter(Boolean);
-  return names.length ? `Mock here: ${names.join(', ')}. A mock render's pictures are labelled placeholders${m.storage ? ', and mock storage is emptied by a restart' : ''}.` : null;
+  const names = [m.ai ? 'the choreographer' : null, m.image ? 'the image generator' : null, m.storage ? 'storage' : null].filter((n): n is string => n !== null);
+  if (!names.length) return null;
+  const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  return `Practice run: ${list} ${names.length === 1 ? 'is a stand-in' : 'are stand-ins'} here. Its pictures are labelled placeholders${m.storage ? ', and its files are lost when the server restarts' : ''}.`;
+}
+
+/**
+ * KI-911: the estimate a page asks for without naming a version is the whole film's. Where no whole-film storyboard is
+ * approved (only a preview is), the server answers 409: nothing went wrong, there is no such price yet, and the page
+ * says so in this sentence in place of the server's refusal.
+ */
+export const NO_FULL_PRICE = 'The full storyboard is not approved yet, so there is no price for the full video yet.';
+
+const NO_FULL_STORYBOARD = /no approved storyboard version/i;
+
+/**
+ * The sentence for the whole film's estimate the server refused for that reason (409, in these words of its own), else
+ * null: no refusal, another failure, or another refusal (a channel whose settings cannot be read answers 409 too).
+ */
+export function noFullPrice(error: unknown): string | null {
+  const e = error as { status?: unknown; message?: unknown } | null | undefined;
+  return e?.status === 409 && typeof e.message === 'string' && NO_FULL_STORYBOARD.test(e.message) ? NO_FULL_PRICE : null;
 }
 
 // ── A render in words ────────────────────────────────────────────────────────
@@ -149,11 +173,68 @@ export function mockText(m: AnimationEstimateView['mock']): string | null {
 export const RENDER_STATUS_WORDS: Record<(typeof ANIMATION_RENDER_STATUSES)[number], string> = { QUEUED: 'Waiting to start', RUNNING: 'Rendering', SUCCEEDED: 'Finished', FAILED: 'Failed' };
 
 /** "Storyboard v1 · Finished · checks passed · $0.03" */
-export function renderLine(r: Pick<AnimationRenderView, 'storyboardVersion' | 'status' | 'checksPassed' | 'costUsd' | 'report'>): string {
+export function renderLine(r: Pick<AnimationRenderSummaryView, 'storyboardVersion' | 'status' | 'checksPassed' | 'costUsd' | 'durationMs'>): string {
   const checks = r.checksPassed === null ? null : r.checksPassed ? 'checks passed' : 'a check failed';
-  const length = r.report ? formatLength(r.report.durationMs) : null;
+  const length = r.durationMs !== null ? formatLength(r.durationMs) : null;
   return [`Storyboard v${r.storyboardVersion}`, RENDER_STATUS_WORDS[r.status], length, checks, r.costUsd !== null ? `spent ${usd(r.costUsd)}` : null].filter(Boolean).join(' · ');
 }
+
+// ── The render the page opens ────────────────────────────────────────────────
+// The list carries the newest renders only, each without its report: the report of the one that is open is read with
+// that render, and so is a render the link names that is older than the list.
+
+/** A render read by itself (with its report), as the list carries one: its video's length is its report's. */
+export function renderSummary(r: AnimationRenderView): AnimationRenderSummaryView {
+  const { report, ...fields } = r;
+  return { ...fields, durationMs: report?.durationMs ?? null };
+}
+
+/** A render of the list with its report (read by itself; null: none), as the page shows the one that is open. */
+export function renderWithReport(r: AnimationRenderSummaryView, report: AnimationRenderReport | null): AnimationRenderView {
+  const { durationMs: _length, ...fields } = r;
+  return { ...fields, report };
+}
+
+const RENDER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The link names a render the list does not hold (a review note's link to an older one): it is read by itself. */
+export const linkedOutside = (list: readonly Pick<AnimationRenderSummaryView, 'id'>[], wanted: string | null): wanted is string => !!wanted && RENDER_ID.test(wanted) && !list.some((r) => r.id === wanted);
+
+/**
+ * What the link's render, read by itself, gives the page. A render: it is this project's, and is opened. Null: there is
+ * none to open (it was not found, or it is another project's), or the list is being read again and may yet hold it (a
+ * render just started is opened by its link before the list has it): the page opens what it would without the link.
+ * Undefined: it is being read, and the page waits rather than open another render and then jump.
+ */
+export function linkedRender(read: { data: AnimationRenderView | undefined; failed: boolean; listReading: boolean }, projectId: string | undefined): AnimationRenderSummaryView | null | undefined {
+  if (read.data) return read.data.projectId === projectId ? renderSummary(read.data) : null;
+  return read.failed || read.listReading ? null : undefined;
+}
+
+/** The list with the link's own render in its place (newest first, as the server orders them), where it lacks it. */
+export function withLinked(list: readonly AnimationRenderSummaryView[], linked: AnimationRenderSummaryView | null): AnimationRenderSummaryView[] {
+  if (!linked || list.some((r) => r.id === linked.id)) return [...list];
+  const newer = (a: AnimationRenderSummaryView, b: AnimationRenderSummaryView) => (a.createdAt !== b.createdAt ? a.createdAt > b.createdAt : a.id > b.id);
+  const at = list.findIndex((r) => newer(linked, r));
+  return at < 0 ? [...list, linked] : [...list.slice(0, at), linked, ...list.slice(at)];
+}
+
+/**
+ * The render the page opens: the one its link names; else the newest where it is still being made or has failed (what
+ * the owner came for is how far it is, or why it failed: an older finished video hid both); else the newest finished
+ * one, else the newest (null: none yet, or `waiting`: the link's render is still being read by itself).
+ */
+export function openRender<T extends Pick<AnimationRenderSummaryView, 'id' | 'status'>>(list: readonly T[], wanted: string | null, waiting = false): T | null {
+  const named = wanted ? list.find((r) => r.id === wanted) : undefined;
+  if (named) return named;
+  if (waiting) return null;
+  const newest = list[0] ?? null;
+  if (newest && newest.status !== 'SUCCEEDED') return newest;
+  return list.find((r) => r.status === 'SUCCEEDED') ?? newest;
+}
+
+/** How far the read of the open render's report is (it is read apart from the list the render comes from). */
+export type ReportRead = { state: 'READ' } | { state: 'READING' } | { state: 'FAILED'; why: string };
 
 const TEMPLATE_WORDS: Record<string, [string, string]> = {
   stage: ['cartoon scene', 'cartoon scenes'],
@@ -188,8 +269,77 @@ const CAST_KIND_WORDS: Record<string, string> = { character: 'Character', pose: 
 /** "Character pieter ($0.002)", "Pose pieter/talk". */
 export const castItemText = (c: { kind: string; key: string; costUsd?: number | null }) => `${CAST_KIND_WORDS[c.kind] ?? c.kind} ${c.key}${c.costUsd != null ? ` (${usd(c.costUsd)})` : ''}`;
 
-const CHECK_WORDS: Record<string, string> = { probe: 'Video file check', 'music-levels': 'Music level check', motion: 'Motion check', music: 'Music', 'style-anchors': 'Style anchors', 'cast-qa': 'Cast picture check', look: 'Look review', solids: 'People inside solid things', groups: 'Groups shown by two people', danger: 'People kept back from danger', state: 'Places shown as the story left them', kinds: 'Right drawing for each thing', 'cast-keys': "This story's own drawings", flash: 'Flash frames', blank: 'Blank frames', 'file-picture': 'Finished file: picture', 'file-sound': 'Finished file: sound', 'file-scan': 'Finished file check', shown: 'Said and shown' };
+/** Each check the render can write, by a plain name (KI-911: none by its id, none in the words of its own code). */
+const CHECK_WORDS: Record<string, string> = {
+  probe: 'Video file check',
+  'music-levels': 'Music level check',
+  'narration-level': 'How even the voice is',
+  motion: 'Motion check',
+  music: 'Music',
+  sets: 'Every scene has a place',
+  'style-anchors': 'Style anchors',
+  'cast-qa': 'Cast picture check',
+  look: 'Look review',
+  presenter: 'Narrator on screen',
+  continuity: 'Cuts within a place',
+  shown: 'Said and shown',
+  flight: 'Flying things',
+  solids: 'People inside solid things',
+  heads: 'Heads clear',
+  groups: 'Groups shown by two people',
+  kinds: 'Right drawing for each thing',
+  state: 'Places shown as the story left them',
+  'cast-keys': "This story's own drawings",
+  danger: 'People kept back from danger',
+  'sfx-levels': 'Sound effect loudness',
+  sfx: 'Sound effects',
+  people: 'People in every scene',
+  // The rule is "no words floating on the picture" (staging.ts): its id says pops, its name says what it checks.
+  'no-pops': 'No words floating on the picture',
+  'props-grounded': 'Things rest on something',
+  cast: "Only the story's people",
+  captions: 'Nothing hidden by captions',
+  apart: 'People not on top of each other',
+  flash: 'Flash frames',
+  blank: 'Blank frames',
+  'file-picture': 'Finished file: picture',
+  'file-sound': 'Finished file: sound',
+  'file-scan': 'Finished file check',
+};
 export const checkName = (c: Pick<AnimationCheck, 'name'>) => CHECK_WORDS[c.name] ?? c.name.replace(/[-_]/g, ' ').replace(/^./, (s) => s.toUpperCase());
+
+/**
+ * KI-911: a check that only informs (INFORMATION_CHECKS: never counted in a render's pass or fail) is never shown as
+ * failed. Not passed, it is a note to read: amber "note", where a counted check shows red "fail" or "flagged".
+ */
+export const informs = (c: Pick<AnimationCheck, 'name'>): boolean => INFORMATION_CHECKS.includes(c.name);
+
+/** A report row's pill: "pass", "note" (an information row that did not pass), "fail", or none (nothing checked). */
+export const pillWord = (ok: boolean | null | undefined, info: boolean): 'pass' | 'note' | 'fail' | null => (ok === true ? 'pass' : ok === false ? (info ? 'note' : 'fail') : null);
+
+/** A check's word in the sample's list: "passed", "note" or "flagged". */
+export const checkWord = (c: Pick<AnimationCheck, 'name' | 'ok'>): 'passed' | 'note' | 'flagged' => (c.ok ? 'passed' : informs(c) ? 'note' : 'flagged');
+
+/**
+ * The sample's "Checks" line: the counted checks only ("2 of 9 flagged: …", each by its plain name), the information
+ * checks left out of both numbers (the music's own line says when there is none).
+ */
+export function checksLine(checks: readonly Pick<AnimationCheck, 'name' | 'ok' | 'detail'>[]): string {
+  const counted = checks.filter((c) => !informs(c));
+  const flagged = counted.filter((c) => !c.ok);
+  return flagged.length === 0 ? `All ${counted.length} checks passed.` : `${flagged.length} of ${counted.length} flagged: ${flagged.map((c) => `${checkName(c)} (${c.detail})`).join('; ')}.`;
+}
+
+/**
+ * What a render is doing now, from its job's latest progress line (KI-911: the line itself names frames, parts and
+ * scenes for an operator): the video being put together, with how far it is when the line says, else the work before
+ * and after it.
+ */
+export function progressWords(message: string): string {
+  if (!/^Rendering\b/.test(message)) return 'Working on the pictures and sound';
+  const percent = /^Rendering:\s*(\d{1,3})\s*%/.exec(message);
+  return percent ? `Putting the video together: ${percent[1]}%` : 'Putting the video together';
+}
 
 /** The mixer's measured levels, read defensively (the report stores it as the mixer wrote it). */
 interface Levels {

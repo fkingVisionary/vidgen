@@ -1,7 +1,8 @@
-import { EPISODE_PROGRESS_WORDS as W, storyLaneOf, type EpisodeCost, type StoryFacts } from '@docengine/core';
-import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_SENT_BACK } from '@docengine/judge';
+import { EPISODE_PROGRESS_WORDS as W, storyLaneOf, wholeEpisodeBudgetUsd, type EpisodeCost, type StoryFacts } from '@docengine/core';
+import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_SENT_BACK, EPISODE_PACKAGING_ESTIMATE_USD, FIX_TAIL_USD, STEP_ESTIMATES_USD } from '@docengine/judge';
 import { describe, expect, it } from 'vitest';
 import {
+  HOLD_ESTIMATES,
   STORY_ESTIMATE_USD,
   STORY_STEP_ESTIMATES_USD,
   budgetViewOf,
@@ -11,8 +12,10 @@ import {
   heldOver,
   listedStep,
   needsYouOf,
+  openHoldOf,
   orderWhy,
   ownerMovesStories,
+  restLaterUsdOf,
   standingEscalation,
 } from './episode-views.ts';
 
@@ -91,6 +94,9 @@ describe('needsYouOf', () => {
     expect(need(null, 'f1')).toMatchObject({ href: null, action: W.needs.answerAction });
     // Without the frame project to link to: answered here, as before.
     expect(need('frame-script')).toMatchObject({ href: null, action: W.needs.answerAction });
+    // KI-937: a failed step of the presenter's that could not be tried again from the episode links to their own page.
+    expect(need('frame-retry-refused', 'f1')).toMatchObject({ kind: 'HOLD', href: '/projects/f1', action: "Open the presenter's parts" });
+    expect(need('frame-retry-refused')).toMatchObject({ href: null, action: W.needs.answerAction });
   });
 
   it('Gate 1 (unless stories are still being found) and Gate 2', () => {
@@ -283,12 +289,17 @@ describe('budgetViewOf: the cost against the cap', () => {
 });
 
 describe('the expected cost, an estimate from what the app already estimates (KI-278)', () => {
-  it("a story's seven steps at the Autopilot's step estimates, each with its Judge's check; the presenter at its share", () => {
-    expect(STORY_STEP_ESTIMATES_USD).toEqual({ RESEARCH: 4.5, COMMISSION: 0.15, STORY: 3.3, SCRIPT: 2.15, NARRATION: 2.15, STORYBOARD: 1.15, RENDER: 1.15 });
-    expect(STORY_ESTIMATE_USD).toBe(14.55);
+  it("a story's seven steps at what they usually cost, each with its Judge's check; the presenter at its share", () => {
+    // KI-934: the storyboard and the render at what they measure (3.40 and 15), not the Autopilot's $1 placeholders.
+    expect(STORY_STEP_ESTIMATES_USD).toEqual({ RESEARCH: 4.5, COMMISSION: 0.15, STORY: 3.3, SCRIPT: 2.15, NARRATION: 2.15, STORYBOARD: 3.55, RENDER: 15.15 });
+    expect(STORY_ESTIMATE_USD).toBe(30.95);
     // The pilot before Start: three stories and the presenter's $6 reserve.
-    expect(expectedBeforeStartUsd(3)).toBe(49.65);
-    expect(expectedBeforeStartUsd(5)).toBe(78.75);
+    expect(expectedBeforeStartUsd(3)).toBe(98.85);
+    expect(expectedBeforeStartUsd(5)).toBe(160.75);
+  });
+  it('KI-934: a new story is expected at what one measures ($25 to $35), never at half of it', () => {
+    expect(STORY_ESTIMATE_USD).toBeGreaterThanOrEqual(25);
+    expect(STORY_ESTIMATE_USD).toBeLessThanOrEqual(35);
   });
 
   const members = [
@@ -298,7 +309,7 @@ describe('the expected cost, an estimate from what the app already estimates (KI
     { projectId: 's3', role: 'STORY' as const, archived: false, finished: false, open: true, spentUsd: 15, grantsUsd: 0, capUsd: 16, headroomUsd: 1 },
     { projectId: 'old', role: 'STORY' as const, archived: true, finished: false, open: false, spentUsd: 4.6, grantsUsd: 0, capUsd: 16, headroomUsd: 0 },
   ];
-  it('during the run: spent, each open story’s steps not done (within its share), and the presenter’s share left', () => {
+  it('during the run: spent, each open story’s steps not done (not held to its share, KI-934), and the presenter’s share left', () => {
     const spent = 0.35 + 11.2 + 9 + 15 + 4.6;
     const v = expectedTotalUsdOf({
       spentUsd: spent,
@@ -310,12 +321,78 @@ describe('the expected cost, an estimate from what the app already estimates (KI
       ],
       budget: { members },
     });
-    // s2: 1.15 + 1.15; s3: held to the $1 its share has left; the presenter: $5.65 of its share left.
-    expect(v).toBe(Math.round((spent + 2.3 + 1 + 5.65) * 100) / 100);
+    // s2 and s3: a storyboard and a render each (3.55 + 15.15), though s3's share has $1 left: it will stop, ask and be
+    // given more. The presenter: $5.65 of its share left.
+    expect(v).toBe(Math.round((spent + 18.7 + 18.7 + 5.65) * 100) / 100);
   });
   it('before the stories are picked: every story at its estimate; a place no story fills yet, a whole story', () => {
     const frameOnly = { members: [members[0]!] };
     expect(expectedTotalUsdOf({ spentUsd: 0.35, storiesTarget: 3, lanes: [], budget: frameOnly })).toBe(expectedBeforeStartUsd(3));
-    expect(expectedTotalUsdOf({ spentUsd: 0.35, storiesTarget: 3, lanes: [{ projectId: null, left: [] }], budget: frameOnly })).toBe(Math.round((0.35 + 14.55 + 5.65) * 100) / 100);
+    expect(expectedTotalUsdOf({ spentUsd: 0.35, storiesTarget: 3, lanes: [{ projectId: null, left: [] }], budget: frameOnly })).toBe(Math.round((0.35 + 30.95 + 5.65) * 100) / 100);
+  });
+});
+
+describe('openHoldOf: a hold about one story’s render links to that story (KI-910)', () => {
+  const P = '00000000-0000-7000-8000-0000000000a1';
+  const e = { holdReason: 'config: Story K2 “The Mouse Utopia” is rendered', heldAt: at };
+  const escalation = (code: string, key: string) => ({ data: { episodeId: '00000000-0000-7000-8000-0000000000e1', kind: 'config' as const, code, key, status: 'PRODUCING' as const, message: 'Story K2 "The Mouse Utopia" is rendered: keep it as the story in the episode, or re-plan it on its storyboard page and render it again. The Judge only advised on it (PASS): fine', choices: [] } });
+
+  it('its Animation page for a render the owner keeps or re-plans; nothing for any other hold', () => {
+    expect(openHoldOf(e, escalation('render-escalated', `member-escalated:${P}:event-1`), { K2: 'The Mouse Utopia' }, [])).toMatchObject({ code: 'render-escalated', storyHref: `/projects/${P}/animation` });
+    expect(openHoldOf(e, escalation('budget', 'budget:commission:K3'), {}, [])).toMatchObject({ storyHref: null });
+    // A key that names no story's project is never guessed at.
+    expect(openHoldOf(e, escalation('render-escalated', 'member-escalated:not-a-project'), {}, [])).toMatchObject({ storyHref: null });
+    expect(openHoldOf(e, undefined, {}, [])).toMatchObject({ storyHref: null });
+  });
+});
+
+describe('openHoldOf: the money a hold says is the money the page says', () => {
+  const held = (kind: 'budget' | 'first-watch', code: string, message: string, choices: { action: 'CONTINUE' | 'CHANGE'; label: string }[]) => ({
+    e: { holdReason: `${kind}: ${message}`, heldAt: at },
+    escalation: { data: { episodeId: '00000000-0000-7000-8000-0000000000e1', kind, code, key: `${code}:1`, status: 'COMMISSIONING' as const, message, choices } },
+  });
+  const TITLES = { K5: 'The Great Hanoi Rat Hunt', K7: 'Prohibition in Chicago' };
+
+  it('a budget hold names one figure for the whole episode, the one "Make the rest" names from the same estimate; "Go on" is priced for every story it starts', () => {
+    // Story 1 cost $79.20 of an $88 budget; three stories of a $16 share each are still to start.
+    const { e, escalation } = held(
+      'budget',
+      'budget',
+      'The episode\'s budget does not cover K7 "Prohibition in Chicago": committing 16 USD would take the episode over its cap (79.2 of 88 USD committed). A budget of 96 USD covers it, and 128 USD covers the 3 stories still to start',
+      [{ action: 'CONTINUE', label: 'Go on: the episode cap is raised' }],
+    );
+    // What the page's budget expects the episode to cost in all: what is spent, three stories at their estimate, and
+    // what is left of the presenter's share (expectedTotalUsdOf).
+    const expected = Math.round((79.2 + 3 * STORY_ESTIMATE_USD + 5.4) * 100) / 100;
+    const enough = wholeEpisodeBudgetUsd(expected, 79.2 + 3 * 16);
+    const hold = openHoldOf(e, escalation, TITLES, [], { expectedTotalUsd: expected })!;
+    expect(hold.sentence).toBe(
+      `There is not enough left in this episode’s budget to start “Prohibition in Chicago”. It needs to be at least $96 to start it. To start all 3 stories still to come and finish the episode, it needs to be about $${enough} (an estimate of what the whole episode costs).`,
+    );
+    expect(enough).toBeGreaterThan(128);
+    // Three stories' research, as HOLD_ESTIMATES prices one.
+    expect(hold.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: 3 * HOLD_ESTIMATES.researchUsd }]);
+    expect(hold.details).toBeNull();
+    // With no estimate (a budget that cannot be read) it says what starting them sets aside, as before.
+    expect(openHoldOf(e, escalation, TITLES, [])!.sentence).toMatch(/It needs to be at least \$96 to start it, or \$128 to start all 3 stories still to come\.$/);
+    expect(openHoldOf(e, escalation, TITLES, [], { expectedTotalUsd: null })!.sentence).toMatch(/or \$128 to start all 3 stories still to come\.$/);
+  });
+
+  it('"Make the rest" carries what it starts straight away and about what then runs by itself, each from the estimates the studio checks its own calls against', () => {
+    const { e, escalation } = held('first-watch', 'first-watch', 'Story K5 "The Great Hanoi Rat Hunt" is finished and passed the Judge: watch it before the other stories are made', [
+      { action: 'CONTINUE', label: 'Make the rest: start the other stories' },
+      { action: 'CHANGE', label: 'Fix this: render it again as I say' },
+    ]);
+    // Three more stories: a look at each once rendered and one at their order, the presenter's lines, the final check
+    // with the look at the finished video, and the packaging.
+    expect(restLaterUsdOf(3)).toBe(Math.round((3 * STEP_ESTIMATES_USD.JUDGE + STEP_ESTIMATES_USD.JUDGE + STEP_ESTIMATES_USD.SCRIPT + FIX_TAIL_USD + EPISODE_PACKAGING_ESTIMATE_USD) * 100) / 100);
+    expect(restLaterUsdOf(3)).toBe(3.9);
+    expect(restLaterUsdOf(1)).toBe(3.6);
+    expect(openHoldOf(e, escalation, TITLES, [], { restStories: 3, restLaterUsd: restLaterUsdOf(3) })!.choices).toEqual([
+      { action: 'CONTINUE', label: 'Make the rest', aboutUsd: 3 * STEP_ESTIMATES_USD.RESEARCH, laterUsd: 3.9 },
+      { action: 'CHANGE', label: 'Fix this', aboutUsd: null },
+    ]);
+    // Where the Autopilot runs the stories' steps too, no "by itself" figure is given: it would name a part of it.
+    expect(openHoldOf(e, escalation, TITLES, [], { restStories: 3 })!.choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5 });
   });
 });

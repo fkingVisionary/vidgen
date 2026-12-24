@@ -1,9 +1,11 @@
 import type { EpisodeOpenHoldView, EpisodePickView, OwnerHoldChoice } from '@docengine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { episodesApi } from '../../api.ts';
 import { SHEET_WORDS, choiceCost, dollars, pickLabel, placeYear, plainRefusal } from '../../episode-plan.ts';
 import { withLocal } from '../../format.ts';
+import { detailLines } from '../../judge-plan.ts';
 
 /**
  * The New video sheet's parts (02): the bottom bar (what is asked, what it costs at most, the publishing account and
@@ -142,9 +144,14 @@ export function HookCard({ p, n, onToggle, full }: { p: EpisodePickView; n: numb
   );
 }
 
-/** The raw reason behind a hold, folded: for the curious, never the first thing the owner reads. */
+/**
+ * The raw reason behind a hold, folded: for the curious, never the first thing the owner reads. A list of faults (the
+ * server joins them with " · ") is shown as a list, one fault a line at a size read on a phone, and a scene's key is
+ * said plainly ("Scene 4", never "SH004"): as one paragraph of small print it could not be read to decide by.
+ */
 export function Details({ text }: { text: string | null }) {
   if (!text) return null;
+  const lines = detailLines(text);
   return (
     <details className="group text-xs text-stone-600" data-hold-details>
       <summary className="inline-flex min-h-11 cursor-pointer items-center gap-1 font-medium text-stone-700 underline select-none">
@@ -153,7 +160,15 @@ export function Details({ text }: { text: string | null }) {
         </svg>
         {SHEET_WORDS.details}
       </summary>
-      <p className="pb-1 break-words whitespace-pre-wrap">{text}</p>
+      {lines.length > 1 ? (
+        <ul className="list-disc space-y-1.5 pb-1 pl-5 text-sm leading-snug break-words text-stone-800" data-detail-lines>
+          {lines.map((line, n) => (
+            <li key={`${n}-${line}`}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="pb-1 break-words whitespace-pre-wrap">{lines[0] ?? text}</p>
+      )}
     </details>
   );
 }
@@ -163,9 +178,26 @@ export function Details({ text }: { text: string | null }) {
  * under "Details", and its choices as buttons, each saying what it does to which story and, for a paid one, what it may
  * spend; a paid one asks once more before it is sent. One answer at a time (a second tap sends nothing), and the
  * card stays answered until the page has read the episode again. A refused answer is said under them. A `note` is a
- * line under the sentence that the page adds (a budget hold's pointer to Change budget).
+ * line under the sentence that the page adds (a budget hold's pointer to Change budget). KI-910, `watchHref`: a hold
+ * about one story's render links to that story's video, so the owner can watch it before answering.
  */
-export function HoldCard({ episodeId, sentence, choices, details, title, note }: { episodeId: string; sentence: string; choices: readonly OwnerHoldChoice[]; details?: string | null; title?: string; note?: ReactNode }) {
+export function HoldCard({
+  episodeId,
+  sentence,
+  choices,
+  details,
+  title,
+  note,
+  watchHref,
+}: {
+  episodeId: string;
+  sentence: string;
+  choices: readonly OwnerHoldChoice[];
+  details?: string | null;
+  title?: string;
+  note?: ReactNode;
+  watchHref?: string | null;
+}) {
   const qc = useQueryClient();
   const sending = useRef(false);
   const [asking, setAsking] = useState<OwnerHoldChoice | null>(null);
@@ -195,6 +227,11 @@ export function HoldCard({ episodeId, sentence, choices, details, title, note }:
         {sentence}
       </p>
       {note && <div data-hold-note>{note}</div>}
+      {watchHref && (
+        <Link to={watchHref} className="inline-flex min-h-11 items-center text-sm font-medium text-amber-950 underline underline-offset-2" data-hold-watch>
+          {SHEET_WORDS.watchFirst}
+        </Link>
+      )}
       <Details text={details ?? null} />
       {choices.length > 0 && !asking && (
         <div className="flex flex-col gap-2">
@@ -210,7 +247,7 @@ export function HoldCard({ episodeId, sentence, choices, details, title, note }:
                 data-choice={c.action}
               >
                 <span>{c.label}</span>
-                {cost && <span className={`text-xs font-normal ${i === 0 ? 'text-stone-300' : 'text-stone-600'}`}>{cost}</span>}
+                {cost && <span className={`text-sm font-normal ${i === 0 ? 'text-stone-300' : 'text-stone-600'}`}>{cost}</span>}
               </button>
             );
           })}
@@ -240,7 +277,7 @@ export function HoldCard({ episodeId, sentence, choices, details, title, note }:
 
 /** The open hold's own card (a hold not about one named story): its sentence, the page's note, its details and its choices. */
 export function OpenHoldCard({ episodeId, hold, note }: { episodeId: string; hold: EpisodeOpenHoldView; note?: ReactNode }) {
-  return <HoldCard episodeId={episodeId} sentence={hold.sentence} details={hold.details} choices={hold.choices} title="On hold" note={note} />;
+  return <HoldCard episodeId={episodeId} sentence={hold.sentence} details={hold.details} choices={hold.choices} title="On hold" note={note} watchHref={hold.storyHref ?? null} />;
 }
 
 /** Work in progress the owner waits for, with nothing to answer: a spinner and its sentence ("Looking again for …"). */

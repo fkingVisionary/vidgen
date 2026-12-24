@@ -109,10 +109,10 @@ describe('per-channel budgets', () => {
     // The estimate itself is the animation stage's (stubbed: the fixture storyboard has no plan to price); the route applies the cap.
     vi.spyOn(s.c.animation, 'estimate').mockResolvedValue({ ...ESTIMATE, storyboardId: board.id, totalUsd: 0.8 });
     const estimate = (await s.call('GET', `/api/projects/${id}/animation/estimate`)).json<AnimationEstimateView>();
-    expect(estimate).toMatchObject({ ceilingUsd: 0.5, blocked: "The estimate ($0.80) is above the channel's cap per render ($0.5, set by its profile)" });
+    expect(estimate).toMatchObject({ ceilingUsd: 0.5, blocked: "This render is estimated at $0.80, more than the most one render may cost on this channel ($0.50): shorten the storyboard, or raise the channel's limit for one render" });
     const refused = await s.call('POST', `/api/projects/${id}/animation/renders`, { storyboardId: board.id, version: 1, confirm: true, maxCostUsd: 2 });
     expect(refused.statusCode).toBe(409);
-    expect(refused.json<{ message: string }>().message).toBe("maxCostUsd $2 is above the channel's cap per render ($0.5; the platform's ceiling is $3, ANIMATION_MAX_COST_USD)");
+    expect(refused.json<{ message: string }>().message).toBe("The limit set for this render ($2) is more than the most one render may cost on this channel ($0.50): set it to $0.50 or less");
   });
 
   it("the autopilot gives a render at most the channel's cap per render, and escalates an estimate above it", async () => {

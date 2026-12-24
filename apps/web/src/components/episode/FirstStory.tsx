@@ -1,11 +1,14 @@
 import type { EpisodeFirstStoryView, EpisodePageView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { plainReason } from '../../animation-plan.ts';
 import { episodeMediaApi, episodesApi } from '../../api.ts';
-import { captionsVtt, plainRefusal } from '../../episode-plan.ts';
-import { FIRST_STORY_WORDS as W, changeProblem, fill, firstStoryRefetchMs, otherStories, playable, sampleLimit, spokenTime, termCostLine, verdictWords } from '../../first-story-plan.ts';
+import { BUDGET_WORDS, SHEET_WORDS, canChangeBudget, captionsVtt, plainRefusal } from '../../episode-plan.ts';
+import { FIRST_STORY_WORDS as W, changeProblem, fill, firstStoryRefetchMs, makeRestMoney, makeRestNote, makeRestPrices, naming, notesTitle, playable, sampleLimit, showsChip, spokenTime, stageWords, termCostLine, verdictWords } from '../../first-story-plan.ts';
+import { refreshState, retryingMs } from '../../refresh-plan.ts';
 import { VideoPlayer } from '../player.tsx';
 import { MockLabel } from '../progress.tsx';
+import { RefreshNote, whyOf } from '../refresh-note.tsx';
 import { ReviewNoteItem } from '../review-notes.tsx';
 import { useVttUrl } from './EpisodeProgress.tsx';
 
@@ -48,26 +51,36 @@ export function FirstStoryPanel({ e, stop }: { e: EpisodePageView; stop: ReactNo
     queryKey: ['episode-first-story', e.id, e.hold?.at ?? null, e.firstStory?.stage ?? null],
     queryFn: () => episodesApi.firstStory(e.id),
     enabled: e.oneStoryFirst,
-    refetchInterval: (query) => firstStoryRefetchMs(query.state.data),
+    // KI-911: once the rest has started the section is read once, so a read that fails is read again ("Trying again.").
+    refetchInterval: (query) => retryingMs(firstStoryRefetchMs(query.state.data), query.state.status === 'error'),
   });
   if (!e.oneStoryFirst || !e.firstStory) return null;
   const v = q.data;
   const stage = v?.stage ?? e.firstStory.stage;
+  const title = v?.story?.title ?? e.firstStory.title;
   return (
     <section className="space-y-3" aria-label={W.option.label} data-first-story={stage} id="first-story">
       <div className="flex items-start justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-3">
         <div className="min-w-0 space-y-0.5">
-          <p className="text-sm font-semibold text-emerald-950" data-first-story-chip>
-            {W.chip}
-          </p>
-          <p className="text-sm leading-snug break-words text-emerald-950">{W.stage[stage]}</p>
+          {showsChip(stage) && (
+            <p className="text-sm font-semibold text-emerald-950" data-first-story-chip>
+              {W.chip}
+            </p>
+          )}
+          <p className="text-sm leading-snug break-words text-emerald-950">{stageWords(stage, title)}</p>
         </div>
         {v?.mock && <MockLabel />}
       </div>
-      {q.isError && <p className="text-sm break-words text-red-700">{fill(W.failed, { why: plainRefusal(q.error.message) })}</p>}
-      {v && v.stop === 'READ' && <ReadStop e={e} v={v} stop={stop} />}
-      {v && v.stop === 'WATCH' && <WatchStop e={e} v={v} stop={stop} />}
-      {v && v.notes.length > 0 && <Notes v={v} channelName={e.channel.name} />}
+      {/* KI-911: a refresh that fails keeps the section as it was last read, with the one line every page shows. Only a
+          section never read shows the error alone: in the owner's words, and naming the story by its title. */}
+      {refreshState(q) === 'STALE' ? (
+        <RefreshNote why={whyOf(q.error)} />
+      ) : (
+        q.isError && <p className="text-sm break-words text-red-700">{naming(W.failed, title, { why: plainRefusal(plainReason(q.error.message)) })}</p>
+      )}
+      {v && v.stop === 'READ' && <ReadStop e={e} v={v} title={title} stop={stop} />}
+      {v && v.stop === 'WATCH' && <WatchStop e={e} v={v} title={title} stop={stop} />}
+      {v && v.notes.length > 0 && <Notes v={v} title={title} channelName={e.channel.name} />}
     </section>
   );
 }
@@ -83,10 +96,39 @@ function useAnswer(e: EpisodePageView) {
   });
 }
 
-/** The three answers of a stop: go on, change it with words, stop the episode. */
-function StopActions({ e, v, go, goNote, change, changeLabel, changePlaceholder, changeNote, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; go: string; goNote: string; change: string; changeLabel: string; changePlaceholder: string; changeNote: string; stop: ReactNode }) {
+/**
+ * The three answers of a stop: go on, change it with words, stop the episode. With `ask` (KI-909: "Make the rest"
+ * starts the other stories' paid work; KI-911: "Looks good" starts the first story's), going on is asked once more,
+ * with its note, before the same answer is sent.
+ */
+function StopActions({
+  e,
+  v,
+  go,
+  goNote,
+  goMore,
+  ask,
+  change,
+  changeLabel,
+  changePlaceholder,
+  changeNote,
+  stop,
+}: {
+  e: EpisodePageView;
+  v: EpisodeFirstStoryView;
+  go: string;
+  goNote: string;
+  goMore?: ReactNode;
+  ask?: string;
+  change: string;
+  changeLabel: string;
+  changePlaceholder: string;
+  changeNote: string;
+  stop: ReactNode;
+}) {
   const answer = useAnswer(e);
   const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [words, setWords] = useState('');
   const busy = useRef(false);
   const can = (action: 'CONTINUE' | 'CHANGE') => v.choices.some((c) => c.action === action);
@@ -103,14 +145,38 @@ function StopActions({ e, v, go, goNote, change, changeLabel, changePlaceholder,
           {plainRefusal(answer.error.message)}
         </p>
       )}
-      {!open ? (
+      {asking && ask ? (
+        <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={go} data-confirm="CONTINUE">
+          <p className="text-base font-semibold text-stone-900">{ask}</p>
+          <p className="text-sm leading-snug break-words text-stone-900 tabular-nums">{goNote}</p>
+          {goMore}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={answer.isPending}
+              onClick={() => {
+                setAsking(false);
+                send({ action: 'CONTINUE' });
+              }}
+              className="min-h-11 flex-1 rounded-lg bg-stone-900 px-3 text-sm font-semibold text-white hover:bg-stone-700 disabled:opacity-50"
+              data-confirm-yes
+            >
+              {SHEET_WORDS.confirmYes}
+            </button>
+            <button type="button" onClick={() => setAsking(false)} className="min-h-11 flex-1 rounded-lg bg-white px-3 text-sm font-medium text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50">
+              {SHEET_WORDS.confirmNo}
+            </button>
+          </div>
+        </div>
+      ) : !open ? (
         <>
           {can('CONTINUE') && (
-            <button type="button" className={primary} disabled={answer.isPending} onClick={() => send({ action: 'CONTINUE' })} data-stop-go>
+            <button type="button" className={primary} disabled={answer.isPending} onClick={() => (ask ? setAsking(true) : send({ action: 'CONTINUE' }))} data-stop-go>
               {answer.isPending ? W.sending : go}
             </button>
           )}
-          <p className="text-xs leading-snug text-stone-600">{goNote}</p>
+          <p className="text-xs leading-snug break-words text-stone-600 tabular-nums">{goNote}</p>
+          {goMore}
           {can('CHANGE') && (
             <button type="button" className={secondary} onClick={() => setOpen(true)} data-stop-change>
               {change}
@@ -148,12 +214,12 @@ function StopActions({ e, v, go, goNote, change, changeLabel, changePlaceholder,
 }
 
 /** The first stop: the script as it will be spoken, the Judge beside it, the names to hear, the answers. */
-function ReadStop({ e, v, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; stop: ReactNode }) {
+function ReadStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; title: string | null; stop: ReactNode }) {
   return (
     <div className="space-y-3" data-read-stop>
       <div className="space-y-1">
-        <h2 className="text-lg font-semibold text-stone-900">{W.read.title}</h2>
-        {v.story && <p className="text-sm break-words text-stone-700">{v.story.title}</p>}
+        {/* KI-911: the heading names the story by its title, so the title is not said again under it. */}
+        <h2 className="text-lg font-semibold break-words text-stone-900">{naming(W.read.title, title)}</h2>
         <p className="text-sm leading-snug text-stone-600">{W.read.lead}</p>
         {v.script && (
           <p className="text-xs text-stone-500 tabular-nums">{fill(W.read.length, { time: v.script.seconds !== null ? spokenTime(v.script.seconds) : '?', words: v.script.words })}</p>
@@ -183,7 +249,8 @@ function ReadStop({ e, v, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView
         e={e}
         v={v}
         go={W.read.looksGood}
-        goNote={W.read.looksGoodNote}
+        goNote={naming(W.read.looksGoodNote, title)}
+        ask={naming(W.read.looksGoodAsk, title)}
         change={W.read.change}
         changeLabel={W.read.changeLabel}
         changePlaceholder={W.read.changePlaceholder}
@@ -195,13 +262,16 @@ function ReadStop({ e, v, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView
 }
 
 /** The second stop: the finished story with its captions, the Judge's notes, the answers. */
-function WatchStop({ e, v, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; stop: ReactNode }) {
+function WatchStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; title: string | null; stop: ReactNode }) {
+  // KI-909: what "Make the rest" may spend, from the budget the page holds; where its room is short, how to raise it.
+  // What the one tap starts straight away, and what then runs with no tap, are priced on the episode's open hold.
+  const budget = e.progress.budget;
+  const canRaise = canChangeBudget(e.status);
   return (
     <div className="space-y-3" data-watch-stop>
       <div className="space-y-1">
-        <h2 className="text-lg font-semibold text-stone-900">{W.watch.title}</h2>
-        {v.story && <p className="text-sm break-words text-stone-700">{v.story.title}</p>}
-        <p className="text-sm leading-snug text-stone-600">{W.watch.lead}</p>
+        <h2 className="text-lg font-semibold break-words text-stone-900">{naming(W.watch.title, title)}</h2>
+        <p className="text-sm leading-snug break-words text-stone-600">{naming(W.watch.lead, title)}</p>
       </div>
       {v.video && <FinishedStory video={v.video} />}
       <Judge v={v} />
@@ -209,11 +279,19 @@ function WatchStop({ e, v, stop }: { e: EpisodePageView; v: EpisodeFirstStoryVie
         e={e}
         v={v}
         go={W.watch.makeRest}
-        goNote={fill(W.watch.makeRestNote, { n: otherStories(v.rest.stories) })}
+        goNote={makeRestNote({ stories: v.rest.stories, title: v.story?.title, firstCostUsd: v.rest.spentUsd, budget, canRaise, ...makeRestPrices(e.openHold) })}
+        goMore={
+          makeRestMoney(budget, v.rest.stories).short && canRaise ? (
+            <a href="#episode-budget" className="inline-flex min-h-11 items-center text-sm font-semibold text-stone-900 underline" data-raise-budget>
+              {BUDGET_WORDS.open}
+            </a>
+          ) : null
+        }
+        ask={W.watch.makeRestAsk}
         change={W.watch.fix}
         changeLabel={W.watch.fixLabel}
         changePlaceholder={W.watch.fixPlaceholder}
-        changeNote={W.watch.fixNote}
+        changeNote={naming(W.watch.fixNote, title)}
         stop={stop}
       />
     </div>
@@ -233,6 +311,11 @@ function FinishedStory({ video }: { video: NonNullable<EpisodeFirstStoryView['vi
         {timeline.isSuccess && !vtt && <span>{W.watch.noCaptions}</span>}
         {video.mock && <MockLabel />}
       </p>
+      {video.soundNote && (
+        <p className="text-xs text-amber-800" data-sound-note>
+          {video.soundNote}
+        </p>
+      )}
     </div>
   );
 }
@@ -344,10 +427,10 @@ function Terms({ e, v }: { e: EpisodePageView; v: EpisodeFirstStoryView }) {
 }
 
 /** What the owner said at the stops: carried into the other stories, and each offered as a channel rule. */
-function Notes({ v, channelName }: { v: EpisodeFirstStoryView; channelName: string }) {
+function Notes({ v, title, channelName }: { v: EpisodeFirstStoryView; title: string | null; channelName: string }) {
   return (
     <section className="space-y-2" data-first-story-notes>
-      <h3 className="text-base font-semibold text-stone-900">{W.notes.title}</h3>
+      <h3 className="text-base font-semibold break-words text-stone-900">{notesTitle(title)}</h3>
       <p className="text-sm text-stone-600">{W.notes.carried}</p>
       <ul className="space-y-2">
         {v.notes.map((n) => (

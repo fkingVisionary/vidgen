@@ -2,6 +2,7 @@ import { LOOK_BROKEN_MAX, lookTiers } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
+import { checkName, checkWord, checksLine } from '../animation-plan.ts';
 import { CostumePreview } from '../components/CostumePreview.tsx';
 import { ThumbnailPreview } from '../components/ThumbnailPreview.tsx';
 import { SoundPreview } from '../components/SoundPreview.tsx';
@@ -292,9 +293,6 @@ function RunSection({ run }: { run: SampleRun }) {
     const n = lookTiers(list).broken.length;
     return n ? `${n} of them broken: ${LOOK_BROKEN_MAX} or lower` : `none of them broken: all over ${LOOK_BROKEN_MAX}`;
   };
-  // The music check is the Music line above (the render leaves it out of checksPassed too).
-  const failed = r.checks.filter((c) => !c.ok && c.name !== 'music');
-  const counted = r.checks.filter((c) => c.name !== 'music').length;
   return (
     <section className="space-y-3" data-sample-done>
       <VideoPlayer src={r.videoUrl} className="aspect-video w-full rounded-lg bg-black" />
@@ -323,14 +321,15 @@ function RunSection({ run }: { run: SampleRun }) {
         <Fact term="Subtitles">{r.captions ? `Burned in, ${r.captions.words} words.` : 'None: the channel’s guide has no subtitles.'}</Fact>
         <Fact term="Music">{r.music.played ? r.music.note : 'None: the channel has no music track the sample could use, so it is narration only.'}</Fact>
         <Fact term="Sound effects">Where the channel has them, quietly under the talking. The sound preview below plays them for real and lists each one: its time, its words and its level.</Fact>
-        <Fact term="Checks">{failed.length === 0 ? `All ${counted} checks passed.` : `${failed.length} of ${counted} flagged: ${failed.map((c) => `${c.name} (${c.detail})`).join('; ')}.`}</Fact>
+        {/* KI-911: the checks that only inform (the music: its line is above) are not counted or called flagged. */}
+        <Fact term="Checks">{checksLine(r.checks)}</Fact>
       </dl>
       <details>
         <summary className={summary}>Every check</summary>
         <ul className="mt-2 space-y-1 text-xs text-stone-700">
           {r.checks.map((c) => (
             <li key={c.name} className="break-words">
-              <span className={c.ok ? 'text-emerald-700' : 'text-red-700'}>{c.ok ? 'passed' : 'flagged'}</span> {c.name}: {c.detail}
+              <span className={CHECK_TONE[checkWord(c)]}>{checkWord(c)}</span> {checkName(c)}: {c.detail}
             </li>
           ))}
         </ul>
@@ -338,6 +337,9 @@ function RunSection({ run }: { run: SampleRun }) {
     </section>
   );
 }
+
+/** KI-911: a check that only informs and did not pass is a note in amber, never the red of a flagged one. */
+const CHECK_TONE = { passed: 'text-emerald-700', note: 'text-amber-800', flagged: 'text-red-700' } as const;
 
 function Fact({ term, children }: { term: string; children: ReactNode }) {
   return (

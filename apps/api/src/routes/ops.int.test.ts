@@ -245,7 +245,7 @@ describe('POST and GET /api/ops/render-probe', () => {
     expect((await app.inject({ method: 'GET', url: '/api/ops/render-probe' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/ops/render-probe', payload: {} })).statusCode).toBe(401);
     expect(probe.calls).toHaveLength(0);
-    const started = await app.inject({ method: 'POST', url: '/api/ops/render-probe', payload: { seconds: 10 }, headers: AUTH });
+    const started = await app.inject({ method: 'POST', url: '/api/ops/render-probe', payload: { seconds: 10 }, headers: { ...AUTH, 'x-studio-action': '1' } });
     expect(started.statusCode).toBe(202);
     expect(started.json()).toMatchObject({ startedBy: 'admin' });
     expect((await settled(app, AUTH)).status).toBe('DONE');

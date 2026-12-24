@@ -143,10 +143,10 @@ describe('the episode routes', () => {
       expect(r).toMatchObject({ channel: { slug: 'say-what', name: 'Say What?', status: 'ACTIVE' }, kind: 'EPISODE', ready: true, refusal: null, film: null, connection: { configured: false, connected: false, status: null } });
       expect(r.format).toMatchObject({ key: 'ANTHOLOGY', stories: { min: 5, max: 6 }, count: 5 });
       expect(r.counts).toEqual([
-        { stories: 3, runtimeMinutes: { min: 15, max: 21.5 }, episodeCapUsd: 66, expectedUsd: 49.65, pilot: true },
-        { stories: 4, runtimeMinutes: { min: 20, max: 29 }, episodeCapUsd: 88, expectedUsd: 64.2, pilot: true },
-        { stories: 5, runtimeMinutes: { min: 25, max: 36 }, episodeCapUsd: 110, expectedUsd: 78.75, pilot: false },
-        { stories: 6, runtimeMinutes: { min: 30, max: 43 }, episodeCapUsd: 132, expectedUsd: 93.3, pilot: false },
+        { stories: 3, runtimeMinutes: { min: 15, max: 21.5 }, episodeCapUsd: 66, expectedUsd: 98.85, pilot: true },
+        { stories: 4, runtimeMinutes: { min: 20, max: 29 }, episodeCapUsd: 88, expectedUsd: 129.8, pilot: true },
+        { stories: 5, runtimeMinutes: { min: 25, max: 36 }, episodeCapUsd: 110, expectedUsd: 160.75, pilot: false },
+        { stories: 6, runtimeMinutes: { min: 30, max: 43 }, episodeCapUsd: 132, expectedUsd: 191.7, pilot: false },
       ]);
     });
 
@@ -300,12 +300,13 @@ describe('the episode routes', () => {
         ['K4', null, false],
       ]);
       expect(page.picks[0]).toMatchObject({ title: 'The Great Hanoi Rat Hunt', hook: expect.any(String), place: 'Hanoi', year: '1902', status: 'PITCHED' });
-      // In the owner's words, the raw reason kept for its Details; each choice says which story, and what it may spend.
+      // In the owner's words; each choice says which story, and what it may spend. Its stored reason names a gate by its
+      // code ("Gate 1"), which "Details" never shows: nothing is shown there (the reason stays in `message`).
       expect(page.openHold).toEqual({
         kind: 'pitch',
         code: 'named-missing',
         sentence: `We could not confirm “${PILOT[1]}”. Choose what to do with it, then pick the stories.`,
-        details: `${raw} Gate 1 waits until it is answered.`,
+        details: null,
         message: `${raw} Gate 1 waits until it is answered.`,
         choices: [
           { action: 'KEEP_LOOKING', named: 2, label: `Look again for “${PILOT[1]}”`, aboutUsd: 0.25 },
@@ -314,6 +315,8 @@ describe('the episode routes', () => {
         ],
         at: expect.any(String),
         atGate1: false,
+        // KI-910: a hold about one story's render links to that story; this one is about the pitch.
+        storyHref: null,
       });
       expect(page.journey.now).toMatchObject({ tone: 'YOU' });
       // The pitch was paid for by the scripted writer: the spend is the episode's.

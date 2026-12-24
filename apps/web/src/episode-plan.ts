@@ -2,6 +2,7 @@ import {
   EPISODE_CAP_BOUNDS,
   EPISODE_CAP_LOCKED,
   EpisodePitchInput,
+  OWNER_HOLD_WORDS,
   lowestCapUsd,
   usdToMicros,
   type EpisodeCapChange,
@@ -73,6 +74,8 @@ export const SHEET_WORDS = {
   pickTitle: (n: number) => `Pick ${n} ${n === 1 ? 'story' : 'stories'}`,
   pickOrder: 'told in the order you pick',
   youAsked: 'You asked for this',
+  /** KI-910: on a hold about one story's render, the link to that story's video. */
+  watchFirst: 'Watch it first',
   spares: 'The stories you do not pick are kept as spares, in case one does not check out.',
   start: 'Start',
   suggestMore: 'Suggest more',
@@ -320,11 +323,21 @@ export const withStories = (d: PitchDraft, stories: number): PitchDraft => ({ ..
  * "3 stories · about 15–21 min" and "costs at most $66 (about A$95)": the bar says them as one line, joined by " · ".
  * With the app's own estimate of what it will cost (an episode's, from its steps' estimates), the bar says that first,
  * in whole dollars and called an estimate: "expected about $50 (about A$72), an estimate · costs at most $66 (…)".
+ * KI-934: an estimate above the budget is not followed by "costs at most": the budget is said as what it is, where the
+ * episode stops and asks ("expected about $99 (…), an estimate · the budget is $66 (…): it stops and asks you there").
+ * KI-911: above means by any cent ($66.40 against $66 is over, and was "costs at most $66" while it compared whole
+ * dollars). Where whole dollars would put the estimate on the wrong side of the budget, it is said to the cent
+ * ("expected about $66.40"), so the two amounts never read as the same, or the other way round.
  */
 export function barWords(o: { stories: number | null; window: MinuteRange | null; capUsd: number | null; expectedUsd?: number | null }): { what: string; cost: string | null } {
   const what = [o.stories === null ? '1 film' : `${o.stories} ${o.stories === 1 ? 'story' : 'stories'}`, o.window ? minutesWords(o.window) : null].filter(Boolean).join(' · ');
-  const cap = o.capUsd === null ? null : `costs at most ${withLocal(dollars(o.capUsd), o.capUsd)}`;
-  const expected = o.expectedUsd != null && o.expectedUsd > 0 ? expectedWords(o.expectedUsd) : null;
+  const estimate = o.expectedUsd != null && o.expectedUsd > 0 ? o.expectedUsd : null;
+  const cents = (usd: number) => Math.round(usd * 100);
+  const over = estimate !== null && o.capUsd !== null && cents(estimate) > cents(o.capUsd);
+  const wholeIsOver = estimate !== null && o.capUsd !== null && Math.max(1, Math.round(estimate)) > o.capUsd;
+  const expected = estimate === null ? null : expectedWords(estimate, '', wholeIsOver !== over);
+  const budget = o.capUsd === null ? '' : withLocal(dollars(o.capUsd), o.capUsd);
+  const cap = o.capUsd === null ? null : over ? `the budget is ${budget}: it stops and asks you there` : `costs at most ${budget}`;
   return { what, cost: [expected, cap].filter(Boolean).join(' · ') || null };
 }
 
@@ -340,10 +353,13 @@ export function runMoneyWords(c: { committedUsd: number | null; expectedTotalUsd
   return [committed, expected].filter(Boolean).join(' · ') || null;
 }
 
-/** "expected about $50 (about A$72), an estimate": what the app expects to spend, in whole dollars. */
-export function expectedWords(usd: number, tail = ''): string {
-  const whole = Math.max(1, Math.round(usd));
-  return `expected about ${dollars(whole)}${tail}${withLocal('', whole)}, an estimate`;
+/**
+ * "expected about $50 (about A$72), an estimate": what the app expects to spend, in whole dollars. KI-911, `toCent`:
+ * to the cent instead ("expected about $66.40"), where a whole-dollar amount would mislead beside a budget.
+ */
+export function expectedWords(usd: number, tail = '', toCent = false): string {
+  const shown = toCent ? Math.round(usd * 100) / 100 : Math.max(1, Math.round(usd));
+  return `expected about ${dollars(shown)}${tail}${withLocal('', shown)}, an estimate`;
 }
 
 // ── Stopping an episode (KI-367) ─────────────────────────────────────────────
@@ -358,7 +374,7 @@ export function stopWords(e: { storiesTarget: number; spentUsd: number }): Confi
     button: 'Stop this episode',
     title: 'Stop this episode?',
     will: [
-      `Everything waiting to start stops: the work queued for its ${e.storiesTarget} ${e.storiesTarget === 1 ? 'story' : 'stories'} and its frame is cancelled, and nothing new is started.`,
+      `Everything waiting to start stops: the work queued for its ${e.storiesTarget} ${e.storiesTarget === 1 ? 'story' : 'stories'} and its opening and ending are cancelled, and nothing new is started.`,
       'Work already running is left to finish or fail on its own: it is never cut off, and what it costs counts.',
       `It has spent ${spent} so far. That money is spent: stopping does not give it back.`,
       'Its stories are put away. A story already in your catalogue stays there.',
@@ -434,8 +450,14 @@ export function budgetRefusal(err: { status?: number; message: string; body?: un
   return (err.status === 400 ? validationField(err.body)?.message : null) ?? plainRefusal(err.message);
 }
 
-/** On a budget hold (its "Go on: I have raised its budget"), the line that points to Change budget below; null on any other hold, or once the budget cannot be changed. */
-export const budgetHoldHint = (e: Pick<EpisodePageView, 'status' | 'openHold'>): string | null => (e.openHold?.code === 'budget' && canChangeBudget(e.status) ? BUDGET_WORDS.holdHint : null);
+/**
+ * On a budget hold that raising the budget answers (it offers "Go on: I have raised its budget"), the line that points
+ * to Change budget below; null on any other hold, or once the budget cannot be changed. A hold about one step's own
+ * limit is answered by its own choice ("Go on: allow $0.50 more for this step"): raising the budget changes nothing
+ * for it, so the line is not shown there.
+ */
+export const budgetHoldHint = (e: Pick<EpisodePageView, 'status' | 'openHold'>): string | null =>
+  e.openHold?.code === 'budget' && e.openHold.choices.some((c) => c.label === OWNER_HOLD_WORDS.choice.raiseCap) && canChangeBudget(e.status) ? BUDGET_WORDS.holdHint : null;
 
 /** The count's option (its window and cap), or null. */
 export const countOption = (counts: readonly EpisodeCountOption[], stories: number) => counts.find((c) => c.stories === stories) ?? null;
@@ -632,19 +654,22 @@ const ENDED_STATUSES = new Set(['DENIED', 'REJECTED', 'CANCELLED', 'PUBLISHED'])
 
 type Moving = { status: string; progress?: { activity: { running: boolean; queued: boolean }; needsYou: readonly unknown[] } | null };
 
+/** A job of a member runs or waits to run. */
+const working = (e: Moving) => !!e.progress && (e.progress.activity.running || e.progress.activity.queued);
 /** It moves (a job of a member runs or waits to run) or a card of it is open for the owner. */
-const moving = (e: Moving) => !!e.progress && (e.progress.activity.running || e.progress.activity.queued || e.progress.needsYou.length > 0);
+const moving = (e: Moving) => working(e) || (!!e.progress && e.progress.needsYou.length > 0);
 
 /**
- * The episode page's refresh (§4.3): every 5 s while a job of any member runs or a card is open, every 30 s otherwise,
+ * The episode page's refresh (§4.3): every 5 s while a job of any member runs or waits to run, every 30 s otherwise,
  * and not at all once the episode ended; every 4 s while its stories are being found (V3's pitch, "Suggest more", a
- * named story looked for again).
+ * named story looked for again). KI-937: a card that only waits for the owner is no reason to read the page every 5 s:
+ * nothing on it changes until they act, and their answer reads the page again at once.
  */
 export function episodeRefetchMs(e: (Moving & Partial<Pick<EpisodePageView, 'topUps' | 'named'>>) | undefined): number | false {
   if (!e) return PROGRESS_SLOW_MS;
   if (ENDED_STATUSES.has(e.status)) return false;
   if (e.status === 'PITCHING' || e.topUps?.pending || e.named?.some((s) => s.looking)) return PROGRESS_FINDING_MS;
-  return moving(e) ? PROGRESS_FAST_MS : PROGRESS_SLOW_MS;
+  return working(e) ? PROGRESS_FAST_MS : PROGRESS_SLOW_MS;
 }
 
 /** Making's and Home's open episodes: every 5 s while any of them moves or asks, every 30 s otherwise. */

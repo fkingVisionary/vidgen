@@ -50,14 +50,20 @@ afterEach(async () => {
 });
 
 describe('HTTP API', () => {
-  it('reports health without authentication and flags mock mode', async () => {
+  it('reports readiness without authentication, and the full health with the password (KI-920)', async () => {
     const { app } = await start({ DASHBOARD_PASSWORD: 'a-long-enough-secret' });
-    const res = await app.inject({ method: 'GET', url: '/api/health' });
+    const anonymous = await app.inject({ method: 'GET', url: '/api/health' });
+    expect(anonymous.statusCode).toBe(200);
+    expect(anonymous.json()).toEqual({ status: 'ok' });
+    expect(anonymous.headers['x-content-type-options']).toBe('nosniff');
+    // Production only (KI-921): this app runs with NODE_ENV=test.
+    expect(anonymous.headers['strict-transport-security']).toBeUndefined();
+    const right = Buffer.from('admin:a-long-enough-secret').toString('base64');
+    const res = await app.inject({ method: 'GET', url: '/api/health', headers: { authorization: `Basic ${right}` } });
     expect(res.statusCode).toBe(200);
     const body = res.json<HealthView>();
     expect(body).toMatchObject({ status: 'ok', database: 'ok', mockMode: true, worker: 'disabled' });
     expect(body.providers).toHaveLength(9);
-    expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
 
   it('requires basic auth on everything else when a password is configured', async () => {

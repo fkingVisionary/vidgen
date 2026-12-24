@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router';
 import { api } from '../api.ts';
-import { approvedVersion, renderState } from '../animation-plan.ts';
+import { approvedVersion, noFullPrice, renderState } from '../animation-plan.ts';
 import { nextStep, stepPage, type NextStep } from '../next-step.ts';
 
 const TONE: Record<NextStep['tone'], { box: string; head: string; button: string }> = {
@@ -30,8 +30,14 @@ export function NextStepCard({ project }: { project: ProjectDetailView }) {
       <div className="min-w-0 flex-1 basis-60">
         <p className={`text-xs font-semibold uppercase tracking-wide ${tone.head}`}>{step.tone === 'DONE' ? 'Done' : step.tone === 'WAIT' ? 'In progress' : 'Next step'}</p>
         <p className="text-sm break-words text-stone-900">{step.text}</p>
+        {/* KI-911: why the step names no price, where the server gave a reason that is no fault. */}
+        {step.note && (
+          <p className="mt-0.5 text-xs break-words text-stone-600" data-next-step-note>
+            {step.note}
+          </p>
+        )}
       </div>
-      <Link to={step.action.to} className={`inline-flex min-h-10 items-center rounded-md px-4 py-2 text-sm font-semibold ${tone.button}`}>
+      <Link to={step.action.to} className={`inline-flex min-h-11 items-center rounded-md px-4 py-2 text-sm font-semibold ${tone.button}`}>
         {step.action.label} {below ? '↓' : '→'}
       </Link>
     </section>
@@ -42,13 +48,16 @@ export function NextStepCard({ project }: { project: ProjectDetailView }) {
  * The project's next step (null until the health check has answered). Where
  * it is to render the animated version, the server's estimate of that render
  * is read too, for the button's "(about $X)": it never starts anything.
+ * KI-911: that estimate is the whole film's. Where only a preview storyboard is approved the server refuses it (409):
+ * the step then names no price and says why in a line under it, never the server's refusal. It is asked once (no
+ * retry), and again only when the page is opened again or a render starts or ends.
  */
 export function useNextStep(project: ProjectDetailView): NextStep | null {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   const wanted = !!health.data?.realStages.includes('ANIMATION_RENDER') && approvedVersion(project) !== null && renderState(project) === 'NONE';
   const estimate = useQuery({ queryKey: ['animation-estimate', project.slug, null], queryFn: () => api.animationEstimate(project.slug), enabled: wanted, retry: false });
   if (!health.data) return null;
-  return nextStep(project, health.data.realStages, wanted ? { estimateUsd: estimate.data?.totalUsd ?? null } : null);
+  return nextStep(project, health.data.realStages, wanted ? { estimateUsd: estimate.data?.totalUsd ?? null, note: estimate.data ? null : noFullPrice(estimate.error) } : null);
 }
 
 /** The ring a part of the page wears for a moment when a link opens it: where the button went, even when it was already in view. */

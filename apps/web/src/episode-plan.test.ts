@@ -145,6 +145,24 @@ describe('the bottom bar', () => {
     setDisplayCurrency({ currency: 'AUD', rate: 1.45 });
     expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 49.65 }).cost).toBe('expected about $50 (about A$73), an estimate · costs at most $66 (about A$96)');
     expect(expectedWords(49.65)).toBe('expected about $50 (about A$73), an estimate');
+    // KI-934: an estimate above the budget is never followed by "costs at most".
+    const over = barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 98.85 }).cost!;
+    expect(over).toBe('expected about $99 (about A$144), an estimate · the budget is $66 (about A$96): it stops and asks you there');
+    expect(over).not.toContain('at most');
+    // KI-911: over by any cent is over. $66.40 against $66 is never "costs at most $66", and the estimate is said to
+    // the cent, so it does not read as the budget itself ("about $66 … the budget is $66").
+    const justOver = barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 66.4 }).cost!;
+    expect(justOver).toBe('expected about $66.40 (about A$96), an estimate · the budget is $66 (about A$96): it stops and asks you there');
+    expect(justOver).not.toContain('at most');
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 66.01 }).cost).toMatch(/^expected about \$66\.01 .* · the budget is \$66 /);
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 66.49 }).cost).not.toContain('at most');
+    // Exactly the budget, or under it by a cent: within it.
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 66 }).cost).toBe('expected about $66 (about A$96), an estimate · costs at most $66 (about A$96)');
+    expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: 65.99 }).cost).toContain('expected about $66 (about A$96), an estimate · costs at most $66');
+    // A budget that is not whole dollars: compared in cents both ways, and never "about $16 … at most $15.60".
+    expect(barWords({ stories: null, window: null, capUsd: 15.2, expectedUsd: 15.4 }).cost).toMatch(/^expected about \$15\.40 .* · the budget is \$15\.20 .*: it stops and asks you there$/);
+    expect(barWords({ stories: null, window: null, capUsd: 15.6, expectedUsd: 15.55 }).cost).toMatch(/^expected about \$15\.55 .* · costs at most \$15\.60 /);
+    expect(barWords({ stories: null, window: null, capUsd: 15.5, expectedUsd: 15.2 }).cost).toMatch(/^expected about \$15 .* · costs at most \$15\.50 /);
     // No estimate to give: the cap alone, as before.
     expect(barWords({ stories: 3, window: WINDOW_3, capUsd: 66, expectedUsd: null }).cost).toBe('costs at most $66 (about A$96)');
     expect(barWords({ stories: 3, window: WINDOW_3, capUsd: null, expectedUsd: null }).cost).toBeNull();
@@ -166,7 +184,7 @@ describe('stopping an episode (KI-367)', () => {
     const w = stopWords({ storiesTarget: 3, spentUsd: 12.4 });
     expect(w).toMatchObject({ button: 'Stop this episode', title: 'Stop this episode?', confirm: 'Stop this episode', why: 'optional' });
     expect(w.will).toEqual([
-      'Everything waiting to start stops: the work queued for its 3 stories and its frame is cancelled, and nothing new is started.',
+      'Everything waiting to start stops: the work queued for its 3 stories and its opening and ending are cancelled, and nothing new is started.',
       'Work already running is left to finish or fail on its own: it is never cut off, and what it costs counts.',
       'It has spent $12.40 (about A$18) so far. That money is spent: stopping does not give it back.',
       'Its stories are put away. A story already in your catalogue stays there.',
@@ -224,8 +242,12 @@ describe('changing the budget (BUDGET-1)', () => {
   });
 
   it('points a budget hold to Change budget, and no other hold; never once the episode is over', () => {
-    const hold = (code: string | null): EpisodeOpenHoldView => ({ kind: 'budget', code, sentence: 'There is not enough left in this episode’s budget to start the next story.', details: null, message: null, choices: [], at: null, atGate1: false });
+    const RAISED = { action: 'CONTINUE' as const, label: 'Go on: I have raised its budget', aboutUsd: 4.5 };
+    const hold = (code: string | null, choices: EpisodeOpenHoldView['choices'] = [RAISED]): EpisodeOpenHoldView => ({ kind: 'budget', code, sentence: 'There is not enough left in this episode’s budget to start the next story.', details: null, message: null, choices, at: null, atGate1: false });
     expect(budgetHoldHint({ status: 'PRODUCING', openHold: hold('budget') })).toBe(BUDGET_WORDS.holdHint);
+    // A step short of its own limit is answered by its own choice, not by raising the budget: no pointer to it.
+    expect(budgetHoldHint({ status: 'PRODUCING', openHold: hold('budget', [{ action: 'CONTINUE', label: 'Go on: allow $0.50 more for this step', aboutUsd: 2 }]) })).toBeNull();
+    expect(budgetHoldHint({ status: 'PRODUCING', openHold: hold('budget', [{ action: 'CONTINUE', label: 'Go on', aboutUsd: null }]) })).toBeNull();
     expect(BUDGET_WORDS.holdHint).toBe('Raise the budget below, then tap “Go on”.');
     expect(budgetHoldHint({ status: 'AWAITING_APPROVAL', openHold: hold('budget') })).toBe(BUDGET_WORDS.holdHint);
     expect(budgetHoldHint({ status: 'PRODUCING', openHold: hold('story-over-share') })).toBeNull();
@@ -344,10 +366,12 @@ describe('suggest more', () => {
 
 describe('episodeRefetchMs and boardRefetchMs (design §4.3)', () => {
   const page = (status: string, o: { running?: boolean; queued?: boolean; needs?: number } = {}) => ({ status, named: [], topUps: null, progress: { activity: { running: !!o.running, queued: !!o.queued }, needsYou: Array.from({ length: o.needs ?? 0 }) } });
-  it('5 s while a job runs or waits, or a card is open; 30 s otherwise; never once it ended', () => {
+  it('5 s while a job runs or waits to run; 30 s otherwise, also while only a card waits for the owner (KI-937); never once it ended', () => {
     expect(episodeRefetchMs(page('PRODUCING', { running: true }))).toBe(PROGRESS_FAST_MS);
     expect(episodeRefetchMs(page('PRODUCING', { queued: true }))).toBe(PROGRESS_FAST_MS);
-    expect(episodeRefetchMs(page('NARRATING', { needs: 1 }))).toBe(PROGRESS_FAST_MS);
+    expect(episodeRefetchMs(page('NARRATING', { needs: 1 }))).toBe(PROGRESS_SLOW_MS);
+    expect(episodeRefetchMs(page('NARRATING', { needs: 2, running: true }))).toBe(PROGRESS_FAST_MS);
+    expect(episodeRefetchMs(page('NARRATING', { needs: 1, queued: true }))).toBe(PROGRESS_FAST_MS);
     expect(episodeRefetchMs(page('NARRATING'))).toBe(PROGRESS_SLOW_MS);
     for (const s of ['DENIED', 'REJECTED', 'CANCELLED', 'PUBLISHED']) expect(episodeRefetchMs(page(s, { running: true }))).toBe(false);
     expect(episodeRefetchMs(page('PITCHING'))).toBe(PROGRESS_FINDING_MS);
@@ -355,6 +379,7 @@ describe('episodeRefetchMs and boardRefetchMs (design §4.3)', () => {
   });
   it('the board reads fast while any open episode moves or asks', () => {
     expect(boardRefetchMs([page('PRODUCING'), page('NARRATING', { running: true })])).toBe(PROGRESS_FAST_MS);
+    expect(boardRefetchMs([page('PRODUCING'), page('NARRATING', { needs: 1 })])).toBe(PROGRESS_FAST_MS);
     expect(boardRefetchMs([page('PRODUCING'), page('CANCELLED', { running: true })])).toBe(PROGRESS_SLOW_MS);
     expect(boardRefetchMs(undefined)).toBe(PROGRESS_SLOW_MS);
   });

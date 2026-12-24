@@ -5,6 +5,7 @@ import {
   PERFORMANCE_RULE_LABELS,
   PERFORMANCE_STRATEGY_LABELS,
   SCRIPT_TIMING,
+  SENTENCE_ABBREVIATIONS,
   VOICE_PROFILE_ORIGIN_LABELS,
   VoiceConfigOverrides,
   VoiceTakeOverride,
@@ -66,10 +67,8 @@ export const outsideNatural = (sec: number) => sec < natural.min || sec > natura
 
 // ── Sentences ────────────────────────────────────────────────────────────────
 
-/** Abbreviations whose full stop does not end a sentence. */
-const ABBREVIATIONS = new Set(
-  'mr mrs ms dr st mt jr sr prof gen col capt lt sgt rev hon vs etc eg ie approx c ca no vol pp p fig ed eds inc ltd co corp dept est fl cf al'.split(' '),
-);
+/** Abbreviations whose full stop does not end a sentence: the one list the narration, the captions and the renderer read (KI-916). */
+const ABBREVIATIONS = SENTENCE_ABBREVIATIONS;
 const CLOSERS = `"'”’)]`;
 
 /**

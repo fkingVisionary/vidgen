@@ -126,10 +126,14 @@ function whoTone(p: Pick<ProductionProgress, 'waitingOn'>): string {
   return 'bg-violet-100 text-violet-900';
 }
 
-export function MockLabel({ title = 'Made by mock providers: a placeholder, not real work' }: { title?: string }) {
+/**
+ * KI-911: what was made with stand-ins is a "Practice run" to the owner. The label does not say that nothing is spent:
+ * it also sits beside a real figure (a film where only some of the work was a stand-in).
+ */
+export function MockLabel({ title = 'Made as a practice run, with stand-ins: not the real work' }: { title?: string }) {
   return (
-    <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-amber-900" title={title}>
-      MOCK
+    <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold tracking-wide whitespace-nowrap text-amber-900" title={title} data-practice-run>
+      Practice run
     </span>
   );
 }
@@ -246,7 +250,7 @@ export function JourneyMini({ j }: { j: Journey }) {
           <span key={s.stop} className={`block rounded-full ${MINI_BAR[s.state]}`} data-state={s.state} />
         ))}
       </div>
-      <div className="mt-1 grid grid-cols-6 gap-[3px] text-center text-[10px] leading-tight text-stone-400" aria-hidden="true">
+      <div className="mt-1 grid grid-cols-6 gap-[3px] text-center text-[10px] leading-tight text-stone-600" aria-hidden="true">
         {steps.map((s) => (
           <span key={s.stop} className={`truncate ${s.stop === j.stop ? 'font-bold text-stone-900' : ''}`}>
             {JOURNEY_WORDS.stops[s.stop]}
@@ -403,7 +407,7 @@ export function JourneyRail({ j }: { j: Journey }) {
             </div>
           );
         })}
-      <div className={`flex flex-col items-center gap-1.5 text-[11px] ${j.stop === 'OUT' ? 'font-bold text-stone-900' : 'text-stone-400'}`} data-state={out.state}>
+      <div className={`flex flex-col items-center gap-1.5 text-[11px] ${j.stop === 'OUT' ? 'font-bold text-stone-900' : 'text-stone-600'}`} data-state={out.state}>
         <svg viewBox="0 0 24 24" className={`size-7 ${FLAG[out.state]}`} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M5 21V4" />
           <path d="M5 4h11l-2 4 2 4H5" />

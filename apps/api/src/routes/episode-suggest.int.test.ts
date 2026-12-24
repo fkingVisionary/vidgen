@@ -116,7 +116,7 @@ describe('POST /api/episodes/:id/suggest', () => {
     const ep = await pitchedEpisode(s);
     expect((await suggest(s.app, ep.id, { count: 1 })).statusCode).toBe(401);
     const right = Buffer.from('admin:a-long-enough-secret').toString('base64');
-    const res = await suggest(s.app, ep.id, { count: 1 }, { authorization: `Basic ${right}` });
+    const res = await suggest(s.app, ep.id, { count: 1 }, { authorization: `Basic ${right}`, 'x-studio-action': '1' });
     expect(res.statusCode).toBe(202);
     const ask = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_MORE_ASKED } });
     expect(EpisodeMoreAskedData.parse(ask.data).by).toBe('admin');

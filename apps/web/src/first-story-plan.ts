@@ -1,4 +1,5 @@
-import type { EpisodeFirstStoryView, FirstStoryStage } from '@docengine/core';
+import { wholeEpisodeBudgetUsd, type EpisodeBudgetView, type EpisodeFirstStoryView, type EpisodeOpenHoldView, type FirstStoryStage } from '@docengine/core';
+import { BUDGET_WORDS, dollars } from './episode-plan.ts';
 
 /**
  * "Make one story first" (PILOT-SAFE-1, SW-040) on the phone: every word the option and its two stops show, and the
@@ -18,30 +19,55 @@ export const FIRST_STORY_WORDS = {
     READ: 'Story 1’s script is ready for you to read.',
     MAKING: 'Story 1 is being recorded, drawn and animated. You watch it once it is finished.',
     WATCH: 'Story 1 is finished and ready for you to watch.',
-    REST: 'You watched story 1 and chose to make the rest.',
+    REST: 'You watched {story} and chose to make the rest.',
   } satisfies Record<FirstStoryStage, string>,
+  /** KI-911: the story made first where it has no title to be called by. */
+  untitled: 'the first story',
+  /** KI-911: the two stops name the story by its title ("{story}"; "{Story}" to start a sentence), see naming(). */
   read: {
-    title: 'Read story 1’s script',
+    title: 'Read the script of {story}',
     lead: 'This is the script as the narrator will say it. Nothing has been recorded yet.',
     part: 'Part {n}',
     quote: 'Quoted',
     length: 'About {time} · {words} words',
     looksGood: 'Looks good',
-    looksGoodNote: 'Story 1 is then recorded, drawn and animated. You watch it before anything else is made.',
+    looksGoodNote: '{Story} is then recorded, drawn and animated. That can spend money. You watch it before anything else is made.',
+    /** KI-911: "Looks good" starts paid work, so it is asked once more, as "Make the rest" is. No price is known. */
+    looksGoodAsk: 'Make {story} now?',
     change: 'Change this',
     changeLabel: 'What should change?',
     changePlaceholder: 'e.g. The opening is too slow: start with the fire',
     changeNote: 'The script is rewritten with your words, the Judge checks it, and it comes back here for you to read.',
   },
   watch: {
-    title: 'Watch story 1',
-    lead: 'Story 1 as it will be in the episode: the voice, music, sound effects, captions and the narrator.',
+    title: 'Watch {story}',
+    lead: '{Story} as it will be in the episode: the voice, music, sound effects, captions and the narrator.',
     makeRest: 'Make the rest',
     makeRestNote: 'Starts the {n}.',
+    /** What the tap starts with no other tap: the research of every other story, priced for them all. */
+    makeRestStarts: 'Starts the research for the {n} straight away: about {usd}.',
+    /**
+     * What the studio then runs with no tap at all, said where every other step waits for the owner. KI-937: with what
+     * the presenter's pictures may add where the channel does not have them yet (PRESENTER_PICTURES_UP_TO_USD), which
+     * the estimate leaves out. Kept short: with the sentence before it, under 200 characters.
+     */
+    makeRestLater: 'Later a few small steps run by themselves: about {usd}, plus up to {pictures} for the presenter’s pictures.',
+    /** KI-909: what the tap may spend, said before it and again in its one question. */
+    makeRestAsk: 'Make the rest?',
+    makeRestCost: '{story} cost {usd}.',
+    makeRestFirst: 'Story 1',
+    /** "In all": the research and the small steps named before it are part of this figure, not on top of it. */
+    makeRestMore: 'In all, the rest is expected to cost about {usd} more (an estimate).',
+    makeRestBudget: 'The episode’s budget is {cap}; {left} is left.',
+    /** Where there is an estimate and the budget is enough: said against the estimate, not as a second figure to compare. */
+    makeRestCovers: 'The episode’s budget is {cap}, which covers that.',
+    makeRestShort: 'The episode’s budget is {cap} and has {left} left, which is not enough: raise it first with “{change}” on this page, or the episode stops and asks you.',
+    makeRestShortTo: 'The episode’s budget is {cap} and has {left} left, which is not enough: raise it to about {need} first with “{change}” on this page, or the episode stops and asks you.',
+    makeRestShortFixed: 'The episode’s budget is {cap} and has {left} left, which is not enough: the episode stops and asks you.',
     fix: 'Fix this',
     fixLabel: 'What should change?',
     fixPlaceholder: 'e.g. The narrator covers the map in the middle',
-    fixNote: 'Story 1 is animated again with your words, the Judge checks it, and it comes back here for you to watch.',
+    fixNote: '{Story} is animated again with your words, the Judge checks it, and it comes back here for you to watch.',
     noCaptions: 'No captions for this one.',
   },
   judge: {
@@ -60,7 +86,7 @@ export const FIRST_STORY_WORDS = {
     play: 'Hear {term}',
     playing: 'Making…',
     cost: 'Each costs at most about {cents} to hear, in the channel’s voice ({voice}), once: played again, it is free.',
-    costMock: 'Played with a stand-in voice (MOCK), not the channel’s voice. Nothing is spent.',
+    costMock: 'Played with a stand-in voice, not the channel’s voice. Practice run: nothing is spent.',
     costNone: 'The channel’s voice ({voice}) has no price here, so names cannot be played from this page.',
     sayAs: 'Said as {sayAs}',
   },
@@ -70,11 +96,11 @@ export const FIRST_STORY_WORDS = {
   tooShort: 'Say what to change in a few words.',
   stop: 'Stop the episode',
   notes: {
-    title: 'What you said about story 1',
+    title: 'What you said about {story}',
     carried: 'The other stories are written and drawn with these in mind.',
   },
   waiting: 'Nothing for you to do here yet.',
-  failed: 'Could not load story 1: {why}',
+  failed: 'Could not load {story}: {why}',
 } as const;
 
 /** "{n}" and friends. */
@@ -93,8 +119,122 @@ export function spokenTime(seconds: number): string {
   return m ? `${m} min${s ? ` ${s} s` : ''}` : `${s} s`;
 }
 
-/** The stories "Make the rest" starts, in words. */
-export const otherStories = (n: number) => (n === 1 ? 'other story' : `other ${n} stories`);
+/**
+ * The stories "Make the rest" starts, in words. KI-911: with no other story (an episode of one) it starts what is left
+ * of the episode, never "the other 0 stories".
+ */
+export const otherStories = (n: number) => (n < 1 ? 'rest of the episode' : n === 1 ? 'other story' : `other ${n} stories`);
+
+/**
+ * KI-911: the story made first, called by its title in quotes. Once the rest has started it may be told second or
+ * third, so "story 1" would point at another story.
+ */
+const storyName = (title: string | null | undefined) => (title?.trim() ? `“${title.trim()}”` : FIRST_STORY_WORDS.untitled);
+
+/**
+ * KI-911: a sentence of the read or watch stop that names the story made first, by its title where it has one:
+ * "{story}" inside the sentence, "{Story}" at its start ("The first story …" where it has no title).
+ */
+export function naming(words: string, title: string | null | undefined, vars: Record<string, string | number> = {}): string {
+  const story = storyName(title);
+  return fill(words, { ...vars, story, Story: story.charAt(0).toUpperCase() + story.slice(1) });
+}
+
+/** Where the story made first stands, in one sentence. */
+export const stageWords = (stage: FirstStoryStage, title: string | null | undefined): string => fill(FIRST_STORY_WORDS.stage[stage], { story: storyName(title) });
+
+/** The heading over the owner's notes: "What you said about “The Great Hanoi Rat Hunt”". */
+export const notesTitle = (title: string | null | undefined): string => fill(FIRST_STORY_WORDS.notes.title, { story: storyName(title) });
+
+/** KI-911: "Making one story first" is said until the rest has started; after that the episode is made as any other. */
+export const showsChip = (stage: FirstStoryStage): boolean => stage !== 'REST';
+
+/** What "Make the rest" reads of the episode's budget (EpisodePageView.progress.budget). */
+export type RestBudget = Pick<EpisodeBudgetView, 'spentUsd' | 'capUsd' | 'committedUsd' | 'expectedUsd' | 'headroomUsd' | 'members'>;
+
+/** An amount as the note writes it: to the cent, never more ("$4.37", "$66"). */
+const money = (usd: number) => dollars(Math.round(usd * 100) / 100);
+/** An estimate: whole dollars from $10 up ("about $39"), to the cent under it. */
+const roughly = (usd: number) => (usd >= 10 ? dollars(Math.round(usd)) : money(usd));
+const inCents = (usd: number) => Math.round(usd * 100);
+
+/**
+ * KI-909: the money "Make the rest" is about, from the budget the page already holds. `moreUsd`: what the rest is
+ * expected to cost on top of what is spent (the expected total less the spend; null: no estimate). `leftUsd`: the
+ * budget's room, the most exact the view has (what is not set aside; else the budget less what is set aside or spent).
+ * `short`: the budget is under the expected total, or its room is under what starting the `stories` sets aside (each
+ * sets its share aside as it starts: without the room the episode stops and asks). Both are held on totals. Held on
+ * the room against the estimate instead, money set aside but not yet spent counted on one side only: the note said
+ * "not enough" of a budget that was enough, and named a figure that did not clear it.
+ * KI-934, `needUsd`: where it is short, the budget that is enough, in whole dollars rounded up: the expected total,
+ * and never less than what is set aside once the stories have started. Null where it is not short. The figure is
+ * wholeEpisodeBudgetUsd's, which the episode's budget hold says too: the two never name different budgets.
+ */
+export function makeRestMoney(budget: RestBudget | null | undefined, stories = 1): { moreUsd: number | null; capUsd: number | null; leftUsd: number | null; short: boolean; needUsd: number | null } {
+  if (!budget) return { moreUsd: null, capUsd: null, leftUsd: null, short: false, needUsd: null };
+  const more = budget.expectedUsd === null ? 0 : budget.expectedUsd - budget.spentUsd;
+  const moreUsd = inCents(more) > 0 ? more : null;
+  // A budget of 0 is one that could not be read (the view writes 0 for none).
+  const capUsd = budget.capUsd > 0 ? budget.capUsd : null;
+  const leftUsd = capUsd === null ? null : Math.max(0, budget.headroomUsd ?? capUsd - (budget.committedUsd ?? budget.spentUsd));
+  if (capUsd === null || leftUsd === null) return { moreUsd, capUsd, leftUsd, short: false, needUsd: null };
+  // One story's share: what a story's own limit was before anything was added to it.
+  const story = budget.members.find((m) => m.story !== null);
+  const share = story && story.capUsd - story.grantsUsd > 0 ? story.capUsd - story.grantsUsd : null;
+  const starts = share === null ? 0 : share * Math.max(1, Math.floor(stories));
+  // What the budget must hold: the whole episode at its estimate, and what is set aside once the stories have started.
+  const need = Math.max(moreUsd === null ? 0 : (budget.expectedUsd ?? 0), capUsd - leftUsd + starts);
+  const short = inCents(need) > inCents(capUsd);
+  return { moreUsd, capUsd, leftUsd, short, needUsd: short ? wholeEpisodeBudgetUsd(moreUsd === null ? null : budget.expectedUsd, capUsd - leftUsd + starts) : null };
+}
+
+/**
+ * What "Make the rest" starts straight away (the research of every other story) and about what the studio then runs
+ * by itself, as the episode's open hold prices its choice (the API works both out from the studio's own estimates;
+ * null: not known, or not said for this episode).
+ */
+export function makeRestPrices(hold: Pick<EpisodeOpenHoldView, 'kind' | 'choices'> | null | undefined): { startsUsd: number | null; laterUsd: number | null } {
+  const choice = hold?.kind === 'first-watch' ? hold.choices.find((c) => c.action === 'CONTINUE') : undefined;
+  return { startsUsd: choice?.aboutUsd ?? null, laterUsd: choice?.laterUsd ?? null };
+}
+
+/**
+ * KI-937: the most the render of the presenter's parts may spend on presenter pictures the channel does not have yet
+ * (the Director's FRAME_RENDER_SETS_CEILING_USD; its tests read that the two agree). Not part of `laterUsd`.
+ */
+export const PRESENTER_PICTURES_UP_TO_USD = 0.5;
+
+/**
+ * KI-909: the note under "Make the rest", and its question's: what the tap starts, what the story made first cost, what
+ * the rest is expected to cost, and the budget's room, with what to do first where the room is not enough. A part whose
+ * number cannot be read is left out. Never "it can never spend more than its budget": the budget decides whether a new
+ * story may start, and stops nothing the owner runs on a story's own page.
+ * `startsUsd`: the research of the other stories, which this one tap starts for them all at once; `laterUsd`: about
+ * what then runs with no tap (makeRestPrices). The owner taps once and is told both before the tap, not after.
+ */
+export function makeRestNote(o: {
+  stories: number;
+  title: string | null | undefined;
+  firstCostUsd: number | null | undefined;
+  budget: RestBudget | null | undefined;
+  canRaise?: boolean;
+  startsUsd?: number | null;
+  laterUsd?: number | null;
+}): string {
+  const w = FIRST_STORY_WORDS.watch;
+  const m = makeRestMoney(o.budget, o.stories);
+  const room = m.capUsd === null || m.leftUsd === null ? null : { cap: money(m.capUsd), left: money(m.leftUsd), change: BUDGET_WORDS.open, need: m.needUsd === null ? '' : dollars(m.needUsd) };
+  const priced = o.stories >= 1 && inCents(o.startsUsd ?? 0) > 0;
+  return [
+    priced ? fill(w.makeRestStarts, { n: otherStories(o.stories), usd: money(o.startsUsd!) }) : fill(w.makeRestNote, { n: otherStories(o.stories) }),
+    priced && inCents(o.laterUsd ?? 0) > 0 ? fill(w.makeRestLater, { usd: money(o.laterUsd!), pictures: money(PRESENTER_PICTURES_UP_TO_USD) }) : null,
+    o.firstCostUsd === null || o.firstCostUsd === undefined ? null : fill(w.makeRestCost, { story: o.title?.trim() ? `“${o.title.trim()}”` : w.makeRestFirst, usd: money(o.firstCostUsd) }),
+    m.moreUsd === null ? null : fill(w.makeRestMore, { usd: roughly(m.moreUsd) }),
+    room === null ? null : fill(!m.short ? (m.moreUsd === null ? w.makeRestBudget : w.makeRestCovers) : o.canRaise === false ? w.makeRestShortFixed : m.needUsd !== null ? w.makeRestShortTo : w.makeRestShort, room),
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 /** What the owner's words must be before they are sent (null: fine). */
 export const changeProblem = (text: string): string | null => (text.trim().length < 3 ? FIRST_STORY_WORDS.tooShort : null);
@@ -102,7 +242,7 @@ export const changeProblem = (text: string): string | null => (text.trim().lengt
 /** How often the section is read again: often while story 1 is made, never once the rest has started. */
 export const firstStoryRefetchMs = (v: Pick<EpisodeFirstStoryView, 'stage'> | undefined): number | false => (!v ? 5_000 : v.stage === 'REST' ? false : v.stage === 'READ' || v.stage === 'WATCH' ? 15_000 : 5_000);
 
-/** The line under the names: what one costs to hear, a stand-in (MOCK), or why none can be played. */
+/** The line under the names: what one costs to hear, a stand-in (a practice run), or why none can be played. */
 export function termCostLine(price: EpisodeFirstStoryView['termSample']): string | null {
   if (!price) return null;
   if (price.mock) return FIRST_STORY_WORDS.terms.costMock;

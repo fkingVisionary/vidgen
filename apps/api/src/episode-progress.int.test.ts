@@ -55,7 +55,7 @@ describe('the episode as a progress view (V4)', () => {
     // Committed: three open stories at their cap and the presenter's reserve.
     expect(g.budget).toMatchObject({ spentUsd: 0, capUsd: page.episodeCapUsd, committedUsd: 3 * page.storyCapUsd + 6, unreadable: null });
     // KI-278: committed and expected (an estimate) on the page's cost and the card's, where they were null.
-    const expected = Math.round((14.55 * 3 + 6) * 100) / 100;
+    const expected = Math.round((30.95 * 3 + 6) * 100) / 100;
     expect(g.budget.expectedUsd).toBe(expected);
     expect(page.cost).toMatchObject({ committedUsd: 3 * page.storyCapUsd + 6, expectedTotalUsd: expected });
     expect(g.budget.members.map((m) => m.label)).toEqual(["The presenter's parts", 'Story 1', 'Story 2', 'Story 3']);

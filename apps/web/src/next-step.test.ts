@@ -193,6 +193,12 @@ describe('the animated render as the next step', () => {
     });
     // The estimate not known yet: no amount, the same page.
     expect(nextStep(preview(), ANIMATED)).toMatchObject({ action: { label: 'Render the animated version', to: '/projects/tulip-mania/animation#render' } });
+    expect(nextStep(preview(), ANIMATED)).not.toHaveProperty('note');
+    // KI-911: no estimate, for a reason that is no fault (only a preview is approved): no amount, the reason as a note.
+    const noPrice = nextStep(preview(), ANIMATED, { estimateUsd: null, note: 'The full storyboard is not approved yet, so there is no price for the full video yet.' })!;
+    expect(noPrice.text).toBe('Storyboard v1 is approved: render the animated version. You confirm the cost on the Animation page first.');
+    expect(noPrice.note).toBe('The full storyboard is not approved yet, so there is no price for the full video yet.');
+    expect(noPrice.action).toEqual({ label: 'Render the animated version', to: '/projects/tulip-mania/animation#render' });
     expect(stepPage(nextStep(preview(), ANIMATED)!)).toBe('/projects/tulip-mania/animation');
     // The whole film's storyboard approved: the same step.
     expect(nextStep(project('STORYBOARD_APPROVED', { storyboard: approved({ version: 4, scope: 'FULL' }) }), ANIMATED, { estimateUsd: 1.2 })).toMatchObject({ text: expect.stringContaining('Storyboard v4 is approved: render the animated version (about $1.20)') });
@@ -203,14 +209,16 @@ describe('the animated render as the next step', () => {
   it('a render running: wait; the last one failed: see why; one finished: the earlier next steps', () => {
     expect(nextStep(preview({ jobs: [job('ANIMATION_RENDER', 'RUNNING')] }), ANIMATED)).toEqual({
       text: 'The animated video is being rendered: the Animation page shows its progress.',
-      action: { label: 'Watch it on the Animation page', to: '/projects/tulip-mania/animation' },
+      // Each button names where on the page: tapped on the Animation page itself, a link to the page alone did nothing.
+      action: { label: 'Watch it on the Animation page', to: '/projects/tulip-mania/animation#render-progress' },
       tone: 'WAIT',
     });
-    expect(nextStep(preview({ jobs: [job('ANIMATION_RENDER', 'FAILED')] }), ANIMATED)).toMatchObject({ tone: 'TODO', action: { to: '/projects/tulip-mania/animation#render' }, text: expect.stringMatching(/failed/) });
+    // The failed render is the one the page opens: the button lands on why it failed, not on the form for a new paid render.
+    expect(nextStep(preview({ jobs: [job('ANIMATION_RENDER', 'FAILED')] }), ANIMATED)).toMatchObject({ tone: 'TODO', action: { to: '/projects/tulip-mania/animation#open-render' }, text: expect.stringMatching(/failed/) });
     expect(nextStep(preview({ jobs: [job('ANIMATION_RENDER', 'SUCCEEDED')] }), ANIMATED)?.action.label).toBe('Narrate the whole script');
     expect(nextStep(project('STORYBOARD_APPROVED', { storyboard: approved({ scope: 'FULL' }), jobs: [job('ANIMATION_RENDER', 'SUCCEEDED')] }), ANIMATED)).toEqual({
       text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
-      action: { label: 'Watch the animated video', to: '/projects/tulip-mania/animation' },
+      action: { label: 'Watch the animated video', to: '/projects/tulip-mania/animation#open-render' },
       tone: 'DONE',
     });
   });
@@ -230,10 +238,12 @@ describe('the next step under the autopilot (a channel at L1)', () => {
 
   it('waiting for the person: the gate and why, with the stage’s own button', () => {
     expect(nextStep({ ...project('RESEARCH_REVIEW'), autopilot: auto('WAITING', 'Gate 1: the research dossier', 'At L1 you approve the idea.') }, REAL)).toEqual({
-      text: 'Waiting for you: Gate 1: the research dossier. At L1 you approve the idea.',
+      // KI-911: the stage without the server's label for the step; the button still goes by that label.
+      text: 'Waiting for you: the research dossier. At L1 you approve the idea.',
       action: { label: 'Review the research dossier', to: '/projects/tulip-mania/research' },
       tone: 'TODO',
     });
+    expect(nextStep({ ...project('STORYBOARD_APPROVED'), autopilot: auto('WAITING', 'Gate 2: the finished video', null) }, REAL)).toMatchObject({ text: 'Waiting for you: the finished video.', action: { label: 'Watch the animated video', to: '/projects/tulip-mania/animation#open-render' } });
     // An escalated narration: the Voice page's own step is the button.
     expect(nextStep({ ...project('VOICE_REVIEW'), autopilot: auto('WAITING', 'the narration', 'Judge escalated it.') }, REAL)).toMatchObject({ text: 'Waiting for you: the narration. Judge escalated it.', action: { to: '/projects/tulip-mania/voice?run=3#takes' } });
     // No step of the stage's own: the Judge panel.

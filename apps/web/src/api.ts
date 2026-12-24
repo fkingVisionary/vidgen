@@ -74,6 +74,7 @@ import type {
   AddGuideRuleInput,
   AnimationEstimateView,
   AnimationRenderRequest,
+  AnimationRenderSummaryView,
   AnimationRenderView,
   CastAssetStatus,
   CastBasis,
@@ -292,7 +293,17 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 }
 
 export const api = {
-  health: () => request<HealthView>('GET', '/api/health'),
+  /**
+   * KI-920: to a request that carries no password the server answers /api/health with its status alone (what a monitor
+   * reads). A page's own request is asked for the password like any other; a browser that does not say a request is the
+   * page's own can still be handed the short answer once. That is a read that failed and is tried again, never "the
+   * database is down": the pages read the details as always there.
+   */
+  health: async () => {
+    const h = await request<HealthView>('GET', '/api/health');
+    if (!h || typeof h !== 'object' || !('database' in h)) throw new Error('The server answered without its details. Trying again.');
+    return h;
+  },
   projects: () => request<ProjectSummaryView[]>('GET', '/api/projects'),
   project: (id: string) => request<ProjectDetailView>('GET', `/api/projects/${encodeURIComponent(id)}`),
   createProject: (input: CreateProjectInput) => request<ProjectDetailView>('POST', '/api/projects', input),
@@ -415,8 +426,9 @@ export const api = {
   animationEstimate: (id: string, storyboardId?: string) => request<AnimationEstimateView>('GET', `/api/projects/${encodeURIComponent(id)}/animation/estimate${storyboardId ? `?storyboardId=${storyboardId}` : ''}`),
   /** Render an approved version (a paid side job, confirmed with the estimate shown and the most it may spend). */
   startRender: (id: string, input: AnimationRenderRequest) => request<{ render: AnimationRenderView; job: JobView }>('POST', `/api/projects/${id}/animation/renders`, input),
-  renders: (id: string) => request<AnimationRenderView[]>('GET', `/api/projects/${encodeURIComponent(id)}/animation/renders`),
-  render: (renderId: string) => request<AnimationRenderView>('GET', `/api/animation/renders/${renderId}`),
+  /** The project's newest renders, each without its report: `render` reads the one that is shown. */
+  renders: (id: string) => request<AnimationRenderSummaryView[]>('GET', `/api/projects/${encodeURIComponent(id)}/animation/renders`),
+  render: (renderId: string) => request<AnimationRenderView>('GET', `/api/animation/renders/${encodeURIComponent(renderId)}`),
   /** A review note on a render: stored on the project's channel, to become a rule or be dismissed. */
   addRenderNote: (renderId: string, text: string) => request<ReviewNoteView>('POST', `/api/animation/renders/${renderId}/notes`, { text }),
   noteToRule: (noteId: string, input: { area: GuideRuleArea; text?: string }) => request<{ note: ReviewNoteView; rule: GuideRule; guide: EffectiveGuideView }>('POST', `/api/review-notes/${noteId}/rule`, input),
@@ -461,6 +473,8 @@ export const api = {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `/api/music/tracks?meta=${encodeURIComponent(JSON.stringify(meta))}`);
       xhr.setRequestHeader('content-type', contentType);
+      // KI-917: every write says it comes from the studio's own page (the header request() sends).
+      xhr.setRequestHeader('x-studio-action', '1');
       xhr.responseType = 'text';
       if (onProgress) xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
       xhr.onload = () => {

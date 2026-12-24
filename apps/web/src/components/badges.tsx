@@ -57,8 +57,13 @@ export function JobStatusBadge({ status }: { status: JobStatus }) {
   return <span className={`${pill} ${tone[status]}`}>{status}</span>;
 }
 
+/** KI-911: what was made with stand-ins is a "Practice run" to the owner, as the label in progress.tsx says it. */
 export function MockBadge() {
-  return <span className={`${pill} bg-amber-100 text-amber-900`} title="Produced by MOCK providers/handlers: a placeholder, not real work">MOCK</span>;
+  return (
+    <span className={`${pill} bg-amber-100 text-amber-900`} title="Made as a practice run, with stand-ins: a placeholder, not the real work">
+      Practice run
+    </span>
+  );
 }
 
 export const VERDICT_STYLE: Record<ClaimVerdict, { badge: string; card: string; icon: string }> = {

@@ -15,7 +15,10 @@ async function main() {
   const stopBackground = startBackground(c, 'worker');
 
   let shuttingDown = false;
-  const shutdown = async (signal: string) => {
+  let exitCode = 0;
+  const shutdown = async (signal: string, code = 0) => {
+    // A crash during a shutdown already under way still ends the process non-zero.
+    exitCode = Math.max(exitCode, code);
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, 'worker shutting down');
@@ -27,14 +30,28 @@ async function main() {
     try {
       await stopBackground();
       await c.close();
-      process.exit(0);
+      process.exit(exitCode);
     } catch (err) {
       logger.error({ err }, 'error during worker shutdown');
       process.exit(1);
     }
   };
+  // KI-921: a throw outside any promise, or a rejection nothing handles, used to end the worker at once, leaving its
+  // running jobs to wait out their 15-minute lock. It is logged once, then the worker stops as it does on SIGTERM (jobs
+  // released) and exits non-zero. A second one meanwhile is neither logged nor started again.
+  let crashed = false;
+  const crash = (kind: string) => (err: unknown) => {
+    if (crashed) return;
+    crashed = true;
+    // Also should the process end by itself before the shutdown does (nothing left to wait for): never a clean exit.
+    process.exitCode = 1;
+    logger.fatal({ err }, `${kind}: worker shutting down`);
+    void shutdown(kind, 1);
+  };
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('uncaughtException', crash('uncaughtException'));
+  process.on('unhandledRejection', crash('unhandledRejection'));
 }
 
 main().catch((err) => {

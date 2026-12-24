@@ -203,6 +203,15 @@ async function renderedAndAdvised(s: Run, projectId: string, judged: { verdict: 
   return { ...r, judgementId: advice.id, verdict: advice.verdict, summary: advice.summary, eventId: event.id };
 }
 
+/** The Judge's advice on a render and the Autopilot's line about it, as renderedAndAdvised returns them. */
+async function adviceOn(projectId: string, r: Awaited<ReturnType<typeof rendered>>) {
+  const advice = await db.judgement.findFirstOrThrow({ where: { projectId, gate: 'ANIMATION', artifactId: r.renderId } });
+  expect(advice).toMatchObject({ advisory: true, autonomyLevel: 'L0' });
+  const events = await db.projectEvent.findMany({ where: { projectId, type: 'AUTOPILOT_ACTION', AND: [{ data: { path: ['action'], equals: 'ADVISED' } }, { data: { path: ['judgementId'], equals: advice.id } }] } });
+  expect(events).toHaveLength(1);
+  return { ...r, judgementId: advice.id, verdict: advice.verdict, summary: advice.summary, eventId: events[0]!.id };
+}
+
 /** The owner approves the story's research on its page (the dashboard's route does the same). */
 async function researchApproved(s: Run, projectId: string) {
   await s.c.projects.recordApproval(projectId, { gate: 'RESEARCH', decision: 'APPROVED' }, 'admin');
@@ -332,7 +341,14 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     // PRODUCING: the stories rendered on their pages, the Judge advising on each. The Director asked for the frame's
     // script, as at every level; its job wrote it (by hand). At L0 nothing judges, approves or voices it but the owner.
     await cancelQueued(db, ep.id);
-    const r3 = await renderedAndAdvised(s, p2, { verdict: 'PASS', summary: 'Clear and on the narration (test).', score: 8 });
+    // KI-910: K2's render missed its look (its own nudge never reached the Judge). The owner asks the Judge from the
+    // story's Animation page: the story's Autopilot looks then, and writes the line the episode offers the render from.
+    const made3 = await rendered(db, p2);
+    s.studio.judgements.ANIMATION = [{ verdict: 'PASS', summary: 'Clear and on the narration (test).', score: 8 }];
+    await s.call('POST', `/api/animation/renders/${made3.renderId}/judge`, undefined, 201);
+    await quiet(s.c);
+    const r3 = await adviceOn(p2, made3);
+    expect([r3.verdict, r3.summary]).toEqual(['PASS', 'Clear and on the narration (test).']);
     const r4 = await renderedAndAdvised(s, p3, { verdict: 'SEND_BACK', summary: 'The map covers the narrator (test).', score: 4 });
     const frame = ep.frameProjectId;
     expect(await db.job.findMany({ where: { projectId: frame, type: 'SCRIPT' }, select: { status: true } })).toEqual([{ status: 'QUEUED' }]);
@@ -404,7 +420,14 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CONTINUE' });
     expect(await look()).toMatchObject({ status: 'PRODUCING' });
     expect((await episodeOf(ep.id)).holdReason).toBeNull();
-    const r5 = await renderedAndAdvised(s, p3, { verdict: 'PASS', summary: 'The map is on the side now (test).', score: 8 });
+    // KI-910: this render's own nudge never reached the Judge either, and nobody asks. The Director's look nudges the
+    // story's Autopilot, which asks at L0 on that nudge too; the Director's next look offers the render.
+    const made5 = await rendered(db, p3);
+    s.studio.judgements.ANIMATION = [{ verdict: 'PASS', summary: 'The map is on the side now (test).', score: 8 }];
+    expect(await db.judgement.count({ where: { projectId: p3, gate: 'ANIMATION', artifactId: made5.renderId } })).toBe(0);
+    await look();
+    await quiet(s.c);
+    const r5 = await adviceOn(p3, made5);
     expect(await look()).toMatchObject({ outcome: 'HELD' });
     expect(await lastEscalation(ep.frameProjectId)).toMatchObject({ key: `member-escalated:${p3}:${r5.eventId}` });
     await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'ACCEPT' });

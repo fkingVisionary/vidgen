@@ -98,37 +98,41 @@ export function ConfirmSheet({
   const missingWhy = words.why === 'required' && !why.trim();
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-stone-900/50 sm:items-center sm:p-4" onClick={onClose} data-confirm-sheet>
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()} className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-left shadow-xl sm:rounded-2xl">
-        <h2 id={titleId} className="text-lg font-semibold break-words text-stone-900">
-          {words.title}
-        </h2>
-        <Points title="What happens" items={[...words.will, ...also]} tone="bg-stone-800" />
-        <Points title="What does not" items={words.willNot} tone="bg-emerald-600" />
-        {blocked && (
-          <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="alert" data-blockers>
-            <p className="font-medium">It cannot be archived yet:</p>
-            <ul className="mt-1 list-disc space-y-1 pl-5">
-              {blockers.map((b) => (
-                <li key={b} className="break-words">
-                  {b}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {!blocked && children}
-        {words.why !== 'no' && !blocked && (
-          <label className="mt-4 block text-sm text-stone-800">
-            {words.why === 'required' ? 'Why? (kept with the film)' : 'Why? (optional, kept with the change)'}
-            <textarea rows={2} maxLength={500} value={why} onChange={(e) => setWhy(e.target.value)} className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-base" data-why />
-          </label>
-        )}
-        {error && (
-          <p className="mt-3 text-sm break-words text-red-700" role="alert">
-            {plainReason(error)}
-          </p>
-        )}
-        <div className="mt-5 flex flex-col gap-2">
+      {/* The buttons never leave the screen: only what is above them scrolls (on a short phone the sheet is taller than
+          its 92% of the screen, and Cancel was cut off at the foot). */}
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()} className="flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-2xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-left shadow-xl sm:rounded-2xl">
+        <div className="-mx-5 min-h-0 flex-1 overflow-y-auto px-5 pb-1" data-confirm-body>
+          <h2 id={titleId} className="text-lg font-semibold break-words text-stone-900">
+            {words.title}
+          </h2>
+          <Points title="What happens" items={[...words.will, ...also]} tone="bg-stone-800" />
+          <Points title="What does not" items={words.willNot} tone="bg-emerald-600" />
+          {blocked && (
+            <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="alert" data-blockers>
+              <p className="font-medium">It cannot be archived yet:</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {blockers.map((b) => (
+                  <li key={b} className="break-words">
+                    {b}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!blocked && children}
+          {words.why !== 'no' && !blocked && (
+            <label className="mt-4 block text-sm text-stone-800">
+              {words.why === 'required' ? 'Why? (kept with the film)' : 'Why? (optional, kept with the change)'}
+              <textarea rows={2} maxLength={500} value={why} onChange={(e) => setWhy(e.target.value)} className="mt-1 block w-full rounded-lg border border-stone-300 px-3 py-2 text-base" data-why />
+            </label>
+          )}
+          {error && (
+            <p className="mt-3 text-sm break-words text-red-700" role="alert">
+              {plainReason(error)}
+            </p>
+          )}
+        </div>
+        <div className="mt-4 flex shrink-0 flex-col gap-2" data-confirm-foot>
           {!blocked && first && (
             <button type="button" className={`${row} bg-stone-900 text-white hover:bg-stone-800`} disabled={pending || checking || missingWhy} onClick={() => first.onConfirm(why.trim())} data-confirm-first>
               {pending ? words.doing : first.label}

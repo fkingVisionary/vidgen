@@ -22,16 +22,26 @@ describe("story 1's video at Stop 2", () => {
   });
 
   it('plays the render with the captions laid over it until the preview is stored', async () => {
-    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-render', seconds: 181, captions: { timelineUrl: '/api/voice/assemblies/V1/timeline', narrationOffsetMs: 1200 }, mock: false });
+    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-render', seconds: 181, captions: { timelineUrl: '/api/voice/assemblies/V1/timeline', narrationOffsetMs: 1200 }, mock: false, soundNote: null });
   });
 
   it('plays the stored preview with the episode captions burned in, and lays none over it', async () => {
     preview.found = { assetId: 'A-preview', isMock: true };
-    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-preview', seconds: 181, captions: null, mock: true });
+    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-preview', seconds: 181, captions: null, mock: true, soundNote: null });
   });
 
   it('keeps the overlay when the preview cannot be looked up (a guide with no caption look)', async () => {
     preview.fail = true;
     expect(await firstStoryPlayback(db, 'P1')).toMatchObject({ assetId: 'A-render', captions: { timelineUrl: '/api/voice/assemblies/V1/timeline' } });
+  });
+
+  it('says under the video that it was made without its sound effects, with why, on the render and on its preview (KI-935)', async () => {
+    const why = 'the provider refused: [elevenlabs] /v1/sound-generation HTTP 401: quota_exceeded: You have 0 credits remaining';
+    const silent = { ...render, report: { ...render.report, sfx: { placed: [], missing: [{ key: 'a', why }, { key: 'b', why }], mixedWithout: null } } };
+    const quiet = { animationRender: { findFirst: vi.fn(async () => silent) } } as unknown as Database;
+    const note = 'This video has no sound effects: the voice account had no credit left for them. Making the video again adds them, once the account has credit.';
+    expect(await firstStoryPlayback(quiet, 'P1')).toMatchObject({ assetId: 'A-render', soundNote: note });
+    preview.found = { assetId: 'A-preview', isMock: false };
+    expect(await firstStoryPlayback(quiet, 'P1')).toMatchObject({ assetId: 'A-preview', soundNote: note });
   });
 });

@@ -1,4 +1,4 @@
-import { LOOK_BROKEN_MAX, lookTiers, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
+import { ANIMATION_RENDER_LIST_LIMIT, LOOK_BROKEN_MAX, lookTiers, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -12,20 +12,28 @@ import {
   costText,
   cueRange,
   estimateText,
+  informs,
   levelsText,
   mockText,
+  pillWord,
   plainReason,
+  progressWords,
   renderLabel,
   renderLine,
   renderRequest,
   scenesText,
   sourcesText,
   speedText,
+  type ReportRead,
   type VersionChoice,
 } from '../animation-plan.ts';
+import { judgeAsk, judgePractice, requesterWords } from '../ask-plan.ts';
 import { formatDate, formatLength, withLocal } from '../format.ts';
+import { fixTargetWords, sceneName, verdictWords } from '../judge-plan.ts';
 import { pickable } from '../lifecycle-plan.ts';
 import { ANCHORS } from '../next-step.ts';
+import { AskFirst } from './ask-first.tsx';
+import { Details } from './episode/sheet.tsx';
 import { VideoPlayer } from './player.tsx';
 import { ReviewNoteItem, useChannelChange } from './review-notes.tsx';
 import { input, pill, primary, secondary } from './ui.ts';
@@ -65,7 +73,7 @@ export function ChannelLine({ project: p, channel }: { project: ProjectDetailVie
     return (
       <p className="text-sm text-stone-700" data-channel={channel.slug}>
         Channel:{' '}
-        <Link to={`/channels/${channel.slug}`} className="inline-flex min-h-6 items-center font-medium underline">
+        <Link to={`/channels/${channel.slug}`} className="inline-flex min-h-11 items-center font-medium underline">
           {channel.name}
         </Link>{' '}
         <span className="text-xs text-stone-500">— its style guide, cast and music are used, and review notes become its rules.</span>
@@ -127,7 +135,7 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
       {!choices.some((c) => !c.reason) ? (
         <p className="text-stone-600" data-render-blocked>
           No storyboard version is approved yet: only an approved version is rendered.{' '}
-          <Link to={`/projects/${p.slug}/storyboard`} className="inline-flex min-h-6 items-center underline">
+          <Link to={`/projects/${p.slug}/storyboard`} className="inline-flex min-h-11 items-center underline">
             Open the storyboard
           </Link>
         </p>
@@ -179,17 +187,18 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
                   <p className="rounded-md bg-amber-50 p-2 text-amber-950" data-render-refused>
                     {plainReason(e.blocked)}.
                   </p>
-                  <button type="button" disabled className={`${primary} min-h-10 px-4`}>
+                  <button type="button" disabled className={`${primary} px-4`}>
                     {renderLabel(e)}
                   </button>
                 </>
               ) : (
                 <>
-                  <label className="flex items-start gap-2">
+                  {/* KI-911: the whole line is the tap target (44 px at least), not the small box alone. */}
+                  <label className="flex min-h-11 cursor-pointer items-start gap-2 py-1.5">
                     <input type="checkbox" className="mt-1 h-4 w-4 shrink-0" checked={confirmed === key} onChange={(ev) => setConfirmed(ev.target.checked ? key : null)} data-render-confirm />
                     <span>{confirmText(e)}</span>
                   </label>
-                  <button type="button" disabled={send.isPending || confirmed !== key} onClick={() => send.mutate(e)} className={`${primary} min-h-10 px-4`} data-render-button>
+                  <button type="button" disabled={send.isPending || confirmed !== key} onClick={() => send.mutate(e)} className={`${primary} px-4`} data-render-button>
                     {renderLabel(e)}
                   </button>
                 </>
@@ -209,33 +218,35 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
 // ── Progress and the renders ─────────────────────────────────────────────────
 
 /** A render waiting or running: what it does now (the job's latest progress), updating as it goes. */
-export function RenderProgress({ project: p, render }: { project: ProjectDetailView; render: AnimationRenderView }) {
+export function RenderProgress({ project: p, render }: { project: ProjectDetailView; render: Pick<AnimationRenderSummaryView, 'status' | 'storyboardVersion'> }) {
   const latest = p.events.find((e) => e.type === 'JOB_PROGRESS');
   return (
-    <div className="rounded-md bg-sky-50 p-3 text-sm text-sky-900" role="status" data-render-running>
+    <div id={ANCHORS.progress} className="scroll-mt-4 rounded-md bg-sky-50 p-3 text-sm text-sky-900" role="status" data-render-running>
       <p className="font-medium">
         {render.status === 'QUEUED' ? 'Waiting to start' : 'Rendering'} the animated video of storyboard v{render.storyboardVersion}: choreography, cast images, the render, the mix, then the checks. This page updates as it goes.
       </p>
-      {latest && <p className="mt-1 text-xs break-words">Latest: {latest.message}</p>}
+      {/* KI-911: the job's own progress line names frames and parts; said in plain words, and only once it runs. */}
+      {latest && render.status === 'RUNNING' && <p className="mt-1 text-sm break-words">{progressWords(latest.message)}</p>}
     </div>
   );
 }
 
-export function RendersList({ renders, selected, onSelect }: { renders: AnimationRenderView[]; selected: string | null; onSelect: (id: string) => void }) {
+/** The project's newest renders: no more than ANIMATION_RENDER_LIST_LIMIT of them, which the list says where it is full. */
+export function RendersList({ renders, selected, onSelect }: { renders: AnimationRenderSummaryView[]; selected: string | null; onSelect: (id: string) => void }) {
   return (
     <section className="space-y-2" data-renders>
       <h2 className="text-base font-semibold text-stone-900">Renders</h2>
       {!renders.length ? (
         <p className="text-sm text-stone-500">No render yet.</p>
       ) : (
-        <ul className="space-y-1">
+        <ul className="space-y-2">
           {renders.map((r) => (
             <li key={r.id}>
               <button
                 type="button"
                 onClick={() => onSelect(r.id)}
                 aria-current={r.id === selected ? 'true' : undefined}
-                className={`flex min-h-10 w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 text-left text-sm ring-1 ${r.id === selected ? 'bg-stone-900 text-white ring-stone-900' : 'bg-white text-stone-800 ring-stone-200 hover:bg-stone-50'}`}
+                className={`flex min-h-11 w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 text-left text-sm ring-1 ${r.id === selected ? 'bg-stone-900 text-white ring-stone-900' : 'bg-white text-stone-800 ring-stone-200 hover:bg-stone-50'}`}
                 data-render-row={r.id}
               >
                 <span className="min-w-0 break-words">{renderLine(r)}</span>
@@ -244,6 +255,11 @@ export function RendersList({ renders, selected, onSelect }: { renders: Animatio
             </li>
           ))}
         </ul>
+      )}
+      {renders.length >= ANIMATION_RENDER_LIST_LIMIT && (
+        <p className="text-xs text-stone-500" data-renders-newest>
+          The list shows the newest {ANIMATION_RENDER_LIST_LIMIT} renders.
+        </p>
       )}
     </section>
   );
@@ -258,13 +274,23 @@ function lookSaid(look: NonNullable<AnimationRenderReport['look']>): string {
   return `${failing} scene(s) below ${look.threshold} of 10: ${t.broken.length ? `${t.broken.length} broken (${LOOK_BROKEN_MAX} or lower, in bold)` : 'none broken'}${t.under.length ? `, ${t.under.length} short of the bar` : ''}`;
 }
 
-function Row({ label, children, ok }: { label: string; children: ReactNode; ok?: boolean | null }) {
+const PILL_TONE = { pass: 'bg-emerald-100 text-emerald-800', note: 'bg-amber-100 text-amber-900', fail: 'bg-red-100 text-red-800' } as const;
+
+/**
+ * A row of the report. `info` (KI-911): the row is an information check, which never counts in the render's pass or
+ * fail, so one that did not pass shows an amber "note", never the red "fail".
+ */
+function Row({ label, children, ok, info = false }: { label: string; children: ReactNode; ok?: boolean | null; info?: boolean }) {
+  const said = pillWord(ok, info);
   return (
     <div className="grid gap-x-4 gap-y-0.5 py-2 sm:grid-cols-[12rem_1fr]" data-report-row={label}>
       <dt className="flex flex-wrap items-center gap-2 text-xs font-medium text-stone-500">
         {label}
-        {ok === true && <span className={`${pill} bg-emerald-100 text-emerald-800`}>pass</span>}
-        {ok === false && <span className={`${pill} bg-red-100 text-red-800`}>fail</span>}
+        {said && (
+          <span className={`${pill} ${PILL_TONE[said]}`} data-check-pill={said}>
+            {said}
+          </span>
+        )}
       </dt>
       <dd className="min-w-0 text-sm break-words text-stone-800">{children}</dd>
     </div>
@@ -293,7 +319,7 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
           <ul className="list-disc space-y-0.5 pl-5">
             {r.fallbacks.map((f) => (
               <li key={f.shotKey}>
-                {f.shotKey}: {f.reasons.join('; ')}
+                {sceneName(f.shotKey)}: {f.reasons.join('; ')}
               </li>
             ))}
           </ul>
@@ -317,7 +343,7 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
           </span>
         )}
       </Row>
-      <Row label="Music" ok={r.music.narrationOnly ? false : null}>
+      <Row label="Music" ok={r.music.narrationOnly ? false : null} info>
         {r.music.narrationOnly ? (
           'None: no track the channel allows, so the video is narration only.'
         ) : (
@@ -356,9 +382,10 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
       <Row label="Video file check" ok={probe ? probe.ok : null}>
         {!probe ? 'Not checked.' : probe.ok ? `Pass: ${r.width}×${r.height}, ${formatLength(r.durationMs)}, with sound, as planned.` : `Fail: ${probe.detail}.`}
       </Row>
+      {/* KI-911: each check by its plain name and its pill; what the check itself wrote is folded under "Details". */}
       {others.map((c) => (
-        <Row key={c.name} label={checkName(c)} ok={c.ok}>
-          {c.detail}
+        <Row key={c.name} label={checkName(c)} ok={c.ok} info={informs(c)}>
+          <Details text={c.detail} />
         </Row>
       ))}
       {r.castPlan && (
@@ -384,37 +411,45 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
           {r.look.ran ? (
             <>
               {r.look.ok ? `Every scene scores ${r.look.threshold}+ of 10` : lookSaid(r.look)} (style, legibility, composition, on brief, physics; the lowest counts){r.look.rounds > 1 ? ', after one re-staging round' : ''}.
-              <table className="mt-1 w-full text-xs" data-look-scores>
-                <tbody>
-                  {r.look.scenes.map((s) => (
-                    <tr key={s.id} className={s.ok ? '' : s.score <= LOOK_BROKEN_MAX ? 'font-semibold text-red-800' : 'text-red-800'} data-look-tier={s.ok ? 'passed' : s.score <= LOOK_BROKEN_MAX ? 'broken' : 'under'}>
-                      <td className="pr-2 font-mono">{s.id}</td>
-                      <td className="pr-2">{s.score}/10</td>
-                      <td className="pr-2 text-stone-500">
-                        S {s.styleMatch} · L {s.legibility} · C {s.composition} · B {s.onBrief}
-                        {s.physics === undefined ? '' : ` · P ${s.physics}`}
-                        {s.restaged ? ' · re-staged' : ''}
-                      </td>
-                      <td>{s.issues.join('; ')}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {/* KI-911: one stacked block a scene, its marks spelled out: four columns did not fit a phone. */}
+              <ul className="mt-1 space-y-1.5 text-xs" data-look-scores>
+                {r.look.scenes.map((s) => (
+                  <li key={s.id} className={s.ok ? '' : s.score <= LOOK_BROKEN_MAX ? 'font-semibold text-red-800' : 'text-red-800'} data-look-tier={s.ok ? 'passed' : s.score <= LOOK_BROKEN_MAX ? 'broken' : 'under'}>
+                    <span className="block">
+                      {sceneName(s.id)}: {s.score} of 10{s.restaged ? ' · re-staged' : ''}
+                    </span>
+                    <span className="block text-stone-500">
+                      style {s.styleMatch} · legibility {s.legibility} · composition {s.composition} · on brief {s.onBrief}
+                      {s.physics === undefined ? '' : ` · physics ${s.physics}`}
+                    </span>
+                    {s.issues.length > 0 && <span className="block break-words">{s.issues.join('; ')}</span>}
+                  </li>
+                ))}
+              </ul>
             </>
           ) : (
             `Not run: ${r.look.notes.join('; ')}`
           )}
         </Row>
       )}
-      {r.loudness && <Row label="Loudness">{r.loudness.integratedLufs.toFixed(1)} LUFS overall (YouTube plays at −14), peaks at {r.loudness.truePeakDb.toFixed(1)} dB.</Row>}
+      {r.loudness && (
+        <Row label="Loudness">
+          Measured on the finished video.
+          <Details text={`${r.loudness.integratedLufs.toFixed(1)} LUFS overall (YouTube plays at −14), peaks at ${r.loudness.truePeakDb.toFixed(1)} dB.`} />
+        </Row>
+      )}
       <Row label="Render speed">{speedText(r)}</Row>
       <Row label="Cost">{costText(r.costs)}</Row>
     </dl>
   );
 }
 
-/** A render: the video, the report, and its review notes. */
-export function RenderDetail({ render: r, channel }: { render: AnimationRenderView; channel: AnimationEstimateView['channel'] | undefined }) {
+/**
+ * A render: the video, the report, and its review notes. `reportRead`: the report is read apart from the list the
+ * render comes from, and until it is here the page says that it is loading (or why it could not be), not that the
+ * render has none.
+ */
+export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' } }: { render: AnimationRenderView; channel: AnimationEstimateView['channel'] | undefined; reportRead?: ReportRead }) {
   return (
     <section className="space-y-4 rounded-lg border border-stone-200 bg-white p-4" data-render={r.id}>
       <div className="flex flex-wrap items-center gap-2">
@@ -425,17 +460,28 @@ export function RenderDetail({ render: r, channel }: { render: AnimationRenderVi
       </div>
       <p className="text-xs text-stone-500">
         Requested {formatDate(r.createdAt)}
-        {r.createdBy ? ` by ${r.createdBy}` : ''}
+        {requesterWords(r.createdBy) ? ` by ${requesterWords(r.createdBy)}` : ''}
         {r.finishedAt ? ` · finished ${formatDate(r.finishedAt)}` : ''} · estimate {r.estimateUsd !== null ? withLocal(`$${r.estimateUsd.toFixed(2)}`, r.estimateUsd) : 'not priced'}, at most {withLocal(`$${r.maxCostUsd.toFixed(2)}`, r.maxCostUsd)}
       </p>
       {r.status === 'FAILED' && r.error && (
         <p className="rounded-md bg-red-50 p-3 text-sm break-words text-red-800" data-render-error>
-          The render failed: {plainReason(r.error)}. Press Retry on its failed job in the project&apos;s Jobs list to carry on from where it stopped (the planning and drawings it already paid for are reused), or render it again with the form above (the drawings are reused, but the planning is paid for again).
+          {/* The stored reason says what happened, what is kept and what to do first; where Retry is, is said here, once. */}
+          The render failed: {plainReason(r.error).replace(/\.$/, '')}. Retry is on its failed job in the project&apos;s Jobs list, and reuses the planning and drawings already paid for. Rendering it again with the form above reuses the drawings, but pays for the planning again.
         </p>
       )}
       {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}
       {r.videoUrl && <VideoPlayer src={r.videoUrl} className="aspect-video w-full max-w-3xl rounded-md bg-black" data-render-video />}
-      {r.report ? <Report report={r.report} /> : r.status === 'SUCCEEDED' && <p className="text-sm text-stone-500">This render has no report.</p>}
+      {r.report ? (
+        <Report report={r.report} />
+      ) : reportRead.state === 'READING' ? (
+        <p className="text-sm text-stone-500" data-report-reading>
+          Loading the report…
+        </p>
+      ) : reportRead.state === 'FAILED' ? (
+        <p className="text-sm break-words text-red-700">Could not load the report: {plainReason(reportRead.why)}</p>
+      ) : (
+        r.status === 'SUCCEEDED' && <p className="text-sm text-stone-500">This render has no report.</p>
+      )}
       {r.status === 'SUCCEEDED' && <RenderJudge render={r} />}
       <RenderNotes render={r} channel={channel} />
     </section>
@@ -452,15 +498,23 @@ function RenderJudge({ render }: { render: AnimationRenderView }) {
     onSettled: () => void queryClient.invalidateQueries({ queryKey: ['judge'] }),
   });
   const latest = panel.data?.judgements.find((j) => j.gate === 'ANIMATION' && j.artifactId === render.id) ?? null;
+  // KI-911: on a practice run a look by the Judge costs nothing, and the question says so in place of a price.
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   return (
     <div className="space-y-1 rounded-md border border-stone-200 p-3 text-sm" data-render-judge>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-stone-900">The Judge on this render</span>
-        {latest && <span className={`${pill} ${latest.verdict === 'PASS' ? 'bg-emerald-100 text-emerald-800' : latest.verdict === 'SEND_BACK' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-800'}`}>{latest.verdict === 'SEND_BACK' ? 'send back' : latest.verdict.toLowerCase()}</span>}
+        {latest && <span className={`${pill} ${latest.verdict === 'PASS' ? 'bg-emerald-100 text-emerald-800' : latest.verdict === 'SEND_BACK' ? 'bg-amber-100 text-amber-900' : 'bg-red-100 text-red-800'}`}>{verdictWords(latest.verdict)}</span>}
         {latest?.score != null && <span className="text-xs tabular-nums text-stone-600">{latest.score.toFixed(1)}/10</span>}
-        <button type="button" className={secondary} disabled={ask.isPending} onClick={() => ask.mutate()} data-ask-judge-render>
-          {ask.isPending ? 'The Judge is watching…' : latest ? 'Ask the Judge again' : 'Ask the Judge about this render'}
-        </button>
+        {/* KI-911: a paid look by the Judge, asked once with its price before it is sent. The question closes if the
+            button goes off under it. */}
+        <AskFirst question={judgeAsk(judgePractice(health.data?.providers))} onYes={() => ask.mutate()} off={ask.isPending}>
+          {(askFirst) => (
+            <button type="button" className={secondary} disabled={ask.isPending} onClick={askFirst} data-ask-judge-render>
+              {ask.isPending ? 'The Judge is watching…' : latest ? 'Ask the Judge again' : 'Ask the Judge about this render'}
+            </button>
+          )}
+        </AskFirst>
       </div>
       {latest ? (
         <>
@@ -470,13 +524,13 @@ function RenderJudge({ render }: { render: AnimationRenderView }) {
               {latest.fixes.map((f, i) => (
                 <li key={i} className="break-words">
                   {f.instruction}
-                  {f.target ? <span className="text-stone-500"> ({f.target})</span> : null}
+                  {fixTargetWords(f.target) ? <span className="text-stone-500"> ({fixTargetWords(f.target)})</span> : null}
                 </li>
               ))}
             </ol>
           )}
           <p className="text-xs text-stone-500">
-            {latest.advisory ? 'Advice: nothing was done on it.' : 'The autopilot acted on it.'} {formatDate(latest.createdAt)} · see the Judge panel on the project page.
+            {latest.advisory ? 'Advice: nothing was done on it.' : 'The system acted on it.'} {formatDate(latest.createdAt)} · see the Judge panel on the project page.
           </p>
         </>
       ) : (

@@ -60,6 +60,12 @@ const RULES: Rule[] = [
   [/^(\S+) has no runtime estimate on its approved script yet$/, (m, t) => `Waiting for ${name(m[1]!, t)}'s length`],
   [/^the running order is not ready to be judged$/, () => 'The running order is being made ready for the Judge'],
   [/^(\d+) (?:story is|stories are) still in research$/, (m) => `${m[1]} ${plural(Number(m[1]), 'story is', 'stories are')} still being researched`],
+  // KI-910: a story the budget does not cover yet, with the budget that would start it now (and all those still to start).
+  [
+    /^the budget does not cover (\S+) "(.+)" yet(?: \(a budget of (\d+(?:\.\d+)?) USD covers it(?:, and (\d+(?:\.\d+)?) USD covers the (\d+) stories still to start)?\))?: (\d+) (?:story is|stories are) still in research$/,
+    (m, t) =>
+      `There is not enough left in the budget to start “${t[m[1]!] ?? m[2]}” yet${m[3] ? `: it needs to be at least $${m[3]}${m[4] ? `, or $${m[4]} for all ${m[5]} stories still to come` : ''}` : ''}. It waits while ${m[6]} ${plural(Number(m[6]), 'story is', 'stories are')} still being researched`,
+  ],
   [/^the repitch is running$/, () => 'More stories are being looked for'],
   [/^(\d+) of (\d+) scripts are approved$/, (m) => `${m[1]} of ${m[2]} scripts are written`],
   [/^every slot is filled$/, () => 'Every story is in'],
@@ -155,12 +161,22 @@ export function judgeLine(j: { verdict: string; summary: string; score: number |
   return { verdict, ready: verdict === 'PASS', line: summary ? `${EPISODE_FINAL_WORDS.judge[verdict]} ${capital(summary)}` : EPISODE_FINAL_WORDS.judge[verdict], score: j.score };
 }
 
+/**
+ * KI-937: the final check's line when all that blocks is its own look at the pictures (it had no price, did not fit
+ * the most one check may cost, or did not answer): said as that, never as problems found in the video. An owner who
+ * went on to approval without that look reads here that it was not made.
+ */
+export const FINAL_CHECK_NO_PICTURES = 'The final check did not finish its look at the pictures of the video. Watch all of it before you approve it.';
+const PICTURE_CHECKS: readonly string[] = ['vision-review', 'vision-review-budget'];
+
 /** The final check in one line, from its report's findings. */
 export function qaLine(r: { hasBlockingErrors: boolean; findings: unknown }): EpisodeFinalQaView {
   const f = (r.findings ?? {}) as { warnings?: unknown; blockingErrors?: unknown };
-  const blocking = Array.isArray(f.blockingErrors) ? f.blockingErrors.length : 0;
+  const items: unknown[] = Array.isArray(f.blockingErrors) ? f.blockingErrors : [];
+  const blocking = items.length;
   const warnings = Array.isArray(f.warnings) ? f.warnings.length : 0;
   const w = EPISODE_FINAL_WORDS.qa;
+  if (blocking > 0 && items.every((b) => PICTURE_CHECKS.includes(String((b as { check?: unknown } | null)?.check)))) return { passed: false, line: FINAL_CHECK_NO_PICTURES };
   if (r.hasBlockingErrors || blocking > 0) {
     const n = Math.max(1, blocking);
     return { passed: false, line: w.blocking.replace('{n}', String(n)).replace('{problems}', plural(n, 'problem', 'problems')) };

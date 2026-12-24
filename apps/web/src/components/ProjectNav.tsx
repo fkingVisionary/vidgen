@@ -131,7 +131,7 @@ export function ProjectNav({ project: p }: { project: ProjectDetailView }) {
           to={i.to}
           end={i.end}
           className={({ isActive }) =>
-            `inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium ring-1 ${isActive ? 'bg-stone-900 text-white ring-stone-900' : 'bg-white text-stone-700 ring-stone-300 hover:bg-stone-50'}`
+            `inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium ring-1 ${isActive ? 'bg-stone-900 text-white ring-stone-900' : 'bg-white text-stone-700 ring-stone-300 hover:bg-stone-50'}`
           }
         >
           {({ isActive }) => (

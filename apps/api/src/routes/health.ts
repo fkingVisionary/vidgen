@@ -1,6 +1,7 @@
 import type { HealthView } from '@docengine/core';
 import { describeProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
+import { hasDashboardCredentials } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
 import { studioUser } from '../studio-auth.ts';
 import { APP_VERSION } from '../version.ts';
@@ -8,7 +9,10 @@ import { APP_VERSION } from '../version.ts';
 const withTimeout = <T>(p: Promise<T>, ms: number) =>
   Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms).unref())]);
 
-/** Public (no auth): used by Railway's deploy health check. Reveals no secrets. */
+/**
+ * Public (no auth): used by Railway's deploy health check, which is told only whether the app is ready. The full
+ * report is for the signed-in owner (KI-920). Reveals no secrets either way.
+ */
 export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
   app.get('/api/health', async (req, reply) => {
     // Connectivity was checked once at startup; a check still running reads as not confirmed. Both waits run together.
@@ -23,7 +27,12 @@ export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promi
       withTimeout(c.connectivity.done, 3_000).catch(() => c.connectivity.current()),
     ]);
     const member = studioUser(req);
-    if (c.env.STUDIO_AUTH === 'accounts' && (member?.role !== 'OWNER' && member?.role !== 'PRODUCER')) {
+    // KI-920: with the shared password the report (version, commit, providers, what failed at start-up) goes only to a
+    // request that carries it. With no password configured (development) the whole app is open, and so is this.
+    const diagnostics = c.env.STUDIO_AUTH === 'accounts'
+      ? member?.role === 'OWNER' || member?.role === 'PRODUCER'
+      : !c.env.DASHBOARD_PASSWORD || hasDashboardCredentials(req);
+    if (!diagnostics) {
       // The platform only needs readiness. Keep diagnostics within the production team.
       return reply.code(database === 'ok' ? 200 : 503).send({ status: database === 'ok' ? 'ok' : 'degraded' });
     }

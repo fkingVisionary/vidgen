@@ -43,6 +43,14 @@ const SECURITY_HEADERS = {
     "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
 };
 
+/**
+ * KI-921: in production a browser that has reached the dashboard over HTTPS is told to keep to HTTPS for a year.
+ * Not elsewhere: local development and the tests are served over plain HTTP.
+ */
+export function securityHeaders(nodeEnv: string): Record<string, string> {
+  return nodeEnv === 'production' ? { ...SECURITY_HEADERS, 'strict-transport-security': 'max-age=31536000' } : SECURITY_HEADERS;
+}
+
 export function defaultWebDir(): string {
   // apps/api/src/app.ts (dev) and apps/api/dist/server.js (prod) both resolve to apps/web/dist.
   return fileURLToPath(new URL('../../web/dist', import.meta.url));
@@ -57,8 +65,9 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
     bodyLimit: 1024 * 1024,
   }) as unknown as FastifyInstance;
 
+  const headers = securityHeaders(c.env.NODE_ENV);
   app.addHook('onSend', async (_req, reply) => {
-    reply.headers(SECURITY_HEADERS);
+    reply.headers(headers);
   });
 
   // One concise structured line per request; dashboard polling (GET /api/*) only at debug level.

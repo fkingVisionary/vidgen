@@ -71,7 +71,7 @@ describe('animation routes', () => {
       expect(unknown.statusCode).toBe(404);
       const above = await app.inject({ method: 'POST', url: `/api/projects/${p.id}/animation/renders`, payload: { storyboardId: '01900000-0000-7000-8000-000000000000', version: 1, confirm: true, maxCostUsd: 9 } });
       expect(above.statusCode).toBe(409);
-      expect(above.json().message).toMatch(/above the ceiling/);
+      expect(above.json().message).toBe('The limit set for this render ($9) is more than the most one render may cost ($3): set it to $3 or less');
       const unconfirmed = await app.inject({ method: 'POST', url: `/api/projects/${p.id}/animation/renders`, payload: { storyboardId: '01900000-0000-7000-8000-000000000000', version: 1, confirm: false, maxCostUsd: 1 } });
       expect(unconfirmed.statusCode).toBe(400);
       expect((await app.inject({ method: 'GET', url: `/api/projects/${p.id}/animation/renders` })).json()).toEqual([]);

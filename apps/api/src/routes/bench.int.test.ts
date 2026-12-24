@@ -445,7 +445,7 @@ describe('the look bench trigger (POST /api/animation/look-bench)', () => {
     expect((await app.inject({ method: 'GET', url: '/api/animation/look-bench/20260101T000000Z-abcdef/files/silent.mp4' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/animation/look-bench/20260101T000000Z-abcdef/cancel' })).statusCode).toBe(401);
     expect(runner.calls).toHaveLength(0);
-    const res = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what', maxCostUsd: 2.5 }, headers: AUTH });
+    const res = await app.inject({ method: 'POST', url: '/api/animation/look-bench', payload: { profile: 'say-what', maxCostUsd: 2.5 }, headers: { ...AUTH, 'x-studio-action': '1' } });
     expect(res.statusCode).toBe(202);
     const view = await settled(app, res.json<{ runId: string }>().runId, AUTH);
     expect(view).toMatchObject({ status: 'DONE', startedBy: 'admin', maxCostUsd: 2.5 });

@@ -1,5 +1,26 @@
+import { wholeEpisodeBudgetUsd } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { FIRST_STORY_WORDS as W, cents, changeProblem, fill, firstStoryRefetchMs, otherStories, playable, sampleLimit, spokenTime, termCostLine, verdictWords } from './first-story-plan.ts';
+import {
+  FIRST_STORY_WORDS as W,
+  cents,
+  changeProblem,
+  fill,
+  firstStoryRefetchMs,
+  makeRestMoney,
+  makeRestNote,
+  makeRestPrices,
+  naming,
+  notesTitle,
+  otherStories,
+  playable,
+  sampleLimit,
+  showsChip,
+  spokenTime,
+  stageWords,
+  termCostLine,
+  verdictWords,
+  type RestBudget,
+} from './first-story-plan.ts';
 
 describe('"Make one story first" on the phone (PILOT-SAFE-1)', () => {
   it('prices a name’s sample in cents, rounded up, and never sends less than it showed', () => {
@@ -14,9 +35,9 @@ describe('"Make one story first" on the phone (PILOT-SAFE-1)', () => {
     expect(sampleLimit(0)).toEqual({});
   });
 
-  it('says what a name costs to hear, that a stand-in is MOCK and free, or why none can be played', () => {
+  it('says what a name costs to hear, that a stand-in is a practice run and free, or why none can be played', () => {
     expect(termCostLine({ aboutUsd: 0.02, voice: 'Narrator', mock: false })).toBe('Each costs at most about 2¢ to hear, in the channel’s voice (Narrator), once: played again, it is free.');
-    expect(termCostLine({ aboutUsd: 0, voice: 'Narrator', mock: true })).toBe(W.terms.costMock);
+    expect(termCostLine({ aboutUsd: 0, voice: 'Narrator', mock: true })).toBe('Played with a stand-in voice, not the channel’s voice. Practice run: nothing is spent.');
     expect(termCostLine({ aboutUsd: null, voice: 'Narrator', mock: false })).toMatch(/no price here/);
     expect(termCostLine(null)).toBeNull();
     expect(playable({ aboutUsd: 0, voice: 'N', mock: true }, 0)).toBe(true);
@@ -31,6 +52,8 @@ describe('"Make one story first" on the phone (PILOT-SAFE-1)', () => {
     expect(spokenTime(160)).toBe('2 min 40 s');
     expect(fill(W.watch.makeRestNote, { n: otherStories(2) })).toBe('Starts the other 2 stories.');
     expect(fill(W.watch.makeRestNote, { n: otherStories(1) })).toBe('Starts the other story.');
+    // KI-911: an episode of one story has no other story to start, and never says "the other 0 stories".
+    expect(fill(W.watch.makeRestNote, { n: otherStories(0) })).toBe('Starts the rest of the episode.');
   });
 
   it('says the Judge’s verdict in plain words', () => {
@@ -56,6 +79,194 @@ describe('"Make one story first" on the phone (PILOT-SAFE-1)', () => {
 
   it('never shows a status, a gate, a hold or the Judge’s machinery by its code name', () => {
     const all = JSON.stringify(W);
-    expect(all).not.toMatch(/\b(SCRIPT_APPROVED|SCRIPTING|COMMISSIONING|PRODUCING|Gate [12]|hold|escalat|Director|Autopilot)\b/i);
+    expect(all).not.toMatch(/\b(SCRIPT_APPROVED|SCRIPTING|COMMISSIONING|PRODUCING|Gate [12]|hold|escalat|Director|Autopilot|MOCK)\b/i);
+  });
+});
+
+/** A three-story episode at the second stop: story 1 and the presenter's parts set aside, two stories to start. */
+const budgetOf = (o: Partial<RestBudget> = {}): RestBudget => ({
+  spentUsd: 12.4,
+  capUsd: 66,
+  committedUsd: 26,
+  expectedUsd: 51.4,
+  headroomUsd: 40,
+  members: [
+    { label: 'The presenter', story: null, spentUsd: 0.4, capUsd: 6, grantsUsd: 0 },
+    { label: 'Story 1', story: 1, spentUsd: 12, capUsd: 20, grantsUsd: 0 },
+  ],
+  ...o,
+});
+
+describe('what "Make the rest" may spend, said before the tap (KI-909)', () => {
+  const rat = { stories: 2, title: 'The Great Hanoi Rat Hunt', firstCostUsd: 12 };
+
+  it('says what it starts, what the story made first cost, what the rest is expected to cost and the room the budget has', () => {
+    expect(makeRestNote({ ...rat, budget: budgetOf() })).toBe(
+      'Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $12. In all, the rest is expected to cost about $39 more (an estimate). The episode’s budget is $66, which covers that.',
+    );
+    // The estimate is the expected total less what is spent; the room is what the budget has not set aside. Enough:
+    // $66 holds the $51.40 the episode is expected to cost, and the $26 set aside plus two shares of $20.
+    expect(makeRestMoney(budgetOf())).toEqual({ moreUsd: 51.4 - 12.4, capUsd: 66, leftUsd: 40, short: false, needUsd: null });
+    expect(makeRestMoney(budgetOf(), 2)).toMatchObject({ short: false, needUsd: null });
+    // Without a title it is story 1, as the rest of the stop calls it; one other story is "the other story".
+    expect(makeRestNote({ stories: 1, title: null, firstCostUsd: 4.371, budget: budgetOf({ expectedUsd: 20.9 }) })).toBe(
+      'Starts the other story. Story 1 cost $4.37. In all, the rest is expected to cost about $8.50 more (an estimate). The episode’s budget is $66, which covers that.',
+    );
+  });
+
+  it('says what the one tap starts straight away (every other story’s research, priced for them all) and about what then runs by itself', () => {
+    const real = budgetOf({ spentUsd: 79, capUsd: 88, committedUsd: 85, headroomUsd: 3, expectedUsd: 177.5, members: [{ label: 'Story 1', story: 1, spentUsd: 79, capUsd: 79, grantsUsd: 63 }] });
+    const heist = { stories: 3, title: 'The Heist', firstCostUsd: 79, budget: real };
+    expect(makeRestNote({ ...heist, startsUsd: 13.5, laterUsd: 3.9 })).toBe(
+      'Starts the research for the other 3 stories straight away: about $13.50. Later a few small steps run by themselves: about $3.90, plus up to $0.50 for the presenter’s pictures. “The Heist” cost $79. In all, the rest is expected to cost about $99 more (an estimate). The episode’s budget is $88 and has $3 left, which is not enough: raise it to about $178 first with “Change budget” on this page, or the episode stops and asks you.',
+    );
+    // One other story; a whole-dollar price has no cents.
+    expect(makeRestNote({ stories: 1, title: null, firstCostUsd: null, budget: null, startsUsd: 5, laterUsd: 3.6 })).toBe(
+      'Starts the research for the other story straight away: about $5. Later a few small steps run by themselves: about $3.60, plus up to $0.50 for the presenter’s pictures.',
+    );
+    // No "by itself" figure (the studio runs the stories’ steps too): what it starts alone, and the estimate for it all.
+    expect(makeRestNote({ ...rat, budget: budgetOf(), startsUsd: 9, laterUsd: null })).toBe(
+      'Starts the research for the other 2 stories straight away: about $9. “The Great Hanoi Rat Hunt” cost $12. In all, the rest is expected to cost about $39 more (an estimate). The episode’s budget is $66, which covers that.',
+    );
+    // No price known, or no other story to research: the plain note, and never a "later" with nothing before it.
+    for (const o of [{ startsUsd: null, laterUsd: 3.9 }, { startsUsd: 0, laterUsd: 3.9 }, {}]) expect(makeRestNote({ ...rat, firstCostUsd: null, budget: null, ...o })).toBe('Starts the other 2 stories.');
+    expect(makeRestNote({ stories: 0, title: null, firstCostUsd: null, budget: null, startsUsd: 4.5, laterUsd: 3.45 })).toBe('Starts the rest of the episode.');
+    // Short enough for a phone: the two new sentences together stay under 200 characters.
+    expect(makeRestNote({ stories: 3, title: null, firstCostUsd: null, budget: null, startsUsd: 13.5, laterUsd: 3.9 }).length).toBeLessThan(200);
+  });
+
+  it('reads both prices from the open hold’s "Make the rest" choice, and from no other hold', () => {
+    const choices = [
+      { action: 'CONTINUE' as const, label: 'Make the rest', aboutUsd: 13.5, laterUsd: 3.9 },
+      { action: 'CHANGE' as const, label: 'Fix this', aboutUsd: null },
+    ];
+    expect(makeRestPrices({ kind: 'first-watch', choices })).toEqual({ startsUsd: 13.5, laterUsd: 3.9 });
+    expect(makeRestPrices({ kind: 'first-watch', choices: [{ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5 }] })).toEqual({ startsUsd: 13.5, laterUsd: null });
+    expect(makeRestPrices({ kind: 'first-watch', choices: [{ action: 'CONTINUE', label: 'Make the rest', aboutUsd: null }] })).toEqual({ startsUsd: null, laterUsd: null });
+    expect(makeRestPrices({ kind: 'budget', choices })).toEqual({ startsUsd: null, laterUsd: null });
+    expect(makeRestPrices(null)).toEqual({ startsUsd: null, laterUsd: null });
+  });
+
+  it('names the budget that is enough by the rule the episode’s budget hold uses (wholeEpisodeBudgetUsd): the two never disagree', () => {
+    // The pilot: $79 spent of $88, $85 set aside, three stories of a $16 share to start, about $177.50 expected in all.
+    const real = budgetOf({ spentUsd: 79, capUsd: 88, committedUsd: 85, headroomUsd: 3, expectedUsd: 177.5, members: [{ label: 'Story 1', story: 1, spentUsd: 79, capUsd: 79, grantsUsd: 63 }] });
+    expect(makeRestMoney(real, 3).needUsd).toBe(wholeEpisodeBudgetUsd(177.5, 85 + 3 * 16));
+    // What starting them sets aside, where that is more than the estimate; and with no estimate at all.
+    expect(makeRestMoney({ ...real, expectedUsd: 120 }, 3).needUsd).toBe(wholeEpisodeBudgetUsd(120, 85 + 3 * 16));
+    expect(makeRestMoney({ ...real, expectedUsd: null }, 3).needUsd).toBe(wholeEpisodeBudgetUsd(null, 85 + 3 * 16));
+    expect(wholeEpisodeBudgetUsd(null, 85 + 3 * 16)).toBe(133);
+  });
+
+  it('says the budget is not enough, and to raise it first, where it is under the expected total or its room is under the stories’ shares', () => {
+    // $30 of room against about $39 more. KI-934: it names the budget that covers it: starting the two sets $36 + 2 x $20
+    // aside, more than the $51.40 the whole episode is expected to cost.
+    expect(makeRestNote({ ...rat, budget: budgetOf({ committedUsd: 36, headroomUsd: 30 }) })).toBe(
+      'Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $12. In all, the rest is expected to cost about $39 more (an estimate). The episode’s budget is $66 and has $30 left, which is not enough: raise it to about $76 first with “Change budget” on this page, or the episode stops and asks you.',
+    );
+    expect(makeRestMoney(budgetOf({ committedUsd: 36, headroomUsd: 30 }), 2)).toMatchObject({ short: true, needUsd: 76 });
+    // The expected total where that is the larger: a new story costs about twice its share (KI-934).
+    const real = budgetOf({ spentUsd: 79, capUsd: 88, committedUsd: 85, headroomUsd: 3, expectedUsd: 177.5, members: [{ label: 'Story 1', story: 1, spentUsd: 79, capUsd: 79, grantsUsd: 63 }] });
+    expect(makeRestMoney(real, 3)).toMatchObject({ short: true, needUsd: 178 });
+    expect(makeRestNote({ stories: 3, title: 'The Heist', firstCostUsd: 79, budget: real })).toBe(
+      'Starts the other 3 stories. “The Heist” cost $79. In all, the rest is expected to cost about $99 more (an estimate). The episode’s budget is $88 and has $3 left, which is not enough: raise it to about $178 first with “Change budget” on this page, or the episode stops and asks you.',
+    );
+    // Once the budget cannot be changed there is no figure to raise it to.
+    expect(makeRestNote({ stories: 3, title: 'The Heist', firstCostUsd: 79, budget: real, canRaise: false })).toMatch(/which is not enough: the episode stops and asks you\.$/);
+    // No estimate to hold it against, and less room than one story's share ($20, what was added to it left out).
+    const tight = budgetOf({ expectedUsd: null, committedUsd: 46.01, headroomUsd: 19.99, members: [{ label: 'Story 1', story: 1, spentUsd: 12, capUsd: 25, grantsUsd: 5 }] });
+    expect(makeRestMoney(tight)).toEqual({ moreUsd: null, capUsd: 66, leftUsd: 19.99, short: true, needUsd: 67 });
+    expect(makeRestNote({ ...rat, budget: tight })).toBe(
+      'Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $12. The episode’s budget is $66 and has $19.99 left, which is not enough: raise it to about $87 first with “Change budget” on this page, or the episode stops and asks you.',
+    );
+    expect(makeRestMoney({ ...tight, headroomUsd: 20 }).short).toBe(false);
+    // Room for one story's share is not room for two: the second could not start.
+    expect(makeRestMoney({ ...tight, headroomUsd: 35 }, 1).short).toBe(false);
+    expect(makeRestMoney({ ...tight, headroomUsd: 35 }, 2)).toMatchObject({ short: true, needUsd: 71 });
+    expect(makeRestMoney({ ...tight, headroomUsd: 40 }, 2).short).toBe(false);
+    // Once the budget cannot be changed, the note does not point at a control that is not there.
+    expect(makeRestNote({ ...rat, budget: tight, canRaise: false })).toMatch(/has \$19\.99 left, which is not enough: the episode stops and asks you\.$/);
+    // Compared to the cent, so a sum that is a hair off in floating point is not "not enough".
+    expect(makeRestMoney(budgetOf({ spentUsd: 0.1, capUsd: 0.4, expectedUsd: 0.1 + 0.2 + 0.1, headroomUsd: 0.3, members: [] })).short).toBe(false);
+  });
+
+  it('once the budget is raised to the figure the note named, the note no longer says "not enough" (KI-911 review)', () => {
+    // Money set aside but not yet spent (story 1's own limit, the presenter's parts) is no shortfall: a budget equal to
+    // the expected total is enough. Held on the room against the estimate, $99 still read "not enough" up to $104.
+    const at = (capUsd: number) =>
+      budgetOf({ spentUsd: 31, capUsd, committedUsd: 37, headroomUsd: capUsd - 37, expectedUsd: 98.9, members: [{ label: 'The presenter', story: null, spentUsd: 0, capUsd: 6, grantsUsd: 0 }, { label: 'Story 1', story: 1, spentUsd: 31, capUsd: 31, grantsUsd: 11 }] });
+    const before = makeRestMoney(at(66), 2);
+    expect(before).toMatchObject({ short: true, needUsd: 99, leftUsd: 29 });
+    expect(makeRestNote({ ...rat, firstCostUsd: 31, budget: at(66) })).toMatch(/has \$29 left, which is not enough: raise it to about \$99 first/);
+    for (const capUsd of [99, 100, 104, 105, 178]) expect(makeRestMoney(at(capUsd), 2), `at $${capUsd}`).toMatchObject({ short: false, needUsd: null });
+    expect(makeRestNote({ ...rat, firstCostUsd: 31, budget: at(99) })).toBe(
+      'Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $31. In all, the rest is expected to cost about $68 more (an estimate). The episode’s budget is $99, which covers that.',
+    );
+    expect(makeRestMoney(at(98.89), 2)).toMatchObject({ short: true, needUsd: 99 });
+    // The episode as it stands: told "about $178", it clears at $178.
+    const real = (capUsd: number) => budgetOf({ spentUsd: 79, capUsd, committedUsd: 85, headroomUsd: capUsd - 85, expectedUsd: 177.5, members: [{ label: 'Story 1', story: 1, spentUsd: 79, capUsd: 79, grantsUsd: 63 }] });
+    expect(makeRestMoney(real(88), 3)).toMatchObject({ short: true, needUsd: 178 });
+    expect(makeRestMoney(real(178), 3)).toMatchObject({ short: false, needUsd: null });
+    // An expected total under the budget, and room for exactly the two shares: enough.
+    expect(makeRestMoney(budgetOf({ expectedUsd: 55 }), 2).short).toBe(false);
+  });
+
+  it('leaves out a part whose number cannot be read, and never promises the budget cannot be passed', () => {
+    // The budget could not be read: no estimate, and the room is the budget less what is spent.
+    const unread = budgetOf({ committedUsd: null, expectedUsd: null, headroomUsd: null, members: [] });
+    expect(makeRestMoney(unread)).toEqual({ moreUsd: null, capUsd: 66, leftUsd: 66 - 12.4, short: false, needUsd: null });
+    expect(makeRestNote({ ...rat, budget: unread })).toBe('Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $12. The episode’s budget is $66; $53.60 is left.');
+    // What is set aside is read, the room is not: the budget less what is set aside.
+    expect(makeRestMoney(budgetOf({ headroomUsd: null })).leftUsd).toBe(40);
+    // No budget at all (the view writes 0), or none passed: only what it starts and what the first story cost.
+    expect(makeRestNote({ ...rat, budget: budgetOf({ capUsd: 0, expectedUsd: null }) })).toBe('Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $12.');
+    expect(makeRestNote({ stories: 2, title: 'The Great Hanoi Rat Hunt', firstCostUsd: null, budget: null })).toBe('Starts the other 2 stories.');
+    // An estimate that leaves nothing more is no estimate of the rest: the part is left out, never "about $0 more".
+    expect(makeRestNote({ ...rat, budget: budgetOf({ expectedUsd: 12.4 }) })).toBe('Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $12. The episode’s budget is $66; $40 is left.');
+    // An expected total that is already spent is no estimate of the rest, so it is not held against the budget either.
+    expect(makeRestMoney(budgetOf({ spentUsd: 70, expectedUsd: 70, committedUsd: 26 })).short).toBe(false);
+    // A practice run spent nothing, and says so as a figure.
+    expect(makeRestNote({ ...rat, firstCostUsd: 0, budget: null })).toBe('Starts the other 2 stories. “The Great Hanoi Rat Hunt” cost $0.');
+    for (const budget of [budgetOf(), budgetOf({ committedUsd: 36, headroomUsd: 30 }), unread]) expect(makeRestNote({ ...rat, budget })).not.toMatch(/never spend|at most|cannot spend/i);
+    // Never more than two decimals.
+    expect(makeRestNote({ ...rat, firstCostUsd: 3.14159, budget: budgetOf({ capUsd: 66.5, headroomUsd: 40.456, expectedUsd: 18.123 }) })).not.toMatch(/\.\d{3}/);
+  });
+});
+
+describe('the story made first, called by its title (KI-911)', () => {
+  it('once the rest has started it is named by its title, never "story 1", and the chip is gone', () => {
+    expect(stageWords('REST', 'The Great Hanoi Rat Hunt')).toBe('You watched “The Great Hanoi Rat Hunt” and chose to make the rest.');
+    expect(stageWords('REST', null)).toBe('You watched the first story and chose to make the rest.');
+    expect(notesTitle('The Great Hanoi Rat Hunt')).toBe('What you said about “The Great Hanoi Rat Hunt”');
+    expect(notesTitle('  ')).toBe('What you said about the first story');
+    expect(showsChip('REST')).toBe(false);
+    for (const stage of ['WRITING', 'READ', 'MAKING', 'WATCH'] as const) expect(showsChip(stage)).toBe(true);
+    // Before that it is the only story being made, and is still story 1.
+    expect(stageWords('WATCH', 'The Great Hanoi Rat Hunt')).toBe(W.stage.WATCH);
+    expect(W.stage.REST + W.notes.title).not.toMatch(/story 1/i);
+  });
+
+  it('the read and watch stops name it by its title too, and "the first story" where it has none', () => {
+    const rat = 'The Great Hanoi Rat Hunt';
+    expect(naming(W.read.title, rat)).toBe('Read the script of “The Great Hanoi Rat Hunt”');
+    expect(naming(W.read.title, null)).toBe('Read the script of the first story');
+    expect(naming(W.read.looksGoodNote, rat)).toBe('“The Great Hanoi Rat Hunt” is then recorded, drawn and animated. That can spend money. You watch it before anything else is made.');
+    // Where the name starts the sentence, it starts with a capital.
+    expect(naming(W.read.looksGoodNote, '  ')).toBe('The first story is then recorded, drawn and animated. That can spend money. You watch it before anything else is made.');
+    expect(naming(W.watch.title, rat)).toBe('Watch “The Great Hanoi Rat Hunt”');
+    expect(naming(W.watch.title, undefined)).toBe('Watch the first story');
+    expect(naming(W.watch.lead, rat)).toMatch(/^“The Great Hanoi Rat Hunt” as it will be in the episode: /);
+    expect(naming(W.watch.lead, null)).toMatch(/^The first story as it will be in the episode: /);
+    expect(naming(W.watch.fixNote, rat)).toBe('“The Great Hanoi Rat Hunt” is animated again with your words, the Judge checks it, and it comes back here for you to watch.');
+    // What could not be loaded is named the same way, also once the rest has started.
+    expect(naming(W.failed, rat, { why: 'The server answered with an error (502).' })).toBe('Could not load “The Great Hanoi Rat Hunt”: The server answered with an error (502).');
+    expect(naming(W.failed, null, { why: 'No signal.' })).toBe('Could not load the first story: No signal.');
+    for (const words of [W.read.title, W.read.looksGoodNote, W.read.looksGoodAsk, W.watch.title, W.watch.lead, W.watch.fixNote, W.failed]) expect(naming(words, rat, { why: 'x' })).not.toMatch(/story 1|\{/i);
+  });
+
+  it('"Looks good" starts paid work: it is asked once more, saying what starts and that it can spend money, with no price it does not hold', () => {
+    expect(naming(W.read.looksGoodAsk, 'The Great Hanoi Rat Hunt')).toBe('Make “The Great Hanoi Rat Hunt” now?');
+    expect(naming(W.read.looksGoodAsk, null)).toBe('Make the first story now?');
+    expect(W.read.looksGoodNote).toContain('That can spend money.');
+    expect(W.read.looksGoodNote + W.read.looksGoodAsk).not.toMatch(/\$|\d/);
   });
 });

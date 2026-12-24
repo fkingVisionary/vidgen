@@ -1,4 +1,4 @@
-import { EPISODE_FINAL_WORDS, type EpisodeApproveInput, type EpisodeFinalView, type EpisodeOutView, type EpisodePrivacy, type EpisodeRejectInput, type EpisodeSendBackPlace, type EpisodeSummaryView } from '@docengine/core';
+import { EPISODE_FINAL_WORDS, UPLOAD_FAILURE_WORDS, type EpisodeApproveInput, type EpisodeFinalPublicationView, type EpisodeFinalView, type EpisodeOutView, type EpisodePrivacy, type EpisodeRejectInput, type EpisodeSendBackPlace, type EpisodeSummaryView } from '@docengine/core';
 import { plainRefusal } from './episode-plan.ts';
 
 /**
@@ -47,9 +47,12 @@ export const WATCH_WORDS = {
   // After the tap.
   uploadingTitle: 'Uploading to YouTube…',
   uploadingNote: 'This page updates on its own. You can leave it.',
+  /** The headlines where the view gives no sentence of its own (uploadingTitleOf, failedWords). */
   waitingTitle: EPISODE_FINAL_WORDS.publication.WAITING,
   failedTitle: EPISODE_FINAL_WORDS.publication.FAILED,
   failedNote: 'Approve it again below once the cause is fixed.',
+  /** A failed upload whose video did go up: "approve it again" alone would have the owner send a video that may be out. */
+  failedVideoOutNote: 'Before you approve it again, look at your channel: the video may already be on it.',
   outTitle: 'Out on YouTube',
   scheduledTitle: (when: string) => `Uploaded: public on ${when}`,
   openOnYouTube: 'Open on YouTube',
@@ -183,6 +186,23 @@ export function rejectRequest(v: EpisodeFinalView, picked: readonly string[], ki
     problem: null,
   };
 }
+
+/**
+ * A failed upload's headline and the line under it. The view's own sentence where it gives one: a failed upload that
+ * holds a video says the video went up ("The upload did not go through" is false of it), and the line under it then
+ * says to look at the channel first, never only to approve again.
+ */
+export function failedWords(p: Pick<EpisodeFinalPublicationView, 'sentence'>): { title: string; note: string } {
+  const title = p.sentence?.trim() || WATCH_WORDS.failedTitle;
+  return { title, note: title === UPLOAD_FAILURE_WORDS.videoOutSentence ? WATCH_WORDS.failedVideoOutNote : WATCH_WORDS.failedNote };
+}
+
+/**
+ * The headline while the episode is approved and not out yet: the view's own sentence where it gives one (a wait says
+ * what it waits for and when it is tried again, in the words every other page uses), else the page's own.
+ */
+export const uploadingTitleOf = (p: Pick<EpisodeFinalPublicationView, 'status' | 'sentence'> | null | undefined): string =>
+  p?.sentence?.trim() || (p?.status === 'WAITING' ? WATCH_WORDS.waitingTitle : WATCH_WORDS.uploadingTitle);
 
 /** What the episode's page shows: watching and deciding, the upload going on, or what went out. */
 export type FinalMode = 'WATCH' | 'UPLOADING' | 'OUT' | null;

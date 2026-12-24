@@ -37,7 +37,7 @@ import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
 import { ERA_CHOICES, ERA_WORDS, eraFormOf, eraFromForm, eraSummary, type EraForm } from '../era-plan.ts';
 import { ReviewNoteItem, useChannelChange } from '../components/review-notes.tsx';
-import { IdeaCard, useIdeaRefresh } from '../components/ideas.tsx';
+import { IdeaCard, PITCH_IDEAS_LABEL, useIdeaRefresh } from '../components/ideas.tsx';
 import { ChannelStateBanner } from '../components/lifecycle.tsx';
 import { KEPT_IDEAS } from '../lifecycle-plan.ts';
 import { input, pill, primary, secondary, summary, tag } from '../components/ui.ts';
@@ -346,7 +346,7 @@ function IdeasSection({ channelRef }: { channelRef: string }) {
         <p className="text-xs text-stone-500">The channel's Ideas agent pitches its next long videos from its niche, script style, rules and history; every denial's reason teaches the next batch. Approve an idea here or in the Inbox and its research starts at once. On autopilot, the channel is kept topped up with ideas.</p>
         <div className="flex flex-wrap items-end gap-3">
           <button type="button" disabled={generate.isPending || batch.data?.status === 'RUNNING'} onClick={() => generate.mutate()} className="min-h-10 rounded-md bg-stone-900 px-4 text-sm font-medium text-white disabled:opacity-40">
-            {batch.data?.status === 'RUNNING' ? 'Pitching ideas…' : 'Pitch 5 new ideas'}
+            {batch.data?.status === 'RUNNING' ? 'Pitching ideas…' : PITCH_IDEAS_LABEL}
           </button>
           <label className="text-xs text-stone-600">
             Video length (min)

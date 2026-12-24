@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { libraryCaller, sampleVoice, voiceUsd } from '@docengine/animation';
+import { getEffectiveGuide, libraryCaller, projectGuide, sampleVoice, voiceUsd } from '@docengine/animation';
 import {
   EpisodeEscalatedData,
   holdKindOf,
   ownerHold,
+  soundNoteOf,
   type EpisodeFirstStoryState,
   type EpisodeFirstStoryView,
   type FirstStoryNoteView,
@@ -13,8 +14,8 @@ import {
   type Rubric,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
-import { findStoryCaptionPreview, storyCaptionPreviewAsset } from '@docengine/episode-media';
-import { episodeBudget } from '@docengine/judge';
+import { captionBurnKey, findStoryCaptionPreview, storyCaptionPreviewAsset } from '@docengine/episode-media';
+import { episodeBudget, spentUsd as ledgerSpentUsd } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { buildAssetKey, type ProviderSet } from '@docengine/providers';
 import { loadScriptForVoice, proposeEntries, rulesFor } from '@docengine/voice';
@@ -147,6 +148,8 @@ export interface FirstStoryPlayback {
   /** Captions the page lays over the player from the narration's timeline (null: none, or burned into the asset). */
   captions: { timelineUrl: string; narrationOffsetMs: number } | null;
   mock: boolean;
+  /** KI-935: what to say under it when the render went without sound effects it planned (soundNoteOf). */
+  soundNote: string | null;
 }
 
 /**
@@ -159,7 +162,8 @@ export interface FirstStoryPlayback {
  */
 export async function firstStoryPlayback(db: Database, projectId: string): Promise<FirstStoryPlayback | null> {
   const render = await db.animationRender.findFirst({
-    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { status: 'APPROVED' } },
+    // KI-927: the whole story's render, the one the stop is about (as the Director's own read of it).
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL', status: 'APPROVED' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, assetId: true, voiceAssemblyId: true, report: true, asset: { select: { durationMs: true, isMock: true } } },
   });
@@ -168,13 +172,15 @@ export async function firstStoryPlayback(db: Database, projectId: string): Promi
   const ms = typeof report.durationMs === 'number' ? report.durationMs : (render.asset?.durationMs ?? null);
   // The captioned preview when one is stored (never made here: the page must not wait on a burn).
   const preview = await findStoryCaptionPreview(db, { renderId: render.id }).catch(() => null);
-  if (preview) return { renderId: render.id, assetId: preview.assetId, seconds: ms !== null ? Math.round(ms / 1000) : null, captions: null, mock: preview.isMock };
+  const soundNote = soundNoteOf(render.report);
+  if (preview) return { renderId: render.id, assetId: preview.assetId, seconds: ms !== null ? Math.round(ms / 1000) : null, captions: null, mock: preview.isMock, soundNote };
   return {
     renderId: render.id,
     assetId: render.assetId,
     seconds: ms !== null ? Math.round(ms / 1000) : null,
     captions: render.voiceAssemblyId ? { timelineUrl: `/api/voice/assemblies/${render.voiceAssemblyId}/timeline`, narrationOffsetMs: typeof report.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0 } : null,
     mock: render.asset?.isMock ?? false,
+    soundNote,
   };
 }
 
@@ -182,17 +188,71 @@ export async function firstStoryPlayback(db: Database, projectId: string): Promi
 const previewsUnderway = new Set<string>();
 
 /**
- * Makes story 1's captioned preview in the background (storyCaptionPreviewAsset: about a minute of CPU for a
- * three-minute story, stored once and reused), so the next look at Stop 2 plays the episode's own captions. Never
- * awaited and never a failure of the page: a story whose guide has no caption look, or a burn that fails, keeps the
- * captions the page lays over the render.
+ * The burns that failed in this process (render and burn key), and when each last failed. The page asks every few
+ * seconds while it is open, and a burn that fails after fetching the video costs a download and part of an encode each
+ * time: the same burn is not started again on the page's asking until PREVIEW_RETRY_MS has passed, so a fault that has
+ * passed still heals. Another look is another burn, and is tried at once. A restart forgets them.
  */
-function startCaptionPreview(db: Database, providers: ProviderSet, renderId: string): void {
+const previewFailures = new Map<string, number>();
+export const PREVIEW_RETRY_MS = 10 * 60_000;
+
+/**
+ * The key of the burn storyCaptionPreviewAsset makes for the story now: its caption look (the guide version the story
+ * is pinned to, else its channel's newest), keyed as the burn keys it. 'none': no look, or a guide that cannot be read
+ * (that burn fails at once, and is remembered under this name).
+ */
+async function previewBurnKey(db: Database, projectId: string): Promise<string> {
+  try {
+    const pinned = await projectGuide(db, projectId);
+    const look = pinned?.content.profile.visual.captionLook ?? (pinned ? (await getEffectiveGuide(db, pinned.channelId)).content.profile.visual.captionLook : undefined);
+    return look ? captionBurnKey(look, []) : 'none';
+  } catch {
+    return 'none';
+  }
+}
+
+/**
+ * Makes story 1's captioned preview in the background (storyCaptionPreviewAsset: about a minute of CPU for a
+ * three-minute story, stored once and reused), so the next look at Stop 2 plays the episode's own captions. Never a
+ * failure of the page, which does not wait for it: a story whose guide has no caption look, or a burn that fails,
+ * keeps the captions the page lays over the render. A burn that failed is logged once and left alone for
+ * PREVIEW_RETRY_MS (previewFailures). Settles when this try is over; never rejects.
+ */
+export async function startCaptionPreview(db: Database, providers: ProviderSet, story: { projectId: string; renderId: string }): Promise<void> {
+  const { renderId } = story;
   if (previewsUnderway.has(renderId)) return;
   previewsUnderway.add(renderId);
-  void storyCaptionPreviewAsset(db, providers.storage, { renderId })
-    .catch((err: unknown) => console.warn(`Story 1's captioned preview (render ${renderId}) was not made; Stop 2 keeps the overlaid captions: ${err instanceof Error ? err.message : String(err)}`))
-    .finally(() => previewsUnderway.delete(renderId));
+  try {
+    const burn = `${renderId}:${await previewBurnKey(db, story.projectId)}`;
+    const failedAt = previewFailures.get(burn);
+    if (failedAt !== undefined && Date.now() - failedAt < PREVIEW_RETRY_MS) return;
+    try {
+      await storyCaptionPreviewAsset(db, providers.storage, { renderId });
+      previewFailures.delete(burn);
+    } catch (err) {
+      const now = Date.now();
+      // A failure old enough to be tried again holds nothing back any more: forgotten, so the list stays short.
+      for (const [key, at] of previewFailures) if (now - at >= PREVIEW_RETRY_MS) previewFailures.delete(key);
+      previewFailures.set(burn, now);
+      console.warn(`Story 1's captioned preview (render ${renderId}) was not made; Stop 2 keeps the overlaid captions, and the preview is not tried again for ${PREVIEW_RETRY_MS / 60_000} minutes: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  } finally {
+    previewsUnderway.delete(renderId);
+  }
+}
+
+/**
+ * What story 1 has cost so far, to the cent as the page shows it, and whether a stand-in made any of it (a job run on
+ * mocks, or a provider call answered by one, as the episode views tell it).
+ *
+ * The ledger is summed by the database: a made story has thousands of rows, and the page asks every few seconds. Each
+ * row counts its reported cost, else its estimate, else nothing (spentUsd). Whether a stand-in answered any call is
+ * asked as one row, not read off all of them.
+ */
+export async function firstStorySpend(db: Database, projectId: string): Promise<{ spentUsd: number; mock: boolean }> {
+  const spentUsd = Math.round((await ledgerSpentUsd(db, projectId)) * 100) / 100;
+  const mock = (await db.job.count({ where: { projectId, isMock: true } })) > 0 || (await db.providerCall.findFirst({ where: { projectId, isMock: true }, select: { id: true } })) !== null;
+  return { spentUsd, mock };
 }
 
 /** The first story's section of the episode's page (409: the episode was not made one story first). */
@@ -223,11 +283,7 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
   let mock = false;
   if (projectId) {
     const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { masterLanguage: true } });
-    // MOCK where a stand-in made any of it: a job run on mocks, or a provider call answered by one (as the episode views tell it).
-    mock = (await db.job.count({ where: { projectId, isMock: true } })) > 0;
-    const calls = await db.providerCall.findMany({ where: { projectId }, select: { actualCostUsd: true, estimatedCostUsd: true, isMock: true } });
-    spentUsd = Math.round(calls.reduce((t, x) => t + Number(x.actualCostUsd ?? x.estimatedCostUsd ?? 0), 0) * 100) / 100;
-    if (calls.some((x) => x.isMock)) mock = true;
+    ({ spentUsd, mock } = await firstStorySpend(db, projectId));
     const row = await db.script.findFirst({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true, estimatedDurationSec: true } });
     const loaded = row ? await loadScriptForVoice(db, row.id) : null;
     if (row && loaded) {
@@ -263,9 +319,9 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
     if (state.stage === 'WATCH' || state.stage === 'REST' || state.stage === 'MAKING') {
       const play = await firstStoryPlayback(db, projectId);
       if (play) {
-        video = { url: mediaUrl(play.assetId), seconds: play.seconds, captions: play.captions, mock: play.mock };
+        video = { url: mediaUrl(play.assetId), seconds: play.seconds, captions: play.captions, mock: play.mock, soundNote: play.soundNote };
         if (video.mock) mock = true;
-        if (stop === 'WATCH' && play.captions) startCaptionPreview(db, providers, play.renderId);
+        if (stop === 'WATCH' && play.captions) void startCaptionPreview(db, providers, { projectId, renderId: play.renderId });
         if (stop === 'WATCH') {
           // The Judge's decision on the render, or (L0-EP: at L0 it does not decide) its advice on it.
           const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: play.renderId }, orderBy: [{ advisory: 'asc' }, { createdAt: 'desc' }], select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });

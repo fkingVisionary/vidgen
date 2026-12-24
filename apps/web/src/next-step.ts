@@ -1,6 +1,7 @@
 import { takesAllApproved, type ChosenRunInput, type JobType, type NarrationRunView, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
 import { renderState } from './animation-plan.ts';
 import { withLocal } from './format.ts';
+import { stageSaid } from './judge-plan.ts';
 
 /**
  * A project's next step, for a producer who should not need instructions:
@@ -23,10 +24,14 @@ export interface NextStep {
   action: { label: string; to: string };
   /** TODO: the person's turn; WAIT: a job is running; DONE: nothing left to do here. */
   tone: 'TODO' | 'WAIT' | 'DONE';
+  /** KI-911: a line under the sentence, where the step has one (why the render step names no price). */
+  note?: string;
 }
 
 /** Where a next step's button goes on a page: the run's takes, the VOICE gate, the plan form, the decision. */
-export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', judge: 'judge' } as const;
+// `progress` and `open` are on the Animation page: the line that says how far a render is, and the render that is open
+// (its video, or why it failed). A button that only named the page did nothing when tapped on that page itself.
+export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', progress: 'render-progress', open: 'open-render', judge: 'judge' } as const;
 
 /** The page a next step's button opens ("/projects/tulip-mania/storyboard"): its pill in the project's tabs is the one marked. */
 export const stepPage = (s: NextStep) => s.action.to.split(/[?#]/)[0]!;
@@ -42,6 +47,8 @@ type Project = Pick<ProjectDetailView, 'slug' | 'status' | 'failedFromStatus' | 
 /** What the Animation page's estimate says a render would cost (null: not known yet), for the render step's words. */
 export interface RenderHint {
   estimateUsd: number | null;
+  /** KI-911: why there is no estimate, in a sentence, where the server gave a reason that is no fault (null: none). */
+  note?: string | null;
 }
 
 const dollars = (n: number) => withLocal(`$${n.toFixed(2)}`, n);
@@ -61,9 +68,10 @@ export function withAutopilot(p: Pick<Project, 'slug' | 'autopilot'>, step: Next
   if (!a || a.state === 'OFF') return step;
   const base = `/projects/${p.slug}`;
   const panel = { label: 'Open the Judge panel', to: `${base}#${ANCHORS.judge}` };
-  if (a.state === 'WORKING') return { text: `Autopilot is working on this (${a.stage ?? 'the next stage'}).`, action: { label: 'Watch the Judge panel', to: panel.to }, tone: 'WAIT' };
-  const action = a.stage?.startsWith('Gate 1') ? { label: 'Review the research dossier', to: `${base}/research` } : a.stage?.startsWith('Gate 2') ? { label: 'Watch the animated video', to: `${base}/animation` } : (step?.action ?? panel);
-  return { text: `Waiting for you: ${a.stage ?? 'the next step'}.${a.reason ? ` ${a.reason}` : ''}`, action, tone: 'TODO' };
+  // KI-911: the stage is said without the server's label for the step ("Gate 1: …"); the button still goes by it.
+  if (a.state === 'WORKING') return { text: `Autopilot is working on this (${stageSaid(a.stage) ?? 'the next stage'}).`, action: { label: 'Watch the Judge panel', to: panel.to }, tone: 'WAIT' };
+  const action = a.stage?.startsWith('Gate 1') ? { label: 'Review the research dossier', to: `${base}/research` } : a.stage?.startsWith('Gate 2') ? { label: 'Watch the animated video', to: `${base}/animation#${ANCHORS.open}` } : (step?.action ?? panel);
+  return { text: `Waiting for you: ${stageSaid(a.stage) ?? 'the next step'}.${a.reason ? ` ${a.reason}` : ''}`, action, tone: 'TODO' };
 }
 
 function stageStep(p: Project, realStages: readonly string[], render: RenderHint | null): NextStep | null {
@@ -91,14 +99,16 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
     const page = `${base}/animation`;
     switch (renderState(p)) {
       case 'RUNNING':
-        return { text: 'The animated video is being rendered: the Animation page shows its progress.', action: { label: 'Watch it on the Animation page', to: page }, tone: 'WAIT' };
+        return { text: 'The animated video is being rendered: the Animation page shows its progress.', action: { label: 'Watch it on the Animation page', to: `${page}#${ANCHORS.progress}` }, tone: 'WAIT' };
       case 'FAILED':
-        return todo('Rendering the animated video failed: see why on the Animation page and render it again.', 'Open the Animation page', `${page}#${ANCHORS.render}`);
+        // The page opens the failed render: the button lands on why it failed, not on the form for a new paid render.
+        return todo('Rendering the animated video failed: see why on the Animation page and render it again.', 'Open the Animation page', `${page}#${ANCHORS.open}`);
       case 'DONE':
         return null;
       default: {
         const about = render?.estimateUsd != null ? ` (about ${dollars(render.estimateUsd)})` : '';
-        return todo(`Storyboard v${v} is approved: render the animated version${about}. You confirm the cost on the Animation page first.`, `Render the animated version${about}`, `${page}#${ANCHORS.render}`);
+        const step = todo(`Storyboard v${v} is approved: render the animated version${about}. You confirm the cost on the Animation page first.`, `Render the animated version${about}`, `${page}#${ANCHORS.render}`);
+        return render?.note ? { ...step, note: render.note } : step;
       }
     }
   };
@@ -159,7 +169,7 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
         const step = approved !== null ? animate(approved) : null;
         if (step) return step;
         if (realStages.includes('ANIMATION_RENDER') && renderState(p) === 'DONE')
-          return { text: 'The animated video is rendered: watch it and leave review notes on the Animation page.', action: { label: 'Watch the animated video', to: `${base}/animation` }, tone: 'DONE' };
+          return { text: 'The animated video is rendered: watch it and leave review notes on the Animation page.', action: { label: 'Watch the animated video', to: `${base}/animation#${ANCHORS.open}` }, tone: 'DONE' };
         return { text: 'The storyboard is approved. Visual generation is the next milestone.', action: { label: 'Open the storyboard', to: `${base}/storyboard` }, tone: 'DONE' };
       }
     }

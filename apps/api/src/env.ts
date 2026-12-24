@@ -264,9 +264,11 @@ export const EnvSchema = z
      */
     ANIMATION_KEEP_STAGING: opt(z.string().trim().toLowerCase().pipe(z.enum(['off', 'report', 'on'])).default('report')),
     /**
-     * Optional (STAGEKEEP-1, KI-896): the render (its id) whose kept staging the story's next render takes on purpose,
-     * whatever its last finished render is. Unset (the default): only the staging of the story's last finished render
-     * is taken. Where the named render has no kept copy of this story, nothing is taken: every shot is staged.
+     * Optional (STAGEKEEP-1, KI-896): the render (its id) whose kept staging that render's own story takes on purpose
+     * in its next render, whatever its last finished render is. It is one setting for every story and names a render
+     * of one of them: a render of any other story reads its own kept staging, as with nothing set (and so does every
+     * story where the id is of no render). Unset (the default): only the staging of the story's last finished render
+     * is taken. Where the named render has no kept copy, nothing is taken: every shot of its story is staged.
      */
     ANIMATION_KEEP_STAGING_FROM: opt(z.string().trim().uuid().optional()),
     /** A rendered scene whose lowest look score (0–10) is under this is re-staged once (default 6). */

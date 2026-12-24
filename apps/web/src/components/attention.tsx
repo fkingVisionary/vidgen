@@ -109,7 +109,7 @@ function CardButton({ card }: { card: AttentionCard }) {
         </div>
       )}
       {/* The price under the button; while the question is open it says the same, so it is not repeated under it. */}
-      {offer.price && !asking && <p className="text-xs text-stone-600 tabular-nums">{offer.price}</p>}
+      {offer.price && !asking && <p className="text-sm text-stone-600 tabular-nums">{offer.price}</p>}
       <p role="alert" className="text-xs break-words text-red-700 empty:hidden" data-call-failed>
         {call.isError ? callFailedWords(call.error.message) : ''}
       </p>
@@ -139,7 +139,8 @@ export function AttentionCardView({ card, now }: { card: AttentionCard; now: num
         {card.channel && card.subject.type !== 'CHANNEL' && <p className="text-xs break-words text-stone-600">{card.channel.name}</p>}
       </div>
       <p className="text-sm leading-snug break-words text-stone-900">{card.sentence}</p>
-      {card.detail && <p className="line-clamp-3 text-xs break-words text-stone-700">{card.detail}</p>}
+      {/* The whole reason, at a size read on a phone: a clamp cut it in half with no way to open it. */}
+      {card.detail && <p className="text-sm break-words text-stone-700">{card.detail}</p>}
       <div className="pt-1">
         <CardButton card={card} />
       </div>

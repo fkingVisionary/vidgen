@@ -63,7 +63,7 @@ async function hold(ep: { id: string; frameProjectId: string }, message: string,
 }
 
 const BUDGET = 'The episode\'s budget does not cover K4 "The Paper Mark": committing 22 USD would take the episode over its cap (60 of 66 USD committed)';
-const OWNER_BUDGET = 'There is not enough left in this episode’s budget to start “The Paper Mark”.';
+const OWNER_BUDGET = 'There is not enough left in this episode’s budget to start “The Paper Mark”. It needs to be at least $82 to start it.';
 
 describe('the episode cards of the Needs-you queue', () => {
   it('one for a pitched episode, one for a held one, none for a closed one or one of an archived channel; the badge counts them', async () => {

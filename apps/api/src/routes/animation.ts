@@ -11,7 +11,7 @@ import {
   ImportTrackInput,
   SetChannelProfileInput,
   type AnimationEstimateView,
-  type AnimationRenderView,
+  type AnimationRenderSummaryView,
 } from '@docengine/core';
 import {
   DownloadRefusedError,
@@ -177,7 +177,8 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
   app.get('/api/projects/:id/animation/estimate', async (req): Promise<AnimationEstimateView> => {
     const project = await requireProject(req.params);
     const q = EstimateQuery.parse(req.query ?? {});
-    const storyboardId = q.storyboardId ?? (await c.db.storyboard.findFirst({ where: { projectId: project.id, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id;
+    // KI-927: the default is the whole film's version, the one the Autopilot renders; a preview only when named.
+    const storyboardId = q.storyboardId ?? (await c.db.storyboard.findFirst({ where: { projectId: project.id, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id;
     if (!storyboardId) throw new ConflictError('The project has no approved storyboard version to render');
     // The channel's cap per render, when lower than the platform's, is the ceiling the form offers and the one a render is held to.
     return withRenderCap(await c.animation.estimate(project.id, storyboardId, q.v), await capsOf(project.id));
@@ -189,7 +190,10 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const input = AnimationRenderRequest.parse(req.body ?? {});
     const caps = await capsOf(project.id);
     if (caps.animation === 'channel' && input.maxCostUsd > caps.animationUsd) {
-      throw new ConflictError(`maxCostUsd $${input.maxCostUsd} is above the channel's cap per render ($${caps.animationUsd}; the platform's ceiling is $${c.env.ANIMATION_MAX_COST_USD}, ANIMATION_MAX_COST_USD)`);
+      // KI-937: as the owner reads it, in the words of the render's own refusals (RENDER_COST_REFUSALS): no
+      // setting's name.
+      const money = (n: number) => (Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`);
+      throw new ConflictError(`The limit set for this render (${money(input.maxCostUsd)}) is more than the most one render may cost on this channel (${money(caps.animationUsd)}): set it to ${money(caps.animationUsd)} or less`);
     }
     const actor = actorOf(req);
     const r = await c.animation.render(project.id, input, actor);
@@ -197,7 +201,8 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     return reply.code(202).send({ render: r.render, job: toJobView(r.job) });
   });
 
-  app.get('/api/projects/:id/animation/renders', async (req): Promise<AnimationRenderView[]> => {
+  /** The project's newest renders, each without its report (the one render shown is read by its id, below). */
+  app.get('/api/projects/:id/animation/renders', async (req): Promise<AnimationRenderSummaryView[]> => {
     const project = await requireProject(req.params);
     return c.animation.list(project.id);
   });

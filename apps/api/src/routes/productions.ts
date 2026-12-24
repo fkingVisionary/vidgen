@@ -89,7 +89,7 @@ export async function productionRoutes(app: FastifyInstance, c: AppContainer): P
     const project = await findProject(c.db, id);
     if (!project) throw new NotFoundError('Project', id);
     // An episode's story or frame is part of its episode's card, which is not built yet.
-    if (project.kind !== 'FILM') throw new ConflictError(`${project.title} is part of an anthology episode: its progress is shown on its episode, which is not built yet`);
+    if (project.kind !== 'FILM') throw new ConflictError(`${project.title} is part of an anthology episode: its progress is shown on its episode`);
     const progress = await productionProgress(deps, project.id);
     if (!progress) throw new NotFoundError('Project', id);
     return (await withJourney(c.db, [progress]))[0]!;

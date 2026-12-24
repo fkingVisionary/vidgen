@@ -17,6 +17,14 @@ describe("the Director's wait sentence, in the owner's words", () => {
     ['1 of 3 stories are rendered (S2, S3 are not yet)', "1 of 3 stories have their pictures (Diocletian's price edict and The Kipper- und Wipperzeit not yet)"],
     ['the frame project is FAILED in SCRIPTING: retry its job on the frame project', "The presenter's part stopped: it needs to be tried again"],
     ['2 stories are still in research', '2 stories are still being researched'],
+    // KI-910: the budget that would start the story now is said, and the one for all the stories still to come.
+    [
+      'the budget does not cover K3 "The Mouse Utopia" yet (a budget of 95 USD covers it, and 127 USD covers the 3 stories still to start): 1 story is still in research',
+      'There is not enough left in the budget to start “The Mouse Utopia” yet: it needs to be at least $95, or $127 for all 3 stories still to come. It waits while 1 story is still being researched',
+    ],
+    ['the budget does not cover K3 "The Mouse Utopia" yet (a budget of 54 USD covers it): 2 stories are still in research', 'There is not enough left in the budget to start “The Mouse Utopia” yet: it needs to be at least $54. It waits while 2 stories are still being researched'],
+    // A wait written before the figure was: said plainly all the same.
+    ['the budget does not cover K3 "The Mouse Utopia" yet: 2 stories are still in research', 'There is not enough left in the budget to start “The Mouse Utopia” yet. It waits while 2 stories are still being researched'],
     ["P2's script is being tightened for the runtime", "Diocletian's price edict's script is being shortened to fit the running time"],
   ])('%s', (why, said) => {
     expect(ownerWaitSentence(why, TITLES)).toBe(said);
@@ -68,6 +76,16 @@ describe('the Judge and the final check, in one line', () => {
     expect(qaLine({ hasBlockingErrors: false, findings: { warnings: [], blockingErrors: [] } })).toEqual({ passed: true, line: 'The final check found nothing to fix.' });
     expect(qaLine({ hasBlockingErrors: false, findings: { warnings: [{}, {}], blockingErrors: [] } }).line).toBe('The final check passed, with 2 small notes.');
     expect(qaLine({ hasBlockingErrors: true, findings: { warnings: [], blockingErrors: [{}] } })).toEqual({ passed: false, line: 'The final check found 1 problem to fix.' });
+  });
+
+  it('KI-937: a final check that did not finish its look at the pictures says so, never "problems to fix" in the video', () => {
+    const line = 'The final check did not finish its look at the pictures of the video. Watch all of it before you approve it.';
+    for (const check of ['vision-review-budget', 'vision-review']) {
+      expect(qaLine({ hasBlockingErrors: true, findings: { warnings: [{}], blockingErrors: [{ check, target: 'EPISODE', detail: 'over the ceiling' }] } })).toEqual({ passed: false, line });
+    }
+    expect(line).not.toMatch(PLAIN);
+    // With a fault found in the video beside it, the problems are counted as before.
+    expect(qaLine({ hasBlockingErrors: true, findings: { warnings: [], blockingErrors: [{ check: 'vision-review' }, { check: 'captions' }] } }).line).toBe('The final check found 2 problems to fix.');
   });
 });
 

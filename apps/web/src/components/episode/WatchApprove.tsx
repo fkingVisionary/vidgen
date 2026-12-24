@@ -8,6 +8,7 @@ import {
   approveRequest,
   chapterTime,
   confirmRows,
+  failedWords,
   finalRefusal,
   fromLocalInput,
   initialChoice,
@@ -16,6 +17,7 @@ import {
   timeProblem,
   toLocalInput,
   togglePlace,
+  uploadingTitleOf,
   whenWords,
   type FinalChoice,
 } from '../../episode-final-plan.ts';
@@ -47,8 +49,11 @@ function useRefresh(id: string) {
   };
 }
 
-/** A bottom sheet over the page (a dialog), closed by its own buttons. */
-function Sheet({ label, children, onClose }: { label: string; children: ReactNode; onClose: () => void }) {
+/**
+ * A bottom sheet over the page (a dialog), closed by its own buttons. What is above scrolls; a `foot` (the sheet's
+ * buttons, and the line that says what is still missing) never leaves the screen, however short the phone.
+ */
+function Sheet({ label, children, foot, onClose }: { label: string; children: ReactNode; foot?: ReactNode; onClose: () => void }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', key);
@@ -56,8 +61,15 @@ function Sheet({ label, children, onClose }: { label: string; children: ReactNod
   }, [onClose]);
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-stone-900/40 md:items-center" data-sheet={label}>
-      <div role="dialog" aria-modal="true" aria-label={label} className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-xl md:rounded-2xl">
-        {children}
+      <div role="dialog" aria-modal="true" aria-label={label} className="flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-2xl bg-white px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-xl md:rounded-2xl">
+        <div className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4" data-sheet-body>
+          {children}
+        </div>
+        {foot && (
+          <div className="shrink-0" data-sheet-foot>
+            {foot}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -129,7 +141,7 @@ function PickHeading({ label, n }: { label: string; n: number }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
       <h2 className="text-sm font-semibold text-stone-700">{label}</h2>
-      {n > 1 && <span className="text-sm text-stone-400">{WATCH_WORDS.pickOne(n)}</span>}
+      {n > 1 && <span className="text-sm text-stone-600">{WATCH_WORDS.pickOne(n)}</span>}
     </div>
   );
 }
@@ -342,7 +354,38 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
   const chip = (on: boolean, danger = false) =>
     `inline-flex min-h-11 items-center rounded-full px-4 text-sm font-medium text-left ${on ? (danger ? 'bg-red-700 text-white' : 'bg-stone-900 text-white') : 'bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50'}`;
   return (
-    <Sheet label={WATCH_WORDS.whatWrong} onClose={onClose}>
+    <Sheet
+      label={WATCH_WORDS.whatWrong}
+      onClose={onClose}
+      foot={
+        <>
+          {/* What is still missing, over the button it keeps off: under the buttons it was below the screen's edge on a short phone. */}
+          {!req.input && req.problem && (
+            <p className="mt-3 text-center text-sm text-stone-600" data-reject-problem>
+              {req.problem}
+            </p>
+          )}
+          <div className={`flex gap-2 ${!req.input && req.problem ? 'mt-2' : 'mt-4'}`}>
+            <button
+              type="button"
+              className={`flex min-h-12 flex-[2] items-center justify-center rounded-lg px-4 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600 ${stop ? 'bg-red-700 hover:bg-red-800' : 'bg-stone-900 hover:bg-stone-700'}`}
+              disabled={!req.input || reject.isPending}
+              onClick={() => {
+                if (busy.current || !req.input) return;
+                busy.current = true;
+                reject.mutate();
+              }}
+              data-send-back
+            >
+              {reject.isPending ? WATCH_WORDS.uploading : stop ? WATCH_WORDS.stopIt : WATCH_WORDS.sendBack}
+            </button>
+            <button type="button" className={`${plain} flex-1`} onClick={onClose}>
+              {WATCH_WORDS.back}
+            </button>
+          </div>
+        </>
+      }
+    >
       <h2 className="text-lg font-semibold text-stone-900">{WATCH_WORDS.whatWrong}</h2>
       <div className="mt-3 space-y-4">
         <div className="space-y-2">
@@ -383,25 +426,6 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
           </p>
         )}
       </div>
-      <div className="mt-4 flex gap-2">
-        <button
-          type="button"
-          className={`flex min-h-12 flex-[2] items-center justify-center rounded-lg px-4 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600 ${stop ? 'bg-red-700 hover:bg-red-800' : 'bg-stone-900 hover:bg-stone-700'}`}
-          disabled={!req.input || reject.isPending}
-          onClick={() => {
-            if (busy.current || !req.input) return;
-            busy.current = true;
-            reject.mutate();
-          }}
-          data-send-back
-        >
-          {reject.isPending ? WATCH_WORDS.uploading : stop ? WATCH_WORDS.stopIt : WATCH_WORDS.sendBack}
-        </button>
-        <button type="button" className={`${plain} flex-1`} onClick={onClose}>
-          {WATCH_WORDS.back}
-        </button>
-      </div>
-      {!req.input && req.problem && <p className="mt-2 text-center text-xs text-stone-500">{req.problem}</p>}
     </Sheet>
   );
 }
@@ -427,8 +451,8 @@ export function WatchApprove({ v }: { v: EpisodeFinalView }) {
       <Player v={v} />
       {failed && (
         <section className="space-y-1 rounded-lg border-2 border-amber-400 bg-amber-50 px-3.5 py-3" data-upload-failed>
-          <p className="text-sm font-semibold text-stone-900">{WATCH_WORDS.failedTitle}</p>
-          <p className="text-sm text-stone-700">{WATCH_WORDS.failedNote}</p>
+          <p className="text-sm font-semibold break-words text-stone-900">{failedWords(failed).title}</p>
+          <p className="text-sm text-stone-700">{failedWords(failed).note}</p>
           <Details text={failed.error} />
         </section>
       )}
@@ -490,7 +514,7 @@ export function Uploading({ v }: { v: EpisodeFinalView }) {
       <div className="flex items-start gap-3">
         {waiting ? <span className="mt-[5px] size-2.5 shrink-0 rounded-full bg-stone-400 ring-4 ring-stone-200" aria-hidden="true" /> : <Spinner />}
         <div className="min-w-0 space-y-0.5">
-          <p className="text-base font-semibold text-stone-900">{waiting ? WATCH_WORDS.waitingTitle : WATCH_WORDS.uploadingTitle}</p>
+          <p className="text-base font-semibold break-words text-stone-900">{uploadingTitleOf(p)}</p>
           <p className="text-sm text-stone-600">{WATCH_WORDS.uploadingNote}</p>
           {waiting && <Details text={p?.error ?? null} />}
         </div>
@@ -527,6 +551,14 @@ export function WentOut({ v }: { v: EpisodeFinalView }) {
           {p && <p className="text-sm text-stone-600">{WATCH_WORDS.wentOutAs(p.privacy)}</p>}
         </div>
       </div>
+      {/* KI-930: it is out, but its thumbnail could not be set. Said in one plain sentence with what to do, beside how
+          it went out; why it was not set is folded under "Details". */}
+      {p?.thumbnailSentence && (
+        <div className="rounded-md bg-amber-50 px-3 py-2 text-sm leading-snug break-words text-amber-950 ring-1 ring-amber-200" role="status" data-thumbnail-not-set>
+          <p>{p.thumbnailSentence}</p>
+          <Details text={p.thumbnailNote} />
+        </div>
+      )}
       {v.pilot && p?.privacy === 'private' && (
         <p className="rounded-md bg-amber-50 px-3 py-2 text-sm leading-snug break-words text-amber-950 ring-1 ring-amber-200" data-pilot-private>
           {WATCH_WORDS.pilotPrivate}
