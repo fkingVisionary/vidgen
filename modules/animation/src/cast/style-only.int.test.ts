@@ -8,7 +8,7 @@ import { CARTOON_ANCHOR_FILES } from '../channel/anchor-files.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { seedAnimationLibrary } from '../channel/seed.ts';
 import { styleSwatch } from './anchors.ts';
-import { CastLibrary } from './service.ts';
+import { CastLibrary, CastRejectedError } from './service.ts';
 
 /**
  * The anchor gives style, not content, in the cast library (MOCK images and
@@ -111,7 +111,12 @@ describe('the anchor gives style, not content', () => {
     await expect(cast.ensureSet(STUDY)).rejects.toMatchObject({ name: 'CastRejectedError', reasons: [WRONG, WHY] });
     expect(requests).toHaveLength(3);
     // Run 2: one more bounded round, its first attempt told the stored reasons; still rejected, it stays REJECTED with its record.
-    const second = await cast.ensureSetAgain(STUDY);
+    // The library as a render asked for after the rejection has it (NS-3): its round more is for people, poses and things.
+    // A place is not painted again in the same words, told nothing: ensureSet refuses it, and this round is told why.
+    const later = await CastLibrary.forChannel({ db, providers: set, period: 'Strasbourg, 1518', rejectedBefore: new Date(Date.now() + 60_000) }, SAY_WHAT_CHANNEL.slug);
+    await expect(later.ensureSet(STUDY)).rejects.toBeInstanceOf(CastRejectedError);
+    expect(requests).toHaveLength(3);
+    const second = await later.ensureSetAgain(STUDY);
     expect(second.item).toMatchObject({ id: first.item.id, status: 'REJECTED' });
     expect(requests).toHaveLength(6);
     expect(requests[3]!.prompt).toContain(`. Fix: ${WRONG}; ${WHY}`);

@@ -136,8 +136,9 @@ export interface CastLibraryDeps {
   look?: StoryLookChoice | null;
   signal?: AbortSignal;
   /**
-   * NS-3: a person, a pose or a thing rejected before this moment (when the render was asked for) is drawn again once
-   * more in it, though nothing about it changed. Unset: a rejected one is never tried again in the same words.
+   * NS-3: a person, a pose or a thing (a place has ensureSetAgain) rejected before this moment (when the render was
+   * asked for) is drawn again once more in it, though nothing about it changed. Unset: a rejected one is never tried
+   * again in the same words.
    */
   rejectedBefore?: Date;
   /** The guide version to draw with: a render's, the version its project is pinned to (unset: the channel's newest). */
@@ -746,7 +747,10 @@ export class CastLibrary {
     // An approved set painted on blank paper (CUT-4: approved before the paper check existed) is painted again, told so.
     // A pixel check of the picture the stage shows, made each time it is used, until a redraw for it has failed its QA.
     const onPaper = existing?.status === 'APPROVED' && !opts.force && !paperRedrawn(existing.qa) ? (await paperChecks(await this.deps.providers.storage.get(existing.imageAsset.storageKey), spec.description)).problems : [];
-    if (existing && !onPaper.length && !(await this.shouldPaint(existing, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
+    // A rejected place is not given NS-3's round (shouldPaint, by the row's time): its own more is ensureSetAgain's, told
+    // everything it was rejected for. Given it here, it was painted again in the same words and seeds, told nothing.
+    const { updatedAt: _notForPlaces, ...row } = existing ?? {};
+    if (existing && !onPaper.length && !(await this.shouldPaint({ ...row, status: existing.status }, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
     const notes = [...(opts.notes ?? []), ...toldReasons(onPaper, 'set')];
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);

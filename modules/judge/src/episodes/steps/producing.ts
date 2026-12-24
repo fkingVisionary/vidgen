@@ -42,7 +42,7 @@ import { watched } from './waiting.ts';
  *      held `budget` when it does not fit. That hold's choice names what the step is short of, and the owner's "go on"
  *      grants the frame exactly that for the one step (one answer, one grant, as QA's budget holds: grantAnswer): nothing
  *      else raises the frame's cap, so a hold that only waited for it came straight back at every "go on". A frame
- *      script job FAILED or CANCELLED holds `job-failed` ("Write it again");
+ *      script job FAILED holds `job-failed` ("Try it again": the job's own retry), a CANCELLED one too ("Write it again");
  *   5. once every story segment is RENDERED and the frame narrated: the frame render (EPISODE_FRAME_RENDER for the
  *      order in force, under the frame's cap, frameCapUsd), ensured once. Its jobs are read before anything else: a
  *      live one is waited for; the newest one FAILED or CANCELLED holds the episode (job-failed, "Render it again"),
@@ -353,6 +353,28 @@ function frameRejected(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'frame' | 
 }
 
 /**
+ * KI-937 (H2): the frame FAILED at its script or its narration. The owner's "try it again" retries the failed job as the
+ * frame's own page does (ProjectService.retryJob, which goes on from what the job had saved), at what the step is
+ * reckoned to cost and within the frame's cap. Until then, and whenever the retry is refused, the episode stays held and
+ * says so: never a wait nobody ends.
+ */
+function frameFailed(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'frame' | 'fix'>): Decision<ProducingAction> {
+  const f = x.frame;
+  const v = snap.episode.orderVersion;
+  const step = f.failedFromStatus === 'SCRIPT_DRAFT' ? 'script' : 'narration';
+  const failures = f.jobs.filter((j) => j.status === 'FAILED' && j.type !== 'EPISODE_FRAME_RENDER');
+  const failed = failures.filter((j) => j.type === (step === 'script' ? 'SCRIPT' : 'VOICE')).at(-1) ?? failures.at(-1) ?? f.jobs.filter((j) => j.status === 'FAILED').at(-1) ?? null;
+  const key = `${FRAME_FAILED}${f.failedFromStatus ?? 'unknown'}:${failed?.id ?? 'none'}`;
+  const estimateUsd = step === 'script' ? f.scriptEstimateUsd : (f.voiceEstimateUsd ?? 0);
+  if (!failed || !ownerSaid(snap, key)) return { kind: 'hold', hold: frameJobHold(step, failed, key, v, { label: failed ? 'Try it again' : 'Go on: I tried it again on its page', price: failed ? about(estimateUsd) : '' }) };
+  const short = estimateUsd > 0 ? frameScriptBudgetHold({ ...f, scriptEstimateUsd: estimateUsd }, `Trying the frame's ${step} again`, 'try it again', `frame-grant:retry:${failed.id}`) : null;
+  const grant = short ? frameGrantOf(snap, x, short) : null;
+  if (short && !grant) return { kind: 'hold', hold: short };
+  const why = `the owner asked for the frame's ${step} to be tried again`;
+  return { kind: 'act', action: { kind: 'FRAME_RETRY', jobId: failed.id, step, ...grant }, why: grant ? `the owner granted the frame ${usd(grant.grantUsd)} for it: ${why}` : why };
+}
+
+/**
  * The frame lane's next step, or null when the frame is narrated and checked (ready for its render). At L0 (L0-FRAME,
  * KI-640) a wait for the step nobody but the owner takes (the frame's script approved, its lines voiced, its narration
  * approved) is a hold that asks the owner for it instead (frameOwnerHold); above L0 the lane waits for the frame's
@@ -367,8 +389,10 @@ export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view
     if (jobs.some((j) => ACTIVE.includes(j.status))) return { kind: 'wait', why: `the frame's script for running order v${v} is being written` };
     const last = jobs.at(-1);
     const write = (why: string, more: { notes?: string; rewind?: true } = {}): Decision<ProducingAction> => writeFrameScript(snap, x, why, more);
-    // Its job FAILED (the frame project FAILED with it) or CANCELLED: the owner is asked, never a silent wait.
-    if (last && (last.status === 'CANCELLED' || (last.status === 'FAILED' && frameStatus === 'FAILED'))) {
+    // Its job FAILED (the frame project FAILED with it) or CANCELLED: the owner is asked, never a silent wait. A failed one
+    // is tried again, going on from what it saved; there is nothing to retry of a cancelled one, so it is written anew.
+    if (last?.status === 'FAILED' && frameStatus === 'FAILED') return frameFailed(snap, x);
+    if (last?.status === 'CANCELLED') {
       const key = `frame-script-failed:${last.id}`;
       if (resumedFor(snap, key, 'CONTINUE')) return write(`the owner asked for the frame's script for running order v${v} again`);
       return { kind: 'hold', hold: frameJobHold('script', last, key, v, { price: about(f.scriptEstimateUsd) }) };
@@ -398,22 +422,7 @@ export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view
   if (revisionHold && !revisionGrant) return { kind: 'hold', hold: revisionHold };
   if (pending) return { kind: 'act', action: { kind: 'FRAME_STALENESS', fact: pending, frameScriptId: f.script.id, baseVersion: f.script.version, ...revisionGrant }, why: `${pending.candidateKey}'s script moved from v${pending.fromVersion} to v${pending.toVersion} since the frame was written: ${pending.stale ? `the frame's ${pending.reasons.join('; ')}` : 'the frame is not affected'}` };
   if (f.jobs.some((j) => j.type === 'SCRIPT' && ACTIVE.includes(j.status))) return { kind: 'wait', why: "the frame's script is being revised" };
-  if (frameStatus === 'FAILED') {
-    // KI-937 (H2): the owner's "try it again" retries the failed job as the frame's own page does (ProjectService
-    // retryJob), at what the step is reckoned to cost and within the frame's cap. Until then, and whenever the retry is
-    // refused, the episode stays held and says so: never a wait nobody ends.
-    const step = f.failedFromStatus === 'SCRIPT_DRAFT' ? 'script' : 'narration';
-    const failures = f.jobs.filter((j) => j.status === 'FAILED' && j.type !== 'EPISODE_FRAME_RENDER');
-    const failed = failures.filter((j) => j.type === (step === 'script' ? 'SCRIPT' : 'VOICE')).at(-1) ?? failures.at(-1) ?? f.jobs.filter((j) => j.status === 'FAILED').at(-1) ?? null;
-    const key = `${FRAME_FAILED}${f.failedFromStatus ?? 'unknown'}:${failed?.id ?? 'none'}`;
-    const estimateUsd = step === 'script' ? f.scriptEstimateUsd : (f.voiceEstimateUsd ?? 0);
-    if (!failed || !ownerSaid(snap, key)) return { kind: 'hold', hold: frameJobHold(step, failed, key, v, { label: failed ? 'Try it again' : 'Go on: I tried it again on its page', price: failed ? about(estimateUsd) : '' }) };
-    const short = estimateUsd > 0 ? frameScriptBudgetHold({ ...f, scriptEstimateUsd: estimateUsd }, `Trying the frame's ${step} again`, 'try it again', `frame-grant:retry:${failed.id}`) : null;
-    const grant = short ? frameGrantOf(snap, x, short) : null;
-    if (short && !grant) return { kind: 'hold', hold: short };
-    const why = `the owner asked for the frame's ${step} to be tried again`;
-    return { kind: 'act', action: { kind: 'FRAME_RETRY', jobId: failed.id, step, ...grant }, why: grant ? `the owner granted the frame ${usd(grant.grantUsd)} for it: ${why}` : why };
-  }
+  if (frameStatus === 'FAILED') return frameFailed(snap, x);
   if (frameStatus !== 'VOICE_COMPLETE' || !f.voice) {
     // L0-FRAME: its revision under review, its lines to voice, or its narration to approve wait for the owner.
     const owner = frameOwnerHold(snap, f, f.script);
