@@ -6024,7 +6024,8 @@ Date: 2026-12-23. Status: LIVE at `2396f11` (deployed 2026-12-24 04:35 UTC while
 -  **Its money.** In `report`: no paid call more or fewer; one storage read and one database read at the start, two
   small files written at the end. In `on` a render pays the choreographer only for the shots it stages; how much that
   saves is not claimed until a real render has been read. No migration; two settings, `ANIMATION_KEEP_STAGING` (default
-  `report`) and `ANIMATION_KEEP_STAGING_FROM` (optional: a named render's copy).
+  `report`) and `ANIMATION_KEEP_STAGING_FROM` (optional: a named render's copy, read by that
+  render's own story only and only if that render finished, SW-159).
 
 ## SW-152: "Said and shown" is read in every story render, as information (SHOWN-1)
 

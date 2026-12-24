@@ -2074,7 +2074,8 @@ logged once ("connectivity check passed", or a warning that a provider is
 not reachable as configured), never with a secret, and cached. Startup is
 never blocked and never fails on it.
 
-`/api/health` reports `storage` and `voice` (`ok`, `error` or `mock`) with
+`/api/health`, asked with the dashboard password (KI-920), reports
+`storage` and `voice` (`ok`, `error` or `mock`) with
 `storageDetail` and `voiceDetail` (what was written, read back and deleted
 and how long it took; whether the voice was found and the model listed — or
 the step that failed and why). A check still running reads as `error`
@@ -2792,8 +2793,9 @@ GET   /api/voice/assemblies/:id/timeline               the narration timeline of
 Invalid input is a 400, an unknown id a 404, a refusal or a stale revision
 or version a 409 (a version race adds `latestVersion`). `GET /api/projects/:id`
 carries the newest version's summary and the approved version it leaves
-standing (`approved`); `/api/health` lists VISUAL_PLAN and
-STORYBOARD_PREVIEW in `realStages` when they are real.
+standing (`approved`); `/api/health`, asked with the dashboard password,
+lists VISUAL_PLAN and STORYBOARD_PREVIEW in `realStages` when they are
+real.
 
 ### Dashboard
 
@@ -3092,7 +3094,8 @@ for the next deploy.
 **Modern anchors (MODERN-1, SW-043, 2026-12-07).** The style pack holds a
 second pair, `modernAnchors` (a person and a place of today, none until the
 owner picks them). The render and the cast library draw a story with
-`storyAnchors(guide, period)`: the modern pair when the story's latest year
+`storyAnchors(guide, period, chosen)`: the look its owner chose for the
+story (SW-184), else the modern pair when the story's latest year
 (or its "present day" wording) is within the channel's era `recentYears`
 (else 50) and a modern person is set, the channel's anchors otherwise. The
 seed never sets the pair. The channel page's "Modern look" block
@@ -6044,9 +6047,10 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   optional `fileScan` on the render report) keeps up to 200 findings and a
   tally of all. `fileScanChecks` gives `flash` and `blank` (counted) and
   `file-picture`, `file-sound`, `file-scan` (in `INFORMATION_CHECKS`,
-  `sfx/checks.ts`). The Judge (`modules/judge/src/verdict.ts`) names up to
-  8 flash and blank faults by shot; its precheck fails on them. Nothing a
-  render draws, stages, keys or muxes reads the scan.
+  `packages/core/src/information-checks.ts`). The Judge
+  (`modules/judge/src/verdict.ts`) names up to 8 flash and blank faults by
+  shot; its precheck fails on them. Nothing a render draws, stages, keys
+  or muxes reads the scan.
 - Faces and hands above the captions (CAPFACE-1, KI-894, SW-150,
   `stage/captions-camera.ts`): `facesClear` runs in `buildScenes` after
   the camera's pace and before `joinCut`, through `guarded`;
@@ -6070,12 +6074,12 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   sample. Its clock is the planned scenes (a title scene put first shifts
   the built ones); `answeredLinks` maps staged actors back to subjects.
   `shownCheck` gives the check `shown` (in `INFORMATION_CHECKS`,
-  `sfx/checks.ts`); flagged scenes get a `shown:` note; the Judge's digest
-  leaves both out for now (`judgedChecks`, `judgedNotes`,
-  `JUDGE_UNREAD_CHECKS` in `modules/judge/src/artifacts.ts`).
-  `shownRestage` (config, default false) adds `shownFixes` to the first
-  re-staging round (`shownReasons`, `addShownReasons`, at most
-  `SHOWN_RESTAGE_MAX` other shots).
+  `packages/core/src/information-checks.ts`); flagged scenes get a
+  `shown:` note; the Judge's digest leaves both out for now
+  (`judgedChecks`, `judgedNotes`, `JUDGE_UNREAD_CHECKS` in
+  `modules/judge/src/artifacts.ts`). `shownRestage` (config, default
+  false) adds `shownFixes` to the first re-staging round (`shownReasons`,
+  `addShownReasons`, at most `SHOWN_RESTAGE_MAX` other shots).
 - A story's staging between renders (STAGEKEEP-1, KI-896, SW-151,
   `stage/keep-staging.ts`): `stagingTold` gives the basis of every call
   and each shot's key (`stagingBasis`, `shotKeyOf`); `takeKept` decides
