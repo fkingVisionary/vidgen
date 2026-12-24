@@ -115,6 +115,7 @@ import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import { askedAmong, askedNow, redrawSettled } from '../cast/asked.ts';
 import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
 import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -732,8 +733,11 @@ class RenderRun {
     }
     await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
 
+    // 4b. The drawings the owner asked for again on the channel's page (KI-966), before the review sees the cast.
+    const asked = await this.drawAsked(lib, cast);
+
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
-    const castReview = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
+    const castReview: CastReviewReport = { ...(await this.timed('review', () => this.review(lib, cast, plan.scenes, period))), ...(asked.length ? { asked } : {}) };
 
     // 6. Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real stops the render
     // here, before anything is rendered, with every reason. Where the channel's anchors are style only, a shot whose own
@@ -3695,6 +3699,40 @@ class RenderRun {
     // On a resumed job the redraws already happened: the files map is refreshed from the library.
     if (report.flagged.some((f) => f.fixed)) await this.refreshFiles(lib, cast);
     return report;
+  }
+
+  /**
+   * KI-966: each drawing of this render that its owner asked for again is drawn once more, told what was wrong with it, as
+   * the review's own redraws are: one that fails its check leaves the drawing as it was. One that could not be tried (the
+   * ceiling, the image provider) stays asked for. Nothing is saved as a step: the request is on the drawing until it has
+   * been tried, so a render that stopped goes on with those still owed, and what it did before is read back.
+   */
+  private async drawAsked(lib: CastLibrary, cast: CastState): Promise<NonNullable<CastReviewReport['asked']>> {
+    const { ctx } = this;
+    const { db } = ctx;
+    const { owed, done } = await askedAmong(db, lib.channelId, [...cast.files.keys()].flatMap((p) => needOfPath(p) ?? []), this.input.renderId);
+    const out = done.map(({ kind, key, note, drawn }) => ({ kind, key, note, drawn }));
+    const waiting: string[] = [];
+    for (const d of owed) {
+      const asked = await askedNow(db, lib.channelId, d);
+      if (!asked) continue; // Drawn again with its person just now.
+      const drawn = await this.redraw(lib, cast, d.kind, d.key, asked.note);
+      if (drawn === null) {
+        waiting.push(d.key);
+        continue;
+      }
+      await redrawSettled(db, lib.channelId, d, { note: asked.note, at: new Date().toISOString(), renderId: this.input.renderId, drawn });
+      out.push({ ...d, note: asked.note, drawn });
+    }
+    if (out.some((x) => x.drawn)) await this.refreshFiles(lib, cast);
+    if (owed.length) {
+      const said = [
+        ...(out.length ? [out.map((x) => `${x.key} ${x.drawn ? 'drawn again' : 'kept (the new one failed its check)'}`).join(', ')] : []),
+        ...(waiting.length ? [`not tried, still asked for: ${waiting.join(', ')}`] : []),
+      ];
+      await ctx.progress(`Drawings asked for again: ${said.join('; ')}`, { step: 'cast', asked: out.length, waiting: waiting.length });
+    }
+    return out;
   }
 
   /**

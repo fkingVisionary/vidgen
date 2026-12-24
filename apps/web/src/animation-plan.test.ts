@@ -40,7 +40,7 @@ import {
   versionChoices,
   EMPTY_UPLOAD,
 } from './animation-plan.ts';
-import { NO_FULL_PRICE, castReviewSaid, lastStepWords, mockText, renderProgressEvent, noFullPrice } from './animation-plan.ts';
+import { NO_FULL_PRICE, askedSaid, personChoices, triedWords, castReviewSaid, lastStepWords, mockText, renderProgressEvent, noFullPrice } from './animation-plan.ts';
 import { linkedOutside, linkedRender, openRender, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
 
 const job = (status: JobView['status']) => ({ id: `job-${status}`, type: 'ANIMATION_RENDER', status }) as JobView;
@@ -557,6 +557,22 @@ describe('what the page says of the cast review (KI-963)', () => {
 
   it('says a doubt that named no drawing, which read as a clean review before', () => {
     expect(castReviewSaid({ ...fine, distinguishable: false })).toBe('The review had a doubt but named no drawing, so none was redrawn: some people are hard to tell apart.');
+  });
+
+  it('offers a person and each pose in use to be drawn again, and says what came of it (KI-966)', () => {
+    const pose = (id: string, status: 'APPROVED' | 'RETIRED') => ({ id, poseKey: id, description: id, status, costUsd: null, spriteUrl: '' });
+    const judge = { id: 'j', key: 'the-judge', name: 'The judge', description: '', status: 'APPROVED' as const, costUsd: null, role: 'judge', basis: 'GENERIC' as const, likenessRule: '', nameLabel: false, genericFigure: null, spriteUrl: '', poses: [pose('talk', 'APPROVED'), pose('old', 'RETIRED')] };
+    expect(personChoices(judge)).toEqual([{ kind: 'character', id: 'j', label: 'The person, with every pose' }, { kind: 'pose', id: 'talk', label: 'talk' }]);
+    expect(personChoices({ ...judge, poses: [] })).toEqual([{ kind: 'character', id: 'j', label: 'The person' }]);
+    expect(personChoices({ ...judge, status: 'REJECTED' })).toEqual([]);
+    const tried = (drawn: boolean) => ({ asked: null, tried: { note: 'six fingers', at: '2026-12-24T23:00:00.000Z', drawn } });
+    expect(triedWords(undefined)).toBeNull();
+    expect(triedWords({ asked: null, tried: null })).toBeNull();
+    expect(triedWords(tried(true))).toBe('Drawn again as you asked (“six fingers”).');
+    expect(triedWords(tried(false))).toMatch(/new one failed its check, so the old one stayed/);
+    const x = { kind: 'prop' as const, key: 'cart', note: 'three wheels' };
+    expect(askedSaid([{ ...x, drawn: true }, { ...x, key: 'car', drawn: false }])).toBe('Drawn again: cart (“three wheels”). Kept, because the new drawing failed its check: car (“three wheels”).');
+    expect(askedSaid([{ ...x, drawn: true }])).toBe('Drawn again: cart (“three wheels”).');
   });
 
   it('says of a drawing left as it is that an earlier video shows it (KI-965)', () => {

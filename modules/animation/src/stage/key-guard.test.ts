@@ -12,7 +12,7 @@ import { planScenes, stageFromChoreography, checkNewCast, secondMembersOf } from
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import { inClearedSets, twinKeyOf } from './set-vehicles.ts';
 import { placesAfter } from './state.ts';
-import { ownAnswer, ownCast, ownPlan, redirectedIn, storyTag, tagOf } from './story-keys.ts';
+import { ownAnswer, ownCast, ownPlan, redirectedIn, storyTag, tagOf, tagged } from './story-keys.ts';
 import { needOfPath, type CastIndex, type CastPlan, type ShotInput, type StageWord, type StoryKeys } from './types.ts';
 
 /**
@@ -396,6 +396,17 @@ describe('KEYGUARD-1: the estimate counts what the render will draw', () => {
     expect(scoped.cast).toEqual({ ...EMPTY, keys: guarded });
     expect(expectedNeeds(scoped).map((n) => (n.kind === 'pose' ? n.character : n.key)).filter((k) => !k.endsWith(`-${TAG}`))).toEqual([]);
     expect(plain(expectedNeeds(scoped))).toEqual(expectedNeeds(inputs(EMPTY)));
+  });
+
+  it("the drawings asked for again (KI-966): each is one more picture, a story counts its own only, and one it already owes is not counted twice", () => {
+    const today = estimateRender(inputs(STORY_1), mock, 'Test');
+    const asked: NonNullable<CastIndex['asked']> = [{ kind: 'character', key: 'the-judge' }, { kind: 'pose', key: 'the-judge/point' }, { kind: 'prop', key: 'police-car' }, { kind: 'set', key: 'office' }];
+    const again = estimateRender(inputs({ ...STORY_1, asked }), mock, 'Test');
+    expect([again.newImages, again.newSets]).toEqual([today.newImages + 4, today.newSets + 1]);
+    const theirs = asked.map((x) => ({ ...x, key: x.key.replace(/^[^/]+/, (k) => tagged(THEIRS, k)) }));
+    const mixed = { ...EMPTY, asked: [...theirs, { kind: 'pose' as const, key: `${tagged(TAG, 'the-judge')}/point` }] };
+    expect(ownCast(guarded, mixed).asked).toEqual([{ kind: 'pose', key: `${tagged(TAG, 'the-judge')}/point` }]);
+    expect(ownCast(guarded, { ...EMPTY, asked: theirs })).toEqual({ ...EMPTY, keys: guarded });
   });
 
   it('a story from before the tags, the switch off, and inputs that carry no story: as today', () => {

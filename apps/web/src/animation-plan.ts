@@ -17,6 +17,7 @@ import type {
   StoryboardSummaryView,
 } from '@docengine/core';
 import { ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, INFORMATION_CHECKS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
+import type { CastLibraryView, CastRedraw } from './api.ts';
 import { formatLength, withLocal } from './format.ts';
 
 /**
@@ -113,6 +114,28 @@ export function plainReason(text: string): string {
 }
 
 /** "about $0.42: 6 new character/set images and the choreography" (or why it cannot be priced). */
+/** One drawing of the cast library as its "Draw it again" form offers it. */
+export interface RedrawChoice {
+  kind: 'character' | 'pose' | 'prop' | 'set';
+  id: string;
+  /** How the form names it: "The person, with every pose", "talk". */
+  label: string;
+  redraw?: CastRedraw;
+}
+
+/** The drawings of a person that can be asked for again (KI-966): the person, then each pose in use. */
+export function personChoices(c: CastLibraryView['characters'][number]): RedrawChoice[] {
+  if (c.status !== 'APPROVED') return [];
+  const poses = c.poses.filter((p) => p.status === 'APPROVED').map((p): RedrawChoice => ({ kind: 'pose', id: p.id, label: p.poseKey, ...(p.redraw ? { redraw: p.redraw } : {}) }));
+  return [{ kind: 'character', id: c.id, label: poses.length ? 'The person, with every pose' : 'The person', ...(c.redraw ? { redraw: c.redraw } : {}) }, ...poses];
+}
+
+/** What became of the last time a drawing was asked for again (null: it never was). */
+export function triedWords(r: CastRedraw | undefined): string | null {
+  if (!r?.tried) return null;
+  return r.tried.drawn ? `Drawn again as you asked (“${r.tried.note}”).` : `Tried again (“${r.tried.note}”), but the new one failed its check, so the old one stayed. Ask again in other words if it still looks wrong.`;
+}
+
 export function estimateText(e: Pick<AnimationEstimateView, 'totalUsd' | 'newImages' | 'aiCalls'>): string {
   const parts = [e.newImages ? `${plural(e.newImages, 'new character/set image')}` : 'no new character/set images', e.aiCalls ? 'the model calls (art direction, choreography, picture checks, look review)' : null].filter(Boolean).join(' and ');
   return e.totalUsd === null ? `Cannot be priced: ${parts}` : `about ${usd(e.totalUsd)}: ${parts}`;
@@ -672,6 +695,12 @@ export function uploadSize(bytes: number, maxBytes: number): { problem: string |
 /** The licence caution shown before the Emporium import. */
 export const EMPORIUM_CAUTION =
   "Free WAV downloads from Lud and Schlatt's Musical Emporium by Philip Milman (PM Music). Every use must credit it as each track's credit line says. The page states no further terms (its footer says \"All Rights Reserved\"): confirm monetised use with PM Music before publishing, and record any Content ID claim on the track. Its cosy game-style tracks are tagged playful/novelty, so a history channel never uses them.";
+
+/** What a render made of the drawings its owner had asked for again (KI-966). */
+export function askedSaid(asked: NonNullable<CastReviewReport['asked']>): string {
+  const names = (drawn: boolean) => asked.filter((x) => x.drawn === drawn).map((x) => `${x.key} (“${x.note}”)`).join(', ');
+  return [names(true) && `Drawn again: ${names(true)}.`, names(false) && `Kept, because the new drawing failed its check: ${names(false)}.`].filter(Boolean).join(' ');
+}
 
 /**
  * What the page says of the review of a render's cast: what it flagged, else what it saw. A cast larger than the

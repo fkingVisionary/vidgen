@@ -160,6 +160,22 @@ export const CastQaRecord = z.object({
 });
 export type CastQaRecord = z.infer<typeof CastQaRecord>;
 
+/**
+ * KI-966: a drawing its owner asked for again on the channel's page, kept on the drawing's QA record (`redrawAsked`): the
+ * next render that uses it draws it once more, told the note. `redrawTried`: what came of the last one.
+ */
+export const CastRedrawAsked = z.object({ note: z.string().min(1).max(200), by: z.string().max(200), at: z.iso.datetime() });
+export type CastRedrawAsked = z.infer<typeof CastRedrawAsked>;
+export const CastRedrawTried = z.object({ note: z.string().max(200), at: z.iso.datetime(), renderId: z.string(), drawn: z.boolean() });
+export type CastRedrawTried = z.infer<typeof CastRedrawTried>;
+
+export const CAST_REDRAW_KINDS = ['character', 'pose', 'prop', 'set'] as const;
+export type CastRedrawKind = (typeof CAST_REDRAW_KINDS)[number];
+
+/** What the page sends: the drawing, and what is wrong with it (null: keep it after all). */
+export const CastRedrawInput = z.object({ kind: z.enum(CAST_REDRAW_KINDS), id: z.uuid(), note: z.string().trim().min(3).max(200).nullable() }).strict();
+export type CastRedrawInput = z.infer<typeof CastRedrawInput>;
+
 /** The likeness rule every REAL_LABELLED character carries. */
 export const REAL_LIKENESS_RULE = 'Never a likeness of the real person: a clearly generic cartoon figure, always labelled by name on screen.';
 

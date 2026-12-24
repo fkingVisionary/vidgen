@@ -6266,6 +6266,15 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `modules/animation/src/sfx/checks.ts`) and such a check is shown as a
   note, never a failure (`animation-plan.ts`). A hold about one story's
   render links to its video (`storyHref`, `watchHref`).
+- A drawing its owner asks for again (KI-966, SW-189): `askRedraw`
+  (`modules/animation/src/cast/asked.ts`, POST
+  `/api/channels/:ref/cast/redraw`) writes `redrawAsked` on the
+  drawing's `qa` record; `castIndex` lists those asked for, `ownCast`
+  leaves another story's out, and `askedNeeds` counts them in the
+  estimate (`askedRedraws`). `drawAsked` in `stage/job.ts` draws them
+  before the cast review, with the review's own `redraw`, and
+  `redrawSettled` puts `redrawTried` in the request's place. No step is
+  saved: the request itself says what is still owed.
 - What the cast review may draw again (KI-965, SW-188): `standing` in
   `stage/job.ts` reads the story's last three finished renders and
   `drawingStands` (`stage/keep.ts`) says of each drawing whether the

@@ -25,6 +25,7 @@ import {
   megabytes,
   musicRuleText,
   pacingText,
+  personChoices,
   plainReason,
   trackLength,
   uploadMeta,
@@ -32,6 +33,7 @@ import {
   type UploadForm,
 } from '../animation-plan.ts';
 import { BrandSection, CostumesWaitingLine } from '../components/brand.tsx';
+import { CastRedraw } from '../components/cast-redraw.tsx';
 import { ModernSamples } from '../components/modern-samples.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
@@ -134,7 +136,7 @@ export function ChannelPage() {
       <GuideSection guide={guide.data} />
       <RulesSection guide={guide.data} frozen={archived} />
       {!archived && <NotesSection channelRef={ref} name={name} />}
-      <CastSection channelRef={ref} />
+      <CastSection channelRef={ref} frozen={archived} />
       {!archived && <MusicSection channelRef={ref} />}
     </div>
   );
@@ -665,19 +667,22 @@ const Sprite = ({ src, alt, wide = false }: { src: string; alt: string; wide?: b
 );
 const statusPill = (s: keyof typeof CAST_STATUS_WORDS) => <span className={`${pill} ${s === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : s === 'RETIRED' ? 'bg-stone-100 text-stone-500' : 'bg-amber-100 text-amber-900'}`}>{CAST_STATUS_WORDS[s]}</span>;
 
-function CastSection({ channelRef }: { channelRef: string }) {
+function CastSection({ channelRef, frozen }: { channelRef: string; frozen: boolean }) {
   const cast = useQuery({ queryKey: ['cast', channelRef], queryFn: () => api.cast(channelRef) });
   return (
     <Section title="Cast library">
-      <p className="text-xs text-stone-500">Characters, props and sets are made once and reused by every video of the channel: a render only generates what is missing here. A real person is never given a likeness: a generic figure, labelled by name.</p>
+      <p className="text-xs text-stone-500">Characters, props and sets are made once and reused by every video of the channel: a render only generates what is missing here. A real person is never given a likeness: a generic figure, labelled by name.{!frozen && ' If one looks wrong, ask for it to be drawn again.'}</p>
       {cast.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {cast.isError && <p className="text-sm text-red-700">Could not load the cast: {plainReason(cast.error.message)}</p>}
-      {cast.data && <CastGrid cast={cast.data} />}
+      {cast.data && <CastGrid cast={cast.data} channelRef={channelRef} canAsk={!frozen} />}
     </Section>
   );
 }
 
-function CastGrid({ cast }: { cast: CastLibraryView }) {
+function CastGrid({ cast, channelRef, canAsk }: { cast: CastLibraryView; channelRef: string; canAsk: boolean }) {
+  // The presenter's one drawing is made by hand: nothing to ask of a render.
+  const again = (x: CastLibraryView['props'][number] | CastLibraryView['sets'][number], kind: 'prop' | 'set') =>
+    x.status === 'APPROVED' && <CastRedraw channelRef={channelRef} name={x.name} choices={[{ kind, id: x.id, label: x.name, ...(x.redraw ? { redraw: x.redraw } : {}) }]} canAsk={canAsk} />;
   if (!cast.characters.length && !cast.props.length && !cast.sets.length) return <p className="text-sm text-stone-500">The library is empty: the first render makes what it needs.</p>;
   return (
     <div className="space-y-4">
@@ -709,6 +714,7 @@ function CastGrid({ cast }: { cast: CastLibraryView }) {
                     ))}
                   </ul>
                 )}
+                {c.status === 'APPROVED' && c.role !== 'presenter' && <CastRedraw channelRef={channelRef} name={c.name} choices={personChoices(c)} canAsk={canAsk} />}
               </li>
             ))}
           </ul>
@@ -723,6 +729,7 @@ function CastGrid({ cast }: { cast: CastLibraryView }) {
                 <Sprite src={x.spriteUrl} alt={x.name} />
                 <p className="text-xs font-medium break-words text-stone-900">{x.name}</p>
                 {statusPill(x.status)}
+                {again(x, 'prop')}
               </li>
             ))}
           </ul>
@@ -737,6 +744,7 @@ function CastGrid({ cast }: { cast: CastLibraryView }) {
                 <Sprite src={x.imageUrl} alt={x.name} wide />
                 <p className="text-xs font-medium break-words text-stone-900">{x.name}</p>
                 {statusPill(x.status)}
+                {again(x, 'set')}
               </li>
             ))}
           </ul>

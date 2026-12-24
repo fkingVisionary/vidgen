@@ -1,5 +1,5 @@
 import { HISTORY_ECONOMICS_CHANNEL, type ProjectDetailView } from '@docengine/core';
-import { seedAnimationLibrary } from '@docengine/animation';
+import { CastLibrary, seedAnimationLibrary } from '@docengine/animation';
 import { ALL_MOCK, createProviders, encodeWav } from '@docengine/providers';
 import { FakeScriptAI } from '@docengine/script/testing';
 import { pino } from 'pino';
@@ -110,6 +110,28 @@ describe('animation routes', () => {
       expect((await app.inject({ method: 'POST', url: `/api/review-notes/${notes[1]!.id}/dismiss` })).statusCode).toBe(409);
       expect((await app.inject({ method: 'GET', url: `/api/channels/${ref}/review-notes?all=true` })).json()).toHaveLength(2);
       expect((await app.inject({ method: 'GET', url: `/api/channels/${ref}/cast` })).json()).toMatchObject({ channel: { slug: ref }, characters: [], props: [], sets: [] });
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it('takes a request to draw a thing of the cast library again, shows it with the library, and takes it back (KI-966)', async () => {
+    const { c, app } = await start(false);
+    try {
+      await seedAnimationLibrary(db);
+      const ref = HISTORY_ECONOMICS_CHANNEL.slug;
+      const { item } = await (await CastLibrary.forChannel({ db, providers: c.providers }, ref)).ensureProp({ key: 'cart', name: 'Cart', description: 'a wooden cart' });
+      const url = `/api/channels/${ref}/cast/redraw`;
+      const shown = async () => (await app.inject({ method: 'GET', url: `/api/channels/${ref}/cast` })).json().props[0].redraw;
+      expect(await shown()).toEqual({ asked: null, tried: null });
+      const asked = await app.inject({ method: 'POST', url, payload: { kind: 'prop', id: item.id, note: 'it has three wheels' } });
+      expect(asked.statusCode).toBe(200);
+      expect(await shown()).toEqual({ asked: { note: 'it has three wheels', at: expect.any(String) }, tried: null });
+      expect((await app.inject({ method: 'POST', url, payload: { kind: 'prop', id: item.id } })).statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url, payload: { kind: 'set', id: item.id, note: 'wrong table' } })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'POST', url, payload: { kind: 'prop', id: item.id, note: null } })).statusCode).toBe(200);
+      expect(await shown()).toEqual({ asked: null, tried: null });
     } finally {
       await app.close();
       await c.close();

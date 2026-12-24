@@ -131,6 +131,8 @@ export const CastReviewReport = z.object({
   /** `kept`: not drawn again, because a finished video of this story shows the same drawing (KI-965). */
   flagged: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), issue: z.string(), regenerated: z.boolean(), fixed: z.boolean(), kept: z.boolean().optional() })),
   notes: z.array(z.string()),
+  /** The drawings the owner had asked for again (KI-966): each with the note, and whether the new one passed its check (else the old one stays). */
+  asked: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), note: z.string(), drawn: z.boolean() })).optional(),
   /** The drawings its sheets had no room for (KI-963): looked at by their own check only. Absent: it saw them all, or was made before this was counted. */
   leftOut: z.number().int().min(1).optional(),
 });
@@ -482,6 +484,8 @@ export interface AnimationEstimateView {
    * (MODEL-2, SW-050, KI-680): counted in newImages. Absent from an older server's estimate.
    */
   modelRedraws?: number;
+  /** The drawings the owner asked for again (KI-966), counted in newImages. Absent: none, or an older server's estimate. */
+  askedRedraws?: number;
   /** The server's ceiling per render (ANIMATION_MAX_COST_USD). */
   ceilingUsd: number;
   channel: { id: string; slug: string; name: string } | null;

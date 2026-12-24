@@ -184,6 +184,12 @@ export interface ReviewNoteView {
   createdAt: string;
 }
 
+/** A drawing its owner asked for again (KI-966), and what came of the last time. Absent from an older server's answer. */
+export interface CastRedraw {
+  asked: { note: string; at: string } | null;
+  tried: { note: string; at: string; drawn: boolean } | null;
+}
+
 interface CastItem {
   id: string;
   key: string;
@@ -191,11 +197,12 @@ interface CastItem {
   description: string;
   status: CastAssetStatus;
   costUsd: number | null;
+  redraw?: CastRedraw;
 }
 
 export interface CastLibraryView {
   channel: { id: string; slug: string; name: string };
-  characters: (CastItem & { role: string; basis: CastBasis; likenessRule: string; nameLabel: boolean; genericFigure: string | null; spriteUrl: string; poses: { id: string; poseKey: string; description: string; status: CastAssetStatus; costUsd: number | null; spriteUrl: string }[] })[];
+  characters: (CastItem & { role: string; basis: CastBasis; likenessRule: string; nameLabel: boolean; genericFigure: string | null; spriteUrl: string; poses: { id: string; poseKey: string; description: string; status: CastAssetStatus; costUsd: number | null; spriteUrl: string; redraw?: CastRedraw }[] })[];
   props: (CastItem & { spriteUrl: string })[];
   sets: (CastItem & { imageUrl: string })[];
 }
@@ -463,6 +470,8 @@ export const api = {
   addGuideRule: (ref: string, input: AddGuideRuleInput) => request<{ guide: EffectiveGuideView; rule: GuideRule }>('POST', `/api/channels/${encodeURIComponent(ref)}/guide/rules`, input),
   reviewNotes: (ref: string, all = false) => request<ReviewNoteView[]>('GET', `/api/channels/${encodeURIComponent(ref)}/review-notes${all ? '?all=true' : ''}`),
   cast: (ref: string) => request<CastLibraryView>('GET', `/api/channels/${encodeURIComponent(ref)}/cast`),
+  /** Asks for a drawing to be made again by the next render that uses it, told the note (null: keep it after all). */
+  redrawCast: (ref: string, input: { kind: 'character' | 'pose' | 'prop' | 'set'; id: string; note: string | null }) => request<{ name: string }>('POST', `/api/channels/${encodeURIComponent(ref)}/cast/redraw`, input),
   /** The music library (with a channel: whether its tone profile allows each track). */
   tracks: (channel?: string) => request<MusicTrackView[]>('GET', `/api/music/tracks${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`),
   /**

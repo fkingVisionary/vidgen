@@ -7,7 +7,7 @@ import { CastLibrary } from '../cast/service.ts';
 import { projectGuide } from '../channel/service.ts';
 import { eligibleTracks } from '../music/library.ts';
 import { storyLook } from './direction.ts';
-import { estimateRender, unpricedImageModel } from './estimate.ts';
+import { askedNeeds, estimateRender, storyInputs, unpricedImageModel } from './estimate.ts';
 import { loadRenderInputs } from './inputs.ts';
 import { loadKeptCast } from './keep.ts';
 import { withoutOwed } from './owed.ts';
@@ -200,6 +200,8 @@ export class AnimationService {
       const modelRedraws = owed.owed ? e.newImages - estimateRender(loaded, providers, project.title, opts).newImages : 0;
       const tracks = await eligibleTracks(db, inputs.guide);
       Object.assign(base, { shots: inputs.shots.length, stageShots: e.stageShots, mappedShots: e.mappedShots, sections: e.sections, aiCalls: e.aiCalls, aiUsd: e.aiUsd, newImages: e.newImages, imageUsdEach: e.imageUsdEach, imagesUsd: e.imagesUsd, totalUsd: e.totalUsd, modelRedraws, eligibleTracks: tracks.length });
+      const asked = askedNeeds(storyInputs(inputs, guard)).length;
+      if (asked) base.askedRedraws = asked;
       // NS-2: the look the render will pick, as the render itself reads it (its period from the same words).
       const chosen = lookChoiceOf(project.metadata);
       base.look = {

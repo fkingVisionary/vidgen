@@ -79,6 +79,8 @@ export interface CastIndex {
   characters: { key: string; name: string; description: string; basis: CastBasis; nameLabel: boolean; poses: string[] }[];
   props: { key: string; name: string; description: string }[];
   sets: { key: string; name: string; description: string }[];
+  /** The approved drawings their owner asked for again (KI-966), by library key; the estimate counts them. Absent: none. */
+  asked?: { kind: 'character' | 'pose' | 'prop' | 'set'; key: string }[];
   /**
    * Set where the index is one story's (KI-895): only that story's rows are in it, and everything that makes or looks
    * up a key by this index makes it the story's own. Absent: the whole library, keys as they are.

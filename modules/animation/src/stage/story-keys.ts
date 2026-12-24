@@ -116,7 +116,8 @@ export function derivedKey(key: string, make: (plain: string) => string): string
 export function ownCast(keys: StoryKeys | null | undefined, cast: CastIndex): CastIndex {
   if (!keys) return cast;
   const mine = <T extends { key: string }>(list: readonly T[]): T[] => list.filter((x) => ownsKey(keys, x.key));
-  return { characters: mine(cast.characters), props: mine(cast.props), sets: mine(cast.sets), keys };
+  const asked = cast.asked?.filter((x) => ownsKey(keys, x.key.split('/')[0]!)) ?? [];
+  return { characters: mine(cast.characters), props: mine(cast.props), sets: mine(cast.sets), ...(asked.length ? { asked } : {}), keys };
 }
 
 /** How many rows of an index carry a tag (for a story from before the tags: other stories' rows, left alone). */

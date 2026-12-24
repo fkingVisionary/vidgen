@@ -6,6 +6,7 @@ import { api } from '../api.ts';
 import {
   RENDER_STATUS_WORDS,
   castItemText,
+  askedSaid,
   castReviewSaid,
   checkName,
   confirmKey,
@@ -192,7 +193,7 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
                   {e.aiCalls} model call{e.aiCalls === 1 ? '' : 's'} at most (the art director, one choreography per section, a check of every new picture, the cast review, the look review and one re-staging){e.aiUsd !== null ? `, about ${withLocal(`$${e.aiUsd.toFixed(2)}`, e.aiUsd)}` : ''}.
                 </li>
                 <li>
-                  {e.newImages} new character, pose, prop or set image{e.newImages === 1 ? '' : 's'} the channel’s library lacks{e.modelRedraws ? ` or drew with its earlier drawing model (${e.modelRedraws} drawn again)` : ''}{e.imagesUsd !== null ? `, about ${withLocal(`$${e.imagesUsd.toFixed(2)}`, e.imagesUsd)}` : ''} (an upper estimate: the rest is reused).
+                  {e.newImages} new character, pose, prop or set image{e.newImages === 1 ? '' : 's'} the channel’s library lacks{e.modelRedraws ? ` or drew with its earlier drawing model (${e.modelRedraws} drawn again)` : ''}{e.askedRedraws ? `, ${e.askedRedraws} of them asked for again on the channel’s page` : ''}{e.imagesUsd !== null ? `, about ${withLocal(`$${e.imagesUsd.toFixed(2)}`, e.imagesUsd)}` : ''} (an upper estimate: the rest is reused).
                 </li>
                 <li>{e.eligibleTracks ? `${e.eligibleTracks} music track${e.eligibleTracks === 1 ? '' : 's'} the channel allows.` : 'No music track the channel allows: the video would be narration only.'}</li>
                 <li>Rendering, the mix and the checks run on our own server: no charge.</li>
@@ -446,6 +447,11 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
               </li>
             ))}
           </ul>
+        </Row>
+      )}
+      {!!r.castReview?.asked?.length && (
+        <Row label="Drawings you asked for" ok={r.castReview.asked.every((x) => x.drawn)}>
+          {askedSaid(r.castReview.asked)}
         </Row>
       )}
       {r.castReview?.ran && (

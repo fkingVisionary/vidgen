@@ -3,6 +3,7 @@ import {
   SetChannelEraInput,
   AddGuideRuleInput,
   AnimationRenderRequest,
+  CastRedrawInput,
   CreateChannelInput,
   GUIDE_RULE_AREAS,
   GuideRuleId,
@@ -22,6 +23,8 @@ import {
   MAX_TRACK_BYTES,
   TrackImportError,
   addGuideRule,
+  askRedraw,
+  askedOf,
   channelListFilter,
   createChannel,
   setChannelEra,
@@ -39,6 +42,7 @@ import {
   listReviewNotes,
   setProjectChannel,
   trackEligible,
+  triedOf,
 } from '@docengine/animation';
 import { adoptLatestGuide, isBrandRegistryAsset, projectGuideStatus } from '@docengine/channel';
 import { projectCaps, withRenderCap, type ProjectCaps } from '@docengine/judge';
@@ -364,6 +368,19 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     return (await listReviewNotes(c.db, channel.id, { all: q.all === 'true' })).map(noteView);
   });
 
+  /**
+   * A drawing asked for again (KI-966): the next render that uses it draws it once more, told the note (null: keep it
+   * after all). Nothing is drawn or paid for here, and the render's price counts it before it is confirmed.
+   */
+  app.post('/api/channels/:ref/cast/redraw', async (req) => {
+    const { ref } = ChannelParams.parse(req.params);
+    const input = CastRedrawInput.parse(req.body ?? {});
+    const actor = actorOf(req);
+    const r = await askRedraw(c.db, ref, input, actor);
+    req.log.info({ actor, channel: ref, kind: input.kind, drawing: input.id, asked: input.note !== null }, 'cast drawing asked for again');
+    return r;
+  });
+
   /** The channel's cast library: characters with their poses, props and sets, each with its sprite's media URL. */
   app.get('/api/channels/:ref/cast', async (req) => {
     const { ref } = ChannelParams.parse(req.params);
@@ -375,6 +392,11 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     ]);
     const url = (id: string) => `/api/media/${id}`;
     const usd = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    // KI-966: what its owner asked of a drawing, and what came of the last time (without who asked).
+    const redraw = (qa: unknown) => {
+      const [asked, tried] = [askedOf(qa), triedOf(qa)];
+      return { redraw: { asked: asked && { note: asked.note, at: asked.at }, tried: tried && { note: tried.note, at: tried.at, drawn: tried.drawn } } };
+    };
     return {
       channel: { id: channel.id, slug: channel.slug, name: channel.name },
       characters: characters.map((ch) => ({
@@ -390,10 +412,11 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
         status: ch.status,
         costUsd: usd(ch.costUsd),
         spriteUrl: url(ch.baseAssetId),
-        poses: ch.poses.map((p) => ({ id: p.id, poseKey: p.poseKey, description: p.description, status: p.status, costUsd: usd(p.costUsd), spriteUrl: url(p.spriteAssetId) })),
+        ...redraw(ch.qa),
+        poses: ch.poses.map((p) => ({ id: p.id, poseKey: p.poseKey, description: p.description, status: p.status, costUsd: usd(p.costUsd), spriteUrl: url(p.spriteAssetId), ...redraw(p.qa) })),
       })),
-      props: props.map((p) => ({ id: p.id, key: p.key, name: p.name, description: p.description, status: p.status, costUsd: usd(p.costUsd), spriteUrl: url(p.spriteAssetId) })),
-      sets: sets.map((s) => ({ id: s.id, key: s.key, name: s.name, description: s.description, status: s.status, costUsd: usd(s.costUsd), imageUrl: url(s.imageAssetId) })),
+      props: props.map((p) => ({ id: p.id, key: p.key, name: p.name, description: p.description, status: p.status, costUsd: usd(p.costUsd), spriteUrl: url(p.spriteAssetId), ...redraw(p.qa) })),
+      sets: sets.map((s) => ({ id: s.id, key: s.key, name: s.name, description: s.description, status: s.status, costUsd: usd(s.costUsd), imageUrl: url(s.imageAssetId), ...redraw(s.qa) })),
     };
   });
 

@@ -12,6 +12,7 @@ import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { seedSayWhat } from './channel/say-what-seed.ts';
+import { askRedraw, askedOf, triedOf } from './cast/asked.ts';
 import { setProjectChannel } from './channel/service.ts';
 import { createAnimationRenderStage } from './stage/job.ts';
 import { HELD_ENTRY, keptStagingKey, keptStagingOfRenderKey, loadKeptStaging, saveKeptStaging, type KeepStagingMode, type KeptStaging } from './stage/keep-staging.ts';
@@ -56,6 +57,8 @@ class StageAI extends FakeStoryboardAI {
   reads: string[][] = [];
   /** What the cast review finds fault with, by the end of its item's key ("police-car"). */
   faults: Record<string, string> = {};
+  /** Set: the asset QA refuses every new picture of a thing. */
+  badThings = false;
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     if (!req.task.startsWith('animation.')) return super.generateObject(req);
@@ -78,7 +81,7 @@ class StageAI extends FakeStoryboardAI {
         notes: [],
       });
     }
-    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [], issues: [] });
+    if (req.task === 'animation.cast-qa') return answer({ singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: this.badThings ? ['its wheels are square'] : [], issues: [] });
     if (req.task === 'animation.cast-recheck') {
       const labels = (req.messages[0]?.images ?? []).map((i) => (i.label ?? '').replace('DRAWING ', ''));
       return answer({ drawings: labels.map((drawing) => ({ drawing, otherThings: [], parts: { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 }, drawingDefects: [], carries: [], seen: null })) });
@@ -461,7 +464,39 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     expect((keptD.shots[two]!.scene as SceneOutput).actors.map((x) => x.character)).toEqual([own('the-judge')]);
 
     // 5. A '*' NOTE WITH NO SHOT KEY: every scene is staged again, told the note, and the line says so.
+    // KI-966: before it, the owner asks for the judge and the car again: the price counts the judge, her pose and the car,
+    // the render draws them told why, and says so. The car's new picture fails its check, so the old one stays.
+    const estimate = () => s.animation.estimate(story.projectId, story.storyboardId, story.version);
+    const quiet = await estimate();
+    expect(quiet.askedRedraws).toBeUndefined();
+    const things = () => db.castProp.findFirstOrThrow({ where: { key: own('police-car') }, select: { id: true, spriteAssetId: true, qa: true } });
+    const [person, car] = [await db.castCharacter.findFirstOrThrow({ where: { key: own('the-judge') } }), await things()];
+    const judged = await judge();
+    await askRedraw(db, 'say-what', { kind: 'character', id: person.id, note: 'her collar is torn' }, 'editor');
+    await askRedraw(db, 'say-what', { kind: 'prop', id: car.id, note: 'it has three wheels' }, 'editor');
+    const priced = await estimate();
+    expect(priced.askedRedraws).toBe(1 + judged.poses.length + 1);
+    expect(priced.newImages).toBe(quiet.newImages + priced.askedRedraws!);
+    const painted = s.priced.prompts.length;
+    s.ai.badThings = true;
     const e = await rendered(s, story, s.on, { fixes: { '*': ['make every scene livelier'] } });
+    s.ai.badThings = false;
+    expect(e.report.castReview!.asked).toEqual([
+      { kind: 'character', key: own('the-judge'), note: 'her collar is torn', drawn: true },
+      { kind: 'prop', key: own('police-car'), note: 'it has three wheels', drawn: false },
+    ]);
+    const told = s.priced.prompts.slice(painted);
+    expect(told.filter((p) => p.includes('her collar is torn'))).toHaveLength(1);
+    expect(told.some((p) => p.includes('it has three wheels'))).toBe(true);
+    const redrawn = await judge();
+    expect(redrawn.baseAssetId).not.toBe(judged.baseAssetId);
+    expect(redrawn.poses).toHaveLength(judged.poses.length);
+    for (const p of redrawn.poses) expect(judged.poses.map((x) => x.spriteAssetId)).not.toContain(p.spriteAssetId);
+    const kept = await things();
+    expect(kept.spriteAssetId).toBe(car.spriteAssetId);
+    expect([askedOf(kept.qa), triedOf(kept.qa)]).toEqual([null, { note: 'it has three wheels', at: expect.any(String), renderId: e.id, drawn: false }]);
+    // Asked once, drawn once: the next render's price has none of it.
+    expect((await estimate()).askedRedraws).toBeUndefined();
     expect(e.asked.map((x) => x.shots)).toEqual([[one, two]]);
     expect(e.asked[0]!.user).toContain('make every scene livelier');
     expect(e.report.stagingKept).toEqual({ mode: 'on', of: 2, kept: 0, from: d.id, why: ['the note was for every scene: all staged again'], fresh: shots.map((shotKey) => ({ shotKey, why: 'the note was for every scene' })), notes: [], written: 2, notWritten: [], saved: true });

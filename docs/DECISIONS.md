@@ -6954,7 +6954,29 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-965). Reversible: the co
   having minded it.
 -  **What still changes a drawing.** The look judge's defects, which are checked on the drawing itself first; the
   checks of the drawings under a newer version of their rules; and the review itself for a drawing that no video has
-  shown, that was drawn since, or whose last video was left with the fault it could not put right. The pages have no
-  button yet to have one drawing made again.
+  shown, that was drawn since, or whose last video was left with the fault it could not put right; and its owner, on
+  the channel's page (SW-189).
 -  **Its money.** Less: up to about US$1 of a later render, by the sweep's estimate. The review itself is asked and
   priced as before.
+
+## SW-189: Its owner can have one drawing made again; it is asked for on a page and drawn by the next render (KI-966)
+
+Date: 2026-12-24. Status: in code, not yet deployed (KI-966). Reversible: the code; the requests are fields on the
+drawings' own records, with no migration.
+
+-  **What is decided.** Each person, pose, thing and place of a channel's cast library has "Draw it again" with one line
+  for what is wrong. The page only notes it. The next render that uses the drawing makes it once more, told that line.
+-  **Why not at once.** A drawing is made with its story's guide, its anchors, its checks and its spending limit, and
+  all of them are the render's. One made from a page would need its own price, its own confirmation and its own limit,
+  and could change a picture under a video being made. The render's price is confirmed by the owner as it always was,
+  and counts what was asked for.
+-  **Once.** A request is spent when it has been tried, whichever way it went: a drawing that fails its check again and
+  again is not paid for in every render. The old drawing stays, the page says so, and it can be asked for again in
+  other words. One that could not be tried (the render's money, the drawing service) stays asked for.
+-  **A person brings their poses.** The poses the video uses are drawn again from the person's new picture, the others
+  when a video next needs them; the price counts every pose in use. One pose can be asked for alone.
+-  **What cannot be asked.** The presenter (made by hand), a drawing not in use, and anything while a video of the
+  channel is being made. A note may not name the real person a figure stands for: it is told to the painter, and a
+  real person is drawn as a general figure, never a likeness (`REAL_LIKENESS_RULE`).
+-  **Its money.** None by itself: one picture and its check for each drawing asked for, a few cents, in the render the
+  owner confirms.

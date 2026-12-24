@@ -53,8 +53,14 @@ export async function withoutOwed(db: Database, lib: CastLibrary, channelId: str
   };
   const [owedProps, owedSets] = [await owedKeys(props), await owedKeys(sets)];
   if (!owed) return { cast, owed };
+  // One also asked for by the owner (KI-966) is one picture, counted as missing.
+  const asked = cast.asked?.filter(({ kind, key }) => {
+    const [own, pose] = key.split('/') as [string, string | undefined];
+    return kind === 'prop' ? !owedProps.has(own) : kind === 'set' ? !owedSets.has(own) : !owedPeople.has(own) && !(pose && owedPoses.get(own)?.has(pose));
+  });
   return {
     cast: {
+      ...(asked?.length ? { asked } : {}),
       characters: cast.characters.filter((c) => !owedPeople.has(c.key)).map((c) => (owedPoses.has(c.key) ? { ...c, poses: c.poses.filter((p) => !owedPoses.get(c.key)!.has(p)) } : c)),
       props: cast.props.filter((p) => !owedProps.has(p.key)),
       sets: cast.sets.filter((s) => !owedSets.has(s.key)),

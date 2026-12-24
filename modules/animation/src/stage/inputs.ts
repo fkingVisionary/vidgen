@@ -8,6 +8,7 @@ import { projectGuide, type EffectiveGuide } from '../channel/service.ts';
 import { onScreenTextOf, stagesCharts, stagesMaps, visualPolicy } from '../visual-policy.ts';
 import { storyCast } from './plan.ts';
 import { tileShots } from './spec.ts';
+import { askedOf } from '../cast/asked.ts';
 import type { NarrationCharacters } from './narrator.ts';
 import { guardOfReport, type StoryRecord } from './story-keys.ts';
 import type { CastIndex, ShotInput, StageWord, SubjectInput } from './types.ts';
@@ -79,11 +80,22 @@ export function emotionAt(blocks: readonly { startMs: number; endMs: number; emo
  */
 export async function castIndex(db: Db, channelId: string): Promise<CastIndex> {
   const [characters, props, sets] = await Promise.all([
-    db.castCharacter.findMany({ where: { channelId, status: 'APPROVED' }, include: { poses: { where: { status: 'APPROVED' }, select: { poseKey: true }, orderBy: { createdAt: 'asc' } } }, orderBy: { key: 'asc' } }),
+    db.castCharacter.findMany({ where: { channelId, status: 'APPROVED' }, include: { poses: { where: { status: 'APPROVED' }, select: { poseKey: true, qa: true }, orderBy: { createdAt: 'asc' } } }, orderBy: { key: 'asc' } }),
     db.castProp.findMany({ where: { channelId, status: 'APPROVED' }, orderBy: { key: 'asc' } }),
     db.castSet.findMany({ where: { channelId, status: 'APPROVED' }, orderBy: { key: 'asc' } }),
   ]);
+  // KI-966: a person asked for again brings every pose of theirs with them.
+  const asked = [
+    ...characters.flatMap((c) => {
+      const all = !!askedOf(c.qa);
+      const poses = c.poses.filter((p) => all || askedOf(p.qa)).map((p) => ({ kind: 'pose' as const, key: `${c.key}/${p.poseKey}` }));
+      return all ? [{ kind: 'character' as const, key: c.key }, ...poses] : poses;
+    }),
+    ...props.filter((p) => askedOf(p.qa)).map((p) => ({ kind: 'prop' as const, key: p.key })),
+    ...sets.filter((s) => askedOf(s.qa)).map((s) => ({ kind: 'set' as const, key: s.key })),
+  ];
   return {
+    ...(asked.length ? { asked } : {}),
     characters: characters.map((c) => ({ key: c.key, name: c.name, description: [c.genericFigure ?? c.description, c.costume ? `costume: ${c.costume}` : null, c.features ? `features: ${c.features}` : null].filter(Boolean).join('; '), basis: c.basis, nameLabel: c.nameLabel, poses: c.poses.map((p) => p.poseKey) })),
     props: props.map((p) => ({ key: p.key, name: p.name, description: p.description })),
     sets: sets.map((s) => ({ key: s.key, name: s.name, description: s.description })),
