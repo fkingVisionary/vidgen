@@ -15,6 +15,7 @@ import {
   estimateText,
   informs,
   lastLikeText,
+  lastStepWords,
   levelsText,
   lookWords,
   mockText,
@@ -23,6 +24,7 @@ import {
   progressWords,
   renderLabel,
   renderLine,
+  renderProgressEvent,
   renderRequest,
   scenesText,
   sourcesText,
@@ -257,14 +259,21 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
 
 /** A render waiting or running: what it does now (the job's latest progress), updating as it goes. */
 export function RenderProgress({ project: p, render }: { project: ProjectDetailView; render: Pick<AnimationRenderSummaryView, 'status' | 'storyboardVersion'> }) {
-  const latest = p.events.find((e) => e.type === 'JOB_PROGRESS');
+  const latest = render.status === 'RUNNING' ? renderProgressEvent(p) : null;
+  // The page reads its project again every few seconds while a job runs, so the time is told afresh with it.
+  const last = latest ? lastStepWords(latest.createdAt, Date.now()) : null;
   return (
     <div id={ANCHORS.progress} className="scroll-mt-4 rounded-md bg-sky-50 p-3 text-sm text-sky-900" role="status" data-render-running>
       <p className="font-medium">
         {render.status === 'QUEUED' ? 'Waiting to start' : 'Rendering'} the animated video of storyboard v{render.storyboardVersion}: choreography, cast images, the render, the mix, then the checks. This page updates as it goes.
       </p>
       {/* KI-911: the job's own progress line names frames and parts; said in plain words, and only once it runs. */}
-      {latest && render.status === 'RUNNING' && <p className="mt-1 text-sm break-words">{progressWords(latest.message)}</p>}
+      {latest && <p className="mt-1 text-sm break-words">{progressWords(latest.message)}</p>}
+      {last && (
+        <p className={last.quiet ? 'mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-sm break-words text-amber-900' : 'mt-0.5 text-sm text-sky-800'} data-last-step={last.quiet ? 'quiet' : 'moving'}>
+          {last.text}
+        </p>
+      )}
     </div>
   );
 }

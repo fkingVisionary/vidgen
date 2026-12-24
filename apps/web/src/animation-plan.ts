@@ -352,15 +352,56 @@ export function checksLine(checks: readonly Pick<AnimationCheck, 'name' | 'ok' |
   return flagged.length === 0 ? `All ${counted.length} checks passed.` : `${flagged.length} of ${counted.length} flagged: ${flagged.map((c) => `${checkName(c)} (${c.detail})`).join('; ')}.`;
 }
 
+/** The parts of a render, by how its job's progress lines start: the first that fits says what the render is doing. */
+const RENDER_PARTS: readonly (readonly [RegExp, string])[] = [
+  [/batch service.*waiting at most/, 'Waiting for the AI to answer: it can take up to an hour, and costs half as much this way'],
+  [/^(?:Art direction|Modern anchors|A story of|Cast keys)\b/, 'Planning the people, places and things'],
+  [/^(?:Choreographing|Director's review|Kept staging)\b/, 'Planning what happens in each scene'],
+  [/^(?:Re-staging|Director's fixes|Staging rules|Said and shown|Never blank)\b/, 'Putting right the scenes its checks sent back'],
+  [/^Look review\b/, 'Checking how the finished scenes look'],
+  [/^(?:Mixing|Sound effects)\b/, 'Mixing the voice, the music and the sounds'],
+];
+
 /**
  * What a render is doing now, from its job's latest progress line (KI-911: the line itself names frames, parts and
- * scenes for an operator): the video being put together, with how far it is when the line says, else the work before
- * and after it.
+ * scenes for an operator): the pictures being drawn and the video being put together, with how far each is when the
+ * line says, and which part of the work it is otherwise (KI-964).
  */
 export function progressWords(message: string): string {
-  if (!/^Rendering\b/.test(message)) return 'Working on the pictures and sound';
-  const percent = /^Rendering:\s*(\d{1,3})\s*%/.exec(message);
-  return percent ? `Putting the video together: ${percent[1]}%` : 'Putting the video together';
+  const drawing = /^Drawing the cast: picture (\d+) of (\d+)\b/.exec(message);
+  if (drawing) return `Drawing the people, places and things: ${drawing[1]} of ${drawing[2]}`;
+  if (/^Rendering\b/.test(message)) {
+    const percent = /^Rendering:\s*(\d{1,3})\s*%/.exec(message);
+    return percent ? `Putting the video together: ${percent[1]}%` : 'Putting the video together';
+  }
+  return RENDER_PARTS.find(([starts]) => starts.test(message))?.[1] ?? 'Working on the pictures and sound';
+}
+
+/**
+ * The newest progress of the render that runs now: null until it has written one. The project's newest progress line can
+ * be an earlier job's (the narration's, yesterday's render's), which says nothing of this one.
+ */
+export function renderProgressEvent(p: Pick<ProjectDetailView, 'events' | 'jobs'>): ProjectDetailView['events'][number] | null {
+  const started = p.jobs.find((j) => j.type === 'ANIMATION_RENDER' && j.status === 'RUNNING')?.startedAt;
+  const latest = p.events.find((e) => e.type === 'JOB_PROGRESS');
+  return latest && started && Date.parse(latest.createdAt) >= Date.parse(started) ? latest : null;
+}
+
+/** A render whose last step is older than this is said to be slower than usual: its longest planned wait is an hour. */
+export const QUIET_AFTER_MS = 90 * 60_000;
+
+/**
+ * How long ago a running render last did something, so that a first render of hours is seen to move (KI-964); once that
+ * is longer than any step should take, what it may mean and what is safe. Null for a time that cannot be read.
+ */
+export function lastStepWords(at: string, now: number): { text: string; quiet: boolean } | null {
+  const ms = now - Date.parse(at);
+  if (!Number.isFinite(ms)) return null;
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  const hours = Math.floor(minutes / 60);
+  const ago = hours ? `${hours} h${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${minutes} min`;
+  if (ms < QUIET_AFTER_MS) return { text: minutes < 1 ? 'Last step: just now.' : `Last step: ${ago} ago.`, quiet: false };
+  return { text: `No new step for ${ago}, which is longer than a step should take. Everything it finished is kept; if this does not change, the server may need a restart, and the render then goes on by itself.`, quiet: true };
 }
 
 /** The mixer's measured levels, read defensively (the report stores it as the mixer wrote it). */

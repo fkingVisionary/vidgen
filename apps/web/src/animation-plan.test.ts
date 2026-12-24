@@ -40,7 +40,7 @@ import {
   versionChoices,
   EMPTY_UPLOAD,
 } from './animation-plan.ts';
-import { NO_FULL_PRICE, castReviewSaid, mockText, noFullPrice } from './animation-plan.ts';
+import { NO_FULL_PRICE, castReviewSaid, lastStepWords, mockText, renderProgressEvent, noFullPrice } from './animation-plan.ts';
 import { linkedOutside, linkedRender, openRender, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
 
 const job = (status: JobView['status']) => ({ id: `job-${status}`, type: 'ANIMATION_RENDER', status }) as JobView;
@@ -371,9 +371,49 @@ describe('a render in words', () => {
     expect(progressWords('Rendering: resumed at scene 4 of 12 after a restart (3 of 6 parts were already drawn)')).toBe('Putting the video together');
     expect(progressWords('Rendering again: 2 of 6 parts are unchanged and kept; drawing from scene 5 of 12')).toBe('Putting the video together');
     // Anything else: the work before and after it.
-    expect(progressWords('Choreographing SH004 (4/12)')).toBe('Working on the pictures and sound');
-    expect(progressWords('Said and shown: 2 ABSENT, 1 PERSON')).toBe('Working on the pictures and sound');
+    expect(progressWords('Paper gaps: 3 closed')).toBe('Working on the pictures and sound');
     expect(progressWords('')).toBe('Working on the pictures and sound');
+  });
+
+  it('which part of the work a render is on, from the lines its job writes (KI-964)', () => {
+    expect(progressWords('Drawing the cast: picture 34 of 92 (pose the-mayor/points); 30 drawn new so far, the rest already in the library')).toBe('Drawing the people, places and things: 34 of 92');
+    expect(progressWords("Sent 24 requests to the AI's batch service (half price), waiting at most 60 minutes")).toBe('Waiting for the AI to answer: it can take up to an hour, and costs half as much this way');
+    expect(progressWords('Art direction: designing the cast of this video (a model call)')).toBe('Planning the people, places and things');
+    expect(progressWords('Choreographing section 3: 5 shot(s) (answered by the batch service)')).toBe('Planning what happens in each scene');
+    expect(progressWords("Director's review: 107 of 107 scene(s) read, 12 under 7 of 10")).toBe('Planning what happens in each scene');
+    expect(progressWords("Director's fixes: 12 of 12 scene(s) staged again with the director's notes")).toBe('Putting right the scenes its checks sent back');
+    expect(progressWords('Re-staging section precheck.0: 5 shot(s) (a model call)')).toBe('Putting right the scenes its checks sent back');
+    expect(progressWords('Staging rules: 9 shot(s) break one before the render')).toBe('Putting right the scenes its checks sent back');
+    expect(progressWords('Look review: 107 scene(s) scored')).toBe('Checking how the finished scenes look');
+    expect(progressWords('Mixing: narration + 6 music cue(s)')).toBe('Mixing the voice, the music and the sounds');
+  });
+
+  it("only the running render's own progress is told, never an earlier job's (KI-964)", () => {
+    type P = Parameters<typeof renderProgressEvent>[0];
+    const job = (over: object) => ({ type: 'ANIMATION_RENDER', status: 'RUNNING', startedAt: '2026-12-24T10:00:00Z', ...over });
+    const event = (createdAt: string, type = 'JOB_PROGRESS') => ({ id: createdAt, type, message: 'Look review: 3 scene(s) scored', createdAt });
+    const of = (jobs: object[], events: object[]) => renderProgressEvent({ jobs, events } as unknown as P);
+    // Newest first, as the project's page has them.
+    expect(of([job({})], [event('2026-12-24T10:05:00Z', 'NOTE'), event('2026-12-24T10:04:00Z'), event('2026-12-24T10:01:00Z')])?.createdAt).toBe('2026-12-24T10:04:00Z');
+    // Just started: the newest progress is still of the job before it.
+    expect(of([job({})], [event('2026-12-24T03:00:00Z')])).toBeNull();
+    expect(of([job({ status: 'QUEUED', startedAt: null })], [event('2026-12-24T10:04:00Z')])).toBeNull();
+    expect(of([job({ type: 'VOICE_GENERATION' })], [event('2026-12-24T10:04:00Z')])).toBeNull();
+  });
+
+  it('how long ago it last did something, and when that is too long (KI-964)', () => {
+    const now = Date.parse('2026-12-24T12:00:00Z');
+    const ago = (minutes: number) => lastStepWords(new Date(now - minutes * 60_000).toISOString(), now);
+    expect(ago(0)).toEqual({ text: 'Last step: just now.', quiet: false });
+    expect(ago(4)).toEqual({ text: 'Last step: 4 min ago.', quiet: false });
+    expect(ago(65)).toEqual({ text: 'Last step: 1 h 5 min ago.', quiet: false });
+    // An hour is what it waits for the AI at most: nothing is said to be wrong until well past it.
+    expect(ago(89)!.quiet).toBe(false);
+    expect(ago(100)).toMatchObject({ quiet: true, text: expect.stringMatching(/^No new step for 1 h 40 min, .*Everything it finished is kept/) });
+    expect(ago(120)!.text).toMatch(/^No new step for 2 h,/);
+    // A server's clock a little ahead of the phone's is "just now", and a time that cannot be read says nothing.
+    expect(ago(-2)!.text).toBe('Last step: just now.');
+    expect(lastStepWords('not a time', now)).toBeNull();
   });
 
   it('render speed and cost', () => {
