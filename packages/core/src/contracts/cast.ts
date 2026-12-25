@@ -64,6 +64,120 @@ export function groupWords(name: string, description = ''): string[] {
   return [...new Set([...found(COLLECTIVE, `${name} ${description}`), ...found(PLURAL_ROLE, name)])];
 }
 
+/** Why a character that names several people is refused. */
+export const ONE_PERSON = 'a character is one person: a group is cast as separate characters';
+
+const anyOf = (...words: string[]) => new RegExp(`^(?:${words.join(' ').replaceAll(' ', '|')})$`);
+/** What follows one of these says more of a person, never who they are: "the leader | of the robbers". */
+const NAME_ENDS = anyOf(
+  'of from at in with without no who whose on for outside inside by behind beside near under to that against between',
+  'among around as dressed called known holding wearing carrying guarding watching driving leading working standing',
+  'sitting waiting showing',
+);
+const COUNT = anyOf(
+  '\\d+ two three four five six seven eight nine ten both all several many some few dozen dozens hundred hundreds',
+  'thousand thousands',
+);
+/** "Policemen", "townspeople"; an abdomen and Carmen are neither. */
+const MEN = '(?!(?:abdo|car|o|speci|ye)men$)[a-z]*(?:men|women|people|folk)';
+/** Several people under one word. A force, a court or a company is a body someone is from, never counted here. */
+const TOGETHER = anyOf(
+  'groups? gangs? crowds? mobs? police staff crews? teams? squads? jury juries press media paparazzi public army navy',
+  'patrols? troops? militia people persons folk family families couples? pairs? trio duo councils? committees?',
+  'assembly gathering audience congregation choir delegation guilds? unions? colleges? clergy children everyone',
+  `everybody members others rest ${MEN}`,
+);
+/** Plurals that are people wherever they stand, in a title's capital letters too ("Bank Robbers"). */
+const PEOPLE_PLURAL = anyOf(
+  'accomplices adults agents boys brothers burglars buyers bystanders cashiers citizens clerks colleagues commuters',
+  'cops couriers criminals crooks customers dealers demonstrators detectives doctors drivers employees engineers',
+  'farmers figures firefighters florists friends gangsters girls growers guards guests hijackers hostages inmates',
+  'investigators journalists judges kidnappers kids lawyers magistrates mechanics merchants mourners neighbou?rs',
+  'negotiators nuns nurses officers officials onlookers operators paramedics passengers photographers pilots',
+  'prisoners prosecutors protesters regents relatives reporters residents robbers sailors shoppers sisters smugglers',
+  'soldiers spectators students suspects technicians teenagers tellers thieves tourists traders twins victims',
+  'villagers visitors weavers witnesses workers',
+);
+/** A plural by its ending ("hostages"), and none that only look like one ("boss", "genius", "Lars", "Mrs"). */
+const PLURAL = /^(?!(?:anders|charles|claes|hans|james|jones|lars|mats|moses|nils)$)[a-z]{3,}(?<![aius])s$/;
+
+/**
+ * The words that say who a cast entry is (KI-978), in small letters and without the article: its name up to the word
+ * that says where they are from, what they hold or whom they belong to, and without a number at the end. "The leader of
+ * the robbers" is "leader", "Helicopter crew member 2" is "helicopter crew member"; the last of them is its noun.
+ */
+export function castHead(name: string): string[] {
+  const words: string[] = [];
+  // A hyphen inside a word joins two ("ex-soldier"); one that stands alone ends the name, as any other dash does.
+  for (const raw of name.toLowerCase().replace(/(\S)-(?=\S)/g, '$1 ').replace(/[–—]/g, ' : ').split(/\s+/)) {
+    const word = raw.replace(/^['"“”‘’#]+|['"“”‘’.!?]+$/g, '');
+    const [head, rest] = word.split(/[:(,;/]|^-/, 2);
+    if (head && words.length && NAME_ENDS.test(head)) break;
+    if (head && (words.length || !/^(?:an?|the)$/.test(head))) words.push(head);
+    // A bracket, a comma or a colon ends the name; so does the end of a sentence (a place's name is often its words).
+    if (words.length && (rest !== undefined || /[a-z]{4,}[.!?]$/.test(raw))) break;
+  }
+  const numbered = words.length > 1 && COUNT.test(words.at(-1)!) && !/^(?:all|first|last|other)$/.test(words.at(-2)!);
+  if (numbered) words.pop();
+  if (numbered && words.length > 1 && /^(?:nr|number)$/.test(words.at(-1)!)) words.pop();
+  return words;
+}
+
+/** Several people in the words a description opens with. */
+const MANY_OF = anyOf('groups? gangs? crowds? mobs? teams? crews? squads? trio dozens? hundreds');
+/** One word for a few people who belong together. */
+const FEW = anyOf('couples? pairs? trio duo family families');
+/** Several people as a description opens with them. Not a force or a staff: "hotel staff" is said of one porter too. */
+const PEOPLE_FIRST = anyOf('persons children members everyone everybody', MEN);
+/** What follows a word for people, where it says what they do and not who one of them is ("a family | man"). */
+const GOES_ON = /^(?:[a-z]+(?:ing|ed)|all|each|sat|stood|laden|together)$/;
+
+/**
+ * A description that opens by naming several ("two men in grey", "people with shopping bags", "an elderly couple");
+ * "both hands in his pockets" and "a family man" are one person's.
+ */
+function opensWithSeveral(description: string): boolean {
+  const opening = description.trim().toLowerCase().replace(/^(?:an?|the)\s+/, '');
+  const words = opening.split(/[^a-z\d-]+/, 5);
+  if (words.slice(0, 3).some((w, i) => MANY_OF.test(w) && words[i + 1] === 'of')) return true;
+  const people = (w: string) => PEOPLE_PLURAL.test(w) || TOGETHER.test(w);
+  if (COUNT.test(words[0]!) && words.slice(1, 4).some(people)) return true;
+  // The first phrase ends at a comma, at "and" and at what says where they are ("men | and women", "people | with").
+  const phrase = opening.split(/[,;.:(]/, 1)[0]!.split(/\s+/);
+  const end = phrase.findIndex((w) => NAME_ENDS.test(w) || /^(?:and|or)$/.test(w));
+  const first = end < 0 ? phrase : phrase.slice(0, end);
+  const at = first.slice(0, 4).findIndex((w) => FEW.test(w) || PEOPLE_FIRST.test(w) || PEOPLE_PLURAL.test(w));
+  if (at < 0 || (at + 1 < first.length && !GOES_ON.test(first[at + 1]!))) return false;
+  // "A pair of glasses" and "a couple of days" are no people.
+  return !FEW.test(first[at]!) || phrase[at + 1] !== 'of' || phrase.slice(at + 2, at + 5).some(people);
+}
+
+/**
+ * Whether a cast entry names several people (KI-978): its noun is one word for many ("the police"), a count ("three
+ * robbers") or a plural ("the robbers"), or its description opens by saying so ("a crowd of onlookers"). Only the
+ * entry's own noun is read: "a college student", "a family man" and "the boss of the gang" are one person each, and
+ * were cast as three strangers for a word that says where they belong. A plural written as a name is one only where it
+ * can be nothing else ("Bank Robbers", "The Smugglers"; "Thomas Andrews" and "the pilot Thomas Andrews" are a man).
+ */
+export function namesSeveral(name: string, description = ''): boolean {
+  const head = castHead(name);
+  const noun = head.at(-1) ?? '';
+  if (TOGETHER.test(noun) || COUNT.test(noun) || PEOPLE_PLURAL.test(noun)) return true;
+  if (noun.endsWith('s') && head.slice(0, -1).some((w) => COUNT.test(w))) return true;
+  const alone = head.length === 1 && /^\s*the\s/i.test(name);
+  if (PLURAL.test(noun) && (alone || new RegExp(`\\b${noun}\\b`).test(name))) return true;
+  return opensWithSeveral(description);
+}
+
+/**
+ * Whether a name that may be a group's or not ("Wardens", "The couple next door") is one, by a description that opens
+ * with several people. A name that is plainly one person's ("Detective") stays one, whatever its description says.
+ */
+export function describesSeveral(name: string, description: string): boolean {
+  const head = castHead(name);
+  return (PLURAL.test(head.at(-1) ?? '') || head.some((w) => FEW.test(w))) && opensWithSeveral(description);
+}
+
 /** The structured result of one cast item's asset QA (stored on the row). */
 export const CastQaVision = z.object({
   singleFigure: z.boolean(),
@@ -211,7 +325,12 @@ export const CastCharacterSpec = z
     features: Text(300),
   })
   .refine((s) => s.basis !== 'REAL_LABELLED' || !!s.genericFigure, { message: 'a real person needs a generic figure to be drawn as (never a likeness)', path: ['genericFigure'] })
-  .refine((s) => !groupWords(s.name, s.description).length, { message: 'a character is one person: a group is cast as separate characters', path: ['description'] });
+  // KI-978: refused only where the entry itself is several people, never for a group word somewhere in its description
+  // ("a stocky family man"). The plan reads its new people the same way, so none is planned that the painter refuses.
+  .refine((s) => !groupWords(s.name, s.description).length || !namesSeveral(s.name, s.description), {
+    message: ONE_PERSON,
+    path: ['description'],
+  });
 export type CastCharacterSpec = z.input<typeof CastCharacterSpec>;
 
 export const CastPropSpec = z.object({ key: CastKey, name: Text(120), description: Text(800) });
@@ -221,9 +340,16 @@ export type CastPropSpec = z.infer<typeof CastPropSpec>;
 
 /**
  * A set (KI-836): `after`, the place of set `of` as the story left it, painted from that set's approved picture (its
- * reference) changed only by `change` ("its glass broken"); it cannot be had without that picture.
+ * reference) changed only by `change` ("its glass broken"); it cannot be had without that picture. `view` (KI-978): the
+ * place is asked for as one wide view; nothing asks for it yet, and no prompt prints it.
  */
-export const CastSetSpec = z.object({ key: CastKey, name: Text(120), description: Text(800), after: z.object({ of: CastKey, change: Text(400) }).optional() });
+export const CastSetSpec = z.object({
+  key: CastKey,
+  name: Text(120),
+  description: Text(800),
+  after: z.object({ of: CastKey, change: Text(400) }).optional(),
+  view: z.literal('WIDE').optional(),
+});
 export type CastSetSpec = z.infer<typeof CastSetSpec>;
 
 /** Where the opaque part of a keyed sprite sat in the generated image (pixels). */

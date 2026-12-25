@@ -4,8 +4,9 @@ import { ChannelStyleGuideContent, NewChannelGuideContent, historyEconomicsGuide
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
-import { estimateRender, expectedNeeds, secondMemberNeeds } from './estimate.ts';
+import { SHOTS_A_STAGED_POSE, estimateRender, expectedNeeds, secondMemberNeeds, stagedPoseNeeds } from './estimate.ts';
 import type { RenderInputs } from './inputs.ts';
+import { planTold } from './direction.ts';
 import {
   LEFT_OUT_NOTE,
   PAIR,
@@ -13,12 +14,14 @@ import {
   SECOND_MEMBER_NOTE,
   SECOND_MEMBER_POSES,
   UNDRAWN_POSE_NOTE,
+  askForStagedPoses,
   checkNewCast,
   genericExtrasOf,
   groupSubject,
   groupsCheck,
   isSecondMember,
   planScenes,
+  posesTold,
   secondMembersOf,
   stageFromChoreography,
   type RequestedCast,
@@ -358,6 +361,14 @@ describe('GROUP-1: what it says and counts', () => {
     expect(groupSubject(ROBBERS)).toBe(true);
     expect(groupSubject(TASK)).toBe(true);
     expect(groupSubject(MASKED)).toBe(false);
+    // One person, whomever they belong to (KI-978): the noun of the name decides.
+    for (const name of ['The leader of the robbers', 'The council clerk', 'Police officer 1']) {
+      const one = subject('S-ONE', { name, kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' });
+      expect({ name, group: groupSubject(one) }).toEqual({ name, group: false });
+    }
+    // Nor is a real person ever a group, however their name ends.
+    const real = { name: 'the late mr hastings', kind: 'CHARACTER', castKind: 'REAL_PERSON' } as const;
+    expect(groupSubject(subject('S-REAL', { ...real, basis: 'DOCUMENTED' }))).toBe(false);
     expect(groupSubject(HELI)).toBe(false);
     expect(groupSubject(undefined)).toBe(false);
   });
@@ -392,5 +403,158 @@ describe('GROUP-1: what it says and counts', () => {
     const one = subjects.map((x) => (x.key === 'S-ROBBERS' ? ONE : x));
     const derived = expectedNeeds(inputs(subjects)).length - expectedNeeds(inputs(one)).length;
     expect(images(subjects) - images(one)).toBe(derived + 1 + SECOND_MEMBER_POSES);
+  });
+
+  it('KI-978: the estimate counts one pose staged but not asked for in four shots, where such a pose is drawn', () => {
+    const story = Array.from({ length: 107 }, (_, i) => shot(`SH${i + 1}`, ['S-MASKED']));
+    expect(stagedPoseNeeds({ shots: story, guide: { content: sayWhat } })).toHaveLength(
+      Math.ceil(107 / SHOTS_A_STAGED_POSE),
+    );
+    expect(stagedPoseNeeds({ shots: story, guide: { content: sayWhat } }).every((n) => n.kind === 'pose')).toBe(true);
+    expect(stagedPoseNeeds({ shots: story, guide: { content: history } })).toEqual([]);
+    expect(stagedPoseNeeds({ shots: [], guide: { content: sayWhat } })).toEqual([]);
+  });
+});
+
+describe('KI-978: every pose a scene stages is asked for', () => {
+  type Answer = Parameters<typeof checkNewCast>[0];
+  const pose = (character: string, pose: string, description: string | null = null): Answer['poses'][number] => ({
+    character,
+    pose,
+    description,
+  });
+  /** The poses to draw after an answer's scenes, as `person/pose` and their words. */
+  const drawn = (scenes: SceneOutput[], poses: Answer['poses'] = [], c: Ctx = ctx, notes: string[] = []) => {
+    const req = checkNewCast({ characters: [], poses, props: [], sets: [] }, c, notes);
+    secondMembersOf(scenes, c, req, notes);
+    askForStagedPoses(scenes, req, c, notes);
+    return new Map([...req.poses.values()].map((p) => [p.key, p.description]));
+  };
+
+  it('a walk, a point and a pose ordered for somebody else are among the poses to draw, with their words', () => {
+    const notes: string[] = [];
+    const scenes = [
+      scene(VAULT, [actor('a1', 'staff-member', 0.4, ['walk', 'neutral', 'swing-hammer'])]),
+      scene(ROOF, [actor('a1', 'masked-man', 0.3, ['point', 'swing-hammer', 'hold-rope'])]),
+    ];
+    const poses = drawn(
+      scenes,
+      [pose('masked-man', 'swing-hammer', 'both arms high, a heavy hammer over the head')],
+      ctx,
+      notes,
+    );
+    expect(Object.fromEntries(poses)).toEqual({
+      'masked-man/swing-hammer': 'both arms high, a heavy hammer over the head',
+      'staff-member/walk': null,
+      'staff-member/swing-hammer': 'both arms high, a heavy hammer over the head',
+      'masked-man/hold-rope': null,
+    });
+    // "point" is in the library already: nothing is asked for it.
+    expect(notes).toEqual([
+      'pose "staff-member/walk" staged but not asked for: added',
+      'pose "staff-member/swing-hammer" staged but not asked for: added',
+      'pose "masked-man/hold-rope" staged but not asked for: added',
+    ]);
+    const told = planScenes(ctx, [{ scenes, newCast: { characters: [], poses: [], props: [], sets: [] } }]);
+    expect(told.scenes.flatMap((s) => s.needs.map((n) => n.key))).toEqual(
+      expect.arrayContaining(['staff-member/walk', 'staff-member/swing-hammer', 'masked-man/swing-hammer']),
+    );
+    expect(posesTold(told.notes, told.scenes)).toBe(
+      'poses: 4 staged but not asked for were added, 0 refused, 0 dropped for want of a drawing',
+    );
+  });
+
+  it('a pose keeps what the person does, and what was cut from one is noted for the report to count', () => {
+    const notes: string[] = [];
+    const scenes = [scene(VAULT, [actor('a1', 'staff-member', 0.4, ['take-notes', 'show-card'])])];
+    const poses = drawn(
+      scenes,
+      [
+        pose('staff-member', 'take-notes', 'a pen in one hand and writing on a notepad'),
+        pose('staff-member', 'show-card', 'holding up a card reading YES'),
+      ],
+      ctx,
+      notes,
+    );
+    expect(Object.fromEntries(poses)).toEqual({
+      'staff-member/take-notes': 'a pen in one hand and writing on a notepad',
+      'staff-member/show-card': 'holding up a card',
+    });
+    expect(notes).toEqual([
+      'new pose "staff-member/show-card": "reading YES" taken out of its words: nothing written is drawn',
+    ]);
+    // Counted with the plan's own, and once however many rounds asked for it.
+    const cap = 'character "clerk": "with a logo" taken out of its words: nothing written is drawn';
+    expect(planTold([cap], [...notes, ...notes])).toEqual(['writing taken out of the words of 2 drawing(s)']);
+    expect(planTold([], notes)).toEqual(['writing taken out of the words of 1 drawing(s)']);
+  });
+
+  it('never for someone never shown, a key nobody has or somebody the scene leaves out, nor on another channel', () => {
+    const scenes = [
+      scene(COCKPIT, [actor('a1', 'pilot', 0.4, ['walk'])]),
+      scene(VAULT, [actor('a1', 'nobody', 0.4, ['walk']), actor('a2', 'judge', 0.7, ['walk'])]),
+    ];
+    expect([...drawn(scenes).keys()]).toEqual([]);
+    expect([
+      ...drawn([scene(VAULT, [actor('a1', 'staff-member', 0.4, ['walk'])])], [], {
+        ...ctx,
+        guide: history as typeof sayWhat,
+      }).keys(),
+    ]).toEqual([]);
+    expect(posesTold([], [])).toBeNull();
+  });
+
+  it('a second member keeps to the poses chosen for it', () => {
+    const many = ['lift', 'drag', 'throw', 'dig', 'saw', 'push', 'pull', 'jump', 'crawl', 'lean'];
+    const scenes = [
+      ...many
+        .slice(0, SECOND_MEMBER_POSES)
+        .flatMap((p) => [twice(ROOF, 'masked-man', [p]), twice(LADDER, 'masked-man', [p])]),
+      ...many
+        .slice(SECOND_MEMBER_POSES)
+        .map((p) => scene(ROOF, [actor('a1', 'masked-man', 0.3), actor('a2', 'masked-man-2', 0.6, [p])])),
+    ];
+    const keys = [...drawn(scenes).keys()].filter((k) => k.startsWith('masked-man-2/'));
+    expect(keys.length).toBeLessThanOrEqual(SECOND_MEMBER_POSES);
+    for (const p of many.slice(SECOND_MEMBER_POSES)) expect(keys).not.toContain(`masked-man-2/${p}`);
+  });
+
+  it('a pose is never refused for a letter, a badge or a screen in it, and loses only what would be written', () => {
+    const table: [string, string | null][] = [
+      ['holding a folded letter in one hand', 'holding a folded letter in one hand'],
+      ['holding a blank newspaper open in both hands', 'holding a blank newspaper open in both hands'],
+      ['holding up a plain blank badge', 'holding up a plain blank badge'],
+      ['writing in a small notebook', 'writing in a small notebook'],
+      ['head bent over a sheet of paper, reading it', 'head bent over a sheet of paper, reading it'],
+      [
+        'both hands on a keyboard, staring at a blank screen, no text',
+        'both hands on a keyboard, staring at a blank screen',
+      ],
+      ['dials a number on an old phone', 'dials a number on an old phone'],
+      ['reads the headline, shocked', 'reads the headline, shocked'],
+      ["holding a card reading 'HELP'", 'holding a card'],
+      ['no text, no letters', null],
+      ['', ''],
+    ];
+    const notes: string[] = [];
+    const req = checkNewCast(
+      { characters: [], poses: table.map(([said], i) => pose('judge', `act-${i + 1}`, said)), props: [], sets: [] },
+      ctx,
+      notes,
+    );
+    expect(table.map((_, i) => req.poses.get(`judge/act-${i + 1}`)?.description)).toEqual(
+      table.map(([, left]) => left),
+    );
+    expect(notes.filter((n) => n.includes('taken out of its words'))).toHaveLength(3);
+    expect(notes.some((n) => n.includes('refused'))).toBe(false);
+    // Everywhere else such a pose is refused as before.
+    const before: string[] = [];
+    const other = checkNewCast(
+      { characters: [], poses: [pose('judge', 'letter', 'holding a folded letter in one hand')], props: [], sets: [] },
+      { ...ctx, guide: history as typeof sayWhat },
+      before,
+    );
+    expect(other.poses.size).toBe(0);
+    expect(before).toEqual(['new pose "judge/letter" refused: its description would put text into the sprite']);
   });
 });

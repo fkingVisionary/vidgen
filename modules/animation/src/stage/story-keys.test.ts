@@ -14,6 +14,7 @@ import {
   derivedKey,
   guardOfReport,
   heldDrawings,
+  isNewStory,
   numberedKey,
   ownCast,
   ownKey,
@@ -229,6 +230,19 @@ describe('KEYGUARD-1: which stories keep their own drawings', () => {
   it('a sample render keeps plain keys, whatever else', () => {
     expect(decide({ sample: true })).toEqual({ tag: TAG, guarded: false });
     expect(decide({ sample: true, kept: { guard: TAG }, records: ['guarded'] })).toEqual({ tag: TAG, guarded: false });
+  });
+
+  it('KI-978: a new story is one that files under its tag; never story 1, a sample, or a story while the switch is off', () => {
+    expect(isNewStory(decide())).toBe(true);
+    // The same on its later renders and a Retry, whose plan was kept with the mark.
+    expect(isNewStory(decide({ kept: { guard: TAG } }))).toBe(true);
+    expect(isNewStory(decide({ records: ['guarded'] }))).toBe(true);
+    // Story 1: kept before the tags, or finished before them.
+    expect(isNewStory(decide({ kept: {} }))).toBe(false);
+    expect(isNewStory(decide({ records: ['legacy', null] }))).toBe(false);
+    expect(isNewStory(decide({ sample: true, kept: { guard: TAG }, records: ['guarded'] }))).toBe(false);
+    expect(isNewStory(undefined)).toBe(false);
+    expect(isNewStory(null)).toBe(false);
   });
 
   it('the same answer on every later render, a Retry and after a restart: once under its tag, always', () => {

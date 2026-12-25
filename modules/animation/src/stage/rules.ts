@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { groupWords, type RenderStageParams, type StageActor, type StageCameraKey, type StagePop, type StageProp, type StageShape } from '@docengine/core';
+import { castHead, describesSeveral, groupWords, namesSeveral, type ContinuitySpec, type RenderStageParams, type StageActor, type StageCameraKey, type StagePop, type StageProp, type StageShape } from '@docengine/core';
 import { lightOf, namedLight, tintOf, type NamedLight, type StageTint, type TimeOfDayLight } from '../cast/prompts.ts';
 import type { SpriteAspect } from './motion.ts';
 import type { CastPlanCharacter, ShotInput } from './types.ts';
@@ -354,7 +354,7 @@ const MEMBER_LOOKS: Record<MemberSex, readonly { build: string; age: string; mar
 /** The shade of the group's clothes each member wears (the same garments). */
 const MEMBER_SHADES = [null, 'a lighter shade', 'a darker shade', 'a more faded shade'] as const;
 
-function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n: number, period: boolean, from = true): CastPlanCharacter[] {
+function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n: number, period: boolean, from = true, plain = false): CastPlanCharacter[] {
   const one = singularOf(c.name);
   const hash = createHash('sha256').update(c.key).digest();
   const h = hash[0]! % 4;
@@ -366,14 +366,16 @@ function coherentMembers(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' |
   // The group's own words, as a member's: what it says of who they are, never another costume. A clause that names
   // the group as a group ("townsfolk of a later year…") or would put text into the sprite is left out: the cast
   // library refuses a character described as a crowd, and one with words on it (CastCharacterSpec, characterProblem).
-  const fits = (x: string) => !!x && !groupWords('', x).length && !SPRITE_TEXT.test(x) && !SEVERAL.test(x);
+  // Words made plain before (KI-978) hold no writing: a "plain blank badge" in them stays.
+  const texty = (x: string) => !plain && SPRITE_TEXT.test(x);
+  const fits = (x: string) => !!x && !groupWords('', x).length && !texty(x) && !SEVERAL.test(x);
   const group = (c.description ?? '').split(';').map((x) => x.trim()).filter(fits).join('; ');
   // Who they are, as ONE of them (PILOT-FIX-4): "one of the bomb technicians" drew three technicians; "a bomb
   // technician" draws one. A name with no plural person in it (a force, a court, a company) is where they are from.
   const of_ = from ? memberOf(c.name, one) : null;
   // The group's clothes and marks, as one person's: a clause that counts or names several people goes.
   const single = (x: string | null | undefined) => {
-    const kept = (x ?? '').split(';').map((y) => y.split(',').filter((z) => !SEVERAL.test(z) && !SPRITE_TEXT.test(z)).join(',').trim()).filter(Boolean).join('; ');
+    const kept = (x ?? '').split(';').map((y) => y.split(',').filter((z) => !SEVERAL.test(z) && !texty(z)).join(',').trim()).filter(Boolean).join('; ');
     return kept || (x ?? '');
   };
   const facial = /\b(?:beards?|bearded|moustaches?|mustaches?|whiskers|stubble|sideburns)\b/i;
@@ -433,6 +435,65 @@ export function singularOf(name: string): string {
 export const isGroup = (c: { name: string; description: string }) => groupWords(c.name, c.description).length > 0;
 
 /**
+ * KI-978 (COSTUME-1): whether the name of a cast entry is a group's. Only its noun is judged: what stands after of,
+ * from, at, in, with, who, a colon or a bracket says where the person belongs, and a number at the end which of them
+ * they are. "The leader of the robbers", "Officer 2" and "a guard from the depot" are one person each; "three robbers",
+ * "the robbers" and "the police" are groups. The rule is the cast library's own (namesSeveral), so nobody is planned
+ * whom the painter refuses. Before this any group word anywhere, in the description too, made three strangers of "a
+ * lanky college student", and they took the places of the story's own people.
+ */
+export const isGroupEntry = (name: string): boolean => namesSeveral(name);
+
+/**
+ * What a new cast entry is drawn as where the channel has staging rules (KI-978): a group is several single people,
+ * everyone else is one. The storyboard decides first: a subject it cast as anyone but a real group is one person,
+ * whatever they are called, and where the entry is worded as several it is drawn as ONE of them, never as a crowd in
+ * one picture. A real person is themselves by definition: "the late mr hastings" is no plural. A real group is split
+ * where the entry is the group itself ("The court" for the district court), not where the art director already gave one
+ * of its people ("Judge"). `description` settles only a name that may be either ("Wardens": describesSeveral).
+ */
+export function castAs(
+  name: string,
+  subject?: Pick<ContinuitySpec, 'name' | 'castKind'> | null,
+  description = '',
+): 'one' | 'one of them' | 'group' {
+  const kind = subject?.castKind ?? null;
+  if (kind === 'REAL_PERSON') return 'one';
+  if (kind && kind !== 'REAL_GROUP') return isGroupEntry(name) ? 'one of them' : 'one';
+  const noun = (x: string) => castHead(x).at(-1);
+  const itself = !!kind && !/\d\s*$/.test(name) && noun(name) === noun(subject!.name);
+  return itself || isGroupEntry(name) || describesSeveral(name, description) ? 'group' : 'one';
+}
+
+/** A description without the words it opens with where they are several people's ("two men in grey; a tall one"). */
+function ofOnePerson(description: string): string {
+  let said = description;
+  while (said && namesSeveral('', said)) said = said.replace(/^[^;,.]*[;,.]?\s*/, '');
+  return said || 'an ordinary person';
+}
+
+/**
+ * A new person of the plan as the people they are drawn as (castAs): themselves, one of the group they name, or that
+ * group's `n` single members. A fictional character is one person by definition, as the guide is; one named as several
+ * ("The brothers") is one of them, for the painter refuses that name. Their words are plain already (plainPerson), so
+ * no member loses a cap for its blank badge.
+ */
+export function drawnAs(
+  c: CastPlanCharacter,
+  subject: Pick<ContinuitySpec, 'name' | 'castKind'> | null | undefined,
+  period: boolean,
+  coherent: boolean,
+  n = 3,
+): CastPlanCharacter[] {
+  const said = castAs(c.name, subject, c.description);
+  const as = c.basis === 'FICTION' && said === 'group' ? 'one of them' : said;
+  if (as === 'group') return splitGroup(c, n, period, coherent, true, true);
+  if (as === 'one') return [{ ...c, description: ofOnePerson(c.description) }];
+  const one = splitGroup(c, 1, period, coherent, true, true)[0]!;
+  return [{ ...one, key: c.key, basis: c.basis, genericFigure: c.genericFigure, group: null }];
+}
+
+/**
  * A group request split into N single people with visible variations (build,
  * a beard, a colour), the costume kept. Keys: `${key}-1`…. `period` false (a
  * channel whose figures wear their own time and place, ERA-1): no "of the period".
@@ -443,9 +504,10 @@ export const isGroup = (c: { name: string; description: string }) => groupWords(
  * open, the members alternate); facial hair is each member's own mark (a man's only), never the group's. `from` false
  * (a second member of a person of the plan, GROUP-1): the member is not said to be from the group's name (story 1's
  * "the 21 G4S staff in the building" would put a count and a company into the picture); the first's own words say who.
+ * `plain` (KI-978): the group's words were made plain before, so none of its clothes goes for a word like "badge".
  */
-export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n = 3, period = true, coherent = false, from = true): CastPlanCharacter[] {
-  if (coherent) return coherentMembers(c, n, period, from);
+export function splitGroup(c: Pick<CastPlanCharacter, 'key' | 'name' | 'costume' | 'features' | 'role' | 'subjectKey' | 'basis'> & Partial<Pick<CastPlanCharacter, 'description'>>, n = 3, period = true, coherent = false, from = true, plain = false): CastPlanCharacter[] {
+  if (coherent) return coherentMembers(c, n, period, from, plain);
   const one = singularOf(c.name);
   const h = createHash('sha256').update(c.key).digest()[0]! % VARIATIONS.length;
   return Array.from({ length: Math.max(1, Math.min(4, n)) }, (_, i) => {
