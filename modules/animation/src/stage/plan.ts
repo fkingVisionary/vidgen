@@ -1,4 +1,4 @@
-import { DEFAULT_PROP_SIZE, FIXTURE } from './direction.ts';
+import { DEFAULT_PROP_SIZE, FIXTURE, notAThing } from './direction.ts';
 import { createHash } from 'node:crypto';
 import {
   CAST_POSE_DESCRIPTIONS,
@@ -38,7 +38,7 @@ import type { SceneLight } from './light.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, drawingThing, seenOf, standInFor, storyThings, wrongThing } from './kinds.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { personOf } from './places.ts';
-import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
+import { MAX_LARGE_PROP_HEIGHT, onTheFloor, realSizeOf } from './scale.ts';
 import { plainWords, type WordsOf } from './plain-words.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type StoryKeys, type SubjectInput } from './types.ts';
@@ -1695,7 +1695,11 @@ export function stageFromChoreography(
       notes.push(`prop "${p.id}": no prop "${p.prop}" in the library or the checked requests; dropped`);
       continue;
     }
-    if (FIXTURE.test(p.prop)) {
+    // With staging rules a thing of the checked plan is not judged again (KI-981, SURFACE-3): its "window grille" was
+    // drawn and paid for, and dropped here for its key's first word. Any other is judged by the noun of its own name.
+    const checked = ctx.plan?.props.some((x) => x.key === p.prop);
+    const name = drawings.find((d) => d.key === p.prop)?.name ?? bareKey(ctx.cast.keys, p.prop);
+    if (rules ? !checked && notAThing(name) === 'PLACE' : FIXTURE.test(p.prop)) {
       notes.push(`prop "${p.id}": "${p.prop}" is part of a place (it belongs in the set): dropped`);
       continue;
     }
@@ -1716,8 +1720,9 @@ export function stageFromChoreography(
     // the cut-out cartoon without a guide) by what the library or the request calls it.
     const planned = ctx.plan?.props.find((x) => x.key === p.prop);
     const lib = ctx.cast.props.find((x) => x.key === p.prop);
-    const kind = !planned && cartoonWithoutGuide(v) ? largeKindOf(lib?.name, lib?.description, req?.spec.name, req?.spec.description) : null;
-    const big = planned ? !!planned.large : !!kind;
+    const words = [lib?.name, lib?.description, req?.spec.name, req?.spec.description];
+    const kind = !planned && cartoonWithoutGuide(v) ? realSizeOf(...words) : null;
+    const big = planned ? !!planned.large : !!kind?.large;
     const height = planned ? round3(clamp(planned.sizeVsPerson * PERSON_HEIGHT, 0.02, big ? MAX_LARGE_PROP_HEIGHT : MAX_PROP_HEIGHT)) : kind ? round3(clamp(kind.size * PERSON_HEIGHT, 0.02, MAX_LARGE_PROP_HEIGHT)) : round3(clamp(p.height, 0.03, MAX_PROP_HEIGHT));
     const prop: StageProp = { id: `p${i + 1}`, sprite: spritePath.prop(p.prop), height, keys, arc: Math.round(clamp(p.arc, 0, 400)), landing: p.landing, zIndex: 30 + i, placement: p.placement ?? 'rests' };
     if (big) large.set(prop.id, p.id);

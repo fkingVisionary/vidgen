@@ -1,4 +1,4 @@
-import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, DEFAULT_PACING_RULES, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, roundUsd, stageIssues, type RenderStageParams, type ShotSpec, type StageProp, type StageShape } from '@docengine/core';
+import { CAST_SET_PAINT_SIZE, CAST_SPRITE_SIZE, ChannelProfile, ChannelStyleGuideContent, DEFAULT_PACING_RULES, NewChannelGuideContent, RENDER_LIMITS, RenderSpec, historyEconomicsGuide, roundUsd, stageIssues, type RenderStageParams, type ShotSpec, type StageProp, type StageShape } from '@docengine/core';
 import { ALL_MOCK, ANTHROPIC_RATES, createProviders, runwarePriceUsd } from '@docengine/providers';
 import { longestStillMs } from '@docengine/render';
 import { subject } from '@docengine/storyboard/testing';
@@ -10,6 +10,7 @@ import { FIX_RESERVE_USD, SOUND_RESERVE_USD, fixReserveUsd, heldForSounds, narra
 import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
+import { sayWhatGuide } from '@docengine/channel';
 import { checkCastPlan, derivedCastPlan } from './direction.ts';
 import { BUBBLE_OPEN_MS, DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, bubbleContents, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, setNeedOfRow, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
@@ -413,7 +414,7 @@ describe('KI-978: a place planned as one wide view is asked for so everywhere', 
     expect(setNeedOfRow({ ...row, id: 'x', status: 'APPROVED' } as typeof row, wide).spec).toEqual({ ...row, view: 'WIDE' });
   });
 
-  it('nothing sets it yet: every place is asked for in the words it always was', () => {
+  it('a place not planned wide is asked for in the words it always was', () => {
     expect(setNeedOf(shot(), plan()).spec).toEqual(row);
     expect(checkNewCast(empty, { subjects: [], cast, plan: plan() }, []).sets.get('lobby')!.spec).toEqual(row);
     for (const p of [plan(), null, { sets: [] }]) expect(setNeedOfRow(row, p).spec).toEqual(row);
@@ -872,5 +873,60 @@ describe("the channel's image model and the render's ceiling", () => {
     const mock = createProviders(ALL_MOCK);
     expect(unpricedImageModel({ content: own }, mock.image)).toBeNull();
     expect(estimateRender(inputsFor(own, full), mock, 'Test')).toMatchObject({ imagesUsd: 0, totalUsd: 0 });
+  });
+});
+
+describe('KI-981: a thing of the checked plan is staged, and any other is judged by its noun', () => {
+  const sayWhat = ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(sayWhatGuide()));
+  const GRILLE = { key: 'window-grille', name: 'Window grille', description: 'a bent iron window grille' };
+  const thing = (prop: string): SceneOutput['props'][number] => ({
+    id: 'thing',
+    prop,
+    height: 0.2,
+    keys: [{ at: 'w2', x: 0.6, y: 0.8, rotation: 0 }],
+    arc: 0,
+    landing: 'none',
+    placement: 'rests',
+  });
+  const show = (o: Partial<PlanContext>, prop: string, props: ChoreographyOutput['newCast']['props'] = []) => {
+    const answer = { scenes: [scene({ props: [thing(prop)] })], newCast: { ...empty, props } };
+    const plan = planScenes(ctx({ guide: sayWhat, ...o }), [answer]);
+    const s = plan.scenes[0]!;
+    return { sprites: (s.params as RenderStageParams).props.map((x) => x.sprite), notes: [...plan.notes, ...s.notes] };
+  };
+
+  it("the plan's window grille and a library's one survive the staging", () => {
+    const answer = { period: 'today', characters: [], sets: [], unseen: [], notes: [] };
+    const props = [{ ...GRILLE, reuse: false, sizeVsPerson: 0.4 }];
+    const plan = checkCastPlan(
+      { ...answer, props },
+      { shots: [shot()], subjects: [], cast, visual: visualPolicy(sayWhat.profile), people: true },
+    );
+    expect(plan.props.map((p) => p.key)).toEqual(['window-grille']);
+    const drawn = { ...cast, props: [...cast.props, GRILLE] };
+    expect(show({ plan }, 'window-grille').sprites).toEqual([spritePath.prop('window-grille')]);
+    expect(show({ cast: drawn }, 'window-grille').sprites).toEqual([spritePath.prop('window-grille')]);
+    // Everywhere else the key's words decide, as they did.
+    expect(show({ cast: drawn, guide }, 'window-grille').sprites).toEqual([]);
+  });
+
+  it('a window of the library is still a part of its place, and is dropped', () => {
+    const pane = { key: 'old-pane', name: 'Leaded window', description: 'a leaded window' };
+    const r = show({ cast: { ...cast, props: [...cast.props, pane] } }, 'old-pane');
+    expect(r.sprites).toEqual([]);
+    expect(r.notes).toContain('prop "thing": "old-pane" is part of a place (it belongs in the set): dropped');
+  });
+
+  it("staged without a plan, a library's statue is its real size on the floor, and its crate is carried", () => {
+    const sized = (row: (typeof cast.props)[number]) => {
+      const s = scene({ props: [thing(row.key)] });
+      const c = ctx({ guide: sayWhat, cast: { ...cast, props: [row] } });
+      const p = staged(stageFromChoreography(s, shot(), c, checkNewCast(empty, c, []))).params.props[0]!;
+      return { height: p.height, bottom: Math.round((p.keys[0]!.y + p.height / 2) * 100) / 100 };
+    };
+    const statue = sized({ key: 'statue', name: 'Statue', description: 'a bronze statue of a general' });
+    expect(statue.height).toBeCloseTo(1.1 * 0.55, 2);
+    expect(statue.bottom).toBeGreaterThan(0.8);
+    expect(sized({ key: 'crate', name: 'Crate', description: 'a wooden crate' }).height).toBeCloseTo(0.5 * 0.55, 2);
   });
 });

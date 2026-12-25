@@ -292,11 +292,54 @@ describe('KI-793: the cast plan says whom each character plays', () => {
     expect(again.characters.map((c) => [c.key, c.subjectKey, c.basis])).toEqual([
       ['harold-benton', 'P1', 'REAL_LABELLED'],
     ]);
-    // Where somebody else has the key nobody is derived, and no note says somebody was.
+    // Where somebody else has the key they take the next one (KI-981): they were left out of the story for it.
     const taken = plan(benton, [character('harold-benton', null, [], { name: 'A neighbour', reuse: false })]);
-    expect(taken.characters.map((c) => c.name)).toEqual(['A neighbour']);
-    expect(taken.notes).toContain('subject P1 has no character: its key is taken by another entry of the plan');
-    expect(taken.notes.some((n) => n.includes('derived from its continuity spec'))).toBe(false);
+    expect(taken.characters.map((c) => [c.key, c.name, c.subjectKey])).toEqual([
+      ['harold-benton', 'A neighbour', null],
+      ['harold-benton-2', 'Harold Benton', 'P1'],
+    ]);
+    expect(taken.notes).toContain(
+      'subject P1 had no character in the plan: derived from its continuity spec, as "harold-benton-2" ' +
+        '(another entry of the plan has the key of their name)',
+    );
+  });
+
+  it("KI-981: no two people of a plan share a key, whoever made them, and a story's tag stays last", () => {
+    const TAG = 's0a1b2c';
+    const group = (key: string, name: string) =>
+      subject(key, { name, kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED' });
+    const role = (key: string, name: string) =>
+      subject(key, { name, kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' });
+    // Two groups of one name, two people of one name, and a person the art director gave a member's key.
+    const guards = [group('G1', 'the guards'), group('G2', 'the guards')];
+    const people = [...guards, role('R1', 'The clerk'), role('R2', 'The clerk')];
+    const cast = [
+      character('the-guards-2', null, [], { name: 'A neighbour', reuse: false }),
+      character('the-guards', 'G1', [], { name: 'The guards', reuse: false }),
+    ];
+    for (const keys of [undefined, { tag: TAG, guarded: true }]) {
+      const made = checkCastPlan(answer({ characters: cast }), {
+        ...ctx,
+        cast: { ...empty, ...(keys ? { keys } : {}) },
+        subjects: people,
+        shots: [shot('SH1', people.map((s) => s.key))],
+      });
+      const all = made.characters.map((c) => c.key);
+      expect(new Set(all).size).toBe(all.length);
+      if (keys) for (const k of all) expect(k).toMatch(new RegExp(`-${TAG}$`));
+      for (const s of people) expect(playersOf(made, s.key).length, s.key).toBeGreaterThan(0);
+      const plain = all.map((k) => k.replace(`-${TAG}`, ''));
+      expect(plain.slice(0, 4)).toEqual([
+        'the-guards-2',
+        'the-guards-group-2-1',
+        'the-guards-group-2-2',
+        'the-guards-group-2-3',
+      ]);
+      expect(plain).toEqual(expect.arrayContaining(['the-clerk', 'the-clerk-2']));
+      // A group's name is never another one's member, or the two would be taken for one.
+      const groups = new Set(made.characters.map((c) => c.group).filter(Boolean));
+      expect(all.filter((k) => groups.has(k))).toEqual([]);
+    }
   });
 
   it('KI-978: a letter the shot is about is the plan\'s letter, where its name alone lost it', () => {

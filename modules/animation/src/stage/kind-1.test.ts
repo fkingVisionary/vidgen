@@ -397,3 +397,37 @@ describe('KIND-1: counted and reported', () => {
     expect(seenOf(SHOT('SH001', 0, 'Two helicopters parked.', 'Land the move.'))).toBe('Two helicopters parked. Land the move.');
   });
 });
+
+describe("KI-981: a promised thing is added beside the story's own things of a kind (KIND-1)", () => {
+  const keys = { tag: 's0a1b2c', guarded: true };
+  const prop = (key: string, name: string, description: string, sizeVsPerson = 0.2) => ({
+    key,
+    name,
+    description,
+    reuse: false,
+    sizeVsPerson,
+  });
+  const named = (name: string) => ({ name, basis: 'INVENTED' as const, claimKeys: [] });
+  const must = (detail: string) => ({ detail, claimKeys: [], origin: 'STORYBOARD' as const });
+  const base = SHOT('SH101', 0, 'Two police helicopters wait on the pad.');
+  const spec = { ...base.spec, objects: [named('Crowbar')], mustShow: [must('The crowbar on the pad')] };
+  const shots = [{ ...base, spec }];
+  const cast = { characters: [], props: [], sets: [], keys };
+  const plan = (n: number) => {
+    const things = Array.from({ length: n }, (_, i) => prop(`thing-${i}`, `Thing ${i}`, 'a thing'));
+    const props = [prop(BELL.key, BELL.name, BELL.description, 1.5), ...things];
+    return checkCastPlan(
+      { period: 'p', characters: [], props, sets: [], unseen: [], notes: [] },
+      { shots, subjects: SUBJECTS, cast, visual: visualPolicy(sayWhat.profile), people: true },
+    );
+  };
+
+  it('both are drawn where there is room; with room for one, the other helicopter is it', () => {
+    const roomy = plan(3).props.map((p) => p.key);
+    expect(roomy).toEqual(expect.arrayContaining([`crowbar-${keys.tag}`, `police-ec135-helicopter-${keys.tag}`]));
+    const full = plan(14);
+    expect(full.props).toHaveLength(16);
+    expect(full.props.at(-1)!.key).toBe(`police-ec135-helicopter-${keys.tag}`);
+    expect(full.notes.some((n) => n.endsWith('left out: Crowbar'))).toBe(true);
+  });
+});

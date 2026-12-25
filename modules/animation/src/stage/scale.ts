@@ -22,6 +22,10 @@ import { spritePath, type CastPlan } from './types.ts';
  * to the hand-held cap, half the robber's height beside it, and read as a toy; code now sizes it by its kind, whatever
  * size the art director gave it (direction.ts), so it stands taller than the man who climbs down it.
  *
+ * Some things have a size of their own and are none of these (KI-981, SURFACE-5): a safe, a statue, a horse. They have
+ * a list apart (sizeOnlyOf), read for a size and for nothing else: what flies, what a place's picture has in it and
+ * which drawing stands in for which (places.ts, set-vehicles.ts, kinds.ts) know the large kinds only.
+ *
  * The cast library keeps no size for a prop (CastProp has no column for one, and its JSON columns hold the sprite's
  * box and its QA), so a size cannot travel with a reused prop without a migration. Its kind does: a library prop is
  * sized by what its own name and description call it, the same in every render that reuses it.
@@ -244,6 +248,164 @@ function decisive(texts: readonly (string | null | undefined)[]): { hit: (typeof
     else if (hit) return { hit, head };
   }
   return general;
+}
+
+/** Words that end in one of these nouns, one or several of it ("cup": a cup, two paper cups); "_" joins two words. */
+export const endsIn = (...nouns: string[]): RegExp =>
+  new RegExp(`(?:^| )(?:${nouns.join(' ').replaceAll(' ', '|').replaceAll('_', ' ')})(?:s|(?<=[hsx])es)?$`);
+
+/** Words that end a thing's name by saying how it is left: "a safe left open", "the crate standing". */
+const LEFT_SO = new Set(
+  [
+    'parked standing lying resting hanging leaning sitting waiting running idling turning turned flashing blinking',
+    'left held carried placed stacked piled opened open closed shut ajar blown pinned tied moored mounted propped',
+    'abandoned covered wrapped packed upright alone together nearby there up down away off apart outdoors indoors',
+  ].flatMap((x) => x.split(' ')),
+);
+/** More words that say where a thing is or what is on it than HEAD_END's: "a rope ladder down the wall". */
+const HEAD_MORE = new RegExp(
+  ' (?:(?:down|up|off|around|round) (?:the|an?|his|her|their|its)|without|within|above|below|beneath|between|before' +
+    '|after|during|upon|towards?|held (?:by|up)|showing|depicting|saying)\\b',
+);
+/** Words for some of a thing, never the thing: "a pair of windows" is windows, "part of the wall" a wall. */
+const SOME_OF = new RegExp(
+  '^(?:(?:an?|the|\\w+) )?(?:pair|set|row|line|series|couple|number|group|herd|flock|stack|pile|heap|bundle|bunch' +
+    '|part|piece|section|corner|side|detail|close ?up)s? of (?=\\w)',
+);
+/** Many of a thing together, as large as they are many: no size of the one is theirs ("a tall pile of coins"). */
+const MANY_OF = /^(?:\w+ ){0,3}(?:row|line|group|herd|flock|stack|pile|heap|tower|mountain)s? of \w/;
+/** Words in quotes: a sign's or a title's, never what the thing is ("a painting 'Poppy Flowers'"). */
+const QUOTED = /(^|[\s(])(?:'[^']*'|"[^"]*"|\u2018[^\u2019]*\u2019|\u201c[^\u201d]*\u201d)(?=$|[\s,.;:)])/g;
+
+/**
+ * The words a thing's name is made of, the last of them its noun (KI-981): "Stolen window grille from the bank, bent"
+ * is stolen, window, grille, and "a pair of old windows" is old, windows. Read as a large kind's name is, but for a
+ * noun that ends as a doing word does ("a painting"), which stays: only a word that says how the thing is left goes.
+ */
+export function thingHead(name: string): string[] {
+  const said = plain(name.replace(QUOTED, '$1')) || plain(name);
+  const first = said.split(CLAUSE_END).map((c) => c.trim()).find(Boolean) ?? '';
+  const clause = first.replace(SOME_OF, '');
+  const words = (clause.split(HEAD_END)[0]!.split(HEAD_MORE)[0]!.trim() || clause).split(' ').filter(Boolean);
+  while (words.length > 1 && /^(?:an?|the)$/.test(words[0]!)) words.shift();
+  while (words.length > 1 && (LEFT_SO.has(words.at(-1)!) || /^\d+$/.test(words.at(-1)!))) words.pop();
+  return words;
+}
+
+/** A thing with a size of its own (KI-981). `large`: it stands on the floor behind the people; else it is carried. */
+export interface ThingSize extends LargeKind {
+  large: boolean;
+}
+
+/**
+ * The sizes of things that are no large kind (KI-981, SURFACE-5), each by the words that end its name, against an
+ * adult. The art director is told that a prop is something a character can hold, and code cut whatever it gave to 0.6
+ * of a person: a statue, a vault or a horse stood knee-high beside the people. `carried`: people do carry one, so it is
+ * no large object, which nobody may hold. A list of sizes only, never part of KINDS: a horse in a yard's words is no
+ * vehicle painted there. A bare "tank" holds water; a military one says so.
+ */
+const SIZES: readonly { kind: string; size: number; words: RegExp; carried?: true }[] = [
+  { kind: 'display case', size: 1, words: endsIn('display_case display_cabinet museum_case exhibition_case vitrine') },
+  { kind: 'statue', size: 1.1, words: endsIn('statue') },
+  { kind: 'filing cabinet', size: 0.75, words: endsIn('filing_cabinet file_cabinet') },
+  { kind: 'server rack', size: 1.1, words: endsIn('server_rack server_cabinet') },
+  { kind: 'safe', size: 0.5, words: endsIn('safe') },
+  { kind: 'vault', size: 0.9, words: endsIn('vault') },
+  { kind: 'bed', size: 0.45, words: endsIn('bed') },
+  { kind: 'coffin', size: 0.35, words: endsIn('coffin'), carried: true },
+  { kind: 'barrel', size: 0.5, words: endsIn('barrel'), carried: true },
+  { kind: 'crate', size: 0.5, words: endsIn('crate'), carried: true },
+  { kind: 'counter', size: 0.6, words: endsIn('counter') },
+  { kind: 'cannon', size: 0.55, words: endsIn('cannon') },
+  {
+    kind: 'military tank',
+    size: 1.3,
+    words: endsIn('(?:military|army|battle|war|armou?red|panzer|sherman|tiger|soviet|russian|german)_tank panzer'),
+  },
+  { kind: 'tent', size: 1, words: endsIn('tent') },
+  { kind: 'tree', size: 1.6, words: endsIn('tree') },
+  {
+    kind: 'railway carriage',
+    size: 1.6,
+    words: endsIn('(?:railway|railroad|rail|train|subway|metro|tube|sleeping|dining|passenger)_(?:carriage|car)'),
+  },
+  { kind: 'cat', size: 0.15, words: endsIn('cat'), carried: true },
+  { kind: 'dog', size: 0.35, words: endsIn('dog') },
+  { kind: 'sheep', size: 0.5, words: endsIn('sheep') },
+  { kind: 'cow', size: 0.85, words: endsIn('cow') },
+  { kind: 'horse', size: 1, words: endsIn('horse') },
+  { kind: 'emu', size: 1, words: endsIn('emu') },
+  { kind: 'bear', size: 1, words: endsIn('bear') },
+  { kind: 'elephant', size: 1.6, words: endsIn('elephant') },
+];
+/** The same words for another thing: a water cannon, a step counter, a hot dog, a gun barrel. Its size is not known. */
+const OTHER_THING = endsIn(
+  '(?:water|confetti|snow|shirt|glitter|foam)_cannon pole_vault oxygen_tent',
+  '(?:geiger|step|coin|note|banknote|money|cash|card|bead|calorie)_counter',
+  '(?:gummy|gummi)_bear (?:hot|corn|chilli)_dog (?:rocking|hobby|clothes|sea|pommel|vaulting|chess)_horse',
+  '(?:family|shoe|decision|coat|hat|bonsai|christmas|cat)_tree (?:egg|milk|beer|bottle|wine|fruit)_crate',
+  '(?:flower|river|sea|lake|truck|seed|nail|dog|cat|pet)_bed (?:gun|rifle|pistol|shotgun|cannon)_barrel',
+  // An animal in another matter is an ornament or a toy ("a carved wooden horse").
+  '(?:wooden|carved|porcelain|china|chocolate|glass|stuffed|cuddly|plush|teddy|dala|bronze|golden)_(?:\\w+_)?' +
+    '(?:cat|dog|cow|sheep|horse|emu|bear|elephant)',
+);
+/** A thing said to be a small one, beside a small copy (SMALL_HEAD): the list's size is a full-sized one's. */
+const SMALL_ONE = /\b(?:small|little|mini|baby|table ?top|desk ?top|pocket)\b/;
+/** Said to be in somebody's hands or carried; "held up by ropes" and "held together with hoops" say no such thing. */
+const IN_HANDS = new RegExp(
+  '\\b(?:hand ?held|held(?! (?:up|together|shut|closed|open|down|in place))|carried|(?:hand|pocket|palm) ?sized?' +
+    '|in (?:his|her|their|one|both|the|a|its) hands?)\\b',
+);
+/** Small things people hold: one said to be 0.7 of a person tall or more is a slip, and is as small as any. */
+const SMALL_THING = endsIn(
+  'cup mug glass bottle can jar plate bowl spoon fork knife knive phone telephone smartphone key coin (?<!boxing_)ring',
+  'necklace bracelet watch stopwatch wallet purse letter envelope note banknote card ticket book notebook newspaper',
+  'magazine folder passport photo photograph pen pencil brush torch flashlight radio pistol revolver grenade hammer',
+  'screwdriver spanner wrench plier headphone headset hat cap glove mask shoe apple egg sandwich cigar cigarette',
+  'lighter badge medal stamp gavel candle laptop calculator',
+);
+/** Things people hold that may be as tall as they are: never a large object, which nobody may hold. */
+const HELD_THING = endsIn(
+  'umbrella broom mop gun rifle shotgun musket spear sword stick cane staff oar paddle rake shovel spade axe pitchfork',
+  'scythe rod flag banner placard guitar violin cello crutch ski racket bat crowbar sledgehammer chainsaw bag sack',
+  'suitcase briefcase backpack parcel package hose painting portrait picture frame coat carpet rug',
+  // What hangs, flies or lies flat: a large object stands on the floor behind the people.
+  'rope rope_ladder cable chain wire hook net parachute kite drone balloon bird curtain poster map lantern chandelier',
+  'wall_clock',
+);
+
+/**
+ * Whether somebody holds a thing, by its words (KI-981). SMALL: a thing of the hand, by its noun. HELD: any other.
+ * Null: nobody does.
+ */
+export function inTheHand(name: string, description?: string | null): 'SMALL' | 'HELD' | null {
+  const head = MANY_OF.test(plain(name)) ? '' : thingHead(name).join(' ');
+  if (SMALL_THING.test(head)) return 'SMALL';
+  return HELD_THING.test(head) || IN_HANDS.test(plain(`${name}. ${description ?? ''}`)) ? 'HELD' : null;
+}
+
+/**
+ * The size of a thing that is no large kind, by the first of its texts whose first words name one of SIZES (KI-981).
+ * Null where none does, and where any of them names another thing by the same word ("a water cannon"), a small one, a
+ * copy or many together, or says it is in somebody's hands: the size it was planned at says more.
+ */
+export function sizeOnlyOf(...texts: (string | null | undefined)[]): ThingSize | null {
+  const said = texts.filter((t): t is string => !!t?.trim());
+  const heads = said.map((t) => thingHead(t).join(' '));
+  const copy = (t: string) => SMALL_COPY.test(t.split(CLAUSE_END)[0]!);
+  if (said.map(plain).some((t) => IN_HANDS.test(t) || MANY_OF.test(t) || copy(t))) return null;
+  if (heads.some((h) => SMALL_HEAD.test(h) || SMALL_ONE.test(h) || OTHER_THING.test(h))) return null;
+  for (const head of heads) {
+    const hit = SIZES.find((s) => s.words.test(head));
+    if (hit) return { kind: hit.kind, size: hit.size, large: !hit.carried };
+  }
+  return null;
+}
+
+/** The size a thing has whatever it was planned at: its large kind's, else the list's; null: neither knows it. */
+export function realSizeOf(...texts: (string | null | undefined)[]): ThingSize | null {
+  const kind = largeKindOf(...texts);
+  return kind ? { ...kind, large: true } : sizeOnlyOf(...texts);
 }
 
 /**
