@@ -4,7 +4,6 @@ import {
   DecideVoiceGenerationInput,
   NarrationTimelineEntry,
   PlanVoiceRunInput,
-  PronunciationConfig,
   RegenerateVoiceInput,
   UpdatePronunciationInput,
   VoiceExperimentInput,
@@ -14,6 +13,7 @@ import {
   type CreateVoiceProfileFamilyInput,
   type DirectorMark,
   type DuplicateVoiceProfileInput,
+  type NarrationKeptBy,
   type NarrationTimelineView,
   type NewVoiceProfileVersionInput,
   type SaveRunAsProfileInput,
@@ -55,7 +55,7 @@ import {
   type Production,
 } from './profiles.ts';
 import { rulesFor } from './pronunciation.ts';
-import { assemblyMismatch, lexicon, readEntries, readPerformance, readQa, rebuildAssembly, runQa, syncLexicon, unresolvedIn } from './runs.ts';
+import { assemblyMismatch, changedReadings, changedReadingText, lexicon, profileRulesOf, readEntries, readPerformance, readQa, rebuildAssembly, runQa, syncLexicon, unresolvedIn, worthAListen, type RunNames } from './runs.ts';
 import { approvedScript, loadScriptForVoice, resolveScope, ScopeError, type VoiceScript } from './script.ts';
 import { SpineError, StoredRunScope, readStrict } from './spine.ts';
 import { chunkSentences } from './stage.ts';
@@ -649,9 +649,16 @@ export class VoiceService {
   /** Approve a take, reject it (no regeneration is forced), or make an earlier take current again. */
   async decide(generationId: string, raw: DecideVoiceGenerationInput, actor: string): Promise<{ runId: string }> {
     const input = DecideVoiceGenerationInput.parse(raw);
-    const take = await this.db.voiceGeneration.findUnique({ where: { id: generationId }, include: { chunk: true, run: true } });
+    const take = await this.db.voiceGeneration.findUnique({
+      where: { id: generationId },
+      include: { chunk: true, run: { include: { profile: { select: { language: true } } } } },
+    });
     if (!take) throw new NotFoundError('Take', generationId);
     const isCurrent = take.chunk.currentGenerationId === take.id;
+    // Refused as "Approve all" refuses it, while the narration is under review: the gate would not pass on this take.
+    const approving = input.action === 'APPROVE';
+    const names = approving ? await runNames(this.db, take.run, await approvedScript(this.db, take.projectId)) : null;
+    const changed = names?.stopsApproval ? changedReadings(take, names) : [];
     const now = new Date();
     await this.db.$transaction(async (tx) => {
       if (input.action === 'APPROVE') {
@@ -659,6 +666,10 @@ export class VoiceService {
         if (!APPROVABLE.has(take.status)) throw new ConflictError(`Take ${take.generation} is ${take.status.toLowerCase()}: it cannot be approved`);
         const blocking = readQa(take.qa).filter((f) => f.severity === 'BLOCKING' && f.kind !== 'MOCK_AUDIO');
         if (blocking.length) throw new ConflictError(`Take ${take.generation} has blocking findings (${blocking.map((f) => f.detail).join('; ')}): regenerate it`);
+        if (changed.length) {
+          const said = changedReadingText(changed, take.generation);
+          throw new ConflictError(`Take ${take.generation} says a name the old way: ${said}`);
+        }
         await tx.voiceGeneration.update({ where: { id: take.id }, data: { status: 'APPROVED', approvedAt: now, decidedBy: actor, decidedAt: now, ...(input.note ? { note: input.note } : {}) } });
       } else if (input.action === 'REJECT') {
         if (!REJECTABLE.has(take.status)) throw new ConflictError(`Take ${take.generation} is ${take.status.toLowerCase()}: nothing to reject`);
@@ -686,13 +697,26 @@ export class VoiceService {
 
   /**
    * Approve every current take of a run that has no blocking finding (the
-   * rest stay for a closer listen), and say what was already approved and
-   * which chunks have no take to approve.
+   * rest stay for a closer listen), and say what was already approved, which
+   * chunks have no take to approve, and which of the takes just approved are
+   * worth a listen (KI-973).
    */
   async approveAll(runId: string, actor: string): Promise<ApproveAllTakesView> {
-    const run = await this.db.voiceRun.findUnique({ where: { id: runId }, include: { chunks: { orderBy: { chunkIndex: 'asc' }, include: { current: true } } } });
+    const run = await this.db.voiceRun.findUnique({
+      where: { id: runId },
+      include: {
+        chunks: { orderBy: { chunkIndex: 'asc' }, include: { current: true } },
+        profile: true,
+        script: { select: { version: true } },
+      },
+    });
     if (!run) throw new NotFoundError('Voice run', runId);
+    const live = await liveRunQa(this.db, run);
+    // A name said the old way is no finding the take was stored with: it was corrected since (KI-973).
+    const saysOld = live.filter((f) => f.kind === 'PRONUNCIATION_CHANGED' && f.severity === 'BLOCKING');
+    const oldReading = new Set(saysOld.map((f) => f.ref));
     const now = new Date();
+    const justApproved = new Set<string>();
     let approved = 0;
     let alreadyApproved = 0;
     const blocked: string[] = [];
@@ -708,17 +732,19 @@ export class VoiceService {
         waiting.push(ref);
         continue;
       }
-      if (readQa(g.qa).some((f) => f.severity === 'BLOCKING' && f.kind !== 'MOCK_AUDIO')) {
+      if (oldReading.has(ref) || readQa(g.qa).some((f) => f.severity === 'BLOCKING' && f.kind !== 'MOCK_AUDIO')) {
         blocked.push(ref);
         continue;
       }
       await this.db.voiceGeneration.update({ where: { id: g.id }, data: { status: 'APPROVED', approvedAt: now, decidedBy: actor, decidedAt: now } });
+      justApproved.add(ref);
       approved++;
     }
     const skipped = blocked.length;
     await this.event(this.db, run.projectId, EVENT.VOICE_TAKE_DECIDED, `Voice run ${run.number}: ${approved} take(s) approved together${skipped ? `, ${skipped} left for review (blocking findings)` : ''}`, { actor, approved, skipped });
     await captureFact(this.db, { newestEvent: { projectId: run.projectId, type: EVENT.VOICE_TAKE_DECIDED } }, { live: true });
-    return { approved, skipped, alreadyApproved, total: run.chunks.length, blocked, waiting };
+    const hear = worthAListen(live, justApproved);
+    return { approved, skipped, alreadyApproved, total: run.chunks.length, blocked, waiting, ...hear };
   }
 
   /**
@@ -968,6 +994,57 @@ export class VoiceService {
   }
 }
 
+/** Where a narration is still being made or reviewed, so that a new take undoes nothing. */
+const NARRATING: readonly string[] = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW'];
+
+/**
+ * What is already made with a narration, so that a new take of it is only a cost (null: nothing). A story's storyboard
+ * points at its run. An episode's frame never has one: its narration becomes the presenter's parts, and once those are
+ * rendered the episode is cut from them as they stand. Any part rendered counts, whichever recording it was made with:
+ * after the cut a new recording would not be heard, and before it the parts of a new one are rendered by themselves.
+ */
+async function keptBy(
+  db: Database | Tx,
+  run: { id: string; projectId: string },
+  kind: string | undefined,
+): Promise<NarrationKeptBy | null> {
+  if (kind === 'EPISODE_FRAME') {
+    const made = { episode: { frameProjectId: run.projectId }, role: { not: 'STORY' }, status: 'RENDERED' } as const;
+    return (await db.episodeSegment.count({ where: made })) ? 'PRESENTER_PARTS' : null;
+  }
+  const timed = { voiceRunId: run.id, status: { not: 'REJECTED' } } as const;
+  return (await db.storyboard.count({ where: timed })) ? 'STORYBOARD' : null;
+}
+
+/**
+ * The names of a run as they are to be said now (KI-973): the project's list, and the profile's own rules as when the
+ * run was made. A take that says one the old way stops approval only where one is asked for: in the whole narration of
+ * the approved script, while the project is at the voice review. Past that, what is made with the run keeps it.
+ */
+export async function runNames(
+  db: Database | Tx,
+  run: {
+    id: string;
+    projectId: string;
+    kind: string;
+    scriptId: string;
+    config?: Prisma.JsonValue;
+    profile: { language: string };
+  },
+  approved: { id: string } | null,
+): Promise<RunNames> {
+  const select = { status: true, failedFromStatus: true, kind: true } as const;
+  const project = await db.project.findUnique({ where: { id: run.projectId }, select });
+  const at = project?.status === 'FAILED' ? project.failedFromStatus : project?.status;
+  const kept = NARRATING.includes(at ?? '') ? null : await keptBy(db, run, project?.kind);
+  return {
+    entries: await lexicon(db, run.projectId, run.profile.language),
+    profileRules: profileRulesOf(run.config) ?? [],
+    stopsApproval: run.kind === 'FULL' && approved?.id === run.scriptId && project?.status === 'VOICE_REVIEW',
+    kept,
+  };
+}
+
 /** Live QA of a run (shared by the view and the VOICE gate). */
 export async function liveRunQa(
   db: Database | Tx,
@@ -976,11 +1053,8 @@ export async function liveRunQa(
   const approved = await approvedScript(db, run.projectId);
   const script = await loadScriptForVoice(db, run.scriptId);
   const approvedText = approved && approved.id !== run.scriptId ? await loadScriptForVoice(db, approved.id) : null;
-  const words = await lexicon(db, run.projectId, run.profile.language);
+  const names = await runNames(db, run, approved);
   const text = run.chunks.map((c) => c.sourceText).join('\n');
-  // The profile's own pronunciation rules count as decided, as they did when the run was made (a run from before saved profiles has none).
-  const rules = (run.config as { effective?: { pronunciation?: { rules?: unknown } } } | null)?.effective?.pronunciation?.rules;
-  const profileRules = PronunciationConfig.shape.rules.catch([]).parse(rules ?? []);
   const assembly = await db.voiceAssembly.findFirst({ where: { runId: run.id }, orderBy: { version: 'desc' }, select: { version: true, entries: true, qa: true } });
   const mismatch = assemblyMismatch(run.chunks, assembly);
   return [
@@ -992,7 +1066,10 @@ export async function liveRunQa(
       chunks: run.chunks,
       allBlockKeys: script ? [...script.blocks.keys()] : [],
       approvedBlockText: approvedText ? new Map([...approvedText.blocks.values()].map((b) => [b.key, b.text])) : null,
-      unresolved: unresolvedIn(text, words, profileRules),
+      // The profile's own pronunciation rules count as decided, as they did when the run was made.
+      unresolved: unresolvedIn(text, names.entries, names.profileRules),
+      // An older script's takes are never used again: nothing of them is to be recorded anew.
+      ...(approved?.id === run.scriptId ? { names } : {}),
     }),
     ...(mismatch ? [mismatch] : []),
     ...readQa(assembly?.qa),

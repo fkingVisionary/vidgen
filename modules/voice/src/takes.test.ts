@@ -207,7 +207,7 @@ describe('performance checks catch a derived text that strays from the script', 
     expect(fraction.rendered.text).toBe('About one third of the buyers never paid, and two and a half thousand guilders went unpaid.');
     expect(fraction.prepared.checks.map((c) => c.id)).not.toContain('slashes');
     order = 0;
-    const slash = take([block('9.2', 'The market ran 24/7 that winter, or so the pamphlets claimed.')], 'PLAIN').prepared;
+    const slash = take([block('9.2', 'The market ran and/or crawled, or so the pamphlets claimed.')], 'PLAIN').prepared;
     expect(status(slash.prepared.checks, 'slashes')).toBe('WARN');
     expect(slash.passed).toBe(true);
   });

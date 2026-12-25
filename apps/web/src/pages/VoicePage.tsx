@@ -15,6 +15,7 @@ import {
   VOICE_ACCEPTANCE_EXPERIMENT,
   VOICE_RUN_KIND_LABELS,
   chosenRun,
+  type ApproveAllTakesView,
   type EffectiveVoiceConfig,
   type PerformanceStrategy,
   type PronunciationMethod,
@@ -61,6 +62,9 @@ import {
   overrideProblems,
   plansEstimate,
   noOwnVoiceLabel,
+  noPhonemesText,
+  oldReadingsNext,
+  oldReadingsText,
   productionMode,
   productionModeWord,
   profileLabel,
@@ -204,7 +208,7 @@ export function VoicePage() {
       <div role="tabpanel" id="voice-panel" aria-labelledby={`voice-tab-${tab}`}>
         {tab === 'run' && (v.run ? <RunTab key={v.run.id} view={v} run={v.run} project={p} projectRef={id} running={running} onOpen={showRun} onTab={setTab} /> : <p className="text-sm text-stone-500">No voice run yet: start with an audition of the opening.</p>)}
         {tab === 'generate' && <GenerateTab view={v} projectId={p.id} onQueued={showRun} scope={params.get('scope') === 'full' ? 'FULL' : undefined} />}
-        {tab === 'pronunciation' && <PronunciationTab items={v.pronunciations} />}
+        {tab === 'pronunciation' && <PronunciationTab view={v} items={v.pronunciations} />}
         {tab === 'profile' && <ProductionTab view={v} projectId={p.id} />}
       </div>
     </div>
@@ -278,6 +282,7 @@ function RunTab({ view: v, run: r, project, projectRef, running, onOpen, onTab }
   return (
     <div className="space-y-4">
       {r.staleNote && <p className="rounded-md bg-red-50 p-3 text-sm text-red-900">{r.staleNote}. Stale audio is never reused: start a new run for the current script.</p>}
+      {v.oldReadings?.runId === r.id && <OldReadings view={v} />}
       <TakesReview run={r} project={project} findings={findings} />
       <Section title={`Voice run ${r.number} — ${VOICE_RUN_KIND_LABELS[r.kind]}${r.variant ? ` · ${r.variant}` : ''}`}>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
@@ -415,15 +420,67 @@ function RunTab({ view: v, run: r, project, projectRef, running, onOpen, onTab }
       {canGenerate && <RegeneratePanel context={context} selected={selected} mock={v.provider.mock} onDone={() => setSelected([])} />}
       <div className="space-y-3">
         {r.chunks.map((c) => (
-          <ChunkCard
-            key={c.id}
-            chunk={c}
-            context={context}
-            canGenerate={canGenerate}
-            {...(canGenerate ? { selected: selected.includes(c.id), onSelect: (on: boolean) => setSelected((s) => (on ? [...s, c.id] : s.filter((x) => x !== c.id))) } : {})}
-          />
+          // Named, so that "Worth a listen" can take the reader to the take.
+          <div key={c.id} id={partId(`#${c.index + 1}`)}>
+            <ChunkCard
+              chunk={c}
+              context={context}
+              canGenerate={canGenerate}
+              {...(canGenerate
+                ? {
+                    selected: selected.includes(c.id),
+                    onSelect: (on: boolean) => setSelected((s) => (on ? [...s, c.id] : s.filter((x) => x !== c.id))),
+                  }
+                : {})}
+            />
+          </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** Where a chunk ("#3") is on the run tab. */
+const partId = (ref: string) => `part-${ref.slice(1)}`;
+
+/**
+ * The parts recorded before a name was corrected, and one tap that records them again (KI-973): beside the name just
+ * saved (`term`), or for every name. Saving a name changes no take, and nothing used to say so. Where nothing is to be
+ * recorded now (a voice job is running, or something is already made with the recording), it says that instead.
+ */
+function OldReadings({ view: v, term }: { view: VoiceView; term?: string }) {
+  const old = v.oldReadings;
+  const parts = (old?.parts ?? []).filter((p) => term === undefined || p.terms.includes(term));
+  const chunkIds = parts.map((p) => p.chunkId);
+  const again = useVoiceRequest(() => api.regenerateVoice(old!.runId, { chunkIds, confirm: true }));
+  const next = oldReadingsNext(v, parts.length);
+  const text = oldReadingsText(parts, { mock: !!old?.mock, it: term !== undefined, offer: next.offer });
+  const noPhonemes = noPhonemesText((old?.noPhonemes ?? []).filter((t) => term === undefined || t === term));
+  if (!old || !(text || noPhonemes)) return null;
+  const names = [...new Set(parts.flatMap((p) => p.terms))].join(', ');
+  const one = parts.length === 1;
+  const box = 'mt-2 space-y-2 rounded-md bg-amber-50 px-3 py-2.5 ring-1 ring-amber-200';
+  const note = 'text-xs break-words text-amber-900';
+  const press = `${button} min-h-11 w-full bg-stone-900 text-white hover:bg-stone-800 sm:w-auto`;
+  return (
+    <div className={box} data-old-readings={term ?? ''}>
+      {text && (
+        <>
+          <p className="text-sm font-medium break-words text-amber-950">{text}.</p>
+          <p className={note}>
+            {term === undefined ? `${names}: ` : ''}
+            {one ? 'part' : 'parts'} {parts.map((p) => p.ref).join(', ')} of voice run {old.run}.
+          </p>
+          {next.offer && (
+            <button disabled={again.isPending} onClick={() => again.mutate(undefined)} className={press}>
+              {again.isPending ? 'Asking…' : one ? 'Record it again' : 'Record them again'}
+            </button>
+          )}
+          {next.note && <p className={note}>{next.note}</p>}
+        </>
+      )}
+      {noPhonemes && <p className={note}>{noPhonemes}</p>}
+      {again.error && <p className="text-xs text-red-700">{again.error.message}</p>}
     </div>
   );
 }
@@ -474,6 +531,7 @@ function TakesReview({ run: r, project, findings }: { run: VoiceRunView; project
           {approveAllText(approveAll.data)}
         </p>
       )}
+      {approveAll.data && approveAll.data.listen.length > 0 && <WorthAListen of={approveAll.data} />}
       {approveAll.error && <p className="mt-2 text-sm text-red-700">{approveAll.error.message}</p>}
       {findings.takes.length > 0 && (
         <div className="mt-3" data-take-findings>
@@ -491,6 +549,34 @@ function TakesReview({ run: r, project, findings }: { run: VoiceRunView; project
         </details>
       )}
     </Section>
+  );
+}
+
+/** Of the takes just approved, the few to hear first, by what to listen for; each number goes to its take (KI-973). */
+function WorthAListen({ of: r }: { of: Pick<ApproveAllTakesView, 'listen' | 'listenMore'> }) {
+  const go = (ref: string) => document.getElementById(partId(ref))?.scrollIntoView({ block: 'start' });
+  return (
+    <div className="mt-2 text-sm text-stone-800" data-worth-a-listen>
+      <p className="font-medium">Worth a listen first:</p>
+      <ul className="mt-1 space-y-1">
+        {r.listen.map((g) => (
+          <li key={g.why} className="break-words">
+            {g.why}:{' '}
+            {g.refs.map((ref) => (
+              <button
+                key={ref}
+                onClick={() => go(ref)}
+                className={`${link} mr-2 min-h-11 px-1`}
+                aria-label={`Go to part ${ref}`}
+              >
+                {ref}
+              </button>
+            ))}
+          </li>
+        ))}
+      </ul>
+      {r.listenMore > 0 && <p className="mt-1 text-xs text-stone-500">And {r.listenMore} more, in the list below.</p>}
+    </div>
   );
 }
 
@@ -1180,7 +1266,7 @@ function PlanView({ plan, settings }: { plan: VoicePlanView; settings: readonly 
   );
 }
 
-function PronunciationTab({ items }: { items: VoicePronunciationView[] }) {
+function PronunciationTab({ view: v, items }: { view: VoiceView; items: VoicePronunciationView[] }) {
   if (!items.length) return <p className="text-sm text-stone-500">No term in the narration planned so far needs a pronunciation decision (the list fills in as runs are planned).</p>;
   const withdrawn = items.filter((x) => x.withdrawn);
   return (
@@ -1192,7 +1278,7 @@ function PronunciationTab({ items }: { items: VoicePronunciationView[] }) {
         .filter((x) => !x.withdrawn)
         .map((x) => (
           // Read again after a decision: the row starts from what is now stored.
-          <PronunciationRow key={`${x.id}:${x.updatedAt}`} item={x} />
+          <PronunciationRow key={`${x.id}:${x.updatedAt}`} view={v} item={x} />
         ))}
       {withdrawn.length > 0 && (
         <Section title={`No longer detected (${withdrawn.length})`}>
@@ -1210,7 +1296,7 @@ function PronunciationTab({ items }: { items: VoicePronunciationView[] }) {
   );
 }
 
-function PronunciationRow({ item: x }: { item: VoicePronunciationView }) {
+function PronunciationRow({ view: v, item: x }: { view: VoiceView; item: VoicePronunciationView }) {
   const [method, setMethod] = useState<PronunciationMethod>(x.method);
   const [value, setValue] = useState(x.pronunciation ?? '');
   const [status, setStatus] = useState<PronunciationStatus>(x.status);
@@ -1252,6 +1338,7 @@ function PronunciationRow({ item: x }: { item: VoicePronunciationView }) {
         </button>
       </div>
       {save.error && <p className="mt-1 text-xs text-red-700">{save.error.message}</p>}
+      <OldReadings view={v} term={x.term} />
     </div>
   );
 }

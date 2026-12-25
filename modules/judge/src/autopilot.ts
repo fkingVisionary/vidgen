@@ -12,6 +12,7 @@ import {
   packSelectionLimits,
   selectionProblem,
   statusIndex,
+  takesToHearText,
   usdToMicros,
   type ApprovalGate,
   type AutonomyLevel,
@@ -1603,7 +1604,11 @@ export class Autopilot {
       return false;
     }
     const r = await voice.approveAll(run.id, JUDGE_ACTOR);
-    if (r.approved) await this.record(ctx, 'APPROVED', 'VOICE', null, `Judge approved ${r.approved} take(s) of voice run ${run.number} that pass voice QA${r.skipped ? `; ${r.skipped} fail it` : ''}`, { runId: run.id, takes: r.approved });
+    // Nobody has heard them: the log says which are worth it, so that a person can (KI-973).
+    const listen = takesToHearText(r);
+    const rest = `${r.skipped ? `; ${r.skipped} fail it` : ''}${listen ? `. Worth a listen: ${listen}` : ''}`;
+    const message = `Judge approved ${r.approved} take(s) of voice run ${run.number} that pass voice QA${rest}`;
+    if (r.approved) await this.record(ctx, 'APPROVED', 'VOICE', null, message, { runId: run.id, takes: r.approved });
     return true;
   }
 

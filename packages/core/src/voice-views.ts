@@ -373,6 +373,32 @@ export interface VoicePronunciationView {
   proposal?: PronunciationProposalView | null;
 }
 
+/**
+ * What is already made with a narration, so that nobody is asked to record any of it again: a story's storyboard, timed
+ * on it, or the presenter's parts of an episode, rendered with it.
+ */
+export type NarrationKeptBy = 'STORYBOARD' | 'PRESENTER_PARTS';
+
+/**
+ * The parts of a narration whose current take says a name another way than the pronunciation list does now, as it was
+ * corrected after they were recorded (KI-973): of the whole narration of the approved script, else of the run shown.
+ */
+export interface OldReadingsView {
+  runId: string;
+  run: number;
+  /** MOCK voice: recording again costs nothing. */
+  mock: boolean;
+  /**
+   * Null: nothing is made with this narration yet. Otherwise it is kept: a new take would mean making that again (the
+   * storyboard's times and the video, or the presenter's parts). It is told, and never offered.
+   */
+  kept: NarrationKeptBy | null;
+  /** `estimatedUsd`: what recording the part again would cost, about (null: no price is known). */
+  parts: { chunkId: string; ref: string; terms: string[]; estimatedUsd: number | null }[];
+  /** Names given as phonemes, which this voice cannot use: only an alias would change how they are said. */
+  noPhonemes: string[];
+}
+
 export interface VoiceView {
   project: { id: string; slug: string; title: string; status: string };
   /** The approved script version narration is made from (null until one is approved). */
@@ -396,12 +422,22 @@ export interface VoiceView {
   runs: VoiceRunSummaryView[];
   run: VoiceRunView | null;
   pronunciations: VoicePronunciationView[];
+  /** Null: every take says the names as the list does. */
+  oldReadings: OldReadingsView | null;
   editorial: {
     generate: { allowed: boolean; reason: string | null };
     approve: { allowed: boolean; reason: string | null };
   };
   confirmCharacters: number;
   activeJob: JobView | null;
+}
+
+/** Takes worth a listen for one reason: a guessed reading they share, or their pace. */
+export interface TakesToHear {
+  /** In plain words: '"1637" was read as "sixteen thirty-seven"'. */
+  why: string;
+  /** The chunks ("#3"). */
+  refs: string[];
 }
 
 /** What "Approve all takes" did: newly approved, left for a closer listen (blocking findings), already approved, and the chunks it could not approve. */
@@ -417,6 +453,10 @@ export interface ApproveAllTakesView {
   blocked: string[];
   /** Chunks with no take to approve: none yet, generating, failed or rejected ("#5"). */
   waiting: string[];
+  /** Of the takes just approved, up to five to hear (KI-973): nothing wrong for certain, so none was held back. */
+  listen: TakesToHear[];
+  /** How many more of them have such a reason. */
+  listenMore: number;
 }
 
 /** A voice run in brief, as a project's next step names it. */

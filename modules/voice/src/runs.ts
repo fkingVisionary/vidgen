@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import { AssemblyEntry, ChunkPauses, ChunkSpan, NarrationAlignment, VoiceQaFinding, type ChunkBoundary, type ChunkPerformance, type Pronunciation, type PronunciationMethod, type PronunciationStatus, type PronunciationTermKind, type VoiceGenerationStatus } from '@docengine/core';
+import { AssemblyEntry, ChunkPauses, ChunkSpan, NarrationAlignment, PRONUNCIATION_METHOD_LABELS, PreparedNarration, PronunciationConfig, VoiceQaFinding, type ChunkBoundary, type ChunkPerformance, type NarrationKeptBy, type Pronunciation, type PronunciationMethod, type PronunciationStatus, type PronunciationTermKind, type TakesToHear, type VoiceGenerationStatus } from '@docengine/core';
 import type { Database, Prisma, Tx, VoiceChunk, VoiceGeneration } from '@docengine/database';
+import { ELEVENLABS_MODELS } from '@docengine/providers';
 import { z } from 'zod';
 import { assemble, type AssemblyBlock, type AssemblyChunk } from './assembly.ts';
-import { proposeEntries, unresolvedIn, type LexiconEntry } from './pronunciation.ts';
+import { proposeEntries, rulesFor, unresolvedIn, type LexiconEntry } from './pronunciation.ts';
+import { toSpoken } from './spoken.ts';
 import { sentenceSpans, sha256 } from './text.ts';
 import type { VoiceScript } from './script.ts';
 
@@ -120,6 +122,8 @@ export interface RunQaInput {
   /** The current text of each block, for stale detection against the approved script (null when the run is of it). */
   approvedBlockText: ReadonlyMap<string, string> | null;
   unresolved: readonly string[];
+  /** How the names are to be said now, for takes made before one was corrected (absent: not looked at). */
+  names?: RunNames;
 }
 
 /**
@@ -168,6 +172,175 @@ export function paceFindings(chunks: readonly RunChunk[]): VoiceQaFinding[] {
   });
 }
 
+// ── Names corrected after a take was made (KI-973) ───────────────────────────
+
+/** The pronunciation rules of a run's or a take's own configuration (null: from before saved profiles, it has none). */
+export function profileRulesOf(config: unknown): PronunciationConfig['rules'] | null {
+  const stored = config as { effective?: { pronunciation?: { rules?: unknown } } } | null;
+  const rules = stored?.effective?.pronunciation?.rules;
+  return rules === undefined ? null : PronunciationConfig.shape.rules.catch([]).parse(rules);
+}
+
+/** A run's names: the project's list as it is now, and the run's own rules. */
+export interface RunNames {
+  entries: readonly LexiconEntry[];
+  profileRules: PronunciationConfig['rules'];
+  /** Whether a take that says one the old way stops approval: only the whole narration, while it is under review. */
+  stopsApproval: boolean;
+  /**
+   * What is already made with this narration, past its review (null: nothing). A new take would then undo finished work
+   * (a story's storyboard timed again and its video made again; an episode's presenter parts rendered again), so nobody
+   * is asked for one: it is only told. A story can be finished and still stand at VOICE_COMPLETE (its pictures and its
+   * render are side jobs), and an episode's frame never leaves it, so the status says nothing.
+   */
+  kept: NarrationKeptBy | null;
+}
+
+/** A name a take says another way than it is to be said now; null: the voice's own reading. */
+export interface ChangedReading {
+  term: string;
+  was: string | null;
+  now: string | null;
+}
+
+const MadeWith = PreparedNarration.pick({ spokenForms: true, dictionary: true });
+
+/**
+ * Whether the model that made a take can be sent phonemes. Read from the providers' own table, as the VOICE gate has no
+ * provider to ask; a model the table does not know is sent none. The MOCK voice takes them.
+ */
+const takesPhonemes = (take: Pick<VoiceGeneration, 'provider' | 'model'>): boolean =>
+  take.provider !== 'elevenlabs' || (ELEVENLABS_MODELS[take.model]?.phonemes ?? false);
+
+/** Readings by the name they are of: an alias as it is said, sounds between slashes. */
+const saidAs = (forms: readonly { kind: string; display: string; spoken: string }[]) =>
+  forms.filter((f) => f.kind === 'ALIAS').map((f) => [f.display, f.spoken] as const);
+const soundedAs = (rules: readonly { term: string; pronunciation: string }[]) =>
+  rules.map((p) => [p.term, `/${p.pronunciation.replace(/^\/|\/$/g, '')}/`] as const);
+
+/**
+ * The names a take says another way than the list does now. Read from what the take was made with (its aliases as
+ * spoken and the phonemes sent), against the rules a new take of the same words would get: the list, then the take's
+ * own profile's rules. Only names: how a number is read is no difference here, whatever has changed in that since. A
+ * name still to decide is left out (PRONUNCIATION_UNRESOLVED says so), and so are a take whose making cannot be read
+ * and a name given as phonemes to a model that takes none (namesWithoutPhonemes: a new take would say it no better).
+ */
+export function changedReadings(
+  take: Pick<VoiceGeneration, 'canonicalText' | 'prepared' | 'config' | 'provider' | 'model'>,
+  names: Pick<RunNames, 'entries' | 'profileRules'>,
+): ChangedReading[] {
+  const made = MadeWith.safeParse(take.prepared);
+  if (!made.success) return [];
+  const { spokenForms, dictionary } = made.data;
+  const text = take.canonicalText;
+  const rules = profileRulesOf(take.config) ?? names.profileRules;
+  const wanted = rulesFor(text, names.entries, rules);
+  const sounds = takesPhonemes(take);
+  const phonemes = sounds ? wanted.phonemes : [];
+  const was = new Map([...soundedAs(dictionary), ...saidAs(spokenForms)]);
+  // What a new take would say, and what the list says of a name a longer one hides ("Haarlem" in "Pieter van Haarlem").
+  const now = new Map([...soundedAs(phonemes), ...saidAs(toSpoken(text, { aliases: wanted.aliases }).forms)]);
+  const listed = new Map([...soundedAs(phonemes), ...wanted.aliases.map((a) => [a.term, a.alias] as const)]);
+  const left = new Set([
+    ...unresolvedIn(text, names.entries, rules),
+    ...(sounds ? [] : wanted.phonemes.map((p) => p.term)),
+  ]);
+  // Said as it is written is the voice's own reading.
+  const other = (term: string, reading: string | undefined) => (!reading || reading === term ? null : reading);
+  return [...new Set([...was.keys(), ...now.keys()])]
+    .filter((term) => !left.has(term))
+    .map((term) => ({ term, was: other(term, was.get(term)), now: other(term, now.get(term) ?? listed.get(term)) }))
+    .filter((c) => c.was !== c.now);
+}
+
+/**
+ * The names of a run given as phonemes where the voice that made a take of them takes none: a new take would say them
+ * no better, however often it is bought. An alias would.
+ */
+export function namesWithoutPhonemes(chunks: readonly RunChunk[], names: RunNames): string[] {
+  const terms = chunks.flatMap(({ current: take }) => {
+    if (!usableTake(take) || takesPhonemes(take)) return [];
+    const rules = profileRulesOf(take.config) ?? names.profileRules;
+    return rulesFor(take.canonicalText, names.entries, rules).phonemes.map((p) => p.term);
+  });
+  return [...new Set(terms)];
+}
+
+/** Why no part of a narration is recorded again (`kept`), at the end of the finding. */
+const KEEPS: Record<NarrationKeptBy, string> = {
+  STORYBOARD: 'The storyboard is timed on this recording, so the story keeps it',
+  PRESENTER_PARTS: "The presenter's parts are already made, so the episode keeps the recording they were made with",
+};
+
+/** "Thijs" is said as "Tice" in take 1 and is now to be said as "Tays": record this part again (`kept`: it is not). */
+export function changedReadingText(
+  changed: readonly ChangedReading[],
+  generation: number,
+  kept: NarrationKeptBy | null = null,
+): string {
+  const as = (reading: string | null) => {
+    if (reading === null) return "the voice's own way";
+    return reading.startsWith('/') ? `as ${reading}` : `as "${reading}"`;
+  };
+  const each = changed.map(
+    (c) => `"${c.term}" is said ${as(c.was)} in take ${generation} and is now to be said ${as(c.now)}`,
+  );
+  return `${each.join('; ')}${kept ? `. ${KEEPS[kept]}` : ': record this part again'}`;
+}
+
+/** The current takes of a run that say a name the old way. */
+export function takesWithOldReadings<C extends RunChunk>(
+  chunks: readonly C[],
+  names: RunNames,
+): { chunk: C; take: VoiceGeneration; changed: ChangedReading[] }[] {
+  return chunks.flatMap((chunk) => {
+    const take = chunk.current;
+    const changed = usableTake(take) ? changedReadings(take, names) : [];
+    return take && changed.length ? [{ chunk, take, changed }] : [];
+  });
+}
+
+// ── Worth a listen ───────────────────────────────────────────────────────────
+
+/** At most this many takes are named after "Approve all": a list nobody hears through is no help. */
+export const LISTEN_TAKES = 5;
+
+/** What a take's QA says of figures and signs that were sent as they are written (takeQa: "…: 320, &"). */
+const LEFT_AS_WRITTEN = /^left as written \(no spoken form\): /;
+
+/**
+ * Of these takes ("#3"), the ones worth hearing (KI-973), grouped by what to listen for: first a reading that was a
+ * guess, each phrase with every take that says it, then an unusual pace, then what was sent as it is written (known,
+ * and no guess, so it never takes a guess's place). Every other warning is left out: nothing a listener could decide
+ * on (MOCK audio, a word without a timestamp, a pause a little long).
+ */
+export function worthAListen(
+  findings: readonly VoiceQaFinding[],
+  refs: ReadonlySet<string>,
+): { listen: TakesToHear[]; listenMore: number } {
+  const groups = new Map<string, Set<string>>();
+  const of = (kind: VoiceQaFinding['kind'], why: (detail: string) => readonly string[]) => {
+    for (const f of findings) {
+      if (f.kind !== kind || f.severity !== 'WARNING' || !f.ref || !refs.has(f.ref)) continue;
+      for (const w of why(f.detail)) groups.set(w, (groups.get(w) ?? new Set()).add(f.ref));
+    }
+  };
+  of('SPOKEN_FORM_CHECK', (d) => (LEFT_AS_WRITTEN.test(d) ? [] : [d.replace(/ — check it$/, '')]));
+  // Beside the other takes, or beside narration in general: a finding of this kind may be either.
+  of('DURATION_ANOMALY', () => ['read unusually fast or slow']);
+  of('SPOKEN_FORM_CHECK', (d) => {
+    const left = LEFT_AS_WRITTEN.test(d) ? d.replace(LEFT_AS_WRITTEN, '').split(', ') : [];
+    return left.map((what) => `"${what}" may not be read well`);
+  });
+  const named = new Set<string>();
+  const listen = [...groups].flatMap(([why, takes]) => {
+    const shown = [...takes].filter((ref) => named.has(ref) || (named.size < LISTEN_TAKES && !!named.add(ref)));
+    return shown.length ? [{ why, refs: shown }] : [];
+  });
+  const all = new Set([...groups.values()].flatMap((takes) => [...takes]));
+  return { listen, listenMore: all.size - named.size };
+}
+
 /** QA of a run as it stands: per-take findings of its current takes, and the run-level checks. */
 export function runQa(input: RunQaInput): VoiceQaFinding[] {
   const out: VoiceQaFinding[] = [];
@@ -196,6 +369,18 @@ export function runQa(input: RunQaInput): VoiceQaFinding[] {
     }
   }
   for (const f of paceFindings(input.chunks)) add(f);
+  for (const { chunk, take, changed } of input.names ? takesWithOldReadings(input.chunks, input.names) : []) {
+    const severity = input.names?.stopsApproval ? 'BLOCKING' : 'WARNING';
+    const detail = changedReadingText(changed, take.generation, input.names?.kept);
+    add({ kind: 'PRONUNCIATION_CHANGED', severity, ref: `#${chunk.chunkIndex + 1}`, detail });
+  }
+  const noPhonemes = input.names ? namesWithoutPhonemes(input.chunks, input.names) : [];
+  if (noPhonemes.length) {
+    const terms = noPhonemes.map((t) => `"${t}"`).join(', ');
+    const instead = `choose "${PRONUNCIATION_METHOD_LABELS.ALIAS}" and write how it sounds`;
+    const detail = `This voice cannot use the phonemes given for ${terms}: ${instead}`;
+    add({ kind: 'PRONUNCIATION_CHANGED', severity: 'WARNING', ref: null, detail });
+  }
   const covered = new Set(input.chunks.flatMap((c) => c.blockKeys));
   const missing = input.allBlockKeys.filter((k) => !covered.has(k));
   if (missing.length) add({ kind: 'INCOMPLETE_NARRATION', severity: 'BLOCKING', ref: null, detail: input.kind === 'FULL' ? `Blocks without narration: ${missing.slice(0, 12).join(', ')}${missing.length > 12 ? '…' : ''}` : `${input.kind === 'AUDITION' ? 'An audition' : `A ${input.kind.toLowerCase()}`} run narrates ${covered.size} of ${input.allBlockKeys.length} blocks: only a full run can be approved as the narration` });

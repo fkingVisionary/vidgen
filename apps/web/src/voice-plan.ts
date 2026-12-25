@@ -4,6 +4,7 @@ import {
   DirectorMark,
   PERFORMANCE_RULE_LABELS,
   PERFORMANCE_STRATEGY_LABELS,
+  PRONUNCIATION_METHOD_LABELS,
   SCRIPT_TIMING,
   SENTENCE_ABBREVIATIONS,
   VOICE_PROFILE_ORIGIN_LABELS,
@@ -21,6 +22,8 @@ import {
   type VoicePlanView,
   type VoiceProductionView,
   type ApproveAllTakesView,
+  type NarrationKeptBy,
+  type OldReadingsView,
   type VoiceProfileRef,
   type VoiceProfileView,
   type VoiceQaFinding,
@@ -29,6 +32,7 @@ import {
   type VoiceSettingDescriptor,
   type VoiceSettingValue,
   type VoiceTakeConfigView,
+  type VoiceView,
 } from '@docengine/core';
 import { formatUsd, withLocal } from './format.ts';
 
@@ -513,6 +517,65 @@ export function approveAllText(r: ApproveAllTakesView): string {
   if (r.alreadyApproved) parts.push(`${r.alreadyApproved} ${r.alreadyApproved === 1 ? 'was' : 'were'} already approved`);
   if (r.waiting.length) parts.push(`${r.waiting.length} ${r.waiting.length === 1 ? 'has' : 'have'} no take to approve yet (${r.waiting.join(', ')})`);
   return parts.join('; ');
+}
+
+/**
+ * What the page says when a name was corrected after it was recorded (KI-973): "3 parts still say it the old way:
+ * record them again, about US$0.05". `it`: the name the line stands beside; without one, any name. `offer` false:
+ * nothing is to be recorded now (oldReadingsNext), so nothing is asked and no price is named. Null: no part does.
+ */
+export function oldReadingsText(
+  parts: readonly OldReadingsView['parts'][number][],
+  o: { mock: boolean; it?: boolean; offer?: boolean },
+): string | null {
+  if (!parts.length) return null;
+  const one = parts.length === 1;
+  const priced = parts.every((p) => p.estimatedUsd !== null);
+  const usd = parts.reduce((n, p) => n + (p.estimatedUsd ?? 0), 0);
+  const about = usd < 0.01 ? 'under US$0.01' : `about ${withLocal(`US$${usd.toFixed(2)}`, usd)}`;
+  const cost = o.mock ? 'MOCK voice: no cost' : priced ? about : 'the cost is not known yet';
+  const say = `${parts.length} ${one ? 'part still says' : 'parts still say'} ${o.it ? 'it' : 'a name'} the old way`;
+  return o.offer === false ? say : `${say}: record ${one ? 'it' : 'them'} again, ${cost}`;
+}
+
+/** Why the page does not offer it once something is made with the narration, and what a new recording would mean. */
+const KEPT_NOTES: Record<NarrationKeptBy, string> = {
+  STORYBOARD:
+    'The storyboard is already timed on this recording, so the story keeps it, and nothing needs doing. ' +
+    'A new recording would mean timing the storyboard and making the video again.',
+  PRESENTER_PARTS:
+    "The presenter's parts are already made, so the episode keeps the recording they were made with, " +
+    'and nothing needs doing. A new recording would mean making them again.',
+};
+
+/**
+ * Whether the page offers to record those parts again now, and what it says with it (KI-973). Never on a narration
+ * something is already made with: the take costs a cent or two, and what it undoes is the finished story (the
+ * storyboard's times, the video) or the presenter's parts of the episode. The status does not say so: both stay at
+ * VOICE_COMPLETE.
+ */
+export function oldReadingsNext(
+  v: Pick<VoiceView, 'oldReadings' | 'editorial' | 'activeJob'> & { project: { status: string } },
+  parts: number,
+): { offer: boolean; note: string | null } {
+  if (v.activeJob) {
+    return { offer: false, note: 'A voice job is running: this line goes once every part says it the new way.' };
+  }
+  if (v.oldReadings?.kept) return { offer: false, note: KEPT_NOTES[v.oldReadings.kept] };
+  if (!v.editorial.generate.allowed) {
+    const why = 'This story is not at its narration step, so nothing can be recorded now';
+    return { offer: false, note: `${why}: it keeps the recording it has.` };
+  }
+  if (v.project.status !== 'VOICE_COMPLETE') return { offer: true, note: null };
+  const once = parts === 1 ? 'this part is' : 'these parts are';
+  return { offer: true, note: `The narration is approved: once ${once} recorded, it needs approving again.` };
+}
+
+/** A name given as phonemes to a voice that takes none, beside that name or for the run (KI-973; null: none is). */
+export function noPhonemesText(names: readonly string[]): string | null {
+  if (!names.length) return null;
+  const alias = PRONUNCIATION_METHOD_LABELS.ALIAS;
+  return `This voice cannot use the phonemes given for ${names.join(', ')}: choose "${alias}" and write how it sounds.`;
 }
 
 /**

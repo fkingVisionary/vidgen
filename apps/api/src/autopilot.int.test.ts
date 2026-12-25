@@ -186,6 +186,15 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
     const s = await start();
     s.ai.judgements.STORY = [{ verdict: 'SEND_BACK', summary: 'The cold open buries the question (test).', fixes: [{ instruction: 'Open on the Proefman court case and pose the central question in the first sequence (test).', target: '1' }], score: 6 }];
     const id = await approvedDossier(s);
+    // The narration's first take has a guessed reading by the time its takes are approved (KI-973).
+    const approveAll = s.c.voice.approveAll.bind(s.c.voice);
+    vi.spyOn(s.c.voice, 'approveAll').mockImplementation(async (runId, actor) => {
+      const chunk = await db.voiceChunk.findFirstOrThrow({ where: { runId, chunkIndex: 0 } });
+      const detail = '"1637" was read as "one thousand six hundred and thirty-seven" — check it';
+      const guess = { kind: 'SPOKEN_FORM_CHECK', severity: 'WARNING', ref: '#1', detail };
+      await db.voiceGeneration.update({ where: { id: chunk.currentGenerationId! }, data: { qa: [guess] } });
+      return approveAll(runId, actor);
+    });
 
     // The nudge: story mining starts; from there every settled job hands over to the autopilot.
     await s.call('POST', `/api/projects/${id}/autopilot/run`);
@@ -240,7 +249,9 @@ describe('the Judge and the L1 autopilot (scripted model, nothing paid, real dat
     expect(log.filter((a) => a.action === 'ESCALATED')).toEqual([]);
     expect(log.find((a) => a.action === 'SENT_BACK')!.message).toMatch(/^Judge sent the story architecture v1 back \(1 of 2\): Open on the Proefman/);
     expect(log.some((a) => /^Judge approved the script v1 \(8\.0\/10\): /.test(a.message))).toBe(true);
-    expect(log.some((a) => /^Judge approved \d+ take\(s\) of voice run \d+ that pass voice QA/.test(a.message))).toBe(true);
+    // Nobody has heard the takes, so the line says which are worth it (KI-973).
+    const listed = log.find((a) => /^Judge approved \d+ take\(s\) of voice run \d+ that pass voice QA/.test(a.message));
+    expect(listed?.message).toMatch(/\. Worth a listen: "1637" was read as "[^"]+" \(#1/);
     expect(log.some((a) => a.action === 'STARTED' && /animated render of storyboard v1/.test(a.message))).toBe(true);
     // The whole narration's takes are all approved by the Judge.
     const takes = await db.voiceGeneration.findMany({ where: { projectId: id, status: 'APPROVED' } });

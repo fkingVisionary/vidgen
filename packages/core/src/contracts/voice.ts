@@ -439,7 +439,7 @@ export const SpokenForm = z.object({
   end: z.number().int().min(0),
   display: z.string(),
   spoken: z.string(),
-  /** MEDIUM: a guess worth hearing (a four-digit number read as a year). */
+  /** MEDIUM: a guess worth hearing (a four-digit number that may be a year or a quantity). */
   confidence: z.enum(['HIGH', 'MEDIUM']),
 });
 export type SpokenForm = z.infer<typeof SpokenForm>;
@@ -542,6 +542,8 @@ export const VOICE_QA_KINDS = [
   'DURATION_ANOMALY',
   'EXCESSIVE_SILENCE',
   'PRONUNCIATION_UNRESOLVED',
+  /** A take says a name another way than the pronunciation list does now: corrected after it was made (KI-973). */
+  'PRONUNCIATION_CHANGED',
   'SPOKEN_FORM_CHECK',
   'PERFORMANCE_CHECK',
   'MOCK_AUDIO',

@@ -390,9 +390,19 @@ describe('voice engine (MOCK voice, real database)', () => {
     const n = r.chunks.length;
     const project = await db.project.findUniqueOrThrow({ where: { id: projectId } });
     expect((await loadNarrationSummary({ db, providers: s.providers }, project)).chosen).toMatchObject({ id: r.id, reason: 'NEWEST', kind: 'FULL', takes: { approved: 0, total: n } });
-    // Approve all says what it did: every take approved, then (again) every take already approved.
-    expect(await s.service.approveAll(r.id, 'editor')).toEqual({ approved: n, skipped: 0, alreadyApproved: 0, total: n, blocked: [], waiting: [] });
-    expect(await s.service.approveAll(r.id, 'editor')).toEqual({ approved: 0, skipped: 0, alreadyApproved: n, total: n, blocked: [], waiting: [] });
+    // Approve all says what it did: every take approved, then (again) all approved already and nothing new to hear.
+    const did = { skipped: 0, total: n, blocked: [], waiting: [] };
+    // It names the take with a guessed reading among those it approved (KI-973), as that take's own QA stored it.
+    const guess = { kind: 'SPOKEN_FORM_CHECK', severity: 'WARNING', ref: '#1' } as const;
+    const detail = '"1637" was read as "one thousand six hundred and thirty-seven" — check it';
+    const qa = [...r.chunks[0]!.current!.qa, { ...guess, detail }];
+    await db.voiceGeneration.update({ where: { id: r.chunks[0]!.current!.id }, data: { qa } });
+    const all = await s.service.approveAll(r.id, 'editor');
+    expect(all).toMatchObject({ ...did, approved: n, alreadyApproved: 0 });
+    expect(all.listen[0]!.why).toBe(detail.replace(' — check it', ''));
+    expect(all.listen[0]!.refs).toContain('#1');
+    const again = { ...did, approved: 0, alreadyApproved: n, listen: [], listenMore: 0 };
+    expect(await s.service.approveAll(r.id, 'editor')).toEqual(again);
     const narration = await loadNarrationSummary({ db, providers: s.providers }, project);
     expect(narration).toMatchObject({ runs: 1, chosen: { id: r.id, number: r.number, reason: 'APPROVED', takes: { approved: n, total: n }, durationMs: r.assembly!.totalDurationMs, stale: false }, full: { id: r.id, takes: { approved: n, total: n } } });
     // The VOICE gate (no providers: it reads what the takes stored) approves it.
@@ -410,6 +420,143 @@ describe('voice engine (MOCK voice, real database)', () => {
     const timeline = (await view(s, projectId)).run!.assembly!.timeline;
     expect(timeline.every((t) => t.words.every((w) => w.startMs >= t.startMs - 1 && w.endMs <= r.assembly!.totalDurationMs))).toBe(true);
     expect(NarrationAlignment.safeParse((await db.voiceGeneration.findFirstOrThrow({ where: { runId: r.id } })).alignment).success).toBe(true);
+  });
+
+  it('holds the approval while a part says a corrected name the old way, and nothing later (KI-973)', async () => {
+    const s = setup();
+    const projectId = await approvedScript(s);
+    await s.service.plan(projectId, { scope: { kind: 'FULL' } });
+    for (const p of await db.voicePronunciation.findMany({ where: { projectId } })) {
+      await s.service.updatePronunciation(p.id, { method: 'DEFAULT', status: 'APPROVED' }, 'editor');
+    }
+    await s.service.createRun(projectId, { scope: { kind: 'FULL' }, confirm: true }, 'editor');
+    await s.runner.drain();
+    expect(await statusOf(projectId)).toBe('VOICE_REVIEW');
+    let v = await view(s, projectId);
+    const run1 = v.run!;
+    expect(v.oldReadings).toBeNull();
+    expect(run1.qa.filter((f) => f.kind === 'PRONUNCIATION_CHANGED')).toEqual([]);
+    // Approved together, and then a name is corrected: the parts that say it are found, approved or not.
+    await s.service.approveAll(run1.id, 'editor');
+    const capitalised = run1.chunks.flatMap((c) => c.text.match(/\b[A-Z][a-z]{4,}\b/g) ?? []);
+    const term = capitalised.find((w) => !run1.chunks.every((c) => c.text.includes(w)))!;
+    const row = { projectId, language: 'en', term, kind: 'NAME', source: 'EDITOR' } as const;
+    const name = await db.voicePronunciation.create({ data: { ...row, method: 'DEFAULT', status: 'APPROVED' } });
+    const sayAs = (pronunciation: string) =>
+      s.service.updatePronunciation(name.id, { method: 'ALIAS', pronunciation, status: 'APPROVED' }, 'editor');
+    expect((await view(s, projectId)).oldReadings).toBeNull();
+    await sayAs('Zanzibar');
+    v = await view(s, projectId);
+    const old = v.oldReadings!;
+    expect(old).toMatchObject({ runId: run1.id, run: run1.number, mock: true });
+    expect(old.parts.length).toBeGreaterThan(0);
+    expect(old.parts.length).toBeLessThan(run1.chunks.length);
+    expect(old.parts.every((p) => p.terms.includes(name.term) && p.estimatedUsd === 0)).toBe(true);
+    const found = v.run!.qa.filter((f) => f.kind === 'PRONUNCIATION_CHANGED');
+    expect(found.map((f) => [f.ref, f.severity])).toEqual(old.parts.map((p) => [p.ref, 'BLOCKING']));
+    const approveGate = () => s.projects.recordApproval(projectId, { gate: 'VOICE', decision: 'APPROVED' }, 'editor');
+    await expect(approveGate()).rejects.toThrow(/is now to be said as "Zanzibar": record this part again/);
+    // The button: new takes of those parts only, which say it the new way. No approval passes on an old one.
+    const first = run1.chunks.find((c) => c.id === old.parts[0]!.chunkId)!;
+    await db.voiceGeneration.update({ where: { id: first.current!.id }, data: { status: 'IN_REVIEW' } });
+    const left = { approved: 0, skipped: 1, blocked: [old.parts[0]!.ref] };
+    expect(await s.service.approveAll(run1.id, 'editor')).toMatchObject(left);
+    const approveOne = s.service.decide(first.current!.id, { action: 'APPROVE' }, 'editor');
+    await expect(approveOne).rejects.toThrow(/says a name the old way/);
+    const sent = s.voice.calls.length;
+    await s.service.regenerate(run1.id, { chunkIds: old.parts.map((p) => p.chunkId), confirm: true }, 'editor');
+    await s.runner.drain();
+    expect(s.voice.calls.length).toBe(sent + old.parts.length);
+    expect(s.voice.calls.slice(sent).every((c) => c.text.includes('Zanzibar'))).toBe(true);
+    v = await view(s, projectId);
+    expect(v.oldReadings).toBeNull();
+    expect(v.run!.chunks.find((c) => c.id === first.id)!.current!.words.some((w) => w.word === term)).toBe(true);
+    expect(await s.service.approveAll(run1.id, 'editor')).toMatchObject({ approved: old.parts.length, skipped: 0 });
+    await approveGate();
+    expect(await statusOf(projectId)).toBe('VOICE_COMPLETE');
+    // Corrected again once the voice is approved: offered while nothing is made on it yet.
+    await sayAs('Timbuktu');
+    const early = await view(s, projectId);
+    expect(early.oldReadings).toMatchObject({ kept: null, noPhonemes: [] });
+    expect(early.oldReadings!.parts.length).toBe(old.parts.length);
+    // A storyboard timed on it, as a side job and so still at VOICE_COMPLETE (story 1): the story keeps its recording,
+    // and is not asked to record anything. One that was rejected keeps nothing.
+    const { scriptId } = await db.voiceRun.findUniqueOrThrow({ where: { id: run1.id } });
+    const made = { projectId, scriptId, version: 1, voiceRunId: run1.id };
+    const board = await db.storyboard.create({ data: { ...made, status: 'REJECTED' } });
+    expect((await view(s, projectId)).oldReadings!.kept).toBeNull();
+    await db.storyboard.update({ where: { id: board.id }, data: { status: 'APPROVED' } });
+    // Later still: told, never a block.
+    for (const status of ['VOICE_COMPLETE', 'STORYBOARD_REVIEW'] as const) {
+      await db.project.update({ where: { id: projectId }, data: { status } });
+      const late = await s.service.qaOf(run1.id);
+      const told = late.filter((f) => f.kind === 'PRONUNCIATION_CHANGED');
+      expect(told.map((f) => f.severity)).toEqual(old.parts.map(() => 'WARNING'));
+      expect(told.every((f) => f.detail.endsWith('so the story keeps it'))).toBe(true);
+      expect(late.filter((f) => f.severity === 'BLOCKING')).toEqual([]);
+      const page = await view(s, projectId);
+      expect(page.oldReadings!.kept).toBe('STORYBOARD');
+      expect(page.oldReadings!.parts.map((p) => p.ref)).toEqual(old.parts.map((p) => p.ref));
+      expect(page.editorial.generate.allowed).toBe(status === 'VOICE_COMPLETE');
+    }
+    // Voiced again all the same, and under review again: the storyboard on it is out of date, so approval waits.
+    await db.project.update({ where: { id: projectId }, data: { status: 'VOICE_REVIEW' } });
+    expect((await view(s, projectId)).oldReadings!.kept).toBeNull();
+    const held = (await s.service.qaOf(run1.id)).filter((f) => f.kind === 'PRONUNCIATION_CHANGED');
+    expect(held.every((f) => f.severity === 'BLOCKING' && f.detail.endsWith('record this part again'))).toBe(true);
+  });
+
+  it("offers no new recording of an episode's own narration once the presenter's parts are made (KI-973)", async () => {
+    const s = setup();
+    const projectId = await approvedScript(s);
+    await s.service.plan(projectId, { scope: { kind: 'FULL' } });
+    for (const p of await db.voicePronunciation.findMany({ where: { projectId } })) {
+      await s.service.updatePronunciation(p.id, { method: 'DEFAULT', status: 'APPROVED' }, 'editor');
+    }
+    await s.service.createRun(projectId, { scope: { kind: 'FULL' }, confirm: true }, 'editor');
+    await s.runner.drain();
+    const run = (await view(s, projectId)).run!;
+    await s.service.approveAll(run.id, 'editor');
+    await s.projects.recordApproval(projectId, { gate: 'VOICE', decision: 'APPROVED' }, 'editor');
+    expect(await statusOf(projectId)).toBe('VOICE_COMPLETE');
+    // The project becomes an episode's frame in place, still on the house look: what is read here is its kind and the
+    // parts of its episode.
+    const channel = await db.channel.create({ data: { slug: 'say', name: 'Say' } });
+    const look = { visualStyle: {}, captionStyle: {}, musicTone: {}, pacing: {}, rules: {}, profile: {} };
+    const guide = await db.channelStyleGuide.create({ data: { channelId: channel.id, version: 1, ...look } });
+    const caps = { storyCapUsd: 16, episodeCapUsd: 90, createdBy: 'test' };
+    const pin = { channelId: channel.id, channelGuideId: guide.id };
+    const episode = await db.episode.create({ data: { ...pin, ...caps, frameProjectId: projectId, orderVersion: 1 } });
+    await db.project.update({ where: { id: projectId }, data: { kind: 'EPISODE_FRAME', episodeId: episode.id } });
+    const planned = { episodeId: episode.id, orderVersion: 1, plannedSec: { min: 5, max: 20 } };
+    const part = await db.episodeSegment.create({
+      data: { ...planned, position: 0, role: 'INTRO', segmentKey: 'INTRO', sceneKey: 'INTRO' },
+    });
+    // A story of the episode is rendered: that says nothing of the presenter's narration.
+    await db.episodeSegment.create({
+      data: { ...planned, position: 1, role: 'STORY', segmentKey: 'S1', status: 'RENDERED' },
+    });
+    // A name of his is corrected after it was recorded.
+    const term = run.chunks.flatMap((c) => c.text.match(/\b[A-Z][a-z]{4,}\b/g) ?? [])[0]!;
+    const name = { projectId, language: 'en', term, kind: 'NAME', source: 'EDITOR' } as const;
+    const said = { method: 'ALIAS', pronunciation: 'Zanzibar', status: 'APPROVED' } as const;
+    const where = { projectId_language_term: { projectId, language: 'en', term } };
+    await db.voicePronunciation.upsert({ where, create: { ...name, ...said }, update: said });
+    const kept = async () => (await view(s, projectId)).oldReadings!.kept;
+    const told = async () => {
+      const found = (await s.service.qaOf(run.id)).filter((f) => f.kind === 'PRONUNCIATION_CHANGED');
+      expect(found.length).toBeGreaterThan(0);
+      expect(found.every((f) => f.severity === 'WARNING')).toBe(true);
+      return found[0]!.detail;
+    };
+    expect(await kept()).toBeNull();
+    expect(await told()).toMatch(/record this part again$/);
+    await db.episodeSegment.update({ where: { id: part.id }, data: { status: 'RENDERED' } });
+    expect(await kept()).toBe('PRESENTER_PARTS');
+    expect(await told()).toMatch(/so the episode keeps the recording they were made with$/);
+    // Another running order takes its place: its parts are still to be made.
+    await db.episodeSegment.update({ where: { id: part.id }, data: { status: 'SUPERSEDED' } });
+    expect(await kept()).toBeNull();
   });
 
   it('counts a full narration complete only when every chunk has a take, also where a block is split over chunks', async () => {
