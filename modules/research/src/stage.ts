@@ -1,3 +1,4 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { resolveChannelConfig, sizingMinutes } from '@docengine/channel';
 import {
   CLAIM_VERDICTS,
@@ -29,6 +30,7 @@ import {
   readUserPrompt,
   researchFramingOf,
   reviewSystemPrompt,
+  reviewerNotes,
   sourceRow,
   synthesisSystemPrompt,
   synthesisUserPrompt,
@@ -61,8 +63,10 @@ import { countBy, errorMessage, mapLimit } from './util.ts';
  * fewer sources than a film; sizingMinutes: its format's, or the project's
  * own longer target) and recorded in the dossier's stats. The default
  * profile, and a production of 15 minutes or more, change nothing.
+ *
+ * `waits`: before asking again within a run (ASK_AGAIN_MS; tests pass none).
  */
-export function createResearchStage(overrides: Partial<ResearchConfig> = {}): StageHandler {
+export function createResearchStage(overrides: Partial<ResearchConfig> = {}, waits: AskAgainWaits = ASK_AGAIN_MS): StageHandler {
   const cfg: ResearchConfig = { ...DEFAULT_RESEARCH_CONFIG, ...overrides, gate: { ...DEFAULT_RESEARCH_CONFIG.gate, ...overrides.gate } };
   return {
     type: 'RESEARCH',
@@ -70,11 +74,47 @@ export function createResearchStage(overrides: Partial<ResearchConfig> = {}): St
     run: async (ctx) => {
       const channel = await resolveChannelConfig(ctx.db, ctx.project.id);
       const minutes = sizingMinutes(channel.minutes, ctx.project);
-      return new ResearchRun(ctx, scaleResearchConfig(cfg, minutes), channel.profile, minutes).run();
+      return new ResearchRun(ctx, scaleResearchConfig(cfg, minutes), channel.profile, minutes, waits).run();
     },
   };
 }
 
+/** The waits before what a provider's trouble left unanswered is asked again in the same run, once after each wait. */
+export interface AskAgainWaits {
+  searchMs: readonly number[];
+  readMs: readonly number[];
+}
+/**
+ * KI-971: a search takes a second and is asked again twice; a reading takes minutes, and its client has tried again by
+ * itself already, so it is asked once more. Trouble that lasts longer is for the job's next try.
+ */
+export const ASK_AGAIN_MS: AskAgainWaits = { searchMs: [5_000, 20_000], readMs: [20_000] };
+
+/**
+ * KI-971: a failure that may pass by itself (a rate limit, an outage, a lost connection): the same request may be
+ * answered later. An answer that came and could not be used (it carries what it was billed) is none: asking again would
+ * be paying again.
+ */
+export const mayPass = (err: unknown): err is ProviderError =>
+  err instanceof ProviderError && err.retryable && !err.meta;
+
+/** Something the run asked for (a search, a reading): the plan questions it was for, and why it was not answered. */
+export interface Asked {
+  questions: readonly string[];
+  /** Undefined: it was answered. */
+  error?: unknown;
+}
+
+/** KI-971: the questions nothing was answered for though a later try may bring an answer, each with that failure. */
+export function leftOpen(asked: readonly Asked[]): Map<string, ProviderError> {
+  const answered = new Set(asked.filter((a) => a.error === undefined).flatMap((a) => a.questions));
+  const open = new Map<string, ProviderError>();
+  for (const { questions, error } of asked) {
+    if (!mayPass(error)) continue;
+    for (const q of questions) if (!answered.has(q) && !open.has(q)) open.set(q, error);
+  }
+  return open;
+}
 
 interface Candidate {
   id: string; // C12
@@ -105,6 +145,8 @@ interface Retrieved {
   sourceType: SourceType;
   /** Told to the reader, e.g. that this is an open-access copy of another source. */
   note: string | null;
+  /** The plan questions it was found for (none for progress saved before they were kept). */
+  questionIds?: string[];
 }
 
 function toSavedCandidate(c: Candidate): SavedCandidate {
@@ -118,6 +160,18 @@ function fromSavedCandidate(c: SavedCandidate): Candidate {
 function toSavedRetrieved(r: Retrieved): SavedRetrieved {
   const { text: _text, normalized: _normalized, sha: _sha, ...rest } = r;
   return rest;
+}
+
+const errorOf = (r: { ok: true } | { ok: false; error: unknown }): unknown => (r.ok ? undefined : r.error);
+
+/** The plan questions each source that is read was found for; a copy left unread counts for the source it repeats. */
+function questionsBySource(retrieved: readonly Retrieved[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const r of retrieved) {
+    const read = r.duplicateOfId ?? r.sourceId;
+    out.set(read, [...new Set([...(out.get(read) ?? []), ...(r.questionIds ?? [])])]);
+  }
+  return out;
 }
 
 /** A selected source during retrieval. */
@@ -197,6 +251,8 @@ class ResearchRun {
   private readonly keywords: string[];
   /** The kind of film and the research lens, from the channel's profile. */
   private readonly framing: ResearchFraming;
+  /** What people asked for when they rejected earlier research of this project, newest first (KI-971). */
+  private requests: string[] = [];
   /** A key of a framing other than the default's, kept on the checkpoint (none for the default's: its checkpoints stay as they were). */
   private readonly framingKey: string | undefined;
 
@@ -205,6 +261,7 @@ class ResearchRun {
     private readonly cfg: ResearchConfig,
     profile: ChannelProfile,
     minutes: MinuteRange,
+    private readonly waits: AskAgainWaits,
   ) {
     const meta = (ctx.project.metadata ?? {}) as { researchBrief?: unknown; editorialBrief?: unknown };
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
@@ -219,6 +276,7 @@ class ResearchRun {
   async run(): Promise<Record<string, unknown>> {
     const started = Date.now();
     await this.loadCheckpoint();
+    this.requests = await this.loadReviewerNotes();
     const plan = (await this.restorePlan()) ?? (await this.plan());
     await this.checkpoint();
     const candidates = (await this.restoreCandidates()) ?? (await this.discover(plan));
@@ -282,6 +340,19 @@ class ResearchRun {
     const { checkpoint, ignored } = readCheckpoint(row?.checkpoint, this.framingKey);
     this.cp = checkpoint;
     if (ignored) this.ctx.logger.warn({ jobId: this.ctx.job.id }, 'saved research progress is from another version or framing; starting over');
+  }
+
+  /**
+   * KI-971: the notes on this project's rejected research, for the prompts. Without them a rejected dossier was
+   * researched again from the very same brief: the reviewer's words were stored with the decision and read by nothing.
+   */
+  private async loadReviewerNotes(): Promise<string[]> {
+    const rejections = await this.ctx.db.approval.findMany({
+      where: { projectId: this.ctx.project.id, gate: 'RESEARCH', decision: 'REJECTED', notes: { not: null } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { notes: true, decidedBy: true },
+    });
+    return reviewerNotes(rejections);
   }
 
   /** Save a completed step. Later steps are dropped: they were derived from the previous value. */
@@ -393,12 +464,19 @@ class ResearchRun {
           schema: PlanOutput,
           schemaName: 'ResearchPlan',
           system: planSystemPrompt(this.framing, this.cfg.maxQueriesPerQuestion),
-          messages: [{ role: 'user', content: planUserPrompt({ title: p.title, topic: p.topic, description: p.description, brief: this.brief, focusAreas: this.focusAreas.map((f) => f.text), maxQuestions: this.cfg.maxQuestions }) }],
+          messages: [{ role: 'user', content: planUserPrompt({ title: p.title, topic: p.topic, description: p.description, brief: this.brief, focusAreas: this.focusAreas.map((f) => f.text), maxQuestions: this.cfg.maxQuestions, asked: this.requests }) }],
           effort: this.cfg.effort.plan,
           maxTokens: 16_000,
           signal: this.ctx.signal,
         }),
-      { request: { task: 'research.plan', focusAreas: this.focusAreas.length }, summarize: (x) => ({ questions: x.object.questions.length }) },
+      {
+        request: {
+          task: 'research.plan',
+          focusAreas: this.focusAreas.length,
+          ...(this.requests.length ? { reviewerNotes: this.requests.length } : {}),
+        },
+        summarize: (x) => ({ questions: x.object.questions.length }),
+      },
     );
     this.noteModel(r.meta.model);
 
@@ -415,28 +493,79 @@ class ResearchRun {
     if (questions.length < 3) throw new ResearchInsufficientError('THIN_PLAN', RESEARCH_FAILURE_MESSAGES.THIN_PLAN(questions.length));
     this.stats.questions = questions.length;
     await this.save('plan', questions);
-    await this.ctx.progress(`Research plan: ${questions.length} questions, ${questions.reduce((n, q) => n + q.queries.length, 0)} search queries`, {
+    const notes = this.requests.length;
+    const heard = notes ? `, with what the reviewer asked for (${notes} ${notes === 1 ? 'note' : 'notes'})` : '';
+    await this.ctx.progress(`Research plan: ${questions.length} questions, ${questions.reduce((n, q) => n + q.queries.length, 0)} search queries${heard}`, {
       questions: questions.map((q) => `${q.id} ${q.question}`),
     });
     return questions;
+  }
+
+  // ── Asking again (KI-971) ──────────────────────────────────────────────────
+  /** No try of the job comes after this one: what is still missing then is done without, or the job ends. */
+  private get lastTry(): boolean {
+    return this.ctx.job.attempts >= this.ctx.job.maxAttempts;
+  }
+
+  /**
+   * Asks for every item, and again, after each wait, for those a passing failure (mayPass) left unanswered. Results
+   * keep the items' order; what stays unanswered keeps its last error. `stop` sees the errors after every pass and
+   * throws the one that ends the run at once (nothing is waited for then).
+   */
+  private async askAll<T, R>(
+    items: readonly T[],
+    o: {
+      what: string;
+      limit: number;
+      waitsMs: readonly number[];
+      ask: (item: T) => Promise<R>;
+      stop: (errors: readonly unknown[]) => void;
+    },
+  ) {
+    const results = await mapLimit(items, o.limit, o.ask, this.ctx.signal);
+    const errors = () => results.flatMap((r) => (r.ok ? [] : [r.error]));
+    o.stop(errors());
+    for (const waitMs of o.waitsMs) {
+      const again = results.flatMap((r, i) => (!r.ok && mayPass(r.error) ? [i] : []));
+      if (again.length === 0) break;
+      const seconds = Math.round(waitMs / 1000);
+      await this.ctx.progress(
+        `${again.length} of ${items.length} ${o.what} did not get through; asking again in ${seconds} s`,
+        { err: errorMessage(errors().find(mayPass)) },
+      );
+      await wait(waitMs, undefined, { signal: this.ctx.signal });
+      const next = await mapLimit(again.map((i) => items[i]!), o.limit, o.ask, this.ctx.signal);
+      next.forEach((r, n) => {
+        results[again[n]!] = r;
+      });
+      o.stop(errors());
+    }
+    return results;
   }
 
   // ── 2. Discover ────────────────────────────────────────────────────────────
   private async discover(plan: PlanQuestion[]): Promise<Candidate[]> {
     const { research } = this.ctx.providers;
     const tasks = plan.flatMap((q) => q.queries.map((query) => ({ q, query })));
-    const results = await mapLimit(
-      tasks,
-      this.cfg.searchConcurrency,
-      ({ q, query }) =>
+    const results = await this.askAll(tasks, {
+      what: 'searches',
+      limit: this.cfg.searchConcurrency,
+      waitsMs: this.waits.searchMs,
+      ask: ({ q, query }) =>
         this.ctx.callProvider(
           'research',
           'search',
           () => research.search({ query, maxResults: this.cfg.resultsPerQuery, depth: 'advanced', preferDomains: [...preferredDomains(this.framing.lens, this.framing.era)], excludeDomains: [...EXCLUDED_DOMAINS] }),
           { request: { query, questionId: q.id }, summarize: (r) => ({ results: r.results.length }) },
         ),
-      this.ctx.signal,
-    );
+      // KI-924: a search refused for the account (a key not taken, a used-up plan) is the provider's failure even when
+      // earlier searches got through. Going on would research the story from the part of the searches that ran: the
+      // candidates are not saved, so the retry searches in full.
+      stop: (errors) => {
+        const account = errors.find((e): e is ProviderError => e instanceof ProviderError && accountRefusal(e));
+        if (account) throw providerFailure(account);
+      },
+    });
 
     const byUrl = new Map<string, Candidate>();
     results.forEach((res, i) => {
@@ -479,16 +608,17 @@ class ResearchRun {
     });
 
     const failures = results.flatMap((r) => (r.ok ? [] : [r.error as unknown]));
-    // KI-924: a search refused for the account (a key not taken, a used-up plan) is the provider's failure even when
-    // earlier searches got through. Going on would research the story from the part of the searches that ran: the
-    // candidates are not saved, so the retry searches in full.
-    const account = failures.find((e): e is ProviderError => e instanceof ProviderError && accountRefusal(e));
-    if (account) throw providerFailure(account);
     if (failures.length === tasks.length) {
       const first = failures[0];
       // Every search failing usually means an outage or credential problem: surface the provider's error (it says whether a retry can help).
       throw first instanceof ProviderError ? providerFailure(first) : first instanceof Error ? first : new Error('All searches failed');
     }
+    // KI-971: a question the outage left with no answered search would stay unresearched for good, since the candidates
+    // are saved and every later try reuses them. So the provider's failure is thrown as it is and the job tries again.
+    // On its last try the run goes on without such a question, or a search the provider can never answer would keep the
+    // story from being researched at all; not without most of them, which is an outage and no dossier to pay for.
+    const open = leftOpen(tasks.map(({ q }, i) => ({ questions: [q.id], error: errorOf(results[i]!) })));
+    if (open.size > 0 && (!this.lastTry || open.size > plan.length / 2)) throw [...open.values()][0]!;
     const candidates = [...byUrl.values()];
     this.stats.candidates = candidates.length;
     await this.save('candidates', candidates.map(toSavedCandidate));
@@ -514,7 +644,7 @@ class ResearchRun {
           schema: TriageOutput,
           schemaName: 'SourceTriage',
           system: triageSystemPrompt(this.framing),
-          messages: [{ role: 'user', content: triageUserPrompt({ questions: plan, candidates: lines, maxSelect: this.cfg.maxSourcesToRetrieve }) }],
+          messages: [{ role: 'user', content: triageUserPrompt({ questions: plan, candidates: lines, maxSelect: this.cfg.maxSourcesToRetrieve, asked: this.requests }) }],
           effort: this.cfg.effort.triage,
           maxTokens: 16_000,
           signal: this.ctx.signal,
@@ -582,6 +712,7 @@ class ResearchRun {
       duplicateOfId: null,
       sourceType: r.cand.hint,
       note: r.note,
+      questionIds: [...r.cand.questionIds],
     }));
 
     // Duplicates: identical content, or near-identical text (mirrors, syndicated copies).
@@ -892,10 +1023,15 @@ class ResearchRun {
     // SW-044: the sources not read yet go to the AI's batch service first, at its price; what it does not answer is read below as before.
     const batched = await this.readInBatch(toRead, cacheKey, system);
 
-    const results = await mapLimit(
-      toRead,
-      this.cfg.readConcurrency,
-      async (r) => {
+    const results = await this.askAll(toRead, {
+      what: 'sources',
+      limit: this.cfg.readConcurrency,
+      waitsMs: this.waits.readMs,
+      stop: (errors) => {
+        const ceiling = errors.find((e) => e instanceof CostCeilingError);
+        if (ceiling) throw ceiling;
+      },
+      ask: async (r) => {
         const cached = await db.sourceDocument.findUnique({ where: { id: r.documentId }, select: { analysis: true, analysisVersion: true } });
         let output: ReadOutput;
         if (cached?.analysisVersion === cacheKey && cached.analysis) {
@@ -907,8 +1043,8 @@ class ResearchRun {
           if (answer) this.ctx.signal.throwIfAborted();
           else await this.checkpoint();
           const { request, ledger, truncated } = this.readRequest(r, system);
-          if (truncated) this.stats.truncatedDocuments++;
           const res = answer ?? (await this.ctx.callProvider('ai', 'generateObject', () => this.ctx.providers.ai.generateObject(request), { request: ledger, summarize: readSummary }));
+          if (truncated) this.stats.truncatedDocuments++;
           this.noteModel(res.meta.model);
           output = cleanJson(res.object);
         }
@@ -947,11 +1083,20 @@ class ResearchRun {
         });
         return { r, relevance: a.relevance, checked };
       },
-      this.ctx.signal,
-    );
+    });
 
-    const stopped = results.find((x) => !x.ok && x.error instanceof CostCeilingError) as { ok: false; error: unknown } | undefined;
-    if (stopped) throw stopped.error;
+    // KI-971: the synthesis is saved, so a source left unread now stays unread for good. Where more than a fifth of the
+    // sources, or every one of a question's, are unread for a passing reason, that failure is thrown as it is and the
+    // job tries again: what was read is stored, so only the missing ones are asked (and paid) for. On its last try the
+    // rule below decides alone, as it did before.
+    const questions = questionsBySource(retrieved);
+    const asked: Asked[] = toRead.map((r, i) => ({
+      questions: questions.get(r.sourceId) ?? [],
+      error: errorOf(results[i]!),
+    }));
+    const unread = asked.map((a) => a.error).filter(mayPass);
+    const tooFew = unread.length > toRead.length / 5 || leftOpen(asked).size > 0;
+    if (!this.lastTry && tooFew && unread[0]) throw unread[0];
     let failures = 0;
     for (const [i, res] of results.entries()) {
       if (!res.ok) {
@@ -1045,6 +1190,7 @@ class ResearchRun {
                 questions: plan.map((q) => `${q.id} [${q.category}]: ${q.question}`).join('\n'),
                 sources: sourcesTable,
                 evidence: evidenceText,
+                asked: this.requests,
               }),
             },
           ],
@@ -1064,10 +1210,11 @@ class ResearchRun {
   // ── 7. Coherence review (automatic fixes are re-checked by the rules) ─────
   private async requestReview(draft: DossierDraft, sources: ReadonlyMap<string, DraftSource>, evidence: Map<string, EvidenceRecord>): Promise<ReviewOutput | { unavailable: string }> {
     const typeOf = (id: string) => sources.get(id)?.sourceType ?? '?';
+    // Each quote whole (KI-971): cut at 200 characters, the figure or the "not" a claim is judged by could be missing.
     const claimsText = draft.claims
       .map((c) => {
         const cites = c.citations
-          .map((x) => `${x.stance.toLowerCase()} ${x.evidenceId} (${typeOf(x.sourceId)}): ${quoted((evidence.get(x.evidenceId)?.quote ?? x.quote).slice(0, 200))}`)
+          .map((x) => `${x.stance.toLowerCase()} ${x.evidenceId} (${typeOf(x.sourceId)}): ${quoted(evidence.get(x.evidenceId)?.quote ?? x.quote)}`)
           .join('; ');
         return `${c.key} [${c.importance}|${c.verdict}|${c.confidence}] ${c.statement}${c.popularVersion ? ` | popular: ${c.popularVersion}` : ''}${c.notes ? ` | notes: ${c.notes}` : ''}${cites ? ` | ${cites}` : ''}`;
       })

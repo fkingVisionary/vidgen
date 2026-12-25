@@ -52,6 +52,19 @@ export interface EvidenceInput {
 }
 
 /**
+ * A claim's verified quotes in the order a prompt shows them, for it shows only the first few (KI-971): one that
+ * supports the claim, one that contradicts it, then the rest as stored. The stored order has every contradicting quote
+ * first, so a claim with two of them was shown without what it rests on. A myth is the other way round: the claim is
+ * the popular tale, its "support" only repeats the tale, and the evidence is what contradicts it.
+ */
+export function quotesInOrder(claim: Pick<EvidenceClaim, 'verdict' | 'citations'>): EvidenceCitation[] {
+  const quotes = claim.citations.filter((x) => x.quoteVerified && x.quote);
+  const order: CitationStance[] = claim.verdict === 'MYTH' ? ['CONTRADICTS', 'SUPPORTS'] : ['SUPPORTS', 'CONTRADICTS'];
+  const first = order.flatMap((stance) => quotes.find((x) => x.stance === stance) ?? []);
+  return [...first, ...quotes.filter((x) => !first.includes(x))];
+}
+
+/**
  * An approved research dossier as the story stage uses it: the only material
  * stories may be built from. Answers "what does the evidence behind these
  * claims say?" for the grounding rules, and renders the dossier for prompts.
@@ -224,9 +237,13 @@ export class EvidenceBase {
     return this.dossierIndex;
   }
 
-  /** Verified quotations behind a claim (quotes checked word for word against retrieved text by the research engine). */
+  /**
+   * Verified quotations behind a claim (quotes checked word for word against retrieved text by the research engine), in
+   * the order a prompt shows them: an episode's own script is shown the first two (KI-971).
+   */
   verifiedQuotes(key: string): string[] {
-    return (this.claims.get(key)?.citations ?? []).filter((x) => x.quoteVerified && x.quote).map((x) => x.quote!);
+    const claim = this.claims.get(key);
+    return claim ? quotesInOrder(claim).map((x) => x.quote!) : [];
   }
 
   figuresFor(keys: readonly string[]): Set<string> {
@@ -291,8 +308,7 @@ export class EvidenceBase {
         const lines = [`${c.key} [${c.importance} · ${c.verdict} · ${c.confidence} · ${c.claimType}] ${c.statement}`];
         if (c.popularVersion) lines.push(`   popular version: ${c.popularVersion}`);
         if (c.notes) lines.push(`   notes: ${c.notes}`);
-        const quotes = c.citations
-          .filter((x) => x.quoteVerified && x.quote)
+        const quotes = quotesInOrder(c)
           .slice(0, maxQuotes)
           .map((x) => `${this.sourceLabel(x.sourceId)}${x.stance === 'SUPPORTS' ? '' : `, ${x.stance.toLowerCase()}`}: "${clip(x.quote!, maxChars)}"`);
         if (quotes.length) lines.push(`   evidence: ${quotes.join(' | ')}`);

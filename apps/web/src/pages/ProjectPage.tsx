@@ -18,7 +18,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { plainReason } from '../animation-plan.ts';
 import { api } from '../api.ts';
-import { ASK_WORDS, retryAsk, tookWords } from '../ask-plan.ts';
+import { ASK_WORDS, allPractice, retryAsk, tookWords } from '../ask-plan.ts';
 import { AskFirst } from '../components/ask-first.tsx';
 import { JobStatusBadge, MockBadge, StatusBadge } from '../components/badges.tsx';
 import { NextStepCard, useAnchor, useNextStep } from '../components/NextStep.tsx';
@@ -33,6 +33,7 @@ import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { refreshState } from '../refresh-plan.ts';
+import { rejectResearchAsk } from '../research-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
 
 export function ProjectPage() {
@@ -372,6 +373,12 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
   const scriptPage = `/projects/${p.slug}/script`;
   const storyboardPage = `/projects/${p.slug}/storyboard`;
   const storyboardGate = p.actions.gate?.gate === 'STORYBOARD' && storyboardOnItsPage;
+  const researchGate = p.actions.gate?.gate === 'RESEARCH';
+  const rejectAsk = rejectResearchAsk({
+    noted: notes.trim() !== '',
+    practice: allPractice(health.data?.providers),
+    lastUsd: 0,
+  });
   // Real narration is approved on the Voice page, where what stops it is said (an audition is never the narration).
   const voiceGate = p.actions.gate?.gate === 'VOICE' && voiceOnItsPage;
   const guided = useNextStep(p);
@@ -514,9 +521,14 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
                   <button disabled={!p.actions.canApprove || decide.isPending} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
                     Approve → {STATUS_LABELS[p.actions.gate.onApprove]}
                   </button>
-                  <button disabled={decide.isPending} onClick={() => decide.mutate('REJECTED')} className={`${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}>
-                    Reject → {STATUS_LABELS[p.actions.gate.onReject]}
-                  </button>
+                  {/* KI-971: rejecting research buys it again: asked once, as on its own page. Other gates act at once. */}
+                  <AskFirst question={rejectAsk} onYes={() => decide.mutate('REJECTED')} off={decide.isPending}>
+                    {(askFirst) => (
+                      <button disabled={decide.isPending} onClick={researchGate ? askFirst : () => decide.mutate('REJECTED')} className={`${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}>
+                        Reject → {STATUS_LABELS[p.actions.gate!.onReject]}
+                      </button>
+                    )}
+                  </AskFirst>
                   <button disabled={decide.isPending} onClick={() => decide.mutate('FLAGGED')} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`}>
                     Flag (no status change)
                   </button>

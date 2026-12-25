@@ -49,6 +49,8 @@ export interface SavedRetrieved {
   duplicateOfId: string | null;
   sourceType: SourceType;
   note: string | null;
+  /** The plan questions it was found for (KI-971); progress saved before it was kept has none. */
+  questionIds?: string[];
 }
 
 export interface ResearchCheckpoint {

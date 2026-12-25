@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import type { Rate, UsageItem } from '@docengine/core';
+import { wellFormed, type Rate, type UsageItem } from '@docengine/core';
 import type {
   AIBatchAnswer,
   AIBatchExpectation,
@@ -193,7 +193,10 @@ export class AnthropicAIProvider implements AIProvider {
     return { object: structuredObject(req, msg, meta, constrained), meta };
   }
 
-  /** The request's Messages API parameters, without the streaming-only refusal fallback (see `run`). */
+  /**
+   * The request's Messages API parameters, without the streaming-only refusal fallback (see `run`). KI-971: its texts
+   * go out well formed: half a character, cut from a web page, can have the whole request refused every time.
+   */
   private params(req: TextGenerationRequest, format: Record<string, unknown> | undefined): MessageParams {
     return {
       model: req.model ?? this.opts.model,
@@ -201,7 +204,7 @@ export class AnthropicAIProvider implements AIProvider {
       ...(req.system
         ? {
             system: [
-              { type: 'text', text: req.system, ...(req.cacheSystemPrompt ? { cache_control: { type: 'ephemeral' } } : {}) },
+              { type: 'text', text: wellFormed(req.system), ...(req.cacheSystemPrompt ? { cache_control: { type: 'ephemeral' } } : {}) },
             ],
           }
         : {}),
@@ -424,15 +427,19 @@ function structuredObject<T>(req: AIBatchExpectation<T>, msg: Anthropic.Beta.Mes
   return parsed.data;
 }
 
-/** A chat message as the Messages API takes it: plain text, or (with images) image blocks, each after its label, then the text. */
+/**
+ * A chat message as the Messages API takes it: plain text, or (with images) image blocks, each after its label, then
+ * the text. Its texts are well formed (KI-971); a picture's base64 is only ever plain letters and is sent as it is.
+ */
 export function toMessageParam(m: ChatMessage): { role: 'user' | 'assistant'; content: string | Record<string, unknown>[] } {
-  if (!m.images?.length) return { role: m.role, content: m.content };
+  const text = wellFormed(m.content);
+  if (!m.images?.length) return { role: m.role, content: text };
   const blocks: Record<string, unknown>[] = [];
   for (const img of m.images) {
-    if (img.label) blocks.push({ type: 'text', text: img.label });
+    if (img.label) blocks.push({ type: 'text', text: wellFormed(img.label) });
     blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: Buffer.from(img.data).toString('base64') } });
   }
-  blocks.push({ type: 'text', text: m.content });
+  blocks.push({ type: 'text', text });
   return { role: m.role, content: blocks };
 }
 

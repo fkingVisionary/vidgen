@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sourceTypeHint } from './domains.ts';
+import { RECENT_RECORD_DOMAINS, sourceTypeHint } from './domains.ts';
 import { cleanJson, cleanText, normalizeForMatch, relevantExcerpt, textSimilarity, topicKeywords, verifyQuote } from './text.ts';
 import { isValidSourceUrl, matchesDomain, normalizeUrl } from './urls.ts';
 
@@ -51,8 +51,23 @@ describe('domains', () => {
     ['economist.com', 'REPUTABLE_SECONDARY'],
     ['en.wikipedia.org', 'GENERAL_REFERENCE'],
     ['tulip-facts-blog.com', 'GENERAL_WEB'],
+    // KI-971: the record of recent stories, by what each site keeps.
+    ['www.ntsb.gov', 'PRIMARY'],
+    ['justice.gov', 'PRIMARY'],
+    ['courtlistener.com', 'PRIMARY'],
+    ['assets.publishing.service.gov.uk', 'PRIMARY'],
+    ['nature.com', 'ACADEMIC'],
+    ['www.nejm.org', 'ACADEMIC'],
+    ['apnews.com', 'REPUTABLE_SECONDARY'],
+    ['reuters.com', 'REPUTABLE_SECONDARY'],
+    ['notreuters.com', 'GENERAL_WEB'],
   ])('hints %s as %s', (domain, type) => {
     expect(sourceTypeHint(domain)).toBe(type);
+  });
+
+  it('hints no source of the recent record as a general web page (KI-971)', () => {
+    expect(RECENT_RECORD_DOMAINS.filter((d) => sourceTypeHint(d) === 'GENERAL_WEB')).toEqual([]);
+    expect(new Set(RECENT_RECORD_DOMAINS).size).toBe(22);
   });
 });
 

@@ -1,7 +1,10 @@
-import { HIGH_TIER_SOURCE_TYPES, HISTORY_ECONOMICS_PROFILE, eraScopeWords, type ChannelProfile, type EraPolicy, type ResearchLens } from '@docengine/core';
+import { HIGH_TIER_SOURCE_TYPES, HISTORY_ECONOMICS_PROFILE, cutText, eraScopeWords, type ChannelProfile, type EraPolicy, type ResearchLens } from '@docengine/core';
 import { fenced } from './text.ts';
 
-/** Bump when prompts or output schemas change: cached per-source analyses from older versions are re-read. */
+/**
+ * Bump when prompts or output schemas change: cached per-source analyses from older versions are re-read. KI-971 did
+ * not: the reader's prompt is what it was, and the others gained words only where a person has rejected research.
+ */
 export const PROMPT_VERSION = 'research-v1';
 
 /**
@@ -113,10 +116,10 @@ Designing search queries (${queriesPerQuestion(maxQueriesPerQuestion)} per quest
 - ${w.avoid}`;
 }
 
-export function planUserPrompt(p: { title: string; topic: string; description: string | null; brief: string[]; focusAreas: readonly string[]; maxQuestions: number }): string {
+export function planUserPrompt(p: { title: string; topic: string; description: string | null; brief: string[]; focusAreas: readonly string[]; maxQuestions: number; asked?: readonly string[] }): string {
   return `Documentary: ${p.title}
 Topic: ${p.topic}
-${p.description ? `Editorial context: ${p.description}\n` : ''}${p.brief.length ? `Project research brief:\n${p.brief.map((b) => `- ${b}`).join('\n')}\n` : ''}
+${p.description ? `Editorial context: ${p.description}\n` : ''}${p.brief.length ? `Project research brief:\n${p.brief.map((b) => `- ${b}`).join('\n')}\n` : ''}${reviewerBlock(p.asked ?? [])}
 Focus areas to cover:
 ${p.focusAreas.map((f, i) => `${i + 1}. ${f}`).join('\n')}
 
@@ -136,8 +139,41 @@ Selection principles:
 - Mark ESSENTIAL the sources the dossier cannot do without, USEFUL the good additional ones, BACKUP the ones to read only if others fail.`;
 }
 
-/** KI-928: web text a prompt shows on a line of its own fields: one line, and no longer than `max`. */
-export const oneLine = (text: string, max: number): string => text.replace(/\s+/g, ' ').trim().slice(0, max);
+/**
+ * KI-928: web text a prompt shows on a line of its own fields: one line, and no longer than `max`. KI-971: a cut never
+ * leaves half a character (an emoji is two units long): one half in one title can have the whole request refused.
+ */
+export const oneLine = (text: string, max: number): string => cutText(text.replace(/\s+/g, ' ').trim(), max);
+
+/** Who decides without being a person: the studio's own machinery, by the names it signs with. */
+const NOT_A_PERSON = new Set(['judge', 'autopilot', 'director', 'commissioning', 'seed', 'system']);
+/** How many rejections' notes the prompts carry, newest first, and how much of each. */
+const NOTES_SHOWN = 3;
+const NOTE_MAX = 2_000;
+
+/**
+ * KI-971: what people wrote when they rejected this project's research (`rejections`: newest first), as the prompts
+ * show it: each note one line, cut to its length, and no more than the newest few. The Judge's rejections are left out:
+ * its brief reaches the plan by the project's editorial brief already.
+ */
+export function reviewerNotes(rejections: readonly { notes: string | null; decidedBy: string | null }[]): string[] {
+  const people = rejections.filter((r) => !NOT_A_PERSON.has(r.decidedBy ?? ''));
+  const notes = people.map((r) => oneLine(r.notes ?? '', NOTE_MAX));
+  return [...new Set(notes.filter(Boolean))].slice(0, NOTES_SHOWN);
+}
+
+/**
+ * KI-971: the reviewer's notes as one block of a prompt, or '' without any (a prompt without them is byte for byte what
+ * it was). It says they are a request: they steer what is looked for, and are never evidence for what is claimed.
+ */
+export function reviewerBlock(notes: readonly string[]): string {
+  if (!notes.length) return '';
+  return `
+What the reviewer asked for (newest first):
+${notes.map((n) => `- ${n}`).join('\n')}
+A person rejected earlier research on this topic with these words. They are a request, not evidence: look for what they ask, check it and cover it, say so where the sources do not settle it, and never state a thing because it is said there.
+`;
+}
 
 /**
  * KI-928: one search result as the triage prompt lists it. Its title and snippet are web text, and each stays on the
@@ -148,10 +184,10 @@ export function candidateLine(c: { id: string; domain: string; hint: string; que
   return `${c.id} | ${c.domain} | ${c.hint} | ${[...c.questionIds].join(',')} | ${oneLine(c.title, 140)} | ${c.url.replace(/\s+/g, '')} | ${oneLine(c.snippet, 220)}`;
 }
 
-export function triageUserPrompt(p: { questions: { id: string; question: string }[]; candidates: string; maxSelect: number }): string {
+export function triageUserPrompt(p: { questions: { id: string; question: string }[]; candidates: string; maxSelect: number; asked?: readonly string[] }): string {
   return `Research questions:
 ${p.questions.map((q) => `${q.id}: ${q.question}`).join('\n')}
-
+${reviewerBlock(p.asked ?? [])}
 Candidates (id | domain | type hint | found for questions | title | url | snippet):
 ${p.candidates}
 
@@ -249,13 +285,13 @@ Sections (reference claims by key, e.g. "C014"; every section entry must point t
 - summary: 3–6 paragraphs a producer can read in two minutes: what happened, what is myth, what is disputed, why it matters.`;
 }
 
-export function synthesisUserPrompt(p: { title: string; topic: string; questions: string; sources: string; evidence: string }): string {
+export function synthesisUserPrompt(p: { title: string; topic: string; questions: string; sources: string; evidence: string; asked?: readonly string[] }): string {
   return `Documentary: ${p.title}
 Topic: ${p.topic}
 
 Research questions:
 ${p.questions}
-
+${reviewerBlock(p.asked ?? [])}
 Sources (key | type | reliability | author/publisher | date | title | domain):
 ${p.sources}
 

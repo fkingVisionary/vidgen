@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { ResearchCheckpoint, SavedCandidate } from './checkpoint.ts';
 import { ResearchInsufficientError, accountRefusal, providerFailure, researchFailureKind } from './failure.ts';
 import { PROMPT_VERSION } from './prompts.ts';
-import { createResearchStage } from './stage.ts';
+import { ASK_AGAIN_MS, createResearchStage, leftOpen, mayPass, type AskAgainWaits, type Asked } from './stage.ts';
 
 /**
  * KI-924: the retrieval step of the research stage, with its plan, searches and triage restored from a saved
@@ -48,14 +48,27 @@ class RetrievedSaved extends Error {}
 
 type Search = (query: string, call: number) => Promise<Omit<SearchResponse, 'meta'>>;
 
+/** Asked again as often as the real run, without the waits. */
+const NO_WAITS: AskAgainWaits = {
+  searchMs: ASK_AGAIN_MS.searchMs.map(() => 0),
+  readMs: ASK_AGAIN_MS.readMs.map(() => 0),
+};
+
 /** With `search`, only the plan is restored: the searches run (three, one a question) and the run is watched up to them. */
-async function retrieve(selected: string[], fetchDocuments: (urls: string[], call: number) => Promise<Omit<FetchResponse, 'meta'>>, search?: Search) {
+async function retrieve(
+  selected: string[],
+  fetchDocuments: (urls: string[], call: number) => Promise<Omit<FetchResponse, 'meta'>>,
+  search?: Search,
+  o: { attempts?: number; waits?: AskAgainWaits; signal?: AbortSignal } = {},
+) {
   const failed = new Map<string, string>();
   const stores: string[] = [];
   let ids = 0;
   let calls = 0;
   let searches = 0;
   let candidatesSaved = false;
+  let found: string[] = [];
+  const progress: string[] = [];
   const research: ResearchProvider = {
     info: { kind: 'RESEARCH', name: 'test-search', mock: false, rates: [] },
     maxBatchSize: 3,
@@ -72,7 +85,10 @@ async function retrieve(selected: string[], fetchDocuments: (urls: string[], cal
       findUnique: async () => ({ checkpoint: search ? { ...checkpoint(selected), candidates: undefined, selection: undefined } : checkpoint(selected) }),
       update: async ({ data }: { data: { checkpoint: ResearchCheckpoint } }) => {
         if (data.checkpoint.retrieved) throw new RetrievedSaved();
-        if (data.checkpoint.candidates) candidatesSaved = true;
+        if (data.checkpoint.candidates) {
+          candidatesSaved = true;
+          found = [...new Set(data.checkpoint.candidates.flatMap((c) => c.questionIds))].sort();
+        }
       },
     },
     source: {
@@ -89,24 +105,37 @@ async function retrieve(selected: string[], fetchDocuments: (urls: string[], cal
       },
     },
     sourceDocument: { create: async ({ data }: { data: { text: string; sha256: string } }) => ({ id: `document-${++ids}`, text: data.text, sha256: data.sha256 }) },
+    approval: { findMany: async () => [] },
     $queryRaw: async () => [{ spent: '0' }],
   };
   const ctx = {
-    job: { id: 'job-1', projectId: 'project-1' },
+    job: { id: 'job-1', projectId: 'project-1', attempts: o.attempts ?? 1, maxAttempts: 3 },
     project: { id: 'project-1', title: 'A story', topic: 'A story', metadata: {}, targetMinutesExplicit: false, targetMinutesMin: 8, targetMinutesMax: 15 },
     db,
     providers: { research },
     logger: silentLogger,
-    signal: new AbortController().signal,
+    signal: o.signal ?? new AbortController().signal,
     callProvider: (_slot: string, _operation: string, fn: () => Promise<unknown>) => fn(),
     usedMockProvider: () => false,
-    progress: async () => {},
+    progress: async (message: string) => {
+      progress.push(message);
+    },
   } as unknown as StageContext;
-  const error = await createResearchStage().run(ctx).then(
+  const error = await createResearchStage({}, o.waits ?? NO_WAITS).run(ctx).then(
     () => null,
     (err: Error) => err,
   );
-  return { error, failed, stores, calls: () => calls, searches: () => searches, candidatesSaved: () => candidatesSaved };
+  return {
+    error,
+    failed,
+    stores,
+    calls: () => calls,
+    searches: () => searches,
+    candidatesSaved: () => candidatesSaved,
+    /** The questions the saved candidates were found for. */
+    found: () => found,
+    progress,
+  };
 }
 
 const all = (batch: string[]) => ({ documents: batch.map((url) => ({ url, contentType: 'text/markdown', text: page(url) })), failed: [] });
@@ -303,5 +332,158 @@ describe('the searches when the research provider fails (KI-924)', () => {
     // The run went on to the triage, which this harness has no model for: the candidates were saved first.
     expect(r.candidatesSaved()).toBe(true);
     expect(r.error).not.toMatchObject({ name: 'NonRetryableError' });
+  });
+});
+
+describe('a search that does not get through (KI-971)', () => {
+  const hits = (query: string, n: number) => ({
+    results: [
+      { title: `Result ${n} for ${query}`, url: `https://found-${n}.example.org/page`, snippet: 'snippet', score: 0.5 },
+    ],
+  });
+  const busy = () => new ProviderError('test-search', '/search HTTP 429: slow down', true, { status: 429 });
+  const none = async () => all([]);
+
+  it('is asked again in the same run, so a short outage leaves no question without its searches', async () => {
+    // The first search fails in the first pass and in the second (call 4), and is answered in the third (call 5).
+    const r = await retrieve([], none, async (query, call) => {
+      if (call === 1 || call === 4) throw busy();
+      return hits(query, call);
+    });
+    expect(r.searches()).toBe(5);
+    expect(r.candidatesSaved()).toBe(true);
+    expect(r.found()).toEqual(['Q1', 'Q2', 'Q3']);
+    expect(r.progress.filter((m) => m.includes('asking again'))).toEqual([
+      '1 of 3 searches did not get through; asking again in 0 s',
+      '1 of 3 searches did not get through; asking again in 0 s',
+    ]);
+  });
+
+  it('waits 5 and then 20 seconds before it asks again, and a stopped run does not wait them out', async () => {
+    expect(ASK_AGAIN_MS.searchMs).toEqual([5_000, 20_000]);
+    const stop = new AbortController();
+    const started = Date.now();
+    const r = await retrieve(
+      [],
+      none,
+      async (query, call) => {
+        if (call === 3) setTimeout(() => stop.abort(new Error('stopped (test)')), 5);
+        if (call === 1) throw busy();
+        return hits(query, call);
+      },
+      { waits: ASK_AGAIN_MS, signal: stop.signal },
+    );
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(r.searches()).toBe(3);
+    expect(r.error).not.toBeNull();
+    expect(r.candidatesSaved()).toBe(false);
+  });
+
+  it("throws the provider's failure as it is when a question still has no answered search: the job tries again and nothing is saved", async () => {
+    const down = busy();
+    const r = await retrieve([], none, async (query, call) => {
+      if (call === 2 || call > 3) throw down;
+      return hits(query, call);
+    });
+    expect(r.searches()).toBe(3 + 1 + 1);
+    expect(r.error).toBe(down);
+    expect(researchFailureKind(stored(r.error!))).toBeNull(); // the Director reads no fault of the story's research from it
+    expect(r.candidatesSaved()).toBe(false);
+  });
+
+  it("goes on without that question on the job's last try, so it always ends", async () => {
+    const r = await retrieve(
+      [],
+      none,
+      async (query, call) => {
+        if (call === 2 || call > 3) throw busy();
+        return hits(query, call);
+      },
+      { attempts: 3 },
+    );
+    expect(r.candidatesSaved()).toBe(true);
+    expect(r.found()).toEqual(['Q1', 'Q3']);
+  });
+
+  it('but not without most of the questions: that is an outage, and no research to pay for', async () => {
+    const down = busy();
+    const r = await retrieve(
+      [],
+      none,
+      async (query, call) => {
+        if (call > 1) throw down;
+        return hits(query, call);
+      },
+      { attempts: 3 },
+    );
+    expect(r.error).toBe(down);
+    expect(r.candidatesSaved()).toBe(false);
+  });
+
+  it('stops at once when the account is refused while it asks again', async () => {
+    const r = await retrieve([], none, async (query, call) => {
+      if (call === 1) throw busy();
+      if (call === 4)
+        throw new ProviderError('test-search', '/search HTTP 432: over the plan limit', false, { status: 432 });
+      return hits(query, call);
+    });
+    expect(r.searches()).toBe(4);
+    expect(r.error).toMatchObject({
+      name: 'NonRetryableError',
+      message: expect.stringMatching(/^The research provider refused the request: its plan limit or credit is used up/),
+    });
+    expect(r.candidatesSaved()).toBe(false);
+  });
+});
+
+describe('what is asked again, and what leaves a question open (KI-971)', () => {
+  const outage = new ProviderError('test', 'HTTP 503: unavailable', true, { status: 503 });
+  const refused = new ProviderError('test', 'HTTP 400: too long', false, { status: 400 });
+  const paid = new ProviderError('test', 'output did not match', true, {
+    meta: { provider: 'test', model: 'm', mock: false, usage: [] },
+  });
+
+  it('is a failure that may pass: never a refusal, an answer already paid for, or an error of our own', () => {
+    expect([outage, refused, paid, new Error('bug'), undefined].map(mayPass)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it.each<[string, Asked[], string[]]>([
+    ['all answered', [{ questions: ['Q1'] }, { questions: ['Q2'] }], []],
+    ['one of a question’s two answered', [{ questions: ['Q1'], error: outage }, { questions: ['Q1'] }], []],
+    [
+      'none of a question’s two answered',
+      [{ questions: ['Q1'], error: outage }, { questions: ['Q1'], error: outage }, { questions: ['Q2'] }],
+      ['Q1'],
+    ],
+    [
+      'refused and out: a later try may still answer one',
+      [
+        { questions: ['Q1'], error: refused },
+        { questions: ['Q1'], error: outage },
+      ],
+      ['Q1'],
+    ],
+    [
+      'only refused: asking again would not help',
+      [
+        { questions: ['Q1'], error: refused },
+        { questions: ['Q1'], error: paid },
+      ],
+      [],
+    ],
+    [
+      'a source of several questions',
+      [{ questions: ['Q1', 'Q2', 'Q3'], error: outage }, { questions: ['Q2'] }],
+      ['Q1', 'Q3'],
+    ],
+    ['progress saved without its questions', [{ questions: [], error: outage }], []],
+  ])('%s', (_name, asked, open) => {
+    expect([...leftOpen(asked).keys()]).toEqual(open);
   });
 });

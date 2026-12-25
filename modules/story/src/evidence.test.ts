@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EvidenceBase, type EvidenceInput } from './evidence.ts';
+import { EvidenceBase, quotesInOrder, type EvidenceClaim, type EvidenceInput } from './evidence.ts';
 import { fakeEvidenceInput } from './testing.ts';
 
 /** A second, unrelated dossier: other claim ids, other sources, other figures. */
@@ -62,5 +62,81 @@ describe('EvidenceBase.union', () => {
     expect(() => EvidenceBase.union([{ prefix: 'S1', base: tulips }, { prefix: 'S1', base: lighthouse }])).toThrow(/repeat/);
     expect(() => EvidenceBase.union([{ prefix: 'S:1', base: tulips }])).toThrow(/prefixes/);
     expect(() => EvidenceBase.union([{ prefix: '', base: tulips }])).toThrow(/prefixes/);
+  });
+});
+
+describe('the quotes a prompt shows of a claim (KI-971)', () => {
+  type Quote = EvidenceClaim['citations'][number];
+  const quote = (q: string, stance: Quote['stance'], quoteVerified = true): Quote => ({
+    sourceId: 'src-A',
+    stance,
+    quote: q,
+    quoteVerified,
+  });
+  // As research stores them: every contradicting quote first, then the supporting ones, then context.
+  const stored = [
+    quote('con 1', 'CONTRADICTS'),
+    quote('con 2', 'CONTRADICTS'),
+    quote('pro 1', 'SUPPORTS'),
+    quote('pro 2', 'SUPPORTS'),
+    quote('ctx', 'CONTEXT'),
+  ];
+
+  it.each([
+    [
+      'one that supports it, one that contradicts it, then the rest as stored',
+      'DISPUTED',
+      stored,
+      ['pro 1', 'con 1', 'con 2', 'pro 2', 'ctx'],
+    ],
+    [
+      'only supporting quotes: as stored',
+      'ESTABLISHED',
+      [quote('pro 1', 'SUPPORTS'), quote('pro 2', 'SUPPORTS')],
+      ['pro 1', 'pro 2'],
+    ],
+    [
+      'none that supports it: what there is',
+      'UNVERIFIED',
+      [quote('ctx', 'CONTEXT'), quote('con 1', 'CONTRADICTS')],
+      ['con 1', 'ctx'],
+    ],
+    [
+      'a myth: the evidence against it before the tale repeated',
+      'MYTH',
+      stored,
+      ['con 1', 'pro 1', 'con 2', 'pro 2', 'ctx'],
+    ],
+    [
+      'a quote that was not found in its source is never shown',
+      'DISPUTED',
+      [quote('made up', 'SUPPORTS', false), ...stored.slice(1, 3)],
+      ['pro 1', 'con 2'],
+    ],
+    ['no quote at all', 'PROBABLE', [], []],
+  ] as const)('%s', (_name, verdict, citations, expected) => {
+    expect(quotesInOrder({ verdict, citations: [...citations] }).map((x) => x.quote)).toEqual(expected);
+  });
+
+  it('a disputed claim with two contradicting quotes is shown with the quote it rests on', () => {
+    const base = fakeEvidenceInput();
+    const claim: EvidenceClaim = {
+      ...base.claims[0]!,
+      id: 'claim-x',
+      key: 'C900',
+      statement: 'The lake emptied in one night.',
+      verdict: 'DISPUTED',
+      popularVersion: null,
+      notes: null,
+      citations: stored,
+    };
+    const evidence = new EvidenceBase({ ...base, claims: [claim] });
+    expect(evidence.renderClaims(['C900'], { quotes: 2 })).toMatch(
+      /evidence: \S+ \(\w+\): "pro 1" \| \S+ \(\w+\), contradicts: "con 1"$/,
+    );
+    expect(evidence.renderClaims(['C900'], { quotes: 1 })).toMatch(/evidence: \S+ \(\w+\): "pro 1"$/);
+    // An episode's own script is shown the first two of these.
+    expect(evidence.verifiedQuotes('C900')).toEqual(['pro 1', 'con 1', 'con 2', 'pro 2', 'ctx']);
+    expect(evidence.verifiedQuotes('no such claim')).toEqual([]);
   });
 });

@@ -35,6 +35,7 @@ export * from './contracts/writing.ts';
 export * from './story.ts';
 export * from './script.ts';
 export * from './sentence-end.ts';
+export * from './well-formed.ts';
 export * from './narration.ts';
 export * from './views.ts';
 export * from './voice-views.ts';

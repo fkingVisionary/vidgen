@@ -6,6 +6,7 @@ import {
   PitchProbe,
   STORY_TONES,
   criterionLine,
+  cutText,
   eraRange,
   pitchOutputFor,
   rangeWords,
@@ -1021,7 +1022,8 @@ class PitchRun {
         summarize: (x) => ({ results: x.results.length }),
       });
       // The excerpt is kept where the guard reads it: to tell whether a page that shows a cited source is about the story.
-      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '', ...(step !== 'coverage' && x.snippet ? { snippet: x.snippet.slice(0, SNIPPET_MAX) } : {}), ...(x.publishedDate ? { publishedDate: x.publishedDate } : {}) }));
+      // KI-971: cut to whole characters, for the saved progress is a JSON column and cannot hold half of one.
+      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '', ...(step !== 'coverage' && x.snippet ? { snippet: cutText(x.snippet, SNIPPET_MAX) } : {}), ...(x.publishedDate ? { publishedDate: x.publishedDate } : {}) }));
       if (step === 'evidence') saved.evidence = { ...(saved.evidence ?? {}), [query]: hits };
       else saved[step] = hits;
       this.cp = { ...this.cp, probes: { ...this.cp.probes, [a.storyKey]: { ...saved } } };
