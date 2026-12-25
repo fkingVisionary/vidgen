@@ -378,6 +378,10 @@ export function checksLine(checks: readonly Pick<AnimationCheck, 'name' | 'ok' |
 
 /** The parts of a render, by how its job's progress lines start: the first that fits says what the render is doing. */
 const RENDER_PARTS: readonly (readonly [RegExp, string])[] = [
+  [
+    /^The .+ is not answering; waiting\b/,
+    'Waiting: a service it needs is not answering. It asks again by itself, and nothing is lost',
+  ],
   [/batch service.*waiting at most/, 'Waiting for the AI to answer: it can take up to an hour, and costs half as much this way'],
   [/^(?:Art direction|Modern anchors|A story of|Cast keys)\b/, 'Planning the people, places and things'],
   [/^(?:Choreographing|Director's review|Kept staging)\b/, 'Planning what happens in each scene'],

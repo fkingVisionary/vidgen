@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LOOK_THRESHOLD_RANGE, RenderStageParams, honestyLabelsOf, narratorZone, type ChannelNarrator, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
-import type { ChatImage } from '@docengine/providers';
+import type { ChatImage, ProviderError } from '@docengine/providers';
 import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
+import { isPassing } from './service-wait.ts';
 import { lightOfTint } from '../cast/prompts.ts';
 import { propAt } from '@docengine/render';
 import { flies } from './rules.ts';
@@ -482,4 +483,30 @@ export function batches<T>(items: readonly T[], size = LOOK_BATCH_SCENES): T[][]
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+}
+
+/** What came of asking the judge about one batch: its answer, the note of a call that was not made, or its failure. */
+export type BatchAsked<A> = { answer: A } | { notAsked: string } | { failed: ProviderError };
+
+/**
+ * KI-969: every batch asked about once, in order, then once more each batch whose call failed in a way that asking
+ * again can mend: the service did not answer, or its answer did not match its schema. One such batch left its scenes
+ * unjudged for good: never staged again, their drawing defects never drawn again. `ask` is given the failure the
+ * second time. A batch that fails twice, or whose second ask does not fit under the ceiling, stands as it first failed.
+ * One the service still does not answer for ends the second asks: it has been waited for by then, and is down.
+ */
+export async function askBatches<B, A>(
+  list: readonly B[],
+  ask: (batch: B, before: ProviderError | null) => Promise<BatchAsked<A>>,
+): Promise<BatchAsked<A>[]> {
+  const got: BatchAsked<A>[] = [];
+  for (const batch of list) got.push(await ask(batch, null));
+  for (const [i, batch] of list.entries()) {
+    const first = got[i]!;
+    if (!('failed' in first) || !first.failed.retryable) continue;
+    const again = await ask(batch, first.failed);
+    if ('answer' in again) got[i] = again;
+    else if ('failed' in again && isPassing(again.failed)) break;
+  }
+  return got;
 }

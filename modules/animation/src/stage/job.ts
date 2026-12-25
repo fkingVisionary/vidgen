@@ -31,7 +31,7 @@ import {
 } from '@docengine/core';
 import type { AnimationRender, Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ImageRefusedError, ProviderError, buildAssetKey, outOfCredit, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
+import { ProviderError, buildAssetKey, stopsTheJob, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
 import { releaseVision, type DepthReader, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
@@ -39,7 +39,7 @@ import { z } from 'zod';
 import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { sitsOnASeat } from '../cast/prompts.ts';
 import { RECHECK_VERSION, checksFigures, faultClass, forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, type Ensured, type RecheckResult } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, unjudgedWithoutReference, type Ensured, type RecheckResult } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagesCharts, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
@@ -75,7 +75,15 @@ import {
   type ReviewProp,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type DefectOutcome, type LookCastDefect, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, askBatches, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type DefectOutcome, type LookCastDefect, type LookJudgeAnswer, type LookScene } from './look.ts';
+import {
+  ServiceWait,
+  answerAgain,
+  isPassing,
+  isSchemaMismatch,
+  type OutlastOptions,
+  type ServiceClock,
+} from './service-wait.ts';
 import { stillFrames } from './stills.ts';
 import { buildScenes, joinCut } from './build.ts';
 import { ANCHOR_SET_PATH, bareScenes, spritesOf, withPoseBases } from './motion.ts';
@@ -246,6 +254,8 @@ export interface AnimationRenderConfig {
   chunkMs?: number;
   /** The silent render of a chunk (default renderVideo). Tests wrap it. */
   renderChunk?: (spec: RenderSpec, opts: RenderVideoOptions) => Promise<RenderVideoResult>;
+  /** The clock of the waits for a service that is not answering (KI-969; the real one unless a test gives its own). */
+  serviceClock?: ServiceClock;
 }
 
 /** The render's row while its job waits for the next worker after a restart (a deploy): it carries on where it stopped. */
@@ -272,6 +282,7 @@ export function createAnimationRenderStage(config: Partial<Omit<AnimationRenderC
 const sampleIdOf = (input: unknown): string | null => (isSampleInput(input) ? String((input as { renderId?: unknown }).renderId ?? '') || null : null);
 
 export { narrationArgs } from './audio.ts';
+export { isSchemaMismatch } from './service-wait.ts';
 
 const Called = z.object({ output: ChoreographyOutput.nullable(), model: z.string().nullable(), note: z.string().nullable() });
 /** A choreographer's answer with nothing in it: what a run that has none of its own puts another run's scene in (forRound). */
@@ -410,11 +421,20 @@ class RenderRun {
   private fixReserve = 0;
   /** The gap reader's calls of this render kept under their share of its ceiling (made with the first question). */
   private gapBudget: GapReaderBudget | null = null;
+  /** The waits of this try for a service that is not answering (KI-969): one budget of time for all of them. */
+  private readonly wait: ServiceWait;
 
   constructor(
     private readonly ctx: StageContext,
     private readonly cfg: AnimationRenderConfig,
-  ) {}
+  ) {
+    this.wait = new ServiceWait({
+      signal: ctx.signal,
+      service: (provider) => serviceOf(provider, ctx.providers),
+      say: (line, data) => ctx.progress(line, data),
+      ...(cfg.serviceClock ? { clock: cfg.serviceClock } : {}),
+    });
+  }
 
   async run(): Promise<Record<string, unknown>> {
     const { ctx } = this;
@@ -424,7 +444,7 @@ class RenderRun {
     // A sample has no animation_renders row: its job is its record (sample/service.ts reads it).
     if (isSample(this.input)) {
       return this.work().catch((err: unknown) => {
-        throw aiCreditStopOr(err, ctx.providers);
+        throw asReported(err, ctx.providers);
       });
     }
     const row = await ctx.db.animationRender.findUnique({ where: { id: this.input.renderId } });
@@ -437,8 +457,9 @@ class RenderRun {
     try {
       return await this.work();
     } catch (caught) {
-      // An AI account with no credit left, at whichever model call it was met, is reported as the stop that says so.
-      const err = aiCreditStopOr(caught, ctx.providers);
+      // An account with no credit left or a refused key, at whichever call it was met, is reported as the stop that says
+      // so, and a service that is not answering in plain words too.
+      const err = asReported(caught, ctx.providers);
       // The row says how this try ended (rowAfterTry), and is written only while the job is still this try's
       // (writeRowAfterTry).
       const written = await writeRowAfterTry(ctx.db, ctx.job, row.id, rowAfterTry(err, { interrupted: ctx.signal.aborted, attempts: ctx.job.attempts, maxAttempts: ctx.job.maxAttempts }));
@@ -494,7 +515,8 @@ class RenderRun {
   private async fits(usd: number | null, use: SpendUse = 'other'): Promise<boolean> {
     this.ctx.signal.throwIfAborted();
     const { total, sfx } = await this.spent();
-    return roomFor({ spentUsd: total, soundsSpentUsd: sfx, soundReserveUsd: this.soundReserve, fixReserveUsd: this.fixReserve, maxUsd: this.input.maxCostUsd, usd, use });
+    // A call that got no answer at all may have been made and charged for; the ledger has it at nothing (KI-969).
+    return roomFor({ spentUsd: roundUsd(total + this.wait.unsureUsd), soundsSpentUsd: sfx, soundReserveUsd: this.soundReserve, fixReserveUsd: this.fixReserve, maxUsd: this.input.maxCostUsd, usd, use });
   }
 
   private async work(): Promise<Record<string, unknown>> {
@@ -698,6 +720,7 @@ class RenderRun {
       for (const note of unheld.cleared.notes.filter((n) => !before.has(n))) await ctx.progress(`Sets: ${note}`, { step: 'cast' });
     }
     const cast = await this.timed('cast', () => this.ensureCast(lib, plan.scenes, drawn));
+    await this.timed('cast', () => this.checkUnanswered(lib, plan.scenes, cast));
     // A twin that could not be had (it failed its checks after its tries, the budget, a refusal) would leave every
     // shot of its place with no place at all, where the library has a good picture of it (KI-803): the set goes back
     // to that picture, the vehicle in it and the story's own left out of it as before this, the story is planned
@@ -1779,7 +1802,7 @@ class RenderRun {
       try {
         const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
         const image = await forVision(bytes, 1024);
-        const r = await ctx.callProvider(
+        const read = () => ctx.callProvider(
           'ai',
           'generateObject',
           () =>
@@ -1796,6 +1819,7 @@ class RenderRun {
             }),
           { request: { task: SURFACES_TASK, path, promptVersion: keepClear ? SURFACES_CLEAR_PROMPT_VERSION : SURFACES_PROMPT_VERSION }, summarize: (x) => ({ surfaces: x.object.surfaces.length, keepClear: x.object.keepClear?.length ?? null, stand: x.object.stand === undefined ? null : x.object.stand ? x.object.stand.person : 'none', floors: x.object.floors?.length ?? null, solids: x.object.solids?.length ?? null }) },
         );
+        const r = await this.wait.outlast(read, this.visionAsk(1, system.length + 400));
         // Asked for its vehicles, where its people stand and its other floors, a set whose answer names none has none (an
         // empty list, no stand: never "not asked").
         const clean = cleanSurfaces(keepClear ? { ...r.object, keepClear: r.object.keepClear ?? [], stand: r.object.stand ?? null, floors: r.object.floors ?? [], solids: r.object.solids ?? [] } : r.object);
@@ -1805,8 +1829,9 @@ class RenderRun {
       } catch (err) {
         // Surfaces are an aid, never a reason to fail the render: unknown → props rest on the floor.
         ctx.signal.throwIfAborted();
-        // An AI account with no credit left is: every later answer would be missing too, so the render stops on it.
-        if (outOfCredit(err)) throw err;
+        // An AI account with no credit left or a refused key is: every later answer would be missing too, so the render
+        // stops on it.
+        if (stopsTheJob(err, ctx.providers)) throw err;
         ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set surfaces could not be read');
         this.surfaces.set(path, null);
       }
@@ -1882,7 +1907,7 @@ class RenderRun {
       return { key: got.key, bytes: got.bytes, gaps: got, failed: false, ran: got.read };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      if (outOfCredit(err)) throw err;
+      if (stopsTheJob(err, ctx.providers)) throw err;
       ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a drawing's paper gaps could not be read: it is drawn as it is");
       // A failed run may still have loaded the model: its memory is let go of with the others'.
       return { key, bytes: null, gaps: null, failed: true, ran: true };
@@ -2294,9 +2319,37 @@ class RenderRun {
 
   /** The vision model's call estimate under the ceiling (a judge's: short of what is kept for the fixes); false: not made. */
   private async fitsVision(images: number, promptChars: number, use: SpendUse = 'other'): Promise<boolean> {
-    const { ctx, cfg } = this;
-    if (ctx.providers.ai.info.mock) return true;
-    return this.fits(qaUsd(ctx.providers.ai.info, cfg.qaModel, qaCallTokens(images, promptChars)), use);
+    if (this.ctx.providers.ai.info.mock) return true;
+    return this.fits(this.visionUsd(images, promptChars), use);
+  }
+
+  private visionUsd(images: number, promptChars: number): number | null {
+    return qaUsd(this.ctx.providers.ai.info, this.cfg.qaModel, qaCallTokens(images, promptChars));
+  }
+
+  /** What the wait for the AI service is told of a vision call (KI-969): its estimate, and the ceiling asked again. */
+  private visionAsk(images: number, promptChars: number, use: SpendUse = 'other'): OutlastOptions {
+    return { usd: this.visionUsd(images, promptChars), fits: () => this.fitsVision(images, promptChars, use) };
+  }
+
+  /**
+   * One structured answer of a step that saves what it is given (the director's review, the cast review): waited for
+   * while the service is not answering, and asked for once more with its errors when it does not match its schema, the
+   * ceiling asked first (KI-969). Either failure was saved as the step's answer ("not read", "the review call failed")
+   * and stood for good. Throws the last failure.
+   */
+  private async askTwice<T>(
+    ask: (correction: string | null, attempt: 1 | 2) => Promise<T>,
+    o: Required<OutlastOptions>,
+  ): Promise<T> {
+    try {
+      return await this.wait.outlast(() => ask(null, 1), o);
+    } catch (err) {
+      this.ctx.signal.throwIfAborted();
+      if (stopsTheJob(err, this.ctx.providers)) throw err;
+      if (!(err instanceof ProviderError) || !err.retryable || !isSchemaMismatch(err) || !(await o.fits())) throw err;
+      return this.wait.outlast(() => ask(answerAgain(err.message), 2), o);
+    }
   }
 
   // ── The art director ─────────────────────────────────────────────────────
@@ -2347,13 +2400,14 @@ class RenderRun {
       // KI-905: an answer that does not match its schema is asked for again once, told its errors and the lists' limits
       // (artDirectorAsks), each ask after the budget check. What comes back is saved: a job carried on never asks again.
       return artDirectorAsks<ArtDirectionOutput>({
+        providers: ctx.providers,
         content,
         fits: () => this.fits(estimate),
         refused: estimate === null ? 'the art director call has no price (the AI provider lists none for its model): the cast plan is derived' : `the art director call (≈ $${estimate.toFixed(3)}) would pass the ceiling: the cast plan is derived`,
         call: async (said, attempt) => {
           await ctx.progress(attempt > 1 ? 'Art direction: the first answer did not match its schema; asked once more with its errors (a model call)' : 'Art direction: designing the cast of this video (a model call)', { step: 'direct' });
           const shown = (images ??= await anchors());
-          const r = await ctx.callProvider(
+          const ask = () => ctx.callProvider(
             'ai',
             'generateObject',
             () =>
@@ -2370,7 +2424,8 @@ class RenderRun {
               }),
             { request: { task: ART_DIRECTION_TASK, promptVersion: ART_DIRECTION_PROMPT_VERSION, images: shown.length, ...(attempt > 1 ? { attempt } : {}) }, summarize: (x) => ({ characters: x.object.characters.length, props: x.object.props.length, sets: x.object.sets.length, unseen: x.object.unseen.length }) },
           );
-          return r.object;
+          // A service that is only not answering is waited for (KI-969).
+          return (await this.wait.outlast(ask, { usd: estimate, fits: () => this.fits(estimate) })).object;
         },
       });
     });
@@ -2463,6 +2518,7 @@ class RenderRun {
       return {
         step: reviewStep(i),
         keys: run.map((r) => r.shot.key),
+        content,
         request,
         estimate: aiCallUsd(info.name, info.rates, system.length + content.length, directReviewOutputTokens(run.length), cfg.model ?? cfg.priceModel),
         ledger: { task: DIRECT_REVIEW_TASK, shots: run.map((r) => r.shot.key), promptVersion: DIRECT_REVIEW_PROMPT_VERSION },
@@ -2488,13 +2544,20 @@ class RenderRun {
         if (!(await this.fits(r.estimate, 'judge'))) return { scores: [], note: `${r.keys.join(', ')}: not read by the director (${r.estimate === null ? 'the call has no price' : `the call, ≈ $${r.estimate.toFixed(3)}, would pass the render's ceiling less what it keeps for its fixes`})` };
         await ctx.progress(`Director's review: reading ${r.keys.length} scene(s) (a model call)`, { step: r.step });
         try {
-          const x = await ctx.callProvider('ai', 'generateObject', () => ctx.providers.ai.generateObject(r.request), { request: r.ledger, summarize });
+          const read = (correction: string | null, attempt: 1 | 2) => {
+            const said = [{ role: 'user' as const, content: `${r.content}\n\n${correction}` }];
+            const request = correction ? { ...r.request, messages: said } : r.request;
+            const ledger = attempt > 1 ? { ...r.ledger, attempt } : r.ledger;
+            return ctx.callProvider('ai', 'generateObject', () => ctx.providers.ai.generateObject(request), { request: ledger, summarize });
+          };
+          const x = await this.askTwice(read, { usd: r.estimate, fits: () => this.fits(r.estimate, 'judge') });
           return { scores: x.object.scenes, note: null };
         } catch (err) {
-          // A stop of the job (a deploy) or an AI account with no credit left is not a read the director did not make.
+          // A stop of the job (a deploy), an AI account with no credit left or a refused key, or a service still not
+          // answering after all the waiting (KI-969) is not a read the director did not make: thrown, nothing is saved.
           ctx.signal.throwIfAborted();
-          if (outOfCredit(err)) throw err;
-          if (!(err instanceof ProviderError)) throw err;
+          if (stopsTheJob(err, ctx.providers)) throw err;
+          if (!(err instanceof ProviderError) || isPassing(err)) throw err;
           return { scores: [], note: `${r.keys.join(', ')}: not read by the director (${err.message.slice(0, 300)})` };
         }
       });
@@ -2647,14 +2710,18 @@ class RenderRun {
       let correction: string | null = null;
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
-          const r = await ctx.callProvider('ai', 'generateObject', () => ctx.providers.ai.generateObject(call.request(correction)), { request: call.ledger(attempt), summarize: choreographySummary });
+          const request = call.request(correction);
+          const ask = () => ctx.callProvider('ai', 'generateObject', () => ctx.providers.ai.generateObject(request), { request: call.ledger(attempt), summarize: choreographySummary });
+          // A service that is only not answering is waited for (KI-969): its last failure is thrown below, never saved.
+          const r = await this.wait.outlast(ask, { usd: estimate, fits: () => this.fits(estimate) });
           // An answer without pops is kept as every answer is read: each scene with an empty pops list.
           return { output: popFree ? withEmptyPops(r.object) : r.object, model: r.meta.model ?? null, note: attempt > 1 ? `section ${section}: the first answer did not match the schema; the second did` : null };
         } catch (err) {
           // A call the job's stop (a deploy) cut short is not a failed call: thrown, so the section is not saved as simply
-          // staged and the job's next run asks again. Nor is an AI account with no credit left: the render stops on it.
+          // staged and the job's next run asks again. Nor is an AI account with no credit left or a refused key: the
+          // render stops on it.
           ctx.signal.throwIfAborted();
-          if (outOfCredit(err)) throw err;
+          if (stopsTheJob(err, ctx.providers)) throw err;
           if (err instanceof ProviderError && isSchemaMismatch(err)) {
             if (attempt === 1) {
               correction = schemaCorrection(err.message);
@@ -3071,8 +3138,8 @@ class RenderRun {
       }
     } catch (err) {
       this.ctx.signal.throwIfAborted();
-      // An AI account with no credit left stops the render, here as at every other model call.
-      if (outOfCredit(err)) throw err;
+      // An AI account with no credit left or a refused key stops the render, here as at every other model call.
+      if (stopsTheJob(err, this.ctx.providers)) throw err;
       // KI-896: a failure of the net's model calls that a retry may fix is thrown on while the job has an attempt left,
       // as every other choreographer call's is: the job runs again from its saved steps and the net is asked again. It
       // was caught here with every other failure, and one provider timeout left a taken shot found short as it was.
@@ -3354,6 +3421,7 @@ class RenderRun {
         ...(asked ? { rejectedBefore: asked.createdAt } : {}),
         renderId: this.input.renderId,
         signal: ctx.signal,
+        outlast: (call, o) => this.wait.outlast(call, o),
         guide,
         ...(cfg.qaModel ? { qaModel: cfg.qaModel } : {}),
       },
@@ -3365,12 +3433,15 @@ class RenderRun {
    * Every library item the scenes may use: the APPROVED one, else generated
    * (anchors as references, the asset QA, regenerations) under the ceiling.
    * A REJECTED item, one over the ceiling or one the provider refused is
-   * missing: its scenes drop it or use their simple staging. Returns the
-   * public-dir paths it has, which storage objects to put there, and the QA.
+   * missing: its scenes drop it or use their simple staging. A service that is
+   * only not answering loses nobody (KI-969): it is waited for, and where it is
+   * still down after that its failure is thrown for the job's own retry, the
+   * pictures made so far kept in the library. Returns the public-dir paths it
+   * has, which storage objects to put there, and the QA.
    */
-  private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState, only?: ReadonlySet<string>): Promise<CastState> {
+  private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState, only?: Pick<ReadonlySet<string>, 'has'>): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set(), unanswered: new Set() };
     this.seated = state.seated;
     // KEYGUARD-1 (KI-895), the last stop: a picture is looked up, drawn, re-checked and repainted under the story's own
     // key and no other. Every place that makes a key makes it the story's own, so nothing is moved here; a key that got
@@ -3398,54 +3469,58 @@ class RenderRun {
     const miss = (kind: CastNeed['kind'], key: string, reason: string) => {
       if (!state.missing.some((m) => m.kind === kind && m.key === key)) state.missing.push({ kind, key, reason });
     };
-    const attempt = async <T extends { status: string; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, fn: () => Promise<{ created: boolean; item: T; qa?: CastQaRecord }>): Promise<T | null> => {
-      // A temporary provider failure (5xx, timeout) is tried twice more after a pause; if it persists the item is left
-      // out of this render (its scenes drop it or use their simple staging) rather than failing the whole render.
-      for (let tries = 1; ; tries++) {
-        try {
-          const r = await fn();
-          if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
-          if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
-          if (r.item.status === 'REJECTED') {
-            miss(kind, key, 'failed the asset QA after its regenerations');
-            if (kind === 'set') state.rejectedSets.set(key, { attempts: r.qa?.attempts.length ?? 0, reasons: rejectionReasons(r.qa ?? (r.item as { qa?: unknown }).qa) });
-            return null;
-          }
-          if (kind === 'set') state.rejectedSets.delete(key);
-          // Where a shot must be shown in its own place, a set that was not checked (DRAFT: the check was not made, failed,
-          // or did not say whether the picture shows the right place) is not used as passed; the next render paints it again.
-          if (kind === 'set' && this.ownPlaceOnly && r.item.status !== 'APPROVED') {
-            miss(kind, key, 'its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)');
-            return null;
-          }
-          return r.item;
-        } catch (err) {
-          // A drawing the job's stop (a deploy) cut short is not one the provider refused: the next run draws it.
-          ctx.signal.throwIfAborted();
-          if (kind === 'set' && err instanceof CastRejectedError) state.rejectedSets.set(key, { attempts: 0, reasons: err.reasons });
-          if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError) {
-            miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
-            return null;
-          }
-          if (outOfCredit(err)) throw creditStopOf(err, ctx.providers);
-          if (err instanceof ProviderError && err.retryable) {
-            if (tries < 3) {
-              await new Promise((resolve) => setTimeout(resolve, tries * 4000));
-              continue;
-            }
-            miss(kind, key, `the image provider kept failing (${err.message})`);
-            return null;
-          }
-          if (err instanceof ImageRefusedError || (err instanceof ProviderError && !err.retryable)) {
-            miss(kind, key, err.message);
-            return null;
-          }
-          if (err instanceof Error && (err.name === 'CastPromptError' || err.name === 'ConflictError' || err.name === 'ZodError')) {
-            miss(kind, key, err.message.slice(0, 300));
-            return null;
-          }
-          throw err;
+    const attempt = async <T extends { status: string; qa?: unknown; costUsd?: unknown }>(path: string, kind: CastNeed['kind'], key: string, fn: () => Promise<Ensured<T>>): Promise<T | null> => {
+      try {
+        // The library waits for its painter, its checks and its stores itself; what comes out here is waited for as a
+        // whole (KI-969): the reading of a picture it draws from, before anything was painted.
+        const r = await this.wait.outlast(fn);
+        if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
+        if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
+        if (r.item.status === 'REJECTED') {
+          miss(kind, key, 'failed the asset QA after its regenerations');
+          if (kind === 'set') state.rejectedSets.set(key, { attempts: r.qa?.attempts.length ?? 0, reasons: rejectionReasons(r.qa ?? r.item.qa) });
+          return null;
         }
+        if (kind === 'set') state.rejectedSets.delete(key);
+        // KI-969: its check was asked for and got no usable answer. The service still not answering after all the
+        // waiting ends this try of the render: the picture is kept, and the next try makes the check it owes before
+        // anything is painted. An answer that never matched its schema leaves it to one more check (checkUnanswered).
+        if (isPassing(r.noAnswer)) throw r.noAnswer;
+        if (r.noAnswer) state.unanswered.add(path);
+        else state.unanswered.delete(path);
+        // Where a shot must be shown in its own place, a set that was not checked (DRAFT: the check was not made, failed,
+        // or did not say whether the picture shows the right place) is not used as passed; the next render checks it.
+        if (kind === 'set' && this.ownPlaceOnly && r.item.status !== 'APPROVED') {
+          miss(kind, key, 'its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)');
+          return null;
+        }
+        // Nor is a person painted without the style reference, whom only that check compares with the style (KI-969).
+        if (unjudgedWithoutReference(r.item)) {
+          miss(kind, key, 'its picture was not checked by the asset QA (the check gave no usable answer)');
+          return null;
+        }
+        return r.item;
+      } catch (err) {
+        // A drawing the job's stop (a deploy) cut short is not one the provider refused: the next run draws it.
+        ctx.signal.throwIfAborted();
+        // Nor is one a refusing account, or a service still not answering after all the waiting, kept from being made:
+        // the render stops on the first and is tried again after the second (KI-969).
+        if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
+        if (isPassing(err)) throw err;
+        if (kind === 'set' && err instanceof CastRejectedError) state.rejectedSets.set(key, { attempts: 0, reasons: err.reasons });
+        if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError) {
+          miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
+          return null;
+        }
+        if (err instanceof ProviderError) {
+          miss(kind, key, err.message);
+          return null;
+        }
+        if (err instanceof Error && (err.name === 'CastPromptError' || err.name === 'ConflictError' || err.name === 'ZodError')) {
+          miss(kind, key, err.message.slice(0, 300));
+          return null;
+        }
+        throw err;
       }
     };
     // Every library sprite any scene (or its simple staging) may show.
@@ -3478,8 +3553,9 @@ class RenderRun {
     await this.recheckPeople(lib, wanted, state);
     // An approved picture marked with a drawing defect (the re-check found it in the drawing) is drawn again through the
     // library now, told the defect. A person's picture that failed a check is never used: when no redraw passes (the
-    // library leaves it REJECTED) or none can be made (the ceiling, the provider), the person is missing from this
-    // render. A prop (never re-checked: its marks are the look judge's) is used as it is when its redraw fails.
+    // library leaves it REJECTED) or none can be made (the ceiling, a refusal), the person is missing from this
+    // render; a service still not answering after all the waiting ends this try of the render instead (KI-969). A prop
+    // (never re-checked: its marks are the look judge's) is used as it is when its redraw fails.
     // An approved picture drawn with another image model than the channel's now is drawn again too (MODEL-2, SW-050):
     // one whose redraw fails or cannot be made is used as it is (nobody is lost to a change of model).
     const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>, owed = false): Promise<T | null> => {
@@ -3487,19 +3563,34 @@ class RenderRun {
       if (!marks.length && !owed) return row;
       const person = kind === 'character' || kind === 'pose';
       const failed = `its picture failed a check (${marks.slice(0, 2).join('; ')})`;
+      // Painted, and its check not made because the service is still down after all the waiting: every redraw after it
+      // would be paid for and thrown away the same way, so this try of the render ends (KI-969).
+      let unmade = false;
       try {
-        const r = await fn();
+        const r = await this.wait.outlast(fn);
         if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
         if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
+        if (isPassing(r.noAnswer)) {
+          unmade = true;
+          throw r.noAnswer;
+        }
         if (r.item.status === 'APPROVED' || !person) return r.item.status === 'APPROVED' ? r.item : row;
         if (r.item.status === 'REJECTED') {
           miss(kind, key, `${failed} and no redraw passed the asset QA`);
           return null;
         }
+        if (unjudgedWithoutReference(r.item)) {
+          const unread = 'its new picture was not checked by the asset QA (the check gave no usable answer)';
+          miss(kind, key, `${failed} and ${unread}`);
+          return null;
+        }
         return r.item;
       } catch (err) {
         ctx.signal.throwIfAborted();
-        if (outOfCredit(err)) throw creditStopOf(err, ctx.providers);
+        if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
+        // A person with no picture to go on with is not lost to a service that is down (KI-969); any other keeps the
+        // one it has, its redraw still owed.
+        if (isPassing(err) && (unmade || (person && marks.length))) throw err;
         if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) {
           if (!person || !marks.length) return row;
           miss(kind, key, `${failed} and it could not be drawn again (${err.message.slice(0, 200)})`);
@@ -3523,7 +3614,7 @@ class RenderRun {
         // rejected, its shot fails (never blank). On any other channel ensureSetAgain is ensureSet: the scene borrows a set.
         // KI-906: never one the asset QA rejected earlier in this render: every later pass over the cast gave it one
         // more bounded round (up to three pictures and their checks, on up to six passes). It stays missing, as said.
-        const item = row ?? (requested?.kind === 'set' && setAskedAgain(state.rejectedSets, need.key) ? await attempt('set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
+        const item = row ?? (requested?.kind === 'set' && setAskedAgain(state.rejectedSets, need.key) ? await attempt(path, 'set', need.key, () => lib.ensureSetAgain(requested.spec)) : null);
         if (!row && requested?.kind !== 'set') miss('set', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'set') state.specs.set(`set:${need.key}`, requested);
         if (item) await put(path, need, item.imageAssetId);
@@ -3545,7 +3636,7 @@ class RenderRun {
         // redraw, not one a render).
         if (forSex && want && found && row && row !== found && row.status === 'APPROVED') await this.sexChecked(lib, need.key, want, row.baseAssetId === found.baseAssetId ? 'kept' : 'redrawn');
         // A person whose picture failed a check and whose redraw did not pass is left out (redrawn said why): never painted twice.
-        const item = row ?? (!marked && requested?.kind === 'character' ? await attempt('character', need.key, () => lib.ensureCharacter(requested.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : null);
+        const item = row ?? (!marked && requested?.kind === 'character' ? await attempt(path, 'character', need.key, () => lib.ensureCharacter(requested.spec, { shots: state.shots.get(need.key)?.size ?? 0 })) : null);
         if (!row && !marked && requested?.kind !== 'character') miss('character', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'character') state.specs.set(`character:${need.key}`, requested);
         if (item) {
@@ -3557,7 +3648,7 @@ class RenderRun {
         const characterId = state.characters.get(character);
         if (!characterId) continue;
         const description = requested?.kind === 'pose' && requested.description ? { description: requested.description } : {};
-        const item = await attempt('pose', need.key, () => lib.ensurePose(characterId, pose, description));
+        const item = await attempt(path, 'pose', need.key, () => lib.ensurePose(characterId, pose, description));
         if (item) {
           await put(path, need, item.spriteAssetId);
           // Drawn sitting on a seat (its words say so): the stage keeps its person seated in it through a visit (SYS-1g).
@@ -3569,7 +3660,7 @@ class RenderRun {
         const owed = !!found && !markedDefects(found.qa).length && (await lib.owesModel(found));
         const again = found && (markedDefects(found.qa).length || owed) ? (requested?.kind === 'prop' ? requested : await this.specFromRow(lib, 'prop', need.key)) : null;
         const row = found && again?.kind === 'prop' ? await redrawn('prop', need.key, found, () => lib.ensureProp(again.spec), owed) : found;
-        const item = row ?? (requested?.kind === 'prop' ? await attempt('prop', need.key, () => lib.ensureProp(requested.spec)) : null);
+        const item = row ?? (requested?.kind === 'prop' ? await attempt(path, 'prop', need.key, () => lib.ensureProp(requested.spec)) : null);
         if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);
         if (item) await put(path, need, item.spriteAssetId);
@@ -3578,6 +3669,26 @@ class RenderRun {
     state.available = new Set(state.files.keys());
     // A "missing" entry of an item a later pass had after all is dropped where the item is stored (put, KI-906).
     return state;
+  }
+
+  /**
+   * KI-969: the items whose check gave no usable answer are asked for once more when the rest of the cast has been
+   * drawn, before a place counts as lost and before the cast review: the picture is there, so only its check is made.
+   * A person's poses are asked for with them: drawn again for what that check says, they are drawn with new poses.
+   */
+  private async checkUnanswered(lib: CastLibrary, scenes: readonly PlannedScene[], cast: CastState): Promise<void> {
+    if (!cast.unanswered.size) return;
+    const unanswered = new Set(cast.unanswered);
+    const again = (path: string): boolean => {
+      const need = needOfPath(path);
+      if (unanswered.has(path) || need?.kind !== 'pose') return unanswered.has(path);
+      const lost = cast.missing.some((m) => m.kind === 'pose' && m.key === need.key);
+      return !lost && unanswered.has(spritePath.base(need.key.split('/')[0]!));
+    };
+    const line = `Drawing the cast: the check of ${unanswered.size} picture(s) gave no usable answer; made once more`;
+    await this.ctx.progress(line, { step: 'cast', unanswered: [...unanswered] });
+    for (const path of [...cast.files.keys()]) if (again(path)) cast.files.delete(path);
+    await this.ensureCast(lib, scenes, cast, { has: again });
   }
 
   // ── The contact-sheet review ─────────────────────────────────────────────
@@ -3621,7 +3732,9 @@ class RenderRun {
       const anchor = this.anchors.character;
       const system = castReviewSystemPrompt(this.guideContent!);
       const content = castReviewPrompt({ period, items, anchored: !!anchor, ...(named.length ? { props: named } : {}) });
-      if (!(await this.fitsVision((anchor ? 1 : 0) + (sheet ? 1 : 0) + (propsSheet ? 1 : 0), system.length + content.length + 4000, 'judge'))) return { report: empty("not run: the review call would pass the render's ceiling less what it keeps for its fixes") };
+      const pictures = (anchor ? 1 : 0) + (sheet ? 1 : 0) + (propsSheet ? 1 : 0);
+      const chars = system.length + content.length + 4000;
+      if (!(await this.fitsVision(pictures, chars, 'judge'))) return { report: empty("not run: the review call would pass the render's ceiling less what it keeps for its fixes") };
       const keep = async (png: Uint8Array, role: string, of: readonly SheetItem[]): Promise<string> => {
         const id = randomUUID();
         const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'IMAGE', assetId: id, ext: 'png' });
@@ -3637,7 +3750,7 @@ class RenderRun {
       const sheetNotes = [...(contactAsset && propsAsset ? [`the props were reviewed against their names on a sheet of their own (media asset ${propsAsset})`] : []), ...(unseen ? [unseen] : [])];
       let out: CastReviewOutput;
       try {
-        const r = await ctx.callProvider(
+        const ask = (correction: string | null, attempt: 1 | 2) => ctx.callProvider(
           'ai',
           'generateObject',
           () =>
@@ -3649,7 +3762,7 @@ class RenderRun {
               messages: [
                 {
                   role: 'user',
-                  content,
+                  content: correction ? `${content}\n\n${correction}` : content,
                   images: [
                     ...(anchor ? [{ mimeType: 'image/png' as const, data: anchor.bytes, label: 'STYLE ANCHOR' }] : []),
                     ...(sheet ? [{ mimeType: 'image/png' as const, data: sheet, label: 'CONTACT SHEET' }] : []),
@@ -3662,14 +3775,16 @@ class RenderRun {
               ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
               signal: ctx.signal,
             }),
-          { request: { task: CAST_REVIEW_TASK, items: items.length + props.length }, summarize: (x) => x.object },
+          { request: { task: CAST_REVIEW_TASK, items: items.length + props.length, ...(attempt > 1 ? { attempt } : {}) }, summarize: (x) => x.object },
         );
-        out = r.object;
+        const fits = () => this.fitsVision(pictures, chars, 'judge');
+        out = (await this.askTwice(ask, { usd: this.visionUsd(pictures, chars), fits })).object;
       } catch (err) {
-        // A stop of the job (a deploy) or an AI account with no credit left is not a review that failed.
+        // A stop of the job (a deploy), an AI account with no credit left or a refused key, or a service still not
+        // answering after all the waiting (KI-969) is not a review that failed.
         ctx.signal.throwIfAborted();
-        if (outOfCredit(err)) throw err;
-        if (err instanceof ProviderError) return { report: { ...empty(`the review call failed (${err.message})`), sheetAssetId: sheetAsset } };
+        if (stopsTheJob(err, ctx.providers)) throw err;
+        if (err instanceof ProviderError && !isPassing(err)) return { report: { ...empty(`the review call failed (${err.message})`), sheetAssetId: sheetAsset } };
         throw err;
       }
       // Flagged items redrawn once with the review's note (then re-checked by the asset QA). The props sheet's numbers go
@@ -3767,6 +3882,15 @@ class RenderRun {
   private async redraw(lib: CastLibrary, cast: CastState, kind: SheetItem['kind'], key: string, issue: string | null): Promise<boolean | null> {
     const { ctx } = this;
     const notes = issue === null ? [] : [issue];
+    // KI-969: a service still down after all the waiting ends this try of the render where going on would lose
+    // something: the new drawing is in the library, and what was drawn from the old one is still owed from it; or a
+    // drawing was painted and paid for and its check could not be made, as that of every redraw after it could not.
+    let ends = false;
+    const checkedBy = (r: Ensured<unknown>) => {
+      if (!isPassing(r.noAnswer)) return;
+      ends = true;
+      throw r.noAnswer;
+    };
     try {
       if (kind === 'pose') {
         const [character, pose] = key.split('/') as [string, string];
@@ -3774,6 +3898,8 @@ class RenderRun {
         if (!characterId) return null;
         const r = await lib.ensurePose(characterId, pose, { force: true, notes });
         if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
+        checkedBy(r);
+        if (r.noAnswer) return null;
         return r.created && r.item.status === 'APPROVED';
       }
       const spec = cast.specs.get(`${kind}:${key}`) ?? (await this.specFromRow(lib, kind, key));
@@ -3786,7 +3912,10 @@ class RenderRun {
       const r = spec.kind === 'character' ? await lib.ensureCharacter(spec.spec, { force: true, notes }) : spec.kind === 'prop' ? await lib.ensureProp(spec.spec, { force: true, notes: told ? [...notes, told] : notes }) : spec.kind === 'set' ? await lib.ensureSet(afterOf && !spec.spec.after ? { ...spec.spec, after: afterOf } : spec.spec, { force: true, notes }) : null;
       if (!r) return null;
       if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
+      checkedBy(r);
+      if (r.noAnswer) return null;
       if (r.created && r.item.status === 'APPROVED') {
+        ends = true;
         if (kind === 'character') {
           // Its poses were retired with the old base: drawn again from the new one.
           for (const path of [...cast.files.keys()]) {
@@ -3794,10 +3923,12 @@ class RenderRun {
             if (n?.kind !== 'pose' || !n.key.startsWith(`${key}/`)) continue;
             const pose = await lib.ensurePose(r.item.id, n.key.split('/')[1]!).catch((err: unknown) => {
               ctx.signal.throwIfAborted();
-              if (outOfCredit(err)) throw err;
+              if (stopsTheJob(err, ctx.providers) || isPassing(err)) throw err;
               return null;
             });
-            if (!pose || pose.item.status === 'REJECTED') cast.files.delete(path);
+            if (pose) checkedBy(pose);
+            const shown = !!pose && pose.item.status !== 'REJECTED' && !unjudgedWithoutReference(pose.item);
+            if (!shown) cast.files.delete(path);
           }
         }
         if (kind === 'set') {
@@ -3810,7 +3941,9 @@ class RenderRun {
       return false;
     } catch (err) {
       ctx.signal.throwIfAborted();
-      if (outOfCredit(err)) throw creditStopOf(err, ctx.providers);
+      if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
+      // A drawing no new one could be made for stays as it was; what is worse than that ends the try (`ends`).
+      if (ends && isPassing(err)) throw err;
       if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return null;
       throw err;
     }
@@ -3992,15 +4125,20 @@ class RenderRun {
       const scores: LookSceneScore[] = [];
       const notes: string[] = [];
       const defects: LookCastDefect[] = [];
-      for (const batch of batches(scenes)) {
+      const list = batches(scenes);
+      const ids = (batch: readonly LookScene[]) => batch.map((b) => b.id).join(', ');
+      // KI-969: a batch the service did not answer for is waited for, and one that failed is asked about once more
+      // after the rest: its scenes were left unjudged for good.
+      const got = await askBatches<LookScene[], { scenes: LookJudgeAnswer[] }>(list, async (batch, before) => {
         const content = lookPrompt(batch, this.castPlan?.unseen ?? []);
+        const said = before && isSchemaMismatch(before) ? `${content}\n\n${answerAgain(before.message)}` : content;
         const images = lookImages(batch, frames, anchor);
-        if (!(await this.fitsVision(images.length, system.length + content.length, 'judge'))) {
-          notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (the call would pass the render's ceiling less what it keeps for its fixes)`);
-          continue;
+        const chars = system.length + said.length;
+        if (!(await this.fitsVision(images.length, chars, 'judge'))) {
+          return { notAsked: `${ids(batch)}: not judged (the call would pass the render's ceiling less what it keeps for its fixes)` };
         }
-        try {
-          const r = await ctx.callProvider(
+        const ask = () =>
+          ctx.callProvider(
             'ai',
             'generateObject',
             () =>
@@ -4010,30 +4148,45 @@ class RenderRun {
                 schemaName: 'LookJudge',
                 system,
                 cacheSystemPrompt: true,
-                messages: [{ role: 'user', content, images }],
+                messages: [{ role: 'user', content: said, images }],
                 effort: 'low',
                 maxTokens: 6000,
                 ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
                 signal: ctx.signal,
               }),
-            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION }, summarize: (x) => x.object },
+            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION, ...(before ? { attempt: 2 } : {}) }, summarize: (x) => x.object },
           );
-          for (const sc of batch) {
-            const answer = r.object.scenes.find((a) => a.id === sc.id);
-            const score = scoreOf(sc, answer, threshold);
-            if (score) scores.push(score);
-            else notes.push(`${sc.id}: the judge gave no score`);
-            // A drawing defect of a cast picture is nothing a re-staging fixes: it is checked and drawn again (fixDrawings).
-            const seen = castDefectsOf(sc, answer);
-            notes.push(...seen.notes);
-            defects.push(...seen.defects);
-          }
+        try {
+          return { answer: (await this.wait.outlast(ask, this.visionAsk(images.length, chars, 'judge'))).object };
         } catch (err) {
-          // A stop of the job (a deploy) or an AI account with no credit left is not a scene the judge could not score.
+          // A stop of the job (a deploy), or an AI account with no credit left or a refused key, is not a scene the judge
+          // could not score.
           ctx.signal.throwIfAborted();
-          if (outOfCredit(err)) throw err;
+          if (stopsTheJob(err, ctx.providers)) throw err;
           if (!(err instanceof ProviderError)) throw err;
-          notes.push(`${batch.map((b) => b.id).join(', ')}: not judged (${err.message})`);
+          return { failed: err };
+        }
+      });
+      // Never thrown for one batch: its scenes are said as not judged. With no batch judged because the service is
+      // down, the look is asked for again by the job's next try, while it has one; its last goes on without it.
+      const down = got.find((g) => 'failed' in g && isPassing(g.failed));
+      const nextTry = !got.some((g) => 'answer' in g) && ctx.job.attempts < ctx.job.maxAttempts;
+      if (nextTry && down && 'failed' in down) throw down.failed;
+      for (const [i, batch] of list.entries()) {
+        const g = got[i]!;
+        if (!('answer' in g)) {
+          notes.push('notAsked' in g ? g.notAsked : `${ids(batch)}: not judged (${g.failed.message})`);
+          continue;
+        }
+        for (const sc of batch) {
+          const answer = g.answer.scenes.find((a) => a.id === sc.id);
+          const score = scoreOf(sc, answer, threshold);
+          if (score) scores.push(score);
+          else notes.push(`${sc.id}: the judge gave no score`);
+          // A drawing defect of a cast picture is nothing a re-staging fixes: it is checked and drawn again (fixDrawings).
+          const seen = castDefectsOf(sc, answer);
+          notes.push(...seen.notes);
+          defects.push(...seen.defects);
         }
       }
       return { scores, notes, defects, ran: scores.length > 0 };
@@ -4162,12 +4315,73 @@ export const aiCreditStop = (err: ProviderError) => new NonRetryableError(AI_CRE
 export const creditStopOf = (err: ProviderError, providers: { ai: { info: { name: string } }; image: { info: { name: string } } }) =>
   err.provider === providers.ai.info.name && err.provider !== providers.image.info.name ? aiCreditStop(err) : creditStop(err);
 
+/** The providers a render calls, by what each is there for. */
+type RenderProviders = Parameters<typeof stopsTheJob>[1] & {
+  ai: { info: { name: string } };
+  image: { info: { name: string } };
+  storage?: { info: { name: string } };
+};
+
+/** What the provider with this name is called to the owner (a name two share is the drawings', as for creditStopOf). */
+export const serviceOf = (provider: string, p: RenderProviders): string =>
+  provider === p.image.info.name
+    ? 'drawing service'
+    : provider === p.ai.info.name
+      ? 'AI service'
+      : provider === p.storage?.info.name
+        ? 'file storage'
+        : `${provider} service`;
+
 /**
- * A failure as its render reports it: the AI provider's answer that its account has no credit left (thrown on, as it
- * came, by every model call of the render) as the stop that says so in plain words; any other failure as it is.
+ * KI-969: the stop for a service that refuses this system itself: a key it does not take or that may not do this, or a
+ * model it does not have. Every call after it would be refused the same way (a bad key counted each drawing of a story
+ * as missing, one by one), so the render stops at the first and says which service it was and what to do. The
+ * provider's own words stay with the failure it is made from (its cause).
  */
-export const aiCreditStopOr = (err: unknown, providers: { ai: { info: { name: string } } }): unknown =>
-  outOfCredit(err) && err.provider === providers.ai.info.name ? aiCreditStop(err) : err;
+export const refusedStop = (err: ProviderError, service: string) =>
+  new NonRetryableError(
+    `The ${service} ${
+      err.status === 404
+        ? 'does not have the model this render asks for (HTTP 404)'
+        : `refused this system's key (HTTP ${err.status})`
+    }, so this render stopped. Everything it has made so far is kept. ${
+      err.status === 404 ? 'Set a model that service has' : 'Check the key and what its account may use'
+    }, then retry it: it goes on from where it stopped.`,
+    { cause: err },
+  );
+
+/** The stop for an account that refuses every call (stopsTheJob): out of credit, or the service refusing the system. */
+export const accountStopOf = (err: ProviderError, providers: RenderProviders) =>
+  err.status === 402 ? creditStopOf(err, providers) : refusedStop(err, serviceOf(err.provider, providers));
+
+/**
+ * KI-969: a service that did not answer (each call that waits for it has waited by now), in plain words and still to be
+ * tried again: the job's next try goes on from the drawings made and the steps saved. Its status stays with it, which
+ * the pause before that try goes by.
+ */
+export const notAnswering = (err: ProviderError, service: string) =>
+  new ProviderError(
+    err.provider,
+    `The ${service} is not answering, so this try of the render ended. Everything it has made so far is kept, and ` +
+      `the next try goes on from there. The service said: ${err.message.slice(0, 300)}`,
+    true,
+    {
+      cause: err,
+      ...(err.status !== undefined ? { status: err.status } : {}),
+      ...(err.attempts !== undefined ? { attempts: err.attempts } : {}),
+    },
+  );
+
+/**
+ * A failure as its render reports it: an account that refuses every call (thrown on, as it came, by every model call of
+ * the render) as the stop that says so, a service that is not answering as that; any other failure as it is.
+ */
+export const asReported = (err: unknown, providers: RenderProviders): unknown => {
+  if (!(err instanceof ProviderError)) return err;
+  const service = serviceOf(err.provider, providers);
+  if (stopsTheJob(err, providers)) return accountStopOf(err, providers);
+  return isPassing(err) ? notAnswering(err, service) : err;
+};
 
 /**
  * How a try of a render that failed leaves the render's row: failed for good, saying what the failure says; or waiting
@@ -4191,12 +4405,6 @@ export async function writeRowAfterTry(db: Pick<StageContext['db'], 'animationRe
   const written = await db.animationRender.updateMany({ where: { id: renderId, job: { id: job.id, status: 'RUNNING', attempts: job.attempts, lockedBy: job.lockedBy } }, data });
   return written.count > 0;
 }
-
-/**
- * KI-904: an answer that is not JSON at all ("<task>: output was not valid JSON", "<task>: structured output was not
- * valid JSON") is a mismatch too, asked again with the error: unmatched, it used up one of the render's attempts.
- */
-export const isSchemaMismatch = (err: ProviderError) => /output did not match|did not match the schema|invalid json|not valid json/i.test(err.message);
 
 /** A scene the look judge was asked about (KI-908). */
 export type LookAsked = { id: string; shotKey: string | null };
@@ -4269,6 +4477,8 @@ export async function askArtDirector<T>(o: {
   refused: string;
   /** The note a second ask carries, from the first answer's error. */
   correct: (message: string) => string;
+  /** Who the AI provider is: its answer that it does not have the model stops the render (KI-969). */
+  providers?: RenderProviders;
 }): Promise<{ output: T | null; note: string | null }> {
   let correction: string | null = null;
   let first = '';
@@ -4277,8 +4487,9 @@ export async function askArtDirector<T>(o: {
     try {
       return { output: await o.ask(correction), note: null };
     } catch (err) {
-      // An AI account with no credit left is not a plan to derive: thrown, the render stops on it and nothing is saved.
-      if (outOfCredit(err)) throw err;
+      // An AI account with no credit left or a refused key is not a plan to derive: thrown, the render stops on it and
+      // nothing is saved.
+      if (stopsTheJob(err, o.providers)) throw err;
       if (!(err instanceof ProviderError)) throw err;
       if (isSchemaMismatch(err)) {
         if (attempt === 1) {
@@ -4306,11 +4517,13 @@ export const artDirectorAsks = <T>(o: {
   fits: () => Promise<boolean>;
   refused: string;
   call: (content: string, attempt: 1 | 2) => Promise<T>;
+  providers?: RenderProviders;
 }): Promise<{ output: T | null; note: string | null }> =>
   askArtDirector<T>({
     fits: o.fits,
     refused: o.refused,
     correct: castPlanCorrection,
+    ...(o.providers ? { providers: o.providers } : {}),
     ask: (correction) => (correction === null ? o.call(o.content, 1) : o.call(`${o.content}\n\n${correction}`, 2)),
   });
 
@@ -4559,6 +4772,8 @@ interface CastState {
   seated: Set<string>;
   /** The people ("kind:key") this render checked again already: never checked twice in one render. */
   rechecked: Set<string>;
+  /** KI-969: public-dir paths of the items whose check was asked for and gave no usable answer. */
+  unanswered: Set<string>;
 }
 
 /**

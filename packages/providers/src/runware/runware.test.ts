@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { runImageContract } from '../contract/index.ts';
 import { ImageRefusedError } from '../image.ts';
 import { mockPainting } from '../mock/image.ts';
-import { ProviderError, outOfCredit } from '../types.ts';
+import { ProviderError, outOfCredit, stopsTheJob } from '../types.ts';
 import { RUNWARE_DEFAULT_MODEL, RUNWARE_MODELS, RunwareImageProvider, runwarePriceUsd, runwareSizeProblem } from './runware.ts';
 
 /**
@@ -246,6 +246,14 @@ describe('RunwareImageProvider errors', () => {
   it('a refused key is not retryable; 5xx and rate limits are, and are not retried here', async () => {
     const f401 = fake(errors(401, 'invalidApiKey', 'Invalid API key'));
     await expect(f401.provider().generate(req)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/refused the API key/) });
+    // Told by its code whatever status it came with: a job stops on it (KI-969).
+    const f400 = fake(errors(400, 'invalidApiKey', 'Invalid API key'));
+    const key400 = await f400.provider().generate(req).catch((e: unknown) => e);
+    expect(key400).toMatchObject({ retryable: false, status: 401 });
+    expect(stopsTheJob(key400)).toBe(true);
+    const f403 = fake(errors(403, 'accessDenied', 'No'));
+    const said = expect.stringMatching(/refused the API key/);
+    await expect(f403.provider().generate(req)).rejects.toMatchObject({ retryable: false, status: 403, message: said });
     const f500 = fake(() => new Response('upstream error', { status: 502 }));
     await expect(f500.provider().generate(req)).rejects.toMatchObject({ retryable: true, status: 502 });
     expect(f500.sent).toHaveLength(1);
@@ -255,6 +263,11 @@ describe('RunwareImageProvider errors', () => {
 
   it('content refusals are ImageRefusedError (the scene falls back), keeping what was billed', async () => {
     await expect(fake(errors(400, 'contentModerationFailed')).provider().generate(req)).rejects.toBeInstanceOf(ImageRefusedError);
+    // Whatever status it came with it costs one picture: only a refused key stops a job (KI-969).
+    const f403 = fake(errors(403, 'contentModerationFailed'));
+    const refused = await f403.provider().generate(req).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ImageRefusedError);
+    expect(stopsTheJob(refused)).toBe(false);
     const nsfw = await fake((task) => ok(task, { cost: 0.0019, NSFWContent: true })).provider().generate(req).catch((e: unknown) => e);
     expect(nsfw).toBeInstanceOf(ImageRefusedError);
     expect((nsfw as ProviderError).meta).toMatchObject({ actualCostUsd: 0.0019, usage: [{ unit: 'IMAGES', quantity: 1 }] });

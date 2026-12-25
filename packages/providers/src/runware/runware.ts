@@ -511,10 +511,13 @@ function mapError(status: number, errors: RunwareError[], body: unknown, attempt
   if (/insufficient.?credit|insufficient.?(available.?)?balance|payment/i.test(code) || /insufficient (available )?(credit|balance)|balance is too low/i.test(message) || status === 402) {
     return new ProviderError('runware', `Runware account has insufficient credits — add credit at my.runware.ai/wallet (${detail})`, false, { ...details, status: 402 });
   }
-  if (/api.?key|auth|unauthori[sz]ed|forbidden/i.test(code) || status === 401 || status === 403) {
-    return new ProviderError('runware', `Runware refused the API key (RUNWARE_API_KEY): ${detail}`, false, details);
+  const aboutContent = /nsfw|moderat|content.?polic|safety|prohibited/i.test(code);
+  // A bare 403 is the key's refusal, but not one whose code says it is about the picture: that costs one picture.
+  if (/api.?key|auth|unauthori[sz]ed|forbidden/i.test(code) || status === 401 || (status === 403 && !aboutContent)) {
+    // A refused key is a 401 whatever status it came with (as a 402 above), so a job stops on it (KI-969).
+    return new ProviderError('runware', `Runware refused the API key (RUNWARE_API_KEY): ${detail}`, false, { ...details, status: status === 403 ? 403 : 401 });
   }
-  if (/nsfw|moderat|content.?polic|safety|prohibited/i.test(code)) {
+  if (aboutContent) {
     return new ImageRefusedError('runware', `Runware refused the content: ${detail}`, details);
   }
   const retryable = status === 429 || status >= 500 || /timeout|unavailable|overload|rate.?limit|internal/i.test(code);
