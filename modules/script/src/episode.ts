@@ -701,8 +701,18 @@ const COMMON_SUBJECTS = new Set(
   ].flatMap((line) => line.split(' ')),
 );
 
-/** The common subjects a person may be called: a name where the dossiers know one and the word acts like a person. */
-const NAMES_TOO = new Set('hope joy love faith glory justice law power peace chance destiny fortune dawn day summer autumn winter spring'.split(' '));
+/** The common subjects a person may be called ("John Law", "Admiral Hope"; KI-979): see namesNobody. */
+const NAMES_TOO = new Set(
+  'hope joy love faith glory justice law power peace chance destiny fortune dawn day summer autumn winter spring truth pride'.split(' '),
+);
+
+/**
+ * What follows such a noun where it is the thing and not the person: a form of "be" ("Hope was in short supply.") or a
+ * word that is no verb ("Peace at last."). Everything else may be what the person did, and no list holds every verb.
+ */
+const AFTER_A_THING = new Set(
+  'is are was were be been isn aren wasn weren in on at of for to from by with without against as than'.split(' '),
+);
 
 /**
  * Words a line opens on that name nobody, whatever the dossiers capitalise (KI-979): function words, ordinals, words
@@ -727,13 +737,17 @@ const ABSTRACT_ENDING = /(?:tion|ness|ism|ship|work|cracy)$/;
 
 /**
  * Does this word name nobody where a line opens on it (KI-979)? A number word, a word of the closed list, a negated
- * verb ("Don't ask."), or a common noun. A noun that is a person's name too (NAMES_TOO) is one where the dossiers write
- * it with a capital alone, and a person's verb or nothing at all follows ("Hope said no.", "The captain: Hope.").
+ * verb ("Don't ask."), or a common noun. A noun that is a person's name too (NAMES_TOO), and that the dossiers write
+ * with a capital alone, is the person ("Law died poor.", "The captain: Hope.") unless what follows shows the thing
+ * (AFTER_A_THING, a number: "Day one.").
  */
 function namesNobody(word: string, next: string | undefined, names: ReadonlySet<string>): boolean {
   const lower = wordTokens(word)[0] ?? '';
   if (isNumberWord(lower) || PLAIN_OPENERS.has(lower) || /n['’]t$/iu.test(word)) return true;
-  return COMMON_SUBJECTS.has(lower) && !(NAMES_TOO.has(lower) && names.has(lower) && (!next || actsLikePerson(next.toLowerCase())));
+  if (!COMMON_SUBJECTS.has(lower)) return false;
+  if (!NAMES_TOO.has(lower) || !names.has(lower)) return true;
+  const after = next ? (wordTokens(next)[0] ?? '') : '';
+  return AFTER_A_THING.has(after) || isNumberWord(after) || /^\d/.test(after);
 }
 
 /**
@@ -869,11 +883,11 @@ export const askAim = (words: { max: number }, aim: number): number => Math.min(
 
 /**
  * The episode's one ask to subscribe (SW-055): the part that asks (the transition after the first story) says it in
- * exactly one sentence, in a FRAMING block that cites no claim, ahead of the bridge into the next story's hook; no other
+ * exactly one sentence, in a FRAMING block that cites no claim, ahead of the bridge to the next story; no other
  * part asks. A missing, repeated or misplaced ask, or one in a block that states facts, is a problem; an ask longer than
- * SUBSCRIBE_ASK_MAX_WORDS words, or in the part's last block (where the next story's hook goes), is a warning. Outside
- * the asking part only the presenter's own lines are read (a block that cites a claim is the record: a story's own
- * "subscribe" is no ask).
+ * SUBSCRIBE_ASK_MAX_WORDS words, or in the part's last block (where the turn into the next story goes), is a warning.
+ * Outside the asking part only the presenter's own lines are read (a block that cites a claim is the record: a story's
+ * own "subscribe" is no ask).
  */
 export function checkSubscribeAsk(sections: readonly FrameCheckSection[], key: string): FrameFinding[] {
   const out: FrameFinding[] = [];
@@ -1259,8 +1273,8 @@ export interface FrameStory {
   teaseable: string[];
   other: string[];
   evidence: EvidenceBase;
-  /** Every block's words of its approved script (the INTRO spoiler check's specifics are read from them). */
-  texts: string[];
+  /** Every block of its approved script (the INTRO spoiler check's specifics are read from their words). */
+  narration: StoryBlockView[];
 }
 
 export interface EpisodeFrameContext {
@@ -1427,7 +1441,7 @@ export async function buildFrameContext(db: Database, frameProjectId: string, re
     // The presenter's own words are never a story's specific; the stories' titles and the logline are not among them.
     const presenterNames = profile.identity.presenter ? [profile.identity.presenter.name, ...profile.identity.presenter.aliases] : [];
     const own = [channelName, profile.identity.tagline ?? '', ...presenterNames, episode.theme, title];
-    flash = { title, specifics: stories.map((s) => storySpecifics(s.key, s.texts, own)) };
+    flash = { title, specifics: stories.map((s) => storySpecifics(s.key, s.narration.map((b) => b.text), own)) };
   }
   return {
     episode: { id: episode.id, theme: episode.theme, logline: episode.logline, whyItWorks: episode.whyItWorks, orderVersion: ref.orderVersion },
@@ -1499,6 +1513,7 @@ async function loadFrameStory(db: Database, key: string, projectId: string): Pro
   };
   const content = ScriptContent.safeParse(script.row.content);
   const view = (b: DraftBlock): StoryBlockView => ({ key: b.key, text: b.text, infoClass: b.infoClass, claimKeys: [...b.claimKeys] });
+  const narration = blocks.map(view);
   return {
     key,
     projectId,
@@ -1510,14 +1525,14 @@ async function loadFrameStory(db: Database, key: string, projectId: string): Pro
     voiceAssemblyId: assembly?.id ?? null,
     measured,
     seconds: round1((measured ? totalMs / 1000 : (script.row.estimatedDurationSec ?? blocks.reduce((n, b) => n + b.estimatedDurationSec, 0))) + MEMBER_FADES_SEC),
-    hook: blocks.slice(0, 2).map(view),
-    ending: blocks.slice(-2).map(view),
+    hook: narration.slice(0, 2),
+    ending: narration.slice(-2),
     cited: inDossierOrder(sets.cited),
     payoff: inDossierOrder(sets.payoff),
     teaseable: inDossierOrder(sets.teaseable),
     other: inDossierOrder(sets.other),
     evidence,
-    texts: blocks.map((b) => b.text),
+    narration,
   };
 }
 
@@ -1548,10 +1563,15 @@ function renderStoryBlock(story: string, b: StoryBlockView): string {
   return `  [${b.key} ${b.infoClass}${keys.length ? ` · ${keys.join(', ')}` : ''}] ${b.text}`;
 }
 
+const WHOLE_NARRATION =
+  'Its whole narration, for callbacks only, never retell it (a fact you call back to still cites its claim, shown with its block):';
+
 /**
  * The writer's context: the episode, the channel and its presenter, the lengths, the parts, and each story in order.
  * `narration` (KI-979, the writer's own call only): each story's whole narration too, so a transition or the conclusion
- * can call back to an odd detail from the middle of a story, not only to its first and last lines.
+ * can call back to an odd detail from the middle of a story, not only to its first and last lines. Each block shows the
+ * claims it cites, as the first and last ones do: a callback that states a fact cites the claim it rests on, and one
+ * matched to the wrong claim is an unsourced fact that starts the paid repair.
  */
 export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<number> | null = null, o: { narration?: boolean } = {}): string {
   const ch = c.channel;
@@ -1615,7 +1635,7 @@ export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<num
       ...s.hook.map((b) => renderStoryBlock(s.key, b)),
       'How it ends (its payoff):',
       ...s.ending.map((b) => renderStoryBlock(s.key, b)),
-      ...(o.narration && s.texts.length ? ['Its whole narration, for callbacks only, never retell it (a fact you call back to still cites its claim):', ...s.texts.map((t) => `  ${t}`)] : []),
+      ...(o.narration && s.narration.length ? [WHOLE_NARRATION, ...s.narration.map((b) => renderStoryBlock(s.key, b))] : []),
       `Tease-able claims (${c.flash ? 'for the transitions and the conclusion: the cold open is the title, and the intro names nothing of any story' : 'may be teased in the cold open'}; ${s.measured ? 'cited before the last 20% of its narration' : 'cited before the last 20% of its estimated narration'}):`,
       renderClaims(c.union, prefixed(s.teaseable)) || '  (none)',
       `Payoff claims (cited in the last 20% of its narration): NEVER before ${s.key} plays (${c.parts.filter((p) => p.ahead.includes(s.key)).map((p) => p.key).join(', ')}); the conclusion may land them:`,
@@ -1999,16 +2019,24 @@ export function keepRepair(writer: CheckedDraft, repair: CheckedDraft, write: Re
  * A paid call whose answer may be cut off at the output limit, asked once more at medium effort when it is (KI-979):
  * the thinking counts against the limit, so the same ask at the same effort would be cut off again. The parts the
  * presenter speaks have no other way round a cut-off: it stopped the whole episode, and every "Try it again" paid for
- * the same unusable answer. `before` runs ahead of the second ask (the job's cost ceiling, the progress line). Cut off
- * again, or failing in any other way, the call fails as it did before.
+ * the same unusable answer. The cut-off is kept (`keep`) before anything else can fail: `known` tells the job's next
+ * attempt, after a passing fault or a deploy, that the full ask was cut off already, so it is never bought again.
+ * `before` runs ahead of the medium ask (the job's cost ceiling, the progress line). Cut off again, or failing in any
+ * other way, the call fails as it did before.
  */
-export async function onceMoreWhenCutOff<T>(ask: (effort?: ReasoningEffort) => Promise<T>, before: () => Promise<void>): Promise<T> {
-  try {
-    return await ask();
-  } catch (err) {
-    if (!isOutputCutOff(err)) throw err;
+export async function onceMoreWhenCutOff<T>(
+  ask: (effort?: ReasoningEffort) => Promise<T>,
+  o: { known: boolean; keep: () => Promise<void>; before: () => Promise<void> },
+): Promise<T> {
+  if (!o.known) {
+    try {
+      return await ask();
+    } catch (err) {
+      if (!isOutputCutOff(err)) throw err;
+    }
+    await o.keep();
   }
-  await before();
+  await o.before();
   return ask('medium');
 }
 
@@ -2318,13 +2346,19 @@ class FrameRun {
 
   /** A call that writes parts (the writer's, the repair's), asked once more when its answer is cut off (KI-979). */
   private writing<T>(step: 'write' | 'repair', system: string, content: string): Promise<T> {
-    return onceMoreWhenCutOff(
-      (effort) => this.call<T>(step, system, content, effort),
-      async () => {
-        await this.ctx.progress(`The ${step === 'write' ? 'writer' : 'repair'}'s answer was cut off at its length limit: asked once more, with less thinking`, { step });
+    // Left beside the steps of the job's saved progress: a cut-off is no step's answer.
+    const mark = `${step}.cutOff`;
+    const known = this.steps.left(mark, z.literal(true)) !== null;
+    const cutOff = `The ${step === 'write' ? 'writer' : 'repair'}'s answer was cut off at its length limit`;
+    return onceMoreWhenCutOff((effort) => this.call<T>(step, system, content, effort), {
+      known,
+      keep: () => this.steps.leave(mark, true),
+      before: async () => {
+        const next = known ? ' in an earlier attempt: asked with less thinking straight away' : ': asked once more, with less thinking';
+        await this.ctx.progress(`${cutOff}${next}`, { step });
         await this.ceiling.check();
       },
-    );
+    });
   }
 
   private async call<T>(step: EpisodeScriptStep, system: string, content: string, effort: ReasoningEffort = this.cfg.effort[step]): Promise<T> {

@@ -251,6 +251,7 @@ describe('the frame checks', () => {
     'A paper ran the headline "Out Of The Dust: When Nothing Was Enough" (test).',
     'Admiral Hope commanded the Prohibition patrol, and the Crowd was his ship (test).',
     'Jan Testbroek sold a lesson in patience to a bird keeper (test).',
+    'The banker John Law owed money to Joy Adamson and Dawn Mabey on Armistice Day (test).',
   ]);
   const named = (text: string) => checkSourcing(section('T1', 3, [framing(text)]), headlines).map((f) => f.detail.replace(/^Section 3 \(T1\), block 3\.1: /, ''));
 
@@ -278,6 +279,10 @@ describe('the frame checks', () => {
     'Police were called.',
     'Police arrested nobody.',
     'Hope was in short supply.',
+    "Hope wasn't on the ship's list.",
+    'Law is no laughing matter.',
+    'Law at last.',
+    'Day one.',
     'War is rarely this silly.',
     'Bureaucracy won.',
     'Paperwork won.',
@@ -297,9 +302,16 @@ describe('the frame checks', () => {
     ['Testbroek kept a tavern.', '"Testbroek"'],
     ['The buyer: Rembrandt.', '"Rembrandt"'],
     ['The buyer: Testbroek, of all people.', '"Testbroek"'],
-    // A common noun the dossiers know only as a person's name, doing what a person does.
+    // A common noun the dossiers know only as a person's name, whatever the person does.
     ['Hope said nothing.', '"Hope"'],
+    ['Hope ordered the attack.', '"Hope"'],
+    ["Hope's last ship sank.", '"Hope"'],
     ['The captain: Hope.', '"Hope"'],
+    ['Law died poor.', '"Law"'],
+    ['Law had a plan.', '"Law"'],
+    ['Law promised everyone a fortune.', '"Law"'],
+    ['Dawn opened the door.', '"Dawn"'],
+    ['Joy lied.', '"Joy"'],
     ['Pearce sent guns.', '"Pearce"'],
     ['Then Pieter Graanhout won.', '"Pieter", "Graanhout"'],
     ['Rembrandt bought a bulb.', '"Rembrandt"'],
@@ -939,8 +951,9 @@ describe('the token budgets', () => {
 
   it('KI-979: an answer cut off at the limit is asked for once more, at medium effort; any other failure is not', async () => {
     const cutOff = () => new ProviderError('anthropic', 'episode-script.write: output truncated at max_tokens=32000', false);
-    const run = async (answers: (Error | string)[]) => {
+    const run = async (answers: (Error | string)[], known = false) => {
       const asked: (ReasoningEffort | undefined)[] = [];
+      let kept = 0;
       let before = 0;
       const ask = async (effort?: ReasoningEffort) => {
         asked.push(effort);
@@ -948,29 +961,34 @@ describe('the token budgets', () => {
         if (next instanceof Error) throw next;
         return next;
       };
-      const out = await onceMoreWhenCutOff(ask, async () => { before += 1; }).catch((e: unknown) => e);
-      return { out, asked, before };
+      const o = { known, keep: async () => { kept += 1; }, before: async () => { before += 1; } };
+      const out = await onceMoreWhenCutOff(ask, o).catch((e: unknown) => e);
+      return { out, asked, kept, before };
     };
-    expect(await run(['the parts'])).toEqual({ out: 'the parts', asked: [undefined], before: 0 });
-    expect(await run([cutOff(), 'the parts'])).toEqual({ out: 'the parts', asked: [undefined, 'medium'], before: 1 });
+    expect(await run(['the parts'])).toEqual({ out: 'the parts', asked: [undefined], kept: 0, before: 0 });
+    expect(await run([cutOff(), 'the parts'])).toEqual({ out: 'the parts', asked: [undefined, 'medium'], kept: 1, before: 1 });
+    // Cut off in an earlier attempt: the full ask is not bought again.
+    expect(await run(['the parts'], true)).toEqual({ out: 'the parts', asked: ['medium'], kept: 0, before: 1 });
     // Cut off twice: it fails as it did before, never a third paid ask.
     const twice = await run([cutOff(), cutOff(), 'never asked']);
-    expect(twice).toMatchObject({ asked: [undefined, 'medium'], before: 1 });
+    expect(twice).toMatchObject({ asked: [undefined, 'medium'], kept: 1, before: 1 });
     expect((twice.out as Error).message).toContain('output truncated');
     const credit = await run([new ProviderError('anthropic', 'no credit (test)', false, { status: 402 })]);
-    expect(credit).toMatchObject({ asked: [undefined], before: 0 });
-    // The cost ceiling is asked before the second call: over it, nothing more is bought.
+    expect(credit).toMatchObject({ asked: [undefined], kept: 0, before: 0 });
+    // The cost ceiling is asked before the second call: over it, nothing more is bought, and the cut-off is kept.
     const over = new Error('over the ceiling (test)');
     let calls = 0;
-    await expect(onceMoreWhenCutOff(async () => { calls += 1; throw cutOff(); }, async () => { throw over; })).rejects.toBe(over);
-    expect(calls).toBe(1);
+    let kept = 0;
+    const overIt = { known: false, keep: async () => { kept += 1; }, before: async () => { throw over; } };
+    await expect(onceMoreWhenCutOff(async () => { calls += 1; throw cutOff(); }, overIt)).rejects.toBe(over);
+    expect([calls, kept]).toEqual([1, 1]);
   });
 });
 
 describe('the rubric and the prompts', () => {
-  it("episode-script.1 is the SCRIPT gate's data: the six §7.4 criteria, pass score 7.5", () => {
+  it("episode-script.3 is the SCRIPT gate's data: the six §7.4 criteria, pass score 7.5", () => {
     expect(Rubric.parse(EPISODE_SCRIPT_RUBRIC)).toEqual(EPISODE_SCRIPT_RUBRIC);
-    expect(EPISODE_SCRIPT_RUBRIC).toMatchObject({ gate: 'SCRIPT', version: 'episode-script.1', passScore: 7.5 });
+    expect(EPISODE_SCRIPT_RUBRIC).toMatchObject({ gate: 'SCRIPT', version: 'episode-script.3', passScore: 7.5 });
     expect(EPISODE_SCRIPT_RUBRIC.criteria.map((c) => [c.id, c.weight, c.passAt])).toEqual([
       ['cold-open-tease', 2, 7],
       ['intro', 1, 6],

@@ -3,7 +3,7 @@ import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } 
 import type { Prisma } from '@docengine/database';
 import { ALL_MOCK, MockAIProvider, ProviderError, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { DIOCLETIAN, FRAME_TASKS, HANOI, KIPPER, PILOT_STORIES, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
+import { DIOCLETIAN, FRAME_TASKS, HANOI, KIPPER, PILOT_STORIES, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type EpisodeFrameFixture, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { recheckForApproval } from './editing.ts';
 import { FRAME_STYLE_OVERRIDE, TITLE_FLASH_STYLE_OVERRIDE } from './episode-prompts.ts';
@@ -64,6 +64,37 @@ async function snapshot(projectId: string, version: number) {
     })),
   }));
 }
+
+const CUT_OFF = new ProviderError('fake-ai', 'episode-script: output truncated at max_tokens=32000 (test)', false);
+const LIMIT = "The writer's answer was cut off at its length limit";
+const ASKED_ONCE_MORE = `${LIMIT}: asked once more, with less thinking`;
+const ASKED_STRAIGHT_AWAY = `${LIMIT} in an earlier attempt: asked with less thinking straight away`;
+
+/** A mock writer (or repair) whose first answers are these failures, with the effort each ask of it was made at. */
+function writerFailing(
+  frame: EpisodeFrameFixture,
+  failures: ProviderError[],
+  task: string = FRAME_TASKS.write,
+  more: Record<string, unknown> = {},
+) {
+  const s = setup({ ...frameMockFixtures(frame.stories), ...more });
+  const answer = s.ai.generateObject.bind(s.ai);
+  const efforts: unknown[] = [];
+  s.ai.generateObject = async (req) => {
+    if (req.task !== task) return answer(req);
+    efforts.push(req.effort);
+    const failure = failures[efforts.length - 1];
+    if (failure) throw failure;
+    return answer(req);
+  };
+  return { s, efforts };
+}
+
+/** What the activity log says of the writer's cut-off answers, in order. */
+const cutOffLines = async (frame: EpisodeFrameFixture) => {
+  const where = { projectId: frame.frameProjectId, message: { startsWith: LIMIT } };
+  return (await db.projectEvent.findMany({ where, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+};
 
 describe('episode script writer (mock AI, real database)', () => {
   it("writes the frame on the frame project: parts as scenes 1..N in playback order, blocks linked to the stories' claims across projects, then review", async () => {
@@ -273,30 +304,43 @@ describe('episode script writer (mock AI, real database)', () => {
 
   it("KI-979: a writer's answer cut off at its limit is asked for once more with less thinking, and the script is saved", async () => {
     const frame = await seedEpisodeFrame(db, { stories: 2 });
-    const cut = (task: string) => new ProviderError('fake-ai', `${task}: output truncated at max_tokens=32000`, false);
-    const asks = async (cutOffs: number) => {
-      const s = setup(frameMockFixtures(frame.stories));
-      const answer = s.ai.generateObject.bind(s.ai);
-      const efforts: unknown[] = [];
-      s.ai.generateObject = async (req) => {
-        if (req.task !== FRAME_TASKS.write) return answer(req);
-        efforts.push(req.effort);
-        if (efforts.length <= cutOffs) throw cut(req.task);
-        return answer(req);
-      };
-      return { job: await runJob(s, frame), efforts };
-    };
     // Cut off both times: the job fails, as it did before, and a third answer is never bought.
-    const twice = await asks(2);
-    expect(twice.job).toMatchObject({ status: 'FAILED', attempts: 1, error: expect.stringContaining('output truncated') });
+    const twice = writerFailing(frame, [CUT_OFF, CUT_OFF]);
+    const failed = await runJob(twice.s, frame);
+    expect(failed).toMatchObject({ status: 'FAILED', attempts: 1, error: expect.stringContaining('output truncated') });
     expect(twice.efforts).toEqual(['high', 'medium']);
     expect(await loadFrameVersion(db, frame.frameProjectId, 1)).toBeNull();
-    const once = await asks(1);
-    expect(once.job.status, once.job.error ?? '').toBe('SUCCEEDED');
-    expect(once.efforts).toEqual(['high', 'medium']);
+    // "Try it again" goes on from what the job had saved: the full ask, cut off already, is not bought again.
+    const again = await new ProjectService({ db }).retryJob(failed.id, 'editor');
+    await twice.s.runner.drain();
+    expect(await db.job.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(twice.efforts).toEqual(['high', 'medium', 'medium']);
     expect((await loadFrameVersion(db, frame.frameProjectId, 1))!.row).toMatchObject({ qualityPassed: true });
-    const said = await db.projectEvent.findMany({ where: { projectId: frame.frameProjectId, message: { contains: 'cut off at its length limit' } } });
-    expect(said.map((e) => e.message)).toEqual(Array(2).fill("The writer's answer was cut off at its length limit: asked once more, with less thinking"));
+    const once = writerFailing(frame, [CUT_OFF]);
+    const job = await runJob(once.s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(once.efforts).toEqual(['high', 'medium']);
+    expect(await cutOffLines(frame)).toEqual([ASKED_ONCE_MORE, ASKED_STRAIGHT_AWAY, ASKED_ONCE_MORE]);
+  });
+
+  it('KI-979: a passing fault on the second ask does not buy the cut-off answer again', async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const busy = new ProviderError('fake-ai', 'overloaded (test)', true);
+    const writer = writerFailing(frame, [CUT_OFF, busy, busy]);
+    const job = await runJob(writer.s, frame);
+    expect(job, job.error ?? '').toMatchObject({ status: 'SUCCEEDED', attempts: 3 });
+    expect(writer.efforts).toEqual(['high', 'medium', 'medium', 'medium']);
+    expect(await cutOffLines(frame)).toEqual([ASKED_ONCE_MORE, ASKED_STRAIGHT_AWAY, ASKED_STRAIGHT_AWAY]);
+    // The repair keeps its own cut-off: the writer's answer stands, and the repair is asked in full first.
+    const good = frameWriterOutput(frame.stories);
+    const spoiled = structuredClone(good);
+    spoiled.parts[0]!.blocks.find((b) => b.claimKeys.length)!.claimKeys.push('S2:C005');
+    const answers = { [FRAME_TASKS.write]: spoiled, [FRAME_TASKS.repair]: good };
+    const repair = writerFailing(frame, [CUT_OFF, busy], FRAME_TASKS.repair, answers);
+    const mended = await runJob(repair.s, frame);
+    expect(mended, mended.error ?? '').toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    expect(repair.efforts).toEqual(['high', 'medium', 'medium']);
+    expect(repair.s.ai.prompts(FRAME_TASKS.write)).toHaveLength(1);
   });
 
   it("KI-979: the link straight into a story may cite a payoff claim the story opens on; the opening parts may not", async () => {

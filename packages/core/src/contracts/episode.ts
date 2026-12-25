@@ -1551,6 +1551,6 @@ export interface EpisodeMediaContract<Ctx, FrameRenderDeps = unknown, AssembleDe
   approveEpisode(episodeId: string, input: EpisodeApproveInput, actor: string): Promise<Publication>;
   /** The connective script writer the script stage dispatches a frame project's SCRIPT job to. */
   runEpisodeScript(ctx: Ctx, input: EpisodeScriptJobInput): Promise<Record<string, unknown>>;
-  /** The frame script's rubric (episode-script.1) at the SCRIPT gate. */
+  /** The frame script's rubric (modules/script/src/episode-rubric.ts) at the SCRIPT gate. */
   EPISODE_SCRIPT_RUBRIC: Rubric & { gate: 'SCRIPT' };
 }

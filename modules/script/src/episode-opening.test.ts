@@ -263,7 +263,7 @@ describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
       teaseable: own(key).slice(0, 2),
       other: [],
       evidence: null as never,
-      texts: [],
+      narration: [],
     });
     return {
       episode: { id: 'e', theme: 'Money that stopped working', logline: 'Three times money broke.', whyItWorks: 'Because.', orderVersion: 1 },
@@ -308,16 +308,28 @@ describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
       expect(writer).toContain('a connection between two stories the viewer did not see coming, or a small detail a story only touched on');
       expect(writer).not.toContain('a verified claim the episode has not used');
       expect(frameStyleOverride(style)).toContain("Each transition ends on the question or turn that the next story's first line answers, never the line itself.");
-      expect(`${writer}${frameStyleOverride(style)}`).not.toContain("the next story's hook");
+      // The Judge's rubric asks for what the writer was told, with the ask to subscribe or without it.
+      const rubrics = [false, true].map((subscribeAsk) => episodeScriptRubric(style, { subscribeAsk }));
+      const asked = rubrics.map((r) => r.criteria.find((c) => c.id === 'transitions')!.question);
+      for (const q of asked) expect(q).toContain("to the question the next story's first line answers, without saying that line itself");
+      expect([writer, frameStyleOverride(style), ...asked].join('\n')).not.toContain("the next story's hook");
     }
   });
 
   it("KI-979: a story's whole narration, and the payoff claims it opens on, are shown where the writer needs them", () => {
     const c = context();
-    const said = ['Hook text.', 'In the middle, a cat signed the register (test).', 'End text.'];
-    const stories = c.stories.map((s) => ({ ...s, payoff: ['C001', 'C003'], texts: said }));
+    const middle = { key: '4.2', text: 'In the middle, a cat signed the register (test).', infoClass: 'DOCUMENTED', claimKeys: ['C002', 'C003'] };
+    const stories = c.stories.map((s) => ({ ...s, payoff: ['C001', 'C003'], narration: [...s.hook, middle, ...s.ending] }));
     const text = renderFrameContext({ ...c, stories }, null, { narration: true });
-    expect(text).toContain('Its whole narration, for callbacks only, never retell it (a fact you call back to still cites its claim):\n  Hook text.\n  In the middle, a cat signed the register (test).\n  End text.');
+    // Each block with the claims it cites, so a callback to its fact cites the right one.
+    expect(text).toContain(
+      [
+        'Its whole narration, for callbacks only, never retell it (a fact you call back to still cites its claim, shown with its block):',
+        '  [1.1 DOCUMENTED · S2:C001] Hook text.',
+        '  [4.2 DOCUMENTED · S2:C002, S2:C003] In the middle, a cat signed the register (test).',
+        '  [9.1 DOCUMENTED · S2:C002] End text.',
+      ].join('\n'),
+    );
     // Only the writer's own call is given it: the repair, which renders the same context, is not paid to read it again.
     expect(renderFrameContext({ ...c, stories })).not.toContain('a cat signed the register');
     // S2 opens on its payoff claim C001: T1 alone may cite it. No transition leads into S1, so nothing is said of it.
@@ -372,13 +384,13 @@ describe("KI-979: the frame's quality report on its opening", () => {
 });
 
 describe("the frame's SCRIPT rubric by its opening", () => {
-  it('a teaser keeps episode-script.1; a title flash judges the intro on its new job (a spoiler fails it) and not the cold open as a tease', () => {
+  it('a teaser is judged on episode-script.3; a title flash judges the intro on its new job (a spoiler fails it) and not the cold open as a tease', () => {
     expect(episodeScriptRubric()).toBe(EPISODE_SCRIPT_RUBRIC);
     expect(episodeScriptRubric('TEASER')).toBe(EPISODE_SCRIPT_RUBRIC);
     const r = episodeScriptRubric('TITLE_FLASH');
     expect(r).toBe(EPISODE_SCRIPT_TITLE_FLASH_RUBRIC);
     expect(Rubric.safeParse(r).success).toBe(true);
-    expect(r.version).toBe('episode-script.2-title-flash');
+    expect(r.version).toBe('episode-script.4-title-flash');
     expect(r.criteria.map((c) => [c.id, c.weight, c.passAt])).toEqual([
       ['intro', 3, 7],
       ['transitions', 2, 6],
