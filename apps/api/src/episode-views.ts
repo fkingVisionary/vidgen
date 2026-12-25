@@ -415,7 +415,7 @@ interface Loaded {
   members: Map<string, MemberRow>;
   /**
    * V4, by project: the types of its jobs running and queued. KI-976: with when each running one started (its newest
-   * attempt: a job keeps no other), and whether that attempt is not its first.
+   * attempt: a job keeps no other), and whether it had been worked on before that (JOB_STARTED_AGAIN).
    */
   jobTypes: Map<string, { running: JobType[]; queued: JobType[]; started: Map<JobType, { at: Date; again: boolean }> }>;
   /** V4, by story project: its newest animation render, and its newest finished one (with its MP4). */
@@ -426,7 +426,7 @@ interface Loaded {
   actions: Map<string, ActionRow>;
   /** V4, by project: the names that wait for the owner's pronunciation (the newest card's, not yet approved). */
   names: Map<string, string[]>;
-  /** By frame project: when the newest card of names to check was made (KI-976). */
+  /** KI-976, by project: since when the first of those names waits: the first card that asked for it. */
   namesAt: Map<string, Date>;
   /** KI-976, by story project at its narration's check: whether the whole of its approved script is recorded. */
   fullRuns: Map<string, boolean>;
@@ -447,6 +447,20 @@ export interface EpisodeViewOptions {
   /** AUTOPILOT_ENABLED: the Autopilot moves a channel's stories at L1 (unset: on). */
   autopilotEnabled?: boolean;
 }
+
+/**
+ * KI-976: whether the running job `j` had been worked on before its present start: it is on another try, or it said
+ * what it did, or called a service, before then. Its count of tries alone does not tell: a shutdown hands the try back,
+ * so after every deploy a render that had worked for hours is on its first try again. The five seconds are for two
+ * clocks: the database sets a job's start, the worker the times of what it writes (the progress model allows the same).
+ * The one rule for an episode's lanes and for a project's jobs, so that no two pages say different things of one job.
+ */
+export const JOB_STARTED_AGAIN = Prisma.sql`(j.attempts > 1
+  OR EXISTS (SELECT 1 FROM project_events said
+              WHERE said.job_id = j.id AND said.type = ${EVENT.JOB_PROGRESS}
+                AND said.created_at < j.started_at - interval '5 seconds')
+  OR EXISTS (SELECT 1 FROM provider_calls called
+              WHERE called.job_id = j.id AND called.started_at < j.started_at - interval '5 seconds'))`;
 
 // ── V4's rows ────────────────────────────────────────────────────────────────
 
@@ -588,7 +602,8 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number; running_types: string[] | null; queued_types: string[] | null; started: Record<string, { at: number; again: boolean }> | null }[]>`
       SELECT p.episode_id, p.id AS project_id, (count(*) FILTER (WHERE j.status = 'RUNNING'))::int AS running, (count(*) FILTER (WHERE j.status = 'QUEUED'))::int AS queued,
              array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'RUNNING') AS running_types, array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'QUEUED') AS queued_types,
-             jsonb_object_agg(j.type::text, jsonb_build_object('at', round(extract(epoch FROM j.started_at) * 1000), 'again', j.attempts > 1) ORDER BY j.started_at DESC)
+             jsonb_object_agg(j.type::text, jsonb_build_object('at', round(extract(epoch FROM j.started_at) * 1000),
+                                                               'again', ${JOB_STARTED_AGAIN}) ORDER BY j.started_at DESC)
                FILTER (WHERE j.status = 'RUNNING' AND j.started_at IS NOT NULL) AS started
         FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.status IN ('QUEUED', 'RUNNING')
@@ -689,15 +704,11 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
   const resumedAt = new Map<string, Date>();
   const escalation = new Map<string, { at: Date; data: EpisodeEscalatedData }>();
   const waiting = new Map<string, WaitingData>();
-  const namesAt = new Map<string, Date>();
   const cards: { projectId: string; pronunciationId: string; term: string }[] = [];
   for (const ev of events) {
     if (ev.type === EPISODE_PRONUNCIATIONS_NEEDED) {
       const d = PronunciationCard.safeParse(ev.data);
-      if (d.success) {
-        cards.push(...d.data.names);
-        namesAt.set(ev.project_id, ev.created_at);
-      }
+      if (d.success) cards.push(...d.data.names);
     } else if (ev.type === EPISODE_NAMED_STORIES) {
       const d = NamedStoriesData.safeParse(ev.data);
       if (d.success) named.set(ev.project_id, { at: ev.created_at, stories: d.data.stories });
@@ -711,11 +722,30 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
       if (d.success) escalation.set(ev.project_id, { at: ev.created_at, data: d.data });
     }
   }
-  // The newest card's names that still wait (one more statement, only when a card names any).
-  const decided = cards.length ? await db.voicePronunciation.findMany({ where: { id: { in: cards.map((c) => c.pronunciationId) }, status: { not: 'APPROVED' } }, select: { id: true } }) : [];
-  const open = new Set(decided.map((d) => d.id));
+  // The newest card's names that still wait (one more statement, only when a card names any), each since the first card
+  // that asked for it (KI-976): a new card is made of every name still open whenever one more is left, and the wait of
+  // one story's names does not begin again because another story's are left too.
+  const asked = cards.map((c) => Prisma.sql`${c.pronunciationId}::uuid`);
+  const waits = cards.length
+    ? await db.$queryRaw<{ id: string; since: Date | null }[]>`
+        SELECT v.id,
+               (SELECT min(e.created_at) FROM project_events e
+                 WHERE e.project_id IN (${frameList}) AND e.type = ${EPISODE_PRONUNCIATIONS_NEEDED}
+                   AND e.data -> 'names' @> jsonb_build_array(jsonb_build_object('pronunciationId', v.id::text)))
+                 AS since
+          FROM voice_pronunciations v
+         WHERE v.id IN (${Prisma.join(asked)}) AND v.status <> 'APPROVED'`
+    : [];
+  const open = new Map(waits.map((w) => [w.id, w.since]));
   const names = new Map<string, string[]>();
-  for (const c of cards) if (open.has(c.pronunciationId)) names.set(c.projectId, [...(names.get(c.projectId) ?? []), c.term]);
+  const namesAt = new Map<string, Date>();
+  for (const c of cards) {
+    if (!open.has(c.pronunciationId)) continue;
+    names.set(c.projectId, [...(names.get(c.projectId) ?? []), c.term]);
+    const since = open.get(c.pronunciationId);
+    const first = namesAt.get(c.projectId);
+    if (since && (!first || since < first)) namesAt.set(c.projectId, since);
+  }
   const renderOf = new Map<string, { latest: RenderRow | null; finished: RenderRow | null }>();
   for (const r of renders) {
     const cur = renderOf.get(r.project_id) ?? { latest: null, finished: null };
@@ -1200,7 +1230,8 @@ function stepDetail(step: StoryOwnerStep, title: string): string | null {
  * member's voice page), each member's escalation (on its project), and at L0 each story's step only its owner takes
  * (KI-656: "“<title>”: approve its script", in lane order, linked to the page and tab where it is done; KI-658: a step
  * of theirs that failed, "“<title>”: try its narration again", linked to where it is tried again). KI-976: each of a
- * member's says its project, since when it waits, and the card it makes on Home (episodeWaitsOf reads them).
+ * member's says its project, since when it waits, and the card it makes on Home (episodeWaitsOf reads them). What the
+ * open hold asks makes no card of its own: the hold has one.
  */
 export function needsYouOf(f: {
   status: EpisodeStatus;
@@ -1224,6 +1255,9 @@ export function needsYouOf(f: {
   else if (f.status === 'PITCHED' && !f.finding) out.push({ kind: 'GATE_1', title: w.gate1, detail: null, story: null, href: null, action: w.answerAction, since: null });
   else if (f.status === 'AWAITING_APPROVAL') out.push({ kind: 'GATE_2', title: w.gate2, detail: null, story: null, href: null, action: w.watchAction, since: null });
   if (CLOSED_EPISODE_STATUSES.includes(f.status)) return out;
+  // KI-976: the Director's hold for names (its code) asks for these, a story's and the presenter's alike, and is asked
+  // again whenever one more is left. Once the owner said "Go on" with a name undecided, its own card asks for it.
+  const namesHeld = f.hold?.code === 'names';
   for (const m of f.members) {
     if (!m.names.length) continue;
     const title = m.n === null ? lowerFirst(EPISODE_PROGRESS_WORDS.frame.title) : quoted(m.title);
@@ -1237,7 +1271,7 @@ export function needsYouOf(f: {
       action: w.namesAction,
       since: m.namesSince?.toISOString() ?? null,
       projectId: m.projectId,
-      card: episodeNeedCard({ names: true }),
+      ...(namesHeld ? {} : { card: episodeNeedCard({ names: true }) }),
     });
   }
   for (const m of f.members) {
@@ -1311,17 +1345,17 @@ interface LaneFacts {
 
 /**
  * KI-976: when the work a lane says is being done began: of its animation when that is what runs, else of the job that
- * has run the longest. `resumed`: it carried on after a restart, so the time is that of the attempt, not of the work.
+ * has run the longest. A job that had been worked on before says so: the time is its newest try's, not the work's.
  */
 function startedOf(
   jobs: { started: Map<JobType, { at: Date; again: boolean }> } | undefined,
   now: Date,
-  o: { resumed?: boolean; firstRender?: boolean } = {},
+  o: { firstRender?: boolean } = {},
 ): string | null {
   if (!jobs?.started.size) return null;
   const render = jobs.started.get('ANIMATION_RENDER') ?? null;
   const job = render ?? [...jobs.started.values()].reduce((a, b) => (b.at < a.at ? b : a));
-  return startedWords(job.at, now, { again: job.again || !!o.resumed, firstRender: !!render && !!o.firstRender });
+  return startedWords(job.at, now, { again: job.again, firstRender: !!render && !!o.firstRender });
 }
 
 /**
@@ -1391,8 +1425,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       empty: c === null && projectId === null,
       ...(owner ? { owner, ahead: projectId !== null && projectId === ahead } : {}),
     });
-    const resumed = !!animation && resumedOf(animation.resumed) !== null;
-    const started = lane.state === 'WORKING' ? startedOf(jobs, l.now, { resumed, firstRender: !renders?.finished }) : null;
+    const started = lane.state === 'WORKING' ? startedOf(jobs, l.now, { firstRender: !renders?.finished }) : null;
     return { n: jl.n, title: jl.title, era: jl.era, projectId, candidate: c, member, segment, lane, escalation, names, held, stepSince: stepSinceOf(lane.you, member, render), started };
   });
 }
@@ -1419,8 +1452,7 @@ function frameOf(e: EpisodeRow, l: Loaded, held: FrameHoldStep | null = null) {
     held,
     ...(l.frameRestarts.get(e.frameProjectId) ?? {}),
   });
-  const resumed = !!l.frameRestarts.get(e.frameProjectId)?.resumed;
-  const started = lane.state === 'WORKING' ? startedOf(jobs, l.now, { resumed }) : null;
+  const started = lane.state === 'WORKING' ? startedOf(jobs, l.now) : null;
   return { member, parts, escalation, names, lane, started };
 }
 
@@ -1443,7 +1475,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
   const asked = (projectId: string, held = false) => held || holdKey.startsWith(`${MEMBER_ESCALATED_KEY}${projectId}:`);
   const askedStory = lanes.find((x) => x.projectId !== null && asked(x.projectId, x.held))?.projectId ?? null;
   const holdAbout = frameHold || asked(e.frameProjectId) ? e.frameProjectId : (stopped ?? askedStory);
-  const namesSince = l.namesAt.get(e.frameProjectId) ?? null;
+  const namesSince = (projectId: string) => l.namesAt.get(projectId) ?? null;
   const needsYou = needsYouOf({
     status: e.status,
     hold,
@@ -1452,8 +1484,8 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     finding: !!activity.finding,
     titles,
     members: [
-      ...lanes.flatMap((x) => (x.projectId ? [{ n: x.n, title: x.title, projectId: x.projectId, escalation: x.escalation, names: x.names, namesSince, step: listedStep(x, stopped), stepSince: x.stepSince, asked: asked(x.projectId, x.held) }] : [])),
-      ...(frame ? [{ n: null, title: EPISODE_PROGRESS_WORDS.frame.title, projectId: e.frameProjectId, escalation: frame.escalation, names: frame.names, namesSince, asked: asked(e.frameProjectId) }] : []),
+      ...lanes.flatMap((x) => (x.projectId ? [{ n: x.n, title: x.title, projectId: x.projectId, escalation: x.escalation, names: x.names, namesSince: namesSince(x.projectId), step: listedStep(x, stopped), stepSince: x.stepSince, asked: asked(x.projectId, x.held) }] : [])),
+      ...(frame ? [{ n: null, title: EPISODE_PROGRESS_WORDS.frame.title, projectId: e.frameProjectId, escalation: frame.escalation, names: frame.names, namesSince: namesSince(e.frameProjectId), asked: asked(e.frameProjectId) }] : []),
     ],
   });
   const ownJobs = l.jobTypes.get(e.frameProjectId);

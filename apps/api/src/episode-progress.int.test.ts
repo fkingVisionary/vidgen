@@ -360,9 +360,31 @@ describe('the episode as a progress view (V4)', () => {
     // K3's research runs too: its own start, and nothing of a render.
     expect((await loadEpisodePage(db, ep.episodeId)).progress.stories.find((s) => s.projectId === ep.stories[2]!)).toMatchObject({ state: 'WORKING', started: 'Started just now.' });
 
-    // After a restart the time is the new try's, and it says so. (A job's attempts count every one.)
-    await db.job.update({ where: { id: job.id }, data: { attempts: 2, startedAt: new Date(Date.now() - 10.5 * 60_000) } });
+    // What it said in the try that runs changes nothing. A shutdown hands the try back, so a render that carried on
+    // after one is on its first try again: what it said before its present start tells that it had been worked on.
+    const said = { projectId: k1, jobId: job.id, type: EVENT.JOB_PROGRESS, message: 'Rendering: 40% (test)' };
+    await db.projectEvent.create({ data: { ...said, createdAt: new Date(at.getTime() + 60_000) } });
+    expect((await lane()).started).toMatch(/^Started 1 h 20 min ago\./);
+    await db.job.update({ where: { id: job.id }, data: { startedAt: new Date(Date.now() - 10.5 * 60_000) } });
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ attempts: 1 });
     expect((await lane()).started).toBe("Started again 10 min ago. A story's first render takes several hours.");
+
+    // A step that says nothing while it calls a service: a call made before its present start tells the same. So does a
+    // second try, whatever is recorded of the first.
+    const k3 = ep.stories[2]!;
+    const research = await db.job.findFirstOrThrow({ where: { projectId: k3, type: 'RESEARCH' } });
+    const third = async () => {
+      const { stories } = (await loadEpisodePage(db, ep.episodeId)).progress;
+      return stories.find((s) => s.projectId === k3)!.started;
+    };
+    const call = { projectId: k3, jobId: research.id, provider: 'mock', kind: 'AI', operation: 'test', isMock: true } as const;
+    await db.providerCall.create({ data: { ...call, startedAt: new Date() } });
+    expect(await third()).toBe('Started just now.');
+    const old = await db.providerCall.create({ data: { ...call, startedAt: new Date(Date.now() - 3_600_000) } });
+    expect(await third()).toBe('Started again just now.');
+    await db.providerCall.delete({ where: { id: old.id } });
+    await db.job.update({ where: { id: research.id }, data: { attempts: 2 } });
+    expect(await third()).toBe('Started again just now.');
 
     // It fails: it is the owner's at Manual, since it ended (the status it stands at is hours old).
     const ended = new Date(Date.now() - 5 * 60_000);

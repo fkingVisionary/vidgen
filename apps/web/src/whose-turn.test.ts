@@ -99,9 +99,9 @@ describe('Home’s empty queue (KI-976)', () => {
 });
 
 describe('a render says when it began (KI-976)', () => {
-  const at = (status: 'QUEUED' | 'RUNNING', first: boolean) => {
+  const at = (status: 'QUEUED' | 'RUNNING', first: boolean, o: { startedAgain?: boolean } = {}) => {
     const startedAt = new Date(Date.now() - 80.5 * 60_000).toISOString();
-    const job = { type: 'ANIMATION_RENDER', status, attempts: 1, startedAt };
+    const job = { type: 'ANIMATION_RENDER', status, attempts: 1, startedAt, ...o };
     const p = { ...project({ kind: 'EPISODE_STORY', status: 'STORYBOARD_APPROVED', episode: EPISODE }), jobs: [job] };
     const props = { project: p as unknown as ProjectDetailView, render: { status, storyboardVersion: 1 }, first };
     return drawn(createElement(RenderProgress, props));
@@ -111,5 +111,9 @@ describe('a render says when it began (KI-976)', () => {
     expect(at('RUNNING', true)).toContain('Started 1 h 20 min ago. A story&#x27;s first render takes several hours.');
     expect(at('RUNNING', false)).toContain('>Started 1 h 20 min ago.</p>');
     expect(at('QUEUED', true)).not.toContain('data-started');
+  });
+
+  it('that it started again, once it carried on after a restart: the server tells, for its tries do not', () => {
+    expect(at('RUNNING', false, { startedAgain: true })).toContain('>Started again 1 h 20 min ago.</p>');
   });
 });

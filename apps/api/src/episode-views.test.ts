@@ -440,6 +440,23 @@ describe('KI-976: what waits for the owner says since when, whose it is, and the
     expect(needs({ hold })[0]).not.toHaveProperty('projectId');
   });
 
+  it('names to check make no card while the Director’s hold asks for them; any other hold leaves them theirs', () => {
+    const members = [member({ names: ['Alkmaar'] }), member({ n: null, projectId: 'f', names: ['Paracelsus'] })];
+    const list = (code: string) => {
+      const hold = { sentence: 'Decide how to say them.', at: T(4).toISOString(), code };
+      return needs({ hold, members }).map((n) => [n.kind, n.projectId, n.card]);
+    };
+    expect(list('names')).toEqual([
+      ['HOLD', undefined, undefined],
+      ['NAMES', 'p2', undefined],
+      ['NAMES', 'f', undefined],
+    ]);
+    expect(list('budget').slice(1)).toEqual([
+      ['NAMES', 'p2', 'EPISODE_PRONUNCIATION'],
+      ['NAMES', 'f', 'EPISODE_PRONUNCIATION'],
+    ]);
+  });
+
   it('at its narration’s check with nothing recorded in full, the step is to start the recording, and why', () => {
     const lane = storyLaneOf({ n: 2, episodeStatus: 'NARRATING', status: 'VOICE_REVIEW', owner: true, hasFullRun: false });
     const [step] = needs({ members: [member({ step: listedStep({ lane, held: false, projectId: 'p2' }, null) })] });

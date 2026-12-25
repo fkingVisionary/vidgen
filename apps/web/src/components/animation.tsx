@@ -270,7 +270,8 @@ export function RenderProgress({ project: p, render, first = false }: {
   const latest = render.status === 'RUNNING' ? renderProgressEvent(p) : null;
   const running = render.status === 'RUNNING';
   const job = running ? p.jobs.find((j) => j.type === 'ANIMATION_RENDER' && j.status === 'RUNNING') : undefined;
-  const started = job ? startedWords(job.startedAt, new Date(), { again: job.attempts > 1, firstRender: first }) : null;
+  const again = !!job?.startedAgain;
+  const started = job ? startedWords(job.startedAt, new Date(), { again, firstRender: first }) : null;
   // The page reads its project again every few seconds while a job runs, so the time is told afresh with it.
   const last = latest ? lastStepWords(latest.createdAt, Date.now()) : null;
   return (

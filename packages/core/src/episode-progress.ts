@@ -803,9 +803,9 @@ const agoSpan = (minutes: number) => {
 
 /**
  * KI-976: when the work that runs began: "Started 1 h 20 min ago.", so the owner can tell a long wait from a stuck one.
- * `again`: it is another try, or it carried on after a restart, and the time is that try's (a job keeps only its newest
- * start). `firstRender`: a story's first animation, which draws everything it shows. Never when it will be done. Null:
- * its start is not known.
+ * `again`: it had been worked on before that start (another try, or it carried on after a restart: a job keeps only its
+ * newest start, and its count of tries does not tell a restart). `firstRender`: a story's first animation, which draws
+ * everything it shows. Never when it will be done. Null: its start is not known.
  */
 export function startedWords(
   at: Date | string | null | undefined,
@@ -844,8 +844,8 @@ export interface EpisodeNeedView {
   projectId?: string;
   /**
    * KI-976: the card it makes on Home, and with it the count on the Home tab and the alert on the Operations page
-   * (episodeNeedCard). Absent: none. The episode's own gate and hold have their cards, and an escalation the open hold
-   * asks about is on the hold's card.
+   * (episodeNeedCard). Absent: none. The episode's own gate and hold have their cards, and what the open hold asks (an
+   * escalation, names to check) is on the hold's card.
    */
   card?: AttentionKind;
 }

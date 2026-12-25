@@ -108,6 +108,11 @@ export interface JobView {
   result: unknown;
   createdAt: string;
   startedAt: string | null;
+  /**
+   * KI-976: it runs, and it had been worked on before `startedAt`: another try, or it carried on after a restart (a job
+   * keeps only its newest start). Said by the project view alone; absent: no, or not asked.
+   */
+  startedAgain?: boolean;
   completedAt: string | null;
 }
 
