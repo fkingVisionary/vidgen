@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ApprovalView, ProjectDetailView, ScriptEditorialActions, ScriptVersionView, ScriptView } from '@docengine/core';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { HeldNote } from './components/script.tsx';
 import { ScriptActions, revisionStart, revisionText } from './pages/ScriptPage.tsx';
 
 /** A script a person turned down (KI-972): the revision box opens with their words, so that they are not typed twice. */
@@ -19,8 +20,11 @@ function html(status: ScriptVersionView['status'], approvals: ApprovalView[], ve
   const script = { version, status, approvals, qualityReport: null, blocking: [] } as unknown as ScriptVersionView;
   const view = { scripts: [{ version: newest, status }], script, architecture: null, editorial, realStage: true } as unknown as ScriptView;
   const project = { id: 'p1', status: 'SCRIPT_DRAFT', targetMinutesMax: 7, aimMaxMinutes, events: [], jobs: [] } as unknown as ProjectDetailView;
-  return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ScriptActions, { project, view, running: false, onQueued: () => {} })));
+  return page(createElement(ScriptActions, { project, view, running: false, onQueued: () => {} }));
 }
+/** What a component draws, with the client its requests need. */
+const page = (node: ReactElement): string =>
+  renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, node));
 /** What the revision box holds, and whether its button can be pressed. */
 const box = (out: string) => out.match(/<textarea[^>]*placeholder="What to change[^>]*>([^<]*)<\/textarea>/)?.[1];
 const canRevise = (out: string) => !/<button disabled=""[^>]*>Generate Revision/.test(out);
@@ -72,5 +76,50 @@ describe('the revision box of a script', () => {
   it('a word or two is long enough to send', () => {
     expect(revisionStart({ status: 'REJECTED', approvals: [approval('REJECTED', 'Too slow')] })).toBe('What was wrong: Too slow');
     expect(revisionStart(null)).toBe('');
+  });
+});
+
+/** A script cut so that its episode fits (KI-972): what is made from it is held to that length, and the page says it. */
+describe('the page of a script cut to a length', () => {
+  const HELD = 'Held to 5:04, so that the episode fits. A new version keeps that length;';
+  const cut = { stats: { askedMaxSec: 304 }, timing: { maxSec: 304 } };
+  const whole = { stats: {}, timing: { maxSec: 420 } };
+  const actions = (made: object, status = 'SCRIPT_REVIEW', aimMaxMinutes: number | null = 6) => {
+    const v3 = { id: 's3', version: 3, status: 'IN_REVIEW', approvals: [], qualityReport: null, blocking: [] };
+    const may = { ...editorial, refine: yes, narrate: yes };
+    const view = { scripts: [v3], script: { ...v3, ...made }, architecture: null, editorial: may, realStage: true };
+    const project = { id: 'p1', status, targetMinutesMax: 7, aimMaxMinutes, events: [], jobs: [] };
+    const props = { project: project as unknown as ProjectDetailView, view: view as unknown as ScriptView };
+    return page(createElement(ScriptActions, { ...props, running: false, onQueued: () => {} }));
+  };
+  const count = (out: string, words: string) => out.split(words).length - 1;
+
+  it('says above the revision box what length a new version is held to, and how to get out of it', () => {
+    const out = actions(cut);
+    expect(out).toContain(HELD);
+    expect(out).toContain('a fresh draft, or one made from the version before the cut, does not.');
+    expect(out.indexOf(HELD)).toBeLessThan(out.indexOf('placeholder="What to change'));
+    expect(actions(whole)).not.toContain('Held to');
+  });
+
+  it('the choice about pauses names the cut length for what is made from it, not the aim or the maximum', () => {
+    const out = actions(cut);
+    // The narration pass, the refinement and the revision.
+    expect(count(out, 'past the 5:04 it was cut to. Off: the performance pass stays within it')).toBe(3);
+    expect(out).not.toMatch(/6:00|7:00/);
+    // One that was not cut keeps its aim.
+    expect(count(actions(whole), 'past the 6:00 it aims at')).toBe(3);
+  });
+
+  it('a first draft of a new architecture is not held to the cut of the script before it', () => {
+    const out = actions(cut, 'STORY_APPROVED', null);
+    expect(count(out, 'past the 7:00 maximum. Off: the performance pass stays within it')).toBe(1);
+    expect(count(out, 'past the 5:04 it was cut to')).toBe(3);
+  });
+
+  it('the note that the revision box and a section’s own box share is empty for a version that was not cut', () => {
+    const note = (made: object) => page(createElement(HeldNote, { script: made as ScriptVersionView }));
+    expect(note(cut)).toContain(HELD);
+    expect(note(whole)).toBe('');
   });
 });
