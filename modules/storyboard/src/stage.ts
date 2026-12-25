@@ -14,7 +14,7 @@ import { droppedNote, type DraftBeat, type PlannedStoryboard, type StoryboardDra
 import { versionChanges } from './edits.ts';
 import { InputError, resolveInputs, type ResolvedInputs } from './inputs.ts';
 import { summaryLine } from './log.ts';
-import { PEOPLE_REPAIRABLE, REPAIRABLE, applyBeatRevisions, applyRepair, foldShort, instructionsFor, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots, type LostShot } from './normalize.ts';
+import { PEOPLE_REPAIRABLE, REPAIRABLE, applyBeatRevisions, applyRepair, foldShort, inOwnWords, instructionsFor, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots, type LostShot } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { resolveVisualProduction } from './profiles.ts';
 import { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
@@ -237,11 +237,11 @@ class StoryboardRun {
       needRepair.push(...r.needRepair);
       untiled.push(...r.untiled);
       lost.push(...r.lost);
-      // KI-977: a re-plan told what to change writes the rest again too: what it left empty is given back, what it lost
-      // noted.
+      // KI-977: a re-plan told what to change writes the rest again too: what it left empty is given back (unless that
+      // may be what it was told), what it lost noted.
       const asked = replan?.instructions;
       const shots = replan && asked
-        ? keepFromBefore(r.shots, replan.current, next, facts, (beatKey) => instructionsFor(beatKey, replan.current, asked), notes)
+        ? keepFromBefore(r.shots, replan.current, next, facts, (beatKey) => instructionsFor(beatKey, replan.current, asked), notes, inOwnWords(asked))
         : r.shots;
       draft = { ...next, shots: sortShots([...next.shots, ...shots], facts.spine) };
       const dropped = r.needRepair.filter((k) => !r.untiled.includes(k));

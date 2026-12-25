@@ -1,7 +1,7 @@
 import { SCOPE_END, SCOPE_START, STORY_CAST_LIMITS } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import type { StoryboardDraft } from './draft.ts';
-import { resolveBeats, resolveShots } from './normalize.ts';
+import { markUnplanned, resolveBeats, resolveShots } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { beatsPrompt, blockBrief, clock, markedText, repairPrompt, shotAsIs, shotsPrompt } from './render.ts';
 import { ShotOutput } from './schemas.ts';
@@ -223,5 +223,25 @@ describe('the briefs of a channel with staging rules (KI-977)', () => {
     const other = shotsPrompt(domainFilm('history').facts, { ...o, instructions: 'Fix the bucket (test).' });
     expect(other).toContain('## Their shots now (to be replaced)');
     expect(other).not.toContain('Keep every field');
+  });
+
+  it('a placeholder is said to be no plan, and never asked to be kept as it is', () => {
+    const { facts, draft } = board();
+    const { shots } = markUnplanned(draft, ['VB02'], facts, []);
+    const [empty] = shots.filter((s) => s.beatKey === 'VB02');
+    const instructions = `Findings:\n- ${empty!.key}: covers beat VB02, whose plan could not be made valid: edit or regenerate the beat`;
+    const ask = (current: typeof shots) => shotsPrompt(facts, { title: 'Corvel (test)', beats: draft.beats.filter((b) => current.some((s) => s.beatKey === b.key)), subjects: draft.subjects, approach: 'C', instructions, current, all: shots });
+    const alone = ask([empty!]);
+    expect(alone).toContain('## Their shots now (none is planned yet)');
+    expect(alone).toMatch(new RegExp(`\\nThe shot before it, in another beat: SH001, .*\\n- ${empty!.key}: no plan yet; plan these words afresh\\nThe shot after it`));
+    expect(alone).not.toMatch(/Keep every field|write them again whole|"treatment":null/);
+    // Beside a planned beat, that one is kept and this one planned.
+    const both = ask([shots[0]!, empty!]);
+    expect(both).toContain(JSON.stringify(shotAsIs(shots[0]!)));
+    expect(both).toContain(`- ${empty!.key}: no plan yet; plan these words afresh\n`);
+    expect(both).toContain('Keep every field a finding or the instructions do not name exactly as it is.');
+    // What a person described there without choosing a treatment is not lost.
+    const described = { ...empty!, spec: { ...empty!.spec, description: 'Mira hides the bucket.' } };
+    expect(ask([described])).toContain(`- ${empty!.key}: no plan yet; plan these words afresh, from this description of them: Mira hides the bucket.`);
   });
 });

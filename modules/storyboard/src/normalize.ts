@@ -18,7 +18,7 @@ import { droppedNote, emptyContent, nextKey, type DraftBeat, type DraftShot, typ
 import { beatBases, blockFacts, claimAllowed, inheritedMustShow, narrativeClass } from './inherit.ts';
 import { planStoryboard } from './plan.ts';
 import { drawnInstead, excludedTreatment } from './route.ts';
-import { writtenDevice } from './rules.ts';
+import { JOINING_WORDS, writtenDevice } from './rules.ts';
 import type { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, SubjectOutput } from './schemas.ts';
 import { nearestPoint, type CutPoint, type Spine } from './spine.ts';
 import { minDurationMs } from './timing.ts';
@@ -815,7 +815,8 @@ const beyond = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>) 
 
 // ── What a replacement keeps, and what it loses (KI-977) ─────────────────────
 // A repair, and a re-plan of beats with instructions, write a beat's shots again whole to change one thing in them. On
-// a channel with staging rules, code gives back what the new shots leave empty, and says what they no longer show.
+// a channel with staging rules, code gives back what the new shots leave empty, and says what they no longer show. Not
+// what someone may have asked to be empty: to stop avoiding a thing, or to have no torchlight, is to empty a field.
 
 /**
  * The shot of the beat, as it was, whose place in the narration a new one takes: the most words in common, or the same
@@ -831,67 +832,105 @@ function replacedBy(shot: DraftShot, before: readonly DraftShot[], spine: Spine)
   return beside.sort((a, b) => common(b) - common(a))[0] ?? null;
 }
 
+/** What was asked of one beat's new shots, as code reads it (keepFromBefore). */
+interface Asked {
+  /** Whether it names this, whole ("CS03", "the quay"). */
+  named: (what: string) => boolean;
+  /** Its content words. */
+  words: ReadonlySet<string>;
+  /** Someone's own words, not a list of findings: a field the new shots leave empty may be the answer to them. */
+  ownWords: boolean;
+}
+
 /**
  * The new shots with what they left empty given back from the shots they replace: the place's key (while the new
  * words describe much the same place, and what was asked does not name it), the look, the light, what to avoid. Never
  * the objects, the must-shows, the details, the people or the data: emptying those can be how a finding was fixed
- * (lostContent says what went).
+ * (lostContent says what went). A thing to avoid that was asked about is not given back either.
+ * Asked in someone's own words, a field may be empty because they wanted it so ("no torchlight any more"), and the
+ * planner was shown each field and told to keep the rest: then only what no shot can do without is given back (its
+ * purpose, its description, its place, whose description only when nothing in it was asked about), and the rest is
+ * noted as left empty.
  */
 function carriedOver(
   shots: readonly DraftShot[],
   before: readonly DraftShot[],
   subjects: readonly DraftSubject[],
   spine: Spine,
-  named: (what: string) => boolean,
-  notes: string[],
+  { named, words, ownWords }: Asked,
+  notes: { given: string[]; left: string[] },
 ): DraftShot[] {
+  const contentWords = (text: string) => avoidWords(text).filter((w) => !JOINING_WORDS.has(w));
+  // In someone's own words, any word of it is enough ("not on a quay any more" is about The old quay).
+  const about = (text: string) => ownWords && contentWords(text).some((w) => words.has(w));
+  const askedFor = (item: string[]) => item.length > 0 && item.every((w) => words.has(w));
   return shots.map((shot) => {
     const old = replacedBy(shot, before, spine);
     if (!old) return shot;
     const [now, was] = [shot.spec, old.spec];
     const back: string[] = [];
+    const left: string[] = [];
     const kept = (what: string, value: string, earlier: string) => {
       if (value.trim() || !earlier.trim()) return value;
       back.push(what);
       return earlier;
     };
+    /** Whether a field the new shot left empty takes the old one's value. */
+    const refilled = (what: string, emptied: boolean) => {
+      if (emptied) (ownWords ? left : back).push(what);
+      return emptied && !ownWords;
+    };
+    const text = (what: string, value: string, earlier: string) =>
+      refilled(what, !value.trim() && !!earlier.trim()) ? earlier : value;
     const place = now.environment.subjectKey ? undefined : subjects.find((s) => s.key === was.environment.subjectKey);
     const alike = (p: DraftSubject) =>
       !now.environment.description.trim() ||
       !describedApart(`${was.environment.description} ${p.spec.name} ${p.spec.description}`, now.environment.description);
-    const samePlace = place !== undefined && !named(place.key) && !named(place.spec.name) && alike(place);
+    const asked = (p: DraftSubject) => named(p.key) || named(p.spec.name) || about(p.spec.name);
+    const samePlace = place !== undefined && !asked(place) && alike(place);
     if (samePlace) back.push(`the place ${place.key}`);
     // The words for the place go with its key: never those of one place under another's.
     const unmoved = samePlace || now.environment.subjectKey === was.environment.subjectKey;
     // Its own only: what a shot's words inherit to avoid is added again by the words it now covers.
-    const avoided = now.mustAvoid.length ? [] : was.mustAvoid.filter((m) => m.origin === 'STORYBOARD');
-    if (avoided.length) back.push('what it must avoid');
-    if (!now.shotType && was.shotType) back.push('the shot type');
-    if (!now.camera.lens && was.camera.lens) back.push('the lens');
-    if (!now.movement.motion && was.movement.motion) back.push('the movement');
-    const styled = !Object.keys(now.styleOverrides).length && Object.keys(was.styleOverrides).length > 0;
-    if (styled) back.push('the style');
+    const avoided = was.mustAvoid.filter((m) => m.origin === 'STORYBOARD' && !askedFor(contentWords(m.text)));
+    const avoids = refilled('what it must avoid', !now.mustAvoid.length && avoided.length > 0);
+    const typed = refilled('the shot type', !now.shotType && !!was.shotType);
+    const lens = refilled('the lens', !now.camera.lens && !!was.camera.lens);
+    const moves = refilled('the movement', !now.movement.motion && !!was.movement.motion);
+    const has = (style: ShotContent['styleOverrides']) => Object.keys(style).length > 0;
+    const styled = refilled('the style', !has(now.styleOverrides) && has(was.styleOverrides));
+    const [placed, wasPlaced] = [now.environment.description, was.environment.description];
+    const described = about(wasPlaced) ? text : kept;
     const spec: ShotContent = {
       ...now,
       purpose: kept('the purpose', now.purpose, was.purpose),
       description: kept('the description', now.description, was.description),
-      composition: kept('the composition', now.composition, was.composition),
-      shotType: now.shotType ?? was.shotType,
-      camera: { angle: kept('the camera', now.camera.angle, was.camera.angle), lens: now.camera.lens ?? was.camera.lens },
-      movement: now.movement.motion || !was.movement.motion ? now.movement : was.movement,
+      composition: text('the composition', now.composition, was.composition),
+      shotType: typed ? was.shotType : now.shotType,
+      camera: {
+        angle: text('the camera', now.camera.angle, was.camera.angle),
+        lens: lens ? was.camera.lens : now.camera.lens,
+      },
+      movement: moves ? was.movement : now.movement,
       environment: {
         subjectKey: samePlace ? place.key : now.environment.subjectKey,
-        description: unmoved
-          ? kept("the place's description", now.environment.description, was.environment.description)
-          : now.environment.description,
+        description: unmoved ? described("the place's description", placed, wasPlaced) : placed,
       },
-      lighting: kept('the light', now.lighting, was.lighting),
-      mood: kept('the mood', now.mood, was.mood),
-      mustAvoid: [...now.mustAvoid, ...avoided],
+      lighting: text('the light', now.lighting, was.lighting),
+      mood: text('the mood', now.mood, was.mood),
+      mustAvoid: avoids ? [...now.mustAvoid, ...avoided] : now.mustAvoid,
       styleOverrides: styled ? was.styleOverrides : now.styleOverrides,
     };
-    const left = back.length === 1 ? 'it' : 'them';
-    if (back.length) notes.push(`${shot.key}: ${back.join(', ')} kept from ${old.key}, which it replaces (the new plan left ${left} empty)`);
+    const them = (list: string[]) => (list.length === 1 ? 'it' : 'them');
+    if (back.length) {
+      const why = `(the new plan left ${them(back)} empty)`;
+      notes.given.push(`${shot.key}: ${back.join(', ')} kept from ${old.key}, which it replaces ${why}`);
+    }
+    if (left.length) {
+      const why = `(${old.key}, which it replaces, had ${them(left)})`;
+      const are = left.length === 1 ? 'is' : 'are';
+      notes.left.push(`${shot.key}: ${left.join(', ')} ${are} empty in the plan made to the instructions, and left so ${why}`);
+    }
     return { ...shot, spec };
   });
 }
@@ -940,10 +979,17 @@ export function instructionsFor(beatKey: string, before: readonly DraftShot[], i
 }
 
 /**
+ * Whether a re-plan's instructions are someone's own words (typed under "Re-plan beats", or the Judge's), and not the
+ * note "Fix these" writes, which lists blocking findings under "Findings:" (the web app's storyboard-fix.ts).
+ */
+export const inOwnWords = (instructions: string): boolean => !/^Findings:\s*$/m.test(instructions);
+
+/**
  * KI-977: the new shots of some beats beside the ones they replace, on a channel with staging rules: what they left
  * empty given back, and what they no longer show noted for a person to weigh. `rest`: the draft they go into, without
- * them. `asked`: the findings, or the instructions, a beat's shots were written for. What is given back is a help: a
- * beat it would leave with a blocking finding its new shots do not have themselves gets nothing back.
+ * them. `asked`: the findings, or the instructions, a beat's shots were written for; `ownWords`: the instructions are
+ * someone's own, so an empty field may be what they asked for (carriedOver). What is given back is a help: a beat it
+ * would leave with a blocking finding its new shots do not have themselves gets nothing back.
  */
 export function keepFromBefore(
   shots: readonly DraftShot[],
@@ -952,20 +998,25 @@ export function keepFromBefore(
   facts: StoryboardFacts,
   asked: (beatKey: string) => string,
   notes: string[],
+  ownWords = false,
 ): DraftShot[] {
   if (!facts.people) return [...shots];
   const { subjects } = rest;
   const blocking = (own: readonly DraftShot[]) =>
     blockingOf(planStoryboard({ ...rest, shots: sortShots([...rest.shots, ...own], facts.spine) }, facts).qa);
   const kept = [...new Set(shots.map((s) => s.beatKey))].flatMap((beatKey) => {
-    const said = ` ${flat(asked(beatKey))} `;
+    const text = asked(beatKey);
+    const said = ` ${flat(text)} `;
     const named = (what: string) => said.includes(` ${flat(what)} `);
     const was = before.filter((s) => s.beatKey === beatKey);
     const own = shots.filter((s) => s.beatKey === beatKey);
-    const told: string[] = [];
-    const given = carriedOver(own, was, subjects, facts.spine, named, told);
-    const helps = told.length > 0 && beyond(blocking(own), blocking(given)) === 0;
-    if (helps) notes.push(...told);
+    const told = { given: [] as string[], left: [] as string[] };
+    // A beat its instructions say nothing of was not asked to leave anything empty.
+    const what: Asked = { named, words: new Set(avoidWords(text)), ownWords: ownWords && text.trim() !== '' };
+    const given = carriedOver(own, was, subjects, facts.spine, what, told);
+    const helps = told.given.length > 0 && beyond(blocking(own), blocking(given)) === 0;
+    if (helps) notes.push(...told.given);
+    notes.push(...told.left);
     const now = helps ? given : own;
     const lost = lostContent(was, now, subjects, named);
     const why = 'its new shots no longer show what the ones they replace did: check that nothing is missing';

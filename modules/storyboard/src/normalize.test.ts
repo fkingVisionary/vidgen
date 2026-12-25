@@ -3,7 +3,7 @@ import { fixtureDraft, fixtureScope } from '@docengine/script/testing';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { StoryboardDraft, StoryboardFacts } from './draft.ts';
-import { PEOPLE_REPAIRABLE, addSectionSubjects, applyBeatRevisions, applyRepair, beatsToRepair, foldShort, instructionsFor, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sameSubject } from './normalize.ts';
+import { PEOPLE_REPAIRABLE, addSectionSubjects, applyBeatRevisions, applyRepair, beatsToRepair, foldShort, inOwnWords, instructionsFor, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sameSubject } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, type BeatOutput, type SubjectOutput } from './schemas.ts';
 import { DOMAIN_FILMS, FakeStoryboardAI, domainFilm, fakeBeats, fakeShot, sketchDraft, subject, syntheticFacts, withRowIds, type DomainName } from './testing.ts';
@@ -850,6 +850,61 @@ describe('what a replacement leaves empty, and what it no longer shows (KI-977)'
     const rest = { ...start, shots: start.shots.slice(0, 2) };
     const [shot] = keepFromBefore([{ ...out.draft.shots[2]!, key: 'SH009' }], [start.shots[2]!], rest, film, () => '', again);
     expect([shot!.spec.styleOverrides, again]).toEqual([{}, []]);
+  });
+});
+
+describe('a re-plan asked for in someone’s own words (KI-977)', () => {
+  const { facts, draft } = peopleFilm();
+  const own = draft.shots[2]!;
+  const was = {
+    ...own,
+    spec: {
+      ...own.spec, description: 'A dock worker stands with an empty hand.', composition: 'Low and wide.', mood: 'Tense.', lighting: 'Torchlight.', shotType: 'CLOSE_UP' as const,
+      camera: { angle: 'From below.', lens: '35 mm' }, movement: { motion: 'PAN' as const, intensity: 'LOW' as const, note: '' }, environment: { subjectKey: 'CS03', description: 'The quay by night, torches on poles behind the crates near the wall.' },
+      mustAvoid: ['a pistol in his hand', 'modern clothing'].map((text) => ({ text, origin: 'STORYBOARD' as const })), styleOverrides: { filmGrain: 'HEAVY' as const },
+    },
+  };
+  /** What VB03's one shot comes to when its new plan leaves all of that empty. */
+  const replanned = (asked: string, environment = { subjectKey: 'CS03' as string | null, description: '' }) => {
+    const now = { ...own, key: 'SH009', spec: { ...own.spec, description: 'A dock worker lifts a pistol in his hand.', lighting: '', mood: '', environment } };
+    const notes: string[] = [];
+    const [shot] = keepFromBefore([now], [was], { ...draft, shots: draft.shots.slice(0, 2) }, facts, (k) => instructionsFor(k, [was], asked), notes, inOwnWords(asked));
+    const { mustAvoid, lighting, mood, composition, shotType, camera, movement, styleOverrides } = shot!.spec;
+    return { look: { mustAvoid: mustAvoid.map((m) => m.text), lighting, mood, composition, shotType, lens: camera.lens, motion: movement.motion, styleOverrides }, place: shot!.spec.environment, notes };
+  };
+  const NOTHING = { mustAvoid: [], lighting: '', mood: '', composition: '', shotType: null, lens: null, motion: null, styleOverrides: {} };
+  const PISTOL = 'Show the pistol in his hand now. No torchlight and no film grain any more.';
+
+  it('leaves empty what its plan leaves empty, and notes it: to avoid nothing, or have no torchlight, is to empty a field', () => {
+    const { look, place, notes } = replanned(PISTOL);
+    expect(look).toEqual(NOTHING);
+    expect(place).toEqual({ subjectKey: 'CS03', description: was.spec.environment.description });
+    expect(notes).toEqual([
+      "SH009: the place's description kept from SH003, which it replaces (the new plan left it empty)",
+      'SH009: what it must avoid, the shot type, the lens, the movement, the style, the composition, the camera, the light, the mood are empty in the plan made to the instructions, and left so (SH003, which it replaces, had them)',
+    ]);
+    // The Judge's own words too, whichever beat they start with.
+    expect(replanned('The Judge sent this back. Fix:\n- SH003: put the pistol in his hand').look).toEqual(NOTHING);
+  });
+
+  it('gives back the place, unless it is what was asked about', () => {
+    const none = { subjectKey: null, description: '' };
+    expect(replanned(PISTOL, none).place).toEqual(was.spec.environment);
+    // "The quay" by any word of it; its description by any word of that.
+    expect(replanned('Not on a quay any more.', none).place).toEqual(none);
+    expect(replanned('No torches.', none).place).toEqual({ subjectKey: 'CS03', description: '' });
+    // A word that only joins others is about nothing.
+    expect(replanned('Put a barrel behind him, near the men.', none).place).toEqual(was.spec.environment);
+  });
+
+  it('is not the note "Fix these" writes, nor said of a beat it says nothing about: there all is given back', () => {
+    const { mustAvoid, lighting, styleOverrides } = was.spec;
+    const kept = { mustAvoid: mustAvoid.map((m) => m.text), lighting, mood: 'Tense.', composition: 'Low and wide.', shotType: 'CLOSE_UP', lens: '35 mm', motion: 'PAN', styleOverrides };
+    const listed = (finding: string) => `Fix each blocking finding below.\nFindings:\n- SH003: ${finding}`;
+    expect(replanned(listed('declares ABSENCE, but CS02 acts')).look).toEqual(kept);
+    expect(replanned('VB01: less crowded, and no torchlight.').look).toEqual(kept);
+    // A thing to avoid that the finding is about is not put back.
+    expect(replanned(listed('shows what it must avoid (a pistol in his hand)')).look).toEqual({ ...kept, mustAvoid: ['modern clothing'] });
   });
 });
 

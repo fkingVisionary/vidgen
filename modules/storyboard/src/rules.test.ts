@@ -692,6 +692,10 @@ describe('what a stage that draws no writing is planned to write (KI-977)', () =
       ['The total pops up over the crowd.', 'total pops up over the crowd.'],
       ['A big number 39 million beside the cage', 'big number 39 million beside the cage'],
       ['Big red letters spell out NOTHING', 'letters spell out NOTHING'],
+      ['The total in big numbers above the cage', 'total in big numbers above the cage'],
+      ['The word LIAR written on his forehead', 'LIAR written on his forehead'],
+      ['A date written on the clock face', 'written on the clock face'],
+      ['A board reading FBI over the door', 'reading FBI over the door'],
     ];
     for (const [text, written] of found) expect(writtenDevice(text), text).toBe(written);
     const drawn = [
@@ -719,6 +723,14 @@ describe('what a stage that draws no writing is planned to write (KI-977)', () =
       'He spells out the plan to the others.',
       'A guard stamped on the floor.',
       'A pile of 39 million kronor beside a small heap.',
+      // A feeling on a face, a crowd, a thing people read.
+      'The pilot, shock written across his face, stares at the roof.',
+      'Fear is written on their faces.',
+      'With panic written across his face the guard runs.',
+      "Relief written over the old guard's face.",
+      'Guards arrive in large numbers.',
+      'A pilot reading GPS coordinates from a handheld.',
+      'A clerk reads FBI files.',
     ];
     for (const text of drawn) expect(writtenDevice(text), text).toBeNull();
     expect(writtenDevice(`He holds a sign reading "${'very '.repeat(30)}long".`)!.length).toBeLessThanOrEqual(61);
@@ -819,6 +831,7 @@ describe('MUST_SHOW_DROPPED on a channel with staging rules (KI-977)', () => {
       ['a map of the county showing the bridge', left('bridge')],
       ['a split screen: the vault and the kitchen', left('vault', 'kitchen')],
       ['a cage holding about 39 million kronor', left('holding')],
+      ['men looking at a heap of cash in large numbers', []],
     ];
     for (const [ask, said] of table) expect(dropped(ask, shown), ask).toEqual(said);
     // A place the writing or the map names is no place left out; one to be seen is, and a person always.
@@ -828,6 +841,29 @@ describe('MUST_SHOW_DROPPED on a channel with staging rules (KI-977)', () => {
     expect(over('a giant tag: county yard total: about 1 billion SEK')).toEqual([]);
     expect(over('men stack cash in the county yard')).toEqual(['no shot over those words shows The county yard']);
     expect(over('a name card: Elias Brandt')).toEqual(['no shot over those words shows Elias Brandt']);
+  });
+
+  it('still owes a person, a thing or a place that a card is "with" or "showing", which may be its picture', () => {
+    const story = [
+      subject('CS05', { name: 'The helicopter', kind: 'VEHICLE' }),
+      subject('CS06', { name: 'The depot roof', kind: 'LOCATION' }),
+      subject('CS07', { name: 'The robbers', kind: 'CHARACTER' }),
+      subject('CS08', { name: 'The explosives', kind: 'OBJECT' }),
+    ];
+    const without = ['A clerk drinks coffee.', 'A cat sleeps.'];
+    const table: [string, string][] = [
+      ['a title card with the helicopter landing on the depot roof', 'The helicopter, The depot roof'],
+      ['a name card showing the robbers beside the helicopter', 'The helicopter, The robbers'],
+      ['a scoreboard with the robbers on one side and the helicopter on the other', 'The helicopter, The robbers'],
+      ['a place card with the helicopter behind it', 'The helicopter'],
+      ['the helicopter on the depot roof', 'The helicopter, The depot roof'],
+    ];
+    for (const [ask, missing] of table) expect(dropped(ask, without, true, story), ask).toEqual([`no shot over those words shows ${missing}`]);
+    // Shown, nothing more is owed; and what comes after a colon, or in quotation marks, is writing.
+    expect(dropped(table[0]![0], [{ text: 'It lands.', keys: ['CS05', 'CS06'] }, 'A cat sleeps.'], true, story)).toEqual([]);
+    expect(dropped('a scoreboard with two rows: Explosives: real, but inside', without, true, story)).toEqual([]);
+    expect(dropped('a place card: "with the helicopter"', without, true, story)).toEqual([]);
+    expect(dropped('a name card with "The robbers" on it', without, true, story)).toEqual([]);
   });
 
   it('always warns when a person or a thing of the continuity list that it names is in none of the shots', () => {

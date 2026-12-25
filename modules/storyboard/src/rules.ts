@@ -260,6 +260,13 @@ const FIGURE =
   String.raw`[$£€]?\d[\d,.]*(?:s|%)?(?![\w-])` +
   String.raw`(?:\s+(?:hundred|thousand|million|billion|percent|per cent|SEK|kronor|dollars|pounds|euros)\b)*`;
 
+/** A person's face, up to three words on ("the old guard's face"); a clock or a cliff has another kind. */
+const A_FACE =
+  String.raw`(?:(?!(?:clock|watch|rock|cliff)\b)[\w'’-]+\s+){0,3}?` +
+  String.raw`(?:faces?|expressions?|eyes|brows?|foreheads?|features)\b`;
+/** Something in capitals that people read, not words read out: "reading GPS coordinates", "reads FBI files". */
+const A_THING_READ = String.raw`[\s:,]+(?:GPS|CCTV|SMS|DNA|FBI|CIA|ID|TV)\s+(?!(?:on|in|over|across)\b)[a-z]`;
+
 /** One way a plan says that its picture is read, not seen. */
 interface WrittenWay {
   find: RegExp;
@@ -290,28 +297,49 @@ const WRITTEN_WAYS: readonly WrittenWay[] = [
     runs: true,
   },
   { find: /\bletters\s+(?:that\s+|which\s+)?spell(?:s|ing)?\b/gi, thing: true, runs: true },
-  // Words in capitals ("stamped APPROVED"), two letters or more; on a label or a tag, words with a capital.
+  // Words in capitals ("stamped APPROVED"), two letters or more; on a label or a tag, words with a capital. A man
+  // "reading GPS coordinates" reads a thing.
   {
-    find: /\b(?:[Rr]eading|[Rr]eads|[Ii]nscribed|[Hh]eaded|[Mm]arked|[Ss]tamped|[Ss]pell(?:s|ed|ing)?(?: out)?)[\s:,]+[A-Z][A-Z0-9'’&-]+\b(?:[\s,]+(?:(?:and|or)\s+)?[A-Z][A-Z0-9'’&-]+\b)*/g,
+    find: new RegExp(
+      String.raw`\b(?:(?:[Rr]eading|[Rr]eads)(?!${A_THING_READ})|[Ii]nscribed|[Hh]eaded|[Mm]arked|[Ss]tamped|` +
+        String.raw`[Ss]pell(?:s|ed|ing)?(?: out)?)[\s:,]+[A-Z][A-Z0-9'’&-]+\b` +
+        String.raw`(?:[\s,]+(?:(?:and|or)\s+)?[A-Z][A-Z0-9'’&-]+\b)*`,
+      'g',
+    ),
   },
   {
     find: /\b(?:[Tt]itled|[Cc]aptioned|[Tt]agged|[Ll]abell?ed)[\s:,]+[A-Z][\w'’&-]+(?:[\s,]+(?:(?:and|or)\s+)?[A-Z][\w'’&-]+)*/g,
   },
   { find: /\bwith the words?\s+[\w$€£]/gi, runs: true },
-  // With the words said to be on it, when they are ("with 39 million written on it").
+  // With the words said to be on it, when they are ("with 39 million written on it"). What is written across a face is
+  // a feeling, a thing to draw, unless it is in capitals or quotation marks ("LIAR written on his forehead").
   {
-    find: /(?:\bwith\s+(?!no\b|nothing\b)(?:(?:[\w$€£%'’-]|[.,]\d)+\s+){1,8}?)?\bwritten\s+(?:on|across|over|above|below|under|beside)\b/gi,
+    find: new RegExp(
+      String.raw`(?:\bwith\s+(?!no\b|nothing\b)(?:(?:[\w$€£%'’-]|[.,]\d)+\s+){1,8}?)?` +
+        String.raw`\bwritten\s+(?:on|across|over|above|below|under|beside)\b(?!\s+${A_FACE})`,
+      'gi',
+    ),
   },
+  { find: /(?:["”]|\b[A-Z][A-Z0-9'’&-]+)\s+(?:is\s+)?written\s+(?:all\s+)?(?:on|across|over)\b/g },
   // An amount that is itself in the air, with its figure or without ("a number of men appear" is men).
   {
     find: new RegExp(
       String.raw`\b(?:price|amount|number|sum|total|date|year)s?(?:\s+of)?(?:\s+(?:about|almost|nearly|over))?(?:\s+${FIGURE})?` +
-        String.raw`\s+(?:floats?|floating|hovers?|hovering|appears?|appearing|flash(?:es|ing)?|pops?\s+up)\b`,
+        String.raw`\s+(?:floats?|floating|hovers?|hovering|appears?|appearing|flash(?:es|ing)?|pops?\s+up|` +
+        String.raw`in\s+(?:big|huge|large|enormous)\s+numbers)\b`,
       'gi',
     ),
     thing: true,
   },
-  { find: /\b(?:big|giant|huge|large|enormous|glowing|bold)\s+(?:numbers?|digits?|numerals?)\b(?!\s+of\b)/gi, thing: true },
+  // Guards who arrive "in large numbers" are many guards.
+  {
+    find: new RegExp(
+      String.raw`\b(?:(?:big|giant|huge|large|enormous|glowing|bold)\s+(?:digits?|numerals?)|` +
+        String.raw`(?:(?<!\bin\s+)(?:big|huge|large|enormous)|giant|glowing|bold)\s+numbers?)\b(?!\s+of\b)`,
+      'gi',
+    ),
+    thing: true,
+  },
   { find: /\b(?:name|date|place|title|caption|text|score)[- ]?(?:card|tag|label|plate)s?\b/gi, thing: true },
   { find: /\bprice[- ]tags?\b/gi, thing: true },
   { find: /\bscore[- ]?boards?\b/gi, thing: true },
@@ -334,8 +362,14 @@ const ILLUSTRATION_MARK =
  */
 const NOT_WRITTEN = /\b(?:no|not|nothing|never|nor|without|blank|empty|unmarked|instead of|rather than)\b(?:\s+[\w'’-]+){0,3}\s*$/i;
 
-/** Said just after the thing: what is on it follows. */
-const SAYS_WHAT = /^\s*(?::|(?:that\s+)?(?:says?|saying|reads?|reading|with|showing)\b)/i;
+/** Said just after the thing: what is on it follows, in words. */
+const SAYS_WHAT = /^\s*(?::|(?:that\s+)?(?:says?|saying|reads?|reading)\b)/i;
+/**
+ * Said just after the thing: what is on it follows, or what is seen with it, and code cannot tell which: "a scoreboard
+ * with two rows" is writing, "a title card with the helicopter on the roof" a picture. Words after a colon in it are
+ * writing.
+ */
+const HOLDS_WHAT = /^\s*(?:with|showing)\b/i;
 /** The end of a clause; a point in a figure ("1.5 million") ends none. */
 const CLAUSE_END = /[.;](?=\s|$)|\n|$/;
 
@@ -348,15 +382,30 @@ function wordsEnd(t: string, at: number, found: string, runs: boolean | undefine
     const end = rest.search(closing);
     return end < 0 ? clause : at + end + 1;
   }
-  return runs === true || (runs === undefined && SAYS_WHAT.test(rest)) ? clause : at;
+  const follows = SAYS_WHAT.test(rest) || HOLDS_WHAT.test(rest);
+  return runs === true || (runs === undefined && follows) ? clause : at;
 }
 
-/** The writing a text plans in the picture, in the order of the ways above. */
-function writings(t: string): { from: number; to: number; thing: boolean }[] {
+/** A stretch of a text that is writing; `thing`: it starts with the thing that carries it. */
+type Written = { from: number; to: number; thing: boolean };
+
+/**
+ * The writing a text plans in the picture, in the order of the ways above. `sure`: only what is surely writing, so not
+ * what a card is "with" or "showing" (HOLDS_WHAT).
+ */
+function writings(t: string, sure = false): Written[] {
   return WRITTEN_WAYS.flatMap(({ find, thing, runs }) =>
     [...t.matchAll(find)]
       .filter((m) => !NOT_WRITTEN.test(t.slice(0, m.index).split(/[.;:,!?()\n]/).at(-1)!))
-      .map((m) => ({ from: m.index, to: wordsEnd(t, m.index + m[0].length, m[0], runs), thing: thing === true })),
+      .flatMap((m): Written[] => {
+        const end = m.index + m[0].length;
+        const to = wordsEnd(t, end, m[0], runs);
+        const whole = { from: m.index, to, thing: thing === true };
+        const quoted = /["“‘']$/.test(m[0]);
+        if (!sure || quoted || runs !== undefined || !HOLDS_WHAT.test(t.slice(end))) return [whole];
+        const colon = t.slice(end, to).indexOf(':');
+        return [{ ...whole, to: end }, ...(colon < 0 ? [] : [{ from: end + colon, to, thing: false }])];
+      }),
   );
 }
 
@@ -383,12 +432,15 @@ const MAP_OF = new RegExp(
   'gi',
 );
 
-/** KI-977: what a text asks to be drawn, once the writing it plans, and what a map in it is of, are taken out. */
-export function drawable(text: string): string {
+/**
+ * KI-977: what a text asks to be drawn, once the writing it plans, and what a map in it is of, are taken out. `sure`:
+ * only what is surely writing is taken out (writings).
+ */
+export function drawable(text: string, sure = false): string {
   const t = text.replace(ILLUSTRATION_MARK, ' ');
   let out = '';
   let at = 0;
-  for (const w of writings(t).sort((a, b) => a.from - b.from)) {
+  for (const w of writings(t, sure).sort((a, b) => a.from - b.from)) {
     const from = w.thing ? t.slice(0, w.from).search(CARRIER_LOOK) : w.from;
     // A comma where something went: the words on either side of it say nothing of one another.
     if (from > at) out += `${t.slice(at, from)}, `;
@@ -819,7 +871,7 @@ const PRESENTATION_WORDS = new Set(
  * Words that only join a must-show's things together: a shot says them another way ("beside" a gate, "next to" it). So
  * do the words that go with an amount ("about 39 million").
  */
-const JOINING_WORDS = new Set(
+export const JOINING_WORDS: ReadonlySet<string> = new Set(
   (
     'beside behind near next onto into under over above below between inside outside around through across against ' +
     'along from his her their its each other another while being about almost nearly roughly exactly'
@@ -829,9 +881,12 @@ const JOINING_WORDS = new Set(
 );
 /**
  * Words in quotation marks and figures of a must-show: writing, which the stage draws none of and the narrator says
- * (KI-977).
+ * (KI-977). And "in large numbers", which says how many, in words no shot need use.
  */
-const SAID_NOT_SHOWN = new RegExp(String.raw`["“][^"“”]*["”]|(?<![\w-])${FIGURE}`, 'g');
+const SAID_NOT_SHOWN = new RegExp(
+  String.raw`["“][^"“”]*["”]|(?<![\w-])${FIGURE}|\b[Ii]n\s+(?:big|huge|large|enormous)\s+numbers\b`,
+  'g',
+);
 
 /**
  * KI-977: what the shots over a must-show leave out of it, in words, or null: it is carried. A block's words are
@@ -841,8 +896,9 @@ const SAID_NOT_SHOWN = new RegExp(String.raw`["“][^"“”]*["”]|(?<![\w-])$
  * that only join others left out. The writing it asks for is owed by no one (drawable): the planner is told to show
  * what the words say instead, and nothing drawable left in it means nothing to miss.
  * A person, place or thing of the continuity list that it names is missed whatever the share: a small loss, but the
- * one that matters; a person also when only the writing names him, since a name card stands under someone. Words are
- * all code can compare: a paraphrase in other words can still mislead.
+ * one that matters; also one a card is said to be "with" or "showing", which may be its picture, and a real person when
+ * only the writing names him, since a name card stands under someone. Words are all code can compare: a paraphrase in
+ * other words can still mislead.
  */
 function mustShowLost(
   detail: string,
@@ -858,14 +914,17 @@ function mustShowLost(
   const texts = covering.map(text);
   const asked = drawable(detail);
   const said = shownWords(asked, 2);
+  // What a card is "with" or "showing" may be its picture, but not what stands there in quotation marks.
+  const pictured = shownWords(drawable(detail, true).replace(SAID_NOT_SHOWN, ' '), 2);
   const names = (s: PlannedSubject, words: ReadonlySet<string>) => {
     const own = avoidWords(s.spec.name);
     return own.length > 0 && own.every((w) => words.has(w));
   };
+  const asks = (s: PlannedSubject) => names(s, said) || names(s, pictured);
   const person = (s: PlannedSubject) => s.spec.castKind === 'REAL_PERSON';
   const missed = subjects.filter((s) => {
     // A map is people telling what it says here, never a thing to draw.
-    if (s.spec.kind === 'MAP' || !(person(s) ? mentionsName(detail, s.spec.name) : names(s, said))) return false;
+    if (s.spec.kind === 'MAP' || !(person(s) ? mentionsName(detail, s.spec.name) : asks(s))) return false;
     if (covering.some((x) => shotSubjectKeys(x).includes(s.key))) return false;
     return !texts.some((t) => (person(s) ? mentionsName(t, s.spec.name) : names(s, shownWords(t, 2))));
   });

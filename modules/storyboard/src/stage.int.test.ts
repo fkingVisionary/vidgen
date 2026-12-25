@@ -680,7 +680,7 @@ describe('a whole storyboard for a channel with staging rules (KI-977: scripted 
     // "Fix these" on VB01: it is shown the shot whole and the one after it, and what the new shot leaves empty is kept.
     s.ai.shots = (prompt) => ({ beats: [], shots: rangesOf(prompt).map(({ key, from, to }) => fakeShot(key, { from, to }, { subjects: [person('CS01')], claims: claimsAt(prompt, to), description: 'He holds out a full purse (test).', lighting: '', environment: { subjectKey: null, description: '' } })) });
     // What another beat is told (here to leave CS03) is not asked of this one: its place is still given back.
-    const instructions = '- VB01: no written card, show what it says (test).\n- VB02: less of CS03 (test).';
+    const instructions = 'Fix each blocking finding below (test).\nFindings:\n- VB01: no written card, show what it says (test).\n- VB02: less of CS03 (test).';
     await s.storyboards.regenerateBeats(v1.id, { beatKeys: ['VB01'], instructions, expectedVersion: 1, confirm: true }, 'editor');
     await s.runner.drain();
     const asked = s.ai.prompts['storyboard.shots']!.at(-1)!;
@@ -691,6 +691,14 @@ describe('a whole storyboard for a channel with staging rules (KI-977: scripted 
     expect(v2.shots[0]!.direction).toMatchObject({ description: 'He holds out a full purse (test).', lighting: 'Lamplight (test).', environment: { subjectKey: 'CS03' } });
     expect(v2.qa.filter((f) => f.kind === 'WRITTEN_DEVICE')).toEqual([]);
     expect(v2.shots.slice(1).map((x) => x.contentHash)).toEqual(loaded.slice(1).map((x) => x.contentHash));
+
+    // Asked in a person's own words, an empty light may be what they asked for: it stays empty, and only the place is given back.
+    const v2Id = (await db.storyboard.findFirstOrThrow({ where: { projectId, version: 2 } })).id;
+    await s.storyboards.regenerateBeats(v2Id, { beatKeys: ['VB01'], instructions: 'No lamplight any more.', expectedVersion: 2, confirm: true }, 'editor');
+    await s.runner.drain();
+    const row = await db.storyboard.findFirstOrThrow({ where: { projectId, version: 3 } });
+    expect((await loadStoryboard(db, row.id))!.planned.shots[0]!.direction).toMatchObject({ lighting: '', environment: { subjectKey: 'CS03' } });
+    expect(StoryboardContent.parse(row.content).normalization.join('\n')).toMatch(/: the light is empty in the plan made to the instructions, and left so/);
     expect(s.ai.calls['storyboard.repair']).toBe(1);
   });
 });

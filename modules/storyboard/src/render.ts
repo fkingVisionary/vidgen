@@ -284,7 +284,7 @@ export function shotAsIs(s: DraftShot): ShotOutput & { key: string } {
     visualTo: s.visualTo,
     cutIn: s.cutIn,
     cutOut: s.cutOut,
-    // A placeholder has no treatment; it is listed as it is, empty.
+    // A placeholder has no treatment, and is no shot to write again: currentBrief says so instead.
     treatment: s.treatment as ShotOutput['treatment'],
     method: s.method,
     infoClass: s.proposedClass,
@@ -344,7 +344,8 @@ function besideBeat(
 
 /**
  * The shots of these beats as they are, for a re-plan that changes only what it is told to (KI-977): each beat's whole,
- * between the two beside it.
+ * between the two beside it. A placeholder is no plan to keep: it is said to be none, and its words are planned afresh
+ * (from what a person described there, if anyone did).
  */
 function currentBrief(
   facts: StoryboardFacts,
@@ -352,11 +353,20 @@ function currentBrief(
   current: readonly DraftShot[],
   all: readonly DraftShot[],
 ): string {
+  const asIs = (s: DraftShot) => {
+    if (!s.unplanned) return `- ${JSON.stringify(shotAsIs(s))}`;
+    const said = s.spec.description.trim();
+    const from = said ? `, from this description of them: ${said}` : '';
+    return `- ${s.key}: no plan yet; plan these words afresh${from}`;
+  };
   const parts = beats.map((b) => {
     const { before, after } = besideBeat(facts, b, all);
-    return [`### ${b.key}`, before, ...current.filter((s) => s.beatKey === b.key).map((s) => `- ${JSON.stringify(shotAsIs(s))}`), after].join('\n');
+    return [`### ${b.key}`, before, ...current.filter((s) => s.beatKey === b.key).map(asIs), after].join('\n');
   });
-  return `## Their shots now (write them again whole, changing only what the instructions ask)\n${parts.join('\n')}`;
+  const how = current.every((s) => s.unplanned)
+    ? 'none is planned yet'
+    : 'write them again whole, changing only what the instructions ask';
+  return `## Their shots now (${how})\n${parts.join('\n')}`;
 }
 
 /** A shots call's brief: one section's beats, the approach's treatment for each, their narration, the subjects and the cast. */
@@ -365,6 +375,7 @@ export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: r
   // KI-977: with instructions ("Fix these"), a channel with staging rules shows each shot whole; without, all is
   // planned afresh.
   const whole = facts.people === true && !!o.instructions;
+  const keep = whole && !(o.current?.length && o.current.every((s) => s.unplanned));
   const era = o.candidates ? eraBrief(facts, o.candidates, [...new Set(blocks.map((b) => b.sequence))]) : null;
   const parts = [
     header(facts, o.title),
@@ -380,7 +391,7 @@ export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: r
   parts.push(...ownerNotesBrief(o.ownerNotes));
   if (o.instructions) parts.push(`## The editor's instructions\n${o.instructions}`);
   parts.push(
-    `# Task\nPlan the shots of ${o.beats.map((b) => b.key).join(', ')}: each beat tiled by its shots from its first cut point to its last.${o.instructions ? ' Follow the editor\'s instructions; you may revise a beat\'s concept or treatment (beats), within the class matrix.' : ' Leave beats empty unless a beat\'s concept must change.'}${whole ? ' Keep every field a finding or the instructions do not name exactly as it is.' : ''}`,
+    `# Task\nPlan the shots of ${o.beats.map((b) => b.key).join(', ')}: each beat tiled by its shots from its first cut point to its last.${o.instructions ? ' Follow the editor\'s instructions; you may revise a beat\'s concept or treatment (beats), within the class matrix.' : ' Leave beats empty unless a beat\'s concept must change.'}${keep ? ' Keep every field a finding or the instructions do not name exactly as it is.' : ''}`,
   );
   return parts.join('\n\n');
 }
