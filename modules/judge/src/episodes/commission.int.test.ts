@@ -1,4 +1,5 @@
-import { DECISION_KEYS, EPISODE_ESCALATED, EPISODE_RESUMED, EpisodeEscalatedData, EpisodeResumedData } from '@docengine/core';
+import { DECISION_KEYS, EPISODE_ESCALATED, EPISODE_RESUMED, EpisodeEscalatedData, EpisodeResumedData, ownerNotesWithStops, runtimeTarget } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { researchApprovedBy, researchFailed, researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, stored, type CandidateSpec } from '../../../../test/fixtures/episode-director.ts';
@@ -55,7 +56,7 @@ describe('commissioning the first stories', () => {
     expect(p).toMatchObject({ id: k4.projectId, kind: 'EPISODE_STORY', episodeId: ep.episodeId, channelId: ep.channelId, format: 'ANTHOLOGY', status: 'RESEARCHING', topic: k4.premise, description: k4.hook, archivedAt: null });
     expect(p.languageVersions.map((l) => l.language)).toEqual(['en']);
     expect(p.metadata).toEqual({
-      researchBrief: ['Angle: The detail everyone skips (test).', 'Evidence: Contemporary reports and a modern history (test).', 'Caution (real people): Name only the public officials of the time (test).'],
+      researchBrief: ['Event: The Gate to Hell (test)', 'Angle: The detail everyone skips (test).', 'Evidence: Contemporary reports and a modern history (test).', 'Caution (real people): Name only the public officials of the time (test).'],
       episode: { episodeId: ep.episodeId, candidateKey: 'K4' },
     });
     const jobs = await db.job.findMany({ where: { projectId: { in: projects.map((x) => x.id) } } });
@@ -63,7 +64,8 @@ describe('commissioning the first stories', () => {
     expect(new Set(jobs.map((j) => j.projectId)).size).toBe(3);
     const commissioned = await db.projectEvent.findMany({ where: { projectId: ep.frameProjectId, type: EPISODE_STORY_COMMISSIONED }, orderBy: { createdAt: 'asc' } });
     expect(commissioned.map((e) => (e.data as { candidateKey: string }).candidateKey)).toEqual(['K4', 'K1', 'K2']);
-    expect(commissioned[0]!.data).toMatchObject({ kind: 'COMMISSION', replacement: false, commitmentUsd: 16 });
+    // No story is written yet, so none has less room than the format gives it (KI-972).
+    expect(commissioned[0]!.data).toMatchObject({ kind: 'COMMISSION', replacement: false, commitmentUsd: 16, aimMaxMinutes: null });
     expect((await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).replacementsUsed).toBe(0);
   });
 
@@ -94,6 +96,49 @@ describe('commissioning the first stories', () => {
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ actions: 1 });
     expect(await candidates(ep.episodeId)).toMatchObject({ K3: 'RESEARCHING' });
+  });
+});
+
+describe('the rest of an episode made one story first (KI-972)', () => {
+  /** What the owner said at a stop, as the episode's service writes it: the note and the answer beside it. */
+  const change = async (ep: { channelId: string; episodeId: string; frameProjectId: string }, story: string, kind: 'first-script' | 'first-watch', note: string) => {
+    await db.reviewNote.create({ data: { channelId: ep.channelId, projectId: story, targetKind: 'episode', targetRef: ep.episodeId, text: note, author: 'owner' } });
+    const data = EpisodeResumedData.parse({ episodeId: ep.episodeId, action: 'CHANGE', candidateKey: null, note, kind, code: kind, escalationId: null, by: 'owner' });
+    await db.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_RESUMED, message: 'owner asked for a change (test)', data: JSON.parse(JSON.stringify(data)) as Prisma.InputJsonValue } });
+  };
+
+  it("starts each story with the length story 1 leaves it and the owner's newest notes, each with the stop it was given at", async () => {
+    const ep = await seedGate1Approved(db, { stories: 4 });
+    await db.episode.update({ where: { id: ep.episodeId }, data: { oneStoryFirst: true } });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    const k1 = await storyOf(db, ep.episodeId, 'K1');
+    expect(await db.project.count({ where: { episodeId: ep.episodeId, kind: 'EPISODE_STORY' } })).toBe(1);
+    expect((await db.project.findUniqueOrThrow({ where: { id: k1 } })).metadata).not.toHaveProperty('aimMaxMinutes');
+
+    // Story 1 is made and runs 7:54; the owner spoke at both stops, thirteen times in all, and pressed "Make the rest".
+    await researched(db, k1);
+    await scriptCommission(db, k1, 'ACCEPTED');
+    await scriptApproved(db, k1, { estimatedSec: 474 });
+    for (let i = 1; i <= 11; i++) await change(ep, k1, 'first-script', `Script note ${i}: start closer to the event.`);
+    await db.reviewNote.create({ data: { channelId: ep.channelId, projectId: k1, targetKind: 'episode', targetRef: ep.episodeId, text: 'A note with no answer beside it.', author: 'owner' } });
+    await change(ep, k1, 'first-watch', 'His arms look stiff.');
+    await db.episode.update({ where: { id: ep.episodeId }, data: { firstStoryProjectId: k1, restStartedAt: new Date() } });
+    for (let i = 0; i < 4; i++) await d.advance(ep.episodeId, 'test');
+
+    const others = await db.project.findMany({ where: { episodeId: ep.episodeId, kind: 'EPISODE_STORY', id: { not: k1 } }, orderBy: { createdAt: 'asc' } });
+    expect(others).toHaveLength(3);
+    for (const p of others) {
+      // 29 minutes less the presenter's two and story 1's 7:54, shared by three: 6:21, so 4–6 minutes, aiming at 5:00.
+      expect(p).toMatchObject({ targetMinutesMin: 4, targetMinutesMax: 7, targetMinutesExplicit: false, metadata: { aimMaxMinutes: 6 } });
+      expect(runtimeTarget(p)).toEqual({ minSec: 240, maxSec: 360, targetSec: 300, limitSec: 420 });
+      const notes = ownerNotesWithStops(p.metadata);
+      expect(notes).toHaveLength(12);
+      expect(notes[0]).toEqual({ line: 'The owner said, about story 1: Script note 2: start closer to the event.', stop: 'script' });
+      expect(notes.slice(-2)).toEqual([{ line: 'The owner said, about story 1: A note with no answer beside it.', stop: null }, { line: 'The owner said, about story 1: His arms look stiff.', stop: 'watch' }]);
+    }
+    const commissioned = await db.projectEvent.findMany({ where: { projectId: ep.frameProjectId, type: EPISODE_STORY_COMMISSIONED }, orderBy: { createdAt: 'asc' } });
+    expect(commissioned.map((e) => (e.data as { aimMaxMinutes: number | null }).aimMaxMinutes)).toEqual([null, 6, 6, 6]);
   });
 });
 

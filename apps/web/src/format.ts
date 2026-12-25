@@ -7,10 +7,16 @@ export const formatDuration = (fromIso: string | null, toIso: string | null) => 
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 };
 
-export const formatRuntime = (p: { runtimeSec: number | null; targetMinutesMin: number; targetMinutesMax: number }) =>
+/** A project's runtime, or the length it aims at: where its episode has less room, the shorter one. */
+export const formatRuntime = (p: {
+  runtimeSec: number | null;
+  targetMinutesMin: number;
+  targetMinutesMax: number;
+  aimMaxMinutes?: number | null;
+}) =>
   p.runtimeSec !== null
     ? `${Math.floor(p.runtimeSec / 60)}:${String(p.runtimeSec % 60).padStart(2, '0')}`
-    : `target ${p.targetMinutesMin}–${p.targetMinutesMax} min`;
+    : `target ${p.targetMinutesMin}–${p.aimMaxMinutes ?? p.targetMinutesMax} min`;
 
 export const formatUsd = (v: number) => `$${v.toFixed(v < 1 ? 4 : 2)}`;
 

@@ -744,9 +744,9 @@ export class ProjectService {
         projectId,
         EVENT.SCRIPT_REVISION_REQUESTED,
         `${sections.length ? `Section${sections.length > 1 ? 's' : ''} ${sections.join(', ')}` : 'The whole script'} of v${base.version} to be rewritten: ${input.brief.length > 160 ? `${input.brief.slice(0, 159)}…` : input.brief}`,
-        { actor, baseVersion: base.version, sections, brief: input.brief },
+        { actor, baseVersion: base.version, sections, brief: input.brief, ...(input.maxSec ? { maxSec: input.maxSec } : {}) },
       );
-      return { notes: input.brief, revise: { baseVersion: base.version, sections }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}), ...(episodeFrame ? { episodeFrame } : {}) };
+      return { notes: input.brief, revise: { baseVersion: base.version, sections, ...(input.maxSec ? { maxSec: input.maxSec } : {}) }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}), ...(episodeFrame ? { episodeFrame } : {}) };
     });
   }
 

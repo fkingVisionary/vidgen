@@ -1,4 +1,5 @@
 import {
+  aimMaxMinutes,
   sumUsd,
   type CostBasis,
   computeProgress,
@@ -84,6 +85,7 @@ function toSummary(p: Project, channel: SummaryChannel, runtimeSec: number | nul
     progress: computeProgress(stages),
     targetMinutesMin: p.targetMinutesMin,
     targetMinutesMax: p.targetMinutesMax,
+    aimMaxMinutes: aimMaxMinutes(p),
     runtimeSec,
     masterLanguage: p.masterLanguage,
     channel,

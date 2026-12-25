@@ -9,7 +9,8 @@ import { centsUp, grantFor, grantedSince } from '../fix-routes.ts';
 import { nextByRank } from '../replacements.ts';
 import { proposeRunningOrder, type OrderStory } from '../running-order.ts';
 import { tightenToSec } from '../runtime.ts';
-import { budgetHold, EPISODE_STORY_COMMISSIONED, episodeOwnerNotes, liveStories } from './commissioning.ts';
+import { storyProject } from '../story-project.ts';
+import { budgetHold, EPISODE_STORY_COMMISSIONED, liveStories } from './commissioning.ts';
 import { cannotStartHold, ownerAnswer } from './common.ts';
 
 /**
@@ -78,12 +79,6 @@ export function scriptsMissingHold(what: string): HoldSpec {
   return { kind: 'config', code: 'config', key: 'director-scripts-missing', message: `The Director cannot ${what}: it has no script service wired. Restart the service with the episode wiring`, choices: [{ action: 'CONTINUE', label: 'Go on: it is wired now' }] };
 }
 
-/** The research brief a story commissioned as a standby starts with (as commissioning's). */
-function researchBrief(c: { angle: string; evidenceNotes: string; risks: unknown }): string[] {
-  const risks = Array.isArray(c.risks) ? c.risks.filter((r): r is { kind: string; detail: string } => !!r && typeof r === 'object' && typeof (r as { detail?: unknown }).detail === 'string') : [];
-  return [`Angle: ${c.angle}`, `Evidence: ${c.evidenceNotes}`, ...risks.map((r) => `Caution (${String(r.kind).toLowerCase().replace(/_/g, ' ')}): ${r.detail}`)];
-}
-
 /** The hold a story the runtime needs, and the budget does not cover, sets (Q2): the owner raises the cap or goes on without it. */
 export function addStoryHold(check: Parameters<typeof budgetHold>[0], key: string, live: number): HoldSpec {
   return budgetHold(check, 'one story more, which the runtime needs', `runtime-add:${key}`, live);
@@ -102,14 +97,10 @@ async function commissionStandby(ctx: DirectorCtx, tx: Tx, snap: EpisodeSnapshot
   const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: Number(e.storyCapUsd) });
   const check = await canCommit(tx, e.id, x);
   if (!check.ok) return 'budget';
-  // "Make one story first" (PILOT-SAFE-1): the owner's notes on story 1 go into the standby's briefs too.
-  const ownerNotes = snap.episode.oneStoryFirst ? await episodeOwnerNotes(tx, e.id) : [];
-  const project = await ctx.projects.createProject(
-    { title: c.title.slice(0, 200), topic: c.premise.slice(0, 500), description: c.hook.slice(0, 5000) },
-    DIRECTOR_ACTOR,
-    { kind: 'EPISODE_STORY', episodeId: e.id, channelId: e.channelId, channelGuideId: e.channelGuideId, format: e.format, metadata: { researchBrief: researchBrief(c), episode: { episodeId: e.id, candidateKey: c.candidateKey, standby: true }, ...(ownerNotes.length ? { ownerNotes } : {}) } },
-    tx,
-  );
+  // One story more than the episode tells now: what the others leave of it is what this one aims at (KI-972).
+  const beside = liveStories(snap).map((x) => x.projectId!);
+  const story = await storyProject(tx, snap, e, c, { beside, stories: beside.length + 1, standby: true });
+  const project = await ctx.projects.createProject(story.input, DIRECTOR_ACTOR, story.extra, tx);
   await tx.episodeCandidate.update({ where: { id: c.id }, data: { projectId: project.id, status: 'STANDBY' } });
   const job = await ctx.projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, DIRECTOR_ACTOR, tx);
   await tx.projectEvent.create({
@@ -117,7 +108,7 @@ async function commissionStandby(ctx: DirectorCtx, tx: Tx, snap: EpisodeSnapshot
       projectId: e.frameProjectId,
       type: EPISODE_STORY_COMMISSIONED,
       message: `Standby story ${c.candidateKey} "${c.title}" commissioned for research (up to ${x} USD): the estimated runtime is near the floor`.slice(0, 2000),
-      data: json({ episodeId: e.id, candidateKey: c.candidateKey, candidateId: c.id, projectId: project.id, kind: 'STANDBY', replacement: false, spread: null, commitmentUsd: x, committedUsd: check.committedUsd }),
+      data: json({ episodeId: e.id, candidateKey: c.candidateKey, candidateId: c.id, projectId: project.id, kind: 'STANDBY', replacement: false, spread: null, commitmentUsd: x, committedUsd: check.committedUsd, aimMaxMinutes: story.aimMaxMinutes }),
     },
   });
   return { job, candidateKey: c.candidateKey };
@@ -309,7 +300,7 @@ export async function applyTighten(ctx: DirectorCtx, snap: EpisodeSnapshot, a: T
   const brief = `Cut this script to ${a.sec} seconds or less: the episode runs over its runtime window. Keep the hook, the payoff and every key claim; cut repetition and the least needed detail first. Do not go below ${a.floorSec} seconds.`;
   try {
     if (rewind) await scripts.rewind(a.projectId, { to: 'SCRIPT_APPROVED', reason: `The episode's Director tightens the script to ${a.sec} s for the runtime: its narration is made again after` }, DIRECTOR_ACTOR);
-    await scripts.reviseScript(a.projectId, { baseVersion: a.baseVersion, brief }, DIRECTOR_ACTOR);
+    await scripts.reviseScript(a.projectId, { baseVersion: a.baseVersion, brief, maxSec: a.sec }, DIRECTOR_ACTOR);
   } catch (err) {
     if (err instanceof ConflictError) return cannot(err.message);
     throw err;

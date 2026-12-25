@@ -1,4 +1,4 @@
-import { PILOT_MIN_STORIES, ownerNoteLine, type EpisodeHoldChoice, type EpisodePitchJobInput, type EpisodeStatus } from '@docengine/core';
+import { PILOT_MIN_STORIES, type EpisodeHoldChoice, type EpisodePitchJobInput, type EpisodeStatus } from '@docengine/core';
 import type { Job, Prisma } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
 import { spentUsd } from '../../budget.ts';
@@ -6,6 +6,7 @@ import { canCommit, commitmentUsd, grantsFor, type CommitCheck } from '../budget
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec, type MemberSnap } from '../director-ctx.ts';
 import { applyReconciles, pendingReconciles, researchFailureOf, type MemberReconcile } from '../ledger.ts';
 import { acceptedCommissions, loopAllowance, nextByRank, pickReplacement } from '../replacements.ts';
+import { storyProject } from '../story-project.ts';
 import { CONTINUE, cannotStartHold, channelRefusal, resumedFor, unreadableBudgetHold } from './common.ts';
 import { firstStoryPending, firstStoryReplacement, storiesTargetNow } from './first-story.ts';
 
@@ -281,26 +282,14 @@ function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<Commissio
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 
-/** The research brief a commissioned story starts with (§6.1): its angle, its evidence notes and its rights cautions. */
-function researchBrief(c: { angle: string; evidenceNotes: string; risks: unknown }): string[] {
-  const risks = Array.isArray(c.risks) ? c.risks.filter((r): r is { kind: string; detail: string } => !!r && typeof r === 'object' && typeof (r as { detail?: unknown }).detail === 'string') : [];
-  return [`Angle: ${c.angle}`, `Evidence: ${c.evidenceNotes}`, ...risks.map((r) => `Caution (${String(r.kind).toLowerCase().replace(/_/g, ' ')}): ${r.detail}`)];
-}
-
 /** Whether the episode is still as the decision saw it (its status, no hold): the precondition every apply re-checks under the locks. */
 function unchanged(e: { status: EpisodeStatus; holdReason: string | null } | null, snap: EpisodeSnapshot): e is { status: EpisodeStatus; holdReason: string | null } {
   return !!e && e.status === snap.episode.status && e.holdReason === null;
 }
 
-/** The owner's notes at the stops of an episode made one story first (its episode notes, not dismissed), as brief lines. */
-export async function episodeOwnerNotes(tx: Prisma.TransactionClient, episodeId: string): Promise<string[]> {
-  const notes = await tx.reviewNote.findMany({ where: { targetKind: 'episode', targetRef: episodeId, status: { not: 'DISMISSED' } }, orderBy: { createdAt: 'asc' }, select: { text: true } });
-  return notes.map((n) => ownerNoteLine(n.text)).slice(0, 12);
-}
-
 async function applyCommission(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<CommissionAction, { kind: 'COMMISSION' }>): Promise<Applied> {
   const live = liveStories(snap).length;
-  const done = await ctx.db.$transaction(async (tx): Promise<Applied | { job: Job; projectId: string }> => {
+  const done = await ctx.db.$transaction(async (tx): Promise<Applied | { job: Job; projectId: string; aimMaxMinutes: number | null }> => {
     const e = await lockEpisode(tx, snap.episode.id);
     if (!e || !unchanged(e, snap)) return { wait: 'the episode changed meanwhile' };
     if (a.replacement && e.replacementsUsed !== snap.episode.replacementsUsed) return { wait: 'a replacement was made meanwhile' };
@@ -311,21 +300,10 @@ async function applyCommission(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extra
     const x = commitmentUsd({ kind: 'COMMISSION', storyCapUsd: Number(e.storyCapUsd) });
     const check = await canCommit(tx, e.id, x);
     if (!check.ok) return budgetShort(snap, check, `${c.candidateKey} "${c.title}"`, `commission:${c.candidateKey}`, live);
-    // Made one story first (PILOT-SAFE-1): what the owner said about story 1 at its stops goes into this story's briefs.
-    const ownerNotes = e.oneStoryFirst ? await episodeOwnerNotes(tx, e.id) : [];
-    const project = await ctx.projects.createProject(
-      { title: c.title.slice(0, 200), topic: c.premise.slice(0, 500), description: c.hook.slice(0, 5000) },
-      DIRECTOR_ACTOR,
-      {
-        kind: 'EPISODE_STORY',
-        episodeId: e.id,
-        channelId: e.channelId,
-        channelGuideId: e.channelGuideId,
-        format: e.format,
-        metadata: { researchBrief: researchBrief(c), episode: { episodeId: e.id, candidateKey: c.candidateKey }, ...(ownerNotes.length ? { ownerNotes } : {}) },
-      },
-      tx,
-    );
+    // What the other stories leave of the episode is what this one aims at (KI-972).
+    const beside = liveStories(snap).map((x) => x.projectId!);
+    const story = await storyProject(tx, snap, e, c, { beside, stories: e.storiesTarget });
+    const project = await ctx.projects.createProject(story.input, DIRECTOR_ACTOR, story.extra, tx);
     await tx.episodeCandidate.update({ where: { id: c.id }, data: { projectId: project.id, status: 'RESEARCHING' } });
     if (a.replacement) await tx.episode.update({ where: { id: e.id }, data: { replacementsUsed: { increment: 1 } } });
     const job = await ctx.projects.enqueueJob(project.id, { type: 'RESEARCH', input: {} }, DIRECTOR_ACTOR, tx);
@@ -334,14 +312,14 @@ async function applyCommission(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extra
         projectId: e.frameProjectId,
         type: EPISODE_STORY_COMMISSIONED,
         message: `${a.replacement ? 'Replacement story' : 'Story'} ${c.candidateKey} "${c.title}" commissioned for research (up to ${x} USD)`.slice(0, 2000),
-        data: json({ episodeId: e.id, candidateKey: c.candidateKey, candidateId: c.id, projectId: project.id, kind: 'COMMISSION', replacement: a.replacement, spread: a.spread, commitmentUsd: x, committedUsd: check.committedUsd }),
+        data: json({ episodeId: e.id, candidateKey: c.candidateKey, candidateId: c.id, projectId: project.id, kind: 'COMMISSION', replacement: a.replacement, spread: a.spread, commitmentUsd: x, committedUsd: check.committedUsd, aimMaxMinutes: story.aimMaxMinutes }),
       },
     });
-    return { job, projectId: project.id };
+    return { job, projectId: project.id, aimMaxMinutes: story.aimMaxMinutes };
   });
   if (typeof done === 'string' || 'wait' in done || 'hold' in done) return done;
   await ctx.projects.jobQueued(done.job);
-  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: done.projectId, replacement: a.replacement }, 'the Director commissioned a story');
+  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: done.projectId, replacement: a.replacement, aimMaxMinutes: done.aimMaxMinutes }, 'the Director commissioned a story');
   return 'did';
 }
 

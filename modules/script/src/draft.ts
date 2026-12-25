@@ -60,11 +60,19 @@ export interface ScriptDraft {
 export const sectionKey = (sequence: number) => `SC${String(sequence).padStart(2, '0')}`;
 const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
 
+/**
+ * The fictional devices the narration can name. A channel that forbids fiction devices has no viewer inside the story:
+ * its narrator's "you" is the person watching, so a "You" an architecture still casts is not looked for in the words
+ * (KI-972: every documented line that said "you" to the viewer failed the script).
+ */
+export const spokenDevices = (scope: ScriptScope) =>
+  fictionalCast(scope).filter((c) => c.member.kind !== 'POV_PROXY' || scope.fictionDevices !== 'forbidden');
+
 /** Fictional devices named in a text: composites by name, the viewer's POV by "you" (only when the architecture has one). */
 export function fictionalMentions(text: string, scope: ScriptScope): string[] {
   const words = new Set(wordTokens(text));
   const out: string[] = [];
-  for (const c of fictionalCast(scope)) {
+  for (const c of spokenDevices(scope)) {
     if (c.member.kind === 'POV_PROXY') {
       if (SECOND_PERSON.test(text)) out.push(c.member.id);
     } else if (c.tokens.some((t) => words.has(t))) out.push(c.member.id);

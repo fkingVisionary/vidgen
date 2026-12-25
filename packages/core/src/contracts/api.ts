@@ -205,6 +205,11 @@ export const ScriptJobInput = z.object({
       narration: z.boolean().default(false),
       /** The fact checker alone on the version as it stands (e.g. after the editor rewrote a block it had flagged): no writer, no narration pass. */
       factCheck: z.boolean().default(false),
+      /**
+       * The most seconds the new version may run (an episode's Director cutting it to fit, KI-972): what it is written
+       * to, instead of the project's own range.
+       */
+      maxSec: z.number().int().min(30).max(14_400).optional(),
     })
     .refine((r) => !(r.narration && (r.refine || r.sections.length)), { message: 'A narration pass works on the whole script and is not a refinement' })
     .refine((r) => !(r.factCheck && (r.narration || r.refine || r.sections.length)), { message: 'A fact check works on the whole script as it stands: it rewrites nothing' })
@@ -226,6 +231,8 @@ export const ReviseScriptInput = z.object({
   sections: z.array(z.number().int().min(1)).max(60).default([]),
   brief: z.string().trim().min(10, 'Say what to change (at least a sentence)').max(5000),
   allowPerformanceOverMax: z.boolean().optional(),
+  /** The most seconds the new version may run (see ScriptJobInput.revise.maxSec). */
+  maxSec: z.number().int().min(30).max(14_400).optional(),
 });
 // The request shape (`sections` may be left out); the service parses it.
 export type ReviseScriptInput = z.input<typeof ReviseScriptInput>;

@@ -219,6 +219,8 @@ describe('NARRATING: the measured runtime', () => {
     expect(calls.rewound).toEqual([stories.K2]);
     expect(calls.revised).toEqual([{ projectId: stories.K2, sections: [], brief: expect.stringMatching(/^Cut this script to 376 seconds or less: .* Do not go below 240 seconds\.$/) }]);
     expect((await db.project.findUniqueOrThrow({ where: { id: stories.K2! } })).status).toBe('SCRIPT_DRAFT');
+    // The script stage is told the length as a number too, not only in the brief's words (KI-972).
+    expect((await db.job.findFirstOrThrow({ where: { projectId: stories.K2!, type: 'SCRIPT', status: 'QUEUED' } })).input).toMatchObject({ revise: { baseVersion: 1, sections: [], maxSec: 376 } });
     expect(await db.job.count({ where: { projectId: stories.K2!, type: 'SCRIPT', status: 'QUEUED' } })).toBe(1);
     // Asked once: a second look waits for the revision.
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'NARRATING', waiting: '2 of 3 stories are narrated (K2 is not yet)' });

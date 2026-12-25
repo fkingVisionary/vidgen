@@ -1,10 +1,20 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { aboutLocal, aboutLocalOf, displayCurrency, formatUsd, localMoney, localRateWords, setDisplayCurrency, withLocal, type DisplayCurrency } from './format.ts';
+import { aboutLocal, aboutLocalOf, displayCurrency, formatRuntime, formatUsd, localMoney, localRateWords, setDisplayCurrency, withLocal, type DisplayCurrency } from './format.ts';
 
 const AUD: DisplayCurrency = { currency: 'AUD', rate: 1.45 };
 const UNSET: DisplayCurrency = { currency: 'AUD', rate: null };
 
 afterEach(() => setDisplayCurrency(null));
+
+describe("a project's runtime", () => {
+  const p = { runtimeSec: null, targetMinutesMin: 4, targetMinutesMax: 7 };
+  it('is the length it aims at until it has one of its own: the same length its Script page asks for (KI-972)', () => {
+    expect(formatRuntime(p)).toBe('target 4–7 min');
+    expect(formatRuntime({ ...p, aimMaxMinutes: null })).toBe('target 4–7 min');
+    expect(formatRuntime({ ...p, aimMaxMinutes: 6 })).toBe('target 4–6 min');
+    expect(formatRuntime({ ...p, aimMaxMinutes: 6, runtimeSec: 305 })).toBe('5:05');
+  });
+});
 
 describe("the owner's own currency", () => {
   it('shows nothing extra while no rate is set', () => {

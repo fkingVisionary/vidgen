@@ -20,12 +20,17 @@ import {
   storyValueWeights,
   strongestStoryDimensions,
   structuralDurationSecV2,
+  aimMaxMinutes,
   appealScore,
   confidenceMultiplier,
+  cutLengthOf,
+  cutTarget,
   historicalConfidenceOf,
   historicalStatusOf,
+  personRejection,
   rankScore,
   runtimeFit,
+  runtimeLimitSec,
   runtimeTarget,
   selectionProblem,
   structuralDurationSec,
@@ -123,6 +128,56 @@ describe('selection and runtime', () => {
     expect(runtimeFit(1050, t)).toBe('NEAR');
     expect(runtimeFit(300, t)).toBe('OFF');
     expect(runtimeFit(1200, t)).toBe('OFF');
+  });
+
+  /** A story of a 4–7 minute format, with what its episode's Director wrote in its metadata. */
+  const story = (metadata?: unknown, explicit = false) => ({ targetMinutesMin: 4, targetMinutesMax: 7, targetMinutesExplicit: explicit, metadata });
+
+  it('an episode story with less room aims at a shorter range: over it is a warning, and only the format’s own bound fails it (KI-972)', () => {
+    const aimed = runtimeTarget(story({ aimMaxMinutes: 6 }));
+    expect(aimed).toEqual({ minSec: 240, maxSec: 360, targetSec: 300, limitSec: 420 });
+    const cases: [clock: string, sec: number, fit: string][] = [
+      ['3:10', 190, 'OFF'],
+      ['3:15', 195, 'NEAR'],
+      ['5:00', 300, 'WITHIN'],
+      ['6:00', 360, 'WITHIN'],
+      ['7:30', 450, 'NEAR'],
+      ['8:24', 504, 'NEAR'],
+      ['8:30', 510, 'OFF'],
+    ];
+    for (const [clock, sec, fit] of cases) expect(runtimeFit(sec, aimed), clock).toBe(fit);
+    // The bound that fails a script is the same with an aim and without one.
+    expect([runtimeLimitSec(aimed), runtimeLimitSec(runtimeTarget(story()))]).toEqual([420, 420]);
+  });
+
+  it('no aim, one that is not shorter, one that cannot be read, or minutes a person set: the project’s own range', () => {
+    for (const metadata of [undefined, null, {}, 'x', { aimMaxMinutes: 7 }, { aimMaxMinutes: 9 }, { aimMaxMinutes: 4 }, { aimMaxMinutes: 5.5 }, { aimMaxMinutes: '6' }]) {
+      expect(aimMaxMinutes(story(metadata)), JSON.stringify(metadata)).toBeNull();
+      expect(runtimeTarget(story(metadata))).toEqual({ minSec: 240, maxSec: 420, targetSec: 330 });
+    }
+    expect(aimMaxMinutes(story({ aimMaxMinutes: 6 }))).toBe(6);
+    expect(runtimeTarget(story({ aimMaxMinutes: 6 }, true))).toEqual({ minSec: 240, maxSec: 420, targetSec: 330 });
+  });
+
+  it('a script cut to a length is written to just under it, and still fails only past the project’s own bound', () => {
+    const own = runtimeTarget(story());
+    expect(cutTarget(own, 304)).toEqual({ minSec: 240, maxSec: 304, targetSec: 294, limitSec: 420 });
+    // With an aim of its own the length asked for wins, longer or shorter.
+    expect(cutTarget(runtimeTarget(story({ aimMaxMinutes: 5 })), 340)).toEqual({ minSec: 240, maxSec: 340, targetSec: 330, limitSec: 420 });
+    // At or under the project's shortest there is no room below: that length is the whole range.
+    expect(cutTarget(own, 245)).toEqual({ minSec: 240, maxSec: 245, targetSec: 240, limitSec: 420 });
+    expect(cutTarget(own, 200)).toEqual({ minSec: 200, maxSec: 200, targetSec: 200, limitSec: 420 });
+    expect(runtimeFit(474, cutTarget(own, 304))).toBe('NEAR');
+    expect(runtimeFit(510, cutTarget(own, 304))).toBe('OFF');
+    // A length asked for over the project's maximum moves no bound: what passes here passes when it is approved.
+    const long = cutTarget(own, 450);
+    expect(long).toEqual({ minSec: 240, maxSec: 450, targetSec: 440, limitSec: 420 });
+    expect([450, 504, 510].map((sec) => runtimeFit(sec, long))).toEqual(['WITHIN', 'NEAR', 'OFF']);
+  });
+
+  it('the length a version was cut to is read from its record, and from nothing else', () => {
+    expect(cutLengthOf({ askedMaxSec: 304, durationSec: 300 })).toBe(304);
+    for (const stats of [null, undefined, {}, { askedMaxSec: null }, { askedMaxSec: '304' }, { askedMaxSec: 0 }, { askedMaxSec: 304.5 }, 'x']) expect(cutLengthOf(stats)).toBeNull();
   });
 
   it('estimates a sequence from its structure', () => {
@@ -250,6 +305,21 @@ describe('story limits for the production\'s minutes', () => {
     expect(packSelectionLimits({ limits: { selection: { min: 2, max: 5 }, candidates: {} } })).toEqual({ min: 2, max: 5 });
     for (const stats of [null, undefined, {}, { limits: null }, { limits: { selection: { min: 0, max: 5 } } }, { limits: { selection: { min: 6, max: 5 } } }, { limits: { selection: { min: '2', max: 5 } } }]) {
       expect(packSelectionLimits(stats)).toEqual(STORY_LIMITS.selection);
+    }
+  });
+});
+
+describe('why a person turned a script down (KI-972)', () => {
+  const said = (notes: string | null, decidedBy: string | null = 'owner', decision = 'REJECTED', gate = 'SCRIPT') => ({ gate, decision, notes, decidedBy });
+
+  it('is the newest rejection by a person that gives a reason', () => {
+    expect(personRejection([said('Too slow'), said('  The ending gives nothing back. ')])).toBe('The ending gives nothing back.');
+    expect(personRejection([said('Too slow'), said('  ')])).toBe('Too slow');
+  });
+
+  it('is never the system’s own decision, another decision, or another gate’s', () => {
+    for (const none of [[], [said(null)], [said('x', null)], [said('x', 'judge')], [said('x', 'autopilot')], [said('x', 'director')], [said('x', 'owner', 'FLAGGED')], [said('x', 'owner', 'APPROVED')], [said('x', 'owner', 'REJECTED', 'STORY')]]) {
+      expect(personRejection(none), JSON.stringify(none)).toBeNull();
     }
   });
 });

@@ -1,5 +1,6 @@
 import {
-  ownerNotesOf,
+  cutLengthOf,
+  cutTarget,
   scriptStyleProfile,
   withScriptStyle,
   type ScriptStyleProfile,
@@ -43,6 +44,7 @@ import { moneyUses, narrationBlocks, scriptNames } from './editorial.ts';
 import { composeLineage, countKinds, keepReview, moneyUsed, moveToVisual, narrationBase, narrationGuard, narrationRecord, planNarration, renderNarrationContext, toNarrationPatch, uncertaintyOf, type NarrationPlan } from './narration.ts';
 import { buildScope, type ScriptScope } from './scope.ts';
 import { loadVersion, saveVersion, type LoadedScript } from './store.ts';
+import { editorBrief, ownerSaid, renderSiblings, scriptRejection, siblingStories } from './told.ts';
 
 /**
  * SCRIPT stage (Script Engine 1.0). Turns the approved story architecture
@@ -131,17 +133,30 @@ class ScriptRun {
     this.style = configScriptStyle(channelConfig);
     this.fictionDevices = channelConfig.profile.narrative.fictionDevices;
     this.honestyLabels = honestyLabelsOf(channelConfig.profile);
+    // A script being cut to fit its episode is written to the length asked for, not to its project's own (KI-972), and
+    // so is a version made from a cut one: sending it back for something else gives the episode no more room for it.
+    const cutNow = input.revise?.maxSec ?? null;
+    const askedMaxSec = cutNow ?? cutLengthOf(base?.row.stats);
+    const own = runtimeTarget(ctx.project);
+    const target = askedMaxSec === null ? own : cutTarget(own, askedMaxSec);
     // One story of an anthology episode stands on its own: its prompts say so and its narration is checked for it.
-    this.episodeStory = ctx.project.kind === 'EPISODE_STORY' ? { min: ctx.project.targetMinutesMin, max: ctx.project.targetMinutesMax } : null;
+    this.episodeStory = ctx.project.kind === 'EPISODE_STORY' ? { min: target.minSec / 60, max: target.maxSec / 60 } : null;
     const scope = buildScope({ architectureId: arch.id, architectureVersion: arch.version, architecture: arch.content, evidence, style: this.style, fictionDevices: this.fictionDevices, episodeStory: this.episodeStory !== null });
-    const target = runtimeTarget(ctx.project);
     const all = arch.content.sequences.map((s) => s.number);
     const mode: Mode = !input.revise ? 'DRAFT' : input.revise.factCheck ? 'FACT_CHECK' : input.revise.narration ? 'NARRATION' : input.revise.refine ? 'REFINEMENT' : input.revise.sections.length ? 'SECTIONS' : 'REVISION';
     const written = mode === 'SECTIONS' ? input.revise!.sections : mode === 'FACT_CHECK' ? [] : all;
     const unknown = written.filter((n) => !all.includes(n));
     if (unknown.length) throw new NonRetryableError(`Sections ${unknown.join(', ')} are not sequences of architecture v${arch.version}`);
-    // An episode made one story first (PILOT-SAFE-1): what its owner said about story 1 is in every other story's brief.
-    const brief = [input.notes?.trim(), ...ownerNotesOf(ctx.project.metadata)].filter(Boolean).join('\n') || null;
+    // Why a person turned the last version down is part of the brief (a fact check rewrites nothing, so it has none).
+    const rejection = mode === 'FACT_CHECK' ? null : await scriptRejection(ctx.db, ctx.project.id, base?.row.version ?? null);
+    const brief = editorBrief({ notes: input.notes, rejection, metadata: ctx.project.metadata });
+    // An episode made one story first (PILOT-SAFE-1): what its owner said about story 1's script, under a heading of
+    // its own.
+    this.ownerSaid = ownerSaid(ctx.project.metadata);
+    // How the episode's other stories open and close, for the steps that decide how this one does. Not for a cut: it
+    // changes the length and nothing else.
+    const toldWhole = cutNow === null && (mode === 'DRAFT' || mode === 'REVISION');
+    if (this.episodeStory && toldWhole) this.siblings = renderSiblings(await siblingStories(ctx.db, ctx.project));
     // A fact check rewrites nothing, but its own fixes may touch any block.
     const allowed = new Set(mode === 'FACT_CHECK' ? all : written);
     // What the fact checker reviews: the sections this run may change. When the base was never fact-checked as a whole
@@ -159,8 +174,8 @@ class ScriptRun {
           ? `Human Narration Pass on script v${base!.row.version} (Writing Engine 2): targeted edits from the house-style corpus and the diagnostics, every block's evidence kept — ${brief ? `with the director's instructions: "${clip(brief, 140)}"` : 'the house style, no director\'s instructions'}`
           : mode === 'REFINEMENT'
           ? `Refining the narration of script v${base!.row.version} for the ear (story, structure and evidence unchanged) — ${brief ? `with the director's instructions: "${clip(brief, 140)}"` : 'the house style, no director\'s instructions'}`
-          : `${mode === 'SECTIONS' ? `Rewriting section${written.length > 1 ? 's' : ''} ${written.join(', ')}` : 'Revising the whole script'} of script v${base!.row.version} from the editor's brief: "${clip(brief ?? '', 140)}"`,
-      { architectureVersion: arch.version, mode, sections: written, brief, target },
+          : `${mode === 'SECTIONS' ? `Rewriting section${written.length > 1 ? 's' : ''} ${written.join(', ')}` : 'Revising the whole script'} of script v${base!.row.version} from the editor's brief: "${clip(brief ?? '', 140)}"${askedMaxSec === null ? '' : `, to run ${askedMaxSec} s or less`}`,
+      { architectureVersion: arch.version, mode, sections: written, brief, target, ...(rejection ? { rejectedVersion: rejection.version } : {}), ...(askedMaxSec === null ? {} : { askedMaxSec }) },
     );
     const baseDigest = base ? ruleDigest(base.draft, scope, { target }) : null;
     if (base && baseDigest) await ctx.progress(`Script quality rules on v${base.row.version}: ${digestLine(baseDigest)}`, { version: base.row.version, rules: baseDigest });
@@ -262,7 +277,7 @@ class ScriptRun {
         ? await this.steps.skip('edit').then(() => ({ unavailable: `not asked again: a fact check of v${base!.row.version}` }))
         : await this.steps.step('edit', EditStep, () =>
             this.unavailableOnError(() =>
-              this.call('edit', 'script.edit', ScriptEditorOutput, 'ScriptEditorReview', scriptEditorSystemPrompt(), this.reviewPrompt(draft, scope, target, allowed, brief, { ...context, previous: base, refinement: refined !== null, narration: mode === 'NARRATION', checklist, cuts: true, reviewed: narrated }), (x) => ({ issues: x.issues.length, edits: x.edits.length, assessment: x.assessment.length })),
+              this.call('edit', 'script.edit', ScriptEditorOutput, 'ScriptEditorReview', scriptEditorSystemPrompt(), this.reviewPrompt(draft, scope, target, allowed, brief, { ...context, previous: base, refinement: refined !== null, narration: mode === 'NARRATION', checklist, cuts: true, told: [...this.ownerSaid, ...this.siblings], reviewed: narrated }), (x) => ({ issues: x.issues.length, edits: x.edits.length, assessment: x.assessment.length })),
             ),
           );
     let editor: ScriptContent['editor'] = mode === 'FACT_CHECK' ? (base!.content?.editor ?? null) : null;
@@ -311,7 +326,8 @@ class ScriptRun {
 
     // E. Performance: delivery where it matters, pauses with a reason, pronunciation — within the runtime budget.
     await this.ceiling.check();
-    const budget = performanceBudget(draft, target, allowed);
+    // It is told the length the story aims at, as every step before it was; a length the script is cut to is exact.
+    const budget = performanceBudget(draft, target, allowed, { exact: askedMaxSec !== null });
     // A fact check keeps the base's performance marks: the delivery was decided for this text.
     const perf =
       mode === 'FACT_CHECK'
@@ -321,11 +337,12 @@ class ScriptRun {
     else if ('unavailable' in perf) notes.push(`Performance pass unavailable: ${perf.unavailable}`);
     else {
       draft = applyPerformance(draft, perf, scope, allowed, notes);
-      const fit = fitPerformance(draft, target, allowed, { allowOverMax: input.allowPerformanceOverMax });
+      const held = { ...target, maxSec: budget.holdSec };
+      const fit = fitPerformance(draft, held, allowed, { allowOverMax: input.allowPerformanceOverMax });
       draft = fit.draft;
       reviewChanges.push(...fit.changes);
-      if (fit.trimmedSec > 0) notes.push(`Performance: ${fit.trimmedSec.toFixed(1)} s of pauses and slower delivery given up to stay within the ${fmtClock(target.maxSec)} maximum (${fmtClock(fit.beforeSec)} → ${fmtClock(fit.afterSec)}; ${fit.changes.map((c) => c.id).join(', ')})`);
-      else if (input.allowPerformanceOverMax && fit.beforeSec > target.maxSec) notes.push(`Performance: runs ${fmtClock(fit.beforeSec)}, past the ${fmtClock(target.maxSec)} maximum — the user allowed it`);
+      if (fit.trimmedSec > 0) notes.push(`Performance: ${fit.trimmedSec.toFixed(1)} s of pauses and slower delivery given up to stay within the ${fmtClock(budget.holdSec)} maximum (${fmtClock(fit.beforeSec)} → ${fmtClock(fit.afterSec)}; ${fit.changes.map((c) => c.id).join(', ')})`);
+      else if (input.allowPerformanceOverMax && fit.beforeSec > budget.holdSec) notes.push(`Performance: runs ${fmtClock(fit.beforeSec)}, past the ${fmtClock(budget.holdSec)} maximum — the user allowed it`);
       notes.push(...perf.notes.map((n) => `Performance: ${n}`));
     }
 
@@ -432,6 +449,8 @@ class ScriptRun {
       durationSec: timing.totalSec,
       targetSec: timing.targetSec,
       varianceSec: timing.varianceSec,
+      // What a cut asked for, beside what came back (durationSec).
+      ...(askedMaxSec === null ? {} : { askedMaxSec }),
       classes: countBy(allBlocks(draft).map((b) => b.infoClass)),
       draftBlockingFindings: blockingCount(draftFindings),
       blockingFindings: blockingCount(findings),
@@ -493,7 +512,7 @@ class ScriptRun {
     const comparison = base && (mode === 'REFINEMENT' || mode === 'NARRATION') ? refinementSummary(base, draft, content, spend) : null;
     const editorial = base && narration ? editorialSummary(base, saved, draft, content, narration) : null;
     await ctx.progress(
-      `Script v${saved.version}${base ? ` (from v${base.row.version})` : ''} saved for review: ${draft.sections.length} sections, ${timing.words} words, ${fmtClock(timing.totalSec)} against a target of ${fmtClock(timing.targetSec)} (${fmtVariance(timing.varianceSec)}) — quality gate ${report.passed ? 'PASSED' : `FAILED (${failed.map((c) => c.id).join(', ')}): approval is blocked until fixed`}`,
+      `Script v${saved.version}${base ? ` (from v${base.row.version})` : ''} saved for review: ${draft.sections.length} sections, ${timing.words} words, ${fmtClock(timing.totalSec)} against a target of ${fmtClock(timing.targetSec)} (${fmtVariance(timing.varianceSec)})${askedMaxSec === null ? '' : `; cut to ${askedMaxSec} s or less asked for, ${Math.round(timing.totalSec)} s made`} — quality gate ${report.passed ? 'PASSED' : `FAILED (${failed.map((c) => c.id).join(', ')}): approval is blocked until fixed`}`,
       {
         scriptId: saved.id,
         version: saved.version,
@@ -503,6 +522,7 @@ class ScriptRun {
         durationSec: timing.totalSec,
         targetSec: timing.targetSec,
         varianceSec: timing.varianceSec,
+        ...(askedMaxSec === null ? {} : { askedMaxSec }),
         sections: draft.sections.map((s) => `${s.sequence}. ${s.title}: ${s.blocks.length} blocks, ${sectionWords(s)} words, ${fmtClock(sectionDurationSec(s))}${s.written ? '' : ' (copied)'}`),
         classes: stats.classes,
         failedChecks: failed.map((c) => `${c.id}: ${c.detail}`),
@@ -581,6 +601,7 @@ class ScriptRun {
   private async plan(scope: ScriptScope, target: RuntimeTarget, brief: string | null, base: LoadedScript | null): Promise<PlannerOutput> {
     const parts = [this.header(target)];
     if (brief) parts.push('', `# The editor's brief for this version (follow it)\n${brief}`);
+    parts.push(...this.ownerSaid, ...this.siblings);
     if (base) parts.push('', `# The current script (v${base.row.version}) — the version to improve`, renderScript(base.draft));
     parts.push('', renderArchitecture(scope), '', renderEvidence(scope));
     return this.call('plan', 'script.plan', PlannerOutput, 'ScriptPlan', plannerSystemPrompt(target), parts.join('\n'), (x) => ({ sections: x.sections.length }));
@@ -597,6 +618,7 @@ class ScriptRun {
   private async write(scope: ScriptScope, target: RuntimeTarget, brief: string | null, plans: ReadonlyMap<number, ScriptSectionPlan>, narrator: ScriptContent['narrator'], base: LoadedScript | null): Promise<WriterOutput> {
     const parts = [this.header(target)];
     if (brief) parts.push('', `# The editor's brief for this version (answer it)\n${brief}`);
+    parts.push(...this.ownerSaid, ...this.siblings);
     if (base) parts.push('', `# The current script (v${base.row.version}) — rewrite it as a whole; keep what works`, renderScript(base.draft));
     parts.push('', this.renderPlan(plans, narrator), '', renderArchitecture(scope), '', renderEvidence(scope));
     return this.call('write', 'script.write', WriterOutput, 'DocumentaryScript', writerSystemPrompt(target), parts.join('\n'), summarizeWriter);
@@ -610,6 +632,7 @@ class ScriptRun {
       `# Rewrite section${sections.length > 1 ? 's' : ''} ${sections.join(', ')} of script v${base.row.version}; every other section stays exactly as it is`,
       brief ? `The editor's brief: ${brief}` : 'No brief: improve what the editor marked.',
       ...(notes.length ? ["The editor's notes on these sections:", ...notes] : []),
+      ...this.ownerSaid,
       '',
       `# Script v${base.row.version} (all sections, for the joins)`,
       renderScript(base.draft),
@@ -673,6 +696,7 @@ class ScriptRun {
       "# The director's instructions (rank 5: they may steer style, emphasis, pacing and creative direction; never parts 1 and 3)",
       instructions ?? 'None. Apply the refinement style in full.',
       ...(sectionNotes.length ? ["The director's notes on sections:", ...sectionNotes] : []),
+      ...this.ownerSaid,
     ];
     return this.call('write', 'script.refine', RefineOutput, 'RefinedScript', refineSystemPrompt(target), parts.join('\n'), (x) => ({ ...summarizeWriter(x), keptLines: x.keptLines.length }));
   }
@@ -704,6 +728,7 @@ class ScriptRun {
       "# The director's instructions (they may steer style and emphasis; never the evidence)",
       brief ?? 'None. Apply the house style in full.',
       ...(sectionNotes.length ? ["The director's notes on sections:", ...sectionNotes] : []),
+      ...this.ownerSaid,
     ].join('\n');
   }
 
@@ -729,6 +754,8 @@ class ScriptRun {
       narration?: boolean;
       checklist?: readonly string[] | null;
       cuts?: boolean;
+      /** What the script editor is told of the episode's other stories: the owner's words, how they open and close. */
+      told?: readonly string[];
       kept?: readonly string[];
       changeLog?: ScriptChangeLog | null;
       reviewed?: readonly ScriptReviewChange[];
@@ -751,6 +778,7 @@ class ScriptRun {
       this.header(target),
       `This version runs ${fmtClock(timing.totalSec)} (${timing.words} spoken words), measured from the script.`,
       ...(brief ? ['', `# The editor's brief for this version\n${brief}`] : []),
+      ...(opts.told ?? []),
       ...(opts.recheck
         ? ['', `# A fact check of this version as it stands — check these blocks first: a critical issue found in them before, or narration changed since the last fact check (${opts.recheck.length})`, ...(opts.recheck.length ? opts.recheck : ['- none: check the whole script'])]
         : []),
@@ -832,6 +860,9 @@ class ScriptRun {
   private honestyLabels: HonestyLabels = 'tag';
   /** Set for a story of an anthology episode: its length in minutes (the paragraph its writing prompts get). */
   private episodeStory: { min: number; max: number } | null = null;
+  /** What the owner said about another story, and how the episode's others are told (told.ts): prompt lines, or none. */
+  private ownerSaid: string[] = [];
+  private siblings: string[] = [];
 
   private async call<T>(step: ScriptStep, task: string, schema: z.ZodType<T>, schemaName: string, system: string, content: string, summarize: (x: T) => Record<string, unknown>): Promise<T> {
     const { ctx, cfg } = this;

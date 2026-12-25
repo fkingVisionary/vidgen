@@ -191,6 +191,10 @@ describe("an anthology story's paragraph in the script prompts", () => {
     expect(added).not.toMatch(TOPIC);
   });
 
+  it('a story being cut is told the length asked for in minutes and seconds (KI-972)', () => {
+    expect(episodeStoryRules({ min: 4, max: 304 / 60 })).toMatch(/^THIS SCRIPT IS ONE STORY OF AN ANTHOLOGY EPISODE — 4:00 to 5:04 long \(minutes and seconds\), and complete in itself\./);
+  });
+
   it('names every phrase the lint blocks, so the writer is told what the rule will refuse', () => {
     const rules = episodeStoryRules({ min: 4, max: 6 });
     for (const phrase of ['welcome back', 'next story', 'next up', 'this episode', 'previous story', 'subscribe', 'like and']) {

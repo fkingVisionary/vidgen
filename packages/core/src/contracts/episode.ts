@@ -1242,12 +1242,49 @@ export type FirstStoryTermSampleInput = z.infer<typeof FirstStoryTermSampleInput
 export const ownerNoteLine = (text: string) => `The owner said, about story 1: ${text.trim()}`;
 
 /**
- * The owner's notes a story of an episode made one story first was commissioned with (project.metadata.ownerNotes,
- * each "The owner said, about story 1: …"): its script and storyboard briefs include them. Empty: none.
+ * Which of the two stops an owner's note was given at (KI-972): story 1's script, or its finished video. What is said
+ * about a finished video is about its pictures and sound, so it is never an order to another story's writer.
  */
+export const OWNER_NOTE_STOPS = ['script', 'watch'] as const;
+export type OwnerNoteStop = (typeof OWNER_NOTE_STOPS)[number];
+
+/** The most owner's notes a story's briefs carry: the newest. */
+export const MAX_OWNER_NOTES = 12;
+
+/** An owner's note as a story's project keeps it: its line, and the stop it was given at (null: not known). */
+export interface CarriedOwnerNote {
+  line: string;
+  stop: OwnerNoteStop | null;
+}
+
+/** The project metadata that carries the owner's notes ({}: none); ownerNotesWithStops reads it back. */
+export function ownerNotesMetadata(notes: readonly CarriedOwnerNote[]): {
+  ownerNotes?: string[];
+  ownerNoteStops?: (OwnerNoteStop | null)[];
+} {
+  return notes.length ? { ownerNotes: notes.map((n) => n.line), ownerNoteStops: notes.map((n) => n.stop) } : {};
+}
+
+/**
+ * The owner's notes a story of an episode made one story first was commissioned with (project.metadata.ownerNotes,
+ * each "The owner said, about story 1: …"), each with the stop it was given at (metadata.ownerNoteStops, in the same
+ * order). A project commissioned before the stops were kept, or a list that does not match, has notes of no known stop.
+ */
+export function ownerNotesWithStops(metadata: unknown): CarriedOwnerNote[] {
+  const m = (metadata && typeof metadata === 'object' ? metadata : {}) as Record<string, unknown>;
+  const lines: unknown[] = Array.isArray(m.ownerNotes) ? m.ownerNotes : [];
+  const kept: unknown[] = Array.isArray(m.ownerNoteStops) ? m.ownerNoteStops : [];
+  const stops = kept.length === lines.length ? kept : [];
+  const notes = lines.flatMap((line, i): CarriedOwnerNote[] => {
+    if (typeof line !== 'string' || !line.trim()) return [];
+    return [{ line: line.trim(), stop: OWNER_NOTE_STOPS.find((s) => s === stops[i]) ?? null }];
+  });
+  return notes.slice(0, MAX_OWNER_NOTES);
+}
+
+/** The owner's notes a story was commissioned with, whatever stop they were given at (the storyboard's). Empty: none. */
 export function ownerNotesOf(metadata: unknown): string[] {
-  const notes = (metadata && typeof metadata === 'object' ? (metadata as { ownerNotes?: unknown }).ownerNotes : undefined) ?? [];
-  return Array.isArray(notes) ? notes.filter((n): n is string => typeof n === 'string' && n.trim().length > 0).map((n) => n.trim()).slice(0, 12) : [];
+  return ownerNotesWithStops(metadata).map((n) => n.line);
 }
 
 // ── The New video sheet (V3): what the dashboard reads before and after Gate 1 ──
