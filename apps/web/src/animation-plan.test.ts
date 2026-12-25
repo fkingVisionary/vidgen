@@ -378,6 +378,10 @@ describe('a render in words', () => {
   it('which part of the work a render is on, from the lines its job writes (KI-964)', () => {
     expect(progressWords('Drawing the cast: picture 34 of 92 (pose the-mayor/points); 30 drawn new so far, the rest already in the library')).toBe('Drawing the people, places and things: 34 of 92');
     expect(progressWords("Sent 24 requests to the AI's batch service (half price), waiting at most 60 minutes")).toBe('Waiting for the AI to answer: it can take up to an hour, and costs half as much this way');
+    // The line a render writes before each pause (service-wait.ts, KI-969).
+    const line = 'The drawing service is not answering; waiting, nothing is lost (it is asked again in 5 minutes)';
+    const said = 'Waiting: a service it needs is not answering. It asks again by itself, and nothing is lost';
+    expect(progressWords(line)).toBe(said);
     expect(progressWords('Art direction: designing the cast of this video (a model call)')).toBe('Planning the people, places and things');
     expect(progressWords('Choreographing section 3: 5 shot(s) (answered by the batch service)')).toBe('Planning what happens in each scene');
     expect(progressWords("Director's review: 107 of 107 scene(s) read, 12 under 7 of 10")).toBe('Planning what happens in each scene');

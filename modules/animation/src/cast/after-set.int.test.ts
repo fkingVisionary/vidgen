@@ -48,7 +48,7 @@ const scene = async (width: number, height: number, body: string) => new Uint8Ar
 function providers(ai: AIProvider, mock = false) {
   const base = createProviders(ALL_MOCK);
   const requests: ImageRequest[] = [];
-  const state = { afresh: 0 };
+  const state = { afresh: 0, down: false };
   const image: ImageProvider = mock
     ? Object.assign(Object.create(Object.getPrototypeOf(base.image)), base.image, { generate: async (req: ImageRequest) => (requests.push(req), base.image.generate(req)) })
     : {
@@ -58,8 +58,9 @@ function providers(ai: AIProvider, mock = false) {
         check: () => base.image.check(),
         generate: async (req) => {
           requests.push(req);
-          const made = await base.image.generate(req);
           const after = req.prompt.includes(SAME_PLACE_AGAIN);
+          if (after && state.down) throw new ProviderError('fake-images', 'HTTP 503: busy', true, { status: 503 });
+          const made = await base.image.generate(req);
           const body = !after ? ROOM : state.afresh-- > 0 ? ELSEWHERE : `${ROOM}${BLOWN}`;
           return { ...made, bytes: await scene(req.width, req.height, body), costUsd: 0.001, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: 0.001 } };
         },
@@ -109,6 +110,63 @@ describe('a place as the story left it is painted from its own picture (KI-836)'
     expect(await db.castSet.findFirstOrThrow({ where: { key: DEPOT.key } })).toMatchObject({ status: 'APPROVED', imageAssetId: depot.item.imageAssetId });
 
     // Asked again, it is the library's: nothing is painted.
+    requests.length = 0;
+    expect((await library.ensureSet(AFTER)).created).toBe(false);
+    expect(requests).toHaveLength(0);
+  });
+
+  // KI-969: the two are drawn one after the other. A service that went down between them left the depot as it was drawn
+  // new before its door is blown open, and the old room after it, in every later video too.
+  it('is owed again once its place has a new picture, until it is painted from that one', async () => {
+    await seedAnimationLibrary(db);
+    const guide = await getEffectiveGuide(db, HISTORY_ECONOMICS_CHANNEL.slug);
+    const { set, requests, state } = providers(new Vision());
+    const deps = { db, providers: set, guide, budget: async () => true };
+    const library = await CastLibrary.forChannel(deps, HISTORY_ECONOMICS_CHANNEL.slug);
+    const row = () => db.castSet.findFirstOrThrow({ where: { key: AFTER.key } });
+    const from = async () => ((await row()).qa as { paintedFrom?: string }).paintedFrom;
+    const first = await library.ensureSet(DEPOT);
+    await library.ensureSet(AFTER);
+    expect(await from()).toBe(first.item.imageAssetId);
+    expect(await library.owesPlace(await row(), DEPOT.key)).toBe(false);
+
+    // One approved before its record named that picture owes nothing until the picture is noted, which is done before
+    // its place is drawn again.
+    const { paintedFrom: _none, ...qa } = (await row()).qa as Record<string, unknown>;
+    await db.castSet.update({ where: { id: (await row()).id }, data: { qa: qa as never } });
+    expect(await library.owesPlace(await row(), DEPOT.key)).toBe(false);
+    await library.notePlace(AFTER.key, DEPOT.key);
+    expect(await from()).toBe(first.item.imageAssetId);
+
+    const second = await library.ensureSet(DEPOT, { force: true, notes: [] });
+    expect(second.item.imageAssetId).not.toBe(first.item.imageAssetId);
+    await library.notePlace(AFTER.key, DEPOT.key);
+    expect(await library.owesPlace(await row(), DEPOT.key)).toBe(true);
+
+    // The service down: the failure is given on, the picture kept and still owed.
+    const old = (await row()).imageAssetId;
+    state.down = true;
+    await expect(library.ensureSet(AFTER)).rejects.toMatchObject({ status: 503 });
+    expect(await row()).toMatchObject({ status: 'APPROVED', imageAssetId: old });
+    expect(await library.owesPlace(await row(), DEPOT.key)).toBe(true);
+    // Back: painted from the depot's new picture, once.
+    state.down = false;
+    requests.length = 0;
+    expect((await library.ensureSet(AFTER)).created).toBe(true);
+    expect((await row()).imageAssetId).not.toBe(old);
+    expect(await from()).toBe(second.item.imageAssetId);
+    const before = await pictureOf(set, second.item.imageAssetId);
+    expect(Buffer.from(requests[0]!.referenceImages![0] as Uint8Array).equals(Buffer.from(before))).toBe(true);
+    expect((await library.ensureSet(AFTER)).created).toBe(false);
+    expect(requests).toHaveLength(1);
+
+    // One whose new pictures all fail their checks keeps the picture it has, and is not paid for again.
+    await library.ensureSet(DEPOT, { force: true, notes: [] });
+    state.afresh = 9;
+    const kept = (await row()).imageAssetId;
+    expect((await library.ensureSet(AFTER)).created).toBe(false);
+    expect(await row()).toMatchObject({ status: 'APPROVED', imageAssetId: kept });
+    expect(await library.owesPlace(await row(), DEPOT.key)).toBe(false);
     requests.length = 0;
     expect((await library.ensureSet(AFTER)).created).toBe(false);
     expect(requests).toHaveLength(0);

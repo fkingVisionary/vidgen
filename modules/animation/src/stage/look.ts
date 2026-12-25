@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LOOK_THRESHOLD_RANGE, RenderStageParams, honestyLabelsOf, narratorZone, type ChannelNarrator, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
-import type { ChatImage } from '@docengine/providers';
+import type { ChatImage, ProviderError } from '@docengine/providers';
 import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
+import { SilentCalls, isPassing } from './service-wait.ts';
 import { lightOfTint } from '../cast/prompts.ts';
 import { propAt } from '@docengine/render';
 import { flies } from './rules.ts';
@@ -463,6 +464,7 @@ export const DEFECT_OUTCOMES = {
   leftOut: 'no redraw passed: left out of this render',
   keptProp: 'no redraw passed: the prop is used as it was',
   notLibrary: 'not drawn again (it is not an approved library item)',
+  notChecked: 'its picture could not be checked (the AI service did not answer): used as it was',
   marked: 'marked, the next run that uses it draws it again, told so',
 } as const;
 export type DefectOutcome = keyof typeof DEFECT_OUTCOMES;
@@ -482,4 +484,57 @@ export function batches<T>(items: readonly T[], size = LOOK_BATCH_SCENES): T[][]
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
+}
+
+/** What came of asking the judge about one batch: its answer, the note of a call that was not made, or its failure. */
+export type BatchAsked<A> = { answer: A } | { notAsked: string } | { failed: ProviderError };
+
+/**
+ * KI-969: every batch asked about once, in order, then once more each batch whose call failed in a way that asking
+ * again can mend: the service did not answer, or its answer did not match its schema. One such batch left its scenes
+ * unjudged for good: never staged again, their drawing defects never drawn again. `ask` is given the failure the
+ * second time. A batch that fails twice, or whose second ask does not fit under the ceiling, stands as it first failed.
+ * One the service still does not answer for ends the second asks: it has been waited for by then, and is down. Two in a
+ * row it does not answer for end the first asks the same way (SilentCalls): the rest stand as the last of them failed.
+ *
+ * `kept`: the answer a batch had in an earlier try of the job, which is not asked for again. `down`: the failure of a
+ * batch the service gave no answer for, and none for any other batch since; null where there is none. A batch it did
+ * not answer for, though it answered for another one after it, failed for a reason of its own.
+ */
+export async function askBatches<B, A>(
+  list: readonly B[],
+  ask: (batch: B, before: ProviderError | null) => Promise<BatchAsked<A>>,
+  kept: (batch: B) => A | undefined = () => undefined,
+): Promise<{ got: BatchAsked<A>[]; down: ProviderError | null }> {
+  const got: BatchAsked<A>[] = [];
+  let answers = 0;
+  /** How many answers had come when each batch first failed. */
+  const failedAt = new Map<number, number>();
+  const silent = new SilentCalls();
+  let last: BatchAsked<A> | null = null;
+  for (const [i, batch] of list.entries()) {
+    const had = kept(batch);
+    if (had !== undefined) {
+      got.push({ answer: had });
+      continue;
+    }
+    const first: BatchAsked<A> = silent.down && last ? last : await ask(batch, null);
+    last = first;
+    got.push(first);
+    if ('answer' in first) answers += 1;
+    else if ('failed' in first) failedAt.set(i, answers);
+    if (!('notAsked' in first)) silent.note('failed' in first ? first.failed : undefined);
+  }
+  for (const [i, batch] of list.entries()) {
+    if (silent.down) break;
+    const first = got[i]!;
+    if (!('failed' in first) || !first.failed.retryable) continue;
+    const again = await ask(batch, first.failed);
+    if ('answer' in again) {
+      got[i] = again;
+      answers += 1;
+    } else if ('failed' in again && isPassing(again.failed)) break;
+  }
+  const down = got.find((g, i) => 'failed' in g && isPassing(g.failed) && failedAt.get(i) === answers);
+  return { got, down: down && 'failed' in down ? down.failed : null };
 }

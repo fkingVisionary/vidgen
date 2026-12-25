@@ -1,7 +1,7 @@
 import { roundUsd } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import type { StageContext } from '@docengine/pipeline';
-import { outOfCredit, type ReasoningEffort } from '@docengine/providers';
+import { stopsTheJob, type ReasoningEffort } from '@docengine/providers';
 import { GAP_COLOURS, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
 import { z } from 'zod';
 import { qaCallTokens, qaUsd } from '../cast/service.ts';
@@ -196,8 +196,9 @@ export async function askGapReader(
     return gapVerdicts(r.object.areas, question.colours);
   } catch (err) {
     ctx.signal.throwIfAborted();
-    // An AI account with no credit left stops the render (job.ts), as at every other model call.
-    if (outOfCredit(err)) throw err;
+    // An AI account with no credit left, or whose key or model is refused, stops the render (job.ts), as at every other
+    // model call.
+    if (stopsTheJob(err, ctx.providers)) throw err;
     ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'the gap reader could not be asked about a drawing: its white is left as the local tests left it');
     return null;
   }

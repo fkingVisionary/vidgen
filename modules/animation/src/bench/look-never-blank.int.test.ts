@@ -184,7 +184,7 @@ describe('never blank in the look bench', () => {
     expect(one.files.some((f) => f.startsWith('public/') && (f.includes(STAGE) || f.includes(CHAPEL)))).toBe(false);
     const last = reports.at(-1)!;
     expect(last.cast.filter((c) => c.status !== 'APPROVED').map((c) => [c.kind, c.key, c.status])).toEqual(expect.arrayContaining([['set', CHAPEL, 'FAILED'], ['set', STAGE, 'DRAFT']]));
-    expect(last.notes).toContain(`set ${STAGE}: DRAFT, not checked for the place it shows, so it is not used (the next run paints it again)`);
+    expect(last.notes).toContain(`set ${STAGE}: DRAFT, not checked for the place it shows, so it is not used (the next run checks it again)`);
     expect(last.notes).toContain((one.error as NeverBlankError).message);
     // The unchecked stage was painted once (an unanswered check is not a rejection: no repaint in the run).
     expect(images.prompts.filter((p) => /A wooden stage in the town square/i.test(p))).toHaveLength(1);

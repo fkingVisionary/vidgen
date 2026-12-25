@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { sayWhatGuide } from '@docengine/channel';
 import { ChannelStyleGuideContent, NO_STYLE_ANCHORS, NewChannelGuideContent, RenderStageParams, historyEconomicsGuide, roundUsd, type CreateChannelInput, type LookSceneScore } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
-import { ProviderError, outOfCredit, sniffImage, type ProviderSet } from '@docengine/providers';
+import { ProviderError, sniffImage, stopsTheJob, type ProviderSet } from '@docengine/providers';
 import { renderVideo } from '@docengine/render';
 import sharp from 'sharp';
 import { importStyleAnchor, loadAnchors } from '../cast/anchors.ts';
@@ -426,7 +426,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         else if (status === 'REJECTED') missing.set(`${need.kind}:${need.key}`, failedQa(rejectionReasons(qa)));
         if (uncheckedSet && asset) {
           missing.set(`set:${need.key}`, 'its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)');
-          notes.push(`set ${need.key}: ${status}, not checked for the place it shows, so it is not used (the next run paints it again)`);
+          notes.push(`set ${need.key}: ${status}, not checked for the place it shows, so it is not used (the next run checks it again)`);
           unused.set(path, await bytesOf(asset));
           entry.file = `not-used/${path}`;
         } else if (asset && status !== 'REJECTED') {
@@ -444,8 +444,9 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         castOut.push(entry);
       } catch (err) {
         // An unpriced image model is not caught: nothing could be painted with it (the run fails, saying why). Nor is an
-        // account with no credit left: every picture after it would be bought and lost (KI-967).
-        if (outOfCredit(err) || !(err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
+        // account with no credit left (KI-967) or a refused key (KI-969): every picture after it would be bought and
+        // lost.
+        if (stopsTheJob(err, providers) || !(err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
         // A call that failed (a provider error) is FAILED, as the anchors' are; REJECTED is only what failed its QA.
         const status = err instanceof CastBudgetError ? 'OVER_BUDGET' : err instanceof CastPresenterError ? 'REFUSED' : err instanceof ProviderError ? 'FAILED' : 'REJECTED';
         if (need.kind === 'set' && err instanceof CastRejectedError) rejectedSets.set(need.key, { attempts: 0, reasons: err.reasons });
@@ -899,7 +900,7 @@ async function anchorCandidates(a: {
       const reasons = c.status === 'REJECTED' ? [...new Set(c.qa.attempts.flatMap((x) => x.reasons))] : [uncheckedWhy(cap, refused0, failed0)];
       tried = { status: c.status, file: NOT_USED_FILE[role], reasons, prompt: c.prompt.prompt };
     } catch (err) {
-      if (outOfCredit(err) || !(err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
+      if (stopsTheJob(err, providers) || !(err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof ProviderError)) throw err;
       tried = err instanceof CastBudgetError ? { status: 'OVER_BUDGET', file: null, reasons: ["not painted: the run's cap would be passed"] } : { status: 'FAILED', file: null, reasons: [err.message] };
     }
     const costUsd = roundUsd(cap.spent() - spent0);

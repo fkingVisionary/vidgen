@@ -125,5 +125,25 @@ export const isOutputCutOff = (err: unknown): boolean => err instanceof Provider
  */
 export const outOfCredit = (err: unknown): err is ProviderError => err instanceof ProviderError && err.status === 402;
 
+/**
+ * Whether a provider's failure is about the account or its set-up, not about what was asked (KI-969): no credit left
+ * (outOfCredit), a key it does not take (HTTP 401) or does not let do this (403), or, from the AI provider alone, a
+ * model it does not have (404: from any other provider that is one missing file or voice). Every call after it would
+ * be refused the same way, so a job stops on it and says so, where any other refusal costs it one item. `providers`
+ * says who the AI provider is; without it a 404 is never one of these. A MOCK AI has no account. A picture refused for
+ * what it would show (ImageRefusedError, told by its name: that file imports this one) is about what was asked,
+ * whatever status it came with.
+ */
+export const stopsTheJob = (
+  err: unknown,
+  providers?: { ai: { info: Pick<ProviderInfo, 'name' | 'mock'> } },
+): err is ProviderError => {
+  if (outOfCredit(err)) return true;
+  if (!(err instanceof ProviderError) || err.name === 'ImageRefusedError') return false;
+  if (err.status === 401 || err.status === 403) return true;
+  const ai = providers?.ai.info;
+  return err.status === 404 && !!ai && !ai.mock && err.provider === ai.name;
+};
+
 /** Async generation lifecycle shared by video, image and render providers. */
 export type GenerationState = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { DEFAULT_RECENT_YEARS, SetModernAnchorsInput, roundUsd, type ModernAnchorRole, type ModernAnchorsView, type ModernCandidateMiss, type ModernCandidateView, type ModernDrawResult } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
-import { ProviderError, outOfCredit, type ProviderSet } from '@docengine/providers';
+import { ProviderError, outOfCredit, stopsTheJob, type ProviderSet } from '@docengine/providers';
 import { storeLibraryAsset } from '../assets.ts';
 import { benchCap } from '../bench/cap.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastUnpricedError, type AnchorCandidateSpec } from '../cast/service.ts';
@@ -189,9 +189,10 @@ export async function drawModernCandidates(o: DrawModernOptions): Promise<Modern
       else if (err instanceof ProviderError || err instanceof CastPresenterError || err instanceof CastUnpricedError) missed.push({ anchor: input.role, label, status: 'FAILED', reasons: [err.message] });
       else throw err;
       // An account with no credit left would fail every sample after this one, each picture bought and none kept: the draw
-      // ends here with what it has (KI-967).
-      if (outOfCredit(err)) {
-        for (const { role, label } of specs.slice(i + 1)) missed.push({ anchor: role, label, status: 'FAILED', reasons: ['not drawn: an account the draw needs is out of credit'] });
+      // ends here with what it has (KI-967). So would a refused key (KI-969).
+      if (stopsTheJob(err, providers)) {
+        const why = outOfCredit(err) ? 'is out of credit' : 'refused this system';
+        for (const { role, label } of specs.slice(i + 1)) missed.push({ anchor: role, label, status: 'FAILED', reasons: [`not drawn: an account the draw needs ${why}`] });
         o.onProgress?.(specs.length, specs.length);
         break;
       }
