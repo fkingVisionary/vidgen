@@ -41,8 +41,9 @@ export function runtimeFloorSec(format: Pick<ChannelFormat, 'stories' | 'totalMi
 
 /**
  * Whether a story's approved architecture or script is estimated under the format's floor (§3.6): the runtime would
- * need padding, so the Autopilot does not start the next paid step and the Director replaces the story. Pure. False
- * for anything but an episode's story, and for an artifact with no estimate (what is not known is not a rejection).
+ * need padding, so the Autopilot does not start the next paid step and the Director replaces the story, unless a person
+ * approved that version: then its callers keep the story and go on with it (KI-968). Pure. False for anything but an
+ * episode's story, and for an artifact with no estimate (what is not known is not a rejection).
  */
 export function belowFloor(project: { kind: ProjectKind }, artifact: { estimatedDurationSec: number | null }, format: Pick<ChannelFormat, 'stories' | 'totalMinutes'>): boolean {
   if (project.kind !== 'EPISODE_STORY' || artifact.estimatedDurationSec === null) return false;

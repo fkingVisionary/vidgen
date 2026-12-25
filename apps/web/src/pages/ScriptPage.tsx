@@ -6,7 +6,7 @@ import { api } from '../api.ts';
 import { StatusBadge } from '../components/badges.tsx';
 import { QualityReportView, Section } from '../components/evidence.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
-import { AssessmentList, JudgmentsSection, MeasurementsSection, ReviewChangesSection, SectionCard, TimingSummary, VersionsTab, VoiceTab, answeredBy, button, useScriptRequest } from '../components/script.tsx';
+import { AssessmentList, HeldNote, JudgmentsSection, MeasurementsSection, ReviewChangesSection, SectionCard, TimingSummary, VersionsTab, VoiceTab, answeredBy, button, heldToSec, useScriptRequest } from '../components/script.tsx';
 import { EditorialTab } from '../components/editorial.tsx';
 import { AboutLocal } from '../components/progress.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
@@ -184,6 +184,32 @@ export function revisionText(
   return typed && typed.scriptId === s?.id ? typed.text : revisionStart(s);
 }
 
+/**
+ * The script's owner turned its newest version down, and nothing runs (KI-972): what became of that, first on the page,
+ * and what to press. The rejection starts nothing by itself, and both ways on were folded: on a phone the page read as
+ * if it had done nothing. Null: no such version, something runs, or the Autopilot goes on by itself.
+ */
+export function turnedDownText(
+  v: Pick<ScriptView, 'script' | 'scripts'>,
+  o: { status: string; running: boolean; autopilot?: string | undefined },
+): { title: string; said: string | null; next: string } | null {
+  const s = v.script;
+  if (!s || o.running || o.status !== 'SCRIPT_DRAFT' || o.autopilot === 'WORKING') return null;
+  if (s.status !== 'REJECTED' || s.version !== v.scripts[0]?.version) return null;
+  const said = personRejection(s.approvals);
+  // Only what a whole draft or revision cost says what the next one will: a version made by writing one section again,
+  // or by a fact check, cost a fraction of it.
+  const whole = s.origin === 'DRAFT' || s.origin === 'REVISION';
+  const usd = whole ? (s.cost?.totalUsd ?? 0) : 0;
+  const written = `Writing v${s.version} cost ${withLocal(formatUsd(usd), usd)}; a revision takes about as much.`;
+  const revise = `Have it revised below${said ? ', with your words' : ''}, or write a fresh draft.`;
+  return {
+    title: said ? `You turned v${s.version} down` : `Script v${s.version} was turned down`,
+    said,
+    next: `Nothing is written until you ask for it. ${revise}${usd >= 0.005 ? ` ${written}` : ''}`,
+  };
+}
+
 export function ScriptActions({ project: p, view: v, running, onQueued }: { project: ProjectDetailView; view: ScriptView; running: boolean; onQueued: () => void }) {
   const [notes, setNotes] = useState('');
   const [gateNotes, setGateNotes] = useState('');
@@ -194,6 +220,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   const brief = revisionText(s, typed);
   // The script stage reads the newest version's rejection itself; an older one's words are only in the box.
   const newestTurnedDown = !!said && s?.version === v.scripts[0]?.version;
+  const turnedDown = turnedDownText(v, { status: p.status, running, autopilot: p.autopilot?.state });
   // Off by default: the performance pass stays within the runtime maximum unless the user says otherwise.
   const [overMax, setOverMax] = useState(false);
   const over = overMax ? { allowPerformanceOverMax: true } : {};
@@ -219,15 +246,21 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   // The gate waits for a fact check: changed narration not checked since, or a fact checker that never answered (an
   // episode frame's parts no fact check that answered has covered, too).
   const factCheckDue = !!s?.qualityReport?.checks.some((c) => (c.id === 'fact_check' || c.id === 'fact_checked' || c.id === 'episode.fact-checked') && c.status === 'FAIL');
-  // A story that aims under its format's maximum is held to its aim, with a few seconds over at most (KI-972).
-  const pausesMay = p.aimMaxMinutes
-    ? `past the ${fmtClock(p.aimMaxMinutes * 60)} it aims at. Off: once it is that long they add a few seconds at most`
-    : `past the ${fmtClock(p.targetMinutesMax * 60)} maximum. Off: the performance pass stays within it`;
-  const overMaxToggle = (id: string) => (
+  // A story that aims under its format's maximum is held to its aim, with a few seconds over at most; a version made
+  // from one that was cut is held to that length, whatever the story aims at (KI-972).
+  const pausesMay = (from: ScriptVersionView | null) => {
+    const held = from && heldToSec(from);
+    if (held) return `past the ${fmtClock(held)} it was cut to. Off: the performance pass stays within it`;
+    return p.aimMaxMinutes
+      ? `past the ${fmtClock(p.aimMaxMinutes * 60)} it aims at. Off: once it is that long they add a few seconds at most`
+      : `past the ${fmtClock(p.targetMinutesMax * 60)} maximum. Off: the performance pass stays within it`;
+  };
+  /** `from`: the version the new one is made from (null: a fresh draft, which no cut holds). */
+  const overMaxToggle = (id: string, from: ScriptVersionView | null) => (
     <label htmlFor={id} className="mt-2 flex items-start gap-2 text-xs text-stone-600">
       <input id={id} type="checkbox" checked={overMax} onChange={(e) => setOverMax(e.target.checked)} className="mt-0.5" />
       <span>
-        Let pauses and slower delivery take it {pausesMay}, giving up the least valuable timing first.
+        Let pauses and slower delivery take it {pausesMay(from)}, giving up the least valuable timing first.
       </span>
     </label>
   );
@@ -256,11 +289,19 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
             The story architecture{v.architecture ? ` v${v.architecture.version}` : ''} is approved. The Script Engine plans the narration, writes it, gives it a Human Narration Pass in the house style, has a script editor and a fact checker review it, and marks the performance — then stops for you. No voice is generated.
           </p>
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Instructions for the writer (optional) — e.g. keep the opening under a minute" className="mt-2 w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
-          {overMaxToggle('over-max-draft')}
+          {overMaxToggle('over-max-draft', null)}
           <button disabled={generate.isPending || !v.editorial.generate.allowed} onClick={() => generate.mutate(undefined)} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
             Generate Script Draft
           </button>
           {v.editorial.generate.reason && <span className="ml-2 text-xs text-amber-700">{v.editorial.generate.reason}</span>}
+        </div>
+      )}
+
+      {turnedDown && (
+        <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950" data-turned-down>
+          <p className="font-semibold">{turnedDown.title}</p>
+          {turnedDown.said && <p className="mt-1 break-words">“{turnedDown.said}”</p>}
+          <p className="mt-1">{turnedDown.next}</p>
         </div>
       )}
 
@@ -333,7 +374,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
             Director's instructions (optional)
           </label>
           <textarea id="narration-instructions" value={voiceNotes} onChange={(e) => setVoiceNotes(e.target.value)} rows={2} placeholder="e.g. keep the companion's scenes spare" className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
-          {overMaxToggle('over-max-narrate')}
+          {overMaxToggle('over-max-narrate', s)}
           <button disabled={narrate.isPending} onClick={() => narrate.mutate(undefined)} className={`${button} mt-1 bg-emerald-700 text-white hover:bg-emerald-600`}>
             Run the narration pass
           </button>
@@ -352,7 +393,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
             Director's instructions (optional)
           </label>
           <textarea id="director-instructions" value={direction} onChange={(e) => setDirection(e.target.value)} rows={3} placeholder="e.g. drier humour in the opening; let the court scene breathe; keep the companion out of section 5" className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
-          {overMaxToggle('over-max-refine')}
+          {overMaxToggle('over-max-refine', s)}
           <button disabled={refine.isPending} onClick={() => refine.mutate(undefined)} className={`${button} mt-1 bg-violet-700 text-white hover:bg-violet-600`}>
             Refine the narration
           </button>
@@ -360,7 +401,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
       )}
 
       {s && v.editorial.revise.allowed && !running && (
-        <details className="rounded-md border border-sky-200 bg-sky-50/50 p-3 text-sm">
+        <details open={!!turnedDown} className="rounded-md border border-sky-200 bg-sky-50/50 p-3 text-sm">
           <summary className="cursor-pointer font-medium text-sky-900">Generate Revision of v{s.version} (the whole script)…</summary>
           <p className="mt-2 text-stone-700">The writer rewrites the whole script from your brief — the plan is made again, then the script editor, the fact checker and the performance pass review it. v{s.version} is kept. To change one section only, use “Regenerate section” on it (cheaper: the others are copied unchanged).</p>
           {said && (
@@ -368,8 +409,9 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
               The box starts with your words from when you turned v{s.version} down. {newestTurnedDown ? 'The writer is told them either way: add anything else to change.' : 'Change them as you like.'}
             </p>
           )}
+          <HeldNote script={s} />
           <textarea value={brief} onChange={(e) => setTyped({ scriptId: s.id, text: e.target.value })} rows={said ? 5 : 3} placeholder="What to change — e.g. the first 90 seconds are too slow; start closer to the collapse" className="mt-2 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
-          {overMaxToggle('over-max-revise')}
+          {overMaxToggle('over-max-revise', s)}
           <button disabled={revise.isPending || brief.trim().length < BRIEF_MIN} onClick={() => revise.mutate(undefined)} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
             Generate Revision
           </button>

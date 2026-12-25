@@ -71,6 +71,10 @@ export const EPISODE_PROGRESS_WORDS = {
   resumed: 'Animating: resumed at scene {scene} of {scenes} after a restart',
   failed: { RESEARCH: 'The research failed: the episode decides whether the story is replaced', RENDER: 'The animation failed', other: 'A step failed' },
   done: 'Done: it is in the episode',
+  /** KI-968: the story made first, its finished animation kept with "Make the rest", until the episode takes it. */
+  kept: 'Finished. You kept it.',
+  /** KI-970: a step that waits for a service that is down; `{service}` says which: "The AI service is busy". */
+  away: '{service}. It is tried again by itself {when}: nothing for you to do.',
   names: { one: 'Waits for you: how 1 name is said', many: 'Waits for you: how {n} names are said' },
   held: 'Waits for you: the episode is on hold over it',
   /**
@@ -90,10 +94,12 @@ export const EPISODE_PROGRESS_WORDS = {
       VISUAL_PLAN: 'plan its storyboard',
       ANIMATION_RENDER: 'start its animation',
     } satisfies Record<StoryOwnerJob, string>,
+    /** KI-972: its script was turned down: nothing writes the next version until they ask for it. */
+    revise: 'have its script revised',
     /**
      * KI-658: a step of theirs that failed (the story failed in it, or its animation render did), which they try again
-     * on the same page. Its lane says "Failed: try its narration again"; Needs you says "“<title>”: try its narration
-     * again", beside the step's sentence ("Recording the narration of “<title>” stopped with an error.").
+     * (storyStepHref says where). Its lane says "Failed: try its narration again"; Needs you says "“<title>”: try its
+     * narration again", beside the step's sentence ("Recording the narration of “<title>” stopped with an error.").
      */
     failed: 'Failed: {what}',
     retry: {
@@ -116,6 +122,10 @@ export const EPISODE_PROGRESS_WORDS = {
     /** KI-968: under a failed animation: which button goes on from what is paid (a new render starts over). */
     retryRender:
       'Tap “Retry” on the failed render there: that goes on from what is already paid for. A new render pays for its planning again.',
+    /** KI-970: the same under a failed narration: one made anew on the Voice page buys every part of it again. */
+    retryVoice:
+      'Tap “Retry” on the failed narration there: that makes only the parts that are missing. ' +
+      'A new narration pays for all of them again.',
   },
   notYet: 'Not started',
   /** A story or the presenter's lane of an episode that ended before it was through (stopped by the owner, KI-367). */
@@ -189,7 +199,10 @@ export const EPISODE_PROGRESS_WORDS = {
     frameStep: { SCRIPT: 'Read and approve the lines', VOICE: 'Have the lines voiced', VOICE_REVIEW: 'Listen and approve' } satisfies Record<FrameHoldStep, string>,
     /** KI-656: a story's step at L0 (`you`): the link to the story's page where it is done. */
     stepAction: { research: 'Open the research', story: 'Open the story', script: 'Open the script', voice: 'Open the narration', storyboard: 'Open the storyboard', animation: 'Open the animation' } satisfies Record<StoryStepPage, string>,
-    /** KI-968: a failed animation is tried again from the story's jobs: the Retry there keeps what is already paid. */
+    /**
+     * KI-968, KI-970: a failed animation or narration is tried again from the story's jobs: the Retry there keeps what
+     * is already paid.
+     */
     retryRenderAction: 'Open its jobs',
     answerAction: 'Answer below',
     watchAction: 'Watch below',
@@ -298,13 +311,18 @@ export interface StoryFacts {
   /**
    * Its newest animation render (null: none), and whether the Judge passed it (the Autopilot recorded its segment);
    * where its running attempt resumed after a restart, and whether it waits after one (KI-23). `replan`: the Judge only
-   * advised on it, and its owner answered that they would re-plan the story (KI-968).
+   * advised on it, and its owner answered that they would re-plan the story (KI-968). `kept`: its owner kept it
+   * finished, with "Make the rest" (KI-968): the Judge only advised on it, and has nothing left to say.
    */
-  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean; replan?: boolean } | null;
+  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean; replan?: boolean; kept?: boolean } | null;
+  /** Its queued job waits for a service that is down (KI-970, serviceAwayWords): said, not "Waiting to start". */
+  away?: string | null;
   /** Its part of the running order in force (null: no order yet). */
   segment?: { status: EpisodeSegmentStatus } | null;
   /** Another story of the episode is being animated now (the Autopilot starts one render at a time; an owner's own waits in the queue). */
   otherRendering?: boolean;
+  /** At its script step: its newest version was turned down (KI-972), so the next one is a revision, not a start. */
+  scriptTurnedDown?: boolean;
   /** An escalation open on it (the Autopilot asked the owner since it came to its status). */
   escalation?: { kind: EscalationKind | 'other' } | null;
   /** How many of its names wait for the owner's pronunciation. */
@@ -355,7 +373,7 @@ export type StoryOwnerJob = 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | '
  */
 export type StoryOwnerStep =
   | { kind: 'APPROVE'; gate: StoryOwnerGate }
-  | { kind: 'START'; job: StoryOwnerJob }
+  | { kind: 'START'; job: StoryOwnerJob; revise?: true }
   | { kind: 'RETRY'; job: StoryOwnerJob }
   | { kind: 'DECIDE'; job: 'ANIMATION_RENDER' };
 
@@ -395,13 +413,15 @@ export function storyOwnerStepOf(status: ProjectStatus): StoryOwnerStep | null {
 export function storyOwnerWords(step: StoryOwnerStep): string {
   const you = EPISODE_PROGRESS_WORDS.you;
   if (step.kind === 'DECIDE') return you.decide.words;
+  if (step.kind === 'START' && step.revise) return you.revise;
   return step.kind === 'APPROVE' ? you.approve[step.gate] : step.kind === 'RETRY' ? you.retry[step.job] : you.start[step.job];
 }
 
 /**
  * KI-658: the step a story that failed in `failedFrom` waits for, where nobody but its owner moves it on: the job of
- * the phase it failed in, when that is a job only they start, started again where they started it (the story's and the
- * script's Retry, the storyboard plan's Retry, the narration generated again: each page offers it on a failed job).
+ * the phase it failed in, when that is a job only they start, started again where they started it (the story's, the
+ * script's and the storyboard plan's Retry: each page offers it on a failed job), or for the narration from its Retry
+ * among the story's jobs (KI-970).
  * Null: a failure that is not theirs to retry (the research, whose story the episode's Director replaces) or none.
  */
 export function storyRetryOf(failedFrom: ProjectStatus | null): StoryOwnerStep | null {
@@ -411,16 +431,24 @@ export function storyRetryOf(failedFrom: ProjectStatus | null): StoryOwnerStep |
 }
 
 /**
+ * Whether a failed step is tried again from the story's list of jobs, and not from the page it was started on. The
+ * page of a failed animation (KI-968) or narration (KI-970) has no Retry, only the button that starts over: a new
+ * render pays for its planning again, and a new narration for every part of it. The Retry goes on from what was paid.
+ */
+const fromItsJobs = (step: StoryOwnerStep): boolean =>
+  step.kind === 'RETRY' && (step.job === 'ANIMATION_RENDER' || step.job === 'VOICE');
+
+/**
  * Where the owner takes a story's step (KI-656), as the frame's steps are linked (frameHoldHref: the same targets for
  * the script and the narration): the research page; the story page (its mining, its plan, its approval); the script
  * page; the voice page on Generate with the whole script chosen (an audition is not the narration), or at the
  * narration's approval (`narration-gate`); the storyboard page at its plan or at its decision; the Animation page at its
  * render form. The anchors are the web's own (apps/web next-step.ts ANCHORS). A failed step is tried again where it
- * was started (KI-658): the same page and tab. KI-968: except a failed animation, tried again from the story's list of
- * jobs: the Retry there goes on from what the failed render had paid for; the render form pays for its planning again.
+ * was started (KI-658): the same page and tab. Except one tried again from the story's list of jobs (fromItsJobs).
  */
 export function storyStepHref(step: StoryOwnerStep, projectId: string): string {
   const base = `/projects/${projectId}`;
+  if (fromItsJobs(step)) return `${base}#jobs`;
   if (step.kind === 'APPROVE') {
     if (step.gate === 'SCRIPT') return frameHoldHref('SCRIPT', projectId);
     if (step.gate === 'VOICE') return frameHoldHref('VOICE_REVIEW', projectId);
@@ -430,14 +458,14 @@ export function storyStepHref(step: StoryOwnerStep, projectId: string): string {
   if (step.job === 'SCRIPT') return frameHoldHref('SCRIPT', projectId);
   if (step.job === 'VOICE') return frameHoldHref('VOICE', projectId);
   if (step.job === 'VISUAL_PLAN') return `${base}/storyboard#plan`;
-  if (step.job === 'ANIMATION_RENDER') return step.kind === 'RETRY' ? `${base}#jobs` : `${base}/animation#render`;
+  if (step.job === 'ANIMATION_RENDER') return `${base}/animation#render`;
   return `${base}/${pageOf(step)}`;
 }
 
 /** The link's words for a story's step: the page it opens ("Open the script"; KI-656). */
 export function storyStepAction(step: StoryOwnerStep): string {
   const w = EPISODE_PROGRESS_WORDS.needs;
-  return step.kind === 'RETRY' && step.job === 'ANIMATION_RENDER' ? w.retryRenderAction : w.stepAction[pageOf(step)];
+  return fromItsJobs(step) ? w.retryRenderAction : w.stepAction[pageOf(step)];
 }
 
 /**
@@ -459,12 +487,17 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
   // Its render is the story's part of the episode: done. So is a story whose storyboard was approved as a preview and
   // rendered from it (a side job each, so it stays at VOICE_COMPLETE, as the pilot's story 1 did): a step "plan its
   // storyboard" would ask its owner to make again a story the episode already has (KI-656 review).
-  if ((at === 'RENDER' || eff === 'VOICE_COMPLETE') && rendered && !failed) at = null;
+  // KI-968: so is the story made first once its owner kept its animation: until the episode took it, its lane said that
+  // the Judge was watching it, and the page that it was working, while the other stories waited for their owner.
+  const asked = !!f.held || !!f.escalation || (f.names ?? 0) > 0 || running.size > 0 || queued.size > 0;
+  const kept = !!f.render?.kept && f.render.status === 'SUCCEEDED' && !rendered && !asked;
+  if ((at === 'RENDER' || eff === 'VOICE_COMPLETE') && (rendered || kept) && !failed) at = null;
 
   const w = EPISODE_PROGRESS_WORDS;
+  const toStart = f.away ?? w.wait.QUEUED;
   if (f.empty) return { steps: STORY_LANE_STEPS.map((step) => ({ step, label: w.steps[step], state: 'TODO' })), at: 'RESEARCH', state: 'TODO', doing: w.notYet, done: 0, total: STORY_LANE_STEPS.length };
   let state: LaneStepState = 'DONE';
-  let doing: string = w.done;
+  let doing: string = kept ? w.kept : w.done;
   let you: StoryOwnerStep | null = null;
   if (at !== null) {
     const stepRuns = STEP_JOBS[at].some((t) => running.has(t));
@@ -479,7 +512,9 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
     // running time check), except for the story made ahead of the others.
     const ahead = !!f.owner && !!f.ahead;
     const planned = !ahead && ((eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus)) || (eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus)));
-    const mine = f.owner && !failed && !anyRuns && !anyQueued && !planned ? storyOwnerStepOf(eff) : null;
+    const theirs = f.owner && !failed && !anyRuns && !anyQueued && !planned ? storyOwnerStepOf(eff) : null;
+    const revise = theirs?.kind === 'START' && eff === 'SCRIPT_DRAFT' && !!f.scriptTurnedDown;
+    const mine: StoryOwnerStep | null = revise ? { kind: 'START', job: 'SCRIPT', revise: true } : theirs;
     if (ENDED.has(f.episodeStatus) && !anyRuns) {
       // The episode was stopped: nothing more is done to the story (a job still running finishes, and says so above).
       [state, doing] = ['TODO', w.stoppedWith];
@@ -503,7 +538,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
       if (again) [doing, you] = [fill(w.you.failed, { what: storyOwnerWords(again) }), again];
       else doing = at === 'RESEARCH' ? w.failed.RESEARCH : w.failed.other;
     } else if (retried) {
-      [state, doing] = anyRuns ? ['WORKING', w.wait.RETRY] : ['WAIT', w.wait.QUEUED];
+      [state, doing] = anyRuns ? ['WORKING', w.wait.RETRY] : ['WAIT', toStart];
     } else if (at === 'RENDER') {
       if (f.segment?.status === 'FAILED' || render?.status === 'FAILED') {
         // KI-658: at L0 its owner starts it again on the Animation page, once nothing of its own runs or is queued.
@@ -520,7 +555,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
       // owner starts a story's steps nothing holds theirs back: the step stays theirs to take while another story
       // renders, and a render they started then waits in the queue for a worker, which is said as that.
       else if (f.otherRendering && !f.owner) [state, doing] = ['WAIT', w.wait.ONE_RENDER];
-      else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', render?.interrupted ? w.wait.RESTART : f.otherRendering ? w.wait.QUEUED_BEHIND_RENDER : w.wait.QUEUED];
+      else if (render?.status === 'QUEUED' || queued.has('ANIMATION_RENDER')) [state, doing] = ['WAIT', render?.interrupted ? w.wait.RESTART : f.away ? f.away : f.otherRendering ? w.wait.QUEUED_BEHIND_RENDER : w.wait.QUEUED];
       else if (mine) [state, doing, you] = ['YOU', fill(w.you.lane, { what: storyOwnerWords(mine) }), mine];
       else [state, doing] = ['WAIT', w.wait.TURN];
     } else if (stepRuns || runningStep) {
@@ -532,13 +567,13 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
       [state, doing, you] = ['YOU', fill(w.you.lane, { what: storyOwnerWords(mine) }), mine];
     } else if (GATES.has(eff)) {
       // KI-656: where nobody but the owner decides the gate, a job queued on it waits to start: the Judge never has it.
-      [state, doing] = f.owner ? ['WAIT', w.wait.QUEUED] : ['JUDGE', w.judge[at]];
+      [state, doing] = f.owner ? ['WAIT', toStart] : ['JUDGE', w.judge[at]];
     } else if (at === 'NARRATION' && eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus) && !ahead) {
       [state, doing] = ['WAIT', w.wait.ORDER];
     } else if (at === 'STORYBOARD' && eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus) && !ahead) {
       [state, doing] = ['WAIT', w.wait.RUNTIME];
     } else if (stepQueued || anyQueued) {
-      [state, doing] = ['WAIT', w.wait.QUEUED];
+      [state, doing] = ['WAIT', toStart];
     } else {
       [state, doing] = ['WAIT', w.wait.TURN];
     }
@@ -546,6 +581,29 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
   const atIndex = at === null ? STORY_LANE_STEPS.length : STORY_LANE_STEPS.indexOf(at);
   const steps: LaneStepView[] = STORY_LANE_STEPS.map((step, i) => ({ step, label: w.steps[step], state: i < atIndex ? 'DONE' : i === atIndex ? state : 'TODO' }));
   return { steps, at, state, doing, done: Math.min(atIndex, STORY_LANE_STEPS.length), total: STORY_LANE_STEPS.length, ...(you ? { you } : {}) };
+}
+
+const TRIED_AGAIN = 'This step is tried again by itself; what is already saved is kept.';
+
+/**
+ * The error of a job that waits for a service that is down (`down`: "The AI service is busy (HTTP 429)"), as the
+ * runner writes it (KI-970). Its first line is what the pages show: what is down, and that nothing needs doing. The
+ * error itself is kept below.
+ */
+export const serviceAwayError = (down: string, message: string): string => `${down}. ${TRIED_AGAIN}\n${message}`;
+
+/**
+ * What a lane says while its job waits so, from the first line of that error and when the job is tried again:
+ * "Waiting to start" told an outage of half an hour and a full queue alike. Null: it waits for another reason, or is
+ * due.
+ */
+export function serviceAwayWords(error: string | null | undefined, dueMs: number): string | null {
+  const [first = ''] = (error ?? '').split('\n');
+  if (!first.endsWith(`. ${TRIED_AGAIN}`) || dueMs <= 0) return null;
+  const said = first.slice(0, -TRIED_AGAIN.length - 2).replace(/ \(HTTP \d+\)$/, '');
+  const minutes = Math.round(dueMs / 60_000);
+  const when = minutes < 1 ? 'in a moment' : minutes === 1 ? 'in about a minute' : `in about ${minutes} minutes`;
+  return fill(EPISODE_PROGRESS_WORDS.away, { service: said, when });
 }
 
 /**
@@ -581,6 +639,8 @@ export interface FrameFacts {
   names?: number;
   /** L0-FRAME (KI-640): the episode's hold asks the owner for this step of the frame (absent or null: no such hold). */
   held?: FrameHoldStep | null;
+  /** Its queued job waits for a service that is down (KI-970), as a story's. */
+  away?: string | null;
   /** Where its running frame render resumed after a restart, and whether its queued one waits after one (KI-23). */
   resumed?: { part: number; parts: number } | null;
   interrupted?: boolean;
@@ -615,6 +675,7 @@ const FRAME_STEPS = ['SCRIPT', 'CHECK', 'NARRATION', 'PARTS'] as const;
  */
 export function frameLaneOf(f: FrameFacts): FrameLane {
   const w = EPISODE_PROGRESS_WORDS.frame;
+  const toStart = f.away ?? EPISODE_PROGRESS_WORDS.wait.QUEUED;
   const running = new Set(f.running ?? []);
   const queued = new Set(f.queued ?? []);
   const parts: LaneStepState[] = f.parts.map((p) => (p.status === 'RENDERED' ? 'DONE' : p.status === 'FAILED' ? 'FAILED' : running.has('EPISODE_FRAME_RENDER') ? 'WORKING' : 'TODO'));
@@ -648,14 +709,14 @@ export function frameLaneOf(f: FrameFacts): FrameLane {
   if (step === 'PARTS') {
     if (parts.includes('FAILED') && !running.has('EPISODE_FRAME_RENDER')) return lane(at, 'FAILED', w.failed);
     if (running.has('EPISODE_FRAME_RENDER')) return lane(at, 'WORKING', f.resumed ? fill(w.resumed, f.resumed) : fill(w.making, { done: made, total: parts.length }));
-    if (queued.has('EPISODE_FRAME_RENDER')) return lane(at, 'WAIT', f.interrupted ? EPISODE_PROGRESS_WORDS.wait.RESTART : EPISODE_PROGRESS_WORDS.wait.QUEUED);
+    if (queued.has('EPISODE_FRAME_RENDER')) return lane(at, 'WAIT', f.interrupted ? EPISODE_PROGRESS_WORDS.wait.RESTART : toStart);
     return lane(at, 'WAIT', w.partsWait);
   }
-  if (step === 'SCRIPT') return running.has('SCRIPT') ? lane(at, 'WORKING', w.writing) : lane(at, 'WAIT', queued.size ? EPISODE_PROGRESS_WORDS.wait.QUEUED : EPISODE_PROGRESS_WORDS.wait.TURN);
+  if (step === 'SCRIPT') return running.has('SCRIPT') ? lane(at, 'WORKING', w.writing) : lane(at, 'WAIT', queued.size ? toStart : EPISODE_PROGRESS_WORDS.wait.TURN);
   if (step === 'CHECK') return lane(at, 'JUDGE', w.checking);
   if (running.has('VOICE')) return lane(at, 'WORKING', w.recording);
   if (eff === 'VOICE_REVIEW') return lane(at, 'JUDGE', w.recordingCheck);
-  return lane(at, 'WAIT', queued.size ? EPISODE_PROGRESS_WORDS.wait.QUEUED : EPISODE_PROGRESS_WORDS.wait.TURN);
+  return lane(at, 'WAIT', queued.size ? toStart : EPISODE_PROGRESS_WORDS.wait.TURN);
 }
 
 /** A connective part's name: "Cold open", "Link: story 1 to 2", "Ending"; `before` is the number of stories ahead of it. */

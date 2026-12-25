@@ -150,6 +150,39 @@ describe('the performance runtime budget', () => {
       expect(performanceBudget(story(356), AIMED, S1, { exact: true })).toMatchObject({ remainingSec: 4, holdSec: 360 });
       expect(performanceBudget(story(366), AIMED, S1, { exact: true })).toMatchObject({ remainingSec: 0, holdSec: 360 });
     });
+
+    it('rewritten a section at a time it is held to the same length every time, however many are', () => {
+      const six = [1, 2, 3, 4, 5, 6];
+      const sixScope = syntheticScope({
+        question: 'What did the cartographer leave behind?',
+        claims: [{ key: 'M1', statement: 'The cartographer Ines Vale drew the coastline survey.', importance: 'KEY' }],
+        sequences: six.map((n) => ({
+          title: `Part ${n}`,
+          beats: [{ id: `${n}.1`, basis: 'DOCUMENTED', function: 'STAKES', claimKeys: ['M1'] }],
+        })),
+      });
+      // A minute of narration in each: together exactly the six minutes the story aims at.
+      const told = { text: words(25), infoClass: 'DOCUMENTED' as const, claimKeys: ['M1'] };
+      const tenSec = (n: number) => ({ ...told, beatIds: [`${n}.1`] });
+      let draft = syntheticDraft(sixScope, six.map((n) => Array.from({ length: 6 }, () => tenSec(n))));
+      expect(total(draft)).toBe(360);
+      const slowly = { ...DEFAULT_DELIVERY, pauseAfter: pause('REVEAL') };
+      const totals: number[] = [];
+      for (const n of six) {
+        const only = new Set([n]);
+        // The rewritten section comes back with a long pause after every block; the others stay as they were left.
+        const sections = draft.sections.map((s) =>
+          s.sequence === n ? { ...s, blocks: s.blocks.map((b) => derive({ ...b, delivery: slowly }, sixScope)) } : s,
+        );
+        const marked = { ...draft, sections };
+        const budget = performanceBudget(marked, AIMED, only);
+        expect(budget, `section ${n}`).toMatchObject({ narrationSec: total(draft), holdSec: 370 });
+        draft = fitPerformance(marked, { ...AIMED, maxSec: budget.holdSec }, only).draft;
+        totals.push(total(draft));
+      }
+      expect(totals[0]).toBeGreaterThan(365);
+      expect(Math.max(...totals)).toBeLessThanOrEqual(370);
+    });
   });
 
   it('touches only the sections the pass marked', () => {

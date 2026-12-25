@@ -204,7 +204,7 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
       members: [member({ step: { kind: 'RETRY', job: 'VOICE' } }), member({ n: 2, title: 'Stone Money', projectId: 'p2', step: { kind: 'RETRY', job: 'ANIMATION_RENDER' } })],
     });
     expect(needs).toEqual([
-      { kind: 'STEP', title: '“The Rat Bounty”: try its narration again', detail: 'Recording the narration of “The Rat Bounty” stopped with an error.', story: 1, href: '/projects/p1/voice?tab=generate&scope=full', action: 'Open the narration', since: null },
+      { kind: 'STEP', title: '“The Rat Bounty”: try its narration again', detail: `Recording the narration of “The Rat Bounty” stopped with an error. ${W.you.retryVoice}`, story: 1, href: '/projects/p1#jobs', action: 'Open its jobs', since: null },
       // KI-968: the way that keeps what is paid: its Retry among the story's jobs, never the form that starts over.
       { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: `Rendering “Stone Money” stopped with an error. ${W.you.retryRender}`, story: 2, href: '/projects/p2#jobs', action: 'Open its jobs', since: null },
     ]);

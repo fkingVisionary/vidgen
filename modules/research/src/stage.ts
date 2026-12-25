@@ -12,7 +12,7 @@ import {
   type SourceType,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { askInBatch, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { askInBatch, NonRetryableError, writeAgain, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, accountRefusal, providerFailure } from './failure.ts';
 import { ProviderError, outOfCredit, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo } from '@docengine/providers';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
@@ -253,7 +253,7 @@ class ResearchRun {
   private readonly keywords: string[];
   /** The kind of film and the research lens, from the channel's profile. */
   private readonly framing: ResearchFraming;
-  /** What people asked for when they rejected earlier research of this project, newest first (KI-971). */
+  /** What people wrote when they decided on earlier research of this project, newest first (KI-971). */
   private requests: string[] = [];
   /** A key of a framing other than the default's, kept on the checkpoint (none for the default's: its checkpoints stay as they were). */
   private readonly framingKey: string | undefined;
@@ -345,16 +345,17 @@ class ResearchRun {
   }
 
   /**
-   * KI-971: the notes on this project's rejected research, for the prompts. Without them a rejected dossier was
-   * researched again from the very same brief: the reviewer's words were stored with the decision and read by nothing.
+   * KI-971: the notes on this project's research, for the prompts. Without them a rejected dossier was researched again
+   * from the very same brief: the reviewer's words were stored with the decision and read by nothing. The notes of
+   * every decision count: Approve, Reject and Flag share one box, so what is missing may have been sent with any.
    */
   private async loadReviewerNotes(): Promise<string[]> {
-    const rejections = await this.ctx.db.approval.findMany({
-      where: { projectId: this.ctx.project.id, gate: 'RESEARCH', decision: 'REJECTED', notes: { not: null } },
+    const decisions = await this.ctx.db.approval.findMany({
+      where: { projectId: this.ctx.project.id, gate: 'RESEARCH', notes: { not: null } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: { notes: true, decidedBy: true },
     });
-    return reviewerNotes(rejections);
+    return reviewerNotes(decisions);
   }
 
   /** Save a completed step. Later steps are dropped: they were derived from the previous value. */
@@ -369,7 +370,10 @@ class ResearchRun {
     next.stats = statsAfter;
     this.cp = next;
     this.resuming = false;
-    await this.ctx.db.job.update({ where: { id: this.ctx.job.id }, data: { checkpoint: next as unknown as Prisma.InputJsonValue } });
+    const { db, job, signal } = this.ctx;
+    // What was paid for: a database that is away for a moment is waited for (KI-970).
+    const data = { checkpoint: next as unknown as Prisma.InputJsonValue };
+    await writeAgain(() => db.job.update({ where: { id: job.id }, data }), { signal });
   }
 
   private async clearCheckpoint() {

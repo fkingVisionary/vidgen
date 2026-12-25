@@ -657,8 +657,9 @@ describe('a member of an episode waits where its episode is not ready for it (pl
 
   it("starts nothing on a story estimated under the format's floor and tells its Director; a story at the floor goes on", async () => {
     const s = start();
-    const ep = await episode({ episodeStatus: 'NARRATING', unnarrated: ['S1', 'S2'] });
-    const [short, fine] = ep.stories as [(typeof ep.stories)[number], (typeof ep.stories)[number]];
+    const ep = await episode({ episodeStatus: 'NARRATING', stories: 3, unnarrated: ['S1', 'S2', 'S3'] });
+    type Story = (typeof ep.stories)[number];
+    const [short, fine, approved] = ep.stories as [Story, Story, Story];
     await giveVoice(s, ep);
     const format = formatOf(ChannelProfile.parse(SAY_WHAT_PROFILE_V1), 'ANTHOLOGY');
     const floor = runtimeFloorSec(format);
@@ -686,6 +687,13 @@ describe('a member of an episode waits where its episode is not ready for it (pl
     await db.script.update({ where: { id: fine.scriptId }, data: { estimatedDurationSec: floor } });
     await s.autopilot.advance(fine.projectId, 'SCRIPT approved');
     expect((await actions(fine.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'VOICE']]);
+
+    // KI-968: under it, but approved at that length by its owner: it goes on, and its Director keeps the story too.
+    await setStatus(approved.projectId, 'SCRIPT_APPROVED');
+    await db.script.update({ where: { id: approved.scriptId }, data: { estimatedDurationSec: floor - 1 } });
+    await db.approval.create({ data: { projectId: approved.projectId, gate: 'SCRIPT', decision: 'APPROVED', projectStatus: 'SCRIPT_REVIEW', scriptId: approved.scriptId, decidedBy: 'owner' } });
+    await s.autopilot.advance(approved.projectId, 'SCRIPT approved');
+    expect((await actions(approved.projectId)).map((a) => [a.action, a.step])).toEqual([['STARTED', 'VOICE']]);
 
     // The episode's settings cannot be read: the floor is never guessed. One escalation (code config), nothing started.
     await db.episode.update({ where: { id: ep.episodeId }, data: { settings: json({ format: 'unreadable (test)' }) } });

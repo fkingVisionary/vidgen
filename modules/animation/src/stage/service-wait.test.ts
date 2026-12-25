@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { askBatches, type BatchAsked } from './look.ts';
 import {
   FEW_ASKS,
+  LEFT_OUT,
   PictureFaults,
   SERVICE_AGAIN_MS,
   SERVICE_MOST_MS,
   SERVICE_WAIT_MS,
+  SOUND_ASKS,
   ServiceWait,
   SilentCalls,
   UNMADE_TRIES,
@@ -15,8 +17,10 @@ import {
   isPassing,
   isSchemaMismatch,
   mayBeCharged,
+  orStopped,
   pauseFor,
   pauseWords,
+  storageFailed,
   type ServiceClock,
   type Unmade,
 } from './service-wait.ts';
@@ -82,6 +86,49 @@ const failing = (...errs: Error[]) => {
     return 'answer';
   });
 };
+
+describe('what may have been charged without an answer (KI-969)', () => {
+  it('is told each time it grows, to be kept for the next try, which counts it with its own', async () => {
+    const owed: number[] = [];
+    const lost = () => new ProviderError('images', 'timed out', true);
+    const { clock } = fakeClock();
+    const of = (wait: ServiceWait) =>
+      wait.outlast(failing(lost(), busy(), lost()), { usd: 0.25 }).then(() => wait.unsureUsd);
+    const o = {
+      signal: new AbortController().signal, service: () => 'drawing service', say: async () => undefined, clock,
+      owed: async (usd: number) => void owed.push(usd),
+    };
+    expect(await of(new ServiceWait(o))).toBe(0.5);
+    expect(owed).toEqual([0.25, 0.5]);
+    const next = new ServiceWait(o);
+    next.carry(owed.at(-1)!);
+    expect(next.unsureUsd).toBe(0.5);
+    expect(await of(next)).toBe(1);
+    expect(owed.at(-1)).toBe(1);
+  });
+});
+
+describe('a sound effect is waited for as one picture is (KI-969)', () => {
+  const sound = { by: 'voice', asks: SOUND_ASKS };
+
+  it('asks four times, some minutes in all, then lets the next one be tried; it says nothing of the pictures', async () => {
+    const { wait, slept } = waits();
+    const ask = failing(...Array.from({ length: 9 }, () => busy('voice')));
+    await expect(wait.outlast(ask, { usd: 0.01, sound })).rejects.toThrow('HTTP 503');
+    expect(ask).toHaveBeenCalledTimes(4);
+    expect(slept).toEqual([30_000, MIN, 2 * MIN]);
+    expect(await wait.outlast(failing(busy('voice')), { usd: 0.01, sound })).toBe('answer');
+    expect([wait.made, wait.late]).toEqual([0, 0]);
+  });
+
+  it('is not bought twice when what came back cannot be used', async () => {
+    const { wait, slept } = waits();
+    const ask = failing(unusable(), unusable());
+    await expect(wait.outlast(ask, { usd: 0.01, sound })).rejects.toThrow('HTTP 404');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(slept).toEqual([]);
+  });
+});
 
 describe('how long a render waits', () => {
   it('30 seconds, 1, 2, 5, 10 and 15 minutes, 45 minutes in all, then no more', () => {
@@ -328,8 +375,8 @@ describe('one picture its service does not make is no service that is down', () 
    * Draws these pictures in turn as a render's pass over its cast does (ensureCast): one to be asked for `again` comes
    * after the rest. What became of it, and how often each picture was asked for.
    */
-  async function draw(t: ReturnType<typeof waits>, pictures: Record<string, Fails>, before: Unmade = {}) {
-    const faults = new PictureFaults(t.wait, before);
+  async function draw(t: ReturnType<typeof waits>, pictures: Record<string, Fails>, before: Unmade = {}, tries = 1) {
+    const faults = new PictureFaults(t.wait, before, tries);
     const asked: Record<string, number> = {};
     const made: string[] = [];
     const queue = Object.keys(pictures);
@@ -366,12 +413,12 @@ describe('one picture its service does not make is no service that is down', () 
       asked: { a: 2 * FEW_ASKS.unanswered, b: 1, c: 1 },
       without: ['a'],
       ended: null,
-      unmade: { a: UNMADE_TRIES },
+      unmade: { a: LEFT_OUT },
     });
     expect(waited(t)).toBe(7 * MIN);
     // The job's next try has the others already: this one is known, not waited for as if the service were down.
     const next = waits();
-    expect(await draw(next, { a: () => busy() }, { a: UNMADE_TRIES })).toMatchObject({ without: ['a'], ended: null });
+    expect(await draw(next, { a: () => busy() }, { a: LEFT_OUT }, 5)).toMatchObject({ without: ['a'], ended: null });
     expect(waited(next)).toBe(7 * MIN);
   });
 
@@ -435,11 +482,12 @@ describe('one picture its service does not make is no service that is down', () 
     expect(never).toMatchObject({ made: ['b', 'c', 'd'], ended: 'a', without: [] });
   });
 
-  it('the last one alone ends its try, and is left out once it has ended three', async () => {
+  it('the last one alone ends each try of its job, eight at most, and is left out by a Retry after three', async () => {
     let before: Unmade = {};
-    for (let tries = 1; tries <= UNMADE_TRIES; tries++) {
+    // KI-970: a job has more than three tries where some got something done. A service down for all of them is down.
+    for (let tries = 1; tries <= 8; tries++) {
       const t = waits();
-      const r = await draw(t, { a: fine, b: () => busy() }, before);
+      const r = await draw(t, { a: fine, b: () => busy() }, before, tries);
       expect(r).toMatchObject({ made: ['a'], without: [], ended: 'b', unmade: { b: tries } });
       expect(waited(t)).toBe(SERVICE_WAIT_MS);
       before = r.unmade;
@@ -556,5 +604,30 @@ describe('a look batch whose call failed is asked about once more, after the res
     const said = answerAgain(mismatch().message);
     expect(said).toMatch(/^YOUR PREVIOUS ANSWER WAS REJECTED by validation: \[ai\] task: output did not match/);
     expect(answerAgain('x'.repeat(9_000)).length).toBeLessThan(1_800);
+  });
+});
+
+describe('an outage of the file storage is not a file that cannot be read (KI-970)', () => {
+  const storage = { info: { name: 'store' } };
+  it.each<[string, unknown, boolean]>([
+    ['no answer', new ProviderError('store', 'GET a.png: fetch failed', true), true],
+    ['trouble of its own', new ProviderError('store', 'GET a.png: HTTP 503', true, { status: 503 }), true],
+    ['a refusal, which every file would get', new ProviderError('store', 'HTTP 403', false, { status: 403 }), true],
+    ['a missing file: an answer', new ProviderError('store', 'HTTP 404', false, { status: 404 }), false],
+    ["another service's failure", new ProviderError('images', 'HTTP 503', true, { status: 503 }), false],
+    ['a file that arrived and is no picture', new Error('Input buffer contains unsupported image format'), false],
+  ])('%s', (_what, err, failed) => expect(storageFailed(err, storage)).toBe(failed));
+});
+
+describe('what another part of the system reads for the job ends with the job (KI-970)', () => {
+  it('gives the answer or its failure, and the stop at once where that comes first', async () => {
+    const job = new AbortController();
+    expect(await orStopped(Promise.resolve('narration'), job.signal)).toBe('narration');
+    await expect(orStopped(Promise.reject(busy('store')), job.signal)).rejects.toMatchObject({ provider: 'store' });
+    const never = orStopped(new Promise<string>(() => {}), job.signal);
+    const stop = new Error('stopped');
+    job.abort(stop);
+    await expect(never).rejects.toBe(stop);
+    await expect(orStopped(new Promise<string>(() => {}), job.signal)).rejects.toBe(stop);
   });
 });

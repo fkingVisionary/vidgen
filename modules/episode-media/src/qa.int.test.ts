@@ -134,8 +134,8 @@ async function fit(cutId: string, o: { runtime?: { min: number; max: number }; m
 }
 
 const qaDeps = (f: EpisodeMediaFixture, deps: Partial<EpisodeQaDeps> = {}) => ({ qaModel: QA_MODEL, workDir: join(f.dir, 'qa'), target: TEST_TARGET, frameWidth: 160, ...deps });
-const qaJob = (f: EpisodeMediaFixture, cutId: string, reviewer: AIProvider = finds(), maxAttempts = 1, deps: Partial<EpisodeQaDeps> = {}) =>
-  runFrameJob(db, { frame: f.frame, providers: { ...f.providers, ai: reviewer } }, 'EPISODE_QA', { episodeId: f.frame.episodeId, cutId }, { EPISODE_QA: createEpisodeQaStage(qaDeps(f, deps)) }, { maxAttempts });
+const qaJob = (f: EpisodeMediaFixture, cutId: string, reviewer: AIProvider = finds(), maxAttempts = 1, deps: Partial<EpisodeQaDeps> = {}, checkpoint?: unknown) =>
+  runFrameJob(db, { frame: f.frame, providers: { ...f.providers, ai: reviewer } }, 'EPISODE_QA', { episodeId: f.frame.episodeId, cutId }, { EPISODE_QA: createEpisodeQaStage(qaDeps(f, deps)) }, { maxAttempts, checkpoint });
 
 interface ReportDoc {
   overallScore: number;
@@ -754,6 +754,16 @@ describe('EPISODE_QA (mock storage, real database and ffmpeg, a scripted reviewe
     const rows = await ledger(capped.id);
     expect(rows.map((c) => [c.costBasis, Number(c.estimatedCostUsd), c.isMock])).toEqual([['ESTIMATED', SCRIPTED_QA.callUsd, false]]);
     expect((rows[0]!.request as { estimatedUsd: number }).estimatedUsd).toBe(third.doc.review.estimatedUsd);
+
+    // KI-969: the answer is kept with the job. Where the try ended before its report was written, the next one (or a
+    // Retry, which takes the checkpoint over) looks at the same frames and pays for nothing again.
+    await db.episodeCut.update({ where: { id: cutId }, data: { qaReportId: null } });
+    await db.qaReport.deleteMany({ where: { episodeCutId: cutId } });
+    const carried = await qaJob(f, cutId, reviewer, 1, { qaModel: SCRIPTED_QA.model, maxReviewFrames: 6 }, capped.checkpoint);
+    expect(carried.status, carried.error ?? '').toBe('SUCCEEDED');
+    expect(reviewer.requests).toHaveLength(1);
+    expect(await ledger(carried.id)).toEqual([]);
+    expect((await reportOf(cutId)).doc).toEqual(third.doc);
 
     // A segment whose sound length the cut does not record: said, per segment, never passed over.
     const partial = await variantCut(f, cutId, {

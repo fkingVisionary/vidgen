@@ -457,9 +457,9 @@ export async function seedEpisodeMedia(db: Database, o: { dir: string; stories?:
 }
 
 /** A job of the frame project queued as the Director would queue it, run to its end by a runner with `handlers`. */
-export async function runFrameJob(db: Database, f: Pick<EpisodeMediaFixture, 'frame' | 'providers'>, type: JobType, input: Record<string, unknown>, handlers: Partial<Record<JobType, StageHandler>>, o: { maxAttempts?: number } = {}) {
+export async function runFrameJob(db: Database, f: Pick<EpisodeMediaFixture, 'frame' | 'providers'>, type: JobType, input: Record<string, unknown>, handlers: Partial<Record<JobType, StageHandler>>, o: { maxAttempts?: number; checkpoint?: unknown } = {}) {
   const project = await db.project.findUniqueOrThrow({ where: { id: f.frame.frameProjectId } });
-  const job = await db.job.create({ data: { projectId: project.id, languageVersionId: f.frame.frameLanguageVersionId, type, phaseSeq: project.phaseSeq, maxAttempts: o.maxAttempts ?? 1, input: json(input) } });
+  const job = await db.job.create({ data: { projectId: project.id, languageVersionId: f.frame.frameLanguageVersionId, type, phaseSeq: project.phaseSeq, maxAttempts: o.maxAttempts ?? 1, input: json(input), ...(o.checkpoint ? { checkpoint: json(o.checkpoint) } : {}) } });
   await runnerOf(db, f.providers, handlers).drain();
   return db.job.findUniqueOrThrow({ where: { id: job.id } });
 }

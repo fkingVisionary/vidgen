@@ -27,14 +27,14 @@ import { AboutLocal, JourneyLanes, JourneyNowCard, JourneyRail, JourneySpend, St
 import { JudgePanel } from '../components/judge.tsx';
 import { ArchiveFilmAction, FilmHoldBanner } from '../components/lifecycle.tsx';
 import { RefreshNote, whyOf } from '../components/refresh-note.tsx';
-import { RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
+import { RejectResearch, StoryWarningsRead } from '../components/research-gate.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
-import { ANCHORS } from '../next-step.ts';
+import { ANCHORS, failedWay } from '../next-step.ts';
 import { refreshState } from '../refresh-plan.ts';
-import { rejectResearchAsk } from '../research-plan.ts';
+import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
 
 export function ProjectPage() {
@@ -242,7 +242,7 @@ function ChannelGuideMeta({ project: p }: { project: ProjectDetailView }) {
   );
 }
 
-/** `id`: where a link lands on it (ANCHORS; KI-968: the jobs, for a failed render's Retry). */
+/** `id`: where a link lands on it (ANCHORS; KI-968, KI-970: the jobs, for the Retry of a render or a narration). */
 function Card({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
   return (
     <section id={id} className="rounded-lg border border-stone-200 bg-white p-4">
@@ -353,8 +353,16 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   const [rewindTo, setRewindTo] = useState<ProjectStatus | ''>('');
   const [reason, setReason] = useState('');
   const enqueue = useProjectMutation(p, (type: JobType) => api.enqueueJob(p.id, { type }));
+  const researchGate = p.actions.gate?.gate === 'RESEARCH';
   const decide = useProjectMutation(p, (decision: ApprovalDecision) =>
-    api.approve(p.id, { gate: p.actions.gate!.gate, decision, notes: notes || undefined }).then(() => setNotes('')),
+    api
+      .approve(p.id, {
+        gate: p.actions.gate!.gate,
+        decision,
+        notes: notes || undefined,
+        ...(researchGate ? { artifactId: decidedVersion(p.research) } : {}),
+      })
+      .then(() => setNotes('')),
   );
   const rewind = useProjectMutation(p, () => api.rewind(p.id, { to: rewindTo as ProjectStatus, reason }));
   const active = p.jobs.filter((j) => j.status === 'QUEUED' || j.status === 'RUNNING');
@@ -377,7 +385,6 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   const scriptPage = `/projects/${p.slug}/script`;
   const storyboardPage = `/projects/${p.slug}/storyboard`;
   const storyboardGate = p.actions.gate?.gate === 'STORYBOARD' && storyboardOnItsPage;
-  const researchGate = p.actions.gate?.gate === 'RESEARCH';
   // KI-971: research can be approved here too, so what the pitch warned of stands here as on the research page. It is
   // that page's own read, under its own key: opened from here, the page has it already.
   const dossier = useQuery({
@@ -399,7 +406,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
       <div className="space-y-4">
         {p.status === 'FAILED' && (
           <p className="rounded-md bg-red-50 p-3 text-sm text-red-800">
-            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {guided ? 'Start it again from its page (the next step above), or rewind.' : 'Retry the failed job below, or rewind.'}
+            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {failedWay(guided)}
           </p>
         )}
 
@@ -428,7 +435,12 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
         {scriptOnItsPage && (p.status === 'STORY_APPROVED' || p.status === 'SCRIPT_DRAFT') && (
           <div className="rounded-md border border-sky-200 bg-sky-50 p-3">
             <p className="text-sm font-medium text-sky-950">{p.status === 'STORY_APPROVED' ? 'Your turn: write the script' : active.some((j) => j.type === 'SCRIPT') ? 'The script is being written' : 'The script is back with you'}</p>
-            <p className="mt-1 text-sm text-sky-900">The Script Engine turns the approved story architecture into narration, section by section, and stops for your review. No voice is generated.</p>
+            <p className="mt-1 text-sm text-sky-900">
+              {p.status === 'SCRIPT_DRAFT' && p.script && !active.length && p.autopilot?.state !== 'WORKING'
+                ? 'Nothing is written until you ask for it: on the Script page, ' +
+                  `have v${p.script.version} revised, or write a fresh draft.`
+                : 'The Script Engine turns the approved story architecture into narration, section by section, and stops for your review. No voice is generated.'}
+            </p>
             <Link to={scriptPage} className={`${button} mt-2 inline-flex items-center bg-sky-700 text-white hover:bg-sky-600`}>
               Open the Script page →
             </Link>
@@ -518,7 +530,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
                 </Link>
               </div>
             )}
-            {researchGate && <StoryWarnings risks={dossier.data?.storyRisks} />}
+            {researchGate && <StoryWarningsRead read={dossier} />}
             {!storyboardGate && !p.actions.canApprove && <p className="text-xs text-violet-800">Approval unlocks once the automated jobs for this step have succeeded.</p>}
             {!storyboardGate && (
               <>
@@ -587,7 +599,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
           </details>
         )}
 
-        {error && <p className="text-sm break-words text-red-700">{plainReason(error.message)}</p>}
+        {error && <p className="text-sm break-words text-red-700">{decisionRefused(error.message)}</p>}
       </div>
     </Card>
   );

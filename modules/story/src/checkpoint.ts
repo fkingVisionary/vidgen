@@ -1,5 +1,5 @@
 import type { Prisma } from '@docengine/database';
-import type { StageContext } from '@docengine/pipeline';
+import { writeAgain, type StageContext } from '@docengine/pipeline';
 import type { z } from 'zod';
 import { PROMPT_VERSION } from './prompts.ts';
 
@@ -29,6 +29,8 @@ interface Saved {
 export class StepCheckpoint<S extends string> {
   private saved: Saved;
   private resuming = true;
+  /** The write in progress (write). */
+  private writing: Promise<unknown> = Promise.resolve();
   /** Steps reused from an earlier attempt (no provider calls). */
   readonly reused: S[] = [];
 
@@ -111,10 +113,12 @@ export class StepCheckpoint<S extends string> {
   /**
    * Keeps something for the job's next attempt that is no step's answer: the answers the look judge gave before its
    * service went down, the pictures no service makes (KI-969). It stands beside the steps, and stays when one is saved.
+   * `done` false: it is no work done (what was not made, what may have been charged), so the row does not say that the
+   * job saved where it is, and the attempt gets no try back for it (KI-970, giveTryBack).
    */
-  async leave(name: string, value: unknown): Promise<void> {
+  async leave(name: string, value: unknown, { done = true }: { done?: boolean } = {}): Promise<void> {
     this.saved = { ...this.saved, left: { ...this.saved.left, [name]: value } };
-    await this.write();
+    await this.write(done);
   }
 
   /** What was left under `name`, in this attempt or one before it; null: nothing, or it no longer validates. */
@@ -137,7 +141,25 @@ export class StepCheckpoint<S extends string> {
     await this.write();
   }
 
-  private async write(): Promise<void> {
-    await this.ctx.db.job.update({ where: { id: this.ctx.job.id }, data: { checkpoint: this.saved as unknown as Prisma.InputJsonValue } });
+  /**
+   * Writes everything kept so far, one write at a time: two at once could land in the other order. It is paid work, so
+   * a database that is away is waited for (KI-970).
+   */
+  private write(done = true): Promise<void> {
+    const { db, job, signal } = this.ctx;
+    const write = this.writing.then(() =>
+      writeAgain(
+        async () => {
+          const checkpoint = this.saved as unknown as Prisma.InputJsonValue;
+          if (done) await db.job.update({ where: { id: job.id }, data: { checkpoint } });
+          else {
+            const text = JSON.stringify(checkpoint);
+            await db.$executeRaw`UPDATE jobs SET checkpoint = ${text}::jsonb WHERE id = ${job.id}::uuid`;
+          }
+        },
+        { signal },
+      ));
+    this.writing = write.catch(() => undefined);
+    return write;
   }
 }

@@ -179,13 +179,18 @@ export function researchFailedRow(snap: EpisodeSnapshot, candidate: CandidateSna
   };
 }
 
-/** A story's approved architecture or script under the format's floor (§3.6), the earlier stage first (null: none, or the settings cannot be read). */
+/**
+ * A story's approved architecture or script under the format's floor (§3.6), the earlier stage first (null: none, or
+ * the settings cannot be read). Never one a person approved (KI-968): they approved it at that length, which its page had
+ * told them is short, and at L0 it was thrown away all the same at the next look, its story archived, and another one
+ * researched at its price. The episode's running time is checked with every story in it, and asked about, later on.
+ */
 export function runtimeFailureOf(snap: EpisodeSnapshot, member: Pick<MemberSnap, 'architecture' | 'script'>): { stage: Extract<CommissioningStage, 'STORY' | 'SCRIPT'>; version: number; estimatedSec: number; floorSec: number } | null {
   const format = snap.episode.settings?.format;
   if (!format) return null;
   const story = { kind: 'EPISODE_STORY' as const };
   for (const [stage, artifact] of [['STORY', member.architecture], ['SCRIPT', member.script]] as const) {
-    if (artifact && belowFloor(story, { estimatedDurationSec: artifact.estimatedSec }, format)) return { stage, version: artifact.version, estimatedSec: artifact.estimatedSec!, floorSec: runtimeFloorSec(format) };
+    if (artifact && !artifact.byPerson && belowFloor(story, { estimatedDurationSec: artifact.estimatedSec }, format)) return { stage, version: artifact.version, estimatedSec: artifact.estimatedSec!, floorSec: runtimeFloorSec(format) };
   }
   return null;
 }

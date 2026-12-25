@@ -174,6 +174,10 @@ export function selectionProblem(count: number, limits: { min: number; max: numb
 /** Who decides at a gate without being a person: their reasons already reach the next version as its notes. */
 const NOT_A_PERSON: readonly string[] = ['judge', 'autopilot', 'director'];
 
+/** Whether a person decided at a gate: somebody did, and not the Judge, the Autopilot or the Director. */
+export const decidedByPerson = (decidedBy: string | null | undefined): boolean =>
+  !!decidedBy && !NOT_A_PERSON.includes(decidedBy);
+
 /**
  * Why a person turned a script version down, from its approvals, the oldest first (null: no person did, or they gave no
  * reason). The next version's writer is told it and the revision box opens with it, so that nobody types it twice, or
@@ -183,7 +187,7 @@ export function personRejection(
   approvals: readonly { gate: string; decision: string; notes: string | null; decidedBy: string | null }[],
 ): string | null {
   const rejections = approvals.filter((a) => a.gate === 'SCRIPT' && a.decision === 'REJECTED');
-  const byPerson = rejections.filter((a) => a.decidedBy && !NOT_A_PERSON.includes(a.decidedBy));
+  const byPerson = rejections.filter((a) => decidedByPerson(a.decidedBy));
   return byPerson.flatMap((a) => a.notes?.trim() || []).at(-1) ?? null;
 }
 
@@ -237,12 +241,15 @@ export function runtimeTarget(p: RuntimeProject): RuntimeTarget {
 export const CUT_MARGIN_SEC = 10;
 
 /**
- * What a script being cut to `maxSec` seconds or less is written to (a TIGHTEN, KI-972): that length as the maximum and
- * a little under it as the aim, instead of the project's usual middle, which would cut away minutes nobody asked for.
- * The project's own maximum stays what the length can fail against, as it is when the script is approved: a length
- * asked for over that maximum (a story well past it, cut a little) does not move it.
+ * What a script being cut to `askedSec` seconds or less is written to (a TIGHTEN, KI-972): that length as the maximum
+ * and a little under it as the aim, instead of the project's usual middle, which would cut away minutes nobody asked
+ * for. The project's own maximum stays what the length can fail against, as it is when the script is approved: a
+ * length asked for over that maximum (a story well past it, cut a little) does not move it. One asked for past the
+ * longest that can be approved is held to that one: written to more, the script, and every version made from it,
+ * would pass its own check and then be refused at approval.
  */
-export function cutTarget(target: RuntimeTarget, maxSec: number): RuntimeTarget {
+export function cutTarget(target: RuntimeTarget, askedSec: number): RuntimeTarget {
+  const maxSec = Math.min(askedSec, Math.floor(runtimeCeilingSec(target)));
   const minSec = Math.min(target.minSec, maxSec);
   return { minSec, maxSec, targetSec: Math.max(minSec, maxSec - CUT_MARGIN_SEC), limitSec: runtimeLimitSec(target) };
 }
@@ -255,6 +262,13 @@ export function cutTarget(target: RuntimeTarget, maxSec: number): RuntimeTarget 
 export function cutLengthOf(stats: unknown): number | null {
   const asked = (stats as { askedMaxSec?: unknown } | null | undefined)?.askedMaxSec;
   return typeof asked === 'number' && Number.isInteger(asked) && asked > 0 ? asked : null;
+}
+
+/** What a script version was written to: the length it was cut to, from its record, else what its project gives. */
+export function versionTarget(p: RuntimeProject, stats: unknown): RuntimeTarget {
+  const own = runtimeTarget(p);
+  const asked = cutLengthOf(stats);
+  return asked === null ? own : cutTarget(own, asked);
 }
 
 /** The maximum a length is failed against: the project's own, where it aims at less. */
@@ -272,10 +286,12 @@ export function runtimeFloorSec(target: RuntimeTarget): number {
   return target.minSec >= MONETISATION_MIN_SEC ? Math.max(tolerated, MONETISATION_MIN_SEC) : tolerated;
 }
 
+/** The longest a project's runtime may be before it is OFF, and its script can no longer be approved. */
+export const runtimeCeilingSec = (target: RuntimeTarget): number => runtimeLimitSec(target) * (1 + RUNTIME_TOLERANCE);
+
 export function runtimeFit(estimatedSec: number, target: RuntimeTarget): 'WITHIN' | 'NEAR' | 'OFF' {
   if (estimatedSec >= target.minSec && estimatedSec <= target.maxSec) return 'WITHIN';
-  const longest = runtimeLimitSec(target) * (1 + RUNTIME_TOLERANCE);
-  if (estimatedSec >= runtimeFloorSec(target) && estimatedSec <= longest) return 'NEAR';
+  if (estimatedSec >= runtimeFloorSec(target) && estimatedSec <= runtimeCeilingSec(target)) return 'NEAR';
   return 'OFF';
 }
 

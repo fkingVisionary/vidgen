@@ -398,4 +398,25 @@ describe('to SCRIPTING and back', () => {
     expect(await candidates(ep.episodeId)).toMatchObject({ K2: 'REJECTED', K4: 'RESEARCHING' });
     expect(await archived(k2)).toBe(true);
   });
+
+  it('keeps a story its owner approved at 3:25, and buys no other in its place (KI-968)', async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    for (const key of ['K1', 'K2', 'K3']) {
+      const p = await storyOf(db, ep.episodeId, key);
+      await researched(db, p);
+      await scriptCommission(db, p, 'ACCEPTED');
+    }
+    await d.advance(ep.episodeId, 'test');
+    const k2 = await storyOf(db, ep.episodeId, 'K2');
+    await scriptApproved(db, k2, { estimatedSec: 205, by: 'owner' });
+    const jobs = () => db.job.count({ where: { project: { episodeId: ep.episodeId } } });
+    const before = await jobs();
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'SCRIPTING', waiting: '1 of 3 scripts are approved' });
+    expect(await candidates(ep.episodeId)).toMatchObject({ K2: 'ACCEPTED', K4: 'PITCHED' });
+    expect(await archived(k2)).toBe(false);
+    expect((await ledger(ep.episodeId)).filter((r) => r.decisionKey.startsWith('runtime:'))).toEqual([]);
+    expect(await jobs()).toBe(before);
+  });
 });

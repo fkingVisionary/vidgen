@@ -97,7 +97,10 @@ export const FIRST_STORY_WORDS = {
   stop: 'Stop the episode',
   notes: {
     title: 'What you said about {story}',
-    carried: 'The other stories are written and drawn with these in mind.',
+    /** KI-972: by who is told what. A note on the finished video never reaches a writer. */
+    carried:
+      'The other stories are drawn with these in mind. Their writers are told what you said about the script, ' +
+      'not what you said about the video: for how a story is told, say it when you read its script.',
   },
   waiting: 'Nothing for you to do here yet.',
   failed: 'Could not load {story}: {why}',

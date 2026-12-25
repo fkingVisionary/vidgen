@@ -30,7 +30,8 @@ export function NextStepCard({ project }: { project: ProjectDetailView }) {
       <div className="min-w-0 flex-1 basis-60">
         <p className={`text-xs font-semibold uppercase tracking-wide ${tone.head}`}>{step.tone === 'DONE' ? 'Done' : step.tone === 'WAIT' ? 'In progress' : 'Next step'}</p>
         <p className="text-sm break-words text-stone-900">{step.text}</p>
-        {/* KI-911: why the step names no price, where the server gave a reason that is no fault. */}
+        {/* KI-911: why the step names no price, where the server gave a reason that is no fault; KI-970: why a job
+            stopped. */}
         {step.note && (
           <p className="mt-0.5 text-xs break-words text-stone-600" data-next-step-note>
             {step.note}

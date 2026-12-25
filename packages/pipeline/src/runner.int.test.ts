@@ -444,6 +444,11 @@ describe('a service that is down is waited for (KI-970)', () => {
       event: 'The mock service is having trouble (HTTP 503). This step is tried again in a minute; what is already saved is kept. (RESEARCH attempt 1/3: ProviderError: [mock] research.plan: HTTP 503: overloaded)',
       data: expect.objectContaining({ attempt: 1, delayMs: 60_000, serviceDown: 'The mock service is having trouble (HTTP 503)' }),
     });
+    // The pages show the first line of it while it waits; the error itself is kept below.
+    expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).error).toBe(
+      'The mock service is having trouble (HTTP 503). This step is tried again by itself; what is already saved is kept.\n'
+      + 'ProviderError: [mock] research.plan: HTTP 503: overloaded',
+    );
     expect(await runner.runOnce()).toBe(false); // it waits
     expect(await next()).toMatchObject({ status: 'QUEUED', seconds: 300, event: expect.stringContaining('tried again in 5 minutes') });
     expect(await next()).toMatchObject({ status: 'SUCCEEDED' });
@@ -451,8 +456,9 @@ describe('a service that is down is waited for (KI-970)', () => {
   });
 
   it("keeps the short waits for a job's own error, and a database that did not answer is a service too", async () => {
-    const { next } = await failing(new Error('cannot read it'), new Error('Connection terminated unexpectedly'));
+    const { job, next } = await failing(new Error('cannot read it'), new Error('Connection terminated unexpectedly'));
     expect(await next()).toMatchObject({ seconds: 5, event: 'RESEARCH attempt 1/3 failed; retrying in 5s: Error: cannot read it' });
+    expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).error).toBe('Error: cannot read it');
     expect(await next()).toMatchObject({ seconds: 300, event: expect.stringMatching(/^The database did not answer\. This step is tried again in 5 minutes/) });
   });
 
@@ -520,7 +526,7 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
   it('has one more each time, seen by the stage as it runs, and never more than eight in all', async () => {
     const { tries, job } = await drained(async (ctx) => {
       const claimed = ctx.job.maxAttempts;
-      await search(ctx);
+      partSaved();
       if (claimed < 8) await vi.waitFor(() => expect(ctx.job.maxAttempts).toBe(claimed + 1), { timeout: 5_000 });
       else await pause(100);
       throw new Error('the same thing again');
@@ -537,8 +543,16 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
     expect(idle.tries).toEqual(['1/3', '2/3', '3/3']);
     expect(idle.job).toMatchObject({ status: 'FAILED', attempts: 3, maxAttempts: 3 });
 
-    const short = await drained(async (ctx) => {
+    // Nor for a call it paid for alone: what came of it was kept nowhere, and the next try pays for it again.
+    const paid = await drained(async (ctx) => {
       await search(ctx);
+      await pause(100);
+      throw new Error('the same thing again');
+    });
+    expect(paid.tries).toEqual(['1/3', '2/3', '3/3']);
+
+    const short = await drained(async () => {
+      partSaved();
       await pause(100);
       throw new Error('the same thing again');
     }, { heartbeatIntervalMs: 10 });
@@ -592,7 +606,7 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
     const handler: StageHandler = {
       type: 'RESEARCH', mock: true,
       run: async (ctx) => {
-        await search(ctx);
+        partSaved();
         await vi.waitFor(() => expect(ctx.job.maxAttempts).toBe(4), { timeout: 5_000 });
         credited();
         return new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted'))));
@@ -609,10 +623,11 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
 });
 
 describe('the outcome of a job outlives a dropped connection (KI-970)', () => {
-  /** The database, whose first transaction of the runner is saved but its answer lost. */
-  const answerLost = () => {
+  /** The database: the runner's first transaction is saved but its answer lost. `limits`: those each was given. */
+  const answerLost = (limits: unknown[] = []) => {
     let lost = false;
     const $transaction = async (...args: Parameters<typeof db.$transaction>) => {
+      limits.push(args[1]);
       const answer = await db.$transaction(...args);
       if (lost) return answer;
       lost = true;
@@ -653,10 +668,13 @@ describe('the outcome of a job outlives a dropped connection (KI-970)', () => {
 
   it('knows its own success when only the answer to it was lost', async () => {
     const settled = vi.fn(async () => {});
-    const { projects, runner } = setup({}, { db: answerLost(), onJobSettled: settled });
+    const limits: unknown[] = [];
+    const { projects, runner } = setup({}, { db: answerLost(limits), onJobSettled: settled });
     const job = await queued(projects);
     await runner.drain();
     expect(await rowOf(job.id)).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    // Hours of work wait on this one transaction: it is given longer than the 2 and 5 seconds every other one has.
+    expect(limits).toEqual([{ maxWait: 20_000, timeout: 60_000 }, { maxWait: 20_000, timeout: 60_000 }]);
     expect(await outcomes(job.id)).toEqual(['JOB_SUCCEEDED']);
     expect(settled).toHaveBeenCalledOnce();
   });

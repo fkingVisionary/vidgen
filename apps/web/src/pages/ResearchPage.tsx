@@ -19,7 +19,7 @@ import { ProjectNav, hasStoryPage } from '../components/ProjectNav.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section } from '../components/evidence.tsx';
 import { RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
-import { rejectResearchAsk } from '../research-plan.ts';
+import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 
 type Tab = 'claims' | 'sources' | 'story' | 'questions' | 'quality';
 
@@ -90,8 +90,7 @@ export function ResearchPage() {
       {p.status === 'RESEARCH_REVIEW' && d.status === 'IN_REVIEW' && (
         <ApprovalPanel
           projectId={p.id}
-          version={d.version}
-          costUsd={d.cost.totalUsd}
+          dossier={d}
           risks={research.data.storyRisks}
         />
       )}
@@ -174,11 +173,10 @@ function VerdictSummary({ dossier: d }: { dossier: DossierView }) {
   );
 }
 
-function ApprovalPanel({ projectId, version, costUsd, risks }: {
+function ApprovalPanel({ projectId, dossier: d, risks }: {
   projectId: string;
-  version: number;
-  /** What this version's research cost, for the price of doing it again. */
-  costUsd: number;
+  /** The version the page shows: what is decided on, and what its research cost, for the price of doing it again. */
+  dossier: DossierView;
   risks: IdeaRisk[] | undefined;
 }) {
   const [notes, setNotes] = useState('');
@@ -186,19 +184,26 @@ function ApprovalPanel({ projectId, version, costUsd, risks }: {
   const rejectAsk = rejectResearchAsk({
     noted: notes.trim() !== '',
     practice: allPractice(health.data?.providers),
-    lastUsd: costUsd,
+    lastUsd: d.cost.totalUsd,
   });
   const queryClient = useQueryClient();
   const decide = useMutation({
-    mutationFn: (decision: ApprovalDecision) => api.approve(projectId, { gate: 'RESEARCH', decision, notes: notes || undefined }),
-    onSuccess: () => {
-      setNotes('');
+    mutationFn: (decision: ApprovalDecision) =>
+      api.approve(projectId, {
+        gate: 'RESEARCH',
+        decision,
+        notes: notes || undefined,
+        artifactId: decidedVersion(d),
+      }),
+    onSuccess: () => setNotes(''),
+    // Also after a refusal: this page does not read again by itself, and would go on showing what it was refused for.
+    onSettled: () => {
       void queryClient.invalidateQueries();
     },
   });
   return (
     <section className="rounded-lg border-2 border-violet-300 bg-violet-50 p-4">
-      <h2 className="font-semibold text-violet-900">Human approval required — research dossier v{version}</h2>
+      <h2 className="font-semibold text-violet-900">Human approval required — research dossier v{d.version}</h2>
       <p className="text-sm text-violet-800">
         Automated checks are not an approval. Review the claims (especially disputed, unverified and myth claims) and the sources before approving.
       </p>
@@ -215,7 +220,7 @@ function ApprovalPanel({ projectId, version, costUsd, risks }: {
           Approve research
         </button>
         <RejectResearch
-          version={version}
+          version={d.version}
           question={rejectAsk}
           onYes={() => decide.mutate('REJECTED')}
           off={decide.isPending}
@@ -227,7 +232,7 @@ function ApprovalPanel({ projectId, version, costUsd, risks }: {
           Flag (no status change)
         </button>
       </div>
-      {decide.isError && <p className="mt-2 text-sm text-red-700">{decide.error.message}</p>}
+      {decide.isError && <p className="mt-2 text-sm text-red-700">{decisionRefused(decide.error.message)}</p>}
     </section>
   );
 }

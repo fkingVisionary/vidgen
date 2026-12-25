@@ -1,9 +1,18 @@
 import { join } from 'node:path';
-import { PRESENTER_CAST_ROLE, ensureSounds, sfxCacheKey, type PlannedSound, type SoundScope } from '@docengine/animation';
+import {
+  PRESENTER_CAST_ROLE,
+  SOUND_ASKS,
+  ServiceWait,
+  ensureSounds,
+  sfxCacheKey,
+  storageFailed,
+  type PlannedSound,
+  type SoundScope,
+} from '@docengine/animation';
 import { CastPlanReport, type ChannelSfx, type OpeningStyle } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import type { StageContext } from '@docengine/pipeline';
-import { fileStorage } from '@docengine/providers';
+import { fileStorage, type SoundEffectResult } from '@docengine/providers';
 import type { EffectCue, EffectLevelRule } from '@docengine/render';
 import { z } from 'zod';
 import type { FlashCharacter, FlashProp, FlashSound } from './title-flash.ts';
@@ -194,24 +203,37 @@ export interface FlashSounds {
 /**
  * A flash's sounds, through the sound effects library (ensureSounds): each found again in `scope` (the shared
  * library with SFX_REUSE_ACROSS_VIDEOS), else generated when `fits` allows its price (each call through the job's
- * ledger), then fetched into `dir`. Never fails: a sound that cannot be had is left out and said so.
+ * ledger), then fetched into `dir`. A sound that cannot be had is left out and said so. A voice service that does not
+ * answer is asked a few times over some minutes, as for a story's render, and after that fails it while the job is
+ * tried again by itself (KI-969). A file storage or a database that is away fails it in the last try too (KI-970). The
+ * parts already made are kept, and the opening is not finished for good without its sounds.
  */
 export async function flashSoundsFor(ctx: StageContext, a: { sounds: readonly FlashSound[]; segmentKey: string; scope: SoundScope; fits: (usd: number) => Promise<boolean>; dir: string }): Promise<FlashSounds> {
   const planned = flashPlannedSounds(a.sounds, a.segmentKey);
-  let asked = 0;
+  const { name } = ctx.providers.voice.info;
+  const wait = new ServiceWait({
+    signal: ctx.signal,
+    service: () => 'voice service',
+    say: (line, data) => ctx.progress(line, { ...data, segmentKey: a.segmentKey }),
+  });
+  let madeUsd = 0;
   const ensured = await ensureSounds(
     {
       db: ctx.db,
       scope: a.scope,
       storage: ctx.providers.storage,
       voice: ctx.providers.voice,
-      call: (fn, request) => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
-      fits: async (usd) => {
-        if (usd === null || !(await a.fits(usd))) return false;
-        asked += usd;
-        return true;
+      call: async (fn, request, usd) => {
+        const summarize = (x: SoundEffectResult) => ({ durationMs: x.durationMs, mimeType: x.mimeType });
+        const ask = () => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize });
+        const fits = async () => usd !== null && a.fits(usd);
+        const made = await wait.outlast(ask, { usd, sound: { by: name, asks: SOUND_ASKS }, fits });
+        madeUsd += usd ?? 0;
+        return made;
       },
+      fits: async (usd) => usd !== null && a.fits(usd),
       signal: ctx.signal,
+      waits: { triesLeft: ctx.job.attempts < ctx.job.maxAttempts },
     },
     planned,
   );
@@ -224,11 +246,13 @@ export async function flashSoundsFor(ctx: StageContext, a: { sounds: readonly Fl
       files.set(f.key, { file, durationMs: f.durationMs });
     } catch (err) {
       ctx.signal.throwIfAborted();
+      // The sound was made, and paid for: the next try mixes it in (KI-970).
+      if (storageFailed(err, storage)) throw err;
       ensured.missing.push({ key: f.key, why: `its file could not be read from storage: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}` });
     }
   }
   const cues = flashEffectCues(planned, files);
   const keyOf = new Map(planned.map((p) => [p.id, p.key]));
   const placed = cues.map((c) => ({ id: c.id!, key: keyOf.get(c.id!)!, startMs: c.startMs, endMs: c.endMs, assetId: ensured.files.get(keyOf.get(c.id!)!)?.assetId ?? null }));
-  return { cues, placed, generated: ensured.generated, reused: ensured.reused, missing: ensured.missing, notes: ensured.notes, costUsd: +asked.toFixed(6) };
+  return { cues, placed, generated: ensured.generated, reused: ensured.reused, missing: ensured.missing, notes: ensured.notes, costUsd: +madeUsd.toFixed(6) };
 }

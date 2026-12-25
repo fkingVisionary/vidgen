@@ -1,6 +1,6 @@
 import type { Database, Job, LanguageVersion, Project } from '@docengine/database';
 import { ElevenLabsVoiceProvider, ProviderError, type ProviderSet } from '@docengine/providers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createStageContext, priceCall } from './context.ts';
 import { silentLogger } from './logger.ts';
 
@@ -50,6 +50,71 @@ function setup(responses: Response[]) {
     ctx.callProvider('voice', 'generateNarration', () => voice.generateNarration({ text, language: 'en', settings: { voiceId: 'voice-abc', model: 'eleven_v4', provider: voice.normalizeSettings({}).settings }, withTimestamps: true }), { summarize });
   return { rows, narrate };
 }
+
+describe('the ledger row of a paid call outlives a database that is away (KI-970)', () => {
+  const away = () => new Error('Connection terminated unexpectedly');
+  const meta = { provider: 'llm', model: 'm', mock: false, usage: [], actualCostUsd: 0.2 };
+
+  /** One paid call; each write of its row meets the next of `faults` first. What it was asked, and its row's writes. */
+  function paid(faults: Error[], signal = new AbortController().signal) {
+    const row: Record<string, unknown> = {};
+    const writes: unknown[] = [];
+    const update = async ({ data }: { data: Record<string, unknown> }) => {
+      writes.push(data.status);
+      const fault = faults.shift();
+      if (fault) throw fault;
+      return Object.assign(row, data);
+    };
+    const ctx = createStageContext({
+      job: { id: 'job-1', projectId: 'project-1', languageVersionId: 'lv-1' } as Job,
+      project: { id: 'project-1' } as Project,
+      languageVersion: { id: 'lv-1' } as LanguageVersion,
+      db: { providerCall: { create: async () => ({ id: 'call-1' }), update } } as unknown as Database,
+      providers: { ai: { info: { name: 'llm', mock: false, rates: [] } } } as unknown as ProviderSet,
+      logger: silentLogger,
+      signal,
+      writePausesMs: [1, 1],
+    });
+    let asked = 0;
+    const call = (answer: () => Promise<{ meta: typeof meta }> = async () => ({ meta })) =>
+      ctx.callProvider('ai', 'generateObject', () => {
+        asked++;
+        return answer();
+      });
+    return { call, row, writes, asked: () => asked };
+  }
+
+  it('writes a paid answer again until it is saved: the answer is used and its cost counted, and nothing asked twice', async () => {
+    const p = paid([away(), away()]);
+    expect(await p.call()).toEqual({ meta });
+    expect(p.writes).toEqual(['SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED']);
+    expect(p.row).toMatchObject({ status: 'SUCCEEDED', actualCostUsd: 0.2 });
+    expect(p.asked()).toBe(1);
+  });
+
+  it('ends the try when the pauses are used up, and writes the cost beside it as soon as the database answers', async () => {
+    const p = paid([away(), away(), away(), away()]);
+    await expect(p.call()).rejects.toThrow('Connection terminated');
+    await vi.waitFor(() => expect(p.row).toMatchObject({ status: 'SUCCEEDED', actualCostUsd: 0.2 }));
+    expect(new Set(p.writes)).toEqual(new Set(['SUCCEEDED']));
+  });
+
+  it("tells the job of the call's own failure, not of a row that could not be written", async () => {
+    const p = paid([away()]);
+    const busy = new ProviderError('llm', 'HTTP 503', true, { status: 503 });
+    await expect(p.call(async () => { throw busy; })).rejects.toBe(busy);
+    expect(p.row).toMatchObject({ status: 'FAILED', error: '[llm] HTTP 503' });
+    const never = paid([new Error('value too long'), new Error('value too long')]);
+    await expect(never.call(async () => { throw busy; })).rejects.toBe(busy);
+  });
+
+  it('keeps the cost of an answer whose row the database refuses for what it holds', async () => {
+    const p = paid([new Error('unsupported Unicode escape sequence')]);
+    await expect(p.call()).rejects.toThrow('unsupported Unicode');
+    expect(p.writes).toEqual(['SUCCEEDED', 'FAILED']);
+    expect(p.row).toMatchObject({ status: 'FAILED', actualCostUsd: 0.2, error: 'unsupported Unicode escape sequence' });
+  });
+});
 
 describe('the provider_calls ledger', () => {
   // Pinned behaviour changed on purpose: the usage was the character-cost figure (REPORTED); it is now the characters sent (COUNTED), with that figure kept raw as `reported`.

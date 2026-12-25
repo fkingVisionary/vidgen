@@ -833,6 +833,26 @@ describe('writing engine API', () => {
     expect(cmp.changeReport).toMatchObject({ pairing: 'EXACT', totals: { blocksBefore: cmp.facts.a.blocks } });
   });
 
+  it('times a version cut to a length against that length, not the range of its format (KI-972)', async () => {
+    const { app, c } = await start({}, { fakeScript: true });
+    const id = await drafted(app, c);
+    const timing = async (v: number) => {
+      const res = await app.inject({ method: 'GET', url: `/api/projects/${id}/script?version=${v}` });
+      return res.json<ScriptView>().script!.timing;
+    };
+    expect(await timing(1)).toMatchObject({ minSec: 120, maxSec: 240, targetSec: 180 });
+    // As an episode's Director cuts a story of it (the worker and the page read the same record).
+    const payload = { baseVersion: 1, brief: 'Cut this script to 140 seconds or less (test).', maxSec: 140 };
+    const cut = await app.inject({ method: 'POST', url: `/api/projects/${id}/script/revise`, payload });
+    expect(cut.statusCode).toBe(202);
+    await c.runner.drain();
+    const v2 = await timing(2);
+    expect(v2).toMatchObject({ minSec: 120, maxSec: 140, targetSec: 130 });
+    expect(v2.varianceSec).toBeCloseTo(v2.totalSec - 130, 1);
+    // The version before it is still timed against its own range.
+    expect(await timing(1)).toMatchObject({ maxSec: 240 });
+  });
+
   it('credits a change to whoever made the wording: a reviewer of the run, or the editor who reworded it by hand since (also on a restored copy)', async () => {
     const { app, c } = await start({ SCRIPT_NARRATION_MODES: 'none' }, { fakeScript: true });
     // A draft written without the pass, with a fake dramatic beat at the end of two narrator lines (not the first of a section, which the performance pass marks) and a bare sum the evidence gives context to.

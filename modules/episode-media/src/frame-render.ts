@@ -1265,8 +1265,8 @@ class FrameRenderRun {
   /**
    * A title flash's sounds, through the sound effects library (ensureSounds): each found again when this frame
    * project (or, with SFX_REUSE_ACROSS_VIDEOS, any video) already has it, else generated under two ceilings, the
-   * flash's own (TITLE_FLASH_SOUND_CAP_USD) and what is left of the frame project's cap. Never fails the segment: a
-   * sound that cannot be had is left out of the mix and said so in the report.
+   * flash's own (TITLE_FLASH_SOUND_CAP_USD) and what is left of the frame project's cap. A sound that
+   * cannot be had is left out of the mix and said so in the report (flashSoundsFor says when it is waited for).
    */
   private async flashSounds(flash: TitleFlashSpec, key: string, episodeId: string) {
     const { ctx } = this;

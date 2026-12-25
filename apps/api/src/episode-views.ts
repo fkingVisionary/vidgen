@@ -33,6 +33,7 @@ import {
   runtimeOf,
   sectionsOf,
   storiesLineOf,
+  serviceAwayWords,
   storyLaneOf,
   storyOwnerWords,
   storyStepAction,
@@ -403,7 +404,8 @@ interface Loaded {
   /** V4, by project: the episodes' stories and frames. */
   members: Map<string, MemberRow>;
   /** V4, by project: the types of its jobs running and queued. */
-  jobTypes: Map<string, { running: JobType[]; queued: JobType[] }>;
+  /** `away`: what a queued one says while it waits for a service that is down (KI-970; null: none does). */
+  jobTypes: Map<string, { running: JobType[]; queued: JobType[]; away: string | null }>;
   /** V4, by story project: its newest animation render, and its newest finished one (with its MP4). */
   renders: Map<string, { latest: RenderRow | null; finished: RenderRow | null }>;
   /** By frame project: its frame render a restart stopped (queued again) or that resumed after one (KI-23). */
@@ -437,6 +439,8 @@ interface MemberRow {
   title: string;
   status: ProjectStatus;
   failedFromStatus: ProjectStatus | null;
+  /** Its newest script's status ([]: it has none). */
+  scripts: { status: string }[];
   statusChangedAt: Date;
   archivedAt: Date | null;
 }
@@ -559,12 +563,21 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     // The episodes' stories and frames.
     db.project.findMany({
       where: { OR: [{ episodeId: { in: ids }, kind: 'EPISODE_STORY' }, { id: { in: episodes.map((e) => e.frameProjectId) } }] },
-      select: { id: true, episodeId: true, kind: true, title: true, status: true, failedFromStatus: true, statusChangedAt: true, archivedAt: true },
+      select: {
+        id: true, episodeId: true, kind: true, title: true, status: true, failedFromStatus: true,
+        statusChangedAt: true, archivedAt: true,
+        // The status of its newest script: one turned down is revised, not started (KI-972).
+        scripts: { orderBy: { version: 'desc' }, take: 1, select: { status: true } },
+      },
     }),
     // The jobs moving or waiting to move, by project (the episode's frame and its stories), with their types.
-    db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number; running_types: string[] | null; queued_types: string[] | null }[]>`
+    // KI-970: with the first line of the error of the one that waits longest to be tried again, and when that is.
+    db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number; running_types: string[] | null; queued_types: string[] | null; retry_at: Date | null; retry_said: string | null }[]>`
       SELECT p.episode_id, p.id AS project_id, (count(*) FILTER (WHERE j.status = 'RUNNING'))::int AS running, (count(*) FILTER (WHERE j.status = 'QUEUED'))::int AS queued,
-             array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'RUNNING') AS running_types, array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'QUEUED') AS queued_types
+             array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'RUNNING') AS running_types, array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'QUEUED') AS queued_types,
+             max(j.run_after) FILTER (WHERE j.status = 'QUEUED' AND j.attempts > 0) AS retry_at,
+             (array_agg(split_part(j.error, E'\\n', 1) ORDER BY j.run_after DESC)
+               FILTER (WHERE j.status = 'QUEUED' AND j.attempts > 0))[1] AS retry_said
         FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.status IN ('QUEUED', 'RUNNING')
        GROUP BY p.episode_id, p.id`,
@@ -717,7 +730,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     mock: new Set(mock.map((m) => m.episode_id)),
     now,
     members: new Map(members.map((m) => [m.id, m])),
-    jobTypes: new Map(jobs.map((j) => [j.project_id, { running: (j.running_types ?? []) as JobType[], queued: (j.queued_types ?? []) as JobType[] }])),
+    jobTypes: new Map(jobs.map((j) => [j.project_id, { running: (j.running_types ?? []) as JobType[], queued: (j.queued_types ?? []) as JobType[], away: awayOf(j, now) }])),
     renders: renderOf,
     frameRestarts: frameRestartsOf(frameJobs),
     actions: new Map(actions.map((a) => [a.project_id, a])),
@@ -728,6 +741,10 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     out: outOf(approved, publications, now),
   };
 }
+
+/** What a project's lane says while its queued job waits for a service that is down (KI-970; null: none does). */
+const awayOf = (j: { retry_at: Date | null; retry_said: string | null }, now: Date): string | null =>
+  j.retry_at && serviceAwayWords(j.retry_said, j.retry_at.getTime() - now.getTime());
 
 /** By APPROVED episode: its newest publication's sentence once it is out (KI-519), from its frame project's publications, newest first. */
 function outOf(approved: readonly EpisodeRow[], publications: readonly { projectId: string; status: string; privacy: string; publishAt: Date | null }[], now: Date): Map<string, string> {
@@ -1115,14 +1132,15 @@ const firstSentence = (message: string, titles: StoryTitles) => {
 
 /**
  * The second line of a story's step in Needs you: the step that failed, named (never its error, KI-369), and for a
- * failed animation which button goes on from what is already paid (KI-968); what becomes of a finished animation its
- * owner said they would re-plan (KI-968). Null: nothing more to say.
+ * failed animation or narration which button goes on from what is already paid (KI-968, KI-970); what becomes of a
+ * finished animation its owner said they would re-plan (KI-968). Null: nothing more to say.
  */
 function stepDetail(step: StoryOwnerStep, title: string): string | null {
   const you = EPISODE_PROGRESS_WORDS.you;
   if (step.kind === 'DECIDE') return you.decide.later;
   if (step.kind !== 'RETRY') return null;
   const failed = storyStepFailedSentence(step.job, quoted(title));
+  if (step.job === 'VOICE') return `${failed} ${you.retryVoice}`;
   return step.job === 'ANIMATION_RENDER' ? `${failed} ${you.retryRender}` : failed;
 }
 
@@ -1243,6 +1261,8 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     const last = renders?.latest ?? null;
     const moot = !!keptAt && !!renders?.finished && last?.status === 'FAILED' && last.created_at < keptAt;
     const render = moot ? renders.finished : last;
+    // … and the finished one is done with, whatever the Judge advised on it.
+    const kept = !!keptAt && !!render?.finished && render.created_at < keptAt;
     // KI-659: the lane reads the render of the story's current storyboard. Once a new storyboard is approved, the
     // finished render of the one it replaced (the pilot's story 1, voiced and planned again) is not its animation: its
     // lane asks for the new render ("start its animation"), not "The Judge is watching the animation".
@@ -1262,9 +1282,11 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       episodeStatus: e.status,
       status: member?.status ?? null,
       failedFromStatus: member?.failedFromStatus ?? null,
+      scriptTurnedDown: member?.scripts[0]?.status === 'REJECTED',
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
-      render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted, replan } : null,
+      render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted, replan, kept } : null,
+      away: jobs?.away ?? null,
       segment: segment ? { status: segment.status } : null,
       otherRendering: projectId !== null && storyIds.some((id) => id !== projectId && rendering(id)),
       escalation: escalation ? { kind: escalation.kind } : null,
@@ -1297,6 +1319,7 @@ function frameOf(e: EpisodeRow, l: Loaded, held: FrameHoldStep | null = null) {
     escalation: escalation ? { kind: escalation.kind } : null,
     names: names.length,
     held,
+    away: jobs?.away ?? null,
     ...(l.frameRestarts.get(e.frameProjectId) ?? {}),
   });
   return { member, parts, escalation, names, lane };

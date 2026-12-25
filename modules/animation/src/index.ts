@@ -89,6 +89,8 @@ export { CHUNK_PREFIX, CHUNK_TTL_MS, chunkKey, deleteChunks, storageChunkStore, 
 export { INFORMATION_CHECKS } from './sfx/checks.ts';
 // The sound effects library, for the episode's title flash (SW-033): its whooshes, impacts and sting.
 export { ensureSounds, type EnsuredSounds, type SoundFile, type SoundLibraryDeps, type SoundScope } from './sfx/library.ts';
+// How long such a sound is waited for, and whether a failure is the file storage's own (KI-969, KI-970).
+export { SOUND_ASKS, ServiceWait, storageFailed } from './stage/service-wait.ts';
 export { SFX_CACHE_VERSION, sfxCacheKey, type PlannedSound } from './sfx/plan.ts';
 // The narrator (a profile with visual.narrator): his windows, step-asides, reactions and mouth, and the corner kept clear.
 export {

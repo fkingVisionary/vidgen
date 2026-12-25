@@ -154,6 +154,42 @@ describe('TavilyResearchProvider', () => {
     });
     await expect(t.search({ query: 'q' })).rejects.toMatchObject({ retryable: true });
   });
+
+  /** An answer that begins and never ends: `end` breaks it off, or it waits until the request's time is up. */
+  const cutOff = (status: number, end?: Error) =>
+    (async (_url: unknown, init?: RequestInit) =>
+      new Response(
+        new ReadableStream({
+          start(answer) {
+            answer.enqueue(new TextEncoder().encode('{"results":['));
+            if (end) answer.error(end);
+            else init!.signal!.addEventListener('abort', () => answer.error(init!.signal!.reason));
+          },
+        }),
+        { status },
+      )) as typeof fetch;
+
+  // KI-971: read outside the request's own try, this was a bare error that nothing asked again for.
+  it.each<[string, number, Error | undefined, boolean, RegExp]>([
+    ['whose connection breaks', 200, new TypeError('terminated'), true, /HTTP 200, then reading the .* terminated/],
+    ['whose time runs out', 200, undefined, true, /HTTP 200, then reading the answer failed: .*time/],
+    ['of a service in trouble', 503, new TypeError('terminated'), true, /HTTP 503, then/],
+    ['that had refused the key', 401, new TypeError('terminated'), false, /HTTP 401, then/],
+    ['that had refused for the plan', 432, new TypeError('terminated'), false, /HTTP 432, then/],
+  ])('an answer %s while it comes in is worth asking for again only as its status says', async (...row) => {
+    const [, status, end, retryable, words] = row;
+    const t = new TavilyResearchProvider({
+      apiKey: 'k',
+      usdPerCredit: 0.008,
+      timeoutMs: end ? 5_000 : 20,
+      fetch: cutOff(status, end),
+    });
+    for (const ask of [() => t.search({ query: 'q' }), () => t.fetchDocuments(['https://a.org/'])]) {
+      const err = await ask().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect(err).toMatchObject({ retryable, status, message: expect.stringMatching(words) });
+    }
+  });
 });
 
 // Real API, opt-in: RUN_LIVE_TAVILY=1 (uses TAVILY_API_KEY if set, otherwise free keyless access).

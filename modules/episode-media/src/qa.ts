@@ -14,7 +14,7 @@ import {
   type QaCategory,
 } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
-import { ConflictError, NonRetryableError, NotFoundError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { ConflictError, NonRetryableError, NotFoundError, writeAgain, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { fileStorage } from '@docengine/providers';
 import {
   DURATION_TOLERANCE_SEC,
@@ -43,7 +43,7 @@ import { openingStyleOf } from './frame-render-flash.ts';
 import { connectivePaddingMs, type ConnectiveRole } from './presenter-spec.ts';
 import { aiCallEstimateUsd, DEFAULT_FRAME_CAP_USD, fitsUnder, ledgerSpendUsd, usd } from './spend.ts';
 import { removeDir, runTimeoutMs, withDeadline } from './tools.ts';
-import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, brandRulesOf, fitReviewFrames, reviewEstimateUsd, reviewFrames, segmentMapOf, type ReviewBudget, type ReviewFrame, type VisionFindingKind, type VisionReviewResult } from './vision-review.ts';
+import { DEFAULT_MAX_REVIEW_COST_USD, MAX_REVIEW_FRAMES, VisionReviewOutput, brandRulesOf, framesToReview, reviewCallKey, reviewEstimateUsd, reviewFrames, segmentMapOf, type ReviewBudget, type ReviewFrame, type VisionFindingKind, type VisionReviewResult } from './vision-review.ts';
 
 /**
  * EPISODE_QA (design §9): the independent final QA of one READY cut. The
@@ -584,6 +584,27 @@ export const masterRuns = (signal: AbortSignal | undefined) => ({
     withDeadline(signal, runTimeoutMs(o.masterMs), (s) => extractFrames(master, samples, dir, { width: o.width, signal: s }), 'taking pictures from the finished video'),
 });
 
+/**
+ * What a try of the QA leaves its next one (jobs.checkpoint, KI-969): the frames it chose to look at (their places
+ * among those sampled, for this cut, model and ceilings: `for`) and the reviewer's answers so far, by what was asked.
+ * Written only with an answer: choosing the frames alone is no work done (giveTryBack).
+ */
+const SAVED_REVIEW_VERSION = 1;
+const SavedReview = z.object({
+  version: z.literal(SAVED_REVIEW_VERSION),
+  chosen: z
+    .object({ for: z.string(), frames: z.array(z.number().int().nonnegative()), forPrice: z.number() })
+    .nullable(),
+  answers: z.record(z.string(), VisionReviewOutput),
+});
+type SavedReview = z.infer<typeof SavedReview>;
+
+async function savedReview(ctx: StageContext): Promise<SavedReview> {
+  const row = await ctx.db.job.findUnique({ where: { id: ctx.job.id }, select: { checkpoint: true } });
+  const saved = SavedReview.safeParse(row?.checkpoint);
+  return saved.success ? saved.data : { version: SAVED_REVIEW_VERSION, chosen: null, answers: {} };
+}
+
 async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<string, unknown>> {
   const parsed = EpisodeCutJobInput.safeParse(ctx.job.input ?? {});
   if (!parsed.success) throw new NonRetryableError(`The QA's input cannot be read: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
@@ -726,16 +747,26 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
     };
     const segmentMap = segmentMapOf(timeline, titles);
     const brandRules = brandRulesOf(guide.content.profile);
+    const hasNarrator = !!guide.content.profile.visual.narrator;
+    // What an earlier try of this job was answered, and which frames it chose (KI-969).
+    const mostFrames = deps.maxReviewFrames ?? MAX_REVIEW_FRAMES;
+    const chosenFor = [cut.id, deps.qaModel, ceilingUsd, frameCapUsd, mostFrames].join('|');
+    const saved = await savedReview(ctx);
     const reviewFrameOf = (x: FrameSample): ReviewFrame => ({ sample: x, label: frameLabel(x), transcript: spokenAt(srt, x.atMs) });
     // The review's size is capped, and fitted to what it may cost: a longer cut's frames are sampled evenly down to the
     // cap, and further until every call of the review fits its ceilings (a review that did not fit was not started, and
     // the episode stopped with no way on). The report says how many frames were left out.
     const [spentJob, spentProject] = [await budget.spentUsd(), await budget.project.spentUsd()];
-    const { kept: samples, leftOut, forPrice } = fitReviewFrames(sampled, deps.maxReviewFrames ?? MAX_REVIEW_FRAMES, (kept) => {
-      const estimate = reviewEstimateUsd({ frames: kept.map(reviewFrameOf), segmentMap, claims, brandRules, narrator: !!guide.content.profile.visual.narrator, estimateUsd: budget.estimateUsd });
+    const answered = (system: string, content: string) => !!saved.answers[reviewCallKey(deps.qaModel, system, content)];
+    const fits = (kept: readonly FrameSample[]) => {
+      const asked = { segmentMap, claims, brandRules, narrator: hasNarrator, answered };
+      const estimate = reviewEstimateUsd({ frames: kept.map(reviewFrameOf), ...asked, estimateUsd: budget.estimateUsd });
       // No price: nothing fits, and the review says so itself.
       return estimate === null || (fitsUnder(spentJob, estimate, ceilingUsd) && fitsUnder(spentProject, estimate, frameCapUsd));
-    });
+    };
+    const before = saved.chosen?.for === chosenFor ? saved.chosen : null;
+    const { kept: samples, leftOut, forPrice } = framesToReview(sampled, mostFrames, before, fits);
+    const chosen = { for: chosenFor, frames: samples.map((x) => sampled.indexOf(x)), forPrice };
     await ctx.progress(`QA of cut v${cut.version}: the vision review of ${samples.length} frames${leftOut ? ` (${leftOut} of the ${sampled.length} sampled were left out: the review looks at ${samples.length} at most${forPrice ? `, ${forPrice} fewer than its size allows so that it fits the ${usd(ceilingUsd)} it may cost` : ''})` : ''}`, { cutId: cut.id, frames: samples.length, framesLeftOut: leftOut });
     const extracted = await runs.frames(master, samples, join(dir, 'frames'), { width: deps.frameWidth ?? FRAME_WIDTH, masterMs });
     const frames: ReviewFrame[] = extracted.map(reviewFrameOf);
@@ -747,10 +778,19 @@ async function runQa(ctx: StageContext, deps: EpisodeQaDeps): Promise<Record<str
       segmentMap,
       claims,
       brandRules,
-      narrator: !!guide.content.profile.visual.narrator,
+      narrator: hasNarrator,
       segmentKeys: new Set(segs.map((s) => s.key)),
       retry: ctx.job.attempts < ctx.job.maxAttempts,
       budget,
+      kept: {
+        of: (key) => saved.answers[key],
+        keep: async (key, answer) => {
+          saved.answers[key] = answer;
+          const checkpoint = { version: SAVED_REVIEW_VERSION, chosen, answers: saved.answers } satisfies SavedReview;
+          const write = () => ctx.db.job.update({ where: { id: ctx.job.id }, data: { checkpoint } });
+          await writeAgain(write, { signal: ctx.signal });
+        },
+      },
     });
     findings.push(...fromReview(review));
 

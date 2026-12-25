@@ -1,5 +1,23 @@
-import { describe, expect, it } from 'vitest';
-import { TITLE_FLASH_EFFECT_RULE, flashEffectCues, flashEffectRule, flashPlannedSounds, openingStyleOf } from './frame-render-flash.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { StageContext } from '@docengine/pipeline';
+import {
+  MockStorageProvider,
+  MockVoiceProvider,
+  ProviderError,
+  type SoundEffectRequest,
+  type StorageProvider,
+} from '@docengine/providers';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  TITLE_FLASH_EFFECT_RULE,
+  flashEffectCues,
+  flashEffectRule,
+  flashPlannedSounds,
+  flashSoundsFor,
+  openingStyleOf,
+} from './frame-render-flash.ts';
 import { titleFlashSounds } from './title-flash.ts';
 
 describe('how an episode opens (openingStyleOf)', () => {
@@ -47,5 +65,62 @@ describe("the flash's sounds", () => {
     expect(TITLE_FLASH_EFFECT_RULE.spot.dbBelowVoice).toBe(12);
     const sfx = { ambience: { underSpeechDbBelowVoice: 24, betweenSpeechDbBelowVoice: 16 }, spot: { dbBelowVoice: 14, maxPerMinute: 4 }, fadeMs: { min: 200, max: 1200 }, toleranceDb: 2, sectionClearMs: 2000 };
     expect(flashEffectRule(sfx)).toEqual({ ambience: { underSpeechDbBelowVoice: 24, betweenSpeechDbBelowVoice: 16 }, spot: { dbBelowVoice: 14 }, toleranceDb: 2 });
+  });
+
+  describe('while a service is away (KI-969, KI-970; MOCK voice and storage)', () => {
+    const busy = new ProviderError('mock', 'sound-generation: HTTP 429: busy', true, { status: 429 });
+
+    /**
+     * The flash's sounds as one try of the job has them, its waits on a fake clock. `voiceDown`, `storeDown`: whether
+     * the service fails its nth request.
+     */
+    const opening = async (o: { voiceDown?: (n: number) => boolean; storeDown?: (n: number) => boolean; attempts: number }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const dir = await mkdtemp(join(tmpdir(), 'flash-sounds-'));
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      let [asked, read] = [0, 0];
+      const voice = new MockVoiceProvider();
+      const make = voice.soundEffect.bind(voice);
+      voice.soundEffect = async (req: SoundEffectRequest) => (o.voiceDown?.(++asked) ? Promise.reject(busy) : make(req));
+      const storage: StorageProvider = new MockStorageProvider();
+      const away = new ProviderError(storage.info.name, 'GET a.wav: HTTP 503', true, { status: 503 });
+      const fetch = storage.getToFile!.bind(storage);
+      storage.getToFile = async (...args) => (o.storeDown?.(++read) ? Promise.reject(away) : fetch(...args));
+      const said: string[] = [];
+      const ctx = {
+        db: { mediaAsset: { findFirst: async () => null, create: async ({ data }: { data: object }) => data } },
+        providers: { voice, storage },
+        job: { attempts: o.attempts, maxAttempts: 3 },
+        signal: new AbortController().signal,
+        progress: async (line: string) => void said.push(line),
+        callProvider: async (_slot: string, _operation: string, call: () => Promise<unknown>) => call(),
+      } as unknown as StageContext;
+      const scope = { acrossVideos: false, projectId: '0190a000-0000-7000-8000-000000000001', renderId: 'title-flash:e' };
+      const settled = flashSoundsFor(ctx, { sounds, segmentKey: 'COLD_OPEN', scope, fits: async () => true, dir })
+        .catch((err: unknown) => err);
+      let done = false;
+      void settled.then(() => (done = true));
+      while (!done) await vi.advanceTimersByTimeAsync(1_000);
+      return { came: await settled, away, said };
+    };
+
+    it('asks again after a request that failed: no sound is left out of the opening for it', async () => {
+      const { came, said } = await opening({ voiceDown: (n) => n === 1, attempts: 1 });
+      expect(came).toMatchObject({ generated: 3, missing: [], notes: [] });
+      expect(said.join()).toContain('The voice service is not answering; waiting');
+    });
+
+    it('ends the try where the voice service stays away, and goes on without its sounds in the last one', async () => {
+      expect((await opening({ voiceDown: () => true, attempts: 1 })).came).toBe(busy);
+      expect((await opening({ voiceDown: () => true, attempts: 3 })).came).toMatchObject({ generated: 0, cues: [] });
+    });
+
+    it('ends the try, the last one too, where a sound that was made cannot be read from a storage that is away', async () => {
+      for (const attempts of [1, 3]) {
+        const { came, away } = await opening({ storeDown: (n) => n === 2, attempts });
+        expect(came).toBe(away);
+      }
+    });
   });
 });

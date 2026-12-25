@@ -273,14 +273,18 @@ export async function researchApprovedBy(db: Database, projectId: string, by: st
  * The story's architecture and script approved, as the Autopilot leaves an episode's story (held at SCRIPT_APPROVED
  * until its episode narrates), each estimated at `estimatedSec` (default 330 s, inside a Say What? story's minutes).
  */
-export async function scriptApproved(db: Database, projectId: string, o: { estimatedSec?: number; stage?: 'STORY' | 'SCRIPT' } = {}): Promise<void> {
+export async function scriptApproved(db: Database, projectId: string, o: { estimatedSec?: number; stage?: 'STORY' | 'SCRIPT'; by?: string } = {}): Promise<void> {
   const sec = o.estimatedSec ?? 330;
   const story = await db.storyArchitecture.create({ data: { projectId, version: 1, status: 'APPROVED', content: json({ test: true }), estimatedDurationSec: sec, qualityPassed: true } });
+  const approved = (at: { gate: 'STORY'; storyId: string } | { gate: 'SCRIPT'; scriptId: string }) =>
+    o.by ? db.approval.create({ data: { projectId, ...at, decision: 'APPROVED', decidedBy: o.by, projectStatus: `${at.gate}_REVIEW` } }) : null;
+  await approved({ gate: 'STORY', storyId: story.id });
   if (o.stage === 'STORY') {
     await db.project.update({ where: { id: projectId }, data: { status: 'STORY_APPROVED', statusChangedAt: new Date() } });
     return;
   }
-  await db.script.create({ data: { projectId, storyId: story.id, version: 1, status: 'APPROVED', title: 'A story (test)', estimatedDurationSec: sec, qualityPassed: true } });
+  const script = await db.script.create({ data: { projectId, storyId: story.id, version: 1, status: 'APPROVED', title: 'A story (test)', estimatedDurationSec: sec, qualityPassed: true } });
+  await approved({ gate: 'SCRIPT', scriptId: script.id });
   await db.project.update({ where: { id: projectId }, data: { status: 'SCRIPT_APPROVED', statusChangedAt: new Date() } });
 }
 

@@ -1,4 +1,4 @@
-import { ProviderError } from '@docengine/providers';
+import { ProviderError, noSuchObject } from '@docengine/providers';
 
 /**
  * KI-969: a render waits out a service that is not answering.
@@ -47,6 +47,9 @@ export interface PictureAsks {
 /** A picture asked for a few times only: some minutes, after which the next one is tried (PictureFaults). */
 export const FEW_ASKS: Readonly<PictureAsks> = { unanswered: 4, unusable: 3 };
 
+/** One sound effect: asked for as often as a picture while it gets no answer, and never bought twice. */
+export const SOUND_ASKS: Readonly<PictureAsks> = { unanswered: 4, unusable: 1 };
+
 /**
  * The pause after a service failed `failures` times in a row, `waitedMs` waited already of `limitMs`; null: the time is
  * used up.
@@ -76,6 +79,28 @@ export const isSchemaMismatch = (err: ProviderError) =>
  */
 export const isPassing = (err: unknown): boolean =>
   err instanceof ProviderError && err.retryable && !isSchemaMismatch(err);
+
+/**
+ * KI-970: whether a failure is the file storage's own: it did not answer, or it refused. Not that a file is missing,
+ * which is an answer. A render goes on without what some files are read for (the light of a place, its furniture, its
+ * sky, the white left in a drawing): right for a file that is not there or cannot be read, but an outage taken for one
+ * made a plainer video, and nobody was told. This failure ends the try instead, and the job waits for the storage.
+ */
+export const storageFailed = (err: unknown, storage: { info: { name: string } }): boolean =>
+  err instanceof ProviderError && err.provider === storage.info.name && !noSuchObject(err);
+
+/**
+ * What is asked for, or the job's stop where that comes first (KI-970). For what is read by another part of the system,
+ * which knows no job: the narration, whose storage may take minutes to say that it does not answer.
+ */
+export function orStopped<T>(asked: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    asked.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
 
 /** After so many calls in a row that got no answer, all their waiting done, the rest of a list is not asked for. */
 const SILENT_CALLS = 2;
@@ -164,6 +189,8 @@ export interface ServiceWaitOptions {
   service: (provider: string) => string;
   /** Writes a progress line. */
   say: (line: string, data: Record<string, unknown>) => Promise<unknown>;
+  /** Told what may have been charged without an answer, each time it grows: the job keeps it for its next try. */
+  owed?: (usd: number) => Promise<unknown>;
   clock?: ServiceClock;
 }
 
@@ -176,6 +203,8 @@ export interface OutlastOptions {
   fits?: () => Promise<boolean>;
   /** The call paints one picture: the provider that does, and after how many asks it is left (ServiceWait.left). */
   picture?: { by: string; asks: Readonly<PictureAsks> };
+  /** The call makes one sound effect: the same, but it says nothing of the drawing service (`made`, `late`). */
+  sound?: { by: string; asks: Readonly<PictureAsks> };
 }
 
 /** The waits of one try of a render: one budget of time for all its services. */
@@ -210,6 +239,14 @@ export class ServiceWait {
     return this.unsure;
   }
 
+  /**
+   * What the job's earlier tries may have been charged so (KI-969): counted under the render's ceiling with this
+   * try's own. Forgotten at each new try, it let up to eight tries pass the ceiling by it, each time by as much.
+   */
+  carry(usd: number): void {
+    this.unsure += usd;
+  }
+
   /** How many usable pictures were made in this try of the render: one more says that their service is not down. */
   get made(): number {
     return this.pictures;
@@ -232,6 +269,7 @@ export class ServiceWait {
    */
   async outlast<T>(call: () => Promise<T>, opts: OutlastOptions = {}): Promise<T> {
     const { picture } = opts;
+    const one = picture ?? opts.sound;
     let failed: string | null = null;
     const asked: PictureAsks = { unanswered: 0, unusable: 0 };
     const came = () => {
@@ -243,7 +281,7 @@ export class ServiceWait {
         const answer = await call();
         came();
         if (picture) this.pictures += 1;
-        const back = picture?.by ?? opts.by ?? failed;
+        const back = one?.by ?? opts.by ?? failed;
         if (back) await this.answers(back);
         return answer;
       } catch (err) {
@@ -255,17 +293,20 @@ export class ServiceWait {
         }
         if (this.given.has(err)) throw err;
         this.count(from);
-        if (mayBeCharged(err)) this.unsure += opts.usd ?? 0;
+        if (opts.usd && mayBeCharged(err)) {
+          this.unsure += opts.usd;
+          await this.o.owed?.(this.unsure);
+        }
         // A picture's failure that carries its usage: it was made, and what came back cannot be used.
-        const how = picture && err.meta ? 'unusable' : 'unanswered';
+        const how = one && err.meta ? 'unusable' : 'unanswered';
         // The service answers, whatever is wrong with the picture: its pauses start from the shortest again.
         if (how === 'unusable' && this.silent.has(err.provider)) await this.answers(err.provider);
         if (how === 'unusable') came();
         asked[how] += 1;
-        if (picture && asked[how] >= picture.asks[how]) throw this.givenOn(err, 'left');
+        if (one && asked[how] >= one.asks[how]) throw this.givenOn(err, 'left');
         // One left after a few asks without an answer starts from the shortest pause, whatever failed before it: only
         // minutes go by before the next picture. (One that is paid for each time is given the longer pauses.)
-        const few = how === 'unanswered' && picture && picture.asks.unanswered !== Infinity;
+        const few = how === 'unanswered' && one && one.asks.unanswered !== Infinity;
         if (few) this.failures.set(err.provider, asked.unanswered - 1);
         if (!(await this.pause(err.provider, how))) throw this.givenOn(err, 'down');
         if (opts.fits && !(await opts.fits())) throw this.givenOn(err, 'down');
@@ -329,6 +370,8 @@ export type Unmade = Readonly<Record<string, number>>;
 
 /** After so many tries that waited all their time and ended at one same picture, a render leaves it out. */
 export const UNMADE_TRIES = 3;
+/** What is kept of a picture once it is left out: more than any count of tries, so every later try knows it. */
+export const LEFT_OUT = 1_000;
 
 /**
  * KI-969: one picture its service does not make, told from a service that is down. A picture whose request always
@@ -341,7 +384,8 @@ export const UNMADE_TRIES = 3;
  * with all the time there is, and the try ends if it does not come. Nobody is lost to a service that is down, but in
  * three cases, each with no other picture left to tell by:
  * - A picture that came each time and could not be used. Each ask is paid for, so it is left out after twice FEW_ASKS.
- * - A picture that ended UNMADE_TRIES tries. A Retry of the render gets further than the tries before it.
+ * - A picture that ended UNMADE_TRIES tries. A Retry of the render gets further than the tries before it; the job's
+ *   own next try does not: it may have eight of them (KI-970), and a service that is down for the fourth is down.
  * - A picture both of whose rounds of FEW_ASKS (some four minutes each) fell into a trouble of their own, the first
  *   over by the time the next picture was asked for.
  * One left out in one try of the job is known in the next (`unmade`), which may have no other picture to draw.
@@ -353,9 +397,11 @@ export class PictureFaults {
   /** The pictures the render goes on without: not asked for again in this try. */
   readonly without = new Set<string>();
 
+  /** `tries`: the tries the job has had, this one counted. A Retry is a new job, with the counts of the old one. */
   constructor(
     private readonly wait: Pick<ServiceWait, 'made' | 'late' | 'left'>,
     private known: Unmade = {},
+    private readonly tries = 1,
   ) {}
 
   /** What the job keeps for its next try. */
@@ -388,7 +434,7 @@ export class PictureFaults {
       return 'ends';
     }
     if (this.own.has(path) || this.held?.path === path) {
-      this.known = { ...this.known, [path]: UNMADE_TRIES };
+      this.known = { ...this.known, [path]: LEFT_OUT };
       this.without.add(path);
       return 'without';
     }
@@ -407,7 +453,8 @@ export class PictureFaults {
     this.held = null;
   }
 
+  /** Ended enough tries to be left out; where the job's own tries make up the count, it has not been retried yet. */
   private ended(path: string): boolean {
-    return (this.known[path] ?? 0) >= UNMADE_TRIES;
+    return (this.known[path] ?? 0) >= Math.max(UNMADE_TRIES, this.tries);
   }
 }

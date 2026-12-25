@@ -37,6 +37,7 @@ import { ANIMATION_CAP_NAMES, SEND_BACK_LIMITS, VIDEO_CAP_NAMES, budgetCheck, fa
 import { shownMean, type CommissionRecord } from './commissioning.ts';
 import { EpisodeBudgetUnreadableError, FRAME_RESERVE_USD, grantsFor } from './episodes/budget.ts';
 import { MEMBER_ESCALATED } from './episodes/steps/common.ts';
+import { approvedByPeople } from './episodes/director-ctx.ts';
 import { belowFloor, runtimeFloorSec } from './episodes/runtime.ts';
 import { JudgeUnavailableError, commissionRecordFor, type Judge, type JudgeOptions } from './judge.ts';
 import { PRONUNCIATION_ESTIMATE_USD, type PronunciationPassOptions, type PronunciationPassResult } from './pronunciation.ts';
@@ -918,7 +919,8 @@ export class Autopilot {
   /**
    * Whether a story's approved architecture (`stage` STORY) or script (SCRIPT) is under the format's floor (§3.6): the
    * Director is nudged (it records the rejection, archives the project and replaces the story) and nothing starts. A
-   * settings snapshot that cannot be read is escalated once: the floor is never guessed.
+   * settings snapshot that cannot be read is escalated once: the floor is never guessed. A version a person approved is
+   * never under it: the Director keeps its story too (runtimeFailureOf, KI-968).
    */
   private async underFloor(ctx: Ctx, stage: 'STORY' | 'SCRIPT'): Promise<boolean> {
     const { db } = this.deps;
@@ -931,9 +933,10 @@ export class Autopilot {
     const where = { projectId: project.id, status: 'APPROVED' as const };
     const artifact =
       stage === 'STORY'
-        ? await db.storyArchitecture.findFirst({ where, orderBy: { version: 'desc' }, select: { version: true, estimatedDurationSec: true } })
-        : await db.script.findFirst({ where, orderBy: { version: 'desc' }, select: { version: true, estimatedDurationSec: true } });
+        ? await db.storyArchitecture.findFirst({ where, orderBy: { version: 'desc' }, select: { id: true, version: true, estimatedDurationSec: true } })
+        : await db.script.findFirst({ where, orderBy: { version: 'desc' }, select: { id: true, version: true, estimatedDurationSec: true } });
     if (!artifact || !belowFloor(project, artifact, format)) return false;
+    if ((await approvedByPeople(db, [project.id])).has(artifact.id)) return false;
     this.logger.info({ projectId: project.id, stage, version: artifact.version, estimatedSec: artifact.estimatedDurationSec, floorSec: runtimeFloorSec(format) }, "the story is estimated under the format's floor: nothing starts, its episode's Director decides");
     this.nudge(ctx, `${stage} under the runtime floor`);
     return true;

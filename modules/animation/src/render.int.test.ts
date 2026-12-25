@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnimationRenderReport, SCOPE_END, type JobType } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { BATCH_OPERATION, EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
+import { BATCH_OPERATION, EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobRunnerOptions, type StageHandler } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, encodeWav, withSimulatedBatch, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SimulatedBatchOptions } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
@@ -316,7 +316,10 @@ function setup(image?: ImageProvider) {
   const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
   /** A runner of these providers; the render stage with `extra` settings (its chunks, a wrapped renderer). */
-  const makeRunner = (extra: Partial<Parameters<typeof createAnimationRenderStage>[0]> = {}) => {
+  const makeRunner = (
+    extra: Partial<Parameters<typeof createAnimationRenderStage>[0]> = {},
+    runs: Partial<JobRunnerOptions> = {},
+  ) => {
     const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, lookRestage: true, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...extra });
     return new JobRunner({
       db,
@@ -334,6 +337,7 @@ function setup(image?: ImageProvider) {
       },
       retryBaseDelayMs: 0,
       pollIntervalMs: 200,
+      ...runs,
     });
   };
   const runner = makeRunner();
@@ -843,7 +847,13 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     onTestFinished(() => void (narration.doorBlown = false));
     const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
     const { clock, slept } = noWaiting();
-    const runner = s.makeRunner({ serviceClock: clock });
+    // Each wait takes a moment of real time, in which the runner sees what the try has done so far.
+    const sleep: ServiceClock['sleep'] = async (ms, signal) => {
+      await clock.sleep(ms, signal);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    const quick = { heartbeatIntervalMs: 10, progressAfterMs: 0 };
+    const runner = s.makeRunner({ serviceClock: { ...clock, sleep } }, quick);
     const channelId = (await db.project.findUniqueOrThrow({ where: { id: projectId } })).channelId!;
     const quays = async () => {
       const rows = await db.castSet.findMany({ where: { channelId, key: { startsWith: 'quay-at-dusk' } } });
@@ -864,25 +874,89 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     const { paintedFrom: _none, ...qa } = made.after.qa as Record<string, unknown>;
     await db.castSet.update({ where: { id: made.after.id }, data: { qa: qa as Prisma.InputJsonValue } });
 
-    // Its owner asks for another drawing of the quay. The service makes it and goes down: the video is not made with
-    // the new quay before the change and the old one after it. The next try draws only the second.
+    // Its owner asks for another drawing of the quay. The service is down for the whole of the first try. In the second
+    // it makes the quay and goes down: the video is not made with the new quay before the change and the old one after
+    // it. The third try draws only the second.
     await askRedraw(db, channelId, { kind: 'set', id: made.place.id, note: 'fewer houses' }, 'editor');
     const again = (prompt: string) => prompt.includes(SAME_PLACE_AGAIN);
-    let more = 1;
+    let ended = 0;
     priced.fail.with = (prompt) => {
-      const waited = slept.reduce((a, b) => a + b, 0);
-      if (!again(prompt) || (waited >= SERVICE_WAIT_MS && more-- <= 0)) return null;
+      if (ended === 2 || again(prompt) !== (ended === 1)) return null;
+      // The last ask of a try is the one made once all its waiting is done.
+      if (slept.reduce((a, b) => a + b, 0) >= (ended + 1) * SERVICE_WAIT_MS) ended += 1;
       return new ProviderError('fake-images', 'HTTP 503: overloaded (test)', true, { status: 503 });
     };
     priced.painted.length = 0;
     const redrawn = await render();
     expect(redrawn.error).toBeNull();
-    expect(redrawn).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    // Each of the three tries is given back (KI-970), the second for the drawing it kept: it got nothing else done.
+    expect(redrawn).toMatchObject({ status: 'SUCCEEDED', attempts: 3, maxAttempts: 6 });
     const now = await quays();
     expect(now.place.imageAssetId).not.toBe(made.place.imageAssetId);
     expect(now.after.imageAssetId).not.toBe(made.after.imageAssetId);
     expect(now.from).toBe(now.place.imageAssetId);
     expect(priced.painted.map(again)).toEqual([false, true]);
+  });
+
+  // An outage of the storage was taken for a file that cannot be read: a place without its light, a drawing with its
+  // white left in, a sky nothing flies in, and nobody was told. Here the storage fails the first time each place in the
+  // code asks it for a kind of file, or gives it one. Each failure must end its try, or be waited out where the cast is
+  // drawn: one that did neither was swallowed.
+  const noStorage = 'KI-970: a file storage that does not answer ends the try wherever a render reads or keeps a file';
+  it(noStorage, { timeout: 900_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.roof = true;
+    s.ai.reviewFlags = false;
+    s.ai.lookCalls = 1;
+    s.ai.sexHolds = false;
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const inner = s.providers.storage;
+    // What a render goes on without on purpose: the cast and the scenes kept for the story's next render, and the look
+    // for a film it stored before (it stores the film again).
+    const optional = /^put animation\/keep\/|^head projects\/.*\.mp4$/;
+    const faults = new Set<string>();
+    // The places that ask with nothing to cut the storage off by, which a stop of the job waits for.
+    const uncut = new Set<string>();
+    const once = (op: string, key: string, opts?: { signal?: AbortSignal }) => {
+      const kind = key.replace(/[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{16,}/g, '*').replace(/^(library\/brand)\/.*/, '$1');
+      const place = new Error('here').stack!.split('\n').find((l) => /\.ts/.test(l) && !/storage\.ts|int\.test\.ts/.test(l));
+      const fault = `${op} ${kind} ${place?.trim()}`;
+      if (!opts?.signal) uncut.add(fault);
+      if (optional.test(`${op} ${key}`) || faults.has(fault)) return;
+      faults.add(fault);
+      throw new ProviderError('test-store', `${op} ${key}: HTTP 503 (test)`, true, { status: 503 });
+    };
+    s.providers.storage = {
+      info: { ...inner.info, name: 'test-store' },
+      put: async (key, body, opts) => (once('put', key, opts), inner.put(key, body, opts)),
+      get: async (key, opts) => (once('get', key, opts), inner.get(key, opts)),
+      head: async (key, opts) => (once('head', key, opts), inner.head(key, opts)),
+      getRange: (...args) => inner.getRange(...args),
+      delete: (key) => inner.delete(key),
+      list: (prefix) => inner.list(prefix),
+      getSignedUrl: (...args) => inner.getSignedUrl(...args),
+    };
+    const { clock, slept } = noWaiting();
+    const runner = s.makeRunner({ serviceClock: clock, keepStaging: 'on' });
+    const wanted = { storyboardId, version, confirm: true, maxCostUsd: 2 } as const;
+    const { render, job } = await s.animation.render(projectId, wanted, 'editor');
+    await db.job.update({ where: { id: job.id }, data: { maxAttempts: 200 } });
+    await runner.drain();
+    const done = await jobOf(projectId, 'ANIMATION_RENDER');
+    expect(done.error).toBeNull();
+    expect(done.status).toBe('SUCCEEDED');
+    const ended = await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_RETRY_SCHEDULED' } });
+    expect(ended.length + slept.length).toBe(faults.size);
+    // Each is known for a service that is down, which the job waits for.
+    expect(ended.filter((e) => !(e.data as { serviceDown?: string }).serviceDown).map((e) => e.message)).toEqual([]);
+    // The reads that made a plainer video, and that said nothing.
+    for (const of of ['readSurfaces', 'readSkies', 'drawingGapsOf']) expect([...faults].some((f) => f.includes(of)), of).toBe(true);
+    // A stop ends each of them; the narration, read by the voice's service, is not waited for then (orStopped).
+    expect([...uncut].filter((f) => !f.includes('VoiceService'))).toEqual([]);
+    // Nothing was paid for twice, and nobody is missing.
+    expect(new Set(priced.painted).size).toBe(priced.painted.length);
+    expect(AnimationRenderReport.parse((await s.animation.get(render.id)).report).missingCast).toEqual([]);
   });
 
   // One picture its service never makes ended every try of its render, and every Retry, though all the others came.
