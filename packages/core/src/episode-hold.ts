@@ -50,6 +50,8 @@ export interface OwnerHoldInput {
   titles: Readonly<Record<string, string>>;
   /** The stories the owner named, by number: their lines. */
   named?: Readonly<Record<number, string>>;
+  /** KI-968: the owner's words at their last "Fix this" on the first story (absent or null: none, or not read here). */
+  lastFix?: string | null;
 }
 
 /** One choice, labelled for the owner; resume takes its action, candidateKey and named. */
@@ -63,6 +65,10 @@ export interface OwnerHoldChoice {
   aboutUsd: number | null;
   /** About what the studio then runs by itself because of it, with no other tap (absent: nothing it knows of). */
   laterUsd?: number;
+  /** KI-968: what the page asks once before it sends a choice that is easily tapped too early (absent: nothing). */
+  confirm?: string;
+  /** KI-968: the words the choice's box starts with: the owner's own, whose change was not made (absent: none). */
+  note?: string;
 }
 
 /** A hold in the owner's words. */
@@ -153,9 +159,15 @@ export const OWNER_HOLD_WORDS = {
    * it may be, or not paid for by the episode's budget): each said for what it is, never as a story's research.
    */
   finalUnjudged: 'The finished episode is too long for the studio to check by itself. Watch it yourself before it goes out: nothing is published until you approve it.',
-  orderUndecided: 'The studio could not settle the order of the stories on its own. Go on with this order, or replace a story.',
-  orderSentBack: 'The studio’s own check was not happy with the order of the stories, and it has re-ordered them as often as it may on its own. Go on with this order, or replace a story.',
-  orderUnchecked: 'The order of the stories was not checked: this episode’s budget could not pay for the check. Go on with this order, or replace a story.',
+  orderUndecided: 'The studio could not settle the order of the stories on its own.',
+  orderSentBack: 'The studio’s own check was not happy with the order of the stories, and it has re-ordered them as often as it may on its own.',
+  orderUnchecked: 'The order of the stories was not checked: this episode’s budget could not pay for the check.',
+  /** KI-968: the studio's own check asked to take a story out, which only the owner does with one made (or at L0, any). */
+  orderDropMade: 'The studio’s own check of the order asked to take {story} out of this episode. It is already made, so the studio keeps it.',
+  orderDropOwner: 'The studio’s own check of the order asked to take {story} out of this episode. Only you can take a story out, so it is still in.',
+  /** What the owner can do about the order: the second only where the hold offers it (never for stories already made). */
+  orderAsk: 'Go on with this order, or replace a story.',
+  orderKeep: 'Go on with this order.',
   pitchFailed: 'Finding stories for this episode stopped with an error, even after trying again.',
   repitchFailed: 'Finding more stories for this episode stopped with an error, even after trying again.',
   pitchEmpty: 'Finding stories ended without any stories for this episode.',
@@ -256,13 +268,25 @@ export const OWNER_HOLD_WORDS = {
   renderMore: 'and more (the whole list is under Details)',
   /** L0-EP: a story's render the Judge only advised on (the channel at L0): its owner keeps it, or re-plans it. */
   renderAdvised: '{Story} is rendered, and {judge}. Watch it, then keep it as the story in the episode, or re-plan it on its storyboard page and render it again.',
+  /** KI-968: asked once before "I will re-plan it": what the owner has to do for it, and what comes back if they do not. */
+  replanConfirm: 'Will you change this story on its storyboard page now? The finished video waits while you do. If you change nothing there, you are asked about it again in a few minutes.',
   judgeLikedIt: 'the Judge would pass it',
   judgeFoundProblems: 'the Judge found problems with it (its notes are on the story’s Animation page)',
   /** KI-910: the Judge's look was refused for the story's budget (its judgement is the refusal): nobody looked at it. */
   judgeDidNotLook: 'the Judge did not look at it, because the story’s budget did not cover the look',
   /** A story over its share of the episode's budget (story-over-share, PILOT-DRY): the step it cannot start. */
   overShare: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget, or replace it.',
+  /** The same, where the story cannot be replaced any more (it is already made, or the episode is past it). */
+  overShareGive: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget.',
   overShareNoRoom: '{Story} needs more than its share of the episode’s budget to start {what}, and the episode’s budget has no room left to give it more.',
+  /**
+   * KI-968: after that, what the owner can do. It was the bare fact, over a button that tried the step again and could
+   * not help. Once the budget has the room, the Director asks again with "give it more" (steps/common.ts).
+   */
+  overShareRaise:
+    'Raise that budget{to} with “Change budget” on the episode’s page, and you are asked here whether to give the story more.',
+  overShareRaiseTo: ' to at least ${usd}',
+  overShareReplace: 'Or replace the story.',
   /**
    * A step that waited with nothing running (stalled, PILOT-DRY): nothing failed, so not job-failed's "stopped with an
    * error"; the owner's "Go on" makes every open project of the episode look again.
@@ -281,6 +305,11 @@ export const OWNER_HOLD_WORDS = {
   /** "Make one story first" (PILOT-SAFE-1, SW-040): the two stops, by the story's title. */
   firstScript: 'Read the script of {story}, the first story, before anything is recorded. Nothing has been spent on the other stories yet.',
   firstWatch: 'Watch {story}, the first story, finished. The other stories start when you say so.',
+  /** KI-968: the second stop again, on the same finished video, once a fix asked for there came to nothing. */
+  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for. “Fix this” starts a new render, and pays for its planning again.',
+  firstWatchUnmade: 'No new video of {story} was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).',
+  /** The same refusal for a finished video: going on brings that video back to be kept. */
+  firstRefusedRender: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you can ask for the same change again there (your words are kept).',
   firstRefused: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.',
   /**
    * L0-FRAME (KI-640): at L0 nobody but the owner moves the presenter’s lines on. Each sentence says the step and where
@@ -303,6 +332,8 @@ export const OWNER_HOLD_WORDS = {
   states: { paused: 'paused', archived: 'archived' },
   choice: {
     raiseCap: 'Go on: I have raised its budget',
+    /** KI-968: the same for a story over its share: "its budget" there would be the story's. */
+    raisedEpisode: 'Go on: I have raised the episode’s budget',
     allowMore: 'Go on: allow {grant} more for this step',
     proceed: 'Make it with the {n} stories it has',
     proceedAny: 'Make it with the stories it has',
@@ -324,7 +355,8 @@ export const OWNER_HOLD_WORDS = {
     swap: 'Use {story} instead of {line}',
     goOn: 'Go on',
     acceptRender: 'Keep {story} as it is',
-    replanned: 'Go on: I re-planned the shot on its storyboard page',
+    /** KI-968: "Go on: I re-planned …" read as a plain Go on, and was tapped with nothing re-planned. */
+    replanned: 'I will re-plan it on its storyboard page',
     namesDecided: 'Go on: the names are decided',
     grant: 'Give {story} more from the episode’s budget',
     lookAgainNow: 'Go on: look again',
@@ -334,6 +366,7 @@ export const OWNER_HOLD_WORDS = {
     makeTheRest: 'Make the rest',
     fixThis: 'Fix this',
     changedThere: 'Go on: I made the change on the story’s page',
+    showFinished: 'Go on: show me the finished story again',
     /** KI-937 */
     writeAgain: 'Write them again',
     askJudgeAgain: 'Ask the Judge again',
@@ -561,6 +594,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
   const research = estimates?.researchUsd ?? null;
   const pitch = estimates?.pitchUsd ?? null;
   const look = estimates?.lookUsd ?? null;
+  const orderAsk = input.choices.some((c) => c.action === 'REPLACE') ? W.orderAsk : W.orderKeep;
   const choice = (c: EpisodeHoldChoice, label: string, aboutUsd: number | null): OwnerHoldChoice => ({
     action: c.action,
     ...(c.candidateKey ? { candidateKey: c.candidateKey } : {}),
@@ -734,7 +768,13 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         break;
       }
       if (kind === 'order') {
-        sentence = /cannot pay for the Judge's look/.test(raw) ? W.orderUnchecked : W.orderUndecided;
+        const dropped = /^The Judge asked to drop K\d+ .+ from running order v\d+\. (It is already made)?/.exec(raw);
+        const why = dropped
+          ? fill(dropped[1] ? W.orderDropMade : W.orderDropOwner, { story: story ?? 'a story' })
+          : /cannot pay for the Judge's look/.test(raw)
+            ? W.orderUnchecked
+            : W.orderUndecided;
+        sentence = `${why} ${orderAsk}`;
         choices = input.choices.map((c) => (c.action === 'PROCEED' ? choice(c, C.keepOrder, null) : generic(c)));
         break;
       }
@@ -746,7 +786,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
     case 'rounds-exhausted': {
       if (kind === 'order') {
         // KI-910: the running order's send-backs are used, which is not "fewer stories than it needs".
-        sentence = W.orderSentBack;
+        sentence = `${W.orderSentBack} ${orderAsk}`;
         choices = input.choices.map((c) => (c.action === 'PROCEED' ? choice(c, C.keepOrder, null) : generic(c)));
         break;
       }
@@ -790,7 +830,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         : what
           ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) })
           : fill(W.renderHeldShort, { Story: upper(s) });
-      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? choice(c, C.replanned, null) : generic(c)));
+      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? { ...choice(c, C.replanned, null), confirm: W.replanConfirm } : generic(c)));
       break;
     }
     case 'story-over-share': {
@@ -798,13 +838,21 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const s = story ?? 'A story';
       const what = /would go over its share of the episode's budget: (.+?)(?: \(about \$[\d.]+\))? would take it to/.exec(raw)?.[1];
       const grant = input.choices.find((c) => c.action === 'GRANT');
-      sentence = fill(grant ? W.overShare : W.overShareNoRoom, { Story: upper(s), what: what ?? W.what.unknown });
+      const replace = input.choices.some((c) => c.action === 'REPLACE');
+      sentence = fill(!grant ? W.overShareNoRoom : replace ? W.overShare : W.overShareGive, { Story: upper(s), what: what ?? W.what.unknown });
+      // KI-968: with nothing to give it, the budget is raised first (never where it cannot be read), and to how much:
+      // the Director's own figure (steps/common.ts), left out of a hold written before it said one.
+      const raise = grant ? null : /not yet committed, not enough to give it more(?:: a budget of \$(\d+) would be)?/.exec(raw);
+      if (raise) {
+        const to = raise[1] ? fill(W.overShareRaiseTo, { usd: raise[1] }) : '';
+        sentence += ` ${fill(W.overShareRaise, { to })}${replace ? ` ${W.overShareReplace}` : ''}`;
+      }
       choices = input.choices.map((c) => {
         if (c.action === 'GRANT') {
           const usd = Number(/\$(\d+(?:\.\d+)?)/.exec(c.label)?.[1]);
           return choice(c, fill(C.grant, { story: s }), Number.isFinite(usd) ? usd : null);
         }
-        return c.action === 'CONTINUE' ? choice(c, C.tryAgain, null) : generic(c);
+        return c.action === 'CONTINUE' ? choice(c, raise ? C.raisedEpisode : C.tryAgain, null) : generic(c);
       });
       break;
     }
@@ -829,21 +877,30 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       // "Make one story first" (PILOT-SAFE-1): "Story K1 "…"'s script passed …" / "Story K1 "…" is finished …".
       const s = story ?? (/^Story K\d+ "([^"]+)"/.exec(raw)?.[1] ? quoted(/^Story K\d+ "([^"]+)"/.exec(raw)![1]!) : 'the first story');
       const script = input.code === 'first-script';
-      sentence = fill(script ? W.firstScript : W.firstWatch, { story: s });
+      // KI-968: "… The fix asked for on it was not made (its new render failed), so …" (steps/first-story.ts).
+      const unmade = script ? null : /\bThe fix asked for on it was not made \((its new render failed)?/.exec(raw);
+      const watch = !unmade ? W.firstWatch : unmade[1] ? W.firstWatchFailed : W.firstWatchUnmade;
+      sentence = fill(script ? W.firstScript : watch, { story: s });
       // "Make the rest" starts the research of every other story straight away (their sum), and the studio then runs a
       // few steps by itself (`laterUsd`): both from the caller's estimates, neither said where it passed none.
       const rest = !script && research !== null && estimates?.restStories ? Math.round(research * estimates.restStories * 100) / 100 : null;
       const later = !script && estimates?.restLaterUsd ? { laterUsd: estimates.restLaterUsd } : {};
-      choices = input.choices.map((c) =>
-        c.action === 'CONTINUE' ? { ...choice(c, script ? C.looksGood : C.makeTheRest, rest), ...later } : c.action === 'CHANGE' ? choice(c, script ? C.changeThis : C.fixThis, null) : generic(c),
-      );
+      // KI-968: a change that came to nothing is not typed again: the box of "Fix this" starts with the owner's words.
+      const again = unmade && input.lastFix?.trim() ? { note: input.lastFix.trim() } : {};
+      choices = input.choices.map((c) => {
+        if (c.action === 'CONTINUE') return { ...choice(c, script ? C.looksGood : C.makeTheRest, rest), ...later };
+        return c.action === 'CHANGE' ? { ...choice(c, script ? C.changeThis : C.fixThis, null), ...again } : generic(c);
+      });
       // The stop's own page says the rest (the Judge's view is there): nothing more for "Details".
       details = null;
       break;
     }
     case 'first-refused': {
-      sentence = W.firstRefused;
-      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.changedThere, null) : generic(c)));
+      // A script that could not be changed, or (KI-968) a finished video that could not be rendered again.
+      const render = /\bcannot be rendered again from here\b/.test(raw);
+      sentence = render ? W.firstRefusedRender : W.firstRefused;
+      const go = render ? C.showFinished : C.changedThere;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, go, null) : generic(c)));
       break;
     }
     // L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page (no choice here).

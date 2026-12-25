@@ -10,6 +10,7 @@ import {
   EPISODE_STATUS_CHANGED,
   EpisodeEscalatedData,
   EpisodeStatusChangedData,
+  OWNER_HOLD_WORDS,
   spokenWordCount,
   type EpisodeFirstStoryView,
   type EpisodePageView,
@@ -531,8 +532,8 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     expect(await lastEscalation(ep.frameProjectId)).toMatchObject({ kind: 'config', code: 'first-refused', choices: [{ action: 'CONTINUE' }] });
     expect(await db.job.count({ where: { projectId: p1, type: 'ANIMATION_RENDER' } })).toBe(0);
     const refused = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
-    expect(refused.openHold).toMatchObject({ code: 'first-refused', sentence: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.' });
-    expect(refused.openHold!.choices.map((c) => c.label)).toEqual(['Go on: I made the change on the story’s page']);
+    expect(refused.openHold).toMatchObject({ code: 'first-refused', sentence: OWNER_HOLD_WORDS.firstRefusedRender });
+    expect(refused.openHold!.choices.map((c) => c.label)).toEqual(['Go on: show me the finished story again']);
     expect(refused.progress.now.sentence).not.toBe('Waiting for you: watch story 1');
     expect(refused.firstStory).toMatchObject({ stage: 'MAKING' });
     // The fix made on the story's page: a new render, passed; "Go on" brings the stop back on it.

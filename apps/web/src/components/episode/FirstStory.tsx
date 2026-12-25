@@ -4,7 +4,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { plainReason } from '../../animation-plan.ts';
 import { episodeMediaApi, episodesApi } from '../../api.ts';
 import { BUDGET_WORDS, SHEET_WORDS, canChangeBudget, captionsVtt, plainRefusal } from '../../episode-plan.ts';
-import { FIRST_STORY_WORDS as W, changeProblem, fill, firstStoryRefetchMs, makeRestMoney, makeRestNote, makeRestPrices, naming, notesTitle, playable, sampleLimit, showsChip, spokenTime, stageWords, termCostLine, verdictWords } from '../../first-story-plan.ts';
+import { FIRST_STORY_WORDS as W, changeProblem, changeStart, fill, firstStoryRefetchMs, makeRestMoney, makeRestNote, makeRestPrices, naming, notesTitle, playable, sampleLimit, showsChip, spokenTime, stageWords, termCostLine, verdictWords } from '../../first-story-plan.ts';
 import { refreshState, retryingMs } from '../../refresh-plan.ts';
 import { VideoPlayer } from '../player.tsx';
 import { MockLabel } from '../progress.tsx';
@@ -130,7 +130,8 @@ function StopActions({
   const answer = useAnswer(e);
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
-  const [words, setWords] = useState('');
+  // KI-968: a change that came to nothing is asked for again with the words already written, not typed again.
+  const [words, setWords] = useState(() => changeStart(v.choices));
   const busy = useRef(false);
   const can = (action: 'CONTINUE' | 'CHANGE') => v.choices.some((c) => c.action === action);
   const send = (a: Parameters<typeof answer.mutate>[0]) => {

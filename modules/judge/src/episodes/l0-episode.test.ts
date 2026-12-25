@@ -73,7 +73,7 @@ function oneFirst(o: { status?: MemberSnap['status']; go?: boolean; resumes?: Re
   const held = o.held ? { holdReason: 'first-watch: Story K1 is finished', heldAt: o.held.at } : {};
   return { ...base, episode: { ...base.episode, ...held }, candidates, members, resumes: o.resumes ?? [], escalations: o.held ? [{ id: 'esc-1', key: o.held.key, kind: kindOf(o.held.key), code: o.held.key.split(':')[0]!, createdAt: o.held.at }] : base.escalations };
 }
-const load = (o: Partial<FirstStoryLoad> = {}): FirstStoryLoad => ({ projectId: P1, script: { id: SCRIPT, version: 2, judgementId: null }, render: null, revisedAt: null, renderedAt: null, ...o });
+const load = (o: Partial<FirstStoryLoad> = {}): FirstStoryLoad => ({ projectId: P1, script: { id: SCRIPT, version: 2, judgementId: null }, render: null, revisedAt: null, renderedAt: null, renderFailed: false, ...o });
 const advisedRender = { id: RENDER, storyboardId: 'sb', storyboardVersion: 3, judgementId: ADVICE, advice: { verdict: 'ESCALATE', summary: 'Two props float in the bank scenes.' } };
 
 describe('SCRIPTING at L0: story 1 made on its own pages', () => {
@@ -204,6 +204,11 @@ describe('PRODUCING at L0: a render the Judge only advised on waits for its owne
     });
     expect(memberEscalationAnswered(held({}))).toBeNull();
     expect(memberEscalationAnswered(held({ advised: null }))).toMatchObject({ escalationId: 'esc-2', why: expect.stringMatching(/moved on/) });
+    // KI-968: the advice is not the Autopilot's newest word any more (a later render failed), but it is still about the
+    // story's newest finished render: the hold stands, look after look, as PRODUCING would set it again at once.
+    const later = held({ advised: null, keepable: EVENT_ID });
+    expect([memberEscalationAnswered(later), memberEscalationAnswered(later)]).toEqual([null, null]);
+    expect(memberEscalationAnswered(held({ advised: null, keepable: 'ev-newer' }))).toMatchObject({ escalationId: 'esc-2' });
     expect(memberEscalationAnswered(held({ activeJobs: ['ANIMATION_RENDER'] }))).toMatchObject({ escalationId: 'esc-2' });
   });
 });

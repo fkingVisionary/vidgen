@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getEffectiveGuide, libraryCaller, projectGuide, sampleVoice, voiceUsd } from '@docengine/animation';
 import {
+  EPISODE_RESUMED,
   EpisodeEscalatedData,
   holdKindOf,
   ownerHold,
@@ -255,6 +256,25 @@ export async function firstStorySpend(db: Database, projectId: string): Promise<
   return { spentUsd, mock };
 }
 
+/**
+ * KI-968: the owner's own words at their last "Fix this" on the finished story (null: none yet). When nothing came of
+ * them the stop asks again, and its box starts with them (core ownerHold decides whether): up to 1,000 characters were
+ * typed again, on a phone.
+ */
+async function lastFixWords(db: Database, frameProjectId: string): Promise<string | null> {
+  const asked = await db.projectEvent.findFirst({
+    where: {
+      projectId: frameProjectId,
+      type: EPISODE_RESUMED,
+      AND: [{ data: { path: ['action'], equals: 'CHANGE' } }, { data: { path: ['code'], equals: 'first-watch' } }],
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { data: true },
+  });
+  const note = (asked?.data as { note?: unknown } | null)?.note;
+  return typeof note === 'string' ? note : null;
+}
+
 /** The first story's section of the episode's page (409: the episode was not made one story first). */
 export async function loadFirstStory(db: Database, providers: ProviderSet, id: string): Promise<EpisodeFirstStoryView> {
   const e = await episodeOf(db, id);
@@ -271,7 +291,12 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
   if (stop && e.heldAt) {
     const ev = await db.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: 'EPISODE_ESCALATED', createdAt: e.heldAt }, orderBy: { id: 'desc' }, select: { data: true } });
     const held = EpisodeEscalatedData.safeParse(ev?.data);
-    if (held.success && STOP_KEY.test(held.data.key)) choices = ownerHold({ kind: held.data.kind, code: held.data.code, message: held.data.message, choices: held.data.choices, titles: c ? { [c.candidateKey]: c.title } : {} }).choices;
+    if (held.success && STOP_KEY.test(held.data.key)) {
+      const lastFix = stop === 'WATCH' ? await lastFixWords(db, e.frameProjectId) : null;
+      const { kind, code, message } = held.data;
+      const titles = c ? { [c.candidateKey]: c.title } : {};
+      choices = ownerHold({ kind, code, message, choices: held.data.choices, titles, lastFix }).choices;
+    }
   }
 
   let script: EpisodeFirstStoryView['script'] = null;

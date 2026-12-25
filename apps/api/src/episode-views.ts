@@ -489,6 +489,8 @@ interface ActionRow {
   created_at: Date;
   /** A failed render's escalation whose hold the owner answered with "Render it again" (KI-510): its Autopilot renders it again. */
   render_again?: boolean;
+  /** The Judge's advice on a finished render whose hold the owner answered with "I will re-plan it" (KI-968). */
+  replan?: boolean;
 }
 
 /** The fields of an AUTOPILOT_ACTION event the progress view reads. */
@@ -615,17 +617,20 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
          AND EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.scope = 'FULL')
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
-    // KI-510: with whether a failed render's escalation was answered by the owner's "Render it again" on its hold.
+    // KI-510: with whether its owner went on from its hold: "Render it again" on a failed render (render_again), or, on
+    // a finished one the Judge only advised on, "I will re-plan it" (replan, KI-968).
     db.$queryRaw<ActionRow[]>`
       SELECT a.project_id, a.data, a.message, a.created_at,
-             (a.data ->> 'action' = 'ESCALATED' AND a.data ->> 'code' = 'render-failed' AND EXISTS (
+             (a.data ->> 'action' = 'ESCALATED' AND a.data ->> 'code' = 'render-failed' AND a.went_on) AS render_again,
+             (a.data ->> 'action' = 'ADVISED' AND a.data ->> 'gate' = 'ANIMATION' AND a.went_on) AS replan
+        FROM (SELECT n.*, EXISTS (
                 SELECT 1 FROM project_events h JOIN project_events r ON r.project_id = h.project_id AND r.type = ${EPISODE_RESUMED} AND r.data ->> 'escalationId' = h.id::text
-                 WHERE h.project_id = a.frame_project_id AND h.type = ${EPISODE_ESCALATED} AND h.data ->> 'key' = ${MEMBER_ESCALATED_KEY} || a.project_id::text || ':' || a.id::text
-                   AND r.data ->> 'action' = 'CONTINUE' AND COALESCE(r.data ->> 'by', '') <> 'director')) AS render_again
-        FROM (SELECT DISTINCT ON (e.project_id) e.project_id, e.id, e.data, e.message, e.created_at, ep.frame_project_id
-                FROM project_events e JOIN projects p ON p.id = e.project_id JOIN episodes ep ON ep.id = p.episode_id
-               WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
-               ORDER BY e.project_id, e.created_at DESC, e.id DESC) a`,
+                 WHERE h.project_id = n.frame_project_id AND h.type = ${EPISODE_ESCALATED} AND h.data ->> 'key' = ${MEMBER_ESCALATED_KEY} || n.project_id::text || ':' || n.id::text
+                   AND r.data ->> 'action' = 'CONTINUE' AND COALESCE(r.data ->> 'by', '') <> 'director') AS went_on
+                FROM (SELECT DISTINCT ON (e.project_id) e.project_id, e.id, e.data, e.message, e.created_at, ep.frame_project_id
+                        FROM project_events e JOIN projects p ON p.id = e.project_id JOIN episodes ep ON ep.id = p.episode_id
+                       WHERE p.episode_id IN (${idList}) AND e.type = ${EVENT.AUTOPILOT_ACTION} AND e.created_at >= p.status_changed_at
+                       ORDER BY e.project_id, e.created_at DESC, e.id DESC) n) a`,
     // KI-23: the frame renders moving: queued again after a restart stopped one (its job's note), or where the running
     // attempt resumed (its EPISODE_FRAME_RESUMED since it started).
     db.$queryRaw<{ project_id: string; status: string; interrupted: boolean; resumed: unknown }[]>`
@@ -1109,6 +1114,19 @@ const firstSentence = (message: string, titles: StoryTitles) => {
 };
 
 /**
+ * The second line of a story's step in Needs you: the step that failed, named (never its error, KI-369), and for a
+ * failed animation which button goes on from what is already paid (KI-968); what becomes of a finished animation its
+ * owner said they would re-plan (KI-968). Null: nothing more to say.
+ */
+function stepDetail(step: StoryOwnerStep, title: string): string | null {
+  const you = EPISODE_PROGRESS_WORDS.you;
+  if (step.kind === 'DECIDE') return you.decide.later;
+  if (step.kind !== 'RETRY') return null;
+  const failed = storyStepFailedSentence(step.job, quoted(title));
+  return step.job === 'ANIMATION_RENDER' ? `${failed} ${you.retryRender}` : failed;
+}
+
+/**
  * What waits for the owner on this episode (§4.2 "Needs you"): the episode's own gate or hold first (answered on this
  * page; an L0 frame hold, L0-FRAME, on the frame's own page, which its link opens), then the names to check (on each
  * member's voice page), each member's escalation (on its project), and at L0 each story's step only its owner takes
@@ -1166,7 +1184,7 @@ export function needsYouOf(f: {
   // was one whose step failed: it is theirs to try again, the step that stopped named (its error never shown, KI-369).
   for (const m of f.members) {
     if (m.n === null || !m.step) continue;
-    const detail = m.step.kind === 'RETRY' ? storyStepFailedSentence(m.step.job, quoted(m.title)) : null;
+    const detail = stepDetail(m.step, m.title);
     out.push({ kind: 'STEP', title: `${quoted(m.title)}: ${storyOwnerWords(m.step)}`, detail, story: m.n, href: storyStepHref(m.step, m.projectId), action: storyStepAction(m.step), since: null });
   }
   return out;
@@ -1175,10 +1193,15 @@ export function needsYouOf(f: {
 /**
  * KI-656: the step a story's lane asks of its owner (L0), as Needs you lists it: none while the open hold is about the
  * story (heldOver; its lane says the hold), nor for the story a stop of "Make one story first" asks about (`stopped`:
- * read its script, watch it), whose own card asks for it then.
+ * read its script, watch it), whose own card asks for it then. KI-968: but a render that failed is listed beside them.
+ * Their card asks whether to keep the finished video; trying the failed render again carries on from what it had paid
+ * for, and nothing on that card says or does it.
  */
 export function listedStep(x: { lane: Pick<StoryLane, 'you'>; held: boolean; projectId: string | null }, stopped: string | null): StoryOwnerStep | null {
-  return x.lane.you && !x.held && x.projectId !== null && x.projectId !== stopped ? x.lane.you : null;
+  const step = x.lane.you;
+  if (!step || x.projectId === null) return null;
+  const asked = x.held || x.projectId === stopped;
+  return !asked || (step.kind === 'RETRY' && step.job === 'ANIMATION_RENDER') ? step : null;
 }
 
 /** One lane with the facts it was said from. */
@@ -1213,7 +1236,13 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     const member = projectId ? (l.members.get(projectId) ?? null) : null;
     const segment = storySegments.find((s) => (projectId !== null && s.storyProjectId === projectId) || (c !== null && s.candidateId === c.id)) ?? null;
     const jobs = projectId ? l.jobTypes.get(projectId) : undefined;
-    const render = projectId ? l.renders.get(projectId)?.latest : null;
+    const renders = projectId ? l.renders.get(projectId) : undefined;
+    // KI-968: "Make the rest" kept story 1's finished render: a newer one that had failed by then asks nothing of its
+    // owner any more. The lane told them to try it again, at its price, until the running order took the kept one.
+    const keptAt = projectId !== null && projectId === e.firstStoryProjectId ? e.restStartedAt : null;
+    const last = renders?.latest ?? null;
+    const moot = !!keptAt && !!renders?.finished && last?.status === 'FAILED' && last.created_at < keptAt;
+    const render = moot ? renders.finished : last;
     // KI-659: the lane reads the render of the story's current storyboard. Once a new storyboard is approved, the
     // finished render of the one it replaced (the pilot's story 1, voiced and planned again) is not its animation: its
     // lane asks for the new render ("start its animation"), not "The Judge is watching the animation".
@@ -1224,6 +1253,8 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       render: render ? { status: render.status, createdAt: render.created_at } : null,
       renderAgain: !!action?.render_again,
     });
+    // Advice written before this render was asked for is about the one before it: the Judge has this one.
+    const replan = !!animation && !!action?.replan && action.created_at >= animation.created_at;
     const names = projectId ? (l.names.get(projectId) ?? []) : [];
     const held = heldOver(esc, c?.candidateKey ?? null);
     const lane = storyLaneOf({
@@ -1233,7 +1264,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       failedFromStatus: member?.failedFromStatus ?? null,
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
-      render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted } : null,
+      render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted, replan } : null,
       segment: segment ? { status: segment.status } : null,
       otherRendering: projectId !== null && storyIds.some((id) => id !== projectId && rendering(id)),
       escalation: escalation ? { kind: escalation.kind } : null,

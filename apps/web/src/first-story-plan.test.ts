@@ -4,6 +4,7 @@ import {
   FIRST_STORY_WORDS as W,
   cents,
   changeProblem,
+  changeStart,
   fill,
   firstStoryRefetchMs,
   makeRestMoney,
@@ -66,6 +67,13 @@ describe('"Make one story first" on the phone (PILOT-SAFE-1)', () => {
     expect(changeProblem('')).toBe(W.tooShort);
     expect(changeProblem('  ok ')).toBe(W.tooShort);
     expect(changeProblem('Slower start')).toBeNull();
+  });
+
+  it('starts the box of "Fix this" with the owner\'s last words when nothing came of them (KI-968)', () => {
+    const choice = (action: 'CONTINUE' | 'CHANGE', note?: string) => ({ action, label: action, aboutUsd: null, ...(note ? { note } : {}) });
+    expect(changeStart([choice('CONTINUE'), choice('CHANGE', 'Move the map to the side')])).toBe('Move the map to the side');
+    expect(changeStart([choice('CONTINUE'), choice('CHANGE')])).toBe('');
+    expect(changeStart([])).toBe('');
   });
 
   it('reads the section often while story 1 is made, less while it waits for the owner, never once the rest has started', () => {

@@ -205,7 +205,8 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
     });
     expect(needs).toEqual([
       { kind: 'STEP', title: '“The Rat Bounty”: try its narration again', detail: 'Recording the narration of “The Rat Bounty” stopped with an error.', story: 1, href: '/projects/p1/voice?tab=generate&scope=full', action: 'Open the narration', since: null },
-      { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: 'Rendering “Stone Money” stopped with an error.', story: 2, href: '/projects/p2/animation#render', action: 'Open the animation', since: null },
+      // KI-968: the way that keeps what is paid: its Retry among the story's jobs, never the form that starts over.
+      { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: `Rendering “Stone Money” stopped with an error. ${W.you.retryRender}`, story: 2, href: '/projects/p2#jobs', action: 'Open its jobs', since: null },
     ]);
     for (const n of needs) expect(`${n.title} ${n.detail} ${n.action}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
     // Read from its lane at L0, as the episode's page lists it; above L0 its Autopilot escalates it instead.
@@ -229,6 +230,12 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
     const held = { lane: lane({ owner: true, held: true }), held: true, projectId: 'p1' };
     expect(held.lane).toMatchObject({ state: 'YOU', doing: W.held });
     expect(listedStep(held, null)).toBeNull();
+    // KI-968: but its failed render is listed beside the hold and the stop: their card only asks about the finished one.
+    const failed = { owner: true, status: 'STORYBOARD_APPROVED', render: { status: 'FAILED', passed: false } } as const;
+    const retry = { kind: 'RETRY', job: 'ANIMATION_RENDER' };
+    expect(listedStep({ lane: lane({ ...failed, held: true }), held: true, projectId: 'p1' }, 'p1')).toEqual(retry);
+    expect(listedStep({ lane: lane(failed), held: false, projectId: 'p1' }, 'p1')).toEqual(retry);
+    expect(listedStep({ lane: lane({ ...failed, held: true, running: ['ANIMATION_RENDER'] }), held: true, projectId: 'p1' }, 'p1')).toBeNull();
     // Its names or its escalation ask for it in their own words; something of its own queued is not theirs yet.
     expect(listedStep({ lane: lane({ owner: true, episodeStatus: 'NARRATING', status: 'SCRIPT_APPROVED', names: 1 }), held: false, projectId: 'p1' }, null)).toBeNull();
     expect(listedStep({ lane: lane({ owner: true, escalation: { kind: 'judge-escalated' } }), held: false, projectId: 'p1' }, null)).toBeNull();

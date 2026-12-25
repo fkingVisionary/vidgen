@@ -8,7 +8,6 @@ import { Autopilot } from '../autopilot.ts';
 import { Judge } from '../judge.ts';
 import { FakeStudioAI } from '../testing.ts';
 import { EPISODE_BUDGET_GRANTED, reopenStory } from './budget.ts';
-import { DirectorCtx } from './director-ctx.ts';
 import { EpisodeDirector } from './director.ts';
 import { EPISODE_RUNTIME_CHECKED, EPISODE_SEGMENT_RENDERED } from './production-facts.ts';
 import { DIRECTOR_STUCK_AFTER, EPISODE_RENDER_ACCEPTED } from './steps/common.ts';
@@ -429,10 +428,8 @@ describe('PRODUCING', () => {
     expect(v1.every((s) => s.status === 'RENDERED')).toBe(true);
     await frameNarrated(db, ep.episodeId, 1, profile);
 
-    // Before the Director looks again, the owner replaces K3 (as resume does from a hold offering it).
-    const ctx = new DirectorCtx({ db, projects: new ProjectService({ db }) }, ep.episodeId, async () => true);
-    expect(await ctx.escalate({ kind: 'order', code: 'hold', key: 'test:replace', message: 'The owner reviews the stories (test)', choices: [{ action: 'REPLACE', label: 'Replace K3', candidateKey: 'K3' }] }, 'PRODUCING')).toBe(true);
-    await ep.episodes.resume(ep.episodeId, { action: 'REPLACE', candidateKey: 'K3' }, 'owner');
+    // Before the Director looks again, K3 is out of the episode.
+    await replace(ep, 'K3');
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'ORDERING' });
     expect((await events(ep.frameProjectId, EPISODE_STATUS_CHANGED)).map((x) => EpisodeStatusChangedData.parse(x.data)).find((c) => c.from === 'PRODUCING')).toMatchObject({
       to: 'ORDERING',
@@ -475,11 +472,14 @@ describe('PRODUCING', () => {
   });
 });
 
-/** The owner replaces `key` from a hold offering it (as resume does). */
+/**
+ * `key` is out of the episode in production, as a REPLACE left it: its candidate REJECTED, its project archived. Written
+ * here, because a story already made is not replaced from a hold any more (KI-968); what the Director does with an
+ * episode that lost one stays as it was, and is what these tests are about.
+ */
 async function replace(ep: Gate1Episode, key: string): Promise<void> {
-  const ctx = new DirectorCtx({ db, projects: new ProjectService({ db }) }, ep.episodeId, async () => true);
-  expect(await ctx.escalate({ kind: 'order', code: 'hold', key: `test:replace:${key}`, message: 'The owner reviews the stories (test)', choices: [{ action: 'REPLACE', label: `Replace ${key}`, candidateKey: key }] }, 'PRODUCING')).toBe(true);
-  await ep.episodes.resume(ep.episodeId, { action: 'REPLACE', candidateKey: key }, 'owner');
+  const c = await db.episodeCandidate.update({ where: { episodeId_candidateKey: { episodeId: ep.episodeId, candidateKey: key } }, data: { status: 'REJECTED' } });
+  await db.project.update({ where: { id: c.projectId! }, data: { archivedAt: new Date() } });
 }
 
 /** The replacement K4 commissioned from ORDERING, researched, accepted and scripted (`sec`), on a story engine 2 architecture. */
@@ -535,7 +535,7 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     expect((await db.project.findUniqueOrThrow({ where: { id: stories.K1! } })).status).toBe('STORYBOARD_APPROVED');
     expect(await db.job.count({ where: { projectId: stories.K1!, type: 'SCRIPT', status: { in: ['QUEUED', 'RUNNING'] } } })).toBe(0);
     expect((await segmentsOf(ep.episodeId, 2, 'STORY')).find((s) => s.storyProjectId === stories.K1)).toMatchObject({ status: 'RENDERED' });
-    expect(await events(ep.frameProjectId, EPISODE_ESCALATED).then((x) => x.map((e) => EpisodeEscalatedData.parse(e.data).key))).toEqual(['test:replace:K3']);
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toEqual([]);
 
     // The cut lands long (410 s) and is narrated: 480.8 + 300.8 + 410.8 + 111.5 = 1303.9 s, still over. K1 and K2 are
     // rendered, K4 was chosen for a cut once in v2: no story may be cut, and the owner is asked.
@@ -608,7 +608,7 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     await narrated(db, k4, 340_000, profile);
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
     expect((await segmentsOf(ep.episodeId, 2, 'STORY')).find((s) => s.storyProjectId === stories.K1)).toMatchObject({ status: 'RENDERED', animationRenderId: k1Render.renderId, durationMs: 481_000 });
-    expect(await events(ep.frameProjectId, EPISODE_ESCALATED).then((x) => x.map((e) => EpisodeEscalatedData.parse(e.data).key))).toEqual(['test:replace:K3']);
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toEqual([]);
   });
 
   it("marks a story's segment only from a render of its current approved narration: a story narrated again after its render waits for its new render", async () => {

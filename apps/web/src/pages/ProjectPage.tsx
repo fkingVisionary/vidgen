@@ -240,9 +240,10 @@ function ChannelGuideMeta({ project: p }: { project: ProjectDetailView }) {
   );
 }
 
-function Card({ title, children }: { title: string; children: ReactNode }) {
+/** `id`: where a link lands on it (ANCHORS; KI-968: the jobs, for a failed render's Retry). */
+function Card({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
   return (
-    <section className="rounded-lg border border-stone-200 bg-white p-4">
+    <section id={id} className="rounded-lg border border-stone-200 bg-white p-4">
       <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-stone-500">{title}</h2>
       {children}
     </section>
@@ -567,7 +568,7 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
   const way = (j: ProjectDetailView['jobs'][number]) =>
     (j.status === 'FAILED' || j.status === 'CANCELLED') && <JobRetry jobId={j.id} held={generationHeld(realStages, j.type)} busy={retry.isPending} cards={inbox.data?.cards} onRetry={() => retry.mutate(j.id)} />;
   return (
-    <Card title="Jobs">
+    <Card title="Jobs" id={ANCHORS.jobs}>
       {p.jobs.length === 0 ? (
         <p className="text-sm text-stone-500">No jobs yet.</p>
       ) : (

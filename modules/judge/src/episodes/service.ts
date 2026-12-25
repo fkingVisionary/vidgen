@@ -54,6 +54,7 @@ import { recordEpisodeStatus } from './status-events.ts';
 import { EPISODE_MORE_ASKED, EpisodeMoreAskedData, EpisodeSuggestMoreInput, MAX_CANDIDATE_NUMBER, SUGGEST_MORE, holdSentenceOf, type EpisodeSuggestedMore } from '@docengine/core';
 import { askCounted, askOpen, readOwnerAsks } from './steps/pitching.ts';
 import { EPISODE_RENDER_ACCEPTED, escalationOfKey, overshareGrantUsd, overshareOf } from './steps/common.ts';
+import { madeNow } from './steps/made.ts';
 
 /**
  * Anthology episodes as a person and the scheduler start and decide them (docs/design/ANTHOLOGY_EPISODES.md §3.1):
@@ -824,6 +825,11 @@ export class EpisodeService {
         const c = await tx.episodeCandidate.findUnique({ where: { episodeId_candidateKey: { episodeId, candidateKey: input.candidateKey! } } });
         if (!c) throw new NotFoundError('Candidate', `${input.candidateKey} of episode ${episodeId}`);
         if (!['RESEARCHING', 'ACCEPTED', 'STANDBY'].includes(c.status)) throw new ConflictError(`Candidate ${c.candidateKey} is ${c.status.toLowerCase()}: only a story in the episode is replaced`);
+        // KI-968: a story already made is not thrown away from a hold, whatever choices the hold was written with: one
+        // tap archived its project, and nothing brings an episode's project back.
+        if (c.projectId && (await madeNow(tx, c.projectId))) {
+          throw new ConflictError(`"${c.title}" is already made, so it is not replaced. Go on with it, or make it again on its own pages`);
+        }
         const project = c.projectId ? await tx.project.findUnique({ where: { id: c.projectId }, select: { status: true, failedFromStatus: true } }) : null;
         await tx.episodeCandidate.update({ where: { id: c.id }, data: { status: 'REJECTED' } });
         if (c.projectId) await tx.project.updateMany({ where: { id: c.projectId, archivedAt: null }, data: { archivedAt: now } });
@@ -850,7 +856,10 @@ export class EpisodeService {
       }
       const reopened = input.action === 'REOPEN' ? await this.reopenFromHold(tx, episode, held.data.key, actor, note) : null;
       if (input.action === 'ACCEPT') await this.acceptRender(tx, episode, held.data.key, actor, note);
-      if (input.action === 'GRANT') lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note)];
+      if (input.action === 'GRANT') {
+        const replaceable = held.data.choices.some((c) => c.action === 'REPLACE');
+        lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note, replaceable)];
+      }
       // The learning loop's record, once the answer's own writes are in (LEARNING_LOOP.md §3.2).
       const captured = await captureFact(tx, { event: event.id }, { live: true, logger: this.logger });
       return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id, ownerDecision: primaryDecision(captured) } satisfies EpisodeResumption;
@@ -907,8 +916,17 @@ export class EpisodeService {
    * the hold offered it. The GRANT commitment is checked against the episode cap first (a 409 with the numbers when it
    * does not fit). EPISODE_BUDGET_GRANTED on the frame project raises the story's cap (grantsFor), which the Autopilot's
    * own budget check reads; the caller nudges the story, whose Autopilot tries the step again. Returns the story project.
+   * Refused for want of room, it names only what the owner can do (KI-968): replacing the story where the hold offers
+   * it (`replaceable`) and the story is not made yet, else a higher budget for the episode.
    */
-  private async grantFromHold(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<string> {
+  private async grantFromHold(
+    tx: Prisma.TransactionClient,
+    episode: Episode,
+    key: string,
+    actor: string,
+    note: string | null,
+    replaceable: boolean,
+  ): Promise<string> {
     const of = escalationOfKey(key);
     if (!of) throw new ConflictError("GRANT gives a story over its share more from the episode's budget: this hold is about something else");
     const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { message: true, project: { select: { title: true } } } });
@@ -919,8 +937,12 @@ export class EpisodeService {
     const grantUsd = overshareGrantUsd(over, budget.storyCapUsd, budget.headroomUsd);
     const x = grantUsd === null ? null : commitmentUsd(grantCommitment(budget, of.projectId, grantUsd));
     if (grantUsd === null || x === null || budget.committedUsd + x > budget.episodeCapUsd + 1e-9) {
+      const next =
+        replaceable && !(await madeNow(tx, of.projectId))
+          ? 'Replace the story, or go on without it'
+          : `Raise the episode's budget first ("Change budget" on this page), then give the story more`;
       throw new ConflictError(
-        `"${title}" needs $${Math.max(0, over.toUsd - over.capUsd).toFixed(2)} more than its share for ${over.what}, and the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap: there is no room to give it more. Replace the story, or go on without it`,
+        `"${title}" needs $${Math.max(0, over.toUsd - over.capUsd).toFixed(2)} more than its share for ${over.what}, and the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap: there is no room to give it more. ${next}`,
       );
     }
     const data = EpisodeBudgetGrantData.parse({ projectId: of.projectId, usd: grantUsd, reason: `${actor} gave "${title}" more than its share: ${over.what} would have taken it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}${note ? `: ${note}` : ''}`.slice(0, 1000) });
@@ -941,7 +963,7 @@ export class EpisodeService {
     const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { data: true } });
     const judgementId = (ev?.data as { judgementId?: unknown } | null | undefined)?.judgementId;
     const judgement = typeof judgementId === 'string' ? await tx.judgement.findFirst({ where: { id: judgementId, projectId: of.projectId, gate: 'ANIMATION' }, select: { id: true, artifactId: true, advisory: true, verdict: true } }) : null;
-    if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: keep it from its Animation page');
+    if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: watch it on its Animation page, and render it again there if you need to');
     const render = await tx.animationRender.findFirst({ where: { id: judgement.artifactId, projectId: of.projectId }, select: { id: true, status: true, assetId: true, project: { select: { title: true } } } });
     if (!render || render.status !== 'SUCCEEDED' || !render.assetId) throw new ConflictError(`The render this hold is about ${render ? `is ${render.status.toLowerCase()}${render.assetId ? '' : ', without its video'}` : 'cannot be found'}: only a finished render is kept as it is`);
     await tx.projectEvent.create({

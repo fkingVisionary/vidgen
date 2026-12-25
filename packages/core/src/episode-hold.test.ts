@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LOOK_AGAIN_ESTIMATE_USD, PITCH_ESTIMATE_USD, failedStepSentence, frameHoldHref, frameHoldStepOf, ownerHold, ownerNamedSentence, wholeEpisodeBudgetUsd, type OwnerHoldInput } from './episode-hold.ts';
+import { LOOK_AGAIN_ESTIMATE_USD, OWNER_HOLD_WORDS, PITCH_ESTIMATE_USD, failedStepSentence, frameHoldHref, frameHoldStepOf, ownerHold, ownerNamedSentence, wholeEpisodeBudgetUsd, type OwnerHoldInput } from './episode-hold.ts';
 
 const TITLES = { K3: 'The Cobra Effect', K5: 'The Great Hanoi Rat Hunt', K7: 'Prohibition in Chicago' };
 const COSTS = { researchUsd: 4.5, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
@@ -70,6 +70,23 @@ describe('ownerHold: every hold in the owner words', () => {
     for (const h of [tooLong, undecided, unpaid, sentBack]) clean(h);
   });
 
+  it('KI-968: the studio’s own check asked to take a story out: which one, why it is still in, and what the owner can do', () => {
+    const go = { action: 'PROCEED' as const, label: 'Go on with running order v1' };
+    const replace = { action: 'REPLACE' as const, label: 'Replace K5', candidateKey: 'K5' };
+    const said = 'What it said: the story K3 tells is the opener again. Go on with this order, or replace a story';
+    const made = hold({ kind: 'order', code: 'judge-escalated', message: `The Judge asked to drop K3 "The Cobra Effect" from running order v1. It is already made, so it stays. ${said}`, choices: [go, replace] });
+    expect(made.sentence).toBe('The studio’s own check of the order asked to take “The Cobra Effect” out of this episode. It is already made, so the studio keeps it. Go on with this order, or replace a story.');
+    expect(made.choices.map((c) => [c.action, c.label])).toEqual([['PROCEED', 'Go on with this order'], ['REPLACE', 'Replace “The Great Hanoi Rat Hunt” with another story']]);
+    const owner = hold({ kind: 'order', code: 'judge-escalated', message: `The Judge asked to drop K3 "The Cobra Effect" from running order v1. On this channel only its owner takes a story out, so it stays. ${said}`, choices: [go, replace] });
+    expect(owner.sentence).toBe('The studio’s own check of the order asked to take “The Cobra Effect” out of this episode. Only you can take a story out, so it is still in. Go on with this order, or replace a story.');
+    // Every story made: nothing to replace, and it does not say so.
+    const all = hold({ kind: 'order', code: 'judge-escalated', message: 'The Judge asked to drop K3 "The Cobra Effect" from running order v1. It is already made, so it stays. What it said: it repeats. Go on with this order: every story in it is already made', choices: [go] });
+    expect(all.sentence).toBe('The studio’s own check of the order asked to take “The Cobra Effect” out of this episode. It is already made, so the studio keeps it. Go on with this order.');
+    const undecided = hold({ kind: 'order', code: 'judge-escalated', message: 'The Judge did not decide running order v3: the middle sags either way', choices: [go] });
+    expect(undecided.sentence).toBe('The studio could not settle the order of the stories on its own. Go on with this order.');
+    for (const h of [made, owner, all, undecided]) clean(h);
+  });
+
   it('the Judge left a commission undecided', () => {
     const h = hold({ kind: 'research', code: 'judge-escalated', message: 'The Judge did not decide the commission of K3 "The Cobra Effect": the scores split. Approve its research on the story\'s project to keep it, or replace it', choices: [{ action: 'CONTINUE', label: 'Go on: I decide K3 on its project' }, { action: 'REPLACE', label: 'Replace K3', candidateKey: 'K3' }] });
     expect(h.sentence).toBe('The studio could not decide on its own whether to keep “The Cobra Effect”. Look at its research and approve it to keep it, or replace it.');
@@ -83,7 +100,7 @@ describe('ownerHold: every hold in the owner words', () => {
   it("a story's render the Judge would not pass (an older one, rendered again): the rule and the shot in the Judge's words, keep it or re-plan it (KI-360)", () => {
     const judge = "Judge escalated the animated render of storyboard v1 (render 2) to you: The people rule (the story's people on screen for most of every shot) is still broken in shot SH002 (nobody is on screen of its 3.5 s). The render re-staged it itself and it was rendered again once with the reason (this is render 2): watch the shot and decide whether to accept it as it is or re-plan the shot in the storyboard";
     const message = `Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (judge-escalated). ${judge}`;
-    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
+    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'I will re-plan K5 on its storyboard page' }];
     const h = hold({ kind: 'config', code: 'render-escalated', message, choices });
     expect(h).toEqual({
       sentence: "“The Great Hanoi Rat Hunt” has faults its render could not fix while it was made: the people rule (the story's people on screen for most of every shot) is still broken in scene 2 (nobody is on screen of its 3.5 s). Watch it, then keep the render as it is or re-plan the shot on its storyboard page.",
@@ -91,7 +108,8 @@ describe('ownerHold: every hold in the owner words', () => {
       details: null,
       choices: [
         { action: 'ACCEPT', label: 'Keep “The Great Hanoi Rat Hunt” as it is', aboutUsd: null },
-        { action: 'CONTINUE', label: 'Go on: I re-planned the shot on its storyboard page', aboutUsd: null },
+        // KI-968: it says what the owner will do, and asks once: it was tapped as a plain "Go on", with nothing re-planned.
+        { action: 'CONTINUE', label: 'I will re-plan it on its storyboard page', aboutUsd: null, confirm: OWNER_HOLD_WORDS.replanConfirm },
       ],
     });
     clean(h);
@@ -102,7 +120,7 @@ describe('ownerHold: every hold in the owner words', () => {
   });
 
   it("SW-049: a finished render is never rendered again on its own; what its render left, or the Judge's faults shot by shot, are the owner's", () => {
-    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
+    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'I will re-plan K5 on its storyboard page' }];
     const story = 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it';
     // The pre-check: what the render left after fixing what it could while it was made.
     const left = `${story} (judge-escalated). Judge escalated the animated render of storyboard v1 (render 1) to you: The render fixed what it could while it was made; these are left: the people rule (the story's people on screen for most of every shot) still broken in shot SH002 (nobody is on screen of its 3.5 s). Watch the shot and decide whether to keep the render or re-plan the shot in the storyboard`;
@@ -117,7 +135,7 @@ describe('ownerHold: every hold in the owner words', () => {
   });
 
   it('KI-910: a long list of what a render left names its first faults whole and says there is more; a list cut on its way still names them', () => {
-    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'Go on: I re-planned K5 on its storyboard page' }];
+    const choices = [{ action: 'ACCEPT' as const, label: "Accept K5's render as it is" }, { action: 'CONTINUE' as const, label: 'I will re-plan K5 on its storyboard page' }];
     const story = 'Story K5 "The Great Hanoi Rat Hunt" waits for you at the finished render: its Autopilot escalated it (judge-escalated). Judge escalated the animated render of storyboard v1 (render 1) to you: ';
     const fault = (n: number) => `the people rule (the story's people on screen for most of every shot) still broken in shot SH${String(n).padStart(3, '0')} (nobody is on screen of its 3.5 s)`;
     const faults = Array.from({ length: 12 }, (_, i) => fault(i + 1));
@@ -163,8 +181,27 @@ describe('ownerHold: every hold in the owner words', () => {
     });
     clean(h);
     const full = hold({ kind: 'budget', code: 'story-over-share', message: message.replace(': give it $6.00 more, or replace it', ', not enough to give it more'), choices: [{ action: 'CONTINUE', label: "Try K7's step again" }] });
-    expect(full.sentence).toBe('“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script, and the episode’s budget has no room left to give it more.');
+    // KI-968: with nothing to give it, what to do first and what comes of it; and the button says that, not "try again".
+    const NO_ROOM = '“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script, and the episode’s budget has no room left to give it more.';
+    const RAISE = 'with “Change budget” on the episode’s page, and you are asked here whether to give the story more.';
+    expect(full.sentence).toBe(`${NO_ROOM} Raise that budget ${RAISE}`);
+    expect(full.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: I have raised the episode’s budget', aboutUsd: null }]);
     clean(full);
+    const go = { action: 'CONTINUE' as const, label: "Try K7's step again" };
+    const none = (left: string, choices: OwnerHoldInput['choices'] = [go]) =>
+      hold({ kind: 'budget', code: 'story-over-share', message: message.replace(/the episode has .*$/, left), choices });
+    const priced = 'the episode has $0.50 of its $66.00 not yet committed, not enough to give it more: a budget of $68 would be';
+    expect(none(priced).sentence).toBe(`${NO_ROOM} Raise that budget to at least $68 ${RAISE}`);
+    const replaceable = none(priced, [go, { action: 'REPLACE', label: 'Replace K7', candidateKey: 'K7' }]);
+    expect(replaceable.sentence).toBe(`${NO_ROOM} Raise that budget to at least $68 ${RAISE} Or replace the story.`);
+    clean(replaceable);
+    // Never where the budget cannot be read: raising it is no way out of that.
+    const unread = none("the episode's budget cannot be read, not enough to give it more");
+    expect([unread.sentence, unread.choices[0]!.label]).toEqual([NO_ROOM, 'Try that step again']);
+    // KI-968: a story already made is not offered to be replaced, and the sentence does not say it can be.
+    const kept = hold({ kind: 'budget', code: 'story-over-share', message, choices: [{ action: 'GRANT', label: "Give K7 $6.00 more from the episode's budget" }, { action: 'CONTINUE', label: "Try K7's step again" }] });
+    expect(kept.sentence).toBe('“Prohibition in Chicago” needs more than its share of the episode’s budget to start the script. Give it more from the episode’s budget.');
+    clean(kept);
   });
 
   it("a step that waited with nothing running is not an error: how long, and that Go on looks again (PILOT-DRY)", () => {
@@ -675,8 +712,8 @@ describe('ownerNamedSentence', () => {
 
 describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => {
   const T = { K1: 'The Cobra Effect' };
-  const stop = (code: 'first-script' | 'first-watch' | 'first-refused', message: string) =>
-    ownerHold({ kind: code === 'first-refused' ? 'config' : code, code, message, choices: code === 'first-refused' ? [{ action: 'CONTINUE', label: 'Go on' }] : [{ action: 'CONTINUE', label: 'Go on' }, { action: 'CHANGE', label: 'Change it' }], titles: T }, COSTS);
+  const stop = (code: 'first-script' | 'first-watch' | 'first-refused', message: string, lastFix?: string | null) =>
+    ownerHold({ lastFix, kind: code === 'first-refused' ? 'config' : code, code, message, choices: code === 'first-refused' ? [{ action: 'CONTINUE', label: 'Go on' }] : [{ action: 'CONTINUE', label: 'Go on' }, { action: 'CHANGE', label: 'Change it' }], titles: T }, COSTS);
 
   it('names the story, says nothing is spent on the others, and labels the choices in plain words', () => {
     const read = stop('first-script', 'Story K1 "The Cobra Effect"\'s script v1 passed the Judge: read it before anything is voiced');
@@ -692,11 +729,41 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
     clean(watch);
   });
 
+  it('says at the second stop that a change came to nothing, and the video can still be kept (KI-968)', () => {
+    const watch = (why: string, lastFix?: string | null) =>
+      stop(
+        'first-watch',
+        'Story K1 "The Cobra Effect" is finished: watch it before the other stories are made. ' +
+          `The fix asked for on it was not made (${why}), so this render is still the one to keep. ` +
+          '"Make the rest" keeps this render as story 1. The Judge only advised on it (PASS): It holds (test).',
+        lastFix,
+      );
+    const failed = watch('its new render failed');
+    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for. “Fix this” starts a new render, and pays for its planning again.');
+    const unmade = watch('nothing was rendered');
+    expect(unmade.sentence).toBe('No new video of “The Cobra Effect” was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).');
+    for (const h of [failed, unmade]) {
+      expect(h.choices.map((c) => c.label)).toEqual(['Make the rest', 'Fix this']);
+      clean(h);
+    }
+    // The box starts with the owner's words, so the same change is not typed twice; none where none were read.
+    const noteOf = (h: ReturnType<typeof stop>) => h.choices.map((c) => c.note);
+    for (const why of ['its new render failed', 'nothing was rendered']) expect(noteOf(watch(why, ' Move the map to the side '))).toEqual([undefined, 'Move the map to the side']);
+    for (const none of [undefined, null, '  ']) expect(noteOf(watch('nothing was rendered', none))).toEqual([undefined, undefined]);
+    // A new video, whose fix was made, starts it empty.
+    expect(noteOf(stop('first-watch', 'Story K1 "The Cobra Effect" is finished and passed the Judge: watch it before the other stories are made', 'Move the map'))).toEqual([undefined, undefined]);
+  });
+
   it('says where to make a change it could not make', () => {
     const h = stop('first-refused', "Story K1's script cannot be changed from here: the script is not approved. Change it on the story's script page");
     expect(h.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.');
     expect(h.choices.map((c) => c.label)).toEqual(['Go on: I made the change on the story’s page']);
     clean(h);
+    // KI-968: a finished video that could not be rendered again is not lost: going on brings it back.
+    const video = stop('first-refused', "Story K1 cannot be rendered again from here: the render (about $6.00) is over what the story may spend on it ($0.00). Fix it on the story's storyboard page and render it again there, or go on: the finished story comes back to you as it is");
+    expect(video.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you can ask for the same change again there (your words are kept).');
+    expect(video.choices.map((c) => c.label)).toEqual(['Go on: show me the finished story again']);
+    clean(video);
   });
 });
 

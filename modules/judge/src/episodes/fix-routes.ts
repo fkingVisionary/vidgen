@@ -38,6 +38,64 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 /** A shortfall in whole cents rounded up, from micro-dollars (0.7999999 is 0.80, never 0.81). */
 export const centsUp = (x: number) => Math.max(0, Math.ceil(Math.round(x * 1e6) / 1e4) / 100);
 
+// ── A note as a render's fix lines ───────────────────────────────────────────
+
+/** What the render job reads of its fixes (core AnimationRenderJobInput): lines this long, and this many for a scene. */
+export const FIX_LINE_CHARS = 500;
+export const FIX_LINES = 8;
+
+const shotsIn = (text: string) => [...new Set([...text.matchAll(/\bSH\d+\b/gi)].map((m) => m[0].toUpperCase()))];
+
+/** Where a text longer than `room` is cut: after its last sentence, else at its last space, else at `room` itself. */
+function cutAt(text: string, room: number): number {
+  const head = text.slice(0, room);
+  const sentence = [...head.matchAll(/[.!?…]["'”’)]*(?=\s)/g)].at(-1);
+  // A first short sentence is not a line by itself: the words after it still fit.
+  if (sentence && sentence.index + sentence[0].length >= room / 2) return sentence.index + sentence[0].length;
+  const space = head.search(/\s\S*$/);
+  if (space > 0) return space;
+  // One long word: never cut through a character written as a surrogate pair (an emoji).
+  return /[\uD800-\uDBFF]$/.test(head) ? room - 1 : room;
+}
+
+/** One note as its fix lines (fixLines). */
+function noteLines(note: string, prefix: string): string[] {
+  let rest = note.trim();
+  if (!rest) return [];
+  if (prefix.length + rest.length <= FIX_LINE_CHARS) return [`${prefix}${rest}`];
+  // A note that names shots is read as being for those shots only (modules/animation keep-staging.ts sentBack), and one
+  // that names none as being for every scene: a line cut from such a note says which shots it is about, or it would
+  // have the whole story staged again.
+  const about = shotsIn(rest).slice(0, 20);
+  const lead = about.length ? `(about ${about.join(', ')}) ` : '';
+  const room = FIX_LINE_CHARS - prefix.length - lead.length;
+  const lines: string[] = [];
+  while (rest) {
+    const line = rest.length <= room ? rest : rest.slice(0, cutAt(rest, room)).trimEnd();
+    lines.push(`${prefix}${shotsIn(line).length ? '' : lead}${line}`);
+    rest = rest.slice(line.length).trimStart();
+  }
+  return lines;
+}
+
+/**
+ * Notes as the fixes a render reads (KI-968): each line is at most FIX_LINE_CHARS with its prefix, cut at the end of a
+ * sentence or between two words, and FIX_LINES at most in all. A longer line made the whole render job unreadable: it
+ * failed as it started, and the owner's words were lost with it. Every note keeps its first line before any gets more;
+ * what does not fit in FIX_LINES is left out (about 3,500 characters fit).
+ */
+export function fixLines(notes: readonly string[], prefix = ''): string[] {
+  const cut = notes.map((n) => noteLines(n, prefix)).filter((lines) => lines.length).slice(0, FIX_LINES);
+  let left = FIX_LINES - cut.length;
+  return cut.flatMap((lines) => {
+    const more = Math.min(left, lines.length - 1);
+    left -= more;
+    return lines.slice(0, 1 + more);
+  });
+}
+
+// ── The routes ───────────────────────────────────────────────────────────────
+
 export const FIX_ROUTE_KINDS = ['ASSEMBLY', 'PACKAGE', 'FRAME_VISUAL', 'FRAME_WORDS', 'STORY_VISUAL', 'STORY_WORDS'] as const;
 export type FixRouteKind = (typeof FIX_ROUTE_KINDS)[number];
 
@@ -689,7 +747,7 @@ async function renderStoryAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: Ro
           } satisfies HoldSpec,
         };
       }
-      const byShot = { '*': route.instructions.map((x) => x.slice(0, 500)).slice(0, 8) };
+      const byShot = { '*': fixLines(route.instructions) };
       await fixes.animation.render(projectId, { storyboardId: storyboard.id, version: storyboard.version, confirm: true, maxCostUsd: renderMaxCostUsd(allowed, room.totalUsd) }, DIRECTOR, { fixes: byShot });
       return 'did';
     },

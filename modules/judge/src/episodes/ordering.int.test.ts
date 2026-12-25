@@ -2,13 +2,15 @@ import { EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, Episod
 import { ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
 import { seedGate1Approved, type CandidateSpec } from '../../../../test/fixtures/episode-director.ts';
-import { scriptedEpisode, withinCap } from '../../../../test/fixtures/episode-production.ts';
+import { narrated, scriptedEpisode, voiceProfile, withinCap } from '../../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { memberHold } from '../autopilot.ts';
 import { Judge } from '../judge.ts';
 import { FakeStudioAI } from '../testing.ts';
+import { loadSnapshot, type DirectorCtx } from './director-ctx.ts';
 import { EpisodeDirector } from './director.ts';
-import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_PROPOSED, EPISODE_ORDER_SENT_BACK, EPISODE_RUNTIME_CHECKED } from './production-facts.ts';
+import { EPISODE_ORDER_OVERRIDDEN, EPISODE_ORDER_PROPOSED, EPISODE_ORDER_SENT_BACK, EPISODE_RUNTIME_CHECKED, loadProductionView } from './production-facts.ts';
+import { applyOrdering } from './steps/ordering.ts';
 
 /**
  * ORDERING on a real database (A5b2): the running order written whole (v1, then v2 on a send-back, the order before it
@@ -249,5 +251,37 @@ describe('ORDERING', () => {
     expect(checks).toEqual([expect.objectContaining({ action: 'STANDBY', standby: 'budget', totalSec: 921.5 })]);
     expect(await db.episodeCandidate.count({ where: { episodeId: ep.episodeId, status: 'STANDBY' } })).toBe(0);
     expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toEqual([]);
+  });
+
+  it('the Judge drops a story that is not made, and never one that is (KI-968): the owner is asked, above L0 too', async () => {
+    const back = (key: string) => ({ verdict: 'SEND_BACK' as const, score: 5, summary: 'It repeats the opener (test).', fixes: [{ instruction: 'It repeats the opener (test).', target: `story:${key}` }] });
+    const ai = new FakeStudioAI();
+    const d = director(ai);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: VARIED });
+    const stories = await scriptedEpisode(db, d, ep);
+    // K1 was narrated before the order was looked at, as the owner's first story is.
+    await narrated(db, stories.K1!, 300_000, await voiceProfile(db));
+    ai.judgements.EPISODE = [back('K1'), { score: 9 }];
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'ORDERING' });
+    expect(ai.judgePrompts.EPISODE![0]).toMatch(/Already made and paid for: S\d \(K1\)\./);
+    const held = EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    expect(held).toMatchObject({ kind: 'order', code: 'judge-escalated', key: expect.stringMatching(/^order-rounds:/) });
+    expect(held.choices.map((c) => c.candidateKey ?? c.action).sort()).toEqual(['K2', 'K3', 'PROCEED']);
+    expect(await events(ep.frameProjectId, EPISODE_ORDER_SENT_BACK)).toEqual([]);
+    expect(await db.project.findUniqueOrThrow({ where: { id: stories.K1! } })).toMatchObject({ archivedAt: null, status: 'VOICE_COMPLETE' });
+
+    // A drop decided on a look before the story was finished is refused where it is written, and changes nothing.
+    await db.episode.update({ where: { id: ep.episodeId }, data: { holdReason: null, heldAt: null } });
+    const snap = (await loadSnapshot(db, ep.episodeId))!;
+    const before = { ...snap, members: snap.members.map((m) => ({ ...m, status: 'SCRIPT_APPROVED' as const, made: false })) };
+    const drop = (key: string) => ({ kind: 'DROP_FOR_JUDGE' as const, judgementId: 'jud', candidateKey: key, reason: 'It repeats the opener (test).' });
+    const view = await loadProductionView(db, snap);
+    const x = { view, content: new Map(), artifact: null, judgement: null };
+    expect(await applyOrdering({ db } as DirectorCtx, before, drop('K1'), x)).toEqual({ wait: 'K1 stays in the episode: it is already made, or only its owner takes it out' });
+    // So is any story's once the channel is at L0.
+    await db.channel.update({ where: { id: ep.channelId }, data: { autonomyLevel: 'L0' } });
+    expect(await applyOrdering({ db } as DirectorCtx, before, drop('K2'), x)).toEqual({ wait: 'K2 stays in the episode: it is already made, or only its owner takes it out' });
+    expect(await db.project.count({ where: { episodeId: ep.episodeId, archivedAt: { not: null } } })).toBe(0);
+    expect(await db.episodeCandidate.count({ where: { episodeId: ep.episodeId, status: 'ACCEPTED' } })).toBe(3);
   });
 });

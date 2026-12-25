@@ -1,6 +1,7 @@
+import { storyStepHref } from '@docengine/core';
 import type { JobView, NarrationRunView, NarrationSummaryView, ProjectDetailView, ProjectStoryboardView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { nextStep, runName, stepPage, storyboardRun } from './next-step.ts';
+import { ANCHORS, nextStep, runName, stepPage, storyboardRun } from './next-step.ts';
 
 const REAL = ['RESEARCH', 'STORY_MINING', 'STORY_ARCHITECTURE', 'SCRIPT', 'VOICE', 'VISUAL_PLAN', 'STORYBOARD_PREVIEW'];
 
@@ -252,5 +253,13 @@ describe('the next step under the autopilot (a channel at L1)', () => {
 
   it('L0 (OFF): the stage’s own step, unchanged', () => {
     expect(nextStep({ ...project('VOICE_REVIEW'), autopilot: auto('OFF') }, REAL)).toEqual(nextStep(project('VOICE_REVIEW'), REAL));
+  });
+});
+
+describe('the parts of a page that the episode links a story\'s step to', () => {
+  it('are this app\'s own anchors: a failed animation\'s Retry stands in the project\'s jobs (KI-968)', () => {
+    const part = (href: string) => href.split('#')[1];
+    expect(part(storyStepHref({ kind: 'RETRY', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.jobs);
+    expect(part(storyStepHref({ kind: 'START', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.render);
   });
 });
