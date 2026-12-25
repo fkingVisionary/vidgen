@@ -126,10 +126,10 @@ describe('the bridges a transition never says', () => {
       const text = `${phrase[0]!.toUpperCase()}${phrase.slice(1)}, a lighthouse with nobody in it.`;
       const found = checkHouseVoice([section('T1', 3, [framing(text)])], { bridges: T1 });
       expect(at(found), phrase).toEqual([['HOUSE_VOICE', 'WARNING', 3, 'T1', '3.1']]);
-      expect(found[0]!.detail, phrase).toBe(`Section 3 (T1), block 3.1: "${phrase}" reads as announcing the next story instead of bridging to it: carry the last story's payoff into the next story's hook, and cut any announcement`);
+      expect(found[0]!.detail, phrase).toBe(`Section 3 (T1), block 3.1: "${phrase}" reads as announcing the next story instead of bridging to it: carry the last story's payoff to the question the next one answers, and cut any announcement`);
     }
     const two = checkHouseVoice([section('T1', 3, [framing('But first, stay tuned.')])], { bridges: T1 });
-    expect(details(two)).toEqual(['Section 3 (T1), block 3.1: "but first", "stay tuned" read as announcing the next story instead of bridging to it: carry the last story\'s payoff into the next story\'s hook, and cut any announcement']);
+    expect(details(two)).toEqual(['Section 3 (T1), block 3.1: "but first", "stay tuned" read as announcing the next story instead of bridging to it: carry the last story\'s payoff to the question the next one answers, and cut any announcement']);
     // The list is literal: an innocent use is found too, which is why the finding says "reads as" and stays a warning.
     const innocent = checkHouseVoice([section('T1', 3, [framing('The sun was coming up over the harbour.')])], { bridges: T1 });
     expect(at(innocent)).toEqual([['HOUSE_VOICE', 'WARNING', 3, 'T1', '3.1']]);
@@ -239,7 +239,7 @@ describe('warnings only: reported, never a reason to repair or to refuse', () =>
     // It sits with the other checks of the words, before the fact check's rows.
     const ids = report.checks.map((c) => c.id);
     expect(ids.indexOf('episode.house-voice')).toBe(ids.indexOf('episode.interiority') + 1);
-    expect(ids.indexOf('episode.house-voice')).toBe(ids.indexOf('episode.fact-check') - 1);
+    expect(ids.slice(ids.indexOf('episode.house-voice'), ids.indexOf('episode.fact-check'))).toEqual(['episode.house-voice', 'episode.echo']);
   });
 
   it('the repair is told none when there is no problem: a warning never starts one', () => {
@@ -261,7 +261,11 @@ describe('warnings only: reported, never a reason to repair or to refuse', () =>
     expect(houseVoiceForRepair(found, [problem(null, null)], all)).toEqual([]);
     // A part this run does not write (a revision of the INTRO alone) is never sent, whatever the base's problems.
     expect(houseVoiceForRepair(found, [problem(3, 'T1')], new Set([2]))).toEqual([]);
-    // Only the house voice rides along: another check's warning is not made a problem by the back door.
+    // A line that says a story's own line again (KI-979) is how the part sounds too: it goes along the same way.
+    const echo: FrameFinding = { kind: 'ECHO', severity: 'WARNING', section: 3, part: 'T1', ref: '3.2', detail: 'echo (test)' };
+    expect(houseVoiceForRepair([echo, ...found], [problem(3, 'T1')], all).map((f) => f.kind)).toEqual(['ECHO', 'HOUSE_VOICE', 'HOUSE_VOICE']);
+    expect(houseVoiceForRepair([echo], [problem(1, 'COLD_OPEN')], all)).toEqual([]);
+    // No other check's warning rides along: it is not made a problem by the back door.
     const long: FrameFinding = { kind: 'WORDS', severity: 'WARNING', section: 3, part: 'T1', ref: null, detail: 'long (test)' };
     expect(houseVoiceForRepair([long, ...found], [problem(3, 'T1')], all).map((f) => f.kind)).toEqual(['HOUSE_VOICE', 'HOUSE_VOICE']);
   });

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { EPISODE_LOOPS, RuntimeCheck, TRANSITION_MS, productionMinutes, type ChannelFormat, type EpisodeSettings, type ProjectKind, type RuntimeAction, type RuntimeCheckStage } from '@docengine/core';
+import type { EpisodeSnapshot } from './director-ctx.ts';
+import type { ProductionView } from './production-facts.ts';
 import { compareCandidateKeys, connectiveMidpointsSec } from './running-order.ts';
+import { ownerAnswer } from './steps/common.ts';
 
 /**
  * The runtime rules (docs/design/ANTHOLOGY_EPISODES.md §5.2, §5.6, §5.7): what the Director does when an episode's
@@ -27,6 +30,9 @@ import { compareCandidateKeys, connectiveMidpointsSec } from './running-order.ts
  * Tightening is the rule of an episode at its pitched count or fewer, and the rules drop a story only from an
  * episode that tells more than it was pitched for, so there is no drop to fall back on: telling fewer stories than
  * the owner approved is the owner's call. The escalation is not a runtime adjustment.
+ *
+ * A length the owner went on at is carried to the later checks of the same running order (acceptedLength, KI-979):
+ * the estimate, the measured stories and the narrated frame are one question, asked once.
  *
  * Ties, so equal inputs give one answer whatever order the stories come in:
  *   - the weakest story is the lowest commission score, then the longest, then the later candidate key (K10 after K2);
@@ -229,6 +235,54 @@ export function frameCheck(ctx: Pick<RuntimeContext, 'settings' | 'orderVersion'
   return check('FRAME', ctx, stories, t, { action, target: null });
 }
 
+/**
+ * How much further out than the length the owner went on at a later check may come without asking again: the larger of
+ * a minute and this share of that length. A narration is never exactly as long as its script's estimate.
+ */
+export const ACCEPTED_FURTHER = { sec: 60, share: 0.05 } as const;
+
+/**
+ * The length the owner went on at for the running order in force (KI-979; null: none): the newest check of that order
+ * version that asked the owner (ESCALATE) and was answered "go on" at its own hold. The three length checks hold under
+ * keys of their own, so the same answer was asked for up to three times. Only the owner's own tap counts, and only the
+ * length it was given to: a check carried on it is answered by nobody, so the length never creeps from check to check.
+ */
+export function acceptedLength(
+  snap: { episode: Pick<EpisodeSnapshot['episode'], 'orderVersion'>; resumes: EpisodeSnapshot['resumes'] },
+  view: Pick<ProductionView, 'checks'>,
+): RuntimeCheck | null {
+  const asked = view.checks.filter((c) => c.check.orderVersion === snap.episode.orderVersion && c.check.action === 'ESCALATE');
+  return asked.filter((c) => ownerAnswer(snap, `runtime:${c.key}`, 'PROCEED')).at(-1)?.check ?? null;
+}
+
+/**
+ * Whether a length is one the owner went on at already: outside the window on the same side as the accepted one, and
+ * at most ACCEPTED_FURTHER further out. Nearer to the window is always covered. In the window nothing is asked, so
+ * nothing is covered. Whole milliseconds, as the check's own totals are.
+ */
+export function coveredBy(accepted: Pick<RuntimeCheck, 'totalSec' | 'window'> | null, now: Pick<RuntimeCheck, 'totalSec' | 'window'>): boolean {
+  if (!accepted) return false;
+  const side = sideOf(now);
+  if (side === 0 || side !== sideOf(accepted)) return false;
+  const furtherMs = side * (ms(now.totalSec) - ms(accepted.totalSec));
+  return furtherMs <= Math.max(ms(ACCEPTED_FURTHER.sec), Math.round(ms(accepted.totalSec) * ACCEPTED_FURTHER.share));
+}
+
+/**
+ * Why a check outside the window goes on without asking (null: it asks, or acts, as the tables say): the owner already
+ * went on at that length for this running order. Such a check is recorded with its real numbers as ESCALATE and starts
+ * no cut, no drop and no story more.
+ */
+export function alreadyAccepted(
+  snap: Parameters<typeof acceptedLength>[0],
+  view: Parameters<typeof acceptedLength>[1],
+  now: Pick<RuntimeCheck, 'totalSec' | 'window'>,
+): string | null {
+  const accepted = acceptedLength(snap, view);
+  if (!accepted || !coveredBy(accepted, now)) return null;
+  return `the owner already went on at ${(accepted.totalSec / 60).toFixed(1).replace(/\.0$/, '')} min`;
+}
+
 /** What a TIGHTEN check asks of its story. */
 export interface TightenTarget {
   /** The length to cut the story's script to (whole seconds): never less than the format's story minimum. */
@@ -283,6 +337,12 @@ interface Totals {
 }
 
 const ms = (sec: number) => Math.round(sec * 1000);
+
+/** Which side of its window a length is on: 1 over it, -1 under it, 0 inside (its edges included). */
+function sideOf(c: Pick<RuntimeCheck, 'totalSec' | 'window'>): -1 | 0 | 1 {
+  if (ms(c.totalSec) > ms(c.window.maxSec)) return 1;
+  return ms(c.totalSec) < ms(c.window.minSec) ? -1 : 0;
+}
 
 function pick<S>(items: readonly S[], compare: (a: S, b: S) => number): S {
   if (!items.length) throw new RangeError('No stories to choose from');

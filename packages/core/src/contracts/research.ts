@@ -73,6 +73,11 @@ export const QualityCheck = z.object({
   detail: z.string(),
   metric: z.number().nullable(),
   threshold: z.number().nullable(),
+  /**
+   * The script sections the result rests on (KI-979: an episode's frame script), so a rewrite can take those alone.
+   * Absent: the check does not say (every other report, and reports saved before it was kept).
+   */
+  sections: z.array(z.number().int()).optional(),
 });
 export type QualityCheck = z.infer<typeof QualityCheck>;
 

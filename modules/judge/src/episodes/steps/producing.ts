@@ -6,7 +6,7 @@ import { EpisodeBudgetUnreadableError, frameCapUsd } from '../budget.ts';
 import { catalogueEntry, loadCatalogueFacts, staleCatalogue, upsertCatalogue, type CatalogueEntry } from '../catalogue.ts';
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
 import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck, reopenings, standbyOf, type ProductionView } from '../production-facts.ts';
-import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
+import { alreadyAccepted, frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
 import { centsUp, grantFor } from '../fix-routes.ts';
 import { applyFix, grantAnswer, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
@@ -38,7 +38,8 @@ import { watched } from './waiting.ts';
  *      (generateFrameScript; the Autopilot judges, approves and narrates it and stops at VOICE_COMPLETE); the frame
  *      re-checked against the stories' approved scripts (§7.3, FRAME_STALENESS_CHECKED: a story whose script changed in
  *      its hook, payoff or the claims the frame cites has the frame's adjacent parts revised); the FRAME runtime check
- *      once the frame is narrated (outside the window: the owner, `runtime`). The frame's script and its revision are
+ *      once the frame is narrated (outside the window: the owner, `runtime`, unless they already went on at that
+ *      length for this order: alreadyAccepted, KI-979). The frame's script and its revision are
  *      paid from the frame's cap (frameCapUsd): each is checked against it before it starts (its SCRIPT estimate), and
  *      held `budget` when it does not fit. That hold's choice names what the step is short of, and the owner's "go on"
  *      grants the frame exactly that for the one step (one answer, one grant, as QA's budget holds: grantAnswer): nothing
@@ -441,8 +442,9 @@ export function decideFrame(snap: EpisodeSnapshot, x: Pick<ProducingExtra, 'view
   const key = runtimeCheckKey('FRAME', v, [...ids, f.voice.id]);
   const recorded = recordedCheck(view, key);
   const check = recorded?.check ?? frameCheck({ settings: snap.episode.settings!, orderVersion: v }, stories, f.voice.totalDurationMs / 1000);
-  if (!recorded) return { kind: 'act', action: { kind: 'RUNTIME', key, check }, why: `the frame is narrated: the episode measures ${minutes(check.totalSec)}` };
-  if (check.action === 'ESCALATE' && !resumedFor(snap, `runtime:${key}`, 'PROCEED')) return { kind: 'hold', hold: frameRuntimeHold(check, key) };
+  const accepted = alreadyAccepted(snap, view, check);
+  if (!recorded) return { kind: 'act', action: { kind: 'RUNTIME', key, check, ...(accepted ? { note: accepted } : {}) }, why: `the frame is narrated: the episode measures ${minutes(check.totalSec)}${accepted ? `: ${accepted}` : ''}` };
+  if (check.action === 'ESCALATE' && !accepted && !resumedFor(snap, `runtime:${key}`, 'PROCEED')) return { kind: 'hold', hold: frameRuntimeHold(check, key) };
   return null;
 }
 

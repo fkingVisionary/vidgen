@@ -280,6 +280,11 @@ export const EpisodeScriptMeta = z.object({
       voiceAssemblyId: z.string().nullable(),
       cited: z.array(z.string()),
       payoff: z.array(z.string()),
+      /**
+       * The claims its first two blocks cite (KI-979): one that is a payoff claim as well may be cited by the
+       * transition straight into the story, and by no earlier part. Absent (saved before it was kept): none may.
+       */
+      openers: z.array(z.string()).optional(),
     }),
   ),
   /**
