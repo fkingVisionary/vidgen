@@ -4,6 +4,7 @@ import {
   StoryArchitectureContentV2,
   runtimeTarget,
   scriptTiming,
+  versionTarget,
   type ArtifactCostView,
   type ProjectKind,
   type ProjectStatus,
@@ -91,7 +92,8 @@ async function loadVersionView(db: Database, project: Project, row: ScriptRow & 
     ...summary(row),
     content,
     sections,
-    timing: scriptTiming(blocks, runtimeTarget(project)),
+    // A version cut to a length was written to it, and what is made from it will be too (KI-972).
+    timing: scriptTiming(blocks, versionTarget(project, row.stats)),
     qualityReport: report.success ? report.data : null,
     blocking: blockingDetails(report.success ? report.data : null),
     stats: (row.stats ?? {}) as Record<string, unknown>,

@@ -38,6 +38,7 @@ import {
   STORY_LIMIT_FLOORS,
   packSelectionLimits,
   storyLimitsFor,
+  versionTarget,
   type StoryEvidenceClaim,
 } from './story.ts';
 
@@ -173,11 +174,36 @@ describe('selection and runtime', () => {
     const long = cutTarget(own, 450);
     expect(long).toEqual({ minSec: 240, maxSec: 450, targetSec: 440, limitSec: 420 });
     expect([450, 504, 510].map((sec) => runtimeFit(sec, long))).toEqual(['WITHIN', 'NEAR', 'OFF']);
+    // Over the longest that can be approved (8:24 here), a script is written to that one and held to it.
+    const over = cutTarget(own, 529);
+    expect(over).toEqual({ minSec: 240, maxSec: 504, targetSec: 494, limitSec: 420 });
+    expect([494, 504, 520].map((sec) => runtimeFit(sec, over))).toEqual(['WITHIN', 'WITHIN', 'OFF']);
+  });
+
+  it('a script cut to any length fails its own check for being long exactly where its approval would', () => {
+    const projects = [story(), story({ aimMaxMinutes: 5 }), { targetMinutesMin: 7, targetMinutesMax: 11 }];
+    for (const own of projects.map(runtimeTarget)) {
+      for (const asked of [450, 503, 504, 505, 529, 700, 900]) {
+        for (let sec = own.minSec; sec <= 1000; sec++) {
+          const off = [cutTarget(own, asked), own].map((target) => runtimeFit(sec, target) === 'OFF');
+          expect(off[0], `${sec} s, cut to ${asked}`).toBe(off[1]);
+        }
+      }
+    }
   });
 
   it('the length a version was cut to is read from its record, and from nothing else', () => {
     expect(cutLengthOf({ askedMaxSec: 304, durationSec: 300 })).toBe(304);
     for (const stats of [null, undefined, {}, { askedMaxSec: null }, { askedMaxSec: '304' }, { askedMaxSec: 0 }, { askedMaxSec: 304.5 }, 'x']) expect(cutLengthOf(stats)).toBeNull();
+  });
+
+  it('a version is measured against the length it was cut to, and any other against its project’s own range', () => {
+    const aimed = story({ aimMaxMinutes: 6 });
+    const cut = { minSec: 240, maxSec: 304, targetSec: 294, limitSec: 420 };
+    expect(versionTarget(aimed, { askedMaxSec: 304 })).toEqual(cut);
+    for (const stats of [null, {}, { targetSec: 294 }]) {
+      expect(versionTarget(aimed, stats)).toEqual(runtimeTarget(aimed));
+    }
   });
 
   it('estimates a sequence from its structure', () => {

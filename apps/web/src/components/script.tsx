@@ -17,6 +17,7 @@ import {
   SECTION_REVIEW_STATUS_LABELS,
   VISUAL_INTENTS,
   VISUAL_INTENT_LABELS,
+  cutLengthOf,
   fmtClock,
   fmtVariance,
   type ClaimView,
@@ -241,6 +242,7 @@ export function SectionCard({
           <p className="text-xs text-stone-600">
             Rewrites only this section into a new version (v{(v.scripts[0]?.version ?? 0) + 1}); every other section is copied unchanged, with no model calls. The script editor, the fact checker and the performance pass review the rewrite; v{s.version} is kept.
           </p>
+          <HeldNote script={s} />
           <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={3} placeholder="What to change — e.g. make this more tense and less explanatory; start closer to the turn" className="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
           <button disabled={rewrite.isPending || brief.trim().length < 10} onClick={() => rewrite.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
             Rewrite section {sec.sequenceNumber}
@@ -723,6 +725,22 @@ export function VoiceTab({ projectId, script: s }: { projectId: string; script: 
         </p>
       </Section>
     </div>
+  );
+}
+
+/** The most seconds a version cut to fit its episode may run, and so may every version made from it (null: not cut). */
+export const heldToSec = (s: Pick<ScriptVersionView, 'stats' | 'timing'>): number | null =>
+  cutLengthOf(s.stats) === null ? null : s.timing.maxSec;
+
+/** Where a new version is asked for: the length it will be held to, before anyone pays to make it longer (KI-972). */
+export function HeldNote({ script: s }: { script: ScriptVersionView }) {
+  const held = heldToSec(s);
+  if (held === null) return null;
+  return (
+    <p className="mt-2 text-stone-700">
+      Held to {fmtClock(held)}, so that the episode fits. A new version keeps that length; a fresh draft, or one made
+      from the version before the cut, does not.
+    </p>
   );
 }
 
