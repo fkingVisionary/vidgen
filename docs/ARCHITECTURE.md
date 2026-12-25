@@ -360,7 +360,7 @@ stateDiagram-v2
   [*] --> QUEUED: enqueue (API) / retry
   QUEUED --> RUNNING: claim (FOR UPDATE SKIP LOCKED), attempts+1
   RUNNING --> SUCCEEDED: handler returned → maybe COMPLETE phase
-  RUNNING --> QUEUED: retryable error & attempts < max (exponential backoff)
+  RUNNING --> QUEUED: retryable error & attempts < max (seconds; minutes when a service is down)
   RUNNING --> FAILED: non-retryable or attempts exhausted → project FAILED
   RUNNING --> QUEUED: worker shutdown (attempt not counted)
   RUNNING --> QUEUED: abandoned (no heartbeat within lock timeout)
@@ -375,8 +375,10 @@ stateDiagram-v2
   database clock.
 - **Runner:** `JobRunner` (N concurrent loops), heartbeat every 30 s while a
   job runs, abandoned-job recovery, exponential backoff (5 s → 5 min cap),
-  non-retryable classification (`NonRetryableError`, non-retryable
-  `ProviderError`, zod validation errors). On SIGTERM, in-flight jobs are
+  longer waits when a service is down (1, 5, 15, 30 min) and a try given
+  back for work that was kept, 8 tries at most (SW-192), non-retryable
+  classification (`NonRetryableError`, non-retryable `ProviderError`, zod
+  validation errors). On SIGTERM, in-flight jobs are
   returned to the queue without consuming an attempt; the server stops the
   runner before anything else, so a job is handed back well inside the 25 s
   before the forced exit. A story render's silent picture is drawn in chunks
@@ -1524,12 +1526,15 @@ stored with every run.
    thirty-seven"), dates, ordinals, percentages, decimals, fractions ("1/3"
    → "one third", "2 1/2" → "two and a half": a slash is never sent for
    one), "c. 1610", amounts with currency signs ("ƒ5,500" → "five thousand
-   five hundred guilders") and numbers, in UK or US style; approved
-   pronunciation aliases are spoken in place of their terms. Every
-   replacement is recorded against the canonical range; a guess (a
-   four-digit number nothing marks as a year, a season, a bare fraction that
-   could be a date) is MEDIUM confidence and flagged for a listen. Values
-   are never changed and no currency is converted.
+   five hundred guilders"), sums with a scale ("$1.5 million"), clock
+   times, degrees, odds, flight, aircraft and room numbers, 911 (KI-973,
+   SW-195) and numbers, in UK or US style; approved pronunciation aliases
+   are spoken in place of their terms. A four-digit number is a year unless
+   something shows that it is counted. Every replacement is recorded against
+   the canonical range; a guess (a season, a bare fraction that could be a
+   date, a sum before a word that may be verb or noun) is MEDIUM confidence
+   and flagged for a listen. Values are never changed and no currency is
+   converted.
 2. **Performance** (`performanceMarks`): provider-neutral intents (emotion,
    delivery, intensity, pacing, vocal action — open words, not a closed
    list) translated from the script's own delivery marks and pause reasons.
@@ -6476,6 +6481,72 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
 - A second upload of a cut (KI-331): the refusal's last words are
   `CONFIRM_NO_COPY` in `packages/core/src/episode-final.ts`, held by the
   server that asks and by the page that offers the tick.
+
+### Fixes from the audit of 2026-12-25, wave 1 (SW-190 to SW-195)
+
+- A story that is made stays (KI-968, SW-190):
+  `modules/judge/src/episodes/steps/made.ts` says what made means
+  (`madeFrom`, `alreadyMade`, `finishedWork`; `madeNow` reads it again
+  inside the transaction that would drop a story). `droppedBy` in
+  `steps/ordering.ts` takes a drop only of a story that is not made, and
+  none at L0. `keepableEvent` finds the finished render nobody kept, and
+  `offerAgain` in `steps/common.ts` says when it is offered again.
+  `fixOutcome` in `steps/first-story.ts` tells a "Fix this" that was
+  made, failed or was refused. `fixLines` in `fix-routes.ts` splits the
+  owner's words into lines that the render's input takes (8 lines of 500
+  characters).
+- A render waits for a service (KI-969, SW-191): `ServiceWait` in
+  `modules/animation/src/stage/service-wait.ts` holds one try's
+  allowance. `outlast` wraps a call: a passing failure (`isPassing`) is
+  waited for and the call made again, each repeat past the render's
+  ceiling first. `PictureFaults` counts asks a picture and tells one that
+  never comes from a service that is down; the count of tries a picture
+  ended alone is saved with the job's progress (`left`). `askBatches` in
+  `look.ts` runs the look judge's batches this way and stops after two
+  silent calls once the waiting is used up. `storageFailed` tells a
+  storage that is away from a file that is missing. `accountStopOf` and
+  `notAnswering` in `job.ts` write the sentences the owner reads.
+  `stopsTheJob` in `packages/providers/src/types.ts` knows the refusals
+  that no waiting mends.
+- A job waits for a service (KI-970, SW-192):
+  `packages/pipeline/src/retry.ts` (`serviceFault`,
+  `serviceRetryDelayMs`, `databaseAway`, `transactionMayPass`),
+  `giveTryBack` in `queue.ts`, `asAttempt` and `partSaved` in
+  `attempt.ts` (whoever stores a part of a job's work says so), and
+  `writeAgain` in `write-again.ts`: a job's outcome, its saved progress
+  and a paid call's row are written again while the database is away.
+  `packages/providers/src/s3/s3.ts` repeats a storage request
+  (`RETRY_PAUSES_MS`, `TRANSFER`), and `storageUntil` in `storage.ts` ends
+  a job's reads when it is stopped. A take of a narration that waits is
+  PENDING with its reason (`VoiceAway`, `voiceDown`, `storageDown` in
+  `modules/voice/src/stage.ts`). The first line of a waiting job's error
+  is `serviceAwayError`, read back by `serviceAwayWords`, both in
+  `packages/core/src/episode-progress.ts`.
+- Research asks again (KI-971, SW-193): `mayPass`, `leftOpen` and
+  `ASK_AGAIN_MS` in `modules/research/src/stage.ts`; the owner's notes
+  come from `loadReviewerNotes` and stand in the prompts as
+  `reviewerBlock`. `wellFormed` and `cutText` in
+  `packages/core/src/well-formed.ts` keep half characters out of requests
+  and rows. `quotesInOrder` in `modules/story/src/evidence.ts` puts a
+  supporting quote first, and for a myth the contradicting one. An error
+  in the middle of a streamed AI answer gets the status of its type in
+  `packages/providers/src/anthropic/anthropic.ts`.
+- A story aims at the room that is left (KI-972, SW-194):
+  `storyAimMinutes` in `modules/judge/src/episodes/story-project.ts`,
+  kept as `aimMaxMinutes` in the project's metadata and read by
+  `runtimeTarget` in `packages/core/src/story.ts` (`limitSec` is what
+  blocks). `cutTarget`, `cutLengthOf` and `versionTarget` hold a cut
+  length;
+  `performanceBudget` in `modules/script/src/performance.ts` holds the
+  pauses. `stopsOfNotes` and `OWNER_NOTE_STOPS` say where a note of the
+  owner goes; `modules/script/src/told.ts` holds what a script's writer is
+  told of rejections, notes and the other stories.
+  `withStoryFictionPolicy` adds the channel's no-fiction rule to the
+  story steps.
+- How figures and names are said (KI-973, SW-195): §16 for the readings;
+  `changedReadings`, `takesWithOldReadings` and `worthAListen` in
+  `modules/voice/src/runs.ts`, `runNames` in `service.ts`
+  (`NarrationKeptBy`: a storyboard, or the presenter's parts).
 
 ## 20. Decisions
 

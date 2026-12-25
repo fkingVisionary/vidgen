@@ -6993,3 +6993,130 @@ fields on the drawings' own records, with no migration.
   the painter, and a real person is drawn as a general figure, never a likeness (`REAL_LIKENESS_RULE`).
 -  **Its money.** None by itself: one picture and its check for each drawing asked for, a few cents, in the render the
   owner confirms.
+
+## SW-190: A story that is already made stays in its episode unless its owner decides otherwise (KI-968)
+
+Date: 2026-12-25. Status: in code, not yet deployed (KI-968). Reversible: the code; no migration and no stored data to
+change back.
+
+-  **What is decided.** "Made" means that the story's narration is finished, or anything after it. The Judge of the
+  running order never drops such a story, and at L0 it drops none at all: its owner is asked, and going on keeps the
+  order as it stands.
+-  **Why.** Story 1 is made before the order is judged (SW-040). The rule that let the Judge drop a story was written
+  when nothing was made yet; kept, it could throw away paid work that its owner had approved.
+-  **A finished render is offered until it is kept.** After "I will re-plan it" with nothing changed, and after a later
+  render that failed, the earlier video comes back with its keep button.
+-  **After a failed "Fix this" both ways on are said with their cost.** Retry goes on from what is already paid for;
+  "Fix this" starts over. Nothing renders by itself.
+-  **A story over its share of a full budget** is asked about again once the budget has room. More is never given
+  without the owner's tap.
+-  **A short script its owner approved stays.** Code no longer throws it out for being under the format's shortest
+  length: the approval, on a page that says it is short, is the answer. The episode's running time is still asked about.
+-  **Considered and not done.** Starting the failed render again by itself (it costs money). Letting the owner replace a
+  made story after a cost warning, or take it out of the episode (left to the owner to ask for). Treating a story that
+  is only narrated as untouchable for the running time too. Judging the order again because the Judge's text changed: it
+  would be paid for twice.
+-  **Its money.** None. No budget, cap or paid check changed.
+
+## SW-191: A render waits for a silent service inside its try, and goes on without a check but never without a person (KI-969)
+
+Date: 2026-12-25. Status: in code, not yet deployed (KI-969). Reversible: the code; no migration.
+
+-  **What is decided.** One allowance for all services: 45 minutes of waiting in a try, at least 2 more each time a
+  service answers again, 90 at the most. Then the try ends with everything kept, and the job's next try goes on from
+  there. Only the last try goes on without an answer, and only where the answer is a check: the look judge, the check
+  of a claimed defect, a redraw that was optional, a sound effect.
+-  **Why.** A render costs hours and dollars, most faults pass within minutes, and a person missing from the finished
+  video cannot be put back without another render.
+-  **One picture or the whole service.** A picture that does not come is told from a dead service by whether the next
+  one comes at its first ask. The one is left out and named, the other is waited for. A picture that ended
+  three tries by itself is left out only by its owner's Retry, never by the job's own next try.
+-  **A refused key or an empty account** is not waited for: the render stops at the first call and says what its owner
+  has to do.
+-  **Considered and not done.** Waiting without an end (a dead service would hold the only worker). A fresh 45 minutes
+  at each answer (a service that comes and goes would never let go). Ending at the first fault, as before, which lost
+  people. Drawing a person again for a defect nobody could check: it put an unchecked drawing in an approved one's
+  place.
+-  **The numbers** are `SERVICE_PAUSES_MS`, `SERVICE_WAIT_MS`, `SERVICE_AGAIN_MS`, `SERVICE_MOST_MS`, `FEW_ASKS` and
+  `UNMADE_TRIES` in `modules/animation/src/stage/service-wait.ts`.
+-  **Its money.** No budget or ceiling changed, and every repeat of a paid call asks the render's ceiling first.
+
+## SW-192: A job waits for a service that is down, and a long job is ended only by tries that got nothing done (KI-970)
+
+Date: 2026-12-25. Status: in code, not yet deployed (KI-970). Reversible: the code; no migration.
+
+-  **What is decided.** A failure of a service is told from the job's own error. The first is waited for: 1, 5, 15 and
+  then 30 minutes, counted from the last time the job got something done. The second is tried again after seconds, as
+  before. An attempt of 10 minutes or more that got something done is given its try back, 8 tries at the most.
+-  **Why.** A render works for hours and pays for its answers. A fault of a minute must neither end it nor make it pay
+  twice, and three faults in ten hours are not three faults in a row.
+-  **Considered and not done.** Raising `JOB_MAX_ATTEMPTS`: it would repeat real errors too, and it is the owner's
+  setting. Lowering the attempt's number to give a try back: that number is what keeps an earlier worker from writing
+  over a later one's job. Counting a stored part of the video in a database column: it needs a migration, and the
+  running attempt can note it itself.
+-  **Something done is something kept:** saved progress, a stored part of the video, a drawing, a sound, a take. A paid
+  answer that is thrown away is not: counted, each of eight tries would have paid for one more of it.
+-  **A file that could not be read is an error,** never "not there": only the storage's own "no such file" is.
+-  **A narration waits too.** A part the service did not answer for stays to be made. Paid audio that could not be
+  stored is kept in memory for the next try; after a restart of the server it is made, and paid for, once more.
+-  **Its money.** None. No budget, ceiling or prompt changed.
+
+## SW-193: Research waits out short trouble, and a person's reason for rejecting it steers the next round (KI-971)
+
+Date: 2026-12-25. Status: in code, not yet deployed (KI-971). Reversible: the code; no migration, and saved progress
+stays readable.
+
+-  **What is decided.** What a search or a reading lost to a passing fault is asked again in the same run, and then by
+  the job's own tries with the service's raw error, so that the Director asks the owner and does not replace the story.
+  The last try goes on without what is missing, so research always ends.
+-  **The owner's notes.** The research step reads the notes people wrote at its gate itself, whichever button sent them:
+  the newest three, in full, never the Judge's. They reach the plan, the choice of sources and the synthesis as a
+  request and not as evidence. Nothing new is stored, and notes written before this count too.
+-  **An error in mid-answer** is judged by its type, because it carries no status.
+-  **The research prompt's version stays.** Raising it would make every kept reading be paid for again, and the reader's
+  prompt has not changed.
+-  **Considered and not done.** Failing at the first fault. Keeping half of the searches as a saved step (all twelve
+  cost about US$0.19). Putting the notes into the project's editorial brief, where the Judge's brief and client orders
+  keep other things.
+-  **Its money.** No new paid check, budget or cap. Longer quotes and notes add cents. Rejecting research now says the
+  price of the next round before it is bought.
+
+## SW-194: A story made after others aims at the time the episode has left, and the aim never blocks a script (KI-972)
+
+Date: 2026-12-25. Status: in code, not yet deployed (KI-972). Reversible: the code; for one story, remove
+`aimMaxMinutes` from its project's metadata.
+
+-  **The sum.** The episode's longest running time, less the presenter's parts, less the stories already written, shared
+  by the stories still to write, in whole minutes, never under 5 or over 7. For the pilot: 4 to 6 minutes, aiming at
+  5:00.
+-  **Why an aim and not a limit.** A script that fails the length check cannot be approved by anyone. With 6 minutes as
+  the project's own maximum, a story of 7:13 would be stuck. The prompts, the planned times and the warning use the aim;
+  what blocks a script stays at 7 minutes and a fifth.
+-  **A cut is exact.** A length the Director cut a script to is held by every version made from the cut one. It is never
+  more than the longest length that can be approved. The version before the cut can be restored.
+-  **Pauses are held to the aim too.** A story whose words alone reach it may still add 10 seconds, so that it is not
+  read flat.
+-  **Where the owner's notes go.** What was said about a finished video goes to the storyboard, never to another story's
+  writer. What was said about a script is told to the others as general advice.
+-  **Considered and not done.** A paid extra step that shortens an over-long script: a new cost, for the owner to
+  decide. A shorter aim while nothing is written yet: it would pull an episode towards one story more. Minutes a person
+  set win over the aim.
+-  **Its money.** None.
+
+## SW-195: How figures are said is decided by rules in code, and a corrected name is recorded again only where it still counts (KI-973)
+
+Date: 2026-12-25. Status: in code, not yet deployed (KI-973). Reversible: the code; no migration.
+
+-  **Rules, not a model.** Free, the same every time, and held by a table of phrases. A four-digit number is a year
+  unless something shows that it is counted. A sum before the thing it describes is singular ("a five million dollar
+  painting"), before a verb plural ("the five million dollars vanishes"); where the word may be either it stays plural
+  and is named for a listen.
+-  **Two sums joined by "to"** share the scale ("$5 to $10 million"). After "from", when both carry a sign and the
+  second is more than five times the first, each keeps its own ("from $45 to $450 million"); a stated range shares it.
+-  **Corrected names.** Each take is compared with what a new take would say, so nothing new is stored. A difference
+  stops approval only at the voice review. Once a storyboard is timed on a narration, or the presenter's parts are
+  made, no new take is offered: it costs cents, and would undo finished work or never be heard.
+-  **At most five takes are named to hear,** guesses first.
+-  **Considered and not done.** A model's check of every reading (a new paid step). Stopping approval on every guess
+  (too many stops). Recording again by itself when a name is saved (it spends without a yes).
+-  **Its money.** None by itself; a part recorded again costs a cent or two, and the page says so before the tap.
