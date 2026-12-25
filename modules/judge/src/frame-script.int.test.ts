@@ -71,7 +71,7 @@ describe("an episode frame's SCRIPT gate (real database)", () => {
     const ai = new FakeStudioAI();
     const r = (await new Judge(deps(ai)).judge(frame.frameProjectId, 'SCRIPT', options))!;
     expect(r.judgement).toMatchObject({ verdict: 'PASS', precheck: false });
-    expect(r.judgement.rubricVersion).toMatch(/^episode-script\.1(\+|$)/);
+    expect(r.judgement.rubricVersion).toMatch(/^episode-script\.3(\+|$)/);
     const rubric = r.judgement.rubric as { criteria: { id: string }[] };
     expect(rubric.criteria.map((c) => c.id)).toEqual(expect.arrayContaining(EPISODE_SCRIPT_RUBRIC.criteria.map((c) => c.id)));
     // The Judge was asked on that rubric and that digest.
@@ -97,7 +97,7 @@ describe("an episode frame's SCRIPT gate (real database)", () => {
     const ai = new FakeStudioAI();
     const r = (await new Judge(deps(ai)).judge(frame.frameProjectId, 'SCRIPT', options))!;
     expect(r.judgement).toMatchObject({ verdict: 'SEND_BACK', precheck: true, score: null });
-    expect(r.judgement.rubricVersion).toMatch(/^episode-script\.1(\+|$)/);
+    expect(r.judgement.rubricVersion).toMatch(/^episode-script\.3(\+|$)/);
     expect(r.judgement.fixes).toEqual([
       { instruction: "Section 1 (COLD_OPEN): block 1.3: cites S1:C005, S1's payoff (told in the last 20% of its narration), before the story plays: tease without giving it away", target: '1' },
     ]);

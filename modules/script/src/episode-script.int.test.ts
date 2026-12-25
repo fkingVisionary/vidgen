@@ -3,7 +3,7 @@ import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } 
 import type { Prisma } from '@docengine/database';
 import { ALL_MOCK, MockAIProvider, ProviderError, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { DIOCLETIAN, FRAME_TASKS, HANOI, KIPPER, PILOT_STORIES, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
+import { DIOCLETIAN, FRAME_TASKS, HANOI, KIPPER, PILOT_STORIES, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type EpisodeFrameFixture, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { recheckForApproval } from './editing.ts';
 import { FRAME_STYLE_OVERRIDE, TITLE_FLASH_STYLE_OVERRIDE } from './episode-prompts.ts';
@@ -65,6 +65,37 @@ async function snapshot(projectId: string, version: number) {
   }));
 }
 
+const CUT_OFF = new ProviderError('fake-ai', 'episode-script: output truncated at max_tokens=32000 (test)', false);
+const LIMIT = "The writer's answer was cut off at its length limit";
+const ASKED_ONCE_MORE = `${LIMIT}: asked once more, with less thinking`;
+const ASKED_STRAIGHT_AWAY = `${LIMIT} in an earlier attempt: asked with less thinking straight away`;
+
+/** A mock writer (or repair) whose first answers are these failures, with the effort each ask of it was made at. */
+function writerFailing(
+  frame: EpisodeFrameFixture,
+  failures: ProviderError[],
+  task: string = FRAME_TASKS.write,
+  more: Record<string, unknown> = {},
+) {
+  const s = setup({ ...frameMockFixtures(frame.stories), ...more });
+  const answer = s.ai.generateObject.bind(s.ai);
+  const efforts: unknown[] = [];
+  s.ai.generateObject = async (req) => {
+    if (req.task !== task) return answer(req);
+    efforts.push(req.effort);
+    const failure = failures[efforts.length - 1];
+    if (failure) throw failure;
+    return answer(req);
+  };
+  return { s, efforts };
+}
+
+/** What the activity log says of the writer's cut-off answers, in order. */
+const cutOffLines = async (frame: EpisodeFrameFixture) => {
+  const where = { projectId: frame.frameProjectId, message: { startsWith: LIMIT } };
+  return (await db.projectEvent.findMany({ where, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+};
+
 describe('episode script writer (mock AI, real database)', () => {
   it("writes the frame on the frame project: parts as scenes 1..N in playback order, blocks linked to the stories' claims across projects, then review", async () => {
     const frame = await seedEpisodeFrame(db);
@@ -80,7 +111,7 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v1.row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: true, storyId: null, jobId: job.id, notes: 'Keep the intro short (test).' });
     const report = QualityReport.parse(v1.row.qualityReport);
     expect(report.checks.filter((c) => c.status !== 'PASS')).toEqual([]);
-    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.wording', 'episode.quotes', 'episode.interiority', 'episode.house-voice', 'episode.fact-check', 'episode.fact-checked', 'episode.narration']);
+    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.wording', 'episode.quotes', 'episode.interiority', 'episode.house-voice', 'episode.echo', 'episode.fact-check', 'episode.fact-checked', 'episode.narration']);
 
     // One scene per part, numbered 1..N in playback order and keyed by the part; one narration (the frame's master language); blocks "<seq>.<n>".
     const scenes = await db.scene.findMany({ where: { scriptId: v1.row.id }, orderBy: { sortOrder: 'asc' }, include: { narrations: { include: { blocks: { orderBy: { sortOrder: 'asc' } } } } } });
@@ -128,7 +159,7 @@ describe('episode script writer (mock AI, real database)', () => {
         { seq: 4, key: 'T2', words: { min: 12, max: 37, target: 25 }, ahead: ['S3'] },
         { seq: 5, key: 'CONCLUSION', words: { min: 112, max: 225, target: 169 }, ahead: [] },
       ],
-      stories: frame.stories.map((x) => ({ key: x.key, projectId: x.projectId, scriptId: x.scriptId, scriptVersion: 1, voiceAssemblyId: x.voiceAssemblyId, cited: ['C001', 'C002', 'C003', 'C004', 'C005'], payoff: ['C005'] })),
+      stories: frame.stories.map((x) => ({ key: x.key, projectId: x.projectId, scriptId: x.scriptId, scriptVersion: 1, voiceAssemblyId: x.voiceAssemblyId, cited: ['C001', 'C002', 'C003', 'C004', 'C005'], payoff: ['C005'], openers: ['C001', 'C002'] })),
       // The presenter's own words: the channel's and the presenter's names, the tagline, the theme, the logline, the titles.
       ownWords: [
         'Say What?',
@@ -155,6 +186,9 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(prompt).toContain('Other claims its script cites');
     expect(prompt).toContain('Its own opening line (DOCUMENTED): "The keeper had gone, the island was empty, and the light kept turning."');
     expect(prompt).toContain("# The director's brief (answer it; it never overrides the evidence)\nKeep the intro short (test).");
+    // KI-979: and each story's whole narration, once, to call back to; the checker's call is not given it.
+    expect(prompt.split('Its whole narration, for callbacks only, never retell it').length - 1).toBe(3);
+    expect(s.ai.prompts(EPISODE_SCRIPT_TASKS.factCheck)[0]).not.toContain('Its whole narration');
 
     // The channel's style (a story's narration: no greeting, end on a turn) comes first; the parts' own jobs after it.
     const system = (task: string) => s.ai.requests.find((r) => r.task === task)!.system ?? '';
@@ -239,12 +273,96 @@ describe('episode script writer (mock AI, real database)', () => {
       { seq: 2, key: 'INTRO', words: { min: 37, max: 62, target: 50 }, ahead: ['S1', 'S2', 'S3'] },
     ]);
     expect(v1.meta.opening).toMatchObject({ style: 'TITLE_FLASH', title });
+    expect(QualityReport.parse(v1.row.qualityReport).checks.find((c) => c.id === 'episode.opening')).toMatchObject({ status: 'PASS' });
     expect(v1.meta.opening!.specifics.map((x) => x.story)).toEqual(['S1', 'S2', 'S3']);
     expect(v1.meta.opening!.specifics[0]).toEqual({ story: 'S1', names: ['anselm', 'brask', 'veldmoor'], figures: [41, 1892], dates: ['march 1892'] });
     expect(framePrechecks(v1.meta, sectionsOf(v1))).toEqual([]);
     // The gate's own check reads the opening from the version: a cold open edited away from the title is sent back.
     const edited = sectionsOf(v1).map((x) => (x.seq === 1 ? { ...x, blocks: [{ ...x.blocks[0]!, text: 'Welcome back!' }] } : x));
     expect(framePrechecks(v1.meta, edited).map((f) => [f.kind, f.section])).toEqual([['TITLE', 1]]);
+  });
+
+  it('KI-979: an intro that still gives a story away after its repair fails the report, under its own check and part', async () => {
+    const frame = await seedEpisodeFrame(db, { titleFlash: true });
+    const spoiled = frameWriterOutput(frame.stories);
+    // An era said in words: no figure and no name, so the opening's own check is the only one that sees it.
+    const line = spoiled.parts[1]!.blocks[1]!;
+    line.text = line.text.replace('and the people who had to live with them', 'back in the nineteenth century');
+    expect(line.text).toContain('nineteenth century');
+    const s = setup({ [FRAME_TASKS.write]: spoiled, [FRAME_TASKS.repair]: spoiled, [FRAME_TASKS.factCheck]: cleanFrameFactCheck() });
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(s.ai.prompts(EPISODE_SCRIPT_TASKS.repair)[0]).not.toContain('Its whole narration');
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    expect(v1.row.qualityPassed).toBe(false);
+    const report = QualityReport.parse(v1.row.qualityReport);
+    expect(report.passed).toBe(false);
+    expect(report.checks.filter((c) => c.status === 'FAIL').map((c) => [c.id, c.sections])).toEqual([['episode.opening', [2]]]);
+    // The gate's pre-check finds the same.
+    expect(framePrechecks(v1.meta, sectionsOf(v1)).map((f) => [f.kind, f.section])).toEqual([['INTRO_SPOILER', 2]]);
+  });
+
+  it("KI-979: a writer's answer cut off at its limit is asked for once more with less thinking, and the script is saved", async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    // Cut off both times: the job fails, as it did before, and a third answer is never bought.
+    const twice = writerFailing(frame, [CUT_OFF, CUT_OFF]);
+    const failed = await runJob(twice.s, frame);
+    expect(failed).toMatchObject({ status: 'FAILED', attempts: 1, error: expect.stringContaining('output truncated') });
+    expect(twice.efforts).toEqual(['high', 'medium']);
+    expect(await loadFrameVersion(db, frame.frameProjectId, 1)).toBeNull();
+    // "Try it again" goes on from what the job had saved: the full ask, cut off already, is not bought again.
+    const again = await new ProjectService({ db }).retryJob(failed.id, 'editor');
+    await twice.s.runner.drain();
+    expect(await db.job.findUniqueOrThrow({ where: { id: again.id } })).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(twice.efforts).toEqual(['high', 'medium', 'medium']);
+    expect((await loadFrameVersion(db, frame.frameProjectId, 1))!.row).toMatchObject({ qualityPassed: true });
+    const once = writerFailing(frame, [CUT_OFF]);
+    const job = await runJob(once.s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(once.efforts).toEqual(['high', 'medium']);
+    expect(await cutOffLines(frame)).toEqual([ASKED_ONCE_MORE, ASKED_STRAIGHT_AWAY, ASKED_ONCE_MORE]);
+  });
+
+  it('KI-979: a passing fault on the second ask does not buy the cut-off answer again', async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const busy = new ProviderError('fake-ai', 'overloaded (test)', true);
+    const writer = writerFailing(frame, [CUT_OFF, busy, busy]);
+    const job = await runJob(writer.s, frame);
+    expect(job, job.error ?? '').toMatchObject({ status: 'SUCCEEDED', attempts: 3 });
+    expect(writer.efforts).toEqual(['high', 'medium', 'medium', 'medium']);
+    expect(await cutOffLines(frame)).toEqual([ASKED_ONCE_MORE, ASKED_STRAIGHT_AWAY, ASKED_STRAIGHT_AWAY]);
+    // The repair keeps its own cut-off: the writer's answer stands, and the repair is asked in full first.
+    const good = frameWriterOutput(frame.stories);
+    const spoiled = structuredClone(good);
+    spoiled.parts[0]!.blocks.find((b) => b.claimKeys.length)!.claimKeys.push('S2:C005');
+    const answers = { [FRAME_TASKS.write]: spoiled, [FRAME_TASKS.repair]: good };
+    const repair = writerFailing(frame, [CUT_OFF, busy], FRAME_TASKS.repair, answers);
+    const mended = await runJob(repair.s, frame);
+    expect(mended, mended.error ?? '').toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    expect(repair.efforts).toEqual(['high', 'medium', 'medium']);
+    expect(repair.s.ai.prompts(FRAME_TASKS.write)).toHaveLength(1);
+  });
+
+  it("KI-979: the link straight into a story may cite a payoff claim the story opens on; the opening parts may not", async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const v0 = frameWriterOutput(frame.stories);
+    const s = setup(frameMockFixtures(frame.stories));
+    // S2 tells C001 in its last lines as well as its first, so it is a payoff claim the story opens on.
+    const s2 = frame.stories[1]!;
+    await db.scriptBlockClaim.create({ data: { blockId: s2.blockIds[s2.story.blocks.at(-1)!.key]!, claimId: s2.claimIds.C001! } });
+    s.ai.scripted[FRAME_TASKS.write] = { parts: v0.parts.map((p) => (p.key === 'COLD_OPEN' ? { ...p, blocks: p.blocks.filter((b) => !b.claimKeys.includes('S2:C001')) } : p)) };
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    expect(v1.meta.stories[1]).toMatchObject({ payoff: expect.arrayContaining(['C001', 'C005']), openers: expect.arrayContaining(['C001']) });
+    expect(s.ai.prompts(EPISODE_SCRIPT_TASKS.write)[0]).toContain('S2 opens on S2:C001');
+    // T1 cites S2:C001 and passes: no spoiler left, and none for the gate to send back.
+    expect(v1.draft.sections[2]!.blocks.flatMap((b) => b.claimKeys)).toContain('S2:C001');
+    expect(QualityReport.parse(v1.row.qualityReport).checks.find((c) => c.id === 'episode.spoilers')).toMatchObject({ status: 'PASS' });
+    expect(framePrechecks(v1.meta, sectionsOf(v1)).filter((f) => f.kind === 'SPOILER')).toEqual([]);
+    // The same claim in the introduction gives the story away: refused, as before.
+    const early = sectionsOf(v1).map((x) => (x.seq === 2 ? { ...x, blocks: [{ ...x.blocks[0]!, claimKeys: ['S2:C001'] }] } : x));
+    expect(framePrechecks(v1.meta, early).filter((f) => f.kind === 'SPOILER').map((f) => f.section)).toEqual([2]);
   });
 
   it("writes the pilot's frame under a money theme (SW-033): the title flash, an intro of about 20 seconds that names no story, the transitions and the conclusion", async () => {

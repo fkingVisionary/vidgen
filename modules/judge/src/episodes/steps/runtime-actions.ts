@@ -24,7 +24,8 @@ import { cannotStartHold, ownerAnswer } from './common.ts';
  * cut (notCut): the check tightens another or escalates.
  */
 
-export type RuntimeActionStep = { kind: 'RUNTIME'; key: string; check: RuntimeCheck; wanted?: RuntimeAction };
+/** `note`: what the recorded check says beside its numbers (KI-979: the owner already went on at that length). */
+export type RuntimeActionStep = { kind: 'RUNTIME'; key: string; check: RuntimeCheck; wanted?: RuntimeAction; note?: string };
 
 /** A tighten the Director asks for: a story's script cut to `sec` (§5.2), its narration rewound first when it has one. */
 export type TightenStep = { kind: 'TIGHTEN'; key: string; candidateKey: string; projectId: string; baseVersion: number; sec: number; floorSec: number; rewind: boolean };
@@ -138,7 +139,7 @@ export async function applyRuntime(ctx: DirectorCtx, snap: EpisodeSnapshot, view
     switch (check.action) {
       case 'IN_WINDOW':
       case 'ESCALATE':
-        return (await recordRuntimeCheck(tx, at, a.key, check)) ? 'did' : { wait: 'the check is recorded already' };
+        return (await recordRuntimeCheck(tx, at, a.key, check, a.note ? { note: a.note } : {})) ? 'did' : { wait: 'the check is recorded already' };
       case 'STANDBY': {
         const standby = await commissionStandby(ctx, tx, snap, e);
         const recorded = await recordRuntimeCheck(tx, at, a.key, check, typeof standby === 'string' ? { standby } : { note: `standby ${standby.candidateKey} commissioned` });

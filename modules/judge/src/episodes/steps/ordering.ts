@@ -29,7 +29,7 @@ import {
   type ProductionView,
 } from '../production-facts.ts';
 import { adjacencyPenalties, ORDER_PROBLEM_AT, proposeRunningOrder, validateOrderProposal, type AdjacentPair, type OrderProposalResult, type OrderStory } from '../running-order.ts';
-import { estimateAction, runtimeAdjustmentsUsed, runtimeCheckKey, type RuntimeStory } from '../runtime.ts';
+import { alreadyAccepted, estimateAction, runtimeAdjustmentsUsed, runtimeCheckKey, type RuntimeStory } from '../runtime.ts';
 import { applyCommissioning, decideCommissioning, liveStories, type CommissionAction, type ReconcileAction } from './commissioning.ts';
 import { cannotStartHold, channelRefusal, resumedFor } from './common.ts';
 import { alreadyMade, madeNow } from './made.ts';
@@ -49,7 +49,8 @@ import { watched } from './waiting.ts';
  *   5. checks the estimated runtime (ESTIMATE, keyed by runtimeCheckKey over the script ids) and carries out its
  *      action: a standby (skipped when the budget does not cover it, Q2), the standby promoted, a story added (held
  *      `budget` when it does not fit), the weakest dropped, the longest story that may be cut tightened (never one
- *      storyboarded or rendered, nor one tightened once in the order: notCut), or the owner asked (`runtime`);
+ *      storyboarded or rendered, nor one tightened once in the order: notCut), or the owner asked (`runtime`), unless
+ *      they already went on at that length for this order (alreadyAccepted, KI-979);
  *   6. pre-checks the order by code (§5.4, Q1): a pair of similar stories side by side that another order avoids is
  *      sent back by code (a round); one no order avoids is stated to the Judge as a fact (no round);
  *   7. asks the Judge (EPISODE, on the frame project, the frame's cap), once per artifact (episode-artifact.ts): PASS
@@ -332,7 +333,11 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
   const estimate = estimateOf(snap, view, live);
   if ('missing' in estimate) return { kind: 'wait', why: `${estimate.missing} has no runtime estimate on its approved script yet` };
   const recorded = recordedCheck(view, estimate.key);
+  const accepted = alreadyAccepted(snap, view, estimate.check);
   if (!recorded) {
+    if (accepted) {
+      return { kind: 'act', action: { kind: 'RUNTIME', key: estimate.key, check: { ...estimate.check, action: 'ESCALATE', target: null }, note: accepted }, why: `the estimated runtime is ${minutes(estimate.check.totalSec)}: ${accepted}` };
+    }
     const addKey = `budget:runtime-add:${estimate.key}`;
     if (estimate.check.action === 'ADD_STORY' && resumedFor(snap, addKey, 'PROCEED')) {
       return { kind: 'act', action: { kind: 'RUNTIME', key: estimate.key, check: { ...estimate.check, action: 'ESCALATE', target: null }, wanted: 'ADD_STORY' }, why: 'the owner chose to go on without a story more' };
@@ -351,7 +356,7 @@ export function decideOrder(snap: EpisodeSnapshot, x: OrderingExtra, live: reado
     }
     if (check.action === 'ESCALATE') {
       const key = `runtime:${estimate.key}`;
-      if (!resumedFor(snap, key, 'PROCEED')) {
+      if (!accepted && !resumedFor(snap, key, 'PROCEED')) {
         const over = check.totalSec > check.window.maxSec;
         return {
           kind: 'hold',

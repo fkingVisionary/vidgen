@@ -554,6 +554,17 @@ describe('Never a tighten on a story storyboarded or rendered (the A5b2 review)'
     expect(await advance(d, ep.episodeId)).toMatchObject({ status: 'PRODUCING' });
     expect(calls.rewound).toEqual([k4]);
     expect(calls.revised).toHaveLength(1);
+
+    // KI-979: the presenter's narration comes out 48.5 s longer than planned (1352.4 s): the same question, answered
+    // already for this running order. The check is recorded with its real numbers and why, and nobody is asked again.
+    await frameNarrated(db, ep.episodeId, 2, profile);
+    expect(await advance(d, ep.episodeId)).toMatchObject({ outcome: 'ADVANCED', status: 'PRODUCING' });
+    expect((await checks(ep.frameProjectId)).slice(-1)).toEqual([['FRAME', 2, 'ESCALATE', null]]);
+    const carried = (await events(ep.frameProjectId, EPISODE_RUNTIME_CHECKED)).at(-1)!;
+    expect(carried.message).toBe('Runtime check (frame, order v2): 22.5 min against 15.0 min–21.5 min: ESCALATE. the owner already went on at 21.7 min');
+    expect(carried.data).toMatchObject({ totalSec: 1352.4 });
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+    expect(await events(ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(1);
   });
 
   it('S5: a replacement in PRODUCING, then the estimate runs over at ORDERING: the replacement is tightened from its approved script, never the rendered story', async () => {

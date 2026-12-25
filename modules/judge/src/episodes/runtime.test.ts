@@ -2,8 +2,12 @@ import { SAY_WHAT_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.
 import { ChannelProfile, EPISODE_LOOPS, RUNTIME_ACTIONS, RuntimeCheck, formatOf, ownerHold, scaledRuntimeWindow, type ChannelFormat, type RuntimeAction } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { DIRECTOR_ACTOR, type ResumeSnap } from './director-ctx.ts';
+import type { RecordedCheck } from './production-facts.ts';
 import { connectiveMidpointsSec } from './running-order.ts';
 import {
+  acceptedLength,
+  alreadyAccepted,
+  coveredBy,
   estimateAction,
   frameCheck,
   isRuntimeAdjustment,
@@ -501,6 +505,72 @@ describe('runtimeCheckKey', () => {
  * "go on" granted nothing: every look after it found the same shortfall and raised the same hold again. The choice
  * names what the cut is short of now, and the owner's "go on" grants the story exactly that (applyTighten, once).
  */
+describe('a length the owner went on at already (KI-979)', () => {
+  // One question was asked up to three times: at the scripts' estimate, the measured stories and the narrated frame.
+  const window = { minSec: 900, maxSec: 1290 };
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 25, 10, minute));
+  const check = (key: string, totalSec: number, o: { orderVersion?: number; action?: RuntimeAction; minute?: number } = {}): RecordedCheck => ({
+    id: `check-${key}`,
+    key,
+    check: RuntimeCheck.parse({ stage: 'ESTIMATE', orderVersion: o.orderVersion ?? 1, window, totalSec, stories: [{ key: 'K1', sec: totalSec - 100 }], frameSec: 100, action: o.action ?? 'ESCALATE', target: null }),
+    standby: null,
+    wanted: null,
+    tighten: null,
+    createdAt: at(o.minute ?? 0),
+  });
+  const answer = (key: string, o: Partial<ResumeSnap> = {}): ResumeSnap => ({ id: `r-${key}`, action: 'PROCEED', escalationKey: `runtime:${key}`, candidateKey: null, kind: 'runtime', code: 'runtime-window', createdAt: at(30), by: 'owner', ...o });
+  const snap = (resumes: ResumeSnap[], orderVersion = 1) => ({ episode: { orderVersion }, resumes });
+
+  it('is the newest check of this running order the owner answered “go on” to', () => {
+    const checks = [check('a', 1500), check('b', 1700, { minute: 5 }), check('c', 1800, { minute: 10 })];
+    expect(acceptedLength(snap([answer('a')]), { checks })?.totalSec).toBe(1500);
+    expect(acceptedLength(snap([answer('b'), answer('a')]), { checks })?.totalSec).toBe(1700);
+    // No answer, another running order, "measure again", another hold's answer, a check that asked nothing: none.
+    expect(acceptedLength(snap([]), { checks })).toBeNull();
+    expect(acceptedLength(snap([answer('a')], 2), { checks })).toBeNull();
+    expect(acceptedLength(snap([answer('a', { action: 'CONTINUE' })]), { checks })).toBeNull();
+    expect(acceptedLength(snap([answer('a', { escalationKey: 'budget:runtime-add:a' })]), { checks })).toBeNull();
+    expect(acceptedLength(snap([answer('a')]), { checks: [check('a', 1500, { action: 'IN_WINDOW' })] })).toBeNull();
+    expect(acceptedLength(snap([answer('a')]), { checks: [] })).toBeNull();
+    // A hold the Director cleared itself is nobody's yes to a length.
+    expect(acceptedLength(snap([answer('a', { by: DIRECTOR_ACTOR })]), { checks })).toBeNull();
+  });
+
+  it.each([
+    // 25 minutes accepted: a minute, or 5% of it (75 s), whichever is larger, and no further.
+    [1500, 1500, true],
+    [1500, 1530, true],
+    [1500, 1575, true],
+    [1500, 1575.001, false],
+    [1500, 1620, false],
+    // Nearer to the window is less than the owner took; in it, nothing is asked at all.
+    [1500, 1300, true],
+    [1500, 1290, false],
+    [1500, 1100, false],
+    // A length that flips to too short is another question; so is the other way round.
+    [1500, 880, false],
+    [850, 1300, false],
+    // Too short: further out is shorter. 5% of 850 s is less than a minute, so the minute counts.
+    [850, 895, true],
+    [850, 790, true],
+    [850, 789.999, false],
+  ])('accepted at %d s, now %d s: covered %s', (accepted, now, covered) => {
+    expect(coveredBy({ totalSec: accepted, window }, { totalSec: now, window })).toBe(covered);
+  });
+
+  it('says so in the words the check is recorded with, and nothing where no accepted length can be read', () => {
+    const checks = [check('a', 1500)];
+    expect(alreadyAccepted(snap([answer('a')]), { checks }, { totalSec: 1530, window })).toBe('the owner already went on at 25 min');
+    expect(alreadyAccepted(snap([answer('a')]), { checks }, { totalSec: 1620, window })).toBeNull();
+    expect(alreadyAccepted(snap([]), { checks }, { totalSec: 1500, window })).toBeNull();
+  });
+
+  it('never creeps: a check carried on the answer is no answer itself', () => {
+    const checks = [check('a', 1500), check('b', 1570, { minute: 5 })];
+    expect(alreadyAccepted(snap([answer('a')]), { checks }, { totalSec: 1640, window })).toBeNull();
+  });
+});
+
 describe("a tighten its story's budget does not cover", () => {
   const step = { key: 'runtime:MEASURED:v2:abc', candidateKey: 'K7', sec: 420 };
   const reason = "Cutting K7's script and narrating it again (about $4.00) would take this video to $17.00, over its budget of $16.00 (the episode's cap per story; $13.00 spent so far)";

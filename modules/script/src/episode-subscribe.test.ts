@@ -215,7 +215,7 @@ describe("the writer's context, the repair and the fact check", () => {
     teaseable: own(key).slice(0, 2),
     other: [],
     evidence: null as never,
-    texts: [],
+    narration: [],
   });
   const context = (ask: boolean): EpisodeFrameContext =>
     ({

@@ -10,6 +10,7 @@ import {
   checkTitleFlash,
   episodeTitleOf,
   framePrechecks,
+  frameReport,
   frameRulesOf,
   renderFrameContext,
   storySpecifics,
@@ -19,6 +20,7 @@ import {
   type EpisodeFrameContext,
   type FrameCheckBlock,
   type FrameCheckSection,
+  type FrameFinding,
   type FrameRulesContext,
   type StorySpecifics,
 } from './episode.ts';
@@ -222,12 +224,14 @@ describe("a title-flash episode's checks (validateFrame, framePrechecks)", () =>
 });
 
 describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
-  // The prompts' hashes at 93a0940, before SW-033: a format without the style gets exactly these.
+  // The prompts' hashes at 93a0940, before SW-033: a format without the style gets exactly these. The writer's, the
+  // repair's and the override's were taken again at KI-979 (episode-script-1.3), which changed what a transition ends
+  // on, the conclusion's last surprise and the one payoff claim a transition may cite, for both kinds of opening.
   const BEFORE = {
-    writer: 'bc789313a8cc07f57d327c76be03403f9164e775be1311d5874d16df7d3d19b6',
-    repair: '9943b211eecae7e4cea7b16756ef7667b416ed29fa44f216078423647d0e60db',
+    writer: '7744e1244d9ea2489bf0f4f362d9078fab2102e73daa9fe1bf737b5a30c0ee90',
+    repair: '1e4b995d26e40cb28660e82ba7b06bc608240222e2ae5e70d25f5627755ea2b6',
     fact: '52d5cd557880048e961575100ba2755a134933fa0aea522c143604db59875c8f',
-    override: 'baa9baafb80a3a862a37fc8e0b016ad3ab129e19d66f69152faf6cedc5ef671a',
+    override: '6db86d6415a3dc95be200807676c05f14739717d6c375efd02560cdf96fa7398',
     context: '1c39edc07506589b47c14942b5caf507fd31289187c691fa18bf48e37b8d76fb',
     contextOnly: '998fe41abc7f90c182666a80f39af6c03c5d85d2c8fccd025a09acaf3262b523',
   };
@@ -259,7 +263,7 @@ describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
       teaseable: own(key).slice(0, 2),
       other: [],
       evidence: null as never,
-      texts: [],
+      narration: [],
     });
     return {
       episode: { id: 'e', theme: 'Money that stopped working', logline: 'Three times money broke.', whyItWorks: 'Because.', orderVersion: 1 },
@@ -295,6 +299,44 @@ describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
     expect(sha(renderFrameContext(context(), new Set([3])))).toBe(BEFORE.contextOnly);
   });
 
+  it('KI-979: a transition ends on what the next line answers, and only the link into a story may cite what it opens on', () => {
+    for (const style of ['TEASER', 'TITLE_FLASH'] as const) {
+      const writer = episodeWriterSystemPrompt(style);
+      expect(writer).toContain("It ends on the question or turn that the next story's first line answers, never the line itself, and it never says the last story's closing line again.");
+      expect(writer).toContain('may be cited in the transition straight into it, and nowhere earlier; say no more of it than the story\'s first two lines say.');
+      // The writer is given no claim the episode has not used, so it is not asked for one (HOST-3).
+      expect(writer).toContain('a connection between two stories the viewer did not see coming, or a small detail a story only touched on');
+      expect(writer).not.toContain('a verified claim the episode has not used');
+      expect(frameStyleOverride(style)).toContain("Each transition ends on the question or turn that the next story's first line answers, never the line itself.");
+      // The Judge's rubric asks for what the writer was told, with the ask to subscribe or without it.
+      const rubrics = [false, true].map((subscribeAsk) => episodeScriptRubric(style, { subscribeAsk }));
+      const asked = rubrics.map((r) => r.criteria.find((c) => c.id === 'transitions')!.question);
+      for (const q of asked) expect(q).toContain("to the question the next story's first line answers, without saying that line itself");
+      expect([writer, frameStyleOverride(style), ...asked].join('\n')).not.toContain("the next story's hook");
+    }
+  });
+
+  it("KI-979: a story's whole narration, and the payoff claims it opens on, are shown where the writer needs them", () => {
+    const c = context();
+    const middle = { key: '4.2', text: 'In the middle, a cat signed the register (test).', infoClass: 'DOCUMENTED', claimKeys: ['C002', 'C003'] };
+    const stories = c.stories.map((s) => ({ ...s, payoff: ['C001', 'C003'], narration: [...s.hook, middle, ...s.ending] }));
+    const text = renderFrameContext({ ...c, stories }, null, { narration: true });
+    // Each block with the claims it cites, so a callback to its fact cites the right one.
+    expect(text).toContain(
+      [
+        'Its whole narration, for callbacks only, never retell it (a fact you call back to still cites its claim, shown with its block):',
+        '  [1.1 DOCUMENTED · S2:C001] Hook text.',
+        '  [4.2 DOCUMENTED · S2:C002, S2:C003] In the middle, a cat signed the register (test).',
+        '  [9.1 DOCUMENTED · S2:C002] End text.',
+      ].join('\n'),
+    );
+    // Only the writer's own call is given it: the repair, which renders the same context, is not paid to read it again.
+    expect(renderFrameContext({ ...c, stories })).not.toContain('a cat signed the register');
+    // S2 opens on its payoff claim C001: T1 alone may cite it. No transition leads into S1, so nothing is said of it.
+    expect(text).toContain("S2 opens on S2:C001 as well: T1 alone, straight before it, may cite it, and says no more of it than the story's first two lines say.");
+    expect(text).not.toContain('S1 opens on');
+  });
+
   it("a title flash's writer never writes the cold open; its intro is the theme and the promise, about twenty seconds, spoiling nothing", () => {
     const writer = episodeWriterSystemPrompt('TITLE_FLASH');
     expect(writer).toContain("- COLD_OPEN: a title flash. The episode opens on its title, read aloud as its words flash onto the screen, and nothing else. It is written for you, word for word: never write it");
@@ -322,14 +364,33 @@ describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
   });
 });
 
+describe("KI-979: the frame's quality report on its opening", () => {
+  const extra = { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, stories: [] };
+  const opening = (findings: FrameFinding[], titleFlash?: boolean) => frameReport(findings, { ...extra, ...(titleFlash === undefined ? {} : { titleFlash }) }).checks.find((c) => c.id === 'episode.opening');
+
+  it('has a check of its own on a title-flash episode; a teaser is not shown one', () => {
+    expect(opening([], true)).toMatchObject({ status: 'PASS', detail: 'None found', label: 'The title said word for word, and an intro that gives no story away' });
+    expect(opening([])).toBeUndefined();
+    expect(opening([], false)).toBeUndefined();
+  });
+
+  it('fails on an intro that gives a story away and on a title said wrong, naming their parts', () => {
+    const said = checkIntroSpoilers(section('INTRO', 2, [framing('Tonight, Hanoi.')]), SPECIFICS, 3);
+    const title = checkTitleFlash(section('COLD_OPEN', 1, [framing('Welcome back!')]), 'Money that stopped working');
+    const report = frameReport([...said, ...title], { ...extra, titleFlash: true });
+    expect(report.passed).toBe(false);
+    expect(report.checks.filter((c) => c.status === 'FAIL').map((c) => [c.id, c.metric, c.sections])).toEqual([['episode.opening', 2, [1, 2]]]);
+  });
+});
+
 describe("the frame's SCRIPT rubric by its opening", () => {
-  it('a teaser keeps episode-script.1; a title flash judges the intro on its new job (a spoiler fails it) and not the cold open as a tease', () => {
+  it('a teaser is judged on episode-script.3; a title flash judges the intro on its new job (a spoiler fails it) and not the cold open as a tease', () => {
     expect(episodeScriptRubric()).toBe(EPISODE_SCRIPT_RUBRIC);
     expect(episodeScriptRubric('TEASER')).toBe(EPISODE_SCRIPT_RUBRIC);
     const r = episodeScriptRubric('TITLE_FLASH');
     expect(r).toBe(EPISODE_SCRIPT_TITLE_FLASH_RUBRIC);
     expect(Rubric.safeParse(r).success).toBe(true);
-    expect(r.version).toBe('episode-script.2-title-flash');
+    expect(r.version).toBe('episode-script.4-title-flash');
     expect(r.criteria.map((c) => [c.id, c.weight, c.passAt])).toEqual([
       ['intro', 3, 7],
       ['transitions', 2, 6],

@@ -150,6 +150,58 @@ describe('ORDERING: the running order and the ESTIMATE check', () => {
   });
 });
 
+/** The owner's “go on” to a runtime check's hold. */
+const wentOn = (key: string): ResumeSnap => ({ id: 'r-went-on', action: 'PROCEED', escalationKey: `runtime:${key}`, candidateKey: null, kind: 'runtime', code: 'runtime-window', createdAt: at('2026-12-04T11:30:00.000Z'), by: 'owner' });
+
+/** A check the owner was asked about, under a key of its own (the scripts or narrations it read are older ones). */
+const askedAt = (totalSec: number, o: { orderVersion?: number; stage?: RuntimeCheck['stage'] } = {}): RecordedCheck => {
+  const orderVersion = o.orderVersion ?? 1;
+  const stage = o.stage ?? 'ESTIMATE';
+  return {
+    id: 'check-asked',
+    key: runtimeCheckKey(stage, orderVersion, ['an-older-script']),
+    check: { stage, orderVersion, window: { minSec: 1500, maxSec: 2160 }, totalSec, stories: FIVE.map((s) => ({ key: `K${s.n}`, sec: 400 })), frameSec: 182.5, action: 'ESCALATE', target: null },
+    standby: null,
+    wanted: null,
+    tighten: null,
+    createdAt: at('2026-12-04T11:00:00.000Z'),
+  };
+};
+
+describe('ORDERING: a length the owner went on at already (KI-979)', () => {
+  /** Order v1 of five stories of `sec` each (182.5 s of frame), the owner having gone on at 2182.5 s before. */
+  const at5 = (sec: number, o: { asked?: RecordedCheck; resumes?: ResumeSnap[]; also?: (s: EpisodeSnapshot, stories: Story[]) => RecordedCheck[] } = {}) => {
+    const stories = FIVE.map((x) => ({ ...x, sec }));
+    const s0 = ordering(stories);
+    const asked = o.asked ?? askedAt(2182.5);
+    const s: EpisodeSnapshot = { ...s0, episode: { ...s0.episode, orderVersion: 1 }, resumes: o.resumes ?? [wentOn(asked.key)] };
+    return decideOrdering(s, extra(viewOf(s, stories, { order: ORDER5, checks: [asked, ...(o.also?.(s, stories) ?? [])] })));
+  };
+
+  it('records a length up to 5% further out with its real numbers, cuts nothing and goes on without asking', () => {
+    // 30 s longer than what the owner took: without the answer the Director would cut K5's script.
+    expect(at5(406, { resumes: [] })).toMatchObject({ action: { kind: 'RUNTIME', check: { action: 'TIGHTEN', target: 'K5', totalSec: 2212.5 } } });
+    const d = at5(406);
+    expect(d).toMatchObject({ kind: 'act', action: { kind: 'RUNTIME', check: { stage: 'ESTIMATE', action: 'ESCALATE', target: null, totalSec: 2212.5 }, note: 'the owner already went on at 36.4 min' }, why: 'the estimated runtime is 36.9 min: the owner already went on at 36.4 min' });
+    // Once recorded, the order goes on to be judged: no hold.
+    const recordedToo = (s: EpisodeSnapshot, stories: Story[]) => [recorded(s, stories, { action: 'ESCALATE', totalSec: 2212.5 })];
+    expect(at5(406, { also: recordedToo })).toMatchObject({ kind: 'wait', why: 'the running order is not ready to be judged' });
+    expect(at5(406, { also: recordedToo, resumes: [] })).toMatchObject({ kind: 'hold', hold: { code: 'runtime-window' } });
+  });
+
+  it('acts and asks as before two minutes further out, in another running order, and when the length flips to too short', () => {
+    expect(at5(424)).toMatchObject({ action: { kind: 'RUNTIME', check: { action: 'TIGHTEN', totalSec: 2302.5 } } });
+    expect(at5(406, { asked: askedAt(2182.5, { orderVersion: 2 }) })).toMatchObject({ action: { check: { action: 'TIGHTEN' } } });
+    expect(at5(260)).toMatchObject({ action: { check: { action: 'ADD_STORY', totalSec: 1482.5 } } });
+    const farther = (s: EpisodeSnapshot, stories: Story[]) => [recorded(s, stories, { action: 'ESCALATE', totalSec: 2302.5 })];
+    expect(at5(424, { also: farther })).toMatchObject({ kind: 'hold', hold: { code: 'runtime-window' } });
+    // Inside the window nothing is carried: the check reads as it always did.
+    const inside = at5(330);
+    expect(inside).toMatchObject({ action: { kind: 'RUNTIME', check: { action: 'IN_WINDOW' } } });
+    expect((inside as { action: object }).action).not.toHaveProperty('note');
+  });
+});
+
 describe('ORDERING: the code pre-check (§5.4, Q1)', () => {
   const STORY: Omit<OrderStory, 'candidateKey'> = { curiosity: 7, preferredHits: 0, commissionScore: 8, estimatedSec: 330, subject: 'science', era: '1980s', region: 'Cameroon', tone: 'MYSTERY' };
   const format = snapshotOf().episode.settings!.format;
@@ -351,5 +403,47 @@ describe('NARRATING: the measured check', () => {
     const all = { ...s, members: s.members.map((m) => ({ ...m, status: 'VOICE_COMPLETE' as const, activeJobs: [] })) };
     const d = decideNarrating(all, { view });
     expect(d).toMatchObject({ kind: 'act', action: { kind: 'RUNTIME', key: runtimeCheckKey('MEASURED', 1, FIVE.map((x) => `voice-K${x.n}`)), check: { stage: 'MEASURED', action: 'IN_WINDOW', totalSec: 1832.5 } } });
+  });
+
+  describe('a length the owner went on at already (KI-979)', () => {
+    /** Order v1 narrated at `sec` a story (fades included), the owner having gone on at the scripts' 2182.5 s. */
+    const measuredAt = (sec: number, o: { asked?: RecordedCheck; resumes?: ResumeSnap[]; recorded?: RuntimeCheck['action']; standby?: boolean } = {}) => {
+      const s0 = ordering(FIVE);
+      const asked = o.asked ?? askedAt(2182.5);
+      const standby = { ...s0.candidates[5]!, status: 'STANDBY' as const, projectId: 'proj-6' };
+      const s: EpisodeSnapshot = {
+        ...s0,
+        episode: { ...s0.episode, status: 'NARRATING', orderVersion: 1 },
+        candidates: o.standby ? s0.candidates.map((c, i) => (i === 5 ? standby : c)) : s0.candidates,
+        members: s0.members.map((m) => ({ ...m, status: 'VOICE_COMPLETE' as const, activeJobs: [] })),
+        resumes: o.resumes ?? [wentOn(asked.key)],
+      };
+      const view = viewOf(s, FIVE, { order: ORDER5, checks: [asked] });
+      for (const [k, f] of view.stories) view.stories.set(k, { ...f, voice: { id: `voice-${k}`, totalDurationMs: sec * 1000 - 800 } });
+      const first = decideNarrating(s, { view });
+      if (!o.recorded) return first;
+      const { key, check } = (first as { action: { key: string; check: RuntimeCheck } }).action;
+      view.checks.push({ ...asked, id: 'check-measured', key, check: { ...check, action: o.recorded, target: null } });
+      return decideNarrating(s, { view });
+    };
+
+    it('records a length 30 s further out, tightens and drops nothing, and goes on to PRODUCING', () => {
+      expect(measuredAt(406, { resumes: [] })).toMatchObject({ action: { kind: 'RUNTIME', check: { action: 'TIGHTEN', totalSec: 2212.5 } } });
+      expect(measuredAt(406)).toMatchObject({ kind: 'act', action: { kind: 'RUNTIME', check: { stage: 'MEASURED', action: 'ESCALATE', target: null, totalSec: 2212.5 }, note: 'the owner already went on at 36.4 min' }, why: 'the measured runtime is 36.9 min: the owner already went on at 36.4 min' });
+      const on = measuredAt(406, { recorded: 'ESCALATE' });
+      expect(on).toMatchObject({ kind: 'status', to: 'PRODUCING' });
+      expect((on as { reason: string }).reason).toMatch(/^The measured runtime is 36\.9 min \(outside the window; the owner already went on at 36\.4 min\): the stories are storyboarded/);
+      // A standby still held is released first: the episode goes on without it.
+      expect(measuredAt(406, { recorded: 'ESCALATE', standby: true })).toMatchObject({ kind: 'act', action: { kind: 'RELEASE_STANDBY', candidateKey: 'K6', to: 'RESERVE' } });
+      expect(measuredAt(406, { recorded: 'ESCALATE', resumes: [] })).toMatchObject({ kind: 'hold', hold: { code: 'runtime-window' } });
+    });
+
+    it('acts and asks as before two minutes further out, in another running order, and when the length flips to too short', () => {
+      expect(measuredAt(424)).toMatchObject({ action: { kind: 'RUNTIME', check: { action: 'TIGHTEN', totalSec: 2302.5 } } });
+      expect(measuredAt(424, { recorded: 'ESCALATE' })).toMatchObject({ kind: 'hold', hold: { code: 'runtime-window' } });
+      expect(measuredAt(406, { asked: askedAt(2182.5, { orderVersion: 2 }) })).toMatchObject({ action: { check: { action: 'TIGHTEN' } } });
+      expect(measuredAt(260)).toMatchObject({ action: { check: { action: 'ADD_STORY', totalSec: 1482.5 } } });
+      expect(measuredAt(330)).toMatchObject({ action: { check: { action: 'IN_WINDOW' } } });
+    });
   });
 });
