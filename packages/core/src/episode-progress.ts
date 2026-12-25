@@ -98,8 +98,8 @@ export const EPISODE_PROGRESS_WORDS = {
     revise: 'have its script revised',
     /**
      * KI-658: a step of theirs that failed (the story failed in it, or its animation render did), which they try again
-     * on the same page. Its lane says "Failed: try its narration again"; Needs you says "“<title>”: try its narration
-     * again", beside the step's sentence ("Recording the narration of “<title>” stopped with an error.").
+     * (storyStepHref says where). Its lane says "Failed: try its narration again"; Needs you says "“<title>”: try its
+     * narration again", beside the step's sentence ("Recording the narration of “<title>” stopped with an error.").
      */
     failed: 'Failed: {what}',
     retry: {
@@ -122,6 +122,10 @@ export const EPISODE_PROGRESS_WORDS = {
     /** KI-968: under a failed animation: which button goes on from what is paid (a new render starts over). */
     retryRender:
       'Tap “Retry” on the failed render there: that goes on from what is already paid for. A new render pays for its planning again.',
+    /** KI-970: the same under a failed narration: one made anew on the Voice page buys every part of it again. */
+    retryVoice:
+      'Tap “Retry” on the failed narration there: that makes only the parts that are missing. ' +
+      'A new narration pays for all of them again.',
   },
   notYet: 'Not started',
   /** A story or the presenter's lane of an episode that ended before it was through (stopped by the owner, KI-367). */
@@ -195,7 +199,10 @@ export const EPISODE_PROGRESS_WORDS = {
     frameStep: { SCRIPT: 'Read and approve the lines', VOICE: 'Have the lines voiced', VOICE_REVIEW: 'Listen and approve' } satisfies Record<FrameHoldStep, string>,
     /** KI-656: a story's step at L0 (`you`): the link to the story's page where it is done. */
     stepAction: { research: 'Open the research', story: 'Open the story', script: 'Open the script', voice: 'Open the narration', storyboard: 'Open the storyboard', animation: 'Open the animation' } satisfies Record<StoryStepPage, string>,
-    /** KI-968: a failed animation is tried again from the story's jobs: the Retry there keeps what is already paid. */
+    /**
+     * KI-968, KI-970: a failed animation or narration is tried again from the story's jobs: the Retry there keeps what
+     * is already paid.
+     */
     retryRenderAction: 'Open its jobs',
     answerAction: 'Answer below',
     watchAction: 'Watch below',
@@ -412,8 +419,9 @@ export function storyOwnerWords(step: StoryOwnerStep): string {
 
 /**
  * KI-658: the step a story that failed in `failedFrom` waits for, where nobody but its owner moves it on: the job of
- * the phase it failed in, when that is a job only they start, started again where they started it (the story's and the
- * script's Retry, the storyboard plan's Retry, the narration generated again: each page offers it on a failed job).
+ * the phase it failed in, when that is a job only they start, started again where they started it (the story's, the
+ * script's and the storyboard plan's Retry: each page offers it on a failed job), or for the narration from its Retry
+ * among the story's jobs (KI-970).
  * Null: a failure that is not theirs to retry (the research, whose story the episode's Director replaces) or none.
  */
 export function storyRetryOf(failedFrom: ProjectStatus | null): StoryOwnerStep | null {
@@ -423,16 +431,24 @@ export function storyRetryOf(failedFrom: ProjectStatus | null): StoryOwnerStep |
 }
 
 /**
+ * Whether a failed step is tried again from the story's list of jobs, and not from the page it was started on. The
+ * page of a failed animation (KI-968) or narration (KI-970) has no Retry, only the button that starts over: a new
+ * render pays for its planning again, and a new narration for every part of it. The Retry goes on from what was paid.
+ */
+const fromItsJobs = (step: StoryOwnerStep): boolean =>
+  step.kind === 'RETRY' && (step.job === 'ANIMATION_RENDER' || step.job === 'VOICE');
+
+/**
  * Where the owner takes a story's step (KI-656), as the frame's steps are linked (frameHoldHref: the same targets for
  * the script and the narration): the research page; the story page (its mining, its plan, its approval); the script
  * page; the voice page on Generate with the whole script chosen (an audition is not the narration), or at the
  * narration's approval (`narration-gate`); the storyboard page at its plan or at its decision; the Animation page at its
  * render form. The anchors are the web's own (apps/web next-step.ts ANCHORS). A failed step is tried again where it
- * was started (KI-658): the same page and tab. KI-968: except a failed animation, tried again from the story's list of
- * jobs: the Retry there goes on from what the failed render had paid for; the render form pays for its planning again.
+ * was started (KI-658): the same page and tab. Except one tried again from the story's list of jobs (fromItsJobs).
  */
 export function storyStepHref(step: StoryOwnerStep, projectId: string): string {
   const base = `/projects/${projectId}`;
+  if (fromItsJobs(step)) return `${base}#jobs`;
   if (step.kind === 'APPROVE') {
     if (step.gate === 'SCRIPT') return frameHoldHref('SCRIPT', projectId);
     if (step.gate === 'VOICE') return frameHoldHref('VOICE_REVIEW', projectId);
@@ -442,14 +458,14 @@ export function storyStepHref(step: StoryOwnerStep, projectId: string): string {
   if (step.job === 'SCRIPT') return frameHoldHref('SCRIPT', projectId);
   if (step.job === 'VOICE') return frameHoldHref('VOICE', projectId);
   if (step.job === 'VISUAL_PLAN') return `${base}/storyboard#plan`;
-  if (step.job === 'ANIMATION_RENDER') return step.kind === 'RETRY' ? `${base}#jobs` : `${base}/animation#render`;
+  if (step.job === 'ANIMATION_RENDER') return `${base}/animation#render`;
   return `${base}/${pageOf(step)}`;
 }
 
 /** The link's words for a story's step: the page it opens ("Open the script"; KI-656). */
 export function storyStepAction(step: StoryOwnerStep): string {
   const w = EPISODE_PROGRESS_WORDS.needs;
-  return step.kind === 'RETRY' && step.job === 'ANIMATION_RENDER' ? w.retryRenderAction : w.stepAction[pageOf(step)];
+  return fromItsJobs(step) ? w.retryRenderAction : w.stepAction[pageOf(step)];
 }
 
 /**

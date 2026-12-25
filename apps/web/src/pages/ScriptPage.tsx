@@ -197,7 +197,10 @@ export function turnedDownText(
   if (!s || o.running || o.status !== 'SCRIPT_DRAFT' || o.autopilot === 'WORKING') return null;
   if (s.status !== 'REJECTED' || s.version !== v.scripts[0]?.version) return null;
   const said = personRejection(s.approvals);
-  const usd = s.cost?.totalUsd ?? 0;
+  // Only what a whole draft or revision cost says what the next one will: a version made by writing one section again,
+  // or by a fact check, cost a fraction of it.
+  const whole = s.origin === 'DRAFT' || s.origin === 'REVISION';
+  const usd = whole ? (s.cost?.totalUsd ?? 0) : 0;
   const written = `Writing v${s.version} cost ${withLocal(formatUsd(usd), usd)}; a revision takes about as much.`;
   const revise = `Have it revised below${said ? ', with your words' : ''}, or write a fresh draft.`;
   return {

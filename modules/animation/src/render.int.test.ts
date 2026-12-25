@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnimationRenderReport, SCOPE_END, type JobType } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { BATCH_OPERATION, EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
+import { BATCH_OPERATION, EVENT, JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type JobRunnerOptions, type StageHandler } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, encodeWav, withSimulatedBatch, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SimulatedBatchOptions } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
@@ -316,7 +316,10 @@ function setup(image?: ImageProvider) {
   const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
   /** A runner of these providers; the render stage with `extra` settings (its chunks, a wrapped renderer). */
-  const makeRunner = (extra: Partial<Parameters<typeof createAnimationRenderStage>[0]> = {}) => {
+  const makeRunner = (
+    extra: Partial<Parameters<typeof createAnimationRenderStage>[0]> = {},
+    runs: Partial<JobRunnerOptions> = {},
+  ) => {
     const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, lookRestage: true, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...extra });
     return new JobRunner({
       db,
@@ -334,6 +337,7 @@ function setup(image?: ImageProvider) {
       },
       retryBaseDelayMs: 0,
       pollIntervalMs: 200,
+      ...runs,
     });
   };
   const runner = makeRunner();
@@ -843,7 +847,13 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     onTestFinished(() => void (narration.doorBlown = false));
     const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
     const { clock, slept } = noWaiting();
-    const runner = s.makeRunner({ serviceClock: clock });
+    // Each wait takes a moment of real time, in which the runner sees what the try has done so far.
+    const sleep: ServiceClock['sleep'] = async (ms, signal) => {
+      await clock.sleep(ms, signal);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    const quick = { heartbeatIntervalMs: 10, progressAfterMs: 0 };
+    const runner = s.makeRunner({ serviceClock: { ...clock, sleep } }, quick);
     const channelId = (await db.project.findUniqueOrThrow({ where: { id: projectId } })).channelId!;
     const quays = async () => {
       const rows = await db.castSet.findMany({ where: { channelId, key: { startsWith: 'quay-at-dusk' } } });
@@ -864,20 +874,23 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     const { paintedFrom: _none, ...qa } = made.after.qa as Record<string, unknown>;
     await db.castSet.update({ where: { id: made.after.id }, data: { qa: qa as Prisma.InputJsonValue } });
 
-    // Its owner asks for another drawing of the quay. The service makes it and goes down: the video is not made with
-    // the new quay before the change and the old one after it. The next try draws only the second.
+    // Its owner asks for another drawing of the quay. The service is down for the whole of the first try. In the second
+    // it makes the quay and goes down: the video is not made with the new quay before the change and the old one after
+    // it. The third try draws only the second.
     await askRedraw(db, channelId, { kind: 'set', id: made.place.id, note: 'fewer houses' }, 'editor');
     const again = (prompt: string) => prompt.includes(SAME_PLACE_AGAIN);
-    let more = 1;
+    let ended = 0;
     priced.fail.with = (prompt) => {
-      const waited = slept.reduce((a, b) => a + b, 0);
-      if (!again(prompt) || (waited >= SERVICE_WAIT_MS && more-- <= 0)) return null;
+      if (ended === 2 || again(prompt) !== (ended === 1)) return null;
+      // The last ask of a try is the one made once all its waiting is done.
+      if (slept.reduce((a, b) => a + b, 0) >= (ended + 1) * SERVICE_WAIT_MS) ended += 1;
       return new ProviderError('fake-images', 'HTTP 503: overloaded (test)', true, { status: 503 });
     };
     priced.painted.length = 0;
     const redrawn = await render();
     expect(redrawn.error).toBeNull();
-    expect(redrawn).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    // Each of the three tries is given back (KI-970), the second for the drawing it kept: it got nothing else done.
+    expect(redrawn).toMatchObject({ status: 'SUCCEEDED', attempts: 3, maxAttempts: 6 });
     const now = await quays();
     expect(now.place.imageAssetId).not.toBe(made.place.imageAssetId);
     expect(now.after.imageAssetId).not.toBe(made.after.imageAssetId);

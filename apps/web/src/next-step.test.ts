@@ -1,7 +1,7 @@
 import { storyStepHref } from '@docengine/core';
 import type { JobView, NarrationRunView, NarrationSummaryView, ProjectDetailView, ProjectStoryboardView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { ANCHORS, nextStep, runName, stepPage, storyboardRun } from './next-step.ts';
+import { ANCHORS, failedWay, nextStep, runName, stepPage, storyboardRun } from './next-step.ts';
 
 const REAL = ['RESEARCH', 'STORY_MINING', 'STORY_ARCHITECTURE', 'SCRIPT', 'VOICE', 'VISUAL_PLAN', 'STORYBOARD_PREVIEW'];
 
@@ -132,17 +132,33 @@ describe("a project's next step", () => {
     expect(nextStep(project('STORYBOARD_APPROVED', { storyboard: board({ status: 'APPROVED', scope: 'FULL' }) }), REAL)).toEqual({ text: 'The storyboard is approved. The animated video is made from it, on the Animation page.', action: { label: 'Open the storyboard', to: '/projects/tulip-mania/storyboard' }, tone: 'DONE' });
   });
 
-  it('a failed narration or planning job: start it again from its page (the Overview has no retry for it)', () => {
-    expect(nextStep(project('FAILED', { failedFromStatus: 'VOICE_GENERATING' }), REAL)).toEqual({
-      text: 'Generating the narration failed: start it again on the Voice page.',
-      action: { label: 'Try again on the Voice page', to: '/projects/tulip-mania/voice?tab=generate' },
+  it('a narration that stopped: to the Retry of its job, which makes only the missing parts, and why it stopped (KI-970)', () => {
+    // As the voice job leaves its error after its last try.
+    const error =
+      'Error: The voice service is not answering. The takes already made are kept, and only the missing ones are asked ' +
+      'for again. Press Retry when it works again. It said: [elevenlabs] /v1/text-to-speech/x: HTTP 503: down';
+    const failed = { ...job('VOICE', 'FAILED'), error };
+    const step = nextStep(project('FAILED', { failedFromStatus: 'VOICE_GENERATING', jobs: [failed] }), REAL)!;
+    expect(step).toEqual({
+      text: 'Making the narration stopped. Retry on its failed job makes only the parts that are missing; a new narration pays for all of them again.',
+      action: { label: 'Open its jobs', to: '/projects/tulip-mania#jobs' },
       tone: 'TODO',
+      note: 'The voice service is not answering. The takes already made are kept, and only the missing ones are asked for again. Press Retry when it works again.',
     });
-    expect(nextStep(project('FAILED', { failedFromStatus: 'VISUAL_PLANNING' }), REAL)).toEqual({
+    expect(nextStep(project('FAILED', { failedFromStatus: 'VOICE_GENERATING' }), REAL)).not.toHaveProperty('note');
+    // The project's own page does not send the owner away from that Retry.
+    expect(failedWay(step)).toBe('Retry the failed job below, or rewind.');
+    expect(failedWay(null)).toBe('Retry the failed job below, or rewind.');
+  });
+
+  it('a failed planning job: start it again from its page', () => {
+    const plan = nextStep(project('FAILED', { failedFromStatus: 'VISUAL_PLANNING' }), REAL);
+    expect(plan).toEqual({
       text: 'Planning the storyboard failed: plan it again.',
       action: { label: 'Plan the storyboard', to: '/projects/tulip-mania/storyboard#plan' },
       tone: 'TODO',
     });
+    expect(failedWay(plan)).toBe('Start it again from its page (the next step above), or rewind.');
     // Elsewhere, or where the stage is a MOCK placeholder, the Overview's retry stays the next action.
     expect(nextStep(project('FAILED', { failedFromStatus: 'SCRIPT_DRAFT' }), REAL)).toBeNull();
     expect(nextStep(project('FAILED', { failedFromStatus: 'VOICE_GENERATING' }), ['SCRIPT'])).toBeNull();
@@ -269,9 +285,10 @@ describe('the next step under the autopilot (a channel at L1)', () => {
 });
 
 describe('the parts of a page that the episode links a story\'s step to', () => {
-  it('are this app\'s own anchors: a failed animation\'s Retry stands in the project\'s jobs (KI-968)', () => {
+  it('are this app\'s own anchors: the Retry of a failed animation or narration stands in the project\'s jobs (KI-968, KI-970)', () => {
     const part = (href: string) => href.split('#')[1];
     expect(part(storyStepHref({ kind: 'RETRY', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.jobs);
+    expect(part(storyStepHref({ kind: 'RETRY', job: 'VOICE' }, 'p1'))).toBe(ANCHORS.jobs);
     expect(part(storyStepHref({ kind: 'START', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.render);
   });
 });

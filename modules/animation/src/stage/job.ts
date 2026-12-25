@@ -4034,6 +4034,13 @@ class RenderRun {
       ends = true;
       throw r.noAnswer;
     };
+    // Whether the new drawing took the old one's place in the library: work done, as every drawing kept there is
+    // (KI-970, giveTryBack). One thrown away because its check gave no answer is not: `created` is false for it.
+    const kept = (r: Ensured<{ status: string }>): boolean => {
+      const stands = r.created && r.item.status === 'APPROVED';
+      if (stands) partSaved();
+      return stands;
+    };
     try {
       if (kind === 'pose') {
         const [character, pose] = key.split('/') as [string, string];
@@ -4043,7 +4050,7 @@ class RenderRun {
         if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
         checkedBy(r);
         if (r.noAnswer) return null;
-        return r.created && r.item.status === 'APPROVED';
+        return kept(r);
       }
       const spec = cast.specs.get(`${kind}:${key}`) ?? (await this.specFromRow(lib, kind, key));
       if (!spec) return null;
@@ -4059,7 +4066,7 @@ class RenderRun {
       if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
       checkedBy(r);
       if (r.noAnswer) return null;
-      if (r.created && r.item.status === 'APPROVED') {
+      if (kept(r)) {
         ends = true;
         this.pictureAsks = whole;
         if (kind === 'character') {
@@ -4074,6 +4081,7 @@ class RenderRun {
               return null;
             });
             if (pose) checkedBy(pose);
+            if (pose?.created) partSaved();
             const shown = !!pose && pose.item.status !== 'REJECTED' && !unjudgedWithoutReference(pose.item);
             if (!shown) cast.files.delete(path);
           }

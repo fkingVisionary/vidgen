@@ -3,9 +3,10 @@ import { ChannelStyleGuideContent, NewChannelGuideContent, historyEconomicsGuide
 import { MockVoiceProvider, ProviderError, type SoundEffectRequest, type SoundEffectResult, type StorageProvider } from '@docengine/providers';
 import type { Database } from '@docengine/database';
 import type { EffectLevelReport } from '@docengine/render';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CHOREOGRAPHY_TOKENS_PER_SHOT, SFX_TOKENS_PER_SHOT, choreographyOutputTokens, sfxUpperUsd } from '../stage/estimate.ts';
 import { choreographySystemPrompt } from '../stage/prompts.ts';
+import { SOUND_ASKS, ServiceWait } from '../stage/service-wait.ts';
 import { ChoreographyOutput } from '../stage/schemas.ts';
 import { INFORMATION_CHECKS, effectCues, sfxChecks } from './checks.ts';
 import { ensureSounds, type SoundLibraryDeps, type SoundScope } from './library.ts';
@@ -387,17 +388,52 @@ describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
       const r = await run(fakes(), down, false);
       expect(down.asked).toHaveLength(2);
       const gone = 'the voice service is not answering: [x] HTTP 503: busy';
-      expect(r.missing.map((m) => m.why)).toEqual([
-        'the provider failed: [x] HTTP 503: busy', 'the provider failed: [x] HTTP 503: busy', gone,
-      ]);
+      expect(r.missing.map((m) => m.why)).toEqual(['the provider failed: [x] HTTP 503: busy', gone, gone]);
+      expect(new Set(r.missing.map((m) => m.key)).size).toBe(3);
       expect(r.notes).toEqual([`no more sounds were asked for: ${gone}`]);
     });
 
-    it('goes on without one sound it does not make while it makes the next, and ends at one nothing came after', async () => {
-      const second = answering((_, n) => n !== 2);
-      expect(await run(fakes(), second, true)).toMatchObject({ generated: 2, missing: [{ why: 'the provider failed: [x] HTTP 503: busy' }] });
-      await expect(run(fakes(), answering((_, n) => n !== 3), true)).rejects.toBe(busy);
-      expect(await run(fakes(), answering((_, n) => n !== 3), false)).toMatchObject({ generated: 2 });
+    // One request that failed as the next sound came left its sound out of the finished video, with tries to spare.
+    for (const triesLeft of [true, false]) {
+      it(`asks once more for a sound that got no answer, after the rest (tries left: ${triesLeft})`, async () => {
+        for (const missed of [1, 2, 3]) {
+          const v = answering((_, n) => n !== missed);
+          expect(await run(fakes(), v, triesLeft)).toMatchObject({ generated: 3, missing: [], notes: [] });
+          expect(v.asked).toHaveLength(4);
+          expect(v.asked[3]).toBe(v.asked[missed - 1]);
+        }
+      });
+    }
+
+    it('loses no sound to an outage of up to seven minutes, with the waits a render has; a longer one ends the try', async () => {
+      const during = async (minutes: number) => {
+        let at = 0;
+        const sleep = async (ms: number) => void (at += ms);
+        const clock = { now: () => at, sleep };
+        const wait = new ServiceWait({ signal: new AbortController().signal, service: () => 'voice service', say: async () => {}, clock });
+        const v = answering(() => at >= minutes * 60_000);
+        const d = deps(fakes(), own(), v.voice);
+        // Each request fails with an error of its own: the wait knows the ones it has given on.
+        const own503 = () => Promise.reject(new ProviderError('x', 'HTTP 503: busy', true, { status: 503 }));
+        const waited: typeof d.call = (fn, _request, usd) =>
+          wait.outlast(() => fn().catch(own503), { usd, sound: { by: 'x', asks: SOUND_ASKS } });
+        const r = await ensureSounds({ ...d, call: waited, waits: { triesLeft: true } }, sounds).catch((err: unknown) => err);
+        return r instanceof ProviderError ? 'ends the try' : (r as { missing: unknown[] }).missing.length;
+      };
+      const outages = [1, 3, 4, 5, 6, 7, 8, 9];
+      expect(await Promise.all(outages.map(during))).toEqual([...Array(6).fill(0), 'ends the try', 'ends the try']);
+    });
+
+    it('ends the try at one it does not make then either, though it makes the others; only the last try goes on', async () => {
+      const f = fakes();
+      const [first] = sounds;
+      const text = soundRequestText(first!.role, first!.description);
+      await expect(run(f, answering((d) => d !== text), true)).rejects.toBe(busy);
+      // The next try asks for the missing one only.
+      const last = answering((d) => d !== text);
+      const missing = [{ key: first!.key }];
+      expect(await run(f, last, false)).toMatchObject({ generated: 0, reused: 2, missing });
+      expect(last.asked).toEqual([text, text]);
     });
 
     it('leaves out a sound that was made, and paid for, but cannot be used', async () => {
@@ -406,6 +442,43 @@ describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
       const voice = Object.assign(new MockVoiceProvider(), { soundEffect: async () => Promise.reject(unusable) });
       const r = await ensureSounds({ ...deps(fakes(), own(), voice), waits: { triesLeft: true } }, sounds);
       expect(r.missing).toHaveLength(3);
+    });
+
+    // What the driver throws when the connection is gone (KI-970).
+    const cut = new Error('Connection terminated unexpectedly');
+    it('asks again for a sound whose call could not be noted down: nothing was asked for, and nobody refused it', async () => {
+      const v = answering(() => true);
+      const cutting = (at: (n: number) => boolean, triesLeft: boolean) => {
+        let n = 0;
+        const d = deps(fakes(), own(), v.voice);
+        const { call } = d;
+        const noted: typeof call = (fn, request, usd) => (at(++n) ? Promise.reject(cut) : call(fn, request, usd));
+        return ensureSounds({ ...d, call: noted, waits: { triesLeft } }, sounds);
+      };
+      expect(await cutting((n) => n === 3, true)).toMatchObject({ generated: 3, missing: [] });
+      expect(v.asked).toHaveLength(3);
+      await expect(cutting(() => true, true)).rejects.toBe(cut);
+      const { notes } = await cutting(() => true, false);
+      expect(notes).toEqual(['no more sounds were asked for: the database is not answering: Connection terminated unexpectedly']);
+    });
+
+    it('keeps a sound that was paid for when the connection to the database drops as it is stored', async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      /** What came of the sounds while so many of their rows could not be written. */
+      const stored = async (drops: number, triesLeft: boolean) => {
+        const f = fakes();
+        const { create } = f.db.mediaAsset;
+        const dropping = async (args: Parameters<typeof create>[0]) => (drops-- > 0 ? Promise.reject(cut) : create(args));
+        f.db.mediaAsset.create = dropping as unknown as typeof create;
+        const v = answering(() => true);
+        const settled = run(f, v, triesLeft).catch((err: unknown) => err);
+        await vi.runAllTimersAsync();
+        return { came: await settled, asked: v.asked.length };
+      };
+      expect(await stored(1, true)).toMatchObject({ came: { generated: 3, missing: [] }, asked: 3 });
+      // Away for longer than it is waited for: the try ends, the last one too, and no other sound is bought.
+      expect(await stored(Infinity, false)).toEqual({ came: cut, asked: 1 });
     });
 
     it('stores what was made through the wait for the storage', async () => {

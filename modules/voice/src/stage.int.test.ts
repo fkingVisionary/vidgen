@@ -126,7 +126,7 @@ class FlakyStorage implements StorageProvider {
 }
 
 /** The test database with one method of a model failing on cue (`times` times), as a dropped connection would. */
-function failing(model: 'voiceRun' | 'voiceGeneration', method: string, when: (args: any) => boolean, times = Number.POSITIVE_INFINITY): Database {
+function failing(model: 'voiceRun' | 'voiceGeneration' | 'providerCall', method: string, when: (args: any) => boolean, times = Number.POSITIVE_INFINITY, said = `connection lost during ${model}.${method}`): Database {
   let left = times;
   const wrap = (target: object) =>
     new Proxy(target, {
@@ -137,7 +137,7 @@ function failing(model: 'voiceRun' | 'voiceGeneration', method: string, when: (a
         return (args: unknown) => {
           if (left <= 0 || !when(args)) return fn.call(m, args);
           left--;
-          return Promise.reject(new Error(`connection lost during ${model}.${method}`));
+          return Promise.reject(new Error(said));
         };
       },
     });
@@ -388,6 +388,51 @@ describe('voice stage (MOCK voice, real database)', () => {
     expect(run.chunks.every((c) => c.current?.status === 'IN_REVIEW')).toBe(true);
     expect((await db.voiceGeneration.findMany({ where: { runId: run.id } })).every((t) => t.generation === 1)).toBe(true);
     expect(voice.calls).toHaveLength(run.chunks.length + 4);
+  });
+
+  it('leaves no part out for a connection to the database that dropped as the part was to be asked for (KI-970)', async () => {
+    let calls = 0;
+    const third = (args: { data: { operation: string } }) => args.data.operation === 'generateNarration' && ++calls === 3;
+    const s = setup({ runnerDb: failing('providerCall', 'create', third, 1, 'Connection terminated unexpectedly') });
+    const projectId = await approvedScript(s);
+    const { run: number } = await s.service.createRun(projectId, { scope: AUDITION }, 'editor');
+    await s.runner.drain();
+    expect(await voiceJob(projectId)).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    const run = await runOf(projectId, number);
+    expect(run.chunks.length).toBeGreaterThanOrEqual(3);
+    expect(run.chunks.map((c) => c.current?.status)).toEqual(run.chunks.map(() => 'IN_REVIEW'));
+    expect(s.voice.calls).toHaveLength(run.chunks.length);
+  });
+
+  it('goes on when a take was kept and only the answer to that was lost: it is kept once, in the same try (KI-970)', async () => {
+    const voice = new ScriptedVoice();
+    // The first transaction after a take's audio came back is the one that keeps it: saved, and its answer lost.
+    let lose = false;
+    voice.onCall = (n) => void (lose = n === 2);
+    const runnerDb = new Proxy(db, {
+      get(t, key) {
+        const v = Reflect.get(t, key) as unknown;
+        if (typeof v !== 'function') return v;
+        if (key !== '$transaction') return v.bind(t);
+        return async (...args: unknown[]) => {
+          const done = (await v.apply(t, args)) as unknown;
+          if (!lose) return done;
+          lose = false;
+          throw new Error('Connection terminated unexpectedly');
+        };
+      },
+    });
+    const s = setup({ voice, runnerDb });
+    const projectId = await approvedScript(s);
+    const { run: number } = await s.service.createRun(projectId, { scope: AUDITION }, 'editor');
+    await s.runner.drain();
+    const job = await voiceJob(projectId);
+    expect(job.error).toBeNull();
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    const run = await runOf(projectId, number);
+    expect(run.chunks.map((c) => c.current?.status)).toEqual(run.chunks.map(() => 'IN_REVIEW'));
+    expect(voice.calls).toHaveLength(run.chunks.length);
+    expect(await db.mediaAsset.count({ where: { projectId, kind: 'NARRATION_AUDIO' } })).toBe(run.chunks.length);
   });
 
   it('fails a take whose audio storage refuses (ledger kept), stops before paying for more, still reassembles, and a retry never sends it again', async () => {

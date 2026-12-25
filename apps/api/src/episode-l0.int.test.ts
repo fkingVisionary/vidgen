@@ -649,7 +649,7 @@ describe('KI-658: at L0 a story whose step failed waits for its owner to try it 
     let v = await page();
     const title = lane(v).title;
     expect(lane(v)).toMatchObject({ state: 'FAILED', doing: 'Failed: try its narration again' });
-    expect(steps(v)).toEqual([[`“${title}”: try its narration again`, `Recording the narration of “${title}” stopped with an error.`, `/projects/${p1}/voice?tab=generate&scope=full`, 'Open the narration']]);
+    expect(steps(v)).toEqual([[`“${title}”: try its narration again`, `Recording the narration of “${title}” stopped with an error. ${EPISODE_PROGRESS_WORDS.you.retryVoice}`, `/projects/${p1}#jobs`, 'Open its jobs']]);
 
     // Tried again (its voice job queued): nothing waits for its owner.
     const retry = await db.job.create({ data: { projectId: p1, type: 'VOICE', status: 'QUEUED', phaseSeq: 9 } });

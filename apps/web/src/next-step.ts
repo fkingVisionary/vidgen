@@ -1,4 +1,12 @@
-import { takesAllApproved, type ChosenRunInput, type JobType, type NarrationRunView, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
+import {
+  plainError,
+  takesAllApproved,
+  type ChosenRunInput,
+  type JobType,
+  type NarrationRunView,
+  type ProjectDetailView,
+  type ProjectStatus,
+} from '@docengine/core';
 import { renderState } from './animation-plan.ts';
 import { withLocal } from './format.ts';
 import { stageSaid } from './judge-plan.ts';
@@ -11,9 +19,9 @@ import { stageSaid } from './judge-plan.ts';
  * the newest storyboard version and any job running — from an approved
  * script to an approved storyboard and its animated render (never started
  * from here: the button opens the Animation page, where the paid render is
- * confirmed), and a failed narration or planning job (started again from
- * its page). Earlier and later stages keep their own
- * next actions (null), as does a stage whose engine is a MOCK placeholder
+ * confirmed), and a failed narration (tried again from the project's jobs)
+ * or planning job (started again from its page). Earlier and later stages
+ * keep their own next actions (null), as does a stage whose engine is a MOCK placeholder
  * here (it is run from the project page).
  */
 
@@ -24,7 +32,10 @@ export interface NextStep {
   action: { label: string; to: string };
   /** TODO: the person's turn; WAIT: a job is running; DONE: nothing left to do here. */
   tone: 'TODO' | 'WAIT' | 'DONE';
-  /** KI-911: a line under the sentence, where the step has one (why the render step names no price). */
+  /**
+   * A line under the sentence, where the step has one: why the render step names no price (KI-911), or why the
+   * narration stopped (KI-970).
+   */
   note?: string;
 }
 
@@ -32,6 +43,12 @@ export interface NextStep {
 // `progress` and `open` are on the Animation page: the line that says how far a render is, and the render that is open
 // (its video, or why it failed). A button that only named the page did nothing when tapped on that page itself.
 export const ANCHORS = { takes: 'takes', names: 'old-names', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', progress: 'render-progress', open: 'open-render', judge: 'judge', jobs: 'jobs' } as const;
+
+/** What the project page says to do about a step that failed, above its jobs: Retry it there, or on its own page. */
+export const failedWay = (step: NextStep | null): string =>
+  !step || step.action.to.endsWith(`#${ANCHORS.jobs}`)
+    ? 'Retry the failed job below, or rewind.'
+    : 'Start it again from its page (the next step above), or rewind.';
 
 /** The page a next step's button opens ("/projects/tulip-mania/storyboard"): its pill in the project's tabs is the one marked. */
 export const stepPage = (s: NextStep) => s.action.to.split(/[?#]/)[0]!;
@@ -113,9 +130,20 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
     }
   };
 
-  // A failed job is started again from its page (the Overview offers no retry for a stage that has one).
   if (p.status === 'FAILED') {
-    if (p.failedFromStatus === 'VOICE_GENERATING' && realStages.includes('VOICE')) return todo('Generating the narration failed: start it again on the Voice page.', 'Try again on the Voice page', `${base}/voice?tab=generate`);
+    if (p.failedFromStatus === 'VOICE_GENERATING' && realStages.includes('VOICE')) {
+      // KI-970: from its Retry, which makes only the missing parts. The Voice page has none: its button, where this
+      // step used to lead, buys every part of the narration again.
+      const text =
+        'Making the narration stopped. Retry on its failed job makes only the parts that are missing; ' +
+        'a new narration pays for all of them again.';
+      const failed = p.jobs.find((j) => j.type === 'VOICE' && j.status === 'FAILED');
+      // Why, in the job's own plain words, without what the service answered.
+      const [why] = (plainError(failed?.error, 400) ?? '').split(' It said: ');
+      const step = todo(text, 'Open its jobs', `${base}#${ANCHORS.jobs}`);
+      return why ? { ...step, note: why } : step;
+    }
+    // A failed plan is started again from its page.
     if (p.failedFromStatus === 'VISUAL_PLANNING' && realStages.includes('VISUAL_PLAN')) return board.plan('Planning the storyboard failed: plan it again.');
     return null;
   }

@@ -1,7 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DirectorMark, type VoiceQaFinding, type VoiceTakeConfig } from '@docengine/core';
 import type { Prisma, Tx, VoiceChunk, VoiceGeneration, VoiceGenerationStatus, VoiceRun } from '@docengine/database';
-import { NonRetryableError, partSaved, writeAgain, type StageContext, type StageHandler } from '@docengine/pipeline';
+import {
+  NonRetryableError,
+  partSaved,
+  transactionMayPass,
+  writeAgain,
+  type StageContext,
+  type StageHandler,
+} from '@docengine/pipeline';
 import {
   ProviderError,
   buildAssetKey,
@@ -243,6 +250,12 @@ const voiceDown = (ctx: StageContext, err: unknown) =>
 
 /** Whether the voice service did not answer for a take, and nothing was made or billed that anyone knows of. */
 const voiceAway = (err: unknown): err is ProviderError => err instanceof ProviderError && err.retryable && !err.meta;
+
+/**
+ * What becomes of a take that waits (KI-970). Shown with the take on the Voice page long after it was written, also
+ * once the job's tries are used up and nothing goes on by itself any more: so it says both.
+ */
+const waitsFor = (does: string) => `The next try of the job ${does}; if the job has stopped, press Retry.`;
 
 /** How many takes with audio these runs have. */
 const takesKept = (ctx: StageContext, runIds: string[]): Promise<number> =>
@@ -512,13 +525,16 @@ async function generateTake(
   cfg.unstored.delete(take.id);
   const kept = unstored?.performanceTextHash === performanceTextHash ? unstored.result : null;
   let callId: string | null = kept ? take.providerCallId : null;
+  /** Whether the voice service was asked: only then can there be anything to pay for. */
+  let asked = false;
   let result: NarrationResult;
   try {
     result = kept ?? await ctx.callProvider(
       'voice',
       'generateNarration',
-      () =>
-        voice.generateNarration({
+      () => {
+        asked = true;
+        return voice.generateNarration({
           text: prepared.rendered.text,
           language: effective.language,
           // Every setting with the chunk's pace applied; the provider sends what the model takes.
@@ -531,7 +547,8 @@ async function generateTake(
           ...(prepared.prepared.seed !== null ? { seed: prepared.prepared.seed } : {}),
           ...(prepared.phonemes.length ? { pronunciations: prepared.phonemes } : {}),
           signal: ctx.signal,
-        }),
+        });
+      },
       {
         request: {
           runId: run.id,
@@ -571,10 +588,22 @@ async function generateTake(
     if (voiceAway(err)) {
       // KI-970: the take did not fail, the service was away. Closed as failed, it was never asked for again: a story
       // went to its review with parts, or all, of its narration missing.
-      const error = `Not made yet: the voice service did not answer. It is asked for again. ${reason(err)}`;
+      const error = `Not made yet: the voice service did not answer. ${waitsFor('asks for it again')} ${reason(err)}`;
       const data = { status: 'PENDING', error, providerCallId: callId } as const;
       await ctx.db.voiceGeneration.update({ where: { id: take.id }, data });
       throw new VoiceAway(reason(err), { cause: err });
+    }
+    if (transactionMayPass(err)) {
+      // KI-970: nor did it fail where the database was away as its request was noted down, and nothing was asked for.
+      // Where it was asked for, and may be paid for, it stays GENERATING: the next try makes a new take in its place
+      // (replaceInterrupted), as it does where not even this can be written.
+      if (!asked) {
+        const error = `Not made yet: the database did not answer. ${waitsFor('asks for it again')} ${reason(err)}`;
+        const wait = () =>
+          ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { status: 'PENDING', error } });
+        await writeAgain(wait, { signal: ctx.signal }).catch(() => undefined);
+      }
+      throw err;
     }
     const refusal = err instanceof ProviderError && isFatal(err) ? err : null;
     const noCredits: boolean = outOfCredit(refusal);
@@ -612,7 +641,8 @@ async function generateTake(
       if (storageAway(err) || ctx.signal.aborted) {
         cfg.unstored.set(take.id, { result, performanceTextHash });
         for (const oldest of cfg.unstored.keys()) if (cfg.unstored.size > MOST_UNSTORED) cfg.unstored.delete(oldest);
-        const error = `Made and paid for, not stored yet: the storage did not take it. It is tried again. ${reason(err)}`;
+        const error =
+          `Made and paid for, not stored yet: the storage did not take it. ${waitsFor('stores it')} ${reason(err)}`;
         await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { status: 'PENDING', error } });
         throw storageDown(ctx, err);
       }
@@ -671,6 +701,10 @@ async function commitTake(ctx: StageContext, take: Take, result: NarrationResult
   const current = !take.variant;
 
   await ctx.db.$transaction(async (tx) => {
+    // Done again after its answer was lost, though it was saved (writeAgain, KI-970): there is nothing left to do. The
+    // asset made a second time was refused, and that ended the job's try.
+    const saved = await tx.voiceGeneration.findUnique({ where: { id: take.id }, select: { audioAssetId: true } });
+    if (saved?.audioAssetId === assetId) return;
     await tx.mediaAsset.create({
       data: {
         id: assetId,

@@ -90,7 +90,7 @@ describe('the first line of the page of a script that was turned down (KI-972)',
     expect(out.indexOf('data-turned-down')).toBeLessThan(out.indexOf('Generate Revision of v3'));
   });
 
-  const script = (over: object = {}) => ({ version: 3, status: 'REJECTED', approvals: [approval('REJECTED', WORDS)], cost: { totalUsd: 0.92 }, ...over }) as unknown as ScriptVersionView;
+  const script = (over: object = {}) => ({ version: 3, origin: 'REVISION', status: 'REJECTED', approvals: [approval('REJECTED', WORDS)], cost: { totalUsd: 0.92 }, ...over }) as unknown as ScriptVersionView;
   interface Page { status?: string; running?: boolean; newest?: number; autopilot?: string }
   const text = (s: ScriptVersionView | null, { newest = 3, ...o }: Page = {}) => {
     const view = { script: s, scripts: [{ version: newest }] } as unknown as ScriptView;
@@ -99,7 +99,12 @@ describe('the first line of the page of a script that was turned down (KI-972)',
 
   it('names about what a revision costs, by what the version cost', () => {
     expect(text(script())!.next).toMatch(/ Writing v3 cost \$0\.92.*; a revision takes about as much\.$/);
+    expect(text(script({ origin: 'DRAFT' }))!.next).toContain('a revision takes about as much');
     expect(text(script({ cost: { totalUsd: 0 } }))!.next).toMatch(/fresh draft\.$/);
+  });
+
+  it.each(['SECTIONS', 'REFINE', 'NARRATE', 'FACT_CHECK', 'RESTORE'])('names no price by a version that was not written whole (%s)', (origin) => {
+    expect(text(script({ origin, cost: { totalUsd: 0.12 } }))!.next).toMatch(/or write a fresh draft\.$/);
   });
 
   it('does not put another’s words, or none, in the owner’s mouth', () => {

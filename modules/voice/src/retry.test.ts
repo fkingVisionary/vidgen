@@ -140,6 +140,7 @@ function memory(voice: MockVoiceProvider, variants: readonly (string | null)[] =
     voiceGeneration: {
       findMany: async ({ where }: { where: Row }) => takes.filter((t) => matches(t, where)).map((t) => ({ ...t, profile })),
       findFirst: async ({ where }: { where: Row }) => newestFirst(takes.filter((t) => matches(t, where)))[0] ?? null,
+      findUnique: async ({ where }: { where: Row }) => takes.find((t) => t.id === where.id) ?? null,
       findFirstOrThrow: async ({ where }: { where: Row }) => newestFirst(takes.filter((t) => matches(t, where)))[0]!,
       create: async ({ data }: { data: Row }) => {
         const row = newTake(data);
@@ -187,6 +188,14 @@ function studio(voice = new MeteredVoice(), concurrency = 2, variants: readonly 
   // The server that runs the jobs; another one takes over after a restart.
   let stage = createVoiceStage({ concurrency, storeRetryDelayMs: 0 });
   const restart = () => void (stage = createVoiceStage({ concurrency, storeRetryDelayMs: 0 }));
+  /**
+   * Where the connection to the database drops, once, at a call: as its row is opened (`before` it is made), or as its
+   * answer is written (`after`), its number counted from the first job on.
+   */
+  const cut = { at: 0, when: 'before' as 'before' | 'after' };
+  const dropped = (when: 'before' | 'after') => {
+    if (calls === cut.at && when === cut.when) throw new Error('Connection terminated unexpectedly');
+  };
   /** One VOICE job on the run or the comparison's runs (a retry is a new job with the same input); its error when it fails. */
   const job = async (input: Record<string, unknown> = { runIds: m.runs.map((r) => r.id) }): Promise<unknown> => {
     const ctx = {
@@ -198,13 +207,17 @@ function studio(voice = new MeteredVoice(), concurrency = 2, variants: readonly 
       signal: new AbortController().signal,
       progress: async () => undefined,
       callProvider: async (_slot: string, _operation: string, fn: () => Promise<unknown>, opts?: { onRecorded?: (id: string) => void }) => {
-        opts?.onRecorded?.(`call-${++calls}`);
-        return fn();
+        const id = `call-${++calls}`;
+        dropped('before');
+        opts?.onRecorded?.(id);
+        const answer = await fn();
+        dropped('after');
+        return answer;
       },
     } as unknown as StageContext;
     return stage.run(ctx).catch((err: unknown) => err);
   };
-  return { ...m, voice, job, files, restart };
+  return { ...m, voice, job, files, cut, restart };
 }
 
 /** The spoken text each chunk sends (plain narration: the sentence itself). */
@@ -496,7 +509,9 @@ describe('a narration waits for a service that is down (KI-970)', () => {
       // Two in a row say that the service is down; a second worker may have asked for one more by then.
       expect(s.voice.asked).toBe(1 + workers);
       expect(statuses(s)).toEqual(Array(5).fill('PENDING'));
-      expect(s.takesOf(1)[0]!.error).toMatch(/^Not made yet: the voice service did not answer\. It is asked for again\./);
+      // Read on the Voice page after the last try too, when nothing goes on by itself.
+      const said = 'The next try of the job asks for it again; if the job has stopped, press Retry.';
+      expect(s.takesOf(1)[0]!.error.startsWith(`Not made yet: the voice service did not answer. ${said} `)).toBe(true);
       s.voice.downAfter = Infinity;
       expect(await s.job()).toMatchObject({ generated: 5, failed: 0 });
       expect(bought(s.voice)).toEqual([1, 2, 3, 4, 5]);
@@ -534,7 +549,9 @@ describe('a narration waits for a service that is down (KI-970)', () => {
     });
     expect(bought(s.voice)).toEqual([1]);
     expect(statuses(s)).toEqual(Array(5).fill('PENDING'));
-    expect(s.takesOf(1)[0]!.error).toMatch(/^Made and paid for, not stored yet/);
+    expect(s.takesOf(1)[0]!.error).toMatch(
+      /^Made and paid for, not stored yet: .* The next try of the job stores it; if the job has stopped, press Retry\. /,
+    );
     s.files.down = null;
     expect(await s.job()).toMatchObject({ generated: 5, failed: 0 });
     expect(bought(s.voice)).toEqual([1, 2, 3, 4, 5]);
@@ -551,6 +568,29 @@ describe('a narration waits for a service that is down (KI-970)', () => {
     s.restart();
     expect(await s.job()).toMatchObject({ generated: 5, failed: 0 });
     expect(bought(s.voice)).toEqual([1, 1, 2, 3, 4, 5]);
+  });
+
+  it('the connection to the database dropped as a part was to be asked for: the part waits, and is asked for once', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    Object.assign(s.cut, { at: 3, when: 'before' });
+    expect(downSaid(await s.job())).toEqual({
+      said: 'Connection terminated unexpectedly',
+      down: 'The database did not answer',
+    });
+    expect(statuses(s)).toEqual(['IN_REVIEW', 'IN_REVIEW', 'PENDING', 'PENDING', 'PENDING']);
+    expect(s.takesOf(3)[0]!.error).toMatch(/^Not made yet: the database did not answer\. The next try of the job asks/);
+    expect(await s.job()).toMatchObject({ generated: 3, failed: 0 });
+    expect(bought(s.voice)).toEqual([1, 2, 3, 4, 5]);
+    expect(s.takes.every((t) => t.generation === 1 && t.error === null)).toBe(true);
+  });
+
+  it('… or as its answer was written down, when it may be paid for: a new take is made in its place, and no part is left out', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    Object.assign(s.cut, { at: 3, when: 'after' });
+    expect(downSaid(await s.job()).down).toBe('The database did not answer');
+    expect(statuses(s)).toEqual(['IN_REVIEW', 'IN_REVIEW', 'GENERATING', 'PENDING', 'PENDING']);
+    expect(await s.job()).toMatchObject({ generated: 3, failed: 0 });
+    expect(statuses(s)).toEqual(['IN_REVIEW', 'IN_REVIEW', 'FAILED,IN_REVIEW', 'IN_REVIEW', 'IN_REVIEW']);
   });
 
   it('a Retry that finds nothing to ask for does not pass for a finished narration when there is no audio at all', async () => {

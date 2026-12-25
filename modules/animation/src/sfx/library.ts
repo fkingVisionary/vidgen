@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Database, MediaAsset, Prisma } from '@docengine/database';
-import { partSaved } from '@docengine/pipeline';
+import { partSaved, transactionMayPass, writeAgain } from '@docengine/pipeline';
 import { ProviderError, buildAssetKey, type SoundEffectResult, type StorageProvider, type VoiceProvider } from '@docengine/providers';
 import { storeLibraryAsset } from '../assets.ts';
 import { isPassing, storageFailed } from '../stage/service-wait.ts';
@@ -27,11 +27,11 @@ import { soundRequestText, type PlannedSound } from './plan.ts';
  * Never fails a render: a sound that cannot be had (no sound effects from the
  * provider, the render's ceiling, the provider refusing it, no credit) is left
  * out and said so; after a refusal that will not change (the key, no credit)
- * nothing more is asked for. Two outages end the try of the render instead: a
- * file storage that does not take what was made (KI-970), and, while the job is
- * tried again by itself, a voice service that does not answer (KI-969). Taken
- * for a refusal, a short one left the finished video without its sounds for
- * good: the mix is saved, and no later try asks again.
+ * nothing more is asked for. An outage ends the try of the render instead: of
+ * the file storage, or the database, that does not take what was made (KI-970),
+ * and, while the job is tried again by itself, of the voice service (KI-969).
+ * Taken for a refusal, a short one left the finished video without its sounds
+ * for good: the mix is saved, and no later try asks again.
  */
 
 /** The ledger's operation of a sound effect's generation (the voice slot's call). */
@@ -78,13 +78,20 @@ export interface SoundLibraryDeps {
   /**
    * KI-969: for a job that is tried again: whether it is once more after this try (`triesLeft`), and the wait for the
    * storage, where the job has one (`storing`; the wait for the voice service is `call`'s own). Absent: a sound that
-   * gets no answer is left out.
+   * gets no answer is left out, and not asked for once more.
    */
   waits?: { triesLeft: boolean; storing?: <T>(store: () => Promise<T>) => Promise<T> };
 }
 
-/** After so many sounds in a row that got no answer the voice service is down: no more are asked for (KI-969). */
+/** After so many asks in a row that got no answer the voice service is down: no more sounds are asked for (KI-969). */
 const SILENT_SOUNDS = 2;
+
+/**
+ * Whether nothing came of asking for a sound, though nothing refused it: the voice service did not answer, or the
+ * database was away as the call was noted down. One that was made, and that cannot be used, has its usage in `meta`:
+ * that is an answer, and it is paid for.
+ */
+const unanswered = (err: unknown) => transactionMayPass(err) || (isPassing(err) && !(err as ProviderError).meta);
 
 const kindOf = (role: PlannedSound['role']) => (role === 'ambience' ? 'AMBIENCE' : 'SFX');
 
@@ -138,11 +145,13 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
   const storing = deps.waits?.storing ?? (<T>(store: () => Promise<T>) => store());
   let stopped: string | null = null;
   let licensed: true | string | undefined;
-  // The sounds asked for last that got no answer: how many in a row, and what the service said. One alone, with an
-  // answer for the next one, is that sound's own trouble, and the render goes on without it.
+  // How many asks in a row, up to now, got no answer. A sound that got none is asked for once more after the rest
+  // (`asks` grows while it is read), whatever came of the next one: an outage as short as one sound's own waiting ended
+  // between two sounds, and the first was left out of the finished video for good (KI-969).
   let silent = 0;
-  let said: unknown = null;
-  for (const s of unique) {
+  const asks = [...unique];
+  const again = new Set<string>();
+  for (const s of asks) {
     deps.signal.throwIfAborted();
     const found = await findSound(deps.db, s, { allowMock: deps.voice.info.mock, scope: deps.scope });
     if (found) {
@@ -182,11 +191,19 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
     } catch (err) {
       if (deps.signal.aborted) throw err;
       const message = err instanceof Error ? err.message : String(err);
-      silent = isPassing(err) && !(err as ProviderError).meta ? silent + 1 : 0;
-      said = err;
-      if (deps.waits && silent >= SILENT_SOUNDS) {
-        if (deps.waits.triesLeft) throw err;
-        stopped = `the voice service is not answering: ${message.slice(0, 200)}`;
+      silent = unanswered(err) ? silent + 1 : 0;
+      if (deps.waits && silent) {
+        const twice = again.has(s.key);
+        // The sounds made so far are found again by the next try, which asks for the missing ones only.
+        if (deps.waits.triesLeft && (twice || silent >= SILENT_SOUNDS)) throw err;
+        if (silent >= SILENT_SOUNDS) {
+          const down = transactionMayPass(err) ? 'the database' : 'the voice service';
+          stopped = `${down} is not answering: ${message.slice(0, 200)}`;
+        } else if (!twice) {
+          again.add(s.key);
+          asks.push(s);
+          continue;
+        }
       }
       // A refusal that will not change for the next sound (the key, no credit) stops the asking.
       if (err instanceof ProviderError && !err.retryable && (err.status === 401 || err.status === 402 || /credit|API key/i.test(message))) stopped = `the provider refused: ${message.slice(0, 200)}`;
@@ -204,20 +221,22 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
         metadata: { sfxKey: s.key, description: s.description, role: s.role, length: s.length, seconds: s.seconds, loop: s.loop, request: text, licence: r.licence.text, licenceUrl: r.licence.url, origin: 'generated', sfxRender: deps.scope.renderId, reuse: deps.scope.acrossVideos ? 'across-videos' : 'this-render' },
       } as const;
       const { db, storage, scope } = deps;
-      const row = await storing(() =>
+      const store = () =>
         scope.acrossVideos
           ? storeLibraryAsset(db, storage, { channelId: null, ...kept })
-          : storeRenderSound(db, storage, scope, kept));
+          : storeRenderSound(db, storage, scope, kept);
+      // KI-970: stored again while the database is away: the sound is paid for. Where only the answer to a row that was
+      // saved got lost, there are two of the sound: findSound takes the older one.
+      const row = await writeAgain(() => storing(store), { signal: deps.signal });
       partSaved();
       out.files.set(s.key, { key: s.key, assetId: row.id, storageKey: row.storageKey, mimeType: row.mimeType, durationMs: r.durationMs, reused: false });
       out.generated++;
     } catch (err) {
-      // KI-970: nor is the next sound bought for a storage that does not answer: it could not be kept either.
-      if (deps.signal.aborted || storageFailed(err, deps.storage)) throw err;
+      // KI-970: nor is the next sound bought for a storage, or a database, that is away: it could not be kept either.
+      if (deps.signal.aborted || storageFailed(err, deps.storage) || transactionMayPass(err)) throw err;
       why(`it could not be stored: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
     }
   }
-  if (silent && deps.waits?.triesLeft) throw said;
   if (stopped) out.notes.push(`no more sounds were asked for: ${stopped}`);
   return out;
 }

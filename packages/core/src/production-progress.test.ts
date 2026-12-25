@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { JUDGE_GATES } from './contracts/judge.ts';
 import { PROJECT_STATUSES, type ProjectStatus } from './enums.ts';
+import { serviceAwayError } from './episode-progress.ts';
 import { STATUS_DEFINITIONS, statusIndex } from './pipeline.ts';
 import {
   BOARD_GROUPS,
@@ -510,8 +511,10 @@ describe('who it is waiting on', () => {
   });
 
   it('says that a service is down, and not its raw error, while a job waits for it (KI-970)', () => {
-    const plain = 'The file storage gave no usable answer. This step is tried again by itself; what is saved is kept.';
-    const error = `${plain}\nProviderError: [s3] GET projects/p1/a.png: fetch failed`;
+    // As the runner writes it: were its first line to change, or to say less plainly what is down, this says so.
+    const down = 'The file storage gave no usable answer';
+    const error = serviceAwayError(down, 'ProviderError: [s3] GET projects/p1/a.png: fetch failed');
+    const plain = `${down}. This step is tried again by itself; what is already saved is kept.`;
     const queued = job('SCRIPT', 'QUEUED', { attempts: 1, error, runAfter: later(15) });
     const waiting = derive(film('SCRIPT_DRAFT', { active: [queued] })).waitingOn;
     expect(waiting).toMatchObject({ code: 'RETRY', detail: plain, until: later(15) });

@@ -303,7 +303,8 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(storyLaneOf({ ...render, owner: false }).you).toBeUndefined();
     // Linked to where it is tried again, said in their words.
     const said = (step: StoryOwnerStep) => [storyStepHref(step, 'p1'), storyStepAction(step), storyOwnerWords(step)];
-    expect(said(storyRetryOf('VOICE_GENERATING')!)).toEqual(['/projects/p1/voice?tab=generate&scope=full', 'Open the narration', 'try its narration again']);
+    // KI-970: a failed narration from the story's jobs: the Voice page has no Retry, and its button buys every part again.
+    expect(said(storyRetryOf('VOICE_GENERATING')!)).toEqual(['/projects/p1#jobs', 'Open its jobs', 'try its narration again']);
     expect(said(storyRetryOf('SCRIPT_DRAFT')!)).toEqual([frameHoldHref('SCRIPT', 'p1'), 'Open the script', 'try writing its script again']);
     expect(said(storyRetryOf('VISUAL_PLANNING')!)).toEqual(['/projects/p1/storyboard#plan', 'Open the storyboard', 'try planning its storyboard again']);
     expect(said(storyRetryOf('STORY_MINING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try finding its story again']);

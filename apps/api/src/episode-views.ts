@@ -1132,14 +1132,15 @@ const firstSentence = (message: string, titles: StoryTitles) => {
 
 /**
  * The second line of a story's step in Needs you: the step that failed, named (never its error, KI-369), and for a
- * failed animation which button goes on from what is already paid (KI-968); what becomes of a finished animation its
- * owner said they would re-plan (KI-968). Null: nothing more to say.
+ * failed animation or narration which button goes on from what is already paid (KI-968, KI-970); what becomes of a
+ * finished animation its owner said they would re-plan (KI-968). Null: nothing more to say.
  */
 function stepDetail(step: StoryOwnerStep, title: string): string | null {
   const you = EPISODE_PROGRESS_WORDS.you;
   if (step.kind === 'DECIDE') return you.decide.later;
   if (step.kind !== 'RETRY') return null;
   const failed = storyStepFailedSentence(step.job, quoted(title));
+  if (step.job === 'VOICE') return `${failed} ${you.retryVoice}`;
   return step.job === 'ANIMATION_RENDER' ? `${failed} ${you.retryRender}` : failed;
 }
 

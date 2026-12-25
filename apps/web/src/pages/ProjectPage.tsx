@@ -32,7 +32,7 @@ import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
-import { ANCHORS } from '../next-step.ts';
+import { ANCHORS, failedWay } from '../next-step.ts';
 import { refreshState } from '../refresh-plan.ts';
 import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
@@ -242,7 +242,7 @@ function ChannelGuideMeta({ project: p }: { project: ProjectDetailView }) {
   );
 }
 
-/** `id`: where a link lands on it (ANCHORS; KI-968: the jobs, for a failed render's Retry). */
+/** `id`: where a link lands on it (ANCHORS; KI-968, KI-970: the jobs, for the Retry of a render or a narration). */
 function Card({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
   return (
     <section id={id} className="rounded-lg border border-stone-200 bg-white p-4">
@@ -406,7 +406,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
       <div className="space-y-4">
         {p.status === 'FAILED' && (
           <p className="rounded-md bg-red-50 p-3 text-sm text-red-800">
-            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {guided ? 'Start it again from its page (the next step above), or rewind.' : 'Retry the failed job below, or rewind.'}
+            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {failedWay(guided)}
           </p>
         )}
 
