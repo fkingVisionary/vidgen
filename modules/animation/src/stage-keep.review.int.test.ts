@@ -429,7 +429,8 @@ describe('STAGEKEEP-1 (KI-896), reviewed through the render job', () => {
     const down = await rendered(s, story, s.runner('report', { directReview: true }));
     sameRender(down, base);
     expect(down.report.stagingKept).toMatchObject({ mode: 'report', of: 2, wouldKeep: 0, why: [UNREADABLE], saved: false });
-    expect(down.touched.filter((t) => t.startsWith('put ')).length).toBeGreaterThanOrEqual(3);
+    // Each of its two files is asked of the storage once: the storage tries again by itself (KI-970).
+    expect(down.touched.filter((t) => t.startsWith('put '))).toHaveLength(2);
 
     // 6. ON, and the file cannot be read: nothing is taken, and the render is again the render with the switch off,
     // request for request (the first staging's calls are the ones given: no note is read otherwise).

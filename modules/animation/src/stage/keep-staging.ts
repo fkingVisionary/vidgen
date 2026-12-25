@@ -249,21 +249,20 @@ export async function readKeptStagingOfRender(storage: Pick<StorageProvider, 'ge
 export const loadKeptStagingOfRender = async (storage: Pick<StorageProvider, 'get' | 'head'>, projectId: string, renderId: string): Promise<KeptStaging | null> => (await readKeptStagingOfRender(storage, projectId, renderId)).file;
 
 /**
- * Keeps a story's staging: the render's own copy, then the one the story's next render reads. Each write is tried up
- * to `tries` times. True only where the story's file was written; never throws (a render is not failed for it).
+ * Keeps a story's staging: the render's own copy, then the one the story's next render reads. Each is asked of the
+ * storage once: it sends a write that fails in passing again by itself (KI-970), and three asks on top of that would
+ * hold a finished render for up to 18 minutes at a storage that never answers. True only where the story's file was
+ * written; never throws (a render is not failed for it).
  */
-export async function saveKeptStaging(storage: Pick<StorageProvider, 'put'>, kept: KeptStaging, tries = 3): Promise<boolean> {
+export async function saveKeptStaging(storage: Pick<StorageProvider, 'put'>, kept: KeptStaging): Promise<boolean> {
   const body = JSON.stringify(kept);
   const put = async (key: string): Promise<boolean> => {
-    for (let attempt = 1; attempt <= tries; attempt++) {
-      try {
-        await storage.put(key, body, { contentType: 'application/json', metadata: { render: kept.renderId } });
-        return true;
-      } catch {
-        // tried again below
-      }
+    try {
+      await storage.put(key, body, { contentType: 'application/json', metadata: { render: kept.renderId } });
+      return true;
+    } catch {
+      return false;
     }
-    return false;
   };
   await put(keptStagingOfRenderKey(kept.projectId, kept.renderId));
   return put(keptStagingKey(kept.projectId));

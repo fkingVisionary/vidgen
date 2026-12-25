@@ -2,6 +2,7 @@ import type { JobType, ProjectStatus } from '@docengine/core';
 import { ALL_MOCK, ProviderError, createProviders } from '@docengine/providers';
 import { describe, expect, it, vi } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { partSaved } from './attempt.ts';
 import { BATCH_OPERATION } from './batch.ts';
 import type { StageContext } from './context.ts';
 import { NonRetryableError } from './errors.ts';
@@ -28,6 +29,10 @@ function setup(overrides: Partial<StageHandlers> = {}, runnerOpts: Partial<JobRu
   });
   return { projects, queue, runner };
 }
+
+/** Takes the queued job, again if need be: a claim passes over a row that a heartbeat still on its way holds. */
+const runNext = (runner: JobRunner) =>
+  vi.waitFor(async () => expect(await runner.runOnce()).toBe(true), { timeout: 5_000, interval: 5 });
 
 const statusOf = async (id: string) => (await db.project.findUniqueOrThrow({ where: { id } })).status;
 
@@ -396,23 +401,33 @@ describe('what a stopped attempt left behind (the ledger rows and the render row
 
 describe('a service that is down is waited for (KI-970)', () => {
   /** A job whose first tries fail with these errors, run once each time it is asked. */
-  async function failing(...errors: Error[]) {
-    const tries = [...errors];
+  const failing = (...errors: Error[]) => trying(errors.map((err) => ({ err })));
+
+  /** The same, where a try may first get something done and have its try given back. */
+  async function trying(outcomes: { err: Error; worked?: boolean }[]) {
+    const tries = [...outcomes];
     const handler: StageHandler = {
       type: 'RESEARCH', mock: true,
-      run: async () => {
-        const err = tries.shift();
-        if (err) throw err;
-        return {};
+      run: async (ctx) => {
+        const now = tries.shift();
+        if (!now) return {};
+        if (now.worked) {
+          const claimed = ctx.job.maxAttempts;
+          partSaved();
+          await vi.waitFor(() => expect(ctx.job.maxAttempts).toBe(claimed + 1), { timeout: 5_000 });
+        }
+        throw now.err;
       },
     };
-    const { projects, runner } = setup({ RESEARCH: handler }, { retryBaseDelayMs: undefined }); // the waits of the real runner
+    // The waits of the real runner; what a try got done counts at once, not after ten minutes.
+    const opts = { retryBaseDelayMs: undefined, heartbeatIntervalMs: 10, progressAfterMs: 0 };
+    const { projects, runner } = setup({ RESEARCH: handler }, opts);
     const p = await projects.createProject(tulipInput, 'test');
     const job = await projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
     /** Runs the job's next try now, whatever it waits for, and tells what it waits for after it. */
     const next = async () => {
       await db.$executeRaw`UPDATE jobs SET run_after = now() WHERE id = ${job.id}::uuid`;
-      expect(await runner.runOnce()).toBe(true);
+      await runNext(runner);
       const [row] = await db.$queryRaw<{ status: string; seconds: number }[]>`
         SELECT status::text AS status, extract(epoch FROM run_after - updated_at)::float8 AS seconds FROM jobs WHERE id = ${job.id}::uuid`;
       const event = await db.projectEvent.findFirst({ where: { jobId: job.id }, orderBy: { createdAt: 'desc' } });
@@ -439,6 +454,27 @@ describe('a service that is down is waited for (KI-970)', () => {
     const { next } = await failing(new Error('cannot read it'), new Error('Connection terminated unexpectedly'));
     expect(await next()).toMatchObject({ seconds: 5, event: 'RESEARCH attempt 1/3 failed; retrying in 5s: Error: cannot read it' });
     expect(await next()).toMatchObject({ seconds: 300, event: expect.stringMatching(/^The database did not answer\. This step is tried again in 5 minutes/) });
+  });
+
+  it('goes by the failures in a row since something got done, not by the tries ever made', async () => {
+    const err = new ProviderError('mock', 'GET a: HTTP 503', true, { status: 503 });
+    const { job, next } = await trying([
+      // Three tries that worked for a while and met a short fault each: each is the first of its own.
+      { err, worked: true }, { err, worked: true }, { err, worked: true },
+      // Then the service stays down.
+      { err }, { err },
+    ]);
+    const waits: number[] = [];
+    for (let n = 0; n < 5; n++) waits.push((await next()).seconds / 60);
+    expect(waits).toEqual([1, 1, 1, 5, 15]);
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ attempts: 5, maxAttempts: 6 });
+  });
+
+  it('is five minutes at the least before the last try, though the one before it got something done', async () => {
+    const err = new ProviderError('mock', 'GET a: HTTP 503', true, { status: 503 });
+    const { next } = await trying([{ err }, { err }, { err, worked: true }, { err }]);
+    expect([await next(), await next(), await next()].map((r) => r.seconds / 60)).toEqual([1, 5, 5]);
+    expect(await next()).toMatchObject({ status: 'FAILED' });
   });
 
   it('is given up after its tries all the same, when nothing got done in them', async () => {
@@ -472,8 +508,9 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
     const { projects, runner } = setup({ RESEARCH: handler }, opts);
     const p = await projects.createProject(tulipInput, 'test');
     const job = await projects.enqueueJob(p.id, { type: 'RESEARCH' }, 'test');
-    await runner.drain();
-    return { tries, job: await db.job.findUniqueOrThrow({ where: { id: job.id } }) };
+    const row = () => db.job.findUniqueOrThrow({ where: { id: job.id } });
+    while ((await row()).status === 'QUEUED') await runNext(runner);
+    return { tries, job: await row() };
   }
 
   /** One MOCK call that succeeds. */
@@ -511,6 +548,15 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
   it('counts a place saved since the attempt began, not one saved by an earlier attempt', async () => {
     const { tries } = await drained(async (ctx) => {
       if (ctx.job.attempts === 1) await db.job.update({ where: { id: ctx.job.id }, data: { checkpoint: { step: 1 } } });
+      await pause(150);
+      throw new Error('the same thing again');
+    });
+    expect(tries).toEqual(['1/4', '2/4', '3/4', '4/4']);
+  });
+
+  it('counts a part of the work stored in this attempt, which nothing in the database shows', async () => {
+    const { tries } = await drained(async (ctx) => {
+      if (ctx.job.attempts === 1) partSaved();
       await pause(150);
       throw new Error('the same thing again');
     });

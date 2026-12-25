@@ -467,13 +467,14 @@ describe('STAGEKEEP-1 (KI-896): the file and the checkpoint never fail a render'
     await expect(loadKeptStaging(broken as never, 'project-1')).rejects.toThrow('down'); // KI-970: that is not 'no file'
   });
 
-  it('WRITE (F6): each write is tried three times; a storage that stays down is said (false), never thrown', async () => {
-    const twice = storageOf(2);
-    expect(await saveKeptStaging(twice.storage as never, FILE)).toBe(true);
-    expect(twice.puts).toHaveLength(4);
+  it('WRITE (F6): each write is asked of the storage once, which tries again itself (KI-970); a failure is said', async () => {
+    // The render's own copy failed; the story's file, which the next render reads, is asked for all the same.
+    const once = storageOf(1);
+    expect(await saveKeptStaging(once.storage as never, FILE)).toBe(true);
+    expect(once.puts).toEqual([keptStagingOfRenderKey('project-1', 'render-a'), keptStagingKey('project-1')]);
     const down = storageOf(99);
     await expect(saveKeptStaging(down.storage as never, FILE)).resolves.toBe(false);
-    expect(down.puts).toHaveLength(6);
+    expect(down.puts).toHaveLength(2);
     expect(down.objects.size).toBe(0);
   });
 

@@ -29,6 +29,27 @@ describe('loadAnchors', () => {
     expect(await loadAnchors(db([]), gone, { character: null, set: null })).toEqual({ character: null, set: null, problems: [] });
   });
 
+  it('reads each file once: what was read before the first drawing is not asked for again in it', async () => {
+    const down = new ProviderError('mock', 'GET: HTTP 503', true, { status: 503 });
+    const asked: string[] = [];
+    let away = true;
+    const files = storage(async (key) => {
+      asked.push(key);
+      if (away) throw down;
+      return bytes(key);
+    });
+    const all = db(['asset-figure', 'asset-street']);
+    // Nothing is held of a read that failed.
+    await expect(loadAnchors(all, files, anchors)).rejects.toBe(down);
+    away = false;
+    const read = await loadAnchors(all, files, anchors);
+    away = true;
+    expect(await loadAnchors(all, files, anchors)).toEqual(read);
+    expect(asked).toEqual(['asset-figure.png', 'asset-figure.png', 'asset-street.png']);
+    // Nor for another storage, which has files of its own.
+    await expect(loadAnchors(all, storage(async () => { throw down; }), anchors)).rejects.toBe(down);
+  });
+
   it('throws what the storage or the database could not answer, as it is, so that nothing is painted without them', async () => {
     const down = new ProviderError('mock', 'GET: HTTP 503', true, { status: 503 });
     await expect(loadAnchors(db(['asset-figure']), storage(async () => { throw down; }), anchors)).rejects.toBe(down);

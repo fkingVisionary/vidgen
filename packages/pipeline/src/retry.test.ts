@@ -108,10 +108,16 @@ describe('transactionMayPass', () => {
 });
 
 describe('the wait for a service', () => {
-  it('is 1, 5, 15 and then 30 minutes', () => {
-    expect([1, 2, 3, 4, 5, 8].map((attempt) => serviceRetryDelayMs(attempt) / MINUTE)).toEqual([1, 5, 15, 30, 30, 30]);
-    expect(serviceRetryDelayMs(2, [0])).toBe(0);
-    expect(serviceRetryDelayMs(1, [])).toBe(0);
+  it('is 1, 5, 15 and then 30 minutes, by the failures in a row', () => {
+    expect([1, 2, 3, 4, 5, 8].map((n) => serviceRetryDelayMs(n, 3) / MINUTE)).toEqual([1, 5, 15, 30, 30, 30]);
+    expect(serviceRetryDelayMs(2, 3, [0])).toBe(0);
+    expect(serviceRetryDelayMs(1, 3, [])).toBe(0);
+  });
+
+  it('is never the shortest one before the last try the job has', () => {
+    expect([1, 2, 3, 4].map((n) => serviceRetryDelayMs(n, 1) / MINUTE)).toEqual([5, 5, 15, 30]);
+    expect(serviceRetryDelayMs(1, 2) / MINUTE).toBe(1);
+    expect(serviceRetryDelayMs(1, 1, [0])).toBe(0);
   });
 
   it('is said in words', () => {

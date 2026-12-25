@@ -1,6 +1,7 @@
 import { hostname } from 'node:os';
 import type { Database, Job, Prisma, Tx } from '@docengine/database';
 import { ProviderError, type ProviderSet } from '@docengine/providers';
+import { asAttempt, type AttemptWork } from './attempt.ts';
 import { createStageContext } from './context.ts';
 import { NonRetryableError } from './errors.ts';
 import { EVENT } from './events.ts';
@@ -186,10 +187,11 @@ export class JobRunner {
     const started = performance.now();
     const lost = new AbortController();
     const triesAtClaim = job.maxAttempts;
+    const work: AttemptWork = { partSaved: false };
     const heartbeat = setInterval(() => {
       this.o.queue.heartbeat(job.id, this.workerId, job.attempts).then((owned) => {
         if (!owned) lost.abort();
-        else return this.creditProgress(job, triesAtClaim, performance.now() - started, log);
+        else return this.creditProgress(job, triesAtClaim, performance.now() - started, work, log);
       }).catch((err) => log.warn({ err: errorMessage(err) }, 'heartbeat failed'));
     }, this.o.heartbeatIntervalMs);
     heartbeat.unref();
@@ -218,7 +220,7 @@ export class JobRunner {
         signal: AbortSignal.any([this.abort.signal, lost.signal]),
       });
 
-      const result = await handler.run(ctx);
+      const result = await asAttempt(work, () => handler.run(ctx));
       const isMock = handler.mock || ctx.usedMockProvider();
       const durationMs = Math.round(performance.now() - started);
 
@@ -242,13 +244,15 @@ export class JobRunner {
 
   /**
    * KI-970: an attempt that has run for a while and got something done gets its try back, so that a long render is
-   * ended by three failures with nothing done between them, not by three in its whole life (MOST_ATTEMPTS in all). The
+   * ended by three tries that got nothing done, not by any three in its whole life (MOST_ATTEMPTS in all). The
    * job in memory is raised with the row: it is the one the stage has, and a stage asks it whether this is the last
    * try before it writes that its work failed. So it is done while the attempt runs, and not once it has failed.
    */
-  private async creditProgress(job: Job, triesAtClaim: number, ranMs: number, log: Logger): Promise<void> {
+  private async creditProgress(
+    job: Job, triesAtClaim: number, ranMs: number, work: AttemptWork, log: Logger,
+  ): Promise<void> {
     if (ranMs < this.o.progressAfterMs || triesAtClaim >= MOST_ATTEMPTS || job.maxAttempts > triesAtClaim) return;
-    if (!(await giveTryBack(this.o.db, job, triesAtClaim, this.o.progressAfterMs))) return;
+    if (!(await giveTryBack(this.o.db, job, triesAtClaim, this.o.progressAfterMs, work.partSaved))) return;
     job.maxAttempts = triesAtClaim + 1;
     log.info({ maxAttempts: job.maxAttempts }, 'this attempt got something done; its try is given back');
   }
@@ -381,8 +385,9 @@ export class JobRunner {
         } else if (retry) {
           // KI-970: a service that is down is waited for; a job's own error is tried again at once, as ever.
           const down = serviceFault(err, Object.values(this.o.providers));
+          const inARow = await failedInARow(tx, job);
           const delayMs = down
-            ? serviceRetryDelayMs(job.attempts, this.o.serviceRetryDelaysMs)
+            ? serviceRetryDelayMs(inARow, job.maxAttempts - job.attempts, this.o.serviceRetryDelaysMs)
             : retryDelayMs(job.attempts, this.o.retryBaseDelayMs, this.o.retryMaxDelayMs);
           const attempt = `${job.type} attempt ${job.attempts}/${job.maxAttempts}`;
           const next = `This step is tried again ${dueWords(delayMs)}; what is already saved is kept.`;
@@ -400,7 +405,10 @@ export class JobRunner {
               message: down
                 ? `${down}. ${next} (${attempt}: ${message})`
                 : `${attempt} failed; retrying in ${Math.round(delayMs / 1000)}s: ${message}`,
-              data: { attempt: job.attempts, delayMs, error: message, ...(down ? { serviceDown: down } : {}) },
+              data: {
+                attempt: job.attempts, maxAttempts: job.maxAttempts, inARow, delayMs, error: message,
+                ...(down ? { serviceDown: down } : {}),
+              },
             },
           });
           log.warn({ durationMs, status: 'RETRY_SCHEDULED', delayMs, err: message }, 'job failed; retry scheduled');
@@ -476,6 +484,24 @@ export const RENDER_STOPPED_NOTE: Record<Stopped, string> = {
   EPISODE_CANCELLED: 'This render was not finished: its episode was stopped while the render was being made.',
   ARCHIVED: 'This render was not finished: its project was archived while the render was being made.',
 };
+
+/**
+ * KI-970: how many tries in a row have failed since the job last got something done, this one counted: the wait for a
+ * service goes by it. Counted from the job's first try, a long render that worked for hours in each of three tries
+ * would wait half an hour for a blip in its fourth. A try that got something done was given back, so the job may have
+ * more tries than when the one before it failed; its own fault is the first of a new row. The last failure's event
+ * holds both numbers (without one, every try counts).
+ */
+async function failedInARow(tx: Tx, job: JobClaim): Promise<number> {
+  const last = await tx.projectEvent.findFirst({
+    where: { jobId: job.id, type: EVENT.JOB_RETRY_SCHEDULED },
+    orderBy: { createdAt: 'desc' },
+    select: { data: true },
+  });
+  const before = (last?.data ?? {}) as { inARow?: number; maxAttempts?: number };
+  if (before.inARow === undefined || before.maxAttempts === undefined) return job.attempts;
+  return job.maxAttempts > before.maxAttempts ? 1 : before.inARow + 1;
+}
 
 /** Whether this very claim wrote that outcome already: its first answer was lost with the connection (KI-970). */
 async function recordedAlready(

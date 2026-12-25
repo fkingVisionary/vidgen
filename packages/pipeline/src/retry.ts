@@ -15,9 +15,15 @@ export const PROGRESS_AFTER_MS = 10 * 60_000;
 /** … but a job never has more tries than this, however much each of them did. */
 export const MOST_ATTEMPTS = 8;
 
-/** The wait after the given try (1-based) found a service down. */
-export function serviceRetryDelayMs(attempt: number, delays: readonly number[] = SERVICE_RETRY_DELAYS_MS): number {
-  return delays[Math.min(Math.max(attempt, 1), delays.length) - 1] ?? 0;
+/**
+ * The wait after a try found a service down, by how many tries in a row have failed (1 for the first) and how many the
+ * job has left. Before its last try it is never the shortest one: after that try the job is given up.
+ */
+export function serviceRetryDelayMs(
+  inARow: number, left: number, delays: readonly number[] = SERVICE_RETRY_DELAYS_MS,
+): number {
+  const nth = Math.max(inARow, left <= 1 ? 2 : 1);
+  return delays[Math.min(nth, delays.length) - 1] ?? 0;
 }
 
 const SERVICES: Record<ProviderKind, string> = {

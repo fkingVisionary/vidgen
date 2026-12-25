@@ -38,6 +38,27 @@ export interface LoadedAnchors {
 }
 
 /**
+ * The anchor files read so far, by the storage they came from (KI-970). A render reads its anchors before anything is
+ * painted, where a storage that does not answer stops the attempt. Its cast library asks for the same ones again while
+ * it makes the first drawing, where the same failure would be taken for that drawing's: the render would go on without
+ * the person or place, and say the drawing service was at fault. A stored picture never changes (another anchor is
+ * another file), so each is read once.
+ */
+const filesRead = new WeakMap<object, Map<string, Uint8Array>>();
+/** How many are held: two channels' (one has four at most, its figure and its place and the modern ones). */
+const FILES_HELD = 8;
+
+async function anchorBytes(storage: StorageProvider, key: string): Promise<Uint8Array> {
+  const files = filesRead.get(storage) ?? new Map<string, Uint8Array>();
+  const had = files.get(key);
+  if (had) return had;
+  const bytes = await storage.get(key);
+  if (files.size >= FILES_HELD) files.clear();
+  filesRead.set(storage, files.set(key, bytes));
+  return bytes;
+}
+
+/**
  * The guide's anchors with their bytes. One whose asset or file is not there is left out and reported. Any other
  * failure is thrown (KI-970): for a storage that did not answer for a moment a whole story would be drawn, and paid
  * for, from words only.
@@ -54,7 +75,7 @@ export async function loadAnchors(db: Db, storage: StorageProvider, anchors: Cha
       continue;
     }
     try {
-      out[role] = { assetId: id, bytes: await storage.get(asset.storageKey) };
+      out[role] = { assetId: id, bytes: await anchorBytes(storage, asset.storageKey) };
     } catch (err) {
       if (!noSuchObject(err)) throw err;
       missing((err as Error).message);

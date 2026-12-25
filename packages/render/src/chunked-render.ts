@@ -31,7 +31,10 @@ export interface ChunkManifest {
 
 /** Where chunks are kept between attempts (the job's storage, by render). */
 export interface ChunkStore {
-  /** The stored chunk of `digest` downloaded to `file`, with its manifest; null when none is stored (or it cannot be read). */
+  /**
+   * The stored chunk of `digest` downloaded to `file`, with its manifest; null when none is stored, or its manifest is
+   * broken. Throws where the store does not answer: the chunk may well be there (KI-970).
+   */
   fetch(digest: string, file: string, signal?: AbortSignal): Promise<ChunkManifest | null>;
   /** Store a rendered chunk: its file first, then its manifest. */
   save(file: string, manifest: ChunkManifest, signal?: AbortSignal): Promise<void>;
