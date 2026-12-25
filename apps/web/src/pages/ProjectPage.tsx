@@ -27,14 +27,14 @@ import { AboutLocal, JourneyLanes, JourneyNowCard, JourneyRail, JourneySpend, St
 import { JudgePanel } from '../components/judge.tsx';
 import { ArchiveFilmAction, FilmHoldBanner } from '../components/lifecycle.tsx';
 import { RefreshNote, whyOf } from '../components/refresh-note.tsx';
-import { RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
+import { RejectResearch, StoryWarningsRead } from '../components/research-gate.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { refreshState } from '../refresh-plan.ts';
-import { rejectResearchAsk } from '../research-plan.ts';
+import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
 
 export function ProjectPage() {
@@ -353,8 +353,16 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   const [rewindTo, setRewindTo] = useState<ProjectStatus | ''>('');
   const [reason, setReason] = useState('');
   const enqueue = useProjectMutation(p, (type: JobType) => api.enqueueJob(p.id, { type }));
+  const researchGate = p.actions.gate?.gate === 'RESEARCH';
   const decide = useProjectMutation(p, (decision: ApprovalDecision) =>
-    api.approve(p.id, { gate: p.actions.gate!.gate, decision, notes: notes || undefined }).then(() => setNotes('')),
+    api
+      .approve(p.id, {
+        gate: p.actions.gate!.gate,
+        decision,
+        notes: notes || undefined,
+        ...(researchGate ? { artifactId: decidedVersion(p.research) } : {}),
+      })
+      .then(() => setNotes('')),
   );
   const rewind = useProjectMutation(p, () => api.rewind(p.id, { to: rewindTo as ProjectStatus, reason }));
   const active = p.jobs.filter((j) => j.status === 'QUEUED' || j.status === 'RUNNING');
@@ -377,7 +385,6 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   const scriptPage = `/projects/${p.slug}/script`;
   const storyboardPage = `/projects/${p.slug}/storyboard`;
   const storyboardGate = p.actions.gate?.gate === 'STORYBOARD' && storyboardOnItsPage;
-  const researchGate = p.actions.gate?.gate === 'RESEARCH';
   // KI-971: research can be approved here too, so what the pitch warned of stands here as on the research page. It is
   // that page's own read, under its own key: opened from here, the page has it already.
   const dossier = useQuery({
@@ -518,7 +525,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
                 </Link>
               </div>
             )}
-            {researchGate && <StoryWarnings risks={dossier.data?.storyRisks} />}
+            {researchGate && <StoryWarningsRead read={dossier} />}
             {!storyboardGate && !p.actions.canApprove && <p className="text-xs text-violet-800">Approval unlocks once the automated jobs for this step have succeeded.</p>}
             {!storyboardGate && (
               <>
@@ -587,7 +594,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
           </details>
         )}
 
-        {error && <p className="text-sm break-words text-red-700">{plainReason(error.message)}</p>}
+        {error && <p className="text-sm break-words text-red-700">{decisionRefused(error.message)}</p>}
       </div>
     </Card>
   );

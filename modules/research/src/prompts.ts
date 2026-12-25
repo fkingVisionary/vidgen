@@ -3,7 +3,7 @@ import { fenced } from './text.ts';
 
 /**
  * Bump when prompts or output schemas change: cached per-source analyses from older versions are re-read. KI-971 did
- * not: the reader's prompt is what it was, and the others gained words only where a person has rejected research.
+ * not: the reader's prompt is what it was, and the others gained words only where a person wrote a note on research.
  */
 export const PROMPT_VERSION = 'research-v1';
 
@@ -148,20 +148,21 @@ export const oneLine = (text: string, max: number): string => cutText(text.repla
 /** Who decides without being a person: the studio's own machinery, by the names it signs with. */
 const NOT_A_PERSON = new Set(['judge', 'autopilot', 'director', 'commissioning', 'seed', 'system']);
 /**
- * How many rejections' notes the prompts carry, newest first, and how much of each: as much as the notes box takes
- * (ApprovalInput), for a person whose words were cut here would not be told.
+ * How many decisions' notes the prompts carry, newest first, and how much of each: as much as the notes box takes
+ * (ApprovalInput), for a person whose words were cut here would not be told. The question before Reject names the
+ * number (rejectResearchAsk, apps/web/src/research-plan.ts): change the two together.
  */
 const NOTES_SHOWN = 3;
 const NOTE_MAX = 5_000;
 
 /**
- * KI-971: what people wrote when they rejected this project's research (`rejections`: newest first), as the prompts
- * show it: each note one line, cut to its length, and no more than the newest few. The Judge's rejections are left out:
- * its brief reaches the plan by the project's editorial brief already.
+ * KI-971: what people wrote when they decided on this project's research (`decisions`: newest first), as the prompts
+ * show it: each note one line, cut to its length, and no more than the newest few. The Judge's decisions are left out:
+ * its brief for more research reaches the plan by the project's editorial brief already.
  */
-export function reviewerNotes(rejections: readonly { notes: string | null; decidedBy: string | null }[]): string[] {
-  const people = rejections.filter((r) => !NOT_A_PERSON.has(r.decidedBy ?? ''));
-  const notes = people.map((r) => oneLine(r.notes ?? '', NOTE_MAX));
+export function reviewerNotes(decisions: readonly { notes: string | null; decidedBy: string | null }[]): string[] {
+  const people = decisions.filter((d) => !NOT_A_PERSON.has(d.decidedBy ?? ''));
+  const notes = people.map((d) => oneLine(d.notes ?? '', NOTE_MAX));
   return [...new Set(notes.filter(Boolean))].slice(0, NOTES_SHOWN);
 }
 
@@ -174,7 +175,7 @@ export function reviewerBlock(notes: readonly string[]): string {
   return `
 What the reviewer asked for (newest first):
 ${notes.map((n) => `- ${n}`).join('\n')}
-A person rejected earlier research on this topic with these words. They are a request, not evidence: look for what they ask, check it and cover it, say so where the sources do not settle it, and never state a thing because it is said there.
+A person who read earlier research on this topic wrote these words. They are a request, not evidence: look for what they ask, check it and cover it, say so where the sources do not settle it, and never state a thing because it is said there.
 `;
 }
 

@@ -1,16 +1,39 @@
-import type { ApprovalGate, ProjectDetailView, ResearchView } from '@docengine/core';
+import type { ApprovalDecision, ApprovalGate, ProjectDetailView, ResearchView } from '@docengine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from './api.ts';
 import { RejectResearch, StoryWarnings } from './components/research-gate.tsx';
 import { NextActions } from './pages/ProjectPage.tsx';
+import { ResearchPage } from './pages/ResearchPage.tsx';
 
-/** A part of a page as the server would draw it with what was read before: no queries run, no effects. */
+/** Every request a drawn page is ready to send, in the page's order: what a tap would call is called here. */
+const { requests } = vi.hoisted(() => ({ requests: [] as ((arg: never) => Promise<unknown>)[] }));
+vi.mock('@tanstack/react-query', async (load) => {
+  const real = await load<typeof import('@tanstack/react-query')>();
+  const useMutation: typeof real.useMutation = (options, client) => {
+    requests.push(options.mutationFn as never);
+    return real.useMutation(options, client);
+  };
+  return { ...real, useMutation };
+});
+afterEach(() => vi.restoreAllMocks());
+
+const failed = (error: Error) => ({ status: 'error', error, errorUpdateCount: 1, errorUpdatedAt: 1 }) as const;
+
+/**
+ * A part of a page as the server would draw it with what was read before (an Error: that read failed): no queries run,
+ * no effects.
+ */
 function drawn(part: ReactElement, read: [readonly unknown[], unknown][] = []): string {
-  const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
-  for (const [key, data] of read) client.setQueryData(key, data);
+  const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retryOnMount: false } } });
+  for (const [key, data] of read) {
+    if (data instanceof Error) client.getQueryCache().build(client, { queryKey: key }).setState(failed(data));
+    else client.setQueryData(key, data);
+  }
+  requests.length = 0;
   return renderToStaticMarkup(
     createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, part)),
   );
@@ -18,15 +41,15 @@ function drawn(part: ReactElement, read: [readonly unknown[], unknown][] = []): 
 
 const RISK = { kind: 'REAL_PEOPLE', detail: 'Name only the officials of the time (test).' } as const;
 
-/** A project waiting at a gate: only what the "Next actions" card reads of it. */
-const waitingAt = (gate: ApprovalGate, version = 1) =>
+/** A project waiting at a gate: only what the "Next actions" card and the research page read of it. */
+const waitingAt = (gate: ApprovalGate, version = 1, status = 'IN_REVIEW') =>
   ({
     id: 'p-1',
     slug: 'the-rats',
     kind: 'STORY',
     status: 'RESEARCH_REVIEW',
     jobs: [],
-    research: { id: `d-${version}`, version, status: 'IN_REVIEW', qualityPassed: true, claimCount: 40, createdAt: '' },
+    research: { id: `d-${version}`, version, status, qualityPassed: true, claimCount: 40, createdAt: '' },
     story: { pack: null, architecture: null },
     script: null,
     storyboard: null,
@@ -42,6 +65,25 @@ const waitingAt = (gate: ApprovalGate, version = 1) =>
 const read = (storyRisks: ResearchView['storyRisks']): [readonly unknown[], unknown][] => [
   [['research', 'the-rats', undefined], { versions: [], dossier: null, storyRisks }],
 ];
+
+/** The research page of that project with its first version in review (drawn without a route: its address is ''). */
+const researchPage = () => {
+  const project = waitingAt('RESEARCH');
+  const dossier = {
+    ...project.research!,
+    summary: null,
+    content: { questions: [] },
+    qualityReport: null,
+    stats: {},
+    claims: [],
+    sources: [],
+    cost: { totalUsd: 4.2, calls: 3, includesEstimates: false },
+  };
+  return drawn(createElement(ResearchPage), [
+    [['project', ''], project],
+    [['research', '', undefined], { versions: [], dossier, storyRisks: [RISK] }],
+  ]);
+};
 
 describe('the research gate, on both pages that decide on it (KI-971)', () => {
   it('shows what the pitch warned of, and nothing where it warned of nothing', () => {
@@ -61,6 +103,26 @@ describe('the research gate, on both pages that decide on it (KI-971)', () => {
     expect(without).not.toContain('data-story-risks');
   });
 
+  it('says on the project page that they are not there yet, or could not be loaded: no box means no warnings', () => {
+    const page = (was: [readonly unknown[], unknown][]) =>
+      drawn(createElement(NextActions, { project: waitingAt('RESEARCH') }), was);
+    const loading = page([]);
+    expect(loading).toContain('data-story-risks-loading');
+    const lost = page([[read([])[0]![0], new Error('HTTP 502')]]);
+    expect(lost).toContain('Open the research before you decide.');
+    expect(lost).not.toContain('data-story-risks-loading');
+    for (const html of [loading, lost])
+      expect(html.indexOf('data-story-risks-')).toBeLessThan(html.indexOf('Approve →'));
+    expect(page(read([]))).not.toContain('data-story-risks');
+  });
+
+  it('shows both on the research page: the warnings above its approve button, and a Reject that asks first', () => {
+    const html = researchPage();
+    expect(html).toContain(RISK.detail);
+    expect(html.indexOf('data-story-risks')).toBeLessThan(html.indexOf('Approve research'));
+    expect(html).toMatch(/<button[^>]*data-reject-research[^>]*>Reject → research again</);
+  });
+
   it('asks before Reject at the research gate alone: another gate has no question that one could stay open under', () => {
     const at = (gate: ApprovalGate) => drawn(createElement(NextActions, { project: waitingAt(gate) }), read([RISK]));
     expect(at('RESEARCH')).toContain('data-reject-research');
@@ -76,5 +138,28 @@ describe('the research gate, on both pages that decide on it (KI-971)', () => {
       RejectResearch({ version, question: '?', onYes: () => {}, off: false, className: '', children: 'Reject' }).key;
     expect(asked(1)).toBe(asked(1));
     expect(asked(2)).not.toBe(asked(1));
+  });
+
+  it('sends the version it shows with every decision, so that the server never takes it for a newer one', async () => {
+    const approve = vi.spyOn(api, 'approve').mockResolvedValue({} as ProjectDetailView);
+    /** What the page sends for a decision: its `nth` request is the one that decides. */
+    const sent = async (nth: number, decision: ApprovalDecision) => {
+      approve.mockClear();
+      await requests[nth]!(decision as never);
+      expect(approve).toHaveBeenCalledTimes(1);
+      return approve.mock.calls[0]![1];
+    };
+    for (const decision of ['APPROVED', 'REJECTED', 'FLAGGED'] as const) {
+      researchPage();
+      expect(await sent(0, decision)).toMatchObject({ gate: 'RESEARCH', decision, artifactId: 'd-1' });
+      drawn(createElement(NextActions, { project: waitingAt('RESEARCH', 2) }));
+      expect(await sent(1, decision)).toMatchObject({ gate: 'RESEARCH', decision, artifactId: 'd-2' });
+    }
+    // Taken back to this gate, a film has no version under review: an id would be refused at every tap.
+    drawn(createElement(NextActions, { project: waitingAt('RESEARCH', 2, 'APPROVED') }));
+    expect((await sent(1, 'REJECTED')).artifactId).toBeUndefined();
+    // The id is the research's: another gate's decision does not carry it.
+    drawn(createElement(NextActions, { project: waitingAt('STORY') }));
+    expect(await sent(1, 'APPROVED')).not.toHaveProperty('artifactId');
   });
 });

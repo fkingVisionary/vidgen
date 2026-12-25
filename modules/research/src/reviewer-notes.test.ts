@@ -2,7 +2,7 @@ import { ApprovalInput } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { planUserPrompt, reviewerBlock, reviewerNotes, synthesisUserPrompt, triageUserPrompt } from './prompts.ts';
 
-/** KI-971: what a person writes when rejecting research reaches the next research of the project, as a request. */
+/** KI-971: what a person writes when deciding on research reaches the next research of the project, as a request. */
 describe("the reviewer's notes in the research prompts (KI-971)", () => {
   const by = (decidedBy: string | null, notes: string | null) => ({ decidedBy, notes });
   const decision = { gate: 'RESEARCH', decision: 'REJECTED' };
@@ -35,6 +35,7 @@ describe("the reviewer's notes in the research prompts (KI-971)", () => {
     const written = [1, 2, 3, 4, 5].map((n) => `${n} ${'x'.repeat(4_998)}`);
     for (const notes of written) expect(ApprovalInput.safeParse({ ...decision, notes }).success).toBe(true);
     expect(ApprovalInput.safeParse({ ...decision, notes: `${written[0]}x` }).success).toBe(false);
+    // Three, as the question before Reject says (rejectResearchAsk, apps/web/src/research-plan.ts).
     expect(reviewerNotes(written.map((notes) => by('dashboard', notes)))).toEqual(written.slice(0, 3));
   });
 
@@ -44,6 +45,9 @@ describe("the reviewer's notes in the research prompts (KI-971)", () => {
     expect(block).toContain(
       '\nWhat the reviewer asked for (newest first):\n- Who paid for the rats?\n- More on the prices\n',
     );
+    // A note may have come with any decision, not only with a rejection.
+    expect(block).toContain('A person who read earlier research on this topic wrote these words.');
+    expect(block).not.toContain('reject');
     expect(block).toContain('They are a request, not evidence');
     const plan = {
       title: 'T',
