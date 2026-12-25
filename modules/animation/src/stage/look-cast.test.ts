@@ -132,6 +132,8 @@ describe('a defect the judge names is mapped to a cast item on screen', () => {
     expect(note('notInDrawing')).toBe(`${head}the picture checked on its own does not have it (how the scene was staged): not drawn again`);
     expect(note('leftOut')).toBe(`${head}no redraw passed: left out of this render`);
     expect(note('notLibrary')).toBe(`${head}not drawn again (it is not an approved library item)`);
+    const silent = 'its picture could not be checked (the AI service did not answer): used as it was';
+    expect(note('notChecked')).toBe(`${head}${silent}`);
     expect(note('marked')).toBe(`${head}marked, the next run that uses it draws it again, told so`);
   });
 

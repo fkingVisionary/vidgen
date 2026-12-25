@@ -42,7 +42,7 @@ describe('the stop for an account with no credit left', () => {
   it("is the AI account's for the AI provider's failure and the image provider's for any other, where a drawing's catch sees both", () => {
     expect(creditStopOf(noAiCredit, providers).message).toBe(AI_CREDIT_STOP);
     expect(creditStopOf(noImageCredit, providers).message).toBe(
-      "The image provider has no credit left, so this render stopped. Everything it has made so far is kept. Add credit to the image provider's account, then retry it: it goes on from where it stopped. The provider said: [runware] Runware account has insufficient credits",
+      "The image provider has no credit left, so this render stopped. Everything it has made so far is kept. Add credit to the image provider's account, then retry it: it goes on from where it stopped. The provider said: Runware account has insufficient credits",
     );
     expect(creditStopOf(noImageCredit, providers).message).not.toMatch(/press|Retry on|Jobs list/);
     // One name for both (the MOCK providers): as it always was, the image provider's.
@@ -88,7 +88,7 @@ describe('the stop for an account with no credit left', () => {
     expect(said.message).toMatch(/The drawing service is not answering, so this try of the render ended\. Every/);
     expect(rowAfterTry(said, { interrupted: false, attempts: 1, maxAttempts: 3 })).toMatchObject({
       status: 'QUEUED',
-      error: expect.stringMatching(/^Retrying: .*The drawing service is not answering/),
+      error: expect.stringMatching(/^Retrying: The drawing service is not answering/),
     });
     // No answer at all has no status: the runner's pause reads that as the service's fault too.
     const silent = asReported(new ProviderError(AI, 'no answer', true), providers, true) as ProviderError;
@@ -100,9 +100,15 @@ describe('the stop for an account with no credit left', () => {
     const said = (asReported(down, providers, false) as ProviderError).message;
     expect(said).toContain(
       'The drawing service is not answering, so this render stopped. Everything it has made so far is kept. Retry it ' +
-        'when the service works again: it goes on from where it stopped. The service said: [runware] HTTP 503: busy',
+        'when the service works again: it goes on from where it stopped. The service said: HTTP 503: busy',
     );
     expect(said).not.toMatch(/next try|press|Jobs list/);
+    // The owner reads the render's error, not the tag its provider puts in front of every failure.
+    const last = { interrupted: false, attempts: 3, maxAttempts: 3 };
+    const stopped = rowAfterTry(asReported(down, providers, false), last);
+    expect(stopped).toMatchObject({ error: expect.stringMatching(/^The drawing service is not answering, so this/) });
+    const refused = new ProviderError(AI, 'animation.direct: HTTP 400: too long', false, { status: 400 });
+    expect(rowAfterTry(refused, last).error).toBe('animation.direct: HTTP 400: too long');
     // The service did make the pictures, and charged for them: it is not said to be silent.
     const meta = { provider: 'runware', model: 'x', mock: false, usage: [] };
     const unusable = new ProviderError('runware', 'Downloading the image failed: HTTP 404', true, { meta });
@@ -227,6 +233,26 @@ describe("a render's row after a try of it failed", () => {
     // Its other writes of the row are the start of a try and the finished render's.
     expect(text.match(/animationRender\.updateMany\(/g)).toHaveLength(1);
     expect(text.match(/animationRender\.update\(/g)).toHaveLength(2);
+  });
+});
+
+describe('a list of calls whose failures a render goes on without', () => {
+  // The look judge's batches and the re-checks have tests of their own (service-wait.test.ts, recheck.test.ts). A
+  // render of the tests has no place too many to read, so this reads that the reading of its places counts the same.
+  it('is left where its service is down: the surfaces of its places, each read after all the waiting is done', () => {
+    const text = readFileSync(join(here, 'job.ts'), 'utf8');
+    const reads = text.slice(text.indexOf('private async readSurfaces('));
+    const body = reads.slice(0, reads.indexOf('\n  }\n'));
+    expect(body).toContain('if (silent.down || !(await this.fitsVision(');
+    expect(body.match(/silent\.note\(\);/g)).toHaveLength(1);
+    expect(body.match(/silent\.note\(err\);/g)).toHaveLength(1);
+  });
+
+  it('names the service in each wait for the AI, so that an answer after such a failure says it is back', () => {
+    const text = readFileSync(join(here, 'job.ts'), 'utf8');
+    const waits = text.split('\n').filter((l) => /\b(wait\.outlast|askTwice)\(\w+, /.test(l) && !l.includes('picture'));
+    expect(waits.length).toBeGreaterThanOrEqual(6);
+    expect(waits.filter((l) => !/\bby: |(vision|ai)Ask\(/.test(l))).toEqual([]);
   });
 });
 

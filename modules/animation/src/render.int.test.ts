@@ -14,9 +14,11 @@ import { FakeStoryboardAI, acmeCatalog, cutPointsIn, fakeBeats } from '@docengin
 import { StoryboardService, createStoryboardStage, storyboardGate } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
 import { renderVideo, type RenderVideoOptions } from '@docengine/render';
+import sharp from 'sharp';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { askRedraw } from './cast/asked.ts';
+import { SAME_PLACE_AGAIN } from './cast/prompts.ts';
 import { CastLibrary } from './cast/service.ts';
 import { seedSayWhat } from './channel/say-what-seed.ts';
 import { seedAnimationLibrary } from './channel/seed.ts';
@@ -47,6 +49,18 @@ vi.mock('./stage/look.ts', async (original) => {
   const real = await original<typeof import('./stage/look.ts')>();
   const batches: typeof real.batches = (items, size) => real.batches(items, look.oneByOne ? 1 : size);
   return { ...real, batches };
+});
+
+/** KI-836: whether the narrator says over the first shot that a door blew open (the script here never does). */
+const narration = vi.hoisted(() => ({ doorBlown: false }));
+vi.mock('./stage/state.ts', async (original) => {
+  const real = await original<typeof import('./stage/state.ts')>();
+  const said = ['The', 'door', 'blew', 'open.'];
+  const placesAfter: typeof real.placesAfter = (plan, shots, words, ...rest) => {
+    const spoken = words.map((w, i) => (said[i] ? { ...w, text: said[i].replace('.', ''), written: said[i] } : w));
+    return real.placesAfter(plan, shots, narration.doorBlown ? spoken : words, ...rest);
+  };
+  return { ...real, placesAfter };
 });
 
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
@@ -98,6 +112,10 @@ class FakeRenderAI extends FakeStoryboardAI {
   restageBlank = false;
   /** KI-876: a re-staging call stages the first shot in the first set its cast list lists (else on the quay, as always). */
   restageListed = false;
+  /** KI-969: the drawing defect the look judge sees in the trader's picture, the next time it is asked; null: none. */
+  defectSeen: string | null = null;
+  /** KI-836: every shot is on the quay, and the quay has a door the story can blow open. */
+  quayDoor = false;
   /** DIRECT-REVIEW (SW-133): the director's user messages, and whether its call is refused. */
   directReads: string[] = [];
   directRefused = false;
@@ -126,7 +144,7 @@ class FakeRenderAI extends FakeStoryboardAI {
           { key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false, sizeVsPerson: 0.12 },
           ...(this.roof ? [{ key: 'getaway-helicopter', name: 'Getaway helicopter', description: 'a small white helicopter with a red stripe', reuse: user.includes('- prop getaway-helicopter'), sizeVsPerson: 1.5 }] : []),
         ],
-        sets: [this.roof ? { key: ROOF_SET, name: 'Depot roof', description: ROOF_PLANNED, reuse: true, shots: [first] } : { key: 'quay-at-dusk', name: 'Quay', description: 'an empty canal quay with brick houses', reuse: false, shots: [first] }],
+        sets: [this.roof ? { key: ROOF_SET, name: 'Depot roof', description: ROOF_PLANNED, reuse: true, shots: [first] } : { key: 'quay-at-dusk', name: 'Quay', description: `an empty canal quay with brick houses${this.quayDoor ? ' and a wooden door' : ''}`, reuse: false, shots: this.quayDoor ? [...user.matchAll(/^- (SH\d+):/gm)].map((m) => m[1]!) : [first] }],
         unseen: [],
         notes: [],
       });
@@ -155,6 +173,13 @@ class FakeRenderAI extends FakeStoryboardAI {
     if (req.task === 'animation.look-judge') {
       this.lookCalls++;
       const ids = [...user.matchAll(/^- (SH\d+)/gm)].map((m) => m[1]!);
+      const item = /\b(?:pose|character) bulb-trader[^\s,;|]*/.exec(user)?.[0];
+      if (this.defectSeen && item) {
+        const castDefects = [{ item, defect: this.defectSeen }];
+        this.defectSeen = null;
+        const good = { styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] };
+        return answer({ scenes: ids.map((id, i) => ({ id, ...good, castDefects: i === 0 ? castDefects : [] })) });
+      }
       return answer({ scenes: ids.map((id, i) => (this.lookCalls === 1 && i === 0 ? { id, styleMatch: 8, legibility: 3, composition: 4, onBrief: 7, physics: 8, issues: ['the trader is too small and stands off the floor'] } : { id, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
     }
     // DIRECT-REVIEW (SW-133): the director scores the first scene it reads 4 with a note, the rest 8.
@@ -255,7 +280,10 @@ function pricedImages(usd: number): { image: ImageProvider; prompts: string[]; p
       }
       const r = await inner.generate(req);
       painted.push(req.prompt);
-      return { ...r, costUsd: usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: usd } };
+      // A place as the story left it (KI-836) is the same place in its new picture: its reference, painted again.
+      const [place] = req.prompt.includes(SAME_PLACE_AGAIN) ? (req.referenceImages ?? []) : [];
+      const same = place && (await sharp(place).resize(req.width, req.height, { fit: 'fill' }).png().toBuffer());
+      return { ...r, ...(same ? { bytes: new Uint8Array(same) } : {}), costUsd: usd, meta: { provider: 'fake-images', model: 'fake', mock: false, usage: [{ unit: 'IMAGES', quantity: 1 }], actualCostUsd: usd } };
     },
   };
   return { image, prompts, painted, fail };
@@ -773,6 +801,88 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(again.said).toContain('Drawing the cast: the check of 1 picture(s) gave no usable answer; made once more');
     expect((await trader())!.status).toBe('APPROVED');
     expect(AnimationRenderReport.parse((await s.animation.get(next.render.id)).report).missingCast).toEqual([]);
+
+    // 6. The look judge sees a drawing defect in the trader, and the check of the drawing alone gets no answer: a claim
+    // nobody could check is no defect. Each try that is not the last ends there, the scenes not judged again; the last
+    // goes on with the drawings it has. (Marked for the claim, the trader was drawn again, with every pose.)
+    const claim = 'a third arm on the left';
+    s.ai.defectSeen = claim;
+    // Nothing else is to be drawn: the scripted re-check no longer finds the trader drawn as the wrong sex.
+    s.ai.sexHolds = false;
+    const [drawings, judged] = [priced.prompts.length, s.ai.animationCalls['animation.look-judge']!];
+    let rechecks = 0;
+    s.ai.fault = (task, user) => {
+      if (task !== 'animation.cast-recheck' || !user.includes(claim)) return null;
+      rechecks += 1;
+      return busy('fake-ai');
+    };
+    const trusted = (await trader())!;
+    const third = await s.animation.render(projectId, wanted, 'editor');
+    const claimed = await run();
+    expect(claimed.job.error).toBeNull();
+    expect(claimed.job).toMatchObject({ status: 'SUCCEEDED', attempts: 3 });
+    expect(rechecks).toBeGreaterThanOrEqual(3);
+    expect(claimed.waited.reduce((a, b) => a + b, 0)).toBe(3 * SERVICE_WAIT_MS);
+    expect(priced.prompts).toHaveLength(drawings);
+    expect(await trader()).toMatchObject({ status: 'APPROVED', baseAssetId: trusted.baseAssetId });
+    expect(s.ai.animationCalls['animation.look-judge']).toBe(judged + 1);
+    const notes = AnimationRenderReport.parse((await s.animation.get(third.render.id)).report).look?.notes ?? [];
+    expect(notes.filter((n) => n.includes(claim))).toEqual([expect.stringContaining('could not be checked')]);
+  });
+
+  // A place drawn again and its picture after the change, painted from it, are drawn one after the other.
+  const twoRooms = 'KI-969: a place drawn again is never shown beside the old room once the story has changed it';
+  it(twoRooms, { timeout: 900_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.reviewFlags = false;
+    s.ai.lookCalls = 1;
+    s.ai.sexHolds = false;
+    s.ai.quayDoor = true;
+    narration.doorBlown = true;
+    onTestFinished(() => void (narration.doorBlown = false));
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const { clock, slept } = noWaiting();
+    const runner = s.makeRunner({ serviceClock: clock });
+    const channelId = (await db.project.findUniqueOrThrow({ where: { id: projectId } })).channelId!;
+    const quays = async () => {
+      const rows = await db.castSet.findMany({ where: { channelId, key: { startsWith: 'quay-at-dusk' } } });
+      const [place, after] = rows.sort((a, b) => a.key.length - b.key.length);
+      return { place: place!, after: after!, from: (after?.qa as { paintedFrom?: string }).paintedFrom };
+    };
+    const render = async () => {
+      await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
+      await runner.drain();
+      return jobOf(projectId, 'ANIMATION_RENDER');
+    };
+    const first = await render();
+    expect(first.error).toBeNull();
+    const made = await quays();
+    expect(made.after).toMatchObject({ status: 'APPROVED', key: expect.stringMatching(/^quay-at-dusk-after/) });
+    expect(made.from).toBe(made.place.imageAssetId);
+    // As a library from before this: nothing says which picture it was painted from.
+    const { paintedFrom: _none, ...qa } = made.after.qa as Record<string, unknown>;
+    await db.castSet.update({ where: { id: made.after.id }, data: { qa: qa as Prisma.InputJsonValue } });
+
+    // Its owner asks for another drawing of the quay. The service makes it and goes down: the video is not made with
+    // the new quay before the change and the old one after it. The next try draws only the second.
+    await askRedraw(db, channelId, { kind: 'set', id: made.place.id, note: 'fewer houses' }, 'editor');
+    const again = (prompt: string) => prompt.includes(SAME_PLACE_AGAIN);
+    let more = 1;
+    priced.fail.with = (prompt) => {
+      const waited = slept.reduce((a, b) => a + b, 0);
+      if (!again(prompt) || (waited >= SERVICE_WAIT_MS && more-- <= 0)) return null;
+      return new ProviderError('fake-images', 'HTTP 503: overloaded (test)', true, { status: 503 });
+    };
+    priced.painted.length = 0;
+    const redrawn = await render();
+    expect(redrawn.error).toBeNull();
+    expect(redrawn).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    const now = await quays();
+    expect(now.place.imageAssetId).not.toBe(made.place.imageAssetId);
+    expect(now.after.imageAssetId).not.toBe(made.after.imageAssetId);
+    expect(now.from).toBe(now.place.imageAssetId);
+    expect(priced.painted.map(again)).toEqual([false, true]);
   });
 
   // One picture its service never makes ended every try of its render, and every Retry, though all the others came.

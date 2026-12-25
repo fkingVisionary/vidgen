@@ -5,8 +5,11 @@ import { askBatches, type BatchAsked } from './look.ts';
 import {
   FEW_ASKS,
   PictureFaults,
+  SERVICE_AGAIN_MS,
+  SERVICE_MOST_MS,
   SERVICE_WAIT_MS,
   ServiceWait,
+  SilentCalls,
   UNMADE_TRIES,
   answerAgain,
   isPassing,
@@ -31,6 +34,13 @@ const unusable = () =>
   new ProviderError('images', 'Downloading the image failed: HTTP 404', true, {
     status: 200,
     meta: { provider: 'images', model: 'x', mock: false, usage: [] },
+  });
+
+/** The AI service overloaded in mid-answer, as its provider reports it (KI-971): its client's error has no status. */
+const midAnswer = () =>
+  new ProviderError('ai', 'HTTP 529 in mid-answer: Overloaded', true, {
+    status: 529,
+    cause: Object.assign(new Error('Overloaded'), { status: undefined }),
   });
 
 /** What a request that never got its answer fails with, by its network code. */
@@ -106,6 +116,7 @@ describe('which failures are waited for', () => {
     ['an answer that does not match its schema', mismatch(), false],
     ['an answer that is not JSON', new ProviderError('ai', 'task: output was not valid JSON', true), false],
     ['a reply cut off on its way', cutReply(), true],
+    ['an overload once the reply had begun', midAnswer(), true],
     ['a picture that cannot be used', unusable(), true],
     ['a refusal', new ProviderError('images', 'HTTP 400', false, { status: 400 }), false],
     ['a failure of the system', new Error('boom'), false],
@@ -120,6 +131,7 @@ describe('which failures are waited for', () => {
     ['no answer came back', new ProviderError('images', 'timed out', true), true],
     ['it answered that it is busy', busy(), false],
     ['it did the work, and its reply was cut off', cutReply(), true],
+    ['it was overloaded once its reply had begun', midAnswer(), true],
     [
       'its usage is known, and in the ledger',
       new ProviderError('ai', 'cut off', true, { meta: { provider: 'ai', mock: false, latencyMs: 1 } as never }),
@@ -162,6 +174,38 @@ describe('a call outlasts its service', () => {
     await expect(t.wait.outlast(ai)).rejects.toMatchObject({ provider: 'ai' });
     expect(ai).toHaveBeenCalledTimes(1);
     expect(t.slept).toHaveLength(7);
+  });
+
+  it('a service that came back when the time was used up is given some again for its next busy moment', async () => {
+    const t = waits();
+    const total = () => t.slept.reduce((a, b) => a + b, 0);
+    // Seven pauses are the whole of the 45 minutes: it answers just then.
+    await expect(t.wait.outlast(failing(...Array.from({ length: 7 }, () => busy())))).resolves.toBe('answer');
+    expect(total()).toBe(SERVICE_WAIT_MS);
+    await expect(t.wait.outlast(failing(busy()))).resolves.toBe('answer');
+    expect(total()).toBe(SERVICE_WAIT_MS + 30_000);
+    // Down again for good, it has that little time and no more.
+    await expect(t.wait.outlast(vi.fn(async () => Promise.reject(busy())))).rejects.toMatchObject({ status: 503 });
+    expect(total()).toBe(SERVICE_WAIT_MS + 30_000 + SERVICE_AGAIN_MS);
+    // However often it comes and goes, the try of the render ends in the end.
+    const on = waits();
+    let answered = 0;
+    await expect(
+      (async () => {
+        for (;; answered++) await on.wait.outlast(failing(busy(), busy()));
+      })(),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(answered).toBeGreaterThan(SERVICE_WAIT_MS / (1.5 * MIN));
+    expect(on.slept.reduce((a, b) => a + b, 0)).toBe(SERVICE_MOST_MS);
+  });
+
+  it('a failure the render went on without is over once its service answers another call', async () => {
+    const t = waits();
+    await expect(t.wait.outlast(vi.fn(async () => Promise.reject(busy('ai'))), { by: 'ai' })).rejects.toThrow('busy');
+    await t.wait.outlast(failing(), { by: 'ai' });
+    expect(t.lines.at(-1)).toBe('The AI service is answering again; going on');
+    await expect(t.wait.outlast(failing(busy('ai')), { by: 'ai' })).resolves.toBe('answer');
+    expect(t.slept.at(-1)).toBe(30_000);
   });
 
   it('counts the time a call hung before it failed: a hanging service does not hold the render for hours', async () => {
@@ -377,6 +421,20 @@ describe('one picture its service does not make is no service that is down', () 
     }
   });
 
+  it('one that met two outages is not left out: the next one had to wait for the service as well', async () => {
+    const t = waits();
+    // The first outage takes all its asks and one of the next one's; the second takes all its asks again.
+    const r = await draw(t, { a: times(9, busy), b: times(1, busy), c: fine });
+    expect(r).toMatchObject({ made: ['b', 'c', 'a'], without: [], ended: null });
+    // Nor where what came next after the wait could not be used at first.
+    const bad = [busy(), unusable()];
+    const other = await draw(waits(), { a: times(9, busy), b: () => bad.shift() ?? null, c: fine });
+    expect(other).toMatchObject({ made: ['b', 'c', 'a'], without: [], ended: null });
+    // One that never comes at all is then the last one, with none to tell by: it ends its try, as the next test has it.
+    const never = await draw(waits(), { a: () => busy(), b: times(1, busy), c: fine, d: fine });
+    expect(never).toMatchObject({ made: ['b', 'c', 'd'], ended: 'a', without: [] });
+  });
+
   it('the last one alone ends its try, and is left out once it has ended three', async () => {
     let before: Unmade = {};
     for (let tries = 1; tries <= UNMADE_TRIES; tries++) {
@@ -443,7 +501,7 @@ describe('a look batch whose call failed is asked about once more, after the res
     const r = await run({
       a: [{ answer: 'A' }],
       b: [{ failed: busy('ai') }, { failed: busy('ai') }],
-      c: [{ failed: last }],
+      c: [{ failed: refused }],
     });
     expect(r.asked).toEqual(['a', 'b', 'c', 'b again']);
     expect(r.down).toMatchObject({ provider: 'ai', status: 503 });
@@ -454,6 +512,30 @@ describe('a look batch whose call failed is asked about once more, after the res
     expect(next.down).toBeNull();
     const still = await run({ a: [], b: [{ failed: last }, { failed: last }], c: [] }, { a: 'A', c: 'C' });
     expect(still.down).toBe(last);
+  });
+
+  it('asks for no more once it did not answer for two in a row, which may each have hung for hours', async () => {
+    const last = busy('ai');
+    const r = await run(
+      { a: [{ failed: busy('ai') }], b: [{ failed: last }], c: [], d: [{ answer: 'D' }], e: [] },
+      { d: 'D' },
+    );
+    expect(r.asked).toEqual(['a', 'b']);
+    // The rest stand as the last one failed; what an earlier try kept is still used.
+    expect(r.got.slice(1)).toEqual([{ failed: last }, { failed: last }, { answer: 'D' }, { failed: last }]);
+    expect(r.down).toMatchObject({ provider: 'ai', status: 503 });
+  });
+
+  it.each([
+    ['one', [busy()], false],
+    ['two in a row', [busy(), busy()], true],
+    ['two with an answer between them', [busy(), undefined, busy()], false],
+    ['two with a refusal between them', [busy(), refused, busy()], false],
+    ['two answers that match no schema', [mismatch(), mismatch()], false],
+  ])('a service that gave no answer to %s', (_what, calls, down) => {
+    const silent = new SilentCalls();
+    for (const failed of calls) silent.note(failed);
+    expect(silent.down).toBe(down);
   });
 
   it('never a third time, nor one refused for good or over the ceiling; it is never thrown for', async () => {

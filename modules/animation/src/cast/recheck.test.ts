@@ -386,8 +386,18 @@ describe('the re-check of an approved person (FIX-AT-SOURCE, SW-049)', () => {
     expect(rechecks(t.ai.seen)).toHaveLength(0);
     ceiling = false;
 
-    t.ai.rechecks = [new ProviderError('fake-vision', 'overloaded', true)];
-    expect((await t.lib.recheck(people(2))).outcomes.map((o) => o.status)).toEqual(['unchecked', 'unchecked']);
+    const silent = new ProviderError('fake-vision', 'overloaded', true);
+    t.ai.rechecks = [silent];
+    const down = await t.lib.recheck(people(2));
+    expect(down.outcomes.map((o) => o.status)).toEqual(['unchecked', 'unchecked']);
+    expect(stored()).toBe(before);
+    // KI-969: that the service did not answer is said, as nothing seen; a refusal and an answer that matches no schema
+    // are failures of the check itself.
+    expect(down.noAnswer).toBe(silent);
+    t.ai.rechecks = [new ProviderError('fake-vision', 'HTTP 400: refused', false, { status: 400 })];
+    expect(await t.lib.recheck(people(2))).not.toHaveProperty('noAnswer');
+    t.ai.rechecks = [new ProviderError('fake-vision', 'cast-recheck: output did not match the schema', true)];
+    expect(await t.lib.recheck(people(2))).not.toHaveProperty('noAnswer');
     expect(stored()).toBe(before);
 
     // An answer without crew 1's drawing: crew 1 unchecked (and still owed), crew 2 stored as found.
@@ -403,6 +413,20 @@ describe('the re-check of an approved person (FIX-AT-SOURCE, SW-049)', () => {
     expect((await u.lib.recheck(people(1))).outcomes.map((o) => o.status)).toEqual(['unchecked']);
     expect(rechecks(u.ai.seen)).toHaveLength(0);
     expect(qaOf(u.memory.characters, 'crew-1').recheck).toBeUndefined();
+  });
+
+  // KI-969: once the waiting is used up, each call left can still hang for as long as its client lets it.
+  it('a service that is down is not asked about every sheet: two without an answer end it', async () => {
+    const t = await library({ verdicts: [{}] });
+    // Five sheets, three at a time: the second three are not asked about.
+    const crews = people(4 * RECHECK_SHEET + 1);
+    for (const n of crews.keys()) await t.lib.ensureCharacter(crew(n + 1));
+    unstamped(t.memory.characters);
+    t.ai.rechecks = [new ProviderError('fake-vision', 'overloaded', true)];
+    const r = await t.lib.recheck(crews);
+    expect(rechecks(t.ai.seen)).toHaveLength(3);
+    expect(r.outcomes.map((o) => `${o.key} ${o.status}`)).toEqual(crews.map((c) => `${c.key} unchecked`));
+    expect(r.noAnswer).toMatchObject({ provider: 'fake-vision' });
   });
 
   it('skipped: a person not approved or not in the library, and every person where figures get no figure checks (History & Economics)', async () => {

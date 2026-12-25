@@ -6,9 +6,13 @@ import { ProviderError } from '@docengine/providers';
  * One passing fault at the drawing service (no answer, a rate limit, a 5xx) left people out of a video for good after
  * twelve seconds of trying, and one at the AI service was saved as the answer of the step in hand ("simply staged",
  * "not read"). The call is now made again after 30 seconds, then 1, 2, 5, 10 and 15 minutes, until 45 minutes of one
- * try of the render are lost to it. The time a call hung before it failed counts among them: the AI client alone lets
- * one request hang for half an hour, and sends it again. A service still down after that ends the try with the failure
- * it gave, which the job's own retry takes up: the drawings made and the steps saved are kept.
+ * try of the render are lost to it. A service that came back is given two minutes more where fewer are left, so that
+ * its next busy moment does not end the try (SERVICE_AGAIN_MS). A service still down after that ends the try with the
+ * failure it gave, which the job's own retry takes up: the drawings made and the steps saved are kept.
+ *
+ * The time a call hung before it failed counts too, but no call is cut short: the AI client alone lets one request hang
+ * for half an hour, and sends it again twice. One made as the time runs out still takes that long. Where a render goes
+ * on without what a call was for, it stops asking after two such calls in a row (SilentCalls).
  *
  * One picture the service does not make while it makes others is not a service that is down: a render asks for it a few
  * times and goes on with the next one, which tells the two apart (PictureFaults).
@@ -22,6 +26,16 @@ export const SERVICE_PAUSES_MS: readonly number[] = [30_000, 60_000, 2 * 60_000,
 /** How long one try of a render waits in all, whichever services it waits for, its failed calls' time included. */
 export const SERVICE_WAIT_MS = 45 * 60_000;
 
+/**
+ * What a render has left to wait, at the least, once a service it waited for answers again: room for the three pauses
+ * of FEW_ASKS, the last one cut short. One busy reply of a service just back from a long outage ended a try that had
+ * waited the outage out.
+ */
+export const SERVICE_AGAIN_MS = 2 * 60_000;
+
+/** The most one try of a render waits with all of that time given again. */
+export const SERVICE_MOST_MS = 2 * SERVICE_WAIT_MS;
+
 /** How often one picture is asked for before it is left: each time without an answer, or each time not usable. */
 export interface PictureAsks {
   /** Asks that got no answer. */
@@ -33,9 +47,12 @@ export interface PictureAsks {
 /** A picture asked for a few times only: some minutes, after which the next one is tried (PictureFaults). */
 export const FEW_ASKS: Readonly<PictureAsks> = { unanswered: 4, unusable: 3 };
 
-/** The pause after a service failed `failures` times in a row, `waitedMs` waited already; null: the time is used up. */
-export function pauseFor(failures: number, waitedMs: number): number | null {
-  const left = SERVICE_WAIT_MS - waitedMs;
+/**
+ * The pause after a service failed `failures` times in a row, `waitedMs` waited already of `limitMs`; null: the time is
+ * used up.
+ */
+export function pauseFor(failures: number, waitedMs: number, limitMs = SERVICE_WAIT_MS): number | null {
+  const left = limitMs - waitedMs;
   if (left <= 0) return null;
   return Math.min(left, SERVICE_PAUSES_MS[Math.min(Math.max(1, failures), SERVICE_PAUSES_MS.length) - 1]!);
 }
@@ -60,17 +77,46 @@ export const isSchemaMismatch = (err: ProviderError) =>
 export const isPassing = (err: unknown): boolean =>
   err instanceof ProviderError && err.retryable && !isSchemaMismatch(err);
 
+/** After so many calls in a row that got no answer, all their waiting done, the rest of a list is not asked for. */
+const SILENT_CALLS = 2;
+
+/**
+ * KI-969: the calls of a list whose failures a render goes on without (the look judge's batches, the surfaces of its
+ * places, the re-checks of its people). Each is waited for, and once the time is used up each of the rest was still
+ * made, for a service known to be down: one that hangs can take the AI client an hour and a half a call.
+ */
+export class SilentCalls {
+  private inARow = 0;
+
+  /** What came of the last call: its failure, or nothing where it was answered. */
+  note(failed?: unknown): void {
+    this.inARow = isPassing(failed) ? this.inARow + 1 : 0;
+  }
+
+  /** Whether the service is down, so that no more of the list is asked for. */
+  get down(): boolean {
+    return this.inARow >= SILENT_CALLS;
+  }
+}
+
 /** What the network says when no connection was made, so that nothing asked for can have been done or charged. */
 const NEVER_SENT: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 
 /**
+ * Whether a failure with a status came once the reply had begun. A streamed answer opens with HTTP 200, so the AI
+ * client's own failure there has no status, and the provider's is the one that kind of failure stands for (KI-971).
+ */
+const inAnswer = (err: ProviderError): boolean =>
+  !!err.cause && typeof err.cause === 'object' && 'status' in err.cause && err.cause.status === undefined;
+
+/**
  * Whether the service may have done, and charged for, a call that failed: no usage came back, and either nothing came
- * back at all and nothing says the request never left, or the service said it was done (HTTP 2xx) and its reply was cut
+ * back at all and nothing says the request never left, or the service had begun its reply (HTTP 2xx) and it was cut
  * off. The ledger books such a call at nothing, so the render counts its estimate itself.
  */
 export function mayBeCharged(err: ProviderError): boolean {
   if (err.meta) return false;
-  if (err.status !== undefined) return err.status >= 200 && err.status < 300;
+  if (err.status !== undefined) return (err.status >= 200 && err.status < 300) || inAnswer(err);
   let cause: unknown = err.cause;
   for (let depth = 0; depth < 5 && cause && typeof cause === 'object'; depth++) {
     if (NEVER_SENT.has(String((cause as { code?: unknown }).code))) return false;
@@ -124,6 +170,8 @@ export interface ServiceWaitOptions {
 /** What `outlast` is told of a call: its estimate, and whether one more still fits under the render's ceiling. */
 export interface OutlastOptions {
   usd?: number | null;
+  /** The provider called, where an earlier call's failure may have been gone on without: an answer says it is back. */
+  by?: string;
   /** Asked before each repeat (the first ask is the caller's to allow); false: the call is not made again. */
   fits?: () => Promise<boolean>;
   /** The call paints one picture: the provider that does, and after how many asks it is left (ServiceWait.left). */
@@ -133,10 +181,13 @@ export interface OutlastOptions {
 /** The waits of one try of a render: one budget of time for all its services. */
 export class ServiceWait {
   private waited = 0;
+  /** How much may be waited in all: more than at first once a service has come back (SERVICE_AGAIN_MS). */
+  private limit = SERVICE_WAIT_MS;
   /** The moment up to which time is counted in `waited`: calls and waits that overlap are counted once. */
   private countedTo = 0;
   private unsure = 0;
   private pictures = 0;
+  private latePictures = 0;
   /**
    * The failures already given on, so that a call which waits around another one never waits for the same failure
    * again; `left`: there was still time to wait, but another picture is to be tried first.
@@ -164,6 +215,11 @@ export class ServiceWait {
     return this.pictures;
   }
 
+  /** How many pictures came, usable or not, only after the service had not answered for them: it was down before. */
+  get late(): number {
+    return this.latePictures;
+  }
+
   /** Whether this failure is of a picture left after a few asks, with time still left to wait for its service. */
   left(err: unknown): boolean {
     return err instanceof Error && this.given.get(err) === 'left';
@@ -178,12 +234,16 @@ export class ServiceWait {
     const { picture } = opts;
     let failed: string | null = null;
     const asked: PictureAsks = { unanswered: 0, unusable: 0 };
+    const came = () => {
+      if (picture && asked.unanswered && !asked.unusable) this.latePictures += 1;
+    };
     for (;;) {
       const from = this.clock.now();
       try {
         const answer = await call();
+        came();
         if (picture) this.pictures += 1;
-        const back = picture?.by ?? failed;
+        const back = picture?.by ?? opts.by ?? failed;
         if (back) await this.answers(back);
         return answer;
       } catch (err) {
@@ -200,6 +260,7 @@ export class ServiceWait {
         const how = picture && err.meta ? 'unusable' : 'unanswered';
         // The service answers, whatever is wrong with the picture: its pauses start from the shortest again.
         if (how === 'unusable' && this.silent.has(err.provider)) await this.answers(err.provider);
+        if (how === 'unusable') came();
         asked[how] += 1;
         if (picture && asked[how] >= picture.asks[how]) throw this.givenOn(err, 'left');
         // One left after a few asks without an answer starts from the shortest pause, whatever failed before it: only
@@ -229,7 +290,7 @@ export class ServiceWait {
 
   private async once(provider: string, how: keyof PictureAsks): Promise<boolean> {
     const failures = (this.failures.get(provider) ?? 0) + 1;
-    const ms = pauseFor(failures, this.waited);
+    const ms = pauseFor(failures, this.waited, this.limit);
     if (ms === null) return false;
     this.failures.set(provider, failures);
     const service = this.o.service(provider);
@@ -253,10 +314,11 @@ export class ServiceWait {
     this.countedTo = Math.max(this.countedTo, now);
   }
 
-  /** The service answered after it had failed: its next failure starts from the shortest pause again. */
+  /** The service answered after it had failed: its next failure starts from the shortest pause, with time for some. */
   private async answers(provider: string): Promise<void> {
     this.failures.delete(provider);
     if (!this.silent.delete(provider)) return;
+    this.limit = Math.max(this.limit, Math.min(this.waited + SERVICE_AGAIN_MS, SERVICE_MOST_MS));
     const service = this.o.service(provider);
     await this.o.say(`The ${service} is answering again; going on`, { answering: service });
   }
@@ -272,23 +334,27 @@ export const UNMADE_TRIES = 3;
  * KI-969: one picture its service does not make, told from a service that is down. A picture whose request always
  * failed ended every try of its render after 45 minutes, and every Retry, though the service made all the others.
  *
- * A picture not made after FEW_ASKS is asked for again after the others. If one was made since, the fault is its own:
- * not made then either, it is left out as one the service refused. While none is, the service counts as down: the next
- * picture is waited for with all the time there is, and the try ends if it does not come. Nobody is lost to a service
- * that is down, but in two cases where no other picture is left to tell by:
+ * A picture not made after FEW_ASKS is asked for again after the others. If the next one came at its first ask, the
+ * service was up and the fault is the picture's own: not made then either, it is left out as one the service refused.
+ * If the next one had to be waited for too, the service was down for both, which says nothing of the first: it is asked
+ * for again as if for the first time. While none is made, the service counts as down: the next picture is waited for
+ * with all the time there is, and the try ends if it does not come. Nobody is lost to a service that is down, but in
+ * three cases, each with no other picture left to tell by:
  * - A picture that came each time and could not be used. Each ask is paid for, so it is left out after twice FEW_ASKS.
  * - A picture that ended UNMADE_TRIES tries. A Retry of the render gets further than the tries before it.
+ * - A picture both of whose rounds of FEW_ASKS (some four minutes each) fell into a trouble of their own, the first
+ *   over by the time the next picture was asked for.
  * One left out in one try of the job is known in the next (`unmade`), which may have no other picture to draw.
  */
 export class PictureFaults {
-  /** The picture not made, and the count of those made by then: until one more is, nobody knows whose fault it is. */
-  private held: { path: string; made: number; unusable: boolean } | null = null;
+  /** The picture not made, and the counts of those made by then: until one more is, nobody knows whose fault it is. */
+  private held: { path: string; made: number; late: number; unusable: boolean } | null = null;
   private readonly own = new Set<string>();
   /** The pictures the render goes on without: not asked for again in this try. */
   readonly without = new Set<string>();
 
   constructor(
-    private readonly wait: Pick<ServiceWait, 'made' | 'left'>,
+    private readonly wait: Pick<ServiceWait, 'made' | 'late' | 'left'>,
     private known: Unmade = {},
   ) {}
 
@@ -305,10 +371,7 @@ export class PictureFaults {
 
   /** How often the picture that comes now is asked for before it is left. */
   asks(path: string): Readonly<PictureAsks> {
-    if (this.held && this.wait.made > this.held.made) {
-      this.own.add(this.held.path);
-      this.held = null;
-    }
+    if (this.held && this.wait.made > this.held.made) this.release();
     const { held } = this;
     if (!held || this.own.has(path) || this.ended(path)) return FEW_ASKS;
     // Of pictures that cannot be used, two in a row are the service's fault (none of its files can be fetched).
@@ -331,11 +394,17 @@ export class PictureFaults {
     }
     if (this.ended(path)) this.own.add(path);
     else {
-      // This one was made, if not usable: the one before it, which got no answer, is not made for a fault of its own.
-      if (this.held) this.own.add(this.held.path);
-      this.held = { path, made: this.wait.made, unusable: !!err.meta };
+      // This one was made, if not usable, which tells of the one before it, which got no answer.
+      this.release();
+      this.held = { path, made: this.wait.made, late: this.wait.late, unusable: !!err.meta };
     }
     return 'again';
+  }
+
+  /** One more picture came: the fault of the one before it is its own, unless the service was down for this one too. */
+  private release(): void {
+    if (this.held && this.wait.late === this.held.late) this.own.add(this.held.path);
+    this.held = null;
   }
 
   private ended(path: string): boolean {

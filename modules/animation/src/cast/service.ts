@@ -63,7 +63,7 @@ import {
   type QaKind,
   type QaVerdict,
 } from './qa.ts';
-import { answerAgain, isSchemaMismatch } from '../stage/service-wait.ts';
+import { SilentCalls, answerAgain, isPassing, isSchemaMismatch } from '../stage/service-wait.ts';
 import { untagged } from '../stage/story-keys.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy } from '../visual-policy.ts';
 
@@ -194,6 +194,11 @@ export interface RecheckResult {
   outcomes: RecheckOutcome[];
   /** What its calls were estimated to cost (the ceiling's reckoning). */
   costUsd: number;
+  /**
+   * KI-969: the service did not answer for some of them, after all the waiting: its failure. They are 'unchecked', and
+   * nothing is known of them; a check of one that failed otherwise, or could not be made, leaves this unset.
+   */
+  noAnswer?: ProviderError;
 }
 
 /** How many re-check calls run at once. */
@@ -550,6 +555,35 @@ export class CastLibrary {
     const now = imageModelOf(await this.guide()) ?? this.deps.providers.image.defaults.model;
     if ((row.qa as { modelRedraw?: { model?: unknown } } | null)?.modelRedraw?.model === now) return false;
     return (await this.drawnWith(row)) !== now;
+  }
+
+  /**
+   * KI-969: whether an approved picture of a place as the story left it is drawn again, because the picture of the
+   * place before the change (set `of`) that it was painted from is not the place's picture any more. The two were drawn
+   * again one after the other, and a drawing service that went down between them left one room before the change and
+   * another after it, in every later video too. A record that names no picture (notePlace) owes nothing.
+   */
+  async owesPlace(row: { status: string; qa?: unknown }, of: string): Promise<boolean> {
+    const from = paintedFrom(row.qa);
+    if (row.status !== 'APPROVED' || from === null) return false;
+    const where = { channelId_key: { channelId: this.channelId, key: of } };
+    const place = await this.deps.db.castSet.findUnique({ where, select: { status: true, imageAssetId: true } });
+    return place?.status === 'APPROVED' && place.imageAssetId !== from;
+  }
+
+  /**
+   * KI-969: before set `of` is drawn again, the picture that place `key`, as the story left it, was painted from is
+   * noted where its record names none (approved before records did), so that owesPlace can tell a new one from it.
+   */
+  async notePlace(key: string, of: string): Promise<void> {
+    const { db } = this.deps;
+    const at = (k: string) => ({ channelId_key: { channelId: this.channelId, key: k } });
+    const after = await db.castSet.findUnique({ where: at(key) });
+    const place = await db.castSet.findUnique({ where: at(of) });
+    if (after?.status !== 'APPROVED' || place?.status !== 'APPROVED' || paintedFrom(after.qa) !== null) return;
+    const base = (after.qa && typeof after.qa === 'object' ? after.qa : {}) as Record<string, unknown>;
+    const qa = json({ ...base, paintedFrom: place.imageAssetId });
+    await db.castSet.update({ where: { id: after.id }, data: { qa } });
   }
 
   /**
@@ -1067,7 +1101,7 @@ export class CastLibrary {
           asked: setAsked,
           originalId: existing.originalAssetId,
           description: spec.description,
-          ...(changed ? { samePlace: () => this.pictureBefore(spec.key, changed.of) } : {}),
+          ...(changed ? { samePlace: async () => (await this.pictureBefore(spec.key, changed.of)).bytes } : {}),
           save: (data) => db.castSet.update({ where: { id: existing.id }, data, include: shown }),
         })
       : null;
@@ -1075,7 +1109,8 @@ export class CastLibrary {
     // A rejected place is not given NS-3's round (shouldPaint, by the row's time): its own more is ensureSetAgain's, told
     // everything it was rejected for. Given it here, it was painted again in the same words and seeds, told nothing.
     const { updatedAt: _notForPlaces, ...row } = existing ?? {};
-    if (existing && !owed && !onPaper.length && !(await this.shouldPaint({ ...row, status: existing.status }, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
+    const stale = !!existing && !!changed && (await this.owesPlace(existing, changed.of));
+    if (existing && !owed && !onPaper.length && !stale && !(await this.shouldPaint({ ...row, status: existing.status }, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
     const notes = [...(toldNotes(existing?.qa, opts.notes) ?? []), ...toldReasons(onPaper, 'set')].slice(0, 8);
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
@@ -1084,21 +1119,27 @@ export class CastLibrary {
     // Where the anchors are style only, the set's reference is a style swatch of the anchor (its central square), never
     // the whole picture at the set's own shape, which reads as the place to rework. The QA still sees the whole anchor.
     // A place as the story left it is painted from its own picture before the change, which is the place to rework.
-    const reference = before ?? (anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null);
-    const forModelOnly = existing?.status === 'APPROVED' && !markedDefects(existing.qa).length && !opts.force;
+    const reference = before?.bytes ?? (anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null);
+    const forModelOnly = existing?.status === 'APPROVED' && !markedDefects(existing.qa).length && !opts.force && !stale;
     const painted = await this.forModel(
       forModelOnly ? existing : null,
       (id, qa) => db.castSet.update({ where: { id }, data: { qa }, include: { imageAsset: { select: { storageKey: true } } } }),
-      () => this.generate({ kind: 'set', item: `set:${spec.key}`, over: existing, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide), ...(before ? { samePlace: before } : {}), ...(resumable ? { draftOnBudget: true } : {}), ...roundOf(owed?.paint ?? true) }),
+      () => this.generate({ kind: 'set', item: `set:${spec.key}`, over: existing, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide), ...(before ? { samePlace: before.bytes } : {}), ...(resumable ? { draftOnBudget: true } : {}), ...roundOf(owed?.paint ?? true) }),
       onPaper.length ? 'paperRedraw' : 'modelRedraw',
     );
     if ('kept' in painted) return painted.qa ? { item: await this.stays('set', painted.kept), created: false, qa: painted.qa } : { item: painted.kept, created: false };
     const done = painted.done;
     // An approved place stands where its new picture's check gave no answer (KI-969).
     if (existing?.status === 'APPROVED' && done.noAnswer) return { item: existing, created: false, ...judged(done) };
-    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: await this.stays('set', existing), created: false, qa: done.qa };
-    return this.saveSet(spec, guide, p, done, existing);
+    // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does one from
+    // its place's new picture, which counts as tried for that picture (owesPlace).
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') {
+      const base = (existing.qa && typeof existing.qa === 'object' ? existing.qa : {}) as Record<string, unknown>;
+      const tried = before && { qa: json({ ...base, paintedFrom: before.assetId }) };
+      const kept = tried ? await db.castSet.update({ where: { id: existing.id }, data: tried }) : existing;
+      return { item: await this.stays('set', kept), created: false, qa: done.qa };
+    }
+    return this.saveSet(spec, guide, p, done, existing, before?.assetId);
   }
 
   /**
@@ -1106,14 +1147,17 @@ export class CastLibrary {
    * before the change, as the stage shows it. Without it the set cannot be had (CastRejectedError: its shots are
    * staged in the place as it was).
    */
-  private async pictureBefore(key: string, of: string): Promise<Uint8Array> {
+  private async pictureBefore(key: string, of: string): Promise<{ assetId: string; bytes: Uint8Array }> {
     const row = await this.deps.db.castSet.findUnique({ where: { channelId_key: { channelId: this.channelId, key: of } }, include: { imageAsset: { select: { storageKey: true } } } });
     if (!row || row.status !== 'APPROVED') throw new CastRejectedError(`set ${key}`, [`its place's picture before the change (set ${of}) has not been had`]);
-    return this.deps.providers.storage.get(row.imageAsset.storageKey);
+    return { assetId: row.imageAssetId, bytes: await this.deps.providers.storage.get(row.imageAsset.storageKey) };
   }
 
-  /** A painted set stored (its original, and the picture cropped to the frame) and its row written: the existing row in place, else a new one. */
-  private async saveSet(spec: CastSetSpec, guide: EffectiveGuide, p: CastPrompt, done: Passed, existing: CastSet | null): Promise<Ensured<CastSet>> {
+  /**
+   * A painted set stored (its original, and the picture cropped to the frame) and its row written: the existing row in
+   * place, else a new one. `from`: the picture of its place before a change it was painted from (owesPlace).
+   */
+  private async saveSet(spec: CastSetSpec, guide: EffectiveGuide, p: CastPrompt, done: Passed, existing: CastSet | null, from?: string): Promise<Ensured<CastSet>> {
     const { db } = this.deps;
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
     const painted = done.painted;
@@ -1131,7 +1175,7 @@ export class CastLibrary {
       metadata: { role: 'set', item: `set:${spec.key}`, croppedFrom: original.id },
     });
     await this.linkCall(painted.callId, image.id);
-    const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, imageAssetId: image.id, originalAssetId: original.id, costUsd: painted.costUsd, providerCallId: painted.callId, qa: json({ ...done.qa, ...this.carried(existing, done) }), status: done.status };
+    const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, imageAssetId: image.id, originalAssetId: original.id, costUsd: painted.costUsd, providerCallId: painted.callId, qa: json({ ...done.qa, ...this.carried(existing, done), ...(from ? { paintedFrom: from } : {}) }), status: done.status };
     try {
       const item = existing ? await db.castSet.update({ where: { id: existing.id }, data }) : await db.castSet.create({ data: { channelId: this.channelId, key: spec.key, ...data } });
       return { item, created: true, ...judged(done) };
@@ -1267,7 +1311,8 @@ export class CastLibrary {
    * recheckMarks), so the caller's next ensure of it draws it again told that, and a redraw that fails leaves it
    * REJECTED: a picture that failed a check is never used. A passed one loses its marks. Nothing is checked where the
    * channel's figures get no figure checks (History & Economics: every item 'skipped'), and with a MOCK AI, over the
-   * ceiling or when the call fails, the item is 'unchecked' and nothing is stored.
+   * ceiling or when the call fails, the item is 'unchecked' and nothing is stored. Where the service is down (no answer
+   * for two calls in a row, SilentCalls), the rest are 'unchecked' without a call, and `noAnswer` says so.
    */
   async recheck(items: readonly RecheckItem[], opts: { claims?: ReadonlyMap<string, readonly string[]> } = {}): Promise<RecheckResult> {
     const { db, providers } = this.deps;
@@ -1306,6 +1351,8 @@ export class CastLibrary {
     const unchecked = (list: readonly Row[]) => {
       for (const r of list) outcomes.push({ ...r.item, status: 'unchecked', reasons: [] });
     };
+    const silent = new SilentCalls();
+    let noAnswer = null as ProviderError | null;
     if (providers.ai.info.mock) {
       unchecked(rows);
       return { outcomes, costUsd };
@@ -1350,6 +1397,8 @@ export class CastLibrary {
           { request: { task: RECHECK_TASK, items: sheet.map((r) => `${r.item.kind}:${r.item.key}`), version: RECHECK_VERSION }, summarize: (x) => x.object },
         );
       });
+      silent.note(answer);
+      if (answer instanceof ProviderError && isPassing(answer)) noAnswer = answer;
       if (answer === 'unchecked' || answer instanceof ProviderError) return unchecked(sheet);
       for (const [i, r] of sheet.entries()) {
         const d = answer.drawings.find((x) => x.drawing === RECHECK_LABELS[i]);
@@ -1361,12 +1410,16 @@ export class CastLibrary {
         await store(r, reasons.length === 0, reasons);
       }
     };
-    for (let i = 0; i < sheets.length; i += RECHECK_PARALLEL) await Promise.all(sheets.slice(i, i + RECHECK_PARALLEL).map(one));
+    for (let i = 0; i < sheets.length; i += RECHECK_PARALLEL) {
+      const group = sheets.slice(i, i + RECHECK_PARALLEL);
+      if (silent.down) for (const sheet of group) unchecked(sheet);
+      else await Promise.all(group.map(one));
+    }
     // In the order the items were asked for (sheets answer in any order).
     const asked = new Map<string, number>();
     for (const [i, it] of items.entries()) if (!asked.has(`${it.kind}:${it.key}`)) asked.set(`${it.kind}:${it.key}`, i);
     outcomes.sort((a, b) => asked.get(`${a.kind}:${a.key}`)! - asked.get(`${b.kind}:${b.key}`)!);
-    return { outcomes, costUsd: Math.round(costUsd * 1e6) / 1e6 };
+    return { outcomes, costUsd: Math.round(costUsd * 1e6) / 1e6, ...(noAnswer ? { noAnswer } : {}) };
   }
 
   /**
@@ -1852,6 +1905,11 @@ export function retryPrompt(p: CastPrompt, reasons: readonly string[], kind: QaK
 export const paperRedrawn = (qa: unknown): boolean => !!qa && typeof qa === 'object' && 'paperRedraw' in qa;
 /** Whether an approved prop's redraw as the object alone (KI-848) was tried and failed its QA: not tried again. */
 export const placeRedrawn = (qa: unknown): boolean => !!qa && typeof qa === 'object' && 'placeRedraw' in qa;
+/** The picture (its asset) a place as the story left it was painted from, as its record has it (owesPlace, KI-969). */
+const paintedFrom = (qa: unknown): string | null => {
+  const from = (qa as { paintedFrom?: unknown } | null)?.paintedFrom;
+  return typeof from === 'string' ? from : null;
+};
 /** What a prop drawn with the place its description put it in is told when drawn again as the object alone (KI-848). */
 const ALONE_RETRY = 'draw the object alone, with nothing under, behind or around it: no seat, bench, table, shelf, floor, ground or vehicle';
 
