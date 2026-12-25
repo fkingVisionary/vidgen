@@ -76,9 +76,9 @@ describe('the saved report', () => {
   const raw = (...checks: object[]) => ({ passed: false, generatedAt: '2026-12-25T00:00:00.000Z', checks, normalizations: [], coherenceIssues: [] });
 
   it('keeps the sections a check names, and is read as before without them', () => {
-    const report = savedReport(raw(check({ sections: [2, 4] }), check({ id: 'b' }), check({ id: 'c', sections: 'two' })));
+    const report = savedReport(raw(check({ sections: [2, 4] }), check({ id: 'b' })));
     if (!report.success) throw new Error('unreadable');
-    expect(report.data.checks).toEqual([check({ sections: [2, 4] }), check({ id: 'b' }), check({ id: 'c' })]);
+    expect(report.data.checks).toEqual([check({ sections: [2, 4] }), check({ id: 'b' })]);
     // What failed a check, finding by finding, the same way: kept where it reads, and left out where it does not.
     const findings = [{ detail: 'Block 2.3: x', section: 2 }, { detail: 'the whole of it', section: null }];
     const more = savedReport(raw(check({ findings }), check({ findings: [{ detail: 7 }] })));

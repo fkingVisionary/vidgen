@@ -501,7 +501,8 @@ describe('reviewing a run', () => {
     for (const none of [old(0), old(2, 'STORYBOARD'), { oldReadings: null }]) expect(oldNamesStop(none)).toBeNull();
 
     const gate = (v: Parameters<typeof oldNamesStop>[0]) => {
-      const view = { ...v, project: { status: 'VOICE_REVIEW' }, editorial: { approve: { allowed: true, reason: null } } } as unknown as VoiceView;
+      const editorial = { approve: { allowed: true, reason: null } };
+      const view = { ...v, runs: [], project: { status: 'VOICE_REVIEW' }, editorial } as unknown as VoiceView;
       const node = createElement(Gate, { view, projectId: 'p1' });
       return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, node));
     };
