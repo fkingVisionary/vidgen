@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ChannelProfile } from '@docengine/core';
 import type { StageContext } from '@docengine/pipeline';
 import { ProviderError } from '@docengine/providers';
@@ -114,6 +115,25 @@ export function fitReviewFrames<T>(samples: readonly T[], max: number, fits: (ke
   return { kept, leftOut, forPrice: capped - kept.length };
 }
 
+/**
+ * The frames a try of the QA looks at: those an earlier try of the same job chose (`before`: their places among the
+ * sampled ones), while what is left of their review fits, else fitReviewFrames' choice. Chosen anew each time, their
+ * number was cut by what the tries before had spent, and none of the answers already paid for was about the same sheets
+ * any more (KI-969).
+ */
+export function framesToReview<T>(
+  samples: readonly T[],
+  max: number,
+  before: { frames: readonly number[]; forPrice: number } | null,
+  fits: (kept: readonly T[]) => boolean,
+): { kept: T[]; leftOut: number; forPrice: number } {
+  const again = (before?.frames ?? []).flatMap((i) => (i < samples.length ? [samples[i]!] : []));
+  if (before && again.length && again.length === before.frames.length && fits(again)) {
+    return { kept: again, leftOut: samples.length - again.length, forPrice: before.forPrice };
+  }
+  return fitReviewFrames(samples, max, fits);
+}
+
 export const VISION_FINDING_KINDS = ['off-model-mascot', 'photoreal', 'text-artifact', 'irrelevant-to-narration', 'continuity', 'illegible-lower-third', 'other'] as const;
 export type VisionFindingKind = (typeof VISION_FINDING_KINDS)[number];
 /** The kinds that break a brand rule: at severity blocking they block the episode (§9.2). */
@@ -163,6 +183,20 @@ export interface VisionReviewResult {
   /** Failed for its price: a call had no price, or did not fit a ceiling. Running it again as it is changes nothing. */
   budget: boolean;
 }
+
+/**
+ * The answers an earlier try of the job paid for (KI-969), by what was asked (reviewCallKey): a busy AI service in the
+ * middle of a review threw them away, and the next try paid for them again out of the same ceiling, so that it looked
+ * at fewer frames, or at none, though nothing was wrong with the episode.
+ */
+export interface KeptAnswers {
+  of: (key: string) => VisionReviewOutput | undefined;
+  keep: (key: string, answer: VisionReviewOutput) => Promise<void>;
+}
+
+/** What one call of the review asks, model and all: its sheets are the frames its message names, from one master. */
+export const reviewCallKey = (model: string, system: string, content: string): string =>
+  createHash('sha256').update(JSON.stringify([model, system, content])).digest('hex');
 
 /** One sampled frame as the reviewer sees it: its label, its time and the words spoken there. */
 export interface ReviewFrame {
@@ -228,8 +262,8 @@ export function reviewPrompt(a: { segmentMap: readonly string[]; claims: readonl
 
 /**
  * What a review of these frames is estimated at before a sheet is drawn, in USD: its calls as reviewFrames plans them
- * (SHEETS_PER_CALL sheets a call, the same prompts), each sheet at the size contactSheets gives it. Null when the model
- * has no price.
+ * (SHEETS_PER_CALL sheets a call, the same prompts), each sheet at the size contactSheets gives it, and none for a call
+ * whose answer is kept (`answered`, told what it asks). Null when the model has no price.
  */
 export function reviewEstimateUsd(a: {
   frames: readonly ReviewFrame[];
@@ -238,6 +272,7 @@ export function reviewEstimateUsd(a: {
   brandRules: readonly string[];
   narrator?: boolean;
   estimateUsd: ReviewBudget['estimateUsd'];
+  answered?: (system: string, content: string) => boolean;
 }): number | null {
   const system = reviewSystemPrompt(a.brandRules, { narrator: !!a.narrator });
   const cellHeight = CONTACT_SHEET.labelHeight + CONTACT_SHEET.tileHeight;
@@ -252,7 +287,7 @@ export function reviewEstimateUsd(a: {
     const content = reviewPrompt({ segmentMap: a.segmentMap, claims: a.claims, frames: a.frames, sheetLabels: group.map((x) => x.labels) });
     const estimate = a.estimateUsd(reviewCallTokens(group, system.length + content.length));
     if (estimate === null) return null;
-    whole += estimate;
+    if (!a.answered?.(system, content)) whole += estimate;
   }
   return +whole.toFixed(6);
 }
@@ -299,6 +334,7 @@ export async function reviewFrames(
     segmentKeys: ReadonlySet<string>;
     retry: boolean;
     budget: ReviewBudget;
+    kept?: KeptAnswers;
   },
 ): Promise<VisionReviewResult> {
   const out: VisionReviewResult = { status: 'done', findings: [], calls: 0, sheets: a.sheets.length, frames: a.frames.length, failures: [], estimatedUsd: 0, budget: false };
@@ -323,20 +359,46 @@ export async function reviewFrames(
   if (!a.sheets.length || !a.frames.length) return fail('no frame of the master could be sampled, so nothing was looked at');
   const system = reviewSystemPrompt(a.brandRules, { narrator: !!a.narrator });
   // Every call and its price, before the first is made.
-  const plan: { which: string; group: readonly ContactSheet[]; content: string; estimate: number }[] = [];
+  const plan: {
+    which: string;
+    group: readonly ContactSheet[];
+    content: string;
+    estimate: number;
+    key: string;
+    /** Its answer, where an earlier try of the job was given it. */
+    saved: VisionReviewOutput | undefined;
+  }[] = [];
   for (let first = 0; first < a.sheets.length; first += SHEETS_PER_CALL) {
     const group = a.sheets.slice(first, first + SHEETS_PER_CALL);
     const content = reviewPrompt({ segmentMap: a.segmentMap, claims: a.claims, frames: a.frames, sheetLabels: group.map((s) => s.labels) });
     const which = `call ${plan.length + 1} (sheets ${first + 1}–${first + group.length})`;
     const estimate = a.budget.estimateUsd(reviewCallTokens(group, system.length + content.length));
     if (estimate === null) return unaffordable(`the reviewer could not be priced: ${a.qaModel} has no price with the AI provider, and a call that cannot be priced is never made (${which} was not made)`);
-    plan.push({ which, group, content, estimate });
+    const key = reviewCallKey(a.qaModel, system, content);
+    plan.push({ which, group, content, estimate, key, saved: a.kept?.of(key) });
   }
+  const place = (answer: VisionReviewOutput) =>
+    answer.findings.map((f): VisionFinding => ({
+      ...f,
+      blocks: f.severity === 'blocking' && BRAND_BLOCKING_KINDS.includes(f.kind),
+      ...placeFinding(f.frame, a.frames, a.segmentKeys),
+    }));
   // A review that cannot be finished under its ceilings is not started: its first calls would be paid for nothing.
-  const whole = +plan.reduce((n, c) => n + c.estimate, 0).toFixed(6);
-  const short = await over(whole);
-  if (short) return unaffordable(`the review was not started: its ${plan.length} call(s) are estimated at ${usd(whole)} together, and ${short}`);
-  for (const { which, group, content, estimate } of plan) {
+  const left = plan.filter((c) => !c.saved);
+  const whole = +left.reduce((n, c) => n + c.estimate, 0).toFixed(6);
+  const short = left.length ? await over(whole) : null;
+  if (short) {
+    const all = `its ${left.length} call(s) are estimated at ${usd(whole)} together`;
+    return unaffordable(`the review was not started: ${all}, and ${short}`);
+  }
+  for (const { which, group, content, estimate, key, saved } of plan) {
+    // Answered in an earlier try of this job, and paid for in it: a call of this review all the same.
+    if (saved) {
+      out.calls++;
+      out.estimatedUsd = +(out.estimatedUsd + estimate).toFixed(6);
+      out.findings.push(...place(saved));
+      continue;
+    }
     // Again before each call, against what the ledger holds by now (a call may be booked above its estimate).
     const stop = await over(estimate);
     if (stop) return unaffordable(`${which} was not made: it is estimated at ${usd(estimate)}, and ${stop}`);
@@ -361,11 +423,12 @@ export async function reviewFrames(
           }),
         { request: { task: EPISODE_QA_TASK, promptVersion: episodeQaPromptVersion(!!a.narrator), sheets: group.length, frames: group.reduce((n, s) => n + s.labels.length, 0), model: a.qaModel, estimatedUsd: estimate }, summarize: (x) => x.object },
       );
-      const placed = r.object.findings.map((f): VisionFinding => ({ ...f, blocks: f.severity === 'blocking' && BRAND_BLOCKING_KINDS.includes(f.kind), ...placeFinding(f.frame, a.frames, a.segmentKeys) }));
+      const placed = place(r.object);
       out.findings.push(...placed);
       // A blocking finding nobody can place is no answer: no segment could be fixed for it, and a re-run must look again.
       const lost = placed.filter((f) => f.blocks && !f.segmentKey);
       if (lost.length) return fail(`${which}: ${lost.length} blocking finding(s) name a frame the episode does not have (${lost.map((f) => `"${f.frame}"`).join(', ')})`);
+      await a.kept?.keep(key, r.object);
     } catch (err) {
       // A cancelled job, or a defect of the code, is not the reviewer's silence; a retryable failure is the job's to retry while it can.
       if (ctx.signal.aborted || !(err instanceof ProviderError) || (err.retryable && a.retry)) throw err;

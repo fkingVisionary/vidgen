@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AnimationRenderReport, SCOPE_END } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
-import { ALL_MOCK, MockVoiceProvider, createProviders, encodeWav, type NarrationRequest, type NarrationResult, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SoundEffectRequest, type SoundEffectResult } from '@docengine/providers';
+import { ALL_MOCK, MockVoiceProvider, ProviderError, createProviders, encodeWav, type NarrationRequest, type NarrationResult, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet, type SoundEffectRequest, type SoundEffectResult } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
@@ -66,6 +66,11 @@ const quote = (heard: readonly { text: string }[], i: number) =>
  */
 class PricedSoundVoice extends MockVoiceProvider {
   asked: SoundEffectRequest[] = [];
+  /** The sounds asked for while the service gave no answer (`silentFor`: how many asks more it gives none). */
+  unanswered: SoundEffectRequest[] = [];
+  silentFor = 0;
+  /** Told before each sound that is made. */
+  onAsk: (() => Promise<void>) | null = null;
   override async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
     const r = await super.generateNarration(req);
     if (!r.alignment?.length) return r;
@@ -84,6 +89,11 @@ class PricedSoundVoice extends MockVoiceProvider {
     return +(seconds * USD_PER_SECOND).toFixed(6);
   }
   override async soundEffect(req: SoundEffectRequest): Promise<SoundEffectResult> {
+    if (this.unanswered.length < this.silentFor) {
+      this.unanswered.push(req);
+      throw new ProviderError('mock', '/v1/sound-generation: request timed out (test)', true, { attempts: 1 });
+    }
+    await this.onAsk?.();
     this.asked.push(req);
     const r = await super.soundEffect(req);
     return { ...r, meta: { ...r.meta, actualCostUsd: this.soundEffectUsd(req.seconds) } };
@@ -177,6 +187,12 @@ function wav(seconds: number): Uint8Array {
   return encodeWav(s, rate);
 }
 
+/** The clock of a render's waits, which end at once. */
+function noWaiting() {
+  let at = 0;
+  return { now: () => at, sleep: async (ms: number) => void (at += ms) };
+}
+
 function setup(opts: { reuse?: boolean } = {}) {
   const ai = new FakeRenderAI();
   ai.beats = twoBeats;
@@ -197,7 +213,7 @@ function setup(opts: { reuse?: boolean } = {}) {
       SCRIPT: createScriptStage(),
       VOICE: createVoiceStage({ concurrency: 2 }),
       STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
-      ANIMATION_RENDER: createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...(opts.reuse !== undefined ? { sfxReuseAcrossVideos: opts.reuse } : {}) }),
+      ANIMATION_RENDER: createAnimationRenderStage({ serviceClock: noWaiting(), width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...(opts.reuse !== undefined ? { sfxReuseAcrossVideos: opts.reuse } : {}) }),
     },
     retryBaseDelayMs: 0,
   });
@@ -258,8 +274,22 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     const s = setup();
     const b = await approvedSayWhatStoryboard(s);
 
+    // KI-969: the voice service gives no answer when the mix first asks for its sounds: two of them, four times each.
+    // The try ends there, so that no mix is saved without them, and the next one has them all.
+    s.voiceProvider.silentFor = 8;
+    const kept: unknown[] = [];
+    s.voiceProvider.onAsk = async () => {
+      const job = await db.job.findFirstOrThrow({ where: { projectId: b.projectId, type: 'ANIMATION_RENDER', status: 'RUNNING' } });
+      kept.push([job.attempts, (job.checkpoint as { left?: Record<string, number> }).left?.['spend.unsure']]);
+    };
+
     // 1. On: the choreographer is asked for the sound, and gives it.
     const on = await renderOnce(s, b);
+    s.voiceProvider.onAsk = null;
+    expect(s.voiceProvider.unanswered).toHaveLength(8);
+    // What those asks may have cost is counted by the next try too.
+    const mayHaveCost = s.voiceProvider.unanswered.reduce((usd, r) => usd + s.voiceProvider.soundEffectUsd(r.seconds), 0);
+    expect(kept[0]).toEqual([2, expect.closeTo(mayHaveCost, 6)]);
     expect(s.ai.choreographerSystems.length).toBeGreaterThan(0);
     for (const sys of s.ai.choreographerSystems) expect(sys).toContain('THE SOUND\n');
     const sfx = on.sfx!;
@@ -340,7 +370,7 @@ describe('sound effects through the render job (Say What? as the seed makes it)'
     expect(on.report.loudness!.truePeakDb).toBeLessThanOrEqual(-0.9);
 
     // The cost counted: the two generations are the render's voice calls, in its spend under the ceiling.
-    const voiceCalls = on.calls.filter((c) => c.kind === 'VOICE');
+    const voiceCalls = on.calls.filter((c) => c.kind === 'VOICE' && c.status === 'SUCCEEDED');
     expect(voiceCalls.map((c) => c.operation)).toEqual(Array(keys.size).fill('soundEffect'));
     const sfxUsd = +(s.voiceProvider.asked.reduce((n, r) => n + r.seconds, 0) * USD_PER_SECOND).toFixed(6);
     expect(voiceCalls.reduce((n, c) => n + Number(c.actualCostUsd ?? c.estimatedCostUsd ?? 0), 0)).toBeCloseTo(sfxUsd, 6);

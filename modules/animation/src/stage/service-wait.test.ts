@@ -9,6 +9,7 @@ import {
   SERVICE_AGAIN_MS,
   SERVICE_MOST_MS,
   SERVICE_WAIT_MS,
+  SOUND_ASKS,
   ServiceWait,
   SilentCalls,
   UNMADE_TRIES,
@@ -85,6 +86,49 @@ const failing = (...errs: Error[]) => {
     return 'answer';
   });
 };
+
+describe('what may have been charged without an answer (KI-969)', () => {
+  it('is told each time it grows, to be kept for the next try, which counts it with its own', async () => {
+    const owed: number[] = [];
+    const lost = () => new ProviderError('images', 'timed out', true);
+    const { clock } = fakeClock();
+    const of = (wait: ServiceWait) =>
+      wait.outlast(failing(lost(), busy(), lost()), { usd: 0.25 }).then(() => wait.unsureUsd);
+    const o = {
+      signal: new AbortController().signal, service: () => 'drawing service', say: async () => undefined, clock,
+      owed: async (usd: number) => void owed.push(usd),
+    };
+    expect(await of(new ServiceWait(o))).toBe(0.5);
+    expect(owed).toEqual([0.25, 0.5]);
+    const next = new ServiceWait(o);
+    next.carry(owed.at(-1)!);
+    expect(next.unsureUsd).toBe(0.5);
+    expect(await of(next)).toBe(1);
+    expect(owed.at(-1)).toBe(1);
+  });
+});
+
+describe('a sound effect is waited for as one picture is (KI-969)', () => {
+  const sound = { by: 'voice', asks: SOUND_ASKS };
+
+  it('asks four times, some minutes in all, then lets the next one be tried; it says nothing of the pictures', async () => {
+    const { wait, slept } = waits();
+    const ask = failing(...Array.from({ length: 9 }, () => busy('voice')));
+    await expect(wait.outlast(ask, { usd: 0.01, sound })).rejects.toThrow('HTTP 503');
+    expect(ask).toHaveBeenCalledTimes(4);
+    expect(slept).toEqual([30_000, MIN, 2 * MIN]);
+    expect(await wait.outlast(failing(busy('voice')), { usd: 0.01, sound })).toBe('answer');
+    expect([wait.made, wait.late]).toEqual([0, 0]);
+  });
+
+  it('is not bought twice when what came back cannot be used', async () => {
+    const { wait, slept } = waits();
+    const ask = failing(unusable(), unusable());
+    await expect(wait.outlast(ask, { usd: 0.01, sound })).rejects.toThrow('HTTP 404');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(slept).toEqual([]);
+  });
+});
 
 describe('how long a render waits', () => {
   it('30 seconds, 1, 2, 5, 10 and 15 minutes, 45 minutes in all, then no more', () => {

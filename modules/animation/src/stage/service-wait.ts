@@ -47,6 +47,9 @@ export interface PictureAsks {
 /** A picture asked for a few times only: some minutes, after which the next one is tried (PictureFaults). */
 export const FEW_ASKS: Readonly<PictureAsks> = { unanswered: 4, unusable: 3 };
 
+/** One sound effect: asked for as often as a picture while it gets no answer, and never bought twice. */
+export const SOUND_ASKS: Readonly<PictureAsks> = { unanswered: 4, unusable: 1 };
+
 /**
  * The pause after a service failed `failures` times in a row, `waitedMs` waited already of `limitMs`; null: the time is
  * used up.
@@ -186,6 +189,8 @@ export interface ServiceWaitOptions {
   service: (provider: string) => string;
   /** Writes a progress line. */
   say: (line: string, data: Record<string, unknown>) => Promise<unknown>;
+  /** Told what may have been charged without an answer, each time it grows: the job keeps it for its next try. */
+  owed?: (usd: number) => Promise<unknown>;
   clock?: ServiceClock;
 }
 
@@ -198,6 +203,8 @@ export interface OutlastOptions {
   fits?: () => Promise<boolean>;
   /** The call paints one picture: the provider that does, and after how many asks it is left (ServiceWait.left). */
   picture?: { by: string; asks: Readonly<PictureAsks> };
+  /** The call makes one sound effect: the same, but it says nothing of the drawing service (`made`, `late`). */
+  sound?: { by: string; asks: Readonly<PictureAsks> };
 }
 
 /** The waits of one try of a render: one budget of time for all its services. */
@@ -232,6 +239,14 @@ export class ServiceWait {
     return this.unsure;
   }
 
+  /**
+   * What the job's earlier tries may have been charged so (KI-969): counted under the render's ceiling with this
+   * try's own. Forgotten at each new try, it let up to eight tries pass the ceiling by it, each time by as much.
+   */
+  carry(usd: number): void {
+    this.unsure += usd;
+  }
+
   /** How many usable pictures were made in this try of the render: one more says that their service is not down. */
   get made(): number {
     return this.pictures;
@@ -254,6 +269,7 @@ export class ServiceWait {
    */
   async outlast<T>(call: () => Promise<T>, opts: OutlastOptions = {}): Promise<T> {
     const { picture } = opts;
+    const one = picture ?? opts.sound;
     let failed: string | null = null;
     const asked: PictureAsks = { unanswered: 0, unusable: 0 };
     const came = () => {
@@ -265,7 +281,7 @@ export class ServiceWait {
         const answer = await call();
         came();
         if (picture) this.pictures += 1;
-        const back = picture?.by ?? opts.by ?? failed;
+        const back = one?.by ?? opts.by ?? failed;
         if (back) await this.answers(back);
         return answer;
       } catch (err) {
@@ -277,17 +293,20 @@ export class ServiceWait {
         }
         if (this.given.has(err)) throw err;
         this.count(from);
-        if (mayBeCharged(err)) this.unsure += opts.usd ?? 0;
+        if (opts.usd && mayBeCharged(err)) {
+          this.unsure += opts.usd;
+          await this.o.owed?.(this.unsure);
+        }
         // A picture's failure that carries its usage: it was made, and what came back cannot be used.
-        const how = picture && err.meta ? 'unusable' : 'unanswered';
+        const how = one && err.meta ? 'unusable' : 'unanswered';
         // The service answers, whatever is wrong with the picture: its pauses start from the shortest again.
         if (how === 'unusable' && this.silent.has(err.provider)) await this.answers(err.provider);
         if (how === 'unusable') came();
         asked[how] += 1;
-        if (picture && asked[how] >= picture.asks[how]) throw this.givenOn(err, 'left');
+        if (one && asked[how] >= one.asks[how]) throw this.givenOn(err, 'left');
         // One left after a few asks without an answer starts from the shortest pause, whatever failed before it: only
         // minutes go by before the next picture. (One that is paid for each time is given the longer pauses.)
-        const few = how === 'unanswered' && picture && picture.asks.unanswered !== Infinity;
+        const few = how === 'unanswered' && one && one.asks.unanswered !== Infinity;
         if (few) this.failures.set(err.provider, asked.unanswered - 1);
         if (!(await this.pause(err.provider, how))) throw this.givenOn(err, 'down');
         if (opts.fits && !(await opts.fits())) throw this.givenOn(err, 'down');

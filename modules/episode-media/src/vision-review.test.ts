@@ -20,6 +20,7 @@ import {
   capReviewFrames,
   episodeQaPromptVersion,
   fitReviewFrames,
+  framesToReview,
   placeFinding,
   reviewCallTokens,
   reviewEstimateUsd,
@@ -27,6 +28,7 @@ import {
   reviewPrompt,
   reviewSystemPrompt,
   segmentMapOf,
+  type KeptAnswers,
   type ReviewBudget,
   type ReviewFrame,
 } from './vision-review.ts';
@@ -88,7 +90,7 @@ function budgetOf(o: { perCall?: number | null; ceilingUsd?: number; spent?: num
   return { budget, asked, made };
 }
 
-const review = (ctx: StageContext, retry = false, b = budgetOf(), over: { sheets?: ContactSheet[]; frames?: ReviewFrame[]; narrator?: boolean } = {}) =>
+const review = (ctx: StageContext, retry = false, b = budgetOf(), over: { sheets?: ContactSheet[]; frames?: ReviewFrame[]; narrator?: boolean; kept?: KeptAnswers } = {}) =>
   reviewFrames(ctx, {
     ...(over.narrator !== undefined ? { narrator: over.narrator } : {}),
     qaModel: 'test-qa-model',
@@ -99,6 +101,7 @@ const review = (ctx: StageContext, retry = false, b = budgetOf(), over: { sheets
     brandRules: ['Illustrated only.'],
     segmentKeys: new Set(['INTRO', 'S1', 'T1', 'S2']),
     retry,
+    ...(over.kept ? { kept: over.kept } : {}),
     budget: b.budget,
   });
 
@@ -240,6 +243,48 @@ describe('the frame-sample vision review', () => {
     const last = overloaded();
     expect(await review(last.ctx, false)).toMatchObject({ status: 'failed', calls: 1, failures: ['call 1 (sheets 1–3): [mock] overloaded'] });
     expect(last.requests).toHaveLength(1);
+  });
+
+  it('keeps each answer for the next try of the job, which asks only for the rest, and pays for no sheet twice (KI-969)', async () => {
+    const answers = new Map<string, VisionReviewOutput>();
+    const kept: KeptAnswers = { of: (key) => answers.get(key), keep: async (key, answer) => void answers.set(key, answer) };
+    const seen = { frame: frames[0]!.label, kind: 'other' as const, severity: 'warning' as const, detail: 'A stray line.' };
+    const first = contextOf((call) => {
+      if (call === 2) throw new ProviderError('test', 'HTTP 529: Overloaded', true, { status: 529 });
+      return { findings: [seen] };
+    });
+    await expect(review(first.ctx, true, budgetOf(), { kept })).rejects.toThrow('Overloaded');
+    expect(first.requests).toHaveLength(2);
+    expect(answers.size).toBe(1);
+    // The next try, with room for the one call left and no more: the review is whole, the first answer in it.
+    const next = contextOf(() => ({ findings: [] }));
+    const out = await review(next.ctx, true, budgetOf({ ceilingUsd: 0.35, spent: 0.25 }), { kept });
+    expect(next.requests).toHaveLength(1);
+    expect(next.requests[0]!.messages[0]!.content).toContain('S2 @');
+    expect(out).toMatchObject({ status: 'done', calls: 2, sheets: 4, estimatedUsd: 0.2, failures: [] });
+    expect(out.findings).toEqual([expect.objectContaining({ detail: 'A stray line.', segmentKey: 'INTRO', blocks: false })]);
+    // Asked of another model, or of other frames, it is another question.
+    const other = contextOf(() => ({ findings: [] }));
+    await review(other.ctx, true, budgetOf(), { kept, narrator: true });
+    expect(other.requests).toHaveLength(2);
+  });
+
+  it('never keeps an answer that names a frame the episode does not have: the next review looks again', async () => {
+    const answers: string[] = [];
+    const kept: KeptAnswers = { of: () => undefined, keep: async (key) => void answers.push(key) };
+    const lost = { frame: 'sheet two', kind: 'photoreal' as const, severity: 'blocking' as const, detail: 'A photograph.' };
+    expect(await review(contextOf(() => ({ findings: [lost] })).ctx, false, budgetOf(), { kept })).toMatchObject({ status: 'failed' });
+    expect(answers).toEqual([]);
+  });
+
+  it('looks at the frames an earlier try chose while the rest of their review fits, else chooses anew (KI-969)', () => {
+    const all = Array.from({ length: 400 }, (_, i) => i);
+    const before = { frames: [1, 40, 398], forPrice: 5 };
+    expect(framesToReview(all, 432, before, () => true)).toEqual({ kept: [1, 40, 398], leftOut: 397, forPrice: 5 });
+    expect(framesToReview(all, 432, null, () => true)).toEqual({ kept: all, leftOut: 0, forPrice: 0 });
+    // It no longer fits, or it is not of these frames.
+    expect(framesToReview(all, 36, before, (kept) => kept.length > 3).kept).toHaveLength(36);
+    expect(framesToReview(all.slice(0, 50), 432, before, () => true).kept).toHaveLength(50);
   });
 
   it('makes no call it cannot price: the review is failed, and says the reviewer could not be priced', async () => {

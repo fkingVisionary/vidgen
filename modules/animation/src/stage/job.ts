@@ -30,8 +30,8 @@ import {
   type StoryLookChoice,
 } from '@docengine/core';
 import type { AnimationRender, Prisma } from '@docengine/database';
-import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ProviderError, buildAssetKey, stopsTheJob, storageUntil, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort, type StorageProvider } from '@docengine/providers';
+import { EVENT, NonRetryableError, askInBatch, isRetryable, partSaved, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { ProviderError, buildAssetKey, stopsTheJob, storageUntil, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort, type SoundEffectResult, type StorageProvider } from '@docengine/providers';
 import { releaseVision, type DepthReader, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
@@ -79,6 +79,7 @@ import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_S
 import {
   FEW_ASKS,
   PictureFaults,
+  SOUND_ASKS,
   ServiceWait,
   SilentCalls,
   answerAgain,
@@ -445,6 +446,8 @@ class RenderRun {
       signal: ctx.signal,
       service: (provider) => serviceOf(provider, ctx.providers),
       say: (line, data) => ctx.progress(line, data),
+      // Kept with the job, whatever becomes of this try: the next one counts it too.
+      owed: async (usd) => void (await this.steps?.leave(UNSURE, usd, { done: false })),
       ...(cfg.serviceClock ? { clock: cfg.serviceClock } : {}),
     });
   }
@@ -610,6 +613,7 @@ class RenderRun {
     this.steps = new StepCheckpoint(ctx, stepOrder, `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.faults = new PictureFaults(this.wait, this.steps.left(UNMADE, Unmade) ?? {}, ctx.job.attempts);
+    this.wait.carry(this.steps.left(UNSURE, z.number().nonnegative()) ?? 0);
     this.anchors = await loadAnchors(ctx.db, this.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place${this.look ? ', as its owner chose' : ''}`, { step: 'direct' });
     else if (this.look) await ctx.progress(`A story of ${period} is drawn with the channel's usual figures and places, as its owner chose`, { step: 'direct' });
@@ -3426,9 +3430,17 @@ class RenderRun {
         scope: { acrossVideos: this.cfg.sfxReuseAcrossVideos ?? false, projectId: ctx.project.id, renderId: this.input.renderId },
         storage: this.storage,
         voice: ctx.providers.voice,
-        call: (fn, request) => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
+        // Waited for while the voice service is not answering (KI-969), as the render's drawings and checks are.
+        call: (fn, request, usd) => {
+          const summarize = (x: SoundEffectResult) => ({ durationMs: x.durationMs, mimeType: x.mimeType });
+          const ask = () => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize });
+          const fits = () => this.fits(usd, 'sound');
+          const { name } = ctx.providers.voice.info;
+          return this.wait.outlast(ask, { usd, sound: { by: name, asks: SOUND_ASKS }, fits });
+        },
         fits: (usd) => this.fits(usd, 'sound'),
         signal: ctx.signal,
+        waits: { triesLeft: this.triesLeft(), storing: (store) => this.wait.outlast(store) },
       },
       plan.sounds,
     );
@@ -3522,6 +3534,11 @@ class RenderRun {
       else state.mockPictures.delete(path);
     };
     const cost = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+    // A drawing kept in the library is work done (KI-970, giveTryBack): the next try does not pay for it again.
+    const made = (kind: CastNeed['kind'], key: string, usd: unknown) => {
+      state.created.push({ kind, key, costUsd: cost(usd) });
+      partSaved();
+    };
     const miss = (kind: CastNeed['kind'], key: string, reason: string) => {
       if (!state.missing.some((m) => m.kind === kind && m.key === key)) state.missing.push({ kind, key, reason });
     };
@@ -3530,7 +3547,7 @@ class RenderRun {
         // The library waits for its painter, its checks and its stores itself; what comes out here is waited for as a
         // whole (KI-969): the reading of a picture it draws from, before anything was painted.
         const r = await this.wait.outlast(fn);
-        if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
+        if (r.created) made(kind, key, r.item.costUsd);
         if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
         if (r.item.status === 'REJECTED') {
           miss(kind, key, 'failed the asset QA after its regenerations');
@@ -3623,7 +3640,7 @@ class RenderRun {
     ): Promise<boolean> => {
       if (!(err instanceof ProviderError) || err.provider !== ctx.providers.image.info.name) return false;
       const next = this.faults.failed(path, err);
-      if (next !== 'again') await this.steps.leave(UNMADE, this.faults.unmade);
+      if (next !== 'again') await this.steps.leave(UNMADE, this.faults.unmade, { done: false });
       if (next === 'without') miss(kind, key, why);
       if (next === 'again') {
         const places = this.after?.after ?? new Map<string, never>();
@@ -3664,7 +3681,7 @@ class RenderRun {
       let unmade = false;
       try {
         const r = await this.wait.outlast(fn);
-        if (r.created) state.created.push({ kind, key, costUsd: cost(r.item.costUsd) });
+        if (r.created) made(kind, key, r.item.costUsd);
         if (r.qa) state.qa.push(castQaOf(kind, key, r.qa, 8));
         if (isPassing(r.noAnswer)) {
           unmade = true;
@@ -4479,6 +4496,7 @@ type RenderProviders = Parameters<typeof stopsTheJob>[1] & {
   ai: { info: { name: string } };
   image: { info: { name: string } };
   storage?: { info: { name: string } };
+  voice?: { info: { name: string } };
 };
 
 /** What the provider with this name is called to the owner (a name two share is the drawings', as for creditStopOf). */
@@ -4489,7 +4507,9 @@ export const serviceOf = (provider: string, p: RenderProviders): string =>
       ? 'AI service'
       : provider === p.storage?.info.name
         ? 'file storage'
-        : `${provider} service`;
+        : provider === p.voice?.info.name
+          ? 'voice service'
+          : `${provider} service`;
 
 /**
  * KI-969: the stop for a service that refuses this system itself: a key it does not take or that may not do this, or a
@@ -4556,11 +4576,13 @@ const notMade = (err: unknown): string => {
 };
 
 /** What the wait for the AI service is told of one call. */
-type AiAsk = Required<Omit<OutlastOptions, 'picture'>>;
+type AiAsk = Required<Omit<OutlastOptions, 'picture' | 'sound'>>;
 
 /** The name under which a job keeps, for its next try, the pictures this one could not have (PictureFaults, KI-969). */
 const UNMADE = 'cast.unmade';
 const Unmade = z.record(z.string(), z.number());
+/** … and what the calls that got no answer may have cost (ServiceWait.unsureUsd): the ledger has them at nothing. */
+const UNSURE = 'spend.unsure';
 
 /**
  * How a try of a render that failed leaves the render's row: failed for good, saying what the failure says; or waiting

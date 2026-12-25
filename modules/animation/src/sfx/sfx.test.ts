@@ -354,6 +354,69 @@ describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
     expect((await ensureSounds(deps(f, own()), sounds)).generated).toBe(3);
   });
 
+  describe('a voice service that does not answer, for a render that is tried again (KI-969)', () => {
+    const busy = new ProviderError('x', 'HTTP 503: busy', true, { status: 503 });
+    /** A voice that answers for these sounds only (by what they are asked for as); `asked`: what it was asked for. */
+    const answering = (ok: (description: string, n: number) => boolean) => {
+      const asked: string[] = [];
+      const voice = new MockVoiceProvider();
+      const make = voice.soundEffect.bind(voice);
+      const soundEffect = async (req: SoundEffectRequest) => {
+        asked.push(req.description);
+        if (!ok(req.description, asked.length)) throw busy;
+        return make(req);
+      };
+      return { voice: Object.assign(voice, { soundEffect }), asked };
+    };
+    const run = (f: ReturnType<typeof fakes>, v: ReturnType<typeof answering>, triesLeft: boolean) =>
+      ensureSounds({ ...deps(f, own(), v.voice), waits: { triesLeft } }, sounds);
+
+    it('ends the try after two in a row, so that no mix is saved without its sounds; the next try has them all', async () => {
+      const f = fakes();
+      const down = answering((_, n) => n === 1);
+      await expect(run(f, down, true)).rejects.toBe(busy);
+      expect(down.asked).toHaveLength(3);
+      const back = answering(() => true);
+      // The one sound made before is kept, and not bought again.
+      expect(await run(f, back, true)).toMatchObject({ generated: 2, reused: 1, missing: [] });
+      expect(back.asked).toHaveLength(2);
+    });
+
+    it('goes on without them in the last try, and asks for no more than two', async () => {
+      const down = answering(() => false);
+      const r = await run(fakes(), down, false);
+      expect(down.asked).toHaveLength(2);
+      const gone = 'the voice service is not answering: [x] HTTP 503: busy';
+      expect(r.missing.map((m) => m.why)).toEqual([
+        'the provider failed: [x] HTTP 503: busy', 'the provider failed: [x] HTTP 503: busy', gone,
+      ]);
+      expect(r.notes).toEqual([`no more sounds were asked for: ${gone}`]);
+    });
+
+    it('goes on without one sound it does not make while it makes the next, and ends at one nothing came after', async () => {
+      const second = answering((_, n) => n !== 2);
+      expect(await run(fakes(), second, true)).toMatchObject({ generated: 2, missing: [{ why: 'the provider failed: [x] HTTP 503: busy' }] });
+      await expect(run(fakes(), answering((_, n) => n !== 3), true)).rejects.toBe(busy);
+      expect(await run(fakes(), answering((_, n) => n !== 3), false)).toMatchObject({ generated: 2 });
+    });
+
+    it('leaves out a sound that was made, and paid for, but cannot be used', async () => {
+      const meta = { provider: 'x', mock: true, usage: [] };
+      const unusable = new ProviderError('x', 'the returned audio could not be read', true, { status: 200, meta });
+      const voice = Object.assign(new MockVoiceProvider(), { soundEffect: async () => Promise.reject(unusable) });
+      const r = await ensureSounds({ ...deps(fakes(), own(), voice), waits: { triesLeft: true } }, sounds);
+      expect(r.missing).toHaveLength(3);
+    });
+
+    it('stores what was made through the wait for the storage', async () => {
+      const f = fakes();
+      let waited = 0;
+      const storing = <T,>(store: () => Promise<T>) => (waited++, store());
+      await ensureSounds({ ...deps(f, own()), waits: { triesLeft: true, storing } }, sounds);
+      expect(waited).toBe(3);
+    });
+  });
+
   it('never fails: over the ceiling, a provider down, no credit (then nothing more is asked), no sound effects at all', async () => {
     const over = await ensureSounds(deps(fakes(), own(), undefined, async () => false), sounds);
     expect(over.generated).toBe(0);

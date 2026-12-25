@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Database, MediaAsset, Prisma } from '@docengine/database';
+import { partSaved } from '@docengine/pipeline';
 import { ProviderError, buildAssetKey, type SoundEffectResult, type StorageProvider, type VoiceProvider } from '@docengine/providers';
 import { storeLibraryAsset } from '../assets.ts';
-import { storageFailed } from '../stage/service-wait.ts';
+import { isPassing, storageFailed } from '../stage/service-wait.ts';
 import { soundRequestText, type PlannedSound } from './plan.ts';
 
 /**
@@ -24,10 +25,13 @@ import { soundRequestText, type PlannedSound } from './plan.ts';
  * Either way a render whose voice provider is real never reuses a MOCK sound.
  *
  * Never fails a render: a sound that cannot be had (no sound effects from the
- * provider, the render's ceiling, the provider down or refusing, no credit)
- * is left out and said so; after a refusal that will not change (the key, no
- * credit) nothing more is asked for. Only a file storage that does not take
- * what was made ends the try of the render (KI-970).
+ * provider, the render's ceiling, the provider refusing it, no credit) is left
+ * out and said so; after a refusal that will not change (the key, no credit)
+ * nothing more is asked for. Two outages end the try of the render instead: a
+ * file storage that does not take what was made (KI-970), and, while the job is
+ * tried again by itself, a voice service that does not answer (KI-969). Taken
+ * for a refusal, a short one left the finished video without its sounds for
+ * good: the mix is saved, and no later try asks again.
  */
 
 /** The ledger's operation of a sound effect's generation (the voice slot's call). */
@@ -66,12 +70,21 @@ export interface SoundLibraryDeps {
   scope: SoundScope;
   storage: StorageProvider;
   voice: VoiceProvider;
-  /** The job's ledger: the call is recorded (and priced) as the render's. */
-  call: (fn: () => Promise<SoundEffectResult>, request: unknown) => Promise<SoundEffectResult>;
+  /** The job's ledger: the call, estimated at `usd`, is recorded (and priced) as the render's. */
+  call: (fn: () => Promise<SoundEffectResult>, request: unknown, usd: number | null) => Promise<SoundEffectResult>;
   /** Whether a call estimated at `usd` still fits under the render's ceiling (null: no price, never fits). */
   fits: (usd: number | null) => Promise<boolean>;
   signal: AbortSignal;
+  /**
+   * KI-969: for a job that is tried again: whether it is once more after this try (`triesLeft`), and the wait for the
+   * storage, where the job has one (`storing`; the wait for the voice service is `call`'s own). Absent: a sound that
+   * gets no answer is left out.
+   */
+  waits?: { triesLeft: boolean; storing?: <T>(store: () => Promise<T>) => Promise<T> };
 }
+
+/** After so many sounds in a row that got no answer the voice service is down: no more are asked for (KI-969). */
+const SILENT_SOUNDS = 2;
 
 const kindOf = (role: PlannedSound['role']) => (role === 'ambience' ? 'AMBIENCE' : 'SFX');
 
@@ -122,8 +135,13 @@ async function commercialPlan(voice: VoiceProvider): Promise<true | string> {
 export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly PlannedSound[]): Promise<EnsuredSounds> {
   const out: EnsuredSounds = { files: new Map(), generated: 0, reused: 0, missing: [], notes: [] };
   const unique = [...new Map(sounds.map((s) => [s.key, s])).values()];
+  const storing = deps.waits?.storing ?? (<T>(store: () => Promise<T>) => store());
   let stopped: string | null = null;
   let licensed: true | string | undefined;
+  // The sounds asked for last that got no answer: how many in a row, and what the service said. One alone, with an
+  // answer for the next one, is that sound's own trouble, and the render goes on without it.
+  let silent = 0;
+  let said: unknown = null;
   for (const s of unique) {
     deps.signal.throwIfAborted();
     const found = await findSound(deps.db, s, { allowMock: deps.voice.info.mock, scope: deps.scope });
@@ -157,10 +175,19 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
     const text = soundRequestText(s.role, s.description);
     let r: SoundEffectResult;
     try {
-      r = await deps.call(() => deps.voice.soundEffect!({ description: text, seconds: s.seconds, loop: s.loop, signal: deps.signal }), { task: 'sfx', key: s.key, text, seconds: s.seconds, loop: s.loop });
+      const { seconds, loop } = s;
+      const make = () => deps.voice.soundEffect!({ description: text, seconds, loop, signal: deps.signal });
+      r = await deps.call(make, { task: 'sfx', key: s.key, text, seconds, loop }, usd);
+      silent = 0;
     } catch (err) {
       if (deps.signal.aborted) throw err;
       const message = err instanceof Error ? err.message : String(err);
+      silent = isPassing(err) && !(err as ProviderError).meta ? silent + 1 : 0;
+      said = err;
+      if (deps.waits && silent >= SILENT_SOUNDS) {
+        if (deps.waits.triesLeft) throw err;
+        stopped = `the voice service is not answering: ${message.slice(0, 200)}`;
+      }
       // A refusal that will not change for the next sound (the key, no credit) stops the asking.
       if (err instanceof ProviderError && !err.retryable && (err.status === 401 || err.status === 402 || /credit|API key/i.test(message))) stopped = `the provider refused: ${message.slice(0, 200)}`;
       why(`the provider failed: ${message.slice(0, 200)}`);
@@ -176,7 +203,12 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
         isMock: deps.voice.info.mock || r.meta.mock,
         metadata: { sfxKey: s.key, description: s.description, role: s.role, length: s.length, seconds: s.seconds, loop: s.loop, request: text, licence: r.licence.text, licenceUrl: r.licence.url, origin: 'generated', sfxRender: deps.scope.renderId, reuse: deps.scope.acrossVideos ? 'across-videos' : 'this-render' },
       } as const;
-      const row = deps.scope.acrossVideos ? await storeLibraryAsset(deps.db, deps.storage, { channelId: null, ...kept }) : await storeRenderSound(deps.db, deps.storage, deps.scope, kept);
+      const { db, storage, scope } = deps;
+      const row = await storing(() =>
+        scope.acrossVideos
+          ? storeLibraryAsset(db, storage, { channelId: null, ...kept })
+          : storeRenderSound(db, storage, scope, kept));
+      partSaved();
       out.files.set(s.key, { key: s.key, assetId: row.id, storageKey: row.storageKey, mimeType: row.mimeType, durationMs: r.durationMs, reused: false });
       out.generated++;
     } catch (err) {
@@ -185,6 +217,7 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
       why(`it could not be stored: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
     }
   }
+  if (silent && deps.waits?.triesLeft) throw said;
   if (stopped) out.notes.push(`no more sounds were asked for: ${stopped}`);
   return out;
 }

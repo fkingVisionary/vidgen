@@ -194,7 +194,9 @@ export interface FlashSounds {
 /**
  * A flash's sounds, through the sound effects library (ensureSounds): each found again in `scope` (the shared
  * library with SFX_REUSE_ACROSS_VIDEOS), else generated when `fits` allows its price (each call through the job's
- * ledger), then fetched into `dir`. Never fails: a sound that cannot be had is left out and said so.
+ * ledger), then fetched into `dir`. A sound that cannot be had is left out and said so. Only a voice service that does
+ * not answer fails it, while the job is tried again by itself (KI-969): the parts already made are kept, and the
+ * opening is not finished for good without its sounds.
  */
 export async function flashSoundsFor(ctx: StageContext, a: { sounds: readonly FlashSound[]; segmentKey: string; scope: SoundScope; fits: (usd: number) => Promise<boolean>; dir: string }): Promise<FlashSounds> {
   const planned = flashPlannedSounds(a.sounds, a.segmentKey);
@@ -212,6 +214,7 @@ export async function flashSoundsFor(ctx: StageContext, a: { sounds: readonly Fl
         return true;
       },
       signal: ctx.signal,
+      waits: { triesLeft: ctx.job.attempts < ctx.job.maxAttempts },
     },
     planned,
   );
