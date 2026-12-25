@@ -651,21 +651,28 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
   // they count what follows ("a flight 300 miles long", "in one room 200 people").
   const NAMED = `\\b(?:${NUMBERED})\\s+(?:No\\.\\s?|number\\s)?(\\d{3,4})(s?)\\b(?![,.]\\d)`;
   const names = new Map<string, string>();
+  const named = (digits: string) => {
+    const n = Number(digits);
+    if (digits[0] !== '0' && n % 100 === 0 && (n < 1000 || n % 1000 === 0)) return numberToWords(n, style);
+    return digits[0] !== '0' && digits.length === 4 ? pairWords(n) : digitsToWords(digits);
+  };
   for (const m of text.matchAll(new RegExp(NAMED, 'gi'))) {
     const digits = m[1]!;
-    const end = m.index + m[0].length;
+    const last = m.index + m[0].length;
+    // "Room 217-219" is both of them; a "747-400" is one aircraft.
+    const upTo = m[2] ? undefined : /^[–-](\d{3,4})\b(?![,.]\d|[–-]\d)/.exec(text.slice(last))?.[1];
+    const to = upTo !== undefined && Number(upTo) > Number(digits) ? upTo : null;
+    const end = last + (to ? to.length + 1 : 0);
     const after = text.slice(end);
     const next = following(after).is;
     // "in one cell 150 hungry men waited": with "one" or "the" before it the cell is no name, and the men are counted.
     const one = ONE_OF_THEM.test(text.slice(Math.max(0, m.index - 40), m.index));
     const counts = ['MEASURE', 'PEOPLE', 'PLURAL', ...(one ? ['DESCRIBED', 'COUNT'] : [])].includes(next);
     if (!m[2] && (counts || SCALE_AFTER.test(after)) && /^\p{Ll}/u.test(m[0])) continue;
-    const n = Number(digits);
-    let said = digitsToWords(digits);
-    if (digits[0] !== '0' && n % 100 === 0 && (n < 1000 || n % 1000 === 0)) said = numberToWords(n, style);
-    else if (digits[0] !== '0' && digits.length === 4) said = pairWords(n);
-    const start = end - m[2]!.length - digits.length;
-    add({ kind: 'NUMBER', start, end, spoken: `${said}${m[2]}`, confidence: 'HIGH' });
+    const said = named(digits);
+    const start = last - m[2]!.length - digits.length;
+    const spoken = to ? `${said} to ${named(to)}` : `${said}${m[2]}`;
+    add({ kind: to ? 'RANGE' : 'NUMBER', start, end, spoken, confidence: 'HIGH' });
     names.set(digits, said);
   }
   // The same number again in the same text is the same name: "a Boeing 727 … the 727's rear stairs".

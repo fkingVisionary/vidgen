@@ -221,6 +221,9 @@ const PHRASES: Record<string, [written: string, said: string][]> = {
     ['On the bus 150 of them slept.', 'On the bus one hundred and fifty of them slept.'],
     ['In the room 217 more waited.', 'In the room two hundred and seventeen more waited.'],
     ['In room 217 two men waited.', 'In room two one seven two men waited.'],
+    ['Room 217-219 was locked.', 'Room two one seven to two one nine was locked.'],
+    ['In one room 200-300 people slept.', 'In one room ~two hundred to three hundred people slept.'],
+    ['A Boeing 747-400 landed.', 'A Boeing seven four seven-four hundred landed.'],
     ['He was agent 007.', 'He was agent double oh seven.'],
   ],
   years: [
