@@ -184,6 +184,29 @@ export function revisionText(
   return typed && typed.scriptId === s?.id ? typed.text : revisionStart(s);
 }
 
+/**
+ * The script's owner turned its newest version down, and nothing runs (KI-972): what became of that, first on the page,
+ * and what to press. The rejection starts nothing by itself, and both ways on were folded: on a phone the page read as
+ * if it had done nothing. Null: no such version, or something runs.
+ */
+export function turnedDownText(
+  v: Pick<ScriptView, 'script' | 'scripts'>,
+  o: { status: string; running: boolean },
+): { title: string; said: string | null; next: string } | null {
+  const s = v.script;
+  if (!s || o.running || o.status !== 'SCRIPT_DRAFT') return null;
+  if (s.status !== 'REJECTED' || s.version !== v.scripts[0]?.version) return null;
+  const said = personRejection(s.approvals);
+  const usd = s.cost?.totalUsd ?? 0;
+  const written = `Writing v${s.version} cost ${withLocal(formatUsd(usd), usd)}; a revision takes about as much.`;
+  const revise = `Have it revised below${said ? ', with your words' : ''}, or write a fresh draft.`;
+  return {
+    title: said ? `You turned v${s.version} down` : `Script v${s.version} was turned down`,
+    said,
+    next: `Nothing is written until you ask for it. ${revise}${usd >= 0.005 ? ` ${written}` : ''}`,
+  };
+}
+
 export function ScriptActions({ project: p, view: v, running, onQueued }: { project: ProjectDetailView; view: ScriptView; running: boolean; onQueued: () => void }) {
   const [notes, setNotes] = useState('');
   const [gateNotes, setGateNotes] = useState('');
@@ -194,6 +217,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   const brief = revisionText(s, typed);
   // The script stage reads the newest version's rejection itself; an older one's words are only in the box.
   const newestTurnedDown = !!said && s?.version === v.scripts[0]?.version;
+  const turnedDown = turnedDownText(v, { status: p.status, running });
   // Off by default: the performance pass stays within the runtime maximum unless the user says otherwise.
   const [overMax, setOverMax] = useState(false);
   const over = overMax ? { allowPerformanceOverMax: true } : {};
@@ -267,6 +291,14 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
             Generate Script Draft
           </button>
           {v.editorial.generate.reason && <span className="ml-2 text-xs text-amber-700">{v.editorial.generate.reason}</span>}
+        </div>
+      )}
+
+      {turnedDown && (
+        <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-950" data-turned-down>
+          <p className="font-semibold">{turnedDown.title}</p>
+          {turnedDown.said && <p className="mt-1 break-words">“{turnedDown.said}”</p>}
+          <p className="mt-1">{turnedDown.next}</p>
         </div>
       )}
 
@@ -366,7 +398,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
       )}
 
       {s && v.editorial.revise.allowed && !running && (
-        <details className="rounded-md border border-sky-200 bg-sky-50/50 p-3 text-sm">
+        <details open={!!turnedDown} className="rounded-md border border-sky-200 bg-sky-50/50 p-3 text-sm">
           <summary className="cursor-pointer font-medium text-sky-900">Generate Revision of v{s.version} (the whole script)…</summary>
           <p className="mt-2 text-stone-700">The writer rewrites the whole script from your brief — the plan is made again, then the script editor, the fact checker and the performance pass review it. v{s.version} is kept. To change one section only, use “Regenerate section” on it (cheaper: the others are copied unchanged).</p>
           {said && (

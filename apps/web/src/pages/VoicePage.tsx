@@ -63,6 +63,7 @@ import {
   plansEstimate,
   noOwnVoiceLabel,
   noPhonemesText,
+  oldNamesStop,
   oldReadingsNext,
   oldReadingsText,
   productionMode,
@@ -80,6 +81,9 @@ import {
 } from '../voice-plan.ts';
 
 type Tab = 'run' | 'generate' | 'pronunciation' | 'profile';
+
+/** Whether a link's anchor is on the run tab: a run's takes, or its parts that say a name the old way. */
+const onRunTab = (hash: string) => hash === `#${ANCHORS.takes}` || hash === `#${ANCHORS.names}`;
 
 /**
  * Narration: an approved script read aloud in small chunks of natural
@@ -111,11 +115,11 @@ export function VoicePage() {
   const { hash, key } = useLocation();
   // A link (a next step) opens the tab it names: a run's takes are on the run tab.
   useEffect(() => {
-    if (hash === `#${ANCHORS.takes}`) setTab('run');
+    if (onRunTab(hash)) setTab('run');
     else if (linkedTab) setTab(linkedTab);
   }, [hash, key, linkedTab]);
-  // The takes are on the run tab: opened there once it shows.
-  useAnchor(voice.isSuccess && (hash !== `#${ANCHORS.takes}` || tab === 'run'));
+  // The takes, and the names said the old way, are on the run tab: opened there once it shows.
+  useAnchor(voice.isSuccess && (!onRunTab(hash) || tab === 'run'));
   const stamp = project.data ? `${project.data.status}|${project.data.jobs.filter((j) => j.type === 'VOICE').map((j) => `${j.id}:${j.status}`).join(',')}` : null;
   const queryClient = useQueryClient();
   const last = useRef<string | null>(null);
@@ -239,10 +243,11 @@ function ProviderStrip({ view: v }: { view: VoiceView }) {
   );
 }
 
-function Gate({ view: v, projectId }: { view: VoiceView; projectId: string }) {
+export function Gate({ view: v, projectId }: { view: VoiceView; projectId: string }) {
   const [notes, setNotes] = useState('');
   const decide = useVoiceRequest((decision: 'APPROVED' | 'REJECTED') => api.approve(projectId, { gate: 'VOICE', decision, ...(notes ? { notes } : {}) }));
   if (v.project.status !== 'VOICE_REVIEW' && v.project.status !== 'VOICE_COMPLETE') return null;
+  const stop = oldNamesStop(v);
   return (
     <Section title="Final narration approval" id={ANCHORS.gate}>
       {v.project.status === 'VOICE_COMPLETE' ? (
@@ -254,13 +259,14 @@ function Gate({ view: v, projectId }: { view: VoiceView; projectId: string }) {
           <p className="text-sm text-stone-600">Approve the assembled narration of the whole approved script: every chunk's current take approved, nothing blocking. An audition is not the narration.</p>
           <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes (optional)" className="w-full max-w-md rounded-md border border-stone-300 px-2 py-1 text-sm" />
           <div className="flex flex-wrap gap-2">
-            <button disabled={decide.isPending} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-600 text-white hover:bg-emerald-700`}>
+            <button disabled={decide.isPending || !!stop} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-600 text-white hover:bg-emerald-700`}>
               Approve narration
             </button>
             <button disabled={decide.isPending} onClick={() => decide.mutate('REJECTED')} className={`${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}>
               Send back
             </button>
           </div>
+          {stop && <p className="text-sm text-amber-900">{stop}</p>}
           {decide.error && <p className="text-sm text-red-700">{decide.error.message}</p>}
         </div>
       )}
@@ -463,7 +469,7 @@ function OldReadings({ view: v, term }: { view: VoiceView; term?: string }) {
   const note = 'text-xs break-words text-amber-900';
   const press = `${button} min-h-11 w-full bg-stone-900 text-white hover:bg-stone-800 sm:w-auto`;
   return (
-    <div className={box} data-old-readings={term ?? ''}>
+    <div className={box} data-old-readings={term ?? ''} {...(term === undefined ? { id: ANCHORS.names } : {})}>
       {text && (
         <>
           <p className="text-sm font-medium break-words text-amber-950">{text}.</p>

@@ -571,6 +571,17 @@ export function oldReadingsNext(
   return { offer: true, note: `The narration is approved: once ${once} recorded, it needs approving again.` };
 }
 
+/**
+ * Why the whole narration cannot be approved yet though every take is (KI-973; null: it can, as far as names go): a
+ * part still says a corrected name the old way, and the server refuses it. Sending the narration back stays open.
+ */
+export function oldNamesStop(v: Pick<VoiceView, 'oldReadings'>): string | null {
+  const n = v.oldReadings && !v.oldReadings.kept ? v.oldReadings.parts.length : 0;
+  if (!n) return null;
+  const [parts, it] = n === 1 ? ['part still says', 'it'] : ['parts still say', 'them'];
+  return `${n} ${parts} a name the old way: record ${it} again first, in the box at the top of the run.`;
+}
+
 /** A name given as phonemes to a voice that takes none, beside that name or for the run (KI-973; null: none is). */
 export function noPhonemesText(names: readonly string[]): string | null {
   if (!names.length) return null;

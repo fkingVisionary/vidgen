@@ -12,6 +12,7 @@ import {
   EpisodeResumedData,
   EpisodeStatusChangedData,
   OWNER_HOLD_WORDS,
+  serviceAwayError,
   spokenWordCount,
   type EpisodeFirstStoryView,
   type EpisodePageView,
@@ -639,6 +640,11 @@ describe('KI-658: at L0 a story whose step failed waits for its owner to try it 
     // Nothing escalates it at L0 (its Autopilot does not act there), so before KI-658 nothing listed it.
     await researched(db, p1);
     await scriptApproved(db, p1);
+    // First its script, turned down: the next one is a revision, which nothing writes by itself (KI-972).
+    await db.script.updateMany({ where: { projectId: p1 }, data: { status: 'REJECTED' } });
+    await db.project.update({ where: { id: p1 }, data: { status: 'SCRIPT_DRAFT', statusChangedAt: new Date() } });
+    expect(lane(await page())).toMatchObject({ state: 'YOU', doing: 'Waits for you: have its script revised' });
+    await db.script.updateMany({ where: { projectId: p1 }, data: { status: 'APPROVED' } });
     await db.project.update({ where: { id: p1 }, data: { status: 'FAILED', failedFromStatus: 'VOICE_GENERATING', statusChangedAt: new Date() } });
     let v = await page();
     const title = lane(v).title;
@@ -650,6 +656,14 @@ describe('KI-658: at L0 a story whose step failed waits for its owner to try it 
     v = await page();
     expect(lane(v)).toMatchObject({ state: 'WAIT', doing: EPISODE_PROGRESS_WORDS.wait.QUEUED });
     expect(steps(v)).toEqual([]);
+    // KI-970: its try met a voice service that is down, as the runner leaves the job: the lane says so, and until when.
+    const error = serviceAwayError('The voice service is having trouble (HTTP 503)', 'ProviderError: [x] HTTP 503');
+    const waits = { attempts: 1, runAfter: new Date(Date.now() + 5 * 60_000), error };
+    await db.job.update({ where: { id: retry.id }, data: waits });
+    expect(lane(await page())).toMatchObject({
+      state: 'WAIT',
+      doing: 'The voice service is having trouble. It is tried again by itself in about 5 minutes: nothing for you to do.',
+    });
     await db.job.update({ where: { id: retry.id }, data: { status: 'SUCCEEDED' } });
 
     // Narrated, planned and rendered; its render failed: its owner starts it again on the Animation page, the error unsaid.
@@ -805,7 +819,10 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     expect(await db.animationRender.count({ where: { projectId: ep.p1 } })).toBe(2);
     // Kept, so the render that failed before that is not asked for again: trying it would be paid for, for nothing.
     expect(await needs()).toEqual([]);
-    expect((await ep.page()).progress.stories.find((l) => l.projectId === ep.p1)).toMatchObject({ state: 'JUDGE', needsYou: null });
+    const after = (await ep.page()).progress;
+    expect(after.stories.find((l) => l.projectId === ep.p1)).toMatchObject({ state: 'DONE', doing: EPISODE_PROGRESS_WORDS.kept, needsYou: null });
+    // Nor does the page say that the Judge works on it: the other stories do what is being done.
+    expect(after.now.sentence).not.toContain('Judge');
   });
 
   it('reaches PRODUCING with story 1 kept after the Judge asked to drop it from the order; its owner is asked, and it cannot be replaced from the hold', async () => {

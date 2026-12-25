@@ -456,6 +456,12 @@ describe('voice engine (MOCK voice, real database)', () => {
     expect(found.map((f) => [f.ref, f.severity])).toEqual(old.parts.map((p) => [p.ref, 'BLOCKING']));
     const approveGate = () => s.projects.recordApproval(projectId, { gate: 'VOICE', decision: 'APPROVED' }, 'editor');
     await expect(approveGate()).rejects.toThrow(/is now to be said as "Zanzibar": record this part again/);
+    // The next step reads it too, or it would send its owner to that refusal: how many parts, while the gate waits.
+    const summary = async () => {
+      const project = await db.project.findUniqueOrThrow({ where: { id: projectId } });
+      return (await loadNarrationSummary({ db, providers: s.providers }, project)).full!;
+    };
+    expect(await summary()).toMatchObject({ takes: { approved: run1.chunks.length }, oldNames: old.parts.length });
     // The button: new takes of those parts only, which say it the new way. No approval passes on an old one.
     const first = run1.chunks.find((c) => c.id === old.parts[0]!.chunkId)!;
     await db.voiceGeneration.update({ where: { id: first.current!.id }, data: { status: 'IN_REVIEW' } });
@@ -472,6 +478,7 @@ describe('voice engine (MOCK voice, real database)', () => {
     expect(v.oldReadings).toBeNull();
     expect(v.run!.chunks.find((c) => c.id === first.id)!.current!.words.some((w) => w.word === term)).toBe(true);
     expect(await s.service.approveAll(run1.id, 'editor')).toMatchObject({ approved: old.parts.length, skipped: 0 });
+    expect(await summary()).not.toHaveProperty('oldNames');
     await approveGate();
     expect(await statusOf(projectId)).toBe('VOICE_COMPLETE');
     // Corrected again once the voice is approved: offered while nothing is made on it yet.

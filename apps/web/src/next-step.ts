@@ -31,7 +31,7 @@ export interface NextStep {
 /** Where a next step's button goes on a page: the run's takes, the VOICE gate, the plan form, the decision. */
 // `progress` and `open` are on the Animation page: the line that says how far a render is, and the render that is open
 // (its video, or why it failed). A button that only named the page did nothing when tapped on that page itself.
-export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', progress: 'render-progress', open: 'open-render', judge: 'judge', jobs: 'jobs' } as const;
+export const ANCHORS = { takes: 'takes', names: 'old-names', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', progress: 'render-progress', open: 'open-render', judge: 'judge', jobs: 'jobs' } as const;
 
 /** The page a next step's button opens ("/projects/tulip-mania/storyboard"): its pill in the project's tabs is the one marked. */
 export const stepPage = (s: NextStep) => s.action.to.split(/[?#]/)[0]!;
@@ -129,6 +129,13 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
     // Once the whole script is narrated, its takes and then the VOICE gate come first.
     if (p.status === 'VOICE_REVIEW' && full) {
       if (full.takes.approved < full.takes.total) return voice.takes(full);
+      // KI-973: the button "Approve the narration" refuses while a part says a corrected name the old way.
+      if (full.oldNames) {
+        const one = full.oldNames === 1;
+        const [parts, it] = one ? ['part still says', 'it'] : ['parts still say', 'them'];
+        const text = `${full.oldNames} ${parts} a name the old way: record ${it} again, then approve the narration.`;
+        return todo(text, `Record ${one ? 'that part' : 'those parts'} again`, `${base}/voice?run=${full.number}#${ANCHORS.names}`);
+      }
       return todo('Every take of the whole narration is approved: approve the narration on the Voice page.', 'Approve the narration', `${base}/voice?run=${full.number}#${ANCHORS.gate}`);
     }
     const storyboardable = p.status === 'VOICE_REVIEW' && realStages.includes('VISUAL_PLAN');

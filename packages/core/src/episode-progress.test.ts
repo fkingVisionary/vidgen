@@ -8,6 +8,8 @@ import {
   partLabel,
   runtimeOf,
   sectionsOf,
+  serviceAwayError,
+  serviceAwayWords,
   storiesLineOf,
   storyLaneOf,
   storyOwnerStepOf,
@@ -326,6 +328,60 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
       { status: 'STORYBOARD_REVIEW' },
     ];
     for (const f of none) expect(storyLaneOf({ ...again, ...f }).you, JSON.stringify(f)).toBeUndefined();
+  });
+
+  it('KI-968: the story made first is finished once its owner kept it: the Judge no longer works on it', () => {
+    const render = { status: 'SUCCEEDED' as const, passed: false, kept: true };
+    // At its approved storyboard, or at VOICE_COMPLETE where that was approved as a preview; every step of the way.
+    for (const status of ['STORYBOARD_APPROVED', 'VOICE_COMPLETE'] as const) {
+      for (const episodeStatus of ['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING', 'PRODUCING'] as const) {
+        const lane = storyLaneOf(l0({ status, episodeStatus, render }));
+        expect(lane, `${status} ${episodeStatus}`).toMatchObject({ at: null, state: 'DONE', doing: 'Finished. You kept it.', done: 7 });
+        expect(lane.you).toBeUndefined();
+      }
+    }
+    const first = l0({ status: 'STORYBOARD_APPROVED', episodeStatus: 'NARRATING', render });
+    expect(storyLaneOf({ ...first, render: { ...render, replan: true } })).toMatchObject({ state: 'DONE' });
+    expect(storyLaneOf({ ...first, segment: { status: 'RENDERED' } })).toMatchObject({ state: 'DONE', doing: W.done });
+    // Asked about after all, made again, or not kept: as before.
+    expect(storyLaneOf({ ...first, held: true })).toMatchObject({ state: 'YOU', doing: W.held });
+    expect(storyLaneOf({ ...first, escalation: { kind: 'judge-escalated' } })).toMatchObject({ state: 'YOU' });
+    expect(storyLaneOf({ ...first, running: ['ANIMATION_RENDER'] })).toMatchObject({ state: 'WORKING' });
+    expect(storyLaneOf({ ...first, render: { ...render, status: 'FAILED' } })).toMatchObject({ state: 'FAILED' });
+    expect(storyLaneOf({ ...first, status: 'SCRIPT_REVIEW' })).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve its script' });
+    expect(storyLaneOf({ ...first, render: { ...render, kept: false } })).toMatchObject({ state: 'JUDGE' });
+  });
+
+  it('KI-972: a script that was turned down is to be revised, not started', () => {
+    const sent = l0({ status: 'SCRIPT_DRAFT', episodeStatus: 'SCRIPTING', scriptTurnedDown: true });
+    const step = { kind: 'START' as const, job: 'SCRIPT' as const, revise: true as const };
+    expect(storyLaneOf(sent)).toMatchObject({ at: 'SCRIPT', state: 'YOU', doing: 'Waits for you: have its script revised', you: step });
+    expect([storyStepHref(step, 'p1'), storyStepAction(step)]).toEqual([frameHoldHref('SCRIPT', 'p1'), 'Open the script']);
+    expect(storyLaneOf({ ...sent, running: ['SCRIPT'] })).toMatchObject({ state: 'WORKING', doing: 'Writing the script' });
+    // A new structure since: its script is a first one again. Above L0 the Autopilot writes it.
+    expect(storyLaneOf({ ...sent, status: 'STORY_APPROVED' })).toMatchObject({ doing: 'Waits for you: start its script' });
+    expect(storyLaneOf({ ...sent, owner: false }).you).toBeUndefined();
+  });
+
+  it('KI-970: a step that waits for a service that is down says so, and when it is tried again', () => {
+    const error = serviceAwayError('The AI service is having trouble (HTTP 503)', 'ProviderError: [llm] HTTP 503');
+    const away = serviceAwayWords(error, 5 * 60_000);
+    expect(away).toBe('The AI service is having trouble. It is tried again by itself in about 5 minutes: nothing for you to do.');
+    expect(serviceAwayWords(error, 20_000)).toContain('in a moment');
+    expect(serviceAwayWords(error, 61_000)).toContain('in about a minute:');
+    expect(serviceAwayWords(serviceAwayError('The database did not answer', 'x'), 60_000)).toMatch(/^The database did not answer\. It is tried again/);
+    // Due already, another error, or none.
+    for (const none of [serviceAwayWords(error, 0), serviceAwayWords('Error: boom', 60_000), serviceAwayWords(null, 60_000)]) expect(none).toBeNull();
+
+    expect(storyLaneOf(l0({ status: 'RESEARCHING', queued: ['RESEARCH'], away }))).toMatchObject({ state: 'WAIT', doing: away });
+    expect(storyLaneOf(l0({ status: 'VOICE_REVIEW', queued: ['STORYBOARD_PREVIEW'], away }))).toMatchObject({ doing: away });
+    expect(storyLaneOf(l0({ status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', queued: ['SCRIPT'], away }))).toMatchObject({ doing: away });
+    const board = { status: 'STORYBOARD_APPROVED' as const, episodeStatus: 'PRODUCING' as const, queued: ['ANIMATION_RENDER' as const] };
+    expect(storyLaneOf(l0({ ...board, render: { status: 'QUEUED', passed: false }, otherRendering: true, away }))).toMatchObject({ doing: away });
+    const frame = { episodeStatus: 'PRODUCING' as const, status: 'SCRIPT_APPROVED' as const, parts: [], queued: ['VOICE' as const] };
+    expect(frameLaneOf({ ...frame, away })).toMatchObject({ state: 'WAIT', doing: away });
+    expect(frameLaneOf(frame)).toMatchObject({ state: 'WAIT', doing: W.wait.QUEUED });
+    expect(storyLaneOf(l0({ status: 'RESEARCHING', queued: ['RESEARCH'], away: null }))).toMatchObject({ doing: W.wait.QUEUED });
   });
 
   it('says it plainly: no status name, code or key', () => {

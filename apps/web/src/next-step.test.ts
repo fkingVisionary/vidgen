@@ -112,6 +112,18 @@ describe("a project's next step", () => {
     });
   });
 
+  it('every take approved, and a name corrected since: to the part that says it the old way, not to a button that refuses (KI-973)', () => {
+    const all = { takes: { approved: 80, total: 80 }, id: 'run-9', number: 9, kind: 'FULL' as const, variant: null };
+    const step = (oldNames?: number) => nextStep(project('VOICE_REVIEW', { narration: narration(run3(11), { full: run3(80, { ...all, ...(oldNames ? { oldNames } : {}) }) }) }), REAL);
+    expect(step(1)).toEqual({
+      text: '1 part still says a name the old way: record it again, then approve the narration.',
+      action: { label: 'Record that part again', to: `/projects/tulip-mania/voice?run=9#${ANCHORS.names}` },
+      tone: 'TODO',
+    });
+    expect(step(3)).toMatchObject({ text: '3 parts still say a name the old way: record them again, then approve the narration.', action: { label: 'Record those parts again' } });
+    expect(step()!.action.label).toBe('Approve the narration');
+  });
+
   it('after the VOICE gate: plan the whole storyboard, wait for it, review it, and done', () => {
     expect(nextStep(project('VOICE_COMPLETE'), REAL)).toEqual({ text: 'The narration is approved: plan the storyboard of the whole film on it.', action: { label: 'Plan the storyboard', to: '/projects/tulip-mania/storyboard#plan' }, tone: 'TODO' });
     expect(nextStep(project('VISUAL_PLANNING', { jobs: [job('VISUAL_PLAN')] }), REAL)?.tone).toBe('WAIT');

@@ -388,7 +388,7 @@ export async function loadProduction(deps: ProfileViewDeps, project: Pick<Projec
  * newest with every take approved, else the newest) and the newest full run
  * of the approved script. A read: no profile is made or adopted.
  */
-export async function loadNarrationSummary(deps: ProfileViewDeps, project: Pick<Project, 'id' | 'masterLanguage'>): Promise<NarrationSummaryView> {
+export async function loadNarrationSummary(deps: ProfileViewDeps, project: Pick<Project, 'id' | 'masterLanguage' | 'status'>): Promise<NarrationSummaryView> {
   const { db } = deps;
   const approved = await approvedScript(db, project.id);
   const rows = await db.voiceRun.findMany({
@@ -422,11 +422,22 @@ export async function loadNarrationSummary(deps: ProfileViewDeps, project: Pick<
   const chosen = chosenRun(runs.map((r) => r.input), origin, project.id);
   const full = approved ? rows.find((r) => r.kind === 'FULL' && r.scriptId === approved.id) : undefined;
   const brief = (id: string) => runs.find((r) => r.brief.id === id)!.brief;
+  // Read only where the next step would say "approve the narration" (KI-973).
+  const takes = full && brief(full.id).takes;
+  const ready = project.status === 'VOICE_REVIEW' && !!takes && takes.approved === takes.total;
+  const oldNames = full && ready ? await partsWithOldNames(db, full.id, approved) : 0;
   return {
     runs: runs.length,
     chosen: chosen ? { ...brief(chosen.run.id), reason: chosen.reason } : null,
-    full: full ? brief(full.id) : null,
+    full: full ? { ...brief(full.id), ...(oldNames ? { oldNames } : {}) } : null,
   };
+}
+
+/** How many parts of a run still say a name the old way (takesWithOldReadings, as the Voice page and the gate do). */
+async function partsWithOldNames(db: Database, runId: string, approved: { id: string } | null): Promise<number> {
+  const include = { chunks: RUN_INCLUDE.chunks, profile: RUN_INCLUDE.profile };
+  const run = await db.voiceRun.findUniqueOrThrow({ where: { id: runId }, include });
+  return takesWithOldReadings(run.chunks, await runNames(db, run, approved)).length;
 }
 
 // ── The Voice page ───────────────────────────────────────────────────────────

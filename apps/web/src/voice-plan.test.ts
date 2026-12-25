@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   CHUNK_SECONDS,
   DEFAULT_VOICE_PROFILE_CONFIG,
@@ -11,12 +12,16 @@ import {
   type VoiceQaFinding,
   type VoiceSettingDescriptor,
   type VoiceTakeConfigView,
+  type VoiceView,
 } from '@docengine/core';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { sentenceSpans as engineSentences } from '../../../modules/voice/src/text.ts';
 import { ELEVENLABS_MODELS } from '../../../packages/providers/src/elevenlabs/models.ts';
 import { ELEVENLABS_SETTINGS } from '../../../packages/providers/src/elevenlabs/settings.ts';
 import { sentVoiceSettings } from '../../../packages/providers/src/voice-settings.ts';
+import { Gate } from './pages/VoicePage.tsx';
 import {
   CHUNK_SIZES,
   approveAllText,
@@ -36,6 +41,7 @@ import {
   plansEstimate,
   noOwnVoiceLabel,
   noPhonemesText,
+  oldNamesStop,
   oldReadingsNext,
   oldReadingsText,
   productionMode,
@@ -465,6 +471,26 @@ describe('reviewing a run', () => {
     expect(oldReadingsNext(page('STORYBOARD_REVIEW', { editorial: closed }), 1).offer).toBe(false);
     const running = page('VOICE_GENERATING', { editorial: closed, activeJob: {} as Page['activeJob'] });
     expect(oldReadingsNext(running, 1).note).toMatch(/^A voice job is running/);
+  });
+
+  it('stops the approval of the whole narration while a part says it the old way, not of one that is kept (KI-973)', () => {
+    const old = (n: number, kept: 'STORYBOARD' | null = null) =>
+      ({ oldReadings: { kept, parts: Array.from({ length: n }, () => ({})) } }) as unknown as Parameters<typeof oldNamesStop>[0];
+    expect(oldNamesStop(old(1))).toBe('1 part still says a name the old way: record it again first, in the box at the top of the run.');
+    expect(oldNamesStop(old(2))).toBe('2 parts still say a name the old way: record them again first, in the box at the top of the run.');
+    for (const none of [old(0), old(2, 'STORYBOARD'), { oldReadings: null }]) expect(oldNamesStop(none)).toBeNull();
+
+    const gate = (v: Parameters<typeof oldNamesStop>[0]) => {
+      const view = { ...v, project: { status: 'VOICE_REVIEW' }, editorial: { approve: { allowed: true, reason: null } } } as unknown as VoiceView;
+      const node = createElement(Gate, { view, projectId: 'p1' });
+      return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, node));
+    };
+    const off = (html: string, label: string) => new RegExp(`<button disabled=""[^>]*>${label}</button>`).test(html);
+    expect(off(gate(old(1)), 'Approve narration')).toBe(true);
+    // Sending it back stays open.
+    expect(off(gate(old(1)), 'Send back')).toBe(false);
+    expect(gate(old(1))).toContain('1 part still says a name the old way');
+    expect(off(gate(old(0)), 'Approve narration')).toBe(false);
   });
 
   it('say that a voice cannot use phonemes, and what to do instead (KI-973)', () => {

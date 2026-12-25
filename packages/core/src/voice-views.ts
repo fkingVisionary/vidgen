@@ -473,6 +473,11 @@ export interface NarrationRunView {
   durationMs: number | null;
   /** Narrates another script version than the approved one. */
   stale: boolean;
+  /**
+   * KI-973: how many of its parts still say a name the old way, though every take is approved: the narration cannot be
+   * approved until they are recorded again. Only for the `full` run while it waits for that approval; absent: none.
+   */
+  oldNames?: number;
 }
 
 /** A project's narration in brief, for its next step. */

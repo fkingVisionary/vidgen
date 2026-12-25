@@ -4,7 +4,7 @@ import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { HeldNote } from './components/script.tsx';
-import { ScriptActions, revisionStart, revisionText } from './pages/ScriptPage.tsx';
+import { ScriptActions, revisionStart, revisionText, turnedDownText } from './pages/ScriptPage.tsx';
 
 /** A script a person turned down (KI-972): the revision box opens with their words, so that they are not typed twice. */
 
@@ -76,6 +76,41 @@ describe('the revision box of a script', () => {
   it('a word or two is long enough to send', () => {
     expect(revisionStart({ status: 'REJECTED', approvals: [approval('REJECTED', 'Too slow')] })).toBe('What was wrong: Too slow');
     expect(revisionStart(null)).toBe('');
+  });
+});
+
+describe('the first line of the page of a script that was turned down (KI-972)', () => {
+  it('says that it was, in the words given, what happens next, and opens the revision with its button ready', () => {
+    const out = html('REJECTED', [approval('REJECTED', WORDS)]);
+    const [card] = out.match(/<div[^>]*data-turned-down[^>]*>.*?<\/div>/) ?? [''];
+    expect(card).toContain('You turned v3 down');
+    expect(card).toContain(`“${WORDS}”`);
+    expect(card).toContain('Nothing is written until you ask for it. Have it revised below, with your words, or write a fresh draft.');
+    expect(out).toMatch(/<details open=""[^>]*><summary[^>]*>Generate Revision of v3/);
+    expect(out.indexOf('data-turned-down')).toBeLessThan(out.indexOf('Generate Revision of v3'));
+  });
+
+  const script = (over: object = {}) => ({ version: 3, status: 'REJECTED', approvals: [approval('REJECTED', WORDS)], cost: { totalUsd: 0.92 }, ...over }) as unknown as ScriptVersionView;
+  const text = (s: ScriptVersionView | null, o: { status?: string; running?: boolean; newest?: number } = {}) =>
+    turnedDownText({ script: s, scripts: [{ version: o.newest ?? 3 }] } as unknown as ScriptView, { status: o.status ?? 'SCRIPT_DRAFT', running: !!o.running });
+
+  it('names about what a revision costs, by what the version cost', () => {
+    expect(text(script())!.next).toMatch(/ Writing v3 cost \$0\.92.*; a revision takes about as much\.$/);
+    expect(text(script({ cost: { totalUsd: 0 } }))!.next).toMatch(/fresh draft\.$/);
+  });
+
+  it('does not put another’s words, or none, in the owner’s mouth', () => {
+    for (const approvals of [[approval('REJECTED', null)], [approval('REJECTED', WORDS, 'judge')]]) {
+      expect(text(script({ approvals }))).toMatchObject({ title: 'Script v3 was turned down', said: null });
+    }
+  });
+
+  it('is not there for any other version or state', () => {
+    for (const none of [
+      text(null), text(script(), { running: true }), text(script(), { status: 'SCRIPT_REVIEW' }), text(script(), { newest: 4 }),
+      text(script({ status: 'IN_REVIEW' })),
+    ]) expect(none).toBeNull();
+    expect(html('IN_REVIEW', [])).not.toContain('data-turned-down');
   });
 });
 
