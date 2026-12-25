@@ -13,6 +13,7 @@ import {
   type SignedUrlOptions,
   type StorageProvider,
   type StoredObject,
+  type TransferOptions,
 } from '@docengine/providers';
 import type { Database } from '@docengine/database';
 import { createScriptStage } from '@docengine/script';
@@ -92,9 +93,14 @@ class FlakyStorage implements StorageProvider {
   readonly info = this.inner.info;
   puts: string[] = [];
   failOn = new Map<number, ProviderError>();
-  async put(key: string, body: Uint8Array | string, opts: PutOptions): Promise<StoredObject> {
+  /** While set, nothing is answered. */
+  down: ProviderError | null = null;
+  /** What each write may be cut off by. */
+  signals: (AbortSignal | undefined)[] = [];
+  async put(key: string, body: Uint8Array | string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
     this.puts.push(key);
-    const failure = this.failOn.get(this.puts.length);
+    this.signals.push(opts.signal);
+    const failure = this.down ?? this.failOn.get(this.puts.length);
     if (failure) throw failure;
     return this.inner.put(key, body, opts);
   }
@@ -104,7 +110,8 @@ class FlakyStorage implements StorageProvider {
   getRange(key: string, start: number, end: number) {
     return this.inner.getRange(key, start, end);
   }
-  head(key: string) {
+  async head(key: string) {
+    if (this.down) throw this.down;
     return this.inner.head(key);
   }
   delete(key: string) {
@@ -328,6 +335,39 @@ describe('voice stage (MOCK voice, real database)', () => {
     expect(storage.puts).toHaveLength(run.chunks.length + 1);
     expect(storage.puts[0]).toBe(storage.puts[1]);
     expect(run.chunks.every((c) => c.current?.status === 'IN_REVIEW')).toBe(true);
+    // A stop of the job can cut a write off (KI-970: storageUntil says when).
+    expect(storage.signals.every((s) => s instanceof AbortSignal && !s.aborted)).toBe(true);
+  });
+
+  it('buys nothing more while the storage is down: the job waits for it, and then makes the rest (KI-970)', async () => {
+    const voice = new ScriptedVoice();
+    const storage = new FlakyStorage();
+    // The storage goes away while the second take is being made.
+    voice.onCall = (n) => {
+      if (n === 2) storage.down = new ProviderError('s3', 'PUT projects/x.wav: HTTP 503 SlowDown', true, { status: 503 });
+    };
+    const s = setup({ voice, storage });
+    const projectId = await approvedScript(s);
+    const { run: number } = await s.service.createRun(projectId, { scope: AUDITION }, 'editor');
+    await s.runner.drain();
+    const job = await voiceJob(projectId);
+    // Three tries, and one lost take: each later try looked before it bought.
+    expect(job).toMatchObject({ status: 'FAILED', attempts: 3 });
+    expect(job.error).toMatch(/^Error: The file storage is not answering, so no more narration is bought until it does\. /);
+    expect(voice.calls).toHaveLength(2);
+    const waited = await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_RETRY_SCHEDULED' } });
+    const said = waited.map((e) => (e.data as { serviceDown?: string }).serviceDown);
+    expect(said).toEqual(Array(2).fill('The s3 service is having trouble (HTTP 503)'));
+    let run = await runOf(projectId, number);
+    const statuses = () => run.chunks.map((c) => c.current?.status ?? null);
+    expect(statuses()).toEqual(['IN_REVIEW', ...Array(run.chunks.length - 1).fill(null)]);
+
+    storage.down = null;
+    await s.projects.retryJob(job.id, 'editor');
+    await s.runner.drain();
+    run = await runOf(projectId, number);
+    expect(voice.calls).toHaveLength(run.chunks.length);
+    expect(statuses()).toEqual(['IN_REVIEW', null, ...Array(run.chunks.length - 2).fill('IN_REVIEW')]);
   });
 
   it('fails a take whose audio storage refuses (ledger kept), stops before paying for more, still reassembles, and a retry never sends it again', async () => {

@@ -271,7 +271,8 @@ describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
         },
       },
     } as unknown as Database;
-    const storage = { put: async (key: string) => void puts.push(key) } as unknown as StorageProvider;
+    const put = async (key: string) => void puts.push(key);
+    const storage = { info: { name: 'store' }, put } as unknown as StorageProvider;
     return { rows, puts, db, storage };
   };
   const sounds = planSounds({
@@ -341,6 +342,16 @@ describe('where the sounds are kept (SFX_REUSE_ACROSS_VIDEOS)', () => {
     const real = Object.assign(new MockVoiceProvider(), { info: { kind: 'VOICE' as const, name: 'real', mock: false, rates: [] } });
     const r = await ensureSounds(deps(f, shared('render-2'), real), sounds);
     expect([r.generated, r.reused]).toEqual([3, 0]);
+  });
+
+  it('buys no other sound for a storage that does not take this one: the next try goes on (KI-970)', async () => {
+    const f = fakes();
+    const down = new ProviderError('store', 'PUT a.mp3: HTTP 503', true, { status: 503 });
+    const away = { ...f, storage: { ...f.storage, put: async () => Promise.reject(down) } };
+    const first = deps(away, own());
+    await expect(ensureSounds(first, sounds)).rejects.toBe(down);
+    expect(first.asked).toHaveLength(1);
+    expect((await ensureSounds(deps(f, own()), sounds)).generated).toBe(3);
   });
 
   it('never fails: over the ceiling, a provider down, no credit (then nothing more is asked), no sound effects at all', async () => {

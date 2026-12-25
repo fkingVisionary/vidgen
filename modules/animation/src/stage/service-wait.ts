@@ -1,4 +1,4 @@
-import { ProviderError } from '@docengine/providers';
+import { ProviderError, noSuchObject } from '@docengine/providers';
 
 /**
  * KI-969: a render waits out a service that is not answering.
@@ -76,6 +76,28 @@ export const isSchemaMismatch = (err: ProviderError) =>
  */
 export const isPassing = (err: unknown): boolean =>
   err instanceof ProviderError && err.retryable && !isSchemaMismatch(err);
+
+/**
+ * KI-970: whether a failure is the file storage's own: it did not answer, or it refused. Not that a file is missing,
+ * which is an answer. A render goes on without what some files are read for (the light of a place, its furniture, its
+ * sky, the white left in a drawing): right for a file that is not there or cannot be read, but an outage taken for one
+ * made a plainer video, and nobody was told. This failure ends the try instead, and the job waits for the storage.
+ */
+export const storageFailed = (err: unknown, storage: { info: { name: string } }): boolean =>
+  err instanceof ProviderError && err.provider === storage.info.name && !noSuchObject(err);
+
+/**
+ * What is asked for, or the job's stop where that comes first (KI-970). For what is read by another part of the system,
+ * which knows no job: the narration, whose storage may take minutes to say that it does not answer.
+ */
+export function orStopped<T>(asked: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    signal.addEventListener('abort', stop, { once: true });
+    asked.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
 
 /** After so many calls in a row that got no answer, all their waiting done, the rest of a list is not asked for. */
 const SILENT_CALLS = 2;
@@ -329,6 +351,8 @@ export type Unmade = Readonly<Record<string, number>>;
 
 /** After so many tries that waited all their time and ended at one same picture, a render leaves it out. */
 export const UNMADE_TRIES = 3;
+/** What is kept of a picture once it is left out: more than any count of tries, so every later try knows it. */
+export const LEFT_OUT = 1_000;
 
 /**
  * KI-969: one picture its service does not make, told from a service that is down. A picture whose request always
@@ -341,7 +365,8 @@ export const UNMADE_TRIES = 3;
  * with all the time there is, and the try ends if it does not come. Nobody is lost to a service that is down, but in
  * three cases, each with no other picture left to tell by:
  * - A picture that came each time and could not be used. Each ask is paid for, so it is left out after twice FEW_ASKS.
- * - A picture that ended UNMADE_TRIES tries. A Retry of the render gets further than the tries before it.
+ * - A picture that ended UNMADE_TRIES tries. A Retry of the render gets further than the tries before it; the job's
+ *   own next try does not: it may have eight of them (KI-970), and a service that is down for the fourth is down.
  * - A picture both of whose rounds of FEW_ASKS (some four minutes each) fell into a trouble of their own, the first
  *   over by the time the next picture was asked for.
  * One left out in one try of the job is known in the next (`unmade`), which may have no other picture to draw.
@@ -353,9 +378,11 @@ export class PictureFaults {
   /** The pictures the render goes on without: not asked for again in this try. */
   readonly without = new Set<string>();
 
+  /** `tries`: the tries the job has had, this one counted. A Retry is a new job, with the counts of the old one. */
   constructor(
     private readonly wait: Pick<ServiceWait, 'made' | 'late' | 'left'>,
     private known: Unmade = {},
+    private readonly tries = 1,
   ) {}
 
   /** What the job keeps for its next try. */
@@ -388,7 +415,7 @@ export class PictureFaults {
       return 'ends';
     }
     if (this.own.has(path) || this.held?.path === path) {
-      this.known = { ...this.known, [path]: UNMADE_TRIES };
+      this.known = { ...this.known, [path]: LEFT_OUT };
       this.without.add(path);
       return 'without';
     }
@@ -407,7 +434,8 @@ export class PictureFaults {
     this.held = null;
   }
 
+  /** Ended enough tries to be left out; where the job's own tries make up the count, it has not been retried yet. */
   private ended(path: string): boolean {
-    return (this.known[path] ?? 0) >= UNMADE_TRIES;
+    return (this.known[path] ?? 0) >= Math.max(UNMADE_TRIES, this.tries);
   }
 }

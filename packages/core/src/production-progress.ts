@@ -1137,6 +1137,8 @@ function deriveFilm(s: FilmSnapshot, ctx: ProgressContext): ProductionProgress {
       return { who: 'WORKER', code: 'RUNNING', vars: { step: PROGRESS_WORDS.steps[step] }, since: started, action: 'WATCH', step };
     }
     const due = ms(job.runAfter) ?? ms(job.createdAt) ?? now;
+    // The first line of the job's error says in plain words that a service is down, when that is what it waits for
+    // (KI-970: the runner writes it above the error itself).
     if (job.attempts >= 1) return { who: 'QUEUE', code: 'RETRY', vars: { attempt: job.attempts + 1, max: job.maxAttempts }, detail: firstLine(job.error), since: job.createdAt, until: due > now ? job.runAfter : null, action: 'WATCH', step, health: 'ATTENTION' };
     if (s.queue.running === 0 && now - due > 60_000) return { who: 'STALLED', code: 'NO_WORKER', since: job.runAfter ?? job.createdAt, action: 'OPEN', step, health: 'STUCK' };
     const ahead = s.queue.ahead.length;

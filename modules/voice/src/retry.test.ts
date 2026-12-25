@@ -5,7 +5,7 @@ import { MockStorageProvider, MockVoiceProvider, ProviderError, type NarrationRe
 import { describe, expect, it, vi } from 'vitest';
 import { newRunConfig, type ProfileRow } from './config.ts';
 import type { VoiceScript } from './script.ts';
-import { ACCOUNT_REFUSAL, PROVIDER_REFUSAL, createVoiceStage, creditStop } from './stage.ts';
+import { ACCOUNT_REFUSAL, PROVIDER_REFUSAL, createVoiceStage, creditStop, storeAudio } from './stage.ts';
 import { sha256 } from './text.ts';
 
 /**
@@ -458,5 +458,29 @@ describe('a regeneration or a comparison the voice account stops, and its Retry 
     expect(bought(s.voice)).toEqual([1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
     // Each variant has its own assembly of all five chunks.
     expect(s.runs.map((r) => (s.assemblies.filter((a) => a.runId === r.id).at(-1)!.entries as unknown[]).length)).toEqual([5, 5]);
+  });
+});
+
+describe('storing paid audio again (KI-970)', () => {
+  /** Stores one take while every write fails after `tookMs`; how many writes were sent. */
+  const writes = async (err: Error, tookMs: number) => {
+    let sent = 0;
+    let clock = 0;
+    const put = async () => {
+      sent++;
+      clock += tookMs;
+      throw err;
+    };
+    const stored = storeAudio({ put }, 'a.mp3', new Uint8Array(1), { contentType: 'audio/mpeg' }, 0, () => clock);
+    await expect(stored).rejects.toBe(err);
+    return sent;
+  };
+  const away = new ProviderError('s3', 'PUT a.mp3: HTTP 503', true, { status: 503 });
+
+  it('asks three times a storage that says at once it is busy, and once one that hangs or refuses', async () => {
+    expect(await writes(away, 5_000)).toBe(3);
+    // The storage has asked again for three minutes by itself: not nine.
+    expect(await writes(away, 180_000)).toBe(1);
+    expect(await writes(new ProviderError('s3', 'PUT a.mp3: HTTP 403', false, { status: 403 }), 100)).toBe(1);
   });
 });

@@ -31,7 +31,7 @@ import {
 } from '@docengine/core';
 import type { AnimationRender, Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ProviderError, buildAssetKey, stopsTheJob, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort } from '@docengine/providers';
+import { ProviderError, buildAssetKey, stopsTheJob, storageUntil, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort, type StorageProvider } from '@docengine/providers';
 import { releaseVision, type DepthReader, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
@@ -84,6 +84,8 @@ import {
   answerAgain,
   isPassing,
   isSchemaMismatch,
+  orStopped,
+  storageFailed,
   type OutlastOptions,
   type PictureAsks,
   type ServiceClock,
@@ -427,6 +429,8 @@ class RenderRun {
   private gapBudget: GapReaderBudget | null = null;
   /** The waits of this try for a service that is not answering (KI-969): one budget of time for all of them. */
   private readonly wait: ServiceWait;
+  /** The file storage, whose transfers end when the job is stopped (KI-970). Every file of the render goes by it. */
+  private readonly storage: StorageProvider;
   /** Which pictures' faults are their own, not the drawing service's (KI-969; made once the job's steps are read). */
   private faults!: PictureFaults;
   /** How often the picture being drawn is asked for before it is left (PictureFaults). */
@@ -436,6 +440,7 @@ class RenderRun {
     private readonly ctx: StageContext,
     private readonly cfg: AnimationRenderConfig,
   ) {
+    this.storage = storageUntil(ctx.providers.storage, ctx.signal);
     this.wait = new ServiceWait({
       signal: ctx.signal,
       service: (provider) => serviceOf(provider, ctx.providers),
@@ -536,7 +541,7 @@ class RenderRun {
     const { ctx, cfg, input } = this;
     const started = Date.now();
     // Chunks left by renders that never finished, older than the TTL, go first (never a reason to fail this render).
-    await sweepChunks(ctx.db, ctx.providers.storage)
+    await sweepChunks(ctx.db, this.storage)
       .then((r) => (r.deleted ? ctx.logger.info({ deleted: r.deleted, renders: r.renders }, 'old render chunks deleted') : undefined))
       .catch((err: unknown) => ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'old render chunks could not be swept'));
     const source = await this.timed('inputs', () => this.source());
@@ -604,8 +609,8 @@ class RenderRun {
     const stepOrder = ['direct', ...(keeps ? ['take'] : []), ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), ...(keeps ? runSteps('kept', staged.length) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, ...prechecks2, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'];
     this.steps = new StepCheckpoint(ctx, stepOrder, `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
-    this.faults = new PictureFaults(this.wait, this.steps.left(UNMADE, Unmade) ?? {});
-    this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
+    this.faults = new PictureFaults(this.wait, this.steps.left(UNMADE, Unmade) ?? {}, ctx.job.attempts);
+    this.anchors = await loadAnchors(ctx.db, this.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place${this.look ? ', as its owner chose' : ''}`, { step: 'direct' });
     else if (this.look) await ctx.progress(`A story of ${period} is drawn with the channel's usual figures and places, as its owner chose`, { step: 'direct' });
     const anchorNotes = [...this.anchors.problems, ...(this.anchors.character ? [] : ['the channel has no character style anchor: cast pictures are drawn from words only (set one on the style guide)'])];
@@ -1251,7 +1256,7 @@ class RenderRun {
           }
           if (!sfx || !soundPlan) {
             const r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, musicLevels, signal: ctx.signal });
-            await ctx.providers.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
+            await this.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
             return { specHash, storageKey: mixedKey, levels: r.music, loudness: { integratedLufs: r.loudness.integratedLufs, truePeakDb: r.loudness.truePeakDb } };
           }
           // The sounds (generated once for the render, or from the shared library), then the mix with them; a story
@@ -1269,7 +1274,7 @@ class RenderRun {
             await ctx.progress(`Sound effects left out: ${mixedWithout}`, { step: 'mix' });
             r = await mixAudio({ narration, cues, words: assembled.timelineWords, out: mixed, durationMs: spec.durationMs, effects: { cues: [], rule: sfx }, musicLevels, signal: ctx.signal });
           }
-          await ctx.providers.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
+          await this.storage.put(mixedKey, await readFile(mixed), { contentType: 'audio/mp4', metadata: { render: input.renderId } });
           const inMix = mixedWithout ? [] : sounds.placed;
           const report: Omit<SfxReport, 'costUsd'> = {
             rule: sfx,
@@ -1376,7 +1381,7 @@ class RenderRun {
       const mock = ctx.usedMockProvider() || ctx.providers.storage.info.mock || ctx.providers.image.info.mock || ctx.providers.ai.info.mock;
       if (already) await ctx.progress(`The finished video was stored by an earlier attempt of this render (asset ${assetId}): it is not stored again`, { step: 'store', assetId, reused: true });
       else {
-        await this.timed('store', () => ctx.providers.storage.put(storageKey, bytes, { contentType: 'video/mp4', metadata: { render: input.renderId } }));
+        await this.timed('store', () => this.storage.put(storageKey, bytes, { contentType: 'video/mp4', metadata: { render: input.renderId } }));
         await ctx.db.mediaAsset.create({
           data: {
             id: assetId,
@@ -1467,8 +1472,8 @@ class RenderRun {
       });
       await this.steps.clear();
       // The checkpoints and the chunks once the render is recorded (a restart before that still finds them).
-      for (const key of [render.storageKey, mixedKey, ...this.silentKeys]) await ctx.providers.storage.delete(key).catch(() => undefined);
-      await deleteChunks(ctx.providers.storage, input.renderId).catch(() => 0);
+      for (const key of [render.storageKey, mixedKey, ...this.silentKeys]) await this.storage.delete(key).catch(() => undefined);
+      await deleteChunks(this.storage, input.renderId).catch(() => 0);
       const summary = summaryOf(report, input, source.what);
       ctx.logger.info(summary.data, summary.line);
       await ctx.progress(summary.line, summary.data);
@@ -1500,7 +1505,7 @@ class RenderRun {
     try {
       const rows = await ctx.db.mediaAsset.findMany({ where: { projectId: ctx.project.id, kind: 'VIDEO_CLIP', checksumSha256: checksum }, orderBy: { createdAt: 'asc' }, take: 20, select: { id: true, storageKey: true, mimeType: true, provider: true, checksumSha256: true, metadata: true } });
       const film = storedFilmOf(rows, input.renderId, checksum);
-      return film && (await ctx.providers.storage.head(film.storageKey))?.size === size ? { id: film.id, storageKey: film.storageKey } : null;
+      return film && (await this.storage.head(film.storageKey))?.size === size ? { id: film.id, storageKey: film.storageKey } : null;
     } catch (err) {
       ctx.signal.throwIfAborted();
       ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the videos stored for this render could not be looked up: the finished video is stored as before');
@@ -1621,14 +1626,17 @@ class RenderRun {
   /** What is rendered: an approved storyboard version and its pinned narration, or a channel's sample (narrated now, under the cap). */
   private async source(): Promise<RenderSource> {
     const { ctx, cfg, input } = this;
-    if (isSample(input)) return sampleSource(ctx, input, (usd) => this.fits(usd));
+    if (isSample(input)) {
+      const own = { ...ctx, providers: { ...ctx.providers, storage: this.storage } };
+      return sampleSource(own, input, (usd) => this.fits(usd));
+    }
     const inputs = await loadRenderInputs(ctx.db, { projectId: ctx.project.id, storyboardId: input.storyboardId, version: input.version }).catch((err: unknown) => {
       throw err instanceof Error && 'httpStatus' in err ? new NonRetryableError(err.message) : err;
     });
     if (inputs.storyboard.row.status !== 'APPROVED') throw new NonRetryableError(`Storyboard v${input.version} is ${inputs.storyboard.row.status}, not approved: only an approved version is rendered`);
     const assemblyId = inputs.storyboard.row.voiceAssemblyId;
     if (!assemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
-    return { inputs, what: `storyboard v${input.version}`, narration: () => cfg.narrationAudio(assemblyId), metadata: { storyboardId: input.storyboardId, storyboardVersion: input.version } };
+    return { inputs, what: `storyboard v${input.version}`, narration: () => orStopped(cfg.narrationAudio(assemblyId), ctx.signal), metadata: { storyboardId: input.storyboardId, storyboardVersion: input.version } };
   }
 
   /** The narrator's approved vector set from the channel's brand registry (as the episode's frame render reads it), as public-dir downloads. */
@@ -1781,7 +1789,7 @@ class RenderRun {
         // its picture's foot is plain, so a floor drawn near the foot can be framed above the captions (KI-783).
         const lit = this.ambient.has(path);
         try {
-          const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
+          const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await this.storage.get(cast.files.get(path)!);
           if (!lit) {
             this.ambient.set(path, await ambientOf(bytes, cfg.width / cfg.height));
             this.feet.set(path, await footOf(bytes, cfg.width / cfg.height));
@@ -1789,6 +1797,7 @@ class RenderRun {
           if (corner) this.cornerLuma.set(path, await cornerLumaOf(bytes, corner, cfg.width / cfg.height));
         } catch (err) {
           ctx.signal.throwIfAborted();
+          if (storageFailed(err, this.storage)) throw err;
           ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set light could not be measured');
           if (!this.ambient.has(path)) this.ambient.set(path, null);
           if (!this.feet.has(path)) this.feet.set(path, null);
@@ -1816,7 +1825,7 @@ class RenderRun {
         continue;
       }
       try {
-        const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await ctx.providers.storage.get(cast.files.get(path)!);
+        const bytes = path === ANCHOR_SET_PATH ? this.lastResortSet!.bytes : await this.storage.get(cast.files.get(path)!);
         const image = await forVision(bytes, 1024);
         const read = () => ctx.callProvider(
           'ai',
@@ -1849,6 +1858,7 @@ class RenderRun {
         // An AI account with no credit left or a refused key is: every later answer would be missing too, so the render
         // stops on it.
         if (stopsTheJob(err, ctx.providers)) throw err;
+        if (storageFailed(err, this.storage)) throw err;
         silent.note(err);
         ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, 'set surfaces could not be read');
         this.surfaces.set(path, null);
@@ -1885,13 +1895,14 @@ class RenderRun {
         }
         tried = true;
         try {
-          const got = await setPiecesOf({ channelId: lib.channelId, set: need.key, pictureKey: key, picture: () => ctx.providers.storage.get(key), surfaces, storage: ctx.providers.storage, aspect: cfg.width / cfg.height });
+          const got = await setPiecesOf({ channelId: lib.channelId, set: need.key, pictureKey: key, picture: () => this.storage.get(key), surfaces, storage: this.storage, aspect: cfg.width / cfg.height });
           this.pieces.set(path, { from: key, got });
           pieces += got.pieces.length;
           (got.stored ? stored : cut).push(`${need.key} (${got.pieces.length})`);
           notes.push(...got.notes.map((n) => `${need.key}: ${n}`));
         } catch (err) {
           ctx.signal.throwIfAborted();
+          if (storageFailed(err, this.storage)) throw err;
           ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's pieces could not be cut: its people are kept clear of its solid things");
           this.pieces.set(path, { from: key, got: null });
           failed.push(need.key);
@@ -1919,13 +1930,14 @@ class RenderRun {
     if (ctx.providers.image.info.mock || (kind !== 'character' && kind !== 'pose' && kind !== 'prop')) return { key, bytes: null, gaps: null, failed: false, ran: false };
     try {
       const reader: DrawingReader | null = o.asks ? { version: GAP_READER_VERSION, ask: (question) => this.askGapReader(path, question) } : null;
-      const got = await drawingGapsOf({ channelId: lib.channelId, drawingKey: key, drawing: () => ctx.providers.storage.get(key), storage: ctx.providers.storage, depth: o.depth, ...(reader ? { reader } : {}) });
+      const got = await drawingGapsOf({ channelId: lib.channelId, drawingKey: key, drawing: () => this.storage.get(key), storage: this.storage, depth: o.depth, ...(reader ? { reader } : {}) });
       // Each verdict by its region, so a render's readings can be checked against the drawings afterwards.
       if (got.reader?.asked) ctx.logger.info({ path, drawing: key, asked: got.reader.asked, gaps: got.reader.gaps, unanswered: got.reader.unanswered, verdicts: got.reader.verdicts }, "a drawing's white read by the gap reader");
       return { key: got.key, bytes: got.bytes, gaps: got, failed: false, ran: got.read };
     } catch (err) {
       ctx.signal.throwIfAborted();
       if (stopsTheJob(err, ctx.providers)) throw err;
+      if (storageFailed(err, this.storage)) throw err;
       ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a drawing's paper gaps could not be read: it is drawn as it is");
       // A failed run may still have loaded the model: its memory is let go of with the others'.
       return { key, bytes: null, gaps: null, failed: true, ran: true };
@@ -1998,9 +2010,10 @@ class RenderRun {
         if (need?.kind === 'prop' && flyers.get(path) === 'helicopter' && this.shapeFronts.get(path)?.from !== key) {
           changed = true;
           try {
-            this.shapeFronts.set(path, { from: key, front: await drawnFront(await ctx.providers.storage.get(key)) });
+            this.shapeFronts.set(path, { from: key, front: await drawnFront(await this.storage.get(key)) });
           } catch (err) {
             ctx.signal.throwIfAborted();
+            if (storageFailed(err, this.storage)) throw err;
             ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a helicopter's drawing could not be read for its front: it is flown as the cast review read it, or as drawn");
             this.shapeFronts.delete(path);
           }
@@ -2014,15 +2027,16 @@ class RenderRun {
             pictureKey: key,
             picture: () => {
               ran = true;
-              return ctx.providers.storage.get(key);
+              return this.storage.get(key);
             },
-            storage: ctx.providers.storage,
+            storage: this.storage,
           });
           this.skies.set(path, { from: key, sky: got.sky });
           if (got.sky) open.push(`${need.key} (the top ${Math.round(got.sky.bottom * 100)}%)`);
           else none.push(need.key);
         } catch (err) {
           ctx.signal.throwIfAborted();
+          if (storageFailed(err, this.storage)) throw err;
           ctx.logger.warn({ path, err: err instanceof Error ? err.message : String(err) }, "a set's sky could not be measured: nothing flies in it");
           this.skies.delete(path);
           failed.push(need.key);
@@ -2280,7 +2294,7 @@ class RenderRun {
           outFile: silent,
           publicDir: pub,
           signal: ctx.signal,
-          store: storageChunkStore(ctx.providers.storage, input.renderId),
+          store: storageChunkStore(this.storage, input.renderId),
           run: this.runId,
           workDir: join(dirname(silent), `chunks-${step}`),
           targetMs: cfg.chunkMs ?? CHUNK_TARGET_MS,
@@ -2300,7 +2314,7 @@ class RenderRun {
             }
           },
         });
-        await ctx.providers.storage.put(silentKey, await readFile(silent), { contentType: 'video/mp4', metadata: { render: input.renderId } });
+        await this.storage.put(silentKey, await readFile(silent), { contentType: 'video/mp4', metadata: { render: input.renderId } });
         return { specHash, storageKey: silentKey, frames: r.frames, framesPerSecond: r.framesPerSecond, renderMs: r.renderMs, bundleMs: r.bundleMs };
       }),
     );
@@ -2332,7 +2346,7 @@ class RenderRun {
 
   private async download(storageKey: string, file: string): Promise<void> {
     await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, await this.ctx.providers.storage.get(storageKey));
+    await writeFile(file, await this.storage.get(storageKey));
   }
 
   /** The vision model's call estimate under the ceiling (a judge's: short of what is kept for the fixes); false: not made. */
@@ -2394,7 +2408,7 @@ class RenderRun {
     // recorded): the same on a Retry and after a restart. A new story sees only the rows under its own tag and files
     // everything under it; a story from before the tags sees every row that carries no tag, as it always did.
     const guards = cfg.keyGuard === 'on';
-    const stored = keeps || (guards && !isSample(input)) ? await loadKeptCast(ctx.providers.storage, ctx.project.id) : null;
+    const stored = keeps || (guards && !isSample(input)) ? await loadKeptCast(this.storage, ctx.project.id) : null;
     const keys = guards ? decideStoryKeys({ projectId: ctx.project.id, sample: isSample(input), kept: stored, records: inputs.story?.records ?? [] }) : undefined;
     const cast = ownCast(keys, inputs.cast);
     this.keyGuard = keys ? { keys, held: heldDrawings(cast), others: taggedRows(inputs.cast), redirected: new Set() } : null;
@@ -2476,7 +2490,7 @@ class RenderRun {
       // mark and keeps filing under the tag. A render made with the switch off carries the mark on, never drops it.
       const guard = keys ? (keys.guarded ? keys.tag : undefined) : kept?.guard;
       const keep: KeptCast = { version: KEEP_VERSION, projectId: ctx.project.id, renderId: input.renderId, storyboardVersion: input.version, shots: staged, subjects: stagedSubjects(inputs.shots), plan: plan as unknown as KeptCast['plan'], savedAt: new Date().toISOString(), ...(guard ? { guard } : {}) };
-      await saveKeptCast(ctx.providers.storage, keep).catch((err: unknown) => ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the story\'s cast could not be kept for its next render'));
+      await saveKeptCast(this.storage, keep).catch((err: unknown) => ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'the story\'s cast could not be kept for its next render'));
     }
     return plan;
   }
@@ -2938,7 +2952,7 @@ class RenderRun {
               // Taken on purpose (ANIMATION_KEEP_STAGING_FROM): the named render's own copy, whatever the last render
               // is.
               // A copy that is there and cannot be used is said as that, as the story's own file is below.
-              const read = await readKeptStagingOfRender(ctx.providers.storage, ctx.project.id, named);
+              const read = await readKeptStagingOfRender(this.storage, ctx.project.id, named);
               file = read.file;
               if (read.problem) {
                 // KI-896: a copy kept by an older version of the kept staging is said as that: nothing failed.
@@ -2948,7 +2962,7 @@ class RenderRun {
             } else {
               // A file that is there and cannot be used (the storage failed, it is cut off, it is another format) is
               // said as that and logged, never as a story with nothing kept yet.
-              const read = await readKeptStaging(ctx.providers.storage, ctx.project.id);
+              const read = await readKeptStaging(this.storage, ctx.project.id);
               file = read.file;
               if (read.problem) {
                 // KI-896: a file kept by an older version of the kept staging is said as that: nothing failed, and
@@ -2964,6 +2978,11 @@ class RenderRun {
               }
             }
           } catch (err) {
+            // This take is saved, and stands for every try of the job. Neither a stop of the job nor, where the scenes
+            // are taken, a storage that does not answer is a file that cannot be used: the story's kept scenes would be
+            // staged, and paid for, again (KI-970).
+            ctx.signal.throwIfAborted();
+            if (mode === 'on' && storageFailed(err, this.storage)) throw err;
             ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the story's kept staging could not be read: every shot is staged");
             file = null;
             stale = KEPT_UNREADABLE;
@@ -3003,6 +3022,7 @@ class RenderRun {
       await ctx.progress(line, { step: 'take', mode: take.mode, kept: take.wouldKeep, of: take.of, from: take.from });
     } catch (err) {
       ctx.signal.throwIfAborted();
+      if (mode === 'on' && storageFailed(err, this.storage)) throw err;
       ctx.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "the story's kept staging could not be taken: every shot is staged");
       // A take that was decided stands (only saying it failed); with none, nothing is taken.
       this.kept ??= emptyTake(mode, of, 'the kept staging could not be taken: all staged');
@@ -3308,7 +3328,7 @@ class RenderRun {
       };
       written = records.size;
       // KI-896: where the write is stopped no file is written, neither the render's copy nor the story's.
-      saved = stop ? false : await saveKeptStaging(ctx.providers.storage, file);
+      saved = stop ? false : await saveKeptStaging(this.storage, file);
       // In 'report' the next render stages every shot whatever is kept: the line says what the file is for.
       const reportOnly = take.mode === 'report';
       const unsaved = stop ? "; no file is written, and the story's kept staging is left as it was" : reportOnly ? '; the file could not be stored, so the next render has nothing to count against' : '; the file could not be stored, so the next render stages every shot';
@@ -3404,7 +3424,7 @@ class RenderRun {
       {
         db: ctx.db,
         scope: { acrossVideos: this.cfg.sfxReuseAcrossVideos ?? false, projectId: ctx.project.id, renderId: this.input.renderId },
-        storage: ctx.providers.storage,
+        storage: this.storage,
         voice: ctx.providers.voice,
         call: (fn, request) => ctx.callProvider('voice', SOUND_EFFECT_OPERATION, fn, { request, summarize: (x) => ({ durationMs: x.durationMs, mimeType: x.mimeType }) }),
         fits: (usd) => this.fits(usd, 'sound'),
@@ -3420,6 +3440,8 @@ class RenderRun {
         files.set(f.key, file);
       } catch (err) {
         ctx.signal.throwIfAborted();
+        // The sound was made, and paid for: the next try mixes it in (KI-970).
+        if (storageFailed(err, this.storage)) throw err;
         ensured.files.delete(f.key);
         ensured.missing.push({ key: f.key, why: `its file could not be read from storage: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}` });
       }
@@ -3438,7 +3460,8 @@ class RenderRun {
     return CastLibrary.forChannel(
       {
         db: ctx.db,
-        providers: ctx.providers,
+        // The same storage object the anchors were read by: they are kept by it, and not read twice (anchors.ts).
+        providers: { ...ctx.providers, storage: this.storage },
         callProvider: ctx.callProvider.bind(ctx),
         projectId: ctx.project.id,
         budget: (_slot, usd) => this.fits(usd),
@@ -3539,6 +3562,7 @@ class RenderRun {
         // Nor is one a refusing account, or a service still not answering after all the waiting, kept from being made:
         // the render stops on the first and is tried again after the second (KI-969).
         if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
+        if (storageFailed(err, this.storage)) throw err;
         if (isPassing(err)) {
           if (!(await goesOn(path, kind, key, err, notMade(err)))) throw err;
           return null;
@@ -3663,6 +3687,9 @@ class RenderRun {
       } catch (err) {
         ctx.signal.throwIfAborted();
         if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
+        // The new drawing may be made and paid for, and only not stored or read: no reason to show the old one
+        // (KI-970).
+        if (storageFailed(err, this.storage)) throw err;
         // A person with no picture to go on with is not lost to a service that is down (KI-969), nor is a place shown
         // as two rooms, before its change and after it; any other keeps the one it has, its redraw still owed. So does
         // that place where the service makes every picture but its new one.
@@ -3803,7 +3830,7 @@ class RenderRun {
       const tiles = reviewTiles(drawn, { propsApart, scenesOf: (who) => cast.shots.get(who)?.size ?? 0, stands: (t) => stands.has(t.path) });
       const read = async (of: readonly (typeof drawn)[number][]): Promise<(SheetItem & { path: string })[]> => {
         const out: (SheetItem & { path: string })[] = [];
-        for (const { file, ...t } of of) out.push({ ...t, bytes: await ctx.providers.storage.get(file) });
+        for (const { file, ...t } of of) out.push({ ...t, bytes: await this.storage.get(file) });
         return out;
       };
       const items = await read(tiles.items);
@@ -3828,7 +3855,7 @@ class RenderRun {
       const keep = async (png: Uint8Array, role: string, of: readonly SheetItem[]): Promise<string> => {
         const id = randomUUID();
         const storageKey = buildAssetKey({ projectId: ctx.project.id, kind: 'IMAGE', assetId: id, ext: 'png' });
-        await ctx.providers.storage.put(storageKey, png, { contentType: 'image/png', metadata: { render: this.input.renderId, role } });
+        await this.storage.put(storageKey, png, { contentType: 'image/png', metadata: { render: this.input.renderId, role } });
         await ctx.db.mediaAsset.create({ data: { id, projectId: ctx.project.id, languageVersionId: ctx.job.languageVersionId, kind: 'IMAGE', storageKey, mimeType: 'image/png', sizeBytes: BigInt(png.byteLength), checksumSha256: createHash('sha256').update(png).digest('hex'), provider: 'contact-sheet', isMock: false, metadata: { renderId: this.input.renderId, role, items: of.map((i) => `${i.kind}:${i.key}`) } as Prisma.InputJsonValue } });
         return id;
       };
@@ -4026,6 +4053,7 @@ class RenderRun {
             const pose = await lib.ensurePose(r.item.id, n.key.split('/')[1]!).catch((err: unknown) => {
               ctx.signal.throwIfAborted();
               if (stopsTheJob(err, ctx.providers) || ending(err)) throw err;
+              if (storageFailed(err, this.storage)) throw err;
               return null;
             });
             if (pose) checkedBy(pose);
@@ -4047,6 +4075,7 @@ class RenderRun {
     } catch (err) {
       ctx.signal.throwIfAborted();
       if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
+      if (storageFailed(err, this.storage)) throw err;
       // A drawing no new one could be made for stays as it was; what is worse than that ends the try (`ends`).
       if (ends && ending(err)) throw err;
       if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return null;

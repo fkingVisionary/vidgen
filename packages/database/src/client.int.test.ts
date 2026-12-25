@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
-import { afterAll, describe, expect, it } from 'vitest';
-import { createDatabase, type Database } from './client.ts';
+import { Socket } from 'node:net';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { DATABASE_LIMITS, createDatabase, type Database } from './client.ts';
 import { assertTestDatabaseUrl, countOverlappingQueries, truncateAll } from './testing.ts';
 
 /**
@@ -40,6 +41,18 @@ describe('createDatabase', () => {
       SELECT current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock,
              current_setting('idle_in_transaction_session_timeout') AS idle, current_setting('timezone') AS zone`;
     expect(set).toEqual({ statement: '2min', lock: '1min', idle: '2min', zone: 'UTC' });
+  });
+
+  it('asks a quiet connection whether the other end is still there (KI-970)', async () => {
+    const asked = vi.spyOn(Socket.prototype, 'setKeepAlive');
+    const fresh = createDatabase({ connectionString: assertTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
+    try {
+      await fresh.$queryRaw`SELECT 1 AS one`;
+      expect(asked).toHaveBeenCalledWith(true, DATABASE_LIMITS.keepAliveMs);
+    } finally {
+      asked.mockRestore();
+      await fresh.$disconnect();
+    }
   });
 
   it('gives up a statement, a lock and a busy pool at their limits, and goes on working after each', async () => {

@@ -257,6 +257,31 @@ describe('a request that fails in passing is sent again (KI-970; fake endpoint, 
     expect(inPause.methods).toEqual(['GET']);
   });
 
+  it('a ranged read is asked for again until its bytes are handed on, and not after that', async () => {
+    const headers = { 'content-range': 'bytes 0-2/9' };
+    const range = (body: Uint8Array | ReadableStream) => () => new Response(body, { status: 206, headers });
+    const lost = () => Promise.reject(new TypeError('fetch failed'));
+    const passing = store([refused(503), lost, range(new Uint8Array([1, 2, 3]))]);
+    const read = await passing.s3.getRange(KEY, 0, 2);
+    expect(Buffer.concat(await read.body.toArray())).toEqual(Buffer.from([1, 2, 3]));
+    expect(passing.methods).toHaveLength(3);
+
+    const cut = store([range(new ReadableStream({ pull: (c) => c.error(new Error('reset by the other end')) }))]);
+    const { body } = await cut.s3.getRange(KEY, 0, 2);
+    await expect(body.toArray()).rejects.toMatchObject({ retryable: true, status: 206 });
+    expect(cut.methods).toHaveLength(1);
+
+    const missing = store([refused(404, 'NoSuchKey')]);
+    await expect(missing.s3.getRange(KEY, 0, 2)).rejects.toMatchObject({ status: 404, retryable: false });
+    expect(missing.methods).toHaveLength(1);
+
+    // Nobody waits three minutes for a video to start: a store silent for a minute is not asked again.
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const silent = store([() => (vi.advanceTimersByTime(60_000), lost())]);
+    await expect(silent.s3.getRange(KEY, 0, 2)).rejects.toMatchObject({ retryable: true });
+    expect(silent.methods).toHaveLength(1);
+  });
+
   it('a file is sent, and fetched, again whole, and leaves no part behind', async () => {
     const dir = await mkdtemp(join(tmpdir(), 's3-again-test-'));
     try {

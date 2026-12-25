@@ -391,9 +391,14 @@ export class JobRunner {
             : retryDelayMs(job.attempts, this.o.retryBaseDelayMs, this.o.retryMaxDelayMs);
           const attempt = `${job.type} attempt ${job.attempts}/${job.maxAttempts}`;
           const next = `This step is tried again ${dueWords(delayMs)}; what is already saved is kept.`;
+          // The pages show the first line of a waiting job's error, for up to half an hour: it says what is down and
+          // that nothing needs doing (when it is tried again is the row's run_after). The error itself is kept below.
+          const error = down
+            ? `${down}. This step is tried again by itself; what is already saved is kept.\n${message}`
+            : message;
           const n = await tx.$executeRaw`
             UPDATE jobs
-               SET status = 'QUEUED', error = ${message}, locked_at = NULL, locked_by = NULL, updated_at = now(),
+               SET status = 'QUEUED', error = ${error}, locked_at = NULL, locked_by = NULL, updated_at = now(),
                    run_after = now() + (${delayMs}::int * interval '1 millisecond')
              WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${lockOwner} AND attempts = ${job.attempts}`;
           if (n === 0) return false;

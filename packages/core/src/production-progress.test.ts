@@ -509,6 +509,14 @@ describe('who it is waiting on', () => {
     }
   });
 
+  it('says that a service is down, and not its raw error, while a job waits for it (KI-970)', () => {
+    const plain = 'The file storage gave no usable answer. This step is tried again by itself; what is saved is kept.';
+    const error = `${plain}\nProviderError: [s3] GET projects/p1/a.png: fetch failed`;
+    const queued = job('SCRIPT', 'QUEUED', { attempts: 1, error, runAfter: later(15) });
+    const waiting = derive(film('SCRIPT_DRAFT', { active: [queued] })).waitingOn;
+    expect(waiting).toMatchObject({ code: 'RETRY', detail: plain, until: later(15) });
+  });
+
   it('counts the tries as they are: "try 3 of 3", "after 1 try"', () => {
     const queued = (attempts: number) => derive(film('SCRIPT_DRAFT', { active: [job('SCRIPT', 'QUEUED', { attempts, error: 'The model timed out', runAfter: later(1) })] })).waitingOn.reason;
     expect(queued(1)).toBe('It failed. Try 2 of 3 is waiting');

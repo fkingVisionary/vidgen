@@ -28,6 +28,7 @@ describe('the voice plan comes first (KI-867)', () => {
         },
       },
       logger: { warn: (o: unknown) => void warned.push(o), info: () => undefined, error: () => undefined },
+      signal: new AbortController().signal,
     } as unknown as StageContext;
     return { ctx, asked, warned };
   };

@@ -2,7 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DirectorMark, type VoiceQaFinding, type VoiceTakeConfig } from '@docengine/core';
 import type { Prisma, Tx, VoiceChunk, VoiceGeneration, VoiceGenerationStatus, VoiceRun } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ProviderError, buildAssetKey, outOfCredit, type NarrationResult, type PutOptions, type StorageProvider } from '@docengine/providers';
+import {
+  ProviderError,
+  buildAssetKey,
+  outOfCredit,
+  storageUntil,
+  type NarrationResult,
+  type PutOptions,
+  type StorageProvider,
+} from '@docengine/providers';
 import { z } from 'zod';
 import { alignTake } from './alignment.ts';
 import { describeOverrides, profileLabel, runConfig, takeConfig, takeSource, type ProfileRow } from './config.ts';
@@ -47,6 +55,12 @@ const STITCH_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 /** Attempts at storing a take's audio: it is paid for, so a transient failure is retried here, not by re-running the job (which would buy it again). */
 const STORE_ATTEMPTS = 3;
+/**
+ * … and no new one starts once this long has gone by (KI-970). The storage sends a request again by itself, for up to
+ * three minutes when it gets no answer: with that repeated here, one take could hold its job for nine. A storage that
+ * answers with an error has given up within seconds, and paid audio is worth asking again for.
+ */
+const STORE_AGAIN_WITHIN_MS = 60_000;
 
 /** HTTP statuses no other request would get past: a rejected key, no credits, no access, an unknown voice, model or bucket. */
 const FATAL_STATUS = new Set([401, 402, 403, 404]);
@@ -114,7 +128,12 @@ export function createVoiceStage(config: Partial<VoiceStageConfig> = {}): StageH
   return {
     type: 'VOICE',
     mock: false,
-    async run(ctx) {
+    async run(given) {
+      // KI-970: a stop of the job cuts a take's audio being stored off too, a moment later than the rest (it is paid
+      // for): held for longer, the server is closed with the job unfinished. Such a take is closed as one that could
+      // not be stored, and is not bought again by itself.
+      const cutOff = storageUntil(given.providers.storage, given.signal);
+      const ctx = { ...given, providers: { ...given.providers, storage: cutOff } };
       const input = VoiceJobInput.safeParse(ctx.job.input);
       if (!input.success) throw new NonRetryableError(`Invalid voice job input: ${input.error.message}`);
       const { voice, storage } = ctx.providers;
@@ -172,6 +191,17 @@ export function createVoiceStage(config: Partial<VoiceStageConfig> = {}): StageH
 
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/** Whether the storage is down for now, and not that it refuses (KI-970). */
+const storageAway = (err: unknown) => err instanceof ProviderError && err.retryable;
+
+/** Ends this try of the job; its cause tells the runner that a service is down: the next try waits for it (KI-970). */
+const storageDown = (err: unknown) =>
+  new Error(
+    'The file storage is not answering, so no more narration is bought until it does. ' +
+      `The takes already stored are kept. It said: ${reason(err)}`,
+    { cause: err },
+  );
+
 /**
  * Stops the job before anything is sent when the voice account's plan does not allow its audio in a public video
  * (ElevenLabs' Free plan: KI-633, KI-867): narration made on it would be made again on a paid plan. A plan that could
@@ -219,6 +249,11 @@ async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, 
   for (const t of takes) {
     if (t.made.effective.provider !== voice.info.name) throw new NonRetryableError(`Voice run ${run.number}: take ${t.generation} of chunk ${t.chunk.chunkIndex + 1} is made with a ${t.made.effective.provider} profile; the configured voice provider is ${voice.info.name}`);
   }
+  // KI-970: nothing is bought that could not be kept. A look costs nothing; without it each try of the job paid for
+  // one take more while the storage was down. (A refusal is not told by a look: the first take's audio tells it.)
+  await ctx.providers.storage.head(`projects/${run.projectId}/narration`).catch((err: unknown) => {
+    if (storageAway(err)) throw storageDown(err);
+  });
   // One worker when any take stitches: each then follows the one before it.
   const stitching = takes.some((t) => stitches(ctx, t));
   const words = await lexicon(ctx.db, run.projectId, config.effective.language);
@@ -499,15 +534,16 @@ async function generateTake(
     // Linked before anything else can fail: the take is paid for.
     await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { providerCallId: callId, providerRequestId: result.requestId ?? null } });
     try {
-      await store(storage, key, result.audio, { contentType: result.mimeType, metadata: { take: take.id, chunk: String(chunk.chunkIndex + 1), run: String(run.number) } }, cfg.storeRetryDelayMs);
+      await storeAudio(storage, key, result.audio, { contentType: result.mimeType, metadata: { take: take.id, chunk: String(chunk.chunkIndex + 1), run: String(run.number) } }, cfg.storeRetryDelayMs);
       stored = true;
     } catch (err) {
       const finding: VoiceQaFinding = { kind: 'STORAGE_FAILED', severity: 'BLOCKING', ref: `#${chunk.chunkIndex + 1}`, detail: `Take ${take.generation}'s audio came back but could not be stored (it was paid for): ${reason(err)}` };
       await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { status: 'FAILED', error: `Storage failed: ${reason(err)}`, qa: [finding] as unknown as Prisma.InputJsonValue, completedAt: new Date() } });
       tally.failed++;
-      // Storage that refuses outright refuses every take: stop before paying for more audio that cannot be kept.
-      if (!(err instanceof ProviderError && err.retryable)) throw new NonRetryableError(`storage refused the audio${err instanceof ProviderError && err.status ? ` (HTTP ${err.status})` : ''}, so no other take could be kept: ${reason(err)}`);
-      return;
+      // Storage that is down, or refuses outright, does so for every take: stop before paying for more audio that
+      // cannot be kept. The first is waited for.
+      if (storageAway(err)) throw storageDown(err);
+      throw new NonRetryableError(`storage refused the audio${err instanceof ProviderError && err.status ? ` (HTTP ${err.status})` : ''}, so no other take could be kept: ${reason(err)}`);
     }
     alignment = alignTake({
       canonical: chunk.sourceText,
@@ -525,7 +561,8 @@ async function generateTake(
     const closed = await ctx.db.voiceGeneration
       .updateMany({ where: { id: take.id, status: 'GENERATING' }, data: { status: 'FAILED', providerCallId: callId, error: `Not kept after the audio came back (paid for; ${stored ? `stored at ${key}` : 'not stored'}): ${reason(err)}`, completedAt: new Date() } })
       .then((r) => r.count === 1, () => false);
-    if (!closed) throw err; // still GENERATING: the next attempt closes it and makes a new take
+    // Closed above (the storage), or still GENERATING: the next attempt closes it and makes a new take.
+    if (!closed) throw err;
     tally.failed++;
     throw new NonRetryableError(`take ${take.generation} of chunk ${chunk.chunkIndex + 1} came back but could not be kept, and a retry would buy it again: ${reason(err)}`);
   }
@@ -594,14 +631,18 @@ async function commitTake(ctx: StageContext, take: Take, result: NarrationResult
   });
 }
 
-/** Stores a take's audio, trying again after a transient failure. */
-async function store(storage: StorageProvider, key: string, audio: Uint8Array, opts: PutOptions, delayMs: number): Promise<void> {
+/** Stores a take's audio, trying again after a transient failure (`now`: a clock in milliseconds, for tests). */
+export async function storeAudio(
+  storage: Pick<StorageProvider, 'put'>, key: string, audio: Uint8Array, opts: PutOptions, delayMs: number,
+  now = () => performance.now(),
+): Promise<void> {
+  const started = now();
   for (let attempt = 1; ; attempt++) {
     try {
       await storage.put(key, audio, opts);
       return;
     } catch (err) {
-      if (!(err instanceof ProviderError && err.retryable) || attempt >= STORE_ATTEMPTS) throw err;
+      if (!storageAway(err) || attempt >= STORE_ATTEMPTS || now() - started >= STORE_AGAIN_WITHIN_MS) throw err;
       await new Promise((resolve) => setTimeout(resolve, delayMs * attempt));
     }
   }
