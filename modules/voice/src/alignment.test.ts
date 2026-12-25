@@ -120,6 +120,8 @@ describe('alignment of the written word with each spoken form', () => {
     // [the script's words, the written word, its first and last spoken words, the word after it]
     ['They took $1.5 million in cash and left.', '1.5', 'one point', 'dollars', 'in cash'],
     ['It was worth US$40 million in all.', '40', 'forty', 'dollars', 'in all'],
+    ['They took $1.5 to 2 million in gold.', '1.5', 'one point', 'dollars', 'in gold'],
+    ['It was worth $5 to $10 million in all.', '5', 'five', 'dollars', 'in all'],
     ['A $20-million painting hung there.', '20-million', 'twenty', 'dollar', 'painting'],
     ['At 5:07 a.m. he left the museum.', '5', 'five', 'seven', 'a.m'],
     ['He called 911 from the hall.', '911', 'nine', 'one', 'from'],

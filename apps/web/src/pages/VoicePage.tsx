@@ -62,6 +62,8 @@ import {
   overrideProblems,
   plansEstimate,
   noOwnVoiceLabel,
+  noPhonemesText,
+  oldReadingsNext,
   oldReadingsText,
   productionMode,
   productionModeWord,
@@ -443,16 +445,18 @@ const partId = (ref: string) => `part-${ref.slice(1)}`;
 
 /**
  * The parts recorded before a name was corrected, and one tap that records them again (KI-973): beside the name just
- * saved (`term`), or for every name. Saving a name changes no take, and nothing used to say so. Where nothing can be
- * recorded now (a voice job is running, or the story is past its narration), it says that instead.
+ * saved (`term`), or for every name. Saving a name changes no take, and nothing used to say so. Where nothing is to be
+ * recorded now (a voice job is running, or the story's pictures are timed on the recording), it says that instead.
  */
 function OldReadings({ view: v, term }: { view: VoiceView; term?: string }) {
   const old = v.oldReadings;
   const parts = (old?.parts ?? []).filter((p) => term === undefined || p.terms.includes(term));
   const chunkIds = parts.map((p) => p.chunkId);
   const again = useVoiceRequest(() => api.regenerateVoice(old!.runId, { chunkIds, confirm: true }));
-  const text = oldReadingsText(parts, !!old?.mock, term !== undefined);
-  if (!old || !text) return null;
+  const next = oldReadingsNext(v, parts.length);
+  const text = oldReadingsText(parts, { mock: !!old?.mock, it: term !== undefined, offer: next.offer });
+  const noPhonemes = noPhonemesText((old?.noPhonemes ?? []).filter((t) => term === undefined || t === term));
+  if (!old || !(text || noPhonemes)) return null;
   const names = [...new Set(parts.flatMap((p) => p.terms))].join(', ');
   const one = parts.length === 1;
   const box = 'mt-2 space-y-2 rounded-md bg-amber-50 px-3 py-2.5 ring-1 ring-amber-200';
@@ -460,27 +464,22 @@ function OldReadings({ view: v, term }: { view: VoiceView; term?: string }) {
   const press = `${button} min-h-11 w-full bg-stone-900 text-white hover:bg-stone-800 sm:w-auto`;
   return (
     <div className={box} data-old-readings={term ?? ''}>
-      <p className="text-sm font-medium break-words text-amber-950">{text}.</p>
-      <p className={note}>
-        {term === undefined ? `${names}: ` : ''}
-        {one ? 'part' : 'parts'} {parts.map((p) => p.ref).join(', ')} of voice run {old.run}.
-      </p>
-      {v.editorial.generate.allowed ? (
-        <button disabled={again.isPending} onClick={() => again.mutate(undefined)} className={press}>
-          {again.isPending ? 'Asking…' : one ? 'Record it again' : 'Record them again'}
-        </button>
-      ) : (
-        <p className={note}>
-          {v.activeJob
-            ? 'A voice job is running: this line goes once every part says it the new way.'
-            : 'This story is not at its narration step, so nothing can be recorded now: it keeps the recording it has.'}
-        </p>
+      {text && (
+        <>
+          <p className="text-sm font-medium break-words text-amber-950">{text}.</p>
+          <p className={note}>
+            {term === undefined ? `${names}: ` : ''}
+            {one ? 'part' : 'parts'} {parts.map((p) => p.ref).join(', ')} of voice run {old.run}.
+          </p>
+          {next.offer && (
+            <button disabled={again.isPending} onClick={() => again.mutate(undefined)} className={press}>
+              {again.isPending ? 'Asking…' : one ? 'Record it again' : 'Record them again'}
+            </button>
+          )}
+          {next.note && <p className={note}>{next.note}</p>}
+        </>
       )}
-      {v.editorial.generate.allowed && v.project.status === 'VOICE_COMPLETE' && (
-        <p className={note}>
-          The narration is approved: once {one ? 'this part is' : 'these parts are'} recorded, it needs approving again.
-        </p>
-      )}
+      {noPhonemes && <p className={note}>{noPhonemes}</p>}
       {again.error && <p className="text-xs text-red-700">{again.error.message}</p>}
     </div>
   );

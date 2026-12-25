@@ -382,8 +382,15 @@ export interface OldReadingsView {
   run: number;
   /** MOCK voice: recording again costs nothing. */
   mock: boolean;
+  /**
+   * A storyboard is already timed on this narration, so the story keeps it: a new take would mean timing the
+   * storyboard and making the video again. It is told, and never offered.
+   */
+  kept: boolean;
   /** `estimatedUsd`: what recording the part again would cost, about (null: no price is known). */
   parts: { chunkId: string; ref: string; terms: string[]; estimatedUsd: number | null }[];
+  /** Names given as phonemes, which this voice cannot use: only an alias would change how they are said. */
+  noPhonemes: string[];
 }
 
 export interface VoiceView {

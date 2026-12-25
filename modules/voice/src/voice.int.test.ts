@@ -392,7 +392,15 @@ describe('voice engine (MOCK voice, real database)', () => {
     expect((await loadNarrationSummary({ db, providers: s.providers }, project)).chosen).toMatchObject({ id: r.id, reason: 'NEWEST', kind: 'FULL', takes: { approved: 0, total: n } });
     // Approve all says what it did: every take approved, then (again) all approved already and nothing new to hear.
     const did = { skipped: 0, total: n, blocked: [], waiting: [] };
-    expect(await s.service.approveAll(r.id, 'editor')).toMatchObject({ ...did, approved: n, alreadyApproved: 0 });
+    // It names the take with a guessed reading among those it approved (KI-973), as that take's own QA stored it.
+    const guess = { kind: 'SPOKEN_FORM_CHECK', severity: 'WARNING', ref: '#1' } as const;
+    const detail = '"1637" was read as "one thousand six hundred and thirty-seven" — check it';
+    const qa = [...r.chunks[0]!.current!.qa, { ...guess, detail }];
+    await db.voiceGeneration.update({ where: { id: r.chunks[0]!.current!.id }, data: { qa } });
+    const all = await s.service.approveAll(r.id, 'editor');
+    expect(all).toMatchObject({ ...did, approved: n, alreadyApproved: 0 });
+    expect(all.listen[0]!.why).toBe(detail.replace(' — check it', ''));
+    expect(all.listen[0]!.refs).toContain('#1');
     const again = { ...did, approved: 0, alreadyApproved: n, listen: [], listenMore: 0 };
     expect(await s.service.approveAll(r.id, 'editor')).toEqual(again);
     const narration = await loadNarrationSummary({ db, providers: s.providers }, project);
@@ -466,18 +474,36 @@ describe('voice engine (MOCK voice, real database)', () => {
     expect(await s.service.approveAll(run1.id, 'editor')).toMatchObject({ approved: old.parts.length, skipped: 0 });
     await approveGate();
     expect(await statusOf(projectId)).toBe('VOICE_COMPLETE');
-    // Corrected again once the voice is approved, and later still: told, never a block.
+    // Corrected again once the voice is approved: offered while nothing is made on it yet.
     await sayAs('Timbuktu');
+    const early = await view(s, projectId);
+    expect(early.oldReadings).toMatchObject({ kept: false, noPhonemes: [] });
+    expect(early.oldReadings!.parts.length).toBe(old.parts.length);
+    // A storyboard timed on it, as a side job and so still at VOICE_COMPLETE (story 1): the story keeps its recording,
+    // and is not asked to record anything. One that was rejected keeps nothing.
+    const { scriptId } = await db.voiceRun.findUniqueOrThrow({ where: { id: run1.id } });
+    const made = { projectId, scriptId, version: 1, voiceRunId: run1.id };
+    const board = await db.storyboard.create({ data: { ...made, status: 'REJECTED' } });
+    expect((await view(s, projectId)).oldReadings!.kept).toBe(false);
+    await db.storyboard.update({ where: { id: board.id }, data: { status: 'APPROVED' } });
+    // Later still: told, never a block.
     for (const status of ['VOICE_COMPLETE', 'STORYBOARD_REVIEW'] as const) {
       await db.project.update({ where: { id: projectId }, data: { status } });
       const late = await s.service.qaOf(run1.id);
       const told = late.filter((f) => f.kind === 'PRONUNCIATION_CHANGED');
       expect(told.map((f) => f.severity)).toEqual(old.parts.map(() => 'WARNING'));
+      expect(told.every((f) => f.detail.endsWith('so the story keeps it'))).toBe(true);
       expect(late.filter((f) => f.severity === 'BLOCKING')).toEqual([]);
       const page = await view(s, projectId);
+      expect(page.oldReadings!.kept).toBe(true);
       expect(page.oldReadings!.parts.map((p) => p.ref)).toEqual(old.parts.map((p) => p.ref));
       expect(page.editorial.generate.allowed).toBe(status === 'VOICE_COMPLETE');
     }
+    // Voiced again all the same, and under review again: the storyboard on it is out of date, so approval waits.
+    await db.project.update({ where: { id: projectId }, data: { status: 'VOICE_REVIEW' } });
+    expect((await view(s, projectId)).oldReadings!.kept).toBe(false);
+    const held = (await s.service.qaOf(run1.id)).filter((f) => f.kind === 'PRONUNCIATION_CHANGED');
+    expect(held.every((f) => f.severity === 'BLOCKING' && f.detail.endsWith('record this part again'))).toBe(true);
   });
 
   it('counts a full narration complete only when every chunk has a take, also where a block is split over chunks', async () => {

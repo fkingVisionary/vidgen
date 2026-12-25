@@ -37,7 +37,7 @@ import { newRunConfig, runConfig, takeConfig, type ProfileRow } from './config.t
 import { LEDGER, sumReported, takeCost, type LedgerRow, type TakeCost } from './cost.ts';
 import { profileViews, resolveProduction, type Production } from './profiles.ts';
 import { withdrawnTerms, type LexiconEntry } from './pronunciation.ts';
-import { readAlignment, readPerformance, readQa, readSpans, staleChunk, takeStatus, takesWithOldReadings } from './runs.ts';
+import { namesWithoutPhonemes, readAlignment, readPerformance, readQa, readSpans, staleChunk, takeStatus, takesWithOldReadings } from './runs.ts';
 import { liveRunQa, runNames } from './service.ts';
 import { approvedScript, loadScriptForVoice } from './script.ts';
 
@@ -438,7 +438,10 @@ export interface VoiceViewDeps {
   toJobView: (job: never) => JobView;
 }
 
-/** The parts of a run that say a name the old way, and about what recording each again costs (KI-973; null: none). */
+/**
+ * The parts of a run that say a name the old way, and about what recording each again costs, and the names given as
+ * phonemes to a voice that takes none (KI-973; null: neither).
+ */
 async function oldReadings(
   db: Database,
   voice: VoiceProvider,
@@ -448,8 +451,10 @@ async function oldReadings(
 ): Promise<OldReadingsView | null> {
   const include = { chunks: RUN_INCLUDE.chunks, profile: RUN_INCLUDE.profile };
   const run = shown?.id === runId ? shown : await db.voiceRun.findUniqueOrThrow({ where: { id: runId }, include });
-  const old = takesWithOldReadings(run.chunks, await runNames(db, run, approved));
-  if (!old.length) return null;
+  const names = await runNames(db, run, approved);
+  const old = takesWithOldReadings(run.chunks, names);
+  const noPhonemes = namesWithoutPhonemes(run.chunks, names);
+  if (!old.length && !noPhonemes.length) return null;
   const { model } = runConfig(run, voice).effective;
   const parts = old.map(({ chunk, take, changed }) => {
     const quantity = take.characters ?? take.performanceText?.length ?? chunk.sourceText.length;
@@ -457,7 +462,7 @@ async function oldReadings(
     const estimatedUsd = voice.info.mock ? 0 : cost.unpriced.length ? null : cost.costUsd;
     return { chunkId: chunk.id, ref: `#${chunk.chunkIndex + 1}`, terms: changed.map((c) => c.term), estimatedUsd };
   });
-  return { runId: run.id, run: run.number, mock: voice.info.mock, parts };
+  return { runId: run.id, run: run.number, mock: voice.info.mock, kept: names.kept, parts, noPhonemes };
 }
 
 export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNumber: number | undefined): Promise<VoiceView> {

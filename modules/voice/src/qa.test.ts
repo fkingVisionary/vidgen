@@ -11,6 +11,7 @@ import {
   PACE_LIMITS,
   assemblyMismatch,
   changedReadings,
+  namesWithoutPhonemes,
   paceFindings,
   runQa,
   speakingRate,
@@ -302,6 +303,7 @@ describe('a name corrected after its take was made (KI-973)', () => {
     entries,
     profileRules: [],
     stopsApproval: true,
+    kept: false,
     ...over,
   });
   /** A take of TEXT made while the list read like this, as the stage makes one: `own` is its own profile's rules. */
@@ -329,7 +331,7 @@ describe('a name corrected after its take was made (KI-973)', () => {
       seed: 7,
     });
     const config = own ? { effective: { pronunciation: { rules: own } } } : null;
-    const of = { status: 'APPROVED', canonicalText: TEXT, prepared, config };
+    const of = { status: 'APPROVED', canonicalText: TEXT, prepared, config, provider: provider.info.name, model };
     return take('g1', of as unknown as Partial<VoiceGeneration>);
   };
   const said = (t: VoiceGeneration, n: RunNames) => changedReadings(t, n).map((c) => `${c.term}: ${c.was} -> ${c.now}`);
@@ -374,10 +376,31 @@ describe('a name corrected after its take was made (KI-973)', () => {
     expect(said(counted as unknown as VoiceGeneration, names([]))).toEqual([]);
   });
 
-  it('asks for no new take where the model takes no sounds: it would say the name the same way', () => {
-    const sounds = [ipa('Thijs', 'tɛis')];
-    expect(said(made(sounds, null, 'eleven_multilingual_v2'), names(sounds))).toEqual([]);
-    expect(said(made(sounds, null, 'eleven_multilingual_v2'), names([ipa('Thijs', 'tɑis')]))).toEqual([]);
+  it('asks for no new take where the model takes no phonemes: it says so, until the name is given an alias', () => {
+    const sounds = names([ipa('Thijs', 'tɛis')]);
+    // Made with the phonemes given already, before they were, and with an alias that was right: each is the same.
+    const before = [[ipa('Thijs', 'tɑis')], [entry('Thijs')], [alias('Thijs', 'Tice')]];
+    for (const model of ['eleven_multilingual_v2', 'eleven_flash_v2_5', 'a-model-nobody-knows']) {
+      for (const entries of [sounds.entries as LexiconEntry[], ...before]) {
+        const old = chunk(0, made(entries, null, model));
+        expect(said(old.current!, sounds), model).toEqual([]);
+        expect(namesWithoutPhonemes([old], sounds)).toEqual(['Thijs']);
+        const detail =
+          'This voice cannot use the phonemes given for "Thijs": choose "Say it as (alias)" and write how it sounds';
+        // Told, and never a block: no new take would settle it.
+        expect(withNames([old], sounds)).toEqual([
+          { kind: 'PRONUNCIATION_CHANGED', severity: 'WARNING', ref: null, detail },
+        ]);
+      }
+    }
+    // Given an alias, a new take says it: that is asked for again.
+    const unsounded = chunk(0, made([entry('Thijs')], null, 'eleven_multilingual_v2'));
+    expect(said(unsounded.current!, names([alias('Thijs', 'Tays')]))).toEqual(['Thijs: null -> Tays']);
+    expect(namesWithoutPhonemes([unsounded], names([alias('Thijs', 'Tays')]))).toEqual([]);
+    // A model that takes them is asked for a new take, as before.
+    const v4 = chunk(0, made([entry('Thijs')]));
+    expect(said(v4.current!, sounds)).toEqual(['Thijs: null -> /tɛis/']);
+    expect(namesWithoutPhonemes([v4], sounds)).toEqual([]);
   });
 
   const withNames = (chunks: RunChunk[], n: RunNames) =>
@@ -401,6 +424,15 @@ describe('a name corrected after its take was made (KI-973)', () => {
     expect(withNames(chunks, names(now))).toEqual([{ ...finding, severity: 'BLOCKING' }]);
     const later = withNames(chunks, names(now, { stopsApproval: false }));
     expect(later).toEqual([{ ...finding, severity: 'WARNING' }]);
+    // A storyboard is timed on it: the finished story is told, and not asked to record anything.
+    const kept = withNames(chunks, names(now, { stopsApproval: false, kept: true }));
+    expect(kept.map((f) => [f.severity, f.detail])).toEqual([
+      [
+        'WARNING',
+        '"Thijs" is said as "Tice" in take 1 and is now to be said as "Tays". ' +
+          'The storyboard is timed on this recording, so the story keeps it',
+      ],
+    ]);
     expect(withNames(chunks, names([alias('Thijs', 'Tice')]))).toEqual([]);
   });
 });
@@ -418,7 +450,9 @@ describe('takes worth a listen after "Approve all" (KI-973)', () => {
   const YEAR = '"1637" was read as "sixteen thirty-seven"';
   const refs = (...ns: number[]) => new Set(ns.map((n) => `#${n}`));
   const all = refs(...Array.from({ length: 20 }, (_, i) => i + 1));
-  const PACE = 'read faster or slower than the rest';
+  const PACE = 'read unusually fast or slow';
+  const written = (n: number, what: string) =>
+    f('SPOKEN_FORM_CHECK', n, `left as written (no spoken form): ${what}`);
 
   it('groups a guessed reading by its phrase, before the pace, whatever order they are found in', () => {
     const qa = [f('DURATION_ANOMALY', 2), year(3), guess(4, '10:1', 'ten to one'), year(7)];
@@ -442,6 +476,38 @@ describe('takes worth a listen after "Approve all" (KI-973)', () => {
       ],
       listenMore: 2,
     });
+  });
+
+  it('puts the guesses first, and what was sent as it is written last, in plain words', () => {
+    // Five early parts with a "9mm" or an "A320" in them took every place before a guessed year in a later one.
+    const qa = [written(1, '9'), written(2, '320, &'), written(3, '9'), written(4, '18'), written(5, '7'), year(8)];
+    expect(worthAListen([...qa, f('DURATION_ANOMALY', 9)], all)).toEqual({
+      listen: [
+        { why: YEAR, refs: ['#8'] },
+        { why: PACE, refs: ['#9'] },
+        { why: '"9" may not be read well', refs: ['#1', '#3'] },
+        { why: '"320" may not be read well', refs: ['#2'] },
+        { why: '"&" may not be read well', refs: ['#2'] },
+      ],
+      listenMore: 2,
+    });
+    // As a take's own check words it: the two are written apart, and must go on meeting.
+    const made = takeQa({
+      ref: '#1',
+      canonical: 'He had a 9mm & 1637 bulbs.',
+      durationMs: null,
+      hasAudio: false,
+      alignment: null,
+      forms: toSpoken('He had a 9mm & 1637 bulbs.').forms,
+      spokenText: toSpoken('He had a 9mm & 1637 bulbs.').text,
+      checks: [],
+      mock: false,
+    });
+    expect(worthAListen(made, all).listen.map((l) => l.why)).toEqual([
+      '"1637" was read as "one thousand six hundred and thirty-seven"',
+      '"9" may not be read well',
+      '"&" may not be read well',
+    ]);
   });
 
   it('leaves out what a listener could not decide on, takes not approved now, and what blocks', () => {

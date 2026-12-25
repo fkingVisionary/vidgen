@@ -121,6 +121,9 @@ const MONTH_BEFORE = new RegExp(`\\b(?:${MONTHS})\\s+(?:\\d{1,2}(?:st|nd|rd|th)?
 
 const words = (s: string) => new Set(s.trim().split(/\s+/));
 
+/** Four figures and a scale are a quantity: "1200 million", never "1971 million-dollar deals". */
+const SCALE_AFTER = /^\s+(?:hundred|thousand|million|billion|trillion)\b(?!-)/i;
+
 /**
  * Words that are no noun a number could be counting or a sum could stand before (KI-973): "The 1971 was", "the $5
  * million he stole", "1971 brought riots". The verbs are the ones stories say of years and of money.
@@ -128,10 +131,14 @@ const words = (s: string) => new Set(s.trim().split(/\s+/));
 const NOT_A_NOUN = words(`
   a an the this that these those his her hers its their theirs our my your each every some any no all both
   i he she it we they you him them us who whom whose which what when where why how
+  nobody somebody anybody everybody someone anyone everyone nothing something anything everything
+  one two three four five six seven eight nine ten eleven twelve several most many few half much such
   in on at by of for from to with without after before since until till during through into onto over under up down
   out off about around between against across along behind beyond near past toward towards via per than like as unless
+  among amongst amid beneath below above upon beside underneath throughout within despite except
   besides less plus and or but nor so yet if because while though although once then now later earlier again also still
-  never ever always back away inside outside worth each cash home together instead intact alone itself only just even
+  never ever always back away inside outside worth each cash home together instead intact alone only just even
+  itself himself herself themselves
   almost nearly perhaps maybe sometimes afterwards already soon not here there today yesterday tomorrow too
   was were is are am be been being has have had do does did will would could should can may might must
   went came fell lay sat stood made bought paid gave got took left kept hid rose grew stole spent sent lost won found
@@ -184,10 +191,28 @@ const YEAR_OR_COUNT = /\b(?:of|to|around|about|and|or|between)\s+$/i;
 const DETERMINERS = /(?:\b(?:a|an|the|this|that|his|her|its|their|our|my|your)|\p{L}['’]s|s['’])\s+$/iu;
 const ARTICLE = /\ban?\s+$/i;
 /** Words before a year that is said to be or to have come: "It was 1962 and…", "then 1971 came". */
-const IT_WAS = /\b(?:was|is|became|then|when|now)\s+$/i;
+const IT_WAS = /\b(?:was|is|became|then|when|now)\s+(?:(?:nearly|almost|still|already)\s+)?$/i;
 
 /** A word that names more than one of something, by its ending ("bulbs", never "was", "famous", "class", "crisis"). */
 const isPlural = (w: string) => /^\p{Ll}.{2,}s$/u.test(w) && !/(?:ss|us|is|news|lens)$/.test(w) && !NOT_A_NOUN.has(w);
+
+/** Words before a number that count: "over 1250", "more than 1200"; "nearly 1250" and "some 1250" are guesses. */
+const COUNTED_BEFORE = /\b(?:over|roughly|exactly|at\s+(?:least|most)|(?:more|fewer|less)\s+than|total\s+of)\s+$/i;
+const COUNTED_PERHAPS = /\b(?:nearly|almost|some|all|another)\s+$/i;
+/** What was paid, taken or counted is a quantity: "He paid 1250 for the ring" (KI-973). */
+const TAKEN_BEFORE = new RegExp(
+  String.raw`\b(?:pa(?:id|ys?)|costs?|worth|spen[dt]|owed|earned|charged|bid|ha[ds]|have|bought|sold|stole|took|` +
+    String.raw`carried|won|lost|counted|numbered|weighed|killed)\s+$`,
+  'i',
+);
+const IN_ALL = /^\s+(?:in\s+(?:all|total)(?!\s+\p{L})|altogether)\b/iu;
+/** What a year is said to have done, or been: "1971 brought new leads", "1971 was the one". */
+const YEAR_DID = words(`
+  was is brought brings began begins came saw sees started starts ended ends became marked marks opened passed arrived
+`);
+
+/** A year stories tell of, more likely than a count: from 1500, and no round hundred but the two that are years. */
+const likelyYear = (n: number) => n >= 1500 && (n % 100 !== 0 || n === 1900 || n === 2000);
 
 /**
  * What follows a number, as far as it says whether the number counts something (KI-973):
@@ -226,6 +251,7 @@ function yearOrCount(n: number, before: string, after: string): { year: boolean;
   const next = following(after);
   const year = (sure: boolean) => ({ year: true, confidence: sure ? ('HIGH' as const) : ('MEDIUM' as const) });
   const count = (sure: boolean) => ({ year: false, confidence: sure ? ('HIGH' as const) : ('MEDIUM' as const) });
+  if (SCALE_AFTER.test(after) || COUNTED_BEFORE.test(before)) return count(true);
   const described = DETERMINERS.test(before);
   if (YEAR_CUES.test(before) || MONTH_BEFORE.test(before)) {
     const inYear = /\b(?:in|since)\s+$/i.test(before);
@@ -239,7 +265,10 @@ function yearOrCount(n: number, before: string, after: string): { year: boolean;
     return year(next.is === 'PEOPLE' ? !/\b(?:by|from|before|after|through)\s+$/i.test(before) : true);
   }
   const either = YEAR_OR_COUNT.test(before);
-  const said = either || described || IT_WAS.test(before);
+  const said = described || IT_WAS.test(before);
+  if (IN_ALL.test(after)) return count(true);
+  if (COUNTED_PERHAPS.test(before) && !IT_WAS.test(before)) return count(false);
+  if (TAKEN_BEFORE.test(before) && (next.is === 'WORD' || next.is === 'END')) return count(false);
   switch (next.is) {
     case 'MEASURE':
       // "a 1971 dollar coin", but "a 1200 mile trek".
@@ -247,21 +276,23 @@ function yearOrCount(n: number, before: string, after: string): { year: boolean;
     case 'PEOPLE':
       return count(!described);
     case 'COUNT':
-      return described ? year(false) : count(true);
+      if (!described) return count(true);
+      return likelyYear(n) ? year(false) : count(false);
     case 'PLURAL':
-      // "the 1971 riots", but "the palace's 1200 rooms": a round hundred counts, except the two that are years.
-      if (!described || n < 1100 || (n % 100 === 0 && n !== 1900 && n !== 2000)) return count(false);
-      return year(ARTICLE.test(before));
     case 'DESCRIBED':
-      return described ? year(true) : count(false);
+      // "the 1971 riots" and "the 1971 bank robberies", but "the palace's 1200 rooms", "the 1344 stolen paintings".
+      if (!described || !likelyYear(n)) return count(false);
+      return year(ARTICLE.test(before));
     case 'WORD':
-      if (said || /^(?:was|is)$/.test(next.first)) return year(true);
-      return n < 1100 ? count(false) : year(NOT_A_NOUN.has(next.first));
+      if (said || YEAR_DID.has(next.first)) return year(true);
+      if (/^\s+(?:to|and|or|through|until|till)\s+(?:1\d|20)\d\d\b/.test(after)) return year(true);
+      // "about 1971 he left" is a year; "about 1250 in one night" may be either, and so is a year nothing speaks for.
+      return n < 1100 ? count(false) : year(either && likelyYear(n));
     default:
       if (/\bthere\s+(?:were|are)\s+$/i.test(before)) return count(false);
       // "and 1237 FBI agents": before a capital, "and", "of" and "about" say as little of a year as nothing does.
       if (either && /^\s+\p{Lu}/u.test(after)) return year(false);
-      return year(said || /^(?:[,.;:!?)…]|['’]s\b|\s*$)/.test(after));
+      return year(said || either || /^(?:[,.;:!?)…]|['’]s\b|\s*$)/.test(after));
   }
 }
 
@@ -277,10 +308,15 @@ const NUMBERED = [
   'Room|Suite|Apartment|Locker|Cell|Unit|Bus|Route|Highway|Interstate',
 ].join('|');
 
+/** Before a carrier that is no name: "in one cell", "on the crowded bus". */
+const ONE_OF_THEM = /\b(?:an?|the|this|that|one|each|every|his|her|its|their|another)\s+(?:\p{Ll}+\s+)?$/iu;
+
 /** A sum's number and scale, from where its digits start: "1.5 million", "20-million", "10m", "3,000". */
 interface Amount {
   /** In words, without the currency ("one point five million"). */
   number: string;
+  /** Its figure, without the scale: 1.5 in "1.5 million". */
+  figure: number;
   whole: number;
   decimals: string;
   scale: string | null;
@@ -299,6 +335,7 @@ function amountAt(text: string, style: NumberStyle, scaled = false): Amount | nu
   const number = pointed ? decimalWords(`${toInt(m[1]!)}.${decimals}`, style) : numberToWords(toInt(m[1]!), style);
   return {
     number: scale ? `${number} ${scale}` : number,
+    figure: Number(`${toInt(m[1]!)}.${decimals || 0}`),
     whole: toInt(m[1]!),
     decimals: pointed ? '' : decimals,
     scale,
@@ -306,19 +343,140 @@ function amountAt(text: string, style: NumberStyle, scaled = false): Amount | nu
   };
 }
 
-/** "one $5,000 ring", "a stolen $50 million painting", "the thief's last $20 bill". */
-const FOR_ONE = /(?:\b(?:one|another|each|every)|(?:\b(?:an?|the|his|her|its|their)|\p{L}['’]s)\s+\p{L}+)\s+$/iu;
+/** "one $5,000 ring", "a stolen $50 million painting"; "cost the museum $5 million last year" describes nothing. */
+const FOR_ONE = new RegExp(
+  String.raw`(?:\b(?:one|another|each|every)|(?:\b(?:an?|the|his|her|its|their)|\p{L}['’]s)\s+(?:` +
+    String.raw`\p{Ll}+(?:ed|ing|al|ive|ous)|stolen|hidden|lost|last|first|second|third|next|only|own|same|single|` +
+    String.raw`whole|entire|full|mere|big|small|new|old|rare|fake|extra|two|three|four|five))\s+$`,
+  'iu',
+);
 
-/** A sum said before the noun it describes is singular: "a fifty thousand dollar reward", "in twenty dollar bills". */
-function describesNoun(before: string, after: string): boolean {
-  if (/^-\p{Ll}/u.test(after)) return true;
-  if (/^\s+(?:bank)?(?:bill|note|coin|chip|ticket|stamp)s?\b/.test(after)) return true;
+/** Said of the money itself, so no noun it could describe: "the $5 million last year", "the $5 million held there". */
+const NOT_DESCRIBED = words(`
+  last next late early short due total overall altogether apiece overnight tonight abroad overseas upstairs downstairs
+  elsewhere forever somewhere nowhere twice anyway somehow meanwhile
+  held sold lent laid caught hung threw drew withdrew wrote chose broke forgot drove flew fled fought sought
+`);
+/** The same, unless a noun follows: "the $11 million stolen that night", "the $20 million stolen painting" (KI-973). */
+const PARTICIPLES = words(`
+  stolen taken hidden given thrown shown written withdrawn drawn driven flown forgotten frozen broken blown chosen torn
+  known seen lost missing
+`);
+/** Nouns, and words before one, that end as a verb or an adverb does. */
+const STILL_A_NOUN = words('family monopoly supply assembly armed armoured armored failed botched attempted unsolved');
+/** Those who take and lose money: "the $5 million police found", "the $200,000 thieves took". */
+const WHO = words(`
+  police thieves robbers burglars hijackers kidnappers smugglers gangsters crooks criminals hackers scammers
+  detectives investigators agents officials prosecutors investors bankers dealers collectors
+`);
+/** Said between someone and what they did: "Cooper had never spent", "thieves quickly took". */
+const ASIDE = /^(?:had|has|have|did|would|could|never|ever|once|then|later|also|still|only|just|\p{Ll}+ly)$/u;
+/** What a thing does by itself: "the $5 million Rolex vanished", never "the $200,000 Cooper demanded". */
+const ITSELF = new RegExp(
+  '^(?:was|is|were|are|went|came|fell|lay|sat|stood|rose|grew|hung|sank|sold|' +
+    '(?:remain|vanish|disappear|arriv|belong|surfac|resurfac|reappear|turn|seem|appear|exist)ed)$',
+);
+const TOOK = words(`
+  took stole kept hid got gave made bought paid spent sent lost won found left brought saw held lent laid threw drew
+  withdrew wrote chose broke forgot burnt put bet
+`);
+const HANDED = /^(?:paid|given|promised|offered|owed|handed|carrying|holding|hiding|demanding|spending|after)$/;
+
+/**
+ * What the words after a name or a plural say of the sum before it: TAKEN ("the $200,000 | Cooper took"), OF_ITSELF
+ * ("the $5 million | Rolex vanished"), UNCLEAR ("the $200,000 | Cooper was given"), or null (no verb follows).
+ */
+function doneBy(said: readonly string[]): 'TAKEN' | 'OF_ITSELF' | 'UNCLEAR' | null {
+  if (!said.length) return null;
+  const at = said.findIndex((w) => !ASIDE.test(w));
+  const verb = said[at] ?? '';
+  if (ITSELF.test(verb)) return HANDED.test(said[at + 1] ?? '') ? 'UNCLEAR' : 'OF_ITSELF';
+  if (TOOK.has(verb) || /\p{Ll}ed$/u.test(verb)) return 'TAKEN';
+  return at ? 'UNCLEAR' : null;
+}
+
+/** Whether a sum is said before the noun it describes, so in the singular; `sure` false: worth a listen. */
+interface Describes {
+  noun: boolean;
+  sure: boolean;
+}
+
+/**
+ * A sum said before the noun it describes is singular: "a fifty thousand dollar reward", "in twenty dollar bills". It
+ * is not in "the eleven million dollars stolen that night" or "the two hundred thousand dollars Cooper took" (KI-973):
+ * where a verb says so, or nothing says which, it stays plural.
+ */
+function describesNoun(before: string, after: string): Describes {
+  const yes = { noun: true, sure: true };
+  const no = { noun: false, sure: true };
+  if (/^-\p{Ll}/u.test(after)) return yes;
+  if (/^\s+(?:bank)?(?:bill|note|coin|chip|ticket|stamp)s?\b/.test(after)) return yes;
   // "a $5 million, two-year deal".
-  if (ARTICLE.test(before)) return /^(?:\s+\p{L}|,\s+\p{Ll}+-)/u.test(after);
-  const next = /^\s+(\p{L}+)/u.exec(after)?.[1];
-  // "the $5 million vanished", "the $5 million quickly…": no noun follows.
-  if (!next || NOT_A_NOUN.has(next) || /(?:ed|ly)$/.test(next)) return false;
-  return DETERMINERS.test(before) || FOR_ONE.test(before);
+  if (ARTICLE.test(before)) return /^(?:\s+\p{L}|,\s+\p{Ll}+-)/u.test(after) ? yes : no;
+  const lead = before.slice(-60);
+  if (!/^\s+\p{L}/u.test(after) || !(DETERMINERS.test(lead) || FOR_ONE.test(lead))) return no;
+  // The words up to the next stop; the one after an initial ("D.B. Cooper") is none.
+  const clause = after
+    .slice(0, 120)
+    .replace(/\b(\p{Lu})\.\s?(?=\p{Lu})/gu, '$1 ')
+    // "Biggs and his gang", "Biggs and Reynolds": one or more, who did the same.
+    .replace(/(?<=\p{Lu}\p{L}*)\s+and\s+(?:(?=\p{Lu})|(?:his|her|their|the)\s+\p{Ll}+)/gu, ' ');
+  const said = /^[^.,;:!?()"“”…–—]*/.exec(clause)![0].trim().split(/\s+/);
+  const named = said.findIndex((w) => !/^\p{Lu}/u.test(w));
+  // "his $5 million Rolex."
+  if (named < 0) return yes;
+  const isNoun = (w = '') => {
+    if (!/^\p{Ll}/u.test(w) || NOT_A_NOUN.has(w) || NOT_DESCRIBED.has(w)) return false;
+    return STILL_A_NOUN.has(w) || !/(?:ed|ly)$/.test(w);
+  };
+  const next = said[named]!;
+  if (named) {
+    // "the $200,000 Dan Cooper took", "the $5 million Rolex in his bag", but "the $500 million Gardner theft".
+    const by = doneBy(said.slice(named));
+    if (by) return by === 'TAKEN' ? no : by === 'UNCLEAR' ? { noun: false, sure: false } : yes;
+    if (!isNoun(next) || PARTICIPLES.has(next)) return yes;
+  }
+  if (PARTICIPLES.has(next)) {
+    return isNoun(said[1]) && !TIME_MEASURES.has(said[1]!) ? { noun: true, sure: false } : no;
+  }
+  if (!isNoun(next)) return no;
+  // "the $5 million Burke's crew stole".
+  const who = WHO.has(next) || COUNTED.has(next) || /['’]s$/.test(said[named - 1] ?? '');
+  const by = who || isPlural(next) ? doneBy(said.slice(named + 1)) : null;
+  if (!by || (by === 'OF_ITSELF' && !who)) return yes;
+  // "the $5 million thieves took" is clear; "the $5 million banks lost" may be a kind of bank.
+  return { noun: false, sure: who };
+}
+
+/** "went from $45 to $450 million": the two may be far apart, a price then and a price now. */
+const CHANGED = new RegExp(
+  String.raw`\b(?:went|gone|goes|rose|risen|rises|grew|grown|jumped|climbed|soared|surged|shot|leapt|swelled|` +
+    String.raw`ballooned|increased|raised|fell|fallen|dropped|plunged|sank|crashed|up|down)\b[^.!?;]*\bfrom\s+$|` +
+    String.raw`\bturned\s+$`,
+  'i',
+);
+/** How many times larger the second sum may be for the two to be of one size: "rose from $5 to $10 million". */
+const ONE_SIZE = 5;
+
+/**
+ * Whether the first of two sums takes the scale of the second: "$1.5 to 2 million", "$5 to $10 million" (KI-973).
+ * `sure` false: it can be read both ways, so it is worth a listen.
+ */
+function sharesScale(
+  first: Amount,
+  second: Amount,
+  o: { signed: boolean; between: boolean; before: string },
+): { shares: boolean; sure: boolean } {
+  if (!second.scale || first.scale || first.whole >= 1000 || first.figure >= second.figure) {
+    return { shares: false, sure: true };
+  }
+  const changed = CHANGED.test(o.before.slice(-100));
+  // Without a second sign the scale is said of both.
+  if (!o.signed) return { shares: true, sure: !changed };
+  // "$1.50" is a price; "$1.5" is half of what is counted.
+  if (first.decimals.length === 2) return { shares: false, sure: changed || first.decimals.endsWith('0') };
+  if (first.decimals || o.between) return { shares: true, sure: true };
+  return { shares: !changed || second.figure <= first.figure * ONE_SIZE, sure: false };
 }
 
 /** A sum in words with its currency: "two million US dollars", "two dollars and fifty cents", "a two pound fifty". */
@@ -367,8 +525,11 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
   }
 
   // Amounts with a currency sign: "ƒ3,000", "£2.50", "$1.5 million", "US$40m", "$5-10 million", "a $50,000 reward".
-  const SUM = /(?:(?<![\p{L}\d])(US|AU|A|CA|C|NZ|HK|S)(?=\$))?(ƒ|£|\$|€|¥|₹|\bfl\.?)\s?(?=\d)/gu;
-  for (const m of text.matchAll(SUM)) {
+  const WHOSE = Object.keys(DOLLARS_OF).join('|');
+  const SUM = `(?:(?<![\\p{L}\\d])(${WHOSE})(?=\\$))?(ƒ|£|\\$|€|¥|₹|\\bfl\\.?)\\s?(?=\\d)`;
+  // A second sum of the same currency: "$10-15 million", "$500,000–$1 million", "$5 to $10 million".
+  const JOINED = new RegExp(`^(\\s?[–-]\\s?|\\s+(?:to|and|or)\\s+)((?:(?:${WHOSE})(?=\\$))?[ƒ£$€¥₹])?(?=\\d)`);
+  for (const m of text.matchAll(new RegExp(SUM, 'gu'))) {
     const sign = m[2]!;
     const from = m.index + m[0].length;
     const first = amountAt(text.slice(from), style);
@@ -384,32 +545,51 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
     }
     const unit = CURRENCY[sign]!;
     const whose = m[1] ? `${DOLLARS_OF[m[1]]} ` : '';
-    // A second sum of the same currency: "$10-15 million", "$500,000–$1 million", "$5 to $10 million".
-    const joined = /^(\s?[–-]\s?|\s+(?:to|and|or)\s+)([ƒ£$€¥₹]?)(?=\d)/.exec(text.slice(end));
-    const same = joined && (!joined[2] || joined[2] === sign);
+    const joined = JOINED.exec(text.slice(end));
+    const same = joined && (!joined[2] || joined[2] === sign || joined[2] === `${m[1] ?? ''}${sign}`);
     const second = same ? amountAt(text.slice(end + joined[0].length), style) : null;
-    // The first of two sums takes the scale of the second: "$1.5-2 million" is "one point five to two million dollars".
-    const shares = !!second?.scale && !first.scale && first.whole < 1000;
     let spoken: string;
+    let sure = true;
+    // The first, said with the scale of the second: "$1.5-2 million" is "one point five to two million dollars".
+    const scaled = () => amountAt(text.slice(from), style, true)!;
     if (joined && second && /[–-]/.test(joined[1]!)) {
       end += joined[0].length + second.length;
-      const attributive = describesNoun(before, text.slice(end));
-      const start = shares ? amountAt(text.slice(from), style, true)! : first;
+      const of = describesNoun(before, text.slice(end));
+      sure = of.sure;
+      const start = second.scale && !first.scale && first.whole < 1000 ? scaled() : first;
       const cents = !!(start.decimals || second.decimals);
-      const opens = cents ? moneyWords(start, unit, whose, attributive, style) : start.number;
-      spoken = `${opens} to ${moneyWords(second, unit, whose, attributive, style)}`;
-    } else if (joined?.[2] && shares && (joined[1]!.trim() !== 'and' || /\bbetween\s+$/i.test(before))) {
-      // "$5 to $10 million": the scale and the currency are said once, after the second.
-      spoken = amountAt(text.slice(from), style, true)!.number;
-    } else spoken = moneyWords(first, unit, whose, describesNoun(before, text.slice(end)), style);
+      const opens = cents ? moneyWords(start, unit, whose, of.noun, style) : start.number;
+      spoken = `${opens} to ${moneyWords(second, unit, whose, of.noun, style)}`;
+    } else {
+      const word = joined?.[1]!.trim() ?? '';
+      const between = word === 'and' && /\bbetween\s+$/i.test(before);
+      const signed = !!joined?.[2];
+      const past = joined && second ? end + joined[0].length + second.length : end;
+      // "$3 and 4 million tulips", "$3 to 4 million people": the second figure counts something else.
+      const counts = !signed && ['PEOPLE', 'PLURAL', 'DESCRIBED', 'COUNT'].includes(following(text.slice(past)).is);
+      const linked = second && !counts && (word !== 'and' || between);
+      const link = linked ? sharesScale(first, second, { signed, between, before }) : { shares: false, sure: true };
+      sure = link.sure;
+      if (second && link.shares) {
+        // "$1.5 to 2 million" was "one dollar and fifty cents to two million": the two are one sum, said together.
+        end = past;
+        const of = describesNoun(before, text.slice(end));
+        sure &&= of.sure;
+        spoken = `${scaled().number} ${word} ${moneyWords(second, unit, whose, of.noun, style)}`;
+      } else {
+        const of = describesNoun(before, text.slice(end));
+        sure &&= of.sure;
+        spoken = moneyWords(first, unit, whose, of.noun, style);
+      }
+    }
     // "$1.5 million dollars" and "a $1.5 million-dollar deal" say the currency themselves.
     const named = new RegExp(`^[\\s-](?:${unit.one}|${unit.many})\\b`).test(text.slice(end));
     if (named) spoken = spoken.replace(/\s\S+$/, '');
-    add({ kind: 'CURRENCY', start: m.index, end, spoken, confidence: 'HIGH' });
+    add({ kind: 'CURRENCY', start: m.index, end, spoken, confidence: sure ? 'HIGH' : 'MEDIUM' });
   }
   for (const m of text.matchAll(/(?<![\d.,])(\d{1,3})\s?¢/g)) {
     const end = m.index + m[0].length;
-    const single = m[1] === '1' || describesNoun(text.slice(0, m.index), text.slice(end));
+    const single = m[1] === '1' || describesNoun(text.slice(0, m.index), text.slice(end)).noun;
     const spoken = `${numberToWords(toInt(m[1]!), style)} ${single ? 'cent' : 'cents'}`;
     add({ kind: 'CURRENCY', start: m.index, end, spoken, confidence: 'HIGH' });
   }
@@ -458,7 +638,7 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
   for (const m of text.matchAll(new RegExp(String.raw`${FIGURES}\s?°(?:\s?([CF])(?!\p{L}))?`, 'gu'))) {
     const [all, minus, one, minus2, other, letter] = m;
     const end = m.index + all.length;
-    const single = (one === '1' && !other) || describesNoun(text.slice(0, m.index), text.slice(end));
+    const single = (one === '1' && !other) || describesNoun(text.slice(0, m.index), text.slice(end)).noun;
     const say = (n: string) => decimalWords(n.replace(/,/g, ''), style);
     const scale = !letter ? '' : letter === 'C' ? ' Celsius' : ' Fahrenheit';
     const to = other ? ` to ${minus2 ? 'minus ' : ''}${say(other)}` : '';
@@ -474,8 +654,12 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
   for (const m of text.matchAll(new RegExp(NAMED, 'gi'))) {
     const digits = m[1]!;
     const end = m.index + m[0].length;
-    const counts = !m[2] && ['MEASURE', 'PEOPLE', 'PLURAL'].includes(following(text.slice(end)).is);
-    if (counts && /^\p{Ll}/u.test(m[0])) continue;
+    const after = text.slice(end);
+    const next = following(after).is;
+    // "in one cell 150 hungry men waited": with "one" or "the" before it the cell is no name, and the men are counted.
+    const one = ONE_OF_THEM.test(text.slice(Math.max(0, m.index - 40), m.index));
+    const counts = ['MEASURE', 'PEOPLE', 'PLURAL', ...(one ? ['DESCRIBED', 'COUNT'] : [])].includes(next);
+    if (!m[2] && (counts || SCALE_AFTER.test(after)) && /^\p{Ll}/u.test(m[0])) continue;
     const n = Number(digits);
     let said = digitsToWords(digits);
     if (digits[0] !== '0' && n % 100 === 0 && (n < 1000 || n % 1000 === 0)) said = numberToWords(n, style);
@@ -501,8 +685,12 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
     const car = /\bPorsche\s+$/i.test(before) || /^\s+(?:Turbo|Carrera|Targa|GT\d?)\b/.test(after);
     const line = /^\s+(?:emergency\s+)?(?:call|caller|operator|dispatcher|tape|recording)s?\b/i.test(after);
     const rung = RANG.test(before) && next.first !== 'times';
+    // "In 911 the Vikings came", "the year 911", "911 million": a year, and a quantity.
+    const early = /\b(?:in|by)\s+$/i.test(before) && (/^\s*,/.test(after) || NOT_A_NOUN.has(next.first));
+    const dated = early || /\byear\s+$/i.test(before) || /^\s+(?:AD|BC|CE|BCE)\b/.test(after);
     // 911 is that number when nothing says otherwise; 999 and 112 only where someone rings them.
-    const alone = m[1] === '911' && (next.is === 'WORD' || next.is === 'END');
+    const open = next.is === 'WORD' || next.is === 'END';
+    const alone = m[1] === '911' && open && !dated && !SCALE_AFTER.test(after);
     if (!line && !rung && !alone) continue;
     const spoken = m[1] === '911' && car ? 'nine eleven' : digitsToWords(m[1]!);
     add({ kind: 'NUMBER', start: m.index, end: m.index + 3, spoken, confidence: 'HIGH' });
@@ -590,8 +778,11 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
     const n = toInt(raw);
     if (!raw.includes(',') && raw.length === 4 && n >= 1000 && n < 2100) {
       const read = yearOrCount(n, text.slice(Math.max(0, m.index - 40), m.index), text.slice(end));
-      const spoken = read.year ? yearToWords(n, style) : numberToWords(n, style);
-      add({ kind: read.year ? 'YEAR' : 'NUMBER', start: m.index, end, spoken, confidence: read.confidence });
+      const [asYear, asCount] = [yearToWords(n, style), numberToWords(n, style)];
+      const spoken = read.year ? asYear : asCount;
+      // "two thousand" is said for either: nothing was guessed.
+      const confidence = asYear === asCount ? 'HIGH' : read.confidence;
+      add({ kind: read.year ? 'YEAR' : 'NUMBER', start: m.index, end, spoken, confidence });
       continue;
     }
     // A number that opens with a nought is a name ("Agent 007"), and one too long to be an amount is read as figures.

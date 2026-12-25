@@ -35,6 +35,8 @@ import {
   parseDirections,
   plansEstimate,
   noOwnVoiceLabel,
+  noPhonemesText,
+  oldReadingsNext,
   oldReadingsText,
   productionMode,
   productionModeWord,
@@ -417,18 +419,54 @@ describe('reviewing a run', () => {
     // One part for each price.
     const parts = (...usd: (number | null)[]) =>
       usd.map((estimatedUsd, i) => ({ chunkId: `c${i}`, ref: `#${i + 1}`, terms: ['Thijs'], estimatedUsd }));
-    const it = (...usd: (number | null)[]) => oldReadingsText(parts(...usd), false, true);
+    const it = (...usd: (number | null)[]) => oldReadingsText(parts(...usd), { mock: false, it: true });
     const p = 0.0167;
     expect(it(p, p, p)).toBe('3 parts still say it the old way: record them again, about US$0.05');
     expect(it(0.02)).toBe('1 part still says it the old way: record it again, about US$0.02');
     expect(it(0.004)).toBe('1 part still says it the old way: record it again, under US$0.01');
     expect(it(p, null)).toBe('2 parts still say it the old way: record them again, the cost is not known yet');
     expect(it()).toBeNull();
-    expect(oldReadingsText(parts(p, p), false)).toBe(
+    expect(oldReadingsText(parts(p, p), { mock: false })).toBe(
       '2 parts still say a name the old way: record them again, about US$0.03',
     );
-    expect(oldReadingsText(parts(0), true, true)).toBe(
+    expect(oldReadingsText(parts(0), { mock: true, it: true })).toBe(
       '1 part still says it the old way: record it again, MOCK voice: no cost',
+    );
+  });
+
+  it('offer to record them again only where that undoes nothing (KI-973)', () => {
+    type Page = Parameters<typeof oldReadingsNext>[0];
+    const old = { runId: 'r1', run: 1, mock: false, kept: false, parts: [], noPhonemes: [] };
+    const page = (status: string, over: Partial<Page> = {}): Page => ({
+      project: { status },
+      oldReadings: old,
+      editorial: { generate: { allowed: true, reason: null }, approve: { allowed: true, reason: null } },
+      activeJob: null,
+      ...over,
+    });
+    expect(oldReadingsNext(page('VOICE_REVIEW'), 2)).toEqual({ offer: true, note: null });
+    expect(oldReadingsNext(page('VOICE_COMPLETE'), 2)).toEqual({
+      offer: true,
+      note: 'The narration is approved: once these parts are recorded, it needs approving again.',
+    });
+    // Story 1 is finished and stands at VOICE_COMPLETE: a take for a cent or two would undo its storyboard and video.
+    const finished = oldReadingsNext(page('VOICE_COMPLETE', { oldReadings: { ...old, kept: true } }), 1);
+    expect(finished.offer).toBe(false);
+    expect(finished.note).toMatch(/^The storyboard is already timed on this recording, so the story keeps it/);
+    const one = [{ chunkId: 'c1', ref: '#1', terms: ['Thijs'], estimatedUsd: 0.05 }];
+    expect(oldReadingsText(one, { mock: false, it: true, offer: finished.offer })).toBe(
+      '1 part still says it the old way',
+    );
+    const closed = { generate: { allowed: false, reason: 'x' }, approve: { allowed: false, reason: 'x' } };
+    expect(oldReadingsNext(page('STORYBOARD_REVIEW', { editorial: closed }), 1).offer).toBe(false);
+    const running = page('VOICE_GENERATING', { editorial: closed, activeJob: {} as Page['activeJob'] });
+    expect(oldReadingsNext(running, 1).note).toMatch(/^A voice job is running/);
+  });
+
+  it('say that a voice cannot use phonemes, and what to do instead (KI-973)', () => {
+    expect(noPhonemesText([])).toBeNull();
+    expect(noPhonemesText(['Thijs'])).toBe(
+      'This voice cannot use the phonemes given for Thijs: choose "Say it as (alias)" and write how it sounds.',
     );
   });
 
@@ -436,10 +474,10 @@ describe('reviewing a run', () => {
     expect(takesToHearText({ listen: [], listenMore: 0 })).toBeNull();
     const listen = [
       { why: '"1637" was read as "sixteen thirty-seven"', refs: ['#3', '#7'] },
-      { why: 'read faster or slower than the rest', refs: ['#4'] },
+      { why: 'read unusually fast or slow', refs: ['#4'] },
     ];
     expect(takesToHearText({ listen, listenMore: 2 })).toBe(
-      '"1637" was read as "sixteen thirty-seven" (#3, #7); read faster or slower than the rest (#4); and 2 more',
+      '"1637" was read as "sixteen thirty-seven" (#3, #7); read unusually fast or slow (#4); and 2 more',
     );
   });
 

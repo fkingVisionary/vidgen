@@ -993,21 +993,36 @@ export class VoiceService {
   }
 }
 
+/** Where a narration is still being made or reviewed, so that a new take undoes nothing. */
+const NARRATING: readonly string[] = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW'];
+
 /**
  * The names of a run as they are to be said now (KI-973): the project's list, and the profile's own rules as when the
  * run was made. A take that says one the old way stops approval only where one is asked for: in the whole narration of
- * the approved script, while the project is at the voice review.
+ * the approved script, while the project is at the voice review. Past that, a storyboard timed on the run keeps it.
  */
 export async function runNames(
   db: Database | Tx,
-  run: { projectId: string; kind: string; scriptId: string; config?: Prisma.JsonValue; profile: { language: string } },
+  run: {
+    id: string;
+    projectId: string;
+    kind: string;
+    scriptId: string;
+    config?: Prisma.JsonValue;
+    profile: { language: string };
+  },
   approved: { id: string } | null,
 ): Promise<RunNames> {
-  const project = await db.project.findUnique({ where: { id: run.projectId }, select: { status: true } });
+  const select = { status: true, failedFromStatus: true } as const;
+  const project = await db.project.findUnique({ where: { id: run.projectId }, select });
+  const at = project?.status === 'FAILED' ? project.failedFromStatus : project?.status;
+  const board = { voiceRunId: run.id, status: { not: 'REJECTED' } } as const;
+  const kept = !NARRATING.includes(at ?? '') && (await db.storyboard.count({ where: board })) > 0;
   return {
     entries: await lexicon(db, run.projectId, run.profile.language),
     profileRules: profileRulesOf(run.config) ?? [],
     stopsApproval: run.kind === 'FULL' && approved?.id === run.scriptId && project?.status === 'VOICE_REVIEW',
+    kept,
   };
 }
 
