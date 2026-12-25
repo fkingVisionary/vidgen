@@ -45,8 +45,11 @@ const SAVED_AS = /\. (?:Pack|Architecture) v(\d+) saved as DRAFT/;
 export type StoryFix =
   /** Today's Retry: it takes up the answers already paid for. Also when the failure cannot be read. */
   | { main: 'RETRY' }
-  /** The stories found failed their check: look again, told what failed. */
-  | { main: 'MINE_AGAIN'; findings: string[]; brief: Brief }
+  /**
+   * The stories found failed their check: look again, told what failed and what was asked for the last time.
+   * `askedUnread`: another version of the stories is open on the page, so what was asked for is not in the brief.
+   */
+  | { main: 'MINE_AGAIN'; findings: string[]; brief: Brief; askedUnread: boolean }
   /** The structure failed its check: its saved draft is corrected, told what failed. */
   | { main: 'CORRECT'; findings: string[]; brief: Brief; baseVersion: number };
 
@@ -54,6 +57,36 @@ export const MINE_LEAD =
   'The stories found last time failed these checks. Look again, so that every one of them passes:';
 export const CORRECT_LEAD =
   'This version failed the checks below. Correct each one, and change nothing else than they need:';
+const ASKED = 'What was asked for last time still holds: ';
+/** The lines wholeBrief adds under its lead: a check by its label, or how many were left out. */
+const LISTED = /^(?:- .+?(?:: | \()|\(\d+ more findings? left out here for room\.\)$)/;
+
+/**
+ * What a person asked for in the note of the step that failed: the note without what this page wrote into it after an
+ * earlier failure, so a second failure does not carry the first one's checks along.
+ */
+export function askedIn(note: string | null | undefined): string {
+  const lines = (note ?? '').split('\n');
+  const at = lines.findIndex((l) => l === MINE_LEAD || l === CORRECT_LEAD);
+  if (at >= 0) {
+    let end = at + 1;
+    while (end < lines.length && LISTED.test(lines[end]!)) end++;
+    lines.splice(at, end - at);
+  }
+  const text = lines.join('\n').trim();
+  return text.startsWith(ASKED) ? text.slice(ASKED.length).trim() : text;
+}
+
+/**
+ * The brief for new answers: first what was asked for the last time, whole, then as many failed checks as fit. A new
+ * search starts from nothing, so what is not said here is forgotten, and the owner would pay for the wrong stories.
+ */
+function againBrief(lead: string, findings: readonly string[], asked: string): Brief | null {
+  const brief = wholeBrief(asked ? `${ASKED}${asked}\n\n${lead}` : lead, findings);
+  if (brief || !asked) return brief;
+  // Their own words fill the note: they go alone, and the page says that no check is in it.
+  return findings.length ? { text: asked.slice(0, BRIEF_CHARS), sent: [], left: findings.length } : null;
+}
 
 /**
  * Which button a failed story step shows first, from what its newest failed job says and what it saved.
@@ -75,12 +108,13 @@ export function storyFix(
   // The draft this failure saved: the page may still hold the versions from before it.
   const draft = newest?.status === 'DRAFT' && (!saved || Number(saved[1]) === newest.version) ? newest : null;
   const list = saved ? said.slice(0, saved.index) : said.slice(0, Math.max(0, said.lastIndexOf('; ')));
-  const ofReport = draft && shown?.version === draft.version ? failedChecks(shown.qualityReport) : [];
+  const own = draft && shown?.version === draft.version ? shown : null;
+  const ofReport = failedChecks(own?.qualityReport);
   const findings = ofReport.length ? ofReport : [list].filter(Boolean);
 
-  const brief = wholeBrief(mining ? MINE_LEAD : CORRECT_LEAD, findings);
+  const brief = againBrief(mining ? MINE_LEAD : CORRECT_LEAD, findings, askedIn(own?.notes));
   if (!brief) return { main: 'RETRY' };
-  if (mining) return { main: 'MINE_AGAIN', findings, brief };
+  if (mining) return { main: 'MINE_AGAIN', findings, brief, askedUnread: !own };
   // Only a draft of the current stories can be corrected, as the server has it: else what is offered is what works.
   const ofPack = v.architectures[0]?.packVersion === v.packs[0]?.version;
   if (!draft || !ofPack || !v.editorial.revise.allowed) return { main: 'RETRY' };
@@ -101,13 +135,31 @@ export const STORY_FIX_WORDS = {
   correctAsk: (version: number) =>
     `Have the structure corrected? Version ${version} is corrected where its check failed and saved as a new ` +
     `version. It costs ${stepPrice('STORY_ARCHITECTURE')}.`,
-  /** The second look: free for a mining pass; a structure that passes goes on to its last step, which is paid. */
-  again: { MINE_AGAIN: 'Check the same answers again (free)', CORRECT: 'Check the same answers again' },
+  /**
+   * The second look. It is asked first as well: saved answers of an older version of the studio are thrown away and
+   * asked for again, and a structure that passes goes on to its last step. Both are paid.
+   */
+  again: 'Check the same answers again',
+  againAsk: {
+    MINE_AGAIN:
+      'Check the same answers again? This is free, unless the studio was updated since they were found: then the ' +
+      `whole search starts again, for ${stepPrice('STORY_MINING')}.`,
+    CORRECT:
+      'Check the same answers again? The check itself is free. If the structure passes now, its last step is paid; ' +
+      `if the studio was updated since, the whole step starts again, for ${stepPrice('STORY_ARCHITECTURE')}.`,
+  },
   againNote: 'Checking the same answers again helps only when the rules, or your own choices, changed since.',
   /** Said when the note could not name them all; the new answers go through every check again. */
-  left: (b: Pick<Brief, 'sent' | 'left'>) =>
-    b.left
-      ? `The note has room for ${b.sent.length} of the ${b.sent.length + b.left} failed checks. ` +
-        `The other ${b.left} ${b.left === 1 ? 'is' : 'are'} left for the next check.`
-      : null,
+  left: (b: Pick<Brief, 'sent' | 'left'>): string | null => {
+    if (!b.left) return null;
+    if (!b.sent.length) return 'The note is full with what was asked for last time: the failed checks are not in it.';
+    return (
+      `The note has room for ${b.sent.length} of the ${b.sent.length + b.left} failed checks. ` +
+      `The other ${b.left} ${b.left === 1 ? 'is' : 'are'} left for the next check.`
+    );
+  },
+  /** Said by the note where what was asked for the last time could not be read. */
+  askedUnread:
+    'Another version of the stories is open on this page, so anything you asked for in the last search is not in the ' +
+    'note. Open the newest version above to have it filled in, or write it here again.',
 } as const;

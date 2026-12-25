@@ -1,4 +1,5 @@
 import {
+  CheckFinding,
   QualityReport,
   ScriptContent,
   StoryArchitectureContentV2,
@@ -60,16 +61,22 @@ export async function loadScriptSummary(db: Database, projectId: string): Promis
 }
 
 /**
- * A version's report as it was saved. A check of the presenter's lines may name the sections it fails in, an optional
- * field its contract does not read yet: it is kept for the page's one-tap fix, which writes only those again (KI-974).
+ * A version's report as it was saved. A check may say more than its contract reads: the sections it fails in (the
+ * presenter's lines), or what failed it, finding by finding (a story's script). Both are optional, and are kept for the
+ * page's one-tap fix, which writes only those sections again (KI-974).
  */
 export function savedReport(raw: unknown): ReturnType<typeof QualityReport.safeParse> {
   const report = QualityReport.safeParse(raw);
   if (!report.success) return report;
-  const saved = (raw as { checks: { sections?: unknown }[] }).checks;
+  const saved = (raw as { checks: { sections?: unknown; findings?: unknown }[] }).checks;
   const checks = report.data.checks.map((c, i) => {
     const sections = z.array(z.number().int()).safeParse(saved[i]?.sections);
-    return sections.success ? { ...c, sections: sections.data } : c;
+    const findings = z.array(CheckFinding).safeParse(saved[i]?.findings);
+    return {
+      ...c,
+      ...(sections.success ? { sections: sections.data } : {}),
+      ...(findings.success ? { findings: findings.data } : {}),
+    };
   });
   return { ...report, data: { ...report.data, checks } };
 }

@@ -44,7 +44,7 @@ import { api } from '../api.ts';
 import { AskFirst } from './ask-first.tsx';
 import { ChangeReportView } from './editorial.tsx';
 import { formatUsd, withLocal } from '../format.ts';
-import { sectionAsk } from '../script-fix.ts';
+import { TITLE_LINE, sectionAsk } from '../script-fix.ts';
 import { ClaimRefs, Section } from './evidence.tsx';
 
 /**
@@ -150,14 +150,21 @@ export function SectionCard({
   section: ScriptSectionView;
   claims: ClaimView[];
   cast: Map<string, { name: string; kind: string }>;
-  /** The script is an episode's presenter's lines; `recorded`: what a new version means for lines recorded already. */
-  presenter?: { recorded: string | null };
+  /**
+   * The script is an episode's presenter's lines. `recorded`: what a new version means for lines recorded already;
+   * `title`: the section that is the episode's title.
+   */
+  presenter?: { recorded: string | null; title: number | null };
 }) {
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState(sec.editorNotes ?? '');
   const [rewriting, setRewriting] = useState(false);
   const [brief, setBrief] = useState('');
   const editable = v.editorial.edit.allowed;
+  // KI-974: the presenter's lines are never edited by hand, so their sections offer the rewrite by itself. A story's
+  // offers it beside the other decisions, as before: not under every section of a script that is approved.
+  const isTitle = !!presenter && presenter.title !== null && presenter.title === sec.sequenceNumber;
+  const rewritable = editable || (!!presenter && v.editorial.revise.allowed);
   const review = useScriptRequest((input: { reviewStatus?: SectionReviewStatus; editorNotes?: string | null }) => api.reviewScriptSection(sec.id, input), () => setNoting(false));
   const reorder = useScriptRequest((ids: string[]) => api.reorderScriptBlocks(sec.id, ids));
   const rewrite = useScriptRequest(() => api.reviseScript(projectId, { baseVersion: s.version, sections: [sec.sequenceNumber!], brief: brief.trim() }), () => setRewriting(false));
@@ -217,7 +224,8 @@ export function SectionCard({
         ))}
       </ol>
       {sec.editorNotes && !noting && <p className="border-t border-stone-100 px-4 py-2 text-sm text-stone-700">Editor's note: “{sec.editorNotes}”</p>}
-      {(editable || v.editorial.revise.allowed) && (
+      {isTitle && <p className="border-t border-stone-100 px-4 py-2 text-xs text-stone-600">{TITLE_LINE}</p>}
+      {rewritable && !isTitle && (
         <footer className="flex flex-wrap items-center gap-2 border-t border-stone-100 px-4 py-2">
           {editable && (
             <>
@@ -252,7 +260,7 @@ export function SectionCard({
             {presenter?.recorded && ` ${presenter.recorded}`}
           </p>
           <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={3} placeholder="What to change — e.g. make this more tense and less explanatory; start closer to the turn" className="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
-          <AskFirst question={sectionAsk(sec.sequenceNumber!)} off={rewrite.isPending || brief.trim().length < 10} onYes={() => rewrite.mutate(undefined)}>
+          <AskFirst question={sectionAsk(sec.sequenceNumber!, v)} off={rewrite.isPending || brief.trim().length < 10} onYes={() => rewrite.mutate(undefined)}>
             {(ask) => (
               <button disabled={rewrite.isPending || brief.trim().length < 10} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
                 Rewrite section {sec.sequenceNumber}

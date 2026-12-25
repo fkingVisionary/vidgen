@@ -1,4 +1,4 @@
-import { SCRIPT_ORIGIN_LABELS, SCRIPT_SCORES, SCRIPT_SCORE_LABELS, STATUS_LABELS, fmtClock, personRejection, stepAsk, type ApprovalDecision, type ProjectDetailView, type ScriptVersionView, type ScriptView } from '@docengine/core';
+import { SCRIPT_ORIGIN_LABELS, SCRIPT_SCORES, SCRIPT_SCORE_LABELS, STATUS_LABELS, fmtClock, personRejection, stepAsk, titleSection, type ApprovalDecision, type ProjectDetailView, type ScriptVersionView, type ScriptView } from '@docengine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
@@ -11,7 +11,7 @@ import { AssessmentList, JudgmentsSection, MeasurementsSection, ReviewChangesSec
 import { EditorialTab } from '../components/editorial.tsx';
 import { AboutLocal } from '../components/progress.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
-import { recordedAgain, scriptFix, scriptFixWords, type ScriptFix } from '../script-fix.ts';
+import { approvalGoes, recordedAgain, scriptFix, scriptFixWords, type ScriptFix } from '../script-fix.ts';
 
 type Tab = 'script' | 'editorial' | 'quality' | 'voice' | 'versions' | 'runs';
 
@@ -407,7 +407,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
           )}
           <textarea value={brief} onChange={(e) => setTyped({ scriptId: s.id, text: e.target.value })} rows={said ? 5 : 3} placeholder="What to change — e.g. the first 90 seconds are too slow; start closer to the collapse" className="mt-2 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
           {!frame && overMaxToggle('over-max-revise')}
-          <AskFirst question={stepAsk('Generate Revision', 'SCRIPT')} off={revise.isPending || brief.trim().length < BRIEF_MIN} onYes={() => revise.mutate(undefined)}>
+          <AskFirst question={stepAsk('Generate Revision', 'SCRIPT') + approvalGoes(v)} off={revise.isPending || brief.trim().length < BRIEF_MIN} onYes={() => revise.mutate(undefined)}>
             {(ask) => (
               <button disabled={revise.isPending || brief.trim().length < BRIEF_MIN} onClick={ask} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
                 Generate Revision
@@ -421,7 +421,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
           <summary className="cursor-pointer text-stone-600">Write a fresh draft from the architecture…</summary>
           <p className="mt-1 text-xs text-stone-500">Starts again from the approved architecture (all six steps). Every earlier version is kept.</p>
           {newestTurnedDown && <p className="mt-1 text-xs text-stone-600">The writer is told why you turned v{s.version} down, in your words.</p>}
-          <AskFirst question={stepAsk('Write a fresh draft', 'SCRIPT')} off={generate.isPending} onYes={() => generate.mutate(undefined)}>
+          <AskFirst question={stepAsk('Write a fresh draft', 'SCRIPT') + approvalGoes(v)} off={generate.isPending} onYes={() => generate.mutate(undefined)}>
             {(ask) => (
               <button disabled={generate.isPending} onClick={ask} className={`${button} mt-1 bg-stone-800 text-white`}>
                 Write a fresh draft
@@ -452,7 +452,7 @@ function OtherWays({ folded, children }: { folded: boolean; children: ReactNode 
 function ScriptTab({ project: p, view: v }: { project: ProjectDetailView; view: ScriptView }) {
   const s = v.script!;
   // The presenter's lines are written by the episode's writer: a section's box says what its new version goes through.
-  const presenter = p.kind === 'EPISODE_FRAME' ? { recorded: recordedAgain(p) } : undefined;
+  const presenter = p.kind === 'EPISODE_FRAME' ? { recorded: recordedAgain(p), title: titleSection(s.content) } : undefined;
   const cast = useMemo(() => new Map(s.cast.map((c) => [c.id, { name: c.name, kind: c.kind }])), [s.cast]);
   const q = s.content?.centralQuestion;
   return (

@@ -1,3 +1,4 @@
+import { STORY_PREVIEW_WORDS } from '@docengine/core';
 import type { Project } from '@docengine/database';
 import { describe, expect, it, vi } from 'vitest';
 import type { VisualProduction } from './profiles.ts';
@@ -11,6 +12,7 @@ vi.mock('./profiles.ts', async (original) => ({
 }));
 
 const { loadStoryboardInputs } = await import('./views.ts');
+const { approvedScript } = await import('@docengine/voice');
 
 /**
  * The Storyboard page's narration choices say of each assembly whether a stand-in made any of it: a take whose audio
@@ -103,5 +105,20 @@ describe("the Storyboard page's narration choices", () => {
     expect([...asked[0]!.where.id.in].sort()).toEqual(['bare', 'gone', 'mock-audio', 'mock-timings', 'real-1', 'real-2']);
     expect(asked[1]!.where.id.in).toEqual(asked[0]!.where.id.in);
     expect(JSON.stringify(view)).not.toContain('WORD-TIMING');
+  });
+
+  it('are offered for an episode\'s story only once its narration is approved (KI-974): the server refuses a preview', async () => {
+    vi.mocked(approvedScript).mockResolvedValue({ id: 'script-1', version: 1 } as never);
+    const look = async (over: object) => {
+      const { db } = fakeDb([take('real-1')], [assembly('gate', 1, ['real-1'])]);
+      Object.assign(db, { script: { findUnique: async () => null } });
+      const deps = { db, catalog: {}, realStage: true, planningCeilingUsd: 2, toJobView: () => ({}) };
+      const { kind, blocked } = await loadStoryboardInputs(deps as never, { ...project, ...over } as Project);
+      return { kind, waits: blocked === STORY_PREVIEW_WORDS.plan };
+    };
+    expect(await look({ kind: 'EPISODE_STORY' })).toEqual({ kind: null, waits: true });
+    expect(await look({ kind: 'EPISODE_STORY', status: 'VOICE_COMPLETE' })).toEqual({ kind: 'PHASE', waits: false });
+    expect(await look({ kind: 'FILM' })).toEqual({ kind: 'PREVIEW', waits: false });
+    vi.mocked(approvedScript).mockResolvedValue(null);
   });
 });

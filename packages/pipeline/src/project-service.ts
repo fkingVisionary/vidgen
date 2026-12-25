@@ -14,6 +14,7 @@ import {
   RefineScriptInput,
   ReviseScriptInput,
   STATUS_DEFINITIONS,
+  STORY_PREVIEW_WORDS,
   StoryExplorationContent,
   StoryboardJobInput,
   OPEN_PUBLICATION_STATUSES,
@@ -202,7 +203,7 @@ function refuseOnFrame(project: Project, type: JobType): void {
  */
 function refuseStoryPreview(project: Project, type: JobType): void {
   if (project.kind === 'EPISODE_STORY' && type === 'STORYBOARD_PREVIEW') {
-    throw new ConflictError('Approve the narration first: the storyboard is planned on the approved narration.');
+    throw new ConflictError(STORY_PREVIEW_WORDS.plan);
   }
 }
 
@@ -213,7 +214,7 @@ async function refuseStoryPreviewRender(tx: Tx, project: Project, input: unknown
   if (typeof storyboardId !== 'string') return;
   const board = await tx.storyboard.findUnique({ where: { id: storyboardId }, select: { scope: true } });
   if (board?.scope === 'PARTIAL') {
-    throw new ConflictError('This storyboard is only a preview. Plan the storyboard on the approved narration.');
+    throw new ConflictError(STORY_PREVIEW_WORDS.render);
   }
 }
 

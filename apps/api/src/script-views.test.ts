@@ -1,5 +1,7 @@
-import type { ProjectStatus, ScriptEditorialActions, ScriptVersionView } from '@docengine/core';
+import { scriptTiming, type ProjectStatus, type ScriptEditorialActions, type ScriptVersionView } from '@docengine/core';
+import { computeScriptReport, type ScriptFinding } from '@docengine/script';
 import { describe, expect, it } from 'vitest';
+import { scriptFix } from '../../web/src/script-fix.ts';
 import { editorialActions, savedReport } from './script-views.ts';
 
 /** What the script page may do with the shown version, and why not. */
@@ -77,7 +79,53 @@ describe('the saved report', () => {
     const report = savedReport(raw(check({ sections: [2, 4] }), check({ id: 'b' }), check({ id: 'c', sections: 'two' })));
     if (!report.success) throw new Error('unreadable');
     expect(report.data.checks).toEqual([check({ sections: [2, 4] }), check({ id: 'b' }), check({ id: 'c' })]);
+    // What failed a check, finding by finding, the same way: kept where it reads, and left out where it does not.
+    const findings = [{ detail: 'Block 2.3: x', section: 2 }, { detail: 'the whole of it', section: null }];
+    const more = savedReport(raw(check({ findings }), check({ findings: [{ detail: 7 }] })));
+    if (!more.success) throw new Error('unreadable');
+    expect(more.data.checks).toEqual([check({ findings }), check({})]);
     expect(savedReport(null).success).toBe(false);
     expect(savedReport({ checks: 'none' }).success).toBe(false);
+  });
+});
+
+/** From the script engine's own report to the button of the page (KI-974). */
+describe('one bad line has its own section written again, whatever else is remarked on', () => {
+  const wrong: ScriptFinding = { kind: 'UNSUPPORTED_FIGURE', ref: '2.3', detail: 'Block 2.3: 4321 is in no claim of the approved architecture' };
+  const remark = (i: number): ScriptFinding => ({ kind: 'NUMBER_IN_WORDS_UNSTATED', ref: `${(i % 5) + 1}.1`, detail: `Block ${(i % 5) + 1}.1 says "eleven", which no claim states` });
+  const fixOf = (findings: ScriptFinding[]) => {
+    const report = computeScriptReport({
+      findings,
+      timing: scriptTiming([], { minSec: 40, maxSec: 80, targetSec: 60 }),
+      content: { editor: null, factCheck: { verdict: 'Sound (test).', issues: [] } },
+      notes: [],
+    });
+    // As it is saved, and read again for the page.
+    const saved = savedReport(JSON.parse(JSON.stringify(report)));
+    if (!saved.success) throw new Error('unreadable');
+    const shown = { version: 3, qualityReport: saved.data, sections: [1, 2, 3, 4, 5].map((n) => ({ sequenceNumber: n })), content: null } as unknown as ScriptVersionView;
+    const yes = { allowed: true, reason: null };
+    const fix = scriptFix(shown, { revise: yes, factCheck: yes });
+    if (fix?.does !== 'REVISE') throw new Error(`offered ${fix?.does}`);
+    return fix;
+  };
+
+  it.each([0, 3, 6, 20])('with %i remarks in the same check', (n) => {
+    const fix = fixOf([...Array.from({ length: n }, (_, i) => remark(i)), wrong]);
+    expect(fix.sections).toEqual([2]);
+    expect(fix.brief.text).toContain('4321 is in no claim');
+    expect(fix.brief.text).not.toContain('eleven');
+  });
+
+  it('more bad lines than the check’s text lists are all sent, and their sections written', () => {
+    const many = Array.from({ length: 9 }, (_, i): ScriptFinding => ({ ...wrong, ref: `${i < 8 ? 2 : 4}.${i + 1}`, detail: `Block ${i < 8 ? 2 : 4}.${i + 1}: ${1000 + i} is in no claim` }));
+    const fix = fixOf(many);
+    expect(fix.sections).toEqual([2, 4]);
+    for (const f of many) expect(fix.brief.text).toContain(f.detail);
+  });
+
+  it('a fault of the whole telling still has the whole script written', () => {
+    expect(fixOf([wrong, { kind: 'CENTRAL_QUESTION_ABANDONED', ref: '2.1', detail: 'The central question is answered in block 2.1, not at the end of the film' }]).sections).toEqual([]);
+    expect(fixOf([{ kind: 'SEQUENCE_MISSING', ref: 'S3', detail: 'Sequence 3 "The court" has no narration' }]).sections).toEqual([3]);
   });
 });

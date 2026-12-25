@@ -149,7 +149,8 @@ describe('a failed check has a way on (the AI is a scripted MOCK)', () => {
     try {
       const id = await researched(app);
       ai.mineBatches = [FAKE_INVALID];
-      await post(app, `/api/projects/${id}/story/mine`, {});
+      const wish = 'Tell it from the night guard, not the thieves (test).';
+      await post(app, `/api/projects/${id}/story/mine`, { notes: wish });
       await c.runner.drain();
       const first = await offered(app, id, 'STORY_MINING');
       expect(first.p).toMatchObject({ status: 'FAILED', failedFromStatus: 'STORY_MINING' });
@@ -172,6 +173,8 @@ describe('a failed check has a way on (the AI is a scripted MOCK)', () => {
       await c.runner.drain();
       expect(ai.calls['story.mine']).toBeGreaterThan(asked);
       expect(ai.prompts['story.mine']!.at(-1)).toContain(fix.findings[0]);
+      // What the owner asked for in the search that failed is asked for again, once.
+      expect(ai.prompts['story.mine']!.at(-1)!.split(wish)).toHaveLength(2);
       expect(await projectOf(app, id)).toMatchObject({ status: 'STORY_SELECTION', failedFromStatus: null });
     } finally {
       await app.close();
@@ -267,6 +270,18 @@ describe('a failed check has a way on (the AI is a scripted MOCK)', () => {
       for (const [path, payload] of [['script', {}], ['script/refine', base], ['script/narrate', base]] as const) {
         expect((await app.inject({ method: 'POST', url: `/api/projects/${id}/${path}`, payload })).statusCode, path).toBe(409);
       }
+      // An episode that opens on its title: that line is code's, so a rewrite of it alone is refused, unpaid.
+      const { content } = await db.script.findUniqueOrThrow({ where: { id: v2.script!.id } });
+      const { episode, ...rest } = content as { episode: object };
+      const opening = { style: 'TITLE_FLASH', title: 'Things that refused to behave', specifics: [] };
+      const titled = { ...rest, episode: { ...episode, opening } } as Prisma.InputJsonValue;
+      await db.script.update({ where: { id: v2.script!.id }, data: { content: titled } });
+      const jobs = await db.job.count({ where: { projectId: id } });
+      const alone = { ...base, sections: [1], brief: 'Say it louder (test).' };
+      const refused = await app.inject({ method: 'POST', url: `/api/projects/${id}/script/revise`, payload: alone });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.body).toContain('the episode’s title, read word for word');
+      expect(await db.job.count({ where: { projectId: id } })).toBe(jobs);
       for (const [path, payload] of [['script/revise', { ...base, sections: [2], brief: 'A shorter hello (test).' }], ['script/fact-check', base]] as const) {
         const job = await post(app, `/api/projects/${id}/${path}`, payload);
         // Called off before it runs: the version goes back under review for the next one.

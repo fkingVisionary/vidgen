@@ -264,6 +264,7 @@ export function StoryActions({
       </p>
       <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={mineAgain ? 6 : 2} maxLength={BRIEF_CHARS} aria-label="Brief for the mining pass" placeholder="Brief for the pass (optional) — e.g. find more stories about the courts and the contracts" className="mt-2 w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
       {mineAgain && STORY_FIX_WORDS.left(fix.brief) && <p className="text-xs text-stone-600">{STORY_FIX_WORDS.left(fix.brief)}</p>}
+      {mineAgain && fix.askedUnread && <p className="text-xs text-amber-800">{STORY_FIX_WORDS.askedUnread}</p>}
       <AskFirst question={mineAgain ? STORY_FIX_WORDS.mineAsk : stepAsk('Run another mining pass', 'STORY_MINING')} off={busy} onYes={() => mine.mutate(undefined)}>
         {(ask) => (
           <button disabled={busy} onClick={ask} className={`${button} mt-1 ${mineAgain ? 'bg-sky-700 hover:bg-sky-600' : 'bg-stone-800'} text-white`}>
@@ -394,14 +395,19 @@ export function StoryActions({
                 )}
               </AskFirst>
             )}
-            {failedJob && (
-              <button
-                disabled={busy}
-                onClick={() => retry.mutate(failedJob.id)}
-                className={`${button} ${fix.main === 'RETRY' ? 'bg-red-700 text-white hover:bg-red-600' : 'bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50'}`}
-              >
-                {fix.main === 'RETRY' ? 'Retry' : STORY_FIX_WORDS.again[fix.main]}
+            {failedJob && fix.main === 'RETRY' && (
+              <button disabled={busy} onClick={() => retry.mutate(failedJob.id)} className={`${button} bg-red-700 text-white hover:bg-red-600`}>
+                Retry
               </button>
+            )}
+            {failedJob && fix.main !== 'RETRY' && (
+              <AskFirst question={STORY_FIX_WORDS.againAsk[fix.main]} off={busy} onYes={() => retry.mutate(failedJob.id)}>
+                {(ask) => (
+                  <button disabled={busy} onClick={ask} className={`${button} bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50`}>
+                    {STORY_FIX_WORDS.again}
+                  </button>
+                )}
+              </AskFirst>
             )}
             {failedArchitecture && p.actions.rewindTargets.includes('STORY_SELECTION') && (
               <button disabled={busy} onClick={() => back.mutate(undefined)} className={`${button} bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50`}>

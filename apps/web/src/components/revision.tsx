@@ -7,6 +7,7 @@ import {
   POV_STRATEGY_LABELS,
   REVISION_ASPECTS,
   REVISION_ASPECT_LABELS,
+  stepAsk,
   type ArchitectureDiff,
   type ArchitectureProvenance,
   type NarrativeMode,
@@ -20,6 +21,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { formatDate } from '../format.ts';
+import { AskFirst } from './ask-first.tsx';
 import { Section } from './evidence.tsx';
 
 /**
@@ -198,9 +200,14 @@ export function RevisePanel({ project: p, view: v, architecture: a, onQueued }: 
               </label>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <button disabled={revise.isPending || short} onClick={() => revise.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
-                Revise v{a.version} → new version v{next}
-              </button>
+              {/* KI-974: a paid step, asked once with its price, as the other buttons of the story page. */}
+              <AskFirst question={stepAsk(`Revise v${a.version}`, 'STORY_ARCHITECTURE')} off={revise.isPending || short} onYes={() => revise.mutate(undefined)}>
+                {(ask) => (
+                  <button disabled={revise.isPending || short} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+                    Revise v{a.version} → new version v{next}
+                  </button>
+                )}
+              </AskFirst>
               {short && <span className="text-xs text-stone-500">The brief needs at least a sentence.</span>}
             </div>
           </>

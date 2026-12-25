@@ -387,6 +387,15 @@ export const OWNER_HOLD_WORDS = {
 } as const;
 
 /**
+ * KI-974: an episode's story has no preview storyboard, and none it has is drawn. The server refuses both with these
+ * words, and the Storyboard page gives them as its reason, so it never offers what is refused.
+ */
+export const STORY_PREVIEW_WORDS = {
+  plan: 'Approve the narration first: the storyboard is planned on the approved narration.',
+  render: 'This storyboard is only a preview. Plan the storyboard on the approved narration.',
+} as const;
+
+/**
  * L0-FRAME (KI-640): the step of the presenter's lines (the episode's frame) an L0 frame hold (kind `frame`) waits for,
  * by its code: its script read and approved, its lines voiced, its narration approved.
  */

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { StoryActions } from './pages/StoryPage.tsx';
-import { BRIEF_CHARS, CORRECT_LEAD, MINE_LEAD, storyFix, wholeBrief } from './story-fix.ts';
+import { BRIEF_CHARS, CORRECT_LEAD, MINE_LEAD, STORY_FIX_WORDS, askedIn, storyFix, wholeBrief } from './story-fix.ts';
 
 /** What a failed story step offers first (KI-974): new answers where the answers failed the check, else today's Retry. */
 
@@ -26,13 +26,14 @@ const errorOf = (what: 'mining' | 'architecture', version: number, ...failed: { 
   `${what === 'mining' ? 'Pack' : 'Architecture'} v${version} saved as DRAFT for inspection.`;
 
 /** The story page's view after a failed step: pack v1 (or a failed v2), and, for a structure, its draft v2. */
-function view(o: { packDraft?: boolean; draft?: boolean; shown?: number; revise?: boolean; packOfDraft?: number }): StoryView {
-  const pack = { id: 'p', version: o.packDraft ? 2 : 1, status: o.packDraft ? 'DRAFT' : 'IN_REVIEW', qualityReport: report(FEW, QUIET) };
-  const arch = { id: 'a', version: 2, status: 'DRAFT', packVersion: o.packOfDraft ?? 1, qualityReport: report(QUIET) };
+function view(o: { packDraft?: boolean; draft?: boolean; shown?: number; revise?: boolean; packOfDraft?: number; notes?: string; olderPack?: boolean }): StoryView {
+  const notes = o.notes ?? null;
+  const pack = { id: 'p', version: o.packDraft ? 2 : 1, status: o.packDraft ? 'DRAFT' : 'IN_REVIEW', qualityReport: report(FEW, QUIET), notes };
+  const arch = { id: 'a', version: 2, status: 'DRAFT', packVersion: o.packOfDraft ?? 1, qualityReport: report(QUIET), notes };
   const old = { id: 'b', version: 1, status: 'SUPERSEDED', packVersion: 1, qualityReport: report(FEW) };
   return {
     packs: [pack],
-    pack,
+    pack: o.olderPack ? { ...pack, version: 1, status: 'SUPERSEDED' } : pack,
     architectures: o.draft ? [arch, old] : [],
     architecture: o.draft ? (o.shown === 1 ? old : arch) : null,
     editorial: { revise: { allowed: o.revise ?? true, reason: null }, angles: { allowed: false, reason: null }, poolKeys: [], reserveKeys: [] },
@@ -58,6 +59,48 @@ describe('the first button of a failed story step', () => {
     const fix = storyFix('STORY_ARCHITECTING', errorOf('architecture', 2, QUIET), view({ draft: true }));
     expect(fix).toMatchObject({ main: 'CORRECT', baseVersion: 2, findings: ['Human stories: 2: S03 names nobody; S07 names nobody'] });
     if (fix.main === 'CORRECT') expect(fix.brief.text).toBe(`${CORRECT_LEAD}\n- ${fix.findings[0]}`);
+  });
+
+  it('what was asked for in the search that failed is in the new note, first and whole', () => {
+    const asked = 'Tell it from the night guard, not the thieves.\nLeave the court out.';
+    const failed = errorOf('mining', 2, FEW, QUIET);
+    const first = storyFix('STORY_MINING', failed, view({ packDraft: true, notes: asked }));
+    if (first.main !== 'MINE_AGAIN') throw new Error('unreachable');
+    expect(first).toMatchObject({ askedUnread: false, brief: { left: 0 } });
+    expect(first.brief.text).toMatch(/^What was asked for last time still holds: Tell it from the night guard, not the thieves\.\nLeave the court out\.\n\nThe stories found last time failed/);
+    expect(first.brief.text).toContain('\n- Story candidates: 9 candidates (expected 15–30)');
+
+    // It fails again, asked with that note and a line added by hand: his words once, and none of the older checks.
+    const second = storyFix('STORY_MINING', failed, view({ packDraft: true, notes: `${first.brief.text}\n\nMore of the guard, please.` }));
+    if (second.main !== 'MINE_AGAIN') throw new Error('unreachable');
+    for (const once of ['still holds', 'night guard, not', 'Leave the court out', 'More of the guard, please', MINE_LEAD, '- Story candidates']) {
+      expect(second.brief.text.split(once), once).toHaveLength(2);
+    }
+    // The structure is corrected with what was asked of it, too.
+    const correct = storyFix('STORY_ARCHITECTING', errorOf('architecture', 2, QUIET), view({ draft: true, notes: 'Open with the auction.' }));
+    if (correct.main !== 'CORRECT') throw new Error('unreachable');
+    expect(correct.brief.text).toMatch(/^What was asked for last time still holds: Open with the auction\.\n\nThis version failed the checks below\./);
+  });
+
+  it('a note already full is sent as it was, and the page says no check is in it', () => {
+    const asked = `Only this. ${'x'.repeat(4960)}`;
+    const fix = storyFix('STORY_MINING', errorOf('mining', 2, FEW, QUIET), view({ packDraft: true, notes: asked }));
+    expect(fix).toMatchObject({ main: 'MINE_AGAIN', brief: { text: asked, sent: [], left: 2 } });
+    if (fix.main === 'MINE_AGAIN') expect(STORY_FIX_WORDS.left(fix.brief)).toMatch(/the failed checks are not in it/);
+  });
+
+  it('another version of the stories open on the page: what was asked for is not known, and that is said', () => {
+    const fix = storyFix('STORY_MINING', errorOf('mining', 2, FEW), view({ packDraft: true, olderPack: true, notes: 'For the older pack' }));
+    expect(fix).toMatchObject({ main: 'MINE_AGAIN', askedUnread: true });
+    if (fix.main === 'MINE_AGAIN') expect(fix.brief.text).not.toContain('For the older pack');
+  });
+
+  it('reads only a person’s own words out of an earlier note', () => {
+    expect(askedIn(null)).toBe('');
+    expect(askedIn('  Find the guard.  ')).toBe('Find the guard.');
+    expect(askedIn(`${MINE_LEAD}\n- Story candidates (9 candidates)\n(2 more findings left out here for room.)`)).toBe('');
+    // A list of their own under the checks is theirs.
+    expect(askedIn(`${CORRECT_LEAD}\n- Human stories: 2 name nobody\n- keep the guard`)).toBe('- keep the guard');
   });
 
   it('another version open on the page: the findings come from the error, never from that version', () => {
@@ -126,14 +169,17 @@ describe('the failed box as the page draws it', () => {
     return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(MemoryRouter, null, page)));
   };
 
-  it('stories that failed their check: the box is open with the note in it, its button first, the free look second', () => {
+  it('stories that failed their check: the box is open with the note in it, its button first, the second look after it', () => {
     const out = html('STORY_MINING', errorOf('mining', 2, FEW, QUIET), view({ packDraft: true }));
     expect(out).toMatch(/<details class="text-sm" open="">/);
     expect(out).toMatch(/<textarea[^>]*aria-label="Brief for the mining pass"[^>]*>The stories found last time failed these checks/);
-    const [again, same] = ['Look for the story again (about US$2 to 3)', 'Check the same answers again (free)'].map((w) => out.indexOf(w));
+    const [again, same] = ['Look for the story again (about US$2 to 3)', 'Check the same answers again'].map((w) => out.indexOf(w));
     expect(again).toBeGreaterThan(0);
     expect(same).toBeGreaterThan(again!);
-    expect(out).not.toMatch(/>Retry</);
+    // Not called free: saved answers of an older version of the studio are asked for, and paid for, again.
+    expect(out).not.toMatch(/>Retry<|\(free\)/);
+    expect(out).not.toContain(STORY_FIX_WORDS.askedUnread);
+    expect(html('STORY_MINING', errorOf('mining', 2, FEW), view({ packDraft: true, olderPack: true }))).toContain(STORY_FIX_WORDS.askedUnread);
   });
 
   it('a structure that failed its check: "Have it corrected" first, the ways of before after it', () => {

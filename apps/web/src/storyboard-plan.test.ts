@@ -611,6 +611,11 @@ describe('planning a storyboard', () => {
     expect(planKind(p('VOICE_COMPLETE'), { gateApproved: true })).toEqual({ kind: 'PHASE', reason: null });
     expect(planKind(p('VOICE_COMPLETE'), { gateApproved: false })).toEqual({ kind: 'PREVIEW', reason: null });
     expect(planKind(p('FAILED', 'VISUAL_PLANNING'), { gateApproved: true }).kind).toBe('PHASE');
+    // KI-974: an episode's story has no preview, on any narration but the approved one.
+    const story = (status: ProjectDetailView['status']) => ({ ...p(status), kind: 'EPISODE_STORY' as const });
+    expect(planKind(story('VOICE_REVIEW'), { gateApproved: false })).toEqual({ kind: null, reason: 'Approve the narration first: the storyboard is planned on the approved narration.' });
+    expect(planKind(story('VOICE_COMPLETE'), { gateApproved: false })).toEqual({ kind: null, reason: 'In “Voice complete” the storyboard is planned on the film’s approved narration' });
+    expect(planKind(story('VOICE_COMPLETE'), { gateApproved: true })).toEqual({ kind: 'PHASE', reason: null });
     expect(planKind(p('STORYBOARD_REVIEW'), { gateApproved: false })).toEqual({ kind: null, reason: 'In “Storyboard review” the storyboard is planned on the film’s approved narration' });
     expect(planKind(p('SCRIPT_APPROVED'), { gateApproved: false }).reason).toMatch(/^A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation \(the project is “/);
     expect(planKind(p('VISUAL_GENERATING'), { gateApproved: true }).kind).toBeNull();

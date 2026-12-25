@@ -86,6 +86,9 @@ describe('a number said in words that no claim states (KI-925)', () => {
 
   it('stands after a figure that does fail the check, which is said first', () => {
     const both = report(['NUMBER_IN_WORDS_UNSTATED', 'UNSUPPORTED_FIGURE']);
+    // KI-974: what failed it is kept apart from the warning, with the section to write again; a warning alone has none.
+    expect(both).toHaveProperty('findings', [{ detail: 'Block 2.2: 4321 is in no claim of the approved architecture', section: 2 }]);
+    expect(report(['NUMBER_IN_WORDS_UNSTATED'])).not.toHaveProperty('findings');
     expect(both).toMatchObject({ status: 'FAIL', metric: 2 });
     expect(both.detail.indexOf('4321')).toBeGreaterThanOrEqual(0);
     expect(both.detail.indexOf('4321')).toBeLessThan(both.detail.indexOf('eleven'));

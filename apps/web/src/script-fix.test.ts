@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { SectionCard } from './components/script.tsx';
 import { ScriptActions } from './pages/ScriptPage.tsx';
-import { recordedAgain, scriptFix, scriptFixWords, sectionAsk } from './script-fix.ts';
+import { TITLE_LINE, approvalGoes, recordedAgain, scriptFix, scriptFixWords, sectionAsk } from './script-fix.ts';
 import { BRIEF_CHARS } from './story-fix.ts';
 
 /** What the script page offers when the checks stop the approval (KI-974): the fix, or the fact check that is due. */
@@ -97,15 +97,104 @@ describe('which fix a failed script gets', () => {
     expect(fix).toMatchObject({ sections: [1, 2, 3], brief: { left: 2 } });
     for (const n of [1, 2, 3]) expect(fix.brief.text).toContain(`end${n}`);
     expect(scriptFixWords(fix, 3, false, null)).toMatchObject({
-      button: 'Have 3 of these 5 fixed (about US$2)',
-      note: 'One request has room for 3 of the 5. The other 2 wait for the next version.',
+      button: 'Have 3 of the 5 findings fixed (about US$2)',
+      note: 'One request has room for 3 of the 5 findings. The other 2 wait for the next version.',
     });
+  });
+
+  it('a check too long for one brief is begun: as many of its findings as fit, each whole, the rest counted', () => {
+    // As the presenter's checks are saved: every finding in one line of text, and how many there are.
+    const said = Array.from({ length: 20 }, (_, i) => `Section ${(i % 4) + 2} (T${i}), block 2.${i}: ${'x'.repeat(210)}; end${i}`);
+    const checks = [fail('episode.speech', 'Section 5 (T4): asks twice'), fail('episode.names', said.join('; '), 20)];
+    const fix = scriptFix(script(...checks), can);
+    if (fix?.does !== 'REVISE') throw new Error('unreachable');
+    expect(fix.brief.text.length).toBeLessThanOrEqual(BRIEF_CHARS);
+    const [n, left] = [fix.brief.sent.length, fix.brief.left];
+    expect(n + left).toBe(21);
+    expect(n).toBeGreaterThan(10);
+    expect(fix.brief.text).toContain('\n- Label of episode.speech: Section 5 (T4): asks twice');
+    // The long check's findings, whole and in their order, from its first.
+    const sent = said.filter((x) => fix.brief.text.includes(`\n- Label of episode.names: ${x}\n`));
+    expect(sent).toEqual(said.slice(0, n - 1));
+    expect(fix.sections).toEqual([2, 3, 4, 5]);
+    const words = scriptFixWords(fix, 3, true, null);
+    expect(words.button).toBe('Fix what the checks found (about US$2)');
+    expect(words.note).toBe(`One request has room for ${n} of the 21 findings. The other ${left} wait for the next version.`);
+  });
+
+  it('a finding no brief can hold is named by its check and its sections: the button is there, and it is not left out', () => {
+    const long = fail('episode.names', `it says ${'x'.repeat(6000)}`, 1, [4, 2]);
+    const named = 'Label of episode.names: more was found than this note can hold. Read sections 2 and 4 for it.';
+    const alone = scriptFix(script(long), can);
+    expect(alone).toMatchObject({ does: 'REVISE', sections: [2, 4], brief: { sent: [named], left: 0 } });
+    expect(scriptFixWords(alone!, 3, false, null).button).toBe('Have this fixed (about US$2)');
+    const beside = scriptFix(script(fail('a', 'Block 1.1: x'), long), can);
+    expect(beside).toMatchObject({ sections: [1, 2, 4], brief: { sent: ['Label of a: Block 1.1: x', named], left: 0 } });
+    // About the whole script: that is what is said.
+    expect(scriptFix(script(fail('a', 'x'.repeat(6000))), can)).toMatchObject({
+      sections: [],
+      brief: { sent: ['Label of a: more was found than this note can hold. Read the whole script for it.'] },
+    });
+  });
+
+  it('words changed since a critical issue wait for the fact check, and their section is not written again', () => {
+    const changed = RECHECK.replaceAll('2.1', '4.1');
+    const fix = scriptFix(script(fail('fact_check', `${OPEN}; ${changed}`, 2)), can);
+    expect(fix).toMatchObject({ does: 'REVISE', sections: [2], factChecks: 0, factCheckDue: true });
+    if (fix?.does !== 'REVISE') throw new Error('unreachable');
+    expect(fix.brief.text).not.toContain('Block 4.1');
+    expect(scriptFixWords(fix, 3, false, null).note).toMatch(/^A fact check is due too\./);
   });
 
   it('nothing to fix, nothing that can be read, or a revision refused: no button', () => {
     expect(scriptFix(script(), can)).toBeNull();
     expect(scriptFix({ ...script(), qualityReport: null }, can)).toBeNull();
     expect(scriptFix(script(fail('a', 'Block 1.1: x')), { revise: no, factCheck: yes })).toBeNull();
+  });
+});
+
+describe('what failed a check, saved beside it', () => {
+  const known = (c: QualityCheck, ...findings: { detail: string; section: number | null }[]) => ({ ...c, findings }) as QualityCheck;
+
+  it('only that is sent and written again: a warning in the check’s text is neither', () => {
+    const text = 'Block 2.3: 4321 is in no claim; Block 1.1 says "eleven"; Block 3.1 says "two"; (+4 more)';
+    const fix = scriptFix(script(known(fail('figures_names', text, 7), { detail: 'Block 2.3: 4321 is in no claim', section: 2 })), can);
+    expect(fix).toMatchObject({ does: 'REVISE', sections: [2], brief: { sent: ['Label of figures_names: Block 2.3: 4321 is in no claim'], left: 0 } });
+    if (fix?.does === 'REVISE') expect(fix.brief.text).not.toMatch(/eleven|more\)/);
+  });
+
+  it('a fault of the whole script, or a section it does not have, has the whole of it written', () => {
+    for (const section of [null, 9]) {
+      const fix = scriptFix(script(known(fail('structure', 'No block poses it'), { detail: 'No block poses it', section }, { detail: 'x', section: 2 })), can);
+      expect(fix, String(section)).toMatchObject({ does: 'REVISE', sections: [] });
+    }
+  });
+
+  it('the presenter’s: a remark on a section the check does not fail in is left out', () => {
+    const text = 'Section 2 (INTRO): asks to subscribe twice; Section 4 (T2), block 4.1: one short sentence';
+    const fix = scriptFix(script(fail('episode.subscribe', text, 2, [2])), can);
+    expect(fix).toMatchObject({ does: 'REVISE', sections: [2] });
+    if (fix?.does === 'REVISE') expect(fix.brief.text).not.toContain('Section 4');
+  });
+});
+
+describe('the presenter’s first section, where it is the episode’s title', () => {
+  const titled = (...checks: QualityCheck[]): ScriptVersionView =>
+    ({
+      ...script(...checks),
+      content: { episode: { opening: { style: 'TITLE_FLASH', title: 'Four true stories', specifics: [] }, parts: [{ seq: 1, key: 'COLD_OPEN' }, { seq: 2, key: 'INTRO' }] } },
+    }) as unknown as ScriptVersionView;
+
+  it('is never sent to be written again, as no writer changes it', () => {
+    const [ofTitle, ofIntro] = [fail('a', 'Section 1 (COLD_OPEN): x', 1, [1]), fail('b', 'Section 2 (INTRO): y', 1, [2])];
+    expect(scriptFix(titled(ofTitle), can)).toBeNull();
+    const fix = scriptFix(titled(ofTitle, ofIntro), can);
+    expect(fix).toMatchObject({ does: 'REVISE', sections: [2], brief: { sent: ['Label of b: Section 2 (INTRO): y'] } });
+    expect(scriptFix(titled(fail('c', 'z', 1, [1, 2])), can)).toMatchObject({ sections: [2] });
+    // An episode that opens another way has its first section written like any other.
+    expect(scriptFix(script(ofTitle), can)).toMatchObject({ sections: [1] });
+    // Nobody checked its facts: the fact check reads every section.
+    expect(scriptFix(titled(fail('episode.fact-checked', 'Not fact-checked', 1, [1])), can)).toEqual({ does: 'FACT_CHECK' });
   });
 });
 
@@ -146,7 +235,11 @@ describe('what is asked before the tap', () => {
   });
 
   it('one section written again by hand: less than the whole script', () => {
-    expect(sectionAsk(2)).toBe('Rewrite section 2? It costs less than the whole script, which is about US$2.');
+    const v = (...statuses: string[]) => ({ scripts: statuses.map((status) => ({ status })) }) as unknown as Pick<ScriptView, 'scripts'>;
+    expect(sectionAsk(2, v('IN_REVIEW', 'APPROVED'))).toBe('Rewrite section 2? It costs less than the whole script, which is about US$2.');
+    // The newest version is approved: the rewrite gives that up, and it is said.
+    expect(sectionAsk(2, v('APPROVED', 'SUPERSEDED'))).toMatch(/about US\$2\. The script is approved now: the new version goes back to review and needs your approval again\.$/);
+    expect(approvalGoes(v())).toBe('');
   });
 });
 
@@ -183,7 +276,7 @@ describe('the approval box as the page draws it', () => {
 });
 
 describe('a section of the script as the page draws it', () => {
-  const card = (editorial: Pick<ScriptEditorialActions, 'edit' | 'revise'>, presenter?: { recorded: string | null }): string => {
+  const card = (editorial: Pick<ScriptEditorialActions, 'edit' | 'revise'>, presenter?: { recorded: string | null; title: number | null }): string => {
     const section = { id: 'x2', sequenceNumber: 2, title: 'Intro', reviewStatus: 'DRAFT', estimatedDurationSec: 20, wordCount: 40, plan: null, targetDurationSec: null, editorNotes: null, blocks: [] };
     const view = { scripts: [{ version: 3 }], editorial } as unknown as ScriptView;
     const props = { projectId: 'p1', view, script: { version: 3, sectionsWritten: [], origin: 'DRAFT' }, section, claims: [], cast: new Map(), presenter };
@@ -191,10 +284,21 @@ describe('a section of the script as the page draws it', () => {
   };
 
   it('the presenter’s section is written again, with no decisions, notes or edits of its own', () => {
-    const out = card({ edit: no, revise: yes }, { recorded: null });
+    const out = card({ edit: no, revise: yes }, { recorded: null, title: 1 });
     expect(out).toContain('Regenerate section…');
     expect(out).not.toMatch(/Approve section|Reject|Add note/);
     expect(card({ edit: yes, revise: yes })).toMatch(/Approve section[\s\S]*Reject[\s\S]*Add note[\s\S]*Regenerate section…/);
     expect(card({ edit: no, revise: no })).not.toContain('Regenerate section…');
+  });
+
+  it('the episode’s title has no rewrite, which would be paid for and change nothing: one sentence says why', () => {
+    const out = card({ edit: no, revise: yes }, { recorded: null, title: 2 });
+    expect(out).not.toContain('Regenerate section…');
+    expect(out).toContain(TITLE_LINE);
+    expect(card({ edit: no, revise: yes }, { recorded: null, title: null })).not.toContain(TITLE_LINE);
+  });
+
+  it('a story that is approved has no paid rewrite under each section, as before', () => {
+    expect(card({ edit: no, revise: yes })).not.toContain('Regenerate section…');
   });
 });
