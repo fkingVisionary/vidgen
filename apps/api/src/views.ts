@@ -1,4 +1,5 @@
 import {
+  ATTENTION_WORDS,
   aimMaxMinutes,
   sumUsd,
   type CostBasis,
@@ -8,6 +9,7 @@ import {
   type ApprovalView,
   type CostSummaryView,
   type JobView,
+  type OpenEpisodes,
   type ProjectDetailView,
   type ProjectEventView,
   type ProjectSummaryView,
@@ -18,6 +20,7 @@ import { filmArchiveBlockers, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import type { StoryboardService } from '@docengine/storyboard';
 import { loadNarrationSummary } from '@docengine/voice';
+import { episodeTitle } from './episode-views.ts';
 import { loadScriptSummary } from './script-views.ts';
 import { loadStorySummary } from './story-views.ts';
 
@@ -160,6 +163,38 @@ async function costSummary(db: Database, project: Project): Promise<CostSummaryV
   };
 }
 
+/**
+ * KI-976: the episode a story or the presenter's lines belong to, and what its own page says waits for its owner on
+ * this project: read by that page's loader (`open`: the reading Home shares), never worked out again here. A film reads
+ * nothing. Without `open` (episodes are switched off: they have no page) there is no way back to give. A reading that
+ * fails leaves the way back and says no step.
+ */
+async function episodeOf(
+  db: Database,
+  project: Pick<Project, 'id' | 'kind'>,
+  open: (() => Promise<OpenEpisodes>) | null,
+): Promise<Pick<ProjectDetailView, 'episode' | 'ownerStep'>> {
+  if (project.kind === 'FILM' || !open) return { episode: null, ownerStep: null };
+  const [e, read] = await Promise.all([
+    db.episode.findFirst({
+      where: {
+        channel: { internal: false },
+        OR: [{ frameProjectId: project.id }, { projects: { some: { id: project.id } } }],
+      },
+      select: { id: true, theme: true, settings: true },
+    }),
+    open().catch(() => null),
+  ]);
+  if (!e) return { episode: null, ownerStep: null };
+  const href = `/episodes/${e.id}`;
+  const need = read?.read.find((x) => x.id === e.id)?.progress.needsYou.find((n) => n.projectId === project.id);
+  const episode = { id: e.id, title: episodeTitle(e), href };
+  if (!need) return { episode, ownerStep: null };
+  // A hold is answered on the episode's page: its item gives no page of its own.
+  const action = need.href ? need.action : ATTENTION_WORDS.actions.OPEN_EPISODE;
+  return { episode, ownerStep: { title: need.title, detail: need.detail, href: need.href ?? href, action } };
+}
+
 export async function loadProjectDetail(
   db: Database,
   projects: ProjectService,
@@ -167,11 +202,12 @@ export async function loadProjectDetail(
   providers: Pick<ProviderSet, 'voice'>,
   autopilot: Pick<Autopilot, 'state'>,
   idOrSlug: string,
+  open: (() => Promise<OpenEpisodes>) | null = null,
 ): Promise<ProjectDetailView | null> {
   const project = await findProject(db, idOrSlug);
   if (!project) return null;
 
-  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState, channel, archiveBlockers] = await Promise.all([
+  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState, channel, archiveBlockers, episode] = await Promise.all([
     db.languageVersion.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'asc' } }),
     db.job.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50, omit: JOB_VIEW_OMIT }),
     db.approval.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50 }),
@@ -187,6 +223,7 @@ export async function loadProjectDetail(
     autopilot.state(project.id),
     project.channelId ? db.channel.findUnique({ where: { id: project.channelId }, select: SUMMARY_CHANNEL }) : null,
     project.kind === 'FILM' && !project.archivedAt ? filmArchiveBlockers(db, project.id) : [],
+    episodeOf(db, project, open),
   ]);
 
   // An episode's frame project is offered only its own jobs and rewinds (a film's kind changes nothing).
@@ -225,5 +262,6 @@ export async function loadProjectDetail(
     storyboard,
     narration,
     autopilot: autopilotState,
+    ...episode,
   };
 }

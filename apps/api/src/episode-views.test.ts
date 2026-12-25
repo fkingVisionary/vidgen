@@ -114,9 +114,9 @@ describe('needsYouOf', () => {
       members: [member({ names: ['Wipperzeit', 'Diocletian'] }), member({ n: null, title: 'x', projectId: 'f', names: ['Paracelsus'] }), member({ n: 3, title: 'The Edict', projectId: 'p3', escalation: { kind: 'budget', message: 'The VOICE step of K2 would take it over its cap (12 USD). Raise it.', at } })],
     });
     expect(needs).toEqual([
-      { kind: 'NAMES', title: 'Check how 2 names are said in “The Rat Bounty”', detail: 'Wipperzeit · Diocletian', story: 2, href: '/projects/p2/voice?tab=pronunciation', action: W.needs.namesAction, since: null },
-      { kind: 'NAMES', title: "Check how 1 name is said in the presenter's parts", detail: 'Paracelsus', story: null, href: '/projects/f/voice?tab=pronunciation', action: W.needs.namesAction, since: null },
-      { kind: 'STORY', title: '“The Edict”: its next step costs more than its budget allows', detail: 'The voice step of The Rat Bounty would take it over its cap ($12).', story: 3, href: '/projects/p3', action: W.needs.storyAction, since: at.toISOString() },
+      { kind: 'NAMES', title: 'Check how 2 names are said in “The Rat Bounty”', detail: 'Wipperzeit · Diocletian', story: 2, href: '/projects/p2/voice?tab=pronunciation', action: W.needs.namesAction, since: null, projectId: 'p2', card: 'EPISODE_PRONUNCIATION' },
+      { kind: 'NAMES', title: "Check how 1 name is said in the presenter's parts", detail: 'Paracelsus', story: null, href: '/projects/f/voice?tab=pronunciation', action: W.needs.namesAction, since: null, projectId: 'f', card: 'EPISODE_PRONUNCIATION' },
+      { kind: 'STORY', title: '“The Edict”: its next step costs more than its budget allows', detail: 'The voice step of The Rat Bounty would take it over its cap ($12).', story: 3, href: '/projects/p3', action: W.needs.storyAction, since: at.toISOString(), projectId: 'p3', card: 'BUDGET_STOP' },
     ]);
     for (const n of needs) expect(`${n.title} ${n.detail}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
   });
@@ -180,11 +180,11 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
       ],
     });
     expect(needs).toEqual([
-      { kind: 'NAMES', title: 'Check how 1 name is said in “The Clipping Years”', detail: 'Wipperzeit', story: 3, href: '/projects/p3/voice?tab=pronunciation', action: W.needs.namesAction, since: null },
-      { kind: 'STEP', title: '“The Rat Bounty”: approve its script', detail: null, story: 1, href: '/projects/p1/script', action: 'Open the script', since: null },
-      { kind: 'STEP', title: '“The Edict”: have it voiced', detail: null, story: 2, href: '/projects/p2/voice?tab=generate&scope=full', action: 'Open the narration', since: null },
-      { kind: 'STEP', title: '“The Tulip Crash”: approve its narration', detail: null, story: 4, href: '/projects/p4/voice#narration-gate', action: 'Open the narration', since: null },
-      { kind: 'STEP', title: '“Stone Money”: start its animation', detail: null, story: 5, href: '/projects/p5/animation#render', action: 'Open the animation', since: null },
+      { kind: 'NAMES', title: 'Check how 1 name is said in “The Clipping Years”', detail: 'Wipperzeit', story: 3, href: '/projects/p3/voice?tab=pronunciation', action: W.needs.namesAction, since: null, projectId: 'p3', card: 'EPISODE_PRONUNCIATION' },
+      { kind: 'STEP', title: '“The Rat Bounty”: approve its script', detail: null, story: 1, href: '/projects/p1/script', action: 'Open the script', since: null, projectId: 'p1', card: 'STAGE_GATE' },
+      { kind: 'STEP', title: '“The Edict”: have it voiced', detail: null, story: 2, href: '/projects/p2/voice?tab=generate&scope=full', action: 'Open the narration', since: null, projectId: 'p2', card: 'NEXT_STEP' },
+      { kind: 'STEP', title: '“The Tulip Crash”: approve its narration', detail: null, story: 4, href: '/projects/p4/voice#narration-gate', action: 'Open the narration', since: null, projectId: 'p4', card: 'STAGE_GATE' },
+      { kind: 'STEP', title: '“Stone Money”: start its animation', detail: null, story: 5, href: '/projects/p5/animation#render', action: 'Open the animation', since: null, projectId: 'p5', card: 'NEXT_STEP' },
     ]);
     for (const n of needs) expect(`${n.title} ${n.action}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
     // The hold comes first; an ended episode asks nothing more.
@@ -204,9 +204,9 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
       members: [member({ step: { kind: 'RETRY', job: 'VOICE' } }), member({ n: 2, title: 'Stone Money', projectId: 'p2', step: { kind: 'RETRY', job: 'ANIMATION_RENDER' } })],
     });
     expect(needs).toEqual([
-      { kind: 'STEP', title: '“The Rat Bounty”: try its narration again', detail: 'Recording the narration of “The Rat Bounty” stopped with an error.', story: 1, href: '/projects/p1/voice?tab=generate&scope=full', action: 'Open the narration', since: null },
+      { kind: 'STEP', title: '“The Rat Bounty”: try its narration again', detail: 'Recording the narration of “The Rat Bounty” stopped with an error.', story: 1, href: '/projects/p1/voice?tab=generate&scope=full', action: 'Open the narration', since: null, projectId: 'p1', card: 'JOB_FAILED' },
       // KI-968: the way that keeps what is paid: its Retry among the story's jobs, never the form that starts over.
-      { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: `Rendering “Stone Money” stopped with an error. ${W.you.retryRender}`, story: 2, href: '/projects/p2#jobs', action: 'Open its jobs', since: null },
+      { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: `Rendering “Stone Money” stopped with an error. ${W.you.retryRender}`, story: 2, href: '/projects/p2#jobs', action: 'Open its jobs', since: null, projectId: 'p2', card: 'RENDER_FAILED' },
     ]);
     for (const n of needs) expect(`${n.title} ${n.detail} ${n.action}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
     // Read from its lane at L0, as the episode's page lists it; above L0 its Autopilot escalates it instead.
@@ -401,5 +401,48 @@ describe('openHoldOf: the money a hold says is the money the page says', () => {
     ]);
     // Where the Autopilot runs the stories' steps too, no "by itself" figure is given: it would name a part of it.
     expect(openHoldOf(e, escalation, TITLES, [], { restStories: 3 })!.choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5 });
+  });
+});
+
+describe('KI-976: what waits for the owner says since when, whose it is, and the card it makes', () => {
+  const T = (h: number) => new Date(Date.UTC(2026, 11, 26, h));
+  const member = (o: Partial<Parameters<typeof needsYouOf>[0]['members'][number]> = {}) => ({ n: 2, title: 'The Edict', projectId: 'p2', escalation: null, names: [], ...o });
+  const needs = (o: Partial<Parameters<typeof needsYouOf>[0]>) => needsYouOf({ status: 'NARRATING', hold: null, finding: false, members: [], ...o });
+
+  it('since of each kind: the names’ card, the story’s step, an escalation, the hold; none for the episode’s own gate', () => {
+    const [names, story, step] = needs({
+      members: [
+        member({ names: ['Wipperzeit'], namesSince: T(1) }),
+        member({ n: 3, projectId: 'p3', escalation: { kind: 'judge-escalated', message: 'Two readings are possible.', at: T(2) } }),
+        member({ n: 4, projectId: 'p4', step: { kind: 'APPROVE', gate: 'SCRIPT' }, stepSince: T(3) }),
+      ],
+    });
+    expect([names, story, step].map((n) => [n!.kind, n!.projectId, n!.card, n!.since])).toEqual([
+      ['NAMES', 'p2', 'EPISODE_PRONUNCIATION', T(1).toISOString()],
+      ['STORY', 'p3', 'JUDGE_ESCALATED', T(2).toISOString()],
+      ['STEP', 'p4', 'STAGE_GATE', T(3).toISOString()],
+    ]);
+    const [gate] = needs({ status: 'PITCHED' });
+    expect(gate).toMatchObject({ kind: 'GATE_1', since: null });
+    expect(gate).not.toHaveProperty('card');
+  });
+
+  it('nothing is counted twice: the hold names no card, nor does the escalation it asks about; both stay listed on the page', () => {
+    const escalation = { kind: 'rounds-exhausted' as const, message: 'Sent back three times.', at: T(2) };
+    const hold = { sentence: 'Keep it or replace it.', at: T(4).toISOString() };
+    const list = needs({ hold, holdAbout: 'p3', members: [member({ n: 3, projectId: 'p3', escalation, asked: true }), member({ escalation })] });
+    expect(list.map((n) => [n.kind, n.projectId, n.card])).toEqual([
+      ['HOLD', 'p3', undefined],
+      ['STORY', 'p3', undefined],
+      ['STORY', 'p2', 'SEND_BACK_LIMIT'],
+    ]);
+    // A hold about the episode as a whole names no project.
+    expect(needs({ hold })[0]).not.toHaveProperty('projectId');
+  });
+
+  it('at its narration’s check with nothing recorded in full, the step is to start the recording, and why', () => {
+    const lane = storyLaneOf({ n: 2, episodeStatus: 'NARRATING', status: 'VOICE_REVIEW', owner: true, hasFullRun: false });
+    const [step] = needs({ members: [member({ step: listedStep({ lane, held: false, projectId: 'p2' }, null) })] });
+    expect(step).toMatchObject({ title: '“The Edict”: start the recording', detail: W.you.record.why, href: '/projects/p2/voice?tab=generate&scope=full', card: 'NEXT_STEP' });
   });
 });

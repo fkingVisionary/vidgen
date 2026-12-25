@@ -1,4 +1,5 @@
 import type { ApprovalGate, EpisodeSegmentRole, EpisodeSegmentStatus, EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
+import type { AttentionKind } from './contracts/studio.ts';
 import type { EscalationKind } from './production-progress.ts';
 import { frameHoldHref, type FrameHoldStep } from './episode-hold.ts';
 import { storiesWords, type JourneyTone } from './journey.ts';
@@ -91,6 +92,12 @@ export const EPISODE_PROGRESS_WORDS = {
       ANIMATION_RENDER: 'start its animation',
     } satisfies Record<StoryOwnerJob, string>,
     /**
+     * KI-976: at its narration's check with nothing recorded of the whole script as it stands (only a try of the voice,
+     * or an older script's recording): there is nothing to approve yet, and the page's approval says so. `why`: the
+     * second line, true of both.
+     */
+    record: { words: 'start the recording', why: 'The whole script, as it stands now, has not been recorded yet.' },
+    /**
      * KI-658: a step of theirs that failed (the story failed in it, or its animation render did), which they try again
      * on the same page. Its lane says "Failed: try its narration again"; Needs you says "“<title>”: try its narration
      * again", beside the step's sentence ("Recording the narration of “<title>” stopped with an error.").
@@ -173,6 +180,8 @@ export const EPISODE_PROGRESS_WORDS = {
     ended: { DENIED: 'Stopped: you turned the stories down', REJECTED: 'Stopped: you turned the finished video down', CANCELLED: 'Stopped: the episode was cancelled' },
     published: 'Out: published',
     alsoYou: { one: '1 thing below needs you.', many: '{n} things below need you.' },
+    /** KI-976: the same after a sentence that names the first of them: what is left is more. */
+    moreYou: { one: '1 more thing below needs you.', many: '{n} more things below need you.' },
     nothingYou: 'Nothing needs you.',
     more: '{n} more',
     own: { PITCHING: 'finding stories', ORDERING: 'putting the stories in order', ASSEMBLING: 'putting the video together', QA: 'the final check is watching the video' } as Readonly<Partial<Record<EpisodeStatus, string>>>,
@@ -217,6 +226,17 @@ export const EPISODE_PROGRESS_WORDS = {
     redone: 'Written again after a story changed',
   },
   members: { FRAME: "The presenter's parts", STORY: 'Story {n}', REPLACED: 'A replaced story' },
+  /**
+   * KI-976: when the work that runs began, and what a story's first animation takes. Never when it will be done: how
+   * long a render takes is not known before it has run.
+   */
+  started: {
+    now: 'Started just now.',
+    ago: 'Started {span} ago.',
+    againNow: 'Started again just now.',
+    again: 'Started again {span} ago.',
+    firstRender: "A story's first render takes several hours.",
+  },
   budgetUnreadable: "The episode's budget cannot be read right now: what is committed is not shown",
   /**
    * The episode's channel, while it holds the episode (KI-366: paused or archived, said first in the now sentence) or
@@ -311,6 +331,11 @@ export interface StoryFacts {
   names?: number;
   /** The episode's hold is about this story. */
   held?: boolean;
+  /**
+   * KI-976: the whole of its approved script is recorded (a full voice run of it): only then does its narration's check
+   * wait for the owner's approval (storyOwnerStepOf). Absent: not known, and the check is said as before.
+   */
+  hasFullRun?: boolean;
   /** A slot no story fills yet. */
   empty?: boolean;
   /**
@@ -355,7 +380,8 @@ export type StoryOwnerJob = 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | '
  */
 export type StoryOwnerStep =
   | { kind: 'APPROVE'; gate: StoryOwnerGate }
-  | { kind: 'START'; job: StoryOwnerJob }
+  /** `record` (KI-976): at the narration's check, with the whole script not recorded yet. */
+  | { kind: 'START'; job: StoryOwnerJob; record?: true }
   | { kind: 'RETRY'; job: StoryOwnerJob }
   | { kind: 'DECIDE'; job: 'ANIMATION_RENDER' };
 
@@ -378,9 +404,14 @@ const ownerJob = (job: JobType): job is StoryOwnerJob => Object.hasOwn(STEP_PAGE
  * owner's: the research, which the episode's Director starts; and from an approved storyboard, the story's next job is
  * its animation render (an artifact's side job, ARTIFACT_SIDE_JOBS), never the film's visual generation the table
  * starts there. Null: nothing of the owner's moves it on from there, or it is past its steps.
+ *
+ * KI-976: any voice job brings a story to its narration's check, a short try of the voice too, and the approval there
+ * takes only a full recording of the script as it stands. Without one (`hasFullRun` false) the owner's step is to start
+ * that recording, not to approve what the page then refuses. Not known (absent): the approval, as before.
  */
-export function storyOwnerStepOf(status: ProjectStatus): StoryOwnerStep | null {
+export function storyOwnerStepOf(status: ProjectStatus, o: Pick<StoryFacts, 'hasFullRun'> = {}): StoryOwnerStep | null {
   if (status === 'STORYBOARD_APPROVED') return { kind: 'START', job: 'ANIMATION_RENDER' };
+  if (status === 'VOICE_REVIEW' && o.hasFullRun === false) return { kind: 'START', job: 'VOICE', record: true };
   if (status === 'FAILED' || LANE_STEP_OF_STATUS[status] === 'RENDER') return null;
   const a = getAvailableActions(status);
   if (a.gate) return ownerGate(a.gate.gate) ? { kind: 'APPROVE', gate: a.gate.gate } : null;
@@ -390,11 +421,12 @@ export function storyOwnerStepOf(status: ProjectStatus): StoryOwnerStep | null {
 
 /**
  * The owner's step in their words: "approve its script", "have it voiced" (KI-656), "try its narration again" (KI-658),
- * "animate it again" (KI-968).
+ * "animate it again" (KI-968), "start the recording" (KI-976).
  */
 export function storyOwnerWords(step: StoryOwnerStep): string {
   const you = EPISODE_PROGRESS_WORDS.you;
   if (step.kind === 'DECIDE') return you.decide.words;
+  if (step.kind === 'START' && step.record) return you.record.words;
   return step.kind === 'APPROVE' ? you.approve[step.gate] : step.kind === 'RETRY' ? you.retry[step.job] : you.start[step.job];
 }
 
@@ -479,7 +511,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
     // running time check), except for the story made ahead of the others.
     const ahead = !!f.owner && !!f.ahead;
     const planned = !ahead && ((eff === 'SCRIPT_APPROVED' && BEFORE_NARRATING.has(f.episodeStatus)) || (eff === 'VOICE_COMPLETE' && BEFORE_PRODUCING.has(f.episodeStatus)));
-    const mine = f.owner && !failed && !anyRuns && !anyQueued && !planned ? storyOwnerStepOf(eff) : null;
+    const mine = f.owner && !failed && !anyRuns && !anyQueued && !planned ? storyOwnerStepOf(eff, f) : null;
     if (ENDED.has(f.episodeStatus) && !anyRuns) {
       // The episode was stopped: nothing more is done to the story (a job still running finishes, and says so above).
       [state, doing] = ['TODO', w.stoppedWith];
@@ -674,6 +706,8 @@ export interface EpisodeNowView {
   sentence: string;
   /** The line under it (null: none). */
   more: string | null;
+  /** KI-976: when the episode's own step that runs began (startedWords; absent: none runs, or its start is not known). */
+  started?: string;
 }
 
 export interface NowFacts {
@@ -753,12 +787,38 @@ function workNowOf(f: NowFacts): EpisodeNowView {
   }
   if (f.needs.length) {
     const rest = f.needs.length - 1;
-    return { tone: 'YOU', sentence: fill(w.you, { what: lower(f.needs[0]!.title) }), more: rest === 0 ? null : rest === 1 ? w.alsoYou.one : fill(w.alsoYou.many, { n: rest }) };
+    return { tone: 'YOU', sentence: fill(w.you, { what: lower(f.needs[0]!.title) }), more: rest === 0 ? null : rest === 1 ? w.moreYou.one : fill(w.moreYou.many, { n: rest }) };
   }
   if (f.journey.tone === 'FAILED') return { tone: 'FAILED', sentence: f.journey.text, more: f.journey.more };
   if (f.waiting) return { tone: f.journey.tone === 'NOW' ? 'NOW' : 'WAITING', sentence: fill(f.journey.tone === 'NOW' ? w.working : w.waiting, { what: lower(f.waiting) }), more: f.journey.tone === 'NOW' ? w.nothingYou : null };
   if (f.journey.tone === 'NOW') return { tone: 'NOW', sentence: fill(w.working, { what: lower(f.journey.text) }), more: w.nothingYou };
   return { tone: f.journey.tone, sentence: upper(f.journey.text), more: f.journey.more };
+}
+
+/** "1 h 20 min", "45 min", "26 h": how long ago, in whole minutes. */
+const agoSpan = (minutes: number) => {
+  const h = Math.floor(minutes / 60);
+  return h === 0 ? `${minutes} min` : `${h} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+};
+
+/**
+ * KI-976: when the work that runs began: "Started 1 h 20 min ago.", so the owner can tell a long wait from a stuck one.
+ * `again`: it is another try, or it carried on after a restart, and the time is that try's (a job keeps only its newest
+ * start). `firstRender`: a story's first animation, which draws everything it shows. Never when it will be done. Null:
+ * its start is not known.
+ */
+export function startedWords(
+  at: Date | string | null | undefined,
+  now: Date,
+  o: { again?: boolean; firstRender?: boolean } = {},
+): string | null {
+  const ms = at ? now.getTime() - new Date(at).getTime() : Number.NaN;
+  if (!Number.isFinite(ms)) return null;
+  const w = EPISODE_PROGRESS_WORDS.started;
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  const [justNow, ago] = o.again ? [w.againNow, w.again] : [w.now, w.ago];
+  const said = minutes < 1 ? justNow : fill(ago, { span: agoSpan(minutes) });
+  return o.firstRender ? `${said} ${w.firstRender}` : said;
 }
 
 // ── Needs you ────────────────────────────────────────────────────────────────
@@ -775,7 +835,19 @@ export interface EpisodeNeedView {
   /** Where it is answered (null: on this page). */
   href: string | null;
   action: string;
+  /**
+   * Since when it has waited (KI-976: a story's step since the story came to where it stands, or since its step or its
+   * animation failed; the names since the episode asked for them). Null: not known, or the episode's own gate.
+   */
   since: string | null;
+  /** KI-976: the project it is about: a story's, or the presenter's lines' (absent: the episode's own gate or hold). */
+  projectId?: string;
+  /**
+   * KI-976: the card it makes on Home, and with it the count on the Home tab and the alert on the Operations page
+   * (episodeNeedCard). Absent: none. The episode's own gate and hold have their cards, and an escalation the open hold
+   * asks about is on the hold's card.
+   */
+  card?: AttentionKind;
 }
 
 // ── The running order and the runtime ────────────────────────────────────────
@@ -899,6 +971,8 @@ export interface EpisodeStoryLineView {
   state: LaneStepState;
   done: number;
   total: number;
+  /** KI-976: when the work running on it began (startedWords; absent: nothing runs, or its start is not known). */
+  started?: string;
 }
 
 /** A story's lane on the page. */
@@ -937,6 +1011,8 @@ export interface EpisodeFrameProgressView {
   doing: string;
   done: number;
   total: number;
+  /** KI-976: when the work running on it began (as EpisodeStoryLineView's). */
+  started?: string;
   parts: { label: string; state: LaneStepState; seconds: number | null; videoUrl: string | null }[];
   spentUsd: number | null;
   capUsd: number | null;

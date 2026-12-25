@@ -75,9 +75,25 @@ export function homePlace(to: string): string | null {
   return to.startsWith('/#') ? decodeURIComponent(to.slice(2)) : null;
 }
 
-/** The empty queue, in one plain sentence: "Nothing needs you. 3 productions are running." */
-export function emptyWords(attention: Pick<InboxView['attention'], 'running'>): string {
-  return `${ATTENTION_WORDS.empty} ${runningWords(attention.running)}`;
+/** What the empty queue says: its line, and an episode's own lines with the way to it. */
+export interface EmptyQueue {
+  text: string;
+  episodes: { id: string; text: string; link: CardLink }[];
+}
+
+/**
+ * The empty queue: "Nothing needs you. 3 productions are running." KI-976: that nothing needs the owner is said only
+ * when every open episode's own page agrees. One whose page still lists something for them, which no card says (a paused
+ * channel's), is named in that page's own sentence, with a link to it, and the line says only what is running.
+ */
+export function emptyQueue(attention: Pick<InboxView['attention'], 'running' | 'episodes'>): EmptyQueue {
+  const running = runningWords(attention.running);
+  const episodes = (attention.episodes ?? []).map((e) => ({
+    id: e.id,
+    text: fillWords(ATTENTION_WORDS.emptyEpisode, { title: e.title, sentence: e.sentence }),
+    link: { label: ATTENTION_WORDS.actions.OPEN_EPISODE, to: e.href },
+  }));
+  return { text: episodes.length ? running : `${ATTENTION_WORDS.empty} ${running}`, episodes };
 }
 
 /** What the badge says to a screen reader: "1 thing needs you", "10 things need you". */

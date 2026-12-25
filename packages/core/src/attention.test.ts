@@ -8,6 +8,8 @@ import {
   approvalWords,
   attentionKindOf,
   compareAttention,
+  episodeNeedCard,
+  episodeWaitsOf,
   judgementWords,
   plainError,
   retryConfirmWords,
@@ -16,7 +18,7 @@ import {
   statusChangeWords,
 } from './attention.ts';
 import { ATTENTION_GROUPS, ATTENTION_KINDS, RESERVED_ATTENTION_KINDS } from './contracts/studio.ts';
-import { deriveProgress, needsOwner, WAITING_CODES } from './production-progress.ts';
+import { deriveProgress, ESCALATION_KINDS, needsOwner, WAITING_CODES } from './production-progress.ts';
 import { CTX, SCENARIOS } from './production-progress.fixtures.ts';
 
 describe('which card a production makes', () => {
@@ -63,9 +65,42 @@ describe('which card a production makes', () => {
   });
 
   it('reserves the episode kinds in the type, and no waiting code makes one', () => {
-    expect(RESERVED_ATTENTION_KINDS).toEqual(['GATE_1_EPISODE', 'EPISODE_PRONUNCIATION', 'EPISODE_HOLD', 'GATE_2_EPISODE']);
+    expect(RESERVED_ATTENTION_KINDS).toEqual(['GATE_1_EPISODE', 'EPISODE_PRONUNCIATION', 'EPISODE_HOLD', 'GATE_2_EPISODE', 'EPISODE_UNREAD']);
     const made = new Set(Object.values(ATTENTION_KIND_OF_CODE));
     for (const k of RESERVED_ATTENTION_KINDS) expect(made.has(k)).toBe(false);
+  });
+});
+
+describe('KI-976: the card of what waits inside an episode', () => {
+  it('names to check, a gate, a step to start, one that failed: each the card a film would make', () => {
+    expect(episodeNeedCard({ names: true })).toBe('EPISODE_PRONUNCIATION');
+    expect(episodeNeedCard({ step: { kind: 'APPROVE', gate: 'SCRIPT' } })).toBe('STAGE_GATE');
+    expect(episodeNeedCard({ step: { kind: 'START', job: 'VOICE' } })).toBe('NEXT_STEP');
+    expect(episodeNeedCard({ step: { kind: 'DECIDE', job: 'ANIMATION_RENDER' } })).toBe('NEXT_STEP');
+    expect(episodeNeedCard({ step: { kind: 'RETRY', job: 'SCRIPT' } })).toBe('JOB_FAILED');
+    expect(episodeNeedCard({ step: { kind: 'RETRY', job: 'ANIMATION_RENDER' } })).toBe('RENDER_FAILED');
+    expect(ATTENTION_GROUP_OF[episodeNeedCard({ step: { kind: 'RETRY', job: 'SCRIPT' } })]).toBe('FAILED');
+  });
+
+  it('every escalation makes one, never an episode’s own gate or hold', () => {
+    for (const escalation of ESCALATION_KINDS) {
+      const card = episodeNeedCard({ escalation });
+      expect(ATTENTION_KINDS).toContain(card);
+      expect(RESERVED_ATTENTION_KINDS).not.toContain(card);
+    }
+    expect(episodeNeedCard({ escalation: 'render-failed' })).toBe('RENDER_FAILED');
+    expect(episodeNeedCard({ escalation: 'budget' })).toBe('BUDGET_STOP');
+    expect(episodeNeedCard({ escalation: 'judge-escalated' })).toBe('JUDGE_ESCALATED');
+  });
+
+  it('of an episode’s Needs you, the items that name a card; none while its channel is paused or archived', () => {
+    const need = { title: '“X”: approve its script', detail: null, story: 2, href: '/projects/p2/script', action: 'Open the script', since: null };
+    const step = { ...need, kind: 'STEP' as const, projectId: 'p2', card: 'STAGE_GATE' as const };
+    const hold = { ...need, kind: 'HOLD' as const, projectId: 'p2' };
+    const note = (kind: 'L0' | 'PAUSED' | 'ARCHIVED') => ({ kind, sentence: '', href: '', link: '' });
+    expect(episodeWaitsOf({ progress: { needsYou: [hold, step], channelNote: null } })).toEqual([step]);
+    expect(episodeWaitsOf({ progress: { needsYou: [hold, step], channelNote: note('L0') } })).toEqual([step]);
+    for (const kind of ['PAUSED', 'ARCHIVED'] as const) expect(episodeWaitsOf({ progress: { needsYou: [hold, step], channelNote: note(kind) } })).toEqual([]);
   });
 });
 

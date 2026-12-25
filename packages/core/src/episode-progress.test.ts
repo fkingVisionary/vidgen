@@ -8,6 +8,7 @@ import {
   partLabel,
   runtimeOf,
   sectionsOf,
+  startedWords,
   storiesLineOf,
   storyLaneOf,
   storyOwnerStepOf,
@@ -448,7 +449,11 @@ describe('episodeNowOf: the now line', () => {
   });
 
   it('nothing runs and something needs the owner: needs you', () => {
-    expect(episodeNowOf(now({ needs: [{ title: 'Check how 2 names are said in “X”' }, { title: 'Other' }] }))).toEqual({ tone: 'YOU', sentence: 'Needs you: check how 2 names are said in “X”', more: '1 thing below needs you.' });
+    expect(episodeNowOf(now({ needs: [{ title: 'Check how 2 names are said in “X”' }, { title: 'Other' }] }))).toEqual({ tone: 'YOU', sentence: 'Needs you: check how 2 names are said in “X”', more: '1 more thing below needs you.' });
+    // KI-976: the sentence names the first, so what is left is more than it; alone, there is nothing more.
+    const [a, b, c] = [{ title: 'Check a' }, { title: 'Check b' }, { title: 'Check c' }];
+    expect(episodeNowOf(now({ needs: [a, b, c] })).more).toBe('2 more things below need you.');
+    expect(episodeNowOf(now({ needs: [a] })).more).toBeNull();
   });
 
   it('a hold, Gate 1 and Gate 2 need the owner; an ended episode is stopped', () => {
@@ -525,5 +530,56 @@ describe('sectionsOf: what the page shows', () => {
     const frame = { title: 'F', steps: [], state: 'TODO' as const, doing: '', done: 0, total: 4, parts: [], spentUsd: 0, capUsd: 6, narration: null };
     const s = sectionsOf({ needsYou: [{ kind: 'HOLD', title: 'x', detail: null, story: null, href: null, action: 'a', since: null }], stories: [lane], frame, order: { version: 1, why: '', parts: [{ label: 'a', story: null, seconds: 1, measured: false, state: 'TODO', videoUrl: null }], totalSec: 1 }, runtime: { window: { minSec: 1, maxSec: 2 }, marks: [], verdict: 'INSIDE', sentence: '' } }, { status: 'CANCELLED', cuts: 1 });
     expect(s).toEqual({ needsYou: true, rail: false, stories: true, frame: true, order: true, runtime: true, cost: true, cuts: true });
+  });
+});
+
+describe('KI-976: whose turn it is at the narration’s check', () => {
+  const at = (o: Partial<StoryFacts>) => storyLaneOf(story({ status: 'VOICE_REVIEW', episodeStatus: 'NARRATING', owner: true, ...o }));
+
+  it('without a full recording of the script as it stands the step is to start it, not to approve one', () => {
+    const lane = at({ hasFullRun: false });
+    expect(lane).toMatchObject({ at: 'NARRATION', state: 'YOU', doing: 'Waits for you: start the recording' });
+    expect(lane.you).toEqual({ kind: 'START', job: 'VOICE', record: true });
+    expect(storyOwnerWords(lane.you!)).toBe('start the recording');
+    // The page's recording form with the whole script chosen, as for a story that has no recording at all.
+    expect(storyStepHref(lane.you!, 'p1')).toBe('/projects/p1/voice?tab=generate&scope=full');
+    expect(storyStepAction(lane.you!)).toBe('Open the narration');
+  });
+
+  it('with one, or where it is not known, the step is the approval; before any recording it is said as before', () => {
+    for (const o of [{ hasFullRun: true }, {}]) expect(at(o).you).toEqual({ kind: 'APPROVE', gate: 'VOICE' });
+    expect(storyOwnerStepOf('SCRIPT_APPROVED', { hasFullRun: false })).toEqual({ kind: 'START', job: 'VOICE' });
+    expect(storyOwnerWords(storyOwnerStepOf('SCRIPT_APPROVED')!)).toBe('have it voiced');
+    // Above L0 the Autopilot has it: nothing is the owner's.
+    expect(at({ owner: false, hasFullRun: false }).you).toBeUndefined();
+    // While it is being recorded, it is being recorded.
+    expect(at({ hasFullRun: false, running: ['VOICE'] })).toMatchObject({ state: 'WORKING' });
+  });
+});
+
+describe('startedWords: when the work that runs began (KI-976)', () => {
+  const now = new Date('2026-12-26T12:00:00Z');
+  const ago = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
+
+  it('says how long ago in whole minutes and hours, from the server’s time', () => {
+    expect(startedWords(ago(0.5), now)).toBe('Started just now.');
+    expect(startedWords(ago(1), now)).toBe('Started 1 min ago.');
+    expect(startedWords(ago(45), now)).toBe('Started 45 min ago.');
+    expect(startedWords(ago(60), now)).toBe('Started 1 h ago.');
+    expect(startedWords(ago(80).toISOString(), now)).toBe('Started 1 h 20 min ago.');
+    expect(startedWords(ago(26 * 60), now)).toBe('Started 26 h ago.');
+    // A worker's clock a little ahead of the server's is no time in the future.
+    expect(startedWords(ago(-2), now)).toBe('Started just now.');
+  });
+
+  it('a first render says what one takes, never when it ends; another try, or one after a restart, says so', () => {
+    expect(startedWords(ago(80), now, { firstRender: true })).toBe("Started 1 h 20 min ago. A story's first render takes several hours.");
+    expect(startedWords(ago(10), now, { again: true })).toBe('Started again 10 min ago.');
+    expect(startedWords(ago(0), now, { again: true, firstRender: true })).toBe("Started again just now. A story's first render takes several hours.");
+    for (const words of Object.values(W.started)) expect(words).not.toMatch(/left|done by|ready by|until|finish/i);
+  });
+
+  it('a start that is not known is not said', () => {
+    for (const at of [null, undefined, '', 'no date']) expect(startedWords(at, now, { firstRender: true })).toBeNull();
   });
 });

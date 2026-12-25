@@ -384,6 +384,15 @@ describe('an episode', () => {
     expect(episodeOutSentence({ status: 'PUBLISHED', privacy: 'public', publishAt: new Date(t0.getTime() - 1) }, t0)).toBe('Out on YouTube, public');
     expect(episodeOutSentence({ status: 'UPLOADING', privacy: 'private', publishAt: null }, t0)).toBeNull();
     expect(episodeOutSentence(null, t0)).toBeNull();
+    // KI-976: until it is out, the upload says where it is, in the words of the episode's page; a failed one says so.
+    const upload = (status: 'SCHEDULED' | 'UPLOADING' | 'WAITING' | 'FAILED', sentence: string, detail: string | null = null) => at('APPROVED', { ...quiet, upload: { status, sentence, detail, at: t0.toISOString() } });
+    const failed = upload('FAILED', 'The upload did not go through', 'Approve it again to try once more.');
+    expect(failed.now).toEqual({ tone: 'FAILED', text: 'The upload did not go through', left: null, sentence: 'The upload did not go through', more: 'Approve it again to try once more.' });
+    expect(failed.badge).toBe('Failed');
+    expect(failed.stops.find((s) => s.stop === 'OUT')!.state).toBe('FAILED');
+    expect(upload('UPLOADING', 'Uploading to YouTube…').now).toMatchObject({ tone: 'NOW', text: 'Uploading to YouTube…', more: 'Nothing needs you.' });
+    expect(upload('WAITING', 'Publishing to YouTube is not finished yet: it is tried again by itself', 'In about 2 h.').now).toMatchObject({ tone: 'WAITING', more: 'In about 2 h.' });
+    expect(upload('SCHEDULED', 'Uploading to YouTube…').now).toMatchObject({ tone: 'WAITING', text: 'Approved: waiting to upload' });
     // A job no worker has taken.
     expect(at('PITCHING', { ...quiet, queued: true, fresh: true }, { candidates: [] }).now).toMatchObject({ tone: 'WAITING', text: 'Waiting to start', more: 'Nothing has picked it up yet.' });
     expect(at('PITCHING', { ...quiet, running: true }, { candidates: [] }).now).toMatchObject({ tone: 'NOW', text: 'Finding stories' });

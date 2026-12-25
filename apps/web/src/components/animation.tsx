@@ -1,4 +1,4 @@
-import { ANIMATION_RENDER_LIST_LIMIT, LOOK_BROKEN_MAX, lookTiers, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
+import { ANIMATION_RENDER_LIST_LIMIT, LOOK_BROKEN_MAX, lookTiers, startedWords, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -258,9 +258,19 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
 
 // ── Progress and the renders ─────────────────────────────────────────────────
 
-/** A render waiting or running: what it does now (the job's latest progress), updating as it goes. */
-export function RenderProgress({ project: p, render }: { project: ProjectDetailView; render: Pick<AnimationRenderSummaryView, 'status' | 'storyboardVersion'> }) {
+/**
+ * A render waiting or running: what it does now (the job's latest progress), updating as it goes. KI-976: and when it
+ * began, with what a story's first one takes (`first`: this story has no finished render yet).
+ */
+export function RenderProgress({ project: p, render, first = false }: {
+  project: ProjectDetailView;
+  render: Pick<AnimationRenderSummaryView, 'status' | 'storyboardVersion'>;
+  first?: boolean;
+}) {
   const latest = render.status === 'RUNNING' ? renderProgressEvent(p) : null;
+  const running = render.status === 'RUNNING';
+  const job = running ? p.jobs.find((j) => j.type === 'ANIMATION_RENDER' && j.status === 'RUNNING') : undefined;
+  const started = job ? startedWords(job.startedAt, new Date(), { again: job.attempts > 1, firstRender: first }) : null;
   // The page reads its project again every few seconds while a job runs, so the time is told afresh with it.
   const last = latest ? lastStepWords(latest.createdAt, Date.now()) : null;
   return (
@@ -268,6 +278,7 @@ export function RenderProgress({ project: p, render }: { project: ProjectDetailV
       <p className="font-medium">
         {render.status === 'QUEUED' ? 'Waiting to start' : 'Rendering'} the animated video of storyboard v{render.storyboardVersion}: choreography, cast images, the render, the mix, then the checks. This page updates as it goes.
       </p>
+      {started && <p className="mt-1 text-sm break-words" data-started>{started}</p>}
       {/* KI-911: the job's own progress line names frames and parts; said in plain words, and only once it runs. */}
       {latest && <p className="mt-1 text-sm break-words">{progressWords(latest.message)}</p>}
       {last && (

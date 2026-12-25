@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { api, ApiError } from '../api.ts';
-import { defaultVersion, linkedOutside, linkedRender, noFullPrice, openRender, plainReason, renderJobs, renderWithReport, versionChoices, withLinked, type ReportRead } from '../animation-plan.ts';
+import { defaultVersion, isFirstRender, linkedOutside, linkedRender, noFullPrice, openRender, plainReason, renderJobs, renderWithReport, versionChoices, withLinked, type ReportRead } from '../animation-plan.ts';
 import { StatusBadge } from '../components/badges.tsx';
 import { ChannelLine, RenderDetail, RenderForm, RenderProgress, RendersList } from '../components/animation.tsx';
 import { NextStepCard, useAnchor } from '../components/NextStep.tsx';
@@ -117,7 +117,7 @@ export function AnimationPage() {
         <p className="mt-2 text-xs text-stone-500">An approved storyboard becomes a finished cut-out cartoon video with narration, music and captions. A render is a paid job you confirm first; it never changes the project’s status.</p>
       </div>
       <ChannelLine project={p} channel={channel} />
-      {active && <RenderProgress project={p} render={active} />}
+      {active && <RenderProgress project={p} render={active} first={isFirstRender(p, list)} />}
       <RenderForm key={chosen?.id ?? 'none'} project={p} choices={choices} chosen={chosen} onChoose={(sid) => go({ storyboard: sid })} onStarted={(rid) => go({ render: rid })} />
       <RendersList renders={list} selected={selected?.id ?? null} onSelect={(rid) => go({ render: rid })} />
       {/* Where the next step's button lands ("Watch the animated video", "Open the Animation page" after a failure). */}
