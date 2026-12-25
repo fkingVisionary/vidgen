@@ -1,6 +1,6 @@
 import { MockVoiceProvider, type ProviderInfo } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { RUN_SUMMARY_SELECT, runSummary } from './views.ts';
+import { RUN_SUMMARY_SELECT, approveWaits, runSummary } from './views.ts';
 
 /**
  * The Voice page lists every run of the project and shows one. Only the run that is shown is read in full (every
@@ -163,5 +163,19 @@ describe("a run's line in the Voice page's list", () => {
   it('chunks and takes come in the order the full read has them', () => {
     expect(RUN_SUMMARY_SELECT.chunks.orderBy).toEqual({ chunkIndex: 'asc' });
     expect(RUN_SUMMARY_SELECT.generations.orderBy).toEqual({ generation: 'desc' });
+  });
+});
+
+describe('what the narration waits for before it can be approved (KI-975)', () => {
+  it('counts the takes of the whole recording still to be listened to', () => {
+    const waits = (takes: Record<string, number>, chunkCount = 26) => approveWaits({ chunkCount, takes });
+    expect(waits({ IN_REVIEW: 26 })).toBe('Listen first: 0 of 26 takes are approved');
+    expect(waits({ IN_REVIEW: 25, APPROVED: 1 })).toBe('Listen first: 1 of 26 takes is approved');
+    // A take turned down, one that failed and one not made yet are waited for as well.
+    const mixed = { APPROVED: 23, REJECTED: 1, FAILED: 1, PENDING: 1 };
+    expect(waits(mixed)).toBe('Listen first: 23 of 26 takes are approved');
+    expect(waits({ APPROVED: 26 })).toBeNull();
+    // From a run's own line, as the page's view reads it.
+    expect(approveWaits(lineOf(narrow(run())))).toBe('Listen first: 1 of 3 takes is approved');
   });
 });

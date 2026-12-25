@@ -3,6 +3,7 @@ import { loadChannelView, setChannelStatus } from '@docengine/animation';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
+import { channelAutonomy, levelMoves } from '../channel-autonomy.ts';
 import type { AppContainer } from '../container.ts';
 
 const ChannelParams = z.object({ ref: z.string().trim().min(1).max(100) });
@@ -15,8 +16,14 @@ const ChannelParams = z.object({ ref: z.string().trim().min(1).max(100) });
  * with who, when and why. Nothing is deleted.
  */
 export async function channelRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
-  /** One channel, by id or slug, whatever its status: with its status changes and what would refuse an archive now. */
-  app.get('/api/channels/:ref', async (req): Promise<ChannelView> => loadChannelView(c.db, ChannelParams.parse(req.params).ref));
+  /**
+   * One channel, by id or slug, whatever its status: with its status changes, what would refuse an archive now, and
+   * what a raise of its autonomy level is about (KI-975: the page asks with it before it saves).
+   */
+  app.get('/api/channels/:ref', async (req): Promise<ChannelView> => {
+    const view = await loadChannelView(c.db, ChannelParams.parse(req.params).ref);
+    return { ...view, autonomy: await channelAutonomy(c.db, view.id, c.autopilot.enabled) };
+  });
 
   /**
    * Pause, resume, archive or bring back: { status, reason?, foldedInto?, restoreLevel? }. The same status again changes
@@ -30,9 +37,8 @@ export async function channelRoutes(app: FastifyInstance, c: AppContainer): Prom
     const { channel, changed, restoredLevel } = await setChannelStatus(c.db, ref, input, actor);
     if (changed) req.log.info({ actor, channelId: channel.id, slug: channel.slug, status: channel.status, reason: input.reason ?? null, level: channel.autonomyLevel, restoredLevel }, 'channel status set');
     if (restoredLevel) {
-      // Not at a project with an archive date, of any kind (an archived film, a story its episode archived), nor a published one.
-      const open = await c.db.project.findMany({ where: { channelId: channel.id, status: { notIn: ['PUBLISHED'] }, archivedAt: null }, select: { id: true } });
-      for (const p of open) void c.autopilot.advance(p.id, 'autonomy level restored on resume');
+      // Not at a project with an archive date, of any kind, nor a published one (LEVEL_MOVES).
+      for (const p of await levelMoves(c.db, channel.id)) void c.autopilot.advance(p.id, 'autonomy level restored on resume');
     }
     return loadChannelView(c.db, channel.id);
   });

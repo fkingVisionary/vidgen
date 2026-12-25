@@ -476,6 +476,16 @@ async function oldReadings(
   return { runId: run.id, run: run.number, mock: voice.info.mock, kept: names.kept, parts, noPhonemes };
 }
 
+/**
+ * KI-975: why the narration cannot be approved yet though it can be sent back: the takes of its whole recording still
+ * to be listened to. The gate itself refuses it for the same takes, one finding each; this says it before the tap.
+ */
+export function approveWaits(run: Parameters<typeof runTakes>[0]): string | null {
+  const { approved, total } = runTakes(run);
+  if (approved >= total) return null;
+  return `Listen first: ${approved} of ${total} takes ${approved === 1 ? 'is' : 'are'} approved`;
+}
+
 export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNumber: number | undefined): Promise<VoiceView> {
   const { db, providers } = deps;
   const voice = providers.voice;
@@ -513,7 +523,7 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
       ? { allowed: false, reason: project.status === 'VOICE_COMPLETE' ? 'The narration is approved' : 'The VOICE gate opens once a voice job has finished' }
       : !fullRun
         ? { allowed: false, reason: `Generate the whole script (a full run) first: an audition is not the narration${approved ? ` of script v${approved.version}` : ''}` }
-        : { allowed: true, reason: null };
+        : { allowed: true, reason: null, waits: approveWaits(summary(fullRun, approved, voice)) };
   // For the narration that counts, whichever run the page shows; an older script's takes are never used again.
   const named = fullRun ?? (shown && approved && shown.scriptId === approved.id ? shown : undefined);
   return {

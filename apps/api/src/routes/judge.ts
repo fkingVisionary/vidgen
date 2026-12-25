@@ -5,6 +5,7 @@ import { ConflictError, DomainError, NotFoundError, assertProjectOpen } from '@d
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
+import { LEVEL_MOVES } from '../channel-autonomy.ts';
 import type { AppContainer } from '../container.ts';
 import { findProject } from '../views.ts';
 
@@ -108,13 +109,13 @@ export async function judgeRoutes(app: FastifyInstance, c: AppContainer): Promis
       return tx.channel.update({
         where: { id: channel.id },
         data: { autonomyLevel: input.level, ...(input.voiceProfileFamilyId !== undefined ? { voiceProfileFamilyId: input.voiceProfileFamilyId } : {}) },
-        select: { id: true, slug: true, name: true, autonomyLevel: true, voiceProfileFamilyId: true, projects: { where: { status: { notIn: ['PUBLISHED'] }, archivedAt: null }, select: { id: true } } },
+        select: { id: true, slug: true, name: true, autonomyLevel: true, voiceProfileFamilyId: true, projects: { where: LEVEL_MOVES, select: { id: true } } },
       });
     });
     const actor = actorOf(req);
     req.log.info({ actor, channelId: updated.id, from: channel.autonomyLevel, to: updated.autonomyLevel, voiceProfileFamilyId: updated.voiceProfileFamilyId }, 'channel autonomy level set');
     // Raised to L1: the autopilot looks at the channel's productions now. Not at a project with an archive date, of
-    // any kind: an archived film, and an episode's project that its episode archived (the `archivedAt: null` above).
+    // any kind: an archived film, and an episode's project that its episode archived (LEVEL_MOVES).
     if (updated.autonomyLevel !== 'L0') for (const p of updated.projects) void c.autopilot.advance(p.id, 'autonomy level');
     const { projects, ...view } = updated;
     return { ...view, projects: projects.length };
