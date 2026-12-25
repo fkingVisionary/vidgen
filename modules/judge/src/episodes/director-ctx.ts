@@ -4,6 +4,7 @@ import {
   EpisodeEscalatedData,
   EpisodeResumedData,
   EpisodeSettings,
+  decidedByPerson,
   holdReasonOf,
   type EpisodeCandidateStatus,
   type EpisodeHoldChoice,
@@ -121,9 +122,9 @@ export interface MemberSnap {
   undecidedCommission: UndecidedCommissionSnap | null;
   /** The status of its STORY segment in the running order in force (null: it has none, as before ORDERING). */
   segmentStatus: EpisodeSegmentStatus | null;
-  /** Its newest APPROVED story architecture and script (their runtime estimates). */
-  architecture: { version: number; estimatedSec: number | null } | null;
-  script: { version: number; estimatedSec: number | null } | null;
+  /** Its newest APPROVED story architecture and script (their runtime estimates; `byPerson`: a person approved it). */
+  architecture: { version: number; estimatedSec: number | null; byPerson?: boolean } | null;
+  script: { version: number; estimatedSec: number | null; byPerson?: boolean } | null;
   /** Its Autopilot's escalation that still stands (null or absent: none; see AutopilotEscalationSnap). */
   escalated?: AutopilotEscalationSnap | null;
   /**
@@ -290,6 +291,20 @@ async function firstCommissionsOf(db: Database, frameProjectId: string): Promise
   }).length;
 }
 
+/**
+ * The story architectures and scripts of these stories that a person approved, by id (KI-968): the episode's shortest
+ * length throws neither away (belowFloor's callers). The newest approval of each says whose it is.
+ */
+export async function approvedByPeople(db: Db, projectIds: readonly string[]): Promise<Set<string>> {
+  const rows = await db.approval.findMany({
+    where: { projectId: { in: [...projectIds] }, gate: { in: ['STORY', 'SCRIPT'] }, decision: 'APPROVED' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { gate: true, storyId: true, scriptId: true, decidedBy: true },
+  });
+  const by = new Map(rows.map((a) => [a.gate === 'STORY' ? a.storyId : a.scriptId, a.decidedBy]));
+  return new Set([...by].flatMap(([id, who]) => (id && decidedByPerson(who) ? [id] : [])));
+}
+
 /** The episode as it is stored now (null: it does not exist). One query at a time. */
 export async function loadSnapshot(db: Database, episodeId: string, now: Date = new Date()): Promise<EpisodeSnapshot | null> {
   const e = await db.episode.findUnique({ where: { id: episodeId }, include: { channel: { select: { name: true, status: true } }, channelGuide: { select: { version: true } } } });
@@ -315,8 +330,9 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     if (typeof id === 'string' && record && !records.has(id)) records.set(id, record);
   }
   const approvals = ids.length ? await db.approval.findMany({ where: { projectId: { in: ids }, gate: 'RESEARCH', decision: 'APPROVED' }, select: { id: true, projectId: true, createdAt: true, decidedBy: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
-  const architectures = ids.length ? await db.storyArchitecture.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
-  const scripts = ids.length ? await db.script.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { projectId: true, version: true, estimatedDurationSec: true } }) : [];
+  const architectures = ids.length ? await db.storyArchitecture.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { id: true, projectId: true, version: true, estimatedDurationSec: true } }) : [];
+  const scripts = ids.length ? await db.script.findMany({ where: { projectId: { in: ids }, status: 'APPROVED' }, select: { id: true, projectId: true, version: true, estimatedDurationSec: true } }) : [];
+  const theirs = ids.length ? await approvedByPeople(db, ids) : new Set<string>();
   const newest = <T extends { projectId: string; version: number }>(rows: T[], projectId: string) => rows.filter((r) => r.projectId === projectId).sort((a, b) => b.version - a.version)[0] ?? null;
   const segments = ids.length ? await db.episodeSegment.findMany({ where: { episodeId, orderVersion: e.orderVersion, role: 'STORY', storyProjectId: { in: ids } }, select: { storyProjectId: true, status: true } }) : [];
   const ledger = await db.commissioningDecision.findMany({ where: { episodeId }, select: { decisionKey: true } });
@@ -454,8 +470,8 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
           .map((j) => ({ judgementId: j.id, createdAt: j.createdAt, dossierVersion: j.artifactVersion, record: records.get(j.id)!, researchApproved: approvedAt.some((t) => t >= j.createdAt.getTime()) })),
         undecidedCommission: undecidedOf(p.id),
         segmentStatus: segments.find((x) => x.storyProjectId === p.id)?.status ?? null,
-        architecture: arch ? { version: arch.version, estimatedSec: arch.estimatedDurationSec } : null,
-        script: script ? { version: script.version, estimatedSec: script.estimatedDurationSec } : null,
+        architecture: arch ? { version: arch.version, estimatedSec: arch.estimatedDurationSec, byPerson: theirs.has(arch.id) } : null,
+        script: script ? { version: script.version, estimatedSec: script.estimatedDurationSec, byPerson: theirs.has(script.id) } : null,
         escalated: escalatedOf.get(p.id) ?? null,
         advised: advisedOf.get(p.id) ?? null,
         keepable: keepableOf.get(p.id) ?? null,

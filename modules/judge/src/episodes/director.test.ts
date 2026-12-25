@@ -326,6 +326,29 @@ describe('SCRIPTING', () => {
   });
 });
 
+describe("a story its owner approved short of the format's shortest is kept (KI-968)", () => {
+  /** K1's versions as they were approved, in seconds, each by its owner or by the Autopilot. */
+  const decided = (story: [number, boolean], script: [number, boolean] | null) => {
+    const s = accepted(5, {});
+    const of = ([estimatedSec, byPerson]: [number, boolean]) => ({ version: 1, estimatedSec, byPerson });
+    const long = { version: 1, estimatedSec: 330 };
+    const members = s.members.map((m) => ({ ...m, status: 'SCRIPT_APPROVED' as const, architecture: long, script: long }));
+    members[0] = { ...members[0]!, architecture: of(story), script: script && of(script) } as (typeof members)[number];
+    return decideScripting({ ...s, episode: { ...s.episode, status: 'SCRIPTING' as EpisodeStatus }, members });
+  };
+  const thrown = (stage: string) => ({ kind: 'act', why: `K1: under the runtime floor at ${stage}` });
+
+  it.each([
+    ['its script at 3:25, which it approved', [330, false], [205, true], { kind: 'status', to: 'ORDERING' }],
+    ['its structure at 3:25, and the script is still to come', [205, true], null, { kind: 'wait' }],
+    ['both, however short', [60, true], [60, true], { kind: 'status', to: 'ORDERING' }],
+    ['a script nobody but the Autopilot approved is replaced as ever', [205, true], [205, false], thrown('SCRIPT')],
+    ['and so is a structure', [205, false], [205, true], thrown('STORY')],
+  ] as [string, [number, boolean], [number, boolean] | null, object][])('%s', (_what, story, script, d) => {
+    expect(decided(story, script)).toMatchObject(d);
+  });
+});
+
 describe('the ledger, the hold reason and the dispatch table', () => {
   it("writes a guard row only for a drop under a ledger rule, keyed by the episode and the candidate", () => {
     const drop = (key: string, rule: string) => ({ key, storyKey: `story-${key}`, rule, matchedStoryKey: 'old-story', matchedBy: 'KEY', matched: 'Old story', priorDecisionId: 'd1', resolvable: true, retired: false, reason: `Dropped (${rule}, test)` });

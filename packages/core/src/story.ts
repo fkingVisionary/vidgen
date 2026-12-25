@@ -174,6 +174,10 @@ export function selectionProblem(count: number, limits: { min: number; max: numb
 /** Who decides at a gate without being a person: their reasons already reach the next version as its notes. */
 const NOT_A_PERSON: readonly string[] = ['judge', 'autopilot', 'director'];
 
+/** Whether a person decided at a gate: somebody did, and not the Judge, the Autopilot or the Director. */
+export const decidedByPerson = (decidedBy: string | null | undefined): boolean =>
+  !!decidedBy && !NOT_A_PERSON.includes(decidedBy);
+
 /**
  * Why a person turned a script version down, from its approvals, the oldest first (null: no person did, or they gave no
  * reason). The next version's writer is told it and the revision box opens with it, so that nobody types it twice, or
@@ -183,7 +187,7 @@ export function personRejection(
   approvals: readonly { gate: string; decision: string; notes: string | null; decidedBy: string | null }[],
 ): string | null {
   const rejections = approvals.filter((a) => a.gate === 'SCRIPT' && a.decision === 'REJECTED');
-  const byPerson = rejections.filter((a) => a.decidedBy && !NOT_A_PERSON.includes(a.decidedBy));
+  const byPerson = rejections.filter((a) => decidedByPerson(a.decidedBy));
   return byPerson.flatMap((a) => a.notes?.trim() || []).at(-1) ?? null;
 }
 

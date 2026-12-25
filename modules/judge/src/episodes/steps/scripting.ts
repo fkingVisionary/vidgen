@@ -7,7 +7,7 @@ import { applyFirstStory, decideFirstStory, loadFirstStory, storiesTargetNow, ty
  * SCRIPTING (docs/design/ANTHOLOGY_EPISODES.md §1.3, §3.6). The episode's accepted stories go through their story and
  * script stages under the Autopilot, each held at its approved script (memberHold) until the episode narrates. The
  * Director reconciles what their facts say (an approved architecture or script under the format's runtime floor
- * rejects the story: ledger `runtime:`), takes the episode back to COMMISSIONING when a story is out and must be
+ * rejects the story: ledger `runtime:`; never one a person approved, KI-968), takes the episode back to COMMISSIONING when a story is out and must be
  * replaced, and moves it to ORDERING once every story the episode tells has an approved script.
  *
  * An episode made one story first (PILOT-SAFE-1, steps/first-story.ts) tells one story until the owner taps "Make the
