@@ -237,6 +237,83 @@ describe('ORDERING: the Judge and its send-backs', () => {
     expect(decideOrdering(s, extra(view, { artifact, judgement: drop }))).toMatchObject({ kind: 'act', action: { kind: 'DROP_FOR_JUDGE', candidateKey: ORDER5[1] } });
     expect(droppedBy([{ instruction: 'x', target: 'story:S9' }], ['K1', 'K2'])).toBeNull();
   });
+
+  describe('a drop of a story that stays (KI-968)', () => {
+    const DROP_S2 = { instruction: 'It repeats the opener (test).', target: 'story:S2' };
+    const second = ORDER5[1]!;
+
+    /** The five stories at order v1, sent back by the Judge with `fixes`; `made`: what the story told second shows. */
+    function sentBack(fixes: { instruction: string; target: string }[], o: { level?: 'L0' | 'L1'; made?: Partial<EpisodeSnapshot['members'][number]>} = {}) {
+      const s0 = ordering(FIVE);
+      const members = s0.members.map((m) => (o.made && m.candidateKey === second ? { ...m, ...o.made } : m));
+      const s: EpisodeSnapshot = { ...s0, episode: { ...s0.episode, orderVersion: 1 }, members };
+      const view: ProductionView = { ...viewOf(s, FIVE, { order: ORDER5 }), level: o.level ?? 'L1' };
+      view.checks.push(recorded(s, FIVE, {}));
+      const artifact = orderArtifact(s, view, content(ORDER5))!;
+      if (!artifact.ok) throw new Error(artifact.why);
+      const j = judgement({ artifactId: artifact.artifact.id, verdict: 'SEND_BACK', summary: 'S2 repeats the opener (test).', fixes: fixes as never });
+      return { s, view, artifact, decide: (over: Partial<EpisodeSnapshot> = {}) => decideOrdering({ ...s, ...over }, extra(view, { artifact, judgement: j })) };
+    }
+
+    it.each([
+      ['its narration finished', { status: 'VOICE_COMPLETE' as const }],
+      ['its render finished', { status: 'STORYBOARD_APPROVED' as const, made: true }],
+      ['its segment in the episode', { segmentStatus: 'RENDERED' as const }],
+      ['finished once, being made again', { status: 'SCRIPT_APPROVED' as const, made: true }],
+    ])('asks the owner instead of dropping a story already made, above L0 too: %s', (_name, made) => {
+      const { decide } = sentBack([DROP_S2], { made });
+      const d = decide();
+      expect(d).toMatchObject({ kind: 'hold', hold: { kind: 'order', code: 'judge-escalated', key: 'order-rounds:jud-1', numbers: { roundsUsed: 0 } } });
+      const hold = (d as { hold: { message: string; choices: { action: string; candidateKey?: string }[] } }).hold;
+      expect(hold.message).toMatch(new RegExp(`^The Judge asked to drop ${second} ".+" from running order v1\\. It is already made, so it stays\\. What it said: S2 repeats the opener \\(test\\)\\. Go on with this order, or replace a story$`));
+      // The other stories can be replaced; the made one cannot.
+      expect(hold.choices.map((c) => c.candidateKey ?? c.action)).toEqual(['PROCEED', ...ORDER5.filter((k) => k !== second)]);
+    });
+
+    it('drops no story at all at L0, where the owner decides every one of them', () => {
+      const d = sentBack([DROP_S2], { level: 'L0' }).decide();
+      expect(d).toMatchObject({ kind: 'hold', hold: { code: 'judge-escalated', key: 'order-rounds:jud-1' } });
+      expect((d as { hold: { message: string } }).hold.message).toContain('On this channel only its owner takes a story out, so it stays');
+      // Above L0 the same story, not made, is dropped as before.
+      expect(sentBack([DROP_S2]).decide()).toMatchObject({ kind: 'act', action: { kind: 'DROP_FOR_JUDGE', candidateKey: second } });
+    });
+
+    it('goes on with the order on the owner\'s PROCEED, and asks the same thing at every look until then', () => {
+      const { decide } = sentBack([DROP_S2], { level: 'L0', made: { status: 'VOICE_COMPLETE' } });
+      const first = decide();
+      expect(decide()).toEqual(first);
+      const go: ResumeSnap = { id: 'r-go', action: 'PROCEED', escalationKey: 'order-rounds:jud-1', candidateKey: null, kind: 'order', code: 'judge-escalated', createdAt: at('2026-12-04T11:30:00.000Z') };
+      expect(decide({ resumes: [go] })).toMatchObject({ kind: 'act', action: { kind: 'OVERRIDE', orderVersion: 1, resumeId: 'r-go', judgementId: 'jud-1' } });
+    });
+
+    it('takes the new order the Judge gave with it', () => {
+      const d = sentBack([DROP_S2, { instruction: 'S3,S1,S2,S4,S5', target: 'order' }], { made: { status: 'VOICE_COMPLETE' } }).decide();
+      expect(d).toMatchObject({ kind: 'act', action: { kind: 'WRITE_ORDER', from: 1, sentBack: { by: 'judge', judgementId: 'jud-1' } } });
+    });
+
+    it('still drops the other story the Judge names, above L0, and offers nothing to replace when every story is made', () => {
+      const other = ORDER5[3]!;
+      expect(sentBack([DROP_S2, { instruction: 'Weak (test).', target: 'story:S4' }], { made: { made: true } }).decide()).toMatchObject({ kind: 'act', action: { kind: 'DROP_FOR_JUDGE', candidateKey: other } });
+      const { s, decide } = sentBack([DROP_S2], { made: { made: true } });
+      const hold = (decide({ members: s.members.map((m) => ({ ...m, made: true })) }) as { hold: { message: string; choices: { action: string }[] } }).hold;
+      expect(hold.choices.map((c) => c.action)).toEqual(['PROCEED']);
+      expect(hold.message).toMatch(/Go on with this order: every story in it is already made$/);
+    });
+
+    it('tells the Judge which stories are made, and the judgement still stands when one finishes meanwhile', () => {
+      const none = sentBack([DROP_S2]).artifact;
+      const one = sentBack([DROP_S2], { made: { made: true } }).artifact;
+      const l0 = sentBack([DROP_S2], { level: 'L0', made: { made: true } }).artifact;
+      expect(none.artifact.digest).toContain('a fix with target "story:S2" drops that story from this episode.');
+      expect(none.artifact.digest).not.toMatch(/already made/i);
+      expect(one.artifact.digest).toContain(`Already made and paid for: S2 (${second}).`);
+      expect(one.artifact.digest).toContain('  Already made: it stays in the episode; only its place in the order may change.');
+      expect(l0.artifact.digest).toContain('No story may be dropped from this episode: only its owner takes one out.');
+      expect(l0.artifact.digest).not.toContain('target "story:');
+      // One order, one artifact: the hold's key is the judgement's, and the Judge is not paid to look twice.
+      expect(new Set([none, one, l0].map((a) => a.artifact.id)).size).toBe(1);
+    });
+  });
 });
 
 describe('the EPISODE digest (episode-artifact.ts)', () => {

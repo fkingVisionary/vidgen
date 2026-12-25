@@ -467,7 +467,7 @@ describe('holds the facts raise or answer', () => {
     const escalated = { eventId: 'ev-r', code: 'judge-escalated', gate: 'ANIMATION' as const, judgementId: 'j-render-2', message: `Judge escalated Render 2 "K1 (test)" to you: ${judge}`, createdAt: at('2026-12-04T11:00:00.000Z') };
     const s: EpisodeSnapshot = { ...base, members: base.members.map((m, i) => ({ ...m, status: 'STORYBOARD_APPROVED' as const, escalated: i === 0 ? escalated : null })) };
     const hold = memberEscalationHold(s);
-    expect(hold).toMatchObject({ kind: 'config', code: 'render-escalated', key: 'member-escalated:proj-1:ev-r', choices: [{ action: 'ACCEPT', label: "Accept K1's render as it is" }, { action: 'CONTINUE', label: 'Go on: I re-planned K1 on its storyboard page' }] });
+    expect(hold).toMatchObject({ kind: 'config', code: 'render-escalated', key: 'member-escalated:proj-1:ev-r', choices: [{ action: 'ACCEPT', label: "Accept K1's render as it is" }, { action: 'CONTINUE', label: 'I will re-plan K1 on its storyboard page' }] });
     expect(hold!.message).toBe(`Story K1 "${s.members[0]!.title}" waits for you at the finished render: its Autopilot escalated it (judge-escalated). ${escalated.message}`);
     expect(escalationOfKey(hold!.key)).toEqual({ projectId: 'proj-1', eventId: 'ev-r' });
     expect(escalationOfKey('names:abc')).toBeNull();
@@ -477,6 +477,17 @@ describe('holds the facts raise or answer', () => {
     expect(isRenderHeld({ ...escalated, code: 'render-faults' })).toBe(true);
     expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, escalated: { ...escalated, code: 'render-faults' } } : m)) })).toMatchObject({ code: 'render-escalated', choices: [{ action: 'ACCEPT', label: "Accept K1's render as it is" }, { action: 'CONTINUE' }] });
     expect(memberEscalationHold({ ...s, resumes: [resume('ACCEPT', 'member-escalated:proj-1:ev-r')] })).toBeNull();
+    // KI-968: nor after "I will re-plan it", for a few minutes; then, with nothing changed, the same render is offered
+    // again under the same key, at every look, while it is the story's newest finished one.
+    const kept = { ...s, members: s.members.map((m, i) => (i === 0 ? { ...m, keepable: 'ev-r' } : m)) };
+    const said = (min: number) => ({ ...resume('CONTINUE', 'member-escalated:proj-1:ev-r'), createdAt: new Date(s.now.getTime() - min * 60_000) });
+    expect(memberEscalationHold({ ...kept, resumes: [said(1)] })).toBeNull();
+    expect(memberEscalationHold({ ...kept, resumes: [said(5)] })).toEqual(hold);
+    expect(memberEscalationHold({ ...kept, resumes: [said(5)] })).toEqual(hold);
+    expect(memberEscalationHold({ ...s, resumes: [said(5)] })).toBeNull();
+    expect(memberEscalationHold({ ...kept, resumes: [{ ...said(5), action: 'ACCEPT' }] })).toBeNull();
+    // Its storyboard is reviewed again: that is decided first.
+    expect(memberEscalationHold({ ...kept, resumes: [said(5)], members: kept.members.map((m) => ({ ...m, status: 'STORYBOARD_REVIEW' as const })) })).toBeNull();
     // Without the judgement (nothing to keep), or a render job that failed, or at another gate: the generic member hold.
     expect(isRenderHeld({ ...escalated, judgementId: null })).toBe(false);
     expect(isRenderHeld({ ...escalated, code: 'render-failed' })).toBe(false);

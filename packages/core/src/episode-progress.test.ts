@@ -223,6 +223,16 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(storyLaneOf({ ...base, render: { status: 'RUNNING', passed: false } })).toMatchObject({ state: 'WORKING', doing: 'Animating' });
     // A finished render: the Judge advises on it, then the episode's hold asks the owner to keep it.
     expect(storyLaneOf({ ...base, render: { status: 'SUCCEEDED', passed: false } })).toMatchObject({ state: 'JUDGE', doing: 'The Judge is watching the animation' });
+    // KI-968: once they said they would re-plan it, the Judge has nothing more to watch: it is theirs, unless something runs.
+    const replan = { ...base, render: { status: 'SUCCEEDED' as const, passed: false, replan: true } };
+    const decide = { kind: 'DECIDE' as const, job: 'ANIMATION_RENDER' as const };
+    expect(storyLaneOf(replan)).toMatchObject({ at: 'RENDER', state: 'YOU', doing: 'Waits for you: animate it again, or keep the last one', you: decide });
+    expect([storyStepHref(decide, 'p1'), storyStepAction(decide), storyOwnerWords(decide)]).toEqual(['/projects/p1/animation#render', 'Open the animation', 'animate it again, or keep the last one']);
+    expect(storyLaneOf({ ...replan, queued: ['ANIMATION_RENDER'] }).you).toBeUndefined();
+    expect(storyLaneOf({ ...replan, running: ['ANIMATION_RENDER'] })).toMatchObject({ state: 'WORKING' });
+    expect(storyLaneOf({ ...replan, held: true })).toMatchObject({ state: 'YOU', doing: W.held });
+    expect(storyLaneOf({ ...replan, owner: false })).toMatchObject({ state: 'JUDGE' });
+    expect(storyLaneOf({ ...base, render: { ...replan.render, passed: true } })).toMatchObject({ state: 'WAIT', doing: W.wait.PASSED });
     // KI-658: a failed render is theirs to start again.
     expect(storyLaneOf({ ...base, render: { status: 'FAILED', passed: false } })).toMatchObject({ state: 'FAILED', doing: 'Failed: try its animation again', you: { kind: 'RETRY', job: 'ANIMATION_RENDER' } });
     expect(storyLaneOf({ ...base, segment: { status: 'RENDERED' } })).toMatchObject({ at: null, state: 'DONE' });

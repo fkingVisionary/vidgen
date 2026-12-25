@@ -204,6 +204,11 @@ describe('PRODUCING at L0: a render the Judge only advised on waits for its owne
     });
     expect(memberEscalationAnswered(held({}))).toBeNull();
     expect(memberEscalationAnswered(held({ advised: null }))).toMatchObject({ escalationId: 'esc-2', why: expect.stringMatching(/moved on/) });
+    // KI-968: the advice is not the Autopilot's newest word any more (a later render failed), but it is still about the
+    // story's newest finished render: the hold stands, look after look, as PRODUCING would set it again at once.
+    const later = held({ advised: null, keepable: EVENT_ID });
+    expect([memberEscalationAnswered(later), memberEscalationAnswered(later)]).toEqual([null, null]);
+    expect(memberEscalationAnswered(held({ advised: null, keepable: 'ev-newer' }))).toMatchObject({ escalationId: 'esc-2' });
     expect(memberEscalationAnswered(held({ activeJobs: ['ANIMATION_RENDER'] }))).toMatchObject({ escalationId: 'esc-2' });
   });
 });

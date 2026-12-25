@@ -29,6 +29,7 @@ import { readNamed, type NamedState } from './named.ts';
 import { EpisodePitchResult } from './pitch.ts';
 import { EPISODE_EVENTS } from './service.ts';
 import { recordEpisodeStatus } from './status-events.ts';
+import { atItsRender, finishedWork, keepableEvent } from './steps/made.ts';
 
 /**
  * What the EpisodeDirector's handlers decide on and act through (docs/design/ANTHOLOGY_EPISODES.md §1.8, §1.9): a
@@ -131,6 +132,14 @@ export interface MemberSnap {
    * advised and nobody but its owner decides the render (null or absent: none). The code is `judge-advised`.
    */
   advised?: AutopilotEscalationSnap | null;
+  /**
+   * The Autopilot's event its owner can keep its newest finished render from (KI-968, steps/made.ts keepableEvent): the
+   * escalation of that render, or the Judge's advice on it, whatever was written after it (null or absent: none, or its
+   * storyboard is planned or reviewed again).
+   */
+  keepable?: string | null;
+  /** It has a finished narration or a finished render (KI-968, steps/made.ts), wherever its project stands now. */
+  made?: boolean;
   /**
    * A person's approval of its research while no COMMISSION judgement decided it (L0-EP: at L0 the Judge does not judge
    * the commission, and the owner approves the research on the story's project): the person commissioned the story
@@ -349,6 +358,12 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     escalatedOf.set(p.id, s.escalated);
     advisedOf.set(p.id, s.advised);
   }
+  const made = await finishedWork(db, ids);
+  const keepableOf = new Map<string, string | null>();
+  for (const p of projects) {
+    if (p.archivedAt || !atItsRender(p.status)) continue;
+    keepableOf.set(p.id, await keepableEvent(db, p.id, escalatedOf.get(p.id) ?? null));
+  }
   const frameEscalated = frame && !frame.archivedAt ? (await standing(e.frameProjectId, frame.statusChangedAt)).escalated : null;
   /**
    * A person's approval of a story's research while no COMMISSION judgement decided it (L0-EP): the newest one not the
@@ -439,6 +454,8 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
         script: script ? { version: script.version, estimatedSec: script.estimatedDurationSec } : null,
         escalated: escalatedOf.get(p.id) ?? null,
         advised: advisedOf.get(p.id) ?? null,
+        keepable: keepableOf.get(p.id) ?? null,
+        made: made.has(p.id),
         researchApprovedBy: researchApprovedByOf(p.id),
       };
     }),

@@ -63,6 +63,8 @@ export interface OwnerHoldChoice {
   aboutUsd: number | null;
   /** About what the studio then runs by itself because of it, with no other tap (absent: nothing it knows of). */
   laterUsd?: number;
+  /** KI-968: what the page asks once before it sends a choice that is easily tapped too early (absent: nothing). */
+  confirm?: string;
 }
 
 /** A hold in the owner's words. */
@@ -153,9 +155,15 @@ export const OWNER_HOLD_WORDS = {
    * it may be, or not paid for by the episode's budget): each said for what it is, never as a story's research.
    */
   finalUnjudged: 'The finished episode is too long for the studio to check by itself. Watch it yourself before it goes out: nothing is published until you approve it.',
-  orderUndecided: 'The studio could not settle the order of the stories on its own. Go on with this order, or replace a story.',
-  orderSentBack: 'The studio’s own check was not happy with the order of the stories, and it has re-ordered them as often as it may on its own. Go on with this order, or replace a story.',
-  orderUnchecked: 'The order of the stories was not checked: this episode’s budget could not pay for the check. Go on with this order, or replace a story.',
+  orderUndecided: 'The studio could not settle the order of the stories on its own.',
+  orderSentBack: 'The studio’s own check was not happy with the order of the stories, and it has re-ordered them as often as it may on its own.',
+  orderUnchecked: 'The order of the stories was not checked: this episode’s budget could not pay for the check.',
+  /** KI-968: the studio's own check asked to take a story out, which only the owner does with one made (or at L0, any). */
+  orderDropMade: 'The studio’s own check of the order asked to take {story} out of this episode. It is already made, so the studio keeps it.',
+  orderDropOwner: 'The studio’s own check of the order asked to take {story} out of this episode. Only you can take a story out, so it is still in.',
+  /** What the owner can do about the order: the second only where the hold offers it (never for stories already made). */
+  orderAsk: 'Go on with this order, or replace a story.',
+  orderKeep: 'Go on with this order.',
   pitchFailed: 'Finding stories for this episode stopped with an error, even after trying again.',
   repitchFailed: 'Finding more stories for this episode stopped with an error, even after trying again.',
   pitchEmpty: 'Finding stories ended without any stories for this episode.',
@@ -256,12 +264,16 @@ export const OWNER_HOLD_WORDS = {
   renderMore: 'and more (the whole list is under Details)',
   /** L0-EP: a story's render the Judge only advised on (the channel at L0): its owner keeps it, or re-plans it. */
   renderAdvised: '{Story} is rendered, and {judge}. Watch it, then keep it as the story in the episode, or re-plan it on its storyboard page and render it again.',
+  /** KI-968: asked once before "I will re-plan it": what the owner has to do for it, and what comes back if they do not. */
+  replanConfirm: 'Will you change this story on its storyboard page now? The finished video waits while you do. If you change nothing there, you are asked about it again in a few minutes.',
   judgeLikedIt: 'the Judge would pass it',
   judgeFoundProblems: 'the Judge found problems with it (its notes are on the story’s Animation page)',
   /** KI-910: the Judge's look was refused for the story's budget (its judgement is the refusal): nobody looked at it. */
   judgeDidNotLook: 'the Judge did not look at it, because the story’s budget did not cover the look',
   /** A story over its share of the episode's budget (story-over-share, PILOT-DRY): the step it cannot start. */
   overShare: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget, or replace it.',
+  /** The same, where the story cannot be replaced any more (it is already made, or the episode is past it). */
+  overShareGive: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget.',
   overShareNoRoom: '{Story} needs more than its share of the episode’s budget to start {what}, and the episode’s budget has no room left to give it more.',
   /**
    * A step that waited with nothing running (stalled, PILOT-DRY): nothing failed, so not job-failed's "stopped with an
@@ -324,7 +336,8 @@ export const OWNER_HOLD_WORDS = {
     swap: 'Use {story} instead of {line}',
     goOn: 'Go on',
     acceptRender: 'Keep {story} as it is',
-    replanned: 'Go on: I re-planned the shot on its storyboard page',
+    /** KI-968: "Go on: I re-planned …" read as a plain Go on, and was tapped with nothing re-planned. */
+    replanned: 'I will re-plan it on its storyboard page',
     namesDecided: 'Go on: the names are decided',
     grant: 'Give {story} more from the episode’s budget',
     lookAgainNow: 'Go on: look again',
@@ -561,6 +574,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
   const research = estimates?.researchUsd ?? null;
   const pitch = estimates?.pitchUsd ?? null;
   const look = estimates?.lookUsd ?? null;
+  const orderAsk = input.choices.some((c) => c.action === 'REPLACE') ? W.orderAsk : W.orderKeep;
   const choice = (c: EpisodeHoldChoice, label: string, aboutUsd: number | null): OwnerHoldChoice => ({
     action: c.action,
     ...(c.candidateKey ? { candidateKey: c.candidateKey } : {}),
@@ -734,7 +748,13 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         break;
       }
       if (kind === 'order') {
-        sentence = /cannot pay for the Judge's look/.test(raw) ? W.orderUnchecked : W.orderUndecided;
+        const dropped = /^The Judge asked to drop K\d+ .+ from running order v\d+\. (It is already made)?/.exec(raw);
+        const why = dropped
+          ? fill(dropped[1] ? W.orderDropMade : W.orderDropOwner, { story: story ?? 'a story' })
+          : /cannot pay for the Judge's look/.test(raw)
+            ? W.orderUnchecked
+            : W.orderUndecided;
+        sentence = `${why} ${orderAsk}`;
         choices = input.choices.map((c) => (c.action === 'PROCEED' ? choice(c, C.keepOrder, null) : generic(c)));
         break;
       }
@@ -746,7 +766,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
     case 'rounds-exhausted': {
       if (kind === 'order') {
         // KI-910: the running order's send-backs are used, which is not "fewer stories than it needs".
-        sentence = W.orderSentBack;
+        sentence = `${W.orderSentBack} ${orderAsk}`;
         choices = input.choices.map((c) => (c.action === 'PROCEED' ? choice(c, C.keepOrder, null) : generic(c)));
         break;
       }
@@ -790,7 +810,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         : what
           ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) })
           : fill(W.renderHeldShort, { Story: upper(s) });
-      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? choice(c, C.replanned, null) : generic(c)));
+      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? { ...choice(c, C.replanned, null), confirm: W.replanConfirm } : generic(c)));
       break;
     }
     case 'story-over-share': {
@@ -798,7 +818,8 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const s = story ?? 'A story';
       const what = /would go over its share of the episode's budget: (.+?)(?: \(about \$[\d.]+\))? would take it to/.exec(raw)?.[1];
       const grant = input.choices.find((c) => c.action === 'GRANT');
-      sentence = fill(grant ? W.overShare : W.overShareNoRoom, { Story: upper(s), what: what ?? W.what.unknown });
+      const replace = input.choices.some((c) => c.action === 'REPLACE');
+      sentence = fill(!grant ? W.overShareNoRoom : replace ? W.overShare : W.overShareGive, { Story: upper(s), what: what ?? W.what.unknown });
       choices = input.choices.map((c) => {
         if (c.action === 'GRANT') {
           const usd = Number(/\$(\d+(?:\.\d+)?)/.exec(c.label)?.[1]);

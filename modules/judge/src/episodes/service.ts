@@ -54,6 +54,7 @@ import { recordEpisodeStatus } from './status-events.ts';
 import { EPISODE_MORE_ASKED, EpisodeMoreAskedData, EpisodeSuggestMoreInput, MAX_CANDIDATE_NUMBER, SUGGEST_MORE, holdSentenceOf, type EpisodeSuggestedMore } from '@docengine/core';
 import { askCounted, askOpen, readOwnerAsks } from './steps/pitching.ts';
 import { EPISODE_RENDER_ACCEPTED, escalationOfKey, overshareGrantUsd, overshareOf } from './steps/common.ts';
+import { madeNow } from './steps/made.ts';
 
 /**
  * Anthology episodes as a person and the scheduler start and decide them (docs/design/ANTHOLOGY_EPISODES.md §3.1):
@@ -824,6 +825,11 @@ export class EpisodeService {
         const c = await tx.episodeCandidate.findUnique({ where: { episodeId_candidateKey: { episodeId, candidateKey: input.candidateKey! } } });
         if (!c) throw new NotFoundError('Candidate', `${input.candidateKey} of episode ${episodeId}`);
         if (!['RESEARCHING', 'ACCEPTED', 'STANDBY'].includes(c.status)) throw new ConflictError(`Candidate ${c.candidateKey} is ${c.status.toLowerCase()}: only a story in the episode is replaced`);
+        // KI-968: a story already made is not thrown away from a hold, whatever choices the hold was written with: one
+        // tap archived its project, and nothing brings an episode's project back.
+        if (c.projectId && (await madeNow(tx, c.projectId))) {
+          throw new ConflictError(`"${c.title}" is already made, so it is not replaced. Go on with it, or make it again on its own pages`);
+        }
         const project = c.projectId ? await tx.project.findUnique({ where: { id: c.projectId }, select: { status: true, failedFromStatus: true } }) : null;
         await tx.episodeCandidate.update({ where: { id: c.id }, data: { status: 'REJECTED' } });
         if (c.projectId) await tx.project.updateMany({ where: { id: c.projectId, archivedAt: null }, data: { archivedAt: now } });
@@ -941,7 +947,7 @@ export class EpisodeService {
     const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { data: true } });
     const judgementId = (ev?.data as { judgementId?: unknown } | null | undefined)?.judgementId;
     const judgement = typeof judgementId === 'string' ? await tx.judgement.findFirst({ where: { id: judgementId, projectId: of.projectId, gate: 'ANIMATION' }, select: { id: true, artifactId: true, advisory: true, verdict: true } }) : null;
-    if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: keep it from its Animation page');
+    if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: watch it on its Animation page, and render it again there if you need to');
     const render = await tx.animationRender.findFirst({ where: { id: judgement.artifactId, projectId: of.projectId }, select: { id: true, status: true, assetId: true, project: { select: { title: true } } } });
     if (!render || render.status !== 'SUCCEEDED' || !render.assetId) throw new ConflictError(`The render this hold is about ${render ? `is ${render.status.toLowerCase()}${render.assetId ? '' : ', without its video'}` : 'cannot be found'}: only a finished render is kept as it is`);
     await tx.projectEvent.create({

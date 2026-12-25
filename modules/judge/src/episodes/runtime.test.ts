@@ -256,9 +256,23 @@ describe('a tighten that cannot be made', () => {
     // The longest that may be cut cannot lose the excess above the story minimum: no shorter one can either.
     const long = [{ key: 'K1', sec: 300, commissionScore: 8 }, { key: 'K2', sec: 300, commissionScore: 8 }, { key: 'K3', sec: 700, commissionScore: 8, fixed: true }];
     expect(decided(estimateAction(ctx(PILOT, 3), long))).toEqual(['ESCALATE', null]);
-    // A drop of the weakest (one story more than pitched) does not look at `fixed`: a rendered story may be dropped.
-    const four = [...three(600, 601).map((s) => ({ ...s, fixed: true })), { key: 'K4', sec: 600, commissionScore: 7, fixed: true }];
-    expect(decided(measuredAction(ctx(PILOT, 3), four))).toEqual(['DROP', 'K4']);
+  });
+
+  it('never drops a fixed story either (KI-968): the weakest of the others, or ESCALATE when every story is fixed', () => {
+    // K4 is the weakest, and fixed: the weakest of the others is dropped (one story more than pitched).
+    const four = [...three(600, 601), { key: 'K4', sec: 600, commissionScore: 7, fixed: true }];
+    for (const action of [measuredAction, estimateAction]) {
+      const [what, key] = decided(action(ctx(PILOT, 3), four)) as [string, string];
+      expect(what).toBe('DROP');
+      expect(['K1', 'K2', 'K3']).toContain(key);
+      expect(decided(action(ctx(PILOT, 3), four.map((s) => ({ ...s, fixed: true }))))).toEqual(['ESCALATE', null]);
+      // Whichever stories are fixed, none of them is ever named.
+      for (let mask = 0; mask < 16; mask++) {
+        const some = four.map((s, i) => ({ ...s, fixed: (mask & (1 << i)) !== 0 }));
+        const [, named] = decided(action(ctx(PILOT, 3), some));
+        expect(some.filter((s) => s.fixed).map((s) => s.key)).not.toContain(named);
+      }
+    }
   });
 
   it('still drops the weakest of an episode with one story more than pitched, however long its stories', () => {

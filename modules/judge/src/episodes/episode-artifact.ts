@@ -17,6 +17,10 @@ import type { AdjacentPair } from './running-order.ts';
  * Its identity (Q11): a judgement names `EPISODE:v<orderVersion>:<digestHash>`. Judgement.artifactId is a uuid
  * column, so the identity is folded into a deterministic uuid (episodeArtifactId); the same order with the same
  * digest is the same artifact, and a replayed advance finds its judgement instead of asking again.
+ *
+ * KI-968: the digest also says which stories are already made and that those are not dropped. That note is left out of
+ * the identity: a story can finish while the owner is asked about the order, and the order is the same one still, so
+ * the judgement (and the owner's answer, keyed by it) stands and the Judge is not paid to look at it again.
  */
 
 /** One story of the order as its digest shows it. */
@@ -39,6 +43,8 @@ export interface EpisodeDigestStory {
   estimatedSec: number | null;
   /** Its top claims (KEY first) with their verdicts. */
   claims: { statement: string; verdict: string }[];
+  /** It is already made (steps/made.ts): it is never dropped by the Judge (KI-968). */
+  made?: boolean;
 }
 
 export interface EpisodeDigestInput {
@@ -55,6 +61,8 @@ export interface EpisodeDigestInput {
   pairs: readonly AdjacentPair[];
   /** Order problems no order the opener and closer rules allow can avoid: facts for the Judge, not a send-back (Q1). */
   unavoidable: readonly string[];
+  /** Only the owner takes a story out (the channel at L0): the Judge gives an order of all of them (KI-968). */
+  ownerDrops?: boolean;
 }
 
 /** A digest that fits, as the Judge's artifact; or why it does not. */
@@ -86,6 +94,20 @@ export function episodeArtifactId(episodeId: string, orderVersion: number, diges
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
+/**
+ * How the Judge sends the order back: a new order, or a story to drop. KI-968: a story already made is never one to
+ * drop, and at L0 none is, so the Judge is told before it answers and never spends its send-back on one.
+ */
+function sendBack(input: EpisodeDigestInput): string {
+  const order = 'To send it back: a fix with target "order" gives the new order as positions of this one ("S3,S1,S2")';
+  const made = input.stories.filter((s) => s.made).map((s) => `${s.segmentKey} (${s.candidateKey})`);
+  const paid = made.length ? ` Already made and paid for: ${made.join(', ')}.` : '';
+  const free = input.stories.filter((s) => !s.made);
+  if (input.ownerDrops || !free.length) return `${order}. No story may be dropped from this episode${input.ownerDrops ? ': only its owner takes one out' : ''}.${paid}`;
+  if (!made.length) return `${order}; a fix with target "story:S2" drops that story from this episode.`;
+  return `${order}; a fix with target "story:${free[0]!.segmentKey}" drops that story from this episode, but never one already made.${paid}`;
+}
+
 /** The digest's head: the theme, the logline, the runtime and penalties as facts, the problems stated, how to send back. */
 function header(input: EpisodeDigestInput): string {
   const r = input.runtime;
@@ -100,7 +122,7 @@ function header(input: EpisodeDigestInput): string {
     input.unavoidable.length
       ? `Order problems no order the opener and closer rules allow can avoid (facts: weigh them, do not send the order back for them alone): ${input.unavoidable.map((p) => clip(p, 300)).join(' | ')}`
       : 'Order problems: none.',
-    'To send it back: a fix with target "order" gives the new order as positions of this one ("S3,S1,S2"); a fix with target "story:S2" drops that story from this episode.',
+    sendBack(input),
   ].join('\n');
 }
 
@@ -109,6 +131,7 @@ function storySection(s: EpisodeDigestStory, max: number): string {
   const score = s.commissionScore === null ? 'none recorded' : s.commissionScore.toFixed(2);
   const lines = [
     `${s.segmentKey} · ${s.candidateKey} "${clip(s.title, 200)}": subject ${clip(s.subject, 80)}, era ${clip(s.era, 80)}, region ${clip(s.region, 120)}, tone ${s.tone}; commission score ${score}; estimate ${s.estimatedSec === null ? 'unknown' : secs(s.estimatedSec)}${s.scriptVersion !== null ? ` (script v${s.scriptVersion})` : ''}.`,
+    ...(s.made ? ['  Already made: it stays in the episode; only its place in the order may change.'] : []),
     `  Central question: ${s.centralQuestion?.trim() ? clip(s.centralQuestion, max) : '(not recorded)'}`,
   ];
   if (!s.opening.length && !s.closing.length) lines.push('  Script blocks: none recorded with the approved script.');
@@ -131,19 +154,29 @@ function fitted(s: EpisodeDigestStory, share: number): string {
   return text.length <= share ? text : `${text.slice(0, share - 14)}… [cut short]`;
 }
 
-/** The order's digest and its artifact, or why it does not fit within DIGEST_MAX_CHARS. */
-export function episodeArtifact(input: EpisodeDigestInput): EpisodeArtifactResult {
-  if (!input.stories.length) return { ok: false, chars: 0, why: 'the order has no stories' };
+/** The digest as the Judge reads it, or why it does not fit within DIGEST_MAX_CHARS. */
+function written(input: EpisodeDigestInput): { digest: string } | { chars: number; why: string } {
   const head = header(input);
   const room = DIGEST_MAX_CHARS - head.length - 2 * input.stories.length - 2;
   const share = Math.floor(room / input.stories.length);
   if (share < STORY_DIGEST_MIN_CHARS) {
     const chars = head.length + input.stories.reduce((n, s) => n + storySection(s, TEXT_MIN_CHARS).length + 2, 0);
-    return { ok: false, chars, why: `its head alone (theme, logline, runtime and penalties) is ${head.length} characters, which leaves ${Math.max(0, share)} for each story, under the ${STORY_DIGEST_MIN_CHARS} a story needs` };
+    return { chars, why: `its head alone (theme, logline, runtime and penalties) is ${head.length} characters, which leaves ${Math.max(0, share)} for each story, under the ${STORY_DIGEST_MIN_CHARS} a story needs` };
   }
   const digest = [head, ...input.stories.map((s) => fitted(s, share))].join('\n\n');
-  if (digest.length > DIGEST_MAX_CHARS) return { ok: false, chars: digest.length, why: `it is ${digest.length} characters, over the ${DIGEST_MAX_CHARS} the Judge reads` };
-  const digestHash = createHash('sha256').update(digest).digest('hex');
+  if (digest.length > DIGEST_MAX_CHARS) return { chars: digest.length, why: `it is ${digest.length} characters, over the ${DIGEST_MAX_CHARS} the Judge reads` };
+  return { digest };
+}
+
+/** The order's digest and its artifact, or why it does not fit within DIGEST_MAX_CHARS. */
+export function episodeArtifact(input: EpisodeDigestInput): EpisodeArtifactResult {
+  if (!input.stories.length) return { ok: false, chars: 0, why: 'the order has no stories' };
+  const read = written(input);
+  if ('why' in read) return { ok: false, ...read };
+  // The identity is of the order without the note on its made stories (KI-968), or, should that one not fit where the
+  // digest itself does, of the digest.
+  const plain = written({ ...input, ownerDrops: false, stories: input.stories.map((s) => ({ ...s, made: false })) });
+  const digestHash = createHash('sha256').update('why' in plain ? read.digest : plain.digest).digest('hex');
   return {
     ok: true,
     digestHash,
@@ -153,7 +186,7 @@ export function episodeArtifact(input: EpisodeDigestInput): EpisodeArtifactResul
       id: episodeArtifactId(input.episodeId, input.orderVersion, digestHash),
       version: input.orderVersion,
       label: `running order v${input.orderVersion}`,
-      digest,
+      digest: read.digest,
       facts: { gate: 'EPISODE' },
     },
   };

@@ -3,8 +3,9 @@ import { ConflictError, EVENT } from '@docengine/pipeline';
 import { budgetCheck, renderMaxCostUsd, stepEstimateUsd } from '../../budget.ts';
 import { episodeBudget } from '../budget.ts';
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type MemberSnap } from '../director-ctx.ts';
-import { renderRoom } from '../fix-routes.ts';
+import { fixLines, renderRoom } from '../fix-routes.ts';
 import { EPISODE_RENDER_ACCEPTED, cannotStartHold, resumedFor } from './common.ts';
+import { renderAdvice } from './made.ts';
 import { scriptsMissingHold } from './runtime-actions.ts';
 
 /**
@@ -120,27 +121,6 @@ export async function loadFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, li
     }
   }
   return { projectId, script: script ? { id: script.id, version: script.version, judgementId: pass?.id ?? null } : null, render, revisedAt: revised?.createdAt ?? null, renderedAt: newest?.createdAt ?? null };
-}
-
-/**
- * The Judge's advice on a finished render that nobody decided (L0-EP): the newest AUTOPILOT_ACTION ADVISED at the
- * ANIMATION gate on the project whose judgement is about this render (null: none). Recorded only where the Judge does
- * not decide (the channel at L0, or the autopilot off), so the render is its owner's to keep.
- */
-export async function renderAdvice(ctx: Pick<DirectorCtx, 'db'>, projectId: string, renderId: string): Promise<{ eventId: string; judgementId: string; verdict: string; summary: string } | null> {
-  const advised = await ctx.db.projectEvent.findMany({
-    where: { projectId, type: EVENT.AUTOPILOT_ACTION, AND: [{ data: { path: ['action'], equals: 'ADVISED' } }, { data: { path: ['gate'], equals: 'ANIMATION' } }] },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, data: true },
-    take: 20,
-  });
-  for (const ev of advised) {
-    const judgementId = (ev.data as { judgementId?: unknown } | null)?.judgementId;
-    if (typeof judgementId !== 'string') continue;
-    const j = await ctx.db.judgement.findFirst({ where: { id: judgementId, projectId, gate: 'ANIMATION', artifactId: renderId }, select: { id: true, verdict: true, summary: true } });
-    if (j) return { eventId: ev.id, judgementId: j.id, verdict: j.verdict, summary: j.summary };
-  }
-  return null;
 }
 
 const quotedTitle = (c: CandidateSnap) => `${c.key} "${c.title.length > 60 ? `${c.title.slice(0, 59)}…` : c.title}"`;
@@ -351,6 +331,14 @@ async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
   }
 }
 
+/**
+ * The owner's words on story 1 as the fixes its render again reads, for every scene. KI-968: the whole note, in lines
+ * the render job can read. It was one line, and a note over 460 characters made the job fail as it began, every time.
+ */
+export const ownerFixes = (words: string): Record<string, string[]> => ({
+  '*': fixLines([words], 'The owner watched this story and asked: '),
+});
+
 async function renderAgainNow(
   ctx: DirectorCtx,
   snap: EpisodeSnapshot,
@@ -370,8 +358,7 @@ async function renderAgainNow(
       if (room.totalUsd === null) return held('its storyboard cannot be priced');
       const allowed = Math.min(room.ceilingUsd, room.remainingUsd);
       if (room.totalUsd > allowed) return held(`the render (about $${room.totalUsd.toFixed(2)}) is over what the story may spend on it ($${allowed.toFixed(2)})`);
-      const words = a.words.trim().slice(0, 500);
-      await fixes.animation.render(a.projectId, { storyboardId: storyboard.id, version: storyboard.version, confirm: true, maxCostUsd: renderMaxCostUsd(allowed, room.totalUsd) }, DIRECTOR_ACTOR, { fixes: { '*': [`The owner watched this story and asked: ${words}`] } });
+      await fixes.animation.render(a.projectId, { storyboardId: storyboard.id, version: storyboard.version, confirm: true, maxCostUsd: renderMaxCostUsd(allowed, room.totalUsd) }, DIRECTOR_ACTOR, { fixes: ownerFixes(a.words) });
       ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, 'the Director asked for story 1 to be rendered again as the owner said');
       return 'did';
     },

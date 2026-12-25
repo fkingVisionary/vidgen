@@ -10,9 +10,10 @@ import { frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
 import { centsUp, grantFor } from '../fix-routes.ts';
 import { applyFix, grantAnswer, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
-import { EPISODE_RENDER_ACCEPTED, MEMBER_ESCALATED, cannotStartHold, renderAgainAsked, resumedFor, unreadableBudgetHold } from './common.ts';
-import { firstWatchOfKey, renderAdvice } from './first-story.ts';
+import { EPISODE_RENDER_ACCEPTED, MEMBER_ESCALATED, cannotStartHold, offerAgain, renderAgainAsked, replanLabel, resumedFor, unreadableBudgetHold } from './common.ts';
+import { firstWatchOfKey } from './first-story.ts';
 import { frameOwnerHold, type FrameNarration } from './frame-l0.ts';
+import { atItsRender, renderAdvice } from './made.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runtime-actions.ts';
 import { watched } from './waiting.ts';
@@ -670,7 +671,8 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
     const j = judgements.find((x) => x.artifactId === r.id && passed.has(x.id));
     if (!j) {
       // L0-EP: the Judge only advised on it, and nobody kept it yet: its owner decides it (decideProducing's render
-      // hold), unless they answered that hold already or something runs on the story (a render again, say).
+      // hold), unless something runs on the story (a render again, say). An answer to that hold hides the render only
+      // while something comes of it (KI-968, offerAgain): a second render that failed leaves this one to keep.
       const m = snap.members.find((x) => x.projectId === s.storyProjectId);
       if (!m || m.archived || m.activeJobs.length) continue;
       const advice = await renderAdvice({ db }, s.storyProjectId!, r.id);
@@ -680,7 +682,11 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
         if (!judged || judged.advisory) unadvised.push(s.storyProjectId!);
         continue;
       }
-      if (resumedFor(snap, `${MEMBER_ESCALATED}${s.storyProjectId!}:${advice.eventId}`)) continue;
+      // The hold is set only on what the snapshot would let stand (MemberSnap.keepable), or it would be cleared at the
+      // next look and set again for ever.
+      if (m.keepable !== advice.eventId) continue;
+      const answer = resumedFor(snap, `${MEMBER_ESCALATED}${s.storyProjectId!}:${advice.eventId}`);
+      if (!offerAgain(answer, { now: snap.now, running: false, atRender: atItsRender(m.status) })) continue;
       advised.push({ projectId: s.storyProjectId!, candidateKey: key ?? '?', title: m.title, segmentKey: s.segmentKey, renderId: r.id, eventId: advice.eventId, judgementId: advice.judgementId, verdict: advice.verdict, summary: advice.summary });
       continue;
     }
@@ -708,7 +714,8 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
  * The render hold of a story the Judge only advised on (L0-EP): its owner keeps the render as the story in the episode
  * (ACCEPT: EpisodeService.acceptRender reads the advice from the key as it reads an escalation, and PRODUCING marks the
  * segment from it), or re-plans it on its storyboard page and renders it again (CONTINUE; the new render's advice
- * asks again). Kind config, code render-escalated, as the Autopilot's own render escalation (KI-360).
+ * asks again, and this one comes back if nothing comes of it: offerAgain). Kind config, code render-escalated, as the
+ * Autopilot's own render escalation (KI-360).
  */
 export function advisedRenderHold(a: AdvisedRender): HoldSpec {
   return {
@@ -718,7 +725,7 @@ export function advisedRenderHold(a: AdvisedRender): HoldSpec {
     message: `Story ${a.candidateKey} "${a.title}" is rendered: keep it as the story in the episode, or re-plan it on its storyboard page and render it again. The Judge only advised on it (${a.verdict}): ${a.summary}`.slice(0, 2200),
     choices: [
       { action: 'ACCEPT', label: `Keep ${a.candidateKey}'s render as it is` },
-      { action: 'CONTINUE', label: `Go on: I re-planned ${a.candidateKey} on its storyboard page` },
+      { action: 'CONTINUE', label: replanLabel(a.candidateKey) },
     ],
   };
 }

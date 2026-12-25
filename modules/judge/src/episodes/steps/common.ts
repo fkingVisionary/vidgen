@@ -1,6 +1,8 @@
-import { JUDGE_GATE_LABELS, statusIndex, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction, type EpisodeStatus } from '@docengine/core';
+import { JUDGE_GATE_LABELS, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction, type EpisodeStatus } from '@docengine/core';
 import { createHash } from 'node:crypto';
 import type { AutopilotEscalationSnap, EpisodeSnapshot, HoldSpec, MemberSnap, PendingNameSnap, ResumeSnap } from '../director-ctx.ts';
+import { alreadyMade, atItsRender } from './made.ts';
+import { STALL_MIN_MS } from './waiting.ts';
 
 /**
  * What the handlers share: the holds every status can need (nothing can start, the budget cannot be read) and the
@@ -47,8 +49,29 @@ export function ownerAnswer(snap: Pick<EpisodeSnapshot, 'resumes'>, key: string,
   return snap.resumes.filter((r) => r.escalationKey === key && (!action || r.action === action) && r.by !== DIRECTOR_RESUMER).at(-1) ?? null;
 }
 
-/** Where a rendered story's project is at least (its render's status): one in a RENDERED segment earlier than this was rewound by hand. */
-const RENDERED_AT = statusIndex('STORYBOARD_APPROVED');
+/**
+ * Whether a finished render nobody kept is offered to its owner again (KI-968), by the newest answer its hold got (null:
+ * none yet). Asked only of the story's newest finished render. A finished render stays its owner's to keep until it is
+ * kept, so an answer hides it only for as long as something comes of that answer:
+ *
+ *   - never while something runs on the story (a newer render, a new plan), nor while its storyboard is planned or
+ *     reviewed again. A newer storyboard is one of the two, or it is approved and this render is not of it any more;
+ *   - an answer of the Director's (it cleared the hold because the story moved on) hides nothing after that;
+ *   - the owner's "I will re-plan it" hides it for STALL_MIN_MS after the tap: time to start on the storyboard's page,
+ *     and no longer than the episode may wait with nothing running before it is said to be stalled;
+ *   - a render the owner kept is never asked about again.
+ */
+export function offerAgain(
+  answer: Pick<ResumeSnap, 'action' | 'by' | 'createdAt'> | null,
+  f: { now: Date; running: boolean; atRender: boolean },
+): boolean {
+  if (f.running || !f.atRender) return false;
+  if (!answer || answer.by === DIRECTOR_RESUMER) return true;
+  return answer.action === 'CONTINUE' && f.now.getTime() - answer.createdAt.getTime() >= STALL_MIN_MS;
+}
+
+/** What the owner's CONTINUE of a render's hold says it does (the words on the page: core episode-hold.ts). */
+export const replanLabel = (who: string): string => `I will re-plan ${who} on its storyboard page`;
 
 /**
  * A story finished for its episode (its STORY segment in the running order in force is RENDERED) whose own project was
@@ -62,7 +85,7 @@ const RENDERED_AT = statusIndex('STORYBOARD_APPROVED');
  */
 export function rewoundStoryHold(snap: Pick<EpisodeSnapshot, 'members' | 'resumes'> & { episode?: Pick<EpisodeSnapshot['episode'], 'status'> }): HoldSpec | null {
   for (const m of snap.members) {
-    if (m.archived || m.segmentStatus !== 'RENDERED' || m.status === 'FAILED' || statusIndex(m.status) >= RENDERED_AT) continue;
+    if (m.archived || m.segmentStatus !== 'RENDERED' || m.status === 'FAILED' || atItsRender(m.status)) continue;
     const key = `story-rewound:${m.projectId}:${m.phaseSeq}`;
     if (resumedFor(snap, key)) continue;
     return {
@@ -177,12 +200,17 @@ function surfaced(m: MemberSnap): AutopilotEscalationSnap | null {
  * commission a replacement. When the story moves on (a person decided it there, or the Autopilot
  * acted on it again) the facts have answered the hold and the Director clears it itself (memberEscalationAnswered).
  */
-export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'resumes' | 'candidates'> & Partial<Pick<EpisodeSnapshot, 'budget'>> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
+export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'members' | 'frame' | 'resumes' | 'candidates'> & Partial<Pick<EpisodeSnapshot, 'budget'>> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
   for (const m of snap.members) {
     const x = surfaced(m);
     if (!x) continue;
     const key = `${MEMBER_ESCALATED}${m.projectId}:${x.eventId}`;
-    if (resumedFor(snap, key)) continue;
+    const answer = resumedFor(snap, key);
+    // KI-968: a render the owner has not kept is asked about again while it is the story's newest finished one; any
+    // other escalation is asked about once.
+    const again = isRenderHeld(x) && m.keepable === x.eventId;
+    const facts = { now: snap.now, running: false, atRender: atItsRender(m.status) };
+    if (answer && !(again && offerAgain(answer, facts))) continue;
     const label = m.candidateKey ? `${m.candidateKey} "${m.title}"` : `"${m.title}"`;
     if (isRenderHeld(x)) {
       // KI-360: the Judge would not pass the story's render (a staging rule still broken after it was rendered again,
@@ -198,12 +226,14 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
         message: `Story ${label} waits for you at ${JUDGE_GATE_LABELS.ANIMATION}: its Autopilot escalated it (${x.code}). ${x.message}`.slice(0, 2200),
         choices: [
           { action: 'ACCEPT', label: `Accept ${who}'s render as it is` },
-          { action: 'CONTINUE', label: `Go on: I re-planned ${who} on its storyboard page` },
+          { action: 'CONTINUE', label: replanLabel(who) },
         ],
       };
     }
     const candidate = snap.candidates.find((c) => c.projectId === m.projectId);
-    const replace = m.candidateKey && candidate && ['ACCEPTED', 'RESEARCHING', 'STANDBY'].includes(candidate.status) && REPLACEABLE_IN.includes(snap.episode.status);
+    // KI-968: never a story already made (EpisodeService.resume refuses it as well).
+    const inPlay = candidate && ['ACCEPTED', 'RESEARCHING', 'STANDBY'].includes(candidate.status);
+    const replace = m.candidateKey && inPlay && REPLACEABLE_IN.includes(snap.episode.status) && !alreadyMade(snap, candidate);
     const over = x.code === 'budget' ? overshareOf(x.message) : null;
     if (over) {
       // PILOT-DRY: a story over its share. "Go on" alone tried the step again and was refused again, silently (the
@@ -217,7 +247,7 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'members' | 'fr
         kind: 'budget',
         code: 'story-over-share',
         key,
-        message: `Story ${label} would go over its share of the episode's budget: ${over.what} would take it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}; ${room}${grant ? `: give it $${grant.toFixed(2)} more, or replace it` : ', not enough to give it more'}`.slice(0, 1900),
+        message: `Story ${label} would go over its share of the episode's budget: ${over.what} would take it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}; ${room}${grant ? `: give it $${grant.toFixed(2)} more${replace ? ', or replace it' : ''}` : ', not enough to give it more'}`.slice(0, 1900),
         choices: [
           ...(grant ? [{ action: 'GRANT' as const, label: `Give ${who} $${grant.toFixed(2)} more from the episode's budget` }] : []),
           { action: 'CONTINUE', label: `Try ${who}'s step again` },
@@ -293,8 +323,11 @@ export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' |
     return { escalationId: escalation.id, heldAt, why: `the frame moved on since its Autopilot escalated it (it is ${f.status}${f.activeJobs.length ? `, ${f.activeJobs.join(', ')} running` : ''})` };
   }
   const m = snap.members.find((x) => x.projectId === projectId);
-  // The escalation, or (L0-EP) the Judge's advice on its render the hold is about (PRODUCING's render hold), still stands.
-  if (m && !m.archived && (m.escalated?.eventId === eventId || m.advised?.eventId === eventId) && !m.activeJobs.length) return null;
+  // The escalation, or (L0-EP) the Judge's advice on its render the hold is about (PRODUCING's render hold), still
+  // stands. KI-968: that advice stands too while the render is the story's newest finished one, whatever was written
+  // after it (its gate opened and closed again, a later render that failed), as PRODUCING reads it.
+  const stands = m && [m.escalated?.eventId, m.advised?.eventId, m.keepable].includes(eventId);
+  if (m && !m.archived && stands && !m.activeJobs.length) return null;
   const who = m ? (m.candidateKey ?? `"${m.title}"`) : 'the story';
   return { escalationId: escalation.id, heldAt, why: m?.archived ? `${who} is out of the episode` : `${who} moved on since its Autopilot escalated it (it is ${m?.status ?? 'gone'}${m?.activeJobs.length ? `, ${m.activeJobs.join(', ')} running` : ''})` };
 }

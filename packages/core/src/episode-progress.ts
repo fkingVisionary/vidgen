@@ -104,6 +104,14 @@ export const EPISODE_PROGRESS_WORDS = {
       VISUAL_PLAN: 'try planning its storyboard again',
       ANIMATION_RENDER: 'try its animation again',
     } satisfies Record<StoryOwnerJob, string>,
+    /**
+     * KI-968: its owner said they would re-plan it, and nothing has come of it yet: its lane said "The Judge is watching
+     * the animation", and the Judge had said all it had to say. `later`: where keeping it is asked again.
+     */
+    decide: {
+      words: 'animate it again, or keep the last one',
+      later: 'If you change nothing on its storyboard, you are asked here again in a few minutes whether to keep it.',
+    },
   },
   notYet: 'Not started',
   /** A story or the presenter's lane of an episode that ended before it was through (stopped by the owner, KI-367). */
@@ -283,9 +291,10 @@ export interface StoryFacts {
   queued?: readonly JobType[];
   /**
    * Its newest animation render (null: none), and whether the Judge passed it (the Autopilot recorded its segment);
-   * where its running attempt resumed after a restart, and whether it waits after one (KI-23).
+   * where its running attempt resumed after a restart, and whether it waits after one (KI-23). `replan`: the Judge only
+   * advised on it, and its owner answered that they would re-plan the story (KI-968).
    */
-  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean } | null;
+  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean; replan?: boolean } | null;
   /** Its part of the running order in force (null: no order yet). */
   segment?: { status: EpisodeSegmentStatus } | null;
   /** Another story of the episode is being animated now (the Autopilot starts one render at a time; an owner's own waits in the queue). */
@@ -335,10 +344,14 @@ export interface StoryLane {
 export type StoryOwnerGate = 'RESEARCH' | 'STORY' | 'SCRIPT' | 'VOICE' | 'STORYBOARD';
 export type StoryOwnerJob = 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER';
 /**
- * A story's step its owner takes: a gate they approve, or a job they start (KI-656); or a job of theirs that failed,
- * which they start again where they started it (KI-658).
+ * A story's step its owner takes: a gate they approve, or a job they start (KI-656); a job of theirs that failed, which
+ * they start again where they started it (KI-658); or a finished animation they said they would make again (KI-968).
  */
-export type StoryOwnerStep = { kind: 'APPROVE'; gate: StoryOwnerGate } | { kind: 'START'; job: StoryOwnerJob } | { kind: 'RETRY'; job: StoryOwnerJob };
+export type StoryOwnerStep =
+  | { kind: 'APPROVE'; gate: StoryOwnerGate }
+  | { kind: 'START'; job: StoryOwnerJob }
+  | { kind: 'RETRY'; job: StoryOwnerJob }
+  | { kind: 'DECIDE'; job: 'ANIMATION_RENDER' };
 
 /** The story's page where its owner takes a step: its path under the project ("/projects/<id>/script"). */
 type StoryStepPage = 'research' | 'story' | 'script' | 'voice' | 'storyboard' | 'animation';
@@ -369,9 +382,13 @@ export function storyOwnerStepOf(status: ProjectStatus): StoryOwnerStep | null {
   return job ? { kind: 'START', job } : null;
 }
 
-/** The owner's step in their words: "approve its script", "have it voiced" (KI-656), "try its narration again" (KI-658). */
+/**
+ * The owner's step in their words: "approve its script", "have it voiced" (KI-656), "try its narration again" (KI-658),
+ * "animate it again, or keep the last one" (KI-968).
+ */
 export function storyOwnerWords(step: StoryOwnerStep): string {
   const you = EPISODE_PROGRESS_WORDS.you;
+  if (step.kind === 'DECIDE') return you.decide.words;
   return step.kind === 'APPROVE' ? you.approve[step.gate] : step.kind === 'RETRY' ? you.retry[step.job] : you.start[step.job];
 }
 
@@ -483,7 +500,10 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
         if (again) [doing, you] = [fill(w.you.failed, { what: storyOwnerWords(again) }), again];
         else doing = w.failed.RENDER;
       } else if (render?.status === 'RUNNING' || running.has('ANIMATION_RENDER')) [state, doing] = ['WORKING', render?.resumed ? fill(w.resumed, render.resumed) : w.working.RENDER];
-      else if (render?.status === 'SUCCEEDED') [state, doing] = render.passed ? ['WAIT', w.wait.PASSED] : ['JUDGE', w.judge.RENDER];
+      else if (render?.status === 'SUCCEEDED' && !render.passed && render.replan && mine) {
+        you = { kind: 'DECIDE', job: 'ANIMATION_RENDER' };
+        [state, doing] = ['YOU', fill(w.you.lane, { what: storyOwnerWords(you) })];
+      } else if (render?.status === 'SUCCEEDED') [state, doing] = render.passed ? ['WAIT', w.wait.PASSED] : ['JUDGE', w.judge.RENDER];
       // KI-937: "one story is animated at a time" is the Autopilot's own rule for the renders it starts. Where only the
       // owner starts a story's steps nothing holds theirs back: the step stays theirs to take while another story
       // renders, and a render they started then waits in the queue for a worker, which is said as that.

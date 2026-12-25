@@ -1,10 +1,11 @@
+import { AnimationRenderJobInput } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { candidateSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import { episodeCard, type AttentionEpisode } from '../attention.ts';
 import { memberHold } from '../autopilot.ts';
 import type { EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
-import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchKey, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
+import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchKey, ownerFixes, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**
@@ -143,5 +144,20 @@ describe('the Needs-you card of a stop', () => {
     expect(read.sentence).toBe('Read the script of “The Tulip”, the first story, before anything is recorded. Nothing has been spent on the other stories yet.');
     const watch = episodeCard(episode('first-watch'))!;
     expect(watch).toMatchObject({ label: 'Waiting for you: watch story 1', actions: [{ label: 'Watch story 1' }] });
+  });
+});
+
+describe('"Fix this" at the second stop (KI-968)', () => {
+  it('sends the whole note to the render, short or long, as fixes its job can read', () => {
+    // The page takes up to 1,000 characters; over 460 the job could not read what it was sent, and failed every time.
+    const short = 'Move the map to the side.';
+    expect(ownerFixes(short)).toEqual({ '*': [`The owner watched this story and asked: ${short}`] });
+    for (const n of [460, 461, 1000]) {
+      const note = 'Hold the map for longer. '.repeat(40).slice(0, n - 1).trimEnd().padEnd(n, 'x');
+      const fixes = ownerFixes(note);
+      const input = { renderId: RENDER, storyboardId: SCRIPT, version: 1, maxCostUsd: 3, estimateUsd: 0.6, requestedBy: 'director', fixes };
+      expect(AnimationRenderJobInput.safeParse(input).success, `${n} characters`).toBe(true);
+      expect(fixes['*']!.map((l) => l.replace('The owner watched this story and asked: ', '')).join(' ')).toBe(note);
+    }
   });
 });

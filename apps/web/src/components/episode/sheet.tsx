@@ -173,10 +173,15 @@ export function Details({ text }: { text: string | null }) {
   );
 }
 
+/** What the card asks before it sends a choice: its own question (KI-968), else what the choice may spend. */
+const confirmWords = (c: OwnerHoldChoice): string =>
+  c.confirm ?? SHEET_WORDS.confirmSpend(c.label, withLocal(dollars(c.aboutUsd ?? 0), c.aboutUsd));
+
 /**
  * A hold the owner answers: its sentence in the owner's words (one story's, or the hold's), the raw reason folded
  * under "Details", and its choices as buttons, each saying what it does to which story and, for a paid one, what it may
- * spend; a paid one asks once more before it is sent. One answer at a time (a second tap sends nothing), and the
+ * spend; a paid one, and one with a question of its own (KI-968: re-planning a story), asks once more before it is
+ * sent. One answer at a time (a second tap sends nothing), and the
  * card stays answered until the page has read the episode again. A refused answer is said under them. A `note` is a
  * line under the sentence that the page adds (a budget hold's pointer to Change budget). KI-910, `watchHref`: a hold
  * about one story's render links to that story's video, so the owner can watch it before answering.
@@ -242,7 +247,7 @@ export function HoldCard({
                 key={key(c)}
                 type="button"
                 disabled={busy}
-                onClick={() => (cost ? setAsking(c) : send(c))}
+                onClick={() => (cost || c.confirm ? setAsking(c) : send(c))}
                 className={`flex min-h-11 flex-col items-start rounded-lg px-3 py-2 text-left text-sm font-medium break-words disabled:opacity-50 ${i === 0 ? 'bg-stone-900 text-white hover:bg-stone-700' : 'bg-white text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50'}`}
                 data-choice={c.action}
               >
@@ -255,7 +260,9 @@ export function HoldCard({
       )}
       {asking && (
         <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={asking.label} data-confirm={asking.action}>
-          <p className="text-sm break-words text-stone-900">{SHEET_WORDS.confirmSpend(asking.label, withLocal(dollars(asking.aboutUsd!), asking.aboutUsd))}</p>
+          <p className="text-sm break-words text-stone-900" data-confirm-words>
+            {confirmWords(asking)}
+          </p>
           <div className="flex gap-2">
             <button type="button" disabled={busy} onClick={() => send(asking)} className="min-h-11 flex-1 rounded-lg bg-stone-900 px-3 text-sm font-semibold text-white hover:bg-stone-700 disabled:opacity-50" data-confirm-yes>
               {SHEET_WORDS.confirmYes}

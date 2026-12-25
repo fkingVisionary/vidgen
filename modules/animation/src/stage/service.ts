@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ANIMATION_RENDER_LIST_LIMIT, AnimationRenderReport, AnimationRenderRequest, StoryLookChoice, type AnimationEstimateView, type AnimationRenderStatus, type AnimationRenderSummaryView, type AnimationRenderView } from '@docengine/core';
+import { ANIMATION_RENDER_LIST_LIMIT, AnimationRenderJobInput, AnimationRenderReport, AnimationRenderRequest, StoryLookChoice, type AnimationEstimateView, type AnimationRenderStatus, type AnimationRenderSummaryView, type AnimationRenderView } from '@docengine/core';
 import type { AnimationRender, Database, Job, Project } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
@@ -131,6 +131,12 @@ export function lookChoiceOf(metadata: unknown): StoryLookChoice | null {
   const look = metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).look : undefined;
   return StoryLookChoice.safeParse(look).data ?? null;
 }
+
+/** Why a render's job could not read what it was asked with, in the owner's words. */
+const unreadable = (issue?: { path: readonly PropertyKey[]; message: string }): string =>
+  issue?.path[0] === 'fixes'
+    ? 'a note sent with it is empty or too long, or there are too many notes for one scene'
+    : `its ${issue?.path.join('.') || 'input'} cannot be read (${issue?.message ?? 'unknown'})`;
 
 export class AnimationService {
   constructor(private readonly deps: AnimationServiceDeps) {}
@@ -268,8 +274,24 @@ export class AnimationService {
       if (!row || row.version !== input.version) throw new NotFoundError('Storyboard', `v${input.version} (${input.storyboardId})`);
       if (row.status !== 'APPROVED') throw new ConflictError(`Storyboard v${row.version} is ${row.status.toLowerCase()}: only an approved version is rendered`);
       const look = lookChoiceOf((await tx.project.findUniqueOrThrow({ where: { id: project.id }, select: { metadata: true } })).metadata);
+      const asked = {
+        renderId,
+        storyboardId: input.storyboardId,
+        version: input.version,
+        maxCostUsd: input.maxCostUsd,
+        estimateUsd: estimate.totalUsd,
+        requestedBy: actor,
+        ...(look ? { look } : {}),
+        ...(opts.fixes && Object.keys(opts.fixes).length ? { fixes: opts.fixes } : {}),
+      };
+      // KI-968: read as the job will read it, before anything is written. An input the job cannot read failed it as it
+      // began, after the render was already counted as asked for.
+      const read = AnimationRenderJobInput.safeParse(asked);
+      if (!read.success) {
+        throw new ConflictError(`This render cannot be started: ${unreadable(read.error.issues[0])}. Nothing was started`);
+      }
       return {
-        input: { renderId, storyboardId: input.storyboardId, version: input.version, maxCostUsd: input.maxCostUsd, estimateUsd: estimate.totalUsd, requestedBy: actor, ...(look ? { look } : {}), ...(opts.fixes && Object.keys(opts.fixes).length ? { fixes: opts.fixes } : {}) },
+        input: asked,
         data: { renderId, storyboardId: input.storyboardId, version: input.version, estimateUsd: estimate.totalUsd, maxCostUsd: input.maxCostUsd },
         onQueued: async (t, j) => {
           await t.animationRender.create({
