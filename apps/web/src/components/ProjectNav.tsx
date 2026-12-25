@@ -4,6 +4,7 @@ import { animationNote, hasAnimationPage } from '../animation-plan.ts';
 import { stepPage } from '../next-step.ts';
 import { useNextStep } from './NextStep.tsx';
 import { hasStoryboardPage, storyboardNote } from '../storyboard-plan.ts';
+import { BackToEpisode } from './episode/BackToEpisode.tsx';
 
 const PROJECT_ORDER: readonly ProjectStatus[] = PROJECT_STATUSES;
 
@@ -66,13 +67,19 @@ export function hasVoicePage(p: ProjectDetailView): boolean {
   return status !== null && (VOICE_STATUSES.includes(status) || PROJECT_ORDER.indexOf(status) > PROJECT_ORDER.indexOf('VOICE_COMPLETE'));
 }
 
+/**
+ * KI-976: a part of an episode is recorded whole, in its channel's voice: until the whole of its script as it stands is
+ * recorded, that is its next step, as the episode's page says, and never an audition or the takes of one.
+ */
 function voiceNote(p: ProjectDetailView): string | null {
+  const part = p.kind !== 'FILM';
   switch (p.status) {
     case 'SCRIPT_APPROVED':
-      return 'ready to audition';
+      return part ? 'ready to record' : 'ready to audition';
     case 'VOICE_GENERATING':
       return 'generating…';
     case 'VOICE_REVIEW': {
+      if (part && !p.narration.full) return 'ready to record';
       // The takes a next step names: the whole narration's once there is one, else the chosen run's.
       const r = p.narration.full ?? p.narration.chosen;
       return r && r.takes.total > 0 && r.takes.approved === r.takes.total ? 'takes approved' : 'review takes';
@@ -98,6 +105,10 @@ interface NavItem {
  * script, voice, storyboard, animation), shown under each page's title. Where the
  * project has a next step (next-step.ts), the page it goes to is the one
  * marked; elsewhere each stage's own rule.
+ *
+ * KI-976: over them, on a story's pages and the presenter's lines', the way back to their episode. The presenter's
+ * lines have no storyboard and no animation of their own (the episode's video is put together from them), so their
+ * pages do not offer either.
  */
 export function ProjectNav({ project: p }: { project: ProjectDetailView }) {
   const base = `/projects/${p.slug}`;
@@ -117,35 +128,39 @@ export function ProjectNav({ project: p }: { project: ProjectDetailView }) {
   if (hasVoicePage(p)) {
     items.push({ to: `${base}/voice`, label: 'Voice', note: voiceNote(p), attention: marked(`${base}/voice`, p.status === 'SCRIPT_APPROVED' || p.status === 'VOICE_REVIEW') });
   }
-  if (hasStoryboardPage(p)) {
+  const pictures = p.kind !== 'EPISODE_FRAME';
+  if (pictures && hasStoryboardPage(p)) {
     items.push({ to: `${base}/storyboard`, label: 'Storyboard', note: storyboardNote(p), attention: marked(`${base}/storyboard`, p.status === 'STORYBOARD_REVIEW' || (p.status === 'VOICE_COMPLETE' && !p.storyboard)) });
   }
-  if (hasAnimationPage(p)) {
+  if (pictures && hasAnimationPage(p)) {
     items.push({ to: `${base}/animation`, label: 'Animation', note: animationNote(p), attention: marked(`${base}/animation`, false) });
   }
   return (
-    <nav aria-label="Project pages" className="mt-3 flex flex-wrap gap-2">
-      {items.map((i) => (
-        <NavLink
-          key={i.to}
-          to={i.to}
-          end={i.end}
-          className={({ isActive }) =>
-            `inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium ring-1 ${isActive ? 'bg-stone-900 text-white ring-stone-900' : 'bg-white text-stone-700 ring-stone-300 hover:bg-stone-50'}`
-          }
-        >
-          {({ isActive }) => (
-            <>
-              {i.label}
-              {i.note && (
-                <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-normal ${isActive ? 'bg-white/20 text-white' : i.attention ? 'bg-amber-100 text-amber-900' : 'bg-stone-100 text-stone-500'}`}>
-                  {i.note}
-                </span>
-              )}
-            </>
-          )}
-        </NavLink>
-      ))}
-    </nav>
+    <>
+      <BackToEpisode project={p} />
+      <nav aria-label="Project pages" className="mt-3 flex flex-wrap gap-2">
+        {items.map((i) => (
+          <NavLink
+            key={i.to}
+            to={i.to}
+            end={i.end}
+            className={({ isActive }) =>
+              `inline-flex min-h-11 items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium ring-1 ${isActive ? 'bg-stone-900 text-white ring-stone-900' : 'bg-white text-stone-700 ring-stone-300 hover:bg-stone-50'}`
+            }
+          >
+            {({ isActive }) => (
+              <>
+                {i.label}
+                {i.note && (
+                  <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-normal ${isActive ? 'bg-white/20 text-white' : i.attention ? 'bg-amber-100 text-amber-900' : 'bg-stone-100 text-stone-500'}`}>
+                    {i.note}
+                  </span>
+                )}
+              </>
+            )}
+          </NavLink>
+        ))}
+      </nav>
+    </>
   );
 }

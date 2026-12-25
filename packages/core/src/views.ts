@@ -108,6 +108,11 @@ export interface JobView {
   result: unknown;
   createdAt: string;
   startedAt: string | null;
+  /**
+   * KI-976: it runs, and it had been worked on before `startedAt`: another try, or it carried on after a restart (a job
+   * keeps only its newest start). Said by the project view alone; absent: no, or not asked.
+   */
+  startedAgain?: boolean;
   completedAt: string | null;
 }
 
@@ -177,6 +182,13 @@ export interface ProjectDetailView extends ProjectSummaryView {
   narration: NarrationSummaryView;
   /** Where the autopilot stands (OFF unless the project's channel is above L0). */
   autopilot: AutopilotStateView;
+  /** KI-976: the episode a story or the presenter's lines belong to, for the way back to it; null for a film. */
+  episode: { id: string; title: string; href: string } | null;
+  /**
+   * KI-976: what the episode's own page says waits for its owner on this project now, in its words (null: nothing, a
+   * film, or an episode that is over or could not be read this time).
+   */
+  ownerStep: { title: string; detail: string | null; href: string; action: string } | null;
 }
 
 export interface DossierSummaryView {

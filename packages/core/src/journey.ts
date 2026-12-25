@@ -1,7 +1,7 @@
 import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
 import type { EpisodeNamedStoryView, EpisodeOpenHoldView, EpisodeOwnerTopUps, EpisodePickView, EpisodeView } from './contracts/episode.ts';
 import { holdKindOf } from './contracts/episode.ts';
-import type { EpisodeWaitingView } from './episode-final.ts';
+import type { EpisodePublicationStatus, EpisodeWaitingView } from './episode-final.ts';
 import type { EpisodeProgressSummaryView, EpisodeProgressView } from './episode-progress.ts';
 import { statusIndex } from './pipeline.ts';
 import { PROGRESS_GATE_OF_STATUS, STATUS_STEP, STEP_SEED_SEC, type ProductionProgress, type ProductionsBoardView, type ProductionStep, type WaitingCode } from './production-progress.ts';
@@ -551,7 +551,27 @@ export interface EpisodeActivity {
   finding?: 'LOOKING' | 'MORE' | null;
   /** APPROVED: the upload is out, in the owner's words (episodeOutSentence), until the Director marks it published (KI-519). */
   out?: string | null;
+  /** APPROVED: its newest upload, until it is out (KI-976; null: none yet). */
+  upload?: EpisodeUploadView | null;
 }
+
+/** KI-976: an approved episode's newest upload, in the words its own page says it in (the publication's sentence and why). */
+export interface EpisodeUploadView {
+  status: EpisodePublicationStatus;
+  sentence: string;
+  /** Why it failed or waits, and what to do about it (null: nothing more to say). */
+  detail: string | null;
+  /** Since when it stands so. */
+  at: string;
+}
+
+/** The tone of an approved episode's upload that is not out yet (KI-976). */
+const UPLOAD_TONE: Readonly<Record<Exclude<EpisodePublicationStatus, 'PUBLISHED'>, JourneyTone>> = {
+  SCHEDULED: 'WAITING',
+  UPLOADING: 'NOW',
+  WAITING: 'WAITING',
+  FAILED: 'FAILED',
+};
 
 /**
  * KI-519: an APPROVED episode's upload once the platform has it (its newest publication PUBLISHED), for the minute
@@ -736,6 +756,12 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
       // KI-519: uploaded, and the Director has not looked yet: said as out, not as a step being got ready.
       tone = 'DONE';
       text = act.out;
+    } else if (own === 'APPROVED' && act?.upload && act.upload.status !== 'PUBLISHED') {
+      // KI-976: the upload says where it is: it was called "the next step is not running yet", also once it had failed.
+      tone = UPLOAD_TONE[act.upload.status];
+      // The page's own sentence calls an upload that has not begun "uploading" too: here it still waits.
+      text = act.upload.status === 'SCHEDULED' ? w.now.UPLOAD_QUEUED : act.upload.sentence;
+      more = act.upload.detail;
     } else {
       // The episode's own step: said as being done only while something is doing it.
       [tone, text] = act && !act.running && !act.queued && act.fresh && own !== 'PITCHING' ? ['NOW', w.episode.NEXT] : moving(act, w.episode[own]);
@@ -803,6 +829,8 @@ export interface EpisodeSummaryView {
   /** Not closed (closed: denied, published, rejected, cancelled). */
   open: boolean;
   hold: { sentence: string; at: string | null } | null;
+  /** KI-976: APPROVED: its newest upload, until the episode is marked published (absent: none). */
+  upload?: EpisodeUploadView;
   /** What the Director waits for, in plain words, while no hold is open (V5; null: none kept for its status). */
   waiting: EpisodeWaitingView | null;
   journey: Journey;

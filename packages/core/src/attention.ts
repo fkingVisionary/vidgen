@@ -1,6 +1,14 @@
 import type { ApprovalDecision, ApprovalGate, JobType, ProjectStatus } from './enums.ts';
 import { GATE_LABELS, JOB_TYPE_LABELS, STATUS_LABELS } from './labels.ts';
-import { classifyEscalation, type ProgressActionKey, type SnapshotAction, type WaitingCode } from './production-progress.ts';
+import type { EpisodeNeedView, EpisodeProgressSummaryView, StoryOwnerStep } from './episode-progress.ts';
+import type { EpisodeSummaryView } from './journey.ts';
+import {
+  classifyEscalation,
+  type EscalationKind,
+  type ProgressActionKey,
+  type SnapshotAction,
+  type WaitingCode,
+} from './production-progress.ts';
 import { ATTENTION_GROUPS, type ActivityActor, type ActivityKind, type AttentionCard, type AttentionGroup, type AttentionKind } from './contracts/studio.ts';
 import type { ChannelStatus } from './contracts/channel.ts';
 import { JUDGE_GATE_LABELS, type JudgeGate, type JudgeVerdict } from './contracts/judge.ts';
@@ -98,6 +106,72 @@ export function attentionKindOf(code: WaitingCode, escalation: Pick<SnapshotActi
   return BUDGET_KEYS.find(([prefix]) => escalation.key!.startsWith(prefix))?.[1] ?? kind;
 }
 
+// ── KI-976: a card for what waits inside an episode ───────────────────────────────────────────────────────────────
+
+/** The card an escalation open on an episode's story (or the presenter's lines) makes: the one a film's escalation makes. */
+const CARD_OF_ESCALATION: Readonly<Record<EscalationKind, AttentionKind>> = {
+  budget: 'BUDGET_STOP',
+  config: 'CONFIG',
+  'judge-unavailable': 'JUDGE_UNAVAILABLE',
+  'judge-escalated': 'JUDGE_ESCALATED',
+  'rounds-exhausted': 'SEND_BACK_LIMIT',
+  stuck: 'STUCK',
+  'job-failed': 'JOB_FAILED',
+  'nothing-to-judge': 'ESCALATION',
+  'cannot-start': 'CANNOT_START',
+  'cannot-approve': 'ESCALATION',
+  'cannot-send-back': 'ESCALATION',
+  pronunciation: 'ESCALATION',
+  'narration-blocked': 'ESCALATION',
+  'no-narration': 'NEXT_STEP',
+  'render-failed': 'RENDER_FAILED',
+  'render-blocked': 'ESCALATION',
+  hold: 'ESCALATION',
+  other: 'ESCALATION',
+};
+
+/**
+ * KI-976: the card an item of an episode's "Needs you" makes: names to check; a story's step only its owner takes (a
+ * gate they approve, a step they start, one that failed and they try again); an escalation open on a story or on the
+ * presenter's lines.
+ */
+export function episodeNeedCard(n: { names: true } | { step: StoryOwnerStep } | { escalation: EscalationKind }): AttentionKind {
+  if ('names' in n) return 'EPISODE_PRONUNCIATION';
+  if ('escalation' in n) return CARD_OF_ESCALATION[n.escalation];
+  if (n.step.kind === 'APPROVE') return 'STAGE_GATE';
+  if (n.step.kind === 'RETRY') return n.step.job === 'ANIMATION_RENDER' ? 'RENDER_FAILED' : 'JOB_FAILED';
+  return 'NEXT_STEP';
+}
+
+/** An item of an episode's "Needs you" that is a card on Home. */
+export type EpisodeWait = EpisodeNeedView & { projectId: string; card: AttentionKind };
+
+/** An open episode as Home's queue and the Operations page read it (the same reading as its own page: loadEpisodeSummaries). */
+export type OpenEpisode = Pick<
+  EpisodeSummaryView,
+  'id' | 'channel' | 'status' | 'title' | 'hold' | 'href' | 'since' | 'mock' | 'progress' | 'upload'
+>;
+
+/**
+ * KI-976: the open episodes as they were read, or, when the reading failed, each by its name alone (`unread`), so that
+ * Home says that it could not be read and links to it, and never that nothing waits.
+ */
+export interface OpenEpisodes {
+  read: readonly OpenEpisode[];
+  unread: readonly Pick<OpenEpisode, 'id' | 'title' | 'href' | 'channel'>[];
+}
+
+/**
+ * KI-976: what of an episode's "Needs you" becomes a card on Home and an alert on the Operations page: every item that
+ * names its card (needsYouOf). The episode's own gate and hold name none: they have their cards. None while its channel
+ * is paused or archived: the episode goes on when the channel does, which its page says first, as for a film.
+ */
+export function episodeWaitsOf(e: { progress: Pick<EpisodeProgressSummaryView, 'needsYou' | 'channelNote'> }): EpisodeWait[] {
+  const kind = e.progress.channelNote?.kind;
+  if (kind === 'PAUSED' || kind === 'ARCHIVED') return [];
+  return e.progress.needsYou.filter((n): n is EpisodeWait => n.card !== undefined && n.projectId !== undefined);
+}
+
 // ── Urgency and the queue's one order ────────────────────────────────────────────────────────────────────────────
 
 /** Failures first, then what is stopped (a cap, the configuration, a step that would not start), then what was passed to the owner, then the decisions. */
@@ -107,6 +181,7 @@ export const ATTENTION_GROUP_OF: Readonly<Record<AttentionKind, AttentionGroup>>
   UPLOAD_FAILED: 'FAILED',
   STALLED: 'FAILED',
   CHANNEL_ERROR: 'FAILED',
+  EPISODE_UNREAD: 'FAILED',
   COST_OVERRUN: 'STOPPED',
   RENDER_CAP: 'STOPPED',
   BUDGET_STOP: 'STOPPED',
@@ -200,6 +275,7 @@ export const ATTENTION_WORDS = {
     EPISODE_PRONUNCIATION: 'Names to pronounce',
     EPISODE_HOLD: 'An episode on hold',
     GATE_2_EPISODE: 'A finished episode: watch it',
+    EPISODE_UNREAD: 'Could not be read',
   } satisfies Record<AttentionKind, string>,
   /** The queue's headings, most urgent first. */
   groups: {
@@ -218,6 +294,8 @@ export const ATTENTION_WORDS = {
     GATE_1_EPISODE: 'Your stories are ready to pick',
     /** A finished episode waiting for Gate 2 (V5): it is watched, and approved or not, on its page. */
     GATE_2_EPISODE: 'Your episode is ready to watch',
+    /** KI-976: the episodes' reading failed: said openly, with the way to the episode's own page. */
+    EPISODE_UNREAD: 'What waits for you on this episode could not be read just now. Open it to see.',
   },
   /** The two stops of an episode made one story first (PILOT-SAFE-1, SW-040): an EPISODE_HOLD card says which. */
   firstStory: {
@@ -236,6 +314,8 @@ export const ATTENTION_WORDS = {
     /** An episode's card (V3) opens the episode's page. */
     PICK_STORIES: 'Pick the stories',
     OPEN_EPISODE: 'Open the episode',
+    /** KI-976: the way back from a story's own pages. */
+    BACK_TO_EPISODE: 'Back to the episode',
     /** A finished episode's card (V5) opens Watch and approve. */
     WATCH_EPISODE: 'Watch and approve',
   },
@@ -263,8 +343,12 @@ export const ATTENTION_WORDS = {
   },
   /** Since when a card has waited ({span}: "3 h", "2 d 4 h"). */
   since: 'for {span}',
-  /** The empty queue, in one plain sentence with what the machine is doing. */
+  /**
+   * The empty queue, in one plain sentence with what the machine is doing. KI-976: said only when every open episode was
+   * read and its own page lists nothing for the owner; else each such episode, as its page says it.
+   */
   empty: 'Nothing needs you.',
+  emptyEpisode: '“{title}”: {sentence}',
   running: {
     none: 'Nothing is running.',
     one: '1 production is running.',

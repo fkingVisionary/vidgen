@@ -1,6 +1,6 @@
 import { PROGRESS_ACTIONS, PROGRESS_ACTION_ANCHORS, type AttentionCard, type ProductionProgress } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { actionWords, badgeCount, badgeWords, callFailedWords, cardOffer, costWords, emptyWords, groupCards, homePlace, linesByDay, listNotes, waitedWords, whoWords } from './attention-plan.ts';
+import { actionWords, badgeCount, badgeWords, callFailedWords, cardOffer, costWords, emptyQueue, groupCards, homePlace, linesByDay, listNotes, waitedWords, whoWords } from './attention-plan.ts';
 import { actionLink } from './making-plan.ts';
 
 const NOW = Date.parse('2026-12-04T12:00:00.000Z');
@@ -91,9 +91,15 @@ describe('the queue', () => {
   });
 
   it('says the empty queue in one plain sentence', () => {
-    expect(emptyWords({ running: 3 })).toBe('Nothing needs you. 3 productions are running.');
-    expect(emptyWords({ running: 1 })).toBe('Nothing needs you. 1 production is running.');
-    expect(emptyWords({ running: 0 })).toBe('Nothing needs you. Nothing is running.');
+    expect(emptyQueue({ running: 3 })).toEqual({ text: 'Nothing needs you. 3 productions are running.', episodes: [] });
+    expect(emptyQueue({ running: 1 }).text).toBe('Nothing needs you. 1 production is running.');
+    expect(emptyQueue({ running: 0 }).text).toBe('Nothing needs you. Nothing is running.');
+    // KI-976: an episode whose own page lists something is named in that page's sentence, with the way to it; then
+    // nothing says that nothing needs the owner.
+    const line = { id: 'e1', title: 'Tiny causes', href: '/episodes/e1', sentence: 'Say What? is paused: this episode goes on when you resume it.' };
+    const empty = emptyQueue({ running: 1, episodes: [line] });
+    expect(empty).toEqual({ text: '1 production is running.', episodes: [{ id: 'e1', text: `“Tiny causes”: ${line.sentence}`, link: { label: 'Open the episode', to: '/episodes/e1' } }] });
+    expect(JSON.stringify(empty)).not.toContain('Nothing needs you');
   });
 
   it('badges the number of cards', () => {

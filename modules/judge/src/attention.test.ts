@@ -1,4 +1,4 @@
-import { boardCounts, deriveProgress, ownerHold, type FilmSnapshot } from '@docengine/core';
+import { ATTENTION_WORDS, boardCounts, deriveProgress, ownerHold, type EpisodeNeedView, type FilmSnapshot, type OpenEpisode, type OpenEpisodes } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { CTX, SCENARIOS, ago, approvedFilm, escalation, film, job, publication, render, verdict } from '../../../packages/core/src/production-progress.fixtures.ts';
 import { connectionCard, deriveAttention, episodeCard, ideaCard, productionCard, retryBasis, retryCall, type AttentionEpisode, type AttentionFilm, type AttentionHome, type RetryEstimate } from './attention.ts';
@@ -385,5 +385,102 @@ describe("an episode's cards (V3)", () => {
     const { cards, attention } = deriveAttention({ serverNow: CTX.now, films: [], ideas: [], connections: [], episodes: [episode({ status: 'AWAITING_APPROVAL' }), episode({ id: 'e2', status: 'APPROVED' })], home: HOME });
     expect(cards.map((c) => c.kind)).toEqual(['GATE_2_EPISODE']);
     expect(attention.count).toBe(1);
+  });
+});
+
+describe('KI-976: what waits inside an open episode', () => {
+  const ID = '0190a5a4-0000-7000-8000-000000000001';
+  const channel = { id: 'c1', slug: 'say-what', name: 'Say What?' };
+  const href = `/episodes/${ID}`;
+  const quiet = { running: false, queued: false };
+  const step: EpisodeNeedView = { kind: 'STEP', title: '“The Edict”: approve its script', detail: null, story: 2, href: '/projects/p2/script', action: 'Open the script', since: ago(40), projectId: 'p2', card: 'STAGE_GATE' };
+  const failed: EpisodeNeedView = { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: 'Rendering “Stone Money” stopped with an error.', story: 3, href: '/projects/p3#jobs', action: 'Open its jobs', since: ago(5), projectId: 'p3', card: 'RENDER_FAILED' };
+  const names: EpisodeNeedView = { kind: 'NAMES', title: 'Check how 1 name is said in “The Edict”', detail: 'Wipperzeit', story: 2, href: '/projects/p2/voice?tab=pronunciation', action: 'Check the names', since: null, projectId: 'p2', card: 'EPISODE_PRONUNCIATION' };
+  const hold: EpisodeNeedView = { kind: 'HOLD', title: 'The episode is on hold', detail: 'Keep it or replace it.', story: null, href: null, action: 'Answer', since: ago(9) };
+
+  type Said = Partial<Omit<OpenEpisode, 'progress'>> & { needsYou?: EpisodeNeedView[]; activity?: { running: boolean; queued: boolean }; tone?: 'NOW' | 'YOU' | 'WAITING'; sentence?: string; paused?: 'PAUSED' | 'ARCHIVED' };
+  const open = ({ needsYou = [], activity = quiet, tone = 'WAITING', sentence = 'Waiting: the next step is not running yet', paused, ...o }: Said = {}): OpenEpisode => ({
+    id: ID, channel, status: 'NARRATING', title: 'Fixes that backfired', hold: null, href, since: ago(600), mock: false, ...o,
+    progress: { now: { tone, sentence, more: null }, needsYou, stories: [], storiesLine: null, activity, channelNote: paused ? { kind: paused, sentence: '', href: '', link: '' } : null },
+  });
+  const queue = (episodes: OpenEpisode[], o: { own?: AttentionEpisode[]; unread?: OpenEpisodes['unread'] } = {}) =>
+    deriveAttention({ serverNow: CTX.now, films: [], ideas: [], connections: [], home: HOME, episodes: o.own ?? [], open: { read: episodes, unread: o.unread ?? [] } });
+  const held = (o: Partial<AttentionEpisode> = {}): AttentionEpisode => ({
+    id: ID, title: 'Fixes that backfired', status: 'NARRATING', frameProjectId: 'f', holdReason: 'job-failed: Stopped.', heldAt: ago(9), titles: {}, named: [], findingMore: false, statusAt: ago(30), channel, channelStatus: 'ACTIVE', mock: false,
+    escalation: { kind: 'job-failed', code: 'x', message: 'Stopped.', choices: [{ action: 'CONTINUE', label: 'Go on' }] }, ...o,
+  });
+
+  it('a story’s step is a card in its page’s own words, with its page’s link, since the step has waited; the badge counts it', () => {
+    const { cards, attention } = queue([open({ needsYou: [step], tone: 'YOU' })]);
+    expect(cards).toEqual([
+      {
+        id: 'STAGE_GATE:p2', kind: 'STAGE_GATE', group: 'DECISION', label: ATTENTION_WORDS.kinds.STAGE_GATE, sentence: step.title, detail: null, since: ago(40), code: null, mock: false, channel,
+        subject: { type: 'PRODUCTION', id: ID, title: 'Fixes that backfired', href },
+        production: { kind: 'EPISODE', id: ID, slug: `episode-${ID}`, title: 'Fixes that backfired', href },
+        episode: { id: ID, title: 'Fixes that backfired', href },
+        actions: [link('OPEN', 'Open the script', '/projects/p2/script')],
+      },
+    ]);
+    expect(attention).toEqual({ count: 1, productions: 0, running: 0, serverNow: CTX.now });
+  });
+
+  it('a failed step leads under Failed; names to check are passed to the owner; a wait with no time of its own counts since the episode’s', () => {
+    const { cards } = queue([open({ needsYou: [names, step, failed] })]);
+    expect(cards.map((c) => [c.id, c.group, c.since])).toEqual([
+      ['RENDER_FAILED:p3', 'FAILED', ago(5)],
+      ['EPISODE_PRONUNCIATION:p2', 'ESCALATED', ago(600)],
+      ['STAGE_GATE:p2', 'DECISION', ago(40)],
+    ]);
+    // Two stories at the same gate are two cards.
+    expect(queue([open({ needsYou: [step, { ...step, story: 4, projectId: 'p4' }] })]).cards.map((c) => c.id)).toEqual(['STAGE_GATE:p2', 'STAGE_GATE:p4']);
+  });
+
+  it('a hold and a gate keep the one card they have, in the page’s sentence for the hold; the hold is not counted again', () => {
+    const { cards } = queue([open({ needsYou: [hold, step], hold: { sentence: 'Going on may spend $1.20 of the $40 left.', at: ago(9) } })], { own: [held()] });
+    expect(cards.map((c) => [c.id, c.sentence])).toEqual([
+      [`EPISODE_HOLD:${ID}`, 'Going on may spend $1.20 of the $40 left.'],
+      ['STAGE_GATE:p2', step.title],
+    ]);
+    const gate: EpisodeNeedView = { ...hold, kind: 'GATE_2', title: 'Watch it and approve it' };
+    expect(queue([open({ status: 'AWAITING_APPROVAL', needsYou: [gate] })], { own: [held({ status: 'AWAITING_APPROVAL', holdReason: null, escalation: null })] }).cards.map((c) => c.kind)).toEqual(['GATE_2_EPISODE']);
+  });
+
+  it('a hold that made no card of its own (it offers no choice) is said as its page says it, never left out', () => {
+    const { cards } = queue([open({ needsYou: [hold] })], { own: [held({ escalation: null })] });
+    expect(cards.map((c) => [c.id, c.sentence, c.actions[0]!.href])).toEqual([[`EPISODE_HOLD:${ID}`, 'Keep it or replace it.', href]]);
+  });
+
+  it('the four empty and moving states: a step waits, something runs, both, neither', () => {
+    const at = (o: Parameters<typeof open>[0]) => queue([open(o)]).attention;
+    expect(at({ needsYou: [step] })).toMatchObject({ count: 1, running: 0 });
+    expect(at({ tone: 'NOW', activity: { running: true, queued: false } })).toMatchObject({ count: 0, running: 1 });
+    expect(at({ needsYou: [step], tone: 'YOU', activity: { running: true, queued: false } })).toMatchObject({ count: 1, running: 1 });
+    expect(at({})).toEqual({ count: 0, productions: 0, running: 0, serverNow: CTX.now });
+    // Waiting for a worker, or the Judge at work with no job: an open episode is one production, however many stories move.
+    expect(at({ activity: { running: false, queued: true } }).running).toBe(1);
+    expect(at({ tone: 'NOW' }).running).toBe(1);
+  });
+
+  it('what no card says (a paused channel’s stories) is named by its page’s sentence, so nothing says that nothing waits', () => {
+    const sentence = 'Say What? is paused: this episode goes on when you resume it.';
+    const paused = queue([open({ needsYou: [step], paused: 'PAUSED', sentence })]);
+    expect(paused.cards).toEqual([]);
+    expect(paused.attention.episodes).toEqual([{ id: ID, title: 'Fixes that backfired', href, sentence }]);
+    // An archived channel's episodes are over for Home.
+    expect(queue([open({ needsYou: [step], paused: 'ARCHIVED' })])).toEqual({ cards: [], attention: { count: 0, productions: 0, running: 0, serverNow: CTX.now } });
+  });
+
+  it('an episode that could not be read is a card that says so and links to it: the count is never nought', () => {
+    const { cards, attention } = queue([], { unread: [{ id: ID, title: 'Fixes that backfired', href, channel }] });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ kind: 'EPISODE_UNREAD', group: 'FAILED', label: 'Could not be read', sentence: ATTENTION_WORDS.sentences.EPISODE_UNREAD, since: CTX.now, actions: [link('OPEN', 'Open the episode', href)] });
+    expect(attention.count).toBe(1);
+  });
+
+  it('PUBLISH-2: an approved episode’s failed upload is one card, in its page’s words; no other upload makes one', () => {
+    const upload = { status: 'FAILED' as const, sentence: 'The upload did not go through', detail: 'Approve it again to try once more.', at: ago(3) };
+    const { cards } = queue([open({ status: 'APPROVED', upload })]);
+    expect(cards.map((c) => [c.id, c.group, c.sentence, c.detail, c.since, c.actions[0]!.href])).toEqual([[`UPLOAD_FAILED:${ID}`, 'FAILED', upload.sentence, upload.detail, ago(3), href]]);
+    for (const status of ['SCHEDULED', 'UPLOADING', 'WAITING', 'PUBLISHED'] as const) expect(queue([open({ status: 'APPROVED', upload: { ...upload, status } })]).cards).toEqual([]);
   });
 });

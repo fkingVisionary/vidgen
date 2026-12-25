@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { StudioOperationsView } from '@docengine/core';
+import type { EpisodeNeedView, OpenEpisode, OpenEpisodes, StudioOperationsView } from '@docengine/core';
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { seedEpisodeFrame } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
-import { studioOperationsRoutes, studioOperationsSnapshot } from './studio-operations.ts';
+import { episodeAlerts, studioOperationsRoutes, studioOperationsSnapshot } from './studio-operations.ts';
 
 const db = useTestDatabase();
 // Use the same clock as PostgreSQL's lock, heartbeat and work timestamps.
@@ -192,5 +192,39 @@ describe('studio operations', () => {
     const episodes = (await snapshot()).recentEpisodes!;
     expect(episodes.map((e) => e.title)).toEqual(['Episode 1', 'Episode 2', 'Episode 3']);
     expect(episodes[0]).toMatchObject({ elapsedMs: 30_000, calls: 0, lastRecovery: null, stages: [{ label: 'Script', spentUsd: 0, elapsedMs: null, jobCount: 1 }] });
+  });
+
+  it('KI-976: what waits inside an open episode is said beside its hold, failures first, each once with an id that lasts as long as the wait', async () => {
+    const f = await seedEpisodeFrame(db);
+    await db.episode.update({ where: { id: f.episodeId }, data: { theme: 'Tiny causes', holdReason: 'order: PRIVATE_HOLD', heldAt: ago(10_000) } });
+    const need = (o: Partial<EpisodeNeedView>): EpisodeNeedView => ({ kind: 'STEP', title: '“The Edict”: approve its script', detail: 'PRIVATE_DETAIL', story: 2, href: '/projects/p2/script', action: 'Open the script', since: ago(5_000).toISOString(), projectId: 'p2', card: 'STAGE_GATE', ...o });
+    const open = (needsYou: EpisodeNeedView[], unread: OpenEpisodes['unread'] = []): OpenEpisodes => ({ unread, read: [{ id: f.episodeId, title: 'Tiny causes', progress: { needsYou, channelNote: null } } as unknown as OpenEpisode] });
+    const hold: EpisodeNeedView = { kind: 'HOLD', title: 'On hold', detail: null, story: null, href: null, action: 'Answer', since: null };
+    const waits = open([hold, need({}), need({ title: '“Stone Money”: try its animation again', projectId: 'p3', card: 'RENDER_FAILED' })]);
+
+    const v = await studioOperationsSnapshot(db, 900_000, 10, waits);
+    expect(v.alerts.map((a) => [a.kind, a.severity, a.projectId, a.message])).toEqual([
+      ['failed', 'critical', 'p3', 'Tiny causes: “Stone Money”: try its animation again.'],
+      ['approval', 'info', null, 'Review the hold for Tiny causes.'],
+      ['approval', 'info', 'p2', 'Tiny causes: “The Edict”: approve its script.'],
+    ]);
+    expect(JSON.stringify(v)).not.toContain('PRIVATE_');
+    // The same wait keeps its id; a new one (the story came to its gate again) is a new alert.
+    const [id] = episodeAlerts(open([need({})])).map((a) => a.id);
+    expect(episodeAlerts(open([need({ detail: null })]))[0]!.id).toBe(id);
+    expect(episodeAlerts(open([need({ since: ago(1_000).toISOString() })]))[0]!.id).not.toBe(id);
+  });
+
+  it('KI-976: no more than sixteen of them, the longest waiting kept; one that could not be read is said; none while episodes are off', () => {
+    const need = (i: number): EpisodeNeedView => ({ kind: 'STEP', title: `Story ${i}`, detail: null, story: i, href: null, action: 'Open', since: new Date(1_000 * i).toISOString(), projectId: `p${i}`, card: 'STAGE_GATE' });
+    const channel = { id: 'c1', slug: 'say-what', name: 'Say What?' };
+    const read = [{ id: 'e1', title: 'Tiny causes', progress: { needsYou: Array.from({ length: 20 }, (_, i) => need(20 - i)), channelNote: null } } as unknown as OpenEpisode];
+    const alerts = episodeAlerts({ read, unread: [{ id: 'e2', title: 'Laws that backfired', href: '/episodes/e2', channel }] });
+    expect(alerts).toHaveLength(17);
+    expect(alerts[0]).toMatchObject({ kind: 'stalled', severity: 'warning', episodeId: 'e2', message: 'What waits for you on Laws that backfired could not be read just now. Open Making to see.' });
+    expect(alerts[1]).toMatchObject({ projectId: 'p1' });
+    expect(alerts.at(-1)).toMatchObject({ projectId: 'p16' });
+    expect(episodeAlerts('failed')).toMatchObject([{ kind: 'stalled', episodeId: null, projectId: null }]);
+    expect(episodeAlerts(null)).toEqual([]);
   });
 });

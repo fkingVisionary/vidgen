@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { attentionApi } from '../api.ts';
-import { actionWords, callFailedWords, cardOffer, emptyWords, groupCards, waitedWords } from '../attention-plan.ts';
+import { actionWords, callFailedWords, cardOffer, emptyQueue, groupCards, waitedWords } from '../attention-plan.ts';
 import { MockLabel } from './progress.tsx';
 
 /**
@@ -164,10 +164,19 @@ export function AttentionQueue({ inbox, offsetMs }: { inbox: Pick<InboxView, 'ca
   }
   const groups = groupCards(inbox.cards ?? []);
   if (groups.length === 0) {
+    const empty = emptyQueue(inbox.attention ?? { running: 0 });
     return (
-      <p className="rounded-lg border border-stone-200 bg-white p-4 text-sm text-stone-800" data-attention-empty>
-        {emptyWords(inbox.attention ?? { running: 0 })}
-      </p>
+      <div className="space-y-2 rounded-lg border border-stone-200 bg-white p-4 text-sm text-stone-800" data-attention-empty>
+        {empty.episodes.map((e) => (
+          <div key={e.id} className="space-y-1" data-attention-episode={e.id}>
+            <p className="break-words">{e.text}</p>
+            <Link to={e.link.to} className="inline-flex min-h-11 items-center font-medium text-stone-900 underline">
+              {e.link.label}
+            </Link>
+          </div>
+        ))}
+        <p>{empty.text}</p>
+      </div>
     );
   }
   return (

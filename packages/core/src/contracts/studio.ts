@@ -201,16 +201,18 @@ export const ATTENTION_KINDS = [
   'STALLED',
   /** A channel's publishing account answers with an error: nothing of it can be uploaded until it is signed in again. */
   'CHANNEL_ERROR',
-  // Reserved for anthology episodes (E5): in the type only, nothing makes them yet.
+  // Of an anthology episode: its stories to pick, names to check, its open hold, its finished video.
   'GATE_1_EPISODE',
   'EPISODE_PRONUNCIATION',
   'EPISODE_HOLD',
   'GATE_2_EPISODE',
+  /** KI-976: what waits on an open episode could not be read this time: said openly, never taken for "nothing waits". */
+  'EPISODE_UNREAD',
 ] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 
-/** The kinds kept for episodes (E5): typed, never made by this version. */
-export const RESERVED_ATTENTION_KINDS: readonly AttentionKind[] = ['GATE_1_EPISODE', 'EPISODE_PRONUNCIATION', 'EPISODE_HOLD', 'GATE_2_EPISODE'];
+/** The kinds only an episode makes: no answer of the progress model (a film's) is one of them. */
+export const RESERVED_ATTENTION_KINDS: readonly AttentionKind[] = ['GATE_1_EPISODE', 'EPISODE_PRONUNCIATION', 'EPISODE_HOLD', 'GATE_2_EPISODE', 'EPISODE_UNREAD'];
 
 /** How urgent a card is, most urgent first: failures and stops before what was passed to the owner, before the gates. */
 export const ATTENTION_GROUPS = ['FAILED', 'STOPPED', 'ESCALATED', 'DECISION'] as const;
@@ -244,7 +246,7 @@ export interface AttentionAction {
   note?: string | null;
 }
 
-/** What a card is about: a film (later an episode or one of its stories), an idea, or a channel. */
+/** What a card is about: a film, an episode or one of its stories, an idea, or a channel. */
 export interface AttentionSubject {
   type: 'PRODUCTION' | 'IDEA' | 'CHANNEL';
   id: string;
@@ -259,9 +261,9 @@ export interface AttentionCard {
   kind: AttentionKind;
   group: AttentionGroup;
   subject: AttentionSubject;
-  /** The production it is about (a film today); null for an idea or a channel. */
+  /** The production it is about (a film, an episode, a story of one); null for an idea or a channel. */
   production: { kind: ProductionKind; id: string; slug: string; title: string; href: string } | null;
-  /** The episode it belongs to (reserved for E5: absent for a film). */
+  /** The episode it is about or its story belongs to (absent for a film). */
   episode?: { id: string; title: string; href: string } | null;
   /** The channel it is about or belongs to (null: a film in no channel). */
   channel: { id: string; slug: string; name: string } | null;
@@ -281,13 +283,30 @@ export interface AttentionCard {
   mock: boolean;
 }
 
+/** An open episode as the empty queue says it: its title, and its page's now sentence (KI-976). */
+export interface AttentionEpisodeLine {
+  id: string;
+  title: string;
+  href: string;
+  sentence: string;
+}
+
 export interface AttentionSummary {
   /** The Home badge: the number of cards. */
   count: number;
   /** Cards about productions: the board's "Needs you" over the same films (the newest 500 the board covers). */
   productions: number;
-  /** Productions the machine is working on now (a job, the queue, the Judge, the Autopilot): the empty queue says so. */
+  /**
+   * Productions the machine is working on now (a job, the queue, the Judge, the Autopilot), an open episode counted as
+   * one (KI-976): the empty queue says so.
+   */
   running: number;
+  /**
+   * KI-976: the open episodes whose own page lists something for the owner that no card here says (a paused channel's
+   * stories to pick: they cannot be started now), each with that page's own now sentence. While there is one, the empty
+   * queue does not say that nothing needs the owner. Absent: none.
+   */
+  episodes?: AttentionEpisodeLine[];
   /** The clock the cards were read against (the database's): the browser ticks "for 3 h" from it. */
   serverNow: string;
   /** The queue could not be read this time (no cards, no count): the ideas and videos lists are still there. */

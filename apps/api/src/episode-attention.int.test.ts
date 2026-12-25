@@ -1,15 +1,33 @@
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { EPISODE_ESCALATED, EPISODE_MORE_ASKED, type AttentionSummary, type InboxView } from '@docengine/core';
-import { EPISODE_NAMED_STORIES } from '@docengine/judge';
-import type { Prisma } from '@docengine/database';
+import { ATTENTION_WORDS, EPISODE_ESCALATED, EPISODE_MORE_ASKED, type AttentionSummary, type EpisodePageView, type EpisodeSummaryView, type InboxView, type ProjectDetailView, type StudioOperationsView } from '@docengine/core';
+import {
+  EPISODE_NAMED_STORIES,
+  EPISODE_PRONUNCIATIONS_NEEDED,
+  EpisodeDirector,
+  EpisodeService,
+  recordPronunciationCard,
+} from '@docengine/judge';
+import { Prisma, type Database } from '@docengine/database';
+import {
+  JobRunner,
+  PostgresJobQueue,
+  ProjectService,
+  createMockStageHandlers,
+  type StageHandler,
+} from '@docengine/pipeline';
+import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { scriptApproved } from '../../../test/fixtures/episode-director.ts';
+import { startedStage } from '../../../test/fixtures/episode-progress.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
+import { boardCacheOf } from './board-cache.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
+import { loadProjectDetail } from './views.ts';
 
 /**
  * The "Needs you" queue's episode cards (V3) on a real database, through GET /api/inbox and its badge: a pitched
@@ -17,6 +35,11 @@ import { parseEnv } from './env.ts';
  * words, a closed episode or one of an archived channel makes none, nor does one with work in progress (a story the
  * owner named looked for again, more stories being found), nor a paused channel's pitched one (its holds still do);
  * the badge counts them like any other card. Off without EPISODES_ENABLED.
+ *
+ * KI-976: and what waits inside an open episode, read by its own page's loader: at Manual a story's step is one card,
+ * said the same on Home, the badge, the board, the episode's page, the Operations page and the story's own pages; a
+ * failed upload is one; an episode that cannot be read is said, never taken for one that waits for nothing. Names to
+ * check are one card with the hold the Director sets for them; a render says the same start on every page.
  */
 
 const db = useTestDatabase();
@@ -30,9 +53,9 @@ afterEach(async () => {
   open = [];
 });
 
-async function start(episodes = true) {
+async function start(episodes = true, database: Database = db) {
   const env = parseEnv({ DATABASE_URL: process.env.TEST_DATABASE_URL!, NODE_ENV: 'test', LOG_LEVEL: 'silent', WEB_DIST_DIR: '/nonexistent', EPISODES_ENABLED: episodes ? 'true' : 'false', QA_MODEL: 'checker-model' });
-  const c = createContainer(env, pino({ level: 'silent' }), { db });
+  const c = createContainer(env, pino({ level: 'silent' }), { db: database });
   const app = await buildApp(c);
   open.push({ app, c });
   const get = async <T>(url: string) => {
@@ -63,7 +86,8 @@ async function hold(ep: { id: string; frameProjectId: string }, message: string,
 }
 
 const BUDGET = 'The episode\'s budget does not cover K4 "The Paper Mark": committing 22 USD would take the episode over its cap (60 of 66 USD committed)';
-const OWNER_BUDGET = 'There is not enough left in this episode’s budget to start “The Paper Mark”. It needs to be at least $82 to start it.';
+// KI-976: word for word as the episode's own page says it, with that page's estimate of what the whole episode costs.
+const OWNER_BUDGET = 'There is not enough left in this episode’s budget to start “The Paper Mark”. It needs to be at least $82 to start it. To finish the episode, it needs to be about $99 (an estimate of what the whole episode costs).';
 
 describe('the episode cards of the Needs-you queue', () => {
   it('one for a pitched episode, one for a held one, none for a closed one or one of an archived channel; the badge counts them', async () => {
@@ -153,5 +177,318 @@ describe('the episode cards of the Needs-you queue', () => {
     const inbox = await s.get<InboxView>('/api/inbox');
     expect((inbox.cards ?? []).filter((c) => c.kind === 'GATE_1_EPISODE' || c.kind === 'EPISODE_HOLD')).toEqual([]);
     expect((await s.get<AttentionSummary>('/api/inbox/count')).count).toBe(inbox.cards?.length);
+  });
+});
+
+describe('KI-976: whose turn it is inside an open episode', () => {
+  /**
+   * An episode at Manual whose story 2 came to its script's approval `hours` ago; stories 1 and 3 wait for the running
+   * order.
+   */
+  async function atScriptGate(hours = 5) {
+    const ep = await startedStage(db, { theme: 'Tiny causes', titles: ['The Rat Bounty', 'The Edict', 'Stone Money'] });
+    const [k1, k2, k3] = ep.stories as [string, string, string];
+    await db.job.deleteMany({ where: { projectId: { in: ep.stories } } });
+    for (const k of ep.stories) await scriptApproved(db, k);
+    await db.script.updateMany({ where: { projectId: k2 }, data: { status: 'IN_REVIEW' } });
+    const since = new Date(Date.now() - hours * 3_600_000);
+    await db.project.update({ where: { id: k2 }, data: { status: 'SCRIPT_REVIEW', statusChangedAt: since } });
+    await db.episode.update({ where: { id: ep.episodeId }, data: { status: 'SCRIPTING' } });
+    return { ...ep, k1, k2, k3, since };
+  }
+  const of = (inbox: InboxView, id: string) => (inbox.cards ?? []).filter((c) => c.episode?.id === id);
+
+  it('at Manual, story 2 at its script: one card with its page’s words and link, and every place agrees', async () => {
+    const s = await start();
+    const ep = await atScriptGate();
+    const [inbox, badge, page, board, ops] = await Promise.all([
+      s.get<InboxView>('/api/inbox'),
+      s.get<AttentionSummary>('/api/inbox/count'),
+      s.get<EpisodePageView>(`/api/episodes/${ep.episodeId}`),
+      s.get<{ items: EpisodeSummaryView[] }>('/api/episodes?open=true'),
+      s.get<StudioOperationsView>('/api/studio/operations'),
+    ]);
+    const need = page.progress.needsYou;
+    expect(need).toEqual([{ kind: 'STEP', title: '“The Edict”: approve its script', detail: null, story: 2, href: `/projects/${ep.k2}/script`, action: 'Open the script', since: ep.since.toISOString(), projectId: ep.k2, card: 'STAGE_GATE' }]);
+    expect(board.items.find((e) => e.id === ep.episodeId)!.progress.needsYou).toEqual(need);
+
+    const cards = of(inbox, ep.episodeId);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: `STAGE_GATE:${ep.k2}`, group: 'DECISION', sentence: need[0]!.title, since: ep.since.toISOString(),
+      subject: { title: 'Tiny causes', href: `/episodes/${ep.episodeId}` }, actions: [{ label: 'Open the script', href: `/projects/${ep.k2}/script`, post: null }],
+    });
+    expect(inbox.attention).toMatchObject({ count: 1, running: 0 });
+    expect(inbox.attention).not.toHaveProperty('episodes');
+    expect(badge.count).toBe(1);
+
+    const alerts = ops.alerts.filter((a) => a.episodeId === ep.episodeId);
+    expect(alerts).toEqual([{ id: expect.any(String), kind: 'approval', severity: 'info', message: 'Tiny causes: “The Edict”: approve its script.', projectId: ep.k2, episodeId: ep.episodeId }]);
+    expect((await s.get<StudioOperationsView>('/api/studio/operations')).alerts.map((a) => a.id)).toEqual(ops.alerts.map((a) => a.id));
+
+    // The story's own pages: the way back, and what the episode's page asks of it; the other stories and the presenter's
+    // lines have the way back alone.
+    const back = { id: ep.episodeId, title: 'Tiny causes', href: `/episodes/${ep.episodeId}` };
+    const project = (id: string) => s.get<ProjectDetailView>(`/api/projects/${id}`);
+    expect(await project(ep.k2)).toMatchObject({ episode: back, ownerStep: { title: need[0]!.title, detail: null, href: need[0]!.href, action: 'Open the script' } });
+    expect(await project(ep.k1)).toMatchObject({ episode: back, ownerStep: null });
+    expect(await project(ep.frameProjectId)).toMatchObject({ kind: 'EPISODE_FRAME', episode: back, ownerStep: null });
+
+    // Another story is worked on: Home says both. Its script approved: nothing of the episode's waits any more.
+    await db.job.create({ data: { projectId: ep.k3, type: 'SCRIPT', status: 'RUNNING', phaseSeq: 9, attempts: 1, startedAt: new Date() } });
+    expect(await s.get<AttentionSummary>('/api/inbox/count')).toMatchObject({ count: 1, running: 1 });
+    await db.project.update({ where: { id: ep.k2 }, data: { status: 'SCRIPT_APPROVED' } });
+    expect(await s.get<AttentionSummary>('/api/inbox/count')).toMatchObject({ count: 0, running: 1 });
+  });
+
+  it('a step that failed at Manual: one failed card and one critical alert, since it failed', async () => {
+    const s = await start();
+    const ep = await atScriptGate();
+    const at = new Date(Date.now() - 600_000);
+    await db.project.update({ where: { id: ep.k2 }, data: { status: 'FAILED', failedFromStatus: 'SCRIPT_DRAFT', statusChangedAt: at } });
+    const cards = of(await s.get<InboxView>('/api/inbox'), ep.episodeId);
+    expect(cards.map((c) => [c.kind, c.group, c.sentence, c.since])).toEqual([['JOB_FAILED', 'FAILED', '“The Edict”: try writing its script again', at.toISOString()]]);
+    expect((await s.get<StudioOperationsView>('/api/studio/operations')).alerts.filter((a) => a.episodeId === ep.episodeId)).toMatchObject([{ kind: 'failed', severity: 'critical', projectId: ep.k2 }]);
+  });
+
+  it('a hold and a story’s step are two cards, each once; a paused channel’s story asks nothing, on its page or on Home', async () => {
+    const s = await start();
+    const ep = await atScriptGate();
+    await hold({ id: ep.episodeId, frameProjectId: ep.frameProjectId }, BUDGET, [{ action: 'CONTINUE', label: 'Go on: the episode cap is raised' }]);
+    const inbox = await s.get<InboxView>('/api/inbox');
+    const page = await s.get<EpisodePageView>(`/api/episodes/${ep.episodeId}`);
+    expect(of(inbox, ep.episodeId).map((c) => c.kind)).toEqual(['EPISODE_HOLD', 'STAGE_GATE']);
+    expect(of(inbox, ep.episodeId)[0]!.sentence).toBe(page.openHold!.sentence);
+    expect(inbox.attention!.count).toBe(page.progress.needsYou.length);
+
+    await db.episode.update({ where: { id: ep.episodeId }, data: { holdReason: null, heldAt: null } });
+    const { channelId } = await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } });
+    await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED' } });
+    const paused = await s.get<InboxView>('/api/inbox');
+    const now = (await s.get<EpisodePageView>(`/api/episodes/${ep.episodeId}`)).progress;
+    expect(of(paused, ep.episodeId)).toEqual([]);
+    expect(now.needsYou).toEqual([]);
+    expect(paused.attention).not.toHaveProperty('episodes');
+    expect(paused.attention).toMatchObject({ count: 0, running: 0 });
+
+    // At Gate 1 its page still lists the stories to pick, which no card asks while the channel is paused: Home names the
+    // episode in that page's own sentence, so it does not say that nothing waits.
+    await db.episode.update({ where: { id: ep.episodeId }, data: { status: 'PITCHED' } });
+    const picking = await s.get<InboxView>('/api/inbox');
+    const page1 = (await s.get<EpisodePageView>(`/api/episodes/${ep.episodeId}`)).progress;
+    expect(page1.needsYou.map((n) => n.kind)).toEqual(['GATE_1']);
+    expect(of(picking, ep.episodeId)).toEqual([]);
+    expect(picking.attention!.episodes).toEqual([{ id: ep.episodeId, title: 'Tiny causes', href: `/episodes/${ep.episodeId}`, sentence: page1.now.sentence }]);
+  });
+
+  it('names to check are asked once, by their own card or by the Director’s hold; each wait keeps its start', async () => {
+    const s = await start();
+    const titles = ['The Rat Bounty', 'The Edict', 'Stone Money'];
+    const ep = await startedStage(db, { theme: 'Tiny causes', titles });
+    await db.job.deleteMany({ where: { projectId: { in: ep.stories } } });
+    for (const k of ep.stories) await scriptApproved(db, k);
+    const { channelId } = await db.episode.update({ where: { id: ep.episodeId }, data: { status: 'SCRIPTING' } });
+    // Above Manual, where the Autopilot starts a narration and has the names decided first.
+    await db.channel.update({ where: { id: channelId }, data: { autonomyLevel: 'L1' } });
+    // As the pronunciation pass leaves a name: its record on the project, then the episode's card of all still open.
+    const left = async (projectId: string, term: string) => {
+      const why = { term, reason: 'the pass is 60% sure (test)', suggestion: null };
+      const data = { key: term, language: 'en', outcome: 'ASKED', asked: [term], approved: [], left: [why] };
+      const row = { projectId, language: 'en', term, kind: 'PERSON', source: 'DETECTED' };
+      await db.voicePronunciation.create({ data: row });
+      await db.projectEvent.create({ data: { projectId, type: 'PRONUNCIATION_PASS', message: '1 left (test)', data } });
+      expect(await recordPronunciationCard(db, ep.episodeId)).toMatchObject({ written: true });
+    };
+    const projects = new ProjectService({ db });
+    const director = new EpisodeDirector({ db, projects });
+    const [k1, k2] = ep.stories as [string, string, string];
+    const cards = async () => {
+      const mine = of(await s.get<InboxView>('/api/inbox'), ep.episodeId);
+      return mine.map((c) => [c.kind, c.sentence, c.since]);
+    };
+    const kinds = async () => (await cards()).map(([kind]) => kind);
+    const alerts = async () => {
+      const ops = await s.get<StudioOperationsView>('/api/studio/operations');
+      return ops.alerts.filter((a) => a.episodeId === ep.episodeId).map((a) => a.message);
+    };
+    const listed = async () => {
+      const page = await s.get<EpisodePageView>(`/api/episodes/${ep.episodeId}`);
+      return page.progress.needsYou.map((n) => [n.kind, n.projectId]);
+    };
+
+    // Story 1's name has waited two days when story 2's is left: a new card of both, and story 1 waits since the first.
+    const asked = { projectId: ep.frameProjectId, type: EPISODE_PRONUNCIATIONS_NEEDED };
+    await left(k1, 'Alkmaar');
+    const twoDays = new Date(Date.now() - 2 * 86_400_000);
+    await db.projectEvent.updateMany({ where: asked, data: { createdAt: twoDays } });
+    await left(k2, 'Diocletian');
+    const newest = await db.projectEvent.findFirstOrThrow({ where: asked, orderBy: { createdAt: 'desc' } });
+    const own = [
+      ['EPISODE_PRONUNCIATION', 'Check how 1 name is said in “The Rat Bounty”', twoDays.toISOString()],
+      ['EPISODE_PRONUNCIATION', 'Check how 1 name is said in “The Edict”', newest.createdAt.toISOString()],
+    ];
+    expect(await cards()).toEqual(own);
+
+    // The Director's next look holds the episode for them: one card and one alert ask it. The page lists both still.
+    expect(await director.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD' });
+    expect(await kinds()).toEqual(['EPISODE_HOLD']);
+    expect((await s.get<AttentionSummary>('/api/inbox/count')).count).toBe(1);
+    expect(await alerts()).toEqual(['Review the hold for Tiny causes.']);
+    expect(await listed()).toEqual([['HOLD', k1], ['NAMES', k1], ['NAMES', k2]]);
+
+    // One of the presenter's lines too: the same hold, asked again with it.
+    await left(ep.frameProjectId, 'Paracelsus');
+    await director.advance(ep.episodeId, 'test');
+    expect(await kinds()).toEqual(['EPISODE_HOLD']);
+    expect(await alerts()).toHaveLength(1);
+
+    // "Go on" with none of them decided: nothing else asks for them now, so their own cards do.
+    const episodes = new EpisodeService({ db, projects, videoCeilingUsd: 20 });
+    await episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    const all = await cards();
+    expect(all.slice(0, 2)).toEqual(own);
+    expect(all.slice(2).map(([, sentence]) => sentence)).toEqual([
+      "Check how 1 name is said in the presenter's parts",
+    ]);
+    expect(await alerts()).toHaveLength(3);
+  });
+
+  it('PAGES-8: a deploy stops a render that worked for hours: its lane and its pages say it started again', async () => {
+    const s = await start();
+    const { k1, episodeId } = await atScriptGate();
+    await db.job.deleteMany({});
+    const script = await db.script.findFirstOrThrow({ where: { projectId: k1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({
+      data: { projectId: k1, scriptId: script.id, version: 1, status: 'APPROVED', shotCount: 12 },
+    });
+    await db.project.update({ where: { id: k1 }, data: { status: 'STORYBOARD_APPROVED' } });
+    const language = { projectId: k1, language: 'en' };
+    await db.languageVersion.upsert({ where: { projectId_language: language }, create: language, update: {} });
+    const { id } = await db.job.create({
+      data: { projectId: k1, type: 'ANIMATION_RENDER', status: 'QUEUED', phaseSeq: 9 },
+    });
+    await db.animationRender.create({
+      data: { projectId: k1, storyboardId: board.id, storyboardVersion: 1, status: 'RUNNING', maxCostUsd: 1 },
+    });
+    // A MOCK render: it says what it draws, and works until the worker stops.
+    const render: StageHandler = {
+      type: 'ANIMATION_RENDER',
+      mock: true,
+      run: async (ctx) => {
+        await ctx.progress('Drawing the pictures (MOCK)');
+        return new Promise((_, reject) => {
+          const stop = () => reject(new Error('the worker stops (test)'));
+          ctx.signal.addEventListener('abort', stop, { once: true });
+        });
+      },
+    };
+    const runner = () =>
+      new JobRunner({
+        db,
+        queue: new PostgresJobQueue(db),
+        projects: new ProjectService({ db }),
+        handlers: { ...createMockStageHandlers(), ANIMATION_RENDER: render },
+        providers: createProviders(ALL_MOCK),
+        pollIntervalMs: 20,
+      });
+    const drawing = (n: number) =>
+      vi.waitFor(async () => {
+        expect(await db.projectEvent.count({ where: { jobId: id, type: 'JOB_PROGRESS' } })).toBe(n);
+      }, { timeout: 10_000, interval: 20 });
+    // The project's view as its pages read it, but for its storyboard (this test's has no content to read).
+    const boards = { summary: () => Promise.resolve(null) };
+    const said = async () => {
+      const page = await s.get<EpisodePageView>(`/api/episodes/${episodeId}`);
+      const project = await loadProjectDetail(db, s.c.projects, boards, s.c.providers, s.c.autopilot, k1);
+      const lane = page.progress.stories.find((x) => x.projectId === k1)!.started;
+      return { lane, again: project!.jobs.find((j) => j.id === id)!.startedAgain };
+    };
+    const first = "A story's first render takes several hours.";
+
+    const stopped = runner();
+    stopped.start();
+    try {
+      await drawing(1);
+      expect(await said()).toEqual({ lane: `Started just now. ${first}`, again: undefined });
+      // Four hours on.
+      const earlier = Prisma.sql`interval '4 hours'`;
+      await db.$executeRaw`UPDATE jobs SET started_at = started_at - ${earlier} WHERE id = ${id}::uuid`;
+      await db.$executeRaw`UPDATE project_events SET created_at = created_at - ${earlier} WHERE job_id = ${id}::uuid`;
+      expect(await said()).toEqual({ lane: `Started 4 h ago. ${first}`, again: undefined });
+    } finally {
+      await stopped.stop();
+    }
+    const next = runner();
+    next.start();
+    try {
+      await drawing(2);
+      // The stopped worker handed the try back: it is the job's first again, but not the first time it is worked on.
+      const job = await db.job.findUniqueOrThrow({ where: { id } });
+      expect(job).toMatchObject({ status: 'RUNNING', attempts: 1 });
+      expect(await said()).toEqual({ lane: `Started again just now. ${first}`, again: true });
+    } finally {
+      await next.stop();
+    }
+  });
+
+  it('PUBLISH-2: an approved episode whose upload failed: one card, one alert, and the right words on the board; a newer upload clears it', async () => {
+    const s = await start();
+    const ep = await episode(s.c, 'say-what', 'APPROVED', 'Tiny causes');
+    const row = await db.episode.findUniqueOrThrow({ where: { id: ep.id } });
+    const upload = (status: 'FAILED' | 'UPLOADING', error: string | null, at: Date) =>
+      db.publication.create({ data: { projectId: ep.frameProjectId, channelId: row.channelId, renderId: ep.id, title: 'Tiny causes', privacy: 'private', approvedBy: 'owner', status, error, createdAt: at } });
+    await upload('FAILED', 'quotaExceeded (test)', new Date(Date.now() - 60_000));
+    const inbox = await s.get<InboxView>('/api/inbox');
+    const [item] = (await s.get<{ items: EpisodeSummaryView[] }>('/api/episodes?open=true')).items;
+    expect(of(inbox, ep.id)).toHaveLength(1);
+    expect(of(inbox, ep.id)[0]).toMatchObject({ id: `UPLOAD_FAILED:${ep.id}`, group: 'FAILED', sentence: 'The upload did not go through', detail: item!.upload!.detail, actions: [{ label: 'Open the episode', href: `/episodes/${ep.id}` }] });
+    expect(item!.journey).toMatchObject({ badge: 'Failed', now: { tone: 'FAILED', text: 'The upload did not go through' } });
+    expect(item!.progress.now).toMatchObject({ tone: 'FAILED', sentence: 'The upload did not go through' });
+    expect((await s.get<AttentionSummary>('/api/inbox/count')).count).toBe(1);
+    expect((await s.get<StudioOperationsView>('/api/studio/operations')).alerts.filter((a) => a.episodeId === ep.id).map((a) => a.kind)).toEqual(['delivery']);
+    // Approved again: its newest upload runs, so the failed one asks for nothing.
+    await upload('UPLOADING', null, new Date());
+    const again = await s.get<InboxView>('/api/inbox');
+    expect(of(again, ep.id)).toEqual([]);
+    expect(again.attention).toMatchObject({ count: 0, running: 1 });
+  });
+
+  it('FAILS SAFE: an episode that cannot be read is a card that says so and links to it, on Home, the badge and Operations; its story keeps the way back', async () => {
+    const ep = await atScriptGate();
+    // The loader's own statement for the stories' segments fails; nothing else of Home reads them.
+    const broken = new Proxy(db, { get: (target, prop) => (prop === 'episodeSegment' ? { findMany: () => Promise.reject(new Error('the connection was lost (test)')) } : Reflect.get(target, prop)) });
+    const s = await start(true, broken);
+    const inbox = await s.get<InboxView>('/api/inbox');
+    expect(inbox.attention?.unavailable).toBeUndefined();
+    expect(of(inbox, ep.episodeId)).toMatchObject([{ kind: 'EPISODE_UNREAD', sentence: ATTENTION_WORDS.sentences.EPISODE_UNREAD, subject: { title: 'Tiny causes' }, actions: [{ label: 'Open the episode', href: `/episodes/${ep.episodeId}` }] }]);
+    expect((await s.get<AttentionSummary>('/api/inbox/count')).count).toBe(1);
+    expect((await s.get<StudioOperationsView>('/api/studio/operations')).alerts.filter((a) => a.episodeId === ep.episodeId)).toMatchObject([{ kind: 'stalled', severity: 'warning' }]);
+    expect(await s.get<ProjectDetailView>(`/api/projects/${ep.k2}`)).toMatchObject({ episode: { id: ep.episodeId, title: 'Tiny causes' }, ownerStep: null });
+  });
+
+  it('a film has no episode and looks as before; with episodes switched off a story has none either', async () => {
+    const film = await db.project.create({ data: { slug: 'a-film', title: 'A film', topic: 'x' } });
+    const s = await start();
+    expect(await s.get<ProjectDetailView>(`/api/projects/${film.id}`)).toMatchObject({ kind: 'FILM', episode: null, ownerStep: null });
+    expect(boardCacheOf(s.c).episodeReads).toBe(0);
+    const ep = await atScriptGate();
+    const off = await start(false);
+    expect(await off.get<ProjectDetailView>(`/api/projects/${ep.k2}`)).toMatchObject({ episode: null, ownerStep: null });
+    const inbox = await off.get<InboxView>('/api/inbox');
+    expect(of(inbox, ep.episodeId)).toEqual([]);
+    // The film itself is the one card, as before.
+    expect((inbox.cards ?? []).map((c) => c.subject.id)).toEqual([film.id]);
+  });
+
+  it('Home, the badge and a story’s page asking at once read the episodes once between them', async () => {
+    const s = await start();
+    const ep = await atScriptGate();
+    const cache = boardCacheOf(s.c);
+    const before = cache.episodeReads;
+    const [a, b] = await Promise.all([cache.episodes(), cache.episodes()]);
+    expect(a).toBe(b);
+    expect(cache.episodeReads).toBe(before + 1);
+    await Promise.all([s.get('/api/inbox'), s.get('/api/inbox/count'), s.get(`/api/projects/${ep.k2}`)]);
+    expect(cache.episodeReads).toBeLessThanOrEqual(before + 4);
   });
 });
