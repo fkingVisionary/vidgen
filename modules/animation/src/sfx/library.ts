@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Database, MediaAsset, Prisma } from '@docengine/database';
 import { ProviderError, buildAssetKey, type SoundEffectResult, type StorageProvider, type VoiceProvider } from '@docengine/providers';
 import { storeLibraryAsset } from '../assets.ts';
+import { storageFailed } from '../stage/service-wait.ts';
 import { soundRequestText, type PlannedSound } from './plan.ts';
 
 /**
@@ -25,7 +26,8 @@ import { soundRequestText, type PlannedSound } from './plan.ts';
  * Never fails a render: a sound that cannot be had (no sound effects from the
  * provider, the render's ceiling, the provider down or refusing, no credit)
  * is left out and said so; after a refusal that will not change (the key, no
- * credit) nothing more is asked for.
+ * credit) nothing more is asked for. Only a file storage that does not take
+ * what was made ends the try of the render (KI-970).
  */
 
 /** The ledger's operation of a sound effect's generation (the voice slot's call). */
@@ -178,7 +180,8 @@ export async function ensureSounds(deps: SoundLibraryDeps, sounds: readonly Plan
       out.files.set(s.key, { key: s.key, assetId: row.id, storageKey: row.storageKey, mimeType: row.mimeType, durationMs: r.durationMs, reused: false });
       out.generated++;
     } catch (err) {
-      if (deps.signal.aborted) throw err;
+      // KI-970: nor is the next sound bought for a storage that does not answer: it could not be kept either.
+      if (deps.signal.aborted || storageFailed(err, deps.storage)) throw err;
       why(`it could not be stored: ${err instanceof Error ? err.message.slice(0, 200) : String(err)}`);
     }
   }

@@ -107,6 +107,39 @@ export function fileStorage(storage: StorageProvider): FileStorageProvider {
 export const noSuchObject = (err: unknown): boolean => err instanceof ProviderError && err.status === 404;
 
 /**
+ * How long a file being stored may still take once its job was told to stop (KI-970). A stopping server closes itself
+ * after 25 seconds (apps/api/src/worker.ts), and the job has to be handed back within them too.
+ */
+export const STORE_GRACE_MS = 15_000;
+
+/**
+ * The storage as one job uses it: its transfers end with the job (KI-970). Without a signal, a storage that did not
+ * answer held a stopping worker for up to three minutes; the server was closed inside the call, the try stayed used and
+ * the job waited out its lock. A read ends at once: the next try reads it again. A file being stored is given a moment
+ * more (`graceMs`, counted from the stop): it is paid work, and a storage that is well takes it in a second or two. A
+ * signal given with a call is used instead of these.
+ */
+export function storageUntil(storage: StorageProvider, stop: AbortSignal, graceMs = STORE_GRACE_MS): StorageProvider {
+  const cut = new AbortController();
+  const stopped = () => void setTimeout(() => cut.abort(stop.reason), graceMs).unref();
+  if (stop.aborted) stopped();
+  else stop.addEventListener('abort', stopped, { once: true });
+  const [read, write] = [{ signal: stop }, { signal: cut.signal }];
+  return {
+    info: storage.info,
+    put: (key, body, opts) => storage.put(key, body, { ...write, ...opts }),
+    get: (key, opts) => storage.get(key, { ...read, ...opts }),
+    getRange: (key, start, end, opts) => storage.getRange(key, start, end, { ...read, ...opts }),
+    head: (key, opts) => storage.head(key, { ...read, ...opts }),
+    delete: (key) => storage.delete(key),
+    list: (prefix) => storage.list(prefix),
+    getSignedUrl: (key, opts) => storage.getSignedUrl(key, opts),
+    ...(storage.putFile && { putFile: (key, path, opts) => storage.putFile!(key, path, { ...write, ...opts }) }),
+    ...(storage.getToFile && { getToFile: (key, path, opts) => storage.getToFile!(key, path, { ...read, ...opts }) }),
+  };
+}
+
+/**
  * The ProviderError (status 416, not retryable) for a range getRange refuses: not a range at all, or one that starts
  * past the object's last byte (`size`, when it is known). Null when the range can be read.
  */

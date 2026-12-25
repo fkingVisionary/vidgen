@@ -32,7 +32,14 @@ import {
 } from '@docengine/core';
 import type { Database, Job, Prisma, Project, Tx, VoiceChunk } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, captureFact, type ProjectService } from '@docengine/pipeline';
-import { joinClips, buildAssetKey, type ProviderSet, type VoiceLicence, type VoiceProvider } from '@docengine/providers';
+import {
+  ProviderError,
+  buildAssetKey,
+  joinClips,
+  type ProviderSet,
+  type VoiceLicence,
+  type VoiceProvider,
+} from '@docengine/providers';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { clipDrift, formatClock, whatIsSaidAt } from './assembly.ts';
@@ -859,6 +866,12 @@ export class VoiceService {
     try {
       return { bytes: await this.deps.providers.storage.get(asset.storageKey), mimeType: asset.mimeType, mock: asset.isMock };
     } catch (err) {
+      // KI-970: a storage that does not answer has not lost the file. The cause tells the runner that a service is
+      // down: a render that reads its narration then waits for it, as for any other file.
+      if (err instanceof ProviderError && err.retryable) {
+        const away = 'The audio could not be read: the file storage is not answering. Nothing is lost.';
+        throw Object.assign(new ConflictError(`${away} It said: ${err.message}`), { cause: err });
+      }
       throw new ConflictError(`The audio file is not in storage (${err instanceof Error ? err.message : String(err)})${this.deps.providers.storage.info.mock ? ': MOCK storage is in memory and was emptied by a restart' : ''}`);
     }
   }

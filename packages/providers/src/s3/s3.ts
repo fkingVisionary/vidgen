@@ -40,12 +40,19 @@ const UNSIGNED_PAYLOAD = 'UNSIGNED-PAYLOAD';
 
 /**
  * KI-970: a request that fails in passing (no answer, a timeout, a body that broke off, 429 or 5xx) is sent again up to
- * three times, each with a time limit of its own. A blip of a second used to fail the whole job, or read as "nothing
- * saved". The tries of one upload send the same bytes to the same key, so one whose answer was lost may be sent again.
+ * three times. A blip of a second used to fail the whole job, or read as "nothing saved". The tries of one upload send
+ * the same bytes to the same key, so one whose answer was lost may be sent again. A ranged read is sent again only
+ * until its bytes are handed on: one that breaks off after that fails in its reader's hands.
  */
 const RETRY_PAUSES_MS: readonly number[] = [500, 1_500, 3_000];
-/** How long all the tries of one request may take together, and one of them at most (`timeoutMs` may be less). */
+/**
+ * How long all the tries of one put or get may take together, and one of them at most (`timeoutMs` may be less). For a
+ * file's transfer `allMs` says only until when another try may start: one that is moving runs on, however long it
+ * takes, and is cut off when no byte has moved for `timeoutMs`.
+ */
 const TRANSFER = { allMs: 180_000, oneMs: 180_000 };
+/** The same for a ranged read. Somebody sits before the player: one that got no answer for a minute is not repeated. */
+const RANGE = { allMs: 60_000, oneMs: 60_000 };
 /** A mere look (head, delete) is answered at once or not at all. */
 const LOOK = { allMs: 10_000, oneMs: 5_000 };
 
@@ -185,7 +192,8 @@ export class S3StorageProvider implements StorageProvider {
   /**
    * Does `once` again after each pause while it fails in passing and there is time left, never what the store refused
    * or does not have. `once` is given the signal of its own try: the time it may take, and the caller's cancellation.
-   * A file's transfer keeps its own (no bytes moved for a while): a large one may take longer than all of this.
+   * A file's transfer and a ranged read keep their own (no bytes moved for a while): a large one may take longer than
+   * all of this.
    */
   private async tried<T>(
     what: string, limits: typeof TRANSFER, cancel: AbortSignal | undefined, once: (signal: AbortSignal) => Promise<T>,
@@ -383,14 +391,20 @@ export class S3StorageProvider implements StorageProvider {
    * One GET with a signed Range header, its body handed on as it arrives (never held whole). The store must answer
    * 206 with the range asked (its Content-Range is checked); a store that ignores the header (200) is refused rather
    * than streamed whole. Waiting on the store longer than the timeout cuts the read off; a reader that is slow to take
-   * the bytes does not count as waiting. Destroying the body aborts the request.
+   * the bytes does not count as waiting. Destroying the body aborts the request. It is asked for again while no byte of
+   * it has been handed on: a video on a page failed at one 503 (KI-970).
    */
   async getRange(key: string, start: number, end: number, opts: TransferOptions = {}): Promise<StoredRange> {
     assertValidKey(key);
     const what = `GET ${key} bytes ${start}-${end}`;
     const refused = rangeRefusal('s3', key, start, end);
     if (refused) throw refused;
-    if (opts.signal?.aborted) throw cancelled(what, opts.signal.reason);
+    return this.tried(what, RANGE, opts.signal, () => this.getRangeOnce(what, key, start, end, opts));
+  }
+
+  private async getRangeOnce(
+    what: string, key: string, start: number, end: number, opts: TransferOptions,
+  ): Promise<StoredRange> {
     const idle = idleTimeout(this.timeoutMs);
     const stop = new AbortController();
     const signal = AbortSignal.any([stop.signal, idle.signal, ...(opts.signal ? [opts.signal] : [])]);
