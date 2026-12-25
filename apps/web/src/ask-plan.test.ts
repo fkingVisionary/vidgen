@@ -1,12 +1,24 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ChannelView } from '@docengine/core';
-import { createElement } from 'react';
+import { EPISODE_STATUSES, type ChannelView, type EpisodeStatus } from '@docengine/core';
+import { createElement, type FormEvent, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ASK_ARM_MS, ASK_WORDS, allPractice, armed, autonomyAsk, autonomySaved, autopilotAsk, judgeAsk, judgePractice, publishAsk, raisesLevel, requesterWords, retryAsk, tookWords } from './ask-plan.ts';
+import { ASK_ARM_MS, ASK_WORDS, allPractice, armed, autonomyAsk, autonomySaved, autopilotAsk, judgeAsk, judgePractice, pressSave, publishAsk, raisesLevel, requesterWords, retryAsk, tookWords } from './ask-plan.ts';
 import { setDisplayCurrency } from './format.ts';
-import { AutonomySection } from './pages/ChannelPage.tsx';
+import type { AskFirst } from './components/ask-first.tsx';
+import { AutonomyChoice, AutonomySection } from './pages/ChannelPage.tsx';
 import channelPageSource from './pages/ChannelPage.tsx?raw';
+
+/** Every question drawn, with what its button and its "yes" do: the real one is drawn, and its props are kept. */
+const drawn = vi.hoisted(() => [] as Parameters<typeof AskFirst>[0][]);
+vi.mock('./components/ask-first.tsx', async (load) => {
+  const real = await load<typeof import('./components/ask-first.tsx')>();
+  const Kept: typeof AskFirst = (props) => {
+    drawn.push(props);
+    return createElement(real.AskFirst, props);
+  };
+  return { ...real, AskFirst: Kept };
+});
 
 describe('the question before a paid tap (KI-911)', () => {
   it('says what it does and that it spends money, in short plain sentences', () => {
@@ -127,13 +139,14 @@ describe('the question before a channel’s level is raised (KI-975)', () => {
   type Ask = Parameters<typeof autonomyAsk>[0];
   /** The pilot as it stands: story 1 made (about $79), three stories to come, a budget of $250 and nothing else open. */
   const cost = { spentUsd: 79, capUsd: 250, expectedTotalUsd: 184.4 };
+  const status: EpisodeStatus = 'PRODUCING';
   const ask = (over: Partial<Ask> = {}) =>
     autonomyAsk({
       name: 'Say What?',
       from: 'L0',
       to: 'L1',
       autonomy: { autopilotOn: true, wouldMove: 5, films: 0 },
-      episodes: [{ cost }],
+      episodes: [{ status, cost }],
       ...over,
     });
 
@@ -156,7 +169,7 @@ describe('the question before a channel’s level is raised (KI-975)', () => {
 
   it('makes up no figure: unknown, it is what is left of the budget', () => {
     const money = (over: Partial<typeof cost> | { capUsd: null } | { expectedTotalUsd: null }) =>
-      ask({ episodes: [{ cost: { ...cost, ...over } }] });
+      ask({ episodes: [{ status, cost: { ...cost, ...over } }] });
     expect(money({ expectedTotalUsd: null })).toContain(
       ' It can spend up to what is left of the episode’s budget of $250, of which about $79 is spent. ',
     );
@@ -177,27 +190,58 @@ describe('the question before a channel’s level is raised (KI-975)', () => {
   });
 
   it('never says "never more than" of a budget the estimate passes: the episode stops there and asks', () => {
-    const tight = ask({ episodes: [{ cost: { ...cost, capUsd: 120 } }] });
+    const tight = ask({ episodes: [{ status, cost: { ...cost, capUsd: 120 } }] });
     expect(tight).toContain(
       'Expected still to spend: about $105. That is more than is left of the episode’s budget of $120, of which ' +
         'about $79 is spent: it stops there and asks you.',
     );
     expect(tight).not.toContain('never more');
-    expect(ask({ episodes: [{ cost: { ...cost, capUsd: 79 } }] })).toContain(
+    expect(ask({ episodes: [{ status, cost: { ...cost, capUsd: 79 } }] })).toContain(
       'It has reached the episode’s budget of $79, so it stops and asks you before it spends more.',
     );
   });
 
   it('two open episodes: both named, their estimates together, each with its own budget', () => {
-    const second = { cost: { spentUsd: 0.4, capUsd: 90, expectedTotalUsd: 80.4 } };
-    expect(ask({ episodes: [{ cost }, second] })).toBe(
+    const second = { status, cost: { spentUsd: 0.4, capUsd: 90, expectedTotalUsd: 80.4 } };
+    expect(ask({ episodes: [{ status, cost }, second] })).toBe(
       'Set Say What? to Two gates? The studio then makes the stories of 2 open episodes on its own, without asking ' +
         'at each step. Expected still to spend: about $185 in all. Each episode stops and asks you at its own ' +
         'budget. You still approve each finished video.',
     );
-    expect(ask({ episodes: [{ cost }, { cost: { ...cost, expectedTotalUsd: null } }] })).toContain(
+    expect(ask({ episodes: [{ status, cost }, { status, cost: { ...cost, expectedTotalUsd: null } }] })).toContain(
       'They can spend up to what is left of their budgets.',
     );
+  });
+
+  it('counts only the episodes whose stories are being made: not a new one, nor one that is finished', () => {
+    // A new episode costs about $150 in all, and none of it is spent by raising the level: it waits for its Start.
+    const idea = (at: EpisodeStatus) => ({ status: at, cost: { spentUsd: 0.4, capUsd: 90, expectedTotalUsd: 150 } });
+    const on = (wouldMove: number, films = 0) => ({ autopilotOn: true, wouldMove, films });
+    for (const at of ['PITCHING', 'PITCHED'] as const) {
+      const both = ask({ episodes: [{ status, cost }, idea(at)], autonomy: on(6) })!;
+      expect(both).toContain('makes the stories of the episode you started on its own');
+      expect(both).toContain('Expected still to spend: about $105, never more than');
+      expect(both).toMatch(/ A new episode still waits for your Start\.$/);
+      expect(both).not.toContain('open episodes');
+      // Only new ones: nothing starts, and no money is named.
+      const alone = ask({ episodes: [idea(at)], autonomy: on(1) });
+      expect(alone).toBe(
+        'Set Say What? to Two gates? Nothing starts now. A new episode still waits for your Start. The videos you ' +
+          'start here later are made without asking you at each step. You still approve the idea and the finished ' +
+          'video.',
+      );
+    }
+    const two = ask({ episodes: [idea('PITCHED'), idea('PITCHING')], autonomy: on(3, 1) });
+    expect(two).toMatch(/makes this channel’s open video on its own.* 2 new episodes still wait for your Start\.$/);
+    // Every story made: being put together, checked, waiting for the owner's yes, or approved.
+    for (const at of ['ASSEMBLING', 'QA', 'AWAITING_APPROVAL', 'APPROVED'] as const) {
+      const made = ask({ episodes: [{ status: at, cost }], autonomy: on(5) });
+      expect(made, at).toContain('No story of this channel is being made, so nothing starts now.');
+      expect(made, at).not.toMatch(/\$|Expected/);
+    }
+    // Each status is one or the other: none is left to chance.
+    const starts = EPISODE_STATUSES.filter((at) => /\$105/.test(ask({ episodes: [{ status: at, cost }] })!));
+    expect(starts).toEqual(['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING', 'PRODUCING']);
   });
 
   it('without an open episode: the channel’s open films, or that nothing starts', () => {
@@ -230,25 +274,80 @@ describe('the question before a channel’s level is raised (KI-975)', () => {
     expect(ask({ from: 'L1', to: 'L1' })).toBeNull();
   });
 
-  it('says afterwards how many projects moved, with no code name', () => {
+  it('says afterwards how many projects are looked at, as that and not as moved, with no code name', () => {
     const on = { autopilotOn: true, wouldMove: 5, films: 0 };
-    expect(autonomySaved({ level: 'L1', moved: 5, autonomy: on })).toBe(
-      'Saved: Two gates. The studio now moves 5 open projects of this channel on by itself (an episode counts as its ' +
-        'stories and its presenter’s part).',
+    // A finished story is among them, and one that waits its turn: nothing is started on those.
+    expect(autonomySaved({ level: 'L1', checked: 5, autonomy: on })).toBe(
+      'Saved: Two gates. The studio now looks after this channel’s open videos by itself. It checks 5 open projects ' +
+        'now (an episode counts as its stories and its presenter’s part) and starts only what is next.',
     );
-    expect(autonomySaved({ level: 'L1', moved: 1, autonomy: { ...on, films: 1 } })).toBe(
-      'Saved: Two gates. The studio now moves 1 open project of this channel on by itself.',
+    expect(autonomySaved({ level: 'L1', checked: 1, autonomy: { ...on, films: 1 } })).toBe(
+      'Saved: Two gates. The studio now looks after this channel’s open videos by itself. It checks 1 open project ' +
+        'now and starts only what is next.',
     );
-    expect(autonomySaved({ level: 'L1', moved: 0, autonomy: on })).toMatch(/nothing starts now\.$/);
-    expect(autonomySaved({ level: 'L1', moved: 5, autonomy: { ...on, autopilotOn: false } })).toBe(
+    expect(autonomySaved({ level: 'L1', checked: 0, autonomy: on })).toMatch(/nothing starts now\.$/);
+    expect(autonomySaved({ level: 'L1', checked: 5, autonomy: { ...on, autopilotOn: false } })).toBe(
       'Saved: Two gates. Nothing starts: the studio’s autopilot is switched off.',
     );
-    expect(autonomySaved({ level: 'L0', moved: 5, autonomy: on })).toBe(
+    expect(autonomySaved({ level: 'L0', checked: 5, autonomy: on })).toBe(
       'Saved: Manual. Nothing new starts by itself; what is already running finishes.',
     );
-    for (const said of [ask(), ask({ autonomy: null }), autonomySaved({ level: 'L1', moved: 5, autonomy: on })]) {
+    for (const said of [ask(), ask({ autonomy: null }), autonomySaved({ level: 'L1', checked: 5, autonomy: on })]) {
       expect(said).not.toMatch(/\bL[0-2]\b|AUTOPILOT_ENABLED|EPISODE_/);
     }
+  });
+
+  it('a raise asks and saves nothing yet; anything else saves at once; a button that is off does neither', () => {
+    const pressed = (off: boolean, question: string | null) => {
+      const did: string[] = [];
+      pressSave({ off, question, ask: () => did.push('asked'), save: () => did.push('saved') });
+      return did;
+    };
+    expect(pressed(false, ask())).toEqual(['asked']);
+    expect(pressed(false, ask({ from: 'L1', to: 'L0' }))).toEqual(['saved']);
+    expect(pressed(true, ask())).toEqual([]);
+    expect(pressed(true, null)).toEqual([]);
+  });
+
+  /** The section drawn with `chosen` in its list, then its Save pressed: what was asked, and what was sent. */
+  async function pressed(from: 'L0' | 'L1', chosen: 'L0' | 'L1') {
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') sent.push(`${url} ${String(init.body)}`);
+      return Promise.resolve(new Response('{}', { headers: { 'content-type': 'application/json' } }));
+    });
+    const client = new QueryClient();
+    client.setQueryData(['health'], { episodes: true });
+    client.setQueryData(['episodes', 'open'], [
+      { status, cost, channel: { id: 'c1' } },
+      { status, cost, channel: { id: 'another' } },
+    ]);
+    const autonomy = { autopilotOn: true, wouldMove: 5, films: 0 };
+    const channel = { id: 'c1', name: 'Say What?', autonomyLevel: from, autonomy } as unknown as ChannelView;
+    const props = { channelRef: 'say-what', channel, chosen, onChoose: () => undefined };
+    drawn.length = 0;
+    renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(AutonomyChoice, props)));
+    const box = drawn.at(-1)!;
+    const asked: string[] = [];
+    const form = box.children(() => asked.push(box.question)) as ReactElement<{ onSubmit: (e: FormEvent) => void }>;
+    form.props.onSubmit({ preventDefault: () => undefined } as FormEvent);
+    await new Promise((done) => setTimeout(done, 0));
+    const before = [...sent];
+    if (asked.length) box.onYes();
+    await new Promise((done) => setTimeout(done, 0));
+    return { asked, before, sent };
+  }
+
+  it('on the page: Save with a higher level sends nothing until "yes"; with a lower one it sends at once', async () => {
+    const raised = await pressed('L0', 'L1');
+    // This channel's one episode, not another channel's too.
+    expect(raised.asked).toEqual([ask()]);
+    expect(raised.before).toEqual([]);
+    expect(raised.sent).toEqual(['/api/channels/say-what/autonomy {"level":"L1"}']);
+    const lowered = await pressed('L1', 'L0');
+    expect(lowered.asked).toEqual([]);
+    expect(lowered.sent).toEqual(['/api/channels/say-what/autonomy {"level":"L0"}']);
+    expect(await pressed('L1', 'L1')).toEqual({ asked: [], before: [], sent: [] });
   });
 
   it('reads the money from the open episodes, never from the readiness of one (that read can start paid work)', async () => {

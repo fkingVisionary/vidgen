@@ -73,6 +73,7 @@ import {
   pruneOverrides,
   recordCard,
   recordPlanKey,
+  recordRequest,
   recordsNow,
   runOption,
   sameOverrides,
@@ -460,7 +461,7 @@ function RunTab({ view: v, run: r, project, projectRef, running, onOpen, onTab }
                 )}
                 {(f.kind === 'INCOMPLETE_NARRATION' || f.kind === 'STALE_SCRIPT') && (
                   <button onClick={() => onTab('generate')} className={link}>
-                    Narrate it on the Audition &amp; generate tab
+                    {voiceOpens(project.kind, undefined).there}
                   </button>
                 )}
               </li>
@@ -1185,6 +1186,7 @@ interface RecordCardProps {
  * button, asked once before it spends. Its plan is the free one "Plan" below makes (nothing is generated), read once
  * for the script, the voice and the names it belongs to (recordPlanKey). Where it cannot be read there is no price and
  * no button here, and the ordinary way stands below. The server checks the voice and the names again when it is sent.
+ * After a recording that failed, its Retry comes first: it records only what is missing, and this button all of it.
  */
 export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCardProps) {
   const queryClient = useQueryClient();
@@ -1205,14 +1207,7 @@ export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCar
   const card = recordCard(p.kind, plan.isError ? null : (plan.data ?? null), v.pronunciations);
   const aside = recordAside(p);
   const record = useVoiceRequest(async () => {
-    const made = plan.data!;
-    const { run } = await api.createVoiceRun(p.id, {
-      scope: { kind: 'FULL' },
-      productionVersionId: made.profile.id,
-      selectionRevision: made.configuration.selectionRevision,
-      options: {},
-      confirm: true,
-    });
+    const { run } = await api.createVoiceRun(p.id, recordRequest(plan.data!));
     onQueued(run);
   });
   const off = !card.question || plan.isFetching || record.isPending || record.isSuccess;
@@ -1227,11 +1222,26 @@ export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCar
   );
   const frame = 'mt-3 space-y-3 rounded-lg border-2 border-sky-300 bg-sky-50 p-3';
   const main = `${button} min-h-11 bg-sky-700 text-white hover:bg-sky-600`;
+  const cheaper = aside && (
+    <div className="space-y-2 text-sm text-stone-700" data-record-aside>
+      <p className="break-words">{aside.text}</p>
+      <Link
+        to={aside.action.to}
+        className={aside.first ? `${main} inline-flex items-center` : 'inline-flex min-h-11 items-center underline'}
+      >
+        {aside.action.label}
+      </Link>
+    </div>
+  );
   return (
     <section className={frame} aria-label={card.label} data-record-card>
       <div>
         <p className="text-xs font-semibold tracking-wide text-sky-800 uppercase">Next step</p>
         <h2 className="text-base font-semibold text-stone-900">{card.label}</h2>
+      </div>
+      {aside?.first && cheaper}
+      <div>
+        {aside?.first && <p className="text-sm text-stone-700">Or record all of it again:</p>}
         {card.facts && (
           <p className="text-sm break-words text-stone-900" data-record-facts>
             {card.facts.join(' · ')}
@@ -1262,7 +1272,13 @@ export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCar
       ) : (
         <AskFirst question={card.question ?? ''} onYes={() => record.mutate(undefined)} off={off}>
           {(ask) => (
-            <button type="button" disabled={off} onClick={ask} className={`${main} w-full sm:w-auto`} data-record-all>
+            <button
+              type="button"
+              disabled={off}
+              onClick={ask}
+              className={`${aside?.first ? `${secondary} min-h-11` : main} w-full sm:w-auto`}
+              data-record-all
+            >
               {record.isPending ? 'Starting…' : card.label}
             </button>
           )}
@@ -1274,14 +1290,7 @@ export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCar
           {isConflict(record.error) && again('Read the price again')}
         </div>
       )}
-      {aside && (
-        <p className="text-sm break-words text-stone-700" data-record-aside>
-          {aside.text}{' '}
-          <Link to={aside.action.to} className="inline-flex min-h-11 items-center underline">
-            {aside.action.label}
-          </Link>
-        </p>
-      )}
+      {!aside?.first && cheaper}
     </section>
   );
 }

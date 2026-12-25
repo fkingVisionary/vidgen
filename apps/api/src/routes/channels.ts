@@ -18,7 +18,7 @@ const ChannelParams = z.object({ ref: z.string().trim().min(1).max(100) });
 export async function channelRoutes(app: FastifyInstance, c: AppContainer): Promise<void> {
   /**
    * One channel, by id or slug, whatever its status: with its status changes, what would refuse an archive now, and
-   * what a raise of its autonomy level would set going (KI-975: the page asks with it before it saves).
+   * what a raise of its autonomy level is about (KI-975: the page asks with it before it saves).
    */
   app.get('/api/channels/:ref', async (req): Promise<ChannelView> => {
     const view = await loadChannelView(c.db, ChannelParams.parse(req.params).ref);

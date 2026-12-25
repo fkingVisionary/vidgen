@@ -1,7 +1,12 @@
 import { storyStepHref } from '@docengine/core';
 import type { JobView, NarrationRunView, NarrationSummaryView, ProjectDetailView, ProjectStoryboardView } from '@docengine/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
-import { ANCHORS, nextStep, runName, stepPage, storyboardRun } from './next-step.ts';
+import { NextStepCard } from './components/NextStep.tsx';
+import { ANCHORS, asksEpisode, nextStep, runName, stepPage, storyInEpisode, storyboardRun } from './next-step.ts';
 
 const REAL = ['RESEARCH', 'STORY_MINING', 'STORY_ARCHITECTURE', 'SCRIPT', 'VOICE', 'VISUAL_PLAN', 'STORYBOARD_PREVIEW'];
 
@@ -323,14 +328,14 @@ describe('the next step of a part of an episode (KI-975)', () => {
     }
   });
 
-  it('a story whose recording failed: all of it again, on the same link; what it kept costs less by Retry', () => {
+  it('a story whose recording failed: Retry is named first, then all of it again on the same link', () => {
     for (const run of all) {
       const failed = part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'VOICE_GENERATING', narration: RUNS[run] });
       expect(nextStep(failed, REAL)).toEqual({
-        text: 'Recording the story failed: record all of it again.',
+        text: 'Recording the story failed. Press Retry to record only what is missing, or record all of it again.',
         action: { label: 'Record the whole story', to: RECORD },
         tone: 'TODO',
-        note: 'What was recorded before it failed is kept: Retry, in the jobs list on its own page, records only the rest.',
+        note: 'What was recorded before it failed is kept. Retry is in the jobs list on its own page.',
       });
     }
     const planning = part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'VISUAL_PLANNING' });
@@ -394,7 +399,12 @@ describe('the next step of a part of an episode (KI-975)', () => {
     expect(at('VOICE_COMPLETE', { jobs: [job('VISUAL_PLAN')] })?.tone).toBe('WAIT');
   });
 
-  it('a story made beside the pipeline, as the pilot’s first: its video, not "plan its storyboard" (KI-656)', () => {
+  /** A story with its narration approved, storyboarded and rendered from it: by a preview, unless `over` says else. */
+  const beside = (
+    over: Partial<ProjectStoryboardView>,
+    render: JobView['status'] | null = 'SUCCEEDED',
+    inEpisode?: boolean | null,
+  ) => {
     const narrated = {
       runId: 'run-9',
       runNumber: 9,
@@ -403,24 +413,108 @@ describe('the next step of a part of an episode (KI-975)', () => {
       assemblyVersion: 1,
       approval: 'NARRATION_APPROVED' as const,
     };
-    const made = (over: Partial<ProjectStoryboardView>, status: JobView['status'] = 'SUCCEEDED') =>
-      nextStep(
-        part('EPISODE_STORY', 'VOICE_COMPLETE', {
-          narration: RUNS.fullApproved,
-          storyboard: board({ status: 'APPROVED', narration: narrated as never, ...over }),
-          jobs: [job('ANIMATION_RENDER', status)],
-        }),
-        ANIMATED,
-      );
-    expect(made({})).toEqual({
-      text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
-      action: { label: 'Watch the animated video', to: '/projects/tulip-mania/animation#open-render' },
-      tone: 'DONE',
+    const story = part('EPISODE_STORY', 'VOICE_COMPLETE', {
+      narration: RUNS.fullApproved,
+      storyboard: board({ status: 'APPROVED', narration: narrated as never, ...over }),
+      jobs: render ? [job('ANIMATION_RENDER', render)] : [],
     });
-    expect(made({}, 'RUNNING')?.tone).toBe('WAIT');
-    expect(made({}, 'FAILED')?.action.to).toBe('/projects/tulip-mania/animation#open-render');
+    return inEpisode === undefined ? story : { ...story, inEpisode };
+  };
+  const WATCH = {
+    text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
+    action: { label: 'Watch the animated video', to: '/projects/tulip-mania/animation#open-render' },
+    tone: 'DONE',
+  };
+
+  it('a story made beside the pipeline, as the pilot’s first: its video, not "plan its storyboard" (KI-656)', () => {
+    // From a preview storyboard: its video is the story's where its episode has it.
+    expect(nextStep(beside({}, 'SUCCEEDED', true), ANIMATED)).toEqual(WATCH);
+    // A newer try that failed does not undo it.
+    expect(nextStep(beside({}, 'FAILED', true), ANIMATED)).toEqual(WATCH);
+    expect(nextStep(beside({}, 'RUNNING', true), ANIMATED)?.tone).toBe('WAIT');
+    // From the storyboard of the whole story: its own, whatever the episode has yet.
+    expect(nextStep(beside({ scope: 'FULL' }), ANIMATED)).toEqual(WATCH);
+    expect(nextStep(beside({ scope: 'FULL' }, 'FAILED'), ANIMATED)?.action.to).toBe(WATCH.action.to);
     // Recorded again since: the storyboard and the video no longer match it.
-    expect(made({ stale: true })?.action.to).toBe(PLAN);
+    expect(nextStep(beside({ stale: true }, 'SUCCEEDED', true), ANIMATED)?.action.to).toBe(PLAN);
+  });
+
+  it('a video of a preview the episode does not have is not the story’s: never "done", never paid for again', () => {
+    const left = nextStep(beside({}, 'SUCCEEDED', false), ANIMATED)!;
+    expect(left).toMatchObject({ tone: 'TODO', action: { to: PLAN } });
+    expect(left.note).toBe('The video there is was made from a preview storyboard: the episode does not use it.');
+    for (const inEpisode of [false, null, undefined]) {
+      expect(nextStep(beside({}, 'FAILED', inEpisode), ANIMATED)?.action.to).toBe(PLAN);
+      expect(nextStep(beside({}, null, inEpisode), ANIMATED)?.action.to).toBe(PLAN);
+    }
+    // Not known: neither is guessed; the owner is sent to the episode, which says it.
+    for (const inEpisode of [null, undefined]) {
+      expect(nextStep(beside({}, 'SUCCEEDED', inEpisode), ANIMATED)).toEqual({
+        text: 'A video of this story was made from a preview storyboard. Its episode says whether it uses that video.',
+        action: { label: 'Find the episode in Making', to: '/making' },
+        tone: 'TODO',
+      });
+    }
+    const named = { ...beside({}), episode: { href: '/episodes/ep-1' } };
+    expect(nextStep(named, ANIMATED)?.action).toEqual({ label: 'Open the episode', to: '/episodes/ep-1' });
+  });
+
+  it('asks its episode only for a story with a rendered preview of its whole recording', () => {
+    expect(asksEpisode(beside({}))).toBe(true);
+    expect(asksEpisode(beside({}, 'FAILED'))).toBe(true);
+    for (const p of [
+      beside({}, null),
+      beside({}, 'RUNNING'),
+      beside({ scope: 'FULL' }),
+      beside({ status: 'IN_REVIEW' }),
+      { ...beside({}), kind: 'FILM' as const },
+      { ...beside({}), status: 'STORYBOARD_APPROVED' as const },
+      { ...beside({}), storyboard: board({ status: 'APPROVED' }) }, // of an audition
+    ]) {
+      expect(asksEpisode(p)).toBe(false);
+    }
+  });
+
+  it('reads whether the episode has the story’s video from the story’s own line there, by its project', () => {
+    const lanes = [
+      { n: 1, projectId: 'other' },
+      { n: 2, projectId: 'p2' },
+      { n: 3, projectId: null },
+    ];
+    const episode = (state: 'DONE' | 'YOU') => ({
+      journey: { lanes },
+      progress: {
+        stories: [
+          { n: 1, state: 'WORKING' as const },
+          { n: 2, state },
+          { n: 3, state: 'TODO' as const },
+        ],
+      },
+    });
+    expect(storyInEpisode('p2', [episode('DONE')])).toBe(true);
+    expect(storyInEpisode('p2', [episode('YOU')])).toBe(false);
+    expect(storyInEpisode('p2', [{ journey: { lanes: [] }, progress: { stories: [] } }, episode('DONE')])).toBe(true);
+    expect(storyInEpisode('gone', [episode('DONE')])).toBeNull();
+    expect(storyInEpisode('p2', [])).toBeNull();
+  });
+
+  it('on the page: the card waits for that answer, and then says what the episode says', () => {
+    const card = (episodes: unknown, health: object = { realStages: ANIMATED, episodes: true }) => {
+      const client = new QueryClient();
+      client.setQueryData(['health'], health);
+      if (episodes) client.setQueryData(['episodes', 'all'], episodes);
+      const story = { ...beside({}), id: 'p2' } as unknown as ProjectDetailView;
+      const drawn = createElement(MemoryRouter, null, createElement(NextStepCard, { project: story }));
+      return renderToStaticMarkup(createElement(QueryClientProvider, { client }, drawn));
+    };
+    const says = (state: string) => [
+      { journey: { lanes: [{ n: 1, projectId: 'p2' }] }, progress: { stories: [{ n: 1, state }] } },
+    ];
+    expect(card(null)).toBe('');
+    expect(card(says('DONE'))).toContain('data-next-step="DONE"');
+    expect(card(says('YOU'))).toContain('Plan the storyboard');
+    expect(card(says('YOU'))).not.toContain('data-next-step="DONE"');
+    expect(card(null, { realStages: ANIMATED, episodes: false })).toContain('Find the episode in Making');
   });
 
   // The presenter: status, what was recorded, whether a job runs, where the button goes.
@@ -482,6 +576,9 @@ describe('the next step of a part of an episode (KI-975)', () => {
     const failed = (from: ProjectDetailView['status']) =>
       nextStep(part('EPISODE_FRAME', 'FAILED', { failedFromStatus: from }), REAL);
     expect(failed('VOICE_GENERATING')).toMatchObject({ tone: 'TODO', action: { to: RECORD } });
+    expect(failed('VOICE_GENERATING')?.text).toBe(
+      'Recording the presenter’s lines failed. Press Retry to record only what is missing, or record them all again.',
+    );
     expect(failed('SCRIPT_DRAFT')).toBeNull();
     expect(nextStep(part('EPISODE_FRAME', 'SCRIPT_REVIEW'), ['VOICE'])).toBeNull();
   });

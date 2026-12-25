@@ -15,6 +15,7 @@ import {
   type ConfigProvenance,
   type ConfigSource,
   type ContextSettings,
+  type CreateVoiceRunInput,
   type EffectiveVoiceConfig,
   type PerformanceRules,
   type ProjectDetailView,
@@ -648,12 +649,15 @@ const RECORDED: Readonly<Record<ProjectKind, string>> = {
 export function voiceOpens(
   kind: ProjectKind,
   linked: 'FULL' | undefined,
-): { scope: VoiceScope['kind']; folded: boolean; tab: string; empty: string } {
+): { scope: VoiceScope['kind']; folded: boolean; tab: string; there: string; empty: string } {
   const film = kind === 'FILM';
+  const tab = film ? 'Audition & generate' : 'Record';
   return {
     scope: linked ?? (film ? 'AUDITION' : 'FULL'),
     folded: !film || linked === 'FULL',
-    tab: film ? 'Audition & generate' : 'Record',
+    tab,
+    // Said beside a run that is not the whole of the script as it is now: where it is recorded.
+    there: film ? `Narrate it on the ${tab} tab` : `Record ${RECORDED[kind]} on the ${tab} tab`,
     empty: film
       ? 'No voice run yet: start with an audition of the opening.'
       : `Nothing is recorded yet: record ${RECORDED[kind]} under Record.`,
@@ -701,6 +705,21 @@ export function recordPlanKey(
 
 /** A length planned before anything is recorded: "about 75 s", "about 8 min". */
 const aboutLength = (sec: number) => (sec < 100 ? `about ${Math.round(sec)} s` : `about ${Math.round(sec / 60)} min`);
+
+/**
+ * What a "yes" on the record card sends (KI-975): the whole script, in the voice and with the settings its price was
+ * read for (`productionVersionId`, `selectionRevision`: the server refuses it where they have changed since), and
+ * confirmed, as the owner has said yes to that price.
+ */
+export const recordRequest = (
+  plan: Pick<VoicePlanView, 'profile'> & { configuration: Pick<VoicePlanView['configuration'], 'selectionRevision'> },
+): CreateVoiceRunInput => ({
+  scope: { kind: 'FULL' },
+  productionVersionId: plan.profile.id,
+  selectionRevision: plan.configuration.selectionRevision,
+  options: {},
+  confirm: true,
+});
 
 /** What the record card says of its plan. */
 export interface RecordCardWords {

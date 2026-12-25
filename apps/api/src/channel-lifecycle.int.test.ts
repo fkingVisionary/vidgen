@@ -155,7 +155,7 @@ describe('PUT /api/channels/:ref/status', () => {
     expect(await db.channelStatusChange.count({ where: { channelId } })).toBe(5);
   });
 
-  it('tells before a raise what the raise then moves: the same projects, whatever their kind (KI-975)', async () => {
+  it('counts before a raise the projects the raise then sends the autopilot to, of any kind (KI-975)', async () => {
     const s = await start();
     const { channelId } = await seedAnimationLibrary(db);
     const autonomy = async () => (await s.call('GET', `/api/channels/${H}`)).json<ChannelView>().autonomy;

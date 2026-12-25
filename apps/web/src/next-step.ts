@@ -1,4 +1,4 @@
-import { takesAllApproved, type ChosenRunInput, type JobType, type NarrationRunView, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
+import { takesAllApproved, type ChosenRunInput, type EpisodeSummaryView, type JobType, type NarrationRunView, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
 import { approvedVersion, renderState } from './animation-plan.ts';
 import { withLocal } from './format.ts';
 import { stageSaid } from './judge-plan.ts';
@@ -44,9 +44,16 @@ export const runName = (r: Pick<NarrationRunView, 'number' | 'variant' | 'kind'>
 const VOICE_STEPS: readonly ProjectStatus[] = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW'];
 const BOARD_STEPS: readonly ProjectStatus[] = ['VOICE_COMPLETE', 'VISUAL_PLANNING', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'];
 
-/** `episode`: the episode a part of it belongs to, where the project's view names it (null: none, or not known). */
+/**
+ * `episode`: the episode a part of it belongs to, where the project's view names it (null: none, or not known).
+ * `inEpisode`: whether that episode has the story's finished video (storyInEpisode; null or absent: not known), which
+ * is read only where the step depends on it (asksEpisode).
+ */
 type Project = Pick<ProjectDetailView, 'slug' | 'status' | 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration'> &
-  Partial<Pick<ProjectDetailView, 'autopilot' | 'kind'>> & { episode?: { href: string } | null };
+  Partial<Pick<ProjectDetailView, 'autopilot' | 'kind'>> & {
+    episode?: { href: string } | null;
+    inEpisode?: boolean | null;
+  };
 
 /** What the Animation page's estimate says a render would cost (null: not known yet), for the render step's words. */
 export interface RenderHint {
@@ -192,21 +199,21 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
   return null;
 }
 
+/** The project's animated video is made: watch it. */
+const watchIt = (p: Pick<Project, 'slug'>): NextStep => ({
+  text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
+  action: { label: 'Watch the animated video', to: `/projects/${p.slug}/animation#${ANCHORS.open}` },
+  tone: 'DONE',
+});
+
 /** A finished render: watch it (null: none has finished, or the render is a MOCK stage). */
-function rendered(p: Project, realStages: readonly string[]): NextStep | null {
-  if (!realStages.includes('ANIMATION_RENDER') || renderState(p) !== 'DONE') return null;
-  return {
-    text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
-    action: { label: 'Watch the animated video', to: `/projects/${p.slug}/animation#${ANCHORS.open}` },
-    tone: 'DONE',
-  };
-}
+const rendered = (p: Project, realStages: readonly string[]): NextStep | null =>
+  realStages.includes('ANIMATION_RENDER') && renderState(p) === 'DONE' ? watchIt(p) : null;
 
 // ── The parts of an episode (KI-975) ─────────────────────────────────────────
 
-/** What a failed recording leaves, and the cheaper way on: that job's Retry, on the project's own page. */
-const KEPT_WORDS =
-  'What was recorded before it failed is kept: Retry, in the jobs list on its own page, records only the rest.';
+/** What a failed recording leaves, and where its cheaper way on is: that job's Retry, on the project's own page. */
+const KEPT_WORDS = 'What was recorded before it failed is kept. Retry is in the jobs list on its own page.';
 
 /** A recording sent back with only some parts wrong: those can be recorded again in their run, for less. */
 const partsWords = (run: number) =>
@@ -214,20 +221,22 @@ const partsWords = (run: number) =>
 
 /**
  * The cheaper way on beside a whole new recording, with where it is: the Retry of the recording that failed, or the run
- * that was sent back (null: neither, there is only the whole of it to record).
+ * that was sent back (null: neither, there is only the whole of it to record). `first`: it is what to try first, as the
+ * failure itself says to press Retry; a send-back may be about all of it.
  */
 export function recordAside(
   p: Pick<Project, 'slug' | 'status' | 'failedFromStatus' | 'narration'>,
-): Pick<NextStep, 'text' | 'action'> | null {
+): (Pick<NextStep, 'text' | 'action'> & { first: boolean }) | null {
   const base = `/projects/${p.slug}`;
   if (p.status === 'FAILED') {
     if (p.failedFromStatus !== 'VOICE_GENERATING') return null;
-    return { text: KEPT_WORDS, action: { label: 'Open its jobs', to: `${base}#${ANCHORS.jobs}` } };
+    const text = 'Recording it failed. What was made before is kept: Retry records only what is missing.';
+    return { text, action: { label: 'Open its jobs to retry', to: `${base}#${ANCHORS.jobs}` }, first: true };
   }
   const run = p.status === 'VOICE_GENERATING' ? p.narration.full?.number : undefined;
   if (run === undefined) return null;
   const takes = `${base}/voice?run=${run}#${ANCHORS.takes}`;
-  return { text: partsWords(run), action: { label: `Open voice run ${run}`, to: takes } };
+  return { text: partsWords(run), action: { label: `Open voice run ${run}`, to: takes }, first: false };
 }
 
 /** The one link to a whole recording: the Voice page opened to record all of it, with its price on top. */
@@ -237,6 +246,38 @@ const recordAll = (p: Project, label: string, text: string, note?: string): Next
   tone: 'TODO',
   ...(note ? { note } : {}),
 });
+
+/**
+ * Whether the step of this project depends on what its episode has: a story whose approved storyboard is a preview of
+ * its whole recording, and was rendered. An episode takes a video only from the storyboard of the whole story (KI-927),
+ * so that render is the story's video only where the episode has it all the same, as the pilot's first story was made.
+ */
+export const asksEpisode = (p: Pick<Project, 'kind' | 'status' | 'storyboard' | 'jobs'>): boolean =>
+  p.kind === 'EPISODE_STORY' &&
+  p.status === 'VOICE_COMPLETE' &&
+  p.storyboard?.scope === 'PARTIAL' &&
+  p.storyboard.narration.runKind === 'FULL' &&
+  approvedVersion(p) !== null &&
+  ['DONE', 'FAILED'].includes(renderState(p));
+
+/**
+ * Whether the story's episode has its finished video, read as the episode's own page says it: every step of the
+ * story's line is done (storyLaneOf). Null: no listed episode names the story, so it is not known.
+ */
+export function storyInEpisode(
+  projectId: string,
+  episodes: readonly {
+    journey: { lanes: readonly Pick<EpisodeSummaryView['journey']['lanes'][number], 'n' | 'projectId'>[] };
+    progress: { stories: readonly Pick<EpisodeSummaryView['progress']['stories'][number], 'n' | 'state'>[] };
+  }[],
+): boolean | null {
+  for (const e of episodes) {
+    const lane = e.journey.lanes.find((l) => l.projectId === projectId);
+    const line = lane && e.progress.stories.find((x) => x.n === lane.n);
+    if (line) return line.state === 'DONE';
+  }
+  return null;
+}
 
 /**
  * A story of an episode. Its narrator is the channel's, so it is never auditioned: the step is always to record all of
@@ -250,7 +291,8 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
 
   if (p.status === 'FAILED') {
     if (p.failedFromStatus === 'VOICE_GENERATING' && real('VOICE')) {
-      return record('Recording the story failed: record all of it again.', KEPT_WORDS);
+      const text = 'Recording the story failed. Press Retry to record only what is missing, or record all of it again.';
+      return record(text, KEPT_WORDS);
     }
     if (p.failedFromStatus === 'VISUAL_PLANNING' && real('VISUAL_PLAN')) {
       return board.plan('Planning the storyboard failed: plan it again.');
@@ -290,13 +332,27 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
     const approved = approvedVersion(p);
     switch (p.status) {
       case 'VOICE_COMPLETE': {
-        // A story storyboarded and rendered beside the pipeline (a side job each, so it stays here, as the pilot's
-        // first story did) is made: "plan its storyboard" would ask for it all again (KI-656). A render of it that
-        // runs, or that failed, is said as such too.
+        const plan = board.plan('The narration is approved: plan the storyboard of the whole story on it.');
+        const state = renderState(p);
         const whole = s?.narration.runKind === 'FULL' && !(s.status === 'APPROVED' && s.stale);
-        const made = approved !== null && whole && renderState(p) !== 'NONE';
-        const step = made ? (animate(approved) ?? rendered(p, realStages)) : null;
-        return step ?? board.plan('The narration is approved: plan the storyboard of the whole story on it.');
+        if (approved === null || !whole || state === 'NONE') return plan;
+        // Its own storyboard: watched, or rendered again. A render that runs is said as such, whatever it is made from.
+        if (s.scope === 'FULL' || state === 'RUNNING') return animate(approved) ?? rendered(p, realStages) ?? plan;
+        // Made beside the pipeline from a preview, as the pilot's first story was, and in its episode: it is made, and
+        // "plan its storyboard" would ask for it all again (KI-656).
+        if (p.inEpisode) return real('ANIMATION_RENDER') ? watchIt(p) : plan;
+        // Any other render of a preview is never the story's (KI-927): one that failed is not offered to be paid for
+        // again, and one that finished is not called done.
+        if (state === 'FAILED' || !real('ANIMATION_RENDER')) return plan;
+        if (p.inEpisode === false) {
+          const note = 'The video there is was made from a preview storyboard: the episode does not use it.';
+          return { ...plan, note };
+        }
+        return todo(
+          'A video of this story was made from a preview storyboard. Its episode says whether it uses that video.',
+          p.episode ? 'Open the episode' : 'Find the episode in Making',
+          p.episode?.href ?? '/making',
+        );
       }
       case 'VISUAL_PLANNING':
         return board.plan('The storyboard was sent back: plan it again.');
@@ -337,7 +393,9 @@ function frameStep(p: Project, realStages: readonly string[]): NextStep | null {
   if (!realStages.includes('VOICE')) return null;
   if (p.status === 'FAILED') {
     if (p.failedFromStatus !== 'VOICE_GENERATING') return null;
-    return record('Recording the presenter’s lines failed: record them all again.', KEPT_WORDS);
+    const text =
+      'Recording the presenter’s lines failed. Press Retry to record only what is missing, or record them all again.';
+    return record(text, KEPT_WORDS);
   }
   if (!VOICE_STEPS.includes(p.status)) return null;
   if (running(['VOICE'])) {

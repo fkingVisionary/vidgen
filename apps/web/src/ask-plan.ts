@@ -1,4 +1,10 @@
-import { AUTONOMY_LEVELS, type AutonomyLevel, type ChannelAutonomyView, type EpisodeCost } from '@docengine/core';
+import {
+  AUTONOMY_LEVELS,
+  type AutonomyLevel,
+  type ChannelAutonomyView,
+  type EpisodeCost,
+  type EpisodeStatus,
+} from '@docengine/core';
 import { cardOffer } from './attention-plan.ts';
 import { dollars } from './episode-plan.ts';
 import { withLocal } from './format.ts';
@@ -89,6 +95,14 @@ export const publishAsk = (privacy: keyof typeof ASK_WORDS.publish, when: string
 export const raisesLevel = (from: AutonomyLevel, to: AutonomyLevel): boolean =>
   AUTONOMY_LEVELS.indexOf(to) > AUTONOMY_LEVELS.indexOf(from);
 
+/**
+ * The statuses in which an episode's stories are being made: only there does the level move them (the episode's own
+ * page reads it the same way, episode-views.ts). Before them it waits for the owner's Start at any level; after them
+ * every story is made.
+ */
+const STORIES_MADE: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING', 'NARRATING', 'PRODUCING'];
+const BEFORE_START: readonly EpisodeStatus[] = ['PITCHING', 'PITCHED'];
+
 /** What an open episode has spent, may spend and is expected to cost: what the question names. */
 type EpisodeMoney = Pick<EpisodeCost, 'spentUsd' | 'capUsd' | 'expectedTotalUsd'>;
 
@@ -134,20 +148,30 @@ function episodesMoneyWords(costs: readonly EpisodeMoney[]): string {
   return `Expected still to spend: ${aboutUsd(all)} in all. ${each}`;
 }
 
+/** The episodes that do not move at any level: the owner has not started them yet (null: there is none). */
+function ideasWords(ideas: number): string | null {
+  if (ideas === 0) return null;
+  return ideas === 1
+    ? 'A new episode still waits for your Start.'
+    : `${ideas} new episodes still wait for your Start.`;
+}
+
 /**
- * KI-975: the one question before a channel's level is raised. Saving it starts paid work on every open video of the
- * channel, so it says what goes on by itself, about what that costs and where it stops, and what stays the owner's.
- * Null when nothing is raised: lowering the level spends nothing and is saved at once.
+ * KI-975: the one question before a channel's level is raised. Saving it starts paid work on the channel's open videos,
+ * so it says what goes on by itself, about what that costs and where it stops, and what stays the owner's. Null when
+ * nothing is raised: lowering the level spends nothing and is saved at once.
  *
- * `autonomy` is what the server says a raise sets going; not known, it is worded as if the autopilot is on, so that
- * nothing is promised to stay still. `episodes` are the channel's open ones; null when they could not be read.
+ * `autonomy` is what the server says of a raise; not known, it is worded as if the autopilot is on, so that nothing is
+ * promised to stay still. `episodes` are the channel's open ones; null when they could not be read. Only one whose
+ * stories are being made is counted, and its money: a new one still waits for its Start, and one that is being
+ * finished or is finished has no story left to make.
  */
 export function autonomyAsk(o: {
   name: string;
   from: AutonomyLevel;
   to: AutonomyLevel;
   autonomy: ChannelAutonomyView | null | undefined;
-  episodes: readonly { cost: EpisodeMoney }[] | null | undefined;
+  episodes: readonly { status: EpisodeStatus; cost: EpisodeMoney }[] | null | undefined;
 }): string | null {
   if (!raisesLevel(o.from, o.to)) return null;
   const { autonomy: a, episodes } = o;
@@ -156,26 +180,28 @@ export function autonomyAsk(o: {
     const off = 'Nothing starts now: the studio’s autopilot is switched off, so every step still waits for you.';
     return `${head} ${off} Once it is switched on, this channel’s open videos move on by themselves.`;
   }
-  if (a?.wouldMove === 0) {
+  const making = episodes?.filter((e) => STORIES_MADE.includes(e.status)) ?? [];
+  const ideas = ideasWords(episodes?.filter((e) => BEFORE_START.includes(e.status)).length ?? 0);
+  if (a && (a.wouldMove === 0 || (episodes && !making.length && a.films === 0))) {
+    const none = a.wouldMove === 0 ? 'No video of this channel is open' : 'No story of this channel is being made';
+    const now = ideas ? `Nothing starts now. ${ideas}` : `${none}, so nothing starts now.`;
     const later = 'The videos you start here later are made without asking you at each step.';
-    return (
-      `${head} No video of this channel is open, so nothing starts now. ${later} ` +
-      'You still approve the idea and the finished video.'
-    );
+    return `${head} ${now} ${later} You still approve the idea and the finished video.`;
   }
   const makes = (what: string) => `${head} The studio then makes ${what} on its own, without asking at each step.`;
   const yours = (one: boolean) => `You still approve ${one ? 'the' : 'each'} finished video.`;
-  if (episodes?.length) {
-    const one = episodes.length === 1;
-    const what = one ? 'this episode’s stories' : `the stories of ${episodes.length} open episodes`;
-    const money = one ? episodeMoneyWords(episodes[0]!.cost) : episodesMoneyWords(episodes.map((e) => e.cost));
-    return [makes(what), money, yours(one), othersWords(a?.films ?? null)].filter(Boolean).join(' ');
+  if (making.length) {
+    const one = making.length === 1;
+    const its = ideas ? 'the stories of the episode you started' : 'this episode’s stories';
+    const what = one ? its : `the stories of ${making.length} open episodes`;
+    const money = one ? episodeMoneyWords(making[0]!.cost) : episodesMoneyWords(making.map((e) => e.cost));
+    return [makes(what), money, yours(one), othersWords(a?.films ?? null), ideas].filter(Boolean).join(' ');
   }
-  // No open episode, or the list could not be read: only what is sure is said, and no figure is made up.
-  const one = !!episodes && a?.films === 1 && a.wouldMove === 1;
+  // No episode in the making, or the list could not be read: only what is sure is said, and no figure is made up.
+  const one = !!episodes && a?.films === 1;
   const what = one ? 'this channel’s open video' : 'every open video of this channel';
   const money = `It can spend up to what is left of ${one ? 'its budget' : 'each one’s budget'}.`;
-  return `${makes(what)} ${money} ${yours(one)}`;
+  return [makes(what), money, yours(one), ideas].filter(Boolean).join(' ');
 }
 
 /** The channel's open videos beside its episodes: its single films (null: not known how many). */
@@ -186,10 +212,13 @@ function othersWords(films: number | null): string | null {
   return `${films} other open videos of this channel also move on, each within its own budget.`;
 }
 
-/** KI-975: what a saved level did, under the button: how many open projects the studio now moves on by itself. */
+/**
+ * KI-975: what a saved level did, under the button. The number is what the server counts, the open projects the
+ * autopilot looks at (`checked`), and is said as that: a finished story, or one that waits its turn, starts nothing.
+ */
 export function autonomySaved(o: {
   level: AutonomyLevel;
-  moved: number;
+  checked: number;
   autonomy: ChannelAutonomyView | null | undefined;
 }): string {
   const saved = `Saved: ${levelName(o.level)}.`;
@@ -197,11 +226,22 @@ export function autonomySaved(o: {
   if (o.autonomy && !o.autonomy.autopilotOn) {
     return `${saved} Nothing starts: the studio’s autopilot is switched off.`;
   }
-  if (o.moved === 0) return `${saved} No video of this channel is open, so nothing starts now.`;
-  const moves = `The studio now moves ${o.moved} open ${o.moved === 1 ? 'project' : 'projects'} of this channel on by itself`;
+  if (o.checked === 0) return `${saved} No video of this channel is open, so nothing starts now.`;
+  const count = `${o.checked} open ${o.checked === 1 ? 'project' : 'projects'}`;
   // An episode is several projects: the number would else read as so many videos.
-  const parts = o.autonomy?.films === o.moved ? '' : ' (an episode counts as its stories and its presenter’s part)';
-  return `${saved} ${moves}${parts}.`;
+  const parts = o.autonomy?.films === o.checked ? '' : ' (an episode counts as its stories and its presenter’s part)';
+  const looks = `It checks ${count} now${parts} and starts only what is next.`;
+  return `${saved} The studio now looks after this channel’s open videos by itself. ${looks}`;
+}
+
+/**
+ * What the Save beside the level does (KI-975): a raise asks its question first and saves nothing yet; anything else
+ * is saved at once; and nothing at all happens while the button is off.
+ */
+export function pressSave(o: { off: boolean; question: string | null; ask: () => void; save: () => void }): void {
+  if (o.off) return;
+  if (o.question) o.ask();
+  else o.save();
 }
 
 /**

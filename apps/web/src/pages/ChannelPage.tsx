@@ -37,7 +37,7 @@ import { CastRedraw } from '../components/cast-redraw.tsx';
 import { ModernSamples } from '../components/modern-samples.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
 import { AskFirst } from '../components/ask-first.tsx';
-import { autonomyAsk, autonomySaved, raisesLevel } from '../ask-plan.ts';
+import { autonomyAsk, autonomySaved, pressSave, raisesLevel } from '../ask-plan.ts';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
 import { levelSaid } from '../judge-plan.ts';
 import { ERA_CHOICES, ERA_WORDS, eraFormOf, eraFromForm, eraSummary, type EraForm } from '../era-plan.ts';
@@ -207,7 +207,7 @@ const Tones = ({ tones, tone }: { tones: readonly string[]; tone: string }) => (
 
 /**
  * Who decides the gates of the channel's productions: L0 a person every time, L1 the Judge between the idea and the
- * finished video. KI-975: a raise starts paid work on every open video of the channel at once, so it is asked about
+ * finished video. KI-975: a raise starts paid work on the channel's open videos at once, so it is asked about
  * first, with what goes on by itself and about what it costs (autonomyAsk); lowering the level saves at once. The
  * money comes from the open episodes as Making reads them: never from an episode's readiness, whose read can start a
  * paid set of topic ideas.
@@ -217,6 +217,20 @@ export function AutonomySection({ channelRef, channel }: { channelRef: string; c
   const [chosen, setChosen] = useState<AutonomyLevel>(level);
   // The choice goes back to the channel's level whenever that changes (a pause elsewhere, a save here).
   useEffect(() => setChosen(level), [level]);
+  return <AutonomyChoice channelRef={channelRef} channel={channel} chosen={chosen} onChoose={setChosen} />;
+}
+
+interface AutonomyChoiceProps {
+  channelRef: string;
+  channel: ChannelView;
+  /** The level in the list, saved or not. */
+  chosen: AutonomyLevel;
+  onChoose: (level: AutonomyLevel) => void;
+}
+
+/** The section for the level chosen in it: its list, its Save with the question a raise asks, and what a save did. */
+export function AutonomyChoice({ channelRef, channel, chosen, onChoose }: AutonomyChoiceProps) {
+  const level = channel.autonomyLevel;
   const raising = raisesLevel(level, chosen);
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   const episodes = useQuery({
@@ -244,14 +258,12 @@ export function AutonomySection({ channelRef, channel }: { channelRef: string; c
             className="flex flex-wrap items-end gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (off) return;
-              if (question) askFirst();
-              else save.mutate(chosen);
+              pressSave({ off, question, ask: askFirst, save: () => save.mutate(chosen) });
             }}
           >
             <label className="block min-w-0 flex-1 basis-64">
               <span className="block text-xs text-stone-500">Level</span>
-              <select value={chosen} onChange={(e) => setChosen(e.target.value as AutonomyLevel)} className={`${input} min-h-11`} aria-label="Autonomy level">
+              <select value={chosen} onChange={(e) => onChoose(e.target.value as AutonomyLevel)} className={`${input} min-h-11`} aria-label="Autonomy level">
                 {AUTONOMY_LEVELS.map((l) => (
                   <option key={l} value={l} disabled={!BUILT_AUTONOMY_LEVELS.includes(l)}>
                     {levelSaid(AUTONOMY_LABELS[l])}
@@ -267,7 +279,7 @@ export function AutonomySection({ channelRef, channel }: { channelRef: string; c
       </AskFirst>
       {save.data && save.data.autonomyLevel === chosen && (
         <p className="text-sm break-words text-stone-700" role="status" data-autonomy-saved>
-          {autonomySaved({ level: save.data.autonomyLevel, moved: save.data.projects, autonomy: channel.autonomy })}
+          {autonomySaved({ level: save.data.autonomyLevel, checked: save.data.projects, autonomy: channel.autonomy })}
         </p>
       )}
       {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}

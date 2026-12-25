@@ -11,11 +11,12 @@ import {
   type VoiceConfigOverrides,
   type VoicePlanView,
   type VoiceQaFinding,
+  type VoiceRunView,
   type VoiceSettingDescriptor,
   type VoiceTakeConfigView,
   type VoiceView,
 } from '@docengine/core';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +24,8 @@ import { sentenceSpans as engineSentences } from '../../../modules/voice/src/tex
 import { ELEVENLABS_MODELS } from '../../../packages/providers/src/elevenlabs/models.ts';
 import { ELEVENLABS_SETTINGS } from '../../../packages/providers/src/elevenlabs/settings.ts';
 import { sentVoiceSettings } from '../../../packages/providers/src/voice-settings.ts';
-import { Gate, VoicePage } from './pages/VoicePage.tsx';
+import type { AskFirst } from './components/ask-first.tsx';
+import { Gate, RecordCard, VoicePage } from './pages/VoicePage.tsx';
 import {
   CHUNK_SIZES,
   approveAllText,
@@ -52,6 +54,7 @@ import {
   pruneOverrides,
   recordCard,
   recordPlanKey,
+  recordRequest,
   recordsNow,
   runOption,
   sameOverrides,
@@ -65,6 +68,17 @@ import {
   versionEffective,
   voiceOpens,
 } from './voice-plan.ts';
+
+/** Every question drawn, with what its button and its "yes" do: the real one is drawn, and its props are kept. */
+const drawn = vi.hoisted(() => [] as Parameters<typeof AskFirst>[0][]);
+vi.mock('./components/ask-first.tsx', async (load) => {
+  const real = await load<typeof import('./components/ask-first.tsx')>();
+  const Kept: typeof AskFirst = (props) => {
+    drawn.push(props);
+    return createElement(real.AskFirst, props);
+  };
+  return { ...real, AskFirst: Kept };
+});
 
 describe('chunk sizes', () => {
   it('are the engine’s seconds at the narration rate: below, at and above the target', () => {
@@ -638,6 +652,55 @@ describe('the Voice page of a part of an episode, and a link to the whole record
         expect(voiceOpens(kind, linked)).toMatchObject({ scope: 'FULL', folded: true, tab: 'Record' });
       }
       expect(voiceOpens(kind, undefined).empty).not.toMatch(/audition/i);
+      // What is said beside a run that is not the whole narration names the tab as this page has it.
+      const what = kind === 'EPISODE_STORY' ? 'the whole story' : 'the presenter’s lines';
+      expect(voiceOpens(kind, undefined).there).toBe(`Record ${what} on the Record tab`);
+    }
+    expect(voiceOpens('FILM', undefined).there).toBe('Narrate it on the Audition & generate tab');
+  });
+
+  it('beside a part or an old recording of a story, names the tab that is on the page', () => {
+    const said = (kind: Kind, qa: 'INCOMPLETE_NARRATION' | 'STALE_SCRIPT') => {
+      const stats = {
+        averageChunkMs: null,
+        longestChunkMs: null,
+        shortestChunkMs: null,
+        regenerations: 0,
+        failures: 0,
+        withAlignment: 0,
+      };
+      const shown = {
+        ...run({ kind: qa === 'STALE_SCRIPT' ? 'FULL' : 'AUDITION', stale: qa === 'STALE_SCRIPT' }),
+        scriptVersion: 1,
+        strategy: 'natural',
+        profile: { id: 'profile-1', name: 'The storyteller', version: 1 },
+        characters: 900,
+        cost: { totalUsd: 0, basis: 'MOCK', reported: [], reestimated: false },
+        createdAt: '2026-12-25T00:00:00.000Z',
+        configuration: {
+          profile: { name: 'The storyteller', version: 1 },
+          effective: DEFAULT_VOICE_PROFILE_CONFIG,
+          provenance: {},
+          ignored: [],
+          overrides: {},
+          reconstructed: false,
+        },
+        settings: { chunking: DEFAULT_VOICE_PROFILE_CONFIG.chunking, context: DEFAULT_VOICE_PROFILE_CONFIG.context },
+        chunks: [],
+        assembly: null,
+        assemblies: [],
+        qa: [{ kind: qa, severity: 'BLOCKING', ref: null, detail: 'Not the whole of it.' }],
+        staleNote: null,
+        stats,
+      } as unknown as VoiceRunView;
+      return page(kind, '?tab=run', { status: 'VOICE_REVIEW', view: { runs: [shown], run: shown } }).html;
+    };
+    for (const qa of ['INCOMPLETE_NARRATION', 'STALE_SCRIPT'] as const) {
+      const story = said('EPISODE_STORY', qa);
+      expect(story).toContain('>Record the whole story on the Record tab</button>');
+      expect(story).toContain('>Record</button>');
+      expect(story).not.toContain('Audition &amp; generate');
+      expect(said('FILM', qa)).toContain('>Narrate it on the Audition &amp; generate tab</button>');
     }
   });
 
@@ -887,11 +950,69 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     expect(film).toContain('Plan the acceptance experiment');
   });
 
-  it('after a failure or a send-back the card also names the cheaper way', () => {
+  it('after a failure the card leads with Retry, which records only what is missing', () => {
     const failed = page('EPISODE_STORY', LINK, { status: 'FAILED', from: 'VOICE_GENERATING', plan: plan() }).html;
-    expect(failed).toContain('What was recorded before it failed is kept');
-    expect(failed).toContain('href="/projects/emu-war#jobs"');
-    expect(page('EPISODE_STORY', LINK, { plan: plan() }).html).not.toContain('data-record-aside');
+    expect(failed).toContain('What was made before is kept: Retry records only what is missing.');
+    const jobs = failed.match(/<a [^>]*href="\/projects\/emu-war#jobs"[^>]*>Open its jobs to retry<\/a>/)![0];
+    expect(jobs).toMatch(/min-h-11/);
+    expect(jobs).toMatch(/bg-sky-700/);
+    // Recording all of it again comes after it, and is not the button that stands out.
+    expect(failed.indexOf(jobs)).toBeLessThan(failed.indexOf('data-record-facts'));
+    const all = failed.match(/<button [^>]*data-record-all="true">/)![0];
+    expect(all).toMatch(/min-h-11/);
+    expect(all).not.toMatch(/bg-sky-700/);
+    // With nothing recorded before, there is only the one button.
+    const first = page('EPISODE_STORY', LINK, { plan: plan() }).html;
+    expect(first).not.toContain('data-record-aside');
+    expect(first.match(/<button [^>]*data-record-all="true">/)![0]).toMatch(/bg-sky-700/);
+  });
+
+  it('a "yes" sends the whole script, in the voice and settings its price was read for, confirmed', () => {
+    expect(recordRequest(plan())).toEqual({
+      scope: { kind: 'FULL' },
+      productionVersionId: 'profile-1',
+      selectionRevision: 3,
+      options: {},
+      confirm: true,
+    });
+  });
+
+  it('on the page: a tap on the button asks, with the price, and sends nothing until "yes"', async () => {
+    const sent: [string, unknown][] = [];
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') sent.push([url, JSON.parse(String(init.body))]);
+      const answer = JSON.stringify({ job: { id: 'job-1' }, run: 12 });
+      return Promise.resolve(new Response(answer, { headers: { 'content-type': 'application/json' } }));
+    });
+    const settled = () => new Promise((done) => setTimeout(done, 0));
+    const client = new QueryClient();
+    const view = voiceView();
+    client.setQueryData(recordPlanKey('p2', view), plan());
+    const project = { id: 'p2', slug: 'emu-war', kind: 'EPISODE_STORY', status: 'SCRIPT_APPROVED' };
+    const opened: number[] = [];
+    const card = createElement(RecordCard, {
+      project: { ...project, narration: { chosen: null, full: null } } as unknown as ProjectDetailView,
+      view,
+      onQueued: (made: number) => opened.push(made),
+      onNames: () => undefined,
+    });
+    drawn.length = 0;
+    renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, card)),
+    );
+    const box = drawn.at(-1)!;
+    let asked = 0;
+    const tapped = box.children(() => (asked += 1)) as ReactElement<{ onClick: () => void }>;
+    tapped.props.onClick();
+    await settled();
+    expect([asked, sent.length]).toEqual([1, 0]);
+    expect(box.question).toBe(
+      'Record the whole story now? 7,315 characters are sent to the voice, ~$0.59 estimated.',
+    );
+    box.onYes();
+    await settled();
+    expect(sent).toEqual([['/api/projects/p2/voice/runs', recordRequest(plan())]]);
+    expect(opened).toEqual([12]);
   });
 
   it('"Approve narration" waits, grey, with its count; "Send back" does not', () => {

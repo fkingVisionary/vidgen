@@ -202,11 +202,14 @@ export interface ChannelListItemView {
   characters: number;
 }
 
-/** What a raise of the channel's autonomy level would set going now (KI-975): the owner is told before they say yes. */
+/** What a raise of the channel's autonomy level is about (KI-975): the channel's page asks with it before it saves. */
 export interface ChannelAutonomyView {
   /** Whether the studio's autopilot is switched on: off, a raise starts nothing. */
   autopilotOn: boolean;
-  /** How many of its projects the raise sends the autopilot to: every one neither published nor archived. */
+  /**
+   * How many of its projects the raise sends the autopilot to look at: every one neither published nor archived. A
+   * finished one, or one that waits, starts nothing, so it is no count of what moves.
+   */
   wouldMove: number;
   /** Those of them that are single films: the others are an episode's own stories and presenter. */
   films: number;
