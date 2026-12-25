@@ -5,6 +5,8 @@ import { DEFAULT_STORY_CONFIG, scaleStoryConfig } from './config.ts';
 import { sizingMinutes } from './style.ts';
 import {
   DEFAULT_STORY_FRAMING,
+  NO_FICTION_IN_THE_STORY,
+  PROMPT_VERSION,
   anglesSystemPrompt,
   architectRevisionSystemPrompt,
   architectSystemPrompt,
@@ -14,6 +16,8 @@ import {
   reviewSystemPrompt,
   selectionSystemPrompt,
   storyEditorSystemPrompt,
+  storyPromptVersion,
+  withStoryFictionPolicy,
 } from './prompts.ts';
 
 /**
@@ -123,5 +127,25 @@ describe("the story prompts name the channel's kind of film", () => {
     expect(selectionSystemPrompt(target)).toContain('select between 5 and 10 primary units');
     expect(selectionSystemPrompt(target, { min: 2, max: 5 })).toContain('select between 2 and 5 primary units');
     expect(selectionSystemPrompt(target, STORY_LIMITS.selection)).toBe(selectionSystemPrompt(target));
+  });
+});
+
+describe("the channel's fiction policy in the story prompts (KI-972)", () => {
+  it('allowed: every prompt, and the version its progress is kept under, as they always were', () => {
+    for (const prompt of [miningSystemPrompt(), architectSystemPrompt(target), anglesSystemPrompt(target, 3)]) expect(withStoryFictionPolicy(prompt, 'allowed')).toBe(prompt);
+    expect(storyPromptVersion('allowed')).toBe(PROMPT_VERSION);
+  });
+
+  it('forbidden: the policy comes last, names every device the prompts offer, and still lets the narrator say "you"', () => {
+    expect(SAY_WHAT_PROFILE_V1.narrative!.fictionDevices).toBe('forbidden');
+    const prompt = withStoryFictionPolicy(architectSystemPrompt(target), 'forbidden');
+    expect(prompt).toBe(`${architectSystemPrompt(target)}\n\n${NO_FICTION_IN_THE_STORY}`);
+    const offered = [miningSystemPrompt(), architectSystemPrompt(target), anglesSystemPrompt(target, 3)].join('\n');
+    for (const device of ['POV_PROXY', 'FICTIONAL_COMPOSITE', 'INVENTED', 'FICTION', 'VIEWER_POV', 'COMPANION']) {
+      expect(offered, device).toContain(device);
+      expect(NO_FICTION_IN_THE_STORY, device).toContain(device);
+    }
+    expect(NO_FICTION_IN_THE_STORY).toContain('The narrator may still speak to the viewer as "you"');
+    expect(storyPromptVersion('forbidden')).toBe(`${PROMPT_VERSION}+no-fiction-1`);
   });
 });

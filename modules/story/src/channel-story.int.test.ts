@@ -1,4 +1,4 @@
-import { STORY_LIMITS, historyEconomicsGuide, type JobType } from '@docengine/core';
+import { QualityReport, STORY_LIMITS, historyEconomicsGuide, type JobType } from '@docengine/core';
 import { pinProjectGuide } from '@docengine/channel';
 import type { Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
@@ -9,6 +9,7 @@ import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { createStoryAnglesStage } from './angles-stage.ts';
 import { createStoryArchitectureStage } from './architecture-stage.ts';
 import { createStoryMiningStage } from './mining-stage.ts';
+import { NO_FICTION_IN_THE_STORY, PROMPT_VERSION } from './prompts.ts';
 import { FakeStoryAI, seedFakeDossier } from './testing.ts';
 
 /**
@@ -78,6 +79,9 @@ describe("story mining and the project's channel", () => {
     expect(s.ai.systems['story.select']![0]).toContain('select between 5 and 10 primary units');
     // The fake proposes seven units: within 5–10, all kept.
     expect(pack.candidates.filter((c) => c.aiSelected)).toHaveLength(7);
+    // Its profile allows fiction devices: no word of the policy, and the version its progress was always kept under.
+    for (const system of Object.values(s.ai.systems).flat()) expect(system).not.toContain("THE CHANNEL'S FICTION POLICY");
+    expect(pack.stats).toMatchObject({ promptVersion: PROMPT_VERSION });
   });
 
   it('a Say What? story of 4–7 minutes: a smaller pack and selection recorded on the pack and read back by the architecture; its framing in the prompts', async () => {
@@ -126,5 +130,24 @@ describe("story mining and the project's channel", () => {
     expect(job.status).toBe('SUCCEEDED');
     expect(s.ai.systems['story.architect']![0]).toMatch(/^You are the story architect of a premium illustrated true-story documentary series\./);
     expect(s.ai.systems['story.storyEditor']?.[0] ?? '').not.toContain('historical documentary series');
+
+    // The channel forbids fiction devices (KI-972): every step that designs the story is told, last of all; the critic,
+    // which scores what was mined, is not.
+    for (const task of ['story.mine', 'story.select', 'story.architect', 'story.storyEditor', 'story.review']) {
+      expect(s.ai.systems[task]?.length, task).toBeGreaterThan(0);
+      for (const system of s.ai.systems[task]!) expect(system.endsWith(`\n\n${NO_FICTION_IN_THE_STORY}`), task).toBe(true);
+    }
+    expect(s.ai.systems['story.critic']!.join('')).not.toContain("THE CHANNEL'S FICTION POLICY");
+    // The fake architect casts "You" all the same: a warning the reviewers and the editor see, and no more than that.
+    const v1 = await db.storyArchitecture.findFirstOrThrow({ where: { projectId } });
+    expect(v1).toMatchObject({ qualityPassed: true, stats: { promptVersion: `${PROMPT_VERSION}+no-fiction-1` } });
+    const check = QualityReport.parse(v1.qualityReport).checks.find((c) => c.id === 'fiction_policy')!;
+    expect(check.status).toBe('WARN');
+    expect(check.detail).toContain('the cast has the viewer as a character ("You")');
+    expect(s.ai.prompts['story.review']![0]).toContain('the cast has the viewer as a character ("You")');
+
+    // The angles are explored under the same policy.
+    await run(s, projectId, 'STORY_ANGLES');
+    expect(s.ai.systems['story.angles']![0]!.endsWith(NO_FICTION_IN_THE_STORY)).toBe(true);
   });
 });

@@ -6,6 +6,7 @@ import {
   runtimeFit,
   structuralDurationSecV2,
   type CoherenceIssue,
+  type FictionDevicePolicy,
   type QualityCheck,
   type QualityReport,
   type RuntimeTarget,
@@ -198,6 +199,8 @@ export function computeArchitectureReport(args: {
   normalizations: readonly string[];
   target: RuntimeTarget;
   storyEditor?: StoryEditorVerdict | { unavailable: string } | null;
+  /** The channel's policy: where fiction devices are forbidden, the report says whether any is left (a warning). */
+  fictionDevices?: FictionDevicePolicy;
   now?: Date;
 }): QualityReport {
   const { content, evidence } = args;
@@ -260,6 +263,7 @@ export function computeArchitectureReport(args: {
   checks.push(listCheck('presentation', 'Uncertain history keeps its status', of('MISSING_PRESENTATION', 'WRONG_PRESENTATION', 'WEAK_HEDGE', 'MYTH_NOT_INVESTIGATED'), 'Every probable claim is hedged, every disputed one told as a dispute, every unverified one as unconfirmed, every myth as an investigation'));
   checks.push(listCheck('fiction_labelled', 'Fictional devices are declared', of('UNDECLARED_CHARACTER', 'UNKNOWN_NAME', 'FICTION_NAME_COLLISION', 'COMPOSITE_WITHOUT_BASIS'), 'Every character is declared in the cast; fictional ones are justified and named unlike anyone in the record; no unknown names or places'));
   checks.push(listCheck('fiction_limits', 'Fictional devices are few', of('TOO_MANY_FICTIONAL'), 'At most one POV and two composites', 'WARN'));
+  if (args.fictionDevices === 'forbidden') checks.push(listCheck('fiction_policy', 'The channel uses no fiction devices', of('FICTION_DEVICE_FORBIDDEN'), 'Nobody in the story is invented, and nobody is given an invented line', 'WARN'));
   checks.push(listCheck('fiction_boundary', 'Fiction stays out of the record', of('FICTION_IN_DOCUMENTED_BEAT', 'FICTION_REAL_INTERACTION', 'INVENTED_SPEECH_REAL_PERSON'), 'Fictional characters never act in documented events or interact with real people; real people get no invented words'));
   checks.push(listCheck('real_interiority', 'No invented inner life for real people', of('POSSIBLE_REAL_INTERIORITY'), 'No real person is given thoughts or feelings no source records', 'WARN'));
   checks.push(listCheck('quotations', 'Quotations are verified', of('FICTIONAL_RECORDED_QUOTE', 'UNVERIFIED_QUOTE', 'UNVERIFIED_QUOTATION'), 'Every recorded quotation is verified in the evidence; invented lines belong to fictional characters only'));

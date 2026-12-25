@@ -1,6 +1,6 @@
 import { runtimeTarget } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { blockingCount, buildArchitecture, toArchitectOutput, type BuiltArchitecture, type FindingKind, type SelectedUnit } from './architecture.ts';
+import { BLOCKING_FINDINGS, blockingCount, buildArchitecture, forbiddenDevices, toArchitectOutput, type BuiltArchitecture, type FindingKind, type SelectedUnit } from './architecture.ts';
 import { EvidenceBase } from './evidence.ts';
 import { normalizeMined } from './mining.ts';
 import { computeArchitectureReport, type StoryEditorVerdict } from './quality.ts';
@@ -558,5 +558,42 @@ describe('Story Engine 2.0 architecture gate', () => {
       }),
     );
     expect(statusOf(report(flat), 'story_structure')).toBe('FAIL');
+  });
+});
+
+describe('fiction devices in a channel that forbids them (KI-972)', () => {
+  it('are each a warning that names what to take out, and never fail the architecture', () => {
+    const built = build(
+      draft((o) => {
+        o.povStrategy = { type: 'COMPANION', description: 'We follow one buyer.' };
+      }, { composite: COMPOSITE }),
+    );
+    const found = forbiddenDevices(built.content);
+    // The composite has a FICTION beat of its own, with a line (the fake architect's).
+    expect(found.map((f) => `${f.sequence ?? '-'}: ${f.detail}`)).toEqual([
+      '-: the cast has the viewer as a character ("You"), but the channel uses no fiction devices',
+      '-: the cast has an invented person, Pieter Graanhout, but the channel uses no fiction devices',
+      '-: the point of view is an invented companion (COMPANION), but the channel uses no fiction devices',
+      '1: beats 1.4 are FICTION, but the channel uses no fiction devices',
+      '1: beats 1.4 plan an invented line, but the channel uses no fiction devices',
+    ]);
+    expect(BLOCKING_FINDINGS).not.toContain('FICTION_DEVICE_FORBIDDEN');
+    const flagged = { ...built, findings: [...built.findings, ...found] };
+    expect(statusOf(report(flagged, { fictionDevices: 'forbidden' }), 'fiction_policy')).toBe('WARN');
+    expect(report(flagged, { fictionDevices: 'forbidden' }).passed).toBe(report(built).passed);
+  });
+
+  it('none: the check passes; a channel that allows them has no such check', () => {
+    const built = build(
+      draft((o) => {
+        o.cast = o.cast.filter((m) => m.kind !== 'POV_PROXY');
+        for (const s of o.sequences) for (const b of s.beats) b.castIds = b.castIds.filter((id) => id !== 'pov');
+        o.povStrategy = { type: 'NARRATOR', description: 'The narrator tells it.' };
+      }),
+    );
+    expect(forbiddenDevices(built.content)).toEqual([]);
+    expect(statusOf(report(built, { fictionDevices: 'forbidden' }), 'fiction_policy')).toBe('PASS');
+    expect(statusOf(report(built, { fictionDevices: 'allowed' }), 'fiction_policy')).toBeUndefined();
+    expect(statusOf(report(built), 'fiction_policy')).toBeUndefined();
   });
 });

@@ -19,9 +19,9 @@ import { editorialFindings } from './editorial.ts';
 import { blockFigures } from './figures.ts';
 import { evidenceInvariants } from './evidence.ts';
 import { craftFindings, humanIn, inEscalation, partOfRefrain, protectedBlocks, renderTrimPlan, trimPlan, type Refrain, type TrimPlan } from './craft.ts';
-import { allBlocks, fictionalMentions, sectionDurationSec, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
+import { allBlocks, fictionalMentions, sectionDurationSec, spokenDevices, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import { DISPUTED_PATTERN, MYTH_PATTERN, PROBABILITY_PATTERN, UNVERIFIED_PATTERN, stem } from './wording.ts';
-import { beatClasses, fictionalCast, realCast, type ScriptScope } from './scope.ts';
+import { beatClasses, realCast, type ScriptScope } from './scope.ts';
 
 /**
  * The script rules: deterministic checks of a script version against its
@@ -277,7 +277,7 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
   const f = (kind: ScriptFindingKind, detail: string) => out.push({ kind, ref: b.key, detail: `${at}: ${detail}` });
   const text = b.text;
   const words = new Set(wordTokens(text));
-  const fictional = fictionalCast(scope);
+  const fictional = spokenDevices(scope);
   const real = realCast(scope);
   const povPresent = fictional.some((c) => c.member.kind === 'POV_PROXY');
   const fictionalTokens = fictional.flatMap((c) => c.tokens);

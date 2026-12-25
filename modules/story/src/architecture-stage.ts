@@ -1,4 +1,4 @@
-import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { scriptStyleProfile, withScriptStyle, type FictionDevicePolicy, type ScriptStyleProfile } from '@docengine/core';
 import { projectStoryChannel } from './style.ts';
 import {
   AnyStoryArchitectureContent,
@@ -33,7 +33,7 @@ import type { Prisma, StoryArchitecture } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { ProviderError, outOfCredit } from '@docengine/providers';
 import { z } from 'zod';
-import { blockingCount, buildArchitecture, coreClaimsOf, describeFinding, toArchitectOutput, totalDurationSec, type BuiltArchitecture, type SelectedUnit } from './architecture.ts';
+import { blockingCount, buildArchitecture, coreClaimsOf, describeFinding, forbiddenDevices, toArchitectOutput, totalDurationSec, type BuiltArchitecture, type SelectedUnit } from './architecture.ts';
 import { StepCheckpoint } from './checkpoint.ts';
 import { DEFAULT_STORY_CONFIG, type StoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
@@ -41,12 +41,13 @@ import { diffArchitectures, unaddressedAspects } from './diff.ts';
 import { buildOpportunities, type BuiltOpportunity, type RemovedOpportunity } from './opportunities.ts';
 import {
   DEFAULT_STORY_FRAMING,
-  PROMPT_VERSION,
   architectRevisionSystemPrompt,
   architectSystemPrompt,
   opportunitiesSystemPrompt,
   reviewSystemPrompt,
   storyEditorSystemPrompt,
+  storyPromptVersion,
+  withStoryFictionPolicy,
 } from './prompts.ts';
 import { computeArchitectureReport, fmtMinutes, type StoryEditorVerdict } from './quality.ts';
 import { orderedKeys } from './rules.ts';
@@ -120,7 +121,8 @@ export const candidateInclude = (pool: boolean) =>
   }) satisfies Prisma.StoryPackInclude;
 
 class ArchitectureRun {
-  private readonly steps: StepCheckpoint<Step>;
+  /** Its saved progress, kept under its channel's prompt version (set in run). */
+  private steps: StepCheckpoint<Step>;
   private readonly ceiling: CostCeiling;
   private readonly models: string[] = [];
 
@@ -136,11 +138,15 @@ class ArchitectureRun {
   private style: ScriptStyleProfile = scriptStyleProfile(null);
   /** The kind of film the channel makes (its profile's narrative framing). */
   private framing = DEFAULT_STORY_FRAMING;
+  /** Its profile's narrative.fictionDevices: where they are forbidden its prompts, and its prompt version, say so. */
+  private fictionDevices: FictionDevicePolicy = 'allowed';
 
   async run(): Promise<Record<string, unknown>> {
     const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
     this.style = channel.style;
     this.framing = channel.framing;
+    this.fictionDevices = channel.fictionDevices;
+    this.steps = new StepCheckpoint(this.ctx, STEPS, storyPromptVersion(channel.fictionDevices));
     const started = Date.now();
     const { ctx } = this;
     const parsedInput = StoryJobInput.safeParse(ctx.job.input ?? {});
@@ -190,7 +196,7 @@ class ArchitectureRun {
     } else {
       draftRaw = await this.steps.step('architect', ArchitectOutput, () => this.architect(units, evidence, target, editorNotes, preferences, rework, angle));
     }
-    const draft = buildArchitecture(draftRaw, evidence, units);
+    const draft = this.build(draftRaw, evidence, units);
     await ctx.progress(`Architecture ${revision ? 'revision' : 'draft'}: ${draft.content.sequences.length} sequences, ~${fmtMinutes(totalDurationSec(draft.content))}; ${draft.findings.length} automated findings`, {
       findings: draft.findings.map(describeFinding),
       reconstruction: draft.content.reconstruction,
@@ -254,6 +260,7 @@ class ArchitectureRun {
       normalizations: notes,
       target,
       storyEditor: storyVerdict,
+      fictionDevices: this.fictionDevices,
     });
 
     // How this version came about; for a revision, what actually changed (computed on the final version).
@@ -294,7 +301,7 @@ class ArchitectureRun {
 
     const stats = {
       engineVersion: CURRENT_STORY_ENGINE,
-      promptVersion: PROMPT_VERSION,
+      promptVersion: storyPromptVersion(this.fictionDevices),
       packVersion: pack.version,
       dossierVersion: evidence.dossierVersion,
       origin: provenance.kind,
@@ -359,10 +366,19 @@ class ArchitectureRun {
     };
   }
 
+  /**
+   * An architecture as the rules read it; for a channel that forbids fiction devices, with a warning for each one it
+   * still uses, which its reviewers see and may mend (KI-972).
+   */
+  private build(raw: ArchitectOutput, evidence: EvidenceBase, units: readonly SelectedUnit[]): BuiltArchitecture {
+    const built = buildArchitecture(raw, evidence, units);
+    return this.fictionDevices === 'forbidden' ? { ...built, findings: [...built.findings, ...forbiddenDevices(built.content)] } : built;
+  }
+
   /** Keep a reviewer's revision only if the rules find no more blocking problems in it than in the version it revised. */
   private tryRevision(revised: ArchitectOutput | null, current: BuiltArchitecture, evidence: EvidenceBase, units: readonly SelectedUnit[], notes: string[], who: string): BuiltArchitecture | null {
     if (!revised) return null;
-    const built = buildArchitecture(revised, evidence, units);
+    const built = this.build(revised, evidence, units);
     if (blockingCount(built.findings) <= blockingCount(current.findings)) {
       notes.push(...built.notes.map((n) => `(${who} revision) ${n}`), `The ${who} revised the architecture; the evidence rules were re-applied to the revision.`);
       return built;
@@ -485,7 +501,7 @@ class ArchitectureRun {
           task: 'story.architect',
           schema: ArchitectOutput,
           schemaName: 'StoryArchitecture',
-          system: withScriptStyle(architectSystemPrompt(target, this.framing), this.style, 'story'),
+          system: withStoryFictionPolicy(withScriptStyle(architectSystemPrompt(target, this.framing), this.style, 'story'), this.fictionDevices),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.architect,
           maxTokens: cfg.maxTokens.architect,
@@ -548,7 +564,7 @@ class ArchitectureRun {
           task: 'story.revise',
           schema: ArchitectRevisionOutput,
           schemaName: 'StoryArchitectureRevision',
-          system: withScriptStyle(architectRevisionSystemPrompt(target, this.framing), this.style, 'story'),
+          system: withStoryFictionPolicy(withScriptStyle(architectRevisionSystemPrompt(target, this.framing), this.style, 'story'), this.fictionDevices),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.architect,
           maxTokens: cfg.maxTokens.architect,
@@ -599,7 +615,7 @@ class ArchitectureRun {
             task: 'story.storyEditor',
             schema: StoryEditorOutput,
             schemaName: 'StoryEditorReview',
-            system: withScriptStyle(storyEditorSystemPrompt(target, this.framing), this.style, 'story'),
+            system: withStoryFictionPolicy(withScriptStyle(storyEditorSystemPrompt(target, this.framing), this.style, 'story'), this.fictionDevices),
             messages: [{ role: 'user', content: this.reviewContent(draft, units, evidence, target, brief) }],
             effort: cfg.effort.review,
             maxTokens: cfg.maxTokens.review,
@@ -626,7 +642,7 @@ class ArchitectureRun {
             task: 'story.review',
             schema: ArchitectureReviewOutput,
             schemaName: 'ArchitectureReview',
-            system: reviewSystemPrompt(target, this.framing),
+            system: withStoryFictionPolicy(reviewSystemPrompt(target, this.framing), this.fictionDevices),
             messages: [{ role: 'user', content: this.reviewContent(current, units, evidence, target, brief) }],
             effort: cfg.effort.review,
             maxTokens: cfg.maxTokens.review,

@@ -366,14 +366,23 @@ export const NO_FICTION_DEVICES = `THE CHANNEL'S FICTION POLICY: NO FICTION DEVI
  * scriptPromptVersion(true).
  */
 export function episodeStoryRules(minutesEach: { min: number; max: number }): string {
-  return `THIS SCRIPT IS ONE STORY OF AN ANTHOLOGY EPISODE — ${minutesEach.min} to ${minutesEach.max} minutes long, and complete in itself. It will be shown again in other episodes and on its own, so it must stand without anything around it.
+  const { min, max } = minutesEach;
+  // A story cut to a length in seconds may have a maximum that is no whole minute (KI-972): "4:00 to 5:04".
+  const whole = Number.isInteger(min) && Number.isInteger(max);
+  const clocks = `${fmtClock(min * 60)} to ${fmtClock(max * 60)} long (minutes and seconds)`;
+  const long = whole ? `${min} to ${max} minutes long` : clocks;
+  return `THIS SCRIPT IS ONE STORY OF AN ANTHOLOGY EPISODE — ${long}, and complete in itself. It will be shown again in other episodes and on its own, so it must stand without anything around it.
 - It opens on its own hook: the architecture's cold open is the first block, nothing comes before it, and the hook has landed within the first 20 seconds.
 - It has a whole shape inside that length: a beginning, development, escalation and a payoff — the moment that makes the viewer say "wait, what?" and its resolution — and the payoff comes in the last 20% of the runtime.
 - It never refers to the episode, to other stories, to a presenter or host, or to the channel. Never write "welcome back", "next story", "next up", "in this episode", "the previous story", "subscribe" or "like and …": the episode's presenter says what joins the stories, the story never does.`;
 }
 
-/** What a story's script adds to PROMPT_VERSION: its prompts carry the story paragraph. Bump it whenever episodeStoryRules changes. */
-export const EPISODE_STORY_PROMPT_SUFFIX = '+story-1';
+/**
+ * What a story's script adds to PROMPT_VERSION: its prompts carry the story paragraph and what it is told of the
+ * episode's other stories (told.ts). Bump it whenever either changes (story-2, KI-972: the owner's words on another
+ * story under their own heading, how the other stories open and close, and the length the episode has left).
+ */
+export const EPISODE_STORY_PROMPT_SUFFIX = '+story-2';
 
 /**
  * The prompt version a script records, and its saved progress is kept under: PROMPT_VERSION for every script but an

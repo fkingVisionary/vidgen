@@ -237,6 +237,40 @@ describe('script engine (fake AI, real database)', () => {
     expect(await db.projectEvent.count({ where: { projectId, type: 'SCRIPT_REVISION_REQUESTED' } })).toBe(1);
   });
 
+  it('tells the next version why a person turned the last one down, once: in a fresh draft and in a revision, never the Judge’s own words', async () => {
+    const s = setup();
+    const projectId = await scripted(s);
+    const words = 'The ending gives nothing back (test).';
+    const said = `Script v1 was turned down by the editor, who said: ${words}`;
+    const times = (prompt: string, text: string) => prompt.split(text).length - 1;
+    for (const prompts of Object.values(s.ai.prompts)) for (const prompt of prompts) expect(prompt).not.toContain('was turned down by the editor');
+    await s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'REJECTED', notes: words }, 'owner');
+
+    // A fresh draft: nobody typed anything, and the planner, the writer and the editor are told all the same.
+    await s.projects.generateScript(projectId, {}, 'editor');
+    await s.runner.drain();
+    expect((await version(projectId, 2)).row.status).toBe('IN_REVIEW');
+    for (const task of ['script.plan', 'script.write', 'script.edit']) expect(times(s.ai.prompts[task]!.at(-1)!, said), task).toBe(1);
+
+    // Version 2 was not turned down: a revision of it is told only what was asked of it.
+    await s.projects.reviseScript(projectId, { baseVersion: 2, brief: 'A quicker second act (test).' }, 'editor');
+    await s.runner.drain();
+    expect(s.ai.prompts['script.plan']!.at(-1)).not.toContain('turned down');
+
+    // The revision box opens with the words of the rejection: they are not said twice.
+    await s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'REJECTED', notes: words }, 'owner');
+    await s.projects.reviseScript(projectId, { baseVersion: 3, brief: `${words} And cut the middle (test).` }, 'editor');
+    await s.runner.drain();
+    expect(times(s.ai.prompts['script.plan']!.at(-1)!, words)).toBe(1);
+    expect(s.ai.prompts['script.plan']!.at(-1)).not.toContain('turned down');
+
+    // The Judge's own decision is no person's.
+    await s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'REJECTED', notes: 'Judge: weak (test).' }, 'judge');
+    await s.projects.generateScript(projectId, {}, 'editor');
+    await s.runner.drain();
+    expect(s.ai.prompts['script.plan']!.at(-1)).not.toContain('Judge: weak');
+  });
+
   it('rewrites the whole script from a brief (planned again), and restores an earlier version as a new one without model calls', async () => {
     const s = setup();
     const projectId = await scripted(s);

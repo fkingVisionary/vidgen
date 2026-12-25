@@ -30,7 +30,7 @@ import { evidenceFor } from './story-views.ts';
 
 /** Read models for the script page: versions, the shown version with its sections and blocks, comparisons and the voice plan. */
 
-type Project = { id: string; kind: ProjectKind; status: ProjectStatus; failedFromStatus: ProjectStatus | null; targetMinutesMin: number; targetMinutesMax: number };
+type Project = { id: string; kind: ProjectKind; status: ProjectStatus; failedFromStatus: ProjectStatus | null; targetMinutesMin: number; targetMinutesMax: number; targetMinutesExplicit: boolean; metadata: unknown };
 
 const SUMMARY_INCLUDE = { story: { select: { version: true } }, revisionOf: { select: { version: true } } } as const;
 

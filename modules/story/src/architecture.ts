@@ -139,6 +139,7 @@ export const FINDING_KINDS = [
   'EXPOSITION_HEAVY', // a sequence dominated by orientation beats
   'BEAT_TOO_LONG', // a beat written as narration rather than described
   'ORDER_CHANGED_WITHOUT_REASON', // the editor's order changed without a note
+  'FICTION_DEVICE_FORBIDDEN', // an invented person, beat or line in a channel that uses none (forbiddenDevices)
 ] as const;
 export type FindingKind = (typeof FINDING_KINDS)[number];
 
@@ -157,6 +158,29 @@ export interface ArchitectureFinding {
 
 export function describeFinding(f: ArchitectureFinding): string {
   return `${f.sequence ? `Sequence ${f.sequence}: ` : ''}${f.detail}`;
+}
+
+/**
+ * The fiction devices an architecture uses, for a channel that forbids them (narrative.fictionDevices): a "You" or a
+ * composite in its cast, a point of view that needs one, a FICTION beat, an invented line. Warnings only (KI-972): the
+ * script's rules decide what may be said, and an architecture is never stranded for a device its script can leave out.
+ */
+export function forbiddenDevices(content: StoryArchitectureContentV2): ArchitectureFinding[] {
+  const out: ArchitectureFinding[] = [];
+  const found = (sequence: number | null, what: string) => out.push({ kind: 'FICTION_DEVICE_FORBIDDEN', sequence, detail: `${what}, but the channel uses no fiction devices` });
+  for (const m of content.cast) {
+    if (m.kind === 'POV_PROXY') found(null, 'the cast has the viewer as a character ("You")');
+    else if (FICTIONAL_CAST_KINDS.includes(m.kind)) found(null, `the cast has an invented person, ${m.name}`);
+  }
+  const pov = content.povStrategy.type;
+  if (pov === 'VIEWER_POV' || pov === 'COMPANION') found(null, `the point of view is ${pov === 'VIEWER_POV' ? 'the viewer placed in the scene' : 'an invented companion'} (${pov})`);
+  for (const s of content.sequences) {
+    const fiction = s.beats.filter((b) => b.basis === 'FICTION').map((b) => b.id);
+    if (fiction.length) found(s.number, `beats ${fiction.join(', ')} are FICTION`);
+    const invented = s.beats.filter((b) => b.speech.some((x) => x.kind === 'INVENTED')).map((b) => b.id);
+    if (invented.length) found(s.number, `beats ${invented.join(', ')} plan an invented line`);
+  }
+  return out;
 }
 
 export interface BuiltArchitecture {

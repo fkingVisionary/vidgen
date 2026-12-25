@@ -27,8 +27,11 @@ import {
   SUGGEST_MORE,
   formatStoryCount,
   holdKindOf,
+  MAX_OWNER_NOTES,
   ownerNoteLine,
+  ownerNotesMetadata,
   ownerNotesOf,
+  ownerNotesWithStops,
   initialCandidateBounds,
   lowestCapUsd,
   pitchOutputFor,
@@ -533,6 +536,19 @@ describe('"Make one story first" (PILOT-SAFE-1, SW-040)', () => {
     expect(ownerNoteLine('  Slower at the start. ')).toBe('The owner said, about story 1: Slower at the start.');
     expect(ownerNotesOf({ ownerNotes: [ownerNoteLine('One'), '  ', 3, ownerNoteLine('Two')] })).toEqual(['The owner said, about story 1: One', 'The owner said, about story 1: Two']);
     for (const none of [null, undefined, 'x', {}, { ownerNotes: 'One' }]) expect(ownerNotesOf(none)).toEqual([]);
+  });
+
+  it('keeps the stop each note was given at beside its line; notes without stops, or a list that does not match, have none (KI-972)', () => {
+    const carried = [{ line: 'One', stop: 'script' as const }, { line: 'Two', stop: 'watch' as const }, { line: 'Three', stop: null }];
+    expect(ownerNotesMetadata(carried)).toEqual({ ownerNotes: ['One', 'Two', 'Three'], ownerNoteStops: ['script', 'watch', null] });
+    expect(ownerNotesWithStops(ownerNotesMetadata(carried))).toEqual(carried);
+    expect(ownerNotesOf(ownerNotesMetadata(carried))).toEqual(['One', 'Two', 'Three']);
+    expect(ownerNotesMetadata([])).toEqual({});
+    // Stories commissioned before the stops were kept, and metadata nobody can trust.
+    expect(ownerNotesWithStops({ ownerNotes: ['One'] })).toEqual([{ line: 'One', stop: null }]);
+    expect(ownerNotesWithStops({ ownerNotes: ['One', 'Two'], ownerNoteStops: ['script'] }).map((n) => n.stop)).toEqual([null, null]);
+    expect(ownerNotesWithStops({ ownerNotes: ['One', ' ', 'Two'], ownerNoteStops: ['later', 'script', 'watch'] })).toEqual([{ line: 'One', stop: null }, { line: 'Two', stop: 'watch' }]);
+    expect(ownerNotesWithStops({ ownerNotes: Array.from({ length: 20 }, (_, i) => `N${i}`) })).toHaveLength(MAX_OWNER_NOTES);
   });
 });
 

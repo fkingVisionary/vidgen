@@ -1,4 +1,4 @@
-import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { scriptStyleProfile, withScriptStyle, type FictionDevicePolicy, type ScriptStyleProfile } from '@docengine/core';
 import { projectStoryChannel } from './style.ts';
 import {
   AnyStoryArchitectureContent,
@@ -22,7 +22,7 @@ import { candidateInclude, renderUnit, toUnit } from './architecture-stage.ts';
 import { StepCheckpoint } from './checkpoint.ts';
 import { DEFAULT_STORY_CONFIG, type StoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
-import { DEFAULT_STORY_FRAMING, PROMPT_VERSION, anglesSystemPrompt } from './prompts.ts';
+import { DEFAULT_STORY_FRAMING, anglesSystemPrompt, storyPromptVersion, withStoryFictionPolicy } from './prompts.ts';
 import { fmtMinutes } from './quality.ts';
 import { AnglesOutput } from './schemas.ts';
 import { CostCeiling } from './util.ts';
@@ -44,7 +44,8 @@ export function createStoryAnglesStage(overrides: Partial<StoryConfig> = {}): St
 const STEPS = ['angles'] as const;
 
 class AnglesRun {
-  private readonly steps: StepCheckpoint<(typeof STEPS)[number]>;
+  /** Its saved progress, kept under its channel's prompt version (set in run). */
+  private steps: StepCheckpoint<(typeof STEPS)[number]>;
   private readonly ceiling: CostCeiling;
   private readonly models: string[] = [];
 
@@ -60,11 +61,15 @@ class AnglesRun {
   private style: ScriptStyleProfile = scriptStyleProfile(null);
   /** The kind of film the channel makes (its profile's narrative framing). */
   private framing = DEFAULT_STORY_FRAMING;
+  /** Its profile's narrative.fictionDevices: where they are forbidden its prompts, and its prompt version, say so. */
+  private fictionDevices: FictionDevicePolicy = 'allowed';
 
   async run(): Promise<Record<string, unknown>> {
     const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
     this.style = channel.style;
     this.framing = channel.framing;
+    this.fictionDevices = channel.fictionDevices;
+    this.steps = new StepCheckpoint(this.ctx, STEPS, storyPromptVersion(channel.fictionDevices));
     const started = Date.now();
     const { ctx } = this;
     const parsed = ExploreAnglesInput.safeParse(ctx.job.input ?? {});
@@ -103,7 +108,7 @@ class AnglesRun {
       basedOnVersion: base?.version ?? null,
       editorNotes: input.notes ?? null,
     };
-    const stats = { promptVersion: PROMPT_VERSION, packVersion: pack.version, dossierVersion: evidence.dossierVersion, models: this.models, proposed: raw.angles.length, kept: built.angles.length, removed: built.removed, resumedSteps: [...this.steps.reused], durationMs: Date.now() - started };
+    const stats = { promptVersion: storyPromptVersion(this.fictionDevices), packVersion: pack.version, dossierVersion: evidence.dossierVersion, models: this.models, proposed: raw.angles.length, kept: built.angles.length, removed: built.removed, resumedSteps: [...this.steps.reused], durationMs: Date.now() - started };
     const exploration = await this.persist(pack.id, base?.id ?? null, content, report, stats, input.notes ?? null);
     await ctx.progress(`Angle exploration ${exploration.version} saved: ${built.angles.map((a) => `${a.key} "${a.title}" (${a.narrativeMode}, ${a.povStrategy.type})`).join('; ') || 'no angle kept'}`, {
       explorationId: exploration.id,
@@ -159,7 +164,7 @@ class AnglesRun {
           task: 'story.angles',
           schema: AnglesOutput,
           schemaName: 'StoryAngles',
-          system: withScriptStyle(anglesSystemPrompt(target, count, this.framing), this.style, 'story'),
+          system: withStoryFictionPolicy(withScriptStyle(anglesSystemPrompt(target, count, this.framing), this.style, 'story'), this.fictionDevices),
           messages: [{ role: 'user', content: parts.join('\n') }],
           effort: cfg.effort.angles,
           maxTokens: cfg.maxTokens.angles,

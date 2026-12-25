@@ -6,7 +6,7 @@ import type { ScriptScope } from './scope.ts';
 import { fixtureBlock, fixtureDraft, fixtureScope } from './testing.ts';
 import { allBlocks } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
-import { scriptTiming } from '@docengine/core';
+import { runtimeTarget, scriptTiming } from '@docengine/core';
 import { diagnose } from '@docengine/writing';
 
 const scope = fixtureScope();
@@ -23,6 +23,28 @@ function withBlock(seq: number, i: number, raw: Parameters<typeof fixtureBlock>[
   s.blocks[i] = { ...fixtureBlock(scope, raw, extra), key };
   return d;
 }
+
+describe('the length of an episode story with a shorter aim (KI-972)', () => {
+  /** A 4–7 minute story whose episode has 6 minutes left for it. */
+  const aimed = runtimeTarget({ targetMinutesMin: 4, targetMinutesMax: 7, metadata: { aimMaxMinutes: 6 } });
+  /** The gate's runtime check and the blocking findings about the length, for a script that runs `sec` seconds. */
+  const at = (sec: number) => {
+    const d = fixtureDraft(scope);
+    const [first, ...rest] = allBlocks(d);
+    first!.estimatedDurationSec = sec - rest.reduce((n, b) => n + b.estimatedDurationSec, 0);
+    const findings = checkScript(d, scope, { target: aimed });
+    const report = computeScriptReport({ findings, timing: scriptTiming(allBlocks(d), aimed), content: { editor: null, factCheck: null }, notes: [] });
+    return [report.checks.find((c) => c.id === 'runtime')!.status, findings.filter((f) => SCRIPT_BLOCKING.includes(f.kind) && f.kind.startsWith('RUNTIME')).map((f) => f.kind)];
+  };
+
+  it('over the aim is a warning a person can approve; only far past the format’s own 7 minutes does it block', () => {
+    expect(at(300)).toEqual(['PASS', []]);
+    expect(at(433)).toEqual(['WARN', []]);
+    expect(at(450)).toEqual(['WARN', []]);
+    expect(at(504)).toEqual(['WARN', []]);
+    expect(at(510)).toEqual(['FAIL', ['RUNTIME_OFF']]);
+  });
+});
 
 describe('the script rules', () => {
   it('pass a script that tells every beat as its class and verdicts require', () => {
@@ -280,6 +302,30 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
     const thought = withBlock(1, 2, { text: 'The buyers sign contracts while Testbroek fears the worst.', infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C004'] });
     expect(found(thought).map((f) => f.kind)).toContain('REAL_INTERIORITY');
     expect(blockingIn(thought)).toEqual([]);
+  });
+
+  it('forbidden: the narrator’s plain "you" is the person watching, not a character, even where the architecture casts one (KI-972)', () => {
+    // The fixture's cast has "You" (POV_PROXY); a documented line, a deed with a date, and one beside a real person.
+    const lines: [text: string, raw: Partial<Parameters<typeof fixtureBlock>[1]>][] = [
+      ['You can still read the contracts today, and the buyers were real.', { infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] }],
+      ['Ask your neighbour what a tulip is worth, and you hear what the buyers heard.', { infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] }],
+      ['You buy on 3 February 1637, and you pay for a flower nobody has seen.', { infoClass: 'RECONSTRUCTION', beatIds: ['1.1'], claimKeys: ['C002'] }],
+    ];
+    const device = ['FICTION_IN_DOCUMENTED', 'FICTION_REAL_INTERACTION', 'FICTION_DOCUMENTED_ACT'];
+    const deviceIn = (d: ScriptDraft, sc: ScriptScope) => found(d, sc).filter((f) => device.includes(f.kind) && ['1.1', '1.2', '1.3'].includes(f.ref ?? '')).map((f) => f.kind);
+    for (const [text, raw] of lines) {
+      const d = withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'], ...raw });
+      expect(deviceIn(d, forbidden), text).toEqual([]);
+      // Where devices are allowed the "You" of the cast is a character, as it always was.
+      expect(deviceIn(d, scope).length, text).toBeGreaterThan(0);
+    }
+    expect(fixtureBlock(forbidden, { text: 'You can still read the contracts today.', infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] }).fictionalDevice).toBe(false);
+    expect(fixtureBlock(scope, { text: 'You can still read the contracts today.', infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] }).fictionalDevice).toBe(true);
+    // A composite is still a character there, and a line given to "You" is still refused.
+    const composite = withBlock(1, 2, { text: 'Pieter and the buyers sign contracts for bulbs still in the ground.', infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] });
+    expect(deviceIn(composite, forbidden)).toContain('FICTION_IN_DOCUMENTED');
+    const spoken = withBlock(1, 3, { text: '"I will take two."', infoClass: 'FICTION', beatIds: ['1.3'], speakerId: 'pov', speechKind: 'INVENTED' });
+    expect(found(spoken, forbidden).map((f) => f.kind)).toContain('FICTION_INVENTED_LINE');
   });
 
   it('forbidden: a device given a line, or an invented line in quotation marks, blocks approval', () => {

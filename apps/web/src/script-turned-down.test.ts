@@ -1,0 +1,56 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ApprovalView, ProjectDetailView, ScriptEditorialActions, ScriptVersionView, ScriptView } from '@docengine/core';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { ScriptActions, revisionStart } from './pages/ScriptPage.tsx';
+
+/** A script a person turned down (KI-972): the revision box opens with their words, so that they are not typed twice. */
+
+const WORDS = 'The ending gives nothing back. Go back to the clerk.';
+const approval = (decision: ApprovalView['decision'], notes: string | null, decidedBy: string | null = 'owner'): ApprovalView => ({ id: `${decision}-${notes}`, gate: 'SCRIPT', decision, notes, decidedBy, createdAt: '2026-12-25T00:00:00.000Z' });
+
+const yes = { allowed: true, reason: null };
+const no = { allowed: false, reason: null };
+const editorial: ScriptEditorialActions = { generate: yes, revise: yes, refine: no, narrate: no, factCheck: no, edit: no, approve: no, restore: no };
+
+/** The actions as the page draws them, for a script of this status and these decisions. */
+function html(status: ScriptVersionView['status'], approvals: ApprovalView[], version = 3, newest = 3): string {
+  const script = { version, status, approvals, qualityReport: null, blocking: [] } as unknown as ScriptVersionView;
+  const view = { scripts: [{ version: newest, status }], script, architecture: null, editorial, realStage: true } as unknown as ScriptView;
+  const project = { id: 'p1', status: 'SCRIPT_DRAFT', targetMinutesMax: 7, events: [], jobs: [] } as unknown as ProjectDetailView;
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ScriptActions, { project, view, running: false, onQueued: () => {} })));
+}
+/** What the revision box holds, and whether its button can be pressed. */
+const box = (out: string) => out.match(/<textarea[^>]*placeholder="What to change[^>]*>([^<]*)<\/textarea>/)?.[1];
+const canRevise = (out: string) => !/<button disabled=""[^>]*>Generate Revision/.test(out);
+
+describe('the revision box of a script', () => {
+  it('opens with the words a person turned the shown version down with, ready to send', () => {
+    const out = html('REJECTED', [approval('FLAGGED', 'Hm.'), approval('REJECTED', WORDS)]);
+    expect(box(out)).toBe(WORDS);
+    expect(canRevise(out)).toBe(true);
+    expect(out).toContain('The box starts with your words from when you turned v3 down. The writer is told them either way');
+    expect(out).toContain('The writer is told why you turned v3 down, in your words.');
+  });
+
+  it('is empty for a version nobody turned down, or that was turned down without a word or not by a person', () => {
+    for (const out of [html('IN_REVIEW', []), html('IN_REVIEW', [approval('FLAGGED', WORDS)]), html('REJECTED', [approval('REJECTED', null)]), html('REJECTED', [approval('REJECTED', WORDS, 'judge')])]) {
+      expect(box(out)).toBe('');
+      expect(canRevise(out)).toBe(false);
+      expect(out).not.toContain('turned v3 down');
+    }
+  });
+
+  it('an older version keeps its own words; a fresh draft is told the newest version’s only', () => {
+    const out = html('REJECTED', [approval('REJECTED', WORDS)], 2, 3);
+    expect(box(out)).toBe(WORDS);
+    expect(out).toContain('from when you turned v2 down. Change them as you like.');
+    expect(out).not.toMatch(/The writer is told/);
+  });
+
+  it('a word or two is long enough to send', () => {
+    expect(revisionStart({ status: 'REJECTED', approvals: [approval('REJECTED', 'Too slow')] })).toBe('What was wrong: Too slow');
+    expect(revisionStart(null)).toBe('');
+  });
+});

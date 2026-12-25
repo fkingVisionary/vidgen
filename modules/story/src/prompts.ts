@@ -1,7 +1,36 @@
-import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, HISTORY_ECONOMICS_PROFILE, NARRATIVE_MODES, STORY_LIMITS, type RuntimeTarget } from '@docengine/core';
+import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, HISTORY_ECONOMICS_PROFILE, NARRATIVE_MODES, STORY_LIMITS, type FictionDevicePolicy, type RuntimeTarget } from '@docengine/core';
 
 /** Bump when a prompt changes meaningfully (recorded in pack/architecture stats; invalidates saved progress). */
 export const PROMPT_VERSION = 'story-2.1-2026-10-04.1';
+
+/**
+ * What a channel that forbids fiction devices adds to PROMPT_VERSION: its prompts carry NO_FICTION_IN_THE_STORY. Bump
+ * it whenever that paragraph changes.
+ */
+export const NO_FICTION_PROMPT_SUFFIX = '+no-fiction-1';
+
+/**
+ * The version a story job records and keeps its saved progress under. A channel that allows fiction devices has the
+ * prompts, and so the version, it always had.
+ */
+export const storyPromptVersion = (policy: FictionDevicePolicy): string =>
+  policy === 'forbidden' ? `${PROMPT_VERSION}${NO_FICTION_PROMPT_SUFFIX}` : PROMPT_VERSION;
+
+/**
+ * The channel's fiction policy where it forbids fiction devices (narrative.fictionDevices 'forbidden'), for the steps
+ * that design a story (KI-972). Only the script was told before: an architecture could cast "You" or a composite, or
+ * plan an invented line, which the script's rules then refused, for a fault its writer could not mend.
+ */
+export const NO_FICTION_IN_THE_STORY = `THE CHANNEL'S FICTION POLICY: NO FICTION DEVICES — this overrides every instruction above that offers one.
+- Nobody is invented: no composite person, no companion, no "You" as a character (no POV_PROXY and no FICTIONAL_COMPOSITE in the cast). The people the viewer follows are real people, groups or roles from the evidence.
+- Nobody says words the sources do not record: no INVENTED speech, no invented thoughts or motives. No beat is FICTION.
+- The POV strategy is CHARACTER_FOLLOW, INVESTIGATOR or NARRATOR, never VIEWER_POV or COMPANION. No scene puts the viewer inside it, the cold open least of all: it opens on what happened to the real people there.
+- The narrator may still speak to the viewer as "you" ("you can still see the crater today"): that is the person watching, never someone in the story.
+- A RECONSTRUCTION of a real moment, built from its evidence, is still welcome.`;
+
+/** The policy after a story prompt's style block. Where fiction devices are allowed the prompt stays as it was. */
+export const withStoryFictionPolicy = (system: string, policy: FictionDevicePolicy): string =>
+  policy === 'forbidden' ? `${system}\n\n${NO_FICTION_IN_THE_STORY}` : system;
 
 const minutes = (sec: number) => Math.round(sec / 60);
 

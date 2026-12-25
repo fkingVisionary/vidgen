@@ -420,7 +420,8 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     for (const p of others) {
       const project = await db.project.findUniqueOrThrow({ where: { id: p }, select: { metadata: true, createdAt: true } });
       expect(project.createdAt.getTime()).toBeGreaterThanOrEqual(released.getTime());
-      expect((project.metadata as { ownerNotes?: string[] }).ownerNotes).toEqual([`The owner said, about story 1: ${words}`]);
+      // Said at story 1's script, so their writers are told it under its own heading (KI-972).
+      expect(project.metadata).toMatchObject({ ownerNotes: [`The owner said, about story 1: ${words}`], ownerNoteStops: ['script'] });
     }
     const research = await db.job.findMany({ where: { projectId: { in: others }, type: 'RESEARCH' }, select: { createdAt: true } });
     expect(research.length).toBeGreaterThanOrEqual(2);

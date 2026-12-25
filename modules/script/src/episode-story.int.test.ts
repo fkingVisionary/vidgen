@@ -1,4 +1,5 @@
-import { QualityReport, type JobType } from '@docengine/core';
+import { QualityReport, historyEconomicsGuide, runtimeTarget, type JobType } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
@@ -59,6 +60,17 @@ async function approvedArchitecture(s: Setup, kind: 'FILM' | 'EPISODE_STORY') {
   return p.id;
 }
 
+/** Two stories of one episode (its rows alone: a channel, a guide, a frame project). */
+async function inOneEpisode(s: Setup, projectIds: string[]) {
+  const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+  const json = (v: unknown) => v as Prisma.InputJsonValue;
+  const channel = await db.channel.create({ data: { slug: 'stories', name: 'Stories (test)' } });
+  const g = await db.channelStyleGuide.create({ data: { channelId: channel.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules) } });
+  const frame = await s.projects.createProject(tulipInput, 'test');
+  const episode = await db.episode.create({ data: { channelId: channel.id, channelGuideId: g.id, frameProjectId: frame.id, storyCapUsd: 16, episodeCapUsd: 90, createdBy: 'test' } });
+  await db.project.updateMany({ where: { id: { in: projectIds } }, data: { episodeId: episode.id } });
+}
+
 async function scripted(s: Setup, projectId: string) {
   const job = await s.projects.generateScript(projectId, {}, 'editor');
   await s.runner.drain();
@@ -84,8 +96,8 @@ describe("an anthology story's script (fake AI, real database)", () => {
       for (const system of s.ai.systems[task]!) expect(system, task).not.toContain('ANTHOLOGY EPISODE');
     }
     // Its record says it was written with the story's prompts, not a film's.
-    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2+story-1');
-    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-1');
+    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2+story-2');
+    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-2');
   });
 
   it('a single film is told nothing of it, and may say what a story may not', async () => {
@@ -112,6 +124,68 @@ describe("an anthology story's script (fake AI, real database)", () => {
     expect(check.status).toBe('FAIL');
     expect(check.detail).toMatch(/"Welcome back" speaks of the episode/);
     await expect(s.projects.recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor')).rejects.toThrow(/blocking quality findings/);
+  });
+});
+
+describe('a story made after another of its episode (KI-972; fake AI, real database)', () => {
+  const SAID = 'The owner said, about story 1: Start closer to the event (test).';
+  const WATCHED = 'The owner said, about story 1: His arms look stiff (test).';
+
+  it("aims at the length its episode has left, and is told the owner's words on the first story's script and how that story opens and closes — never what was said about its pictures", async () => {
+    const s = setup();
+    const first = await approvedArchitecture(s, 'EPISODE_STORY');
+    const v1 = await scripted(s, first);
+    await s.projects.recordApproval(first, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
+    // The first story was told of no other: there was none.
+    for (const task of WRITING) for (const prompt of s.ai.prompts[task]!) expect(prompt, task).not.toMatch(/# The episode's other stories|# What the owner said/);
+
+    const second = await approvedArchitecture(s, 'EPISODE_STORY');
+    await inOneEpisode(s, [first, second]);
+    // As the Director commissions it: its minutes are the format's, not a person's.
+    await db.project.update({ where: { id: second }, data: { targetMinutesExplicit: false, metadata: { aimMaxMinutes: 3, ownerNotes: [SAID, WATCHED], ownerNoteStops: ['script', 'watch'] } } });
+    const at = Object.fromEntries(Object.entries(s.ai.prompts).map(([task, prompts]) => [task, prompts.length]));
+    const v2 = await scripted(s, second);
+
+    const mine = (task: string) => s.ai.prompts[task]!.slice(at[task]);
+    expect(mine('script.plan')[0]).toContain('about 2:30 of narration (acceptable 2:00–3:00)');
+    expect(s.ai.systems['script.plan']!.at(-1)).toContain(episodeStoryRules({ min: 2, max: 3 }));
+    const opening = v1.draft.sections[0]!.blocks[0]!.text.split('.')[0]!;
+    for (const task of WRITING) {
+      const prompt = mine(task).join('\n');
+      expect(prompt, task).toContain(`# What the owner said about another story: apply only what is general\n- ${SAID}`);
+      expect(prompt, task).toContain("# The episode's other stories: style to avoid, not evidence");
+      expect(prompt, task).toContain(`- Its question: ${v1.content!.centralQuestion.text}`);
+      expect(prompt, task).toContain(`  It opens: ${opening}`);
+      // Never an order: not in the editor's brief.
+      expect(prompt, task).not.toContain("# The editor's brief for this version");
+    }
+    // What was said about the finished video goes to no writer; what the checkers read has none of it.
+    for (const prompt of Object.keys(s.ai.prompts).filter((t) => t.startsWith('script.')).flatMap(mine)) expect(prompt).not.toContain('His arms look stiff');
+    for (const task of CHECKING) for (const prompt of mine(task)) expect(prompt, task).not.toMatch(/# What the owner said|# The episode's other stories/);
+
+    // Over the aim is a warning; the format's own four minutes are what a script can fail against.
+    const target = runtimeTarget(await db.project.findUniqueOrThrow({ where: { id: second } }));
+    expect(target).toEqual({ minSec: 120, maxSec: 180, targetSec: 150, limitSec: 240 });
+    expect(v2.row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: true, targetDurationSec: 150 });
+  });
+
+  it('a script cut to a length is written to that length: the planner, the writer and the editor are given it, and what came back is recorded beside it', async () => {
+    const s = setup();
+    const projectId = await approvedArchitecture(s, 'EPISODE_STORY');
+    await scripted(s, projectId);
+    const job = await s.projects.reviseScript(projectId, { baseVersion: 1, brief: 'Cut this script to 140 seconds or less (test).', maxSec: 140 }, 'editor');
+    await s.runner.drain();
+    expect((await db.job.findUniqueOrThrow({ where: { id: job.id } })).status).toBe('SUCCEEDED');
+    const v2 = (await loadVersion(db, projectId, 2))!;
+    for (const task of WRITING) {
+      expect(s.ai.prompts[task]!.at(-1), task).toContain('about 2:10 of narration (acceptable 2:00–2:20)');
+      expect(s.ai.systems[task]!.at(-1), task).toContain('2:00 to 2:20 long (minutes and seconds)');
+    }
+    const seconds = v2.row.estimatedDurationSec!;
+    expect(v2.row.stats).toMatchObject({ askedMaxSec: 140, targetSec: 130 });
+    const progress = (await db.projectEvent.findMany({ where: { projectId, type: 'JOB_PROGRESS', jobId: job.id }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
+    expect(progress[0]).toMatch(/^Revising the whole script of script v1 from the editor's brief: .*, to run 140 s or less$/);
+    expect(progress.at(-1)).toContain(`; cut to 140 s or less asked for, ${seconds} s made`);
   });
 });
 

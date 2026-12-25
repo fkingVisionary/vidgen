@@ -1,4 +1,4 @@
-import { scriptStyleProfile, withScriptStyle, type ScriptStyleProfile } from '@docengine/core';
+import { scriptStyleProfile, withScriptStyle, type FictionDevicePolicy, type ScriptStyleProfile } from '@docengine/core';
 import { projectStoryChannel, sizingMinutes } from './style.ts';
 import {
   CURRENT_STORY_ENGINE,
@@ -36,7 +36,7 @@ import {
   type RemovedCandidate,
   type ScoredCandidate,
 } from './mining.ts';
-import { DEFAULT_STORY_FRAMING, PROMPT_VERSION, criticSystemPrompt, miningSystemPrompt, miningUserPrompt, selectionSystemPrompt } from './prompts.ts';
+import { DEFAULT_STORY_FRAMING, criticSystemPrompt, miningSystemPrompt, miningUserPrompt, selectionSystemPrompt, storyPromptVersion, withStoryFictionPolicy } from './prompts.ts';
 import { computeMiningReport } from './quality.ts';
 import { CriticOutput, MiningOutput, SelectionOutput } from './schemas.ts';
 import { CostCeiling, countBy, renderCandidateForCritic } from './util.ts';
@@ -92,7 +92,8 @@ interface Prior {
 }
 
 class MiningRun {
-  private readonly steps: StepCheckpoint<Step>;
+  /** Its saved progress, kept under its channel's prompt version (set in run). */
+  private steps: StepCheckpoint<Step>;
   private readonly ceiling: CostCeiling;
   private stats!: Stats;
 
@@ -112,12 +113,16 @@ class MiningRun {
   private style: ScriptStyleProfile = scriptStyleProfile(null);
   /** The kind of film the channel makes (its profile's narrative framing). */
   private framing = DEFAULT_STORY_FRAMING;
+  /** Its profile's narrative.fictionDevices: where they are forbidden its prompts, and its prompt version, say so. */
+  private fictionDevices: FictionDevicePolicy = 'allowed';
   private minutes = { min: 0, max: 0 };
 
   async run(): Promise<Record<string, unknown>> {
     const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
     this.style = channel.style;
     this.framing = channel.framing;
+    this.fictionDevices = channel.fictionDevices;
+    this.steps = new StepCheckpoint(this.ctx, STEPS, storyPromptVersion(channel.fictionDevices));
     // Sized for the production's minutes: its format's, or the project's own longer target.
     const minutes = sizingMinutes(channel.minutes, this.ctx.project);
     this.minutes = { ...minutes };
@@ -135,7 +140,7 @@ class MiningRun {
     const target = runtimeTarget(ctx.project);
     const prior = await this.loadPrior(dossier.id, evidence);
     this.stats = {
-      promptVersion: PROMPT_VERSION,
+      promptVersion: storyPromptVersion(this.fictionDevices),
       dossierVersion: dossier.version,
       models: [],
       proposed: 0,
@@ -301,7 +306,7 @@ class MiningRun {
           task: 'story.mine',
           schema: MiningOutput,
           schemaName: 'StoryCandidates',
-          system: withScriptStyle(miningSystemPrompt(this.framing), this.style, 'story'),
+          system: withStoryFictionPolicy(withScriptStyle(miningSystemPrompt(this.framing), this.style, 'story'), this.fictionDevices),
           messages: [
             {
               role: 'user',
@@ -400,7 +405,7 @@ class MiningRun {
           task: 'story.select',
           schema: SelectionOutput,
           schemaName: 'StorySelection',
-          system: withScriptStyle(selectionSystemPrompt(target, this.cfg.limits.selection), this.style, 'story'),
+          system: withStoryFictionPolicy(withScriptStyle(selectionSystemPrompt(target, this.cfg.limits.selection), this.style, 'story'), this.fictionDevices),
           messages: [
             {
               role: 'user',
