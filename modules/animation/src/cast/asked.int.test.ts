@@ -1,4 +1,5 @@
 import { ALL_MOCK, MockStorageProvider, createProviders } from '@docengine/providers';
+import { PRESENTER_SET_KEYS } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
@@ -88,6 +89,9 @@ describe('KI-966: a drawing its owner asks for again', () => {
     await expect(ask('character', real.id, 'the robe is torn')).resolves.toMatchObject({ name: 'Anna Lindqvist' });
     await db.castCharacter.update({ where: { id: real.id }, data: { key: 'say-what-presenter-2', name: 'The Say What? presenter', basis: 'FICTION' } });
     await expect(ask('character', real.id)).rejects.toThrow(/presenter: its drawing is made by hand/);
+    // Where the presenter speaks from: the episode's own render paints it, and no story's would ever take the request up.
+    const studio = (await s.cast.ensureSet({ key: PRESENTER_SET_KEYS[0], name: 'The studio', description: 'a warm desk area with shelves behind' })).item;
+    await expect(ask('set', studio.id)).rejects.toThrow(/where the presenter speaks from/);
     // Taking a request back is never refused for what the note or the person is.
     await expect(ask('character', real.id, null)).resolves.toMatchObject({ asked: null });
 

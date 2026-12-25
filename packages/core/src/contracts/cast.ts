@@ -172,6 +172,12 @@ export type CastRedrawTried = z.infer<typeof CastRedrawTried>;
 export const CAST_REDRAW_KINDS = ['character', 'pose', 'prop', 'set'] as const;
 export type CastRedrawKind = (typeof CAST_REDRAW_KINDS)[number];
 
+/**
+ * The presenter's sets in a channel's library (their keys), painted by the episode's frame render and never by a story's:
+ * @docengine/episode-media's PRESENTER_SETS (l0-frame.test.ts in the judge package reads that the two agree).
+ */
+export const PRESENTER_SET_KEYS = ['presenter-studio', 'presenter-archive', 'presenter-map-room'] as const;
+
 /** What the page sends: the drawing, and what is wrong with it (null: keep it after all). */
 export const CastRedrawInput = z.object({ kind: z.enum(CAST_REDRAW_KINDS), id: z.uuid(), note: z.string().trim().min(3).max(200).nullable() }).strict();
 export type CastRedrawInput = z.infer<typeof CastRedrawInput>;

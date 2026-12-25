@@ -1,4 +1,4 @@
-import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, TransitionError, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
+import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, PRESENTER_SET_KEYS, TransitionError, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
 import type { Database, Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError } from '@docengine/pipeline';
 import { budgetCheck, spentUsd, stepEstimateUsd } from '../../budget.ts';
@@ -202,12 +202,6 @@ export interface FrameGrant {
  * episode-media, and l0-frame.test.ts reads that the two agree).
  */
 export const FRAME_RENDER_SETS_CEILING_USD = 0.5;
-
-/**
- * The presenter's sets a channel's library holds (their keys): @docengine/episode-media's PRESENTER_SETS (the judge
- * package does not depend on episode-media; l0-frame.test.ts reads that the two agree).
- */
-export const PRESENTER_SET_KEYS = ['presenter-studio', 'presenter-archive', 'presenter-map-room'] as const;
 
 const ACTIVE: readonly JobStatus[] = ['QUEUED', 'RUNNING'];
 const minutes = (s: number) => `${(s / 60).toFixed(1).replace(/\.0$/, '')} min`;

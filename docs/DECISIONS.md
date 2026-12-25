@@ -6975,8 +6975,9 @@ drawings' own records, with no migration.
   other words. One that could not be tried (the render's money, the drawing service) stays asked for.
 -  **A person brings their poses.** The poses the video uses are drawn again from the person's new picture, the others
   when a video next needs them; the price counts every pose in use. One pose can be asked for alone.
--  **What cannot be asked.** The presenter (made by hand), a drawing not in use, and anything while a video of the
-  channel is being made. A note may not name the real person a figure stands for: it is told to the painter, and a
-  real person is drawn as a general figure, never a likeness (`REAL_LIKENESS_RULE`).
+-  **What cannot be asked.** The presenter (made by hand), the places they speak from (`PRESENTER_SET_KEYS`: the
+  episode's own render paints them, and no story's would take the request up), a drawing not in use, and anything
+  while a video of the channel is being made. A note may not name the real person a figure stands for: it is told to
+  the painter, and a real person is drawn as a general figure, never a likeness (`REAL_LIKENESS_RULE`).
 -  **Its money.** None by itself: one picture and its check for each drawing asked for, a few cents, in the render the
   owner confirms.

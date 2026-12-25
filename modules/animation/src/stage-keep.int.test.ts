@@ -18,7 +18,7 @@ import { createAnimationRenderStage } from './stage/job.ts';
 import { HELD_ENTRY, keptStagingKey, keptStagingOfRenderKey, loadKeptStaging, saveKeptStaging, type KeepStagingMode, type KeptStaging } from './stage/keep-staging.ts';
 import type { ChoreographyOutput, SceneOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
-import { storyTag, tagged } from './stage/story-keys.ts';
+import { storyTag, tagged, untagged } from './stage/story-keys.ts';
 
 /**
  * STAGEKEEP-1 (KI-896) through the ANIMATION_RENDER job, against a real database with a scripted AI, a priced stand-in
@@ -55,7 +55,7 @@ class StageAI extends FakeStoryboardAI {
   /** The director scores every scene 8, or (`lowAll`) every scene of a read 5 with a note; the shots of each of its reads. */
   lowAll = false;
   reads: string[][] = [];
-  /** What the cast review finds fault with, by the end of its item's key ("police-car"). */
+  /** What the cast review finds fault with, by its item's key without the story's tag ("police-car"). */
   faults: Record<string, string> = {};
   /** Set: the asset QA refuses every new picture of a thing. */
   badThings = false;
@@ -88,7 +88,7 @@ class StageAI extends FakeStoryboardAI {
     }
     if (req.task === 'animation.cast-review') {
       const items = [...user.matchAll(/^(\d+)\. \S+ (\S+)$/gm)].map((m) => ({ item: Number(m[1]), key: m[2]! }));
-      const flagged = items.flatMap(({ item, key }) => Object.entries(this.faults).filter(([end]) => key.endsWith(end)).map(([, issue]) => ({ item, issue })));
+      const flagged = items.flatMap(({ item, key }) => (this.faults[untagged(key)] ? [{ item, issue: this.faults[untagged(key)]! }] : []));
       return answer({ consistent: true, distinguishable: true, periodAppropriate: true, flagged, notes: [] });
     }
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.95, surfaces: [] });

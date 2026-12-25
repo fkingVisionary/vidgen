@@ -1,4 +1,4 @@
-import { ACTIVITY_WORDS, AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicSource, type MusicTone, type ScriptStyleKey } from '@docengine/core';
+import { ACTIVITY_WORDS, AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, PRESENTER_SET_KEYS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicSource, type MusicTone, type ScriptStyleKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, useParams } from 'react-router';
@@ -680,7 +680,7 @@ function CastSection({ channelRef, frozen }: { channelRef: string; frozen: boole
 }
 
 function CastGrid({ cast, channelRef, canAsk }: { cast: CastLibraryView; channelRef: string; canAsk: boolean }) {
-  // The presenter's one drawing is made by hand: nothing to ask of a render.
+  // The presenter's one drawing is made by hand, and no story's render draws the places they speak from: nothing to ask.
   const again = (x: CastLibraryView['props'][number] | CastLibraryView['sets'][number], kind: 'prop' | 'set') =>
     x.status === 'APPROVED' && <CastRedraw channelRef={channelRef} name={x.name} choices={[{ kind, id: x.id, label: x.name, ...(x.redraw ? { redraw: x.redraw } : {}) }]} canAsk={canAsk} />;
   if (!cast.characters.length && !cast.props.length && !cast.sets.length) return <p className="text-sm text-stone-500">The library is empty: the first render makes what it needs.</p>;
@@ -744,7 +744,7 @@ function CastGrid({ cast, channelRef, canAsk }: { cast: CastLibraryView; channel
                 <Sprite src={x.imageUrl} alt={x.name} wide />
                 <p className="text-xs font-medium break-words text-stone-900">{x.name}</p>
                 {statusPill(x.status)}
-                {again(x, 'set')}
+                {!(PRESENTER_SET_KEYS as readonly string[]).includes(x.key) && again(x, 'set')}
               </li>
             ))}
           </ul>

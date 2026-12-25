@@ -1,5 +1,5 @@
 import { Prisma, type Database } from '@docengine/database';
-import { CastRedrawAsked, CastRedrawInput, CastRedrawTried, type CastRedrawKind } from '@docengine/core';
+import { CastRedrawAsked, CastRedrawInput, CastRedrawTried, PRESENTER_SET_KEYS, type CastRedrawKind } from '@docengine/core';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { findChannel, getEffectiveGuide } from '../channel/service.ts';
 import { untagged } from '../stage/story-keys.ts';
@@ -36,6 +36,8 @@ const write = (db: Pick<Database, '$executeRaw'>, kind: CastRedrawKind, id: stri
   db.$executeRaw`UPDATE ${TABLE[kind]} SET qa = ((CASE WHEN jsonb_typeof(qa) = 'object' THEN qa ELSE '{}'::jsonb END) - 'redrawAsked') || ${JSON.stringify(fields)}::jsonb WHERE id = ${id}::uuid AND status = 'APPROVED'`;
 
 interface Drawing {
+  /** Its key in the library (a pose's: its person's). */
+  key: string;
   name: string;
   status: string;
   /** The person it shows, where it shows one. */
@@ -50,18 +52,19 @@ async function drawingOf(db: Database, channelId: string, kind: CastRedrawKind, 
     const c = kind === 'pose' ? pose?.character : await db.castCharacter.findUnique({ where: { id }, select });
     if (!c || c.channelId !== channelId) return null;
     const person = { key: c.key, name: c.name, real: c.basis === 'REAL_LABELLED' };
-    return pose ? { name: `${c.name}, ${pose.poseKey}`, status: c.status === 'APPROVED' ? pose.status : c.status, person } : { name: c.name, status: c.status, person };
+    return pose ? { key: c.key, name: `${c.name}, ${pose.poseKey}`, status: c.status === 'APPROVED' ? pose.status : c.status, person } : { key: c.key, name: c.name, status: c.status, person };
   }
-  const select = { name: true, status: true, channelId: true } as const;
+  const select = { key: true, name: true, status: true, channelId: true } as const;
   const row = kind === 'prop' ? await db.castProp.findUnique({ where: { id }, select }) : await db.castSet.findUnique({ where: { id }, select });
-  return row && row.channelId === channelId ? { name: row.name, status: row.status, person: null } : null;
+  return row && row.channelId === channelId ? { key: row.key, name: row.name, status: row.status, person: null } : null;
 }
 
 /**
  * Asks for a drawing to be made again in the next render that uses it, or takes that back (`note` null). Refused while a
  * video of the channel is waiting or being made (its price was agreed without this drawing), for the channel's presenter
- * (it has one drawing, made by hand), and for a note that names a real person: the note is part of what the painter is
- * told, and a real person is never drawn by name.
+ * (it has one drawing, made by hand) and the places the presenter speaks from (no story's render draws them, so it would
+ * be asked for ever), and for a note that names a real person: the note is part of what the painter is told, and a real
+ * person is never drawn by name.
  */
 export async function askRedraw(db: Database, channelRef: string, raw: CastRedrawInput, actor: string): Promise<{ name: string; asked: CastRedrawAsked | null }> {
   const input = CastRedrawInput.parse(raw);
@@ -70,6 +73,9 @@ export async function askRedraw(db: Database, channelRef: string, raw: CastRedra
   const drawing = await drawingOf(db, channel.id, input.kind, input.id);
   if (!drawing) throw new NotFoundError('Drawing', input.id);
   if (drawing.status !== 'APPROVED') throw new ConflictError(`"${drawing.name}" is not in use: a render draws it by itself when it needs it`);
+  if (input.note !== null && input.kind === 'set' && (PRESENTER_SET_KEYS as readonly string[]).includes(drawing.key)) {
+    throw new ConflictError(`"${drawing.name}" is where the presenter speaks from: a story's video does not draw it, so it cannot be asked for here`);
+  }
   if (input.note !== null && drawing.person) {
     const guide = await getEffectiveGuide(db, channel.id);
     if (isPresenter(visualPolicy(guide.content.profile), untagged(drawing.person.key), drawing.person.name)) throw new ConflictError(`"${drawing.person.name}" is the channel's presenter: its drawing is made by hand and is never drawn again by a render`);

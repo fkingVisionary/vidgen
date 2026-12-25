@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { OWNER_HOLD_WORDS, frameHoldStepOf, ownerHold, type AutonomyLevel, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
+import { OWNER_HOLD_WORDS, PRESENTER_SET_KEYS, frameHoldStepOf, ownerHold, type AutonomyLevel, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import { DIRECTOR_ACTOR, DIRECTOR_HOLD_CODES, type EpisodeSnapshot, type HoldSpec, type ResumeSnap } from './director-ctx.ts';
@@ -7,7 +7,7 @@ import type { ProductionView } from './production-facts.ts';
 import { runtimeCheckKey } from './runtime.ts';
 import type { FinishState, GrantSeen } from './steps/assembling.ts';
 import { frameStepAnswered, frameStepKey, frameStepMovedOn, frameStepOfKey, type FrameNarration } from './steps/frame-l0.ts';
-import { FRAME_RENDER_SETS_CEILING_USD, PRESENTER_SET_KEYS, advisedRenderHold, decideFrame, decideProducing, frameFactsAnswered, type AdvisedRender, type FrameFacts, type FrameJobFact, type ProducingExtra, type StaleFact } from './steps/producing.ts';
+import { FRAME_RENDER_SETS_CEILING_USD, advisedRenderHold, decideFrame, decideProducing, frameFactsAnswered, type AdvisedRender, type FrameFacts, type FrameJobFact, type ProducingExtra, type StaleFact } from './steps/producing.ts';
 
 /**
  * L0-FRAME (KI-640): at L0 nothing moves the presenter's lines (the episode's frame) on but the owner. PRODUCING's frame
