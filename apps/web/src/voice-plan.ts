@@ -21,6 +21,7 @@ import {
   type VoicePlanView,
   type VoiceProductionView,
   type ApproveAllTakesView,
+  type OldReadingsView,
   type VoiceProfileRef,
   type VoiceProfileView,
   type VoiceQaFinding,
@@ -513,6 +514,25 @@ export function approveAllText(r: ApproveAllTakesView): string {
   if (r.alreadyApproved) parts.push(`${r.alreadyApproved} ${r.alreadyApproved === 1 ? 'was' : 'were'} already approved`);
   if (r.waiting.length) parts.push(`${r.waiting.length} ${r.waiting.length === 1 ? 'has' : 'have'} no take to approve yet (${r.waiting.join(', ')})`);
   return parts.join('; ');
+}
+
+/**
+ * What the page says when a name was corrected after it was recorded (KI-973): "3 parts still say it the old way:
+ * record them again, about US$0.05". `it`: the name the line stands beside; without one, any name. Null: no part does.
+ */
+export function oldReadingsText(
+  parts: readonly OldReadingsView['parts'][number][],
+  mock: boolean,
+  it = false,
+): string | null {
+  if (!parts.length) return null;
+  const one = parts.length === 1;
+  const priced = parts.every((p) => p.estimatedUsd !== null);
+  const usd = parts.reduce((n, p) => n + (p.estimatedUsd ?? 0), 0);
+  const about = usd < 0.01 ? 'under US$0.01' : `about ${withLocal(`US$${usd.toFixed(2)}`, usd)}`;
+  const cost = mock ? 'MOCK voice: no cost' : priced ? about : 'the cost is not known yet';
+  const say = `${parts.length} ${one ? 'part still says' : 'parts still say'} ${it ? 'it' : 'a name'} the old way`;
+  return `${say}: record ${one ? 'it' : 'them'} again, ${cost}`;
 }
 
 /**

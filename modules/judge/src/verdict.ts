@@ -176,7 +176,7 @@ export interface PrecheckResult {
 }
 
 /** Voice findings a new take of the chunk can fix. */
-const REGENERABLE = new Set<VoiceQaFinding['kind']>(['MISSING_AUDIO', 'MISSING_ALIGNMENT', 'ALIGNMENT_INCOMPLETE', 'GENERATION_FAILED', 'STORAGE_FAILED', 'TAKE_REJECTED', 'STALE_TEXT', 'DURATION_ANOMALY', 'EXCESSIVE_SILENCE', 'SPOKEN_FORM_CHECK', 'PERFORMANCE_CHECK']);
+const REGENERABLE = new Set<VoiceQaFinding['kind']>(['MISSING_AUDIO', 'MISSING_ALIGNMENT', 'ALIGNMENT_INCOMPLETE', 'GENERATION_FAILED', 'STORAGE_FAILED', 'TAKE_REJECTED', 'STALE_TEXT', 'DURATION_ANOMALY', 'EXCESSIVE_SILENCE', 'PRONUNCIATION_CHANGED', 'SPOKEN_FORM_CHECK', 'PERFORMANCE_CHECK']);
 /** Voice findings that are the autopilot's own business (it approves the takes that pass QA) or no fault (MOCK audio). */
 const NOT_A_FAULT = new Set<VoiceQaFinding['kind']>(['TAKE_UNREVIEWED', 'MOCK_AUDIO']);
 

@@ -5,11 +5,13 @@ import {
   VoiceProfileOrigin,
   VoiceScope,
   chosenRun,
+  estimateCost,
   runTakes,
   type CostBasis,
   type JobView,
   type NarrationRunView,
   type NarrationSummaryView,
+  type OldReadingsView,
   type VoiceAssemblyVersionView,
   type VoiceAssemblyView,
   type VoiceChunkView,
@@ -35,8 +37,8 @@ import { newRunConfig, runConfig, takeConfig, type ProfileRow } from './config.t
 import { LEDGER, sumReported, takeCost, type LedgerRow, type TakeCost } from './cost.ts';
 import { profileViews, resolveProduction, type Production } from './profiles.ts';
 import { withdrawnTerms, type LexiconEntry } from './pronunciation.ts';
-import { readAlignment, readPerformance, readQa, readSpans, staleChunk, takeStatus } from './runs.ts';
-import { liveRunQa } from './service.ts';
+import { readAlignment, readPerformance, readQa, readSpans, staleChunk, takeStatus, takesWithOldReadings } from './runs.ts';
+import { liveRunQa, runNames } from './service.ts';
 import { approvedScript, loadScriptForVoice } from './script.ts';
 
 /**
@@ -436,6 +438,28 @@ export interface VoiceViewDeps {
   toJobView: (job: never) => JobView;
 }
 
+/** The parts of a run that say a name the old way, and about what recording each again costs (KI-973; null: none). */
+async function oldReadings(
+  db: Database,
+  voice: VoiceProvider,
+  runId: string,
+  shown: RunRow | null,
+  approved: { id: string } | null,
+): Promise<OldReadingsView | null> {
+  const include = { chunks: RUN_INCLUDE.chunks, profile: RUN_INCLUDE.profile };
+  const run = shown?.id === runId ? shown : await db.voiceRun.findUniqueOrThrow({ where: { id: runId }, include });
+  const old = takesWithOldReadings(run.chunks, await runNames(db, run, approved));
+  if (!old.length) return null;
+  const { model } = runConfig(run, voice).effective;
+  const parts = old.map(({ chunk, take, changed }) => {
+    const quantity = take.characters ?? take.performanceText?.length ?? chunk.sourceText.length;
+    const cost = estimateCost(voice.info.name, model, [{ unit: 'CHARACTERS', quantity }], voice.info.rates);
+    const estimatedUsd = voice.info.mock ? 0 : cost.unpriced.length ? null : cost.costUsd;
+    return { chunkId: chunk.id, ref: `#${chunk.chunkIndex + 1}`, terms: changed.map((c) => c.term), estimatedUsd };
+  });
+  return { runId: run.id, run: run.number, mock: voice.info.mock, parts };
+}
+
 export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNumber: number | undefined): Promise<VoiceView> {
   const { db, providers } = deps;
   const voice = providers.voice;
@@ -474,6 +498,8 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
       : !fullRun
         ? { allowed: false, reason: `Generate the whole script (a full run) first: an audition is not the narration${approved ? ` of script v${approved.version}` : ''}` }
         : { allowed: true, reason: null };
+  // For the narration that counts, whichever run the page shows; an older script's takes are never used again.
+  const named = fullRun ?? (shown && approved && shown.scriptId === approved.id ? shown : undefined);
   return {
     project: { id: project.id, slug: project.slug, title: project.title, status: project.status },
     script: approved,
@@ -505,6 +531,7 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
       updatedAt: p.updatedAt.toISOString(),
       withdrawn: withdrawn.get(p.term) ?? null,
     })),
+    oldReadings: named && pronunciations.length ? await oldReadings(db, voice, named.id, selected, approved) : null,
     editorial: { generate, approve },
     confirmCharacters: deps.confirmCharacters,
     activeJob: activeJob ? deps.toJobView(activeJob as never) : null,

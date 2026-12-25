@@ -94,6 +94,7 @@ import type {
   VisualRealism,
   VisualTreatment,
 } from './enums.ts';
+import type { ApproveAllTakesView } from './voice-views.ts';
 
 /** Human-readable labels for the dashboard. Kept out of the enums so copy can change freely. */
 
@@ -509,6 +510,12 @@ export const CHUNK_BOUNDARY_LABELS: Record<ChunkBoundary, string> = {
 };
 export const PRONUNCIATION_STATUS_LABELS: Record<PronunciationStatus, string> = { PENDING: 'To check', APPROVED: 'Approved', FLAGGED: 'Heard wrong' };
 export const PRONUNCIATION_METHOD_LABELS: Record<PronunciationMethod, string> = { DEFAULT: "The voice's own reading", ALIAS: 'Say it as (alias)', IPA: 'Phonemes (IPA)', CMU: 'Phonemes (CMU Arpabet)' };
+/** Takes worth a listen, in one line: '"1637" was read as "sixteen thirty-seven" (#3, #7); and 2 more' (null: none). */
+export function takesToHearText(r: Pick<ApproveAllTakesView, 'listen' | 'listenMore'>): string | null {
+  if (!r.listen.length) return null;
+  const groups = r.listen.map((g) => `${g.why} (${g.refs.join(', ')})`).join('; ');
+  return `${groups}${r.listenMore ? `; and ${r.listenMore} more` : ''}`;
+}
 export const PRONUNCIATION_TERM_KIND_LABELS: Record<PronunciationTermKind, string> = { NAME: 'Name', PLACE: 'Place', ORGANISATION: 'Organisation', FOREIGN: 'Foreign word', TERM: 'Term', ABBREVIATION: 'Abbreviation' };
 /** Where a setting came from (chips beside an effective value). */
 export const CONFIG_SOURCE_LABELS: Record<ConfigSource, string> = { PROFILE: 'profile', PROJECT: 'project', RUN: 'run', TAKE: 'take' };

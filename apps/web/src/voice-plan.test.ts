@@ -2,6 +2,7 @@ import {
   CHUNK_SECONDS,
   DEFAULT_VOICE_PROFILE_CONFIG,
   VOICE_ACCEPTANCE_EXPERIMENT,
+  takesToHearText,
   wordsForSeconds,
   type EffectiveVoiceConfig,
   type VoiceChunkView,
@@ -34,6 +35,7 @@ import {
   parseDirections,
   plansEstimate,
   noOwnVoiceLabel,
+  oldReadingsText,
   productionMode,
   productionModeWord,
   productionRefusal,
@@ -395,7 +397,8 @@ describe('profiles and takes', () => {
 });
 
 describe('reviewing a run', () => {
-  const result = (r: Partial<Parameters<typeof approveAllText>[0]>) => ({ approved: 0, skipped: 0, alreadyApproved: 0, total: 11, blocked: [], waiting: [], ...r });
+  const none = { approved: 0, skipped: 0, alreadyApproved: 0, blocked: [], waiting: [], listen: [], listenMore: 0 };
+  const result = (r: Partial<Parameters<typeof approveAllText>[0]>) => ({ ...none, total: 11, ...r });
 
   it('say what "Approve all takes" did in plain words', () => {
     expect(approveAllText(result({ approved: 11 }))).toBe('Approved 11 takes');
@@ -408,6 +411,36 @@ describe('reviewing a run', () => {
     expect(approveAllText(result({ approved: 3, alreadyApproved: 8 }))).toBe('Approved 3 takes; 8 were already approved');
     expect(approveAllText(result({ alreadyApproved: 10, waiting: ['#5'] }))).toBe('No take was approved; 10 were already approved; 1 has no take to approve yet (#5)');
     expect(approveAllText(result({ total: 0 }))).toBe('This run has no takes yet');
+  });
+
+  it('say which parts still say a corrected name the old way, and what recording them again costs (KI-973)', () => {
+    // One part for each price.
+    const parts = (...usd: (number | null)[]) =>
+      usd.map((estimatedUsd, i) => ({ chunkId: `c${i}`, ref: `#${i + 1}`, terms: ['Thijs'], estimatedUsd }));
+    const it = (...usd: (number | null)[]) => oldReadingsText(parts(...usd), false, true);
+    const p = 0.0167;
+    expect(it(p, p, p)).toBe('3 parts still say it the old way: record them again, about US$0.05');
+    expect(it(0.02)).toBe('1 part still says it the old way: record it again, about US$0.02');
+    expect(it(0.004)).toBe('1 part still says it the old way: record it again, under US$0.01');
+    expect(it(p, null)).toBe('2 parts still say it the old way: record them again, the cost is not known yet');
+    expect(it()).toBeNull();
+    expect(oldReadingsText(parts(p, p), false)).toBe(
+      '2 parts still say a name the old way: record them again, about US$0.03',
+    );
+    expect(oldReadingsText(parts(0), true, true)).toBe(
+      '1 part still says it the old way: record it again, MOCK voice: no cost',
+    );
+  });
+
+  it('put the takes worth a listen in one line for the activity log (KI-973)', () => {
+    expect(takesToHearText({ listen: [], listenMore: 0 })).toBeNull();
+    const listen = [
+      { why: '"1637" was read as "sixteen thirty-seven"', refs: ['#3', '#7'] },
+      { why: 'read faster or slower than the rest', refs: ['#4'] },
+    ];
+    expect(takesToHearText({ listen, listenMore: 2 })).toBe(
+      '"1637" was read as "sixteen thirty-seven" (#3, #7); read faster or slower than the rest (#4); and 2 more',
+    );
   });
 
   // The Tulip Mania audition's QA: two red findings that stop only the final narration, the takes' own findings beside them.

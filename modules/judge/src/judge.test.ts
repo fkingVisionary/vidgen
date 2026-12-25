@@ -107,6 +107,11 @@ describe('pre-checks (no model call)', () => {
     expect(back.fixes.map((f) => f.target)).toEqual(['#2', '#5']);
     expect(chunksOf(back.fixes)).toEqual([2, 5]);
     expect(precheck({ gate: 'VOICE', voiceFindings: [v('GENERATION_FAILED', '#2'), v('PRONUNCIATION_UNRESOLVED', null)] })).toMatchObject({ verdict: 'ESCALATE', summary: expect.stringMatching(/a new take cannot fix/) });
+    // A name corrected after it was recorded: a new take says it right. Past the voice it is a warning, and no fault.
+    const changed = (severity?: 'WARNING') =>
+      precheck({ gate: 'VOICE', voiceFindings: [v('PRONUNCIATION_CHANGED', '#4', severity)] });
+    expect(changed()).toMatchObject({ verdict: 'SEND_BACK', fixes: [{ target: '#4' }] });
+    expect(changed('WARNING')).toBeNull();
   });
 
   const f = (kind: StoryboardQaFinding['kind'], ref: string | null, severity: StoryboardQaFinding['severity'] = 'BLOCKING'): StoryboardQaFinding => ({ kind, severity, ref, detail: `${kind} (test)` });

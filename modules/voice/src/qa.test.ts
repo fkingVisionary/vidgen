@@ -1,7 +1,25 @@
+import { DEFAULT_DELIVERY, type PronunciationConfig, type VoiceQaFinding } from '@docengine/core';
 import type { VoiceChunk, VoiceGeneration, VoiceGenerationStatus } from '@docengine/database';
+import { ElevenLabsVoiceProvider } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
+import { planChunks } from './chunking.ts';
+import { prepareTake } from './prepare.ts';
+import { rulesFor, type LexiconEntry } from './pronunciation.ts';
 import { DEAD_AIR_LIMITS, SILENCE_LIMITS, UNTIMED_WORD_MS, configurationFindings, takeQa } from './qa.ts';
-import { PACE_LIMITS, assemblyMismatch, paceFindings, runQa, speakingRate, takeStatus, usableTake, type RunChunk } from './runs.ts';
+import {
+  LISTEN_TAKES,
+  PACE_LIMITS,
+  assemblyMismatch,
+  changedReadings,
+  paceFindings,
+  runQa,
+  speakingRate,
+  takeStatus,
+  usableTake,
+  worthAListen,
+  type RunChunk,
+  type RunNames,
+} from './runs.ts';
 import { toSpoken } from './spoken.ts';
 import { wordSpans } from './text.ts';
 
@@ -261,5 +279,182 @@ describe('takes made with another voice than their run', () => {
       { kind: 'CONFIGURATION_DIFFERS', severity: 'WARNING', ref: '#2', detail: "Chunk 2's take 3 was made with the production profile Tulip narrator v2: voice: v2 (run: v1), stability: 0.4 (run: 0.5)" },
       { kind: 'CONFIGURATION_DIFFERS', severity: 'WARNING', ref: '#3', detail: "Chunk 3's take 2 was made with a temporary override: stability: 0.3 (run: 0.5)" },
     ]);
+  });
+});
+
+describe('a name corrected after its take was made (KI-973)', () => {
+  type ProfileRule = PronunciationConfig['rules'][number];
+  const TEXT = 'Thijs met Pieter van Haarlem in 1637, and Haarlem never forgot it.';
+  const entry = (term: string, over: Partial<LexiconEntry> = {}): LexiconEntry => ({
+    term,
+    kind: 'NAME',
+    method: 'DEFAULT',
+    pronunciation: null,
+    status: 'APPROVED',
+    source: 'DETECTED',
+    hint: null,
+    edited: true,
+    ...over,
+  });
+  const alias = (term: string, said: string) => entry(term, { method: 'ALIAS', pronunciation: said });
+  const ipa = (term: string, said: string) => entry(term, { method: 'IPA', pronunciation: said });
+  const names = (entries: LexiconEntry[], over: Partial<RunNames> = {}): RunNames => ({
+    entries,
+    profileRules: [],
+    stopsApproval: true,
+    ...over,
+  });
+  /** A take of TEXT made while the list read like this, as the stage makes one: `own` is its own profile's rules. */
+  const made = (entries: LexiconEntry[], own: ProfileRule[] | null = null, model = 'eleven_v4') => {
+    // It only prepares the text here: nothing is sent (the fetch is a stand-in).
+    const provider = new ElevenLabsVoiceProvider({
+      apiKey: 'test-key',
+      model,
+      outputFormat: 'mp3_44100_128',
+      fetch: async () => new Response('{}'),
+    });
+    const facts = { delivery: DEFAULT_DELIVERY, infoClass: 'DOCUMENTED' as const };
+    const block = { id: 'b1', key: '1.1', text: TEXT, speakerId: null, order: 0, ...facts };
+    const [planned] = planChunks([{ id: 's', key: 'SC01', blocks: [block] }], { minWords: 150, maxWords: 200 });
+    const { prepared } = prepareTake({
+      chunk: planned!,
+      blocks: new Map([['1.1', facts]]),
+      strategy: 'PLAIN',
+      numberStyle: 'UK',
+      ...rulesFor(TEXT, entries, own ?? []),
+      provider,
+      model,
+      settings: provider.normalizeSettings({}).settings,
+      context: { previousText: null, nextText: null },
+      seed: 7,
+    });
+    const config = own ? { effective: { pronunciation: { rules: own } } } : null;
+    const of = { status: 'APPROVED', canonicalText: TEXT, prepared, config };
+    return take('g1', of as unknown as Partial<VoiceGeneration>);
+  };
+  const said = (t: VoiceGeneration, n: RunNames) => changedReadings(t, n).map((c) => `${c.term}: ${c.was} -> ${c.now}`);
+
+  it('finds the take made with another reading, and nothing where the reading is the same', () => {
+    const old = [alias('Thijs', 'Tice')];
+    expect(said(made(old), names([alias('Thijs', 'Tays')]))).toEqual(['Thijs: Tice -> Tays']);
+    expect(said(made(old), names(old))).toEqual([]);
+    // Given one, taken back, or given as sounds: each is another reading; a name the take does not say is none.
+    expect(said(made([entry('Thijs')]), names(old))).toEqual(['Thijs: null -> Tice']);
+    expect(said(made(old), names([entry('Thijs')]))).toEqual(['Thijs: Tice -> null']);
+    expect(said(made(old), names([ipa('Thijs', 'tɛis')]))).toEqual(['Thijs: Tice -> /tɛis/']);
+    expect(said(made([ipa('Thijs', 'tɛis')]), names([ipa('Thijs', '/tɛis/')]))).toEqual([]);
+    expect(said(made(old), names([...old, alias('Texel', 'Tessel')]))).toEqual([]);
+    // Said as it is written is the voice's own reading.
+    expect(said(made([entry('Thijs')]), names([alias('Thijs', 'Thijs')]))).toEqual([]);
+  });
+
+  it('reads the longer name first, as the voice does', () => {
+    const short = [alias('Haarlem', 'Harlem')];
+    const both = [...short, alias('Pieter van Haarlem', 'Peter fan Harlem')];
+    expect(said(made(short), names(both))).toEqual(['Pieter van Haarlem: null -> Peter fan Harlem']);
+    expect(said(made(both), names(both))).toEqual([]);
+  });
+
+  it("uses the take's own profile rules, not the run's", () => {
+    const rule = (term: string, pronunciation: string): ProfileRule => ({ term, method: 'ALIAS', pronunciation });
+    const own = made([], [rule('Thijs', 'Tice')]);
+    expect(said(own, names([], { profileRules: [rule('Thijs', 'Tays')] }))).toEqual([]);
+    expect(said(own, names([alias('Thijs', 'Tays')]))).toEqual(['Thijs: Tice -> Tays']);
+  });
+
+  it('leaves out a name still to decide, a take whose making cannot be read, and how numbers are read', () => {
+    const old = made([alias('Thijs', 'Tice')]);
+    const pending = entry('Haarlem', { status: 'PENDING', edited: false });
+    expect(said(old, names([alias('Thijs', 'Tays'), pending]))).toEqual(['Thijs: Tice -> Tays']);
+    expect(said(old, names([entry('Thijs', { status: 'FLAGGED' })]))).toEqual([]);
+    expect(said(take('g2', { canonicalText: TEXT, prepared: null }), names([alias('Thijs', 'Tays')]))).toEqual([]);
+    // Recorded when 1637 was read as a quantity: no name, so no finding, whatever reads it now.
+    const counted = structuredClone(made([])) as unknown as { prepared: { spokenForms: { spoken: string }[] } };
+    counted.prepared.spokenForms[0]!.spoken = 'one thousand six hundred and thirty-seven';
+    expect(said(counted as unknown as VoiceGeneration, names([]))).toEqual([]);
+  });
+
+  it('asks for no new take where the model takes no sounds: it would say the name the same way', () => {
+    const sounds = [ipa('Thijs', 'tɛis')];
+    expect(said(made(sounds, null, 'eleven_multilingual_v2'), names(sounds))).toEqual([]);
+    expect(said(made(sounds, null, 'eleven_multilingual_v2'), names([ipa('Thijs', 'tɑis')]))).toEqual([]);
+  });
+
+  const withNames = (chunks: RunChunk[], n: RunNames) =>
+    runQa({
+      kind: 'FULL',
+      scriptVersion: 1,
+      approved: { id: 's1', version: 1 },
+      scriptId: 's1',
+      chunks,
+      allBlockKeys: chunks.flatMap((c) => c.blockKeys),
+      approvedBlockText: null,
+      unresolved: [],
+      names: n,
+    });
+
+  it('stops approval only while the voice is under review; later it is told, and blocks nothing', () => {
+    const chunks = [chunk(0, made([alias('Thijs', 'Tice')])), chunk(1, take('b', { status: 'APPROVED' }))];
+    const now = [alias('Thijs', 'Tays')];
+    const detail = '"Thijs" is said as "Tice" in take 1 and is now to be said as "Tays": record this part again';
+    const finding = { kind: 'PRONUNCIATION_CHANGED', ref: '#1', detail };
+    expect(withNames(chunks, names(now))).toEqual([{ ...finding, severity: 'BLOCKING' }]);
+    const later = withNames(chunks, names(now, { stopsApproval: false }));
+    expect(later).toEqual([{ ...finding, severity: 'WARNING' }]);
+    expect(withNames(chunks, names([alias('Thijs', 'Tice')]))).toEqual([]);
+  });
+});
+
+describe('takes worth a listen after "Approve all" (KI-973)', () => {
+  const f = (kind: VoiceQaFinding['kind'], n: number, detail = 'x'): VoiceQaFinding => ({
+    kind,
+    severity: 'WARNING',
+    ref: `#${n}`,
+    detail,
+  });
+  const guess = (n: number, written: string, said: string) =>
+    f('SPOKEN_FORM_CHECK', n, `"${written}" was read as "${said}" — check it`);
+  const year = (n: number) => guess(n, '1637', 'sixteen thirty-seven');
+  const YEAR = '"1637" was read as "sixteen thirty-seven"';
+  const refs = (...ns: number[]) => new Set(ns.map((n) => `#${n}`));
+  const all = refs(...Array.from({ length: 20 }, (_, i) => i + 1));
+  const PACE = 'read faster or slower than the rest';
+
+  it('groups a guessed reading by its phrase, before the pace, whatever order they are found in', () => {
+    const qa = [f('DURATION_ANOMALY', 2), year(3), guess(4, '10:1', 'ten to one'), year(7)];
+    expect(worthAListen(qa, all)).toEqual({
+      listen: [
+        { why: YEAR, refs: ['#3', '#7'] },
+        { why: '"10:1" was read as "ten to one"', refs: ['#4'] },
+        { why: PACE, refs: ['#2'] },
+      ],
+      listenMore: 0,
+    });
+  });
+
+  it('names five takes at most, says how many more there are, and counts a take once', () => {
+    const qa = [...[1, 2, 3, 4].map(year), ...[1, 5, 6, 7].map((n) => f('DURATION_ANOMALY', n))];
+    expect(LISTEN_TAKES).toBe(5);
+    expect(worthAListen(qa, all)).toEqual({
+      listen: [
+        { why: YEAR, refs: ['#1', '#2', '#3', '#4'] },
+        { why: PACE, refs: ['#1', '#5'] },
+      ],
+      listenMore: 2,
+    });
+  });
+
+  it('leaves out what a listener could not decide on, takes not approved now, and what blocks', () => {
+    const nothing = { listen: [], listenMore: 0 };
+    const harmless: VoiceQaFinding['kind'][] = [
+      'MOCK_AUDIO',
+      'ALIGNMENT_INCOMPLETE',
+      'EXCESSIVE_SILENCE',
+      'CONFIGURATION_DIFFERS',
+      'PERFORMANCE_CHECK',
+    ];
+    expect(worthAListen(harmless.map((k) => f(k, 1)), all)).toEqual(nothing);
+    const blocking: VoiceQaFinding = { ...f('DURATION_ANOMALY', 1), severity: 'BLOCKING' };
+    expect(worthAListen([year(3), blocking], refs(1, 2))).toEqual(nothing);
   });
 });

@@ -113,3 +113,40 @@ describe('alignment with and without the markup characters', () => {
     expect(result.words.find((x) => x.word === 'sic')!.startMs).toBe(heard(a, 'sic'));
   });
 });
+
+/** More words are said than are written: each written word still gets the time of its own spoken words (KI-973). */
+describe('alignment of the written word with each spoken form', () => {
+  it.each([
+    // [the script's words, the written word, its first and last spoken words, the word after it]
+    ['They took $1.5 million in cash and left.', '1.5', 'one point', 'dollars', 'in cash'],
+    ['It was worth US$40 million in all.', '40', 'forty', 'dollars', 'in all'],
+    ['A $20-million painting hung there.', '20-million', 'twenty', 'dollar', 'painting'],
+    ['At 5:07 a.m. he left the museum.', '5', 'five', 'seven', 'a.m'],
+    ['He called 911 from the hall.', '911', 'nine', 'one', 'from'],
+    ['It was 20°C inside the vault.', '20', 'twenty', 'Celsius', 'inside'],
+    ['Then Flight 305 took off again.', '305', 'three', 'five', 'took'],
+    ['The 1971 hijacking was never solved.', '1971', 'nineteen', 'seventy-one', 'hijacking'],
+    ['From 5:02-5:15 the hall was empty.', '5', 'five', 'fifteen', 'the hall'],
+  ])('%s', (text, written, first, last, next) => {
+    order = 0;
+    const { chunk, take } = prepared([block('9.1', text)]);
+    const a = timestamps(take.rendered.text);
+    const result = alignTake({
+      canonical: chunk.text,
+      forms: take.prepared.spokenForms,
+      canonicalSentences: chunk.sentences,
+      spokenSentences: take.spokenSentences,
+      rendered: take.rendered,
+      characters: a,
+      mock: false,
+    })!;
+    expect(result.unmatchedWords).toBe(0);
+    // The captions show the script's own words, in its order.
+    expect(result.words.map((w) => text.slice(w.start, w.end))).toEqual(result.words.map((w) => w.word));
+    const said = a.chars.join('');
+    const word = result.words.find((w) => w.word === written)!;
+    expect(word.startMs).toBe(heard(a, first));
+    expect(word.endMs).toBe(a.endMs[said.lastIndexOf(last, said.indexOf(next, said.indexOf(first))) + last.length - 1]);
+    expect(result.words.find((w) => w.word === next.split(' ')[0])!.startMs).toBe(heard(a, next));
+  });
+});
