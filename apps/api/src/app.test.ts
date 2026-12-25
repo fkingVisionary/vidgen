@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HealthView } from '@docengine/core';
 import type { Database } from '@docengine/database';
+import { ProviderError } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
@@ -153,6 +154,37 @@ describe('the deployed app under the shared password', () => {
     expect((await app.inject({ method: 'GET', url: '/', ...from })).json().error).toBe('UNAUTHORIZED');
     expect((await app.inject({ method: 'GET', url: '/', headers: { ...RIGHT, cookie }, ...from })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/', headers: RIGHT, remoteAddress: '198.51.100.20' })).statusCode).toBe(200);
+  });
+
+  it('KI-970: a service that is down for the moment is named, with what to do; any other failure is not', async () => {
+    let failure: Error = new Error('unset');
+    // A database whose every table answers with the failure in hand.
+    const table = new Proxy({}, { get: () => () => Promise.reject(failure) });
+    const db = new Proxy({}, { get: (_, name) => (name === '$queryRaw' ? async () => [{ ok: 1 }] : table) });
+    const env = parseEnv({
+      DATABASE_URL: 'postgresql://u:p@localhost:5432/unused', LOG_LEVEL: 'silent', WEB_DIST_DIR: web,
+    });
+    const c = createContainer(env, pino({ level: 'silent' }), { db: db as unknown as Database });
+    // The storage as it is in use (never called here): its name tells what is down.
+    c.providers = { ...c.providers, storage: { info: { kind: 'STORAGE', name: 's3', mock: false } } as never };
+    const app = await buildApp(c);
+    open.push({ app, c });
+    const said = async (err: Error) => {
+      failure = err;
+      const res = await app.inject({ method: 'GET', url: '/api/projects/some-story/animation/estimate' });
+      return { status: res.statusCode, ...res.json<{ error: string; message: string }>() };
+    };
+    expect(await said(new ProviderError('s3', 'HEAD secret/key.json: HTTP 503', true, { status: 503 }))).toEqual({
+      status: 503, error: 'SERVICE_DOWN',
+      message: 'The file storage is having trouble (HTTP 503). Try again in a minute.',
+    });
+    expect(await said(new Error('Connection terminated unexpectedly'))).toEqual({
+      status: 503, error: 'SERVICE_DOWN', message: 'The database did not answer. Try again in a minute.',
+    });
+    const refused = new ProviderError('s3', 'HEAD a: HTTP 403', false, { status: 403 });
+    for (const err of [refused, new Error('a fault of our own')]) {
+      expect(await said(err)).toMatchObject({ status: 500, error: 'INTERNAL_ERROR', message: 'Internal server error' });
+    }
   });
 
   it('with no password configured (development) everything is open, the full health report included', async () => {

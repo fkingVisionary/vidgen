@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Database } from '@docengine/database';
-import type { StorageProvider } from '@docengine/providers';
+import { partSaved } from '@docengine/pipeline';
+import { ProviderError, noSuchObject, type StorageProvider } from '@docengine/providers';
 import type { ChunkManifest, ChunkStore } from '@docengine/render';
 
 /**
@@ -21,22 +22,25 @@ export const chunkKey = (renderId: string, digest: string, ext: 'mp4' | 'json') 
 
 const isAbort = (err: unknown, signal?: AbortSignal) => signal?.aborted === true || (err instanceof Error && err.name === 'AbortError');
 
-/** The render's chunks in the storage. A chunk that cannot be read is not stored, as far as a resume is concerned: it is rendered again. */
+/**
+ * The render's chunks in the storage. A chunk that is not there, or not whole, is rendered again. A storage that does
+ * not answer is an error (KI-970): read as "not stored", it had parts drawn again that were there all along.
+ */
 export function storageChunkStore(storage: StorageProvider, renderId: string): ChunkStore {
   return {
     async fetch(digest, file, signal) {
       try {
-        const head = await storage.head(chunkKey(renderId, digest, 'json'));
-        if (!head) return null;
-        const manifest = JSON.parse(new TextDecoder().decode(await storage.get(chunkKey(renderId, digest, 'json')))) as ChunkManifest;
-        if (storage.getToFile) await storage.getToFile(chunkKey(renderId, digest, 'mp4'), file, signal ? { signal } : {});
+        const opts = signal ? { signal } : {};
+        const noted = await storage.get(chunkKey(renderId, digest, 'json'), opts);
+        const manifest = JSON.parse(new TextDecoder().decode(noted)) as ChunkManifest;
+        if (storage.getToFile) await storage.getToFile(chunkKey(renderId, digest, 'mp4'), file, opts);
         else {
           await mkdir(dirname(file), { recursive: true });
-          await writeFile(file, await storage.get(chunkKey(renderId, digest, 'mp4')));
+          await writeFile(file, await storage.get(chunkKey(renderId, digest, 'mp4'), opts));
         }
         return manifest;
       } catch (err) {
-        if (isAbort(err, signal)) throw err;
+        if (isAbort(err, signal) || (err instanceof ProviderError && !noSuchObject(err))) throw err;
         return null;
       }
     },
@@ -46,6 +50,8 @@ export function storageChunkStore(storage: StorageProvider, renderId: string): C
       else await storage.put(chunkKey(renderId, manifest.digest, 'mp4'), await readFile(file), { contentType: 'video/mp4', metadata });
       signal?.throwIfAborted();
       await storage.put(chunkKey(renderId, manifest.digest, 'json'), JSON.stringify(manifest), { contentType: 'application/json', metadata });
+      // KI-970: only now is it a part that the next attempt goes on from.
+      partSaved();
     },
   };
 }

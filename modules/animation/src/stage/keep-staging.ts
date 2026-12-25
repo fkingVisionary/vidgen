@@ -4,6 +4,7 @@ import { LOOK_BROKEN_MAX, type ChannelStyleGuideContent } from '@docengine/core'
 import type { StorageProvider } from '@docengine/providers';
 import { sfxOf } from '../sfx/prompt.ts';
 import { stagingRules } from '../visual-policy.ts';
+import { keptBytes } from './keep.ts';
 import { PAIR, unseenOf } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt, shotBrief } from './prompts.ts';
 import { NewPoseOutput } from './schemas.ts';
@@ -25,8 +26,9 @@ import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, Stor
  * rule made after the answer was given still holds for it, and a scene that breaks one is staged again as any is.
  *
  * Kept per story, in the storage as the kept cast is (keep.ts): the render's report and the library are not touched,
- * and there is no table for it. Everything here is pure or catches its own failures: a file that cannot be read keeps
- * nothing and one that cannot be written is said, and neither stops or changes a render.
+ * and there is no table for it. A file that is no kept staging keeps nothing and one that cannot be written is said,
+ * and neither stops or changes a render. Only a storage that does not answer a read is thrown (KI-970): it has not
+ * said whether anything is kept.
  */
 
 /**
@@ -183,7 +185,8 @@ export function emptyTake(mode: 'report' | 'on', of: number, why: string): KeptT
 
 /**
  * What reading a kept staging gave: the file; none and no problem (nothing is kept there yet); or none and why the
- * file that is there could not be used (the storage failed, or it is not a kept staging this version reads).
+ * file that is there could not be used (it is not a kept staging this version reads). A storage that does not answer
+ * is none of these: the read throws (KI-970).
  */
 export interface KeptRead {
   file: KeptStaging | null;
@@ -201,11 +204,9 @@ export const KEPT_UNREADABLE = 'the kept staging could not be read: all staged';
 export const KEPT_OLDER = 'the kept staging is of an older format: all staged';
 
 async function read(storage: Pick<StorageProvider, 'get' | 'head'>, key: string, projectId: string): Promise<KeptRead> {
-  let step = 'the storage did not answer';
+  const bytes = await keptBytes(storage, key);
+  if (!bytes) return { file: null, problem: null };
   try {
-    if (!(await storage.head(key))) return { file: null, problem: null };
-    const bytes = await storage.get(key);
-    step = 'the file is cut off or is not JSON';
     const raw: unknown = JSON.parse(Buffer.from(bytes).toString('utf8'));
     const parsed = KeptStaging.safeParse(raw);
     if (!parsed.success) {
@@ -217,19 +218,21 @@ async function read(storage: Pick<StorageProvider, 'get' | 'head'>, key: string,
     }
     if (parsed.data.projectId !== projectId) return { file: null, problem: "the file is another story's" };
     return { file: parsed.data, problem: null };
-  } catch (err) {
-    // What failed is said by the step, never by the file's own text; a storage's message is cut short.
-    const said = step.startsWith('the storage') && err instanceof Error && err.message ? `: ${err.message.slice(0, 200)}` : '';
-    return { file: null, problem: `${step}${said}` };
+  } catch {
+    // Said without a word of the file's own text.
+    return { file: null, problem: 'the file is cut off or is not JSON' };
   }
 }
 
-/** The story's kept staging as it was read: the file, none yet, or why the one there could not be used. */
+/**
+ * The story's kept staging as it was read: the file, none yet, or why the one there could not be used. Throws where
+ * the storage does not answer.
+ */
 export const readKeptStaging = (storage: Pick<StorageProvider, 'get' | 'head'>, projectId: string): Promise<KeptRead> => read(storage, keptStagingKey(projectId), projectId);
 
 /**
  * The story's kept staging (tests; a render reads it through readKeptStaging); null: none, another version's, another
- * story's, or one that could not be read.
+ * story's, or one that is cut off.
  */
 export const loadKeptStaging = async (storage: Pick<StorageProvider, 'get' | 'head'>, projectId: string): Promise<KeptStaging | null> => (await read(storage, keptStagingKey(projectId), projectId)).file;
 
@@ -246,21 +249,20 @@ export async function readKeptStagingOfRender(storage: Pick<StorageProvider, 'ge
 export const loadKeptStagingOfRender = async (storage: Pick<StorageProvider, 'get' | 'head'>, projectId: string, renderId: string): Promise<KeptStaging | null> => (await readKeptStagingOfRender(storage, projectId, renderId)).file;
 
 /**
- * Keeps a story's staging: the render's own copy, then the one the story's next render reads. Each write is tried up
- * to `tries` times. True only where the story's file was written; never throws (a render is not failed for it).
+ * Keeps a story's staging: the render's own copy, then the one the story's next render reads. Each is asked of the
+ * storage once: it sends a write that fails in passing again by itself (KI-970), and three asks on top of that would
+ * hold a finished render for up to 18 minutes at a storage that never answers. True only where the story's file was
+ * written; never throws (a render is not failed for it).
  */
-export async function saveKeptStaging(storage: Pick<StorageProvider, 'put'>, kept: KeptStaging, tries = 3): Promise<boolean> {
+export async function saveKeptStaging(storage: Pick<StorageProvider, 'put'>, kept: KeptStaging): Promise<boolean> {
   const body = JSON.stringify(kept);
   const put = async (key: string): Promise<boolean> => {
-    for (let attempt = 1; attempt <= tries; attempt++) {
-      try {
-        await storage.put(key, body, { contentType: 'application/json', metadata: { render: kept.renderId } });
-        return true;
-      } catch {
-        // tried again below
-      }
+    try {
+      await storage.put(key, body, { contentType: 'application/json', metadata: { render: kept.renderId } });
+      return true;
+    } catch {
+      return false;
     }
-    return false;
   };
   await put(keptStagingOfRenderKey(kept.projectId, kept.renderId));
   return put(keptStagingKey(kept.projectId));

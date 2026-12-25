@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import { ChannelConfigError } from '@docengine/channel';
 import { TransitionError } from '@docengine/core';
-import { DomainError } from '@docengine/pipeline';
+import { DomainError, serviceFault } from '@docengine/pipeline';
 import { VersionConflictError } from '@docengine/storyboard';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import { ZodError } from 'zod';
@@ -95,6 +95,13 @@ export async function buildApp(c: AppContainer): Promise<FastifyInstance> {
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {
       return reply.code(status).send({ error: 'BAD_REQUEST', message: err instanceof Error ? err.message : 'Bad request' });
+    }
+    // KI-970: a service that is down for the moment is named, with what to do. The price on a render's page,
+    // which reads the story's kept cast from the storage, would only say "Internal server error" for it.
+    const down = serviceFault(err, Object.values(c.providers));
+    if (down) {
+      req.log.error({ err, down }, 'a service did not answer');
+      return reply.code(503).send({ error: 'SERVICE_DOWN', message: `${down}. Try again in a minute.` });
     }
     req.log.error({ err }, 'unhandled error');
     return reply.code(500).send({ error: 'INTERNAL_ERROR', message: 'Internal server error', requestId: req.id });

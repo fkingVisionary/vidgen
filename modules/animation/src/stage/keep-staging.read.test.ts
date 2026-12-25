@@ -1,3 +1,4 @@
+import { ProviderError } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { KEPT_UNREADABLE, STAGE_KEEP_VERSION, emptyTake, keptCallsOf, keptStagingKey, keptStagingOfRenderKey, loadKeptStaging, loadKeptStagingOfRender, readKeptStaging, readKeptStagingOfRender, takeKept, type KeptStaging } from './keep-staging.ts';
 
@@ -26,14 +27,11 @@ const KEY = keptStagingKey('project-1');
 
 describe("reading a story's kept staging (STAGEKEEP-1, KI-896)", () => {
   it("a named render's copy that cannot be read is said as that, never as a render with none kept", async () => {
-    const down = { head: async () => { throw new Error('storage down'); }, get: async () => { throw new Error('unused'); } };
     const OF = keptStagingOfRenderKey('project-1', 'render-a');
-    expect(await readKeptStagingOfRender(down as never, 'project-1', 'render-a')).toEqual({ file: null, problem: 'the storage did not answer: storage down' });
     expect(await readKeptStagingOfRender(storageOf({ [OF]: JSON.stringify(FILE).slice(0, 40) }) as never, 'project-1', 'render-a')).toEqual({ file: null, problem: 'the file is cut off or is not JSON' });
     expect(await readKeptStagingOfRender(storageOf({}) as never, 'project-1', 'render-a')).toEqual({ file: null, problem: null });
     expect(await readKeptStagingOfRender(storageOf({ [keptStagingOfRenderKey('project-1', 'render-b')]: JSON.stringify(FILE) }) as never, 'project-1', 'render-b')).toEqual({ file: null, problem: null });
     expect(await readKeptStagingOfRender(storageOf({ [OF]: JSON.stringify(FILE) }) as never, 'project-1', 'render-a')).toEqual({ file: FILE, problem: null });
-    expect(await loadKeptStagingOfRender(down as never, 'project-1', 'render-a')).toBeNull();
   });
 
   it('nothing kept yet is no file and no problem; a good file is read as it was written', async () => {
@@ -54,17 +52,20 @@ describe("reading a story's kept staging (STAGEKEEP-1, KI-896)", () => {
     expect(await read(JSON.stringify({ ...FILE, projectId: 'project-2' }))).toEqual({ file: null, problem: "the file is another story's" });
   });
 
-  it('a storage that does not answer is no file, with its message cut short; nothing is thrown', async () => {
-    const down = { head: async () => { throw new Error(`the storage is down ${'x'.repeat(500)}`); }, get: async () => { throw new Error('unused'); } };
-    const read = await readKeptStaging(down as never, 'project-1');
-    expect(read.file).toBeNull();
-    expect(read.problem).toMatch(/^the storage did not answer: the storage is down x+$/);
-    expect(read.problem!.length).toBeLessThanOrEqual('the storage did not answer: '.length + 200);
-    // The file is there and its bytes cannot be had.
-    const half = { head: async () => ({ key: KEY }) as never, get: async () => { throw new Error('timed out'); } };
-    expect(await readKeptStaging(half as never, 'project-1')).toEqual({ file: null, problem: 'the storage did not answer: timed out' });
-    // The older reader keeps its answer: null for every one of these.
-    expect(await loadKeptStaging(down as never, 'project-1')).toBeNull();
+  it('KI-970: a storage that does not answer is an error, thrown as it is, and never a file that is not there', async () => {
+    const down = new ProviderError('mock', 'HEAD: HTTP 503', true, { status: 503 });
+    const fails = (err: Error) => async () => { throw err; };
+    const there = async () => ({ key: KEY });
+    // At the look, or once the file is known to be there and its bytes cannot be had.
+    for (const storage of [{ head: fails(down), get: fails(down) }, { head: there, get: fails(down) }]) {
+      await expect(readKeptStaging(storage as never, 'project-1')).rejects.toBe(down);
+      await expect(readKeptStagingOfRender(storage as never, 'project-1', 'render-a')).rejects.toBe(down);
+      await expect(loadKeptStaging(storage as never, 'project-1')).rejects.toBe(down);
+      await expect(loadKeptStagingOfRender(storage as never, 'project-1', 'render-a')).rejects.toBe(down);
+    }
+    // Taken away between the look and the read: not there.
+    const gone = { head: there, get: fails(new ProviderError('mock', 'GET: HTTP 404', false, { status: 404 })) };
+    expect(await readKeptStaging(gone as never, 'project-1')).toEqual({ file: null, problem: null });
     expect(await loadKeptStaging(storageOf({ [KEY]: 'not json' }) as never, 'project-1')).toBeNull();
   });
 

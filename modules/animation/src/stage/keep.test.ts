@@ -1,3 +1,4 @@
+import { ProviderError } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { MAX_PLAN_CHARACTERS } from './direction.ts';
@@ -247,5 +248,20 @@ describe('KEEP-1: a story keeps its cast from one render to the next', () => {
     expect(await loadKeptCast(storage, 'p2')).toBeNull();
     files.set(keptCastKey('p1'), new TextEncoder().encode('{"version":1'));
     expect(await loadKeptCast(storage, 'p1')).toBeNull();
+  });
+
+  it('KI-970: a storage that does not answer is an error, thrown as it is; an object that is not there is no kept cast', async () => {
+    const down = new ProviderError('mock', 'HEAD: HTTP 503', true, { status: 503 });
+    const refused = new ProviderError('mock', 'HEAD: HTTP 403', false, { status: 403 });
+    const gone = new ProviderError('mock', 'GET: HTTP 404', false, { status: 404 });
+    const there = async () => ({ key: 'k' }) as never;
+    const storage = (head: () => Promise<never>, get: () => Promise<never>) => ({ head, get });
+    const fails = (err: Error) => async (): Promise<never> => { throw err; };
+    await expect(loadKeptCast(storage(fails(down), fails(down)), 'p1')).rejects.toBe(down);
+    await expect(loadKeptCast(storage(there, fails(down)), 'p1')).rejects.toBe(down);
+    await expect(loadKeptCast(storage(fails(refused), fails(refused)), 'p1')).rejects.toBe(refused);
+    // Taken away between the look and the read.
+    expect(await loadKeptCast(storage(there, fails(gone)), 'p1')).toBeNull();
+    expect(await loadKeptCast(storage(async () => null as never, fails(down)), 'p1')).toBeNull();
   });
 });

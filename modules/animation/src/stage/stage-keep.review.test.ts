@@ -293,7 +293,7 @@ describe("STAGEKEEP-1 (KI-896), reviewed: the first staging's calls", () => {
   });
 });
 
-describe('STAGEKEEP-1 (KI-896), reviewed: a file that cannot be used is no file, and no storage fault is thrown', () => {
+describe('STAGEKEEP-1 (KI-896), reviewed: a file that cannot be used is no file, and a storage fault is not one (KI-970)', () => {
   const FILE: KeptStaging = { version: STAGE_KEEP_VERSION, projectId: 'project-1', renderId: 'render-a', storyboardVersion: 1, guide: { id: 'guide-1', version: 1 }, savedAt: '2026-12-23T00:00:00.000Z', basis: BASE_TOLD.basis, extras: [], shots: {} };
   const storageOf = (body: string | null, o: { head?: () => Promise<unknown>; get?: () => Promise<Uint8Array> } = {}) => ({
     head: o.head ?? (async () => (body === null ? null : { key: 'k' })),
@@ -304,12 +304,12 @@ describe('STAGEKEEP-1 (KI-896), reviewed: a file that cannot be used is no file,
   });
   const load = (s: unknown, project = 'project-1') => loadKeptStaging(s as never, project);
 
-  it('each way a read can go wrong gives no file: nothing there, a read that throws at either step, a cut-off file, no JSON, JSON of another shape, another story, an older and a newer format', async () => {
+  it('each way a file can be wrong gives no file, and a read that throws at either step throws: nothing there, a cut-off file, no JSON, JSON of another shape, another story, an older and a newer format', async () => {
     const good = JSON.stringify(FILE);
     expect(await load(storageOf(good))).not.toBeNull();
     expect(await load(storageOf(null))).toBeNull();
-    expect(await load(storageOf(good, { head: async () => { throw new Error('down'); } }))).toBeNull();
-    expect(await load(storageOf(good, { get: async () => { throw new Error('down'); } }))).toBeNull();
+    await expect(load(storageOf(good, { head: async () => { throw new Error('down'); } }))).rejects.toThrow('down');
+    await expect(load(storageOf(good, { get: async () => { throw new Error('down'); } }))).rejects.toThrow('down');
     expect(await load(storageOf(good.slice(0, good.length - 9)))).toBeNull();
     expect(await load(storageOf(''))).toBeNull();
     expect(await load(storageOf('null'))).toBeNull();

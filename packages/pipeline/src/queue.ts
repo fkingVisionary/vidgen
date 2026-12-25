@@ -118,3 +118,29 @@ export class PostgresJobQueue implements JobQueue {
          AND locked_at < now() - (${Math.round(lockTimeoutMs)}::int * interval '1 millisecond')`;
   }
 }
+
+/**
+ * KI-970: gives a running attempt its try back when it got something done: one more try in all than the job had when
+ * it was claimed (`triesAtClaim`), if the attempt has run for `afterMs` and, since it began, one of its calls to a
+ * service succeeded, it saved where it is, or it stored a finished part of its work (`partSaved`, which only the
+ * attempt itself can tell). True when the job has that one more (asked again, it gives no second one).
+ *
+ * `attempts` is never lowered instead: it is what keeps an earlier worker from writing over a later one's job.
+ * updated_at is left as it is: it says when the job last saved where it is (claiming sets it, a heartbeat does not).
+ */
+export async function giveTryBack(
+  db: Tx, claim: Pick<JobClaim, 'id' | 'attempts' | 'lockedBy'>, triesAtClaim: number, afterMs: number,
+  partSaved = false,
+): Promise<boolean> {
+  const changed = await db.$executeRaw`
+    UPDATE jobs j SET max_attempts = ${triesAtClaim + 1}::int
+     WHERE j.id = ${claim.id}::uuid AND j.status = 'RUNNING'
+       AND j.locked_by = ${claim.lockedBy} AND j.attempts = ${claim.attempts}
+       AND j.max_attempts <= ${triesAtClaim + 1}::int
+       AND j.started_at <= now() - (${Math.round(afterMs)}::int * interval '1 millisecond')
+       AND (${partSaved}::boolean
+         OR (j.checkpoint IS NOT NULL AND j.updated_at > j.started_at)
+         OR EXISTS (SELECT 1 FROM provider_calls c
+                     WHERE c.job_id = j.id AND c.status = 'SUCCEEDED' AND c.completed_at > j.started_at))`;
+  return changed === 1;
+}

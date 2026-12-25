@@ -25,15 +25,29 @@ export interface S3Options {
   /** Path-style URLs (endpoint/bucket/key) instead of virtual-hosted (bucket.endpoint/key). */
   forcePathStyle?: boolean;
   signedUrlTtlSec?: number;
+  /** How long one try may take (default 60 s): the whole of it for put and get, without a byte moved for a file. */
   timeoutMs?: number;
   /** Injectable for tests. */
   fetch?: typeof fetch;
+  /** The pauses before a request that failed in passing is sent again (tests; default RETRY_PAUSES_MS). */
+  retryPausesMs?: readonly number[];
   now?: () => Date;
 }
 
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 /** The payload hash of a streamed body: not hashed, so the file is read once (presigned URLs use it too). */
 const UNSIGNED_PAYLOAD = 'UNSIGNED-PAYLOAD';
+
+/**
+ * KI-970: a request that fails in passing (no answer, a timeout, a body that broke off, 429 or 5xx) is sent again up to
+ * three times, each with a time limit of its own. A blip of a second used to fail the whole job, or read as "nothing
+ * saved". The tries of one upload send the same bytes to the same key, so one whose answer was lost may be sent again.
+ */
+const RETRY_PAUSES_MS: readonly number[] = [500, 1_500, 3_000];
+/** How long all the tries of one request may take together, and one of them at most (`timeoutMs` may be less). */
+const TRANSFER = { allMs: 180_000, oneMs: 180_000 };
+/** A mere look (head, delete) is answered at once or not at all. */
+const LOOK = { allMs: 10_000, oneMs: 5_000 };
 
 const sha256hex = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex');
 const hmac = (key: Uint8Array | string, data: string) => createHmac('sha256', key).update(data, 'utf8').digest();
@@ -128,6 +142,18 @@ function idleTimeout(ms: number) {
 /** A transfer the caller cancelled: not retryable, whatever broke off underneath. */
 const cancelled = (what: string, cause: unknown) => new ProviderError('s3', `${what}: cancelled`, false, { cause });
 
+/** Waits, or until the caller cancels. */
+const pauseFor = (ms: number, cancel?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      cancel?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    cancel?.addEventListener('abort', done, { once: true });
+  });
+
 const decodeXml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const tag = (xml: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml)?.[1];
 
@@ -157,6 +183,31 @@ export class S3StorageProvider implements StorageProvider {
   }
 
   /**
+   * Does `once` again after each pause while it fails in passing and there is time left, never what the store refused
+   * or does not have. `once` is given the signal of its own try: the time it may take, and the caller's cancellation.
+   * A file's transfer keeps its own (no bytes moved for a while): a large one may take longer than all of this.
+   */
+  private async tried<T>(
+    what: string, limits: typeof TRANSFER, cancel: AbortSignal | undefined, once: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const pauses = this.opts.retryPausesMs ?? RETRY_PAUSES_MS;
+    const started = performance.now();
+    const left = () => limits.allMs - (performance.now() - started);
+    for (let n = 0; ; n++) {
+      if (cancel?.aborted) throw cancelled(what, cancel.reason);
+      const limit = AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(this.timeoutMs, limits.oneMs, left()))));
+      try {
+        return await once(cancel ? AbortSignal.any([cancel, limit]) : limit);
+      } catch (err) {
+        if (cancel?.aborted) throw cancelled(what, err);
+        const pause = pauses[n];
+        if (!(err instanceof ProviderError && err.retryable) || pause === undefined || pause >= left()) throw err;
+        await pauseFor(pause, cancel);
+      }
+    }
+  }
+
+  /**
    * One signed request. A `stream` body is sent as it is read, with its length
    * in a signed content-length and the payload hash UNSIGNED-PAYLOAD (S3
    * accepts that over HTTPS), so it is never hashed or held in memory.
@@ -169,10 +220,10 @@ export class S3StorageProvider implements StorageProvider {
       body?: Uint8Array;
       stream?: { body: AsyncIterable<Uint8Array>; length: number };
       headers?: Record<string, string>;
-      signal?: AbortSignal;
+      signal: AbortSignal;
       /** The caller's own signal (inside `signal`): its abort is a cancellation, not a failure. */
       cancel?: AbortSignal;
-    } = {},
+    },
   ): Promise<Response> {
     const { host, path } = this.target(key);
     const payloadHash = opts.stream ? UNSIGNED_PAYLOAD : opts.body ? sha256hex(opts.body) : EMPTY_SHA256;
@@ -188,7 +239,7 @@ export class S3StorageProvider implements StorageProvider {
         // Unless redirects are refused, fetch clones the request first, teeing a streamed body
         // into a copy nobody reads: the whole file would end up in memory.
         ...(opts.stream ? { body: opts.stream.body, duplex: 'half' as const, redirect: 'error' as const } : {}),
-        signal: opts.signal ?? AbortSignal.timeout(this.timeoutMs),
+        signal: opts.signal,
       });
     } catch (err) {
       if (opts.cancel?.aborted) throw cancelled(`${method} ${key ?? '(bucket)'}`, err);
@@ -200,7 +251,10 @@ export class S3StorageProvider implements StorageProvider {
     const body = await res.text().catch(() => '');
     const code = tag(body, 'Code');
     const message = tag(body, 'Message');
-    throw new ProviderError('s3', `${what}: HTTP ${res.status}${code ? ` ${code}` : ''}${message ? `: ${decodeXml(message)}` : ''}`, res.status === 429 || res.status >= 500, { status: res.status });
+    // 501 is a store that cannot do what was asked: it says the same however often it is asked.
+    const passing = res.status === 429 || (res.status >= 500 && res.status !== 501);
+    const said = `HTTP ${res.status}${code ? ` ${code}` : ''}${message ? `: ${decodeXml(message)}` : ''}`;
+    throw new ProviderError('s3', `${what}: ${said}`, passing, { status: res.status });
   }
 
   /** A body that breaks off after the headers (a timeout or reset) fails like a request that never arrived. */
@@ -212,20 +266,27 @@ export class S3StorageProvider implements StorageProvider {
     }
   }
 
-  async put(key: string, body: Uint8Array | string, opts: PutOptions): Promise<StoredObject> {
+  async put(key: string, body: Uint8Array | string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
     assertValidKey(key);
     const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
     const meta: Record<string, string> = {};
     for (const [k, v] of Object.entries(opts.metadata ?? {})) meta[`x-amz-meta-${k.toLowerCase()}`] = v;
-    const res = await this.send('PUT', key, { body: bytes, headers: { 'content-type': opts.contentType, ...meta } });
-    if (!res.ok) await this.fail(res, `PUT ${key}`);
-    return { key, size: bytes.byteLength, contentType: opts.contentType, ...(res.headers.get('etag') ? { etag: res.headers.get('etag')!.replace(/"/g, '') } : {}) };
+    return this.tried(`PUT ${key}`, TRANSFER, opts.signal, async (signal) => {
+      const headers = { 'content-type': opts.contentType, ...meta };
+      const res = await this.send('PUT', key, { body: bytes, headers, signal });
+      if (!res.ok) await this.fail(res, `PUT ${key}`);
+      return { key, size: bytes.byteLength, contentType: opts.contentType, ...(res.headers.get('etag') ? { etag: res.headers.get('etag')!.replace(/"/g, '') } : {}) };
+    });
+  }
+
+  /** A streamed PUT of the file, sent again whole when it fails in passing. */
+  async putFile(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
+    assertValidKey(key);
+    return this.tried(`PUT ${key}`, TRANSFER, opts.signal, () => this.putFileOnce(key, path, opts));
   }
 
   /** One streamed PUT of the file: content-length from `stat`, the bytes read once as they are sent. */
-  async putFile(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
-    assertValidKey(key);
-    if (opts.signal?.aborted) throw cancelled(`PUT ${key}`, opts.signal.reason);
+  private async putFileOnce(key: string, path: string, opts: PutOptions & TransferOptions): Promise<StoredObject> {
     const { size } = await stat(path);
     const meta: Record<string, string> = {};
     for (const [k, v] of Object.entries(opts.metadata ?? {})) meta[`x-amz-meta-${k.toLowerCase()}`] = v;
@@ -248,13 +309,17 @@ export class S3StorageProvider implements StorageProvider {
     }
   }
 
+  /** A streamed GET to a file, asked for again whole when it fails in passing. */
+  async getToFile(key: string, path: string, opts: TransferOptions = {}): Promise<StoredObject> {
+    assertValidKey(key);
+    return this.tried(`GET ${key}`, TRANSFER, opts.signal, () => this.getToFileOnce(key, path, opts));
+  }
+
   /**
    * One streamed GET piped to `path`. The bytes go to a temporary file beside
    * it, renamed into place only when complete; a failure removes it.
    */
-  async getToFile(key: string, path: string, opts: TransferOptions = {}): Promise<StoredObject> {
-    assertValidKey(key);
-    if (opts.signal?.aborted) throw cancelled(`GET ${key}`, opts.signal.reason);
+  private async getToFileOnce(key: string, path: string, opts: TransferOptions): Promise<StoredObject> {
     const idle = idleTimeout(this.timeoutMs);
     const part = `${path}.part-${randomUUID().slice(0, 8)}`;
     try {
@@ -305,11 +370,13 @@ export class S3StorageProvider implements StorageProvider {
     }
   }
 
-  async get(key: string): Promise<Uint8Array> {
+  async get(key: string, opts: TransferOptions = {}): Promise<Uint8Array> {
     assertValidKey(key);
-    const res = await this.send('GET', key);
-    if (!res.ok) await this.fail(res, `GET ${key}`);
-    return new Uint8Array(await this.read(res, `GET ${key}`, (r) => r.arrayBuffer()));
+    return this.tried(`GET ${key}`, TRANSFER, opts.signal, async (signal) => {
+      const res = await this.send('GET', key, { signal });
+      if (!res.ok) await this.fail(res, `GET ${key}`);
+      return new Uint8Array(await this.read(res, `GET ${key}`, (r) => r.arrayBuffer()));
+    });
   }
 
   /**
@@ -394,11 +461,14 @@ export class S3StorageProvider implements StorageProvider {
     }
   }
 
-  async head(key: string): Promise<StoredObject | null> {
+  async head(key: string, opts: TransferOptions = {}): Promise<StoredObject | null> {
     assertValidKey(key);
-    const res = await this.send('HEAD', key);
+    const res = await this.tried(`HEAD ${key}`, LOOK, opts.signal, async (signal) => {
+      const answer = await this.send('HEAD', key, { signal });
+      if (!answer.ok && answer.status !== 404) await this.fail(answer, `HEAD ${key}`);
+      return answer;
+    });
     if (res.status === 404) return null;
-    if (!res.ok) await this.fail(res, `HEAD ${key}`);
     const modified = res.headers.get('last-modified');
     return {
       key,
@@ -411,8 +481,10 @@ export class S3StorageProvider implements StorageProvider {
 
   async delete(key: string): Promise<void> {
     assertValidKey(key);
-    const res = await this.send('DELETE', key);
-    if (!res.ok && res.status !== 404) await this.fail(res, `DELETE ${key}`);
+    await this.tried(`DELETE ${key}`, LOOK, undefined, async (signal) => {
+      const res = await this.send('DELETE', key, { signal });
+      if (!res.ok && res.status !== 404) await this.fail(res, `DELETE ${key}`);
+    });
   }
 
   async list(prefix: string): Promise<StoredObject[]> {
@@ -420,9 +492,11 @@ export class S3StorageProvider implements StorageProvider {
     let token: string | undefined;
     do {
       const query: Record<string, string> = { 'list-type': '2', prefix, ...(token ? { 'continuation-token': token } : {}) };
-      const res = await this.send('GET', null, { query });
-      if (!res.ok) await this.fail(res, `LIST ${prefix}`);
-      const xml = await this.read(res, `LIST ${prefix}`, (r) => r.text());
+      const xml = await this.tried(`LIST ${prefix}`, TRANSFER, undefined, async (signal) => {
+        const res = await this.send('GET', null, { query, signal });
+        if (!res.ok) await this.fail(res, `LIST ${prefix}`);
+        return this.read(res, `LIST ${prefix}`, (r) => r.text());
+      });
       for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
         const c = m[1]!;
         const modified = tag(c, 'LastModified');

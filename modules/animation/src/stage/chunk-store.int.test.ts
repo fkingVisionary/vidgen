@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ALL_MOCK, createProviders } from '@docengine/providers';
+import { asAttempt } from '@docengine/pipeline';
+import { ALL_MOCK, MockStorageProvider, ProviderError, createProviders } from '@docengine/providers';
 import type { ChunkManifest } from '@docengine/render';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
@@ -54,6 +55,44 @@ describe('the render chunk store (mock storage, real database)', () => {
     expect(await deleteChunks(storage, 'render-a')).toBe(4);
     expect(await storage.list(`${CHUNK_PREFIX}/render-a/`)).toEqual([]);
     expect(await storage.list(`${CHUNK_PREFIX}/render-b/`)).toHaveLength(2);
+  });
+
+  it('is not told "not stored" by a storage that does not answer, which had parts drawn again (KI-970)', async () => {
+    const storage = new MockStorageProvider();
+    const store = storageChunkStore(storage, 'render-a');
+    await store.save(await chunkFile('a.mp4', 'chunk bytes'), manifestOf('d1', 11));
+    const down = new ProviderError('mock', 'GET: HTTP 503', true, { status: 503 });
+    const back = join(dirs[0]!, 'back.mp4');
+
+    const { get, getToFile } = MockStorageProvider.prototype;
+    storage.head = async () => { throw down; }; // never asked: a look is cut off sooner than a read
+    storage.get = async () => { throw down; };
+    await expect(store.fetch('d1', back)).rejects.toBe(down);
+    storage.get = get;
+    storage.getToFile = async () => { throw down; };
+    await expect(store.fetch('d1', back)).rejects.toBe(down);
+    storage.getToFile = getToFile;
+    expect(await store.fetch('d1', back)).toEqual(manifestOf('d1', 11));
+    // A manifest that is there and broken is one to draw again.
+    await storage.put(chunkKey('render-a', 'd1', 'json'), '{"format":', { contentType: 'application/json' });
+    expect(await store.fetch('d1', back)).toBeNull();
+  });
+
+  it('tells the attempt of a part once it is stored whole, and not before (KI-970)', async () => {
+    const storage = new MockStorageProvider();
+    const store = storageChunkStore(storage, 'render-a');
+    const file = await chunkFile('a.mp4', 'chunk bytes');
+    const work = { partSaved: false };
+    const { put } = MockStorageProvider.prototype;
+    storage.put = async (key, ...rest) => {
+      if (key.endsWith('.json')) throw new Error('the manifest could not be stored');
+      return put.call(storage, key, ...rest);
+    };
+    await expect(asAttempt(work, () => store.save(file, manifestOf('d1', 11)))).rejects.toThrow('the manifest');
+    expect(work).toEqual({ partSaved: false });
+    storage.put = put;
+    await asAttempt(work, () => store.save(file, manifestOf('d1', 11)));
+    expect(work).toEqual({ partSaved: true });
   });
 
   it('sweeps the chunks older than the TTL of renders no job will resume, and keeps a render whose job waits', async () => {

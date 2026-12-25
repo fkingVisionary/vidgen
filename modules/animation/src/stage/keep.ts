@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { StorageProvider } from '@docengine/providers';
+import { noSuchObject, type StorageProvider } from '@docengine/providers';
 import { MAX_PLAN_CHARACTERS } from './direction.ts';
 import { choreographed } from './plan.ts';
 import { needOfPath } from './types.ts';
@@ -93,12 +93,31 @@ export function keptFits(kept: Pick<KeptCast, 'shots' | 'subjects'>, shots: read
   return keys.every((k) => (kept.subjects[k] ?? []).join('|') === want[k]!.join('|'));
 }
 
-/** The story's kept cast, or null where none is stored or it cannot be read (then the art director is asked as before). */
-export async function loadKeptCast(storage: Pick<StorageProvider, 'get' | 'head'>, projectId: string): Promise<KeptCast | null> {
-  const key = keptCastKey(projectId);
+/**
+ * The bytes kept under a key, or null where nothing is. A storage that does not answer is an error, thrown as it is
+ * (KI-970): it was read as "none kept", and the story's people and places were then designed, drawn and paid again.
+ */
+export async function keptBytes(
+  storage: Pick<StorageProvider, 'get' | 'head'>, key: string,
+): Promise<Uint8Array | null> {
+  if (!(await storage.head(key))) return null;
   try {
-    if (!(await storage.head(key))) return null;
-    const parsed = KeptCast.safeParse(JSON.parse(Buffer.from(await storage.get(key)).toString('utf8')));
+    return await storage.get(key);
+  } catch (err) {
+    if (noSuchObject(err)) return null;
+    throw err;
+  }
+}
+
+/**
+ * The story's kept cast, or null where none is stored or the file is no kept cast of this story (then the art director
+ * is asked as before). Throws where the storage does not answer.
+ */
+export async function loadKeptCast(storage: Pick<StorageProvider, 'get' | 'head'>, projectId: string): Promise<KeptCast | null> {
+  const bytes = await keptBytes(storage, keptCastKey(projectId));
+  if (!bytes) return null;
+  try {
+    const parsed = KeptCast.safeParse(JSON.parse(Buffer.from(bytes).toString('utf8')));
     return parsed.success && parsed.data.projectId === projectId ? parsed.data : null;
   } catch {
     return null;
