@@ -256,13 +256,17 @@ export function onlookerAction(action: string): boolean {
 }
 
 /**
- * KI-977: the ways a plan says that its picture is read, not seen: something carrying quoted words, a name card, a
- * labelled map, a scoreboard, two halves of a screen. A phrase list, stated as such: it finds the usual ways, warns,
- * and never blocks.
+ * KI-977: the ways a plan says that its picture is read, not seen: something carrying quoted words, a tag and what it
+ * says, a name card, a labelled map, a scoreboard, two halves of a screen. A phrase list, stated as such: it finds the
+ * usual ways, warns, and never blocks. After a colon no quotation marks are needed: story 1 planned "a giant tag: Depot
+ * total: about 1 billion SEK". Not after "sign:" or "cards:": a man gives a sign, or plays cards, and the colon says
+ * what comes of it.
  */
 const WRITTEN_DEVICES: readonly RegExp[] = [
   /\b(?:reading|reads|titled|inscribed|headed|marked|stamped|captioned|spelling(?: out)?|with the words?)[\s:,]+["“‘']/gi,
   /\b(?:tag|label|sign|card|placard|banner|caption|headline)s?[\s:,]+["“‘']/gi,
+  /\b(?:tags?|labels?|card|placards?|banners?|captions?|headlines?)\s*:\s*[\w$€£]/gi,
+  /\b(?:tag|label|sign|card|placard|banner|caption|headline)s?\s+(?:that\s+)?(?:says?|saying|reads?|reading)\s+[\w$€£]/gi,
   /\b(?:name|date|place|title|caption|text|score)[- ]?(?:card|tag|label|plate)s?\b/gi,
   /\bprice[- ]tags?\b/gi,
   /\bscore[- ]?boards?\b/gi,
@@ -275,7 +279,7 @@ const WRITTEN_DEVICES: readonly RegExp[] = [
  * shot's.
  */
 const ILLUSTRATION_MARK =
-  /(?:\b(?:labell?ed|tagged|marked|captioned|stamped|titled|reading|reads)\s+)?(?:as\s+)?(?:\b(?:an?|the|small|tiny)\s+)*["“‘']?\billustration\b["”’']?(?:\s+(?:label|tag|mark|caption|card|stamp)s?\b)?/gi;
+  /(?:\b(?:labell?ed|tagged|marked|captioned|stamped|titled|reading|reads|says|saying|(?:label|tag|caption|card|stamp)\s*:)\s+)?(?:as\s+)?(?:\b(?:an?|the|small|tiny)\s+)*["“‘']?\billustration\b["”’']?(?:\s+(?:label|tag|mark|caption|card|stamp)s?\b)?/gi;
 /**
  * Said just before it, in the same clause: the writing is not there ("no name cards", "a blank card", "never
  * labelled").

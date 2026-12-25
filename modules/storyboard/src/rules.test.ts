@@ -677,11 +677,21 @@ describe('what a stage that draws no writing is planned to write (KI-977)', () =
       ['Price tags hang from the sofa.', 'Price tags hang from the sofa.'],
       ['The words on screen say it again.', 'words on screen say it again.'],
       ['A banner: "Welcome home".', 'banner: "Welcome home".'],
+      // Without quotation marks, as story 1's was planned.
+      ['A giant tag: Depot total: about 1 billion SEK.', 'tag: Depot total: about 1 billion SEK.'],
+      ['Two labels: inside, outside.', 'labels: inside, outside.'],
+      ['A sign that says EXIT over the door.', 'sign that says EXIT over the door.'],
+      ['A card reading Thank you.', 'card reading Thank you.'],
     ];
     for (const [text, written] of found) expect(writtenDevice(text), text).toBe(written);
     const drawn = [
       'A small "Illustration" label in the corner.',
       'The scene is tagged as an "Illustration".',
+      'A small label: Illustration, in the corner.',
+      'A small label that says Illustration.',
+      'He gives the sign: the van pulls out.',
+      'Four men play cards: one of them deals.',
+      'A blank card: nobody knows his name.',
       'He holds a blank paper.',
       'She reads the letter to the others.',
       'Four clerks count cash; no name cards.',
