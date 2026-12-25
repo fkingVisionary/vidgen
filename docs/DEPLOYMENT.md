@@ -960,7 +960,7 @@ See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts,
   project is the owner's decision (availability and price depend on the plan);
   proposed to them: a daily backup, and one taken by hand before the next
   deploy.
-- **Sign-in across deploys** (KI-946; in code, not yet deployed): no new
+- **Sign-in across deploys** (KI-946): no new
   variable. A browser that has signed in holds a pass (the `studio_known`
   cookie, 30 days) that keeps it out of the wrong-password limit. The pass is
   signed from `TOKEN_ENCRYPTION_KEY` where that is set, else from

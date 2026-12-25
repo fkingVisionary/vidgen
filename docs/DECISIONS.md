@@ -6090,7 +6090,7 @@ Date: 2026-12-23. Status: LIVE at `2396f11` (deployed 2026-12-24 04:35 UTC while
 
 ## SW-154: The look check says which scenes are broken and which are only short of the bar (LOOK tiers)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-900). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-900). Reversible: the code.
 
 -  **What happened.** Say What?'s look check has been red on every render: its bar is 8 (SW-050), the mean score is
   about 5, and 106 or 107 of 107 scenes are under the bar each time (KI-900). Its list mixed about eight scenes where
@@ -6119,7 +6119,8 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-900). Reversible: the co
 
 ## SW-155: A write must come from the studio's own page, and wrong passwords are counted (KI-917 to KI-921)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-917, KI-918, KI-920, KI-921). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-917, KI-918, KI-920, KI-921). Reversible: the
+code.
 
 -  **What happened.** With `STUDIO_AUTH=legacy` one shared password guards an app that can start paid work. The sweep's
   audit read three gaps from the code, none seen used on production. A browser attaches that password by itself to a
@@ -6160,7 +6161,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-917, KI-918, KI-920, KI-
 
 ## SW-156: The pages say what an episode is expected to cost, not what its cap is (KI-934, KI-909)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-934, KI-909). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-934, KI-909). Reversible: the code.
 
 -  **What happened.** The sweep's cost audit put the pilot's first story beside the figures the pages show. The
   storyboard that was used cost US$3.37 and a first render US$11 to US$19 for about 100 shots. The pages added up the
@@ -6186,7 +6187,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-934, KI-909). Reversible
 
 ## SW-157: An account's refusal stops the research and says so; web text is never instruction (KI-924, KI-928)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-924, KI-928). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-924, KI-928). Reversible: the code.
 
 -  **What happened.** Read from code by the sweep's audit, not seen on production. When the research provider refused a
   batch of addresses with an error that is not retried, every address of the batch was marked as not retrievable; with
@@ -6214,7 +6215,8 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-924, KI-928). Reversible
 
 ## SW-158: A story is modern or a period piece by what its dated subjects say (KI-929)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-929). Reversible: the code (not the storyboards planned since).
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-929). Reversible: the code (not the
+storyboards planned since).
 
 -  **What happened.** Which style anchors a story is drawn with, the channel's or its modern pair (SW-043), hung on a
   year written in four digits somewhere in free text. A story whose subjects say "the nineteen nineties" or "present
@@ -6238,7 +6240,8 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-929). Reversible: the co
 
 ## SW-159: Kept staging, format 2: nothing flagged or asked with other words is kept (KI-896; updates SW-151)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-896); `on` is still not ready. Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-896); `on` is still not ready. Reversible:
+the code.
 
 -  **What happened.** The sweep's audit read the kept staging (SW-151) for what `on` would do, since `report` changes
   nothing a render does. Under `on` a job carried on after a restart would have filed its saved answers under today's
@@ -6274,7 +6277,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-896); `on` is still not 
 
 ## SW-160: A run of an external program has a deadline, and one that is stopped is killed outright (KI-933)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-933). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-933). Reversible: the code.
 
 -  **What happened.** No run of ffmpeg or ffprobe had a time limit, in the render package or in the episode's assembly.
   One that hung (a stalled read, a filter that never ends) would have held its job for ever: "running", with nothing to
@@ -6306,7 +6309,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-933). Reversible: the co
 
 ## SW-161: Advice is never acted on, L0 acts on nothing, and a paid tap asks first (KI-908, KI-910, KI-911)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-908, KI-910, KI-911). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-908, KI-910, KI-911). Reversible: the code.
 
 -  **What happened.** The sweep's audit read how the Judge's verdicts reach the Autopilot and the owner. A verdict the
   Judge had given only as advice could be taken as the one to act on. At L0 a story's finished render could stand with
@@ -6332,7 +6335,8 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-908, KI-910, KI-911). Re
 
 ## SW-162: Nothing is sent to the channel twice, and nothing it would refuse is sent (KI-110, KI-922, KI-930, KI-931)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-110, KI-919, KI-922, KI-930, KI-931). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-110, KI-919, KI-922, KI-930, KI-931).
+Reversible: the code.
 
 -  **What happened.** Read from code by the sweep's publish audit and a second reading of the fix, not seen on
   production. A restart while a video was only being fetched from storage ended in "may already hold a copy", though
@@ -6363,7 +6367,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-110, KI-919, KI-922, KI-
 
 ## SW-163: The room for the Judge's answer follows the size of its rubric, and a rubric that was cut says so (KI-910)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-910). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-910). Reversible: the code.
 
 -  **What happened.** The Judge answers every criterion of its rubric with a score and a reason, in a fixed room of
   4,000 tokens. A channel guide with many rules grows the rubric, and the answer no longer fitted: it was cut off and
@@ -6381,7 +6385,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-910). Reversible: the co
 
 ## SW-164: A video made without its sound effects says so (KI-935)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-935). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-935). Reversible: the code.
 
 -  **What happened.** A render never stops for a sound it cannot have: it is mixed without, and its report says which
   sounds are missing and why. That is right for the render and was silent for the owner: the check is one that only
@@ -6399,7 +6403,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-935). Reversible: the co
 
 ## SW-165: The voice account is read before a narration starts; Retry asks again for refused takes (KI-913 to KI-915)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-913, KI-914, KI-915). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-913, KI-914, KI-915). Reversible: the code.
 
 -  **What happened.** A narration was started without reading what the voice account had left; narration and sound
   effects draw on one pool. When the account then refused, the run stopped part-way, and Retry carried on only with
@@ -6431,7 +6435,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-913, KI-914, KI-915). Re
 
 ## SW-166: A figure said in words stops a script only with a digit or a scale word; bare number words warn (KI-925)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-925). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-925). Reversible: the code.
 
 -  **What happened.** The script's figure check read digits only, so a narration could say "thirty-nine billion" where
   no claim of its evidence does, and pass its gate. The first fix read every number said in words and stopped a script
@@ -6459,7 +6463,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-925). Reversible: the co
 
 ## SW-167: Dead air blocks a take, because nothing listens to a take before it is approved (KI-915)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-915). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-915). Reversible: the code.
 
 -  **What happened.** Nothing listens to a take: the take checks read its length and its word timings, and a person
   hears it only if they choose to. A long silence was a warning, so a take with seconds of dead air could be approved
@@ -6485,7 +6489,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-915). Reversible: the co
 
 ## SW-168: A credit count is firm only when the provider says the limit cannot be passed (KI-913)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-913). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-913). Reversible: the code.
 
 -  **What happened.** The first fix of KI-913 stopped a narration when the voice account showed too few credits. It
   took the count as firm unless the provider's answer said that the account may go past its limit. A second reading
@@ -6508,7 +6512,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-913). Reversible: the co
 
 ## SW-169: The caption-burn version follows the rule that breaks the cues (KI-916)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-916). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-916). Reversible: the code.
 
 -  **What happened.** KI-916 gave the app one rule for where a sentence ends, so a caption no longer ends at an
   abbreviation's full stop. The same words therefore break into cues at other places than before.
@@ -6526,7 +6530,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-916). Reversible: the co
 
 ## SW-170: The art director's first prompt and its version are left as they were (KI-905)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-905). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-905). Reversible: the code.
 
 -  **What happened.** KI-905: one answer of the art director that did not match the schema threw away the whole
   designed cast for a plan derived by code, and the schema allowed a set only 60 shots where a story of eight minutes
@@ -6573,7 +6577,7 @@ Date: 2026-12-24. Status: a known limit, recorded (KI-936); no code is changed. 
 
 ## SW-172: A render that fails keeps its finished parts, and Retry goes on from them (KI-938; updates SW-038)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-938). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-938). Reversible: the code.
 
 -  **What happened.** SW-038 keeps a render's silent picture in chunks, so that a render carries on where a restart
   stopped it. It deleted the chunks at two moments: when the final MP4 is stored, and when the render fails for good.
@@ -6594,7 +6598,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-938). Reversible: the co
 
 ## SW-173: An empty AI account stops the render in plain words; the render does not go on unjudged (KI-938)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-938). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-938). Reversible: the code.
 
 -  **What happened.** A render asks a model many times: for the staging, the director's review, the checks of the
   cast's pictures, the look judge. Most of those calls are caught, so that one failed call does not fail the render: it
@@ -6622,7 +6626,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-938). Reversible: the co
 
 ## SW-174: The encodes of a final cut's whole picture have a deadline of their own (KI-939; adds to SW-160)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-939). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-939). Reversible: the code.
 
 -  **What happened.** SW-160 gave every run of the episode's assembly six times the length of what it reads. Three of
   its steps encode the whole picture: the caption burn, the enlargement to the master's size and the copy to watch. A
@@ -6645,7 +6649,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-939). Reversible: the co
 
 ## SW-175: The final picture check fits its price ceiling by looking at fewer frames, and says how many (KI-937)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-937). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-937). Reversible: the code.
 
 -  **What happened.** The picture check of a final cut prices all its calls before the first and makes none of them if
   together they pass its ceiling of US$1 (`DEFAULT_MAX_REVIEW_COST_USD`). A long episode on a dear model did not fit:
@@ -6670,7 +6674,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-937). Reversible: the co
 
 ## SW-176: A step over a limit the budget does not raise is cleared by a priced "Go on": one answer, one grant (KI-942)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-942). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-942). Reversible: the code.
 
 -  **What happened.** The presenter's parts have US$6 set aside for them and each story has its share of the budget. A
   step of the presenter's parts over that US$6 (its lines written or rewritten, its parts rendered), or a script cut
@@ -6709,7 +6713,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-942). Reversible: the co
 
 ## SW-177: One figure says what the whole episode needs, before "Make the rest" and at the budget hold (KI-942, KI-909)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-942). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-942). Reversible: the code.
 
 -  **What happened.** Before the tap the note under "Make the rest" told the owner to raise the budget to about the
   whole episode's estimate (US$178 with the pilot's figures). The budget hold that followed worked out a figure of its
@@ -6745,7 +6749,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-942). Reversible: the co
 
 ## SW-178: The render list shows the newest 30 renders and reads a render's report only when it is opened (KI-943)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-943). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-943). Reversible: the code.
 
 -  **What happened.** The Animation page asks for a story's renders every two seconds while one runs. `list` in
   `modules/animation/src/stage/service.ts` answered with every render the story ever had, each with its spec and its
@@ -6769,7 +6773,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-943). Reversible: the co
 
 ## SW-179: An AI account at its spending limit is an account stop, like an empty balance (KI-945; adds to SW-173)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-945). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-945). Reversible: the code.
 
 -  **What happened.** SW-173 made an empty AI account a stop: the render keeps what it made and says so. The final
   review of the render job could not tell what the provider answers when the account is not empty but at a spending
@@ -6797,7 +6801,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-945). Reversible: the co
 
 ## SW-180: The known-browser pass is signed from a secret the server keeps across deploys; it grants nothing (KI-946)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-946). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-946). Reversible: the code.
 
 -  **What happened.** SW-155 gave a browser that signed in with the right password a pass, the `studio_known` cookie,
   so that other people's wrong guesses never keep the owner's own browser out. The pass was signed with a secret made
@@ -6827,7 +6831,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-946). Reversible: the co
 
 ## SW-181: A read that can start paid work starts it only for the studio's own page (KI-947)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-947). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-947). Reversible: the code.
 
 -  **What happened.** SW-155 asks every write for a header that only the studio's own page sends. A read is exempt,
   because a page load or a link cannot carry a header. One read could spend: asking whether a channel can start a video
@@ -6849,7 +6853,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-947). Reversible: the co
 
 ## SW-182: The presenter is levelled by the voice, and the levels are reported before they are changed (KI-953)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-953). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-953). Reversible: the code.
 
 -  **What happened.** The sweep's sound audit measured the repo's own mixer on made-up files. The presenter's short
   parts were levelled as a whole, sting and music tail included, so their voice stood above the stories' voice. A spot
@@ -6869,7 +6873,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-953). Reversible: the co
 
 ## SW-183: An upload waits at most an hour for a sign-in that cannot be read, then asks (KI-954; adds to SW-162)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-954). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-954). Reversible: the code.
 
 -  **What happened.** An upload whose stored YouTube sign-in could not be decrypted was made to wait instead of failing
   (KI-919), because a deploy can start before its settings are in place. The wait had no end: with a password changed
@@ -6886,7 +6890,8 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-954). Reversible: the co
 
 ## SW-184: The look of a story is said before its first render, and the owner may choose the other (KI-956)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-956). Reversible: the code; a choice, until the first render.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-956). Reversible: the code; a choice, until
+the first render.
 
 -  **What happened.** A story is drawn with the channel's modern or its period drawing guides, picked from the story's
   own subjects when the render starts. Nothing said which before the render, and a wrong pick would have been seen
@@ -6903,7 +6908,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-956). Reversible: the co
 
 ## SW-185: A rejected person, pose or thing gets one round more in the next render (KI-957)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-957). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-957). Reversible: the code.
 
 -  **What is decided.** An item whose pictures all failed their check is drawn once more in the next render that is
   asked for after the rejection: new seeds, and the first picture told what the last ones failed for. Its record says
@@ -6917,7 +6922,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-957). Reversible: the co
 
 ## SW-186: The stories of one episode do not share one tune (KI-958)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-958). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-958). Reversible: the code.
 
 -  **What is decided.** When a story's music is planned, the tracks played by the episode's stories that finished
   before it give way to tracks nobody has heard yet, where one fits as well or is one step of energy further off. A
@@ -6929,7 +6934,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-958). Reversible: the co
 
 ## SW-187: A storyboard answer that is cut off is asked once more, as two halves (KI-960)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-960). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-960). Reversible: the code.
 
 -  **What is decided.** A planning call whose answer runs into its length limit is never made again as it was. What it
   was to plan is split at the middle and asked as two calls, the second told what the first proposed, and code gives
@@ -6944,7 +6949,7 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-960). Reversible: the co
 
 ## SW-188: The cast review draws nothing again that a finished video of the story shows (KI-965)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-965). Reversible: the code.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-965). Reversible: the code.
 
 -  **What is decided.** A drawing that one of a story's last three finished videos shows, unchanged since, stands. The
   review of a later render's cast may still find fault with it; the report and the page say what it found and that
@@ -6962,8 +6967,8 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-965). Reversible: the co
 
 ## SW-189: Its owner can have one drawing made again; it is asked for on a page and drawn by the next render (KI-966)
 
-Date: 2026-12-24. Status: in code, not yet deployed (KI-966). Reversible: the code; the requests are fields on the
-drawings' own records, with no migration.
+Date: 2026-12-24. Status: LIVE at `282bbc7` since 2026-12-25 02:03 UTC (KI-966). Reversible: the code; the requests are
+fields on the drawings' own records, with no migration.
 
 -  **What is decided.** Each person, pose, thing and place of a channel's cast library has "Draw it again" with one line
   for what is wrong. The page only notes it. The next render that uses the drawing makes it once more, told that line.
