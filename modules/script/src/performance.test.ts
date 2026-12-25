@@ -1,7 +1,7 @@
 import { DEFAULT_DELIVERY, NO_PAUSE, scriptTiming, type PauseReason, type RuntimeTarget, type ScriptDelivery } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { allBlocks, derive, type ScriptDraft } from './draft.ts';
-import { fitPerformance, performanceBudget, renderBudget } from './performance.ts';
+import { OVER_AIM_SEC, fitPerformance, performanceBudget, renderBudget } from './performance.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
 
 /**
@@ -33,7 +33,7 @@ describe('the performance runtime budget', () => {
   it('tells the pass what it may spend: the maximum minus the narration alone', () => {
     const draft = narration(22);
     const budget = performanceBudget(draft, TARGET, new Set([1]));
-    expect(budget).toEqual({ minSec: 600, maxSec: 900, targetSec: 750, narrationSec: 880, remainingSec: 20 });
+    expect(budget).toEqual({ minSec: 600, maxSec: 900, targetSec: 750, narrationSec: 880, remainingSec: 20, holdSec: 900 });
     expect(renderBudget(budget)).toContain('the narration with no pauses or pace changes runs 14:40, so your pauses and slower delivery together may add at most 0:20 (20.0 s)');
     // Existing timing in the sections the pass marks does not count against it.
     expect(performanceBudget(perform(draft, { 0: { pace: 'SLOW', pauseAfter: pause('REVEAL') } }), TARGET, new Set([1])).narrationSec).toBe(880);
@@ -94,6 +94,62 @@ describe('the performance runtime budget', () => {
     const marked = perform(narration(22), { 0: { pace: 'SLOW' }, 1: { pace: 'SLOW' }, 2: { pace: 'SLOW' }, 3: { pace: 'SLOW' }, 4: { pauseAfter: pause('REVEAL') } });
     expect(fitPerformance(marked, TARGET, new Set([1]), { allowOverMax: true })).toMatchObject({ changes: [], trimmedSec: 0 });
     expect(fitPerformance(marked, TARGET, new Set([1])).afterSec).toBeLessThanOrEqual(900);
+  });
+
+  describe('a story that aims at six minutes, of the seven its format gives (KI-972)', () => {
+    const AIMED: RuntimeTarget = { minSec: 240, maxSec: 360, targetSec: 300, limitSec: 420 };
+    const S1 = new Set([1]);
+    /** `sec` seconds of narration (an even number), in blocks of ten and a last one of what is left. */
+    const story = (sec: number): ScriptDraft => {
+      const tens = Array.from({ length: Math.floor(sec / 10) }, () => words(25));
+      const blocks = sec % 10 ? [...tens, words((sec % 10) * 2.5)] : tens;
+      const told = { infoClass: 'DOCUMENTED' as const, beatIds: ['1.1'], claimKeys: ['M1'] };
+      return syntheticDraft(scope, [blocks.map((text) => ({ text, ...told }))]);
+    };
+    /** A long pause after every block, one of them a reveal: far more than any of these stories has room for. */
+    const paused = (draft: ScriptDraft) => {
+      const marks = allBlocks(draft).map((_, i) => [i, { pauseAfter: pause(i === 9 ? 'REVEAL' : 'RHYTHM') }]);
+      return perform(draft, Object.fromEntries(marks) as Record<number, Partial<ScriptDelivery>>);
+    };
+
+    it('inside its aim it is told the aim, and held to it', () => {
+      const draft = story(350);
+      const budget = performanceBudget(draft, AIMED, S1);
+      expect(budget).toEqual({ minSec: 240, maxSec: 360, targetSec: 300, narrationSec: 350, remainingSec: 10, holdSec: 360 });
+      const told = renderBudget(budget);
+      expect(told).toContain('the acceptable range is 4:00–6:00; the narration with no pauses or pace changes runs 5:50');
+      expect(told).toContain('your pauses and slower delivery together may add at most 0:10 (10.0 s)');
+      expect(told).not.toContain('7:00');
+      const fit = fitPerformance(paused(draft), { ...AIMED, maxSec: budget.holdSec }, S1);
+      // Held to the format's seven minutes, as it was, nothing of this was given up and the story ended at 7:00.
+      expect(fit.beforeSec).toBe(420);
+      expect(fit.afterSec).toBeLessThanOrEqual(360);
+    });
+
+    const over: [name: string, narrationSec: number, remainingSec: number, holdSec: number][] = [
+      ['just inside the aim', 356, 10, 366],
+      ['past the aim', 380, 10, 390],
+      ['close to the format’s own maximum, which nothing moves', 416, 4, 420],
+    ];
+    it.each(over)('%s it keeps a few seconds for what matters most', (_name, narrationSec, remainingSec, holdSec) => {
+      const draft = story(narrationSec);
+      const budget = performanceBudget(draft, AIMED, S1);
+      expect(budget).toMatchObject({ narrationSec, remainingSec, holdSec });
+      expect(renderBudget(budget)).toContain(`the acceptable range is 4:00–6:00;`);
+      expect(renderBudget(budget)).toContain(`may add only ${remainingSec.toFixed(1)} s. Spend it on the essential dramatic pauses and reveals`);
+      const fit = fitPerformance(paused(draft), { ...AIMED, maxSec: budget.holdSec }, S1);
+      expect(fit.afterSec).toBeLessThanOrEqual(holdSec);
+      // The reveal is still there: it is not read flat for being a little long.
+      expect(allBlocks(fit.draft)[9]!.delivery.pauseAfter.length).toBe('LONG');
+    });
+
+    it('gets nothing more past the format’s own maximum, or when it is being cut to a length', () => {
+      expect(performanceBudget(story(426), AIMED, S1)).toMatchObject({ remainingSec: 0, holdSec: 420 });
+      expect(renderBudget(performanceBudget(story(426), AIMED, S1))).toContain('it already reaches the maximum, so add no pause and no slower delivery');
+      expect(OVER_AIM_SEC).toBe(10);
+      expect(performanceBudget(story(356), AIMED, S1, { exact: true })).toMatchObject({ remainingSec: 4, holdSec: 360 });
+      expect(performanceBudget(story(366), AIMED, S1, { exact: true })).toMatchObject({ remainingSec: 0, holdSec: 360 });
+    });
   });
 
   it('touches only the sections the pass marked', () => {

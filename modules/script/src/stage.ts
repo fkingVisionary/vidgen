@@ -1,4 +1,5 @@
 import {
+  cutLengthOf,
   cutTarget,
   scriptStyleProfile,
   withScriptStyle,
@@ -9,7 +10,6 @@ import {
   StoryArchitectureContentV2,
   fmtClock,
   fmtVariance,
-  runtimeLimitSec,
   runtimeTarget,
   scriptTiming,
   type FictionDevicePolicy,
@@ -133,8 +133,10 @@ class ScriptRun {
     this.style = configScriptStyle(channelConfig);
     this.fictionDevices = channelConfig.profile.narrative.fictionDevices;
     this.honestyLabels = honestyLabelsOf(channelConfig.profile);
-    // A script being cut to fit its episode is written to the length asked for, not to its project's own (KI-972).
-    const askedMaxSec = input.revise?.maxSec ?? null;
+    // A script being cut to fit its episode is written to the length asked for, not to its project's own (KI-972), and
+    // so is a version made from a cut one: sending it back for something else gives the episode no more room for it.
+    const cutNow = input.revise?.maxSec ?? null;
+    const askedMaxSec = cutNow ?? cutLengthOf(base?.row.stats);
     const own = runtimeTarget(ctx.project);
     const target = askedMaxSec === null ? own : cutTarget(own, askedMaxSec);
     // One story of an anthology episode stands on its own: its prompts say so and its narration is checked for it.
@@ -153,7 +155,7 @@ class ScriptRun {
     this.ownerSaid = ownerSaid(ctx.project.metadata);
     // How the episode's other stories open and close, for the steps that decide how this one does. Not for a cut: it
     // changes the length and nothing else.
-    const toldWhole = askedMaxSec === null && (mode === 'DRAFT' || mode === 'REVISION');
+    const toldWhole = cutNow === null && (mode === 'DRAFT' || mode === 'REVISION');
     if (this.episodeStory && toldWhole) this.siblings = renderSiblings(await siblingStories(ctx.db, ctx.project));
     // A fact check rewrites nothing, but its own fixes may touch any block.
     const allowed = new Set(mode === 'FACT_CHECK' ? all : written);
@@ -324,10 +326,8 @@ class ScriptRun {
 
     // E. Performance: delivery where it matters, pauses with a reason, pronunciation — within the runtime budget.
     await this.ceiling.check();
-    // Pauses are given up for the project's own maximum, or for a length the script is being cut to. Never for a
-    // shorter aim (KI-972): a story a little over its aim keeps its delivery.
-    const timed = askedMaxSec === null ? { ...target, maxSec: runtimeLimitSec(target) } : target;
-    const budget = performanceBudget(draft, timed, allowed);
+    // It is told the length the story aims at, as every step before it was; a length the script is cut to is exact.
+    const budget = performanceBudget(draft, target, allowed, { exact: askedMaxSec !== null });
     // A fact check keeps the base's performance marks: the delivery was decided for this text.
     const perf =
       mode === 'FACT_CHECK'
@@ -337,11 +337,12 @@ class ScriptRun {
     else if ('unavailable' in perf) notes.push(`Performance pass unavailable: ${perf.unavailable}`);
     else {
       draft = applyPerformance(draft, perf, scope, allowed, notes);
-      const fit = fitPerformance(draft, timed, allowed, { allowOverMax: input.allowPerformanceOverMax });
+      const held = { ...target, maxSec: budget.holdSec };
+      const fit = fitPerformance(draft, held, allowed, { allowOverMax: input.allowPerformanceOverMax });
       draft = fit.draft;
       reviewChanges.push(...fit.changes);
-      if (fit.trimmedSec > 0) notes.push(`Performance: ${fit.trimmedSec.toFixed(1)} s of pauses and slower delivery given up to stay within the ${fmtClock(timed.maxSec)} maximum (${fmtClock(fit.beforeSec)} → ${fmtClock(fit.afterSec)}; ${fit.changes.map((c) => c.id).join(', ')})`);
-      else if (input.allowPerformanceOverMax && fit.beforeSec > timed.maxSec) notes.push(`Performance: runs ${fmtClock(fit.beforeSec)}, past the ${fmtClock(timed.maxSec)} maximum — the user allowed it`);
+      if (fit.trimmedSec > 0) notes.push(`Performance: ${fit.trimmedSec.toFixed(1)} s of pauses and slower delivery given up to stay within the ${fmtClock(budget.holdSec)} maximum (${fmtClock(fit.beforeSec)} → ${fmtClock(fit.afterSec)}; ${fit.changes.map((c) => c.id).join(', ')})`);
+      else if (input.allowPerformanceOverMax && fit.beforeSec > budget.holdSec) notes.push(`Performance: runs ${fmtClock(fit.beforeSec)}, past the ${fmtClock(budget.holdSec)} maximum — the user allowed it`);
       notes.push(...perf.notes.map((n) => `Performance: ${n}`));
     }
 

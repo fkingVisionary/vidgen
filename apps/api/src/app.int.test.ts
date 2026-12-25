@@ -133,6 +133,22 @@ describe('HTTP API', () => {
     expect(list[0]!.progress).toBeGreaterThan(0);
   });
 
+  it('says how long a story aims to run where its episode leaves it less than its format does (KI-972)', async () => {
+    const { app, c } = await start();
+    const made = await app.inject({ method: 'POST', url: '/api/projects', payload: tulipInput });
+    const { id } = made.json<ProjectDetailView>();
+    const seen = async () => {
+      const one = (await app.inject({ method: 'GET', url: `/api/projects/${id}` })).json<ProjectDetailView>();
+      const [listed] = (await app.inject({ method: 'GET', url: '/api/projects' })).json<ProjectSummaryView[]>();
+      return [one, listed!].map((p) => [p.targetMinutesMin, p.targetMinutesMax, p.aimMaxMinutes]);
+    };
+    const minutes = { targetMinutesMin: 4, targetMinutesMax: 7, targetMinutesExplicit: false };
+    await c.db.project.update({ where: { id }, data: minutes });
+    expect(await seen()).toEqual([[4, 7, null], [4, 7, null]]);
+    await c.db.project.update({ where: { id }, data: { metadata: { aimMaxMinutes: 6 } } });
+    expect(await seen()).toEqual([[4, 7, 6], [4, 7, 6]]);
+  });
+
   it('rewinds through the API', async () => {
     const { app } = await start();
     const p = (await app.inject({ method: 'POST', url: '/api/projects', payload: tulipInput })).json<ProjectDetailView>();

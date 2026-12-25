@@ -11,6 +11,12 @@ import type { DraftBlock, ScriptDraft } from './draft.ts';
  * reveals — reducing a pause a step at a time before removing it. It never
  * speeds delivery up to make room. Only the user can let a performance run
  * past the maximum.
+ *
+ * A story that aims under its project's own maximum (RuntimeTarget.limitSec,
+ * KI-972) is told the aim and held to it like any other maximum: told the
+ * longer one, this last step would spend the very minutes the steps before it
+ * left alone. The aim is only a warning, though, so a story at its end
+ * already keeps a few seconds for the pauses that matter most.
  */
 
 export interface PerformanceBudget {
@@ -19,22 +25,47 @@ export interface PerformanceBudget {
   targetSec: number;
   /** The runtime with no performance timing in the sections the pass marks (normal pace, no pauses); other sections as they are. */
   narrationSec: number;
-  /** Seconds the performance may add before the maximum (0 when the narration alone reaches it). */
+  /** Seconds the performance may add before `holdSec` (0 when the narration alone reaches it). */
   remainingSec: number;
+  /** What the script is held to once performed: the maximum, or a little over the narration of a story past its aim. */
+  holdSec: number;
 }
+
+/** What a story may still spend on its performance once its narration alone reaches the shorter length it aims at. */
+export const OVER_AIM_SEC = 10;
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const plain = (d: ScriptDelivery): ScriptDelivery => ({ ...d, pace: 'NORMAL', pauseBefore: NO_PAUSE, pauseAfter: NO_PAUSE });
 
-export function performanceBudget(draft: ScriptDraft, target: RuntimeTarget, allowed: ReadonlySet<number>): PerformanceBudget {
+/** The most a script may run once performed. `exact`: a length it is being cut to, which gives nothing over. */
+function holdSec(target: RuntimeTarget, narrationSec: number, exact: boolean): number {
+  if (exact || target.limitSec === undefined) return target.maxSec;
+  return Math.max(target.maxSec, Math.min(target.limitSec, round1(narrationSec + OVER_AIM_SEC)));
+}
+
+export function performanceBudget(
+  draft: ScriptDraft,
+  target: RuntimeTarget,
+  allowed: ReadonlySet<number>,
+  opts: { exact?: boolean } = {},
+): PerformanceBudget {
   const blocks = draft.sections.flatMap((s) => s.blocks.map((b) => (allowed.has(s.sequence) ? { ...b, estimatedDurationSec: blockDurationSec(b.text, plain(b.delivery)) } : b)));
   const narrationSec = scriptTiming(blocks, target).totalSec;
-  return { minSec: target.minSec, maxSec: target.maxSec, targetSec: target.targetSec, narrationSec, remainingSec: Math.max(0, round1(target.maxSec - narrationSec)) };
+  const hold = holdSec(target, narrationSec, opts.exact ?? false);
+  const { minSec, maxSec, targetSec } = target;
+  const remainingSec = Math.max(0, round1(hold - narrationSec));
+  return { minSec, maxSec, targetSec, narrationSec, remainingSec, holdSec: hold };
 }
 
 /** The budget as the performance pass reads it. */
 export function renderBudget(b: PerformanceBudget): string {
   const head = `Runtime budget: the acceptable range is ${fmtClock(b.minSec)}–${fmtClock(b.maxSec)}; the narration with no pauses or pace changes runs ${fmtClock(b.narrationSec)}`;
+  if (b.remainingSec > 0 && b.holdSec > b.maxSec)
+    return [
+      `${head}: it has reached the end of that range, so your pauses and slower delivery together may add only`,
+      `${b.remainingSec.toFixed(1)} s. Spend it on the essential dramatic pauses and reveals. Timing past it is`,
+      'removed, least valuable first.',
+    ].join(' ');
   return b.remainingSec > 0
     ? `${head}, so your pauses and slower delivery together may add at most ${fmtClock(b.remainingSec)} (${b.remainingSec.toFixed(1)} s). Spend it where it matters: essential dramatic pauses and reveals first, then emotional turns, then transitions. Timing past the maximum is removed, least valuable first.`
     : `${head}: it already reaches the maximum, so add no pause and no slower delivery — anything you add is removed.`;

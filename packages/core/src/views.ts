@@ -80,6 +80,8 @@ export interface ProjectSummaryView {
   progress: number;
   targetMinutesMin: number;
   targetMinutesMax: number;
+  /** The longest an episode's story aims to run, where its episode leaves it less than its maximum (else null). */
+  aimMaxMinutes: number | null;
   /** Runtime of the latest successful render, if any. */
   runtimeSec: number | null;
   masterLanguage: string;

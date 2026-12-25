@@ -167,14 +167,31 @@ export function revisionStart(s: Pick<ScriptVersionView, 'status' | 'approvals'>
   return said.length < BRIEF_MIN ? `What was wrong: ${said}` : said;
 }
 
+/** What was typed into the revision box, and the version it was typed for. */
+export interface TypedRevision {
+  scriptId: string;
+  text: string;
+}
+
+/**
+ * What the revision box holds for the shown version: what was typed for it, else what it opens with. Words typed for
+ * another version stay with that one: the page says whose words the box starts with, and a revision sends them.
+ */
+export function revisionText(
+  s: Pick<ScriptVersionView, 'id' | 'status' | 'approvals'> | null,
+  typed: TypedRevision | null,
+): string {
+  return typed && typed.scriptId === s?.id ? typed.text : revisionStart(s);
+}
+
 export function ScriptActions({ project: p, view: v, running, onQueued }: { project: ProjectDetailView; view: ScriptView; running: boolean; onQueued: () => void }) {
   const [notes, setNotes] = useState('');
   const [gateNotes, setGateNotes] = useState('');
   const s = v.script;
   // The revision box opens with the words the shown version was turned down with (KI-972); what is typed since stands.
-  const [typed, setTyped] = useState<string | null>(null);
+  const [typed, setTyped] = useState<TypedRevision | null>(null);
   const said = revisionStart(s);
-  const brief = typed ?? said;
+  const brief = revisionText(s, typed);
   // The script stage reads the newest version's rejection itself; an older one's words are only in the box.
   const newestTurnedDown = !!said && s?.version === v.scripts[0]?.version;
   // Off by default: the performance pass stays within the runtime maximum unless the user says otherwise.
@@ -202,11 +219,15 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   // The gate waits for a fact check: changed narration not checked since, or a fact checker that never answered (an
   // episode frame's parts no fact check that answered has covered, too).
   const factCheckDue = !!s?.qualityReport?.checks.some((c) => (c.id === 'fact_check' || c.id === 'fact_checked' || c.id === 'episode.fact-checked') && c.status === 'FAIL');
+  // A story that aims under its format's maximum is held to its aim, with a few seconds over at most (KI-972).
+  const pausesMay = p.aimMaxMinutes
+    ? `past the ${fmtClock(p.aimMaxMinutes * 60)} it aims at. Off: once it is that long they add a few seconds at most`
+    : `past the ${fmtClock(p.targetMinutesMax * 60)} maximum. Off: the performance pass stays within it`;
   const overMaxToggle = (id: string) => (
     <label htmlFor={id} className="mt-2 flex items-start gap-2 text-xs text-stone-600">
       <input id={id} type="checkbox" checked={overMax} onChange={(e) => setOverMax(e.target.checked)} className="mt-0.5" />
       <span>
-        Let pauses and slower delivery take it past the {fmtClock(p.targetMinutesMax * 60)} maximum. Off: the performance pass stays within it, giving up the least valuable timing first.
+        Let pauses and slower delivery take it {pausesMay}, giving up the least valuable timing first.
       </span>
     </label>
   );
@@ -347,7 +368,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
               The box starts with your words from when you turned v{s.version} down. {newestTurnedDown ? 'The writer is told them either way: add anything else to change.' : 'Change them as you like.'}
             </p>
           )}
-          <textarea value={brief} onChange={(e) => setTyped(e.target.value)} rows={said ? 5 : 3} placeholder="What to change — e.g. the first 90 seconds are too slow; start closer to the collapse" className="mt-2 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
+          <textarea value={brief} onChange={(e) => setTyped({ scriptId: s.id, text: e.target.value })} rows={said ? 5 : 3} placeholder="What to change — e.g. the first 90 seconds are too slow; start closer to the collapse" className="mt-2 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
           {overMaxToggle('over-max-revise')}
           <button disabled={revise.isPending || brief.trim().length < BRIEF_MIN} onClick={() => revise.mutate(undefined)} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
             Generate Revision

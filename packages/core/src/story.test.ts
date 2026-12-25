@@ -23,6 +23,7 @@ import {
   aimMaxMinutes,
   appealScore,
   confidenceMultiplier,
+  cutLengthOf,
   cutTarget,
   historicalConfidenceOf,
   historicalStatusOf,
@@ -172,6 +173,11 @@ describe('selection and runtime', () => {
     const long = cutTarget(own, 450);
     expect(long).toEqual({ minSec: 240, maxSec: 450, targetSec: 440, limitSec: 420 });
     expect([450, 504, 510].map((sec) => runtimeFit(sec, long))).toEqual(['WITHIN', 'NEAR', 'OFF']);
+  });
+
+  it('the length a version was cut to is read from its record, and from nothing else', () => {
+    expect(cutLengthOf({ askedMaxSec: 304, durationSec: 300 })).toBe(304);
+    for (const stats of [null, undefined, {}, { askedMaxSec: null }, { askedMaxSec: '304' }, { askedMaxSec: 0 }, { askedMaxSec: 304.5 }, 'x']) expect(cutLengthOf(stats)).toBeNull();
   });
 
   it('estimates a sequence from its structure', () => {

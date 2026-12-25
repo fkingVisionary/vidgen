@@ -247,6 +247,16 @@ export function cutTarget(target: RuntimeTarget, maxSec: number): RuntimeTarget 
   return { minSec, maxSec, targetSec: Math.max(minSec, maxSec - CUT_MARGIN_SEC), limitSec: runtimeLimitSec(target) };
 }
 
+/**
+ * The length a script version was cut to, from its record (`askedMaxSec` in its stats; null: it was not). A version
+ * made from it is written to that length too: without this the next revision went back to the project's own range, and
+ * the same story cannot be cut twice in one running order (KI-972).
+ */
+export function cutLengthOf(stats: unknown): number | null {
+  const asked = (stats as { askedMaxSec?: unknown } | null | undefined)?.askedMaxSec;
+  return typeof asked === 'number' && Number.isInteger(asked) && asked > 0 ? asked : null;
+}
+
 /** The maximum a length is failed against: the project's own, where it aims at less. */
 export const runtimeLimitSec = (target: RuntimeTarget): number => target.limitSec ?? target.maxSec;
 

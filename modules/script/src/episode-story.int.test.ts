@@ -163,6 +163,9 @@ describe('a story made after another of its episode (KI-972; fake AI, real datab
     for (const prompt of Object.keys(s.ai.prompts).filter((t) => t.startsWith('script.')).flatMap(mine)) expect(prompt).not.toContain('His arms look stiff');
     for (const task of CHECKING) for (const prompt of mine(task)) expect(prompt, task).not.toMatch(/# What the owner said|# The episode's other stories/);
 
+    // The last step that can add length is told the aim too, not the four minutes behind it.
+    expect(mine('script.perform')[0]).toContain('Runtime budget: the acceptable range is 2:00–3:00;');
+
     // Over the aim is a warning; the format's own four minutes are what a script can fail against.
     const target = runtimeTarget(await db.project.findUniqueOrThrow({ where: { id: second } }));
     expect(target).toEqual({ minSec: 120, maxSec: 180, targetSec: 150, limitSec: 240 });
@@ -186,6 +189,28 @@ describe('a story made after another of its episode (KI-972; fake AI, real datab
     const progress = (await db.projectEvent.findMany({ where: { projectId, type: 'JOB_PROGRESS', jobId: job.id }, orderBy: { createdAt: 'asc' } })).map((e) => e.message);
     expect(progress[0]).toMatch(/^Revising the whole script of script v1 from the editor's brief: .*, to run 140 s or less$/);
     expect(progress.at(-1)).toContain(`; cut to 140 s or less asked for, ${seconds} s made`);
+  });
+
+  it('a version made from a cut one keeps the length: the next revision does not go back to the range it was cut from', async () => {
+    const s = setup();
+    const projectId = await approvedArchitecture(s, 'EPISODE_STORY');
+    await scripted(s, projectId);
+    const revised = async (input: Parameters<Setup['projects']['reviseScript']>[1]) => {
+      await s.projects.reviseScript(projectId, input, 'editor');
+      await s.runner.drain();
+      return (await loadVersion(db, projectId, input.baseVersion + 1))!;
+    };
+    await revised({ baseVersion: 1, brief: 'Cut this script to 140 seconds or less (test).', maxSec: 140 });
+    // As the Judge sends a script back: a brief, and no length.
+    const v3 = await revised({ baseVersion: 2, brief: 'The opening is slow: start with the sale (test).' });
+    for (const task of WRITING) expect(s.ai.prompts[task]!.at(-1), task).toContain('about 2:10 of narration (acceptable 2:00–2:20)');
+    expect(s.ai.prompts['script.perform']!.at(-1)).toContain('the acceptable range is 2:00–2:20;');
+    expect(v3.row).toMatchObject({ targetDurationSec: 130, stats: { askedMaxSec: 140, targetSec: 130 } });
+    // From one that was never cut, the project's own range stands.
+    await db.script.update({ where: { id: v3.row.id }, data: { stats: {} } });
+    const v4 = await revised({ baseVersion: 3, brief: 'The ending is flat: give the listener the last sale (test).' });
+    expect(v4.row.targetDurationSec).toBe(180);
+    expect(v4.row.stats).not.toHaveProperty('askedMaxSec');
   });
 });
 

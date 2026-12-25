@@ -24,8 +24,16 @@ import { runtimeWindowSec, storySec } from './runtime.ts';
 /** The longest topic a project takes from a pitch's premise (characters). */
 const TOPIC_MAX = 500;
 
-/** The end of a sentence: not after an initial or a short abbreviation ("Dr.", "St."). */
-const SENTENCE_END = /(?:\p{L}{3,}|\d)["'”’)]*[.!?…]["'”’)]*(?=\s+["'“‘(]?\p{Lu})/gu;
+/** The end of a sentence: not after an initial or a two-letter abbreviation ("Dr.", "St."). Its last word is kept. */
+const SENTENCE_END = /(\p{L}{3,}|\d)["'”’)]*[.!?…]["'”’)]*(?=\s+["'“‘(]?\p{Lu})/gu;
+
+/** The longer ones a name follows ("Capt. George Meredith"): a topic that ended there would lose the person's name. */
+const BEFORE_A_NAME: ReadonlySet<string> = new Set(
+  (
+    'Mrs Messrs Mme Mlle Ste Prof Rev Hon Gov Sen Rep Pres Supt Insp Capt Gen Col Maj Lieut Sgt Cpl Pvt Cmdr Adm ' +
+    'Bros Inc Ltd Corp'
+  ).split(' '),
+);
 
 /**
  * A pitch's premise as a project's topic: whole when it fits; else up to its last full sentence, or to its last whole
@@ -36,6 +44,7 @@ export function storyTopic(premise: string, max = TOPIC_MAX): string {
   if (text.length <= max) return text;
   let sentence = 0;
   for (const m of text.matchAll(SENTENCE_END)) {
+    if (BEFORE_A_NAME.has(m[1]!)) continue;
     const end = m.index + m[0].length;
     if (end > max) break;
     sentence = end;

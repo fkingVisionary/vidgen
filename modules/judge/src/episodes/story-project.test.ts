@@ -73,6 +73,11 @@ describe("a commissioned story's topic", () => {
     }
     // An abbreviation is not the end of a sentence.
     expect(storyTopic('The surgeon at the infirmary that night was Dr. Black, who had gone home to his supper early', 60)).toBe('The surgeon at the infirmary that night was Dr. Black, who…');
+    // Nor is a title a name follows: the sentence before it is, and the name is not lost to it.
+    const lead = 'The harbour board met that night. ';
+    for (const name of ['Capt. George Meredith', 'Mrs. Ada Smith', 'Gen. John Monash', 'Prof. Ernest Barnes'])
+      expect(storyTopic(`${lead}The one chosen was ${name}, who thought it over`, 58), name).toBe('The harbour board met that night.');
+    expect(storyTopic(`${lead}He was a captain. The board thought it over for a week`, 58)).toBe(`${lead}He was a captain.`);
     expect(storyTopic('x'.repeat(60), 40)).toBe(`${'x'.repeat(39)}…`);
   });
 });

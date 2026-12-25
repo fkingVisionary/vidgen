@@ -3,7 +3,7 @@ import type { ApprovalView, ProjectDetailView, ScriptEditorialActions, ScriptVer
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ScriptActions, revisionStart } from './pages/ScriptPage.tsx';
+import { ScriptActions, revisionStart, revisionText } from './pages/ScriptPage.tsx';
 
 /** A script a person turned down (KI-972): the revision box opens with their words, so that they are not typed twice. */
 
@@ -15,10 +15,10 @@ const no = { allowed: false, reason: null };
 const editorial: ScriptEditorialActions = { generate: yes, revise: yes, refine: no, narrate: no, factCheck: no, edit: no, approve: no, restore: no };
 
 /** The actions as the page draws them, for a script of this status and these decisions. */
-function html(status: ScriptVersionView['status'], approvals: ApprovalView[], version = 3, newest = 3): string {
+function html(status: ScriptVersionView['status'], approvals: ApprovalView[], version = 3, newest = 3, aimMaxMinutes: number | null = null): string {
   const script = { version, status, approvals, qualityReport: null, blocking: [] } as unknown as ScriptVersionView;
   const view = { scripts: [{ version: newest, status }], script, architecture: null, editorial, realStage: true } as unknown as ScriptView;
-  const project = { id: 'p1', status: 'SCRIPT_DRAFT', targetMinutesMax: 7, events: [], jobs: [] } as unknown as ProjectDetailView;
+  const project = { id: 'p1', status: 'SCRIPT_DRAFT', targetMinutesMax: 7, aimMaxMinutes, events: [], jobs: [] } as unknown as ProjectDetailView;
   return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ScriptActions, { project, view, running: false, onQueued: () => {} })));
 }
 /** What the revision box holds, and whether its button can be pressed. */
@@ -47,6 +47,26 @@ describe('the revision box of a script', () => {
     expect(box(out)).toBe(WORDS);
     expect(out).toContain('from when you turned v2 down. Change them as you like.');
     expect(out).not.toMatch(/The writer is told/);
+  });
+
+  it('what was typed for one version is never shown, or sent, as another’s', () => {
+    const v = (id: string, words: string) => ({ id, status: 'REJECTED' as const, approvals: [approval('REJECTED', words)] });
+    const [v1, v2] = [v('v1', 'Too much about the ships.'), v('v2', WORDS)];
+    const typed = { scriptId: 'v2', text: `${WORDS} And cut the last line.` };
+    expect(revisionText(v2, null)).toBe(WORDS);
+    expect(revisionText(v2, typed)).toBe(typed.text);
+    expect(revisionText(v1, typed)).toBe('Too much about the ships.');
+    // A new version under review starts with an empty box; one the owner emptied stays empty.
+    expect(revisionText({ id: 'v3', status: 'IN_REVIEW', approvals: [] }, typed)).toBe('');
+    expect(revisionText(v2, { scriptId: 'v2', text: '' })).toBe('');
+    expect(revisionText(null, typed)).toBe('');
+  });
+
+  it('the choice about pauses names the length the story aims at, where that is under its format’s own', () => {
+    expect(html('IN_REVIEW', [])).toContain('past the 7:00 maximum. Off: the performance pass stays within it');
+    const aimed = html('IN_REVIEW', [], 3, 3, 6);
+    expect(aimed).toContain('past the 6:00 it aims at. Off: once it is that long they add a few seconds at most');
+    expect(aimed).not.toContain('7:00');
   });
 
   it('a word or two is long enough to send', () => {
