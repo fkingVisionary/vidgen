@@ -126,7 +126,7 @@ export class PostgresJobQueue implements JobQueue {
  * that one more (asked again, it gives no second one).
  *
  * A call that was paid for is no such thing by itself. A picture painted again whose check never came is thrown away:
- * counted, each of eight tries paid for one more of it, each after three quarters of an hour's wait for the check.
+ * counted, each of eight tries paid for one more of it, and then waited three quarters of an hour for its check.
  *
  * `attempts` is never lowered instead: it is what keeps an earlier worker from writing over a later one's job.
  * updated_at is left as it is: it says when the job last saved where it is (claiming sets it, a heartbeat does not).
