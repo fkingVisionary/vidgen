@@ -221,9 +221,16 @@ export type CastPropSpec = z.infer<typeof CastPropSpec>;
 
 /**
  * A set (KI-836): `after`, the place of set `of` as the story left it, painted from that set's approved picture (its
- * reference) changed only by `change` ("its glass broken"); it cannot be had without that picture.
+ * reference) changed only by `change` ("its glass broken"); it cannot be had without that picture. `view` (KI-978): the
+ * place is asked for as one wide view; nothing asks for it yet, and no prompt prints it.
  */
-export const CastSetSpec = z.object({ key: CastKey, name: Text(120), description: Text(800), after: z.object({ of: CastKey, change: Text(400) }).optional() });
+export const CastSetSpec = z.object({
+  key: CastKey,
+  name: Text(120),
+  description: Text(800),
+  after: z.object({ of: CastKey, change: Text(400) }).optional(),
+  view: z.literal('WIDE').optional(),
+});
 export type CastSetSpec = z.infer<typeof CastSetSpec>;
 
 /** Where the opaque part of a keyed sprite sat in the generated image (pixels). */

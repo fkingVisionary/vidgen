@@ -552,7 +552,7 @@ export function placeOfAfter(plan: CastPlan | null | undefined, key: string): { 
  */
 export function setNeedOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'lighting'> = DEFAULT_VISUAL_POLICY): Extract<CastNeed, { kind: 'set' }> {
   const planned = plan?.sets.find((x) => x.shots.includes(shot.key));
-  if (planned) return { kind: 'set', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description, ...(planned.after ? { after: planned.after } : {}) } };
+  if (planned) return { kind: 'set', key: planned.key, spec: { key: planned.key, name: planned.name, description: planned.description, ...(planned.after ? { after: planned.after } : {}), ...(planned.view ? { view: planned.view } : {}) } };
   // A staged map is played in its painted map set (PILOT-FIX-5a).
   if (stagedMap(shot)) return mapSetOf(shot);
   const place = stripText(shot.spec.environment.description || shot.spec.description || 'a simple room');
@@ -567,6 +567,15 @@ export function setNeedOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<
   const description = withoutLighting(place).slice(0, 600) || 'a simple room';
   const key = castKeyOf(description.split(/[.;,]/)[0]!.split(' ').slice(0, 6).join(' '), 'set');
   return { kind: 'set', key, spec: { key, name: description.slice(0, 120), description } };
+}
+
+/**
+ * A place asked for again from its library row (a redraw), which keeps only its key, its name and its words: the view it
+ * was planned in is the plan's (KI-978). A place no longer in the plan is asked for as its row has it.
+ */
+export function setNeedOfRow(row: { key: string; name: string; description: string }, plan: Pick<CastPlan, 'sets'> | null): Extract<CastNeed, { kind: 'set' }> {
+  const view = plan?.sets.find((x) => x.key === row.key)?.view;
+  return { kind: 'set', key: row.key, spec: { key: row.key, name: row.name, description: row.description, ...(view ? { view } : {}) } };
 }
 
 // ── The simple staging (deterministic fallback) ─────────────────────────────
@@ -905,7 +914,7 @@ export function checkNewCast(answered: ChoreographyOutput['newCast'], ctx: Pick<
       if (!c.reuse && !isPresenter(v, c.key, c.name)) req.characters.set(c.key, needOfPlanCharacter(c));
     }
     for (const p of ctx.plan.props) if (!p.reuse) req.props.set(p.key, { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } });
-    for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description, ...(x.after ? { after: x.after } : {}) } });
+    for (const x of ctx.plan.sets) if (!x.reuse) req.sets.set(x.key, { kind: 'set', key: x.key, spec: { key: x.key, name: x.name, description: x.description, ...(x.after ? { after: x.after } : {}), ...(x.view ? { view: x.view } : {}) } });
     const planned = (kind: 'characters' | 'props' | 'sets', key: string) => ctx.plan![kind].some((x) => x.key === key) || ctx.cast[kind].some((x) => x.key === key) || (kind === 'characters' && req.groups.has(key));
     // People in every shot (SW-031): a person a shot needs and the plan lacks (a teller, an onlooker, a clerk) may be
     // asked for, one generic person each, drawn as the cast library draws any character; at most the render's limit

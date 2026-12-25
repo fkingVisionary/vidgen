@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApprovalInput, CreateProjectInput, EnqueueJobInput } from './api.ts';
+import { CastSetSpec } from './cast.ts';
 import { QaFindings, VoiceSettings } from './creative.ts';
 import { InfographicSpec } from './infographic.ts';
 
@@ -111,5 +112,14 @@ describe('creative contracts', () => {
     const ok = { overallScore: 80, categoryScores: { TIMING: 90 }, warnings: [], blockingErrors: [] };
     expect(QaFindings.safeParse(ok).success).toBe(true);
     expect(QaFindings.safeParse({ ...ok, categoryScores: { TIMING: 101 } }).success).toBe(false);
+  });
+});
+
+describe('cast contracts', () => {
+  it('KI-978: a place may be asked for as one wide view, and is otherwise the set it always was', () => {
+    const set = { key: 'lobby', name: 'Lobby', description: 'a marble lobby with two desks' };
+    expect(CastSetSpec.parse(set)).toEqual(set);
+    expect(CastSetSpec.parse({ ...set, view: 'WIDE' })).toEqual({ ...set, view: 'WIDE' });
+    expect(CastSetSpec.safeParse({ ...set, view: 'NARROW' }).success).toBe(false);
   });
 });

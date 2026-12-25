@@ -69,6 +69,13 @@ describe('the art director', () => {
     expect(periodOf([THIJS, FLORISTS], 'x')).toBe('Haarlem, 1637');
   });
 
+  it('KI-978: is told whether the story is a new one, and prints it nowhere yet (its prompt versions stand)', () => {
+    const anchored = { character: true, set: true };
+    expect(artDirectionSystemPrompt(guide, anchored, true)).toBe(artDirectionSystemPrompt(guide, anchored));
+    const brief = { title: 'Tulip Mania', period: 'Haarlem, 1637', shots: [shot()], words: [], subjects: [THIJS], cast: empty };
+    expect(artDirectionPrompt({ ...brief, newStory: true })).toBe(artDirectionPrompt(brief));
+  });
+
   it('KI-929: takes the period from the most named era that says when, and from the most named one where none does', () => {
     const of = (...eras: (string | null)[]) => periodOf(eras.map((era) => ({ ...THIJS, spec: { ...THIJS.spec, era } })), 'the fallback');
     expect(of('Sweden', 'Sweden', 'Sweden', '1998, Stockholm', 'the nineties', '1998, Stockholm')).toBe('1998, Stockholm');

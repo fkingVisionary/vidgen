@@ -266,9 +266,10 @@ export function storyLook(
 /**
  * The art director's system prompt: the channel (identity.descriptor), its
  * look and its visual policy (light and shading, costume, who is on stage)
- * from the guide version's profile.
+ * from the guide version's profile. `_newStory` (KI-978): the story files its
+ * drawings under its own tag; given by the render, and printed nowhere yet.
  */
-export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchored: { character: boolean; set: boolean }): string {
+export function artDirectionSystemPrompt(guide: ChannelStyleGuideContent, anchored: { character: boolean; set: boolean }, _newStory = false): string {
   const rules = guide.rules.filter((r) => r.area === 'visual' || r.area === 'other').map((r) => `- ${r.text}`).join('\n');
   const v = visualPolicy(guide.profile);
   const examples = cutOutExamples(v);
@@ -363,7 +364,8 @@ function subjectBrief(s: SubjectInput): string {
   return `- ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${k}): ${parts.join('; ')}`;
 }
 
-export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex; people?: boolean; story?: string }): string {
+/** The art director's brief of one video. `newStory` (KI-978): as the system prompt has it, and printed nowhere yet. */
+export function artDirectionPrompt(a: { title: string; period: string; shots: readonly ShotInput[]; words: readonly StageWord[]; subjects: readonly SubjectInput[]; cast: CastIndex; people?: boolean; story?: string; newStory?: boolean }): string {
   const staged = a.shots.filter(choreographed);
   return [
     `VIDEO: ${a.title}`,
