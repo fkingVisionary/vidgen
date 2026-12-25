@@ -228,7 +228,7 @@ export const EPISODE_PROGRESS_WORDS = {
       PROMOTE_STANDBY: 'the standby story was brought in',
       TIGHTEN: 'the longest story was shortened',
       DROP: 'a story was dropped',
-      ESCALATE: 'outside the window: you were asked',
+      ESCALATE: 'outside the window: your call',
     } as Readonly<Record<string, string>>,
     verdict: { UNDER: 'under the window', INSIDE: 'inside the window', OVER: 'over the window' },
   },

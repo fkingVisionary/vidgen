@@ -1460,8 +1460,10 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     const s = setup();
     const { projectId, storyboardId, version } = await approvedStoryboard(s);
     await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
-    // The project's kind alone picks the variant: the same storyboard, the same job, the same channel.
+    // The project's kind alone picks the variant: the same storyboard, the same job, the same channel. Of the whole
+    // story, as an episode renders no other (KI-974).
     await db.project.update({ where: { id: projectId }, data: { kind: 'EPISODE_STORY' } });
+    await db.storyboard.update({ where: { id: storyboardId }, data: { scope: 'FULL' } });
 
     const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
     await s.runner.drain();

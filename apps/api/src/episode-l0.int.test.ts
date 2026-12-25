@@ -521,7 +521,7 @@ describe("KI-656: at L0 a story waiting for its owner's step says so on its lane
       [l1.n, `“${l1.title}”: approve its research`, `/projects/${p1}/research`, 'Open the research'],
       [l2.n, `“${l2.title}”: approve its research`, `/projects/${p2}/research`, 'Open the research'],
     ]);
-    expect(v.progress.now).toEqual({ tone: 'YOU', sentence: `Needs you: “${l1.title}”: approve its research`, more: '1 thing below needs you.' });
+    expect(v.progress.now).toEqual({ tone: 'YOU', sentence: `Needs you: “${l1.title}”: approve its research`, more: '1 more thing below needs you.' });
 
     // The owner approves K1's research on its page: the Director commissions it, and its next step is theirs to start
     // on its story page.

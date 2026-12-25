@@ -568,7 +568,7 @@ describe('runtimeOf: the runtime against its window', () => {
   });
 
   it('says a total over or under the window', () => {
-    expect(runtimeOf(window, [check('ESTIMATE', 1400, 'a', 'ESCALATE')], null)).toMatchObject({ verdict: 'OVER', marks: [{ did: 'outside the window: you were asked' }] });
+    expect(runtimeOf(window, [check('ESTIMATE', 1400, 'a', 'ESCALATE')], null)).toMatchObject({ verdict: 'OVER', marks: [{ did: 'outside the window: your call' }] });
     expect(runtimeOf(window, [check('MEASURED', 700, 'a', 'STANDBY')], null)).toMatchObject({ verdict: 'UNDER', marks: [{ label: 'The narration, measured', did: 'a standby story was commissioned' }] });
   });
 
