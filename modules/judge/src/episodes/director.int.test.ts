@@ -372,6 +372,60 @@ describe("a story its Autopilot escalated (PILOT-DRY)", () => {
     expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
   });
 
+  it("asks again, with something to give, once the episode's budget is raised for a made story over its share (KI-968: 'Go on' did nothing, for ever)", async () => {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    for (const key of ['K1', 'K2', 'K3']) {
+      const p = await storyOf(db, ep.episodeId, key);
+      await researched(db, p);
+      await scriptCommission(db, p, 'ACCEPTED');
+    }
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ status: 'SCRIPTING' });
+    // K2 is narrated, so it is not replaced any more; its next step is over its share, and the episode has no room left.
+    const k2 = await storyOf(db, ep.episodeId, 'K2');
+    await db.project.update({ where: { id: k2 }, data: { status: 'VOICE_COMPLETE', statusChangedAt: new Date(Date.now() - 60_000) } });
+    const words = "Cost overrun: the storyboard (about $2.00) would take this video to $16.60, over its budget of $16.00 (the episode's cap per story; $14.60 spent so far)";
+    const refused = { action: 'ESCALATED', gate: null, judgementId: null, status: 'VOICE_COMPLETE', level: 'L1', code: 'budget', key: 'budget:VOICE_COMPLETE:VISUAL_PLAN:1' };
+    await db.projectEvent.create({ data: { projectId: k2, type: 'AUTOPILOT_ACTION', message: words, data: refused } });
+    const committed = await committedUsd(db, ep.episodeId);
+    await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: committed + 0.5 } });
+    const asked = async () => (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
+
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD' });
+    const [first] = await asked();
+    expect(first).toMatchObject({ code: 'story-over-share', choices: [{ action: 'CONTINUE' }] });
+    expect(first!.choices).toHaveLength(1);
+    const enough = Number(/not enough to give it more: a budget of \$(\d+) would be$/.exec(first!.message)![1]);
+    expect(enough).toBe(Math.ceil(committed + 1));
+    // "Go on" with nothing changed: the same question is not put again on the spot.
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD' });
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    await d.advance(ep.episodeId, 'test');
+    expect(await asked()).toHaveLength(1);
+    // Nothing came of it for five minutes: it is asked again (the episode waited for ever), and stands.
+    await db.$executeRaw`UPDATE project_events SET created_at = created_at - interval '5 minutes' WHERE project_id = ${ep.frameProjectId}::uuid`;
+    await d.advance(ep.episodeId, 'test');
+    await d.advance(ep.episodeId, 'test');
+    expect(await asked()).toHaveLength(2);
+
+    // The budget is raised to the figure it named, under the open question: it comes back once, with that to give.
+    await ep.episodes.setCap(ep.episodeId, { capUsd: enough }, 'owner');
+    for (let i = 0; i < 3; i += 1) await d.advance(ep.episodeId, 'test');
+    const all = await asked();
+    expect(all).toHaveLength(3);
+    expect(all.map((a) => a.key)).toEqual([first!.key, first!.key, first!.key]);
+    expect(all[2]!.choices.map((c) => c.action)).toEqual(['GRANT', 'CONTINUE']);
+    expect((await episodeRow(ep.episodeId)).holdReason).toMatch(/^budget: Story K2 /);
+    // Given more, it is over: not asked about again, however long ago that was.
+    expect(await ep.episodes.resume(ep.episodeId, { action: 'GRANT' }, 'owner')).toMatchObject({ action: 'GRANT' });
+    expect((await grantsFor(db, ep.episodeId)).get(k2)?.usd).toBeGreaterThanOrEqual(1);
+    await db.$executeRaw`UPDATE project_events SET created_at = created_at - interval '5 minutes' WHERE project_id = ${ep.frameProjectId}::uuid`;
+    await d.advance(ep.episodeId, 'test');
+    expect(await asked()).toHaveLength(3);
+    expect((await episodeRow(ep.episodeId)).holdReason).toBeNull();
+  });
+
   it('lets the owner replace the story from the hold while the episode can still commission one', async () => {
     const ep = await seedGate1Approved(db, { stories: 3 });
     const d = director();

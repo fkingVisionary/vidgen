@@ -306,10 +306,26 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(said(storyRetryOf('VISUAL_PLANNING')!)).toEqual(['/projects/p1/storyboard#plan', 'Open the storyboard', 'try planning its storyboard again']);
     expect(said(storyRetryOf('STORY_MINING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try finding its story again']);
     expect(said(storyRetryOf('STORY_ARCHITECTING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try shaping its story again']);
-    expect(said({ kind: 'RETRY', job: 'ANIMATION_RENDER' })).toEqual(['/projects/p1/animation#render', 'Open the animation', 'try its animation again']);
+    // KI-968: a failed animation from the story's jobs, whose Retry keeps what is paid; the render form starts over.
+    expect(said({ kind: 'RETRY', job: 'ANIMATION_RENDER' })).toEqual(['/projects/p1#jobs', 'Open its jobs', 'try its animation again']);
     for (const s of [null, 'FAILED', 'RESEARCHING', 'SCRIPT_REVIEW', 'VOICE_COMPLETE', 'STORYBOARD_APPROVED'] as const) expect(storyRetryOf(s), String(s)).toBeNull();
     // Said plainly: no status name, code or key.
     for (const from of ['STORY_MINING', 'STORY_ARCHITECTING', 'SCRIPT_DRAFT', 'VOICE_GENERATING', 'VISUAL_PLANNING'] as const) expect(failed(from).doing, from).toMatch(/^Failed: try [a-z][a-z ]+ again$/);
+  });
+
+  it('KI-968: a render that failed stays its owner\'s to try again while the episode holds over the story\'s finished one', () => {
+    const again = l0({ status: 'STORYBOARD_APPROVED', episodeStatus: 'SCRIPTING', held: true, render: { status: 'FAILED', passed: false } });
+    expect(storyLaneOf(again)).toMatchObject({ at: 'RENDER', state: 'YOU', doing: W.held, you: { kind: 'RETRY', job: 'ANIMATION_RENDER' } });
+    // Not while one runs or waits, nor of a finished one, nor where its Autopilot has it, nor once it is planned again.
+    const none: Partial<StoryFacts>[] = [
+      { running: ['ANIMATION_RENDER'] },
+      { queued: ['ANIMATION_RENDER'] },
+      { render: { status: 'SUCCEEDED', passed: false } },
+      { render: null },
+      { owner: false },
+      { status: 'STORYBOARD_REVIEW' },
+    ];
+    for (const f of none) expect(storyLaneOf({ ...again, ...f }).you, JSON.stringify(f)).toBeUndefined();
   });
 
   it('says it plainly: no status name, code or key', () => {

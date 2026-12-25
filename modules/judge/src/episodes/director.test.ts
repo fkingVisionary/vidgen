@@ -12,6 +12,7 @@ import { renderTurnWaiting } from './steps/producing.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
 import { decidePitched, decidePitching, initialPitchWant, sparesOf } from './steps/pitching.ts';
 import { decideScripting } from './steps/scripting.ts';
+import { STALL_MIN_MS } from './steps/waiting.ts';
 
 /**
  * The EpisodeDirector's pure parts (A5b1): each handler's decision on a snapshot built by hand, the replacement rule,
@@ -455,9 +456,43 @@ describe('holds the facts raise or answer', () => {
     // No room in the episode for the overrun: no GRANT; past ORDERING, no replacement either.
     const full = memberEscalationHold({ ...s, budget: { committedUsd: 65.5, capUsd: 66, headroomUsd: 0.5, storyCapUsd: 16 }, episode: { ...s.episode, status: 'PRODUCING' } });
     expect(full?.choices.map((c) => c.action)).toEqual(['CONTINUE']);
-    expect(full?.message).toContain('the episode has $0.50 of its $66.00 not yet committed, not enough to give it more');
+    // KI-968: and what the budget would have to be: $65.50 committed and the $2 it is short of, in whole dollars.
+    expect(full?.message).toContain('the episode has $0.50 of its $66.00 not yet committed, not enough to give it more: a budget of $68 would be');
     // Another budget refusal (a render over the cap per render, the frame) keeps the generic hold.
     expect(memberEscalationHold({ ...s, members: s.members.map((m, i) => (i === 1 ? { ...m, escalated: { ...escalated, message: 'Cost overrun: the render (about $6.00) is above the cap per render of $5.00 (the platform ceiling)' } } : m)) })).toMatchObject({ code: 'member-escalated', kind: 'budget' });
+  });
+
+  it("asks again about a story over its share (KI-968: 'Go on' never answered it): once there is room to give it more, or when nothing came of it", () => {
+    const base = accepted(3, { episode: { ...snapshotOf().episode, status: 'PRODUCING', storiesTarget: 3 } });
+    const words = "Cost overrun: the script (about $2.00) would take this video to $17.40, over its budget of $16.00 (the episode's cap per story; $15.40 spent so far)";
+    const escalated = { eventId: 'ev-b', code: 'budget', gate: null, message: words, createdAt: at('2026-12-04T11:00:00.000Z') };
+    const key = 'member-escalated:proj-2:ev-b';
+    const heldAt = at('2026-12-04T11:01:00.000Z');
+    const room = { committedUsd: 65.5, capUsd: 78, headroomUsd: 12.5, storyCapUsd: 16 };
+    const full = { ...room, capUsd: 66, headroomUsd: 0.5 };
+    const members = base.members.map((m, i) => ({ ...m, status: 'STORY_APPROVED' as const, escalated: i === 1 ? escalated : null }));
+    const asked = (offersGrant: boolean) => [{ id: 'esc-9', key, kind: 'budget' as const, code: 'story-over-share', createdAt: heldAt, offersGrant }];
+    const answered = (action: ResumeSnap['action'], minutes: number, by = 'admin') => [{ ...resume(action, key), by, createdAt: new Date(base.now.getTime() - minutes * 60_000) }];
+    const offers = (budget: typeof room, offered: boolean, resumes: ResumeSnap[]) =>
+      memberEscalationHold({ ...base, members, budget, escalations: asked(offered), resumes })?.choices.map((c) => c.action) ?? null;
+    // "Go on: I have raised the episode's budget": asked again at once, now with something to give.
+    expect(offers(room, false, answered('CONTINUE', 0))).toEqual(['GRANT', 'CONTINUE']);
+    // It was not raised: not at once, but again when nothing has come of it.
+    expect(offers(full, false, answered('CONTINUE', 1))).toBeNull();
+    expect(offers(full, false, answered('CONTINUE', STALL_MIN_MS / 60_000))).toEqual(['CONTINUE']);
+    // "Try that step again" beside "Give it more": the step has its few minutes to start.
+    expect(offers(room, true, answered('CONTINUE', 1))).toBeNull();
+    expect(offers(room, true, answered('CONTINUE', STALL_MIN_MS / 60_000))).toEqual(['GRANT', 'CONTINUE']);
+    // Given more: answered for good. Cleared by the Director: asked afresh.
+    expect(offers(room, true, answered('GRANT', 60))).toBeNull();
+    expect(offers(room, false, answered('CONTINUE', 0, 'director'))).toEqual(['GRANT', 'CONTINUE']);
+
+    // The open question itself, once the budget is raised: the Director clears it, so the next look asks with the room.
+    const held = (budget: typeof room, offered: boolean) =>
+      memberEscalationAnswered({ ...base, episode: { ...base.episode, holdReason: 'budget: Story K2 would go over', heldAt }, members, budget, escalations: asked(offered) });
+    expect(held(full, false)).toBeNull();
+    expect(held(room, true)).toBeNull();
+    expect(held(room, false)).toEqual({ escalationId: 'esc-9', heldAt, why: "the episode's budget now has room to give K2 $6.00 more, so its owner is asked again" });
   });
 
   it("holds at once for a story's render the Judge would not pass (KI-360): the Judge's words, keep it as it is or re-plan the shot; not for a render escalation without its judgement", () => {

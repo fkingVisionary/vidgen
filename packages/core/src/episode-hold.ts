@@ -50,6 +50,8 @@ export interface OwnerHoldInput {
   titles: Readonly<Record<string, string>>;
   /** The stories the owner named, by number: their lines. */
   named?: Readonly<Record<number, string>>;
+  /** KI-968: the owner's words at their last "Fix this" on the first story (absent or null: none, or not read here). */
+  lastFix?: string | null;
 }
 
 /** One choice, labelled for the owner; resume takes its action, candidateKey and named. */
@@ -65,6 +67,8 @@ export interface OwnerHoldChoice {
   laterUsd?: number;
   /** KI-968: what the page asks once before it sends a choice that is easily tapped too early (absent: nothing). */
   confirm?: string;
+  /** KI-968: the words the choice's box starts with: the owner's own, whose change was not made (absent: none). */
+  note?: string;
 }
 
 /** A hold in the owner's words. */
@@ -276,6 +280,14 @@ export const OWNER_HOLD_WORDS = {
   overShareGive: '{Story} needs more than its share of the episode’s budget to start {what}. Give it more from the episode’s budget.',
   overShareNoRoom: '{Story} needs more than its share of the episode’s budget to start {what}, and the episode’s budget has no room left to give it more.',
   /**
+   * KI-968: after that, what the owner can do. It was the bare fact, over a button that tried the step again and could
+   * not help. Once the budget has the room, the Director asks again with "give it more" (steps/common.ts).
+   */
+  overShareRaise:
+    'Raise that budget{to} with “Change budget” on the episode’s page, and you are asked here whether to give the story more.',
+  overShareRaiseTo: ' to at least ${usd}',
+  overShareReplace: 'Or replace the story.',
+  /**
    * A step that waited with nothing running (stalled, PILOT-DRY): nothing failed, so not job-failed's "stopped with an
    * error"; the owner's "Go on" makes every open project of the episode look again.
    */
@@ -294,10 +306,10 @@ export const OWNER_HOLD_WORDS = {
   firstScript: 'Read the script of {story}, the first story, before anything is recorded. Nothing has been spent on the other stories yet.',
   firstWatch: 'Watch {story}, the first story, finished. The other stories start when you say so.',
   /** KI-968: the second stop again, on the same finished video, once a fix asked for there came to nothing. */
-  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this”.',
-  firstWatchUnmade: 'No new video of {story} was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this”.',
+  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for. “Fix this” starts a new render, and pays for its planning again.',
+  firstWatchUnmade: 'No new video of {story} was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).',
   /** The same refusal for a finished video: going on brings that video back to be kept. */
-  firstRefusedRender: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you are asked about it again.',
+  firstRefusedRender: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you can ask for the same change again there (your words are kept).',
   firstRefused: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.',
   /**
    * L0-FRAME (KI-640): at L0 nobody but the owner moves the presenter’s lines on. Each sentence says the step and where
@@ -320,6 +332,8 @@ export const OWNER_HOLD_WORDS = {
   states: { paused: 'paused', archived: 'archived' },
   choice: {
     raiseCap: 'Go on: I have raised its budget',
+    /** KI-968: the same for a story over its share: "its budget" there would be the story's. */
+    raisedEpisode: 'Go on: I have raised the episode’s budget',
     allowMore: 'Go on: allow {grant} more for this step',
     proceed: 'Make it with the {n} stories it has',
     proceedAny: 'Make it with the stories it has',
@@ -826,12 +840,19 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const grant = input.choices.find((c) => c.action === 'GRANT');
       const replace = input.choices.some((c) => c.action === 'REPLACE');
       sentence = fill(!grant ? W.overShareNoRoom : replace ? W.overShare : W.overShareGive, { Story: upper(s), what: what ?? W.what.unknown });
+      // KI-968: with nothing to give it, the budget is raised first (never where it cannot be read), and to how much:
+      // the Director's own figure (steps/common.ts), left out of a hold written before it said one.
+      const raise = grant ? null : /not yet committed, not enough to give it more(?:: a budget of \$(\d+) would be)?/.exec(raw);
+      if (raise) {
+        const to = raise[1] ? fill(W.overShareRaiseTo, { usd: raise[1] }) : '';
+        sentence += ` ${fill(W.overShareRaise, { to })}${replace ? ` ${W.overShareReplace}` : ''}`;
+      }
       choices = input.choices.map((c) => {
         if (c.action === 'GRANT') {
           const usd = Number(/\$(\d+(?:\.\d+)?)/.exec(c.label)?.[1]);
           return choice(c, fill(C.grant, { story: s }), Number.isFinite(usd) ? usd : null);
         }
-        return c.action === 'CONTINUE' ? choice(c, C.tryAgain, null) : generic(c);
+        return c.action === 'CONTINUE' ? choice(c, raise ? C.raisedEpisode : C.tryAgain, null) : generic(c);
       });
       break;
     }
@@ -864,9 +885,12 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       // few steps by itself (`laterUsd`): both from the caller's estimates, neither said where it passed none.
       const rest = !script && research !== null && estimates?.restStories ? Math.round(research * estimates.restStories * 100) / 100 : null;
       const later = !script && estimates?.restLaterUsd ? { laterUsd: estimates.restLaterUsd } : {};
-      choices = input.choices.map((c) =>
-        c.action === 'CONTINUE' ? { ...choice(c, script ? C.looksGood : C.makeTheRest, rest), ...later } : c.action === 'CHANGE' ? choice(c, script ? C.changeThis : C.fixThis, null) : generic(c),
-      );
+      // KI-968: a change that came to nothing is not typed again: the box of "Fix this" starts with the owner's words.
+      const again = unmade && input.lastFix?.trim() ? { note: input.lastFix.trim() } : {};
+      choices = input.choices.map((c) => {
+        if (c.action === 'CONTINUE') return { ...choice(c, script ? C.looksGood : C.makeTheRest, rest), ...later };
+        return c.action === 'CHANGE' ? { ...choice(c, script ? C.changeThis : C.fixThis, null), ...again } : generic(c);
+      });
       // The stop's own page says the rest (the Judge's view is there): nothing more for "Details".
       details = null;
       break;

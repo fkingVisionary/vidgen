@@ -239,6 +239,10 @@ export function makeRestNote(o: {
 /** What the owner's words must be before they are sent (null: fine). */
 export const changeProblem = (text: string): string | null => (text.trim().length < 3 ? FIRST_STORY_WORDS.tooShort : null);
 
+/** KI-968: what the box of a stop's change starts with: the owner's last words, when nothing came of them. */
+export const changeStart = (choices: EpisodeFirstStoryView['choices']): string =>
+  choices.find((c) => c.action === 'CHANGE')?.note ?? '';
+
 /** How often the section is read again: often while story 1 is made, never once the rest has started. */
 export const firstStoryRefetchMs = (v: Pick<EpisodeFirstStoryView, 'stage'> | undefined): number | false => (!v ? 5_000 : v.stage === 'REST' ? false : v.stage === 'READ' || v.stage === 'WATCH' ? 15_000 : 5_000);
 

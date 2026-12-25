@@ -658,7 +658,7 @@ describe('KI-658: at L0 a story whose step failed waits for its owner to try it 
     await db.animationRender.update({ where: { id: render.renderId }, data: { status: 'FAILED', error: 'ffmpeg exited with code 1 (test)' } });
     v = await page();
     expect(lane(v)).toMatchObject({ state: 'FAILED', doing: 'Failed: try its animation again' });
-    expect(steps(v)).toEqual([[`“${title}”: try its animation again`, `Rendering “${title}” stopped with an error.`, `/projects/${p1}/animation#render`, 'Open the animation']]);
+    expect(steps(v)).toEqual([[`“${title}”: try its animation again`, `Rendering “${title}” stopped with an error. ${EPISODE_PROGRESS_WORDS.you.retryRender}`, `/projects/${p1}#jobs`, 'Open its jobs']]);
     for (const n of v.progress.needsYou) expect(`${n.title} ${n.detail ?? ''}`).not.toMatch(/ffmpeg|FAILED|VOICE_GENERATING|ANIMATION_RENDER/);
   });
 });
@@ -743,7 +743,7 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     const title = (await ep.page()).progress.stories.find((l) => l.projectId === ep.p1)!.title;
     const said = (words: string) => words.replace('{story}', `“${title}”`);
     /** Stop 2 on the finished render, both answers there, and the video to watch still story 1's. */
-    const watched = async (times: number, sentence: string) => {
+    const watched = async (times: number, sentence: string, words?: string) => {
       await ep.look();
       await ep.look();
       expect(await lastEscalation(ep.frame)).toMatchObject({ kind: 'first-watch', key });
@@ -754,6 +754,8 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
       const video = { url: `/api/media/${ep.r1.assetId}` };
       const first = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
       expect(first).toMatchObject({ stage: 'WATCH', stop: 'WATCH', video });
+      // The box of "Fix this" starts with the words nothing came of, so they are not typed twice.
+      expect(first.choices.map((c) => c.note)).toEqual([undefined, words]);
     };
     await watched(1, OWNER_HOLD_WORDS.firstWatch);
 
@@ -781,14 +783,18 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     await db.animationRender.update({ where: { id: render.id }, data: failed });
     await s.c.autopilot.advance(ep.p1, 'ANIMATION_RENDER failed');
     await quiet(s.c);
-    await watched(2, OWNER_HOLD_WORDS.firstWatchFailed);
+    await watched(2, OWNER_HOLD_WORDS.firstWatchFailed, 'Move the map to the side (test).');
+    // Beside the question, the way that keeps what the failed render had paid for: its Retry, among the story's jobs.
+    const needs = async () => (await ep.page()).progress.needsYou.map((n) => [n.kind, n.href, n.action]);
+    const retry = ['STEP', `/projects/${ep.p1}#jobs`, EPISODE_PROGRESS_WORDS.needs.retryRenderAction];
+    expect(await needs()).toEqual([['HOLD', null, EPISODE_PROGRESS_WORDS.needs.answerAction], retry]);
 
     // Asked for again: tried again, refused again. Going on from that brings the finished one back, not the refusal.
     await answer('CHANGE', 'Move the map to the left (test).');
     await ep.look();
     expect(await heldUnder(ep.frame, refusedKey)).toBe(2);
     await answer('CONTINUE');
-    await watched(3, OWNER_HOLD_WORDS.firstWatchUnmade);
+    await watched(3, OWNER_HOLD_WORDS.firstWatchUnmade, 'Move the map to the left (test).');
     expect(await heldUnder(ep.frame, refusedKey)).toBe(2);
 
     // "Make the rest" keeps it: the other stories are started, and nothing was rendered by itself.
@@ -797,6 +803,9 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     expect((await episodeOf(ep.id)).restStartedAt).toBeInstanceOf(Date);
     expect(Object.keys(await storiesOf(db, ep.id)).sort()).toEqual(['K1', 'K2', 'K3']);
     expect(await db.animationRender.count({ where: { projectId: ep.p1 } })).toBe(2);
+    // Kept, so the render that failed before that is not asked for again: trying it would be paid for, for nothing.
+    expect(await needs()).toEqual([]);
+    expect((await ep.page()).progress.stories.find((l) => l.projectId === ep.p1)).toMatchObject({ state: 'JUDGE', needsYou: null });
   });
 
   it('reaches PRODUCING with story 1 kept after the Judge asked to drop it from the order; its owner is asked, and it cannot be replaced from the hold', async () => {
@@ -896,6 +905,11 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     expect(await lastEscalation(ep.frame)).toMatchObject({ code: 'render-escalated', key });
     await ep.look();
     expect(await heldUnder(ep.frame, key)).toBe(3);
+    // And the one that failed is theirs to go on with, listed beside the question (it left the list once that opened).
+    v = await ep.page();
+    expect(lane(v)).toMatchObject({ state: 'YOU', doing: EPISODE_PROGRESS_WORDS.held });
+    const kept = expect.stringContaining(EPISODE_PROGRESS_WORDS.you.retryRender);
+    expect(step(v)).toMatchObject([{ title: `“${lane(v).title}”: try its animation again`, detail: kept, href: `/projects/${ep.p2}#jobs` }]);
     await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'ACCEPT' });
     await ep.look();
     expect(await db.episodeSegment.findFirstOrThrow({ where: { episodeId: ep.id, orderVersion: 1, storyProjectId: ep.p2 } })).toMatchObject({ status: 'RENDERED', animationRenderId: r.renderId });

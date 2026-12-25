@@ -31,7 +31,7 @@ export interface NextStep {
 /** Where a next step's button goes on a page: the run's takes, the VOICE gate, the plan form, the decision. */
 // `progress` and `open` are on the Animation page: the line that says how far a render is, and the render that is open
 // (its video, or why it failed). A button that only named the page did nothing when tapped on that page itself.
-export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', progress: 'render-progress', open: 'open-render', judge: 'judge' } as const;
+export const ANCHORS = { takes: 'takes', gate: 'narration-gate', plan: 'plan', decision: 'decision', render: 'render', progress: 'render-progress', open: 'open-render', judge: 'judge', jobs: 'jobs' } as const;
 
 /** The page a next step's button opens ("/projects/tulip-mania/storyboard"): its pill in the project's tabs is the one marked. */
 export const stepPage = (s: NextStep) => s.action.to.split(/[?#]/)[0]!;

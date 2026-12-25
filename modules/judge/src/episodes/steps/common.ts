@@ -156,16 +156,49 @@ export function overshareOf(message: string): { what: string; toUsd: number; cap
   return m ? { what: m[1]!, toUsd: Number(m[2]), capUsd: Number(m[3]) } : null;
 }
 
+/** What the step is short of its story's share by, in whole dollars (at least one). */
+const overrunUsd = (over: { toUsd: number; capUsd: number }) => Math.max(1, Math.ceil(over.toUsd - over.capUsd - 1e-9));
+
 /**
  * What the owner may give a story over its share (GRANT, PILOT-DRY): the overrun in whole dollars (at least one), and a
  * quarter of the story's share on top so that the steps after it fit, within what the episode has not committed
  * (whole dollars). Null: the episode's headroom is under the overrun itself.
  */
 export function overshareGrantUsd(over: { toUsd: number; capUsd: number }, storyCapUsd: number, headroomUsd: number): number | null {
-  const need = Math.max(1, Math.ceil(over.toUsd - over.capUsd - 1e-9));
+  const need = overrunUsd(over);
   const room = Math.floor(headroomUsd + 1e-9);
   if (room < need) return null;
   return Math.min(need + Math.ceil(storyCapUsd / 4 - 1e-9), room);
+}
+
+type EscalatedWords = Pick<AutopilotEscalationSnap, 'code' | 'message'>;
+
+/** The step that would take a story over its share, as its Autopilot escalated it (null: another escalation). */
+const overshareIn = (x: EscalatedWords) => (x.code === 'budget' ? overshareOf(x.message) : null);
+
+/** What the owner may give that story now (null: not over its share, no room in the budget, or it cannot be read). */
+function grantNow(budget: EpisodeSnapshot['budget'] | undefined, x: EscalatedWords): number | null {
+  const over = overshareIn(x);
+  if (!over || !budget || 'unreadable' in budget) return null;
+  return overshareGrantUsd(over, budget.storyCapUsd, budget.headroomUsd);
+}
+
+/**
+ * Whether the owner is asked again about a story still over its share (KI-968), by the newest answer that question got.
+ * "Go on" alone moves nothing there: the step is refused again, and its Autopilot says so only once. So:
+ *
+ *   - an answer of the Director's hides nothing: it cleared the question to ask it afresh (memberEscalationAnswered);
+ *   - after "Go on" to a question with nothing to give (`offered` false) it is asked at once when there is (`grant`);
+ *   - after any other "Go on" it is asked again STALL_MIN_MS later: time for the step to start, if it can;
+ *   - a story its owner gave more, or replaced, is not asked about again for that refusal.
+ */
+export function shareAskedAgain(
+  answer: Pick<ResumeSnap, 'action' | 'by' | 'createdAt'>,
+  f: { now: Date; offered: boolean; grant: number | null },
+): boolean {
+  if (answer.by === DIRECTOR_RESUMER) return true;
+  if (answer.action !== 'CONTINUE') return false;
+  return (!f.offered && f.grant !== null) || f.now.getTime() - answer.createdAt.getTime() >= STALL_MIN_MS;
 }
 
 /**
@@ -200,17 +233,23 @@ function surfaced(m: MemberSnap): AutopilotEscalationSnap | null {
  * commission a replacement. When the story moves on (a person decided it there, or the Autopilot
  * acted on it again) the facts have answered the hold and the Director clears it itself (memberEscalationAnswered).
  */
-export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'members' | 'frame' | 'resumes' | 'candidates'> & Partial<Pick<EpisodeSnapshot, 'budget'>> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
+export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'members' | 'frame' | 'resumes' | 'candidates'> & Partial<Pick<EpisodeSnapshot, 'budget' | 'escalations'>> & { episode: Pick<EpisodeSnapshot['episode'], 'status' | 'frameProjectId'> }): HoldSpec | null {
   for (const m of snap.members) {
     const x = surfaced(m);
     if (!x) continue;
     const key = `${MEMBER_ESCALATED}${m.projectId}:${x.eventId}`;
     const answer = resumedFor(snap, key);
-    // KI-968: a render the owner has not kept is asked about again while it is the story's newest finished one; any
-    // other escalation is asked about once.
-    const again = isRenderHeld(x) && m.keepable === x.eventId;
-    const facts = { now: snap.now, running: false, atRender: atItsRender(m.status) };
-    if (answer && !(again && offerAgain(answer, facts))) continue;
+    // KI-968: a render the owner has not kept is asked about again while it is the story's newest finished one, and so
+    // is a story still over its share; any other escalation is asked about once.
+    const over = overshareIn(x);
+    const grant = grantNow(snap.budget, x);
+    if (answer) {
+      const offered = (snap.escalations ?? []).filter((e) => e.key === key).at(-1)?.offersGrant === true;
+      const facts = { now: snap.now, running: false, atRender: atItsRender(m.status) };
+      const render = isRenderHeld(x) && m.keepable === x.eventId && offerAgain(answer, facts);
+      const share = !!over && shareAskedAgain(answer, { now: snap.now, offered, grant });
+      if (!render && !share) continue;
+    }
     const label = m.candidateKey ? `${m.candidateKey} "${m.title}"` : `"${m.title}"`;
     if (isRenderHeld(x)) {
       // KI-360: the Judge would not pass the story's render (a staging rule still broken after it was rendered again,
@@ -234,20 +273,22 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'member
     // KI-968: never a story already made (EpisodeService.resume refuses it as well).
     const inPlay = candidate && ['ACCEPTED', 'RESEARCHING', 'STANDBY'].includes(candidate.status);
     const replace = m.candidateKey && inPlay && REPLACEABLE_IN.includes(snap.episode.status) && !alreadyMade(snap, candidate);
-    const over = x.code === 'budget' ? overshareOf(x.message) : null;
     if (over) {
       // PILOT-DRY: a story over its share. "Go on" alone tried the step again and was refused again, silently (the
       // Autopilot escalates a refusal once), so the episode waited for ever: the owner gives the story more from what
       // the episode has not committed (GRANT), when that fits, or replaces it.
       const who = m.candidateKey ?? 'the story';
       const b = snap.budget && !('unreadable' in snap.budget) ? snap.budget : null;
-      const grant = b ? overshareGrantUsd(over, b.storyCapUsd, b.headroomUsd) : null;
       const room = b ? `the episode has $${b.headroomUsd.toFixed(2)} of its $${b.capUsd.toFixed(2)} not yet committed` : "the episode's budget cannot be read";
+      // KI-968: with nothing to give, the budget that would do: its owner raises it first, and is asked again then.
+      const enough = b ? `: a budget of $${Math.ceil(b.committedUsd + overrunUsd(over) - 1e-9)} would be` : '';
+      const orReplace = replace ? ', or replace it' : '';
+      const give = grant ? `: give it $${grant.toFixed(2)} more${orReplace}` : `, not enough to give it more${enough}`;
       return {
         kind: 'budget',
         code: 'story-over-share',
         key,
-        message: `Story ${label} would go over its share of the episode's budget: ${over.what} would take it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}; ${room}${grant ? `: give it $${grant.toFixed(2)} more${replace ? ', or replace it' : ''}` : ', not enough to give it more'}`.slice(0, 1900),
+        message: `Story ${label} would go over its share of the episode's budget: ${over.what} would take it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}; ${room}${give}`.slice(0, 1900),
         choices: [
           ...(grant ? [{ action: 'GRANT' as const, label: `Give ${who} $${grant.toFixed(2)} more from the episode's budget` }] : []),
           { action: 'CONTINUE', label: `Try ${who}'s step again` },
@@ -310,8 +351,10 @@ export function renderAgainAsked(snap: Pick<EpisodeSnapshot, 'resumes'>, m: Pick
  * The member escalation the episode is held for, when the facts have answered it since (null: they have not): its
  * project moved on (a person decided it on its page, a job started, the Autopilot acted again) or left the episode.
  * The Director clears such a hold itself (DirectorCtx.clearAnsweredHold), as it does a commission decided by a person.
+ * KI-968: so it does the hold over a story over its share that had nothing to give it, once the episode's budget has
+ * the room (its owner raised it): the next look asks again with what there is to give (shareAskedAgain).
  */
-export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'escalations' | 'episode'>): { escalationId: string; heldAt: Date; why: string } | null {
+export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'frame' | 'escalations' | 'episode'> & Partial<Pick<EpisodeSnapshot, 'budget'>>): { escalationId: string; heldAt: Date; why: string } | null {
   const { holdReason, heldAt } = snap.episode;
   if (!holdReason || !heldAt) return null;
   const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
@@ -327,8 +370,14 @@ export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' |
   // stands. KI-968: that advice stands too while the render is the story's newest finished one, whatever was written
   // after it (its gate opened and closed again, a later render that failed), as PRODUCING reads it.
   const stands = m && [m.escalated?.eventId, m.advised?.eventId, m.keepable].includes(eventId);
-  if (m && !m.archived && stands && !m.activeJobs.length) return null;
   const who = m ? (m.candidateKey ?? `"${m.title}"`) : 'the story';
+  if (m && !m.archived && stands && !m.activeJobs.length) {
+    const x = m.escalated?.eventId === eventId ? m.escalated : null;
+    const grant = x && !escalation.offersGrant ? grantNow(snap.budget, x) : null;
+    if (grant === null) return null;
+    const why = `the episode's budget now has room to give ${who} $${grant.toFixed(2)} more, so its owner is asked again`;
+    return { escalationId: escalation.id, heldAt, why };
+  }
   return { escalationId: escalation.id, heldAt, why: m?.archived ? `${who} is out of the episode` : `${who} moved on since its Autopilot escalated it (it is ${m?.status ?? 'gone'}${m?.activeJobs.length ? `, ${m.activeJobs.join(', ')} running` : ''})` };
 }
 

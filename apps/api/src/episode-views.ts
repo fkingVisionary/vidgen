@@ -1114,6 +1114,19 @@ const firstSentence = (message: string, titles: StoryTitles) => {
 };
 
 /**
+ * The second line of a story's step in Needs you: the step that failed, named (never its error, KI-369), and for a
+ * failed animation which button goes on from what is already paid (KI-968); what becomes of a finished animation its
+ * owner said they would re-plan (KI-968). Null: nothing more to say.
+ */
+function stepDetail(step: StoryOwnerStep, title: string): string | null {
+  const you = EPISODE_PROGRESS_WORDS.you;
+  if (step.kind === 'DECIDE') return you.decide.later;
+  if (step.kind !== 'RETRY') return null;
+  const failed = storyStepFailedSentence(step.job, quoted(title));
+  return step.job === 'ANIMATION_RENDER' ? `${failed} ${you.retryRender}` : failed;
+}
+
+/**
  * What waits for the owner on this episode (§4.2 "Needs you"): the episode's own gate or hold first (answered on this
  * page; an L0 frame hold, L0-FRAME, on the frame's own page, which its link opens), then the names to check (on each
  * member's voice page), each member's escalation (on its project), and at L0 each story's step only its owner takes
@@ -1171,8 +1184,7 @@ export function needsYouOf(f: {
   // was one whose step failed: it is theirs to try again, the step that stopped named (its error never shown, KI-369).
   for (const m of f.members) {
     if (m.n === null || !m.step) continue;
-    const later = m.step.kind === 'DECIDE' ? EPISODE_PROGRESS_WORDS.you.decide.later : null;
-    const detail = m.step.kind === 'RETRY' ? storyStepFailedSentence(m.step.job, quoted(m.title)) : later;
+    const detail = stepDetail(m.step, m.title);
     out.push({ kind: 'STEP', title: `${quoted(m.title)}: ${storyOwnerWords(m.step)}`, detail, story: m.n, href: storyStepHref(m.step, m.projectId), action: storyStepAction(m.step), since: null });
   }
   return out;
@@ -1181,10 +1193,15 @@ export function needsYouOf(f: {
 /**
  * KI-656: the step a story's lane asks of its owner (L0), as Needs you lists it: none while the open hold is about the
  * story (heldOver; its lane says the hold), nor for the story a stop of "Make one story first" asks about (`stopped`:
- * read its script, watch it), whose own card asks for it then.
+ * read its script, watch it), whose own card asks for it then. KI-968: but a render that failed is listed beside them.
+ * Their card asks whether to keep the finished video; trying the failed render again carries on from what it had paid
+ * for, and nothing on that card says or does it.
  */
 export function listedStep(x: { lane: Pick<StoryLane, 'you'>; held: boolean; projectId: string | null }, stopped: string | null): StoryOwnerStep | null {
-  return x.lane.you && !x.held && x.projectId !== null && x.projectId !== stopped ? x.lane.you : null;
+  const step = x.lane.you;
+  if (!step || x.projectId === null) return null;
+  const asked = x.held || x.projectId === stopped;
+  return !asked || (step.kind === 'RETRY' && step.job === 'ANIMATION_RENDER') ? step : null;
 }
 
 /** One lane with the facts it was said from. */
@@ -1219,7 +1236,13 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     const member = projectId ? (l.members.get(projectId) ?? null) : null;
     const segment = storySegments.find((s) => (projectId !== null && s.storyProjectId === projectId) || (c !== null && s.candidateId === c.id)) ?? null;
     const jobs = projectId ? l.jobTypes.get(projectId) : undefined;
-    const render = projectId ? l.renders.get(projectId)?.latest : null;
+    const renders = projectId ? l.renders.get(projectId) : undefined;
+    // KI-968: "Make the rest" kept story 1's finished render: a newer one that had failed by then asks nothing of its
+    // owner any more. The lane told them to try it again, at its price, until the running order took the kept one.
+    const keptAt = projectId !== null && projectId === e.firstStoryProjectId ? e.restStartedAt : null;
+    const last = renders?.latest ?? null;
+    const moot = !!keptAt && !!renders?.finished && last?.status === 'FAILED' && last.created_at < keptAt;
+    const render = moot ? renders.finished : last;
     // KI-659: the lane reads the render of the story's current storyboard. Once a new storyboard is approved, the
     // finished render of the one it replaced (the pilot's story 1, voiced and planned again) is not its animation: its
     // lane asks for the new render ("start its animation"), not "The Judge is watching the animation".

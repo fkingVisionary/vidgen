@@ -188,6 +188,8 @@ export interface EscalationSnap {
   kind: EpisodeHoldKind;
   code: string;
   createdAt: Date;
+  /** KI-968: it offered to give a story over its share more (GRANT): there was room in the episode's budget then. */
+  offersGrant?: boolean;
 }
 
 /** One cleared hold (EPISODE_RESUMED): the owner's choice. */
@@ -322,7 +324,9 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   const escalations = events.flatMap((ev) => {
     if (ev.type !== EPISODE_ESCALATED) return [];
     const d = EpisodeEscalatedData.safeParse(ev.data);
-    return d.success ? [{ id: ev.id, key: d.data.key, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt }] : [];
+    if (!d.success) return [];
+    const { key, kind, code, choices } = d.data;
+    return [{ id: ev.id, key, kind, code, createdAt: ev.createdAt, offersGrant: choices.some((c) => c.action === 'GRANT') }];
   });
   const escalationKey = new Map(escalations.map((x) => [x.id, x.key]));
   /** The member's newest decisive commission, when it decided nothing (the Autopilot escalated it to a person). */
