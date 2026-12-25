@@ -12,7 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { SectionCard } from './components/script.tsx';
 import { ScriptActions } from './pages/ScriptPage.tsx';
-import { recordedAgain, scriptFix, scriptFixWords } from './script-fix.ts';
+import { recordedAgain, scriptFix, scriptFixWords, sectionAsk } from './script-fix.ts';
 import { BRIEF_CHARS } from './story-fix.ts';
 
 /** What the script page offers when the checks stop the approval (KI-974): the fix, or the fact check that is due. */
@@ -143,6 +143,10 @@ describe('what is asked before the tap', () => {
     // Not recorded yet, or a view without its narration: nothing is said of it.
     expect(recordedAgain({ narration: { full: null } } as Pick<ProjectDetailView, 'narration'>)).toBeNull();
     expect(recordedAgain({} as Pick<ProjectDetailView, 'narration'>)).toBeNull();
+  });
+
+  it('one section written again by hand: less than the whole script', () => {
+    expect(sectionAsk(2)).toBe('Rewrite section 2? It costs less than the whole script, which is about US$2.');
   });
 });
 

@@ -41,8 +41,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
+import { AskFirst } from './ask-first.tsx';
 import { ChangeReportView } from './editorial.tsx';
 import { formatUsd, withLocal } from '../format.ts';
+import { sectionAsk } from '../script-fix.ts';
 import { ClaimRefs, Section } from './evidence.tsx';
 
 /**
@@ -250,9 +252,13 @@ export function SectionCard({
             {presenter?.recorded && ` ${presenter.recorded}`}
           </p>
           <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={3} placeholder="What to change — e.g. make this more tense and less explanatory; start closer to the turn" className="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
-          <button disabled={rewrite.isPending || brief.trim().length < 10} onClick={() => rewrite.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
-            Rewrite section {sec.sequenceNumber}
-          </button>
+          <AskFirst question={sectionAsk(sec.sequenceNumber!)} off={rewrite.isPending || brief.trim().length < 10} onYes={() => rewrite.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={rewrite.isPending || brief.trim().length < 10} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+                Rewrite section {sec.sequenceNumber}
+              </button>
+            )}
+          </AskFirst>
           {brief.trim().length < 10 && <span className="ml-2 text-xs text-stone-500">The brief needs at least a sentence.</span>}
         </div>
       )}

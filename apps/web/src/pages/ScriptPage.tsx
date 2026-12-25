@@ -407,9 +407,13 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
           )}
           <textarea value={brief} onChange={(e) => setTyped({ scriptId: s.id, text: e.target.value })} rows={said ? 5 : 3} placeholder="What to change — e.g. the first 90 seconds are too slow; start closer to the collapse" className="mt-2 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
           {!frame && overMaxToggle('over-max-revise')}
-          <button disabled={revise.isPending || brief.trim().length < BRIEF_MIN} onClick={() => revise.mutate(undefined)} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
-            Generate Revision
-          </button>
+          <AskFirst question={stepAsk('Generate Revision', 'SCRIPT')} off={revise.isPending || brief.trim().length < BRIEF_MIN} onYes={() => revise.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={revise.isPending || brief.trim().length < BRIEF_MIN} onClick={ask} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
+                Generate Revision
+              </button>
+            )}
+          </AskFirst>
         </details>
       )}
       {s && !running && v.editorial.generate.allowed && p.status !== 'STORY_APPROVED' && (

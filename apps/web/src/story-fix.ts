@@ -50,7 +50,8 @@ export type StoryFix =
   /** The structure failed its check: its saved draft is corrected, told what failed. */
   | { main: 'CORRECT'; findings: string[]; brief: Brief; baseVersion: number };
 
-export const MINE_LEAD = 'The stories found last time failed these checks. Look again, so that every one of them passes:';
+export const MINE_LEAD =
+  'The stories found last time failed these checks. Look again, so that every one of them passes:';
 export const CORRECT_LEAD =
   'This version failed the checks below. Correct each one, and change nothing else than they need:';
 
@@ -93,12 +94,14 @@ export const STORY_FIX_WORDS = {
     CORRECT: 'The story’s structure did not pass the studio’s own check:',
   },
   mineAgain: `Look for the story again (${stepPrice('STORY_MINING')})`,
-  mineAsk: `Look for the story again? New stories are asked for, with your note below. It costs ${stepPrice('STORY_MINING')}.`,
+  mineAsk:
+    'Look for the story again? New stories are asked for, with your note below. ' +
+    `It costs ${stepPrice('STORY_MINING')}.`,
   correct: `Have it corrected (${stepPrice('STORY_ARCHITECTURE')})`,
   correctAsk: (version: number) =>
-    `Have the structure corrected? Version ${version} is corrected where its check failed and saved as a new version. ` +
-    `It costs ${stepPrice('STORY_ARCHITECTURE')}.`,
-  /** The free second look: a mining pass has nothing left to pay for, a structure that passes goes on to its last step. */
+    `Have the structure corrected? Version ${version} is corrected where its check failed and saved as a new ` +
+    `version. It costs ${stepPrice('STORY_ARCHITECTURE')}.`,
+  /** The second look: free for a mining pass; a structure that passes goes on to its last step, which is paid. */
   again: { MINE_AGAIN: 'Check the same answers again (free)', CORRECT: 'Check the same answers again' },
   againNote: 'Checking the same answers again helps only when the rules, or your own choices, changed since.',
   /** Said when the note could not name them all; the new answers go through every check again. */

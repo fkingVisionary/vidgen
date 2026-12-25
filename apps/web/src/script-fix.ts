@@ -63,8 +63,8 @@ function lineOf(c: QualityCheck): string {
 }
 
 const LEAD = (version: number) =>
-  `The checks of v${version} found what is listed below. Fix every one of them, and change nothing else than they need. ` +
-  'Where a line ends with “(+N more)”, look for the rest of that kind too.';
+  `The checks of v${version} found what is listed below. Fix every one of them, and change nothing else than they ` +
+  'need. Where a line ends with “(+N more)”, look for the rest of that kind too.';
 
 /** The fix for the shown version's failed checks; null when none failed, or when what would settle them is refused. */
 export function scriptFix(
@@ -93,6 +93,10 @@ export const recordedAgain = (p: Pick<ProjectDetailView, 'narration'>): string |
   p.narration?.full
     ? 'The lines are already recorded: once you approve the new version, all of them are recorded again.'
     : null;
+
+/** Asked before one section is written again by hand: the studio reckons a whole script, and one section is less. */
+export const sectionAsk = (section: number): string =>
+  `Rewrite section ${section}? It costs less than the whole script, which is ${stepPrice('SCRIPT')}.`;
 
 export interface ScriptFixWords {
   button: string;
