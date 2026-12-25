@@ -363,8 +363,9 @@ export class RunwareImageProvider implements ImageProvider {
     } catch (err) {
       if (req.signal?.aborted) throw billed('Cancelled while downloading the image', false, err);
       // Retryable also where the file was over the size cap (KI-923): the next generation is a new picture at a new
-      // address, a caller tries at most three and stays under its render's ceiling, and a drawing left out of a
-      // render costs more than the few cents another one does.
+      // address, and a drawing left out of a render costs more than the few cents another one does. A render tells a
+      // failure that carries its usage from no answer at all: it asks for such a picture a few times only, under its
+      // ceiling, and then goes on without it (KI-969, PictureFaults).
       throw billed(`Downloading the image failed: ${err instanceof Error ? err.message : String(err)}`, true, err);
     }
     let image = sniffImage(bytes);

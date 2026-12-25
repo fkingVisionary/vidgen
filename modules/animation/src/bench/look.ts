@@ -426,7 +426,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         else if (status === 'REJECTED') missing.set(`${need.kind}:${need.key}`, failedQa(rejectionReasons(qa)));
         if (uncheckedSet && asset) {
           missing.set(`set:${need.key}`, 'its picture was not checked by the asset QA (the check was not made, or did not say whether it shows the right place)');
-          notes.push(`set ${need.key}: ${status}, not checked for the place it shows, so it is not used (the next run paints it again)`);
+          notes.push(`set ${need.key}: ${status}, not checked for the place it shows, so it is not used (the next run checks it again)`);
           unused.set(path, await bytesOf(asset));
           entry.file = `not-used/${path}`;
         } else if (asset && status !== 'REJECTED') {

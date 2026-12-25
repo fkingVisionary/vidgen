@@ -10,6 +10,9 @@ import { ProviderError } from '@docengine/providers';
  * one request hang for half an hour, and sends it again. A service still down after that ends the try with the failure
  * it gave, which the job's own retry takes up: the drawings made and the steps saved are kept.
  *
+ * One picture the service does not make while it makes others is not a service that is down: a render asks for it a few
+ * times and goes on with the next one, which tells the two apart (PictureFaults).
+ *
  * The waits are ordinary timers, so the job's heartbeat goes on, and they end at once when the job is stopped.
  */
 
@@ -19,6 +22,17 @@ export const SERVICE_PAUSES_MS: readonly number[] = [30_000, 60_000, 2 * 60_000,
 /** How long one try of a render waits in all, whichever services it waits for, its failed calls' time included. */
 export const SERVICE_WAIT_MS = 45 * 60_000;
 
+/** How often one picture is asked for before it is left: each time without an answer, or each time not usable. */
+export interface PictureAsks {
+  /** Asks that got no answer. */
+  unanswered: number;
+  /** Asks the service answered, and charged for, with a file that cannot be fetched or is no picture. */
+  unusable: number;
+}
+
+/** A picture asked for a few times only: some minutes, after which the next one is tried (PictureFaults). */
+export const FEW_ASKS: Readonly<PictureAsks> = { unanswered: 4, unusable: 3 };
+
 /** The pause after a service failed `failures` times in a row, `waitedMs` waited already; null: the time is used up. */
 export function pauseFor(failures: number, waitedMs: number): number | null {
   const left = SERVICE_WAIT_MS - waitedMs;
@@ -27,11 +41,17 @@ export function pauseFor(failures: number, waitedMs: number): number | null {
 }
 
 /**
+ * Whether the AI answered, and its answer is not what its schema asks for.
  * KI-904: an answer that is not JSON at all ("<task>: output was not valid JSON", "<task>: structured output was not
  * valid JSON") is a mismatch too, asked again with the error: unmatched, it used up one of the render's attempts.
+ *
+ * Only the AI's own answers read so (KI-969). A reply cut off on its way ("HTTP 200 response was not valid JSON", from
+ * the drawing service) is no answer at all, and is waited for as any other failure that passes: taken for a mismatch,
+ * one such reply left a story's only person out of its video, asked for once.
  */
 export const isSchemaMismatch = (err: ProviderError) =>
-  /output did not match|did not match the schema|invalid json|not valid json/i.test(err.message);
+  err.status === undefined &&
+  /output did not match|did not match the schema|output was not valid json/i.test(err.message);
 
 /**
  * Whether a failure is the service's and passes: no answer, a rate limit, a 5xx. An answer that does not match its
@@ -44,11 +64,13 @@ export const isPassing = (err: unknown): boolean =>
 const NEVER_SENT: ReadonlySet<string> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT']);
 
 /**
- * Whether the service may have done, and charged for, a call that failed: no status and no usage came back, and nothing
- * says the request never left. The ledger books such a call at nothing, so the render counts its estimate itself.
+ * Whether the service may have done, and charged for, a call that failed: no usage came back, and either nothing came
+ * back at all and nothing says the request never left, or the service said it was done (HTTP 2xx) and its reply was cut
+ * off. The ledger books such a call at nothing, so the render counts its estimate itself.
  */
 export function mayBeCharged(err: ProviderError): boolean {
-  if (err.status !== undefined || err.meta) return false;
+  if (err.meta) return false;
+  if (err.status !== undefined) return err.status >= 200 && err.status < 300;
   let cause: unknown = err.cause;
   for (let depth = 0; depth < 5 && cause && typeof cause === 'object'; depth++) {
     if (NEVER_SENT.has(String((cause as { code?: unknown }).code))) return false;
@@ -104,6 +126,8 @@ export interface OutlastOptions {
   usd?: number | null;
   /** Asked before each repeat (the first ask is the caller's to allow); false: the call is not made again. */
   fits?: () => Promise<boolean>;
+  /** The call paints one picture: the provider that does, and after how many asks it is left (ServiceWait.left). */
+  picture?: { by: string; asks: Readonly<PictureAsks> };
 }
 
 /** The waits of one try of a render: one budget of time for all its services. */
@@ -112,8 +136,16 @@ export class ServiceWait {
   /** The moment up to which time is counted in `waited`: calls and waits that overlap are counted once. */
   private countedTo = 0;
   private unsure = 0;
+  private pictures = 0;
+  /**
+   * The failures already given on, so that a call which waits around another one never waits for the same failure
+   * again; `left`: there was still time to wait, but another picture is to be tried first.
+   */
+  private readonly given = new WeakMap<Error, 'left' | 'down'>();
   /** Failures in a row, by provider. */
   private readonly failures = new Map<string, number>();
+  /** The providers said to be not answering, until they answer. */
+  private readonly silent = new Set<string>();
   /** The wait in progress, by provider: calls made at the same time wait for the service together, once. */
   private readonly waiting = new Map<string, Promise<boolean>>();
   private readonly clock: ServiceClock;
@@ -127,18 +159,32 @@ export class ServiceWait {
     return this.unsure;
   }
 
+  /** How many usable pictures were made in this try of the render: one more says that their service is not down. */
+  get made(): number {
+    return this.pictures;
+  }
+
+  /** Whether this failure is of a picture left after a few asks, with time still left to wait for its service. */
+  left(err: unknown): boolean {
+    return err instanceof Error && this.given.get(err) === 'left';
+  }
+
   /**
    * The call's answer, the call made again for as long as its service is only not answering. Throws the job's stop, any
-   * failure that does not pass, and the service's own failure once the time is used up or the ceiling has no room for
-   * another ask.
+   * failure that does not pass, and the service's own failure once the time is used up, the ceiling has no room for
+   * another ask, or the one picture has been asked for often enough (`picture`).
    */
   async outlast<T>(call: () => Promise<T>, opts: OutlastOptions = {}): Promise<T> {
+    const { picture } = opts;
     let failed: string | null = null;
+    const asked: PictureAsks = { unanswered: 0, unusable: 0 };
     for (;;) {
       const from = this.clock.now();
       try {
         const answer = await call();
-        if (failed) await this.answers(failed);
+        if (picture) this.pictures += 1;
+        const back = picture?.by ?? failed;
+        if (back) await this.answers(back);
         return answer;
       } catch (err) {
         this.o.signal.throwIfAborted();
@@ -147,31 +193,51 @@ export class ServiceWait {
           if (failed && err instanceof ProviderError && err.provider === failed) await this.answers(failed);
           throw err;
         }
+        if (this.given.has(err)) throw err;
         this.count(from);
         if (mayBeCharged(err)) this.unsure += opts.usd ?? 0;
-        if (!(await this.pause(err.provider))) throw err;
-        if (opts.fits && !(await opts.fits())) throw err;
+        // A picture's failure that carries its usage: it was made, and what came back cannot be used.
+        const how = picture && err.meta ? 'unusable' : 'unanswered';
+        // The service answers, whatever is wrong with the picture: its pauses start from the shortest again.
+        if (how === 'unusable' && this.silent.has(err.provider)) await this.answers(err.provider);
+        asked[how] += 1;
+        if (picture && asked[how] >= picture.asks[how]) throw this.givenOn(err, 'left');
+        // One left after a few asks without an answer starts from the shortest pause, whatever failed before it: only
+        // minutes go by before the next picture. (One that is paid for each time is given the longer pauses.)
+        const few = how === 'unanswered' && picture && picture.asks.unanswered !== Infinity;
+        if (few) this.failures.set(err.provider, asked.unanswered - 1);
+        if (!(await this.pause(err.provider, how))) throw this.givenOn(err, 'down');
+        if (opts.fits && !(await opts.fits())) throw this.givenOn(err, 'down');
         failed = err.provider;
       }
     }
   }
 
+  private givenOn(err: ProviderError, how: 'left' | 'down'): ProviderError {
+    this.given.set(err, how);
+    return err;
+  }
+
   /** Waits for a service that failed once more; false: the time is used up, nothing was waited. */
-  private pause(provider: string): Promise<boolean> {
+  private pause(provider: string, how: keyof PictureAsks): Promise<boolean> {
     const going = this.waiting.get(provider);
     if (going) return going;
-    const wait = this.once(provider).finally(() => this.waiting.delete(provider));
+    const wait = this.once(provider, how).finally(() => this.waiting.delete(provider));
     this.waiting.set(provider, wait);
     return wait;
   }
 
-  private async once(provider: string): Promise<boolean> {
+  private async once(provider: string, how: keyof PictureAsks): Promise<boolean> {
     const failures = (this.failures.get(provider) ?? 0) + 1;
     const ms = pauseFor(failures, this.waited);
     if (ms === null) return false;
     this.failures.set(provider, failures);
     const service = this.o.service(provider);
-    const line = `The ${service} is not answering; waiting, nothing is lost (it is asked again in ${pauseWords(ms)})`;
+    if (how === 'unanswered') this.silent.add(provider);
+    const line =
+      how === 'unanswered'
+        ? `The ${service} is not answering; waiting, nothing is lost (it is asked again in ${pauseWords(ms)})`
+        : `The ${service} made a picture that cannot be used; it is asked for again in ${pauseWords(ms)}`;
     await this.o.say(line, { waitingFor: service, waitMs: ms });
     const from = this.clock.now();
     await this.clock.sleep(ms, this.o.signal);
@@ -189,8 +255,90 @@ export class ServiceWait {
 
   /** The service answered after it had failed: its next failure starts from the shortest pause again. */
   private async answers(provider: string): Promise<void> {
-    if (!this.failures.delete(provider)) return;
+    this.failures.delete(provider);
+    if (!this.silent.delete(provider)) return;
     const service = this.o.service(provider);
     await this.o.say(`The ${service} is answering again; going on`, { answering: service });
+  }
+}
+
+/** The pictures the tries of a job ended at, by how many did: kept with the job for its next try. */
+export type Unmade = Readonly<Record<string, number>>;
+
+/** After so many tries that waited all their time and ended at one same picture, a render leaves it out. */
+export const UNMADE_TRIES = 3;
+
+/**
+ * KI-969: one picture its service does not make, told from a service that is down. A picture whose request always
+ * failed ended every try of its render after 45 minutes, and every Retry, though the service made all the others.
+ *
+ * A picture not made after FEW_ASKS is asked for again after the others. If one was made since, the fault is its own:
+ * not made then either, it is left out as one the service refused. While none is, the service counts as down: the next
+ * picture is waited for with all the time there is, and the try ends if it does not come. Nobody is lost to a service
+ * that is down, but in two cases where no other picture is left to tell by:
+ * - A picture that came each time and could not be used. Each ask is paid for, so it is left out after twice FEW_ASKS.
+ * - A picture that ended UNMADE_TRIES tries. A Retry of the render gets further than the tries before it.
+ * One left out in one try of the job is known in the next (`unmade`), which may have no other picture to draw.
+ */
+export class PictureFaults {
+  /** The picture not made, and the count of those made by then: until one more is, nobody knows whose fault it is. */
+  private held: { path: string; made: number; unusable: boolean } | null = null;
+  private readonly own = new Set<string>();
+  /** The pictures the render goes on without: not asked for again in this try. */
+  readonly without = new Set<string>();
+
+  constructor(
+    private readonly wait: Pick<ServiceWait, 'made' | 'left'>,
+    private known: Unmade = {},
+  ) {}
+
+  /** What the job keeps for its next try. */
+  get unmade(): Unmade {
+    return this.known;
+  }
+
+  /** A pass over the cast begins: what the pass before it did not settle is asked for as if for the first time. */
+  begin(): void {
+    this.held = null;
+    this.own.clear();
+  }
+
+  /** How often the picture that comes now is asked for before it is left. */
+  asks(path: string): Readonly<PictureAsks> {
+    if (this.held && this.wait.made > this.held.made) {
+      this.own.add(this.held.path);
+      this.held = null;
+    }
+    const { held } = this;
+    if (!held || this.own.has(path) || this.ended(path)) return FEW_ASKS;
+    // Of pictures that cannot be used, two in a row are the service's fault (none of its files can be fetched).
+    return { unanswered: Infinity, unusable: held.unusable && held.path !== path ? Infinity : FEW_ASKS.unusable };
+  }
+
+  /**
+   * What becomes of a picture that failed in a way that passes: it is asked for `again` after the others, or left out
+   * (`without`), or the service is down and the try of the render `ends`.
+   */
+  failed(path: string, err: ProviderError): 'again' | 'without' | 'ends' {
+    if (!this.wait.left(err)) {
+      this.known = { ...this.known, [path]: (this.known[path] ?? 0) + 1 };
+      return 'ends';
+    }
+    if (this.own.has(path) || this.held?.path === path) {
+      this.known = { ...this.known, [path]: UNMADE_TRIES };
+      this.without.add(path);
+      return 'without';
+    }
+    if (this.ended(path)) this.own.add(path);
+    else {
+      // This one was made, if not usable: the one before it, which got no answer, is not made for a fault of its own.
+      if (this.held) this.own.add(this.held.path);
+      this.held = { path, made: this.wait.made, unusable: !!err.meta };
+    }
+    return 'again';
+  }
+
+  private ended(path: string): boolean {
+    return (this.known[path] ?? 0) >= UNMADE_TRIES;
   }
 }

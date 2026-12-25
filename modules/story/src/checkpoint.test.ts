@@ -94,3 +94,34 @@ describe('StepCheckpoint.step', () => {
     expect(saved).toEqual([]);
   });
 });
+
+describe('StepCheckpoint.leave', () => {
+  it('keeps what is no step for the next attempts: no step is dropped for it, and it outlives the next save', async () => {
+    const { ctx, saved } = jobWith(null);
+    const steps = new StepCheckpoint(ctx, ORDER, 'v1');
+    await steps.load();
+    await steps.step('a', N, async () => ({ n: 1 }));
+    expect(steps.left('b.part', N)).toBeNull();
+    await steps.leave('b.part', { n: 2 });
+    await steps.leave('b.other', { n: 3 });
+
+    // The next attempt takes up every step it would have, and finds both; one that no longer validates is nothing.
+    const next = jobWith(saved.at(-1));
+    const again = new StepCheckpoint(next.ctx, ORDER, 'v1');
+    expect(await again.load()).toBe(true);
+    expect(again.toCompute([{ step: 'a', schema: N }, { step: 'b', schema: N }])).toEqual(['b']);
+    expect(again.left('b.part', N)).toEqual({ n: 2 });
+    expect(again.left('b.other', N)).toEqual({ n: 3 });
+    expect(again.left('b.part', z.object({ m: z.number() }))).toBeNull();
+    expect(await again.step('a', N, async () => ({ n: 0 }))).toEqual({ n: 1 });
+    await again.step('b', N, async () => ({ n: again.left('b.part', N)!.n + 2 }));
+    const left = { 'b.part': { n: 2 }, 'b.other': { n: 3 } };
+    expect(next.saved).toEqual([expect.objectContaining({ steps: { a: { n: 1 }, b: { n: 4 } }, left })]);
+    expect(again.left('b.part', N)).toEqual({ n: 2 });
+
+    // Another version's is ignored with its steps.
+    const other = new StepCheckpoint(jobWith(next.saved[0]).ctx, ORDER, 'v2');
+    expect(await other.load()).toBe(false);
+    expect(other.left('b.part', N)).toBeNull();
+  });
+});

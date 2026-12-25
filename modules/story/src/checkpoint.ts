@@ -22,6 +22,8 @@ interface Saved {
   promptVersion: string;
   job: string;
   steps: Record<string, unknown>;
+  /** What an attempt left for the next one that is no step's answer (leave). */
+  left?: Record<string, unknown>;
 }
 
 export class StepCheckpoint<S extends string> {
@@ -106,6 +108,21 @@ export class StepCheckpoint<S extends string> {
     await this.save(step, SKIPPED);
   }
 
+  /**
+   * Keeps something for the job's next attempt that is no step's answer: the answers the look judge gave before its
+   * service went down, the pictures no service makes (KI-969). It stands beside the steps, and stays when one is saved.
+   */
+  async leave(name: string, value: unknown): Promise<void> {
+    this.saved = { ...this.saved, left: { ...this.saved.left, [name]: value } };
+    await this.write();
+  }
+
+  /** What was left under `name`, in this attempt or one before it; null: nothing, or it no longer validates. */
+  left<T>(name: string, schema: z.ZodType<T>): T | null {
+    const parsed = schema.safeParse(this.saved.left?.[name]);
+    return parsed.success ? parsed.data : null;
+  }
+
   async clear(): Promise<void> {
     await this.ctx.db.$executeRaw`UPDATE jobs SET checkpoint = NULL WHERE id = ${this.ctx.job.id}::uuid`;
   }
@@ -116,7 +133,11 @@ export class StepCheckpoint<S extends string> {
     const steps: Record<string, unknown> = {};
     for (const earlier of this.order.slice(0, index)) if (earlier in this.saved.steps) steps[earlier] = this.saved.steps[earlier];
     steps[step] = value;
-    this.saved = { ...this.fresh(), steps };
+    this.saved = { ...this.fresh(), steps, ...(this.saved.left ? { left: this.saved.left } : {}) };
+    await this.write();
+  }
+
+  private async write(): Promise<void> {
     await this.ctx.db.job.update({ where: { id: this.ctx.job.id }, data: { checkpoint: this.saved as unknown as Prisma.InputJsonValue } });
   }
 }

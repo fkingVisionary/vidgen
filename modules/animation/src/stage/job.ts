@@ -75,13 +75,16 @@ import {
   type ReviewProp,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, askBatches, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type DefectOutcome, type LookCastDefect, type LookJudgeAnswer, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, askBatches, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type BatchAsked, type DefectOutcome, type LookCastDefect, type LookJudgeAnswer, type LookScene } from './look.ts';
 import {
+  FEW_ASKS,
+  PictureFaults,
   ServiceWait,
   answerAgain,
   isPassing,
   isSchemaMismatch,
   type OutlastOptions,
+  type PictureAsks,
   type ServiceClock,
 } from './service-wait.ts';
 import { stillFrames } from './stills.ts';
@@ -112,7 +115,7 @@ import { headsCheck, headsOnLines } from './heads.ts';
 import { dangerCheck, dangersLeft } from './danger.ts';
 import { drawingsOf, movingAs } from './walking.ts';
 import { headedRight } from './heading.ts';
-import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
+import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placeRootOf, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largeKindOf, largePropNote, largeSprites } from './scale.ts';
@@ -423,6 +426,10 @@ class RenderRun {
   private gapBudget: GapReaderBudget | null = null;
   /** The waits of this try for a service that is not answering (KI-969): one budget of time for all of them. */
   private readonly wait: ServiceWait;
+  /** Which pictures' faults are their own, not the drawing service's (KI-969; made once the job's steps are read). */
+  private faults!: PictureFaults;
+  /** How often the picture being drawn is asked for before it is left (PictureFaults). */
+  private pictureAsks: Readonly<PictureAsks> = FEW_ASKS;
 
   constructor(
     private readonly ctx: StageContext,
@@ -444,7 +451,7 @@ class RenderRun {
     // A sample has no animation_renders row: its job is its record (sample/service.ts reads it).
     if (isSample(this.input)) {
       return this.work().catch((err: unknown) => {
-        throw asReported(err, ctx.providers);
+        throw asReported(err, ctx.providers, this.triesLeft());
       });
     }
     const row = await ctx.db.animationRender.findUnique({ where: { id: this.input.renderId } });
@@ -459,7 +466,7 @@ class RenderRun {
     } catch (caught) {
       // An account with no credit left or a refused key, at whichever call it was met, is reported as the stop that says
       // so, and a service that is not answering in plain words too.
-      const err = asReported(caught, ctx.providers);
+      const err = asReported(caught, ctx.providers, this.triesLeft());
       // The row says how this try ended (rowAfterTry), and is written only while the job is still this try's
       // (writeRowAfterTry).
       const written = await writeRowAfterTry(ctx.db, ctx.job, row.id, rowAfterTry(err, { interrupted: ctx.signal.aborted, attempts: ctx.job.attempts, maxAttempts: ctx.job.maxAttempts }));
@@ -517,6 +524,11 @@ class RenderRun {
     const { total, sfx } = await this.spent();
     // A call that got no answer at all may have been made and charged for; the ledger has it at nothing (KI-969).
     return roomFor({ spentUsd: roundUsd(total + this.wait.unsureUsd), soundsSpentUsd: sfx, soundReserveUsd: this.soundReserve, fixReserveUsd: this.fixReserve, maxUsd: this.input.maxCostUsd, usd, use });
+  }
+
+  /** Whether the job is tried again by itself when this try ends in a failure that passes. */
+  private triesLeft(): boolean {
+    return this.ctx.job.attempts < this.ctx.job.maxAttempts;
   }
 
   private async work(): Promise<Record<string, unknown>> {
@@ -591,6 +603,7 @@ class RenderRun {
     const stepOrder = ['direct', ...(keeps ? ['take'] : []), ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), ...(keeps ? runSteps('kept', staged.length) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, ...prechecks2, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'];
     this.steps = new StepCheckpoint(ctx, stepOrder, `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
+    this.faults = new PictureFaults(this.wait, this.steps.left(UNMADE, Unmade) ?? {});
     this.anchors = await loadAnchors(ctx.db, ctx.providers.storage, picked.anchors);
     if (picked.modern) await ctx.progress(`Modern anchors: a story of ${period} is drawn with the channel's modern figure and place${this.look ? ', as its owner chose' : ''}`, { step: 'direct' });
     else if (this.look) await ctx.progress(`A story of ${period} is drawn with the channel's usual figures and places, as its owner chose`, { step: 'direct' });
@@ -2340,7 +2353,7 @@ class RenderRun {
    */
   private async askTwice<T>(
     ask: (correction: string | null, attempt: 1 | 2) => Promise<T>,
-    o: Required<OutlastOptions>,
+    o: Required<Omit<OutlastOptions, 'picture'>>,
   ): Promise<T> {
     try {
       return await this.wait.outlast(() => ask(null, 1), o);
@@ -3421,7 +3434,10 @@ class RenderRun {
         ...(asked ? { rejectedBefore: asked.createdAt } : {}),
         renderId: this.input.renderId,
         signal: ctx.signal,
-        outlast: (call, o) => this.wait.outlast(call, o),
+        outlast: (call, { usd, picture }) => {
+          const by = ctx.providers.image.info.name;
+          return this.wait.outlast(call, { usd, ...(picture ? { picture: { by, asks: this.pictureAsks } } : {}) });
+        },
         guide,
         ...(cfg.qaModel ? { qaModel: cfg.qaModel } : {}),
       },
@@ -3436,8 +3452,9 @@ class RenderRun {
    * missing: its scenes drop it or use their simple staging. A service that is
    * only not answering loses nobody (KI-969): it is waited for, and where it is
    * still down after that its failure is thrown for the job's own retry, the
-   * pictures made so far kept in the library. Returns the public-dir paths it
-   * has, which storage objects to put there, and the QA.
+   * pictures made so far kept in the library. One picture it does not make
+   * while it makes others is missing as one it refused (PictureFaults). Returns
+   * the public-dir paths it has, which storage objects to put there, and the QA.
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState, only?: Pick<ReadonlySet<string>, 'has'>): Promise<CastState> {
     const { ctx } = this;
@@ -3506,7 +3523,10 @@ class RenderRun {
         // Nor is one a refusing account, or a service still not answering after all the waiting, kept from being made:
         // the render stops on the first and is tried again after the second (KI-969).
         if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
-        if (isPassing(err)) throw err;
+        if (isPassing(err)) {
+          if (!(await goesOn(path, kind, key, err, notMade(err)))) throw err;
+          return null;
+        }
         if (kind === 'set' && err instanceof CastRejectedError) state.rejectedSets.set(key, { attempts: 0, reasons: err.reasons });
         if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError) {
           miss(kind, key, err instanceof CastBudgetError ? `over the render's ceiling of $${this.input.maxCostUsd}` : err.message);
@@ -3535,7 +3555,8 @@ class RenderRun {
     // People in every shot (SW-031): a character whose poses a scene shows is made even where no scene shows its base.
     const sought = stagingRules(this.guideContent?.profile)?.people ? withPoseBases(paths) : paths;
     // `only`: the pictures fixDrawings took out to draw again, and nothing else these scenes still lack.
-    const wanted = [...sought].map((path) => ({ path, need: needOfPath(ownPath(keys, path)) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path) && (!only || only.has(x.path)));
+    // Never one the service would not make on an earlier pass, though it made others (PictureFaults): it stays missing.
+    const wanted = [...sought].map((path) => ({ path, need: needOfPath(ownPath(keys, path)) })).filter((x): x is { path: string; need: NonNullable<ReturnType<typeof needOfPath>> } => x.need !== null && !state.files.has(x.path) && !this.faults.without.has(x.path) && (!only || only.has(x.path)));
     for (const x of wanted) {
       const asked = needOfPath(x.path)?.key.split('/')[0];
       const own = x.need.key.split('/')[0]!;
@@ -3548,6 +3569,36 @@ class RenderRun {
     const depth = (x: (typeof wanted)[number]) => (x.need.kind === 'set' && this.after ? afterDepthOf(x.need.key, this.after.after) : 0);
     wanted.sort((a, b) => order[a.need.kind]! - order[b.need.kind]! || depth(a) - depth(b) || a.path.localeCompare(b.path));
     const approved = <T extends { status: string }>(row: T | null) => (row && row.status === 'APPROVED' ? row : null);
+    // KI-969: whether the render goes on after a picture its service did not make: it is asked for again after the
+    // rest, with what is drawn from it (a person's poses, a place after its change), or is missing for `why`. False:
+    // the service is down, and this try of the render ends.
+    const later = new Map<string, number>();
+    this.faults.begin();
+    const goesOn = async (
+      path: string,
+      kind: CastNeed['kind'],
+      key: string,
+      err: unknown,
+      why: string,
+    ): Promise<boolean> => {
+      if (!(err instanceof ProviderError) || err.provider !== ctx.providers.image.info.name) return false;
+      const next = this.faults.failed(path, err);
+      if (next !== 'again') await this.steps.leave(UNMADE, this.faults.unmade);
+      if (next === 'without') miss(kind, key, why);
+      if (next === 'again') {
+        const places = this.after?.after ?? new Map<string, never>();
+        const changed = (set: string) =>
+          placeRootOf(set, places) === placeRootOf(key, places) &&
+          afterDepthOf(set, places) > afterDepthOf(key, places);
+        const needsIt = (n: Pick<CastNeed, 'kind' | 'key'>) =>
+          (kind === 'character' && n.kind === 'pose' && n.key.startsWith(`${key}/`)) ||
+          (kind === 'set' && n.kind === 'set' && changed(n.key));
+        const again = new Set(wanted.filter((x) => x.path === path || needsIt(x.need)));
+        for (const x of again) later.set(x.path, wanted.length);
+        wanted.push(...again);
+      }
+      return next !== 'ends';
+    };
     // FIX-AT-SOURCE (SW-049): every approved person these scenes may show is checked again under the current re-check
     // before any scene uses it; what fails is marked, and drawn again just below.
     await this.recheckPeople(lib, wanted, state);
@@ -3555,10 +3606,11 @@ class RenderRun {
     // library now, told the defect. A person's picture that failed a check is never used: when no redraw passes (the
     // library leaves it REJECTED) or none can be made (the ceiling, a refusal), the person is missing from this
     // render; a service still not answering after all the waiting ends this try of the render instead (KI-969). A prop
-    // (never re-checked: its marks are the look judge's) is used as it is when its redraw fails.
+    // (never re-checked: its marks are the look judge's) is used as it is when its redraw fails, or gets no answer for
+    // some minutes.
     // An approved picture drawn with another image model than the channel's now is drawn again too (MODEL-2, SW-050):
     // one whose redraw fails or cannot be made is used as it is (nobody is lost to a change of model).
-    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>, owed = false): Promise<T | null> => {
+    const redrawn = async <T extends { status: string; qa: unknown; costUsd?: unknown }>(path: string, kind: CastNeed['kind'], key: string, row: T, fn: () => Promise<Ensured<T>>, owed = false): Promise<T | null> => {
       const marks = markedDefects(row.qa);
       if (!marks.length && !owed) return row;
       const person = kind === 'character' || kind === 'pose';
@@ -3579,6 +3631,9 @@ class RenderRun {
           miss(kind, key, `${failed} and no redraw passed the asset QA`);
           return null;
         }
+        // Drawn again for a defect, and its new picture not looked at: the check that never gave a usable answer is
+        // made once more after the rest, as any other's (checkUnanswered).
+        if (r.noAnswer) state.unanswered.add(path);
         if (unjudgedWithoutReference(r.item)) {
           const unread = 'its new picture was not checked by the asset QA (the check gave no usable answer)';
           miss(kind, key, `${failed} and ${unread}`);
@@ -3590,7 +3645,11 @@ class RenderRun {
         if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
         // A person with no picture to go on with is not lost to a service that is down (KI-969); any other keeps the
         // one it has, its redraw still owed.
-        if (isPassing(err) && (unmade || (person && marks.length))) throw err;
+        if (isPassing(err) && (unmade || (person && marks.length))) {
+          const why = `${failed} and it could not be drawn again (${notMade(err)})`;
+          if (!(await goesOn(path, kind, key, err, why))) throw err;
+          return null;
+        }
         if (err instanceof CastRejectedError || err instanceof CastBudgetError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) {
           if (!person || !marks.length) return row;
           miss(kind, key, `${failed} and it could not be drawn again (${err.message.slice(0, 200)})`);
@@ -3600,16 +3659,21 @@ class RenderRun {
       }
     };
     let done = 0;
+    // `wanted` grows by the pictures asked for again after the rest (goesOn); until then what is drawn from one waits.
     for (const { path, need } of wanted) {
       done += 1;
+      if (done <= (later.get(path) ?? 0)) continue;
+      this.pictureAsks = this.faults.asks(path);
       if (castProgressDue(done, wanted.length)) await ctx.progress(castProgressLine(done, wanted.length, state.created.length, `${need.kind} ${need.key}`), { step: 'cast', done, of: wanted.length, created: state.created.length });
-      const requested = needs.get(`${need.kind}:${need.key}`);
+      // A person of the library drawn again whose check is still owed is asked for in the words it was drawn from.
+      const owedCheck = state.unanswered.has(path) ? await this.specFromRow(lib, need.kind, need.key) : null;
+      const requested = needs.get(`${need.kind}:${need.key}`) ?? owedCheck ?? undefined;
       if (need.kind === 'set') {
         const found = approved(await ctx.db.castSet.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const again = found && (await lib.owesModel(found)) ? (requested?.kind === 'set' ? requested : await this.specFromRow(lib, 'set', need.key)) : null;
         // A place as the story left it is painted again from its picture before the change (KI-836), as it was made.
         const afterOf = this.after?.after.get(need.key);
-        const row = found && again?.kind === 'set' ? await redrawn('set', need.key, found, () => lib.ensureSet(afterOf && !again.spec.after ? { ...again.spec, after: afterOf } : again.spec), true) : found;
+        const row = found && again?.kind === 'set' ? await redrawn(path, 'set', need.key, found, () => lib.ensureSet(afterOf && !again.spec.after ? { ...again.spec, after: afterOf } : again.spec), true) : found;
         // Where the anchors are style only, a set an earlier render left rejected is painted again, told why (bounded); still
         // rejected, its shot fails (never blank). On any other channel ensureSetAgain is ensureSet: the scene borrows a set.
         // KI-906: never one the asset QA rejected earlier in this render: every later pass over the cast gave it one
@@ -3631,7 +3695,7 @@ class RenderRun {
         const again = fromRow?.kind === 'character' && forSex && planned ? { ...fromRow, spec: planSpec(planned, fromRow.spec) } : fromRow;
         // A redraw for the sex alone that fails keeps the picture it had (keeps): the person is never lost to this check.
         const keeps = forSex && want ? { keeps: [sexClaimOf(want)] } : {};
-        const row = found && again?.kind === 'character' ? await redrawn('character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0, ...keeps }), owed) : found;
+        const row = found && again?.kind === 'character' ? await redrawn(path, 'character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0, ...keeps }), owed) : found;
         // Drawn again for its sex (or, where no redraw passed, kept as it was): checked for it, never asked again (one
         // redraw, not one a render).
         if (forSex && want && found && row && row !== found && row.status === 'APPROVED') await this.sexChecked(lib, need.key, want, row.baseAssetId === found.baseAssetId ? 'kept' : 'redrawn');
@@ -3659,13 +3723,14 @@ class RenderRun {
         const found = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
         const owed = !!found && !markedDefects(found.qa).length && (await lib.owesModel(found));
         const again = found && (markedDefects(found.qa).length || owed) ? (requested?.kind === 'prop' ? requested : await this.specFromRow(lib, 'prop', need.key)) : null;
-        const row = found && again?.kind === 'prop' ? await redrawn('prop', need.key, found, () => lib.ensureProp(again.spec), owed) : found;
+        const row = found && again?.kind === 'prop' ? await redrawn(path, 'prop', need.key, found, () => lib.ensureProp(again.spec), owed) : found;
         const item = row ?? (requested?.kind === 'prop' ? await attempt(path, 'prop', need.key, () => lib.ensureProp(requested.spec)) : null);
         if (!row && requested?.kind !== 'prop') miss('prop', need.key, 'not an approved library item and not requested');
         if (requested?.kind === 'prop') state.specs.set(`prop:${need.key}`, requested);
         if (item) await put(path, need, item.spriteAssetId);
       }
     }
+    this.pictureAsks = FEW_ASKS;
     state.available = new Set(state.files.keys());
     // A "missing" entry of an item a later pass had after all is dropped where the item is stored (put, KI-906).
     return state;
@@ -3689,6 +3754,8 @@ class RenderRun {
     await this.ctx.progress(line, { step: 'cast', unanswered: [...unanswered] });
     for (const path of [...cast.files.keys()]) if (again(path)) cast.files.delete(path);
     await this.ensureCast(lib, scenes, cast, { has: again });
+    // Once more, never a third time.
+    cast.unanswered.clear();
   }
 
   // ── The contact-sheet review ─────────────────────────────────────────────
@@ -3824,9 +3891,11 @@ class RenderRun {
    * are: one that fails its check leaves the drawing as it was. The library tells it the note and writes what came of it
    * with the picture (cast/asked.ts), so one drawn already in this render for another reason (the channel's new image
    * model, a failed check) is not drawn twice. One that could not be tried (the ceiling, the image provider) stays asked
-   * for. Nothing is saved as a step: the request is on the drawing until it has been tried, so a render that stopped goes
-   * on with those still owed. The drawings looked at are returned, for what the report says of them (askedFor). A sample
-   * takes up no request: its price has none (sampleRenderInputs), and the next video draws them.
+   * for; where the drawing service is only not answering, the job's next try draws it, while it has one (KI-969: the
+   * whole video was made with the old drawing). Nothing is saved as a step: the request is on the drawing until it has
+   * been tried, so a render that stopped goes on with those still owed. The drawings looked at are returned, for what
+   * the report says of them (askedFor). A sample takes up no request: its price has none (sampleRenderInputs), and the
+   * next video draws them.
    */
   private async drawAsked(lib: CastLibrary, cast: CastState): Promise<AskedDrawing[]> {
     const { ctx } = this;
@@ -3839,7 +3908,7 @@ class RenderRun {
     const waiting: string[] = [];
     for (const d of [...owed].sort((a, b) => depth(a) - depth(b))) {
       if (!(await askedNow(ctx.db, lib.channelId, d))) continue; // Drawn again with its person, or its place, just now.
-      await this.redraw(lib, cast, d.kind, d.key, null);
+      await this.redraw(lib, cast, d.kind, d.key, null, true);
       if (await askedNow(ctx.db, lib.channelId, d)) waiting.push(d.key);
     }
     const { done } = await askedAmong(ctx.db, lib.channelId, drawn, this.input.renderId);
@@ -3877,15 +3946,22 @@ class RenderRun {
 
   /**
    * One forced redraw of an item, told the review's `issue` (null: only what its owner says of it, which the library tells
-   * every picture): true fixed (passed QA), false kept as it was, null not attempted.
+   * every picture): true fixed (passed QA), false kept as it was, null not attempted. `asked`: its owner asked for it,
+   * so while the job has a try left the new drawing is worth ending this one for (KI-969).
    */
-  private async redraw(lib: CastLibrary, cast: CastState, kind: SheetItem['kind'], key: string, issue: string | null): Promise<boolean | null> {
+  private async redraw(lib: CastLibrary, cast: CastState, kind: SheetItem['kind'], key: string, issue: string | null, asked = false): Promise<boolean | null> {
     const { ctx } = this;
     const notes = issue === null ? [] : [issue];
     // KI-969: a service still down after all the waiting ends this try of the render where going on would lose
     // something: the new drawing is in the library, and what was drawn from the old one is still owed from it; or a
     // drawing was painted and paid for and its check could not be made, as that of every redraw after it could not.
-    let ends = false;
+    let ends = asked && this.triesLeft();
+    // Such a drawing is waited for with all the time there is; any other only for a while, the one it has being good.
+    // One that came each time and could not be used ends no try: it would be paid for again in each (ServiceWait.left).
+    const before = this.pictureAsks;
+    const whole = { ...FEW_ASKS, unanswered: Infinity };
+    if (ends) this.pictureAsks = whole;
+    const ending = (err: unknown): boolean => isPassing(err) && !this.wait.left(err);
     const checkedBy = (r: Ensured<unknown>) => {
       if (!isPassing(r.noAnswer)) return;
       ends = true;
@@ -3916,6 +3992,7 @@ class RenderRun {
       if (r.noAnswer) return null;
       if (r.created && r.item.status === 'APPROVED') {
         ends = true;
+        this.pictureAsks = whole;
         if (kind === 'character') {
           // Its poses were retired with the old base: drawn again from the new one.
           for (const path of [...cast.files.keys()]) {
@@ -3923,7 +4000,7 @@ class RenderRun {
             if (n?.kind !== 'pose' || !n.key.startsWith(`${key}/`)) continue;
             const pose = await lib.ensurePose(r.item.id, n.key.split('/')[1]!).catch((err: unknown) => {
               ctx.signal.throwIfAborted();
-              if (stopsTheJob(err, ctx.providers) || isPassing(err)) throw err;
+              if (stopsTheJob(err, ctx.providers) || ending(err)) throw err;
               return null;
             });
             if (pose) checkedBy(pose);
@@ -3943,9 +4020,11 @@ class RenderRun {
       ctx.signal.throwIfAborted();
       if (stopsTheJob(err, ctx.providers)) throw accountStopOf(err, ctx.providers);
       // A drawing no new one could be made for stays as it was; what is worse than that ends the try (`ends`).
-      if (ends && isPassing(err)) throw err;
+      if (ends && ending(err)) throw err;
       if (err instanceof CastBudgetError || err instanceof CastRejectedError || err instanceof CastPresenterError || err instanceof CastUnpricedError || err instanceof ProviderError) return null;
       throw err;
+    } finally {
+      this.pictureAsks = before;
     }
   }
 
@@ -4050,6 +4129,7 @@ class RenderRun {
       for (const m of marked) if (m.startsWith('character:')) cast.characters.delete(m.slice('character:'.length));
       for (const path of out) cast.files.delete(path);
       if (out.size) await this.ensureCast(lib, built.planned, cast, out);
+      await this.checkUnanswered(lib, built.planned, cast);
       const pathOf = (d: LookCastDefect) => (d.kind === 'prop' ? spritePath.prop(d.key) : d.kind === 'character' ? spritePath.base(d.key) : spritePath.pose(...(d.key.split('/') as [string, string])));
       for (const d of defects) {
         if (outcome.has(id(d)) || !marked.has(id(d))) continue;
@@ -4125,19 +4205,29 @@ class RenderRun {
       const scores: LookSceneScore[] = [];
       const notes: string[] = [];
       const defects: LookCastDefect[] = [];
-      const list = batches(scenes);
       const ids = (batch: readonly LookScene[]) => batch.map((b) => b.id).join(', ');
+      // What the job's try before this one left when the service went down: the answers it had, by what was asked. The
+      // same question about the same pictures is not asked, or paid for, again.
+      const part = `${step}.part`;
+      const answers = this.steps.left(part, z.record(z.string(), lookJudgeSchema(inputs.guide.content))) ?? {};
+      const list = batches(scenes).map((batch) => {
+        const content = lookPrompt(batch, this.castPlan?.unseen ?? []);
+        const images = lookImages(batch, frames, anchor);
+        const pictures = images.map((x) => createHash('sha256').update(x.data).digest('hex'));
+        return { batch, content, images, id: sha([system, content, pictures]) };
+      });
       // KI-969: a batch the service did not answer for is waited for, and one that failed is asked about once more
       // after the rest: its scenes were left unjudged for good.
-      const got = await askBatches<LookScene[], { scenes: LookJudgeAnswer[] }>(list, async (batch, before) => {
-        const content = lookPrompt(batch, this.castPlan?.unseen ?? []);
+      const ask = async (
+        { batch, content, images }: (typeof list)[number],
+        before: ProviderError | null,
+      ): Promise<BatchAsked<{ scenes: LookJudgeAnswer[] }>> => {
         const said = before && isSchemaMismatch(before) ? `${content}\n\n${answerAgain(before.message)}` : content;
-        const images = lookImages(batch, frames, anchor);
         const chars = system.length + said.length;
         if (!(await this.fitsVision(images.length, chars, 'judge'))) {
           return { notAsked: `${ids(batch)}: not judged (the call would pass the render's ceiling less what it keeps for its fixes)` };
         }
-        const ask = () =>
+        const call = () =>
           ctx.callProvider(
             'ai',
             'generateObject',
@@ -4157,7 +4247,7 @@ class RenderRun {
             { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION, ...(before ? { attempt: 2 } : {}) }, summarize: (x) => x.object },
           );
         try {
-          return { answer: (await this.wait.outlast(ask, this.visionAsk(images.length, chars, 'judge'))).object };
+          return { answer: (await this.wait.outlast(call, this.visionAsk(images.length, chars, 'judge'))).object };
         } catch (err) {
           // A stop of the job (a deploy), or an AI account with no credit left or a refused key, is not a scene the judge
           // could not score.
@@ -4166,13 +4256,16 @@ class RenderRun {
           if (!(err instanceof ProviderError)) throw err;
           return { failed: err };
         }
-      });
-      // Never thrown for one batch: its scenes are said as not judged. With no batch judged because the service is
-      // down, the look is asked for again by the job's next try, while it has one; its last goes on without it.
-      const down = got.find((g) => 'failed' in g && isPassing(g.failed));
-      const nextTry = !got.some((g) => 'answer' in g) && ctx.job.attempts < ctx.job.maxAttempts;
-      if (nextTry && down && 'failed' in down) throw down.failed;
-      for (const [i, batch] of list.entries()) {
+      };
+      const { got, down } = await askBatches(list, ask, (x) => answers[x.id]);
+      // Never thrown for a batch that failed by itself: its scenes are said as not judged. Where the service is down,
+      // the job's next try asks about the batches it did not judge, and only those; its last goes on without them.
+      if (down && this.triesLeft()) {
+        const judged = list.flatMap(({ id }, i) => ('answer' in got[i]! ? [[id, got[i].answer] as const] : []));
+        if (judged.length) await this.steps.leave(part, Object.fromEntries(judged));
+        throw down;
+      }
+      for (const [i, { batch }] of list.entries()) {
         const g = got[i]!;
         if (!('answer' in g)) {
           notes.push('notAsked' in g ? g.notAsked : `${ids(batch)}: not judged (${g.failed.message})`);
@@ -4357,13 +4450,19 @@ export const accountStopOf = (err: ProviderError, providers: RenderProviders) =>
 /**
  * KI-969: a service that did not answer (each call that waits for it has waited by now), in plain words and still to be
  * tried again: the job's next try goes on from the drawings made and the steps saved. Its status stays with it, which
- * the pause before that try goes by.
+ * the pause before that try goes by. After the job's last try nothing goes on by itself (`triesLeft` false): it says to
+ * retry the render, as the stops above do. A picture that came with its price but could not be used (its usage is on
+ * the failure) is no silence, and is not called one.
  */
-export const notAnswering = (err: ProviderError, service: string) =>
+export const notAnswering = (err: ProviderError, service: string, triesLeft: boolean) =>
   new ProviderError(
     err.provider,
-    `The ${service} is not answering, so this try of the render ended. Everything it has made so far is kept, and ` +
-      `the next try goes on from there. The service said: ${err.message.slice(0, 300)}`,
+    `The ${service} ${err.meta ? 'makes pictures that cannot be used' : 'is not answering'}, so ` +
+      (triesLeft
+        ? 'this try of the render ended. Everything it has made so far is kept, and the next try goes on from there. '
+        : 'this render stopped. Everything it has made so far is kept. Retry it when the service works again: it ' +
+          'goes on from where it stopped. ') +
+      `The service said: ${err.message.slice(0, 300)}`,
     true,
     {
       cause: err,
@@ -4374,14 +4473,25 @@ export const notAnswering = (err: ProviderError, service: string) =>
 
 /**
  * A failure as its render reports it: an account that refuses every call (thrown on, as it came, by every model call of
- * the render) as the stop that says so, a service that is not answering as that; any other failure as it is.
+ * the render) as the stop that says so, a service that is not answering as that (`triesLeft`: whether the job tries
+ * again by itself); any other failure as it is.
  */
-export const asReported = (err: unknown, providers: RenderProviders): unknown => {
+export const asReported = (err: unknown, providers: RenderProviders, triesLeft: boolean): unknown => {
   if (!(err instanceof ProviderError)) return err;
   const service = serviceOf(err.provider, providers);
   if (stopsTheJob(err, providers)) return accountStopOf(err, providers);
-  return isPassing(err) ? notAnswering(err, service) : err;
+  return isPassing(err) ? notAnswering(err, service, triesLeft) : err;
 };
+
+/** Why an item is missing whose picture the drawing service did not make, though it is not down (PictureFaults). */
+const notMade = (err: unknown): string => {
+  const said = err instanceof Error ? err.message.slice(0, 300) : String(err);
+  return `the drawing service did not make its picture, asked for it several times (${said})`;
+};
+
+/** The name under which a job keeps, for its next try, the pictures this one could not have (PictureFaults, KI-969). */
+const UNMADE = 'cast.unmade';
+const Unmade = z.record(z.string(), z.number());
 
 /**
  * How a try of a render that failed leaves the render's row: failed for good, saying what the failure says; or waiting

@@ -257,6 +257,14 @@ describe('RunwareImageProvider errors', () => {
     const f500 = fake(() => new Response('upstream error', { status: 502 }));
     await expect(f500.provider().generate(req)).rejects.toMatchObject({ retryable: true, status: 502 });
     expect(f500.sent).toHaveLength(1);
+    // A reply cut off on its way may be tried again. Its status tells a render that it is no answer of the AI's, and
+    // that it has no usage, that it is no picture which came and cannot be used (KI-969).
+    const cut = fake(() => new Response('{"data":[{"taskUUID', { status: 200 }));
+    const half = await cut.provider().generate(req).catch((e: unknown) => e);
+    const text = '[runware] imageInference: HTTP 200 response was not valid JSON';
+    expect(half).toMatchObject({ retryable: true, status: 200, message: text });
+    expect((half as ProviderError).meta).toBeUndefined();
+    expect(cut.sent).toHaveLength(1);
     await expect(fake(errors(429, 'rateLimitExceeded')).provider().generate(req)).rejects.toMatchObject({ retryable: true });
     await expect(fake(errors(400, 'invalidModel', 'Unknown model')).provider().generate(req)).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/invalidModel: Unknown model/) });
   });

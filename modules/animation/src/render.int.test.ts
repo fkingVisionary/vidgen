@@ -14,8 +14,9 @@ import { FakeStoryboardAI, acmeCatalog, cutPointsIn, fakeBeats } from '@docengin
 import { StoryboardService, createStoryboardStage, storyboardGate } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
 import { renderVideo, type RenderVideoOptions } from '@docengine/render';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
+import { askRedraw } from './cast/asked.ts';
 import { CastLibrary } from './cast/service.ts';
 import { seedSayWhat } from './channel/say-what-seed.ts';
 import { seedAnimationLibrary } from './channel/seed.ts';
@@ -26,7 +27,7 @@ import { INTERRUPTED_NOTE, createAnimationRenderStage, rowAfterTry, writeRowAfte
 import { SEX_CLAIMS } from './stage/sex.ts';
 import type { ChoreographyOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
-import { SERVICE_WAIT_MS, type ServiceClock } from './stage/service-wait.ts';
+import { FEW_ASKS, SERVICE_WAIT_MS, type ServiceClock } from './stage/service-wait.ts';
 
 /**
  * The ANIMATION_RENDER job end to end against a real database, with a
@@ -39,6 +40,14 @@ import { SERVICE_WAIT_MS, type ServiceClock } from './stage/service-wait.ts';
  */
 
 const db = useTestDatabase();
+
+/** KI-969: whether the look judge is asked about each scene on its own (a two-shot story is one batch). */
+const look = vi.hoisted(() => ({ oneByOne: false }));
+vi.mock('./stage/look.ts', async (original) => {
+  const real = await original<typeof import('./stage/look.ts')>();
+  const batches: typeof real.batches = (items, size) => real.batches(items, look.oneByOne ? 1 : size);
+  return { ...real, batches };
+});
 
 const HEADLESS_SHELL = '/opt/pw-browsers/chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell';
 const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync(HEADLESS_SHELL) ? HEADLESS_SHELL : undefined);
@@ -694,8 +703,8 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     const unchecked = await run();
     expect(unchecked.job).toMatchObject({ status: 'FAILED', attempts: 3, maxAttempts: 3 });
     expect(unchecked.job.error).toContain(
-      'The AI service is not answering, so this try of the render ended. Everything it has made so far is kept, and ' +
-        'the next try goes on from there.',
+      'The AI service is not answering, so this render stopped. Everything it has made so far is kept. Retry it when ' +
+        'the service works again: it goes on from where it stopped.',
     );
     expect(unchecked.waited.reduce((a, b) => a + b, 0)).toBe(3 * SERVICE_WAIT_MS);
     expect(unchecked.said.filter((m) => m.startsWith('Cast: '))).toEqual([]);
@@ -711,7 +720,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     await s.projects.retryJob(unchecked.job.id, 'editor');
     const down = await run();
     expect(down.job).toMatchObject({ status: 'FAILED', attempts: 3 });
-    expect(down.job.error).toMatch(/The drawing service is not answering, so this try of the render ended\./);
+    expect(down.job.error).toMatch(/The drawing service is not answering, so this render stopped\./);
     expect(down.waited.reduce((a, b) => a + b, 0)).toBe(3 * SERVICE_WAIT_MS);
     expect(priced.painted).toHaveLength(1);
     expect(await quay()).toMatchObject({ status: 'APPROVED' });
@@ -748,18 +757,132 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
 
     // 5. LOOK-M1: a person marked with a drawing defect is drawn again in the story's next render. The service fails
     // that drawing twice: waited for as any other, where one failure took the person out of every shot. (The scripted
-    // re-check finds in the drawing every claim made of it: the defect, and the one of a reused person's sex.)
+    // re-check finds in the drawing every claim made of it: the defect, and the one of a reused person's sex.) Its
+    // check then gives three answers that do not match: made once more after the rest, as a new drawing's is.
     const lib = await CastLibrary.forChannel({ db, providers: s.providers }, channelId);
     const before = (await trader())!;
     expect(await lib.markDefect({ kind: 'character', key: 'bulb-trader' }, ['two pupils in one eye'])).toBe(true);
     failures = 2;
+    s.ai.fault = faults({ 'animation.cast-qa': odd('animation.cast-qa', 3) });
     const next = await s.animation.render(projectId, wanted, 'editor');
     const again = await run();
     expect(again.job.error).toBeNull();
     expect(again.job.status).toBe('SUCCEEDED');
     expect(again.waited).toEqual([30_000, MIN]);
     expect((await trader())!.baseAssetId).not.toBe(before.baseAssetId);
+    expect(again.said).toContain('Drawing the cast: the check of 1 picture(s) gave no usable answer; made once more');
+    expect((await trader())!.status).toBe('APPROVED');
     expect(AnimationRenderReport.parse((await s.animation.get(next.render.id)).report).missingCast).toEqual([]);
+  });
+
+  // One picture its service never makes ended every try of its render, and every Retry, though all the others came.
+  const alone = 'KI-969: a render goes on without a picture its service never makes while it makes the others';
+  it(alone, { timeout: 900_000 }, async () => {
+    const priced = pricedImages(0.001);
+    const s = setup(priced.image);
+    s.ai.reviewFlags = false;
+    // The look judge passes every scene at its first look, asked about each one on its own.
+    s.ai.lookCalls = 1;
+    look.oneByOne = true;
+    onTestFinished(() => void (look.oneByOne = false));
+    const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+    const { clock, slept } = noWaiting();
+    const runner = s.makeRunner({ serviceClock: clock });
+    const waited = () => slept.reduce((a, b) => a + b, 0);
+    const busy = (provider: 'fake-ai' | 'fake-images') =>
+      new ProviderError(provider, 'HTTP 503: overloaded (test)', true, { status: 503 });
+    // As the drawing service's provider words them: a reply cut off on its way, a picture made that cannot be fetched.
+    const cut = new ProviderError('fake-images', 'imageInference: HTTP 200 response was not valid JSON', true, {
+      status: 200,
+    });
+    const usage = [{ unit: 'IMAGES' as const, quantity: 1 }];
+    const unusable = () =>
+      new ProviderError('fake-images', 'Downloading the image failed: HTTP 404', true, {
+        status: 200,
+        meta: { provider: 'fake-images', model: 'fake', mock: false, usage, actualCostUsd: 0.001 },
+      });
+    const channelId = (await db.project.findUniqueOrThrow({ where: { id: projectId } })).channelId!;
+    const trader = () => db.castCharacter.findFirst({ where: { channelId, key: 'bulb-trader' } });
+    const [quay, man, bulb] = [/canal quay/, /plump middle-aged man/, /single brown tulip bulb/];
+    const asksFor = (what: RegExp) => priced.prompts.filter((p) => what.test(p)).length;
+    const render = async () => {
+      const wanted = { storyboardId, version, confirm: true, maxCostUsd: 2 } as const;
+      return (await s.animation.render(projectId, wanted, 'editor')).render.id;
+    };
+    const run = async () => {
+      slept.length = 0;
+      priced.prompts.length = 0;
+      await runner.drain();
+      const job = await jobOf(projectId, 'ANIMATION_RENDER');
+      const calls = await db.providerCall.findMany({ where: { jobId: job.id }, orderBy: { startedAt: 'asc' } });
+      const looks = calls
+        .map((c) => ({ status: c.status, ...(c.request as { task?: string; scenes?: string[] }) }))
+        .filter((c) => c.task === 'animation.look-judge' && c.status === 'SUCCEEDED');
+      return { job, looks: looks.map((c) => c.scenes) };
+    };
+    const reportOf = async (id: string) => AnimationRenderReport.parse((await s.animation.get(id)).report);
+    const missing = async (id: string) => (await reportOf(id)).missingCast.map((m) => `${m.kind} ${m.key}`);
+
+    // 1. The quay's first reply is cut off: asked for again, never missing for it. The trader's request never gets an
+    // answer, the bulb comes each time and cannot be used: each is asked for a few times, and the video is made.
+    priced.fail.with = (prompt) => {
+      if (quay.test(prompt)) return asksFor(quay) === 1 ? cut : null;
+      return man.test(prompt) ? busy('fake-images') : bulb.test(prompt) ? unusable() : null;
+    };
+    const first = await render();
+    const without = await run();
+    expect(without.job.error).toBeNull();
+    expect(without.job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(asksFor(quay)).toBe(2);
+    expect(asksFor(man)).toBe(2 * FEW_ASKS.unanswered);
+    expect(asksFor(bulb)).toBe(2 * FEW_ASKS.unusable);
+    expect(waited()).toBeLessThan(SERVICE_WAIT_MS / 2);
+    expect(await missing(first)).toEqual(expect.arrayContaining(['character bulb-trader', 'prop tulip-bulb']));
+    expect(await missing(first)).not.toContain('set quay-at-dusk');
+    const reasons = (await reportOf(first)).missingCast.map((m) => m.reason).join('\n');
+    expect(reasons).toContain('the drawing service did not make its picture, asked for it several times');
+
+    // 2. The trader is drawn; the bulb, the last picture, now gets no answer: nothing else tells whose fault that is,
+    // so each try waits. The owner's Retry goes on without it. The look judge goes down in that one with one scene judged:
+    // its next try asks about the other scene, and the first is not paid for again.
+    priced.fail.with = (prompt) => (bulb.test(prompt) ? busy('fake-images') : null);
+    const second = await render();
+    const stopped = await run();
+    expect(stopped.job).toMatchObject({ status: 'FAILED', attempts: 3 });
+    expect(waited()).toBe(3 * SERVICE_WAIT_MS);
+    expect(await trader()).toMatchObject({ status: 'APPROVED' });
+    let judged = 0;
+    let more = 2;
+    s.ai.fault = (task) => {
+      if (task !== 'animation.look-judge' || judged++ === 0) return null;
+      return waited() < SERVICE_WAIT_MS || more-- > 0 ? busy('fake-ai') : null;
+    };
+    await s.projects.retryJob(stopped.job.id, 'editor');
+    const retried = await run();
+    expect(retried.job.error).toBeNull();
+    expect(retried.job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    expect(await missing(second)).toEqual(['prop tulip-bulb']);
+    expect(retried.looks).toHaveLength(2);
+    expect(new Set(retried.looks.flat()).size).toBe(2);
+    expect((await reportOf(second)).look?.unjudged ?? []).toEqual([]);
+    s.ai.fault = null;
+
+    // 3. Its owner asks for another drawing of the trader, and the service does not answer for it: while the job has a
+    // try left the video is not made with the old one.
+    const before = (await trader())!;
+    const note = 'a taller hat';
+    await askRedraw(db, channelId, { kind: 'character', id: before.id, note }, 'editor');
+    more = 1;
+    priced.fail.with = (prompt) => {
+      if (!prompt.includes(note)) return null;
+      return waited() < SERVICE_WAIT_MS || more-- > 0 ? busy('fake-images') : null;
+    };
+    const third = await render();
+    const redrawn = await run();
+    expect(redrawn.job.error).toBeNull();
+    expect(redrawn.job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    expect((await trader())!.baseAssetId).not.toBe(before.baseAssetId);
+    expect(await missing(third)).toEqual([]);
   });
 
   it("Say What? (never blank, KI-876): a shot whose own set cannot be had, for whatever reason, never stops a render: it is staged again from the plan without it, else stands in a nearby scene's set, told why", { timeout: 600_000 }, async () => {

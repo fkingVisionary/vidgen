@@ -141,10 +141,11 @@ export interface CastLibraryDeps {
   signal?: AbortSignal;
   /**
    * KI-969: makes a call to a provider, or to storage, and makes it again for as long as that service is only not
-   * answering (a render's ServiceWait.outlast); `usd` is the call's estimate. A paid call asks the budget itself, so
-   * every repeat of it is asked for too. Unset: a call is made once, and a service that does not answer is met at once.
+   * answering (a render's ServiceWait.outlast); `usd` is the call's estimate, and `picture` says it paints one. A paid
+   * call asks the budget itself, so every repeat of it is asked for too. Unset: a call is made once, and a service that
+   * does not answer is met at once.
    */
-  outlast?: <T>(call: () => Promise<T>, o: { usd: number | null }) => Promise<T>;
+  outlast?: <T>(call: () => Promise<T>, o: { usd: number | null; picture?: true }) => Promise<T>;
   /**
    * NS-3: a person, a pose or a thing (a place has ensureSetAgain) rejected before this moment (when the render was
    * asked for) is drawn again once more in it, though nothing about it changed. Unset: a rejected one is never tried
@@ -159,9 +160,12 @@ export interface CastLibraryDeps {
 
 export interface Ensured<T> {
   item: T;
-  /** False: an APPROVED item was already in the library (nothing generated, nothing spent). */
+  /**
+   * False: no new picture was stored. An APPROVED item was already in the library (nothing spent), or stands though a
+   * new picture was painted (it failed its check, or the check gave no answer), or a DRAFT had the check it owed.
+   */
   created: boolean;
-  /** The QA of a generation (absent when nothing was generated). */
+  /** The QA of a picture painted, or checked, by this call (absent when neither was). */
   qa?: CastQaRecord;
   /**
    * KI-969: the picture's check was asked for and gave no usable answer; the last failure. A picture stored so is a
@@ -579,8 +583,8 @@ export class CastLibrary {
   // ── Services that do not answer (KI-969) ───────────────────────────────────
 
   /** A call made through the render's wait for its services (deps.outlast), else made once. */
-  private outlast<T>(call: () => Promise<T>, usd: number | null = null): Promise<T> {
-    return this.deps.outlast ? this.deps.outlast(call, { usd }) : call();
+  private outlast<T>(call: () => Promise<T>, o: { usd: number | null; picture?: true } = { usd: null }): Promise<T> {
+    return this.deps.outlast ? this.deps.outlast(call, o) : call();
   }
 
   /**
@@ -600,7 +604,7 @@ export class CastLibrary {
         const answer = await this.outlast(async () => {
           if (this.deps.budget && !(await this.deps.budget('ai', usd))) throw new CastBudgetError('a check');
           return ask(correction);
-        }, usd);
+        }, { usd });
         return answer.object;
       } catch (err) {
         // A job being stopped (a deploy), or an AI account with no credit left or a refused key, is not a check that
@@ -1626,7 +1630,7 @@ export class CastLibrary {
         if (this.deps.budget && !(await this.deps.budget('image', usd))) throw new CastBudgetError(a.item);
         return this.paint(prompt, seed, a.size, references, { item: a.item, attempt: n, ...ledger }, a.model ?? null);
       };
-      const painted = await this.outlast(paint, usd).catch(async (err: unknown) => {
+      const painted = await this.outlast(paint, { usd, picture: true }).catch(async (err: unknown) => {
         if (err instanceof CastBudgetError) {
           refused = true;
           if (last) return null; // keep what was painted: judged below as it stands

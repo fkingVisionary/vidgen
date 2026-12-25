@@ -51,12 +51,12 @@ describe('the stop for an account with no credit left', () => {
   });
 
   it("turns an account's refusal that reached the render's end into the stop, and leaves every other failure as it is", () => {
-    expect((asReported(noAiCredit, providers) as Error).message).toBe(AI_CREDIT_STOP);
-    expect((asReported(noImageCredit, providers) as Error).message).toMatch(/^The image provider has no credit left/);
+    expect((asReported(noAiCredit, providers, true) as Error).message).toBe(AI_CREDIT_STOP);
+    expect((asReported(noImageCredit, providers, true) as Error).message).toMatch(/^The image provider has no credit left/);
     const badRequest = new ProviderError(AI, 'animation.direct: HTTP 400: bad request', false, { status: 400 });
     // The service answered, though not as its schema says: nothing about it is down.
     const mismatch = new ProviderError(AI, 'animation.direct: output did not match the schema: x', true);
-    for (const err of [badRequest, mismatch, new Error('boom'), 'text']) expect(asReported(err, providers)).toBe(err);
+    for (const err of [badRequest, mismatch, new Error('boom'), 'text']) expect(asReported(err, providers, true)).toBe(err);
   });
 
   // KI-969: each drawing of a story was counted as missing, one by one, for a key the service did not take.
@@ -69,7 +69,7 @@ describe('the stop for an account with no credit left', () => {
     ['elevenlabs', 401, "The elevenlabs service refused this system's key (HTTP 401), so this render stopped."],
   ])('says which service refuses this system and what to do: %s, HTTP %i', (provider, status, says) => {
     const err = new ProviderError(provider, 'invalid x-api-key', false, { status });
-    const stop = asReported(err, providers) as Error;
+    const stop = asReported(err, providers, true) as Error;
     expect(stop).toBeInstanceOf(NonRetryableError);
     expect(isRetryable(stop)).toBe(false);
     expect(stop.message.startsWith(says)).toBe(true);
@@ -81,7 +81,7 @@ describe('the stop for an account with no credit left', () => {
 
   it('says a service that is not answering in plain words, still to be tried again, with the status it gave', () => {
     const down = new ProviderError('runware', 'HTTP 503: busy', true, { status: 503, attempts: 2 });
-    const said = asReported(down, providers) as ProviderError;
+    const said = asReported(down, providers, true) as ProviderError;
     expect(said).toBeInstanceOf(ProviderError);
     expect(isRetryable(said)).toBe(true);
     expect(said).toMatchObject({ provider: 'runware', status: 503, attempts: 2, cause: down });
@@ -91,8 +91,24 @@ describe('the stop for an account with no credit left', () => {
       error: expect.stringMatching(/^Retrying: .*The drawing service is not answering/),
     });
     // No answer at all has no status: the runner's pause reads that as the service's fault too.
-    const silent = asReported(new ProviderError(AI, 'no answer', true), providers) as ProviderError;
+    const silent = asReported(new ProviderError(AI, 'no answer', true), providers, true) as ProviderError;
     expect(silent.status).toBeUndefined();
+  });
+
+  it('promises no next try after the last one: the render stopped, and goes on when it is retried', () => {
+    const down = new ProviderError('runware', 'HTTP 503: busy', true, { status: 503 });
+    const said = (asReported(down, providers, false) as ProviderError).message;
+    expect(said).toContain(
+      'The drawing service is not answering, so this render stopped. Everything it has made so far is kept. Retry it ' +
+        'when the service works again: it goes on from where it stopped. The service said: [runware] HTTP 503: busy',
+    );
+    expect(said).not.toMatch(/next try|press|Jobs list/);
+    // The service did make the pictures, and charged for them: it is not said to be silent.
+    const meta = { provider: 'runware', model: 'x', mock: false, usage: [] };
+    const unusable = new ProviderError('runware', 'Downloading the image failed: HTTP 404', true, { meta });
+    expect((asReported(unusable, providers, false) as Error).message).toMatch(
+      /The drawing service makes pictures that cannot be used, so this render stopped\. Everything/,
+    );
   });
 
   it.each([
@@ -122,7 +138,7 @@ describe('the stop for an account with no credit left', () => {
   // The render's own run needs a database (render.int.test.ts): this reads that its code reports the stop, twice.
   it("is what a render's run, and a sample's, reports for an account's refusal", () => {
     const text = readFileSync(join(here, 'job.ts'), 'utf8');
-    expect(text.match(/asReported\((caught|err), ctx\.providers\)/g)).toHaveLength(2);
+    expect(text.match(/asReported\((caught|err), ctx\.providers, this\.triesLeft\(\)\)/g)).toHaveLength(2);
   });
 
   it('is thrown on by the art director, whose plan is not derived for it (a call that failed for good still is)', async () => {
@@ -280,7 +296,7 @@ describe("a render's catches that carry on after a provider's failure", () => {
     const swallowed = found
       .filter((c) => {
         const lines = code(c);
-        const stops = /^if \(stopsTheJob\(err, [\w.]+\)( \|\| isPassing\(err\))?\) throw /;
+        const stops = /^if \(stopsTheJob\(err, [\w.]+\)( \|\| (isPassing|ending)\(err\))?\) throw /;
         const stop = lines.findIndex((l) => stops.test(l));
         const named = lines.findIndex((l) => l.includes('instanceof ProviderError'));
         return stop < 0 || (named >= 0 && named < stop);

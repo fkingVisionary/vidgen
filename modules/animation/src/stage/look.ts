@@ -494,19 +494,40 @@ export type BatchAsked<A> = { answer: A } | { notAsked: string } | { failed: Pro
  * unjudged for good: never staged again, their drawing defects never drawn again. `ask` is given the failure the
  * second time. A batch that fails twice, or whose second ask does not fit under the ceiling, stands as it first failed.
  * One the service still does not answer for ends the second asks: it has been waited for by then, and is down.
+ *
+ * `kept`: the answer a batch had in an earlier try of the job, which is not asked for again. `down`: the failure of a
+ * batch the service gave no answer for, and none for any other batch since; null where there is none. A batch it did
+ * not answer for, though it answered for another one after it, failed for a reason of its own.
  */
 export async function askBatches<B, A>(
   list: readonly B[],
   ask: (batch: B, before: ProviderError | null) => Promise<BatchAsked<A>>,
-): Promise<BatchAsked<A>[]> {
+  kept: (batch: B) => A | undefined = () => undefined,
+): Promise<{ got: BatchAsked<A>[]; down: ProviderError | null }> {
   const got: BatchAsked<A>[] = [];
-  for (const batch of list) got.push(await ask(batch, null));
+  let answers = 0;
+  /** How many answers had come when each batch first failed. */
+  const failedAt = new Map<number, number>();
+  for (const [i, batch] of list.entries()) {
+    const had = kept(batch);
+    if (had !== undefined) {
+      got.push({ answer: had });
+      continue;
+    }
+    const first = await ask(batch, null);
+    got.push(first);
+    if ('answer' in first) answers += 1;
+    else if ('failed' in first) failedAt.set(i, answers);
+  }
   for (const [i, batch] of list.entries()) {
     const first = got[i]!;
     if (!('failed' in first) || !first.failed.retryable) continue;
     const again = await ask(batch, first.failed);
-    if ('answer' in again) got[i] = again;
-    else if ('failed' in again && isPassing(again.failed)) break;
+    if ('answer' in again) {
+      got[i] = again;
+      answers += 1;
+    } else if ('failed' in again && isPassing(again.failed)) break;
   }
-  return got;
+  const down = got.find((g, i) => 'failed' in g && isPassing(g.failed) && failedAt.get(i) === answers);
+  return { got, down: down && 'failed' in down ? down.failed : null };
 }
