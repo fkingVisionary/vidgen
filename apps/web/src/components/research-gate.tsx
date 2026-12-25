@@ -1,4 +1,4 @@
-import type { IdeaRisk } from '@docengine/core';
+import type { IdeaRisk, ResearchView } from '@docengine/core';
 import type { ReactNode } from 'react';
 import { riskLines } from '../research-plan.ts';
 import { AskFirst } from './ask-first.tsx';
@@ -30,9 +30,27 @@ export function StoryWarnings({ risks }: { risks: readonly IdeaRisk[] | undefine
 }
 
 /**
+ * The warnings where the page reads them apart from what it decides on (the project page). While that read is out, and
+ * where it failed, a line says so: nothing at all would read as "the pitch warned of nothing".
+ */
+export function StoryWarningsRead({ read }: { read: { data: ResearchView | undefined; isError: boolean } }) {
+  if (read.data) return <StoryWarnings risks={read.data.storyRisks} />;
+  return read.isError ? (
+    <p className="mt-3 text-sm font-medium text-red-800" data-story-risks-failed>
+      The warnings about this story could not be loaded, if there are any. Open the research before you decide.
+    </p>
+  ) : (
+    <p className="mt-3 text-sm text-stone-600" data-story-risks-loading>
+      Looking for warnings about this story…
+    </p>
+  );
+}
+
+/**
  * The button that rejects this version of the research, which buys it again: asked once first. The question is about
- * this version alone, so it closes when another one comes up for review under it (decided on another device while the
- * phone was locked): "Yes" never rejects what was not there when the question was asked.
+ * this version alone, so it closes when the page learns of another one under it (decided on another device while the
+ * phone was locked). A page that has not learned of it yet sends the version it shows (decidedVersion), and the server
+ * refuses: "Yes" never rejects what was not there when the question was asked.
  */
 export function RejectResearch({ version, question, onYes, off, className, children }: {
   version: number | undefined;

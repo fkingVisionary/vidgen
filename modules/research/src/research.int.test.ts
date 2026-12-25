@@ -506,14 +506,33 @@ describe('research done again after a person rejected it (KI-971; fake providers
     );
   });
 
-  it("leaves out the Judge's own rejections and notes of other decisions", async () => {
+  it('asks for what was written with the other buttons too: one box serves Approve, Reject and Flag', async () => {
     const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader() });
     const { projectId } = await runResearch(s);
     await s.projects.recordApproval(
       projectId,
-      { gate: 'RESEARCH', decision: 'FLAGGED', notes: 'Only a remark' },
+      { gate: 'RESEARCH', decision: 'FLAGGED', notes: 'What did a house cost?' },
       'dashboard',
     );
+    await s.projects.recordApproval(
+      projectId,
+      { gate: 'RESEARCH', decision: 'APPROVED', notes: 'Good, but the court file is missing' },
+      'dashboard',
+    );
+    // The owner thinks again, takes the film back and rejects with an empty box.
+    await s.projects.rewind(projectId, { to: 'RESEARCH_REVIEW', reason: 'test' }, 'dashboard');
+    await s.projects.recordApproval(projectId, { gate: 'RESEARCH', decision: 'REJECTED' }, 'dashboard');
+    await runResearch(s, projectId);
+    for (const task of ['research.plan', 'research.triage', 'research.synthesize'])
+      expect(s.ai.users[task]![1]).toContain(
+        '\nWhat the reviewer asked for (newest first):\n' +
+          '- Good, but the court file is missing\n- What did a house cost?\n',
+      );
+  });
+
+  it("leaves out the Judge's own decisions", async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader() });
+    const { projectId } = await runResearch(s);
     await s.projects.recordApproval(
       projectId,
       { gate: 'RESEARCH', decision: 'REJECTED', notes: 'Judge (test): more research — sources' },

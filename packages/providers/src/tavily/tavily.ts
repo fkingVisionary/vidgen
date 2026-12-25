@@ -179,7 +179,8 @@ export class TavilyResearchProvider implements ResearchProvider {
     if (this.opts.apiKey) headers.authorization = `Bearer ${this.opts.apiKey}`;
     else headers['x-tavily-access-mode'] = 'keyless';
 
-    let res: Response;
+    let res: Response | undefined;
+    let text: string;
     try {
       res = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method: 'POST',
@@ -188,12 +189,22 @@ export class TavilyResearchProvider implements ResearchProvider {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+      // KI-971: read in here, for the connection can break, or the time run out, while the answer is still coming in.
+      // Read outside, that was an error nothing asks again for: the search was lost, or a whole batch's pages with it.
+      text = await res.text();
     } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
       // Network failure or timeout: worth retrying.
-      throw new ProviderError('tavily', `${path} request failed: ${err instanceof Error ? err.message : String(err)}`, true, { cause: err });
+      if (!res) throw new ProviderError('tavily', `${path} request failed: ${why}`, true, { cause: err });
+      // An answer that broke off is worth it too, unless its status had said no: a refusal stays one without its words.
+      throw new ProviderError(
+        'tavily',
+        `${path} HTTP ${res.status}, then reading the answer failed: ${why}`,
+        res.ok || transientStatus(res.status),
+        { cause: err, status: res.status },
+      );
     }
 
-    const text = await res.text();
     if (!res.ok) {
       let detail = text.slice(0, 500);
       try {
@@ -202,9 +213,9 @@ export class TavilyResearchProvider implements ResearchProvider {
       } catch {
         // keep raw text
       }
-      // 429 rate limit and 5xx are transient; 400/401/422/432 (plan limit)/433 (pay-as-you-go limit) are not.
-      const retryable = res.status === 429 || res.status >= 500;
-      throw new ProviderError('tavily', `${path} HTTP ${res.status}: ${detail}`, retryable, { status: res.status });
+      throw new ProviderError('tavily', `${path} HTTP ${res.status}: ${detail}`, transientStatus(res.status), {
+        status: res.status,
+      });
     }
     try {
       return JSON.parse(text) as T;
@@ -213,6 +224,9 @@ export class TavilyResearchProvider implements ResearchProvider {
     }
   }
 }
+
+/** 429 rate limit and 5xx are transient; 400/401/422/432 (plan limit)/433 (pay-as-you-go limit) are not. */
+const transientStatus = (status: number): boolean => status === 429 || status >= 500;
 
 /** Loose URL identity used only to reconcile provider output with requested URLs. */
 /**
