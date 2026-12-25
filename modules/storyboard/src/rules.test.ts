@@ -682,6 +682,16 @@ describe('what a stage that draws no writing is planned to write (KI-977)', () =
       ['Two labels: inside, outside.', 'labels: inside, outside.'],
       ['A sign that says EXIT over the door.', 'sign that says EXIT over the door.'],
       ['A card reading Thank you.', 'card reading Thank you.'],
+      ['A document stamped APPROVED', 'stamped APPROVED'],
+      ['A note reading HELP', 'reading HELP'],
+      ['A newspaper with the words HELICOPTER ROBBERY', 'with the words HELICOPTER ROBBERY'],
+      ['A crate labelled Inside Job.', 'labelled Inside Job.'],
+      // Amounts above all: the owner's own complaint.
+      ['A ledger page with 39 million written on it', 'with 39 million written on it'],
+      ['A price of 39 million floats above the men', 'price of 39 million floats above the men'],
+      ['The total pops up over the crowd.', 'total pops up over the crowd.'],
+      ['A big number 39 million beside the cage', 'big number 39 million beside the cage'],
+      ['Big red letters spell out NOTHING', 'letters spell out NOTHING'],
     ];
     for (const [text, written] of found) expect(writtenDevice(text), text).toBe(written);
     const drawn = [
@@ -700,6 +710,15 @@ describe('what a stage that draws no writing is planned to write (KI-977)', () =
       'He marks the place on the floor with a boot.',
       'A signpost at the crossroads, empty.',
       'The van reads as old: rust, one lamp.',
+      'A dog tagged along behind the robbers.',
+      'A large number of men wait at the gate.',
+      'A number of men appear at the gate.',
+      'A hooded figure appears at the gate.',
+      'Years later a van appears; the price rises and a crowd appears.',
+      'A page with nothing written on it.',
+      'He spells out the plan to the others.',
+      'A guard stamped on the floor.',
+      'A pile of 39 million kronor beside a small heap.',
     ];
     for (const text of drawn) expect(writtenDevice(text), text).toBeNull();
     expect(writtenDevice(`He holds a sign reading "${'very '.repeat(30)}long".`)!.length).toBeLessThanOrEqual(61);
@@ -745,7 +764,7 @@ describe('MUST_SHOW_DROPPED on a channel with staging rules (KI-977)', () => {
    * What is said of one must-show of history's 1.2, by the shots over it (a text: its description; keys: the subjects
    * it lists).
    */
-  const dropped = (ask: string, shots: (string | { text: string; keys: string[] })[], people = true) => {
+  const dropped = (ask: string, shots: (string | { text: string; keys: string[] })[], people = true, more: ReturnType<typeof subject>[] = []) => {
     const film = structuredClone(DOMAIN_FILMS.history);
     const block = film.blocks[0]![1]!;
     block.visual = { ...block.visual!, mustShow: [{ detail: ask, claimKeys: ['H1'] }] };
@@ -756,7 +775,7 @@ describe('MUST_SHOW_DROPPED on a channel with staging rules (KI-977)', () => {
       const { text, keys } = typeof s === 'string' ? { text: s, keys: [] } : s;
       return { ...(cuts[i] ? { to: cuts[i] } : {}), subjects: keys.map((subjectKey) => ({ subjectKey, detail: detail() })), spec: { description: text } };
     });
-    return plan(facts, [{ to: '1.1:end' }, { to: '1.2:end', shots: sketches }, { to: '⟨end⟩' }], [MIRA, BRANDT, cage, county]).qa.filter((f) => f.kind === 'MUST_SHOW_DROPPED').map((f) => f.detail.split('; ').slice(1).join('; '));
+    return plan(facts, [{ to: '1.1:end' }, { to: '1.2:end', shots: sketches }, { to: '⟨end⟩' }], [MIRA, BRANDT, cage, county, ...more]).qa.filter((f) => f.kind === 'MUST_SHOW_DROPPED').map((f) => f.detail.split('; ').slice(1).join('; '));
   };
   const left = (...words: string[]) => [`the shots over those words leave out ${words.map((w) => `"${w}"`).join(', ')}`];
 
@@ -783,6 +802,32 @@ describe('MUST_SHOW_DROPPED on a channel with staging rules (KI-977)', () => {
     expect(dropped('a labelled map card reading "The County"', ['Men point down the road.', 'Smoke.'])).toEqual([]);
     expect(dropped('a small pile of 100 coins labelled "Tuesday"', ['A small pile of coins.', 'Smoke.'])).toEqual([]);
     expect(dropped('the year 1771 on a stone', ['A stone in the grass.', 'Smoke.'])).toEqual(left('year'));
+  });
+
+  it('owes no one the writing it was asked for as things to see, nor the place a map is of', () => {
+    const shown = ['Men stack a full cage of cash.', 'One man looks at a small heap.'];
+    const table: [string, string[]][] = [
+      // Story 1's own words.
+      ['a giant tag: Depot total: about 1 billion SEK', []],
+      ['a scoreboard with two rows: Explosives: real, but inside', []],
+      ['a labelled map of the county', []],
+      ['big red letters spell out NOTHING', []],
+      ['a price of 39 million floats above', []],
+      ["a card reading 'Sold for nothing'", []],
+      // What is there to see beside the writing is still owed.
+      ['a guard asleep under a sign that says EXIT', left('guard', 'asleep')],
+      ['a map of the county showing the bridge', left('bridge')],
+      ['a split screen: the vault and the kitchen', left('vault', 'kitchen')],
+      ['a cage holding about 39 million kronor', left('holding')],
+    ];
+    for (const [ask, said] of table) expect(dropped(ask, shown), ask).toEqual(said);
+    // A place the writing or the map names is no place left out; one to be seen is, and a person always.
+    const yard = subject('CS05', { name: 'The county yard', kind: 'LOCATION' });
+    const over = (ask: string) => dropped(ask, shown, true, [yard]);
+    expect(over('a labelled map of the county yard')).toEqual([]);
+    expect(over('a giant tag: county yard total: about 1 billion SEK')).toEqual([]);
+    expect(over('men stack cash in the county yard')).toEqual(['no shot over those words shows The county yard']);
+    expect(over('a name card: Elias Brandt')).toEqual(['no shot over those words shows Elias Brandt']);
   });
 
   it('always warns when a person or a thing of the continuity list that it names is in none of the shots', () => {

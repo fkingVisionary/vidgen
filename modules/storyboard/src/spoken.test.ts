@@ -3,7 +3,7 @@ import { visualPreset } from '@docengine/core';
 import { syntheticDraft, syntheticScope } from '@docengine/script/testing';
 import type { DraftSubject, PlannedStoryboard, StoryboardFacts } from './draft.ts';
 import { planStoryboard } from './plan.ts';
-import { SPOKEN, STAGE, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
+import { SPOKEN, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
 import { checkStoryboard } from './rules.ts';
 import { spokenMarking, spokenMarkingMissing, wordsHeardOver, type SpokenNeed } from './spoken.ts';
 import { DOMAIN_FILMS, domainFilm, sketchDraft, subject, syntheticFacts, withRowIds, type BeatSketch, type DomainName, type FactsOptions } from './testing.ts';
@@ -253,9 +253,7 @@ describe("the spoken rule in the storyboard's prompts (a channel's visual.honest
       expect(build(history, 'illustrated true-story documentary', true, false)).toBe(people);
       expect(people).not.toContain('HONESTY IN WORDS');
       const both = build(history, 'illustrated true-story documentary', true, true);
-      // What the stage draws stays last (KI-977): it overrides what is above it.
-      expect(both).toBe(people.replace(`\n\n${STAGE}`, `\n\n${SPOKEN}\n\n${STAGE}`));
-      expect(both).toContain(SPOKEN);
+      expect(both).toBe(`${people}\n\n${SPOKEN}`);
       expect(build(history, 'documentary')).not.toContain('HONESTY IN WORDS');
     }
     for (const w of ['No label is drawn on the picture', 'code checks the words', 'the whole sentences its words belong to', '"Illustration" label']) expect(SPOKEN).toContain(w);

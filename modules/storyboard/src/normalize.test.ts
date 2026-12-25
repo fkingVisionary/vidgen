@@ -3,7 +3,7 @@ import { fixtureDraft, fixtureScope } from '@docengine/script/testing';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { StoryboardDraft, StoryboardFacts } from './draft.ts';
-import { PEOPLE_REPAIRABLE, addSectionSubjects, applyBeatRevisions, applyRepair, beatsToRepair, foldShort, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sameSubject } from './normalize.ts';
+import { PEOPLE_REPAIRABLE, addSectionSubjects, applyBeatRevisions, applyRepair, beatsToRepair, foldShort, instructionsFor, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sameSubject } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, type BeatOutput, type SubjectOutput } from './schemas.ts';
 import { DOMAIN_FILMS, FakeStoryboardAI, domainFilm, fakeBeats, fakeShot, sketchDraft, subject, syntheticFacts, withRowIds, type DomainName } from './testing.ts';
@@ -573,7 +573,11 @@ describe('one person, two looks (KI-977, a channel with staging rules)', () => {
     const table: [string, SubjectOutput, SubjectOutput, string | null][] = [
       ['a police uniform and a prison jumpsuit', someone(`${LOOK} in a dark police uniform.`), someone(`${LOOK} in an orange jumpsuit.`), null],
       ['a suit and prison clothes, in the clothing', someone('A stout man.', { clothing: 'a grey suit' }), someone('A stout man.', { clothing: 'prison uniform' }), null],
-      ['free and an inmate', someone('A stout man with a moustache.'), someone('A stout man with a moustache, now an inmate.'), null],
+      ['in a coat and an inmate', someone('A stout man in a long coat.'), someone('A stout man, now an inmate.'), null],
+      // Told again without his clothes, he is the same prisoner: two of him would be two faces (KI-926).
+      ['a prisoner told shorter', someone(`${LOOK} in an orange prison jumpsuit.`), someone('A stout man with a grey moustache.'), one],
+      ['a prisoner not described', someone(`${LOOK} in an orange prison jumpsuit.`), someone(''), one],
+      ['a prisoner, and one with an empty clothing', someone(LOOK, { clothing: 'prison uniform' }), someone(LOOK, { clothing: ' ' }), one],
       ['a boy and an old man', someone(`${LOOK} here a boy.`), someone(`${LOOK} here an old man.`), null],
       ['a young man and one in his seventies', someone(`${LOOK} here a young man.`), someone(`${LOOK} here in his seventies.`), null],
       ['by the ages given', someone(LOOK, { approximateAge: '20s' }), someone(LOOK, { approximateAge: 'about 70' }), null],
@@ -729,16 +733,25 @@ describe('a beat that lost a whole planned shot (KI-977)', () => {
     expect(repairReasons(['VB01', 'VB02'], new Map(), ['VB01'], ['VB02'])).toBe("VB01 (not tiled by the model's shots), VB02 (a planned shot of it could not be placed)");
   });
 
-  it('takes a replacement that places it, though no blocking finding goes; one that loses a shot again is not kept', () => {
+  const replace = (out: ShotOutput[], sent: { partition?: string[]; lost?: string[] }) => {
     const { facts, draft } = peopleFilm();
-    const replace = (out: ShotOutput[]) => {
-      const notes: string[] = [];
-      return { kept: applyRepair(draft, { beats: [{ beatKey: 'VB02', shots: out }] }, facts, notes, { partition: ['VB02'] }).kept, notes };
-    };
-    expect(replace([fakeShot('VB02', { from: '1.2:end', to: '1.3:9' }), fakeShot('VB02', { from: '1.3:9', to: '1.3:end' })]).kept).toEqual(['VB02']);
-    const again = replace(shots);
+    const notes: string[] = [];
+    return { kept: applyRepair(draft, { beats: [{ beatKey: 'VB02', shots: out }] }, facts, notes, sent).kept, notes };
+  };
+
+  it('takes a replacement that places it, though no blocking finding goes; one that loses a shot again is not kept', () => {
+    const placed = [fakeShot('VB02', { from: '1.2:end', to: '1.3:9' }), fakeShot('VB02', { from: '1.3:9', to: '1.3:end' })];
+    expect(replace(placed, { lost: ['VB02'] }).kept).toEqual(['VB02']);
+    const again = replace(shots, { lost: ['VB02'] });
     expect(again.kept).toEqual([]);
     expect(again.notes).toEqual(['VB02: the repair was not kept — a planned shot of it could not be placed either']);
+  });
+
+  it('is not the beat no shots tiled: its replacement covers it and is kept, and what could not be placed is noted', () => {
+    const { kept, notes } = replace(shots, { partition: ['VB02'] });
+    expect(kept).toEqual(['VB02']);
+    expect(notes).toContain('VB02: a shot inside the shot before it was removed');
+    expect(notes.at(-1)).toBe('VB02: re-planned by the repair (its shots now cover it within the repair limit)');
   });
 });
 
@@ -811,12 +824,64 @@ describe('what a replacement leaves empty, and what it no longer shows (KI-977)'
     const now = { ...draft.shots[2]!, key: 'SH009', spec: { ...draft.shots[2]!.spec, description: 'Brandt alone.' }, subjects: old.subjects.slice(0, 1) };
     const said = (asked: string, film = facts) => {
       const notes: string[] = [];
-      const [shot] = keepFromBefore([now], [old], draft.subjects, film, asked, notes);
+      const [shot] = keepFromBefore([now], [old], { ...draft, shots: draft.shots.slice(0, 2) }, film, () => asked, notes);
       return { lost: notes.filter((n) => n.includes('no longer show')).map((n) => n.split(' — ')[0]), place: shot!.spec.environment.subjectKey };
     };
     expect(said('')).toEqual({ lost: ['VB03: dropped "an iron chest", CS02 (The dock workers)'], place: 'CS03' });
     expect(said('SH003 shows an iron chest and CS02: take them out, and leave the quay')).toEqual({ lost: [], place: null });
     expect(said('', domainFilm('history').facts)).toEqual({ lost: [], place: null });
+  });
+
+  it('gives nothing back that would keep the finding alive: the repair that left it out is kept as it is', () => {
+    const { facts, draft } = peopleFilm();
+    // The look of the film is unreal enough for the device; the old shot asked for a photoreal one of its own (blocking).
+    const film: StoryboardFacts = { ...facts, profile: { ...facts.profile, effective: { ...facts.profile.effective, realism: 'ILLUSTRATED' } } };
+    const own = draft.shots[2]!;
+    const start: StoryboardDraft = { ...draft, shots: [draft.shots[0]!, draft.shots[1]!, { ...own, spec: { ...own.spec, uncertaintyDevice: 'STYLISED_UNREAL', styleOverrides: { realism: 'PHOTOREAL' }, lighting: 'Torchlight.' } }] };
+    expect(repairFindings(start, planStoryboard(start, film).qa).get('VB03')!.map((f) => f.kind)).toEqual(['DEVICE_UNREALIZED']);
+    const replacement = fakeShot('VB03', { from: '1.3:end', to: '⟨end⟩' }, { uncertaintyDevice: 'STYLISED_UNREAL', lighting: '' });
+    const notes: string[] = [];
+    const out = applyRepair(start, { beats: [{ beatKey: 'VB03', shots: [replacement] }] }, film, notes);
+    expect(out.kept).toEqual(['VB03']);
+    expect(out.draft.shots[2]!.spec).toMatchObject({ styleOverrides: {}, lighting: '' });
+    expect(notes).toEqual(['VB03: re-planned by the repair (1 blocking finding(s) removed)']);
+    // The same for a re-plan with instructions, which would else ask for a paid repair of what code put back.
+    const again: string[] = [];
+    const rest = { ...start, shots: start.shots.slice(0, 2) };
+    const [shot] = keepFromBefore([{ ...out.draft.shots[2]!, key: 'SH009' }], [start.shots[2]!], rest, film, () => '', again);
+    expect([shot!.spec.styleOverrides, again]).toEqual([{}, []]);
+  });
+});
+
+describe('what a re-plan of several beats was told of each (KI-977)', () => {
+  const { facts, draft } = peopleFilm();
+  const LEAD = "Fix each blocking finding below. Keep each beat's range.\nFindings:";
+
+  it('a line is about the keys it starts with, or names; one with none is about every beat', () => {
+    const told = (beatKey: string, text: string) => instructionsFor(beatKey, draft.shots, text);
+    const listed = `${LEAD}\n- SH002: declares ABSENCE, but CS02 acts, unlike SH003\n- SH001, SH003: says it as a fact`;
+    expect(told('VB02', listed)).toBe(`${LEAD}\n- SH002: declares ABSENCE, but CS02 acts, unlike SH003`);
+    expect(told('VB03', listed)).toBe(`${LEAD}\n- SH001, SH003: says it as a fact`);
+    expect(told('VB02', 'Show the quay.\nVB03 needs the crane, as SH002 has it.\nVB01: no chest.')).toBe('Show the quay.\nVB03 needs the crane, as SH002 has it.');
+    expect(told('VB03', '- VB02: less crowded')).toBe('');
+  });
+
+  it('a person or a place another beat was told of is still missed, and still given back, in this one', () => {
+    const shot = (i: 1 | 2, over: Partial<StoryboardDraft['shots'][number]['spec']>, keys: string[]) => {
+      const own = draft.shots[i]!;
+      return { ...own, spec: { ...own.spec, ...over }, subjects: keys.map((subjectKey) => ({ subjectKey, detail: { role: 'PRIMARY' as const, action: '', interactions: [], likeness: 'NONE' as const, speaks: null } })) };
+    };
+    const quay = { environment: { subjectKey: 'CS03', description: '' } };
+    const was = [shot(1, quay, ['CS02']), shot(2, quay, ['CS01', 'CS02'])];
+    const now = [shot(1, {}, ['CS02']), shot(2, {}, ['CS01'])].map((s, i) => ({ ...s, key: `SH00${i + 8}` }));
+    const notes: string[] = [];
+    const asked = `${LEAD}\n- SH002: declares ABSENCE, but CS02 performs an action on screen in CS03`;
+    const out = keepFromBefore(now, was, { ...draft, shots: [draft.shots[0]!] }, facts, (k) => instructionsFor(k, was, asked), notes);
+    expect(out.map((s) => s.spec.environment.subjectKey)).toEqual([null, 'CS03']);
+    expect(notes).toEqual([
+      expect.stringMatching(/^SH009: the place CS03 kept from SH003/),
+      'VB03: dropped CS02 (The dock workers) — its new shots no longer show what the ones they replace did: check that nothing is missing',
+    ]);
   });
 });
 
@@ -838,6 +903,25 @@ describe('a shot still too short after the repair (KI-977)', () => {
     expect(out.shots.map((s) => [s.key, s.narration!.from, s.narration!.to])).toEqual([['SH001', '⟨start⟩', '1.2:end'], ['SH003', '1.2:end', '1.3:end'], ['SH004', '1.3:end', '⟨end⟩']]);
     expect(out.shots[1]).toMatchObject({ spec: { description: 'Mira runs.' }, claims: [{ claimKey: 'H5', role: 'CONTEXT' }], subjects: [{ subjectKey: 'CS02' }] });
     expect(notes).toEqual([expect.stringMatching(/^SH003: dropped the \d+ ms shot beside it \("Mira turns\."\) — it was too short to be seen; its words, claims and people are kept here$/)]);
+  });
+
+  it('goes to the shot after it where the one before cannot take it; the note that neither can comes only then', () => {
+    const { facts } = domainFilm('history', { people: true });
+    const runs = [{ subjectKey: 'CS02', detail: { role: 'PRIMARY' as const, action: 'runs away', interactions: [], likeness: 'NONE' as const, speaks: null } }];
+    // Nobody may act on screen in a shot that declares an absence: taking in the one who runs would block.
+    const absent = { spec: { description: 'An empty hook.', uncertaintyDevice: 'ABSENCE' as const } };
+    const beside = (after: object) => sketchDraft(facts, [{ to: '1.1:end' }, { to: '1.3:end', shots: [{ to: '1.2:end', ...absent }, { to: '1.3:1', subjects: runs, spec: { description: 'The workers run.' } }, after] }, { to: '⟨end⟩' }], { subjects: [HOLT, CROWD] });
+    const plain = beside({ spec: { description: 'The quay again.' } });
+    expect(tooShort(facts, plain)).toEqual(['SH003']);
+    const notes: string[] = [];
+    const out = foldShort(plain, ['VB02'], facts, notes);
+    expect(tooShort(facts, out)).toEqual([]);
+    expect(out.shots.map((s) => [s.key, s.narration!.from, s.narration!.to]).slice(1, 3)).toEqual([['SH002', '1.1:end', '1.2:end'], ['SH004', '1.2:end', '1.3:end']]);
+    expect(notes).toEqual([expect.stringMatching(/^SH004: dropped the \d+ ms shot beside it \("The workers run\."\)/)]);
+    const neither: string[] = [];
+    const both = beside(absent);
+    expect(foldShort(both, ['VB02'], facts, neither)).toBe(both);
+    expect(neither).toEqual([expect.stringMatching(/^SH003: it lasts \d+ ms, too short to be seen, and could not be folded into SH002 or SH004 without a new blocking finding$/)]);
   });
 
   it('is left alone in a beat this job did not plan, with no shot beside it, and on every other channel', () => {

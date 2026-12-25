@@ -14,7 +14,7 @@ import { droppedNote, type DraftBeat, type PlannedStoryboard, type StoryboardDra
 import { versionChanges } from './edits.ts';
 import { InputError, resolveInputs, type ResolvedInputs } from './inputs.ts';
 import { summaryLine } from './log.ts';
-import { PEOPLE_REPAIRABLE, REPAIRABLE, applyBeatRevisions, applyRepair, foldShort, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots, type LostShot } from './normalize.ts';
+import { PEOPLE_REPAIRABLE, REPAIRABLE, applyBeatRevisions, applyRepair, foldShort, instructionsFor, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots, type LostShot } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { resolveVisualProduction } from './profiles.ts';
 import { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
@@ -58,7 +58,7 @@ class StoryboardRun {
   private readonly models: Record<string, string> = {};
   /** What each planning call needs of this job: the ledger, the checkpoint, the ceiling checked before every paid call. */
   private get asking(): Asking {
-    return { ctx: this.ctx, cfg: this.cfg, steps: this.steps, check: () => this.ceiling.check(), style: this.style, promptVersion: this.promptVersion, models: this.models };
+    return { ctx: this.ctx, cfg: this.cfg, steps: this.steps, check: () => this.ceiling.check(), style: this.style, people: this.people, promptVersion: this.promptVersion, models: this.models };
   }
 
   constructor(
@@ -164,7 +164,7 @@ class StoryboardRun {
       const out = await askRepair(this.asking, facts, { title, system: repairSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), beats, draft, findings: planned.qa, partition: untiled, lost, owner: this.ownerNotes(), what: `a repair of ${toRepair.join(', ')}`, notes });
       // Only the beats it was asked to repair: an answer for another beat is dropped.
       for (const r of out.beats.filter((b) => !toRepair.includes(b.beatKey))) notes.push(droppedNote(`repair of ${r.beatKey}`, 'the replacement', 'the repair was not asked to re-plan this beat'));
-      const repaired = applyRepair(draft, { beats: out.beats.filter((b) => toRepair.includes(b.beatKey)) }, facts, notes, { partition: needRepair, usedKeys: used });
+      const repaired = applyRepair(draft, { beats: out.beats.filter((b) => toRepair.includes(b.beatKey)) }, facts, notes, { partition, lost: short, usedKeys: used });
       draft = repaired.draft;
       await ctx.progress(repairOutcome(toRepair, repaired.kept), { step: 'repair', beats: toRepair, kept: repaired.kept, notKept: toRepair.filter((k) => !repaired.kept.includes(k)) });
     } else await this.steps.skip('repair');
@@ -239,7 +239,10 @@ class StoryboardRun {
       lost.push(...r.lost);
       // KI-977: a re-plan told what to change writes the rest again too: what it left empty is given back, what it lost
       // noted.
-      const shots = replan?.instructions ? keepFromBefore(r.shots, replan.current, next.subjects, facts, replan.instructions, notes) : r.shots;
+      const asked = replan?.instructions;
+      const shots = replan && asked
+        ? keepFromBefore(r.shots, replan.current, next, facts, (beatKey) => instructionsFor(beatKey, replan.current, asked), notes)
+        : r.shots;
       draft = { ...next, shots: sortShots([...next.shots, ...shots], facts.spine) };
       const dropped = r.needRepair.filter((k) => !r.untiled.includes(k));
       await this.ctx.progress(`Section ${n}: ${r.shots.length} shot(s) over ${section.length} beat(s)${r.untiled.length ? `; ${r.untiled.join(', ')} not tiled by the model's shots, sent to the repair` : ''}${dropped.length ? `; a planned shot of ${dropped.join(', ')} could not be placed, sent to the repair` : ''}`, { step: `shots.${n}`, shots: r.shots.length, beats: section.length, needRepair: r.needRepair });

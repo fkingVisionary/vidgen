@@ -100,7 +100,7 @@ async function attempt(ai: FakeStoryboardAI, facts: StoryboardFacts, o: { checkp
   const steps = new StepCheckpoint<string>(j.ctx, o.steps ?? storyboardSteps(sequences, batched), 'prompts (test)');
   expect(await steps.load()).toBe(true);
   const ceiling = new CostCeiling(j.ctx, o.maxUsd ?? 100, 'Storyboard planning');
-  const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: () => ceiling.check(), style: scriptStyleProfile(null), promptVersion: 'prompts (test)', models: {} };
+  const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: () => ceiling.check(), style: scriptStyleProfile(null), people: false, promptVersion: 'prompts (test)', models: {} };
   const notes: string[] = [];
   const plan = async (): Promise<StoryboardDraft> => {
     const out = await askBeats(asking, facts, { title: 'Corvel (test)', system: 'Plan the beats (test).', sequences, batched, candidates: [], owner: {}, notes });
@@ -337,7 +337,7 @@ describe('a planning answer cut off at the output limit', () => {
       const steps = new StepCheckpoint<string>(j.ctx, storyboardSteps(sequencesOf(facts), false), 'prompts (test)');
       await steps.load();
       const notes: string[] = [];
-      const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: async () => {}, style: scriptStyleProfile(null), promptVersion: 'prompts (test)', models: {} };
+      const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: async () => {}, style: scriptStyleProfile(null), people: false, promptVersion: 'prompts (test)', models: {} };
       const out = await askRepair(asking, facts, { title: 'Corvel (test)', system: 'Repair (test).', beats, draft, findings: [], partition: [], lost: [], owner: {}, what: `a repair of ${beats.map((b) => b.key).join(', ')}`, notes });
       return { ai, out, notes, steps: (j.state.checkpoint as { steps: Record<string, unknown> }).steps };
     };
@@ -364,7 +364,7 @@ describe('a planning answer cut off at the output limit', () => {
     const j = job(ai);
     const steps = new StepCheckpoint<string>(j.ctx, storyboardSteps(sequencesOf(facts), false), 'prompts (test)');
     await steps.load();
-    const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: async () => {}, style: scriptStyleProfile(null), promptVersion: 'prompts (test)', models: {} };
+    const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: async () => {}, style: scriptStyleProfile(null), people: false, promptVersion: 'prompts (test)', models: {} };
     await askRepair(asking, facts, { title: 'Corvel (test)', system: 'Repair (test).', beats, draft, findings: [], partition: [], lost, owner: { ownerNotes: ['Bigger crowds (test).'] }, what: 'a repair (test)', notes: [] });
     const told = ai.prompts['storyboard.repair']!.map((x) => [/The lost moment of VB01/.test(x), /The lost moment of VB03/.test(x), x.includes('- Bigger crowds (test).')]);
     expect(told.slice(-2)).toEqual([[true, false, true], [false, true, true]]);

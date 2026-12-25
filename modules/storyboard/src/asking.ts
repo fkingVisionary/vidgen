@@ -1,4 +1,4 @@
-import { withScriptStyle, type ScriptStyleProfile, type StoryboardInputs, type StoryboardQaFinding } from '@docengine/core';
+import { type ScriptStyleProfile, type StoryboardInputs, type StoryboardQaFinding } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { isOutputCutOff } from '@docengine/providers';
 import type { StepCheckpoint } from '@docengine/story/shared';
@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { halfSteps, stepKind, type StoryboardConfig } from './config.ts';
 import type { DraftBeat, DraftShot, DraftSubject, StoryboardDraft, StoryboardFacts } from './draft.ts';
 import { addSectionSubjects, type LostShot } from './normalize.ts';
+import { sentPrompt } from './prompts.ts';
 import { beatsPrompt, repairPrompt, shotsPrompt } from './render.ts';
 import { BeatsOutput, RepairOutput, ShotsOutput, type SubjectOutput } from './schemas.ts';
 import type { SpineBlock } from './spine.ts';
@@ -47,6 +48,8 @@ export interface Asking {
   /** The job's cost ceiling: checked before every paid call, each half of a cut-off one included. */
   check: () => Promise<void>;
   style: ScriptStyleProfile;
+  /** Whether the channel asks for people in every shot: every call is then told, last, what its stage draws. */
+  people: boolean;
   promptVersion: string;
   /** The model that served each step (as the provider reported it, or as checkpointed). */
   models: Record<string, string>;
@@ -84,7 +87,7 @@ export async function askStep<T>(a: Asking, step: string, q: Question<T>, conten
             task: q.task,
             schema: q.schema,
             schemaName: q.schemaName,
-            system: withScriptStyle(q.system, a.style, 'storyboard'),
+            system: sentPrompt(q.system, a.style, a.people),
             ...(q.cache ? { cacheSystemPrompt: true } : {}),
             messages: [{ role: 'user', content }],
             effort: cfg.effort[kind],

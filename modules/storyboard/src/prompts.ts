@@ -9,6 +9,8 @@ import {
   VISUAL_APPROACHES,
   VISUAL_TREATMENTS,
   VISUAL_TREATMENT_HELP,
+  withScriptStyle,
+  type ScriptStyleProfile,
   type VisualStyleProfileConfig,
 } from '@docengine/core';
 
@@ -86,12 +88,14 @@ const PEOPLE = `PEOPLE IN EVERY SHOT (the channel's rule)
 
 /**
  * KI-977: such a channel's stage draws no writing (SW-031, SW-048), and the planner was told so in one weak line while
- * the look's notes, the story and the script's must-shows asked for labelled maps, name cards and plain words: a
- * quarter of story 1's shots rested on writing that was then left out, with people looking at nothing. So this says
- * what to show instead, last, and which instruction gives way. It bans no overlay: some rules still ask for one.
+ * the look's notes, the story, the script's must-shows and the channel's script style asked for labelled maps, name
+ * cards, ledgers and plain words: a quarter of story 1's shots rested on writing that was then left out, with people
+ * looking at nothing. So this says what to show instead, last (sentPrompt), and which instruction gives way. It bans no
+ * overlay: some rules still ask for one.
  */
-export const STAGE = `WHAT THE STAGE DRAWS (the channel's rule; it goes before the look's notes, the story and the script's must-shows)
-- The stage draws people, things and places, and no writing at all. Where a note, the story, a must-show or the style of the show asks for written words (a name label, a labelled map, a card, a tag, a scoreboard, plain words on screen), show what the words say instead.
+export const STAGE = `WHAT THE STAGE DRAWS (the channel's rule; it goes before the channel's script style, the look's notes, the story and the script's must-shows)
+- The stage draws people, things and places, and no writing at all. Where a note, the story, a must-show or the channel's script style asks for written words (a name label, a labelled map, a card, a tag, a scoreboard, plain words on screen), show what the words say instead.
+- The evidence the narration cites (a document, a ledger, a letter) is a person who keeps it or reads it out, the paper in hand, never a page to be read.
 - An amount is the thing itself, counted or piled: a full cage beside a small heap. A list is one thing per item, arriving as it is said. A comparison is two piles, two crowds or two people.
 - A map or chart is people pointing out or acting what it says. Give such a shot a people treatment, never MAP_ANIMATION, DATA_VISUALIZATION, INFOGRAPHIC, TIMELINE or DIAGRAM, unless it carries its data requirement.
 - Two accounts are two people telling them, one shot each.
@@ -118,10 +122,12 @@ export const SPOKEN = `HONESTY IN WORDS (the channel's rule; it overrides every 
 const spoken = (on: boolean) => (on ? `\n\n${SPOKEN}` : '');
 
 /**
- * What the stage draws, for a channel with the people rule (it comes last: it overrides what is above it), else
- * nothing.
+ * A prompt as it is sent: with the channel's script style after it, as ever, and on a channel with the people rule what
+ * its stage draws after that. The stage's rule overrides what is above it, and a script style may ask for the very
+ * document, map or chart it rules out (Say What?'s does), so it is added here and not by the builders below (KI-977).
  */
-const stage = (on: boolean) => (on ? `\n\n${STAGE}` : '');
+export const sentPrompt = (system: string, style: ScriptStyleProfile, withPeople: boolean): string =>
+  `${withScriptStyle(system, style, 'storyboard')}${withPeople ? `\n\n${STAGE}` : ''}`;
 
 /**
  * What the storyboard is told the film is: the channel profile's
@@ -166,7 +172,7 @@ ${CLASSES}
 
 ${STORY}
 
-${look(profile)}${people(withPeople)}${spoken(withSpoken)}${stage(withPeople)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
 }
 
 export function shotsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false, withSpoken = false): string {
@@ -186,7 +192,7 @@ ${DEVICES}
 
 ${STORY}
 
-${look(profile)}${people(withPeople)}${spoken(withSpoken)}${stage(withPeople)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
 }
 
 export function repairSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false, withSpoken = false): string {
@@ -202,5 +208,5 @@ ${RULES}
 
 ${DEVICES}
 
-${look(profile)}${people(withPeople)}${spoken(withSpoken)}${stage(withPeople)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
 }

@@ -73,6 +73,7 @@ export {
   applyRepair,
   beatsToRepair,
   foldShort,
+  instructionsFor,
   keepFromBefore,
   markUnplanned,
   repairFindings,

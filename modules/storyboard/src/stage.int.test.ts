@@ -13,6 +13,7 @@ import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import type { StoryboardConfig } from './config.ts';
 import { storyboardGate } from './gate.ts';
 import { ensureVisualPreset } from './profiles.ts';
+import { STAGE } from './prompts.ts';
 import { StoryboardService } from './service.ts';
 import { createStoryboardStage } from './stage.ts';
 import { loadStoryboard } from './store.ts';
@@ -577,7 +578,7 @@ describe('a whole storyboard for a channel with staging rules (KI-977: scripted 
     const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
     const visual = { ...SAY_WHAT_PROFILE_V1.visual, visualProfileFamilyId: drawn.id, staging: { peopleInEveryShot: true, textPops: false, propsGrounded: true }, honestyLabels: 'spoken' as const };
     await db.channelStyleGuide.create({
-      data: { channelId: channel.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules), scriptStyle: 'DOCUMENTARY', profile: json(NewChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual })) },
+      data: { channelId: channel.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules), scriptStyle: 'CURIOSITY_DOCUMENTARY', profile: json(NewChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual })) },
     });
     await db.project.update({ where: { id: projectId }, data: { channelId: channel.id } });
     await pinProjectGuide(db, projectId);
@@ -648,7 +649,12 @@ describe('a whole storyboard for a channel with staging rules (KI-977: scripted 
     expect(await db.providerCall.count({ where: { jobId: job.id } })).toBe(2 + s.ai.calls['storyboard.shots']!);
 
     // What the calls were told.
-    for (const task of ['storyboard.beats', 'storyboard.shots', 'storyboard.repair']) expect(s.ai.storyboardSystems[task]![0], task).toContain('WHAT THE STAGE DRAWS');
+    // The stage's rule has the last word in each, after the script style of Say What?, which asks for the map or chart.
+    for (const task of ['storyboard.beats', 'storyboard.shots', 'storyboard.repair']) {
+      const sent = s.ai.storyboardSystems[task]![0]!;
+      expect(sent, task).toContain("THE CHANNEL'S SCRIPT STYLE: CURIOSITY DOCUMENTARY");
+      expect(sent.endsWith(`\n\n${STAGE}`), task).toBe(true);
+    }
     expect(s.ai.prompts['storyboard.beats']![0]).toContain('Proposed so far: 0 people, 0 things, 0 places.');
     const repair = s.ai.prompts['storyboard.repair']![0]!;
     expect(repair).toContain('- ASSET_REQUIREMENT_MISSING');
@@ -673,7 +679,9 @@ describe('a whole storyboard for a channel with staging rules (KI-977: scripted 
 
     // "Fix these" on VB01: it is shown the shot whole and the one after it, and what the new shot leaves empty is kept.
     s.ai.shots = (prompt) => ({ beats: [], shots: rangesOf(prompt).map(({ key, from, to }) => fakeShot(key, { from, to }, { subjects: [person('CS01')], claims: claimsAt(prompt, to), description: 'He holds out a full purse (test).', lighting: '', environment: { subjectKey: null, description: '' } })) });
-    await s.storyboards.regenerateBeats(v1.id, { beatKeys: ['VB01'], instructions: 'No written card: show what it says (test).', expectedVersion: 1, confirm: true }, 'editor');
+    // What another beat is told (here to leave CS03) is not asked of this one: its place is still given back.
+    const instructions = '- VB01: no written card, show what it says (test).\n- VB02: less of CS03 (test).';
+    await s.storyboards.regenerateBeats(v1.id, { beatKeys: ['VB01'], instructions, expectedVersion: 1, confirm: true }, 'editor');
     await s.runner.drain();
     const asked = s.ai.prompts['storyboard.shots']!.at(-1)!;
     expect(asked).toContain('"lighting":"Lamplight (test)."');
