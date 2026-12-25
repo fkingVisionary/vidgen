@@ -78,21 +78,25 @@ const COUNT = anyOf(
   '\\d+ two three four five six seven eight nine ten both all several many some few dozen dozens hundred hundreds',
   'thousand thousands',
 );
+/** "Policemen", "townspeople"; an abdomen and Carmen are neither. */
+const MEN = '(?!(?:abdo|car|o|speci|ye)men$)[a-z]*(?:men|women|people|folk)';
 /** Several people under one word. A force, a court or a company is a body someone is from, never counted here. */
 const TOGETHER = anyOf(
   'groups? gangs? crowds? mobs? police staff crews? teams? squads? jury juries press media paparazzi public army navy',
   'patrols? troops? militia people persons folk family families couples? pairs? trio duo councils? committees?',
   'assembly gathering audience congregation choir delegation guilds? unions? colleges? clergy children everyone',
-  'everybody members others rest (?!(?:abdo|car|o|speci|ye)men$)[a-z]*(?:men|women|people|folk)',
+  `everybody members others rest ${MEN}`,
 );
 /** Plurals that are people wherever they stand, in a title's capital letters too ("Bank Robbers"). */
 const PEOPLE_PLURAL = anyOf(
   'accomplices adults agents boys brothers burglars buyers bystanders cashiers citizens clerks colleagues commuters',
-  'cops couriers criminals crooks customers dealers detectives doctors drivers farmers figures firefighters florists',
-  'friends gangsters girls growers guards guests hostages investigators journalists judges kids lawyers magistrates',
-  'merchants neighbou?rs nuns nurses officers officials onlookers operators passengers pilots prisoners prosecutors',
-  'regents reporters residents robbers sailors sisters soldiers students suspects technicians teenagers tellers',
-  'thieves tourists traders twins victims villagers visitors weavers witnesses workers',
+  'cops couriers criminals crooks customers dealers demonstrators detectives doctors drivers employees engineers',
+  'farmers figures firefighters florists friends gangsters girls growers guards guests hijackers hostages inmates',
+  'investigators journalists judges kidnappers kids lawyers magistrates mechanics merchants mourners neighbou?rs',
+  'negotiators nuns nurses officers officials onlookers operators paramedics passengers photographers pilots',
+  'prisoners prosecutors protesters regents relatives reporters residents robbers sailors shoppers sisters smugglers',
+  'soldiers spectators students suspects technicians teenagers tellers thieves tourists traders twins victims',
+  'villagers visitors weavers witnesses workers',
 );
 /** A plural by its ending ("hostages"), and none that only look like one ("boss", "genius", "Lars", "Mrs"). */
 const PLURAL = /^(?!(?:anders|charles|claes|hans|james|jones|lars|mats|moses|nils)$)[a-z]{3,}(?<![aius])s$/;
@@ -121,11 +125,31 @@ export function castHead(name: string): string[] {
 
 /** Several people in the words a description opens with. */
 const MANY_OF = anyOf('groups? gangs? crowds? mobs? teams? crews? squads? trio dozens? hundreds');
-/** A description that opens by naming several ("two men in grey"); "both hands in his pockets" is one person's. */
+/** One word for a few people who belong together. */
+const FEW = anyOf('couples? pairs? trio duo family families');
+/** Several people as a description opens with them. Not a force or a staff: "hotel staff" is said of one porter too. */
+const PEOPLE_FIRST = anyOf('persons children members everyone everybody', MEN);
+/** What follows a word for people, where it says what they do and not who one of them is ("a family | man"). */
+const GOES_ON = /^(?:[a-z]+(?:ing|ed)|all|each|sat|stood|laden|together)$/;
+
+/**
+ * A description that opens by naming several ("two men in grey", "people with shopping bags", "an elderly couple");
+ * "both hands in his pockets" and "a family man" are one person's.
+ */
 function opensWithSeveral(description: string): boolean {
-  const words = description.trim().toLowerCase().replace(/^(?:an?|the)\s+/, '').split(/[^a-z\d-]+/, 5);
+  const opening = description.trim().toLowerCase().replace(/^(?:an?|the)\s+/, '');
+  const words = opening.split(/[^a-z\d-]+/, 5);
   if (words.slice(0, 3).some((w, i) => MANY_OF.test(w) && words[i + 1] === 'of')) return true;
-  return COUNT.test(words[0]!) && words.slice(1, 4).some((w) => PEOPLE_PLURAL.test(w) || TOGETHER.test(w));
+  const people = (w: string) => PEOPLE_PLURAL.test(w) || TOGETHER.test(w);
+  if (COUNT.test(words[0]!) && words.slice(1, 4).some(people)) return true;
+  // The first phrase ends at a comma, at "and" and at what says where they are ("men | and women", "people | with").
+  const phrase = opening.split(/[,;.:(]/, 1)[0]!.split(/\s+/);
+  const end = phrase.findIndex((w) => NAME_ENDS.test(w) || /^(?:and|or)$/.test(w));
+  const first = end < 0 ? phrase : phrase.slice(0, end);
+  const at = first.slice(0, 4).findIndex((w) => FEW.test(w) || PEOPLE_FIRST.test(w) || PEOPLE_PLURAL.test(w));
+  if (at < 0 || (at + 1 < first.length && !GOES_ON.test(first[at + 1]!))) return false;
+  // "A pair of glasses" and "a couple of days" are no people.
+  return !FEW.test(first[at]!) || phrase[at + 1] !== 'of' || phrase.slice(at + 2, at + 5).some(people);
 }
 
 /**
@@ -133,15 +157,25 @@ function opensWithSeveral(description: string): boolean {
  * robbers") or a plural ("the robbers"), or its description opens by saying so ("a crowd of onlookers"). Only the
  * entry's own noun is read: "a college student", "a family man" and "the boss of the gang" are one person each, and
  * were cast as three strangers for a word that says where they belong. A plural written as a name is one only where it
- * can be nothing else ("Bank Robbers"; "Thomas Andrews" is a man).
+ * can be nothing else ("Bank Robbers", "The Smugglers"; "Thomas Andrews" and "the pilot Thomas Andrews" are a man).
  */
 export function namesSeveral(name: string, description = ''): boolean {
   const head = castHead(name);
   const noun = head.at(-1) ?? '';
   if (TOGETHER.test(noun) || COUNT.test(noun) || PEOPLE_PLURAL.test(noun)) return true;
   if (noun.endsWith('s') && head.slice(0, -1).some((w) => COUNT.test(w))) return true;
-  if (PLURAL.test(noun) && (/^\s*the\s/i.test(name) || new RegExp(`\\b${noun}\\b`).test(name))) return true;
+  const alone = head.length === 1 && /^\s*the\s/i.test(name);
+  if (PLURAL.test(noun) && (alone || new RegExp(`\\b${noun}\\b`).test(name))) return true;
   return opensWithSeveral(description);
+}
+
+/**
+ * Whether a name that may be a group's or not ("Wardens", "The couple next door") is one, by a description that opens
+ * with several people. A name that is plainly one person's ("Detective") stays one, whatever its description says.
+ */
+export function describesSeveral(name: string, description: string): boolean {
+  const head = castHead(name);
+  return (PLURAL.test(head.at(-1) ?? '') || head.some((w) => FEW.test(w))) && opensWithSeveral(description);
 }
 
 /** The structured result of one cast item's asset QA (stored on the row). */

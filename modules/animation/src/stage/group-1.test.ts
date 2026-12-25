@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { SHOTS_A_STAGED_POSE, estimateRender, expectedNeeds, secondMemberNeeds, stagedPoseNeeds } from './estimate.ts';
 import type { RenderInputs } from './inputs.ts';
+import { planTold } from './direction.ts';
 import {
   LEFT_OUT_NOTE,
   PAIR,
@@ -365,6 +366,9 @@ describe('GROUP-1: what it says and counts', () => {
       const one = subject('S-ONE', { name, kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' });
       expect({ name, group: groupSubject(one) }).toEqual({ name, group: false });
     }
+    // Nor is a real person ever a group, however their name ends.
+    const real = { name: 'the late mr hastings', kind: 'CHARACTER', castKind: 'REAL_PERSON' } as const;
+    expect(groupSubject(subject('S-REAL', { ...real, basis: 'DOCUMENTED' }))).toBe(false);
     expect(groupSubject(HELI)).toBe(false);
     expect(groupSubject(undefined)).toBe(false);
   });
@@ -458,6 +462,31 @@ describe('KI-978: every pose a scene stages is asked for', () => {
     expect(posesTold(told.notes, told.scenes)).toBe(
       'poses: 4 staged but not asked for were added, 0 refused, 0 dropped for want of a drawing',
     );
+  });
+
+  it('a pose keeps what the person does, and what was cut from one is noted for the report to count', () => {
+    const notes: string[] = [];
+    const scenes = [scene(VAULT, [actor('a1', 'staff-member', 0.4, ['take-notes', 'show-card'])])];
+    const poses = drawn(
+      scenes,
+      [
+        pose('staff-member', 'take-notes', 'a pen in one hand and writing on a notepad'),
+        pose('staff-member', 'show-card', 'holding up a card reading YES'),
+      ],
+      ctx,
+      notes,
+    );
+    expect(Object.fromEntries(poses)).toEqual({
+      'staff-member/take-notes': 'a pen in one hand and writing on a notepad',
+      'staff-member/show-card': 'holding up a card',
+    });
+    expect(notes).toEqual([
+      'new pose "staff-member/show-card": "reading YES" taken out of its words: nothing written is drawn',
+    ]);
+    // Counted with the plan's own, and once however many rounds asked for it.
+    const cap = 'character "clerk": "with a logo" taken out of its words: nothing written is drawn';
+    expect(planTold([cap], [...notes, ...notes])).toEqual(['writing taken out of the words of 2 drawing(s)']);
+    expect(planTold([], notes)).toEqual(['writing taken out of the words of 1 drawing(s)']);
   });
 
   it('never for someone never shown, a key nobody has or somebody the scene leaves out, nor on another channel', () => {

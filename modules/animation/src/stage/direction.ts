@@ -543,6 +543,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
         : [base];
     const members = split.map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
     if (members.length > 1) notes.push(`"${c.name}" is a group: cast as ${members.map((m) => m.name).join(', ')} (one person per character)`);
+    const before = characters.length;
     for (const m of members) {
       const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec, rules);
       if (problem) {
@@ -552,6 +553,9 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       taken.add(m.key);
       characters.push(m);
     }
+    // Nobody of it is cast: its key is free again (KI-978). The person code derives for the subject below has the same
+    // one, and was left out for it: a real person refused for their words had no drawing at all.
+    if (rules && characters.length === before) taken.delete(base.key);
   }
   // Every subject a staged shot shows has a character: the derived one where the plan has none.
   for (const shot of ctx.shots.filter(choreographed)) {
@@ -572,7 +576,12 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       derived.forEach((d) => taken.add(d.key));
       characters.push(...derived);
       const full = derived.length < all.length ? `, one person of ${all.length} (the cast is full)` : '';
-      notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec${full}`);
+      if (derived.length || !rules) {
+        notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec${full}`);
+      } else {
+        const none = `subject ${subject.key} has no character: its key is taken by another entry of the plan`;
+        if (!notes.includes(none)) notes.push(none);
+      }
     }
   }
   // Characters must be tellable apart: identical costume + features get a variation.
@@ -802,9 +811,13 @@ export function unplayedOf(
     .map((s) => `${s.spec.name.replace(/^The\b/, 'the')} (${s.key})`);
 }
 
-/** What a checked plan's notes come to (KI-978), for a line of the render's progress and its report; none: nothing. */
-export function planTold(notes: readonly string[]): string[] {
-  const plain = notes.filter((n) => n.includes(PLAIN_NOTE)).length;
+/**
+ * What a checked plan's notes come to (KI-978), for a line of the render's progress and its report; none: nothing.
+ * `staged`: what staging the scenes noted, for the report. What was cut from a pose, or from a person the choreographer
+ * added, is noted there and not in the plan, once in every round that asked for them.
+ */
+export function planTold(notes: readonly string[], staged: readonly string[] = []): string[] {
+  const plain = new Set([...notes, ...staged].filter((n) => n.includes(PLAIN_NOTE))).size;
   const refused = notes.filter((n) => / refused: /.test(n)).length;
   return [
     ...(plain ? [`writing taken out of the words of ${plain} drawing(s)`] : []),

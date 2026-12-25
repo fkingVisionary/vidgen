@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { castHead, groupWords, namesSeveral, type ContinuitySpec, type RenderStageParams, type StageActor, type StageCameraKey, type StagePop, type StageProp, type StageShape } from '@docengine/core';
+import { castHead, describesSeveral, groupWords, namesSeveral, type ContinuitySpec, type RenderStageParams, type StageActor, type StageCameraKey, type StagePop, type StageProp, type StageShape } from '@docengine/core';
 import { lightOf, namedLight, tintOf, type NamedLight, type StageTint, type TimeOfDayLight } from '../cast/prompts.ts';
 import type { SpriteAspect } from './motion.ts';
 import type { CastPlanCharacter, ShotInput } from './types.ts';
@@ -448,18 +448,21 @@ export const isGroupEntry = (name: string): boolean => namesSeveral(name);
  * What a new cast entry is drawn as where the channel has staging rules (KI-978): a group is several single people,
  * everyone else is one. The storyboard decides first: a subject it cast as anyone but a real group is one person,
  * whatever they are called, and where the entry is worded as several it is drawn as ONE of them, never as a crowd in
- * one picture. A real group is split where the entry is the group itself ("The court" for the district court), not
- * where the art director already gave one of its people ("Judge").
+ * one picture. A real person is themselves by definition: "the late mr hastings" is no plural. A real group is split
+ * where the entry is the group itself ("The court" for the district court), not where the art director already gave one
+ * of its people ("Judge"). `description` settles only a name that may be either ("Wardens": describesSeveral).
  */
 export function castAs(
   name: string,
   subject?: Pick<ContinuitySpec, 'name' | 'castKind'> | null,
+  description = '',
 ): 'one' | 'one of them' | 'group' {
   const kind = subject?.castKind ?? null;
+  if (kind === 'REAL_PERSON') return 'one';
   if (kind && kind !== 'REAL_GROUP') return isGroupEntry(name) ? 'one of them' : 'one';
   const noun = (x: string) => castHead(x).at(-1);
   const itself = !!kind && !/\d\s*$/.test(name) && noun(name) === noun(subject!.name);
-  return itself || isGroupEntry(name) ? 'group' : 'one';
+  return itself || isGroupEntry(name) || describesSeveral(name, description) ? 'group' : 'one';
 }
 
 /** A description without the words it opens with where they are several people's ("two men in grey; a tall one"). */
@@ -471,8 +474,9 @@ function ofOnePerson(description: string): string {
 
 /**
  * A new person of the plan as the people they are drawn as (castAs): themselves, one of the group they name, or that
- * group's `n` single members. The guide (FICTION) is one person by definition. Their words are plain already
- * (plainPerson), so no member loses a cap for its blank badge.
+ * group's `n` single members. A fictional character is one person by definition, as the guide is; one named as several
+ * ("The brothers") is one of them, for the painter refuses that name. Their words are plain already (plainPerson), so
+ * no member loses a cap for its blank badge.
  */
 export function drawnAs(
   c: CastPlanCharacter,
@@ -481,7 +485,8 @@ export function drawnAs(
   coherent: boolean,
   n = 3,
 ): CastPlanCharacter[] {
-  const as = c.basis === 'FICTION' ? 'one' : castAs(c.name, subject);
+  const said = castAs(c.name, subject, c.description);
+  const as = c.basis === 'FICTION' && said === 'group' ? 'one of them' : said;
   if (as === 'group') return splitGroup(c, n, period, coherent, true, true);
   if (as === 'one') return [{ ...c, description: ofOnePerson(c.description) }];
   const one = splitGroup(c, 1, period, coherent, true, true)[0]!;

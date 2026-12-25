@@ -39,7 +39,7 @@ import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, drawingThing, seenOf, standInFo
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { personOf } from './places.ts';
 import { MAX_LARGE_PROP_HEIGHT, largeKindOf, onTheFloor } from './scale.ts';
-import { plainWords } from './plain-words.ts';
+import { plainWords, type WordsOf } from './plain-words.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type StoryKeys, type SubjectInput } from './types.ts';
 import { REDIRECTED_NOTE, bareKey, numberedKey, ownAnswer, ownKey, ownNeed, ownNewCast, ownPerson, ownScene, ownSprites } from './story-keys.ts';
@@ -267,19 +267,20 @@ type PersonWords = { description: string; costume: string; features: string; gen
  * KI-978 (COSTUME-4, SW-200): a new person's words where the channel has staging rules, with only the writing taken out
  * of them (plainWords), and what was taken out. A uniform loses its lettering and keeps its cap and its plain badge;
  * the whole clause went before, with whatever stood in it. A field with nothing left gets plain words of its own: the
- * person is drawn, never refused for what was written on them.
+ * person is drawn, never refused for what was written on them. Their clothes are read as a thing's words, the rest as a
+ * person's: "writing in a notebook" is what they do.
  */
 export function plainPerson<T extends PersonWords>(c: T, period = false): { character: T; cut: string[] } {
   const cut: string[] = [];
-  const plain = (said: string, otherwise: string) => {
-    const x = plainWords(said);
+  const plain = (said: string, otherwise: string, of: WordsOf = 'person') => {
+    const x = plainWords(said, of);
     cut.push(...x.cut);
     return x.text || otherwise;
   };
   const character = {
     ...c,
     description: plain(c.description, 'an ordinary person'),
-    costume: plain(c.costume, plainClothes(undefined, period)),
+    costume: plain(c.costume, plainClothes(undefined, period), 'thing'),
     features: plain(c.features, 'an ordinary face and build'),
     ...(c.genericFigure ? { genericFigure: plain(c.genericFigure, 'a generic figure in plain everyday clothes') } : {}),
   };
@@ -545,8 +546,8 @@ export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolic
   const period = visual.periodCostume !== false;
   const basis = basisOfSubject(subject.spec);
   const key = castKeyOf(subject.spec.name);
-  const plain = staged ? (said: string) => plainWords(said).text : stripText;
-  const look = plain([subject.spec.physicalDescription, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780)) || (period ? 'a figure of the period' : `an everyday figure of ${subject.spec.era?.trim() || 'their time and place'}`);
+  const plain = (of: WordsOf) => (staged ? (said: string) => plainWords(said, of).text : stripText);
+  const look = plain('person')([subject.spec.physicalDescription, subject.spec.description].filter((x): x is string => !!x?.trim()).join('; ').slice(0, 780)) || (period ? 'a figure of the period' : `an everyday figure of ${subject.spec.era?.trim() || 'their time and place'}`);
   const base: CastPlanCharacter = {
     key,
     name: subject.spec.name.slice(0, 120),
@@ -554,8 +555,8 @@ export function planCharactersOf(subject: SubjectInput, visual: Pick<VisualPolic
     basis,
     reuse: false,
     description: look,
-    costume: costumeOf(subject.spec, period, plain),
-    features: featuresOf(subject.spec, key, plain),
+    costume: costumeOf(subject.spec, period, plain('thing')),
+    features: featuresOf(subject.spec, key, plain('person')),
     role: (subject.spec.description || subject.spec.name).slice(0, 200),
     genericFigure: basis === 'REAL_LABELLED' ? genericFigureOf(subject.spec, period) : null,
     group: null,
@@ -1104,7 +1105,7 @@ export function checkNewCast(answered: ChoreographyOutput['newCast'], ctx: Pick<
     // was refused for its letter: the person stood still. Only the writing goes out of a pose's words.
     let description = p.description;
     if (staged && description) {
-      const { text, cut } = plainWords(description);
+      const { text, cut } = plainWords(description, 'person');
       if (cut.length) notes.push(plainNote(`new pose "${p.character}/${p.pose}"`, cut));
       description = text || null;
     } else if (description && TEXT_WORDS.test(description)) {
@@ -1162,7 +1163,8 @@ export const genericExtrasOf = <T extends Pick<CastPlanCharacter, 'group'>>(extr
  * the name (KI-978): "the leader of the robbers" and "the council clerk" staged twice never get a second one drawn.
  */
 export const groupSubject = (s: SubjectInput | undefined): boolean =>
-  s?.spec.kind === 'CHARACTER' && (s.spec.castKind === 'REAL_GROUP' || isGroupEntry(s.spec.name));
+  s?.spec.kind === 'CHARACTER' &&
+  (s.spec.castKind === 'REAL_GROUP' || (s.spec.castKind !== 'REAL_PERSON' && isGroupEntry(s.spec.name)));
 
 /** The note of a scene whose repeat was left out (STAGE-1), and of one played by a second member (GROUP-1): the 'groups' check counts them. */
 export const LEFT_OUT_NOTE = 'has no other member to play a second one; left out';
@@ -1253,7 +1255,7 @@ export function secondMembersOf(scenes: readonly SceneOutput[], ctx: Pick<PlanCo
     // first's own marks (its build, its hair), which would draw a twin.
     // Only the writing goes out of those words (KI-978): the first's cap keeps its plain badge, and so does theirs.
     const said = {
-      description: plainWords(c.description).text,
+      description: plainWords(c.description, 'person').text,
       costume: plainWords(c.costume).text || plainClothes(undefined, v.periodCostume),
     };
     const who = { name: group.spec.name, role: c.role, subjectKey: group.key, basis: c.basis };
@@ -1434,9 +1436,11 @@ export function characterProblem(c: NewCharacterOutput, subject: ContinuitySpec 
     if (named.length) return `the generic figure names the person (${named.join(', ')})`;
   }
   if (subject && isFictional(subject) && c.basis !== 'FICTION') return `${subject.name} is fiction: its character is FICTION`;
-  const texty = staged ? (x: string) => plainWords(x).cut.length > 0 : (x: string) => TEXT_WORDS.test(x);
-  const said = [c.description, c.genericFigure ?? '', c.costume, c.features];
-  if (said.some(texty)) return 'its description would put text into the sprite';
+  const written = (x: string, of: WordsOf) => (staged ? plainWords(x, of).cut.length > 0 : TEXT_WORDS.test(x));
+  const said = [c.description, c.genericFigure ?? '', c.features];
+  if (written(c.costume, 'thing') || said.some((x) => written(x, 'person'))) {
+    return 'its description would put text into the sprite';
+  }
   return null;
 }
 

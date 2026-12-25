@@ -11,7 +11,7 @@ import {
   checkCastPlan,
   unplayedOf,
 } from './direction.ts';
-import { castKeysFor, checkNewCast, citesSource, playersOf, shotPeopleOf, simpleStaging, stageFromChoreography, storyPeople, strangerTo, subjectsPlayed, toldThroughAnyone } from './plan.ts';
+import { castKeysFor, checkNewCast, citesSource, objectPropOf, playersOf, shotPeopleOf, simpleStaging, stageFromChoreography, storyPeople, strangerTo, subjectsPlayed, toldThroughAnyone } from './plan.ts';
 import { OWN_SHOTS_RULE, choreographySystemPrompt, planBrief } from './prompts.ts';
 import type { SceneOutput } from './schemas.ts';
 import { castReason, stagingChecks, type StagingProblem } from './staging.ts';
@@ -260,6 +260,58 @@ describe('KI-793: the cast plan says whom each character plays', () => {
     expect(plan.notes).toContain(
       'subject S-ROBBERS had no character in the plan: derived from its continuity spec, one person of 3 (the cast is full)',
     );
+  });
+
+  it('KI-978: a real person keeps their name, and is derived where their character was refused', () => {
+    const real = (key: string, name: string) =>
+      subject(key, { name, kind: 'CHARACTER', castKind: 'REAL_PERSON', basis: 'DOCUMENTED' });
+    const labelled = { basis: 'REAL_LABELLED' as const, reuse: false, genericFigure: 'a generic man in a grey suit' };
+    const plan = (person: ReturnType<typeof real>, cast: AnswerCharacter[]) =>
+      checkCastPlan(answer({ characters: cast }), {
+        ...ctx,
+        cast: empty,
+        subjects: [person],
+        shots: [shot('SH1', [person.key])],
+      });
+    for (const name of ['The pilot Thomas Andrews', 'The robber Butch Davies', 'The late Mr Hastings']) {
+      const words = { name, description: 'a stocky man with a red face' };
+      const { characters } = plan(real('P1', name), [character('p1', 'P1', [], { ...labelled, ...words })]);
+      expect(characters).toHaveLength(1);
+      expect(characters[0]).toMatchObject({ key: 'p1', ...words });
+    }
+    // Refused (a likeness of a real person), and derived under the same key: it was left out for the one refused.
+    const benton = real('P1', 'Harold Benton');
+    const generic = character('harold-benton', 'P1', [], { name: 'Harold Benton', reuse: false });
+    const again = plan(benton, [generic]);
+    expect(again.notes).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^character "harold-benton" refused: Harold Benton is a real person/),
+        'subject P1 had no character in the plan: derived from its continuity spec',
+      ]),
+    );
+    expect(again.characters.map((c) => [c.key, c.subjectKey, c.basis])).toEqual([
+      ['harold-benton', 'P1', 'REAL_LABELLED'],
+    ]);
+    // Where somebody else has the key nobody is derived, and no note says somebody was.
+    const taken = plan(benton, [character('harold-benton', null, [], { name: 'A neighbour', reuse: false })]);
+    expect(taken.characters.map((c) => c.name)).toEqual(['A neighbour']);
+    expect(taken.notes).toContain('subject P1 has no character: its key is taken by another entry of the plan');
+    expect(taken.notes.some((n) => n.includes('derived from its continuity spec'))).toBe(false);
+  });
+
+  it('KI-978: a letter the shot is about is the plan\'s letter, where its name alone lost it', () => {
+    const things = ['a table', 'A letter'].map((name) => ({ name, basis: 'INVENTED' as const, claimKeys: [] }));
+    const post = shot('SH1', [], { spec: spec({ objects: things }) });
+    const letter = { key: 'a-letter', name: 'A letter', description: 'a folded blank letter' };
+    const plan: Parameters<typeof objectPropOf>[1] = {
+      ...checkCastPlan(answer({ characters: [], sets: [] }), { ...ctx, cast: empty, subjects: [], shots: [] }),
+      props: [{ ...letter, reuse: false, sizeVsPerson: 0.1 }],
+    };
+    const need = { kind: 'prop', key: 'a-letter', spec: letter };
+    expect(objectPropOf(post, plan, v, null, true)).toEqual(need);
+    // Everywhere else its first object is the one asked for, and "letter" is a word that puts text into the picture.
+    expect(objectPropOf(post, plan, v)).not.toEqual(need);
+    expect(objectPropOf(post, { ...plan, props: [] }, v, null, true)).toBeNull();
   });
 
   it('the art director must answer it, and is told the rule where code keeps characters to their shots', () => {

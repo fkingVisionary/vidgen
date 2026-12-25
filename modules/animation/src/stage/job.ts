@@ -1408,8 +1408,9 @@ class RenderRun {
       // people rule and a presented scene's are not faults of the staging.
       const stagingKept = await this.keepStaging({ inputs, staged, final: spec.scenes, reports, left: stagingFaults(stagingLeft, { maps: built.maps, presented: new Set(built.narrated?.modes?.presented ?? []) }), look: look.scenes });
       // KI-978: what became of the cast's words and of the poses the scenes stage, counted, so none is lost unsaid.
-      const poses = this.stagedCast ? posesTold([...plan.notes, ...this.restagedNotes], built.planned) : null;
-      const castTold = this.stagedCast ? [...planTold(castPlan.notes), ...(poses ? [poses] : [])] : [];
+      const stagedNotes = [...plan.notes, ...this.restagedNotes];
+      const poses = this.stagedCast ? posesTold(stagedNotes, built.planned) : null;
+      const castTold = this.stagedCast ? [...planTold(castPlan.notes, stagedNotes), ...(poses ? [poses] : [])] : [];
       const report: AnimationRenderReport = {
         width: spec.width,
         height: spec.height,

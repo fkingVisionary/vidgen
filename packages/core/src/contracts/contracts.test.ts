@@ -139,13 +139,23 @@ describe('cast contracts', () => {
       'one of the men of the gang',
       'a member of the council',
       'both hands in his pockets, two people behind him',
+      'a father of two children, a pair of glasses on his nose',
+      'a couple of days of stubble, family man',
+      'hotel staff in a grey suit, one of the women',
     ];
     for (const description of one)
       expect({ description, ok: CastCharacterSpec.safeParse({ ...person, description }).success }).toEqual({
         description,
         ok: true,
       });
-    for (const description of ['two men in grey', 'a crowd of people', 'several women at a counter']) {
+    for (const description of [
+      'two men in grey',
+      'a crowd of people',
+      'several women at a counter',
+      'people with shopping bags',
+      'men and women in office clothes',
+      'an elderly couple in dressing gowns',
+    ]) {
       expect(CastCharacterSpec.safeParse({ ...person, description }).error?.issues[0]?.message).toBe(ONE_PERSON);
     }
     for (const name of ['Officer of the council', 'Two-Face', 'Family doctor'])

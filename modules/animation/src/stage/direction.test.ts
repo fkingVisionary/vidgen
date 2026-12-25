@@ -326,10 +326,13 @@ describe('the art director', () => {
             costume: 'Navy jumper, navy trousers, navy peaked cap with a plain round badge',
           }),
           person('clerk', 'Clerk', { costume: 'no text, no logo' }),
+          person('reporter', 'Reporter', { description: 'a thin man, a pen in one hand and writing on a notepad' }),
         ],
       });
-      expect(p.characters.map((c) => c.key)).toEqual(['student', 'benton', 'boss', 'crew', 'officer', 'clerk']);
-      expect(p.characters.map((c) => c.costume).slice(2)).toEqual([
+      const keys = ['student', 'benton', 'boss', 'crew', 'officer', 'clerk', 'reporter'];
+      expect(p.characters.map((c) => c.key)).toEqual(keys);
+      expect(p.characters[6]!.description).toBe('a thin man, a pen in one hand and writing on a notepad');
+      expect(p.characters.map((c) => c.costume).slice(2, 6)).toEqual([
         'a plain navy police uniform, black shoes',
         'an orange prison jumpsuit, white trainers',
         'Navy jumper, navy trousers, navy peaked cap with a plain round badge',

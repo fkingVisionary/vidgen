@@ -1,4 +1,4 @@
-import type { StageActor } from '@docengine/core';
+import { CastCharacterSpec, type StageActor } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import {
   ACTOR_HEIGHT,
@@ -108,6 +108,10 @@ describe('KI-978: who is a group is read from the noun of the name', () => {
       'The boss',
       'The witness',
       'Mrs Jones',
+      // A surname in s is no plural for an article before it.
+      'The pilot Thomas Andrews',
+      'The robber Butch Davies',
+      'The late Mr Hastings',
     ]) {
       expect({ name, group: isGroupEntry(name) }).toEqual({ name, group: false });
     }
@@ -121,6 +125,8 @@ describe('KI-978: who is a group is read from the noun of the name', () => {
       'The robbers',
       'Bank Robbers',
       'Bystanders',
+      'The Smugglers',
+      'The wardens',
       'Serbian police officers',
       'Two of the guards',
       'Both guards',
@@ -139,9 +145,11 @@ describe('KI-978: who is a group is read from the noun of the name', () => {
   it('the storyboard decides first: a person of it is never split, a real group only by its own name', () => {
     const cast = (name: string, castKind: string | null) =>
       ({ name, castKind }) as unknown as NonNullable<Parameters<typeof castAs>[1]>;
-    const table: [string, ReturnType<typeof cast> | null, ReturnType<typeof castAs>][] = [
+    const table: [string, ReturnType<typeof cast> | null, ReturnType<typeof castAs>, string?][] = [
       ['The student', cast('the student', 'REAL_ROLE'), 'one'],
       ['Harold Benton', cast('Harold Benton', 'REAL_PERSON'), 'one'],
+      // A real person is one, however their name is written.
+      ['the late mr hastings', cast('the late mr hastings', 'REAL_PERSON'), 'one'],
       // Worded as several, a role is still one person: one of them.
       ['The prosecutors', cast('the prosecutors', 'REAL_ROLE'), 'one of them'],
       ['Two men in grey', cast('the student', 'REAL_ROLE'), 'one of them'],
@@ -153,8 +161,15 @@ describe('KI-978: who is a group is read from the noun of the name', () => {
       ['The robbers', cast('the robbers', 'REAL_GROUP'), 'group'],
       ['Three onlookers', null, 'group'],
       ['An onlooker', null, 'one'],
+      // A name that may be either is settled by whom its description opens with.
+      ['Wardens', null, 'group', 'men and women in grey'],
+      ['Wardens', null, 'one', 'a stern man in grey'],
+      ['The couple next door', null, 'group', 'an elderly couple in dressing gowns'],
+      ['Detective', null, 'one', 'two men in grey'],
+      ['Wardens', cast('the warden', 'REAL_ROLE'), 'one', 'people in grey'],
     ];
-    for (const [name, subject, as] of table) expect({ name, as: castAs(name, subject) }).toEqual({ name, as });
+    for (const [name, subject, as, said] of table)
+      expect({ name, as: castAs(name, subject, said) }).toEqual({ name, as });
   });
 
   it('draws a group as three single people, and a role worded as several as one of them under its own key', () => {
@@ -187,7 +202,18 @@ describe('KI-978: who is a group is read from the noun of the name', () => {
     expect(drawnAs(c({ name: 'A guard', description: 'two men in grey' }), null, false, true)[0]!.description).toBe(
       'an ordinary person',
     );
-    // The guide is one person by definition.
-    expect(drawnAs(c({ name: 'The twins', basis: 'FICTION' }), null, false, true)).toHaveLength(1);
+    // A fictional character is one person by definition, and one the painter accepts: it refuses a group's name.
+    for (const name of ['The twins', 'The brothers', 'Three soldiers']) {
+      const fiction = drawnAs(c({ key: 'they', name, basis: 'FICTION' }), null, false, true);
+      expect(fiction).toHaveLength(1);
+      expect(fiction[0]).toMatchObject({ key: 'they', basis: 'FICTION', group: null });
+      const { key, name: called, description, role, basis, costume, features } = fiction[0]!;
+      const spec = { key, name: called, description, role, basis, costume, features };
+      expect({ name, ok: CastCharacterSpec.safeParse(spec).success }).toEqual({ name, ok: true });
+    }
+    // The guide keeps the name the channel gave them.
+    expect(drawnAs(c({ name: "The viewer's companion", basis: 'FICTION' }), null, false, true)[0]!.name).toBe(
+      "The viewer's companion",
+    );
   });
 });

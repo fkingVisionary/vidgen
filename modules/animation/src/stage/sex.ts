@@ -1,6 +1,6 @@
 import type { CastCharacterSpec } from '@docengine/core';
 import { plainCharacter } from './plan.ts';
-import { plainWords } from './plain-words.ts';
+import { plainWords, type WordsOf } from './plain-words.ts';
 import type { MemberSex } from './rules.ts';
 import type { CastPlanCharacter } from './types.ts';
 
@@ -107,11 +107,11 @@ export function sexClaims(plan: readonly CastPlanCharacter[], rows: readonly Sex
  */
 export function planSpec(c: CastPlanCharacter, row: CastCharacterSpec, staged = false): CastCharacterSpec {
   const said = { description: c.description, costume: c.costume, features: c.features, genericFigure: c.genericFigure };
-  const bare = (x: string | null) => plainWords(x ?? '').text;
+  const bare = (x: string | null, of: WordsOf = 'person') => plainWords(x ?? '', of).text;
   const plain = staged
     ? {
         description: bare(said.description),
-        costume: bare(said.costume),
+        costume: bare(said.costume, 'thing'),
         features: bare(said.features),
         genericFigure: bare(said.genericFigure),
       }
