@@ -526,6 +526,27 @@ function textOf(msg: Anthropic.Beta.Messages.BetaMessage): string {
     .join('');
 }
 
+/**
+ * KI-971: the HTTP status the API gives each of its error types. An answer is streamed, so an error that comes once it
+ * has begun arrives under HTTP 200, and the SDK reports it with its type and no status, and does not ask again by
+ * itself. Read by its status alone, an overload in the middle of an answer was a failure no later try would help.
+ */
+const STATUS_OF_TYPE: Readonly<Record<Anthropic.ErrorType, number>> = {
+  invalid_request_error: 400,
+  authentication_error: 401,
+  billing_error: 402,
+  permission_error: 403,
+  not_found_error: 404,
+  rate_limit_error: 429,
+  api_error: 500,
+  timeout_error: 504,
+  overloaded_error: 529,
+};
+
+/** The reply's own status, else the one its error type stands for; undefined where no reply said either. */
+const statusOf = (err: InstanceType<typeof Anthropic.APIError>): number | undefined =>
+  err.status ?? (err.type ? STATUS_OF_TYPE[err.type] : undefined);
+
 /** What a reply's body says beyond its type: its own sentence, and the code some errors carry (error.details.error_code). */
 function replyOf(err: InstanceType<typeof Anthropic.APIError>): { message: string; code: string | null } {
   const body = err.error as { error?: { message?: unknown; details?: { error_code?: unknown } } } | undefined;
@@ -547,11 +568,12 @@ const SPEND_CAP_CODE = 'enforced_spend_limit_reached';
  * a higher limit would help them.
  */
 function saysOutOfCredit(err: InstanceType<typeof Anthropic.APIError>): boolean {
-  if (err.status === 401 || err.status === 403) return false;
+  const status = statusOf(err);
+  if (status === 401 || status === 403) return false;
   const said = replyOf(err);
-  if (err.status === 429) return said.code === SPEND_CAP_CODE;
-  if (err.status === 402 || err.type === 'billing_error') return true;
-  return err.status === 400 && /credit balance is too low|You have reached your specified (?:workspace )?API usage limits/i.test(said.message);
+  if (status === 429) return said.code === SPEND_CAP_CODE;
+  if (status === 402 || err.type === 'billing_error') return true;
+  return status === 400 && /credit balance is too low|You have reached your specified (?:workspace )?API usage limits/i.test(said.message);
 }
 
 function toProviderError(task: string, err: unknown): ProviderError {
@@ -560,15 +582,16 @@ function toProviderError(task: string, err: unknown): ProviderError {
     return new ProviderError('anthropic', `${task}: connection failed: ${err.message}`, true, { cause: err });
   }
   if (err instanceof Anthropic.APIError) {
-    const status = err.status ?? 0;
+    const status = statusOf(err) ?? 0;
+    const said = `${task}: HTTP ${status || '?'}${status && !err.status ? ' in mid-answer' : ''}: ${err.message}`;
     // The account has no credit left, or is at a spending limit: carried as status 402 whatever status the reply came
     // with, as every provider does (outOfCredit in types.ts), so a job stops and says so instead of going on without
     // the answer, or asking again for nothing.
-    if (saysOutOfCredit(err)) return new ProviderError('anthropic', `${task}: HTTP ${status || '?'}: ${err.message}`, false, { cause: err, status: 402 });
+    if (saysOutOfCredit(err)) return new ProviderError('anthropic', said, false, { cause: err, status: 402 });
     // 429 rate limit, 529 overloaded, other 5xx: transient. 400/401/403/404/413/422: fix the request or config.
     const retryable = status === 408 || status === 409 || status === 429 || status >= 500;
-    // The reply's own status goes with the error (a refused key stays 401 or 403): callers tell failures apart by it.
-    return new ProviderError('anthropic', `${task}: HTTP ${status || '?'}: ${err.message}`, retryable, { cause: err, ...(status ? { status } : {}) });
+    // The reply's status goes with the error (a refused key stays 401 or 403): callers tell failures apart by it.
+    return new ProviderError('anthropic', said, retryable, { cause: err, ...(status ? { status } : {}) });
   }
   if (err instanceof Error && err.name === 'AbortError') {
     return new ProviderError('anthropic', `${task}: aborted`, false, { cause: err });

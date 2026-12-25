@@ -147,9 +147,12 @@ export const oneLine = (text: string, max: number): string => cutText(text.repla
 
 /** Who decides without being a person: the studio's own machinery, by the names it signs with. */
 const NOT_A_PERSON = new Set(['judge', 'autopilot', 'director', 'commissioning', 'seed', 'system']);
-/** How many rejections' notes the prompts carry, newest first, and how much of each. */
+/**
+ * How many rejections' notes the prompts carry, newest first, and how much of each: as much as the notes box takes
+ * (ApprovalInput), for a person whose words were cut here would not be told.
+ */
 const NOTES_SHOWN = 3;
-const NOTE_MAX = 2_000;
+const NOTE_MAX = 5_000;
 
 /**
  * KI-971: what people wrote when they rejected this project's research (`rejections`: newest first), as the prompts

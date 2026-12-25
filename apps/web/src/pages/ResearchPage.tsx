@@ -14,12 +14,12 @@ import { useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { api } from '../api.ts';
 import { allPractice } from '../ask-plan.ts';
-import { AskFirst } from '../components/ask-first.tsx';
 import { SourceTypeBadge, VerdictBadge } from '../components/badges.tsx';
 import { ProjectNav, hasStoryPage } from '../components/ProjectNav.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section } from '../components/evidence.tsx';
+import { RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
-import { rejectResearchAsk, riskLines } from '../research-plan.ts';
+import { rejectResearchAsk } from '../research-plan.ts';
 
 type Tab = 'claims' | 'sources' | 'story' | 'questions' | 'quality';
 
@@ -188,7 +188,6 @@ function ApprovalPanel({ projectId, version, costUsd, risks }: {
     practice: allPractice(health.data?.providers),
     lastUsd: costUsd,
   });
-  const warnings = riskLines(risks);
   const queryClient = useQueryClient();
   const decide = useMutation({
     mutationFn: (decision: ApprovalDecision) => api.approve(projectId, { gate: 'RESEARCH', decision, notes: notes || undefined }),
@@ -203,24 +202,7 @@ function ApprovalPanel({ projectId, version, costUsd, risks }: {
       <p className="text-sm text-violet-800">
         Automated checks are not an approval. Review the claims (especially disputed, unverified and myth claims) and the sources before approving.
       </p>
-      {warnings.length > 0 && (
-        <div
-          className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
-          data-story-risks
-        >
-          <p className="font-medium">Look at these with care</p>
-          <ul className="mt-1 list-disc space-y-1 pl-5">
-            {warnings.map((w) => (
-              <li key={w.label + w.detail} className="break-words">
-                <span className="font-medium">{w.label}:</span> {w.detail}
-              </li>
-            ))}
-          </ul>
-          <p className="mt-1 text-xs">
-            Noted when the story was pitched, before this research. A reminder, not a legal check.
-          </p>
-        </div>
-      )}
+      <StoryWarnings risks={risks} />
       <textarea
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
@@ -232,13 +214,15 @@ function ApprovalPanel({ projectId, version, costUsd, risks }: {
         <button disabled={decide.isPending} onClick={() => decide.mutate('APPROVED')} className="rounded-md bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-40">
           Approve research
         </button>
-        <AskFirst question={rejectAsk} onYes={() => decide.mutate('REJECTED')} off={decide.isPending}>
-          {(ask) => (
-            <button disabled={decide.isPending} onClick={ask} className="rounded-md bg-white px-3 py-1.5 text-sm font-medium text-red-700 ring-1 ring-red-300 hover:bg-red-50 disabled:opacity-40">
-              Reject → research again
-            </button>
-          )}
-        </AskFirst>
+        <RejectResearch
+          version={version}
+          question={rejectAsk}
+          onYes={() => decide.mutate('REJECTED')}
+          off={decide.isPending}
+          className="rounded-md bg-white px-3 py-1.5 text-sm font-medium text-red-700 ring-1 ring-red-300 hover:bg-red-50 disabled:opacity-40"
+        >
+          Reject → research again
+        </RejectResearch>
         <button disabled={decide.isPending} onClick={() => decide.mutate('FLAGGED')} className="rounded-md bg-white px-3 py-1.5 text-sm font-medium text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50 disabled:opacity-40">
           Flag (no status change)
         </button>

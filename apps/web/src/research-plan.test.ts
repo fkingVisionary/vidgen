@@ -10,10 +10,11 @@ describe('the question before research is rejected (KI-971)', () => {
       'Reject this and do the research again? It will look for what your notes ask. It costs about $1.50 to $5.',
     ],
     [
-      'without notes',
+      // An earlier rejection's notes are sent again (reviewerNotes in modules/research), and the page does not know them.
+      'without new notes',
       { noted: false, practice: false, lastUsd: 4.7 },
-      'Reject this and do the research again? You wrote no notes, so it will look for the same things again. ' +
-        'It costs about $1.50 to $5.',
+      'Reject this and do the research again? You wrote no new notes. It will look for the same things ' +
+        'again, with your earlier notes if you gave any. It costs about $1.50 to $5.',
     ],
     [
       'no cost known',

@@ -26,12 +26,14 @@ const RESEARCH_USD = { from: 1.5, to: 5 } as const;
 
 /**
  * The question before research is rejected: that it is done again, whether it knows what was missing, and its price.
- * Until KI-971 one tap bought the same research again, and the notes went unread. `lastUsd`: 0 where it is not known.
+ * Until KI-971 one tap bought the same research again, and the notes went unread. `noted`: the notes box is not empty
+ * now; the notes of an earlier rejection go to the research too, and the page does not know whether there are any, so
+ * the words say "if you gave any". `lastUsd`: 0 where it is not known.
  */
 export function rejectResearchAsk(o: { noted: boolean; practice: boolean; lastUsd: number }): string {
   const heard = o.noted
     ? 'It will look for what your notes ask.'
-    : 'You wrote no notes, so it will look for the same things again.';
+    : 'You wrote no new notes. It will look for the same things again, with your earlier notes if you gave any.';
   const to = Math.max(RESEARCH_USD.to, Math.ceil(o.lastUsd));
   const price = o.practice
     ? 'This is a practice run, so it costs nothing.'

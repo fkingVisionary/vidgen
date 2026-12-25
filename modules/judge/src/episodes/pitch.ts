@@ -10,6 +10,7 @@ import {
   eraRange,
   pitchOutputFor,
   rangeWords,
+  wellFormed,
   type ChannelFormat,
   type ChannelProfile,
   type CommissioningProfile,
@@ -1022,8 +1023,9 @@ class PitchRun {
         summarize: (x) => ({ results: x.results.length }),
       });
       // The excerpt is kept where the guard reads it: to tell whether a page that shows a cited source is about the story.
-      // KI-971: cut to whole characters, for the saved progress is a JSON column and cannot hold half of one.
-      const hits = r.results.map((x) => ({ url: x.url, title: x.title ?? '', ...(step !== 'coverage' && x.snippet ? { snippet: cutText(x.snippet, SNIPPET_MAX) } : {}), ...(x.publishedDate ? { publishedDate: x.publishedDate } : {}) }));
+      // KI-971: whole characters only, for the saved progress is a JSON column and cannot hold half of one, whether the
+      // search service sent it or the cut left it.
+      const hits = r.results.map((x) => ({ url: x.url, title: wellFormed(x.title ?? ''), ...(step !== 'coverage' && x.snippet ? { snippet: cutText(wellFormed(x.snippet), SNIPPET_MAX) } : {}), ...(x.publishedDate ? { publishedDate: x.publishedDate } : {}) }));
       if (step === 'evidence') saved.evidence = { ...(saved.evidence ?? {}), [query]: hits };
       else saved[step] = hits;
       this.cp = { ...this.cp, probes: { ...this.cp.probes, [a.storyKey]: { ...saved } } };

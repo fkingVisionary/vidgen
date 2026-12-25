@@ -5,6 +5,7 @@ import {
   QualityReport,
   SOURCE_TIER,
   ResearchDossierContent,
+  cutText,
   type ChannelProfile,
   type CoherenceIssue,
   type MinuteRange,
@@ -85,8 +86,9 @@ export interface AskAgainWaits {
   readMs: readonly number[];
 }
 /**
- * KI-971: a search takes a second and is asked again twice; a reading takes minutes, and its client has tried again by
- * itself already, so it is asked once more. Trouble that lasts longer is for the job's next try.
+ * KI-971: a search takes a second and is asked again twice; a reading takes minutes, so it is asked again once (its
+ * client asks again by itself where no answer had begun). Trouble that lasts longer is for the job's next try; after
+ * its last one the run goes on with what it has.
  */
 export const ASK_AGAIN_MS: AskAgainWaits = { searchMs: [5_000, 20_000], readMs: [20_000] };
 
@@ -576,7 +578,9 @@ class ResearchRun {
         this.ctx.logger.warn({ query, err: errorMessage(res.error) }, 'search failed');
         return;
       }
-      for (const hit of res.value.results) {
+      // KI-971: cleaned as they come: what is found is saved as the job's progress, a JSON column, and one title or
+      // excerpt with half a character in it failed every try there, each after searching again.
+      for (const hit of cleanJson(res.value.results)) {
         const normalizedUrl = normalizeUrl(hit.url);
         const domain = domainOf(hit.url);
         if (!normalizedUrl || !domain || isExcludedDomain(domain)) {
@@ -751,7 +755,11 @@ class ResearchRun {
       ...(Array.isArray(existing?.discoveredBy) ? (existing.discoveredBy as unknown[]) : []),
       { jobId: this.ctx.job.id, ...discovery },
     ] as Prisma.InputJsonValue;
-    const data = { searchSnippet: cleanText(cand.snippet).slice(0, 2_000), searchScore: cand.score, discoveredBy: cleanJson(discovered) };
+    const data = {
+      searchSnippet: cutText(cleanText(cand.snippet), 2_000),
+      searchScore: cand.score,
+      discoveredBy: cleanJson(discovered),
+    };
     const source = existing
       ? await db.source.update({ where: { id: existing.id }, data })
       : await db.source.create({
@@ -904,7 +912,7 @@ class ResearchRun {
         return [];
       }
       const originalDomains = new Set(w.originals.map((o) => o.cand.domain));
-      return res.value.results
+      return cleanJson(res.value.results) // as in discover (KI-971): the copy found is saved too
         .map((hit) => ({ hit, normalizedUrl: normalizeUrl(hit.url), domain: domainOf(hit.url), match: sameWorkScore(w.lookup, hit.title, hit.snippet) }))
         .filter((x): x is typeof x & { normalizedUrl: string; domain: string } =>
           Boolean(x.normalizedUrl && x.domain && !isExcludedDomain(x.domain) && !originalDomains.has(x.domain) && !rows.has(x.normalizedUrl) && x.match >= SAME_WORK_THRESHOLD),

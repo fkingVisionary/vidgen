@@ -14,7 +14,8 @@ import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import type { ResearchConfig } from './config.ts';
 import { buildDossierReport } from './report.ts';
 import { createResearchStage } from './stage.ts';
-import { FAKE_CORPUS_GATE, FakeResearchAI, FakeResearchProvider } from './testing.ts';
+import type { ReadOutput } from './schemas.ts';
+import { FAKE_CORPUS, FAKE_CORPUS_GATE, FakeResearchAI, FakeResearchProvider } from './testing.ts';
 
 const db = useTestDatabase();
 
@@ -71,6 +72,30 @@ class FlakyReader extends FakeResearchAI {
 
   times(): number {
     return [...this.reads.values()].reduce((n, x) => n + x, 0);
+  }
+}
+
+/** Reads the page of the notarial records as one passage longer than the review used to see of a quote. */
+class LongQuotes extends FlakyReader {
+  static readonly PASSAGE = FAKE_CORPUS.find((e) => e.url.includes('jstor.org'))!.facts.join(' ');
+
+  override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const answer = await super.generateObject(req);
+    if (req.task === 'research.read' && this.users[req.task]!.at(-1)!.includes('URL: https://www.jstor.org/'))
+      (answer.object as ReadOutput).evidence[0]!.quote = LongQuotes.PASSAGE;
+    return answer;
+  }
+}
+
+/** Search results that hold half a character on its own, as a service that cuts its excerpts anywhere may send them. */
+class BrokenText extends FakeResearchProvider {
+  override async search(q: ResearchQuery): Promise<SearchResponse> {
+    const found = await super.search(q);
+    // The titles only of the open-access copies: a paywalled page's own title is what its copy is looked up by.
+    const title = (t: string) => (q.query.startsWith('"') ? `${t} \ud83d` : t);
+    const snippet = (r: { url: string; snippet: string }) =>
+      r.url.includes('metmuseum.org') ? `${'x'.repeat(1_999)}\u{1f337} more` : `${r.snippet} \ud83d`;
+    return { ...found, results: found.results.map((r) => ({ ...r, title: title(r.title), snippet: snippet(r) })) };
   }
 }
 
@@ -312,6 +337,30 @@ describe('research stage (fake providers, real database)', () => {
     expect((await db.researchDossier.findUniqueOrThrow({ where: { id: v2.id } })).status).toBe('APPROVED');
     expect((await db.project.findUniqueOrThrow({ where: { id: projectId } })).status).toBe('RESEARCH_COMPLETE');
     expect((await db.researchDossier.findUniqueOrThrow({ where: { id: v1.id } })).status).toBe('REJECTED');
+  });
+});
+
+describe('what research keeps and shows of web text (KI-971; fake providers)', () => {
+  it('half a character in a search result is replaced: the progress is saved, and the job needs one try', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { research: new BrokenText() });
+    const { projectId, job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1, error: null });
+    expect(s.research.searches).toBe(9);
+    const snippetOf = async (domain: string) =>
+      (await db.source.findFirstOrThrow({ where: { projectId, domain } })).searchSnippet;
+    expect(await snippetOf('jstor.org')).toMatch(/ \ufffd$/);
+    expect(await snippetOf('repository.test-university.edu')).toMatch(/ \ufffd$/);
+    // A long excerpt is stored cut at 2,000: not through the middle of an emoji.
+    expect(await snippetOf('metmuseum.org')).toBe('x'.repeat(1_999));
+  });
+
+  it('the review sees each quote whole: what a claim is judged by may stand at its end', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new LongQuotes() });
+    const { job } = await runResearch(s);
+    expect(job.status).toBe('SUCCEEDED');
+    expect(LongQuotes.PASSAGE.length).toBeGreaterThan(250);
+    expect(s.ai.users['research.review']).toHaveLength(1);
+    expect(s.ai.users['research.review']![0]).toContain(`<quote>${LongQuotes.PASSAGE}</quote>`);
   });
 });
 

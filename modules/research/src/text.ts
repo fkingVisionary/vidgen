@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { wellFormed } from '@docengine/core';
 
 /** Text utilities: hashing, quote verification, near-duplicate detection. */
 
@@ -143,9 +144,12 @@ export function relevantExcerpt(text: string, keywords: string[], maxChars: numb
 // they occur in text extracted from PDFs and carry no meaning for reading.
 const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
-/** Text safe to store and to show a model: control characters removed, nothing else changed. */
+/**
+ * Text safe to store and to show a model: control characters removed, half a character on its own replaced (KI-971: a
+ * JSON column refuses it as it refuses NUL), nothing else changed.
+ */
 export function cleanText(s: string): string {
-  return s.replace(CONTROL_CHARS, '');
+  return wellFormed(s.replace(CONTROL_CHARS, ''));
 }
 
 // KI-928: the tags a prompt places web text between. A page that carries one would end its block early, and the rest

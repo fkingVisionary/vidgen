@@ -333,6 +333,58 @@ describe('AnthropicAIProvider', () => {
     expect(outOfCredit(err)).toBe(false);
   });
 
+  // KI-971: an error sent once the answer has begun comes from a stream opened with HTTP 200, so the SDK builds it with
+  // its type and no status (core/streaming), and does not ask again by itself.
+  const inAnswer = (type: Anthropic.ErrorType, text: string, code?: string) => {
+    const { error } = reply(400, type, text, code);
+    return new Anthropic.APIError(undefined, error, undefined, new Headers(), type);
+  };
+
+  it.each([
+    ['an overloaded service', inAnswer('overloaded_error', 'Overloaded'), 529, true],
+    ['a fault of the service', inAnswer('api_error', 'Internal server error'), 500, true],
+    ['a rate limit', inAnswer('rate_limit_error', 'slow down'), 429, true],
+    ['a time-out', inAnswer('timeout_error', 'Request timed out'), 504, true],
+    ['a bad request', inAnswer('invalid_request_error', 'bad'), 400, false],
+    ['a refused key', inAnswer('authentication_error', 'invalid x-api-key'), 401, false],
+  ])('tells %s by its type when it comes in mid-answer (KI-971)', async (_name, sdkError, status, retryable) => {
+    const err = await failure(sdkError);
+    expect(err).toMatchObject({ status, retryable });
+    expect(err.message).toContain(`HTTP ${status} in mid-answer`);
+    expect(outOfCredit(err)).toBe(false);
+  });
+
+  it.each([
+    ['a billing error', inAnswer('billing_error', 'There is a problem with your billing')],
+    ['an empty balance', inAnswer('invalid_request_error', 'Your credit balance is too low.')],
+    ['the monthly cap', inAnswer('rate_limit_error', 'over the monthly threshold', 'enforced_spend_limit_reached')],
+  ])('still stops for the account when %s comes in the middle of the answer', async (_name, sdkError) => {
+    expect(await failure(sdkError)).toMatchObject({ status: 402, retryable: false });
+  });
+
+  it('asks again for an answer the overloaded service broke off, as the SDK itself reports one (KI-971)', async () => {
+    // The real SDK over a transport of our own: no request leaves the machine.
+    const events = [
+      ['message_start', { type: 'message_start', message: message({ content: [], stop_reason: null }) }],
+      ['error', { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }],
+    ];
+    const body = events.map(([name, data]) => `event: ${name as string}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+    let calls = 0;
+    const client = new Anthropic({
+      apiKey: 'test-key',
+      maxRetries: 2,
+      fetch: async () => {
+        calls++;
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      },
+    }) as unknown as AnthropicClientLike;
+    const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client });
+    const err = await ai.generateText({ task: 't', messages: [] }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err).toMatchObject({ status: 529, retryable: true });
+    expect(calls).toBe(1); // the SDK does not ask again for it: the caller has to
+  });
+
   it('carries no status when no reply arrived', async () => {
     expect((await failure(new Anthropic.APIConnectionError({ message: 'socket hang up' }))).status).toBeUndefined();
     expect((await failure(new Anthropic.APIUserAbortError())).status).toBeUndefined();

@@ -1,9 +1,11 @@
+import { ApprovalInput } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { planUserPrompt, reviewerBlock, reviewerNotes, synthesisUserPrompt, triageUserPrompt } from './prompts.ts';
 
 /** KI-971: what a person writes when rejecting research reaches the next research of the project, as a request. */
 describe("the reviewer's notes in the research prompts (KI-971)", () => {
   const by = (decidedBy: string | null, notes: string | null) => ({ decidedBy, notes });
+  const decision = { gate: 'RESEARCH', decision: 'REJECTED' };
 
   it('are the words of people, newest first, one line each, without repeats or empty notes', () => {
     expect(
@@ -29,10 +31,11 @@ describe("the reviewer's notes in the research prompts (KI-971)", () => {
     ).toEqual(['Find the court file']);
   });
 
-  it('are the newest few, each cut to a length', () => {
-    const notes = reviewerNotes([1, 2, 3, 4, 5].map((n) => by('dashboard', `${n} ${'x'.repeat(5_000)}`)));
-    expect(notes.map((n) => n[0])).toEqual(['1', '2', '3']);
-    expect(notes.every((n) => n.length === 2_000)).toBe(true);
+  it('are the newest few, each as long as the notes box takes: what a person wrote is not cut without a word', () => {
+    const written = [1, 2, 3, 4, 5].map((n) => `${n} ${'x'.repeat(4_998)}`);
+    for (const notes of written) expect(ApprovalInput.safeParse({ ...decision, notes }).success).toBe(true);
+    expect(ApprovalInput.safeParse({ ...decision, notes: `${written[0]}x` }).success).toBe(false);
+    expect(reviewerNotes(written.map((notes) => by('dashboard', notes)))).toEqual(written.slice(0, 3));
   });
 
   it('stand in one block of the plan, the triage and the synthesis, said to be a request and no evidence', () => {

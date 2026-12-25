@@ -261,14 +261,16 @@ describe('EPISODE_PITCH', () => {
     expect((await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_EVENTS.PITCHED } })).message).toBe('Pitched "Experiments that went horribly wrong": 7 candidate stories, 1 the web could not find');
   });
 
-  it('keeps the progress of a search whose excerpt has an emoji where it is cut: no half of it is saved (KI-971)', async () => {
+  it.each([
+    // The excerpt is cut at 300: through the middle of the emoji, whose first half the database would refuse to store.
+    ['has an emoji where its excerpt is cut', 'Rats (test)', `${'x'.repeat(299)}\u{1f400} more`],
+    ['came from the search service with halves of its own', 'Rats \ud83d (test)', 'About rats \udc00 in court'],
+  ])('keeps the progress of a search whose page %s: no half is saved (KI-971)', async (_name, title, snippet) => {
     const s = setup();
     await channel();
     const ep = await s.episodes.pitch('say-what', 'owner');
     s.ai.queue(experimentsPitch());
-    // The excerpt is cut at 300: through the middle of the emoji, whose first half the database would refuse to store.
-    const page = { title: 'Rats (test)', url: 'https://example.org/rats', snippet: `${'x'.repeat(299)}\u{1f400} more` };
-    s.search.pages = () => [page];
+    s.search.pages = () => [{ title, url: 'https://example.org/rats', snippet }];
     const { job } = await runPitch(s, ep);
     expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
     expect(s.search.count).toBe(16);

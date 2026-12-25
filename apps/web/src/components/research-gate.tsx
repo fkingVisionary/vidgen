@@ -1,0 +1,54 @@
+import type { IdeaRisk } from '@docengine/core';
+import type { ReactNode } from 'react';
+import { riskLines } from '../research-plan.ts';
+import { AskFirst } from './ask-first.tsx';
+
+/**
+ * What both pages that decide on research (its own page and the project page) show at that gate (KI-971): what the pitch
+ * warned of, and a Reject that asks once first.
+ */
+
+/** The pitch's warnings about the story, for above the approve buttons; nothing where there are none. */
+export function StoryWarnings({ risks }: { risks: readonly IdeaRisk[] | undefined }) {
+  const warnings = riskLines(risks);
+  if (warnings.length === 0) return null;
+  return (
+    <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" data-story-risks>
+      <p className="font-medium">Look at these with care</p>
+      <ul className="mt-1 list-disc space-y-1 pl-5">
+        {warnings.map((w) => (
+          <li key={w.label + w.detail} className="break-words">
+            <span className="font-medium">{w.label}:</span> {w.detail}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-xs">
+        Noted when the story was pitched, before this research. A reminder, not a legal check.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The button that rejects this version of the research, which buys it again: asked once first. The question is about
+ * this version alone, so it closes when another one comes up for review under it (decided on another device while the
+ * phone was locked): "Yes" never rejects what was not there when the question was asked.
+ */
+export function RejectResearch({ version, question, onYes, off, className, children }: {
+  version: number | undefined;
+  question: string;
+  onYes: () => void;
+  off: boolean;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <AskFirst key={version} question={question} onYes={onYes} off={off}>
+      {(ask) => (
+        <button disabled={off} onClick={ask} className={className} data-reject-research>
+          {children}
+        </button>
+      )}
+    </AskFirst>
+  );
+}

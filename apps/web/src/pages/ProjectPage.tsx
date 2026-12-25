@@ -27,6 +27,7 @@ import { AboutLocal, JourneyLanes, JourneyNowCard, JourneyRail, JourneySpend, St
 import { JudgePanel } from '../components/judge.tsx';
 import { ArchiveFilmAction, FilmHoldBanner } from '../components/lifecycle.tsx';
 import { RefreshNote, whyOf } from '../components/refresh-note.tsx';
+import { RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
 import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
@@ -251,6 +252,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
 }
 
 const button = 'min-h-11 rounded-md px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40';
+const rejectButton = `${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`;
 
 /** Button text for starting a job, where "Run <job>" is not the clearest. */
 const ACTION_LABELS: Partial<Record<JobType, string>> = {
@@ -342,7 +344,8 @@ function useProjectMutation<T>(project: ProjectDetailView, fn: (arg: T) => Promi
   });
 }
 
-function NextActions({ project: p }: { project: ProjectDetailView }) {
+/** What can be done now, with the approval a gate waits for. Exported for its test. */
+export function NextActions({ project: p }: { project: ProjectDetailView }) {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
   const realStages = health.data?.realStages ?? [];
   const [notes, setNotes] = useState('');
@@ -374,6 +377,13 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
   const storyboardPage = `/projects/${p.slug}/storyboard`;
   const storyboardGate = p.actions.gate?.gate === 'STORYBOARD' && storyboardOnItsPage;
   const researchGate = p.actions.gate?.gate === 'RESEARCH';
+  // KI-971: research can be approved here too, so what the pitch warned of stands here as on the research page. It is
+  // that page's own read, under its own key: opened from here, the page has it already.
+  const dossier = useQuery({
+    queryKey: ['research', p.slug, undefined],
+    queryFn: () => api.research(p.slug),
+    enabled: researchGate,
+  });
   const rejectAsk = rejectResearchAsk({
     noted: notes.trim() !== '',
     practice: allPractice(health.data?.providers),
@@ -507,6 +517,7 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
                 </Link>
               </div>
             )}
+            {researchGate && <StoryWarnings risks={dossier.data?.storyRisks} />}
             {!storyboardGate && !p.actions.canApprove && <p className="text-xs text-violet-800">Approval unlocks once the automated jobs for this step have succeeded.</p>}
             {!storyboardGate && (
               <>
@@ -521,14 +532,27 @@ function NextActions({ project: p }: { project: ProjectDetailView }) {
                   <button disabled={!p.actions.canApprove || decide.isPending} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
                     Approve → {STATUS_LABELS[p.actions.gate.onApprove]}
                   </button>
-                  {/* KI-971: rejecting research buys it again: asked once, as on its own page. Other gates act at once. */}
-                  <AskFirst question={rejectAsk} onYes={() => decide.mutate('REJECTED')} off={decide.isPending}>
-                    {(askFirst) => (
-                      <button disabled={decide.isPending} onClick={researchGate ? askFirst : () => decide.mutate('REJECTED')} className={`${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}>
-                        Reject → {STATUS_LABELS[p.actions.gate!.onReject]}
-                      </button>
-                    )}
-                  </AskFirst>
+                  {/* KI-971: rejecting research buys it again: asked once, as on its own page. Other gates act at once,
+                      and have no question: one left open here must not answer for the gate that comes next. */}
+                  {researchGate ? (
+                    <RejectResearch
+                      version={p.research?.version}
+                      question={rejectAsk}
+                      onYes={() => decide.mutate('REJECTED')}
+                      off={decide.isPending}
+                      className={rejectButton}
+                    >
+                      Reject → {STATUS_LABELS[p.actions.gate.onReject]}
+                    </RejectResearch>
+                  ) : (
+                    <button
+                      disabled={decide.isPending}
+                      onClick={() => decide.mutate('REJECTED')}
+                      className={rejectButton}
+                    >
+                      Reject → {STATUS_LABELS[p.actions.gate.onReject]}
+                    </button>
+                  )}
                   <button disabled={decide.isPending} onClick={() => decide.mutate('FLAGGED')} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`}>
                     Flag (no status change)
                   </button>
