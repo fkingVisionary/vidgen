@@ -446,7 +446,7 @@ const partId = (ref: string) => `part-${ref.slice(1)}`;
 /**
  * The parts recorded before a name was corrected, and one tap that records them again (KI-973): beside the name just
  * saved (`term`), or for every name. Saving a name changes no take, and nothing used to say so. Where nothing is to be
- * recorded now (a voice job is running, or the story's pictures are timed on the recording), it says that instead.
+ * recorded now (a voice job is running, or something is already made with the recording), it says that instead.
  */
 function OldReadings({ view: v, term }: { view: VoiceView; term?: string }) {
   const old = v.oldReadings;

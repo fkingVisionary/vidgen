@@ -436,7 +436,7 @@ describe('reviewing a run', () => {
 
   it('offer to record them again only where that undoes nothing (KI-973)', () => {
     type Page = Parameters<typeof oldReadingsNext>[0];
-    const old = { runId: 'r1', run: 1, mock: false, kept: false, parts: [], noPhonemes: [] };
+    const old = { runId: 'r1', run: 1, mock: false, kept: null, parts: [], noPhonemes: [] };
     const page = (status: string, over: Partial<Page> = {}): Page => ({
       project: { status },
       oldReadings: old,
@@ -450,9 +450,13 @@ describe('reviewing a run', () => {
       note: 'The narration is approved: once these parts are recorded, it needs approving again.',
     });
     // Story 1 is finished and stands at VOICE_COMPLETE: a take for a cent or two would undo its storyboard and video.
-    const finished = oldReadingsNext(page('VOICE_COMPLETE', { oldReadings: { ...old, kept: true } }), 1);
+    const finished = oldReadingsNext(page('VOICE_COMPLETE', { oldReadings: { ...old, kept: 'STORYBOARD' } }), 1);
     expect(finished.offer).toBe(false);
     expect(finished.note).toMatch(/^The storyboard is already timed on this recording, so the story keeps it/);
+    // The presenter's narration is never timed on a storyboard: the episode keeps it once his parts are made.
+    const frame = oldReadingsNext(page('VOICE_COMPLETE', { oldReadings: { ...old, kept: 'PRESENTER_PARTS' } }), 1);
+    expect(frame.offer).toBe(false);
+    expect(frame.note).toMatch(/^The presenter's parts are already made, so the episode keeps the recording/);
     const one = [{ chunkId: 'c1', ref: '#1', terms: ['Thijs'], estimatedUsd: 0.05 }];
     expect(oldReadingsText(one, { mock: false, it: true, offer: finished.offer })).toBe(
       '1 part still says it the old way',

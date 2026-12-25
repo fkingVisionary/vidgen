@@ -13,6 +13,7 @@ import {
   type CreateVoiceProfileFamilyInput,
   type DirectorMark,
   type DuplicateVoiceProfileInput,
+  type NarrationKeptBy,
   type NarrationTimelineView,
   type NewVoiceProfileVersionInput,
   type SaveRunAsProfileInput,
@@ -997,9 +998,28 @@ export class VoiceService {
 const NARRATING: readonly string[] = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW'];
 
 /**
+ * What is already made with a narration, so that a new take of it is only a cost (null: nothing). A story's storyboard
+ * points at its run. An episode's frame never has one: its narration becomes the presenter's parts, and once those are
+ * rendered the episode is cut from them as they stand. Any part rendered counts, whichever recording it was made with:
+ * after the cut a new recording would not be heard, and before it the parts of a new one are rendered by themselves.
+ */
+async function keptBy(
+  db: Database | Tx,
+  run: { id: string; projectId: string },
+  kind: string | undefined,
+): Promise<NarrationKeptBy | null> {
+  if (kind === 'EPISODE_FRAME') {
+    const made = { episode: { frameProjectId: run.projectId }, role: { not: 'STORY' }, status: 'RENDERED' } as const;
+    return (await db.episodeSegment.count({ where: made })) ? 'PRESENTER_PARTS' : null;
+  }
+  const timed = { voiceRunId: run.id, status: { not: 'REJECTED' } } as const;
+  return (await db.storyboard.count({ where: timed })) ? 'STORYBOARD' : null;
+}
+
+/**
  * The names of a run as they are to be said now (KI-973): the project's list, and the profile's own rules as when the
  * run was made. A take that says one the old way stops approval only where one is asked for: in the whole narration of
- * the approved script, while the project is at the voice review. Past that, a storyboard timed on the run keeps it.
+ * the approved script, while the project is at the voice review. Past that, what is made with the run keeps it.
  */
 export async function runNames(
   db: Database | Tx,
@@ -1013,11 +1033,10 @@ export async function runNames(
   },
   approved: { id: string } | null,
 ): Promise<RunNames> {
-  const select = { status: true, failedFromStatus: true } as const;
+  const select = { status: true, failedFromStatus: true, kind: true } as const;
   const project = await db.project.findUnique({ where: { id: run.projectId }, select });
   const at = project?.status === 'FAILED' ? project.failedFromStatus : project?.status;
-  const board = { voiceRunId: run.id, status: { not: 'REJECTED' } } as const;
-  const kept = !NARRATING.includes(at ?? '') && (await db.storyboard.count({ where: board })) > 0;
+  const kept = NARRATING.includes(at ?? '') ? null : await keptBy(db, run, project?.kind);
   return {
     entries: await lexicon(db, run.projectId, run.profile.language),
     profileRules: profileRulesOf(run.config) ?? [],

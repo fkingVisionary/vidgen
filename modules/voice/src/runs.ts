@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AssemblyEntry, ChunkPauses, ChunkSpan, NarrationAlignment, PRONUNCIATION_METHOD_LABELS, PreparedNarration, PronunciationConfig, VoiceQaFinding, type ChunkBoundary, type ChunkPerformance, type Pronunciation, type PronunciationMethod, type PronunciationStatus, type PronunciationTermKind, type TakesToHear, type VoiceGenerationStatus } from '@docengine/core';
+import { AssemblyEntry, ChunkPauses, ChunkSpan, NarrationAlignment, PRONUNCIATION_METHOD_LABELS, PreparedNarration, PronunciationConfig, VoiceQaFinding, type ChunkBoundary, type ChunkPerformance, type NarrationKeptBy, type Pronunciation, type PronunciationMethod, type PronunciationStatus, type PronunciationTermKind, type TakesToHear, type VoiceGenerationStatus } from '@docengine/core';
 import type { Database, Prisma, Tx, VoiceChunk, VoiceGeneration } from '@docengine/database';
 import { ELEVENLABS_MODELS } from '@docengine/providers';
 import { z } from 'zod';
@@ -188,11 +188,12 @@ export interface RunNames {
   /** Whether a take that says one the old way stops approval: only the whole narration, while it is under review. */
   stopsApproval: boolean;
   /**
-   * Whether a storyboard is already timed on this narration, past its review. A new take would then undo finished work
-   * (the storyboard timed again, the video made again), so nobody is asked for one: it is only told. A story can be
-   * finished and still stand at VOICE_COMPLETE (its pictures and its render are side jobs), so its status says nothing.
+   * What is already made with this narration, past its review (null: nothing). A new take would then undo finished work
+   * (a story's storyboard timed again and its video made again; an episode's presenter parts rendered again), so nobody
+   * is asked for one: it is only told. A story can be finished and still stand at VOICE_COMPLETE (its pictures and its
+   * render are side jobs), and an episode's frame never leaves it, so the status says nothing.
    */
-  kept: boolean;
+  kept: NarrationKeptBy | null;
 }
 
 /** A name a take says another way than it is to be said now; null: the voice's own reading. */
@@ -265,8 +266,18 @@ export function namesWithoutPhonemes(chunks: readonly RunChunk[], names: RunName
   return [...new Set(terms)];
 }
 
+/** Why no part of a narration is recorded again (`kept`), at the end of the finding. */
+const KEEPS: Record<NarrationKeptBy, string> = {
+  STORYBOARD: 'The storyboard is timed on this recording, so the story keeps it',
+  PRESENTER_PARTS: "The presenter's parts are already made, so the episode keeps the recording they were made with",
+};
+
 /** "Thijs" is said as "Tice" in take 1 and is now to be said as "Tays": record this part again (`kept`: it is not). */
-export function changedReadingText(changed: readonly ChangedReading[], generation: number, kept = false): string {
+export function changedReadingText(
+  changed: readonly ChangedReading[],
+  generation: number,
+  kept: NarrationKeptBy | null = null,
+): string {
   const as = (reading: string | null) => {
     if (reading === null) return "the voice's own way";
     return reading.startsWith('/') ? `as ${reading}` : `as "${reading}"`;
@@ -274,8 +285,7 @@ export function changedReadingText(changed: readonly ChangedReading[], generatio
   const each = changed.map(
     (c) => `"${c.term}" is said ${as(c.was)} in take ${generation} and is now to be said ${as(c.now)}`,
   );
-  const then = kept ? '. The storyboard is timed on this recording, so the story keeps it' : ': record this part again';
-  return `${each.join('; ')}${then}`;
+  return `${each.join('; ')}${kept ? `. ${KEEPS[kept]}` : ': record this part again'}`;
 }
 
 /** The current takes of a run that say a name the old way. */

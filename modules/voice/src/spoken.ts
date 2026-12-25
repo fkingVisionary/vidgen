@@ -193,8 +193,8 @@ const ARTICLE = /\ban?\s+$/i;
 /** Words before a year that is said to be or to have come: "It was 1962 and…", "then 1971 came". */
 const IT_WAS = /\b(?:was|is|became|then|when|now)\s+(?:(?:nearly|almost|still|already)\s+)?$/i;
 
-/** A word that names more than one of something, by its ending ("bulbs", never "was", "famous", "class", "crisis"). */
-const isPlural = (w: string) => /^\p{Ll}.{2,}s$/u.test(w) && !/(?:ss|us|is|news|lens)$/.test(w) && !NOT_A_NOUN.has(w);
+/** A word that names more than one of something, by its ending ("bulbs", never "was", "famous", "class", "gang's"). */
+const isPlural = (w: string) => /^\p{Ll}[^'’]{2,}s$/u.test(w) && !/(?:ss|us|is|news|lens)$/.test(w) && !NOT_A_NOUN.has(w);
 
 /** Words before a number that count: "over 1250", "more than 1200"; "nearly 1250" and "some 1250" are guesses. */
 const COUNTED_BEFORE = /\b(?:over|roughly|exactly|at\s+(?:least|most)|(?:more|fewer|less)\s+than|total\s+of)\s+$/i;
@@ -354,8 +354,11 @@ const FOR_ONE = new RegExp(
 /** Said of the money itself, so no noun it could describe: "the $5 million last year", "the $5 million held there". */
 const NOT_DESCRIBED = words(`
   last next late early short due total overall altogether apiece overnight tonight abroad overseas upstairs downstairs
-  elsewhere forever somewhere nowhere twice anyway somehow meanwhile
+  elsewhere forever somewhere nowhere twice anyway somehow meanwhile upfront
   held sold lent laid caught hung threw drew withdrew wrote chose broke forgot drove flew fled fought sought
+  blew slid ran burst burnt sank shrank swam spun stuck struck sprang tore wore woke froze led fed met rode shook slept
+  swept swung crept clung meant built shone told taught thought dug
+  vanish disappear remain belong seem sit stay go come fit weigh arrive
 `);
 /** The same, unless a noun follows: "the $11 million stolen that night", "the $20 million stolen painting" (KI-973). */
 const PARTICIPLES = words(`
@@ -378,20 +381,109 @@ const ITSELF = new RegExp(
 );
 const TOOK = words(`
   took stole kept hid got gave made bought paid spent sent lost won found left brought saw held lent laid threw drew
-  withdrew wrote chose broke forgot burnt put bet
+  withdrew wrote chose broke forgot burnt put bet blew dug
 `);
 const HANDED = /^(?:paid|given|promised|offered|owed|handed|carrying|holding|hiding|demanding|spending|after)$/;
 
 /**
+ * The same in the present tense, which stories are told in (KI-973): "The $5 million vanishes" was said "the five
+ * million dollar vanishes". Here, what money or a thing does by itself.
+ */
+const ITSELF_NOW = words(`
+  vanishes disappears arrives belongs surfaces resurfaces reappears turns seems appears exists remains goes comes falls
+  lies sits stands rises grows hangs sinks sells stays fits weighs lands waits lasts changes runs slides blows bursts
+  burns melts shrinks floats flies spills drops slips leaks flows pours trickles evaporates dwindles rots dries moves
+  travels passes lingers ends starts begins becomes proves happens means matters looks feels smells sounds jumps climbs
+  swells soars doubles triples bounces sleeps includes equals adds shows heads walks drives rides rains covers piles
+  stacks
+`);
+/** What money does, or someone does with it: "the $5 million buys silence", "the $200,000 Cooper gets". */
+const EITHER_NOW = words(`
+  takes gets gives makes buys pays keeps leaves needs brings lets helps saves earns feeds fills fuels sparks attracts
+  tempts follows reaches crosses causes tells
+`);
+/** What someone does with it: "the $200,000 Cooper hides". Right after a sum it is a guess: it may be a noun. */
+const TAKES_NOW = words(`
+  steals hides spends sends loses wins finds sees holds lends throws draws wants demands owes carries counts collects
+  borrows grabs stashes buries splits launders asks hands loads stuffs packs pockets uses digs gambles wastes swaps
+  trades
+`);
+/** Whether a word right after a sum is a verb said of it: "the $5 million vanishes". */
+const moneyDoes = (w: string) => ITSELF_NOW.has(w) || EITHER_NOW.has(w);
+/** What several do, now: "the $5 million thieves take", "the $5 million widgets vanish". */
+const SEVERAL_TAKE = words(`
+  take steal keep hide get give make buy pay spend send lose win find leave bring see hold lend throw draw want need
+  demand owe carry count collect earn borrow grab stash bury split launder
+`);
+const SEVERAL_DO = words(`
+  vanish disappear arrive belong sit stay go come fall lie stand hang land wait fit weigh last seem
+`);
+/** "None of the $200,000 Cooper vanished with", "… Cooper ran off with was found": it is what they had with them. */
+const HAD_WITH = new RegExp(
+  String.raw`^\S+ (?:off |away |out )?with(?:$| (?:was|is|were|are|has|had|would|will|could|never|still|in|on|at)\b)`,
+);
+/** Of those above, what a person does to money as well: "the $17 million Ghantt blows on cars", "… Cooper drops". */
+const LETS_GO = /^(?:blows|burns|drops)$/;
+/** A word that says the one before it was a noun: "the $5 million changes were approved". */
+const WERE = /^(?:was|were|are|had|have)$/;
+/** What a verb is done to: "the $5 million Rolex needs a home", "the $5 million cost him his life". */
+const OBJECT = new RegExp(
+  '^(?:an?|the|this|that|his|her|its|their|my|our|your|him|them|it|me|us|you|no|' +
+    'two|three|four|five|six|seven|eight|nine|ten)$',
+);
+/** Given to someone, so what follows is who gets it: "the $200,000 Cooper gives his wife". */
+const GIVES = /^(?:gives|pays|sends|lends|hands|owes|asks|throws|tells|brings)$/;
+/** When, not what: "the $200,000 Cooper takes that night", "… takes the next day". */
+const WHEN = /^(?:next|same|following|night|morning|afternoon|evening|(?:minute|hour|day|week|month|year)s?)$/;
+/** Said alike as a noun and in the past: "the $5 million hit" and "the $5 million hit the floor". */
+const DID_OR_NOUN = /^(?:hit|cut|bet|set|split|spread|shot|cost)$/;
+const SHARED_OUT = /^(?:split|spread) (?:between|among|amongst|across|over)$/;
+/**
+ * Plurals a sum is said before. Any other word in -s may be a verb not listed here, so it is a guess: "the $5 million
+ * funds the rebels", "the $5 million funds".
+ */
+const THINGS = words(`
+  diamonds jewels gems stones pearls emeralds rubies sapphires necklaces bracelets tiaras crowns rings watches clocks
+  medals bonds shares stocks cheques checks cars trucks boats yachts ships planes jets horses bottles wines violins
+  guitars pictures canvases prints sketches portraits tapestries books manuscripts vases statues sculptures
+  masterpieces fakes copies homes houses mansions villas flats estates farms hotels offices headquarters premises
+  stores shops casinos losses debts loans fines fees taxes bribes ransoms rewards prizes jackpots awards gifts deals
+  contracts policies lawsuits budgets salaries wages bonuses profits sales goods assets reserves deposits heists thefts
+  robberies burglaries forgeries raids scams frauds schemes swindles hoaxes hauls hoards treasures parcels packages
+  crates sacks bags safes vaults drugs arms weapons guns sports securities series
+`);
+const isThings = (w: string) => THINGS.has(w) || /[aeiouy]\p{L}*ings$|(?:ment|[st]ion|ist)s$/u.test(w);
+
+/** Whether a word can be the noun a sum describes; "he'd hidden" and "isn't there" say of the money itself. */
+function isNoun(w = ''): boolean {
+  const word = w.replace(/['’](?:d|ll|re|ve|s)$/, '');
+  if (!/^\p{Ll}/u.test(w) || /n['’]t$/.test(w) || NOT_A_NOUN.has(word) || NOT_DESCRIBED.has(word)) return false;
+  return STILL_A_NOUN.has(w) || !/(?:ed|ly)$/.test(w);
+}
+
+/**
  * What the words after a name or a plural say of the sum before it: TAKEN ("the $200,000 | Cooper took"), OF_ITSELF
  * ("the $5 million | Rolex vanished"), UNCLEAR ("the $200,000 | Cooper was given"), or null (no verb follows).
+ * `several`: they are said of more than one, so "take" is a verb as "takes" is.
  */
-function doneBy(said: readonly string[]): 'TAKEN' | 'OF_ITSELF' | 'UNCLEAR' | null {
+function doneBy(said: readonly string[], several = false): 'TAKEN' | 'OF_ITSELF' | 'UNCLEAR' | null {
   if (!said.length) return null;
   const at = said.findIndex((w) => !ASIDE.test(w));
   const verb = said[at] ?? '';
-  if (ITSELF.test(verb)) return HANDED.test(said[at + 1] ?? '') ? 'UNCLEAR' : 'OF_ITSELF';
+  const then = said[at + 1] ?? '';
+  if (at >= 0 && HAD_WITH.test(said.slice(at).join(' '))) return 'TAKEN';
+  if (LETS_GO.test(verb) && !OBJECT.test(then)) return 'UNCLEAR';
+  if (ITSELF.test(verb) || ITSELF_NOW.has(verb)) return HANDED.test(then) ? 'UNCLEAR' : 'OF_ITSELF';
   if (TOOK.has(verb) || /\p{Ll}ed$/u.test(verb)) return 'TAKEN';
+  if (EITHER_NOW.has(verb) || TAKES_NOW.has(verb)) {
+    if (HANDED.test(then)) return 'UNCLEAR';
+    if (verb === 'gets' && (PARTICIPLES.has(then) || /ed$/.test(then))) return 'OF_ITSELF';
+    // "the $200,000 Cooper gets in cash", but "the $5 million Rolex needs a home": its verb has what it is done to.
+    if (!OBJECT.test(then) && !isNoun(then)) return 'TAKEN';
+    return GIVES.test(verb) || WHEN.test(said[at + 2] ?? '') ? 'UNCLEAR' : 'OF_ITSELF';
+  }
+  if (several && SEVERAL_TAKE.has(verb)) return 'TAKEN';
+  if (several && SEVERAL_DO.has(verb)) return 'OF_ITSELF';
   return at ? 'UNCLEAR' : null;
 }
 
@@ -403,8 +495,9 @@ interface Describes {
 
 /**
  * A sum said before the noun it describes is singular: "a fifty thousand dollar reward", "in twenty dollar bills". It
- * is not in "the eleven million dollars stolen that night" or "the two hundred thousand dollars Cooper took" (KI-973):
- * where a verb says so, or nothing says which, it stays plural.
+ * is not in "the eleven million dollars stolen that night", "the two hundred thousand dollars Cooper took" or "the five
+ * million dollars vanishes" (KI-973): where a verb says so it stays plural, and so it does, as a guess, where the word
+ * after it may be a verb or a noun.
  */
 function describesNoun(before: string, after: string): Describes {
   const yes = { noun: true, sure: true };
@@ -425,37 +518,43 @@ function describesNoun(before: string, after: string): Describes {
   const named = said.findIndex((w) => !/^\p{Lu}/u.test(w));
   // "his $5 million Rolex."
   if (named < 0) return yes;
-  const isNoun = (w = '') => {
-    if (!/^\p{Ll}/u.test(w) || NOT_A_NOUN.has(w) || NOT_DESCRIBED.has(w)) return false;
-    return STILL_A_NOUN.has(w) || !/(?:ed|ly)$/.test(w);
-  };
+  const guess = { noun: false, sure: false };
   const next = said[named]!;
+  const then = said[named + 1] ?? '';
   if (named) {
     // "the $200,000 Dan Cooper took", "the $5 million Rolex in his bag", but "the $500 million Gardner theft".
     const by = doneBy(said.slice(named));
-    if (by) return by === 'TAKEN' ? no : by === 'UNCLEAR' ? { noun: false, sure: false } : yes;
+    if (by) return by === 'TAKEN' ? no : by === 'UNCLEAR' ? guess : yes;
     if (!isNoun(next) || PARTICIPLES.has(next)) return yes;
   }
-  if (PARTICIPLES.has(next)) {
-    return isNoun(said[1]) && !TIME_MEASURES.has(said[1]!) ? { noun: true, sure: false } : no;
-  }
+  if (PARTICIPLES.has(next)) return isNoun(then) && !TIME_MEASURES.has(then) ? { noun: true, sure: false } : no;
+  // "The $5 million vanishes", "the $5 million buys silence", but "the $5 million changes were approved".
+  if (!named && moneyDoes(next)) return WERE.test(then) ? yes : no;
   if (!isNoun(next)) return no;
+  if (!named && DID_OR_NOUN.test(next) && (OBJECT.test(then) || SHARED_OUT.test(`${next} ${then}`))) return guess;
   // "the $5 million Burke's crew stole".
   const who = WHO.has(next) || COUNTED.has(next) || /['’]s$/.test(said[named - 1] ?? '');
-  const by = who || isPlural(next) ? doneBy(said.slice(named + 1)) : null;
-  if (!by || (by === 'OF_ITSELF' && !who)) return yes;
+  const by = who || isPlural(next) ? doneBy(said.slice(named + 1), true) : null;
   // "the $5 million thieves took" is clear; "the $5 million banks lost" may be a kind of bank.
-  return { noun: false, sure: who };
+  if (by && !(by === 'OF_ITSELF' && !who)) return { noun: false, sure: who };
+  if (by || who || !isPlural(next) || isThings(next)) return yes;
+  // A plural or a verb, and nothing says which: after a name more likely a plural ("the $500 million Gardner works").
+  return named ? { noun: true, sure: false } : guess;
 }
 
-/** "went from $45 to $450 million": the two may be far apart, a price then and a price now. */
-const CHANGED = new RegExp(
-  String.raw`\b(?:went|gone|goes|rose|risen|rises|grew|grown|jumped|climbed|soared|surged|shot|leapt|swelled|` +
-    String.raw`ballooned|increased|raised|fell|fallen|dropped|plunged|sank|crashed|up|down)\b[^.!?;]*\bfrom\s+$|` +
-    String.raw`\bturned\s+$`,
+/** "from $45 to $450 million", "from just $45 to…", "turned $45 to…": a price then and a price now, or a range. */
+const FROM = new RegExp(
+  String.raw`\b(?:from|turn(?:s|ed|ing)?)\s+` +
+    String.raw`(?:(?:an?|just|only|mere|barely|about|around|roughly|nearly|almost|some|under|over)\s+){0,3}$`,
   'i',
 );
-/** How many times larger the second sum may be for the two to be of one size: "rose from $5 to $10 million". */
+/** "Estimates range from $1 to $10 million", "anywhere from…": a range, however far apart its ends. */
+const RANGED = new RegExp(
+  String.raw`\b(?:rang(?:e|es|ed|ing)|var(?:y|ies|ied|ying)|anywhere|somewhere|anything|estimate[sd]?|valued|worth)` +
+    String.raw`\s+(?:(?:at|\p{Ll}+ly)\s+)?from\s+(?:\p{Ll}+\s+){0,3}$`,
+  'iu',
+);
+/** How many times larger the second sum may be for the two to be of one size: "from $5 to $10 million". */
 const ONE_SIZE = 5;
 
 /**
@@ -470,13 +569,15 @@ function sharesScale(
   if (!second.scale || first.scale || first.whole >= 1000 || first.figure >= second.figure) {
     return { shares: false, sure: true };
   }
-  const changed = CHANGED.test(o.before.slice(-100));
+  const before = o.before.slice(-100);
+  // Whatever verb leads to it ("went", "jumps", "to go", none), "from $45 to $450 million" is two prices far apart.
+  const apart = FROM.test(before) && !RANGED.test(before) && second.figure > first.figure * ONE_SIZE;
   // Without a second sign the scale is said of both.
-  if (!o.signed) return { shares: true, sure: !changed };
+  if (!o.signed) return { shares: true, sure: !apart };
   // "$1.50" is a price; "$1.5" is half of what is counted.
-  if (first.decimals.length === 2) return { shares: false, sure: changed || first.decimals.endsWith('0') };
+  if (first.decimals.length === 2) return { shares: false, sure: first.decimals.endsWith('0') };
   if (first.decimals || o.between) return { shares: true, sure: true };
-  return { shares: !changed || second.figure <= first.figure * ONE_SIZE, sure: false };
+  return { shares: !apart, sure: false };
 }
 
 /** A sum in words with its currency: "two million US dollars", "two dollars and fifty cents", "a two pound fifty". */
@@ -566,7 +667,9 @@ export function findSpokenForms(text: string, style: NumberStyle = 'UK'): Found[
       const signed = !!joined?.[2];
       const past = joined && second ? end + joined[0].length + second.length : end;
       // "$3 and 4 million tulips", "$3 to 4 million people": the second figure counts something else.
-      const counts = !signed && ['PEOPLE', 'PLURAL', 'DESCRIBED', 'COUNT'].includes(following(text.slice(past)).is);
+      const after = following(text.slice(past));
+      const counted = ['PEOPLE', 'PLURAL', 'DESCRIBED', 'COUNT'].includes(after.is) && !moneyDoes(after.first);
+      const counts = !signed && counted;
       const linked = second && !counts && (word !== 'and' || between);
       const link = linked ? sharesScale(first, second, { signed, between, before }) : { shares: false, sure: true };
       sure = link.sure;

@@ -22,6 +22,7 @@ import {
   type VoicePlanView,
   type VoiceProductionView,
   type ApproveAllTakesView,
+  type NarrationKeptBy,
   type OldReadingsView,
   type VoiceProfileRef,
   type VoiceProfileView,
@@ -537,10 +538,21 @@ export function oldReadingsText(
   return o.offer === false ? say : `${say}: record ${one ? 'it' : 'them'} again, ${cost}`;
 }
 
+/** Why the page does not offer it once something is made with the narration, and what a new recording would mean. */
+const KEPT_NOTES: Record<NarrationKeptBy, string> = {
+  STORYBOARD:
+    'The storyboard is already timed on this recording, so the story keeps it, and nothing needs doing. ' +
+    'A new recording would mean timing the storyboard and making the video again.',
+  PRESENTER_PARTS:
+    "The presenter's parts are already made, so the episode keeps the recording they were made with, " +
+    'and nothing needs doing. A new recording would mean making them again.',
+};
+
 /**
- * Whether the page offers to record those parts again now, and what it says with it (KI-973). Never on a narration a
- * storyboard is timed on: the take costs a cent or two, and what it undoes (the storyboard's times, the video) is the
- * finished story, which its status does not say: it stays at VOICE_COMPLETE.
+ * Whether the page offers to record those parts again now, and what it says with it (KI-973). Never on a narration
+ * something is already made with: the take costs a cent or two, and what it undoes is the finished story (the
+ * storyboard's times, the video) or the presenter's parts of the episode. The status does not say so: both stay at
+ * VOICE_COMPLETE.
  */
 export function oldReadingsNext(
   v: Pick<VoiceView, 'oldReadings' | 'editorial' | 'activeJob'> & { project: { status: string } },
@@ -549,12 +561,7 @@ export function oldReadingsNext(
   if (v.activeJob) {
     return { offer: false, note: 'A voice job is running: this line goes once every part says it the new way.' };
   }
-  if (v.oldReadings?.kept) {
-    const note =
-      'The storyboard is already timed on this recording, so the story keeps it, and nothing needs doing. ' +
-      'A new recording would mean timing the storyboard and making the video again.';
-    return { offer: false, note };
-  }
+  if (v.oldReadings?.kept) return { offer: false, note: KEPT_NOTES[v.oldReadings.kept] };
   if (!v.editorial.generate.allowed) {
     const why = 'This story is not at its narration step, so nothing can be recorded now';
     return { offer: false, note: `${why}: it keeps the recording it has.` };

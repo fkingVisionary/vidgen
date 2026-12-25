@@ -303,7 +303,7 @@ describe('a name corrected after its take was made (KI-973)', () => {
     entries,
     profileRules: [],
     stopsApproval: true,
-    kept: false,
+    kept: null,
     ...over,
   });
   /** A take of TEXT made while the list read like this, as the stage makes one: `own` is its own profile's rules. */
@@ -425,14 +425,14 @@ describe('a name corrected after its take was made (KI-973)', () => {
     const later = withNames(chunks, names(now, { stopsApproval: false }));
     expect(later).toEqual([{ ...finding, severity: 'WARNING' }]);
     // A storyboard is timed on it: the finished story is told, and not asked to record anything.
-    const kept = withNames(chunks, names(now, { stopsApproval: false, kept: true }));
-    expect(kept.map((f) => [f.severity, f.detail])).toEqual([
-      [
-        'WARNING',
-        '"Thijs" is said as "Tice" in take 1 and is now to be said as "Tays". ' +
-          'The storyboard is timed on this recording, so the story keeps it',
-      ],
-    ]);
+    const told = (kept: RunNames['kept']) =>
+      withNames(chunks, names(now, { stopsApproval: false, kept })).map((f) => [f.severity, f.detail]);
+    const said = '"Thijs" is said as "Tice" in take 1 and is now to be said as "Tays". ';
+    const story = 'The storyboard is timed on this recording, so the story keeps it';
+    expect(told('STORYBOARD')).toEqual([['WARNING', said + story]]);
+    // And so is an episode whose presenter's parts are made.
+    const episode = "The presenter's parts are already made, so the episode keeps the recording they were made with";
+    expect(told('PRESENTER_PARTS')).toEqual([['WARNING', said + episode]]);
     expect(withNames(chunks, names([alias('Thijs', 'Tice')]))).toEqual([]);
   });
 });

@@ -374,6 +374,12 @@ export interface VoicePronunciationView {
 }
 
 /**
+ * What is already made with a narration, so that nobody is asked to record any of it again: a story's storyboard, timed
+ * on it, or the presenter's parts of an episode, rendered with it.
+ */
+export type NarrationKeptBy = 'STORYBOARD' | 'PRESENTER_PARTS';
+
+/**
  * The parts of a narration whose current take says a name another way than the pronunciation list does now, as it was
  * corrected after they were recorded (KI-973): of the whole narration of the approved script, else of the run shown.
  */
@@ -383,10 +389,10 @@ export interface OldReadingsView {
   /** MOCK voice: recording again costs nothing. */
   mock: boolean;
   /**
-   * A storyboard is already timed on this narration, so the story keeps it: a new take would mean timing the
-   * storyboard and making the video again. It is told, and never offered.
+   * Null: nothing is made with this narration yet. Otherwise it is kept: a new take would mean making that again (the
+   * storyboard's times and the video, or the presenter's parts). It is told, and never offered.
    */
-  kept: boolean;
+  kept: NarrationKeptBy | null;
   /** `estimatedUsd`: what recording the part again would cost, about (null: no price is known). */
   parts: { chunkId: string; ref: string; terms: string[]; estimatedUsd: number | null }[];
   /** Names given as phonemes, which this voice cannot use: only an alias would change how they are said. */
