@@ -729,14 +729,22 @@ export interface RecordCardWords {
   facts: string[] | null;
   /** The question before it starts; null: it cannot start (not read yet, or `blocked`). */
   question: string | null;
-  /** Why it cannot start, and the names that have to be decided first (none: something else stops it). */
+  /** Why it cannot start from here, and the names that have to be decided first (none: something else stops it). */
   blocked: string | null;
   names: string[];
   /** What the voice account is likely to run short of (KI-913), which stops nothing. */
   warning: string | null;
 }
 
-/** KI-975: the card a link to the whole recording opens with, from its plan (null: not read). */
+/** The voice's model has no price (UNPRICED): the ordinary way asks for the same with its cost said to be unknown. */
+const NO_PRICE =
+  'This voice has no price yet, so it is not started from this card. ' +
+  'You can still record it the ordinary way below: Plan, then Generate.';
+
+/**
+ * KI-975: the card a link to the whole recording opens with, from its plan (null: not read). Its one button names what
+ * it costs, so a voice that costs money and has no price has none.
+ */
 export function recordCard(kind: ProjectKind, plan: VoicePlanView | null, said: Decided = []): RecordCardWords {
   const label = `Record ${RECORDED[kind]}`;
   if (!plan) return { label, facts: null, question: null, blocked: null, names: [], warning: null };
@@ -750,7 +758,8 @@ export function recordCard(kind: ProjectKind, plan: VoicePlanView | null, said: 
   const which = names.length === 1 ? 'how this name is said' : 'how these names are said';
   const decided = !!plan.blocked && plan.unresolvedPronunciations.length > 0 && !names.length;
   const other = decided ? 'The names are decided now: check again.' : plan.blocked;
-  const blocked = names.length ? `First decide ${which}: ${shown}.` : other;
+  const unpriced = !e.mock && e.costUsd === null ? NO_PRICE : null;
+  const blocked = names.length ? `First decide ${which}: ${shown}.` : (other ?? unpriced);
   const free = 'This is a practice voice: it costs nothing and speaks no words.';
   const question = `${label} now? ${e.mock ? free : `${characters} are sent to the voice, ${costWords(e)}.`}`;
   // The plan has no field of its own for the account's warning: it stands in front of the cost note.

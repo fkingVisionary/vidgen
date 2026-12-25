@@ -1,12 +1,29 @@
-import { storyStepHref } from '@docengine/core';
-import type { JobView, NarrationRunView, NarrationSummaryView, ProjectDetailView, ProjectStoryboardView } from '@docengine/core';
+import { EPISODE_PROGRESS_WORDS, storyLaneOf, storyStepHref } from '@docengine/core';
+import type {
+  EpisodeStatus,
+  JobView,
+  NarrationRunView,
+  NarrationSummaryView,
+  ProjectDetailView,
+  ProjectStoryboardView,
+} from '@docengine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { NextStepCard } from './components/NextStep.tsx';
-import { ANCHORS, asksEpisode, nextStep, runName, stepPage, storyInEpisode, storyboardRun } from './next-step.ts';
+import {
+  ANCHORS,
+  asksEpisode,
+  nextStep,
+  ownRenders,
+  runName,
+  stepPage,
+  storyOnEpisode,
+  storyboardRun,
+  type StoryOnEpisode,
+} from './next-step.ts';
 
 const REAL = ['RESEARCH', 'STORY_MINING', 'STORY_ARCHITECTURE', 'SCRIPT', 'VOICE', 'VISUAL_PLAN', 'STORYBOARD_PREVIEW'];
 
@@ -277,12 +294,23 @@ describe('the next step of a part of an episode (KI-975)', () => {
     Pick<ProjectDetailView, 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration' | 'autopilot'>
   > & {
     episode?: { href: string } | null;
+    line?: StoryOnEpisode | null;
+  };
+  /** The story's line as its episode's page has it, from the same facts, while the owner decides every step. */
+  const lineAt = (
+    episodeStatus: EpisodeStatus,
+    status: ProjectDetailView['status'],
+    over: Partial<Parameters<typeof storyLaneOf>[0]> = {},
+  ): StoryOnEpisode => {
+    const { state, doing } = storyLaneOf({ n: 2, episodeStatus, status, owner: true, ...over });
+    return { state, doing, href: '/episodes/ep-1' };
   };
   const part = (kind: 'EPISODE_STORY' | 'EPISODE_FRAME', status: ProjectDetailView['status'], over: Over = {}) => ({
     ...project(status, over),
     kind,
     ...(over.autopilot ? { autopilot: over.autopilot } : {}),
     ...(over.episode !== undefined ? { episode: over.episode } : {}),
+    ...(over.line !== undefined ? { line: over.line } : {}),
   });
   const wholeRun = (approved: number, over: Partial<NarrationRunView> = {}) =>
     run3(approved, {
@@ -326,6 +354,69 @@ describe('the next step of a part of an episode (KI-975)', () => {
       expect(step?.action.to ?? null, run).toBe(to);
       expect(JSON.stringify(step ?? ''), run).not.toMatch(/[Aa]udition|film/);
     }
+  });
+
+  // Where the episode stands, the story's status, and what the card says: a wait, or the button of its own step.
+  const ORDER = `${EPISODE_PROGRESS_WORDS.wait.ORDER}.`;
+  const RUNTIME = `${EPISODE_PROGRESS_WORDS.wait.RUNTIME}.`;
+  const EPISODES: [EpisodeStatus, 'SCRIPT_APPROVED' | 'VOICE_COMPLETE', { waits: string } | { to: string }][] = [
+    ['COMMISSIONING', 'SCRIPT_APPROVED', { waits: ORDER }],
+    ['SCRIPTING', 'SCRIPT_APPROVED', { waits: ORDER }],
+    ['ORDERING', 'SCRIPT_APPROVED', { waits: ORDER }],
+    ['NARRATING', 'SCRIPT_APPROVED', { to: RECORD }],
+    ['PRODUCING', 'SCRIPT_APPROVED', { to: RECORD }],
+    ['NARRATING', 'VOICE_COMPLETE', { waits: RUNTIME }],
+    ['PRODUCING', 'VOICE_COMPLETE', { to: PLAN }],
+  ];
+  it.each(EPISODES)('with the episode at %s, a story at %s: %j, as its page says', (episode, status, says) => {
+    const line = lineAt(episode, status);
+    const runs = status === 'SCRIPT_APPROVED' ? all : (['fullApproved'] as const);
+    for (const run of runs) {
+      const step = nextStep(part('EPISODE_STORY', status, { narration: RUNS[run], line }), ANIMATED)!;
+      if ('to' in says) expect(step, run).toMatchObject({ tone: 'TODO', action: { to: says.to } });
+      else {
+        expect(step, run).toEqual({
+          text: says.waits,
+          action: { label: 'Open the episode', to: '/episodes/ep-1' },
+          tone: 'WAIT',
+          note: 'Until then its episode may still shorten this story.',
+        });
+      }
+    }
+    // The episode's page says the same of the same facts.
+    expect(line.state).toBe('to' in says ? 'YOU' : 'WAIT');
+  });
+
+  it('a wait never hides the first story made ahead, what runs, or the step where the episode is not known', () => {
+    const ahead = lineAt('SCRIPTING', 'SCRIPT_APPROVED', { ahead: true });
+    expect(nextStep(part('EPISODE_STORY', 'SCRIPT_APPROVED', { line: ahead }), ANIMATED)?.action.to).toBe(RECORD);
+    for (const line of [null, undefined]) {
+      const p = part('EPISODE_STORY', 'SCRIPT_APPROVED', line === null ? { line } : {});
+      expect(nextStep(p, ANIMATED)?.action.to).toBe(RECORD);
+    }
+    const ordering = lineAt('ORDERING', 'SCRIPT_APPROVED');
+    const recorded = part('EPISODE_STORY', 'SCRIPT_APPROVED', { jobs: [job('VOICE')], line: ordering });
+    expect(nextStep(recorded, ANIMATED)?.text).toMatch(/^The story is being recorded/);
+    const narrating = lineAt('NARRATING', 'VOICE_COMPLETE');
+    const planned = part('EPISODE_STORY', 'VOICE_COMPLETE', { jobs: [job('VISUAL_PLAN')], line: narrating });
+    expect(nextStep(planned, ANIMATED)?.text).toMatch(/^The storyboard is being planned/);
+    // Another wait of the episode's page is said in its words alone.
+    const turn = { ...ordering, doing: 'Waits its turn' };
+    expect(nextStep(part('EPISODE_STORY', 'SCRIPT_APPROVED', { line: turn }), ANIMATED)).toEqual({
+      text: 'Waits its turn.',
+      action: { label: 'Open the episode', to: '/episodes/ep-1' },
+      tone: 'WAIT',
+    });
+  });
+
+  it('a wait stands over an autopilot switched off, which asks for the next step; one at work is said first', () => {
+    const auto = (state: 'WORKING' | 'WAITING') =>
+      ({ level: 'L1', enabled: state === 'WORKING', state, stage: 'voice', reason: null }) as never;
+    const says = (state: 'WORKING' | 'WAITING', line: StoryOnEpisode) =>
+      nextStep(part('EPISODE_STORY', 'SCRIPT_APPROVED', { line, autopilot: auto(state) }), ANIMATED)!.text;
+    expect(says('WAITING', lineAt('ORDERING', 'SCRIPT_APPROVED'))).toBe(ORDER);
+    expect(says('WAITING', lineAt('NARRATING', 'SCRIPT_APPROVED'))).toMatch(/^Waiting for you/);
+    expect(says('WORKING', lineAt('ORDERING', 'SCRIPT_APPROVED'))).toMatch(/^Autopilot is working/);
   });
 
   it('a story whose recording failed: Retry is named first, then all of it again on the same link', () => {
@@ -399,11 +490,77 @@ describe('the next step of a part of an episode (KI-975)', () => {
     expect(at('VOICE_COMPLETE', { jobs: [job('VISUAL_PLAN')] })?.tone).toBe('WAIT');
   });
 
+  const at = (hour: number) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
+  const render = (status: JobView['status'], hour: number) =>
+    ({ ...job('ANIMATION_RENDER', status), id: `render-${hour}`, createdAt: at(hour) }) as JobView;
+  /** A story whose own storyboard was approved at ten, with these renders (newest first, as the server lists them). */
+  const approvedAtTen = (jobs: JobView[], line?: StoryOnEpisode) =>
+    part('EPISODE_STORY', 'STORYBOARD_APPROVED', {
+      narration: RUNS.fullApproved,
+      storyboard: board({ version: 2, scope: 'FULL', status: 'APPROVED', decidedAt: at(10) }),
+      jobs,
+      ...(line ? { line } : {}),
+    });
+  const FORM = '/projects/tulip-mania/animation#render';
+  const OPEN = '/projects/tulip-mania/animation#open-render';
+
+  it('a render from before its storyboard was approved is not the story’s video: render it, never "done"', () => {
+    // A preview's render before the whole storyboard; a re-planned story with its older video; one that failed.
+    for (const jobs of [
+      [render('SUCCEEDED', 8)],
+      [render('FAILED', 9), render('SUCCEEDED', 8)],
+      [render('FAILED', 9)],
+    ]) {
+      const p = approvedAtTen(jobs);
+      expect(ownRenders(p).jobs).toEqual([]);
+      expect(nextStep(p, ANIMATED, { estimateUsd: 21.5 })).toEqual({
+        text:
+          'Storyboard v2 is approved: render the animated version (about $21.50). ' +
+          'You confirm the cost on the Animation page first.',
+        action: { label: 'Render the animated version (about $21.50)', to: FORM },
+        tone: 'TODO',
+      });
+      // As the episode's page says of the same story, whose newest render is of a storyboard replaced since (KI-659).
+      expect(lineAt('PRODUCING', 'STORYBOARD_APPROVED').doing).toBe('Waits for you: start its animation');
+    }
+    // One still running counts whatever it is made from, as no other starts beside it.
+    expect(nextStep(approvedAtTen([render('RUNNING', 9)]), ANIMATED)?.tone).toBe('WAIT');
+    // Those asked for since are its own.
+    expect(nextStep(approvedAtTen([render('SUCCEEDED', 11), render('FAILED', 8)]), ANIMATED)?.tone).toBe('DONE');
+    const failed = nextStep(approvedAtTen([render('FAILED', 11), render('SUCCEEDED', 8)]), ANIMATED);
+    expect(failed).toMatchObject({ tone: 'TODO', action: { to: OPEN }, text: expect.stringMatching(/failed/) });
+    // A film counts every render, as it did.
+    const film = { ...approvedAtTen([render('SUCCEEDED', 8)]), kind: 'FILM' as const };
+    expect(ownRenders(film).jobs).toHaveLength(1);
+    expect(nextStep(film, ANIMATED)?.tone).toBe('DONE');
+  });
+
+  it('a newer render of that storyboard failed: "done" only where the episode goes on with the finished one', () => {
+    const jobs = [render('FAILED', 12), render('SUCCEEDED', 11)];
+    expect(asksEpisode(approvedAtTen(jobs))).toBe(true);
+    const newest = { render: { status: 'FAILED' as const, passed: false } };
+    const failed = lineAt('PRODUCING', 'STORYBOARD_APPROVED', newest);
+    const kept = lineAt('PRODUCING', 'STORYBOARD_APPROVED', { ...newest, segment: { status: 'RENDERED' } });
+    expect([failed.state, kept.state]).toEqual(['FAILED', 'DONE']);
+    for (const line of [failed, undefined]) {
+      expect(nextStep(approvedAtTen(jobs, line), ANIMATED)).toMatchObject({ tone: 'TODO', action: { to: OPEN } });
+    }
+    expect(nextStep(approvedAtTen(jobs, kept), ANIMATED)?.tone).toBe('DONE');
+    // Nothing to ask where the newest is the finished one, or where no render finished since the approval.
+    const redone = [render('SUCCEEDED', 12), render('FAILED', 11)];
+    expect(asksEpisode(approvedAtTen(redone))).toBe(false);
+    expect(asksEpisode(approvedAtTen([render('FAILED', 11), render('SUCCEEDED', 8)]))).toBe(false);
+  });
+
+  /** The story's line on its episode for the tests below: it has the story's video, it has not, or it is not known. */
+  const HAS = lineAt('PRODUCING', 'VOICE_COMPLETE', { segment: { status: 'RENDERED' } });
+  const HAS_NOT = lineAt('PRODUCING', 'VOICE_COMPLETE');
+
   /** A story with its narration approved, storyboarded and rendered from it: by a preview, unless `over` says else. */
   const beside = (
     over: Partial<ProjectStoryboardView>,
     render: JobView['status'] | null = 'SUCCEEDED',
-    inEpisode?: boolean | null,
+    line?: StoryOnEpisode | null,
   ) => {
     const narrated = {
       runId: 'run-9',
@@ -418,7 +575,7 @@ describe('the next step of a part of an episode (KI-975)', () => {
       storyboard: board({ status: 'APPROVED', narration: narrated as never, ...over }),
       jobs: render ? [job('ANIMATION_RENDER', render)] : [],
     });
-    return inEpisode === undefined ? story : { ...story, inEpisode };
+    return line === undefined ? story : { ...story, line };
   };
   const WATCH = {
     text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
@@ -428,28 +585,34 @@ describe('the next step of a part of an episode (KI-975)', () => {
 
   it('a story made beside the pipeline, as the pilot’s first: its video, not "plan its storyboard" (KI-656)', () => {
     // From a preview storyboard: its video is the story's where its episode has it.
-    expect(nextStep(beside({}, 'SUCCEEDED', true), ANIMATED)).toEqual(WATCH);
+    expect(HAS.state).toBe('DONE');
+    expect(nextStep(beside({}, 'SUCCEEDED', HAS), ANIMATED)).toEqual(WATCH);
     // A newer try that failed does not undo it.
-    expect(nextStep(beside({}, 'FAILED', true), ANIMATED)).toEqual(WATCH);
-    expect(nextStep(beside({}, 'RUNNING', true), ANIMATED)?.tone).toBe('WAIT');
+    expect(nextStep(beside({}, 'FAILED', HAS), ANIMATED)).toEqual(WATCH);
+    expect(nextStep(beside({}, 'RUNNING', HAS), ANIMATED)?.action.to).toMatch(/#render-progress$/);
     // From the storyboard of the whole story: its own, whatever the episode has yet.
     expect(nextStep(beside({ scope: 'FULL' }), ANIMATED)).toEqual(WATCH);
     expect(nextStep(beside({ scope: 'FULL' }, 'FAILED'), ANIMATED)?.action.to).toBe(WATCH.action.to);
     // Recorded again since: the storyboard and the video no longer match it.
-    expect(nextStep(beside({ stale: true }, 'SUCCEEDED', true), ANIMATED)?.action.to).toBe(PLAN);
+    expect(nextStep(beside({ stale: true }, 'SUCCEEDED', HAS), ANIMATED)?.action.to).toBe(PLAN);
   });
 
   it('a video of a preview the episode does not have is not the story’s: never "done", never paid for again', () => {
-    const left = nextStep(beside({}, 'SUCCEEDED', false), ANIMATED)!;
+    const left = nextStep(beside({}, 'SUCCEEDED', HAS_NOT), ANIMATED)!;
     expect(left).toMatchObject({ tone: 'TODO', action: { to: PLAN } });
     expect(left.note).toBe('The video there is was made from a preview storyboard: the episode does not use it.');
-    for (const inEpisode of [false, null, undefined]) {
-      expect(nextStep(beside({}, 'FAILED', inEpisode), ANIMATED)?.action.to).toBe(PLAN);
-      expect(nextStep(beside({}, null, inEpisode), ANIMATED)?.action.to).toBe(PLAN);
+    for (const line of [HAS_NOT, null, undefined]) {
+      expect(nextStep(beside({}, 'FAILED', line), ANIMATED)?.action.to).toBe(PLAN);
+      expect(nextStep(beside({}, null, line), ANIMATED)?.action.to).toBe(PLAN);
+    }
+    // While the running time is still to be checked, its new storyboard waits too, whatever became of that render.
+    const narrating = lineAt('NARRATING', 'VOICE_COMPLETE');
+    for (const status of ['SUCCEEDED', 'FAILED', null] as const) {
+      expect(nextStep(beside({}, status, narrating), ANIMATED)?.text, String(status)).toBe(RUNTIME);
     }
     // Not known: neither is guessed; the owner is sent to the episode, which says it.
-    for (const inEpisode of [null, undefined]) {
-      expect(nextStep(beside({}, 'SUCCEEDED', inEpisode), ANIMATED)).toEqual({
+    for (const line of [null, undefined]) {
+      expect(nextStep(beside({}, 'SUCCEEDED', line), ANIMATED)).toEqual({
         text: 'A video of this story was made from a preview storyboard. Its episode says whether it uses that video.',
         action: { label: 'Find the episode in Making', to: '/making' },
         tone: 'TODO',
@@ -459,62 +622,79 @@ describe('the next step of a part of an episode (KI-975)', () => {
     expect(nextStep(named, ANIMATED)?.action).toEqual({ label: 'Open the episode', to: '/episodes/ep-1' });
   });
 
-  it('asks its episode only for a story with a rendered preview of its whole recording', () => {
-    expect(asksEpisode(beside({}))).toBe(true);
-    expect(asksEpisode(beside({}, 'FAILED'))).toBe(true);
-    for (const p of [
-      beside({}, null),
-      beside({}, 'RUNNING'),
-      beside({ scope: 'FULL' }),
-      beside({ status: 'IN_REVIEW' }),
-      { ...beside({}), kind: 'FILM' as const },
-      { ...beside({}), status: 'STORYBOARD_APPROVED' as const },
-      { ...beside({}), storyboard: board({ status: 'APPROVED' }) }, // of an audition
-    ]) {
-      expect(asksEpisode(p)).toBe(false);
+  it('asks its episode before a story’s narration and before its storyboard, and nowhere it does not matter', () => {
+    for (const status of ['SCRIPT_APPROVED', 'VOICE_COMPLETE'] as const) {
+      expect(asksEpisode(part('EPISODE_STORY', status)), status).toBe(true);
+      expect(asksEpisode(part('EPISODE_FRAME', status)), status).toBe(false);
+      expect(asksEpisode({ ...project(status), kind: 'FILM' }), status).toBe(false);
     }
+    for (const status of ['SCRIPT_REVIEW', 'VOICE_GENERATING', 'VOICE_REVIEW', 'STORYBOARD_REVIEW'] as const) {
+      expect(asksEpisode(part('EPISODE_STORY', status)), status).toBe(false);
+    }
+    expect(asksEpisode({ ...beside({}), status: 'STORYBOARD_APPROVED' })).toBe(false);
   });
 
-  it('reads whether the episode has the story’s video from the story’s own line there, by its project', () => {
+  it('reads the story’s own line on its episode, by its project, with that page’s address', () => {
     const lanes = [
       { n: 1, projectId: 'other' },
       { n: 2, projectId: 'p2' },
       { n: 3, projectId: null },
     ];
-    const episode = (state: 'DONE' | 'YOU') => ({
+    const episode = {
+      href: '/episodes/ep-1',
       journey: { lanes },
       progress: {
         stories: [
-          { n: 1, state: 'WORKING' as const },
-          { n: 2, state },
-          { n: 3, state: 'TODO' as const },
+          { n: 1, state: 'WORKING' as const, doing: 'Writing the script' },
+          { n: 2, state: 'WAIT' as const, doing: 'Waits for the running order' },
+          { n: 3, state: 'TODO' as const, doing: 'Not started' },
         ],
       },
-    });
-    expect(storyInEpisode('p2', [episode('DONE')])).toBe(true);
-    expect(storyInEpisode('p2', [episode('YOU')])).toBe(false);
-    expect(storyInEpisode('p2', [{ journey: { lanes: [] }, progress: { stories: [] } }, episode('DONE')])).toBe(true);
-    expect(storyInEpisode('gone', [episode('DONE')])).toBeNull();
-    expect(storyInEpisode('p2', [])).toBeNull();
+    };
+    const other = { href: '/episodes/ep-0', journey: { lanes: [] }, progress: { stories: [] } };
+    const line = { state: 'WAIT', doing: 'Waits for the running order', href: '/episodes/ep-1' };
+    expect(storyOnEpisode('p2', [other, episode])).toEqual(line);
+    expect(storyOnEpisode('gone', [episode])).toBeNull();
+    expect(storyOnEpisode('p2', [])).toBeNull();
   });
 
   it('on the page: the card waits for that answer, and then says what the episode says', () => {
-    const card = (episodes: unknown, health: object = { realStages: ANIMATED, episodes: true }) => {
+    const card = (
+      episodes: unknown,
+      health: object = { realStages: ANIMATED, episodes: true },
+      shown: ReturnType<typeof beside> = beside({}),
+    ) => {
       const client = new QueryClient();
       client.setQueryData(['health'], health);
-      if (episodes) client.setQueryData(['episodes', 'all'], episodes);
-      const story = { ...beside({}), id: 'p2' } as unknown as ProjectDetailView;
+      if (episodes) client.setQueryData(['episodes', 'all', shown.status], episodes);
+      client.setQueryData(['animation-estimate', shown.slug, null], { totalUsd: 21.5 });
+      const story = { ...shown, id: 'p2' } as unknown as ProjectDetailView;
       const drawn = createElement(MemoryRouter, null, createElement(NextStepCard, { project: story }));
       return renderToStaticMarkup(createElement(QueryClientProvider, { client }, drawn));
     };
-    const says = (state: string) => [
-      { journey: { lanes: [{ n: 1, projectId: 'p2' }] }, progress: { stories: [{ n: 1, state }] } },
+    const says = (state: string, doing = '') => [
+      {
+        href: '/episodes/ep-1',
+        journey: { lanes: [{ n: 1, projectId: 'p2' }] },
+        progress: { stories: [{ n: 1, state, doing }] },
+      },
     ];
     expect(card(null)).toBe('');
     expect(card(says('DONE'))).toContain('data-next-step="DONE"');
     expect(card(says('YOU'))).toContain('Plan the storyboard');
     expect(card(says('YOU'))).not.toContain('data-next-step="DONE"');
     expect(card(null, { realStages: ANIMATED, episodes: false })).toContain('Find the episode in Making');
+    // A story whose script is approved while the others are still written: the wait, and nothing to pay for.
+    const scripted = part('EPISODE_STORY', 'SCRIPT_APPROVED', { narration: RUNS.none });
+    expect(card(null, undefined, scripted)).toBe('');
+    const waiting = card(says('WAIT', 'Waits for the running order'), undefined, scripted);
+    expect(waiting).toContain('Waits for the running order.');
+    expect(waiting).toMatch(/<a [^>]*href="\/episodes\/ep-1"/);
+    expect(waiting).not.toMatch(/Record/);
+    expect(card(says('YOU', 'Waits for you: have it voiced'), undefined, scripted)).toContain('Record the whole story');
+    // Its new storyboard approved after an older video: the step to render it, with the price read for it.
+    const again = card(null, undefined, approvedAtTen([render('SUCCEEDED', 8)]) as ReturnType<typeof beside>);
+    expect(again).toContain('Render the animated version (about $21.50)');
   });
 
   // The presenter: status, what was recorded, whether a job runs, where the button goes.

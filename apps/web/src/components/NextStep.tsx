@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router';
 import { api, episodesApi } from '../api.ts';
 import { approvedVersion, noFullPrice, renderState } from '../animation-plan.ts';
-import { asksEpisode, nextStep, stepPage, storyInEpisode, type NextStep } from '../next-step.ts';
+import { asksEpisode, nextStep, ownRenders, stepPage, storyOnEpisode, type NextStep } from '../next-step.ts';
 
 const TONE: Record<NextStep['tone'], { box: string; head: string; button: string }> = {
   TODO: { box: 'border-sky-300 bg-sky-50', head: 'text-sky-800', button: 'bg-sky-700 text-white hover:bg-sky-600' },
@@ -51,21 +51,31 @@ export function NextStepCard({ project }: { project: ProjectDetailView }) {
  * KI-911: that estimate is the whole film's. Where only a preview storyboard is approved the server refuses it (409):
  * the step then names no price and says why in a line under it, never the server's refusal. It is asked once (no
  * retry), and again only when the page is opened again or a render starts or ends.
- * KI-975: a story whose video was made from a preview storyboard is finished only where its episode has that video, so
- * for such a story alone the episodes are read (a free read). Nothing is said until they answer; where they cannot be
- * read, the step sends the owner to the episode instead of guessing.
+ * KI-975: where a story's step depends on what its episode's page says of it (asksEpisode: it waits for the running
+ * order, or the episode has its video), the episodes are read too (a free read, and again every half a minute while the
+ * page is open, as the episode moves on without this story moving). Nothing is said until they answer; where they
+ * cannot be read, the step is said without them.
  */
 export function useNextStep(project: ProjectDetailView): NextStep | null {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health });
-  const wanted = !!health.data?.realStages.includes('ANIMATION_RENDER') && approvedVersion(project) !== null && renderState(project) === 'NONE';
+  const wanted =
+    !!health.data?.realStages.includes('ANIMATION_RENDER') &&
+    approvedVersion(project) !== null &&
+    renderState(ownRenders(project)) === 'NONE';
   const estimate = useQuery({ queryKey: ['animation-estimate', project.slug, null], queryFn: () => api.animationEstimate(project.slug), enabled: wanted, retry: false });
   const asks = health.data?.episodes === true && asksEpisode(project);
-  const episodes = useQuery({ queryKey: ['episodes', 'all'], queryFn: () => episodesApi.list(), enabled: asks });
+  // Read anew for each status: what the episode said while the story stood elsewhere is not about this step.
+  const episodes = useQuery({
+    queryKey: ['episodes', 'all', project.status],
+    queryFn: () => episodesApi.list(),
+    enabled: asks,
+    refetchInterval: 30_000,
+  });
   if (!health.data || (asks && episodes.isPending)) return null;
-  const inEpisode = asks && episodes.data ? storyInEpisode(project.id, episodes.data) : null;
+  const line = asks && episodes.data ? storyOnEpisode(project.id, episodes.data) : null;
   const note = estimate.data ? null : noFullPrice(estimate.error);
   const price = wanted ? { estimateUsd: estimate.data?.totalUsd ?? null, note } : null;
-  return nextStep({ ...project, inEpisode }, health.data.realStages, price);
+  return nextStep({ ...project, line }, health.data.realStages, price);
 }
 
 /** The ring a part of the page wears for a moment when a link opens it: where the button went, even when it was already in view. */

@@ -40,7 +40,7 @@ import { api } from '../api.ts';
 import { StatusBadge } from '../components/badges.tsx';
 import { Section } from '../components/evidence.tsx';
 import { AskFirst } from '../components/ask-first.tsx';
-import { NextStepCard, useAnchor } from '../components/NextStep.tsx';
+import { NextStepCard, useAnchor, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
 import { AssemblyStatus, ChunkCard, choiceProblem, choiceRequest, Findings, Length, NumberedText, Player, RUN_CHOICE, TakeChoiceFields, button, clock, link, pill, secondary, seconds, useVoiceRequest, type ChunkContext, type TakeChoice } from '../components/voice.tsx';
 import { ConfigTable, isConflict, OverridesEditor, SaveAsProfile, type OverrideField } from '../components/voice-profiles.tsx';
@@ -190,11 +190,7 @@ export function VoicePage() {
             ))}
         </div>
         <ProjectNav project={p} />
-        {recording ? (
-          <RecordCard project={p} view={v} onQueued={showRun} onNames={openNames} />
-        ) : (
-          <NextStepCard project={p} />
-        )}
+        <TopCard record={recording} project={p} view={v} onQueued={showRun} onNames={openNames} />
         <p className="mt-2 text-xs text-stone-500">
           {v.script ? `Narration of the approved script v${v.script.version}.` : 'No approved script yet.'} Generated in small chunks of natural speech, each take kept and reviewed on its own; the script is never changed — spoken forms and performance directions are derived and shown beside it. Real audio timing, not a words-per-minute estimate, is what the storyboard will be timed against.
         </p>
@@ -1182,10 +1178,23 @@ interface RecordCardProps {
 }
 
 /**
+ * The card on top of the page: the record card where the link asks for the whole recording (`record`), else the next
+ * step. KI-975: a story that waits for its episode (its running order may still shorten it) keeps the next step, which
+ * says so, whatever the link asks: a link followed too early must not offer to pay for a recording made again later.
+ * The ordinary way below stays, for an owner who goes ahead all the same.
+ */
+export function TopCard({ record, ...card }: RecordCardProps & { record: boolean }) {
+  const step = useNextStep(card.project);
+  const waits = card.project.kind === 'EPISODE_STORY' && step?.tone !== 'TODO';
+  return record && !waits ? <RecordCard {...card} /> : <NextStepCard project={card.project} />;
+}
+
+/**
  * KI-975: the one card a link to the whole recording opens with: what is sent, how long it is, what it costs, and one
  * button, asked once before it spends. Its plan is the free one "Plan" below makes (nothing is generated), read once
- * for the script, the voice and the names it belongs to (recordPlanKey). Where it cannot be read there is no price and
- * no button here, and the ordinary way stands below. The server checks the voice and the names again when it is sent.
+ * for the script, the voice and the names it belongs to (recordPlanKey). Where it cannot be read, or the voice has no
+ * price yet, there is no button here, and the ordinary way stands below. The server checks the voice and the names
+ * again when it is sent.
  * After a recording that failed, its Retry comes first: it records only what is missing, and this button all of it.
  */
 export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCardProps) {

@@ -1,5 +1,15 @@
-import { takesAllApproved, type ChosenRunInput, type EpisodeSummaryView, type JobType, type NarrationRunView, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
-import { approvedVersion, renderState } from './animation-plan.ts';
+import {
+  EPISODE_PROGRESS_WORDS,
+  takesAllApproved,
+  type ChosenRunInput,
+  type EpisodeStoryLineView,
+  type EpisodeSummaryView,
+  type JobType,
+  type NarrationRunView,
+  type ProjectDetailView,
+  type ProjectStatus,
+} from '@docengine/core';
+import { approvedVersion, renderJobs, renderState } from './animation-plan.ts';
 import { withLocal } from './format.ts';
 import { stageSaid } from './judge-plan.ts';
 
@@ -15,8 +25,8 @@ import { stageSaid } from './judge-plan.ts';
  * its page). Earlier and later stages keep their own
  * next actions (null), as does a stage whose engine is a MOCK placeholder
  * here (it is run from the project page). A part of an episode has its own
- * steps (KI-975): a story is recorded whole, never auditioned, and the
- * presenter's lines end once they are approved.
+ * steps (KI-975): a story is recorded whole, never auditioned, and waits
+ * where its episode does; the presenter's lines end once they are approved.
  */
 
 export interface NextStep {
@@ -44,15 +54,18 @@ export const runName = (r: Pick<NarrationRunView, 'number' | 'variant' | 'kind'>
 const VOICE_STEPS: readonly ProjectStatus[] = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW'];
 const BOARD_STEPS: readonly ProjectStatus[] = ['VOICE_COMPLETE', 'VISUAL_PLANNING', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'];
 
+/** A story as its episode's page says it: how it stands there, in that page's words, and the page's address. */
+export type StoryOnEpisode = Pick<EpisodeStoryLineView, 'state' | 'doing'> & { href: string };
+
 /**
  * `episode`: the episode a part of it belongs to, where the project's view names it (null: none, or not known).
- * `inEpisode`: whether that episode has the story's finished video (storyInEpisode; null or absent: not known), which
- * is read only where the step depends on it (asksEpisode).
+ * `line`: a story's own line on that episode (storyOnEpisode; null or absent: not known), which is read only where the
+ * step depends on it (asksEpisode).
  */
 type Project = Pick<ProjectDetailView, 'slug' | 'status' | 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration'> &
   Partial<Pick<ProjectDetailView, 'autopilot' | 'kind'>> & {
     episode?: { href: string } | null;
-    inEpisode?: boolean | null;
+    line?: StoryOnEpisode | null;
   };
 
 /** What the Animation page's estimate says a render would cost (null: not known yet), for the render step's words. */
@@ -74,6 +87,8 @@ export function nextStep(p: Project, realStages: readonly string[], render: Rend
   const step = stageStep(p, realStages, render);
   // Nothing is left on the presenter's own page once his lines are approved, whatever the autopilot does next.
   if (p.kind === 'EPISODE_FRAME' && step?.tone === 'DONE' && p.autopilot?.state !== 'WAITING') return step;
+  // Switched off, the autopilot asks for the next step of any project: a story that waits for its episode has none yet.
+  if (step?.tone === 'WAIT' && episodeWait(p) && p.autopilot?.state === 'WAITING') return step;
   return withAutopilot(p, step);
 }
 
@@ -103,6 +118,11 @@ function stepsOf(p: Project, realStages: readonly string[], render: RenderHint |
     plan: (text: string, run?: number) => todo(text, 'Plan the storyboard', `${base}/storyboard${run ? `?run=${run}` : ''}#${ANCHORS.plan}`),
     review: (v: number) => todo(`Review storyboard v${v} and approve it.`, `Review storyboard v${v}`, `${base}/storyboard?v=${v}#${ANCHORS.decision}`),
   };
+  // The page opens the failed render: the button lands on why it failed, not on the form for a new paid render.
+  const renderFailed = () => {
+    const text = 'Rendering the animated video failed: see why on the Animation page and render it again.';
+    return todo(text, 'Open the Animation page', `${base}/animation#${ANCHORS.open}`);
+  };
   /**
    * An approved storyboard with no finished render: render the animated
    * version (the button only opens the Animation page, where the paid
@@ -112,12 +132,11 @@ function stepsOf(p: Project, realStages: readonly string[], render: RenderHint |
   const animate = (v: number): NextStep | null => {
     if (!realStages.includes('ANIMATION_RENDER')) return null;
     const page = `${base}/animation`;
-    switch (renderState(p)) {
+    switch (renderState(ownRenders(p))) {
       case 'RUNNING':
         return { text: 'The animated video is being rendered: the Animation page shows its progress.', action: { label: 'Watch it on the Animation page', to: `${page}#${ANCHORS.progress}` }, tone: 'WAIT' };
       case 'FAILED':
-        // The page opens the failed render: the button lands on why it failed, not on the form for a new paid render.
-        return todo('Rendering the animated video failed: see why on the Animation page and render it again.', 'Open the Animation page', `${page}#${ANCHORS.open}`);
+        return renderFailed();
       case 'DONE':
         return null;
       default: {
@@ -127,7 +146,7 @@ function stepsOf(p: Project, realStages: readonly string[], render: RenderHint |
       }
     }
   };
-  return { base, running, todo, voice, board, animate };
+  return { base, running, todo, voice, board, animate, renderFailed };
 }
 
 function stageStep(p: Project, realStages: readonly string[], render: RenderHint | null): NextStep | null {
@@ -208,7 +227,7 @@ const watchIt = (p: Pick<Project, 'slug'>): NextStep => ({
 
 /** A finished render: watch it (null: none has finished, or the render is a MOCK stage). */
 const rendered = (p: Project, realStages: readonly string[]): NextStep | null =>
-  realStages.includes('ANIMATION_RENDER') && renderState(p) === 'DONE' ? watchIt(p) : null;
+  realStages.includes('ANIMATION_RENDER') && renderState(ownRenders(p)) === 'DONE' ? watchIt(p) : null;
 
 // ── The parts of an episode (KI-975) ─────────────────────────────────────────
 
@@ -248,44 +267,85 @@ const recordAll = (p: Project, label: string, text: string, note?: string): Next
 });
 
 /**
- * Whether the step of this project depends on what its episode has: a story whose approved storyboard is a preview of
- * its whole recording, and was rendered. An episode takes a video only from the storyboard of the whole story (KI-927),
- * so that render is the story's video only where the episode has it all the same, as the pilot's first story was made.
+ * The renders that are of a story's approved storyboard: those asked for since it was approved. One from before was
+ * made from another storyboard (a preview, or the version this one replaced), so it is neither the story's video nor
+ * its failure, and its episode does not count it (KI-659). One that still runs always counts: no other can start beside
+ * it. Of a film, and of a story with only a preview approved: every render.
+ */
+export function ownRenders(p: Pick<Project, 'kind' | 'storyboard' | 'jobs'>): Pick<ProjectDetailView, 'jobs'> {
+  const s = p.storyboard;
+  if (p.kind !== 'EPISODE_STORY' || s?.scope !== 'FULL' || s.status !== 'APPROVED' || !s.decidedAt) return p;
+  const approvedAt = Date.parse(s.decidedAt);
+  const runs = (status: string) => status === 'QUEUED' || status === 'RUNNING';
+  return { jobs: p.jobs.filter((j) => runs(j.status) || Date.parse(j.createdAt) >= approvedAt) };
+}
+
+/** The newest render of the approved storyboard failed, after another of it had finished. */
+const failedAfterDone = (p: Pick<Project, 'kind' | 'storyboard' | 'jobs'>): boolean => {
+  const own = ownRenders(p);
+  return renderState(own) === 'DONE' && renderJobs(own)[0]?.status === 'FAILED';
+};
+
+/**
+ * Whether a story's step depends on what its episode's page says of it, so that the episodes are read (a free read):
+ *   - before its narration and before its storyboard: both are paid for, and the episode may have to settle its running
+ *     order or its running time first;
+ *   - its narration approved and a preview storyboard rendered (VOICE_COMPLETE as well): an episode takes a video only
+ *     from the storyboard of the whole story (KI-927), so that render is the story's only where the episode has it all
+ *     the same, as the pilot's first story was made;
+ *   - its newest render failed after one had finished: whether the finished one still stands.
  */
 export const asksEpisode = (p: Pick<Project, 'kind' | 'status' | 'storyboard' | 'jobs'>): boolean =>
   p.kind === 'EPISODE_STORY' &&
-  p.status === 'VOICE_COMPLETE' &&
-  p.storyboard?.scope === 'PARTIAL' &&
-  p.storyboard.narration.runKind === 'FULL' &&
-  approvedVersion(p) !== null &&
-  ['DONE', 'FAILED'].includes(renderState(p));
+  (p.status === 'SCRIPT_APPROVED' ||
+    p.status === 'VOICE_COMPLETE' ||
+    (p.status === 'STORYBOARD_APPROVED' && failedAfterDone(p)));
 
-/**
- * Whether the story's episode has its finished video, read as the episode's own page says it: every step of the
- * story's line is done (storyLaneOf). Null: no listed episode names the story, so it is not known.
- */
-export function storyInEpisode(
+/** The story's line on its episode, found by its project, as the episode's page says it (null: none names it). */
+export function storyOnEpisode(
   projectId: string,
   episodes: readonly {
+    href: string;
     journey: { lanes: readonly Pick<EpisodeSummaryView['journey']['lanes'][number], 'n' | 'projectId'>[] };
-    progress: { stories: readonly Pick<EpisodeSummaryView['progress']['stories'][number], 'n' | 'state'>[] };
+    progress: { stories: readonly Pick<EpisodeStoryLineView, 'n' | 'state' | 'doing'>[] };
   }[],
-): boolean | null {
+): StoryOnEpisode | null {
   for (const e of episodes) {
     const lane = e.journey.lanes.find((l) => l.projectId === projectId);
     const line = lane && e.progress.stories.find((x) => x.n === lane.n);
-    if (line) return line.state === 'DONE';
+    if (line) return { state: line.state, doing: line.doing, href: e.href };
   }
   return null;
+}
+
+/** The waits in which the episode may still cut the story's script: before its order, before its time is measured. */
+const MAY_BE_CUT: readonly string[] = [EPISODE_PROGRESS_WORDS.wait.ORDER, EPISODE_PROGRESS_WORDS.wait.RUNTIME];
+
+/**
+ * What a story waits for on its episode, in place of a step that costs money (null: nothing there, or not known). A
+ * script cut to fit after its narration was recorded is recorded, and paid for, again; and a story storyboarded before
+ * the running time is checked can no longer be cut. The tabs stay open to an owner who goes ahead all the same.
+ */
+function episodeWait(p: Pick<Project, 'line'>): NextStep | null {
+  if (p.line?.state !== 'WAIT') return null;
+  const { doing, href } = p.line;
+  return {
+    text: doing.replace(/\.?$/, '.'),
+    action: { label: 'Open the episode', to: href },
+    tone: 'WAIT',
+    ...(MAY_BE_CUT.includes(doing) ? { note: 'Until then its episode may still shorten this story.' } : {}),
+  };
 }
 
 /**
  * A story of an episode. Its narrator is the channel's, so it is never auditioned: the step is always to record all of
  * it, and only a whole recording of the approved script counts as recorded (an audition, a part, or a recording of an
  * older script does not). Its storyboard and its video are made from that recording, never from a preview of a part.
+ * Where its episode's page says that it waits, so does its step: neither the recording nor the storyboard is asked for.
  */
 function storyStep(p: Project, realStages: readonly string[], render: RenderHint | null): NextStep | null {
-  const { base, running, todo, voice, board, animate } = stepsOf(p, realStages, render);
+  const { base, running, todo, voice, board, animate, renderFailed } = stepsOf(p, realStages, render);
+  const waits = episodeWait(p);
   const real = (stage: JobType) => realStages.includes(stage);
   const record = (text: string, note?: string) => recordAll(p, 'Record the whole story', text, note);
 
@@ -320,6 +380,7 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
         `${base}/voice?run=${full.number}#${ANCHORS.gate}`,
       );
     }
+    if (p.status === 'SCRIPT_APPROVED' && waits) return waits;
     if (chosen?.stale) return record('The script has changed since it was recorded: record the whole story again.');
     if (chosen && !full) return record('Record the whole story: a recording of a part of it is not its narration.');
     return record('Record the whole story. You see the price before it starts.');
@@ -333,18 +394,19 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
     switch (p.status) {
       case 'VOICE_COMPLETE': {
         const plan = board.plan('The narration is approved: plan the storyboard of the whole story on it.');
-        const state = renderState(p);
+        const state = renderState(ownRenders(p));
         const whole = s?.narration.runKind === 'FULL' && !(s.status === 'APPROVED' && s.stale);
-        if (approved === null || !whole || state === 'NONE') return plan;
+        if (approved === null || !whole || state === 'NONE') return waits ?? plan;
         // Its own storyboard: watched, or rendered again. A render that runs is said as such, whatever it is made from.
         if (s.scope === 'FULL' || state === 'RUNNING') return animate(approved) ?? rendered(p, realStages) ?? plan;
         // Made beside the pipeline from a preview, as the pilot's first story was, and in its episode: it is made, and
         // "plan its storyboard" would ask for it all again (KI-656).
-        if (p.inEpisode) return real('ANIMATION_RENDER') ? watchIt(p) : plan;
+        if (p.line?.state === 'DONE') return real('ANIMATION_RENDER') ? watchIt(p) : plan;
         // Any other render of a preview is never the story's (KI-927): one that failed is not offered to be paid for
         // again, and one that finished is not called done.
+        if (waits) return waits;
         if (state === 'FAILED' || !real('ANIMATION_RENDER')) return plan;
-        if (p.inEpisode === false) {
+        if (p.line) {
           const note = 'The video there is was made from a preview storyboard: the episode does not use it.';
           return { ...plan, note };
         }
@@ -362,6 +424,9 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
         if (s && s.scope !== 'FULL') {
           return board.plan('Plan the storyboard of the whole story: the approved one covers only a part of it.');
         }
+        // A newer render that failed is the owner's to look at, unless the episode goes on with the finished one.
+        const stands = p.line && p.line.state !== 'FAILED';
+        if (real('ANIMATION_RENDER') && failedAfterDone(p) && !stands) return renderFailed();
         const step = approved !== null ? (animate(approved) ?? rendered(p, realStages)) : null;
         if (step) return step;
         const text = 'The storyboard is approved. The story’s video is made from it, on the Animation page.';

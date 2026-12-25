@@ -747,7 +747,15 @@ describe('the Voice page of a part of an episode, and a link to the whole record
       plan({}, { characters: 900, plannedSec: 62, estimatedCostUsd: null, costBasis: 'UNPRICED' }),
     );
     expect(lines.label).toBe('Record the presenter’s lines');
-    expect(lines.facts).toEqual(['900 characters', 'about 62 s', 'cost unknown (no price yet)']);
+    // A voice with no price: said, and no button that would spend an unknown amount; the ordinary way is named.
+    expect(lines).toMatchObject({
+      facts: ['900 characters', 'about 62 s', 'cost unknown (no price yet)'],
+      question: null,
+      names: [],
+      blocked:
+        'This voice has no price yet, so it is not started from this card. ' +
+        'You can still record it the ordinary way below: Plan, then Generate.',
+    });
     // A stand-in voice is named as one, and nothing is paid.
     const mock = recordCard('EPISODE_STORY', plan({}, { estimatedCostUsd: 0, costBasis: 'MOCK' }));
     expect(mock.facts).toContain('MOCK voice: no cost');
@@ -831,6 +839,8 @@ describe('the Voice page of a part of an episode, and a link to the whole record
       from?: ProjectDetailView['status'];
       view?: Partial<VoiceView>;
       plan?: VoicePlanView;
+      /** The story's line on its episode (none: no episode names it). */
+      line?: { state: string; doing: string };
     } = {},
   ) {
     const client = new QueryClient();
@@ -858,6 +868,12 @@ describe('the Voice page of a part of an episode, and a link to the whole record
       realStages: ['SCRIPT', 'VOICE', 'VISUAL_PLAN', 'ANIMATION_RENDER'],
       episodes: true,
     });
+    const episode = over.line && {
+      href: '/episodes/ep-1',
+      journey: { lanes: [{ n: 2, projectId: 'p2' }] },
+      progress: { stories: [{ n: 2, ...over.line }] },
+    };
+    client.setQueryData(['episodes', 'all', status], episode ? [episode] : []);
     if (over.plan) client.setQueryData(recordPlanKey('p2', v), over.plan);
     const route = createElement(
       Routes,
@@ -926,6 +942,29 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     expect(html).toContain('Reading the price');
     expect(html).toMatch(/<button type="button" disabled=""[^>]*data-record-all="true">/);
     expect(html).not.toMatch(/data-record-facts|\$\d/);
+  });
+
+  it('a story that waits for its episode is not asked to pay on that link either; the ordinary way stays', () => {
+    const waits = { state: 'WAIT', doing: 'Waits for the running order' };
+    const { html, plans } = page('EPISODE_STORY', LINK, { line: waits });
+    expect(html).not.toContain('data-record-card');
+    expect(html).toContain('data-next-step="WAIT"');
+    expect(html).toContain('Waits for the running order.');
+    expect(html).toContain('<option value="FULL" selected="">The whole script</option>');
+    expect(plans).toHaveLength(0);
+    // Once it is its turn, and for the presenter's lines, the card with the price.
+    const turn = { state: 'YOU', doing: 'Waits for you: have it voiced' };
+    expect(page('EPISODE_STORY', LINK, { plan: plan(), line: turn }).html).toContain('data-record-card');
+    expect(page('EPISODE_FRAME', LINK, { plan: plan(), line: waits }).html).toContain('data-record-card');
+  });
+
+  it('a voice with no price: the card says so and has no button that records', () => {
+    const unpriced = plan({}, { estimatedCostUsd: null, costBasis: 'UNPRICED' });
+    const { html } = page('EPISODE_STORY', LINK, { plan: unpriced });
+    expect(html).toContain('cost unknown (no price yet)');
+    expect(html).toContain('This voice has no price yet');
+    expect(html).not.toContain('data-record-all');
+    expect(html).toContain('Plan (nothing is generated)');
   });
 
   it('without that link, or once it is recorded: the next-step card, and no plan is asked for', () => {
