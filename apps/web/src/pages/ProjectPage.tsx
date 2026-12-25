@@ -436,7 +436,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
           <div className="rounded-md border border-sky-200 bg-sky-50 p-3">
             <p className="text-sm font-medium text-sky-950">{p.status === 'STORY_APPROVED' ? 'Your turn: write the script' : active.some((j) => j.type === 'SCRIPT') ? 'The script is being written' : 'The script is back with you'}</p>
             <p className="mt-1 text-sm text-sky-900">
-              {p.status === 'SCRIPT_DRAFT' && p.script && !active.some((j) => j.type === 'SCRIPT')
+              {p.status === 'SCRIPT_DRAFT' && p.script && !active.length && p.autopilot?.state !== 'WORKING'
                 ? 'Nothing is written until you ask for it: on the Script page, ' +
                   `have v${p.script.version} revised, or write a fresh draft.`
                 : 'The Script Engine turns the approved story architecture into narration, section by section, and stops for your review. No voice is generated.'}

@@ -187,14 +187,14 @@ export function revisionText(
 /**
  * The script's owner turned its newest version down, and nothing runs (KI-972): what became of that, first on the page,
  * and what to press. The rejection starts nothing by itself, and both ways on were folded: on a phone the page read as
- * if it had done nothing. Null: no such version, or something runs.
+ * if it had done nothing. Null: no such version, something runs, or the Autopilot goes on by itself.
  */
 export function turnedDownText(
   v: Pick<ScriptView, 'script' | 'scripts'>,
-  o: { status: string; running: boolean },
+  o: { status: string; running: boolean; autopilot?: string | undefined },
 ): { title: string; said: string | null; next: string } | null {
   const s = v.script;
-  if (!s || o.running || o.status !== 'SCRIPT_DRAFT') return null;
+  if (!s || o.running || o.status !== 'SCRIPT_DRAFT' || o.autopilot === 'WORKING') return null;
   if (s.status !== 'REJECTED' || s.version !== v.scripts[0]?.version) return null;
   const said = personRejection(s.approvals);
   const usd = s.cost?.totalUsd ?? 0;
@@ -217,7 +217,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   const brief = revisionText(s, typed);
   // The script stage reads the newest version's rejection itself; an older one's words are only in the box.
   const newestTurnedDown = !!said && s?.version === v.scripts[0]?.version;
-  const turnedDown = turnedDownText(v, { status: p.status, running });
+  const turnedDown = turnedDownText(v, { status: p.status, running, autopilot: p.autopilot?.state });
   // Off by default: the performance pass stays within the runtime maximum unless the user says otherwise.
   const [overMax, setOverMax] = useState(false);
   const over = overMax ? { allowPerformanceOverMax: true } : {};

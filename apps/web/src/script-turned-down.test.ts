@@ -91,8 +91,11 @@ describe('the first line of the page of a script that was turned down (KI-972)',
   });
 
   const script = (over: object = {}) => ({ version: 3, status: 'REJECTED', approvals: [approval('REJECTED', WORDS)], cost: { totalUsd: 0.92 }, ...over }) as unknown as ScriptVersionView;
-  const text = (s: ScriptVersionView | null, o: { status?: string; running?: boolean; newest?: number } = {}) =>
-    turnedDownText({ script: s, scripts: [{ version: o.newest ?? 3 }] } as unknown as ScriptView, { status: o.status ?? 'SCRIPT_DRAFT', running: !!o.running });
+  interface Page { status?: string; running?: boolean; newest?: number; autopilot?: string }
+  const text = (s: ScriptVersionView | null, { newest = 3, ...o }: Page = {}) => {
+    const view = { script: s, scripts: [{ version: newest }] } as unknown as ScriptView;
+    return turnedDownText(view, { status: 'SCRIPT_DRAFT', running: false, ...o });
+  };
 
   it('names about what a revision costs, by what the version cost', () => {
     expect(text(script())!.next).toMatch(/ Writing v3 cost \$0\.92.*; a revision takes about as much\.$/);
@@ -109,6 +112,8 @@ describe('the first line of the page of a script that was turned down (KI-972)',
     for (const none of [
       text(null), text(script(), { running: true }), text(script(), { status: 'SCRIPT_REVIEW' }), text(script(), { newest: 4 }),
       text(script({ status: 'IN_REVIEW' })),
+      // The Autopilot has it written again by itself.
+      text(script(), { autopilot: 'WORKING' }),
     ]) expect(none).toBeNull();
     expect(html('IN_REVIEW', [])).not.toContain('data-turned-down');
   });
