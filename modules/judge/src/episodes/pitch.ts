@@ -23,7 +23,7 @@ import {
 } from '@docengine/core';
 import { resolveChannelConfig } from '@docengine/channel';
 import type { Episode, EpisodeCandidate, Prisma } from '@docengine/database';
-import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { NonRetryableError, writeAgain, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { EXCLUDED_DOMAINS, domainOf, matchesDomain, preferredDomains } from '@docengine/research';
 import { z } from 'zod';
 import { channelFramingBlock } from '../framing.ts';
@@ -1235,14 +1235,16 @@ class PitchRun {
   /**
    * Saves the checkpoint (one write at a time, each with everything known then), never over one that holds the job's
    * result: a run of the same job that overlapped this one and wrote the pitch keeps it (`done`), so this one, at its
-   * write, returns that result instead of finding the episode pitched and skipping.
+   * write, returns that result instead of finding the episode pitched and skipping. It is paid work: a database that is
+   * away for a moment is waited for (KI-970).
    */
   private save(): Promise<void> {
     const { ctx } = this;
     this.saving = this.saving.then(async () => {
-      await ctx.db.$executeRaw`
+      const write = () => ctx.db.$executeRaw`
         UPDATE jobs SET checkpoint = ${JSON.stringify(this.cp)}::jsonb, updated_at = now()
          WHERE id = ${ctx.job.id}::uuid AND COALESCE(jsonb_typeof(checkpoint -> 'done'), 'null') = 'null'`;
+      await writeAgain(write, { signal: ctx.signal });
     });
     return this.saving;
   }

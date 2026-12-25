@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { serviceAwayError } from '@docengine/core';
 import type { Database, Job, Prisma, Tx } from '@docengine/database';
 import { ProviderError, type ProviderSet } from '@docengine/providers';
 import { asAttempt, type AttemptWork } from './attempt.ts';
@@ -12,8 +13,9 @@ import type { ProjectService } from './project-service.ts';
 import { giveTryBack, type JobClaim, type JobQueue } from './queue.ts';
 import {
   MOST_ATTEMPTS, PROGRESS_AFTER_MS, SERVICE_RETRY_DELAYS_MS,
-  serviceFault, serviceRetryDelayMs, transactionMayPass, dueWords,
+  serviceFault, serviceRetryDelayMs, dueWords,
 } from './retry.ts';
+import { WRITE_PAUSES_MS, sleep, writeAgain } from './write-again.ts';
 
 export interface JobRunnerOptions {
   db: Database;
@@ -60,8 +62,6 @@ const errorMessage = (err: unknown) => (err instanceof Error ? `${err.name}: ${e
 
 /** Wide limits for the transaction that writes a job's outcome (KI-970): it is the last step of hours of work. */
 const RECORD_LIMITS = { maxWait: 20_000, timeout: 60_000 };
-/** The pauses before an outcome that could not be written is written again: a database restart is over within them. */
-const RECORD_PAUSES_MS = [1_000, 3_000, 10_000, 30_000, 60_000];
 
 /**
  * Executes queued jobs. In V1 it runs inside the API process
@@ -265,7 +265,7 @@ export class JobRunner {
     job: Job, result: unknown, { isMock, durationMs }: { isMock: boolean; durationMs: number }, log: Logger,
   ): Promise<boolean> {
     const completedAt = new Date();
-    return this.record(log, RECORD_PAUSES_MS, async (tx) => {
+    return this.record(log, WRITE_PAUSES_MS, async (tx) => {
       const claimed = await tx.job.updateMany({
         where: { id: job.id, status: 'RUNNING', lockedBy: this.workerId, attempts: job.attempts },
         data: {
@@ -299,22 +299,16 @@ export class JobRunner {
   }
 
   /**
-   * One transaction that writes a job's outcome, done again after each pause while the database is away (or busy, or
-   * met another transaction). Each run is guarded by the claim, so one whose answer was lost after it was saved is
-   * not written twice. A shutdown ends the pause and leaves one last run.
+   * One transaction that writes a job's outcome, done again while the database is away (writeAgain). Each run is
+   * guarded by the claim, so one whose answer was lost after it was saved is not written twice.
    */
-  private async record<T>(log: Logger, pausesMs: readonly number[], write: (tx: Tx) => Promise<T>): Promise<T> {
-    for (let run = 0; ; run++) {
-      const stopping = this.abort.signal.aborted;
-      try {
-        return await this.o.db.$transaction(write, RECORD_LIMITS);
-      } catch (err) {
-        const pause = pausesMs[run];
-        if (pause === undefined || stopping || !transactionMayPass(err)) throw err;
-        log.warn({ err: errorMessage(err), pauseMs: pause }, 'the job\'s outcome could not be saved; saving it again');
-        await sleep(pause, this.abort.signal);
-      }
-    }
+  private record<T>(log: Logger, pausesMs: readonly number[], write: (tx: Tx) => Promise<T>): Promise<T> {
+    return writeAgain(() => this.o.db.$transaction(write, RECORD_LIMITS), {
+      signal: this.abort.signal,
+      pausesMs,
+      onPause: (err, pauseMs) =>
+        log.warn({ err: errorMessage(err), pauseMs }, 'the job\'s outcome could not be saved; saving it again'),
+    });
   }
 
   private async release(job: Job, triesAtClaim: number, log: Logger): Promise<void> {
@@ -341,7 +335,7 @@ export class JobRunner {
     try {
       // KI-970: the database that was away when the job failed is often away still, and a failure that is not written
       // leaves the job running in name until its lock runs out. A worker found dead is looked at again each minute.
-      const changed = await this.record(log, abandoned ? [] : RECORD_PAUSES_MS, async (tx) => {
+      const changed = await this.record(log, abandoned ? [] : WRITE_PAUSES_MS, async (tx) => {
         if (abandoned) {
           // The scan is a hint. A heartbeat or another attempt could have
           // arrived since. Recheck the exact, still-expired claim under the
@@ -393,9 +387,7 @@ export class JobRunner {
           const next = `This step is tried again ${dueWords(delayMs)}; what is already saved is kept.`;
           // The pages show the first line of a waiting job's error, for up to half an hour: it says what is down and
           // that nothing needs doing (when it is tried again is the row's run_after). The error itself is kept below.
-          const error = down
-            ? `${down}. This step is tried again by itself; what is already saved is kept.\n${message}`
-            : message;
+          const error = down ? serviceAwayError(down, message) : message;
           const n = await tx.$executeRaw`
             UPDATE jobs
                SET status = 'QUEUED', error = ${error}, locked_at = NULL, locked_by = NULL, updated_at = now(),
@@ -521,17 +513,4 @@ async function stoppedMemberOf(tx: Tx, projectId: string): Promise<Stopped | nul
   if (!p || p.kind === 'FILM') return null;
   if (p.episode?.status === 'CANCELLED') return 'EPISODE_CANCELLED';
   return p.archivedAt ? 'ARCHIVED' : null;
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const t = setTimeout(done, ms);
-    function done() {
-      clearTimeout(t);
-      signal.removeEventListener('abort', done);
-      resolve();
-    }
-    signal.addEventListener('abort', done, { once: true });
-  });
 }

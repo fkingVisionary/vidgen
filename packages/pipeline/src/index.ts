@@ -12,4 +12,5 @@ export * from './handlers.ts';
 export * from './project-service.ts';
 export * from './retry.ts';
 export * from './runner.ts';
+export { WRITE_PAUSES_MS, writeAgain, type WriteAgainOptions } from './write-again.ts';
 export { createMockStageHandlers } from './stages/mock-stages.ts';

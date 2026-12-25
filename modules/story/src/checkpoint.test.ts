@@ -1,11 +1,15 @@
 import type { StageContext } from '@docengine/pipeline';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { CHECKPOINT_VERSION, StepCheckpoint } from './checkpoint.ts';
 
 /** A job whose saved progress is `checkpoint`; what the steps save is recorded. `signal`: the job's own stop signal. */
 function jobWith(checkpoint: unknown, signal?: AbortSignal) {
   const saved: unknown[] = [];
+  /** What each write after the first `ok` meets, once. */
+  const faults: { ok: number; err?: Error } = { ok: Infinity };
+  /** Writes that do not say that the job saved where it is (updated_at left alone). */
+  const quiet: unknown[] = [];
   const ctx = {
     job: { id: 'job-1', type: 'ANIMATION_RENDER' },
     ...(signal ? { signal } : {}),
@@ -13,12 +17,22 @@ function jobWith(checkpoint: unknown, signal?: AbortSignal) {
       job: {
         findUnique: async () => ({ checkpoint }),
         update: async ({ data }: { data: { checkpoint: unknown } }) => {
+          await Promise.resolve();
+          if (faults.err && saved.length >= faults.ok) {
+            const err = faults.err;
+            delete faults.err;
+            throw err;
+          }
           saved.push(data.checkpoint);
         },
       },
+      $executeRaw: async (sql: TemplateStringsArray, checkpoint: string) => {
+        expect(sql.join('?')).not.toContain('updated_at');
+        quiet.push(JSON.parse(checkpoint));
+      },
     },
   } as unknown as StageContext;
-  return { ctx, saved };
+  return { ctx, saved, quiet, faults };
 }
 
 const N = z.object({ n: z.number() });
@@ -123,5 +137,50 @@ describe('StepCheckpoint.leave', () => {
     const other = new StepCheckpoint(jobWith(next.saved[0]).ctx, ORDER, 'v2');
     expect(await other.load()).toBe(false);
     expect(other.left('b.part', N)).toBeNull();
+  });
+
+  it('says that the job saved where it is only for work done, not for what may have been charged (KI-970)', async () => {
+    const { ctx, saved, quiet } = jobWith(null);
+    const steps = new StepCheckpoint(ctx, ORDER, 'v1');
+    await steps.leave('unsure', { n: 1 }, { done: false });
+    expect(saved).toEqual([]);
+    expect(quiet).toEqual([expect.objectContaining({ left: { unsure: { n: 1 } } })]);
+    await steps.leave('answers', { n: 2 });
+    expect(saved).toEqual([expect.objectContaining({ left: { unsure: { n: 1 }, answers: { n: 2 } } })]);
+  });
+});
+
+describe('a paid answer is saved though the database is away for a moment (KI-970)', () => {
+  it('writes it again after a pause, and never writes an older state over a newer one', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, saved, faults } = jobWith(null);
+      const steps = new StepCheckpoint(ctx, ORDER, 'v1');
+      await steps.load();
+      await steps.step('a', N, async () => ({ n: 1 }));
+      faults.ok = 1;
+      faults.err = new Error('Connection terminated unexpectedly');
+      let asked = 0;
+      const b = steps.step('b', N, async () => ({ n: ++asked }));
+      // Something else is left while the step's write waits for the database: it does not overtake it.
+      await vi.advanceTimersByTimeAsync(10);
+      const left = steps.leave('part', { n: 7 });
+      expect(saved).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await b).toEqual({ n: 1 });
+      await left;
+      expect(asked).toBe(1);
+      expect(saved.at(-1)).toMatchObject({ steps: { a: { n: 1 }, b: { n: 1 } }, left: { part: { n: 7 } } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives any other error on at once', async () => {
+    const { ctx, faults } = jobWith(null);
+    faults.ok = 0;
+    faults.err = new Error('column "checkpoint" does not exist');
+    const steps = new StepCheckpoint(ctx, ORDER, 'v1');
+    await expect(steps.step('a', N, async () => ({ n: 1 }))).rejects.toThrow('does not exist');
   });
 });

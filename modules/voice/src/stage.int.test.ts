@@ -351,7 +351,7 @@ describe('voice stage (MOCK voice, real database)', () => {
     const { run: number } = await s.service.createRun(projectId, { scope: AUDITION }, 'editor');
     await s.runner.drain();
     const job = await voiceJob(projectId);
-    // Three tries, and one lost take: each later try looked before it bought.
+    // Three tries, and one take that waits to be stored: each later try looked before it bought.
     expect(job).toMatchObject({ status: 'FAILED', attempts: 3 });
     expect(job.error).toMatch(/^Error: The file storage is not answering, so no more narration is bought until it does\. /);
     expect(voice.calls).toHaveLength(2);
@@ -366,8 +366,28 @@ describe('voice stage (MOCK voice, real database)', () => {
     await s.projects.retryJob(job.id, 'editor');
     await s.runner.drain();
     run = await runOf(projectId, number);
+    // The audio paid for before is stored now: every part is there, and none was bought twice.
     expect(voice.calls).toHaveLength(run.chunks.length);
-    expect(statuses()).toEqual(['IN_REVIEW', null, ...Array(run.chunks.length - 2).fill('IN_REVIEW')]);
+    expect(statuses()).toEqual(Array(run.chunks.length).fill('IN_REVIEW'));
+  });
+
+  it('waits for a voice service that is down, and never passes for done with parts missing (KI-970)', async () => {
+    const voice = new ScriptedVoice();
+    const down = () => new ProviderError('elevenlabs', '/v1/text-to-speech/x/with-timestamps: HTTP 503: down', true, { status: 503 });
+    // It goes away after the first take, for the rest of this try and the whole of the next.
+    for (const n of [2, 3, 4, 5]) voice.failOn.set(n, down());
+    const s = setup({ voice });
+    const projectId = await approvedScript(s);
+    const { run: number } = await s.service.createRun(projectId, { scope: AUDITION }, 'editor');
+    await s.runner.drain();
+    const job = await voiceJob(projectId);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 3 });
+    const waited = await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_RETRY_SCHEDULED' } });
+    expect(waited.map((e) => (e.data as { serviceDown?: string }).serviceDown)).toEqual(Array(2).fill('The elevenlabs service is having trouble (HTTP 503)'));
+    const run = await runOf(projectId, number);
+    expect(run.chunks.every((c) => c.current?.status === 'IN_REVIEW')).toBe(true);
+    expect((await db.voiceGeneration.findMany({ where: { runId: run.id } })).every((t) => t.generation === 1)).toBe(true);
+    expect(voice.calls).toHaveLength(run.chunks.length + 4);
   });
 
   it('fails a take whose audio storage refuses (ledger kept), stops before paying for more, still reassembles, and a retry never sends it again', async () => {

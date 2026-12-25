@@ -12,7 +12,7 @@ import {
   type SourceType,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
-import { askInBatch, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { askInBatch, NonRetryableError, writeAgain, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, accountRefusal, providerFailure } from './failure.ts';
 import { ProviderError, outOfCredit, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo } from '@docengine/providers';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
@@ -370,7 +370,10 @@ class ResearchRun {
     next.stats = statsAfter;
     this.cp = next;
     this.resuming = false;
-    await this.ctx.db.job.update({ where: { id: this.ctx.job.id }, data: { checkpoint: next as unknown as Prisma.InputJsonValue } });
+    const { db, job, signal } = this.ctx;
+    // What was paid for: a database that is away for a moment is waited for (KI-970).
+    const data = { checkpoint: next as unknown as Prisma.InputJsonValue };
+    await writeAgain(() => db.job.update({ where: { id: job.id }, data }), { signal });
   }
 
   private async clearCheckpoint() {

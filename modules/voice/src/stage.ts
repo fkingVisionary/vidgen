@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DirectorMark, type VoiceQaFinding, type VoiceTakeConfig } from '@docengine/core';
 import type { Prisma, Tx, VoiceChunk, VoiceGeneration, VoiceGenerationStatus, VoiceRun } from '@docengine/database';
-import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { NonRetryableError, partSaved, writeAgain, type StageContext, type StageHandler } from '@docengine/pipeline';
 import {
   ProviderError,
   buildAssetKey,
@@ -62,6 +62,20 @@ const STORE_ATTEMPTS = 3;
  */
 const STORE_AGAIN_WITHIN_MS = 60_000;
 
+/**
+ * Audio that was paid for and could not be stored, by take (KI-970): the job's next try stores it, and buys nothing.
+ * Only this server has it, and the last few of it: after a restart such a take is made again, as one whose request a
+ * restart cut short is (replaceInterrupted).
+ */
+type Unstored = Map<string, { result: NarrationResult; performanceTextHash: string }>;
+const MOST_UNSTORED = 8;
+
+/**
+ * After so many takes in a row that the voice service did not answer for, no more are asked for in this try of the job
+ * (KI-970): it is down. One take alone is not: the others are made first, and it is asked for again in the next try.
+ */
+const SILENT_TAKES = 2;
+
 /** HTTP statuses no other request would get past: a rejected key, no credits, no access, an unknown voice, model or bucket. */
 const FATAL_STATUS = new Set([401, 402, 403, 404]);
 
@@ -112,8 +126,14 @@ interface Tally {
 /** A regeneration (chosen takes), a comparison (runs of one experiment) or a run. */
 type JobKind = 'REGENERATION' | 'EXPERIMENT' | 'RUN';
 
+/** What a try of the job goes by: its settings, and the paid audio an earlier try could not store. */
+type Setup = VoiceStageConfig & { unstored: Unstored };
+
 /** The voice account has no credits left: every worker stops, and the run then says what is kept (creditStop). */
 class OutOfCredits extends NonRetryableError {}
+
+/** The voice service did not answer for a take, and made nothing: the take waits (KI-970); `cause`: what it said. */
+class VoiceAway extends Error {}
 
 /** The job was interrupted (a shutdown): the runner hands it back to the queue. */
 class Interrupted extends Error {
@@ -124,14 +144,13 @@ class Interrupted extends Error {
 }
 
 export function createVoiceStage(config: Partial<VoiceStageConfig> = {}): StageHandler {
-  const cfg = { ...DEFAULT_VOICE_CONFIG, ...config };
+  const cfg: Setup = { ...DEFAULT_VOICE_CONFIG, ...config, unstored: new Map() };
   return {
     type: 'VOICE',
     mock: false,
     async run(given) {
       // KI-970: a stop of the job cuts a take's audio being stored off too, a moment later than the rest (it is paid
-      // for): held for longer, the server is closed with the job unfinished. Such a take is closed as one that could
-      // not be stored, and is not bought again by itself.
+      // for): held for longer, the server is closed with the job unfinished.
       const cutOff = storageUntil(given.providers.storage, given.signal);
       const ctx = { ...given, providers: { ...given.providers, storage: cutOff } };
       const input = VoiceJobInput.safeParse(ctx.job.input);
@@ -184,6 +203,14 @@ export function createVoiceStage(config: Partial<VoiceStageConfig> = {}): StageH
       }
       if (stopped) throw stopped;
       if (tally.generated === 0 && tally.failed > 0) throw new NonRetryableError(`No take could be generated (${tally.failed} failed): see each take's error`);
+      // KI-970: nor is a narration without one take finished because its Retry had nothing left to ask for.
+      if (kind === 'RUN' && tally.generated === 0 && (await takesKept(ctx, input.data.runIds)) === 0) {
+        throw new NonRetryableError(
+          'This narration has no audio: every part of it failed before for a reason of its own, and is not asked for ' +
+            "again by itself. See each take's error on the Voice page, then record those parts again, or start the " +
+            'narration again.',
+        );
+      }
       return { kind, runs: lines, generated: tally.generated, failed: tally.failed, characters: tally.characters, mock: voice.info.mock };
     },
   };
@@ -194,13 +221,32 @@ const reason = (err: unknown) => (err instanceof Error ? err.message : String(er
 /** Whether the storage is down for now, and not that it refuses (KI-970). */
 const storageAway = (err: unknown) => err instanceof ProviderError && err.retryable;
 
+/** After the job's last try nothing goes on by itself. (A job without a count of its tries is a test's.) */
+const thenRetry = ({ job }: Pick<StageContext, 'job'>) =>
+  job.attempts >= job.maxAttempts ? ' Press Retry when it works again.' : '';
+
 /** Ends this try of the job; its cause tells the runner that a service is down: the next try waits for it (KI-970). */
-const storageDown = (err: unknown) =>
+const storageDown = (ctx: StageContext, err: unknown) =>
   new Error(
     'The file storage is not answering, so no more narration is bought until it does. ' +
-      `The takes already stored are kept. It said: ${reason(err)}`,
+      `The takes already stored are kept.${thenRetry(ctx)} It said: ${reason(err)}`,
     { cause: err },
   );
+
+/** The same for the voice service. */
+const voiceDown = (ctx: StageContext, err: unknown) =>
+  new Error(
+    'The voice service is not answering. The takes already made are kept, and only the missing ones are asked for ' +
+      `again.${thenRetry(ctx)} It said: ${reason(err)}`,
+    { cause: err },
+  );
+
+/** Whether the voice service did not answer for a take, and nothing was made or billed that anyone knows of. */
+const voiceAway = (err: unknown): err is ProviderError => err instanceof ProviderError && err.retryable && !err.meta;
+
+/** How many takes with audio these runs have. */
+const takesKept = (ctx: StageContext, runIds: string[]): Promise<number> =>
+  ctx.db.voiceGeneration.count({ where: { runId: { in: runIds }, audioAssetId: { not: null } } });
 
 /**
  * Stops the job before anything is sent when the voice account's plan does not allow its audio in a public video
@@ -229,7 +275,7 @@ async function logRun(ctx: StageContext, runId: string, before: RunSnapshot | nu
 /** Whether a take's configuration stitches requests (its context asks for it and its model can). */
 const stitches = (ctx: StageContext, t: Take) => t.made.effective.context.stitch && ctx.providers.voice.capabilities(t.made.effective.model).stitching;
 
-async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, only: readonly string[] | null, cfg: VoiceStageConfig, tally: Tally): Promise<void> {
+async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, only: readonly string[] | null, cfg: Setup, tally: Tally): Promise<void> {
   const { voice } = ctx.providers;
   // The takes a regeneration was asked for, by chunk (null: a run or a comparison, which make every pending take).
   const asked = only ? await askedFor(ctx, run.id, only) : null;
@@ -252,7 +298,7 @@ async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, 
   // KI-970: nothing is bought that could not be kept. A look costs nothing; without it each try of the job paid for
   // one take more while the storage was down. (A refusal is not told by a look: the first take's audio tells it.)
   await ctx.providers.storage.head(`projects/${run.projectId}/narration`).catch((err: unknown) => {
-    if (storageAway(err)) throw storageDown(err);
+    if (storageAway(err)) throw storageDown(ctx, err);
   });
   // One worker when any take stitches: each then follows the one before it.
   const stitching = takes.some((t) => stitches(ctx, t));
@@ -263,6 +309,9 @@ async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, 
   let next = 0;
   // The first error stops every worker: a fatal one, an unexpected one, or the job being interrupted.
   let halt: unknown = null;
+  // The takes the voice service did not answer for: how many in a row, and what it said last.
+  let silent = 0;
+  let away: unknown = null;
   const worker = async () => {
     while (!halt && next < takes.length) {
       if (ctx.signal.aborted) {
@@ -277,7 +326,12 @@ async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, 
           continue;
         }
         await generateTake(ctx, take, chunks, script, words, cfg, tally);
+        silent = 0;
       } catch (err) {
+        if (err instanceof VoiceAway) {
+          away = err.cause;
+          if (++silent < SILENT_TAKES) continue;
+        }
         halt ??= err;
       }
     }
@@ -285,9 +339,10 @@ async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, 
   await Promise.allSettled(Array.from({ length: stitching ? 1 : Math.max(1, cfg.concurrency) }, worker));
   if (ctx.signal.aborted) throw halt instanceof Interrupted ? halt : new Interrupted();
   // Counted once every worker has stopped: a request in flight beside the refusal may still have come back (KI-913).
-  if (halt instanceof OutOfCredits) throw new NonRetryableError(creditStop(await ctx.db.voiceGeneration.count({ where: { runId: run.id, audioAssetId: { not: null } } })));
+  if (halt instanceof OutOfCredits) throw new NonRetryableError(creditStop(await takesKept(ctx, [run.id])));
   if (halt instanceof NonRetryableError) throw new NonRetryableError(`Voice run ${run.number} stopped: ${halt.message}`);
-  if (halt) throw halt;
+  if (halt && !(halt instanceof VoiceAway)) throw halt;
+  if (away) throw voiceDown(ctx, away);
 }
 
 /**
@@ -401,7 +456,7 @@ async function generateTake(
   chunks: readonly ChunkWithTakes[],
   script: VoiceScript,
   words: Awaited<ReturnType<typeof lexicon>>,
-  cfg: VoiceStageConfig,
+  cfg: Setup,
   tally: Tally,
 ): Promise<void> {
   const { voice, storage } = ctx.providers;
@@ -451,10 +506,15 @@ async function generateTake(
   const prevTake = prev ? await ctx.db.voiceChunk.findUnique({ where: { id: prev.id }, include: { current: true } }).then((c) => c?.current ?? null) : null;
   const stitchIds = stitches(ctx, take) && prevTake?.providerRequestId && prevTake.model === effective.model && prevTake.completedAt && Date.now() - prevTake.completedAt.getTime() < STITCH_WINDOW_MS ? [prevTake.providerRequestId] : undefined;
 
-  let callId: string | null = null;
+  // Paid for by an earlier try that could not store it (KI-970): only that is done now. Not where what is to be said
+  // has changed since (a name's pronunciation).
+  const unstored = cfg.unstored.get(take.id);
+  cfg.unstored.delete(take.id);
+  const kept = unstored?.performanceTextHash === performanceTextHash ? unstored.result : null;
+  let callId: string | null = kept ? take.providerCallId : null;
   let result: NarrationResult;
   try {
-    result = await ctx.callProvider(
+    result = kept ?? await ctx.callProvider(
       'voice',
       'generateNarration',
       () =>
@@ -508,6 +568,14 @@ async function generateTake(
       await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { providerCallId: callId } });
       throw new Interrupted();
     }
+    if (voiceAway(err)) {
+      // KI-970: the take did not fail, the service was away. Closed as failed, it was never asked for again: a story
+      // went to its review with parts, or all, of its narration missing.
+      const error = `Not made yet: the voice service did not answer. It is asked for again. ${reason(err)}`;
+      const data = { status: 'PENDING', error, providerCallId: callId } as const;
+      await ctx.db.voiceGeneration.update({ where: { id: take.id }, data });
+      throw new VoiceAway(reason(err), { cause: err });
+    }
     const refusal = err instanceof ProviderError && isFatal(err) ? err : null;
     const noCredits: boolean = outOfCredit(refusal);
     // The account's refusal is its credits or its key (KI-913); a voice the provider cannot find is not the account's.
@@ -524,7 +592,7 @@ async function generateTake(
     if (err instanceof ProviderError) return; // this take failed; the others go on
     throw err;
   }
-  tally.characters += characters;
+  if (!kept) tally.characters += characters;
   const ext = result.mimeType === 'audio/mpeg' ? 'mp3' : 'wav';
   const assetId = randomUUID();
   const key = buildAssetKey({ projectId: ctx.project.id, language: effective.language, kind: 'NARRATION_AUDIO', assetId, ext });
@@ -532,17 +600,26 @@ async function generateTake(
   let alignment: ReturnType<typeof alignTake>;
   try {
     // Linked before anything else can fail: the take is paid for.
-    await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { providerCallId: callId, providerRequestId: result.requestId ?? null } });
+    const linked = { providerCallId: callId, providerRequestId: result.requestId ?? null };
+    const link = () => ctx.db.voiceGeneration.update({ where: { id: take.id }, data: linked });
+    await writeAgain(link, { signal: ctx.signal });
     try {
       await storeAudio(storage, key, result.audio, { contentType: result.mimeType, metadata: { take: take.id, chunk: String(chunk.chunkIndex + 1), run: String(run.number) } }, cfg.storeRetryDelayMs);
       stored = true;
     } catch (err) {
+      // Storage that is down is down for every take: stop before paying for more audio that cannot be kept, and wait
+      // for it (KI-970). This take's audio is stored by the next try. So is, or is made again, one a stop cut short.
+      if (storageAway(err) || ctx.signal.aborted) {
+        cfg.unstored.set(take.id, { result, performanceTextHash });
+        for (const oldest of cfg.unstored.keys()) if (cfg.unstored.size > MOST_UNSTORED) cfg.unstored.delete(oldest);
+        const error = `Made and paid for, not stored yet: the storage did not take it. It is tried again. ${reason(err)}`;
+        await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { status: 'PENDING', error } });
+        throw storageDown(ctx, err);
+      }
       const finding: VoiceQaFinding = { kind: 'STORAGE_FAILED', severity: 'BLOCKING', ref: `#${chunk.chunkIndex + 1}`, detail: `Take ${take.generation}'s audio came back but could not be stored (it was paid for): ${reason(err)}` };
       await ctx.db.voiceGeneration.update({ where: { id: take.id }, data: { status: 'FAILED', error: `Storage failed: ${reason(err)}`, qa: [finding] as unknown as Prisma.InputJsonValue, completedAt: new Date() } });
       tally.failed++;
-      // Storage that is down, or refuses outright, does so for every take: stop before paying for more audio that
-      // cannot be kept. The first is waited for.
-      if (storageAway(err)) throw storageDown(err);
+      // Storage that refuses outright refuses every take: stop before paying for more audio that cannot be kept.
       throw new NonRetryableError(`storage refused the audio${err instanceof ProviderError && err.status ? ` (HTTP ${err.status})` : ''}, so no other take could be kept: ${reason(err)}`);
     }
     alignment = alignTake({
@@ -554,14 +631,15 @@ async function generateTake(
       characters: result.characters,
       mock: voice.info.mock,
     });
-    await commitTake(ctx, take, result, alignment, prepared, key, assetId);
+    await writeAgain(() => commitTake(ctx, take, result, alignment, prepared, key, assetId), { signal: ctx.signal });
+    partSaved();
   } catch (err) {
     if (err instanceof NonRetryableError) throw err;
     // Paid for but not kept (a fault after the audio came back): the take is closed, so no retry of the job buys it again.
     const closed = await ctx.db.voiceGeneration
       .updateMany({ where: { id: take.id, status: 'GENERATING' }, data: { status: 'FAILED', providerCallId: callId, error: `Not kept after the audio came back (paid for; ${stored ? `stored at ${key}` : 'not stored'}): ${reason(err)}`, completedAt: new Date() } })
       .then((r) => r.count === 1, () => false);
-    // Closed above (the storage), or still GENERATING: the next attempt closes it and makes a new take.
+    // Waiting again (the storage, above), or still GENERATING: the next attempt closes it and makes a new take.
     if (!closed) throw err;
     tally.failed++;
     throw new NonRetryableError(`take ${take.generation} of chunk ${chunk.chunkIndex + 1} came back but could not be kept, and a retry would buy it again: ${reason(err)}`);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_DELIVERY, DEFAULT_VOICE_PROFILE_CONFIG, type VoiceTakeConfig } from '@docengine/core';
-import { NonRetryableError, type StageContext } from '@docengine/pipeline';
+import { NonRetryableError, serviceFault, type StageContext } from '@docengine/pipeline';
 import { MockStorageProvider, MockVoiceProvider, ProviderError, type NarrationRequest, type NarrationResult } from '@docengine/providers';
 import { describe, expect, it, vi } from 'vitest';
 import { newRunConfig, type ProfileRow } from './config.ts';
@@ -41,9 +41,16 @@ class MeteredVoice extends MockVoiceProvider {
   asked = 0;
   /** Chunk texts the provider rejects for what they say (HTTP 422), whatever the credits. */
   rejects = new Set<string>();
+  /** The service does not answer once this many takes were made. */
+  downAfter = Infinity;
+  /** Chunk texts it never answers for, though it makes the others. */
+  silentFor = new Set<string>();
   override async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
     this.asked++;
     await new Promise((resolve) => setTimeout(resolve, 1));
+    if (this.bought.length >= this.downAfter || this.silentFor.has(req.text)) {
+      throw new ProviderError('mock', 'text-to-speech: HTTP 503: down', true, { status: 503, attempts: 3 });
+    }
     if (this.rejects.has(req.text)) throw new ProviderError('mock', 'text rejected', false, { status: 422 });
     if (this.credits <= 0) throw this.refusal();
     this.credits--;
@@ -168,13 +175,25 @@ function studio(voice = new MeteredVoice(), concurrency = 2, variants: readonly 
   const m = memory(voice, variants);
   let jobs = 0;
   let calls = 0;
+  /** The files kept, and what the storage answers instead of keeping one (null: it keeps it). */
+  const files = { stored: 0, down: null as ProviderError | null };
+  const storage = new MockStorageProvider();
+  const put = storage.put.bind(storage);
+  storage.put = async (...args) => {
+    if (files.down) throw files.down;
+    files.stored++;
+    return put(...args);
+  };
+  // The server that runs the jobs; another one takes over after a restart.
+  let stage = createVoiceStage({ concurrency, storeRetryDelayMs: 0 });
+  const restart = () => void (stage = createVoiceStage({ concurrency, storeRetryDelayMs: 0 }));
   /** One VOICE job on the run or the comparison's runs (a retry is a new job with the same input); its error when it fails. */
   const job = async (input: Record<string, unknown> = { runIds: m.runs.map((r) => r.id) }): Promise<unknown> => {
     const ctx = {
       job: { id: `job-${++jobs}`, input, attempts: 1 },
       project: { id: m.run.projectId },
       db: m.db,
-      providers: { voice, storage: new MockStorageProvider() },
+      providers: { voice, storage },
       logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
       signal: new AbortController().signal,
       progress: async () => undefined,
@@ -183,9 +202,9 @@ function studio(voice = new MeteredVoice(), concurrency = 2, variants: readonly 
         return fn();
       },
     } as unknown as StageContext;
-    return createVoiceStage({ concurrency }).run(ctx).catch((err: unknown) => err);
+    return stage.run(ctx).catch((err: unknown) => err);
   };
-  return { ...m, voice, job };
+  return { ...m, voice, job, files, restart };
 }
 
 /** The spoken text each chunk sends (plain narration: the sentence itself). */
@@ -458,6 +477,90 @@ describe('a regeneration or a comparison the voice account stops, and its Retry 
     expect(bought(s.voice)).toEqual([1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
     // Each variant has its own assembly of all five chunks.
     expect(s.runs.map((r) => (s.assemblies.filter((a) => a.runId === r.id).at(-1)!.entries as unknown[]).length)).toEqual([5, 5]);
+  });
+});
+
+describe('a narration waits for a service that is down (KI-970)', () => {
+  /** What the runner tells the wait by: the service's own error behind the job's sentence. */
+  const downSaid = (err: unknown) => ({ said: (err as Error).message, down: serviceFault(err) });
+  const statuses = (s: ReturnType<typeof studio>) => [1, 2, 3, 4, 5].map((n) => s.takesOf(n).map((t) => t.status).join());
+
+  for (const workers of [1, 2]) {
+    it(`the voice service down from the start, ${workers} worker(s): no take fails, the asking stops, and the next try makes them all`, async () => {
+      const s = studio(new MeteredVoice(), workers);
+      s.voice.downAfter = 0;
+      expect(downSaid(await s.job())).toEqual({
+        said: 'The voice service is not answering. The takes already made are kept, and only the missing ones are asked for again. It said: [mock] text-to-speech: HTTP 503: down',
+        down: 'The mock service is having trouble (HTTP 503)',
+      });
+      // Two in a row say that the service is down; a second worker may have asked for one more by then.
+      expect(s.voice.asked).toBe(1 + workers);
+      expect(statuses(s)).toEqual(Array(5).fill('PENDING'));
+      expect(s.takesOf(1)[0]!.error).toMatch(/^Not made yet: the voice service did not answer\. It is asked for again\./);
+      s.voice.downAfter = Infinity;
+      expect(await s.job()).toMatchObject({ generated: 5, failed: 0 });
+      expect(bought(s.voice)).toEqual([1, 2, 3, 4, 5]);
+      expect(s.takes.every((t) => t.generation === 1 && t.error === null)).toBe(true);
+    });
+  }
+
+  it('gone after two takes: the job does not pass for done with three parts missing, and the next try makes those three', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    s.voice.downAfter = 2;
+    expect(downSaid(await s.job()).down).toBe('The mock service is having trouble (HTTP 503)');
+    expect(statuses(s)).toEqual(['IN_REVIEW', 'IN_REVIEW', 'PENDING', 'PENDING', 'PENDING']);
+    s.voice.downAfter = Infinity;
+    expect(await s.job()).toMatchObject({ generated: 3, failed: 0 });
+    expect(bought(s.voice)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('one part it does not answer for holds nobody up: the others are made, and it alone is asked for again', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    s.voice.silentFor.add(SENTENCES[1]!);
+    expect(downSaid(await s.job()).down).not.toBeNull();
+    expect(statuses(s)).toEqual(['IN_REVIEW', 'PENDING', 'IN_REVIEW', 'IN_REVIEW', 'IN_REVIEW']);
+    s.voice.silentFor.clear();
+    const asked = s.voice.asked;
+    expect(await s.job()).toMatchObject({ generated: 1, failed: 0 });
+    expect(s.voice.asked).toBe(asked + 1);
+  });
+
+  it('the storage down after a take was paid for: nothing more is bought, and the next try stores it without paying again', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    s.files.down = new ProviderError('s3', 'PUT a.mp3: HTTP 503', true, { status: 503 });
+    expect(downSaid(await s.job())).toMatchObject({
+      said: expect.stringMatching(/^The file storage is not answering, so no more narration is bought until it does\./),
+      down: 'The s3 service is having trouble (HTTP 503)',
+    });
+    expect(bought(s.voice)).toEqual([1]);
+    expect(statuses(s)).toEqual(Array(5).fill('PENDING'));
+    expect(s.takesOf(1)[0]!.error).toMatch(/^Made and paid for, not stored yet/);
+    s.files.down = null;
+    expect(await s.job()).toMatchObject({ generated: 5, failed: 0 });
+    expect(bought(s.voice)).toEqual([1, 2, 3, 4, 5]);
+    expect(s.files.stored).toBe(5);
+    // The one take kept its call in the ledger.
+    expect(s.takesOf(1)[0]).toMatchObject({ status: 'IN_REVIEW', providerCallId: 'call-1' });
+  });
+
+  it('… and makes it again when the server was restarted meanwhile: no part of the narration is left out', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    s.files.down = new ProviderError('s3', 'PUT a.mp3: HTTP 503', true, { status: 503 });
+    await s.job();
+    s.files.down = null;
+    s.restart();
+    expect(await s.job()).toMatchObject({ generated: 5, failed: 0 });
+    expect(bought(s.voice)).toEqual([1, 1, 2, 3, 4, 5]);
+  });
+
+  it('a Retry that finds nothing to ask for does not pass for a finished narration when there is no audio at all', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    for (const text of SENTENCES) s.voice.rejects.add(text);
+    expect((await s.job() as Error).message).toMatch(/^No take could be generated \(5 failed\)/);
+    const again = await s.job();
+    expect(again).toBeInstanceOf(NonRetryableError);
+    expect((again as Error).message).toMatch(/^This narration has no audio: every part of it failed before for a reason of its own/);
+    expect(s.voice.asked).toBe(5);
   });
 });
 

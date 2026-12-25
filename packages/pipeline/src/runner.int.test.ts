@@ -526,7 +526,7 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
   it('has one more each time, seen by the stage as it runs, and never more than eight in all', async () => {
     const { tries, job } = await drained(async (ctx) => {
       const claimed = ctx.job.maxAttempts;
-      await search(ctx);
+      partSaved();
       if (claimed < 8) await vi.waitFor(() => expect(ctx.job.maxAttempts).toBe(claimed + 1), { timeout: 5_000 });
       else await pause(100);
       throw new Error('the same thing again');
@@ -543,8 +543,16 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
     expect(idle.tries).toEqual(['1/3', '2/3', '3/3']);
     expect(idle.job).toMatchObject({ status: 'FAILED', attempts: 3, maxAttempts: 3 });
 
-    const short = await drained(async (ctx) => {
+    // Nor for a call it paid for alone: what came of it was kept nowhere, and the next try pays for it again.
+    const paid = await drained(async (ctx) => {
       await search(ctx);
+      await pause(100);
+      throw new Error('the same thing again');
+    });
+    expect(paid.tries).toEqual(['1/3', '2/3', '3/3']);
+
+    const short = await drained(async () => {
+      partSaved();
       await pause(100);
       throw new Error('the same thing again');
     }, { heartbeatIntervalMs: 10 });
@@ -598,7 +606,7 @@ describe('an attempt that got something done gets its try back (KI-970)', () => 
     const handler: StageHandler = {
       type: 'RESEARCH', mock: true,
       run: async (ctx) => {
-        await search(ctx);
+        partSaved();
         await vi.waitFor(() => expect(ctx.job.maxAttempts).toBe(4), { timeout: 5_000 });
         credited();
         return new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(new Error('aborted'))));
