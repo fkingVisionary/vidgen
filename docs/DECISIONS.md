@@ -6996,8 +6996,8 @@ fields on the drawings' own records, with no migration.
 
 ## SW-190: A story that is already made stays in its episode unless its owner decides otherwise (KI-968)
 
-Date: 2026-12-25. Status: in code, not yet deployed (KI-968). Reversible: the code; no migration and no stored data to
-change back.
+Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-968). Reversible: the code; no migration and
+no stored data to change back.
 
 -  **What is decided.** "Made" means that the story's narration is finished, or anything after it. The Judge of the
   running order never drops such a story, and at L0 it drops none at all: its owner is asked, and going on keeps the
@@ -7020,7 +7020,7 @@ change back.
 
 ## SW-191: A render waits for a silent service inside its try, and goes on without a check but never without a person (KI-969)
 
-Date: 2026-12-25. Status: in code, not yet deployed (KI-969). Reversible: the code; no migration.
+Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-969). Reversible: the code; no migration.
 
 -  **What is decided.** One allowance for all services: 45 minutes of waiting in a try, at least 2 more each time a
   service answers again, 90 at the most. Then the try ends with everything kept, and the job's next try goes on from
@@ -7043,7 +7043,7 @@ Date: 2026-12-25. Status: in code, not yet deployed (KI-969). Reversible: the co
 
 ## SW-192: A job waits for a service that is down, and a long job is ended only by tries that got nothing done (KI-970)
 
-Date: 2026-12-25. Status: in code, not yet deployed (KI-970). Reversible: the code; no migration.
+Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-970). Reversible: the code; no migration.
 
 -  **What is decided.** A failure of a service is told from the job's own error. The first is waited for: 1, 5, 15 and
   then 30 minutes, counted from the last time the job got something done. The second is tried again after seconds, as
@@ -7063,8 +7063,8 @@ Date: 2026-12-25. Status: in code, not yet deployed (KI-970). Reversible: the co
 
 ## SW-193: Research waits out short trouble, and a person's reason for rejecting it steers the next round (KI-971)
 
-Date: 2026-12-25. Status: in code, not yet deployed (KI-971). Reversible: the code; no migration, and saved progress
-stays readable.
+Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-971). Reversible: the code; no migration, and
+saved progress stays readable.
 
 -  **What is decided.** What a search or a reading lost to a passing fault is asked again in the same run, and then by
   the job's own tries with the service's raw error, so that the Director asks the owner and does not replace the story.
@@ -7083,8 +7083,8 @@ stays readable.
 
 ## SW-194: A story made after others aims at the time the episode has left, and the aim never blocks a script (KI-972)
 
-Date: 2026-12-25. Status: in code, not yet deployed (KI-972). Reversible: the code; for one story, remove
-`aimMaxMinutes` from its project's metadata.
+Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-972). Reversible: the code; for one story,
+remove `aimMaxMinutes` from its project's metadata.
 
 -  **The sum.** The episode's longest running time, less the presenter's parts, less the stories already written, shared
   by the stories still to write, in whole minutes, never under 5 or over 7. For the pilot: 4 to 6 minutes, aiming at
@@ -7105,7 +7105,7 @@ Date: 2026-12-25. Status: in code, not yet deployed (KI-972). Reversible: the co
 
 ## SW-195: How figures are said is decided by rules in code, and a corrected name is recorded again only where it still counts (KI-973)
 
-Date: 2026-12-25. Status: in code, not yet deployed (KI-973). Reversible: the code; no migration.
+Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-973). Reversible: the code; no migration.
 
 -  **Rules, not a model.** Free, the same every time, and held by a table of phrases. A four-digit number is a year
   unless something shows that it is counted. A sum before the thing it describes is singular ("a five million dollar
