@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { ASK_ARM_MS, ASK_WORDS, allPractice, armed, autopilotAsk, judgeAsk, judgePractice, publishAsk, requesterWords, retryAsk, tookWords } from './ask-plan.ts';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ChannelView } from '@docengine/core';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ASK_ARM_MS, ASK_WORDS, allPractice, armed, autonomyAsk, autonomySaved, autopilotAsk, judgeAsk, judgePractice, publishAsk, raisesLevel, requesterWords, retryAsk, tookWords } from './ask-plan.ts';
+import { setDisplayCurrency } from './format.ts';
+import { AutonomySection } from './pages/ChannelPage.tsx';
+import channelPageSource from './pages/ChannelPage.tsx?raw';
 
 describe('the question before a paid tap (KI-911)', () => {
   it('says what it does and that it spends money, in short plain sentences', () => {
@@ -109,5 +116,160 @@ describe('the question before a paid tap (KI-911)', () => {
     expect(requesterWords('dashboard')).toBe('you');
     expect(requesterWords(' Dashboard ')).toBe('you');
     expect(`by ${requesterWords('dashboard')}`).toBe('by you');
+  });
+});
+
+describe('the question before a channel’s level is raised (KI-975)', () => {
+  afterEach(() => {
+    setDisplayCurrency(null);
+    vi.unstubAllGlobals();
+  });
+  type Ask = Parameters<typeof autonomyAsk>[0];
+  /** The pilot as it stands: story 1 made (about $79), three stories to come, a budget of $250 and nothing else open. */
+  const cost = { spentUsd: 79, capUsd: 250, expectedTotalUsd: 184.4 };
+  const ask = (over: Partial<Ask> = {}) =>
+    autonomyAsk({
+      name: 'Say What?',
+      from: 'L0',
+      to: 'L1',
+      autonomy: { autopilotOn: true, wouldMove: 5, films: 0 },
+      episodes: [{ cost }],
+      ...over,
+    });
+
+  it('says what goes on by itself, about what it still costs, where it stops and what stays the owner’s', () => {
+    expect(ask()).toBe(
+      'Set Say What? to Two gates? The studio then makes this episode’s stories on its own, without asking at each ' +
+        'step. Expected still to spend: about $105, never more than the episode’s budget of $250, of which about $79 ' +
+        'is spent. You still approve the finished video.',
+    );
+    setDisplayCurrency({ currency: 'AUD', rate: 1.5 });
+    expect(ask()).toContain('about $105 (about A$158), never more than the episode’s budget of $250');
+  });
+
+  it('counts the channel’s other open videos, and never an episode’s own stories as videos', () => {
+    expect(ask()).not.toContain('other open video');
+    const films = (n: number) => ask({ autonomy: { autopilotOn: true, wouldMove: 5 + n, films: n } });
+    expect(films(1)).toMatch(/ 1 other open video of this channel also moves on, within its own budget\.$/);
+    expect(films(3)).toMatch(/ 3 other open videos of this channel also move on, each within its own budget\.$/);
+  });
+
+  it('makes up no figure: unknown, it is what is left of the budget', () => {
+    const money = (over: Partial<typeof cost> | { capUsd: null } | { expectedTotalUsd: null }) =>
+      ask({ episodes: [{ cost: { ...cost, ...over } }] });
+    expect(money({ expectedTotalUsd: null })).toContain(
+      ' It can spend up to what is left of the episode’s budget of $250, of which about $79 is spent. ',
+    );
+    expect(money({ expectedTotalUsd: null, capUsd: null } as never)).toContain(
+      ' It can spend up to what is left of the budget. ',
+    );
+    // An estimate the spend has passed says nothing about what is still to come.
+    expect(money({ expectedTotalUsd: 60 })).toContain(' It can spend up to what is left of ');
+    expect(money({ capUsd: null })).toContain('about $105, never more than the episode’s budget. ');
+    // The list could not be read at all.
+    for (const episodes of [null, undefined]) {
+      expect(ask({ episodes })).toBe(
+        'Set Say What? to Two gates? The studio then makes every open video of this channel on its own, without ' +
+          'asking at each step. It can spend up to what is left of each one’s budget. You still approve each ' +
+          'finished video.',
+      );
+    }
+  });
+
+  it('never says "never more than" of a budget the estimate passes: the episode stops there and asks', () => {
+    const tight = ask({ episodes: [{ cost: { ...cost, capUsd: 120 } }] });
+    expect(tight).toContain(
+      'Expected still to spend: about $105. That is more than is left of the episode’s budget of $120, of which ' +
+        'about $79 is spent: it stops there and asks you.',
+    );
+    expect(tight).not.toContain('never more');
+    expect(ask({ episodes: [{ cost: { ...cost, capUsd: 79 } }] })).toContain(
+      'It has reached the episode’s budget of $79, so it stops and asks you before it spends more.',
+    );
+  });
+
+  it('two open episodes: both named, their estimates together, each with its own budget', () => {
+    const second = { cost: { spentUsd: 0.4, capUsd: 90, expectedTotalUsd: 80.4 } };
+    expect(ask({ episodes: [{ cost }, second] })).toBe(
+      'Set Say What? to Two gates? The studio then makes the stories of 2 open episodes on its own, without asking ' +
+        'at each step. Expected still to spend: about $185 in all. Each episode stops and asks you at its own ' +
+        'budget. You still approve each finished video.',
+    );
+    expect(ask({ episodes: [{ cost }, { cost: { ...cost, expectedTotalUsd: null } }] })).toContain(
+      'They can spend up to what is left of their budgets.',
+    );
+  });
+
+  it('without an open episode: the channel’s open films, or that nothing starts', () => {
+    expect(ask({ episodes: [], autonomy: { autopilotOn: true, wouldMove: 1, films: 1 } })).toBe(
+      'Set Say What? to Two gates? The studio then makes this channel’s open video on its own, without asking at ' +
+        'each step. It can spend up to what is left of its budget. You still approve the finished video.',
+    );
+    expect(ask({ episodes: [], autonomy: { autopilotOn: true, wouldMove: 4, films: 4 } })).toContain(
+      'makes every open video of this channel on its own',
+    );
+    const none = ask({ episodes: [], autonomy: { autopilotOn: true, wouldMove: 0, films: 0 } });
+    expect(none).toContain('No video of this channel is open, so nothing starts now.');
+    expect(none).not.toContain('$');
+  });
+
+  it('autopilot off: nothing starts, and no money is named; not known: worded as if it is on', () => {
+    const off = ask({ autonomy: { autopilotOn: false, wouldMove: 5, films: 0 } });
+    expect(off).toContain('Nothing starts now: the studio’s autopilot is switched off, so every step still waits');
+    expect(off).not.toMatch(/\$|makes/);
+    for (const autonomy of [null, undefined]) {
+      expect(ask({ autonomy })).toContain('The studio then makes this episode’s stories on its own');
+      expect(ask({ autonomy })).toMatch(/Any other open video of this channel also moves on\.$/);
+    }
+  });
+
+  it('is asked only before a raise: lowering the level, or the same level, is saved at once', () => {
+    expect(raisesLevel('L0', 'L1')).toBe(true);
+    expect(raisesLevel('L1', 'L0')).toBe(false);
+    expect(ask({ from: 'L1', to: 'L0' })).toBeNull();
+    expect(ask({ from: 'L1', to: 'L1' })).toBeNull();
+  });
+
+  it('says afterwards how many projects moved, with no code name', () => {
+    const on = { autopilotOn: true, wouldMove: 5, films: 0 };
+    expect(autonomySaved({ level: 'L1', moved: 5, autonomy: on })).toBe(
+      'Saved: Two gates. The studio now moves 5 open projects of this channel on by itself (an episode counts as its ' +
+        'stories and its presenter’s part).',
+    );
+    expect(autonomySaved({ level: 'L1', moved: 1, autonomy: { ...on, films: 1 } })).toBe(
+      'Saved: Two gates. The studio now moves 1 open project of this channel on by itself.',
+    );
+    expect(autonomySaved({ level: 'L1', moved: 0, autonomy: on })).toMatch(/nothing starts now\.$/);
+    expect(autonomySaved({ level: 'L1', moved: 5, autonomy: { ...on, autopilotOn: false } })).toBe(
+      'Saved: Two gates. Nothing starts: the studio’s autopilot is switched off.',
+    );
+    expect(autonomySaved({ level: 'L0', moved: 5, autonomy: on })).toBe(
+      'Saved: Manual. Nothing new starts by itself; what is already running finishes.',
+    );
+    for (const said of [ask(), ask({ autonomy: null }), autonomySaved({ level: 'L1', moved: 5, autonomy: on })]) {
+      expect(said).not.toMatch(/\bL[0-2]\b|AUTOPILOT_ENABLED|EPISODE_/);
+    }
+  });
+
+  it('reads the money from the open episodes, never from the readiness of one (that read can start paid work)', async () => {
+    // What the section reads, asked for real with a stand-in for the network: every address its queries would call.
+    const client = new QueryClient();
+    const channel = { id: 'c1', slug: 'say-what', name: 'Say What?', autonomyLevel: 'L0' } as unknown as ChannelView;
+    const html = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(AutonomySection, { channelRef: 'say-what', channel })),
+    );
+    expect(html).toMatch(/<button type="submit"[^>]*min-h-11[^>]*disabled=""[^>]*>Save<\/button>/);
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', (url: string) => {
+      asked.push(String(url));
+      return Promise.reject(new Error('no network in a test'));
+    });
+    for (const query of client.getQueryCache().getAll()) {
+      await Promise.resolve((query.options.queryFn as () => unknown)()).catch(() => undefined);
+    }
+    expect(asked.some((url) => url.endsWith('/api/episodes?open=true'))).toBe(true);
+    expect(asked.filter((url) => url.includes('readiness'))).toEqual([]);
+    // Nor anywhere else on the channel's page.
+    expect(channelPageSource).not.toMatch(/\.readiness\s*\(/);
   });
 });

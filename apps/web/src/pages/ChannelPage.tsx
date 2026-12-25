@@ -1,8 +1,8 @@
-import { ACTIVITY_WORDS, AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, PRESENTER_SET_KEYS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type GuideRuleArea, type MusicSource, type MusicTone, type ScriptStyleKey } from '@docengine/core';
+import { ACTIVITY_WORDS, AUTONOMY_LABELS, AUTONOMY_LEVELS, BUILT_AUTONOMY_LEVELS, PRESENTER_SET_KEYS, SCRIPT_STYLES, SCRIPT_STYLE_PROFILES, type AutonomyLevel, type ChannelView, type GuideRuleArea, type MusicSource, type MusicTone, type ScriptStyleKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, useParams } from 'react-router';
-import { api, lifecycleApi, type CastLibraryView, type EffectiveGuideView, type MusicTrackView } from '../api.ts';
+import { api, episodesApi, lifecycleApi, type CastLibraryView, type EffectiveGuideView, type MusicTrackView } from '../api.ts';
 import {
   AREA_WORDS,
   BASIS_WORDS,
@@ -36,6 +36,8 @@ import { BrandSection, CostumesWaitingLine } from '../components/brand.tsx';
 import { CastRedraw } from '../components/cast-redraw.tsx';
 import { ModernSamples } from '../components/modern-samples.tsx';
 import { NewVideoButton } from '../components/episode/ChannelMark.tsx';
+import { AskFirst } from '../components/ask-first.tsx';
+import { autonomyAsk, autonomySaved, raisesLevel } from '../ask-plan.ts';
 import { SHEET_WORDS, guideMakes } from '../episode-plan.ts';
 import { levelSaid } from '../judge-plan.ts';
 import { ERA_CHOICES, ERA_WORDS, eraFormOf, eraFromForm, eraSummary, type EraForm } from '../era-plan.ts';
@@ -128,7 +130,7 @@ export function ChannelPage() {
       {/* MODERN-1: the person and place of today a story of the last decades is drawn with (amber while none is picked). */}
       {!archived && <ModernSamples channelRef={ref} />}
       <BrandSection channelRef={ref} />
-      {managesChannel && channel?.status === 'ACTIVE' && <AutonomySection key={channel.autonomyLevel} channelRef={ref} level={channel.autonomyLevel} />}
+      {managesChannel && channel?.status === 'ACTIVE' && <AutonomySection channelRef={ref} channel={channel} />}
       {!archived && managesChannel && <ConnectionSection channelRef={ref} />}
       {archived ? <KeptIdeasSection channelRef={ref} /> : anthologyOf(guide.data) ? <EpisodesSection name={name} slug={channel?.slug ?? ref} format={anthologyOf(guide.data)!} active={channel?.status === 'ACTIVE'} /> : <IdeasSection channelRef={ref} />}
       {!archived && <ScriptStyleSection guide={guide.data} />}
@@ -203,36 +205,71 @@ const Tones = ({ tones, tone }: { tones: readonly string[]; tone: string }) => (
   </span>
 );
 
-/** Who decides the gates of the channel's productions: L0 a person every time, L1 the Judge between the idea and the finished video. */
-function AutonomySection({ channelRef, level }: { channelRef: string; level: AutonomyLevel }) {
+/**
+ * Who decides the gates of the channel's productions: L0 a person every time, L1 the Judge between the idea and the
+ * finished video. KI-975: a raise starts paid work on every open video of the channel at once, so it is asked about
+ * first, with what goes on by itself and about what it costs (autonomyAsk); lowering the level saves at once. The
+ * money comes from the open episodes as Making reads them: never from an episode's readiness, whose read can start a
+ * paid set of topic ideas.
+ */
+export function AutonomySection({ channelRef, channel }: { channelRef: string; channel: ChannelView }) {
+  const level = channel.autonomyLevel;
   const [chosen, setChosen] = useState<AutonomyLevel>(level);
-  const save = useChannelChange(() => api.setChannelAutonomy(channelRef, { level: chosen }), () => undefined);
+  // The choice goes back to the channel's level whenever that changes (a pause elsewhere, a save here).
+  useEffect(() => setChosen(level), [level]);
+  const raising = raisesLevel(level, chosen);
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
+  const episodes = useQuery({
+    queryKey: ['episodes', 'open'],
+    queryFn: () => episodesApi.list(true),
+    enabled: raising && health.data?.episodes === true,
+  });
+  const question = autonomyAsk({
+    name: channel.name,
+    from: level,
+    to: chosen,
+    autonomy: channel.autonomy,
+    episodes: health.data?.episodes === false ? [] : episodes.data?.filter((e) => e.channel.id === channel.id),
+  });
+  const save = useChannelChange((to: AutonomyLevel) => api.setChannelAutonomy(channelRef, { level: to }));
+  const off = chosen === level || save.isPending;
   return (
     <Section title="Autonomy" id="autonomy">
       <p className="text-xs text-stone-500">
         Its productions inherit it. On Two gates you approve the idea (the research dossier) and the finished video; the Judge scores every gate between, sends work back with fixes (at most twice) and leaves anything it doubts to you. Every paid step stays within the per-video budget.
       </p>
-      <form
-        className="flex flex-wrap items-end gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          save.mutate(undefined);
-        }}
-      >
-        <label className="block min-w-0 flex-1 basis-64">
-          <span className="block text-xs text-stone-500">Level</span>
-          <select value={chosen} onChange={(e) => setChosen(e.target.value as AutonomyLevel)} className={input} aria-label="Autonomy level">
-            {AUTONOMY_LEVELS.map((l) => (
-              <option key={l} value={l} disabled={!BUILT_AUTONOMY_LEVELS.includes(l)}>
-                {levelSaid(AUTONOMY_LABELS[l])}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="submit" className={primary} disabled={chosen === level || save.isPending}>
-          Save
-        </button>
-      </form>
+      <AskFirst question={question ?? ''} onYes={() => save.mutate(chosen)} off={off}>
+        {(askFirst) => (
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (off) return;
+              if (question) askFirst();
+              else save.mutate(chosen);
+            }}
+          >
+            <label className="block min-w-0 flex-1 basis-64">
+              <span className="block text-xs text-stone-500">Level</span>
+              <select value={chosen} onChange={(e) => setChosen(e.target.value as AutonomyLevel)} className={`${input} min-h-11`} aria-label="Autonomy level">
+                {AUTONOMY_LEVELS.map((l) => (
+                  <option key={l} value={l} disabled={!BUILT_AUTONOMY_LEVELS.includes(l)}>
+                    {levelSaid(AUTONOMY_LABELS[l])}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className={`${primary} min-h-11`} disabled={off}>
+              Save
+            </button>
+          </form>
+        )}
+      </AskFirst>
+      {save.data && save.data.autonomyLevel === chosen && (
+        <p className="text-sm break-words text-stone-700" role="status" data-autonomy-saved>
+          {autonomySaved({ level: save.data.autonomyLevel, moved: save.data.projects, autonomy: channel.autonomy })}
+        </p>
+      )}
       {save.error && <p className="text-xs break-words text-red-700">{plainReason(save.error.message)}</p>}
     </Section>
   );

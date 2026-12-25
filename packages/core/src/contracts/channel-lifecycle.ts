@@ -202,6 +202,16 @@ export interface ChannelListItemView {
   characters: number;
 }
 
+/** What a raise of the channel's autonomy level would set going now (KI-975): the owner is told before they say yes. */
+export interface ChannelAutonomyView {
+  /** Whether the studio's autopilot is switched on: off, a raise starts nothing. */
+  autopilotOn: boolean;
+  /** How many of its projects the raise sends the autopilot to: every one neither published nor archived. */
+  wouldMove: number;
+  /** Those of them that are single films: the others are an episode's own stories and presenter. */
+  films: number;
+}
+
 /** One channel, whatever its status (GET /api/channels/:ref, and what PUT …/status returns). */
 export interface ChannelView extends ChannelListItemView {
   /** The channel it was folded into when archived (null: none, or not archived). */
@@ -222,4 +232,6 @@ export interface ChannelView extends ChannelListItemView {
    * channel is active). Resuming with `restoreLevel: true` brings it back at this level (KI-365).
    */
   levelBeforePause: AutonomyLevel | null;
+  /** Only on GET /api/channels/:ref (KI-975). Absent: a server from before it, or the answer to a status change. */
+  autonomy?: ChannelAutonomyView;
 }
