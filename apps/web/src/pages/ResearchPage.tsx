@@ -6,16 +6,20 @@ import {
   type ApprovalDecision,
   type ClaimVerdict,
   type DossierView,
+  type IdeaRisk,
   type ProjectDetailView,
 } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { api } from '../api.ts';
+import { allPractice } from '../ask-plan.ts';
 import { SourceTypeBadge, VerdictBadge } from '../components/badges.tsx';
 import { ProjectNav, hasStoryPage } from '../components/ProjectNav.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section } from '../components/evidence.tsx';
+import { RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
+import { rejectResearchAsk } from '../research-plan.ts';
 
 type Tab = 'claims' | 'sources' | 'story' | 'questions' | 'quality';
 
@@ -83,7 +87,14 @@ export function ResearchPage() {
         </p>
       </div>
 
-      {p.status === 'RESEARCH_REVIEW' && d.status === 'IN_REVIEW' && <ApprovalPanel projectId={p.id} version={d.version} />}
+      {p.status === 'RESEARCH_REVIEW' && d.status === 'IN_REVIEW' && (
+        <ApprovalPanel
+          projectId={p.id}
+          version={d.version}
+          costUsd={d.cost.totalUsd}
+          risks={research.data.storyRisks}
+        />
+      )}
 
       <VerdictSummary dossier={d} />
 
@@ -163,8 +174,20 @@ function VerdictSummary({ dossier: d }: { dossier: DossierView }) {
   );
 }
 
-function ApprovalPanel({ projectId, version }: { projectId: string; version: number }) {
+function ApprovalPanel({ projectId, version, costUsd, risks }: {
+  projectId: string;
+  version: number;
+  /** What this version's research cost, for the price of doing it again. */
+  costUsd: number;
+  risks: IdeaRisk[] | undefined;
+}) {
   const [notes, setNotes] = useState('');
+  const health = useQuery({ queryKey: ['health'], queryFn: api.health });
+  const rejectAsk = rejectResearchAsk({
+    noted: notes.trim() !== '',
+    practice: allPractice(health.data?.providers),
+    lastUsd: costUsd,
+  });
   const queryClient = useQueryClient();
   const decide = useMutation({
     mutationFn: (decision: ApprovalDecision) => api.approve(projectId, { gate: 'RESEARCH', decision, notes: notes || undefined }),
@@ -179,6 +202,7 @@ function ApprovalPanel({ projectId, version }: { projectId: string; version: num
       <p className="text-sm text-violet-800">
         Automated checks are not an approval. Review the claims (especially disputed, unverified and myth claims) and the sources before approving.
       </p>
+      <StoryWarnings risks={risks} />
       <textarea
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
@@ -190,9 +214,15 @@ function ApprovalPanel({ projectId, version }: { projectId: string; version: num
         <button disabled={decide.isPending} onClick={() => decide.mutate('APPROVED')} className="rounded-md bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-40">
           Approve research
         </button>
-        <button disabled={decide.isPending} onClick={() => decide.mutate('REJECTED')} className="rounded-md bg-white px-3 py-1.5 text-sm font-medium text-red-700 ring-1 ring-red-300 hover:bg-red-50 disabled:opacity-40">
+        <RejectResearch
+          version={version}
+          question={rejectAsk}
+          onYes={() => decide.mutate('REJECTED')}
+          off={decide.isPending}
+          className="rounded-md bg-white px-3 py-1.5 text-sm font-medium text-red-700 ring-1 ring-red-300 hover:bg-red-50 disabled:opacity-40"
+        >
           Reject → research again
-        </button>
+        </RejectResearch>
         <button disabled={decide.isPending} onClick={() => decide.mutate('FLAGGED')} className="rounded-md bg-white px-3 py-1.5 text-sm font-medium text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50 disabled:opacity-40">
           Flag (no status change)
         </button>

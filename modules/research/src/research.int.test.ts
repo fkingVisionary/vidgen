@@ -1,17 +1,111 @@
 import { ProjectService, PostgresJobQueue, JobRunner, createMockStageHandlers } from '@docengine/pipeline';
-import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
+import {
+  ALL_MOCK,
+  ProviderError,
+  createProviders,
+  type ObjectGenerationRequest,
+  type ObjectGenerationResult,
+  type ProviderSet,
+  type ResearchQuery,
+  type SearchResponse,
+} from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import type { ResearchConfig } from './config.ts';
 import { buildDossierReport } from './report.ts';
 import { createResearchStage } from './stage.ts';
-import { FAKE_CORPUS_GATE, FakeResearchAI, FakeResearchProvider } from './testing.ts';
+import type { ReadOutput } from './schemas.ts';
+import { FAKE_CORPUS, FAKE_CORPUS_GATE, FakeResearchAI, FakeResearchProvider } from './testing.ts';
 
 const db = useTestDatabase();
 
-function setup(gate = FAKE_CORPUS_GATE, overrides: Partial<ResearchConfig> = {}) {
-  const ai = new FakeResearchAI();
-  const research = new FakeResearchProvider();
+/** Searches that do not get through (KI-971): `down` says so for a query and the time it is asked, from 1. */
+class FlakySearch extends FakeResearchProvider {
+  private readonly asked = new Map<string, number>();
+
+  constructor(
+    private readonly down: (query: string, time: number) => boolean,
+    /** Which of the pages found a query returns (all of them unless said). */
+    private readonly finds: (query: string, url: string) => boolean = () => true,
+  ) {
+    super();
+  }
+
+  override async search(q: ResearchQuery): Promise<SearchResponse> {
+    const time = (this.asked.get(q.query) ?? 0) + 1;
+    this.asked.set(q.query, time);
+    if (this.down(q.query, time)) {
+      throw new ProviderError('fake-search', '/search HTTP 429: slow down (test)', true, { status: 429 });
+    }
+    const found = await super.search(q);
+    return { ...found, results: found.results.filter((x) => this.finds(q.query, x.url)) };
+  }
+
+  /** How often it was asked in all, answered or not. */
+  times(): number {
+    return [...this.asked.values()].reduce((n, x) => n + x, 0);
+  }
+}
+
+/** Readings that do not get through: `down` says so for a page and the time it is asked for. Keeps every prompt. */
+class FlakyReader extends FakeResearchAI {
+  readonly users: Record<string, string[]> = {};
+  readonly reads = new Map<string, number>();
+
+  constructor(private readonly down: (url: string, time: number) => boolean = () => false) {
+    super();
+  }
+
+  override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const user = req.messages.map((m) => m.content).join('\n');
+    (this.users[req.task] ??= []).push(user);
+    if (req.task === 'research.read') {
+      const url = /^URL: (.*)$/m.exec(user)![1]!;
+      const time = (this.reads.get(url) ?? 0) + 1;
+      this.reads.set(url, time);
+      if (this.down(url, time)) {
+        throw new ProviderError('fake-ai', 'HTTP 529: overloaded (test)', true, { status: 529 });
+      }
+    }
+    return super.generateObject(req);
+  }
+
+  times(): number {
+    return [...this.reads.values()].reduce((n, x) => n + x, 0);
+  }
+}
+
+/** Reads the page of the notarial records as one passage longer than the review used to see of a quote. */
+class LongQuotes extends FlakyReader {
+  static readonly PASSAGE = FAKE_CORPUS.find((e) => e.url.includes('jstor.org'))!.facts.join(' ');
+
+  override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const answer = await super.generateObject(req);
+    if (req.task === 'research.read' && this.users[req.task]!.at(-1)!.includes('URL: https://www.jstor.org/'))
+      (answer.object as ReadOutput).evidence[0]!.quote = LongQuotes.PASSAGE;
+    return answer;
+  }
+}
+
+/** Search results that hold half a character on its own, as a service that cuts its excerpts anywhere may send them. */
+class BrokenText extends FakeResearchProvider {
+  override async search(q: ResearchQuery): Promise<SearchResponse> {
+    const found = await super.search(q);
+    // The titles only of the open-access copies: a paywalled page's own title is what its copy is looked up by.
+    const title = (t: string) => (q.query.startsWith('"') ? `${t} \ud83d` : t);
+    const snippet = (r: { url: string; snippet: string }) =>
+      r.url.includes('metmuseum.org') ? `${'x'.repeat(1_999)}\u{1f337} more` : `${r.snippet} \ud83d`;
+    return { ...found, results: found.results.map((r) => ({ ...r, title: title(r.title), snippet: snippet(r) })) };
+  }
+}
+
+function setup<A extends FakeResearchAI = FakeResearchAI, S extends FakeResearchProvider = FakeResearchProvider>(
+  gate = FAKE_CORPUS_GATE,
+  overrides: Partial<ResearchConfig> = {},
+  fakes: { ai?: A; research?: S } = {},
+) {
+  const ai = fakes.ai ?? (new FakeResearchAI() as A);
+  const research = fakes.research ?? (new FakeResearchProvider() as S);
   const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai, research };
   const projects = new ProjectService({ db });
   const runner = new JobRunner({
@@ -19,7 +113,14 @@ function setup(gate = FAKE_CORPUS_GATE, overrides: Partial<ResearchConfig> = {})
     queue: new PostgresJobQueue(db),
     projects,
     providers,
-    handlers: { ...createMockStageHandlers(), RESEARCH: createResearchStage({ gate, readConcurrency: 3, searchConcurrency: 3, ...overrides }) },
+    handlers: {
+      ...createMockStageHandlers(),
+      // Asked again as often as the real run (KI-971), without the waits.
+      RESEARCH: createResearchStage(
+        { gate, readConcurrency: 3, searchConcurrency: 3, ...overrides },
+        { searchMs: [0, 0], readMs: [0] },
+      ),
+    },
     retryBaseDelayMs: 0,
   });
   return { ai, research, projects, runner };
@@ -236,5 +337,190 @@ describe('research stage (fake providers, real database)', () => {
     expect((await db.researchDossier.findUniqueOrThrow({ where: { id: v2.id } })).status).toBe('APPROVED');
     expect((await db.project.findUniqueOrThrow({ where: { id: projectId } })).status).toBe('RESEARCH_COMPLETE');
     expect((await db.researchDossier.findUniqueOrThrow({ where: { id: v1.id } })).status).toBe('REJECTED');
+  });
+});
+
+describe('what research keeps and shows of web text (KI-971; fake providers)', () => {
+  it('half a character in a search result is replaced: the progress is saved, and the job needs one try', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { research: new BrokenText() });
+    const { projectId, job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1, error: null });
+    expect(s.research.searches).toBe(9);
+    const snippetOf = async (domain: string) =>
+      (await db.source.findFirstOrThrow({ where: { projectId, domain } })).searchSnippet;
+    expect(await snippetOf('jstor.org')).toMatch(/ \ufffd$/);
+    expect(await snippetOf('repository.test-university.edu')).toMatch(/ \ufffd$/);
+    // A long excerpt is stored cut at 2,000: not through the middle of an emoji.
+    expect(await snippetOf('metmuseum.org')).toBe('x'.repeat(1_999));
+  });
+
+  it('the review sees each quote whole: what a claim is judged by may stand at its end', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new LongQuotes() });
+    const { job } = await runResearch(s);
+    expect(job.status).toBe('SUCCEEDED');
+    expect(LongQuotes.PASSAGE.length).toBeGreaterThan(250);
+    expect(s.ai.users['research.review']).toHaveLength(1);
+    expect(s.ai.users['research.review']![0]).toContain(`<quote>${LongQuotes.PASSAGE}</quote>`);
+  });
+});
+
+const progressOf = async (projectId: string) =>
+  (await db.projectEvent.findMany({ where: { projectId, type: 'JOB_PROGRESS' }, orderBy: { createdAt: 'asc' } })).map(
+    (e) => e.message,
+  );
+/** Five of the thirteen pages that are read. */
+const FIVE = ['rijksmuseum.nl', 'metmuseum.org', 'historytoday.com', 'wikipedia.org', 'tulip-facts-blog.com'];
+const isOneOf = (hosts: readonly string[], url: string) => hosts.some((h) => url.includes(h));
+
+describe('a service that falters during research (KI-971; fake providers)', () => {
+  it('a search that fails twice and then answers gives the full research, in one try of the job', async () => {
+    const s = setup(
+      FAKE_CORPUS_GATE,
+      {},
+      { research: new FlakySearch((q, time) => q.startsWith('prices') && time <= 2) },
+    );
+    const { projectId, job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(s.research.times()).toBe(9 + 4); // both searches about the prices, twice more each
+    const dossier = await db.researchDossier.findFirstOrThrow({ where: { projectId } });
+    expect(dossier).toMatchObject({ version: 1, qualityPassed: true });
+    expect(dossier.stats).toMatchObject({ searches: 9 });
+    const progress = await progressOf(projectId);
+    expect(progress.filter((m) => m.includes('asking again'))).toHaveLength(2);
+    expect(progress.join('\n')).toContain('Discovery: 8 searches (0 failed)');
+  });
+
+  it('a question whose searches never get through has the job try again, and the last try goes on without it', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { research: new FlakySearch((q) => q.startsWith('prices')) });
+    const { projectId, job } = await runResearch(s);
+    // Two tries were ended by the search service's own error (the runner retries it); the third ends as it always did.
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 3 });
+    const retried = await db.projectEvent.findMany({ where: { projectId, type: 'JOB_RETRY_SCHEDULED' } });
+    expect(retried).toHaveLength(2);
+    expect(retried.every((e) => e.message.includes('HTTP 429: slow down (test)'))).toBe(true);
+    expect(s.ai.calls['research.plan']).toBe(1); // the plan was kept
+    expect(s.ai.calls['research.triage']).toBe(1); // nothing was paid for on the part of the searches that ran
+    expect((await progressOf(projectId)).filter((m) => m.includes('(2 failed)'))).toHaveLength(1);
+  });
+
+  it('readings that fail once are asked again in the same try, and no source is lost', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader((url, time) => isOneOf(FIVE, url) && time === 1) });
+    const { projectId, job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(s.ai.times()).toBe(13 + 5);
+    expect(s.ai.calls['research.read']).toBe(13);
+    expect((await db.researchDossier.findFirstOrThrow({ where: { projectId } })).stats).toMatchObject({
+      evidenceVerified: 23,
+    });
+    expect((await progressOf(projectId)).filter((m) => m.includes('5 of 13 sources did not get through'))).toHaveLength(
+      1,
+    );
+  });
+
+  it('readings that keep failing have the job try again, which reads only what is missing', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader((url, time) => isOneOf(FIVE, url) && time <= 2) });
+    const { projectId, job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    expect(
+      [...s.ai.reads]
+        .filter(([, times]) => times === 3)
+        .map(([url]) => url)
+        .every((url) => isOneOf(FIVE, url)),
+    ).toBe(true);
+    expect(s.ai.times()).toBe(13 + 5 + 5);
+    expect(s.ai.calls).toMatchObject({
+      'research.plan': 1,
+      'research.triage': 1,
+      'research.read': 13,
+      'research.synthesize': 1,
+    });
+    expect((await db.researchDossier.findFirstOrThrow({ where: { projectId } })).stats).toMatchObject({
+      evidenceVerified: 23,
+      readFromCache: 8,
+    });
+  });
+
+  it('one reading that never gets through is done without, as before', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader((url) => url.includes('metmuseum.org')) });
+    const { job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(s.ai.times()).toBe(13 + 1);
+    expect(s.ai.calls['research.read']).toBe(12);
+  });
+
+  it('but not where it is all there is to one question: the job tries again for it', async () => {
+    const only = 'metmuseum.org';
+    const s = setup(
+      FAKE_CORPUS_GATE,
+      {},
+      {
+        ai: new FlakyReader((url, time) => url.includes(only) && time <= 2),
+        research: new FlakySearch(
+          () => false,
+          (query, url) => query.startsWith('prices') === url.includes(only) || query.startsWith('"'),
+        ),
+      },
+    );
+    const { job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 2 });
+    expect(s.ai.times()).toBe(13 + 2);
+    expect(s.ai.calls['research.read']).toBe(13);
+  });
+
+  it('readings that never get through end on the last try by the rule there was: a dossier while most were read', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader((url) => isOneOf(FIVE, url)) });
+    const { projectId, job } = await runResearch(s);
+    expect(job.attempts).toBe(3);
+    expect(s.ai.times()).toBe(8 + 5 * 2 * 3); // eight read once, the five asked for twice in each of three tries
+    expect(s.ai.calls['research.synthesize']).toBe(1);
+    expect(await db.researchDossier.count({ where: { projectId } })).toBe(1);
+  });
+});
+
+describe('research done again after a person rejected it (KI-971; fake providers)', () => {
+  it('asks for what the reviewer wrote, in the plan, the triage and the synthesis', async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader() });
+    const { projectId } = await runResearch(s);
+    for (const task of ['research.plan', 'research.triage', 'research.synthesize'])
+      expect(s.ai.users[task]![0]).not.toContain('What the reviewer asked for');
+
+    await s.projects.recordApproval(
+      projectId,
+      { gate: 'RESEARCH', decision: 'REJECTED', notes: 'Need more on prices:\nwhat did a house cost?' },
+      'dashboard',
+    );
+    await runResearch(s, projectId);
+    for (const task of ['research.plan', 'research.triage', 'research.synthesize']) {
+      expect(s.ai.users[task]![1]).toContain(
+        '\nWhat the reviewer asked for (newest first):\n- Need more on prices: what did a house cost?\n',
+      );
+    }
+    // The pages are read as before: their readings are kept, and not paid for again.
+    expect(s.ai.calls['research.read']).toBe(13);
+    expect(
+      (await progressOf(projectId)).filter((m) => m.includes('with what the reviewer asked for (1 note)')),
+    ).toHaveLength(1);
+    // Nothing is written for it: the project's own brief stays as it was.
+    expect((await db.project.findUniqueOrThrow({ where: { id: projectId } })).metadata).not.toHaveProperty(
+      'editorialBrief',
+    );
+  });
+
+  it("leaves out the Judge's own rejections and notes of other decisions", async () => {
+    const s = setup(FAKE_CORPUS_GATE, {}, { ai: new FlakyReader() });
+    const { projectId } = await runResearch(s);
+    await s.projects.recordApproval(
+      projectId,
+      { gate: 'RESEARCH', decision: 'FLAGGED', notes: 'Only a remark' },
+      'dashboard',
+    );
+    await s.projects.recordApproval(
+      projectId,
+      { gate: 'RESEARCH', decision: 'REJECTED', notes: 'Judge (test): more research — sources' },
+      'judge',
+    );
+    await runResearch(s, projectId);
+    expect(s.ai.users['research.plan']).toHaveLength(2);
+    expect(s.ai.users['research.plan']![1]).toBe(s.ai.users['research.plan']![0]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sourceTypeHint } from './domains.ts';
+import { RECENT_RECORD_DOMAINS, sourceTypeHint } from './domains.ts';
 import { cleanJson, cleanText, normalizeForMatch, relevantExcerpt, textSimilarity, topicKeywords, verifyQuote } from './text.ts';
 import { isValidSourceUrl, matchesDomain, normalizeUrl } from './urls.ts';
 
@@ -51,8 +51,23 @@ describe('domains', () => {
     ['economist.com', 'REPUTABLE_SECONDARY'],
     ['en.wikipedia.org', 'GENERAL_REFERENCE'],
     ['tulip-facts-blog.com', 'GENERAL_WEB'],
+    // KI-971: the record of recent stories, by what each site keeps.
+    ['www.ntsb.gov', 'PRIMARY'],
+    ['justice.gov', 'PRIMARY'],
+    ['courtlistener.com', 'PRIMARY'],
+    ['assets.publishing.service.gov.uk', 'PRIMARY'],
+    ['nature.com', 'ACADEMIC'],
+    ['www.nejm.org', 'ACADEMIC'],
+    ['apnews.com', 'REPUTABLE_SECONDARY'],
+    ['reuters.com', 'REPUTABLE_SECONDARY'],
+    ['notreuters.com', 'GENERAL_WEB'],
   ])('hints %s as %s', (domain, type) => {
     expect(sourceTypeHint(domain)).toBe(type);
+  });
+
+  it('hints no source of the recent record as a general web page (KI-971)', () => {
+    expect(RECENT_RECORD_DOMAINS.filter((d) => sourceTypeHint(d) === 'GENERAL_WEB')).toEqual([]);
+    expect(new Set(RECENT_RECORD_DOMAINS).size).toBe(22);
   });
 });
 
@@ -143,6 +158,9 @@ describe('relevantExcerpt', () => {
 describe('cleanText / cleanJson', () => {
   it('removes NUL and other control characters but keeps tabs, newlines and all printable text', () => {
     expect(cleanText('Tulip\u0000 prices\u0007 rose\tin\r\n1636 — “Semper Augustus” ✓')).toBe('Tulip prices rose\tin\r\n1636 — “Semper Augustus” ✓');
+  });
+  it('replaces half a character on its own, which a JSON column refuses, and keeps whole ones (KI-971)', () => {
+    expect(cleanText('Rats \ud83d in \u{1f400} court \udc00')).toBe('Rats \ufffd in \u{1f400} court \ufffd');
   });
   it('cleans every string in a nested value and leaves other values alone', () => {
     expect(cleanJson({ a: 'x\u0000y', b: [1, 'p\u0000', null, { c: '\u0001z' }], d: true })).toEqual({ a: 'xy', b: [1, 'p', null, { c: 'z' }], d: true });

@@ -118,6 +118,16 @@ describe('AnthropicAIProvider: the batch service', () => {
     expect(f.created[0]!.options).toBeUndefined();
   });
 
+  it('sends no half of an emoji in a batch either (KI-971)', async () => {
+    const f = fakeClient();
+    const cut = request(1, { system: 'Judge \ud83d', messages: [{ role: 'user', content: 'case \u{1f400}\udc00' }] });
+    await new AnthropicAIProvider({ model: MODEL, client: f.client }).batch!.submit([{ customId: 'cut', request: cut }]);
+    expect(f.created[0]!.params.requests[0]!.params).toMatchObject({
+      system: [{ text: 'Judge \ufffd' }],
+      messages: [{ role: 'user', content: 'case \u{1f400}\ufffd' }],
+    });
+  });
+
   it('refuses custom ids the service would refuse, before sending anything', async () => {
     const f = fakeClient();
     const batch = new AnthropicAIProvider({ model: MODEL, client: f.client }).batch!;

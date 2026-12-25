@@ -94,6 +94,37 @@ describe('AnthropicAIProvider', () => {
     ]);
   });
 
+  it('sends no half of an emoji cut out of a web page, and pictures and whole text as they are (KI-971)', async () => {
+    const f = fakeClient(message({ text: '{"ok":true}' }));
+    const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client: f.client });
+    const [half, rat] = ['\ud83d', '\u{1f400}'];
+    const png = new Uint8Array(Array.from({ length: 256 }, (_, i) => i));
+    await ai.generateObject({
+      task: 'qa',
+      schema: z.object({ ok: z.boolean() }),
+      schemaName: 'Qa',
+      system: `Whole ${rat}, half ${half}`,
+      messages: [
+        { role: 'user', content: `Title cut ${half} | whole ${rat}` },
+        {
+          role: 'user',
+          content: `Look ${half}`,
+          images: [{ mimeType: 'image/png', data: png, label: `Label ${half}` }],
+        },
+      ],
+    });
+    const params = f.calls[0]!.params as { system: { text: string }[]; messages: { content: unknown }[] };
+    expect(params.system[0]!.text).toBe(`Whole ${rat}, half \ufffd`);
+    expect(params.messages[0]!.content).toBe(`Title cut \ufffd | whole ${rat}`);
+    expect(params.messages[1]!.content).toEqual([
+      { type: 'text', text: 'Label \ufffd' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from(png).toString('base64') } },
+      { type: 'text', text: 'Look \ufffd' },
+    ]);
+    // What the service refuses is the lone escape a half becomes in the body.
+    expect(JSON.stringify(params)).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+  });
+
   it('reports token usage, request id and the served model; cost is estimable from the rate card', async () => {
     const f = fakeClient(message({ usage: { input_tokens: 1_000_000, output_tokens: 100_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 200_000 } as Msg['usage'] }));
     const r = await new AnthropicAIProvider({ model: 'claude-opus-5-5', client: f.client }).generateText({ task: 't', messages: [{ role: 'user', content: 'x' }] });
@@ -300,6 +331,58 @@ describe('AnthropicAIProvider', () => {
     const err = await failure(sdkError);
     expect(err).toMatchObject({ status, retryable });
     expect(outOfCredit(err)).toBe(false);
+  });
+
+  // KI-971: an error sent once the answer has begun comes from a stream opened with HTTP 200, so the SDK builds it with
+  // its type and no status (core/streaming), and does not ask again by itself.
+  const inAnswer = (type: Anthropic.ErrorType, text: string, code?: string) => {
+    const { error } = reply(400, type, text, code);
+    return new Anthropic.APIError(undefined, error, undefined, new Headers(), type);
+  };
+
+  it.each([
+    ['an overloaded service', inAnswer('overloaded_error', 'Overloaded'), 529, true],
+    ['a fault of the service', inAnswer('api_error', 'Internal server error'), 500, true],
+    ['a rate limit', inAnswer('rate_limit_error', 'slow down'), 429, true],
+    ['a time-out', inAnswer('timeout_error', 'Request timed out'), 504, true],
+    ['a bad request', inAnswer('invalid_request_error', 'bad'), 400, false],
+    ['a refused key', inAnswer('authentication_error', 'invalid x-api-key'), 401, false],
+  ])('tells %s by its type when it comes in mid-answer (KI-971)', async (_name, sdkError, status, retryable) => {
+    const err = await failure(sdkError);
+    expect(err).toMatchObject({ status, retryable });
+    expect(err.message).toContain(`HTTP ${status} in mid-answer`);
+    expect(outOfCredit(err)).toBe(false);
+  });
+
+  it.each([
+    ['a billing error', inAnswer('billing_error', 'There is a problem with your billing')],
+    ['an empty balance', inAnswer('invalid_request_error', 'Your credit balance is too low.')],
+    ['the monthly cap', inAnswer('rate_limit_error', 'over the monthly threshold', 'enforced_spend_limit_reached')],
+  ])('still stops for the account when %s comes in the middle of the answer', async (_name, sdkError) => {
+    expect(await failure(sdkError)).toMatchObject({ status: 402, retryable: false });
+  });
+
+  it('asks again for an answer the overloaded service broke off, as the SDK itself reports one (KI-971)', async () => {
+    // The real SDK over a transport of our own: no request leaves the machine.
+    const events = [
+      ['message_start', { type: 'message_start', message: message({ content: [], stop_reason: null }) }],
+      ['error', { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }],
+    ];
+    const body = events.map(([name, data]) => `event: ${name as string}\ndata: ${JSON.stringify(data)}\n\n`).join('');
+    let calls = 0;
+    const client = new Anthropic({
+      apiKey: 'test-key',
+      maxRetries: 2,
+      fetch: async () => {
+        calls++;
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      },
+    }) as unknown as AnthropicClientLike;
+    const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client });
+    const err = await ai.generateText({ task: 't', messages: [] }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err).toMatchObject({ status: 529, retryable: true });
+    expect(calls).toBe(1); // the SDK does not ask again for it: the caller has to
   });
 
   it('carries no status when no reply arrived', async () => {

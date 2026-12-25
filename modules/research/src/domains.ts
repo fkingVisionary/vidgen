@@ -55,14 +55,24 @@ export const ECONOMICS_DOMAINS: readonly string[] = [
   'economist.com', 'ft.com', 'wsj.com', 'bloomberg.com',
 ];
 
+/** The wire services: journalism with editorial standards. */
+const WIRE_DOMAINS: readonly string[] = ['apnews.com', 'reuters.com'];
+/** Courts and prosecutors, regulators, accident and audit offices, space and health agencies: the official record. */
+const OFFICIAL_RECORD_DOMAINS: readonly string[] = [
+  'courtlistener.com', 'supremecourt.gov', 'uscourts.gov', 'justice.gov', 'sec.gov', 'ftc.gov',
+  'ntsb.gov', 'gao.gov', 'nasa.gov', 'esa.int', 'who.int', 'cdc.gov', 'europa.eu', 'gov.uk',
+];
+/** The science journals. */
+const SCIENCE_JOURNAL_DOMAINS: readonly string[] = [
+  'nature.com', 'science.org', 'nejm.org', 'thelancet.com', 'bmj.com', 'pnas.org',
+];
+
 /**
  * Where the record of a recent story is kept (ERA-1): wire services, courts and prosecutors, regulators, accident and
  * audit offices, space and health agencies, and the science journals. Favoured only for a channel with an era policy.
  */
 export const RECENT_RECORD_DOMAINS: readonly string[] = [
-  'apnews.com', 'reuters.com', 'courtlistener.com', 'supremecourt.gov', 'uscourts.gov', 'justice.gov', 'sec.gov', 'ftc.gov',
-  'ntsb.gov', 'gao.gov', 'nasa.gov', 'esa.int', 'who.int', 'cdc.gov', 'europa.eu', 'gov.uk', 'nature.com', 'science.org',
-  'nejm.org', 'thelancet.com', 'bmj.com', 'pnas.org',
+  ...WIRE_DOMAINS, ...OFFICIAL_RECORD_DOMAINS, ...SCIENCE_JOURNAL_DOMAINS,
 ];
 
 /** History & Economics' own archives and journals (the Netherlands of the tulip years): not favoured for a channel with an era policy. */
@@ -85,12 +95,19 @@ export function preferredDomains(lens: ResearchLens, era?: EraPolicy | null): re
 
 const ACADEMIC_TLDS = /\.(edu|ac\.[a-z]{2}|edu\.[a-z]{2})$/;
 
+/**
+ * What a source probably is, from its domain alone; triage and the reader judge the page itself. KI-971: the record of
+ * recent stories has its kinds too (a court's or an agency's site was hinted as a general web page).
+ */
 export function sourceTypeHint(domain: string): SourceType {
   if (matchesDomain(domain, SCHOLARLY_DOMAINS)) return 'ACADEMIC';
   if (matchesDomain(domain, ARCHIVE_DOMAINS)) return 'ARCHIVE';
   if (matchesDomain(domain, BOOK_DOMAINS)) return 'BOOK';
   if (matchesDomain(domain, REPUTABLE_SECONDARY_DOMAINS)) return 'REPUTABLE_SECONDARY';
   if (matchesDomain(domain, REFERENCE_DOMAINS)) return 'GENERAL_REFERENCE';
+  if (matchesDomain(domain, OFFICIAL_RECORD_DOMAINS)) return 'PRIMARY';
+  if (matchesDomain(domain, SCIENCE_JOURNAL_DOMAINS)) return 'ACADEMIC';
+  if (matchesDomain(domain, WIRE_DOMAINS)) return 'REPUTABLE_SECONDARY';
   if (ACADEMIC_TLDS.test(domain)) return 'ARCHIVE'; // universities: refined by the model after reading
   return 'GENERAL_WEB';
 }

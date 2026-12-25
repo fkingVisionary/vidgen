@@ -57,6 +57,7 @@ import type { ScriptAssessmentItem, ScriptBlockContent, ScriptChangeLog, ScriptC
 import type { CorpusManifest, Diagnostics, NarrationRecord, ScriptChangeReport, WritingCorpusExample } from './contracts/writing.ts';
 import type { ChannelStatus } from './contracts/channel.ts';
 import type { AutopilotStateView } from './contracts/judge.ts';
+import type { IdeaRisk } from './contracts/studio.ts';
 import type { AvailableActions } from './pipeline.ts';
 import type { ScriptTiming } from './script.ts';
 import type { StageView } from './stages.ts';
@@ -246,6 +247,8 @@ export interface DossierView extends DossierSummaryView {
 export interface ResearchView {
   versions: DossierSummaryView[];
   dossier: DossierView | null;
+  /** KI-971: what the pitch warned of when an episode's story was chosen. Absent for a film, and without a dossier. */
+  storyRisks?: IdeaRisk[];
 }
 
 // ---------------------------------------------------------------------------

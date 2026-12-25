@@ -1,4 +1,5 @@
 import {
+  IdeaRisk,
   QualityReport,
   ResearchDossierContent,
   type ArtifactCostView,
@@ -9,6 +10,9 @@ import {
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { sumUsd } from '@docengine/core';
+import { z } from 'zod';
+
+const StoryRisks = z.array(IdeaRisk);
 
 /** Read model for the research dossier viewer. */
 export async function loadResearchView(db: Database, projectId: string, version?: number): Promise<ResearchView | null> {
@@ -29,11 +33,14 @@ export async function loadResearchView(db: Database, projectId: string, version?
   if (version !== undefined && !chosen) return null;
   if (!chosen) return { versions, dossier: null };
 
-  const [claims, sources, cost] = await Promise.all([
+  const [claims, sources, cost, story] = await Promise.all([
     db.researchClaim.findMany({ where: { dossierId: chosen.id }, orderBy: { sortOrder: 'asc' }, include: { citations: true } }),
     db.source.findMany({ where: { projectId }, orderBy: { createdAt: 'asc' } }),
     jobCost(db, chosen.jobId),
+    // KI-971: the pitch's own warnings about the story, shown above the approve buttons; until now no page showed them.
+    db.episodeCandidate.findUnique({ where: { projectId }, select: { risks: true } }),
   ]);
+  const risks = StoryRisks.safeParse(story?.risks);
 
   const citationCount = new Map<string, number>();
   for (const c of claims) for (const cit of c.citations) citationCount.set(cit.sourceId, (citationCount.get(cit.sourceId) ?? 0) + 1);
@@ -67,7 +74,7 @@ export async function loadResearchView(db: Database, projectId: string, version?
     })),
     cost,
   };
-  return { versions, dossier };
+  return { versions, dossier, ...(story ? { storyRisks: risks.success ? risks.data : [] } : {}) };
 }
 
 type ClaimRow = Awaited<ReturnType<Database['researchClaim']['findMany']>>[number] & {
