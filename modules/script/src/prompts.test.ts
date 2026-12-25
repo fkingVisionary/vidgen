@@ -1,6 +1,6 @@
 import { styleBibleText } from '@docengine/writing';
 import { describe, expect, it } from 'vitest';
-import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, episodeStoryRules, SPOKEN_MARKING, withEpisodeStory, withFictionPolicy, withHonestyLabels, writerSystemPrompt } from './prompts.ts';
+import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, episodeStoryRules, SPOKEN_MARKING, scriptPromptVersion, withEpisodeStory, withFictionPolicy, withHonestyLabels, writerSystemPrompt } from './prompts.ts';
 import { EPISODE_REFERENCE_PATTERN } from './rules.ts';
 
 /**
@@ -170,6 +170,8 @@ describe("the channel's spoken honesty marking in the script prompts (SW-039)", 
     expect(SPOKEN_MARKING).toMatch(/The narration is the only marking/);
     expect(SPOKEN_MARKING).toMatch(/in the same sentence that tells it/);
     expect(SPOKEN_MARKING).toMatch(/Never drop a hedge/);
+    // KI-974: this channel draws no words, so nothing a block must show may be one.
+    expect(SPOKEN_MARKING).toContain('What a block must show is things and people: never labels, cards, stamps, scoreboards, split screens or written figures.');
     expect(SPOKEN_MARKING).not.toMatch(TOPIC);
   });
 });
@@ -189,6 +191,11 @@ describe("an anthology story's paragraph in the script prompts", () => {
     expect(added).toMatch(/payoff comes in the last 20% of the runtime/);
     expect(added).toMatch(/never refers to the episode, to other stories, to a presenter or host, or to the channel/);
     expect(added).not.toMatch(TOPIC);
+  });
+
+  it('a story\'s prompts have their own version, raised with their words; a film\'s is what it was (KI-974)', () => {
+    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-3');
+    expect(scriptPromptVersion(false)).toBe('script-2.0-2026-10-05.2');
   });
 
   it('a story being cut is told the length asked for in minutes and seconds (KI-972)', () => {

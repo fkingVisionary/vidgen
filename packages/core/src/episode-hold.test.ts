@@ -775,7 +775,8 @@ describe('ownerHold: the presenter’s lines held for the owner at L0 (L0-FRAME,
     expect(script.sentence).toBe('The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.');
     expect(script.choices).toEqual([]);
     const fix = frame('frame-script', "The frame's script v2 for running order v1 is written and waits for the owner's approval (at L0 nothing judges or approves it on its own): read the presenter's lines on /projects/f/script and approve them, once what its checks found is fixed; the episode goes on by itself once they are approved");
-    expect(fix.sentence).toBe('The presenter’s lines are written, and their checks found something to fix. Fix it on the presenter’s script page, then approve them: the episode goes on by itself once you have.');
+    // KI-974: it names the button that does it, as the page has it (script-fix.ts in the web app).
+    expect(fix.sentence).toBe('The presenter’s lines are written, and their checks found something to fix. On the presenter’s script page, tap “Fix what the checks found”, then approve the new version: the episode goes on by itself once you have.');
     const voice = "The frame's script v1 for running order v1 is approved and waits to be voiced (at L0 nothing voices it on its own): have the presenter's lines voiced on /projects/f/voice?tab=generate&scope=full";
     const all = frame('frame-voice', `${voice}, then approve their narration; the episode goes on by itself once it is approved`);
     expect(all.sentence).toBe('The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.');

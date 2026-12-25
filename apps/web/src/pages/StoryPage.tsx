@@ -16,6 +16,7 @@ import {
   STORY_TYPE_LABELS,
   confidenceMultiplier,
   isArchitectureV2,
+  stepAsk,
   type ApprovalDecision,
   type CandidatePriority,
   type CandidateStatus,
@@ -37,6 +38,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { api } from '../api.ts';
+import { AskFirst } from '../components/ask-first.tsx';
 import { CandidateStatusBadge, HistoricalBadge, PriorityBadge, SourceTypeBadge, StatusBadge, StoryTypeBadge } from '../components/badges.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section, type SourceLike } from '../components/evidence.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
@@ -47,6 +49,7 @@ import { NO_PREFERENCES, PreferenceFields, RevisePanel, VersionHistory, VersionR
 import { AngleEditor, CandidateStory, DualScores, WhyCompelling } from '../components/story-v2.tsx';
 import { AboutLocal } from '../components/progress.tsx';
 import { formatDate, formatUsd } from '../format.ts';
+import { BRIEF_CHARS, STORY_FIX_WORDS, storyFix } from '../story-fix.ts';
 
 type Tab = 'candidates' | 'selection' | 'angles' | 'architecture' | 'opportunities' | 'quality' | 'runs';
 
@@ -197,7 +200,7 @@ function Empty({ children }: { children: ReactNode }) {
 
 // ── Actions ──────────────────────────────────────────────────────────────────
 
-function StoryActions({
+export function StoryActions({
   project: p,
   view: v,
   running,
@@ -212,11 +215,11 @@ function StoryActions({
   onVersion: (version: number) => void;
   onArchitectureQueued: () => void;
 }) {
-  const [brief, setBrief] = useState('');
+  const [typedBrief, setBrief] = useState<string | null>(null);
   const [archNotes, setArchNotes] = useState('');
   const [prefs, setPrefs] = useState<PreferenceState>(NO_PREFERENCES);
   const [gateNotes, setGateNotes] = useState('');
-  const mine = useStoryRequest(() => api.mineStory(p.id, brief.trim() || undefined), () => setBrief(''));
+  const mine = useStoryRequest(() => api.mineStory(p.id, brief.trim() || undefined), () => setBrief(null));
   const build = useStoryRequest(
     () => {
       const preferences = preferencesInput(prefs);
@@ -230,13 +233,18 @@ function StoryActions({
   const decide = useStoryRequest((decision: ApprovalDecision) => api.approve(p.id, { gate: 'STORY', decision, notes: gateNotes.trim() || undefined }), () => setGateNotes(''));
   const retry = useStoryRequest((jobId: string) => api.retryJob(jobId));
   const back = useStoryRequest(() => api.rewind(p.id, { to: 'STORY_SELECTION', reason: 'Back to the selection after a failed story architecture run' }));
-  const error = mine.error ?? build.error ?? decide.error ?? retry.error ?? back.error;
+  const correct = useStoryRequest((a: { baseVersion: number; brief: string }) => api.reviseArchitecture(p.id, { ...a, aspects: [] }), onArchitectureQueued);
+  const error = mine.error ?? build.error ?? decide.error ?? retry.error ?? back.error ?? correct.error;
   const progress = p.events.find((e) => e.type === 'JOB_PROGRESS');
   const failedStory = p.status === 'FAILED' && p.failedFromStatus?.startsWith('STORY');
   const failedArchitecture = p.status === 'FAILED' && p.failedFromStatus === 'STORY_ARCHITECTING';
   // The newest failed job of the phase that failed (jobs are newest first).
   const failedJob = p.jobs.find((j) => j.type === (failedArchitecture ? 'STORY_ARCHITECTURE' : 'STORY_MINING') && j.status === 'FAILED');
-  const canRemine = ['STORY_SELECTION', 'STORY_REVIEW', 'STORY_APPROVED'].includes(p.status) || (failedStory && p.failedFromStatus !== 'STORY_MINING');
+  // KI-974: where the answers themselves failed the studio's check, the first button asks for new ones.
+  const fix = storyFix(failedStory ? p.failedFromStatus : null, failedJob?.error, v);
+  const busy = retry.isPending || back.isPending || mine.isPending || correct.isPending;
+  const brief = typedBrief ?? (fix.main === 'MINE_AGAIN' ? fix.brief.text : '');
+  const canRemine = ['STORY_SELECTION', 'STORY_REVIEW', 'STORY_APPROVED'].includes(p.status) || failedStory;
   // The decision applies to the version under review, whichever version is shown.
   const underReview = v.architectures.find((x) => x.status === 'IN_REVIEW') ?? null;
   const canRevise = v.architecture !== null && (['STORY_SELECTION', 'STORY_REVIEW', 'STORY_APPROVED'].includes(p.status) || failedArchitecture);
@@ -247,16 +255,22 @@ function StoryActions({
     </button>
   );
 
+  const mineAgain = fix.main === 'MINE_AGAIN';
   const remine = (
-    <details className="text-sm">
+    <details key={mineAgain ? 'again' : 'more'} className="text-sm" open={mineAgain}>
       <summary className="cursor-pointer text-stone-600">Request another mining pass…</summary>
       <p className="mt-1 text-xs text-stone-500">
         Mines the dossier again with your brief. Candidates you approved or flagged are carried over; rejected ones are not proposed again. Any architecture under review is superseded.
       </p>
-      <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={2} placeholder="Brief for the pass (optional) — e.g. find more stories about the courts and the contracts" className="mt-2 w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
-      <button disabled={mine.isPending} onClick={() => mine.mutate(undefined)} className={`${button} mt-1 bg-stone-800 text-white`}>
-        Run another mining pass
-      </button>
+      <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={mineAgain ? 6 : 2} maxLength={BRIEF_CHARS} aria-label="Brief for the mining pass" placeholder="Brief for the pass (optional) — e.g. find more stories about the courts and the contracts" className="mt-2 w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
+      {mineAgain && STORY_FIX_WORDS.left(fix.brief) && <p className="text-xs text-stone-600">{STORY_FIX_WORDS.left(fix.brief)}</p>}
+      <AskFirst question={mineAgain ? STORY_FIX_WORDS.mineAsk : stepAsk('Run another mining pass', 'STORY_MINING')} off={busy} onYes={() => mine.mutate(undefined)}>
+        {(ask) => (
+          <button disabled={busy} onClick={ask} className={`${button} mt-1 ${mineAgain ? 'bg-sky-700 hover:bg-sky-600' : 'bg-stone-800'} text-white`}>
+            {mineAgain ? STORY_FIX_WORDS.mineAgain : 'Run another mining pass'}
+          </button>
+        )}
+      </AskFirst>
     </details>
   );
 
@@ -266,9 +280,13 @@ function StoryActions({
         <div>
           <p className="text-sm">The research dossier is approved. Story mining looks for story units — people, deals, reversals, myths — not facts.</p>
           <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={2} placeholder="Brief for the mining pass (optional)" className="mt-2 w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
-          <button disabled={mine.isPending} onClick={() => mine.mutate(undefined)} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
-            Run Story Mining
-          </button>
+          <AskFirst question={stepAsk('Run Story Mining', 'STORY_MINING')} off={mine.isPending} onYes={() => mine.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={mine.isPending} onClick={ask} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
+                Run Story Mining
+              </button>
+            )}
+          </AskFirst>
         </div>
       )}
 
@@ -290,9 +308,13 @@ function StoryActions({
           <div>
             <textarea value={archNotes} onChange={(e) => setArchNotes(e.target.value)} rows={2} placeholder="Instructions for the architect (optional) — e.g. open with the auction, end on the legend" className="w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
             <PreferenceFields value={prefs} onChange={setPrefs} summary="Preferences for the documentary (optional): narrative mode, POV, central question" />
-            <button disabled={build.isPending || v.selection.problem !== null} onClick={() => build.mutate(undefined)} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
-              Generate Story Architecture
-            </button>
+            <AskFirst question={stepAsk('Generate Story Architecture', 'STORY_ARCHITECTURE')} off={build.isPending || v.selection.problem !== null} onYes={() => build.mutate(undefined)}>
+              {(ask) => (
+                <button disabled={build.isPending || v.selection.problem !== null} onClick={ask} className={`${button} mt-1 bg-sky-700 text-white hover:bg-sky-600`}>
+                  Generate Story Architecture
+                </button>
+              )}
+            </AskFirst>
             {v.selection.problem && <span className="ml-2 text-xs text-amber-700">{v.selection.problem}</span>}
           </div>
           <p className="text-xs text-stone-500">Not sure how to tell it? {anglesLink('Explore alternative angles')}: compare 2–3 materially different approaches to the same units before committing to one.</p>
@@ -346,30 +368,62 @@ function StoryActions({
           <p>
             Failed during <strong>{STATUS_LABELS[p.failedFromStatus!]}</strong>.
           </p>
-          {failedJob?.error && <p className="mt-1 text-xs break-words">{failedJob.error}</p>}
+          {fix.main === 'RETRY' && failedJob?.error && <p className="mt-1 text-xs break-words">{failedJob.error}</p>}
+          {fix.main !== 'RETRY' && (
+            <>
+              <p className="mt-1">{STORY_FIX_WORDS.why[fix.main]}</p>
+              <ul className="mt-1 ml-5 list-disc text-xs">
+                {fix.findings.map((f, i) => (
+                  <li key={i} className="break-words">
+                    {f}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {/* The first button for stories that failed their check is in the mining box, with the note it sends. */}
+          {mineAgain && <div className="mt-2 rounded-md bg-white p-3 text-stone-900 ring-1 ring-red-200">{remine}</div>}
+          {fix.main === 'CORRECT' && STORY_FIX_WORDS.left(fix.brief) && <p className="mt-1 text-xs">{STORY_FIX_WORDS.left(fix.brief)}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
+            {fix.main === 'CORRECT' && (
+              <AskFirst question={STORY_FIX_WORDS.correctAsk(fix.baseVersion)} off={busy} onYes={() => correct.mutate({ baseVersion: fix.baseVersion, brief: fix.brief.text })}>
+                {(ask) => (
+                  <button disabled={busy} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+                    {STORY_FIX_WORDS.correct}
+                  </button>
+                )}
+              </AskFirst>
+            )}
             {failedJob && (
-              <button disabled={retry.isPending || back.isPending} onClick={() => retry.mutate(failedJob.id)} className={`${button} bg-red-700 text-white hover:bg-red-600`}>
-                Retry
+              <button
+                disabled={busy}
+                onClick={() => retry.mutate(failedJob.id)}
+                className={`${button} ${fix.main === 'RETRY' ? 'bg-red-700 text-white hover:bg-red-600' : 'bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50'}`}
+              >
+                {fix.main === 'RETRY' ? 'Retry' : STORY_FIX_WORDS.again[fix.main]}
               </button>
             )}
             {failedArchitecture && p.actions.rewindTargets.includes('STORY_SELECTION') && (
-              <button disabled={retry.isPending || back.isPending} onClick={() => back.mutate(undefined)} className={`${button} bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50`}>
+              <button disabled={busy} onClick={() => back.mutate(undefined)} className={`${button} bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-50`}>
                 Back to story selection
               </button>
             )}
           </div>
           <p className="mt-2 text-xs">
-            Retry continues from the last completed model call: completed calls are reused, not paid again, and their output is checked again with the current rules.{' '}
+            {fix.main === 'RETRY'
+              ? 'Retry continues from the last completed model call: completed calls are reused, not paid again, and their output is checked again with the current rules.'
+              : STORY_FIX_WORDS.againNote}{' '}
             {failedArchitecture
               ? 'Back to story selection lets you change the selection or add instructions, then generate a new architecture (new model calls). You can also revise a version again with another brief (below); earlier versions are never changed.'
-              : 'You can also run another mining pass with a brief.'}
+              : mineAgain
+                ? ''
+                : 'You can also run another mining pass with a brief.'}
           </p>
         </div>
       )}
 
       {canRevise && v.architecture && <RevisePanel key={v.architecture.id} project={p} view={v} architecture={v.architecture} onQueued={onArchitectureQueued} />}
-      {canRemine && remine}
+      {canRemine && !mineAgain && remine}
       {!running && !['RESEARCH_COMPLETE', 'STORY_SELECTION', 'STORY_REVIEW', 'STORY_APPROVED'].includes(p.status) && !failedStory && !v.pack && (
         <p className="text-sm text-stone-500">Story mining starts once the research dossier is approved (project status: {STATUS_LABELS[p.status]}).</p>
       )}

@@ -316,7 +316,7 @@ export const OWNER_HOLD_WORDS = {
    * it is done; the hold offers no choice, and goes by itself once the step is done there.
    */
   frameScript: 'The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.',
-  frameScriptFix: 'The presenter’s lines are written, and their checks found something to fix. Fix it on the presenter’s script page, then approve them: the episode goes on by itself once you have.',
+  frameScriptFix: 'The presenter’s lines are written, and their checks found something to fix. On the presenter’s script page, tap “Fix what the checks found”, then approve the new version: the episode goes on by itself once you have.',
   frameVoice: 'The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoicePart: 'Only part of the presenter’s lines is voiced. Have all of them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoiceReview: 'The presenter’s lines are voiced, and the narration waits for your approval. Listen to it on the presenter’s voice page and approve it: the episode goes on by itself once you have.',

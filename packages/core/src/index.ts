@@ -51,6 +51,7 @@ export * from './sound-note.ts';
 export * from './episode-final.ts';
 export * from './episode-progress.ts';
 export * from './era.ts';
+export * from './step-prices.ts';
 
 export * from './studio-operations.ts';
 export * from './studio-review.ts';
