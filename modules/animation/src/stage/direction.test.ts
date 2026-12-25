@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { mockPainting } from '@docengine/providers';
 import { storyAnchors } from '../cast/anchors.ts';
-import { periodAs, storyLook } from './direction.ts';
+import { abstractPlace, periodAs, planTold, storyLook } from './direction.ts';
 import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, leftOutNote, periodOf, reviewTiles, REVIEW_TILES } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
 import type { CastIndex, ShotInput } from './types.ts';
@@ -72,7 +72,8 @@ describe('the art director', () => {
   it('KI-978: is told whether the story is a new one, and prints it nowhere yet (its prompt versions stand)', () => {
     const anchored = { character: true, set: true };
     expect(artDirectionSystemPrompt(guide, anchored, true)).toBe(artDirectionSystemPrompt(guide, anchored));
-    const brief = { title: 'Tulip Mania', period: 'Haarlem, 1637', shots: [shot()], words: [], subjects: [THIJS], cast: empty };
+    const told = { shots: [shot()], words: [], subjects: [THIJS], cast: empty };
+    const brief = { title: 'Tulip Mania', period: 'Haarlem, 1637', ...told };
     expect(artDirectionPrompt({ ...brief, newStory: true })).toBe(artDirectionPrompt(brief));
   });
 
@@ -192,6 +193,151 @@ describe('the art director', () => {
       expect(c.group).not.toBeNull();
     }
     expect(plan.sets).toHaveLength(1);
+  });
+
+  describe('KI-978: with staging rules only the writing goes out of an item, never the item', () => {
+    const LOBBY = {
+      key: 'bank-lobby',
+      name: 'Bank lobby',
+      description: 'A cream bank lobby with a long counter and a blank notice board, no signs, no words.',
+      reuse: false,
+      shots: ['SH001', 'SH002', 'SH003', 'SH004', 'SH005'],
+    };
+    const prop = (key: string, name: string, description: string, reuse = false) => ({
+      key,
+      name,
+      description,
+      reuse,
+      sizeVsPerson: 0.2,
+    });
+    const shots = LOBBY.shots.map((key) =>
+      shot({ key, spec: spec({ environment: { subjectKey: null, description: 'A bank lobby with a glass door' } }) }),
+    );
+    const plan = (o: Partial<ArtDirectionOutput>, cast = empty, staged = true) =>
+      checkCastPlan(answer({ characters: [], props: [], sets: [], ...o }), { shots, subjects: [], cast, staged });
+
+    it('one lobby serves all its shots, in its own words without the ones that deny writing', () => {
+      const p = plan({ sets: [LOBBY] });
+      expect(p.sets).toEqual([
+        { ...LOBBY, description: 'A cream bank lobby with a long counter and a blank notice board.' },
+      ]);
+      expect(p.notes).toContain(
+        'set "bank-lobby": "no signs, no words" taken out of its words: nothing written is drawn',
+      );
+      // Everywhere else the place was refused and is still: its shots take the place made from their own words.
+      expect(plan({ sets: [LOBBY] }, empty, false).sets.map((x) => x.key)).toEqual(['set-a-bank-lobby-with-a-glass']);
+    });
+
+    it('a thing with nothing left is drawn blank, a place with nothing left as its first shot has it', () => {
+      const p = plan({
+        props: [
+          prop('letter', 'Letter', 'a folded blank letter in an envelope'),
+          prop('poster', 'WANTED poster', 'large red letters across the front'),
+          prop('helicopter', 'Police helicopter', 'a white helicopter with skids, no lettering or numbers'),
+        ],
+        sets: [{ ...LOBBY, description: 'no signs, no text' }],
+      });
+      expect(p.props.map((x) => x.description)).toEqual([
+        'a folded blank letter in an envelope',
+        'a plain blank poster',
+        'a white helicopter with skids',
+      ]);
+      expect(p.sets).toEqual([{ ...LOBBY, description: 'A bank lobby with a glass door' }]);
+      expect(p.notes.filter((n) => n.includes('taken out of its words'))).toHaveLength(3);
+      expect(planTold(p.notes)).toEqual(['writing taken out of the words of 3 drawing(s)']);
+    });
+
+    it('a reused item is as it was drawn, whatever its words deny', () => {
+      const words = 'an open blank book, no writing';
+      const p = plan(
+        { props: [prop('book', 'Book', words, true)], sets: [{ ...LOBBY, reuse: true }] },
+        {
+          characters: [],
+          props: [{ key: 'book', name: 'Book', description: words }],
+          sets: [{ key: 'bank-lobby', name: 'Bank lobby', description: LOBBY.description }],
+        },
+      );
+      expect(p.props).toEqual([prop('book', 'Book', words, true)]);
+      expect(p.sets).toEqual([{ ...LOBBY, reuse: true }]);
+      expect(p.notes).toEqual([]);
+    });
+
+    it('a place is judged by its own noun, and one that is none is said', () => {
+      for (const name of [
+        'Print works',
+        'Record office',
+        'Museum archive',
+        'Bank print room',
+        'Portrait gallery',
+        'A bank lobby. A painting hangs there',
+      ])
+        expect({ name, none: abstractPlace(name) }).toEqual({ name, none: false });
+      for (const name of [
+        'A page of the court file',
+        'Close-up of the engraving',
+        'Old painting of a harbour',
+        'Archive scan',
+        'The court record',
+      ])
+        expect({ name, none: abstractPlace(name) }).toEqual({ name, none: true });
+      const p = plan({
+        sets: [
+          { ...LOBBY, key: 'record-office', name: 'Record office', description: 'an office with shelves' },
+          { ...LOBBY, key: 'page', name: 'A page of the court file', description: 'a page', shots: [] },
+        ],
+      });
+      expect(p.sets.map((x) => x.key)).toEqual(['record-office']);
+      expect(p.notes).toEqual([
+        'set "page" refused: "A page of the court file" is not a place; its shots are staged where the story is',
+      ]);
+      expect(planTold(p.notes)).toEqual(['1 item(s) of the plan refused (the report says why)']);
+    });
+
+    it('one person each for people whose description has a group word, and every word but the writing kept', () => {
+      const person = (key: string, name: string, o: Partial<ArtDirectionOutput['characters'][number]> = {}) => ({
+        key,
+        name,
+        subjectKey: null,
+        alsoPlays: [],
+        basis: 'GENERIC' as const,
+        reuse: false,
+        description: 'a man',
+        costume: `a coat for ${key}`,
+        features: 'a hat',
+        role: 'x',
+        genericFigure: null,
+        ...o,
+      });
+      const p = plan({
+        characters: [
+          person('student', 'The student', { description: 'a lanky college student in his early twenties' }),
+          person('benton', 'Harold Benton', {
+            basis: 'REAL_LABELLED',
+            description: 'a stocky family man',
+            genericFigure: 'a generic stocky family man',
+          }),
+          person('boss', 'The boss of the gang', {
+            costume: 'a plain navy police uniform without badges, black shoes',
+          }),
+          person('crew', 'Helicopter crew member', {
+            costume: 'an orange prison jumpsuit with a number on the chest, white trainers',
+          }),
+          person('officer', 'Police officer 1', {
+            costume: 'Navy jumper, navy trousers, navy peaked cap with a plain round badge',
+          }),
+          person('clerk', 'Clerk', { costume: 'no text, no logo' }),
+        ],
+      });
+      expect(p.characters.map((c) => c.key)).toEqual(['student', 'benton', 'boss', 'crew', 'officer', 'clerk']);
+      expect(p.characters.map((c) => c.costume).slice(2)).toEqual([
+        'a plain navy police uniform, black shoes',
+        'an orange prison jumpsuit, white trainers',
+        'Navy jumper, navy trousers, navy peaked cap with a plain round badge',
+        'plain everyday clothes of the period, a hat or cap, sturdy shoes',
+      ]);
+      expect(p.characters[0]!.description).toBe('a lanky college student in his early twenties');
+      expect(p.notes.some((n) => n.includes('refused') || n.includes('is a group'))).toBe(false);
+    });
   });
 
   it('composes one labelled contact sheet', async () => {

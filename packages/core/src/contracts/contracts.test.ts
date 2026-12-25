@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApprovalInput, CreateProjectInput, EnqueueJobInput } from './api.ts';
-import { CastSetSpec } from './cast.ts';
+import { CastCharacterSpec, CastSetSpec, ONE_PERSON } from './cast.ts';
 import { QaFindings, VoiceSettings } from './creative.ts';
 import { InfographicSpec } from './infographic.ts';
 
@@ -121,5 +121,36 @@ describe('cast contracts', () => {
     expect(CastSetSpec.parse(set)).toEqual(set);
     expect(CastSetSpec.parse({ ...set, view: 'WIDE' })).toEqual({ ...set, view: 'WIDE' });
     expect(CastSetSpec.safeParse({ ...set, view: 'NARROW' }).success).toBe(false);
+  });
+
+  it('KI-978: a person is refused only where the entry itself is several, never for a group word said of them', () => {
+    const person = {
+      key: 'x',
+      name: 'The student',
+      description: 'a man',
+      role: 'r',
+      basis: 'GENERIC' as const,
+      costume: 'a grey coat',
+      features: 'a hat',
+    };
+    const one = [
+      'a lanky college student',
+      'a stocky family man',
+      'one of the men of the gang',
+      'a member of the council',
+      'both hands in his pockets, two people behind him',
+    ];
+    for (const description of one)
+      expect({ description, ok: CastCharacterSpec.safeParse({ ...person, description }).success }).toEqual({
+        description,
+        ok: true,
+      });
+    for (const description of ['two men in grey', 'a crowd of people', 'several women at a counter']) {
+      expect(CastCharacterSpec.safeParse({ ...person, description }).error?.issues[0]?.message).toBe(ONE_PERSON);
+    }
+    for (const name of ['Officer of the council', 'Two-Face', 'Family doctor'])
+      expect({ name, ok: CastCharacterSpec.safeParse({ ...person, name }).success }).toEqual({ name, ok: true });
+    for (const name of ['Three officials', 'Members of the gang', 'The crowd'])
+      expect({ name, ok: CastCharacterSpec.safeParse({ ...person, name }).success }).toEqual({ name, ok: false });
   });
 });

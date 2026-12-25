@@ -1,11 +1,12 @@
-import { CAST_BASES, CastKey, DEFAULT_RECENT_YEARS, anchorsFor, groupWords, namesAnAge, storyIsModern, storyYear, type AnimationEstimateView, type ChannelStyleGuideContent, type StoryLookChoice } from '@docengine/core';
+import { CAST_BASES, CastKey, DEFAULT_RECENT_YEARS, anchorsFor, castHead, groupWords, namesAnAge, storyIsModern, storyYear, type AnimationEstimateView, type ChannelStyleGuideContent, type StoryLookChoice } from '@docengine/core';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
-import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapSet, placesOf, planCharactersOf, plainCharacter, presenterSubject, setNeedOf, stagedChart, stagedMap, wordsOver } from './plan.ts';
+import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapSet, placesOf, PLAIN_NOTE, planCharactersOf, plainCharacter, plainNote, plainPerson, plainThing, playersOf, presenterSubject, setNeedOf, stagedChart, stagedMap, subjectsPlayed, unseenOf, wordsOver } from './plan.ts';
 import { isFictional } from '@docengine/storyboard';
 import { kindDrawingsFor } from './kinds.ts';
-import { splitGroup } from './rules.ts';
+import { plainWords } from './plain-words.ts';
+import { drawnAs, splitGroup } from './rules.ts';
 import { largeKindOf } from './scale.ts';
 import { bareKey, numberedKey, ownKey, ownNeed, ownPerson } from './story-keys.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput, UnseenPerson } from './types.ts';
@@ -398,6 +399,17 @@ export function artDirectionPrompt(a: { title: string; period: string; shots: re
 export const FIXTURE = /\b(windows?|panes?|doors?|doorways?|walls?|roofs?|houses?|buildings?|facades?|bridges?|fireplaces?|hearths?|chimneys?|streets?|canals?|stairs?|staircases?|gates?|shops?|taverns?|rooms?|floors?|ceilings?|beams?|shutters?|signboards?)\b/i;
 /** A set that is not a place (a document, a painting): the shot stays in the place before it. */
 export const ABSTRACT_SET = /\b(sourced|scan|scans|page|pages|painting|portrait|engraving|print|document|archive|record)\b/i;
+/**
+ * KI-978 (SURFACE-2): whether a set is no place, by what its name names (castHead): "a page of the court file" is a
+ * page, "Record office", "Print works" and "Portrait gallery" are places, and so is an archive. A view of something is
+ * judged by the thing ("close-up of the engraving"). ABSTRACT_SET found its words anywhere in the key and the name, and
+ * took such places from their shots without a word.
+ */
+export function abstractPlace(name: string): boolean {
+  const seen = /^\s*(?:an?\s+|the\s+)?(?:close[ -]?up|closeup|view|detail|corner|part)\s+of\s+/i;
+  const noun = castHead(name.replace(seen, '')).at(-1) ?? '';
+  return noun !== 'archive' && ABSTRACT_SET.test(noun);
+}
 export const DEFAULT_PROP_SIZE = 0.2;
 /** A prop's size against a person, within sensible bounds (a coin 0.04 … a chest 0.5). */
 export const propSize = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(0.6, Math.max(0.04, v)) : DEFAULT_PROP_SIZE);
@@ -408,9 +420,15 @@ export const propSize = (v: number | null | undefined) => (typeof v === 'number'
  * every staged shot). The channel's visual policy (History & Economics when
  * none is given) decides whether a derived set is drawn in its shot's light
  * and how a derived prop is described; its presenter is never planned.
+ *
+ * `staged` (a channel with staging rules, KI-978, SW-200; where not said, one with people in every shot): who is a
+ * group is read from the storyboard's cast kind and the noun of the name (drawnAs); only the writing goes out of an
+ * item's words, never the item (plainWords), and an approved item is not read for it; a set is no place only by its own
+ * noun; over the limit the third and second members of the groups go first (trimmedCast).
  */
-export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; visual?: VisualPolicy; people?: boolean }): CastPlan {
+export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; visual?: VisualPolicy; people?: boolean; staged?: boolean }): CastPlan {
   const v = ctx.visual ?? DEFAULT_VISUAL_POLICY;
+  const rules = ctx.staged ?? !!ctx.people;
   const notes: string[] = [...out.notes];
   const subjects = new Map(ctx.subjects.map((s) => [s.key, s]));
   // KEYGUARD-1 (KI-895): where the index is one story's, every key of the plan is that story's own. A key the art
@@ -496,9 +514,12 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     if (c.reuse && !approved) notes.push(`character "${c.key}" was marked reuse but is not an APPROVED library item: drawn new`);
     const subject = c.subjectKey ? subjects.get(c.subjectKey) : undefined;
     // A clause that would put text into the sprite goes, never the person (PILOT-FIX-4): an approved item is as it is.
-    const plain = approved ? { character: c, stripped: false } : plainCharacter(c);
+    // With staging rules only the writing goes out of their words, and the note says which (KI-978).
+    const plain = approved || rules ? { character: c, stripped: false } : plainCharacter(c);
     if (plain.stripped) notes.push(`character "${c.key}": what would put text into the picture was taken out of its description`);
-    const w = plain.character;
+    const bared = !approved && rules ? plainPerson(c, v.periodCostume) : { character: plain.character, cut: [] };
+    if (bared.cut.length) notes.push(plainNote(`character "${c.key}"`, bared.cut));
+    const w = bared.character;
     const alsoPlays = playedToo(c, subject?.key ?? null);
     const base: CastPlanCharacter = { key: approved ? c.key : keyOf(c.key, c.name), name: c.name, subjectKey: subject ? c.subjectKey : null, ...(alsoPlays.length ? { alsoPlays } : {}), basis: c.basis, reuse: !!approved, description: w.description, costume: w.costume, features: w.features, role: c.role, genericFigure: w.genericFigure, group: null };
     if (approved) {
@@ -509,10 +530,21 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     // The guide (FICTION) is one person by definition: splitting "the viewer's companion" made three different Thijses.
     // Each member plays what the group plays (KI-793).
     // A group is split by its own words, each member's number before the story's tag (KI-895).
-    const members = (c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP') ? splitGroup(keys ? { ...base, key: bareKey(keys, base.key) } : base, 3, v.periodCostume, coherentGroups(v)).map(mine) : [base]).map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
+    // With staging rules the storyboard's cast kind and the name's noun say who is a group (KI-978): in story 1's
+    // second render its judge and its reporter, each named as one person, were cast as three onlookers each.
+    const bare = keys ? { ...base, key: bareKey(keys, base.key) } : base;
+    const coherent = coherentGroups(v);
+    const split = rules
+      ? drawnAs(bare, subject?.spec, v.periodCostume, coherent).map((m) =>
+          m.group ? mine(m) : { ...m, key: base.key },
+        )
+      : c.basis !== 'FICTION' && (groupWords(c.name, c.description).length || subject?.spec.castKind === 'REAL_GROUP')
+        ? splitGroup(bare, 3, v.periodCostume, coherent).map(mine)
+        : [base];
+    const members = split.map((m) => (alsoPlays.length ? { ...m, alsoPlays } : m));
     if (members.length > 1) notes.push(`"${c.name}" is a group: cast as ${members.map((m) => m.name).join(', ')} (one person per character)`);
     for (const m of members) {
-      const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec);
+      const problem = characterProblem({ key: m.key, name: m.name, description: m.description, role: m.role, basis: m.basis, genericFigure: m.genericFigure, subjectKey: m.subjectKey, costume: m.costume, features: m.features }, subject?.spec, rules);
       if (problem) {
         notes.push(`character "${m.key}" refused: ${problem}`);
         continue;
@@ -533,10 +565,14 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
         if (!notes.includes(note)) notes.push(note);
         continue;
       }
-      const derived = planCharactersOf(subject, v).map(mine).filter((d) => !taken.has(d.key));
+      const all = planCharactersOf(subject, v, rules).map(mine).filter((d) => !taken.has(d.key));
+      // A group nobody was cast for is one of its people where three would pass the cast's limit (KI-978): the places
+      // are the story's own people's.
+      const derived = rules && characters.length + all.length > MAX_PLAN_CHARACTERS ? all.slice(0, 1) : all;
       derived.forEach((d) => taken.add(d.key));
       characters.push(...derived);
-      notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec`);
+      const full = derived.length < all.length ? `, one person of ${all.length} (the cast is full)` : '';
+      notes.push(`subject ${subject.key} had no character in the plan: derived from its continuity spec${full}`);
     }
   }
   // Characters must be tellable apart: identical costume + features get a variation.
@@ -563,23 +599,45 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     return { ...p, sizeVsPerson: kind.size, large: true };
   };
   const TEXTY = /\b(text|writing|written|words?|letters?|lettering|inscri\w*|label\w*|sign (?:saying|reading)|numbers?|digits?)\b/i;
+  // With staging rules only the writing goes out of a thing's words (KI-978), and an approved one is as it was drawn.
+  const texty = (p: { description: string }) => !rules && TEXTY.test(p.description);
   const props = out.props
     .filter((p) => {
-      if (TEXTY.test(p.description)) notes.push(`prop "${p.key}" refused: its description would put text into the picture`);
+      if (texty(p)) notes.push(`prop "${p.key}" refused: its description would put text into the picture`);
       else if (NOT_AN_OBJECT.test(`${p.key} ${p.name}`)) notes.push(`prop "${p.key}" refused: not a physical object the stage can show (a scan, page, painting, reflection or light)`);
       else if (FIXTURE.test(`${p.key} ${p.name}`)) notes.push(`prop "${p.key}" refused: part of a place (a window, door, wall, building), which belongs in the set, never a loose prop`);
-      return !TEXTY.test(p.description) && !NOT_AN_OBJECT.test(`${p.key} ${p.name}`) && !FIXTURE.test(`${p.key} ${p.name}`);
+      return !texty(p) && !NOT_AN_OBJECT.test(`${p.key} ${p.name}`) && !FIXTURE.test(`${p.key} ${p.name}`);
     })
     .map((p) => {
       const approved = p.reuse && ctx.cast.props.some((x) => x.key === own(p.key));
-      return sized({ key: approved ? own(p.key) : own(CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name)), name: p.name, description: p.description, reuse: approved, sizeVsPerson: propSize(p.sizeVsPerson) });
+      const thing = approved || !rules ? { description: p.description, cut: [] } : plainThing(p.name, p.description);
+      if (thing.cut.length) notes.push(plainNote(`prop "${p.key}"`, thing.cut));
+      return sized({ key: approved ? own(p.key) : own(CastKey.safeParse(p.key).success ? p.key : castKeyOf(p.name)), name: p.name, description: thing.description, reuse: approved, sizeVsPerson: propSize(p.sizeVsPerson) });
     });
   const staged = new Set(ctx.shots.filter(choreographed).map((s) => s.key));
+  // Whether a set is a scan, a page or a painting: by its own noun with staging rules (KI-978), else by any word.
+  const abstract = (x: { key: string; name: string }) =>
+    rules ? abstractPlace(x.name) : ABSTRACT_SET.test(`${x.key} ${x.name}`);
+  // A place's words without the writing (KI-978, SURFACE-1): one place serves all its shots, where each got a place of
+  // its own made from its words when the set was refused for "no signs". One with nothing left is described by the
+  // surroundings of its first shot.
+  const placeOf = (x: (typeof out.sets)[number]): string => {
+    const { text, cut } = plainWords(x.description);
+    if (cut.length) notes.push(plainNote(`set "${x.key}"`, cut));
+    const first = text ? undefined : ctx.shots.find((s) => choreographed(s) && x.shots.includes(s.key));
+    const around = first ? plainWords(setNeedOf(first, null, v).spec.description).text : '';
+    return text || around || `plain ${x.name}`.slice(0, 800);
+  };
   const sets = out.sets
-    .filter((x) => !TEXTY.test(x.description) && !ABSTRACT_SET.test(`${x.key} ${x.name}`))
+    .filter((x) => {
+      if (rules && abstract(x)) {
+        notes.push(`set "${x.key}" refused: "${x.name}" is not a place; its shots are staged where the story is`);
+      }
+      return !(!rules && TEXTY.test(x.description)) && !abstract(x);
+    })
     .map((x) => {
       const approved = x.reuse && ctx.cast.sets.some((y) => y.key === own(x.key));
-      return { key: approved ? own(x.key) : own(CastKey.safeParse(x.key).success ? x.key : castKeyOf(x.name, 'set')), name: x.name, description: x.description, reuse: approved, shots: x.shots.filter((k) => staged.has(k)) };
+      return { key: approved ? own(x.key) : own(CastKey.safeParse(x.key).success ? x.key : castKeyOf(x.name, 'set')), name: x.name, description: approved || !rules ? x.description : placeOf(x), reuse: approved, shots: x.shots.filter((k) => staged.has(k)) };
     });
   // A staged shot no set serves gets the derived set of its environment; when that is not a place (a sourced
   // painting, a page scan) it stays where the shot before it was (the merchants were moved out of the tavern).
@@ -589,7 +647,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   // environment is the chart's backdrop, not a place.
   let place: (typeof sets)[number] | undefined;
   const waiting: ShotInput[] = [];
-  const isPlace = (set: (typeof sets)[number]) => !isMapSet(set) && !isChartSet(set) && !ABSTRACT_SET.test(`${set.key} ${set.name}`);
+  const isPlace = (set: (typeof sets)[number]) => !isMapSet(set) && !isChartSet(set) && !abstract(set);
   const toPlace = (shot: ShotInput, set: (typeof sets)[number]) => {
     set.shots.push(shot.key);
     notes.push(`${shot.key} is a ${chartMarkOf(shot).toLowerCase()}: staged in set "${set.key}", a place of the story`);
@@ -641,7 +699,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       continue;
     }
     const need = ownNeed(keys, setNeedOf(shot, null, v));
-    if (!map && ABSTRACT_SET.test(`${need.key} ${need.spec.name}`) && previous) {
+    if (!map && abstract({ key: need.key, name: need.spec.name }) && previous) {
       previous.shots.push(shot.key);
       continue;
     }
@@ -662,7 +720,10 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   for (const shot of ctx.shots.filter(choreographed)) {
     // A shot whose only people are never shown (KI-728) shows its object too (the helicopter in the sky).
     const peopleless = shot.spec.uncertaintyDevice === 'ABSENCE' || !shot.subjects.some((x) => subjects.get(x.subjectKey)?.spec.kind === 'CHARACTER' && !unseenSubject(x.subjectKey));
-    const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXTY.test(n) && !NOT_AN_OBJECT.test(n));
+    // "A letter" is a thing to draw like any other where only writing is taken out of the words (KI-978).
+    const named = shot.spec.objects.map((o) => o.name.trim());
+    const plainly = rules ? named.map((n) => plainWords(n).text) : named.filter((n) => !TEXTY.test(n));
+    const name = plainly.find((n) => n && !NOT_AN_OBJECT.test(n));
     if (!peopleless || !name) continue;
     const key = own(castKeyOf(name));
     if (props.some((p) => p.key === key || p.name.toLowerCase() === name.toLowerCase())) continue;
@@ -677,13 +738,82 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   }
   // The cast's cap (KI-793): story 1's fourth render lost the eleven people code derived for its unplayed subjects (the
   // robbers, the couriers, the appeal judges) without a word, and its choreographer stood others in for them.
-  const over = characters.slice(MAX_PLAN_CHARACTERS);
+  // With staging rules (KI-978) the groups' third and second members go first, never a story's own person before them.
+  const cast = rules ? trimmedCast(characters, ctx) : characters.slice(0, MAX_PLAN_CHARACTERS);
+  const over = characters.filter((c) => !cast.includes(c));
   if (over.length) notes.push(`${over.length} character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: ${over.map((c) => `${c.key}${c.subjectKey ? ` (${c.subjectKey})` : ''}`).join(', ')}`);
-  return { source: 'ai', period: out.period, characters: characters.slice(0, MAX_PLAN_CHARACTERS), unseen, props, sets, notes };
+  return { source: 'ai', period: out.period, characters: cast, unseen, props, sets, notes };
+}
+
+/** In how many choreographed shots each subject is staged (a background subject is not). */
+const stagedShots = (shots: readonly ShotInput[]): ((subjects: readonly string[]) => number) => {
+  const people = shots
+    .filter(choreographed)
+    .map((s) => s.subjects.filter((x) => x.detail.role !== 'BACKGROUND').map((x) => x.subjectKey));
+  return (subjects) => people.filter((p) => p.some((k) => subjects.includes(k))).length;
+};
+
+/**
+ * The cast held to its limit where the channel has staging rules (KI-978, COSTUME-3): first the third members of the
+ * groups go, then the second ones, then the person whose subjects have the fewest staged shots, always the last of
+ * equals. A person the library already has is never dropped (their drawing costs nothing), even past the limit. The
+ * plan was cut at its twelfth name before: story 1's second render kept nine police officers and lost its judge, its
+ * reporter and its bomb technician.
+ */
+export function trimmedCast(
+  characters: readonly CastPlanCharacter[],
+  ctx: { shots: readonly ShotInput[]; cast: Pick<CastIndex, 'characters'> },
+): CastPlanCharacter[] {
+  const shotsOf = stagedShots(ctx.shots);
+  const kept = [...characters];
+  // The members of a group are those cast for one subject, whether code split it or the art director named each, or
+  // those code split from one group that plays nobody ("three onlookers"). One who alone plays a subject counts as a
+  // person of the story, not as a spare member.
+  const nth = (c: CastPlanCharacter) => {
+    const alone = subjectsPlayed(c).some((k) => !kept.some((x) => x !== c && subjectsPlayed(x).includes(k)));
+    if (alone || !(c.subjectKey ?? c.group)) return 0;
+    return kept.filter((x) => x.subjectKey === c.subjectKey && (c.subjectKey || x.group === c.group)).indexOf(c);
+  };
+  const rank = (c: CastPlanCharacter) => (nth(c) > 0 ? -Math.min(nth(c), 2) : shotsOf(subjectsPlayed(c)));
+  while (kept.length > MAX_PLAN_CHARACTERS) {
+    const free = kept.filter((c) => !c.reuse && !ctx.cast.characters.some((x) => x.key === c.key));
+    if (!free.length) break;
+    const ranks = new Map(free.map((c) => [c, rank(c)]));
+    const least = Math.min(...ranks.values());
+    kept.splice(kept.indexOf(free.findLast((c) => ranks.get(c) === least)!), 1);
+  }
+  return kept;
+}
+
+/**
+ * The people of the story its staged shots show whom nobody of the plan plays (KI-978), by name and key: for the render
+ * to say before its cast is drawn. Never the background's, the presenter or a person the video never shows.
+ */
+export function unplayedOf(
+  plan: Pick<CastPlan, 'characters' | 'unseen'>,
+  ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; visual?: VisualPolicy; people?: boolean },
+): string[] {
+  const v = ctx.visual ?? DEFAULT_VISUAL_POLICY;
+  const shotsOf = stagedShots(ctx.shots.filter((s) => ctx.people || s.spec.uncertaintyDevice !== 'ABSENCE'));
+  const hidden = unseenOf(plan).subjects;
+  return ctx.subjects
+    .filter((s) => s.spec.kind === 'CHARACTER' && !presenterSubject(v, s) && !hidden.has(s.key))
+    .filter((s) => shotsOf([s.key]) > 0 && !playersOf(plan, s.key).length)
+    .map((s) => `${s.spec.name.replace(/^The\b/, 'the')} (${s.key})`);
+}
+
+/** What a checked plan's notes come to (KI-978), for a line of the render's progress and its report; none: nothing. */
+export function planTold(notes: readonly string[]): string[] {
+  const plain = notes.filter((n) => n.includes(PLAIN_NOTE)).length;
+  const refused = notes.filter((n) => / refused: /.test(n)).length;
+  return [
+    ...(plain ? [`writing taken out of the words of ${plain} drawing(s)`] : []),
+    ...(refused ? [`${refused} item(s) of the plan refused (the report says why)`] : []),
+  ];
 }
 
 /** The plan code derives from the continuity specs when the art director cannot be asked. */
-export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy; people?: boolean }): CastPlan {
+export function derivedCastPlan(ctx: { shots: readonly ShotInput[]; subjects: readonly SubjectInput[]; cast: CastIndex; period: string; visual?: VisualPolicy; people?: boolean; staged?: boolean }): CastPlan {
   const plan = checkCastPlan({ period: ctx.period, characters: [], props: [], sets: [], unseen: [], notes: [] }, ctx);
   for (const c of plan.characters) if (ctx.cast.characters.some((x) => x.key === c.key)) c.reuse = true;
   return { ...plan, source: 'derived', notes: ['derived from the storyboard continuity specs (no art director call)', ...plan.notes.filter((n) => !n.startsWith('subject '))] };

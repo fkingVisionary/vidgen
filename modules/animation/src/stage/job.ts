@@ -72,6 +72,8 @@ import {
   reviewTiles,
   derivedCastPlan,
   periodAs, periodOf,
+  planTold,
+  unplayedOf,
   type ReviewProp,
   type SheetItem,
 } from './direction.ts';
@@ -108,7 +110,7 @@ import { eachInPool } from './pool.ts';
 import { setPiecesOf, type SetPieces } from './set-pieces.ts';
 import { FLYING_KINDS, flightReport, flightsKept, type Flight, type FlightsLost, type SetSky } from './flight.ts';
 import { drawnFront, setSkyOf } from './set-sky.ts';
-import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, genericExtrasOf, groupsCheck, planScenes, setNeedOfRow, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
+import { EXTRA_PEOPLE_MIN, MAX_PROP_HEIGHT, STAGED_CHARTS_SUFFIX, STAGED_MAPS_SUFFIX, addsPeople, chartMarkOf, choreographed, coherentGroups, extraPeopleOf, genericExtrasOf, groupsCheck, planScenes, posesTold, setNeedOfRow, stagedChart, stagedMap, type PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, measurePoses, type FigureSize, type HeadShape, type PoseHead } from './pose-scale.ts';
 import { continuityCheck, continuityFlags } from './continuity.ts';
 import { inSolids, solidsCheck } from './in-solids.ts';
@@ -1405,6 +1407,9 @@ class RenderRun {
       // KI-896: what counts against a shot's staging is what the render itself counts (stagingFaults): a map shot's
       // people rule and a presented scene's are not faults of the staging.
       const stagingKept = await this.keepStaging({ inputs, staged, final: spec.scenes, reports, left: stagingFaults(stagingLeft, { maps: built.maps, presented: new Set(built.narrated?.modes?.presented ?? []) }), look: look.scenes });
+      // KI-978: what became of the cast's words and of the poses the scenes stage, counted, so none is lost unsaid.
+      const poses = this.stagedCast ? posesTold([...plan.notes, ...this.restagedNotes], built.planned) : null;
+      const castTold = this.stagedCast ? [...planTold(castPlan.notes), ...(poses ? [poses] : [])] : [];
       const report: AnimationRenderReport = {
         width: spec.width,
         height: spec.height,
@@ -1435,7 +1440,7 @@ class RenderRun {
         render: { frames: render.frames, framesPerSecond: render.framesPerSecond, renderMs: Math.round(render.renderMs), bundleMs: Math.round(render.bundleMs) },
         costs: { estimateUsd: input.estimateUsd, ceilingUsd: input.maxCostUsd, spentUsd: costs.total, aiUsd: costs.ai, imagesUsd: costs.image },
         stepsMs: { ...this.stepsMs, total: Date.now() - started },
-        castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes, ...ownNotes, ...setNotes]),
+        castPlan: planReport(castPlan, [...anchorNotes, ...plainNotes, ...ownNotes, ...setNotes, ...castTold]),
         chapters: chaptersOf(inputs.shots, reports, inputs.words.map((w) => ({ text: w.text, startMs: w.startMs + assembled.offsetMs }))),
         castQa: cast.qa,
         ...(cast.recheck ? { castRecheck: { ...cast.recheck, costUsd: Math.round(cast.recheck.costUsd * 1e6) / 1e6 } } : {}),
@@ -1541,6 +1546,10 @@ class RenderRun {
    * (story 1), nor any story while the switch is off. The prompts are given it; none of them prints it yet.
    */
   private newStory = false;
+  /** Whether the channel's cast is planned by its staging rules (KI-978: checkCastPlan's `staged`). */
+  private stagedCast = false;
+  /** What planning a round of re-staged shots noted (KI-978): counted in the report with the story's own notes. */
+  private readonly restagedNotes: string[] = [];
   /**
    * Where the choreographer may add people (SW-031): the most this render may add (extraPeopleOf its choreographed
    * shots, PILOT-FIX-6) and the people it has added so far, whichever staging added them. A section's call, the
@@ -2422,6 +2431,7 @@ class RenderRun {
     const staged = stagedKeys(inputs.shots);
     const keys = this.keyGuard?.keys;
     const cast = ownCast(keys, inputs.cast);
+    this.stagedCast = stagingRules(inputs.guide.content.profile) !== null;
     if (keys?.guarded) await ctx.progress(`Cast keys: this story keeps its own drawings (tag ${keys.tag}): ${heldDrawings(cast)} held under it`, { step: 'direct', tag: keys.tag });
     const kept = keeps ? stored : null;
     // The kept plan with the story's own keys (it has them; one kept while the switch was off is read the same way).
@@ -2480,7 +2490,7 @@ class RenderRun {
       });
     });
     if (saved.note) await ctx.progress(saved.note, { step: 'direct' });
-    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people };
+    const ctxPlan = { shots: inputs.shots, subjects: inputs.subjects, cast, visual: visualPolicy(inputs.guide.content.profile), people: !!stagingRules(inputs.guide.content.profile)?.people, staged: this.stagedCast };
     let plan = saved.output ? checkCastPlan(saved.output, ctxPlan) : derivedCastPlan({ ...ctxPlan, period });
     if (saved.note) plan.notes.unshift(saved.note);
     // The answer held to the story's cast (KEEP-1): the same people for the same subjects, the same places for the same shots.
@@ -2493,8 +2503,15 @@ class RenderRun {
       plan = keys ? ownPlan(keys, held.plan) : held.plan;
       for (const n of held.notes) await ctx.progress(`Art direction: ${n}`, { step: 'direct' });
     }
-    // What the plan has to tell whoever watches the render, on one line (KI-978). Said once, by the render that made it.
+    // What the plan has to tell whoever watches the render, on one line (KI-978). Said by the render that made it, from
+    // the plan as it leaves here, held to the story's cast: nobody it names is played after all.
+    if (this.stagedCast) {
+      const nobody = unplayedOf(plan, ctxPlan);
+      const unplayed = nobody.length ? [`nobody plays ${nobody.join(', ')}`] : [];
+      plan = { ...plan, tell: [...unplayed, ...planTold(plan.notes)] };
+    }
     if (plan.tell?.length) await ctx.progress(`Art direction: ${plan.tell.join('; ')}`, { step: 'direct' });
+    delete plan.tell;
     // Kept for the story's next render as soon as it is settled (a render that fails later still drew its cast). A plan
     // code derived (the call failed or was over the ceiling) is not kept: the next render asks the art director again.
     if (keeps && plan.source === 'ai' && !isSample(input)) {
@@ -3741,7 +3758,7 @@ class RenderRun {
         const want = planned ? personSexOf(planned) : null;
         const forSex = !!found && !!want && markedDefects(found.qa).includes(sexClaimOf(want)) && requested?.kind !== 'character';
         const fromRow = marked || owed ? (requested?.kind === 'character' ? requested : await this.specFromRow(lib, 'character', need.key)) : null;
-        const again = fromRow?.kind === 'character' && forSex && planned ? { ...fromRow, spec: planSpec(planned, fromRow.spec) } : fromRow;
+        const again = fromRow?.kind === 'character' && forSex && planned ? { ...fromRow, spec: planSpec(planned, fromRow.spec, this.stagedCast) } : fromRow;
         // A redraw for the sex alone that fails keeps the picture it had (keeps): the person is never lost to this check.
         const keeps = forSex && want ? { keeps: [sexClaimOf(want)] } : {};
         const row = found && again?.kind === 'character' ? await redrawn(path, 'character', need.key, found, () => lib.ensureCharacter(again.spec, { shots: state.shots.get(need.key)?.size ?? 0, ...keeps }), owed) : found;
@@ -4395,6 +4412,7 @@ class RenderRun {
     // adds is counted against what is left.
     const replan = planScenes({ shots, subjects: inputs.subjects, words: inputs.words, guide: inputs.guide.content, cast: inputs.cast, plan, extras: { limit: this.extraLimit, added: this.extras } }, outputs);
     this.extras = replan.extras ?? this.extras;
+    this.restagedNotes.push(...replan.notes);
     // Only a shot the round gave a usable answer is staged again (KI-870). One whose run went unanswered (its call would
     // pass the ceiling, or failed) or whose answer could not be staged keeps the staging it had: never the simple staging
     // the plan gives a shot without an answer, nor the pictures that one would buy. Story 1's fifth render left 14 of

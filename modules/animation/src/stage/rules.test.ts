@@ -1,6 +1,20 @@
 import type { StageActor } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { ACTOR_HEIGHT, FLOOR_Y, MAX_ACTORS, MAX_OVERLAP, applyStagingRules, devicePops, overlapOf, singularOf, splitGroup } from './rules.ts';
+import {
+  ACTOR_HEIGHT,
+  FLOOR_Y,
+  MAX_ACTORS,
+  MAX_OVERLAP,
+  applyStagingRules,
+  castAs,
+  devicePops,
+  drawnAs,
+  isGroupEntry,
+  overlapOf,
+  singularOf,
+  splitGroup,
+} from './rules.ts';
+import type { CastPlanCharacter } from './types.ts';
 
 const actor = (id: string, x: number, height: number, o: Partial<StageActor> = {}): StageActor & { sizeGag?: boolean } => ({ id, poses: [{ atMs: 0, sprite: `cast/characters/${id}/base.png` }], x, y: 0.7, height, enter: { atMs: 0, from: 'left' }, hops: [], talk: [], zIndex: 10, ...o });
 
@@ -64,5 +78,116 @@ describe('staging rules', () => {
     expect(members).toHaveLength(3);
     expect(new Set(members.map((m) => m.features)).size).toBe(3);
     for (const m of members) expect(m).toMatchObject({ group: 'the-florists-of-the-tavern-colleges', costume: 'black coats and white collars', name: expect.stringMatching(/^Florist \d$/) });
+  });
+});
+
+describe('KI-978: who is a group is read from the noun of the name', () => {
+  it('one person, whatever they belong to, come from or are numbered', () => {
+    for (const name of [
+      'the leader of the robbers',
+      'Officer 2',
+      'a guard from the depot',
+      'The boss of the gang',
+      'Helicopter crew member',
+      'Depot staff member',
+      'Police officer 1',
+      'Robber no. 2',
+      'Robber number 3',
+      'Officer (one of the police)',
+      'Reporter: the first at the depot',
+      'a lanky college student',
+      'A stocky family man',
+      'One of the robbers',
+      "the robbers' leader",
+      'Clerk - bank staff',
+      'Jury foreman',
+      'Ex-soldier',
+      'Carmen',
+      'Thomas',
+      'Thomas Andrews',
+      'The boss',
+      'The witness',
+      'Mrs Jones',
+    ]) {
+      expect({ name, group: isGroupEntry(name) }).toEqual({ name, group: false });
+    }
+  });
+
+  it('several people: a count, a plural, one word for many', () => {
+    for (const name of [
+      'three robbers',
+      '3 robbers',
+      'the police',
+      'The robbers',
+      'Bank Robbers',
+      'Bystanders',
+      'Serbian police officers',
+      'Two of the guards',
+      'Both guards',
+      'Members of the gang',
+      'The jury',
+      'The policemen',
+      'The men in black',
+      'passers-by',
+      'The Andersson family',
+      'The 21 G4S staff in the building',
+    ]) {
+      expect({ name, group: isGroupEntry(name) }).toEqual({ name, group: true });
+    }
+  });
+
+  it('the storyboard decides first: a person of it is never split, a real group only by its own name', () => {
+    const cast = (name: string, castKind: string | null) =>
+      ({ name, castKind }) as unknown as NonNullable<Parameters<typeof castAs>[1]>;
+    const table: [string, ReturnType<typeof cast> | null, ReturnType<typeof castAs>][] = [
+      ['The student', cast('the student', 'REAL_ROLE'), 'one'],
+      ['Harold Benton', cast('Harold Benton', 'REAL_PERSON'), 'one'],
+      // Worded as several, a role is still one person: one of them.
+      ['The prosecutors', cast('the prosecutors', 'REAL_ROLE'), 'one of them'],
+      ['Two men in grey', cast('the student', 'REAL_ROLE'), 'one of them'],
+      // The art director named one of the court's people; the court itself is several.
+      ['Judge', cast('the district court', 'REAL_GROUP'), 'one'],
+      ['The court', cast('the district court', 'REAL_GROUP'), 'group'],
+      ['Air force pilot', cast('the Swedish Air Force', 'REAL_GROUP'), 'one'],
+      ['Robber 2', cast('the robbers', 'REAL_GROUP'), 'one'],
+      ['The robbers', cast('the robbers', 'REAL_GROUP'), 'group'],
+      ['Three onlookers', null, 'group'],
+      ['An onlooker', null, 'one'],
+    ];
+    for (const [name, subject, as] of table) expect({ name, as: castAs(name, subject) }).toEqual({ name, as });
+  });
+
+  it('draws a group as three single people, and a role worded as several as one of them under its own key', () => {
+    const c = (o: Partial<CastPlanCharacter>): CastPlanCharacter => ({
+      key: 'x',
+      name: 'X',
+      subjectKey: 'S1',
+      basis: 'GENERIC',
+      reuse: false,
+      description: 'people in grey',
+      costume: 'a navy peaked cap with a plain round badge, navy trousers',
+      features: 'tall',
+      role: 'r',
+      genericFigure: null,
+      group: null,
+      ...o,
+    });
+    const three = drawnAs(c({ key: 'guards', name: 'The guards' }), null, false, true);
+    expect(three.map((m) => m.name)).toEqual(['Guard 1', 'Guard 2', 'Guard 3']);
+    // Their words are plain already: the cap keeps its badge.
+    for (const m of three) expect(m.costume).toBe('a navy peaked cap with a plain round badge, navy trousers');
+    const role = { name: 'the prosecutors', castKind: 'REAL_ROLE' } as unknown as Parameters<typeof drawnAs>[1];
+    const [one, ...rest] = drawnAs(c({ key: 'prosecutors', name: 'The prosecutors' }), role, false, true);
+    expect(rest).toEqual([]);
+    expect(one).toMatchObject({ key: 'prosecutors', name: 'Prosecutor 1', group: null });
+    // One person whose words open with several: those words go, never the person.
+    expect(drawnAs(c({ name: 'A guard', description: 'two men in grey; a tall one' }), null, false, true)).toEqual([
+      c({ name: 'A guard', description: 'a tall one' }),
+    ]);
+    expect(drawnAs(c({ name: 'A guard', description: 'two men in grey' }), null, false, true)[0]!.description).toBe(
+      'an ordinary person',
+    );
+    // The guide is one person by definition.
+    expect(drawnAs(c({ name: 'The twins', basis: 'FICTION' }), null, false, true)).toHaveLength(1);
   });
 });

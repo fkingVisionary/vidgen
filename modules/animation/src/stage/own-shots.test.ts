@@ -3,7 +3,14 @@ import { ChannelStyleGuideContent, NewChannelGuideContent, historyEconomicsGuide
 import { subject } from '@docengine/storyboard/testing';
 import { describe, expect, it } from 'vitest';
 import { stagingRules, visualPolicy } from '../visual-policy.ts';
-import { ALSO_PLAYS_RULE, ArtDirectionOutput, MAX_PLAN_CHARACTERS, artDirectionSystemPrompt, checkCastPlan } from './direction.ts';
+import {
+  ALSO_PLAYS_RULE,
+  ArtDirectionOutput,
+  MAX_PLAN_CHARACTERS,
+  artDirectionSystemPrompt,
+  checkCastPlan,
+  unplayedOf,
+} from './direction.ts';
 import { castKeysFor, checkNewCast, citesSource, playersOf, shotPeopleOf, simpleStaging, stageFromChoreography, storyPeople, strangerTo, subjectsPlayed, toldThroughAnyone } from './plan.ts';
 import { OWN_SHOTS_RULE, choreographySystemPrompt, planBrief } from './prompts.ts';
 import type { SceneOutput } from './schemas.ts';
@@ -93,6 +100,7 @@ const library: CastIndex = {
   props: [],
   sets: [{ key: 'depot-roof', name: 'Depot roof', description: 'a flat depot roof with a glass pyramid' }],
 };
+const empty: CastIndex = { characters: [], props: [], sets: [] };
 type AnswerCharacter = ArtDirectionOutput['characters'][number];
 const character = (key: string, subjectKey: string | null, alsoPlays: string[], o: Partial<AnswerCharacter> = {}): AnswerCharacter => ({ key, name: key, subjectKey, alsoPlays, basis: 'GENERIC', reuse: true, description: 'a man', costume: 'a grey coat, black trousers, black shoes', features: 'short dark hair', role: key, genericFigure: null, ...o });
 const answer = (o: Partial<ArtDirectionOutput> = {}): ArtDirectionOutput => ({
@@ -158,9 +166,100 @@ describe('KI-793: the cast plan says whom each character plays', () => {
 
   it('says which characters the cast cap leaves out (story 1 lost eleven derived people without a word)', () => {
     const many = Array.from({ length: MAX_PLAN_CHARACTERS + 2 }, (_, i) => `extra-${i + 1}`);
-    const crowd = checkCastPlan(answer({ characters: many.map((k) => character(k, null, [])) }), { ...ctx, cast: { ...library, characters: many.map((k) => person(k, k)) }, shots: [] });
+    const asked = (reuse: boolean) => answer({ characters: many.map((k) => character(k, null, [], { reuse })) });
+    const crowd = checkCastPlan(asked(false), { ...ctx, cast: empty, shots: [] });
     expect(crowd.characters).toHaveLength(MAX_PLAN_CHARACTERS);
     expect(crowd.notes).toContain(`2 character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: extra-13, extra-14`);
+    // KI-978: a person the library has already is never dropped: their drawing costs nothing.
+    const kept = checkCastPlan(asked(true), {
+      ...ctx,
+      cast: { ...library, characters: many.map((k) => person(k, k)) },
+      shots: [],
+    });
+    expect(kept.characters).toHaveLength(MAX_PLAN_CHARACTERS + 2);
+    expect(kept.notes.join(' ')).not.toContain('left out');
+  });
+
+  it('KI-978: over the cap the groups give up their third and second members before a person of the story goes', () => {
+    const group = (key: string, name: string) =>
+      subject(key, { name, kind: 'CHARACTER', castKind: 'REAL_GROUP', basis: 'DOCUMENTED' });
+    const role = (key: string, name: string) =>
+      subject(key, { name, kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' });
+    const groups = [group('G1', 'the robbers'), group('G2', 'the police'), group('G3', 'the crews')];
+    const roles = ['the judge', 'the reporter', 'the bomb technician', 'the prosecutor', 'the clerk'].map((n, i) =>
+      role(`R${i + 1}`, n),
+    );
+    const all = [...groups, ...roles];
+    const three = answer({
+      characters: groups.map((g) =>
+        character(g.spec.name.replace('the ', ''), g.key, [], { name: g.spec.name, reuse: false }),
+      ),
+    });
+    const keys = all.map((s) => s.key);
+    const story = { ...ctx, cast: empty, subjects: all, shots: [shot('SH1', keys)] };
+    // Nine members of three groups and five people make 14: two third members go, and all five are drawn.
+    const plan = checkCastPlan(three, story);
+    expect(plan.characters).toHaveLength(MAX_PLAN_CHARACTERS);
+    expect(plan.notes).toContain(
+      `2 character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: police-3 (G2), crews-3 (G3)`,
+    );
+    for (const r of roles) expect(playersOf(plan, r.key)).toHaveLength(1);
+    expect(unplayedOf(plan, story)).toEqual([]);
+
+    // Fourteen people of the story, no group: whoever is seen least goes, and the render can name them.
+    const crowd = Array.from({ length: 14 }, (_, i) =>
+      role(`P${i + 1}`, i === 4 ? 'The detective' : `person of part ${i + 1}`),
+    );
+    const once = crowd.map((s) => s.key);
+    const often = once.filter((k) => k !== 'P5' && k !== 'P9');
+    const shown = { ...story, subjects: crowd, shots: [shot('SH1', once), shot('SH2', often)] };
+    const full = checkCastPlan(
+      answer({
+        characters: crowd.map((s, i) => character(`p-${i + 1}`, s.key, [], { name: s.spec.name, reuse: false })),
+      }),
+      shown,
+    );
+    expect(full.notes).toContain(`2 character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: p-5 (P5), p-9 (P9)`);
+    expect(unplayedOf(full, shown)).toEqual(['the detective (P5)', 'person of part 9 (P9)']);
+  });
+
+  it('KI-978: a group that plays nobody gives up its third and second members like any other', () => {
+    const roles = Array.from({ length: 11 }, (_, i) =>
+      subject(`R${i + 1}`, { name: `role ${i + 1}`, kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' }),
+    );
+    const plan = checkCastPlan(
+      answer({
+        characters: [
+          character('onlookers', null, [], { name: 'Three onlookers', reuse: false }),
+          character('neighbour', null, [], { name: 'A neighbour', reuse: false }),
+          ...roles
+            .slice(0, 10)
+            .map((s, i) => character(`role-${i + 1}`, s.key, [], { name: s.spec.name, reuse: false })),
+        ],
+      }),
+      { ...ctx, cast: empty, subjects: roles, shots: [shot('SH1', roles.slice(0, 10).map((s) => s.key))] },
+    );
+    expect(plan.notes).toContain(
+      `2 character(s) over the cast's ${MAX_PLAN_CHARACTERS} left out: onlookers-2, onlookers-3`,
+    );
+    expect(plan.characters.map((c) => c.key).slice(0, 2)).toEqual(['onlookers-1', 'neighbour']);
+  });
+
+  it('KI-978: a group nobody was cast for is one of its people where three would pass the cap', () => {
+    const roles = Array.from({ length: 11 }, (_, i) =>
+      subject(`R${i + 1}`, { name: `role ${i + 1}`, kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' }),
+    );
+    const all = [...roles, ROBBERS];
+    const shots = [shot('SH1', all.map((s) => s.key))];
+    const cast = answer({
+      characters: roles.map((s, i) => character(`role-${i + 1}`, s.key, [], { name: s.spec.name, reuse: false })),
+    });
+    const plan = checkCastPlan(cast, { ...ctx, cast: empty, subjects: all, shots });
+    expect(plan.characters).toHaveLength(MAX_PLAN_CHARACTERS);
+    expect(playersOf(plan, 'S-ROBBERS').map((c) => c.name)).toEqual(['Robber 1']);
+    expect(plan.notes).toContain(
+      'subject S-ROBBERS had no character in the plan: derived from its continuity spec, one person of 3 (the cast is full)',
+    );
   });
 
   it('the art director must answer it, and is told the rule where code keeps characters to their shots', () => {

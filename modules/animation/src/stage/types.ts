@@ -155,7 +155,7 @@ export interface CastPlan {
    */
   sets: { key: string; name: string; description: string; reuse: boolean; shots: string[]; without?: string[]; own?: string[]; after?: { of: string; change: string }; view?: 'WIDE' }[];
   notes: string[];
-  /** What the plan has to tell whoever watches the render (KI-978), said on one line of its progress. Absent: nothing. */
+  /** What the plan has to tell whoever watches the render (KI-978), on one line of its progress. Absent: nothing. */
   tell?: string[];
 }
 
