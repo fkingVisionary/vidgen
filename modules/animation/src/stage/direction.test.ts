@@ -247,6 +247,44 @@ describe('the art director', () => {
       expect(planTold(p.notes)).toEqual(['writing taken out of the words of 3 drawing(s)']);
     });
 
+    it('a denial goes with its whole list of places, and dictated words go alone, in clothes, things and sets', () => {
+      const p = plan({
+        characters: [
+          ['guard', 'a navy police uniform, no badges on the chest or sleeves, black boots'],
+          ['inmate', 'an orange jumpsuit, no lettering on the back or legs, white trainers'],
+          ['officer', 'a yellow vest marked POLICE over a dark blue uniform, black boots'],
+          ['player', 'a football shirt number 9, white shorts'],
+        ].map(([key, costume]) => ({
+          key: key!,
+          name: `The ${key}`,
+          subjectKey: null,
+          alsoPlays: [],
+          basis: 'GENERIC' as const,
+          reuse: false,
+          description: 'a man',
+          costume: costume!,
+          features: 'a hat',
+          role: 'x',
+          genericFigure: null,
+        })),
+        props: [
+          prop('helicopter', 'Helicopter', 'a helicopter with skids, no lettering or numbers on the tail or belly'),
+          prop('tram', 'Tram', 'a blue tram number 7'),
+        ],
+        sets: [{ ...LOBBY, description: 'Rows of desks and old computers, no text on the screens, papers or signs.' }],
+      });
+      expect(p.characters.map((c) => c.costume)).toEqual([
+        'a navy police uniform, black boots',
+        'an orange jumpsuit, white trainers',
+        'a yellow vest over a dark blue uniform, black boots',
+        'a football shirt, white shorts',
+      ]);
+      expect(p.props.map((x) => x.description)).toEqual(['a helicopter with skids', 'a blue tram']);
+      expect(p.sets.map((x) => x.description)).toEqual(['Rows of desks and old computers.']);
+      // The note names all of what went, and nothing that stayed.
+      expect(p.notes.filter((n) => n.includes('taken out of its words')).join('\n')).toContain('"marked POLICE" taken');
+    });
+
     it('a reused item is as it was drawn, whatever its words deny', () => {
       const words = 'an open blank book, no writing';
       const p = plan(

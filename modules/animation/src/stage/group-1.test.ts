@@ -530,6 +530,8 @@ describe('KI-978: every pose a scene stages is asked for', () => {
         'both hands on a keyboard, staring at a blank screen, no text',
         'both hands on a keyboard, staring at a blank screen',
       ],
+      ['dials a number on an old phone', 'dials a number on an old phone'],
+      ['reads the headline, shocked', 'reads the headline, shocked'],
       ["holding a card reading 'HELP'", 'holding a card'],
       ['no text, no letters', null],
       ['', ''],

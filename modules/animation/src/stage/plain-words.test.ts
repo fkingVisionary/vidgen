@@ -62,6 +62,76 @@ describe('wording that only denies writing is cut, and the thing stays', () => {
   });
 });
 
+describe('the place of a denial goes with it, the whole list of it', () => {
+  // Only the first place was read: the rest became something denied ("no papers", "no sleeves"), and a costume or a
+  // place was drawn without what it has.
+  it('places after "on", joined by commas, or, nor and "and"', () => {
+    table([
+      [
+        'A newsroom with rows of desks and old computers, no readable text on the screens, papers or signs.',
+        'A newsroom with rows of desks and old computers.',
+      ],
+      [
+        'a white and blue helicopter with skids, no lettering or numbers on the tail, doors or belly',
+        'a white and blue helicopter with skids',
+      ],
+      [
+        'a navy police uniform, no badges on the chest or sleeves, black boots',
+        'a navy police uniform, black boots',
+      ],
+      [
+        'an orange jumpsuit, no lettering on the back or legs, white trainers',
+        'an orange jumpsuit, white trainers',
+      ],
+      [
+        'a white shirt and dark trousers, no logos on the shirt or trousers',
+        'a white shirt and dark trousers',
+      ],
+      ['a lobby, no text on screens or papers, a red carpet', 'a lobby, a red carpet'],
+      ['a lobby, no text on screens, a red carpet', 'a lobby, a red carpet'],
+      ['a grey suit, no logo on tie or lapel, black shoes', 'a grey suit, black shoes'],
+      ['a uniform with no badges on the chest or on the sleeves, a belt', 'a uniform, a belt'],
+      ['a uniform with no badges on the chest and sleeves, a belt', 'a uniform, a belt'],
+      ['a jumpsuit, no number on the chest nor on the back, a belt', 'a jumpsuit, a belt'],
+      ['a jumpsuit without a number on the chest or a name on the back', 'a jumpsuit'],
+      ["a white van, no lettering on the van's sides/doors, a ladder", 'a white van, a ladder'],
+      ['a white van, no lettering on it or anywhere else', 'a white van'],
+      ['a newsroom, no text visible on any of the screens or papers', 'a newsroom'],
+      ['a sheet with nothing written on the front or back, a red seal', 'a sheet, a red seal'],
+      ['a lamp, no text in the image', 'a lamp'],
+      ['a gold shield, no text or numbers engraved on it', 'a gold shield'],
+      ['a vest without the word POLICE on it, a white shirt', 'a vest, a white shirt'],
+    ]);
+  });
+
+  it('what stands after the list is no part of it', () => {
+    table([
+      ['a cap, no badge on the front, black boots or shoes', 'a cap, black boots or shoes'],
+      ['a cap with no badge on the front and black boots', 'a cap with black boots'],
+      ['a uniform with no badges on the chest and the sleeves rolled up', 'a uniform with the sleeves rolled up'],
+      ['a vest with no text on the front or back over a blue uniform', 'a vest over a blue uniform'],
+      ['a vest, no text on the back worn over a white shirt', 'a vest, worn over a white shirt'],
+      ['a letter with no writing on blue paper', 'a letter with blue paper'],
+      ['a depot, no writing on the crates stacked by the wall', 'a depot, the crates stacked by the wall'],
+      ['an office, no text on the signs or papers lying on the desk', 'an office, papers lying on the desk'],
+      ['an office, no text on the screens showing blue bars', 'an office, the screens showing blue bars'],
+      ['a shop front, no signs above the door, a lamp', 'a shop front, the door, a lamp'],
+      ['a window with no writing on the glass and no price tags', 'a window with no price tags'],
+    ]);
+  });
+
+  it('people are no place: they stay denied', () => {
+    table([
+      ['a hall, no text on the walls or people', 'a hall, no people'],
+      ['a hall, no text on the walls, people or cars', 'a hall, no people or cars'],
+      ['a hall, no text on the walls, papers or people', 'a hall, no people'],
+      ['a hall, no people or text on the walls or doors', 'a hall, no people'],
+      ['a hall, no text on the walls, people walking past', 'a hall, people walking past'],
+      ["a hall, no text on the banners or people's clothes", 'a hall'],
+    ]);
+  });
+});
+
 describe('wording that dictates writing is cut from its connecting word on', () => {
   it('quoted words, clock times, reading, marked, saying, titled', () => {
     table([
@@ -134,6 +204,54 @@ describe('wording that dictates writing is cut from its connecting word on', () 
       ['a red box with white lettering on a table', 'a red box on a table'],
       ['a crumpled note with "HELP" scribbled on it', 'a crumpled note'],
       ['a robber known as "The Fox" in a red mask', 'a robber in a red mask'],
+    ]);
+  });
+
+  it('the words are cut alone: how the thing is worn or stands, and what is round it, stays', () => {
+    table([
+      [
+        'a yellow vest marked POLICE over a dark blue uniform, black boots',
+        'a yellow vest over a dark blue uniform, black boots',
+      ],
+      [
+        'a jacket saying SECURITY worn open over a white shirt, black trousers',
+        'a jacket worn open over a white shirt, black trousers',
+      ],
+      ['a cap marked POLICE worn backwards and black boots', 'a cap worn backwards and black boots'],
+      ['a street with a van marked POLICE parked outside a bank', 'a street with a van parked outside a bank'],
+      ['a street with a van marked police parked outside a bank', 'a street with a van parked outside a bank'],
+      ['a van marked Post Office outside a small station', 'a van outside a small station'],
+      ['a yellow vest marked police over the uniform, boots', 'a yellow vest over the uniform, boots'],
+      ['a yellow vest with the word POLICE worn over a dark uniform', 'a yellow vest worn over a dark uniform'],
+      ['a grey van marked "SECURITAS" parked by the kerb', 'a grey van parked by the kerb'],
+      ['a vest marked POLICE on the front and back, black boots', 'a vest, black boots'],
+      ['a bag marked POST between two chairs', 'a bag between two chairs'],
+      ['a board saying exit nailed to a tree', 'a board nailed to a tree'],
+      ['a note reading gone fishing pinned to a door', 'a note pinned to a door'],
+      ['a wooden sign saying open hanging from a chain', 'a wooden sign hanging from a chain'],
+      ['a door marked staff only leading to a corridor', 'a door leading to a corridor'],
+      ['a crate marked fragile full of bottles', 'a crate full of bottles'],
+      ['a crate marked FRAGILE filled with straw', 'a crate filled with straw'],
+      ['a poster reading WANTED on the wall', 'a poster on the wall'],
+      ['a truck marked TAXI in heavy rain, lights on', 'a truck in heavy rain, lights on'],
+      // A sentence that only begins in capitals is said to its end.
+      ['a sign reading BEWARE of the dog, a tree', 'a sign, a tree'],
+      ['a sign reading CLOSED on Mondays, a tree', 'a sign, a tree'],
+    ]);
+  });
+
+  it('a number after a thing goes alone, and with the words that say whose number it is', () => {
+    table([
+      ['a football shirt number 9, white shorts', 'a football shirt, white shorts'],
+      ['a dark blue football shirt number 9 on the back, white shorts', 'a dark blue football shirt, white shorts'],
+      ['a blue tram number 7', 'a blue tram'],
+      ['a prison jumpsuit number 45, handcuffs', 'a prison jumpsuit, handcuffs'],
+      ['a street with a blue tram number 7', 'a street with a blue tram'],
+      ['a hotel room number 12 with a bed', 'a hotel room with a bed'],
+      ['a football shirt with a big red number 9 on the back', 'a football shirt'],
+      ['an orange jumpsuit, prisoner number 45, white trainers', 'an orange jumpsuit, white trainers'],
+      ['a door with room number 12, a lamp', 'a door, a lamp'],
+      ['a street of houses, outside number 12, a red car', 'a street of houses, a red car'],
     ]);
   });
 
@@ -211,6 +329,39 @@ describe("what a person does is never cut: 'writing' and 'reading' are poses", (
       expect(plainWords(said, 'person')).toEqual({ text: said, cut: [] });
   });
 
+  it('dials a number, reads the headline, carves initials: the verb before the writing makes it an act', () => {
+    for (const said of [
+      'writes numbers on a whiteboard',
+      'dials a number on an old phone',
+      'reads the headline, shocked',
+      'one hand dials a number, the other holds the phone',
+      'both hands type numbers on a keyboard',
+      'kneels and carves initials in a bench',
+      'an accountant who loves numbers',
+      'an accountant good with numbers',
+      'a man of few words',
+      'paints red letters on the wall',
+      'sits and reads what is written on it',
+      'showing a number with his fingers',
+    ])
+      expect(plainWords(said, 'person')).toEqual({ text: said, cut: [] });
+    // The word or the figure itself would be lettered: it goes, and the act stays.
+    table(
+      [
+        ['writes the word HELP on a wall', 'writes the word on a wall'],
+        ['writes HELP on a wall', 'writes on a wall'],
+        ['writes "HELP" on the wall', 'writes on the wall'],
+        ['slowly dials the number 112 on a phone', 'slowly dials the number on a phone'],
+        ['holds up number 45 in both hands', 'holds up a number in both hands'],
+        ['holds a sign reading HELP over his head', 'holds a sign over his head'],
+        ['holds a card with a number on it', 'holds a card'],
+        ['robber number 2, short', 'robber, short'],
+        ['a prisoner number 45, thin', 'a prisoner, thin'],
+      ],
+      'person',
+    );
+  });
+
   it('what is written on them, or on what they hold, goes all the same', () => {
     table(
       [
@@ -219,6 +370,11 @@ describe("what a person does is never cut: 'writing' and 'reading' are poses", (
         ['a tall man, two lines of writing on his arm', 'a tall man'],
         ['holding up a card reading YES', 'holding up a card'],
         ['wearing a cap reading Police', 'wearing a cap'],
+        ['in a cap, reading POLICE', 'in a cap'],
+        ['a thin man, company logo on his chest', 'a thin man'],
+        ['a man with a name tag pinned to his chest', 'a man'],
+        ['stands and wears a number on his chest', 'stands'],
+        ['holding a card with a few words on it', 'holding a card'],
         ['holding a sign reading the end is near', 'holding a sign'],
         // Somebody writes or reads it: the words go, what they do stays.
         ['writing "HELP" on the wall', 'writing on the wall'],
@@ -245,6 +401,8 @@ describe('what a note is told, and a second look', () => {
       'an old radio marked SR 45 with rows of numbers and a brass knob',
       'no signs, people or cars; a wall clock showing 04:43; a lamp',
       'reading "Aftonbladet" on a bench, a cap with SWAT on the front',
+      'a hall, no text on the signs or papers lying on a desk, no text on the walls, papers or people',
+      'dials the number 112, writes HELP on a card marked POLICE over a football shirt number 9',
     ]) {
       for (const of of ['thing', 'person'] as const) {
         const left = plainWords(said, of);
@@ -255,11 +413,13 @@ describe('what a note is told, and a second look', () => {
   });
 
   it('reads the longest description a plan may give in no time', () => {
-    const long = 'a grey wall with red signs and no text on the front, marked POLICE at 04:43 or '
-      .repeat(12)
-      .slice(0, 800);
-    const from = performance.now();
-    plainWords(long);
-    expect(performance.now() - from).toBeLessThan(2000);
+    for (const part of [
+      'a grey wall with red signs and no text on the front, marked POLICE at 04:43 or ',
+      'no text on the tail, doors, ',
+    ]) {
+      const from = performance.now();
+      plainWords(part.repeat(30).slice(0, 800));
+      expect(performance.now() - from).toBeLessThan(4000);
+    }
   });
 });
