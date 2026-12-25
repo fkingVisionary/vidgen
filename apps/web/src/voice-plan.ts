@@ -17,6 +17,8 @@ import {
   type ContextSettings,
   type EffectiveVoiceConfig,
   type PerformanceRules,
+  type ProjectDetailView,
+  type ProjectKind,
   type VoiceChunkView,
   type VoiceCostView,
   type VoicePlanView,
@@ -31,6 +33,7 @@ import {
   type VoiceRunSummaryView,
   type VoiceSettingDescriptor,
   type VoiceSettingValue,
+  type VoiceScope,
   type VoiceTakeConfigView,
   type VoiceView,
 } from '@docengine/core';
@@ -611,8 +614,13 @@ export function splitFindings(qa: readonly VoiceQaFinding[]): { toReview: number
   };
 }
 
-/** What the final-narration findings do not stop, for the run shown. */
-export function finalNote(r: Pick<VoiceRunSummaryView, 'kind' | 'stale'>): string {
+/** What the final-narration findings do not stop, for the run shown. An episode's part is recorded whole (KI-975). */
+export function finalNote(r: Pick<VoiceRunSummaryView, 'kind' | 'stale'>, kind: ProjectKind = 'FILM'): string {
+  if (kind !== 'FILM') {
+    if (r.stale) return `This run narrates an older version of the script: record ${RECORDED[kind]} again.`;
+    if (r.kind !== 'FULL') return `This run is only a part: what counts is a recording of ${RECORDED[kind]}.`;
+    return 'These stop the narration being approved; they do not stop approving its takes.';
+  }
   if (r.stale) return 'This run narrates an older version of the script: it can no longer be storyboarded.';
   if (r.kind === 'FULL') return "These stop this run being approved as the film's final narration; they do not stop approving takes or storyboarding it.";
   return `None of this stops approving takes or storyboarding this ${r.kind === 'AUDITION' ? 'audition' : 'run'}: it matters only for the film's final narration, a run of the whole script.`;
@@ -621,4 +629,112 @@ export function finalNote(r: Pick<VoiceRunSummaryView, 'kind' | 'stale'>): strin
 /** "Run 3 · C expressive · 0/11 approved · ★ your chosen run", as the run picker lists it. */
 export function runOption(r: Pick<VoiceRunSummaryView, 'number' | 'label' | 'variant' | 'stale' | 'chunkCount' | 'takes'>, chosen: boolean): string {
   return [`Run ${r.number}`, r.variant ?? r.label, `${r.takes.APPROVED ?? 0}/${r.chunkCount} approved`, r.stale ? 'older script' : null, chosen ? '★ your chosen run' : null].filter(Boolean).join(' · ');
+}
+
+// ── Recording all of it: an episode's parts, and a link that asks for it (KI-975) ──
+
+/** What a project of each kind records, as its Voice page names it. */
+const RECORDED: Readonly<Record<ProjectKind, string>> = {
+  FILM: 'the whole film',
+  EPISODE_STORY: 'the whole story',
+  EPISODE_FRAME: 'the presenter’s lines',
+};
+
+/**
+ * How the Voice page opens. A film starts with an audition, which finds its narrator, with every part of the page open.
+ * A story and the presenter of an episode speak with the channel's voice and are recorded whole, so for them, and for
+ * any link that asks for the whole of it, the scope is all of it and what is not needed for that is folded away.
+ */
+export function voiceOpens(
+  kind: ProjectKind,
+  linked: 'FULL' | undefined,
+): { scope: VoiceScope['kind']; folded: boolean; tab: string; empty: string } {
+  const film = kind === 'FILM';
+  return {
+    scope: linked ?? (film ? 'AUDITION' : 'FULL'),
+    folded: !film || linked === 'FULL',
+    tab: film ? 'Audition & generate' : 'Record',
+    empty: film
+      ? 'No voice run yet: start with an audition of the opening.'
+      : `Nothing is recorded yet: record ${RECORDED[kind]} under Record.`,
+  };
+}
+
+/**
+ * Whether a link that asks for the whole recording opens with the record card: only while recording it is the next
+ * thing to do. Not while a voice job runs or the autopilot has the project, and not where the whole of the approved
+ * script is recorded and waits to be heard, or is approved: a link followed late must not offer to pay for it twice.
+ * A failed project stands where it failed: something else that failed after the recording does not ask for a new one.
+ */
+export function recordsNow(
+  p: Pick<ProjectDetailView, 'status' | 'failedFromStatus'> & Partial<Pick<ProjectDetailView, 'autopilot'>>,
+  v: Pick<VoiceView, 'editorial'> & { runs: readonly Pick<VoiceRunSummaryView, 'kind' | 'stale'>[] },
+): boolean {
+  const at = p.status === 'FAILED' ? p.failedFromStatus : p.status;
+  if (!v.editorial.generate.allowed || p.autopilot?.state === 'WORKING' || at === 'VOICE_COMPLETE') return false;
+  return !(at === 'VOICE_REVIEW' && v.runs.some((r) => r.kind === 'FULL' && !r.stale));
+}
+
+type Decided = readonly Pick<
+  VoiceView['pronunciations'][number],
+  'term' | 'method' | 'pronunciation' | 'status' | 'withdrawn'
+>[];
+
+/**
+ * What the record card's price belongs to: the script, the voice, and the names once every one is decided. The price is
+ * read once for it and again only when one of them changes: never at a key press, nor when the page is looked at again.
+ * Names still to decide do not count: the first reading itself puts them on the list.
+ */
+export function recordPlanKey(
+  projectId: string,
+  v: Pick<VoiceView, 'script'> & {
+    production: Pick<VoiceProductionView, 'revision'> & { profile: { id: string } | null };
+    pronunciations: Decided;
+  },
+): readonly unknown[] {
+  const names = v.pronunciations.filter((x) => !x.withdrawn);
+  const decided = names.every((x) => x.status === 'APPROVED');
+  const said = decided ? names.map((x) => `${x.term}=${x.method}:${x.pronunciation ?? ''}`).sort() : [];
+  const voice = [v.production.profile?.id ?? null, v.production.revision];
+  return ['voice-record-plan', projectId, v.script?.id ?? null, ...voice, ...said];
+}
+
+/** A length planned before anything is recorded: "about 75 s", "about 8 min". */
+const aboutLength = (sec: number) => (sec < 100 ? `about ${Math.round(sec)} s` : `about ${Math.round(sec / 60)} min`);
+
+/** What the record card says of its plan. */
+export interface RecordCardWords {
+  /** The button's words, and the card's title: "Record the whole story". */
+  label: string;
+  /** "7,315 characters", "about 8 min", the price: null while the plan is not read, so no figure is made up. */
+  facts: string[] | null;
+  /** The question before it starts; null: it cannot start (not read yet, or `blocked`). */
+  question: string | null;
+  /** Why it cannot start, and the names that have to be decided first (none: something else stops it). */
+  blocked: string | null;
+  names: string[];
+  /** What the voice account is likely to run short of (KI-913), which stops nothing. */
+  warning: string | null;
+}
+
+/** KI-975: the card a link to the whole recording opens with, from its plan (null: not read). */
+export function recordCard(kind: ProjectKind, plan: VoicePlanView | null, said: Decided = []): RecordCardWords {
+  const label = `Record ${RECORDED[kind]}`;
+  if (!plan) return { label, facts: null, question: null, blocked: null, names: [], warning: null };
+  const e = plansEstimate([plan]);
+  const characters = `${e.characters.toLocaleString('en-US')} characters`;
+  const facts = [characters, aboutLength(plan.estimate.plannedSec), costWords(e)];
+  // The plan is from before the owner decided a name: what is still open is what counts.
+  const done = new Set(said.filter((x) => x.status === 'APPROVED').map((x) => x.term));
+  const names = plan.blocked ? plan.unresolvedPronunciations.filter((term) => !done.has(term)) : [];
+  const shown = names.length > 6 ? `${names.slice(0, 5).join(', ')} and ${names.length - 5} more` : names.join(', ');
+  const which = names.length === 1 ? 'how this name is said' : 'how these names are said';
+  const decided = !!plan.blocked && plan.unresolvedPronunciations.length > 0 && !names.length;
+  const other = decided ? 'The names are decided now: check again.' : plan.blocked;
+  const blocked = names.length ? `First decide ${which}: ${shown}.` : other;
+  const free = 'This is a practice voice: it costs nothing and speaks no words.';
+  const question = `${label} now? ${e.mock ? free : `${characters} are sent to the voice, ${costWords(e)}.`}`;
+  // The plan has no field of its own for the account's warning: it stands in front of the cost note.
+  const warning = /^The voice account\b/.test(plan.estimate.costNote) ? plan.estimate.costNote : null;
+  return { label, facts, question: blocked ? null : question, blocked, names, warning };
 }

@@ -263,3 +263,285 @@ describe('the parts of a page that the episode links a story\'s step to', () => 
     expect(part(storyStepHref({ kind: 'START', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.render);
   });
 });
+
+// KI-975: the parts of an episode. What the Voice page has when each step is asked for.
+describe('the next step of a part of an episode (KI-975)', () => {
+  const ANIMATED = [...REAL, 'ANIMATION_RENDER'];
+  const RECORD = '/projects/tulip-mania/voice?tab=generate&scope=full';
+  type Over = Partial<
+    Pick<ProjectDetailView, 'failedFromStatus' | 'jobs' | 'storyboard' | 'narration' | 'autopilot'>
+  > & {
+    episode?: { href: string } | null;
+  };
+  const part = (kind: 'EPISODE_STORY' | 'EPISODE_FRAME', status: ProjectDetailView['status'], over: Over = {}) => ({
+    ...project(status, over),
+    kind,
+    ...(over.autopilot ? { autopilot: over.autopilot } : {}),
+    ...(over.episode !== undefined ? { episode: over.episode } : {}),
+  });
+  const wholeRun = (approved: number, over: Partial<NarrationRunView> = {}) =>
+    run3(approved, {
+      id: 'run-9',
+      number: 9,
+      kind: 'FULL',
+      variant: null,
+      label: 'The whole script',
+      takes: { approved, total: 40 },
+      ...over,
+    });
+  /** The five things there can be to listen to. */
+  const RUNS = {
+    none: narration(null),
+    test: narration(run3(11)),
+    full: narration(wholeRun(12), { full: wholeRun(12) }),
+    fullApproved: narration(wholeRun(40), { full: wholeRun(40) }),
+    oldScript: narration(wholeRun(40, { stale: true })),
+  };
+  type Runs = keyof typeof RUNS;
+  const all: Runs[] = ['none', 'test', 'full', 'fullApproved', 'oldScript'];
+  const TAKES = '/projects/tulip-mania/voice?run=9#takes';
+  const GATE = '/projects/tulip-mania/voice?run=9#narration-gate';
+  const PLAN = '/projects/tulip-mania/storyboard#plan';
+
+  // Status, what was recorded, where the one button goes. A run that is not the whole approved script is no recording.
+  const STORY: [ProjectDetailView['status'], Runs[], string | null][] = [
+    ['SCRIPT_REVIEW', all, null],
+    ['SCRIPT_APPROVED', all, RECORD],
+    ['VOICE_GENERATING', all, RECORD],
+    ['VOICE_REVIEW', ['none', 'test', 'oldScript'], RECORD],
+    ['VOICE_REVIEW', ['full'], TAKES],
+    ['VOICE_REVIEW', ['fullApproved'], GATE],
+    ['VOICE_COMPLETE', ['fullApproved'], PLAN],
+    ['VISUAL_PLANNING', ['fullApproved'], PLAN],
+    ['PUBLISHED', all, null],
+  ];
+  it.each(STORY)('a story at %s with %j: the button goes to %s', (status, runs, to) => {
+    for (const run of runs) {
+      const step = nextStep(part('EPISODE_STORY', status, { narration: RUNS[run] }), ANIMATED);
+      expect(step?.action.to ?? null, run).toBe(to);
+      expect(JSON.stringify(step ?? ''), run).not.toMatch(/[Aa]udition|film/);
+    }
+  });
+
+  it('a story whose recording failed: all of it again, on the same link; what it kept costs less by Retry', () => {
+    for (const run of all) {
+      const failed = part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'VOICE_GENERATING', narration: RUNS[run] });
+      expect(nextStep(failed, REAL)).toEqual({
+        text: 'Recording the story failed: record all of it again.',
+        action: { label: 'Record the whole story', to: RECORD },
+        tone: 'TODO',
+        note: 'What was recorded before it failed is kept: Retry, in the jobs list on its own page, records only the rest.',
+      });
+    }
+    const planning = part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'VISUAL_PLANNING' });
+    expect(nextStep(planning, REAL)?.action.to).toBe(PLAN);
+    expect(nextStep(part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'SCRIPT_DRAFT' }), REAL)).toBeNull();
+  });
+
+  it('a story being recorded: wait; sent back (nothing runs): record again, or a few parts for less', () => {
+    const recording = part('EPISODE_STORY', 'VOICE_GENERATING', { jobs: [job('VOICE')], narration: RUNS.full });
+    expect(nextStep(recording, REAL)).toMatchObject({ tone: 'WAIT', action: { to: '/projects/tulip-mania/voice' } });
+    expect(nextStep(part('EPISODE_STORY', 'VOICE_GENERATING', { narration: RUNS.full }), REAL)).toMatchObject({
+      text: 'The narration was sent back: record the story again.',
+      tone: 'TODO',
+      note: 'Only some parts wrong? Record those again in voice run 9: it costs less than all of it.',
+    });
+    expect(nextStep(part('EPISODE_STORY', 'VOICE_GENERATING', { narration: RUNS.none }), REAL)).not.toHaveProperty(
+      'note',
+    );
+  });
+
+  it('says why a story is recorded: nothing yet, only a part of it, or another script', () => {
+    const says = (run: Runs) => nextStep(part('EPISODE_STORY', 'VOICE_REVIEW', { narration: RUNS[run] }), REAL)!.text;
+    expect(says('none')).toBe('Record the whole story. You see the price before it starts.');
+    expect(says('test')).toBe('Record the whole story: a recording of a part of it is not its narration.');
+    expect(says('oldScript')).toBe('The script has changed since it was recorded: record the whole story again.');
+  });
+
+  it('a story is never planned or rendered from a preview of a part, whatever was approved of it', () => {
+    const preview = board({ status: 'APPROVED' });
+    for (const status of ['SCRIPT_APPROVED', 'VOICE_REVIEW'] as const) {
+      const p = part('EPISODE_STORY', status, { narration: RUNS.test, storyboard: preview });
+      expect(nextStep(p, ANIMATED)?.action.to).toBe(RECORD);
+    }
+    for (const status of ['VOICE_COMPLETE', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'] as const) {
+      const p = part('EPISODE_STORY', status, { narration: RUNS.fullApproved, storyboard: preview });
+      expect(nextStep(p, ANIMATED)?.action.to, status).toBe(PLAN);
+    }
+    // Rendered from a preview of an audition, before the story was recorded: not the story's video.
+    const early = part('EPISODE_STORY', 'VOICE_COMPLETE', {
+      narration: RUNS.fullApproved,
+      storyboard: preview,
+      jobs: [job('ANIMATION_RENDER', 'SUCCEEDED')],
+    });
+    expect(nextStep(early, ANIMATED)?.action.to).toBe(PLAN);
+  });
+
+  it('a story’s own storyboard: review it, render it, watch it', () => {
+    const whole = (over: Partial<ProjectStoryboardView>) => board({ version: 4, scope: 'FULL', ...over });
+    const at = (status: ProjectDetailView['status'], over: Over) =>
+      nextStep(part('EPISODE_STORY', status, { narration: RUNS.fullApproved, ...over }), ANIMATED);
+    expect(at('STORYBOARD_REVIEW', { storyboard: whole({}) })?.action.to).toBe(
+      '/projects/tulip-mania/storyboard?v=4#decision',
+    );
+    const approved = whole({ status: 'APPROVED' });
+    expect(at('STORYBOARD_APPROVED', { storyboard: approved })?.action.to).toBe(
+      '/projects/tulip-mania/animation#render',
+    );
+    expect(
+      at('STORYBOARD_APPROVED', { storyboard: approved, jobs: [job('ANIMATION_RENDER', 'SUCCEEDED')] })?.tone,
+    ).toBe('DONE');
+    expect(at('VOICE_COMPLETE', { jobs: [job('VISUAL_PLAN')] })?.tone).toBe('WAIT');
+  });
+
+  it('a story made beside the pipeline, as the pilot’s first: its video, not "plan its storyboard" (KI-656)', () => {
+    const narrated = {
+      runId: 'run-9',
+      runNumber: 9,
+      runKind: 'FULL' as const,
+      assemblyId: 'as-9',
+      assemblyVersion: 1,
+      approval: 'NARRATION_APPROVED' as const,
+    };
+    const made = (over: Partial<ProjectStoryboardView>, status: JobView['status'] = 'SUCCEEDED') =>
+      nextStep(
+        part('EPISODE_STORY', 'VOICE_COMPLETE', {
+          narration: RUNS.fullApproved,
+          storyboard: board({ status: 'APPROVED', narration: narrated as never, ...over }),
+          jobs: [job('ANIMATION_RENDER', status)],
+        }),
+        ANIMATED,
+      );
+    expect(made({})).toEqual({
+      text: 'The animated video is rendered: watch it and leave review notes on the Animation page.',
+      action: { label: 'Watch the animated video', to: '/projects/tulip-mania/animation#open-render' },
+      tone: 'DONE',
+    });
+    expect(made({}, 'RUNNING')?.tone).toBe('WAIT');
+    expect(made({}, 'FAILED')?.action.to).toBe('/projects/tulip-mania/animation#open-render');
+    // Recorded again since: the storyboard and the video no longer match it.
+    expect(made({ stale: true })?.action.to).toBe(PLAN);
+  });
+
+  // The presenter: status, what was recorded, whether a job runs, where the button goes.
+  const FRAME: [ProjectDetailView['status'], Runs[], string | null][] = [
+    ['SCRIPT_DRAFT', all, null],
+    ['SCRIPT_REVIEW', all, '/projects/tulip-mania/script'],
+    ['SCRIPT_APPROVED', all, RECORD],
+    ['VOICE_GENERATING', all, RECORD],
+    ['VOICE_REVIEW', ['none', 'test', 'oldScript'], RECORD],
+    ['VOICE_REVIEW', ['full'], TAKES],
+    ['VOICE_REVIEW', ['fullApproved'], GATE],
+    ['VOICE_COMPLETE', all, '/episodes/ep-1'],
+  ];
+  it.each(FRAME)('the presenter at %s with %j: the button goes to %s', (status, runs, to) => {
+    for (const run of runs) {
+      const over: Over = {
+        narration: RUNS[run],
+        storyboard: board({ status: 'APPROVED' }),
+        episode: { href: '/episodes/ep-1' },
+      };
+      const step = nextStep(part('EPISODE_FRAME', status, over), ANIMATED);
+      expect(step?.action.to ?? null, run).toBe(to);
+      // No step of a film is ever named to him: he has no storyboard, no render and no audition.
+      expect(JSON.stringify(step ?? ''), run).not.toMatch(/storyboard|animat|render|[Aa]udition|film/);
+    }
+  });
+
+  it('the presenter’s lines approved: done, and back to the episode, or to Making where it is not named', () => {
+    const done = (over: Over) => nextStep(part('EPISODE_FRAME', 'VOICE_COMPLETE', over), REAL);
+    expect(done({ episode: { href: '/episodes/ep-1' } })).toEqual({
+      text: 'The presenter’s lines are done: the episode goes on by itself.',
+      action: { label: 'Open the episode', to: '/episodes/ep-1' },
+      tone: 'DONE',
+    });
+    for (const over of [{}, { episode: null }]) {
+      expect(done(over)).toMatchObject({
+        tone: 'DONE',
+        action: { label: 'Find the episode in Making', to: '/making' },
+      });
+    }
+    // The autopilot at work on the episode does not hide it; one that waits for the owner is said first.
+    const auto = (state: 'WORKING' | 'WAITING') =>
+      ({
+        level: 'L1',
+        enabled: true,
+        state,
+        stage: 'the narration',
+        reason: null,
+        budget: { spentUsd: 1, capUsd: 15 },
+      }) as ProjectDetailView['autopilot'];
+    expect(done({ autopilot: auto('WORKING') })?.tone).toBe('DONE');
+    expect(done({ autopilot: auto('WAITING') })?.text).toBe('Waiting for you: the narration.');
+  });
+
+  it('the presenter being recorded, or failed: wait, or record all of it again', () => {
+    expect(nextStep(part('EPISODE_FRAME', 'VOICE_REVIEW', { jobs: [job('VOICE', 'QUEUED')] }), REAL)?.tone).toBe(
+      'WAIT',
+    );
+    const failed = (from: ProjectDetailView['status']) =>
+      nextStep(part('EPISODE_FRAME', 'FAILED', { failedFromStatus: from }), REAL);
+    expect(failed('VOICE_GENERATING')).toMatchObject({ tone: 'TODO', action: { to: RECORD } });
+    expect(failed('SCRIPT_DRAFT')).toBeNull();
+    expect(nextStep(part('EPISODE_FRAME', 'SCRIPT_REVIEW'), ['VOICE'])).toBeNull();
+  });
+
+  it('a film named as one keeps every step it had', () => {
+    const statuses = [
+      'SCRIPT_REVIEW',
+      'SCRIPT_APPROVED',
+      'VOICE_GENERATING',
+      'VOICE_REVIEW',
+      'VOICE_COMPLETE',
+      'VISUAL_PLANNING',
+      'STORYBOARD_REVIEW',
+      'STORYBOARD_APPROVED',
+      'FAILED',
+    ] as const;
+    for (const status of statuses) {
+      for (const run of all) {
+        for (const storyboard of [null, board(), board({ status: 'APPROVED' })]) {
+          const p = project(status, {
+            narration: RUNS[run],
+            storyboard,
+            ...(status === 'FAILED' ? { failedFromStatus: 'VOICE_GENERATING' } : {}),
+          });
+          expect(nextStep({ ...p, kind: 'FILM' }, ANIMATED), `${status} ${run}`).toEqual(nextStep(p, ANIMATED));
+        }
+      }
+    }
+    expect(
+      nextStep({ ...project('SCRIPT_APPROVED', { narration: RUNS.none }), kind: 'FILM' }, REAL)?.action.label,
+    ).toBe('Audition voices');
+  });
+
+  it('"Storyboard this run": a story only from its approved whole recording, the presenter never', () => {
+    const p = (kind: 'EPISODE_STORY' | 'EPISODE_FRAME', status: ProjectDetailView['status']) => ({
+      slug: 'tulip-mania',
+      status,
+      kind,
+    });
+    const r = (kind: NarrationRunView['kind'], assembly = 'IN_REVIEW') => ({
+      number: 3,
+      kind,
+      stale: false,
+      chunkCount: 11,
+      takes: { APPROVED: 11 },
+      assembly: { status: assembly },
+    });
+    expect(storyboardRun(p('EPISODE_STORY', 'VOICE_REVIEW'), r('AUDITION'), REAL)).toEqual({
+      to: null,
+      reason: 'A story is storyboarded from a recording of the whole of it',
+    });
+    expect(storyboardRun(p('EPISODE_STORY', 'VOICE_REVIEW'), r('FULL'), REAL)?.reason).toBe(
+      'Approve the narration first: the storyboard is planned on it',
+    );
+    expect(storyboardRun(p('EPISODE_STORY', 'VOICE_COMPLETE'), r('FULL'), REAL)?.reason).toBe(
+      'The storyboard is planned on the story’s approved narration',
+    );
+    expect(storyboardRun(p('EPISODE_STORY', 'VOICE_COMPLETE'), r('FULL', 'APPROVED'), REAL)?.to).toBe(
+      '/projects/tulip-mania/storyboard?run=3#plan',
+    );
+    expect(storyboardRun(p('EPISODE_FRAME', 'VOICE_COMPLETE'), r('FULL', 'APPROVED'), REAL)).toBeNull();
+  });
+});

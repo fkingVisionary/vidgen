@@ -376,6 +376,10 @@ describe('voice engine (MOCK voice, real database)', () => {
     expect(await statusOf(projectId)).toBe('VOICE_REVIEW');
     let r = (await view(s, projectId)).run!;
     expect(r.assembly).toMatchObject({ complete: true, status: 'IN_REVIEW' });
+    // KI-975: not to be approved yet, and says how many takes it waits for; it can be sent back all the same.
+    const heard = async () => (await view(s, projectId)).editorial.approve;
+    const none = `Listen first: 0 of ${r.chunks.length} takes are approved`;
+    expect(await heard()).toEqual({ allowed: true, reason: null, waits: none });
     expect((await countOverlappingQueries(() => expect(s.projects.recordApproval(projectId, { gate: 'VOICE', decision: 'APPROVED' }, 'editor')).rejects.toThrow(/not approved yet/))).overlapping).toBe(0);
     // One chunk retaken with a temporary override: kept with the take only, the profile unchanged, a warning (not a block) in QA.
     const profilesBefore = await db.voiceProfile.findMany({ orderBy: { id: 'asc' } });
@@ -403,6 +407,8 @@ describe('voice engine (MOCK voice, real database)', () => {
     expect(all.listen[0]!.refs).toContain('#1');
     const again = { ...did, approved: 0, alreadyApproved: n, listen: [], listenMore: 0 };
     expect(await s.service.approveAll(r.id, 'editor')).toEqual(again);
+    // Every take approved: nothing is waited for any more.
+    expect(await heard()).toEqual({ allowed: true, reason: null, waits: null });
     const narration = await loadNarrationSummary({ db, providers: s.providers }, project);
     expect(narration).toMatchObject({ runs: 1, chosen: { id: r.id, number: r.number, reason: 'APPROVED', takes: { approved: n, total: n }, durationMs: r.assembly!.totalDurationMs, stale: false }, full: { id: r.id, takes: { approved: n, total: n } } });
     // The VOICE gate (no providers: it reads what the takes stored) approves it.
@@ -420,6 +426,27 @@ describe('voice engine (MOCK voice, real database)', () => {
     const timeline = (await view(s, projectId)).run!.assembly!.timeline;
     expect(timeline.every((t) => t.words.every((w) => w.startMs >= t.startMs - 1 && w.endMs <= r.assembly!.totalDurationMs))).toBe(true);
     expect(NarrationAlignment.safeParse((await db.voiceGeneration.findFirstOrThrow({ where: { runId: r.id } })).alignment).success).toBe(true);
+  });
+
+  it('sends a narration back before every take is listened to, and lets it be recorded again (KI-975)', async () => {
+    const s = setup();
+    const projectId = await approvedScript(s);
+    await s.service.plan(projectId, { scope: { kind: 'FULL' } });
+    for (const p of await db.voicePronunciation.findMany({ where: { projectId } })) {
+      await s.service.updatePronunciation(p.id, { method: 'DEFAULT', status: 'APPROVED' }, 'editor');
+    }
+    await s.service.createRun(projectId, { scope: { kind: 'FULL' }, confirm: true }, 'editor');
+    await s.runner.drain();
+    // One take is approved, and the count follows; the rest still wait.
+    const first = (await view(s, projectId)).run!;
+    await s.service.decide(first.chunks[0]!.current!.id, { action: 'APPROVE' }, 'editor');
+    const { approve } = (await view(s, projectId)).editorial;
+    const waits = `Listen first: 1 of ${first.chunks.length} takes is approved`;
+    expect(approve).toEqual({ allowed: true, reason: null, waits });
+    await s.projects.recordApproval(projectId, { gate: 'VOICE', decision: 'REJECTED' }, 'editor');
+    expect(await statusOf(projectId)).toBe('VOICE_GENERATING');
+    // No job runs, so it can be recorded again from there.
+    expect((await view(s, projectId)).editorial.generate).toEqual({ allowed: true, reason: null });
   });
 
   it('holds the approval while a part says a corrected name the old way, and nothing later (KI-973)', async () => {

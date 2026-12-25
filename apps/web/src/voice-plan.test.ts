@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   CHUNK_SECONDS,
   DEFAULT_VOICE_PROFILE_CONFIG,
@@ -5,18 +6,24 @@ import {
   takesToHearText,
   wordsForSeconds,
   type EffectiveVoiceConfig,
+  type ProjectDetailView,
   type VoiceChunkView,
   type VoiceConfigOverrides,
   type VoicePlanView,
   type VoiceQaFinding,
   type VoiceSettingDescriptor,
   type VoiceTakeConfigView,
+  type VoiceView,
 } from '@docengine/core';
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sentenceSpans as engineSentences } from '../../../modules/voice/src/text.ts';
 import { ELEVENLABS_MODELS } from '../../../packages/providers/src/elevenlabs/models.ts';
 import { ELEVENLABS_SETTINGS } from '../../../packages/providers/src/elevenlabs/settings.ts';
 import { sentVoiceSettings } from '../../../packages/providers/src/voice-settings.ts';
+import { Gate, VoicePage } from './pages/VoicePage.tsx';
 import {
   CHUNK_SIZES,
   approveAllText,
@@ -43,6 +50,9 @@ import {
   productionRefusal,
   profileLabel,
   pruneOverrides,
+  recordCard,
+  recordPlanKey,
+  recordsNow,
   runOption,
   sameOverrides,
   sentenceSpans,
@@ -53,6 +63,7 @@ import {
   takeLabels,
   takesEstimate,
   versionEffective,
+  voiceOpens,
 } from './voice-plan.ts';
 
 describe('chunk sizes', () => {
@@ -514,11 +525,390 @@ describe('reviewing a run', () => {
     expect(finalNote({ kind: 'SECTION', stale: false })).toMatch(/storyboarding this run:/);
     expect(finalNote({ kind: 'FULL', stale: false })).toMatch(/^These stop this run being approved as the film's final narration/);
     expect(finalNote({ kind: 'AUDITION', stale: true })).toMatch(/older version of the script: it can no longer be storyboarded/);
+    // A part of an episode is recorded whole, and nothing is storyboarded from a part of it (KI-975).
+    const note = (kind: 'FULL' | 'AUDITION', stale = false) => finalNote({ kind, stale }, 'EPISODE_STORY');
+    expect(note('AUDITION')).toBe('This run is only a part: what counts is a recording of the whole story.');
+    expect(note('FULL')).toBe('These stop the narration being approved; they do not stop approving its takes.');
+    expect(finalNote({ kind: 'FULL', stale: true }, 'EPISODE_FRAME')).toMatch(/record the presenter’s lines again\.$/);
   });
 
   it('list every run with its approved takes, the chosen one starred', () => {
     const r = { number: 3, label: 'Acceptance experiment — C expressive', variant: 'C expressive', stale: false, chunkCount: 11, takes: { APPROVED: 4, IN_REVIEW: 7 } };
     expect(runOption(r, true)).toBe('Run 3 · C expressive · 4/11 approved · ★ your chosen run');
     expect(runOption({ ...r, number: 1, variant: null, label: 'Opening audition: blocks 1.1–1.4 (about 40 s planned)', takes: {}, stale: true }, false)).toBe('Run 1 · Opening audition: blocks 1.1–1.4 (about 40 s planned) · 0/11 approved · older script');
+  });
+});
+
+describe('the Voice page of a part of an episode, and a link to the whole recording (KI-975)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const said = (term: string, status: 'PENDING' | 'APPROVED', pronunciation: string | null = null) =>
+    ({
+      id: term,
+      term,
+      status,
+      method: 'ALIAS',
+      pronunciation,
+      withdrawn: null,
+    }) as VoiceView['pronunciations'][number];
+  const plan = (over: Partial<VoicePlanView> = {}, estimate: Partial<VoicePlanView['estimate']> = {}) =>
+    ({
+      profile: { id: 'profile-1', name: 'The storyteller', version: 1 },
+      chunks: [],
+      estimate: {
+        chunks: 26,
+        words: 1200,
+        characters: 7315,
+        plannedSec: 482,
+        estimatedCostUsd: 0.59,
+        costBasis: 'ESTIMATED',
+        costNote: '7315 characters × $0.080 per 1,000',
+        needsConfirmation: true,
+        ...estimate,
+      },
+      unresolvedPronunciations: [],
+      blocked: null,
+      configuration: { selectionRevision: 3 },
+      ...over,
+    }) as unknown as VoicePlanView;
+  const run = (over: Partial<VoiceView['runs'][number]> = {}) =>
+    ({
+      id: 'run-9',
+      number: 9,
+      kind: 'FULL',
+      label: 'The whole script',
+      variant: null,
+      stale: false,
+      chunkCount: 26,
+      takes: { IN_REVIEW: 26 },
+      ...over,
+    }) as VoiceView['runs'][number];
+  const may = { allowed: true, reason: null };
+  const voiceView = (over: Partial<VoiceView> = {}) =>
+    ({
+      project: { id: 'p2', slug: 'emu-war', title: 'The Great Emu War', status: 'SCRIPT_APPROVED' },
+      script: { id: 'script-1', version: 2 },
+      provider: {
+        name: 'elevenlabs',
+        mock: false,
+        defaultModel: 'eleven_v4',
+        defaultVoiceId: 'v',
+        storage: 's3',
+        durableStorage: true,
+        settings: [],
+        models: [],
+      },
+      production: {
+        language: 'en',
+        mode: 'CHANNEL',
+        revision: 3,
+        family: null,
+        profile: null,
+        newer: null,
+        overrides: {},
+        effective: null,
+        problem: null,
+        notices: [],
+        channel: null,
+      },
+      library: [],
+      runs: [],
+      run: null,
+      pronunciations: [],
+      oldReadings: null,
+      editorial: {
+        generate: may,
+        approve: { allowed: false, reason: 'The VOICE gate opens once a voice job has finished' },
+      },
+      activeJob: null,
+      ...over,
+    }) as unknown as VoiceView;
+  type Kind = ProjectDetailView['kind'];
+
+  it('opens an episode’s part on the whole of it, with what is not needed folded; a film on an audition, open', () => {
+    expect(voiceOpens('FILM', undefined)).toMatchObject({
+      scope: 'AUDITION',
+      folded: false,
+      tab: 'Audition & generate',
+    });
+    // A film's own step to the whole script opens on it, as it did.
+    expect(voiceOpens('FILM', 'FULL')).toMatchObject({ scope: 'FULL', folded: true, tab: 'Audition & generate' });
+    for (const kind of ['EPISODE_STORY', 'EPISODE_FRAME'] as const) {
+      for (const linked of [undefined, 'FULL'] as const) {
+        expect(voiceOpens(kind, linked)).toMatchObject({ scope: 'FULL', folded: true, tab: 'Record' });
+      }
+      expect(voiceOpens(kind, undefined).empty).not.toMatch(/audition/i);
+    }
+  });
+
+  it('opens with the record card only while recording it is what is next, never to pay for the same twice', () => {
+    type Status = ProjectDetailView['status'];
+    const now = (
+      status: Status,
+      over: Partial<VoiceView> = {},
+      autopilot?: 'WORKING' | 'WAITING',
+      from: Status | null = null,
+    ) =>
+      recordsNow(
+        { status, failedFromStatus: from, ...(autopilot ? { autopilot: { state: autopilot } as never } : {}) },
+        voiceView(over),
+      );
+    expect(now('SCRIPT_APPROVED')).toBe(true);
+    expect(now('FAILED', { runs: [run()] }, undefined, 'VOICE_GENERATING')).toBe(true);
+    // Something else failed, with the whole of it recorded: the page allows a new run, the card does not ask for one.
+    expect(now('FAILED', { runs: [run()] }, undefined, 'VOICE_REVIEW')).toBe(false);
+    expect(now('FAILED', { runs: [run()] }, undefined, 'VOICE_COMPLETE')).toBe(false);
+    expect(now('VOICE_GENERATING', { runs: [run()] })).toBe(true); // sent back
+    expect(now('VOICE_REVIEW')).toBe(true);
+    expect(now('VOICE_REVIEW', { runs: [run({ kind: 'AUDITION' })] })).toBe(true);
+    expect(now('VOICE_REVIEW', { runs: [run({ stale: true })] })).toBe(true);
+    expect(now('VOICE_REVIEW', { runs: [run()] })).toBe(false); // recorded: it waits to be heard
+    expect(now('VOICE_COMPLETE', { runs: [run()] })).toBe(false);
+    const closed = { allowed: false, reason: 'A voice job is running' };
+    expect(now('SCRIPT_APPROVED', { editorial: { generate: closed, approve: closed } })).toBe(false);
+    expect(now('SCRIPT_APPROVED', {}, 'WORKING')).toBe(false);
+    expect(now('SCRIPT_APPROVED', {}, 'WAITING')).toBe(true);
+  });
+
+  it('names the characters, the length and the price once, and asks with them before it starts', () => {
+    expect(recordCard('EPISODE_STORY', plan())).toEqual({
+      label: 'Record the whole story',
+      facts: ['7,315 characters', 'about 8 min', '~$0.59 estimated'],
+      question: 'Record the whole story now? 7,315 characters are sent to the voice, ~$0.59 estimated.',
+      blocked: null,
+      names: [],
+      warning: null,
+    });
+    const lines = recordCard(
+      'EPISODE_FRAME',
+      plan({}, { characters: 900, plannedSec: 62, estimatedCostUsd: null, costBasis: 'UNPRICED' }),
+    );
+    expect(lines.label).toBe('Record the presenter’s lines');
+    expect(lines.facts).toEqual(['900 characters', 'about 62 s', 'cost unknown (no price yet)']);
+    // A stand-in voice is named as one, and nothing is paid.
+    const mock = recordCard('EPISODE_STORY', plan({}, { estimatedCostUsd: 0, costBasis: 'MOCK' }));
+    expect(mock.facts).toContain('MOCK voice: no cost');
+    expect(mock.question).toBe(
+      'Record the whole story now? This is a practice voice: it costs nothing and speaks no words.',
+    );
+  });
+
+  it('without a plan there is no price and nothing to say yes to', () => {
+    expect(recordCard('EPISODE_STORY', null)).toEqual({
+      label: 'Record the whole story',
+      facts: null,
+      question: null,
+      blocked: null,
+      names: [],
+      warning: null,
+    });
+  });
+
+  it('names what stops it: the names still to decide, or what the voice account says; a warning stops nothing', () => {
+    const blocked = 'Decide the pronunciation list before generating the whole narration: Thijs, Haarlem';
+    const waits = plan({ blocked, unresolvedPronunciations: ['Thijs', 'Haarlem'] });
+    expect(recordCard('EPISODE_STORY', waits)).toMatchObject({
+      question: null,
+      names: ['Thijs', 'Haarlem'],
+      blocked: 'First decide how these names are said: Thijs, Haarlem.',
+    });
+    // One decided since the plan was read.
+    const one = recordCard('EPISODE_STORY', waits, [said('Thijs', 'APPROVED', 'Tice'), said('Haarlem', 'PENDING')]);
+    expect(one.blocked).toBe('First decide how this name is said: Haarlem.');
+    // All decided since: it does not go on asking for them.
+    const all = [said('Thijs', 'APPROVED', 'Tice'), said('Haarlem', 'APPROVED', 'Harlem')];
+    expect(recordCard('EPISODE_STORY', waits, all)).toMatchObject({
+      question: null,
+      names: [],
+      blocked: 'The names are decided now: check again.',
+    });
+    const many = Array.from({ length: 9 }, (_, i) => `N${i + 1}`);
+    expect(recordCard('EPISODE_STORY', plan({ blocked, unresolvedPronunciations: many })).blocked).toMatch(
+      /said: N1, N2, N3, N4, N5 and 4 more\.$/,
+    );
+    const free =
+      'The voice account is on the Free plan, which cannot be used for a published video. Upgrade it first.';
+    expect(recordCard('EPISODE_STORY', plan({ blocked: free }))).toMatchObject({
+      question: null,
+      names: [],
+      blocked: free,
+    });
+    const low = 'The voice account may run out of credits during this narration: 900 left, about 9,100 needed.';
+    const warned = recordCard('EPISODE_STORY', plan({}, { costNote: `${low} 7315 characters × $0.080` }));
+    expect(warned.warning).toContain(low);
+    expect(warned.question).not.toBeNull();
+  });
+
+  it('reads the price again only when the script, the voice or the decided names change', () => {
+    const key = (over: Partial<VoiceView> = {}) => JSON.stringify(recordPlanKey('p2', voiceView(over)));
+    const first = key();
+    // The first reading itself puts the names on the list, and they are decided one by one: no reading for each.
+    expect(key({ pronunciations: [said('Thijs', 'PENDING'), said('Haarlem', 'PENDING')] })).toBe(first);
+    expect(key({ pronunciations: [said('Thijs', 'APPROVED', 'Tice'), said('Haarlem', 'PENDING')] })).toBe(first);
+    const decided = key({ pronunciations: [said('Thijs', 'APPROVED', 'Tice'), said('Haarlem', 'APPROVED', 'Harlem')] });
+    expect(decided).not.toBe(first);
+    expect(key({ pronunciations: [said('Haarlem', 'APPROVED', 'Harlem'), said('Thijs', 'APPROVED', 'Tice')] })).toBe(
+      decided,
+    );
+    expect(
+      key({ pronunciations: [said('Thijs', 'APPROVED', 'Tays'), said('Haarlem', 'APPROVED', 'Harlem')] }),
+    ).not.toBe(decided);
+    expect(key({ script: { id: 'script-2', version: 3 } })).not.toBe(first);
+    expect(key({ production: { ...voiceView().production, revision: 4 } })).not.toBe(first);
+    // Nothing else on the page does: runs, jobs, takes.
+    expect(key({ runs: [run()], editorial: { generate: may, approve: may } })).toBe(first);
+  });
+
+  /** The page as the server would draw it, with what it reads already read: no effects, no requests of its own. */
+  function page(
+    kind: Kind,
+    search: string,
+    over: {
+      status?: ProjectDetailView['status'];
+      from?: ProjectDetailView['status'];
+      view?: Partial<VoiceView>;
+      plan?: VoicePlanView;
+    } = {},
+  ) {
+    const client = new QueryClient();
+    const status = over.status ?? 'SCRIPT_APPROVED';
+    const base = voiceView(over.view);
+    const v = { ...base, project: { ...base.project, status } } as VoiceView;
+    const project = {
+      id: 'p2',
+      slug: 'emu-war',
+      title: 'The Great Emu War',
+      kind,
+      status,
+      failedFromStatus: over.from ?? null,
+      jobs: [],
+      storyboard: null,
+      script: { version: 2, status: 'APPROVED' },
+      research: null,
+      story: { pack: null, architecture: null },
+      narration: { runs: v.runs.length, chosen: null, full: null },
+      autopilot: { state: 'OFF' },
+    };
+    client.setQueryData(['project', 'emu-war'], project);
+    client.setQueryData(['voice', 'emu-war', undefined], v);
+    client.setQueryData(['health'], {
+      realStages: ['SCRIPT', 'VOICE', 'VISUAL_PLAN', 'ANIMATION_RENDER'],
+      episodes: true,
+    });
+    if (over.plan) client.setQueryData(recordPlanKey('p2', v), over.plan);
+    const route = createElement(
+      Routes,
+      null,
+      createElement(Route, { path: '/projects/:id/voice', element: createElement(VoicePage) }),
+    );
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(MemoryRouter, { initialEntries: [`/projects/emu-war/voice${search}`] }, route),
+      ),
+    );
+    const plans = client
+      .getQueryCache()
+      .getAll()
+      .filter((q) => q.queryKey[0] === 'voice-record-plan');
+    return { html, plans, client };
+  }
+  const LINK = '?tab=generate&scope=full';
+
+  it('a link to the whole recording: one card on top, its price and one button to tap, the tabs still there', () => {
+    const { html, plans } = page('EPISODE_STORY', LINK, { plan: plan() });
+    expect(html).toContain('7,315 characters · about 8 min · ~$0.59 estimated');
+    expect(html).toMatch(
+      /<button type="button" class="[^"]*min-h-11[^"]*"[^>]*data-record-all="true">Record the whole story<\/button>/,
+    );
+    expect(html.match(/data-record-card/g)).toHaveLength(1);
+    // It stands before everything else to tap below the title, in place of the next-step card that led here.
+    expect(html.indexOf('data-record-card')).toBeLessThan(html.indexOf('role="tablist"'));
+    expect(html).not.toContain('data-next-step');
+    for (const tab of ['Runs', 'Record', 'Pronunciation', 'Production profile'])
+      expect(html).toContain(`>${tab}</button>`);
+    // The ordinary way below it, set to the whole script, with the experiment folded under it.
+    expect(html).toContain('<option value="FULL" selected="">The whole script</option>');
+    expect(html).toMatch(/Plan \(nothing is generated\)[\s\S]*<details data-folded-experiment="true"><summary/);
+    // Its price is read once: never again for a look away, a reconnection or a second visit.
+    expect(plans).toHaveLength(1);
+    const options = plans[0]!.options as Record<string, unknown>;
+    expect(options.retry).toBe(false);
+    const observed = plans[0]!.observers[0]?.options ?? options;
+    expect(observed).toMatchObject({
+      staleTime: Infinity,
+      refetchOnMount: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    });
+  });
+
+  it('reads that price with the free plan of the whole script, and nothing that is paid', async () => {
+    const { plans } = page('EPISODE_FRAME', LINK);
+    const asked: [string, unknown][] = [];
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      // What the page reads for its amounts is no request about the voice.
+      if (url !== '/api/display') asked.push([`${init?.method} ${url}`, JSON.parse(String(init?.body))]);
+      return Promise.resolve(
+        new Response(JSON.stringify(plan()), { status: 200, headers: { 'content-type': 'application/json' } }),
+      );
+    });
+    await (plans[0]!.options.queryFn as () => Promise<unknown>)();
+    expect(asked).toEqual([['POST /api/projects/p2/voice/plan', { scope: { kind: 'FULL' }, options: {} }]]);
+  });
+
+  it('until the price is read there is none, and the button cannot be tapped', () => {
+    const { html } = page('EPISODE_STORY', LINK);
+    expect(html).toContain('Reading the price');
+    expect(html).toMatch(/<button type="button" disabled=""[^>]*data-record-all="true">/);
+    expect(html).not.toMatch(/data-record-facts|\$\d/);
+  });
+
+  it('without that link, or once it is recorded: the next-step card, and no plan is asked for', () => {
+    const recorded = {
+      runs: [run()],
+      editorial: { generate: may, approve: { ...may, waits: 'Listen first: 0 of 26 takes are approved' } },
+    };
+    for (const p of [
+      page('EPISODE_STORY', ''),
+      page('EPISODE_STORY', '?tab=generate'),
+      page('EPISODE_STORY', LINK, { status: 'VOICE_REVIEW', view: recorded }),
+    ]) {
+      expect(p.html).not.toContain('data-record-card');
+      expect(p.html).toContain('data-next-step');
+      expect(p.plans).toHaveLength(0);
+    }
+    // The whole of it is chosen all the same for a part of an episode; a film still opens on an audition.
+    expect(page('EPISODE_STORY', '?tab=generate').html).toContain('<option value="FULL" selected="">');
+    const film = page('FILM', '?tab=generate').html;
+    expect(film).toContain('<option value="AUDITION" selected="">Opening audition</option>');
+    expect(film).not.toContain('data-folded-experiment');
+    expect(film).toContain('Plan the acceptance experiment');
+  });
+
+  it('after a failure or a send-back the card also names the cheaper way', () => {
+    const failed = page('EPISODE_STORY', LINK, { status: 'FAILED', from: 'VOICE_GENERATING', plan: plan() }).html;
+    expect(failed).toContain('What was recorded before it failed is kept');
+    expect(failed).toContain('href="/projects/emu-war#jobs"');
+    expect(page('EPISODE_STORY', LINK, { plan: plan() }).html).not.toContain('data-record-aside');
+  });
+
+  it('"Approve narration" waits, grey, with its count; "Send back" does not', () => {
+    const gate = (waits: string | null) => {
+      const v = voiceView({ runs: [run()], editorial: { generate: may, approve: { ...may, waits } } });
+      const view = { ...v, project: { ...v.project, status: 'VOICE_REVIEW' } } as VoiceView;
+      const drawn = createElement(MemoryRouter, null, createElement(Gate, { view, projectId: 'p2' }));
+      return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, drawn));
+    };
+    const button = (html: string, words: string) => html.match(new RegExp(`<button[^>]*>${words}</button>`))![0];
+    const waiting = gate('Listen first: 3 of 26 takes are approved');
+    expect(waiting).toContain('Listen first: 3 of 26 takes are approved.');
+    expect(waiting).toContain('href="/projects/emu-war/voice?run=9#takes"');
+    expect(button(waiting, 'Approve narration')).toMatch(/disabled=""[^>]*bg-stone-300/);
+    expect(button(waiting, 'Send back')).not.toContain('disabled=""');
+    const ready = gate(null);
+    expect(button(ready, 'Approve narration')).not.toContain('disabled=""');
+    expect(ready).not.toContain('Listen first');
   });
 });

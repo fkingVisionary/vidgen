@@ -426,7 +426,11 @@ export interface VoiceView {
   oldReadings: OldReadingsView | null;
   editorial: {
     generate: { allowed: boolean; reason: string | null };
-    approve: { allowed: boolean; reason: string | null };
+    /**
+     * `allowed`: the VOICE gate can be decided now, so the narration can be sent back. `waits` (KI-975): why it cannot
+     * be approved yet all the same ("Listen first: 3 of 26 takes are approved"); null or absent: nothing to wait for.
+     */
+    approve: { allowed: boolean; reason: string | null; waits?: string | null };
   };
   confirmCharacters: number;
   activeJob: JobView | null;
