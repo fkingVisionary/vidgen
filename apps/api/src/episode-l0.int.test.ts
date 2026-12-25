@@ -664,10 +664,10 @@ describe('KI-658: at L0 a story whose step failed waits for its owner to try it 
 });
 
 /**
- * KI-968: the pilot as it stands: story 1 made and kept at its stops, the other stories' scripts approved, everything
- * done by the owner on the stories' pages at L0 (MOCK providers, scripted models). The next look orders the stories.
+ * KI-968: the pilot at its second stop: story 1 made on its pages at L0 and finished, the Judge's advice on it given,
+ * and its owner asked to watch it before the other stories are made (MOCK providers, scripted models).
  */
-async function pilotOrdering(s: Run, slug: string) {
+async function pilotWatching(s: Run, slug: string) {
   const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
   await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L0', voiceProfileFamilyId: await narratorOf(s) } });
   const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
@@ -696,6 +696,17 @@ async function pilotOrdering(s: Run, slug: string) {
   await voiced(p1, profile);
   const r1 = await renderedAndAdvised(s, p1, { verdict: 'PASS', summary: 'It holds (test).', score: 8 });
   expect(await look()).toMatchObject({ outcome: 'HELD' });
+  const page = () => s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+  return { id: ep.id, frame: ep.frameProjectId, look, profile, p1, r1, page };
+}
+
+/**
+ * KI-968: the pilot as it stands: story 1 made and kept at its stops, the other stories' scripts approved, everything
+ * done by the owner on the stories' pages. The next look orders the stories.
+ */
+async function pilotOrdering(s: Run, slug: string) {
+  const ep = await pilotWatching(s, slug);
+  const { look } = ep;
   await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CONTINUE' });
   await look();
   const byKey = await storiesOf(db, ep.id);
@@ -710,7 +721,7 @@ async function pilotOrdering(s: Run, slug: string) {
     await scriptApproved(db, p);
     await scriptCites(p);
   }
-  return { id: ep.id, frame: ep.frameProjectId, look, profile, p1, p2, p3, r1, page: () => s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`) };
+  return { ...ep, p2, p3 };
 }
 
 /** Five minutes pass on the episode's own record: its holds and their answers are that much older. */
@@ -720,6 +731,74 @@ const fiveMinutesPass = (frame: string) => db.$executeRaw`UPDATE project_events 
 const heldUnder = async (frame: string, key: string) => (await db.projectEvent.findMany({ where: { projectId: frame, type: EPISODE_ESCALATED } })).filter((e) => EpisodeEscalatedData.parse(e.data).key === key).length;
 
 describe('KI-968: a finished story is never dropped, lost or left without a button', () => {
+  it('story 1 can still be kept after a "Fix this" that came to nothing: refused, or its render failed', async () => {
+    const s = await start();
+    const ep = await pilotWatching(s, 'say-what-l0-fix-failed');
+    const key = `first-watch:${ep.p1}:${ep.r1.judgementId}`;
+    const refusedKey = `first-watch-refused:${ep.p1}:${ep.r1.storyboardId}`;
+    const answer = async (action: 'CONTINUE' | 'CHANGE', note?: string) => {
+      await s.call('POST', `/api/episodes/${ep.id}/resume`, { action, ...(note ? { note } : {}) });
+      await quiet(s.c);
+    };
+    const title = (await ep.page()).progress.stories.find((l) => l.projectId === ep.p1)!.title;
+    const said = (words: string) => words.replace('{story}', `“${title}”`);
+    /** Stop 2 on the finished render, both answers there, and the video to watch still story 1's. */
+    const watched = async (times: number, sentence: string) => {
+      await ep.look();
+      await ep.look();
+      expect(await lastEscalation(ep.frame)).toMatchObject({ kind: 'first-watch', key });
+      expect(await heldUnder(ep.frame, key)).toBe(times);
+      const { openHold } = await ep.page();
+      expect(openHold).toMatchObject({ code: 'first-watch', sentence: said(sentence) });
+      expect(openHold!.choices.map((c) => c.action)).toEqual(['CONTINUE', 'CHANGE']);
+      const video = { url: `/api/media/${ep.r1.assetId}` };
+      const first = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
+      expect(first).toMatchObject({ stage: 'WATCH', stop: 'WATCH', video });
+    };
+    await watched(1, OWNER_HOLD_WORDS.firstWatch);
+
+    // "Fix this": on MOCK the renderer refuses every render, so the Director says it could not be made from here.
+    await answer('CHANGE', 'Move the map to the side (test).');
+    await ep.look();
+    expect(await lastEscalation(ep.frame)).toMatchObject({ code: 'first-refused', key: refusedKey });
+    expect((await ep.page()).openHold!.sentence).toBe(OWNER_HOLD_WORDS.firstRefusedRender);
+
+    // They render it on its own page instead, as the hold says, and go on while it runs: nothing is asked meanwhile.
+    const { phaseSeq } = await db.project.findUniqueOrThrow({ where: { id: ep.p1 } });
+    const running = { projectId: ep.p1, status: 'RUNNING' as const };
+    const startedAt = new Date();
+    const job = await db.job.create({ data: { ...running, type: 'ANIMATION_RENDER', phaseSeq, startedAt } });
+    const board = { storyboardId: ep.r1.storyboardId, storyboardVersion: 1 };
+    const render = await db.animationRender.create({ data: { ...running, ...board, jobId: job.id, maxCostUsd: 12 } });
+    await answer('CONTINUE');
+    const waiting = expect.stringMatching(/rendered again with the owner's fixes/);
+    expect(await ep.look()).toMatchObject({ status: 'SCRIPTING', waiting });
+    expect(await episodeOf(ep.id)).toMatchObject({ holdReason: null });
+
+    // That render fails. The episode waited for it for ever; now the finished one is offered again, and says why.
+    const failed = { status: 'FAILED' as const, error: 'the render stopped (test)' };
+    await db.job.update({ where: { id: job.id }, data: { ...failed, completedAt: new Date() } });
+    await db.animationRender.update({ where: { id: render.id }, data: failed });
+    await s.c.autopilot.advance(ep.p1, 'ANIMATION_RENDER failed');
+    await quiet(s.c);
+    await watched(2, OWNER_HOLD_WORDS.firstWatchFailed);
+
+    // Asked for again: tried again, refused again. Going on from that brings the finished one back, not the refusal.
+    await answer('CHANGE', 'Move the map to the left (test).');
+    await ep.look();
+    expect(await heldUnder(ep.frame, refusedKey)).toBe(2);
+    await answer('CONTINUE');
+    await watched(3, OWNER_HOLD_WORDS.firstWatchUnmade);
+    expect(await heldUnder(ep.frame, refusedKey)).toBe(2);
+
+    // "Make the rest" keeps it: the other stories are started, and nothing was rendered by itself.
+    await answer('CONTINUE');
+    await ep.look();
+    expect((await episodeOf(ep.id)).restStartedAt).toBeInstanceOf(Date);
+    expect(Object.keys(await storiesOf(db, ep.id)).sort()).toEqual(['K1', 'K2', 'K3']);
+    expect(await db.animationRender.count({ where: { projectId: ep.p1 } })).toBe(2);
+  });
+
   it('reaches PRODUCING with story 1 kept after the Judge asked to drop it from the order; its owner is asked, and it cannot be replaced from the hold', async () => {
     const s = await start();
     const ep = await pilotOrdering(s, 'say-what-l0-kept');
@@ -786,8 +865,8 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     await ep.look();
     expect(await heldUnder(ep.frame, key)).toBe(1);
     v = await ep.page();
-    expect(lane(v)).toMatchObject({ state: 'YOU', doing: 'Waits for you: animate it again, or keep the last one' });
-    expect(step(v)).toMatchObject([{ title: `“${lane(v).title}”: animate it again, or keep the last one`, detail: EPISODE_PROGRESS_WORDS.you.decide.later, href: `/projects/${ep.p2}/animation#render`, action: 'Open the animation' }]);
+    expect(lane(v)).toMatchObject({ state: 'YOU', doing: 'Waits for you: animate it again' });
+    expect(step(v)).toMatchObject([{ title: `“${lane(v).title}”: animate it again`, detail: EPISODE_PROGRESS_WORDS.you.decide.later, href: `/projects/${ep.p2}/animation#render`, action: 'Open the animation' }]);
 
     // A few minutes later the same render is offered again, once, and stays offered.
     await fiveMinutesPass(ep.frame);

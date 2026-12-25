@@ -73,7 +73,7 @@ function oneFirst(o: { status?: MemberSnap['status']; go?: boolean; resumes?: Re
   const held = o.held ? { holdReason: 'first-watch: Story K1 is finished', heldAt: o.held.at } : {};
   return { ...base, episode: { ...base.episode, ...held }, candidates, members, resumes: o.resumes ?? [], escalations: o.held ? [{ id: 'esc-1', key: o.held.key, kind: kindOf(o.held.key), code: o.held.key.split(':')[0]!, createdAt: o.held.at }] : base.escalations };
 }
-const load = (o: Partial<FirstStoryLoad> = {}): FirstStoryLoad => ({ projectId: P1, script: { id: SCRIPT, version: 2, judgementId: null }, render: null, revisedAt: null, renderedAt: null, ...o });
+const load = (o: Partial<FirstStoryLoad> = {}): FirstStoryLoad => ({ projectId: P1, script: { id: SCRIPT, version: 2, judgementId: null }, render: null, revisedAt: null, renderedAt: null, renderFailed: false, ...o });
 const advisedRender = { id: RENDER, storyboardId: 'sb', storyboardVersion: 3, judgementId: ADVICE, advice: { verdict: 'ESCALATE', summary: 'Two props float in the bank scenes.' } };
 
 describe('SCRIPTING at L0: story 1 made on its own pages', () => {

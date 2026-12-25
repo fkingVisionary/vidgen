@@ -101,8 +101,10 @@ describe('KI-927: a render of an approved preview storyboard is not the story’
     const ctx = (renders: RenderRow[]) => ({ db: dbOf(renders), nudgeMembers: () => undefined }) as unknown as DirectorCtx;
     const both = await loadFirstStory(ctx([render('full', 'FULL', 0), render('preview', 'PARTIAL', 30)]), snap, snap.candidates);
     expect(both?.render).toEqual({ id: 'full', storyboardId: 'board-full', storyboardVersion: 1, judgementId: 'pass-full' });
-    // When it was last asked to be rendered is still its newest render of any kind.
-    expect(both?.renderedAt).toEqual(at(30));
-    expect((await loadFirstStory(ctx([render('preview', 'PARTIAL', 30)]), snap, snap.candidates))?.render).toBeNull();
+    // KI-968: when it was last asked to be rendered is its newest whole render too. A preview made after the owner's
+    // "Fix this" read as that fix being rendered, and the finished story was never offered again.
+    expect(both?.renderedAt).toEqual(at(0));
+    const previewOnly = await loadFirstStory(ctx([render('preview', 'PARTIAL', 30)]), snap, snap.candidates);
+    expect(previewOnly).toMatchObject({ render: null, renderedAt: null });
   });
 });

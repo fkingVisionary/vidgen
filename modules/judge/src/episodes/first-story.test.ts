@@ -1,11 +1,11 @@
-import { AnimationRenderJobInput } from '@docengine/core';
+import { AnimationRenderJobInput, OWNER_HOLD_WORDS, ownerHold } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { candidateSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import { episodeCard, type AttentionEpisode } from '../attention.ts';
 import { memberHold } from '../autopilot.ts';
-import type { EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
+import type { DirectorCtx, EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
-import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchKey, ownerFixes, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
+import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchKey, firstWatchRefusedKey, loadFirstStory, ownerFixes, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**
@@ -28,7 +28,7 @@ function oneFirst(o: { status?: EpisodeSnapshot['members'][number]['status']; go
   return { ...base, candidates, members, resumes: o.resumes ?? [] };
 }
 
-const load = (o: Partial<FirstStoryLoad> = {}): FirstStoryLoad => ({ projectId: P1, script: { id: SCRIPT, version: 1, judgementId: PASS }, render: null, revisedAt: null, renderedAt: null, ...o });
+const load = (o: Partial<FirstStoryLoad> = {}): FirstStoryLoad => ({ projectId: P1, script: { id: SCRIPT, version: 1, judgementId: PASS }, render: null, revisedAt: null, renderedAt: null, renderFailed: false, ...o });
 const answer = (action: ResumeSnap['action'], key: string, note: string | null = null, iso = '2026-12-04T11:40:00.000Z'): ResumeSnap => ({ id: `r-${action}`, action, escalationKey: key, candidateKey: null, kind: key.startsWith('first-script') ? 'first-script' : 'first-watch', code: key.split(':')[0]!, createdAt: at(iso), note });
 
 describe('one story while the option waits', () => {
@@ -144,6 +144,103 @@ describe('the Needs-you card of a stop', () => {
     expect(read.sentence).toBe('Read the script of “The Tulip”, the first story, before anything is recorded. Nothing has been spent on the other stories yet.');
     const watch = episodeCard(episode('first-watch'))!;
     expect(watch).toMatchObject({ label: 'Waiting for you: watch story 1', actions: [{ label: 'Watch story 1' }] });
+  });
+});
+
+describe('"Fix this" that comes to nothing (KI-968)', () => {
+  const key = firstWatchKey(P1, RENDER_PASS);
+  const advice = { verdict: 'PASS', summary: 'It holds (test).' };
+  const render = { id: RENDER, storyboardId: 'sb', storyboardVersion: 1, judgementId: RENDER_PASS, advice };
+  const story = (resumes: ResumeSnap[]) => oneFirst({ go: true, status: 'STORYBOARD_APPROVED', resumes });
+  const asked = answer('CHANGE', key, 'Move the map', '2026-12-04T11:40:00.000Z');
+  const tried = at('2026-12-04T11:45:00.000Z');
+  const failed = load({ render, renderedAt: tried, renderFailed: true });
+  const holdOf = (d: ReturnType<typeof decideScripting>) => {
+    expect(d).toMatchObject({ kind: 'hold', hold: { kind: 'first-watch', code: 'first-watch', key } });
+    const { hold } = d as Extract<typeof d, { kind: 'hold' }>;
+    expect(hold.choices.map((c) => c.action)).toEqual(['CONTINUE', 'CHANGE']);
+    return hold;
+  };
+  const said = ({ kind, code, message, choices }: ReturnType<typeof holdOf>) =>
+    ownerHold({ kind, code, message, choices, titles: { K1: 'The Heist' } }).sentence;
+
+  it('offers the finished render again, with both choices, once the new render failed; look after look', () => {
+    // The failed render is newer than the answer: it counted as one being made, and the episode waited for it for ever.
+    const hold = holdOf(decideScripting(story([asked]), failed));
+    const why = 'The fix asked for on it was not made (its new render failed), so this render is still the one to keep';
+    expect(hold.message).toContain(` ${why}. "Make the rest" keeps this render as story 1. `);
+    expect(said(hold)).toBe(OWNER_HOLD_WORDS.firstWatchFailed.replace('{story}', '“The Heist”'));
+    expect(decideScripting(story([asked]), failed)).toEqual(decideScripting(story([asked]), failed));
+    // The same where the Judge had passed it.
+    const passed = holdOf(decideScripting(story([asked]), { ...failed, render: { ...render, advice: undefined } }));
+    expect(passed.message).toContain(`passed the Judge: watch it before the other stories are made. ${why}.`);
+    expect(said(passed)).toMatch(/^Making “The Heist” again with your change did not finish\./);
+    // Never said of a render no fix was asked for on.
+    const unasked = holdOf(decideScripting(story([]), failed));
+    expect(said(unasked)).toMatch(/^Watch “The Heist”, the first story, finished\./);
+  });
+
+  it('asks nothing while a render runs on it, and renders it again once for each new "Fix this"', () => {
+    const waits = (why: string) => ({ kind: 'wait', why: expect.stringContaining(why) });
+    const being = decideScripting(story([asked]), load({ render, renderedAt: tried }));
+    expect(being).toMatchObject(waits("rendered again with the owner's fixes"));
+    // Tried again from the story's own page: that one runs.
+    const s = story([asked]);
+    const running = { ...s, members: s.members.map((m) => ({ ...m, activeJobs: ['ANIMATION_RENDER' as const] })) };
+    expect(decideScripting(running, failed)).toMatchObject(waits('being made again (ANIMATION_RENDER running on it)'));
+    // Asked again after the failure: the newest answer is the one acted on, with its own words; its render then runs.
+    const twice = story([asked, answer('CHANGE', key, 'Move the map to the left', '2026-12-04T11:50:00.000Z')]);
+    const action = { kind: 'FIRST_RENDER_AGAIN', words: 'Move the map to the left' };
+    expect(decideScripting(twice, failed)).toMatchObject({ kind: 'act', action });
+    const second = { ...failed, renderedAt: at('2026-12-04T11:51:00.000Z') };
+    expect(decideScripting(twice, { ...second, renderFailed: false })).toMatchObject({ kind: 'wait' });
+    holdOf(decideScripting(twice, second));
+  });
+
+  it('offers it again once the owner went on from the hold that said it could not be rendered', () => {
+    const refused = answer('CONTINUE', firstWatchRefusedKey(P1, 'sb'), null, '2026-12-04T11:42:00.000Z');
+    const x = load({ render, renderedAt: at('2026-12-04T11:00:00.000Z') });
+    // Before their answer the render is asked for; after it, it was asked for again and refused again, for ever.
+    expect(decideScripting(story([asked]), x)).toMatchObject({ kind: 'act', action: { kind: 'FIRST_RENDER_AGAIN' } });
+    const hold = holdOf(decideScripting(story([asked, refused]), x));
+    expect(said(hold)).toBe(OWNER_HOLD_WORDS.firstWatchUnmade.replace('{story}', '“The Heist”'));
+    // Asked for once more after that: tried once more.
+    const later = answer('CHANGE', key, 'Now it can', '2026-12-04T11:55:00.000Z');
+    const once = decideScripting(story([asked, refused, later]), x);
+    expect(once).toMatchObject({ kind: 'act', action: { words: 'Now it can' } });
+  });
+
+  it('reads the newest render of the whole story, and whose it is once it ended without a video', async () => {
+    type Newest = { status: string; job: { status: string } | null } | null;
+    const read = async (newest: Newest, o: { level?: string; autopilot?: boolean } = {}) => {
+      const none = async () => null;
+      const db = {
+        script: { findFirst: none },
+        projectEvent: { findFirst: none },
+        channel: { findUnique: async () => ({ autonomyLevel: o.level ?? 'L0' }) },
+        animationRender: {
+          findFirst: async (q: { where: { status?: string; storyboard: { scope: string } } }) => {
+            expect(q.where.storyboard.scope).toBe('FULL');
+            return q.where.status || !newest ? null : { createdAt: tried, ...newest };
+          },
+        },
+      };
+      const ctx = { db, deps: { autopilotEnabled: o.autopilot ?? true } } as unknown as DirectorCtx;
+      const s = story([asked]);
+      const x = await loadFirstStory(ctx, s, s.candidates.filter((c) => c.projectId === P1));
+      return [x!.renderedAt, x!.renderFailed];
+    };
+    const row = (status: string, job: string | null = null) => ({ status, job: job ? { status: job } : null });
+    expect(await read(null)).toEqual([null, false]);
+    expect(await read(row('FAILED', 'FAILED'))).toEqual([tried, true]);
+    // Its job was cancelled, or failed, before the render's own row was closed.
+    expect(await read(row('QUEUED', 'CANCELLED'))).toEqual([tried, true]);
+    expect(await read(row('RUNNING', 'FAILED'))).toEqual([tried, true]);
+    const stands = [row('QUEUED', 'QUEUED'), row('RUNNING', 'RUNNING'), row('QUEUED'), row('SUCCEEDED', 'SUCCEEDED')];
+    for (const r of stands) expect(await read(r)).toEqual([tried, false]);
+    // Above L0 the story's Autopilot asks about a failed render itself; with the Autopilot off nobody else does.
+    expect(await read(row('FAILED', 'FAILED'), { level: 'L1' })).toEqual([tried, false]);
+    expect(await read(row('FAILED', 'FAILED'), { level: 'L1', autopilot: false })).toEqual([tried, true]);
   });
 });
 

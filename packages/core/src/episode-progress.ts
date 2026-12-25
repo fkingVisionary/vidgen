@@ -106,10 +106,11 @@ export const EPISODE_PROGRESS_WORDS = {
     } satisfies Record<StoryOwnerJob, string>,
     /**
      * KI-968: its owner said they would re-plan it, and nothing has come of it yet: its lane said "The Judge is watching
-     * the animation", and the Judge had said all it had to say. `later`: where keeping it is asked again.
+     * the animation", and the Judge had said all it had to say. The words name only what the linked Animation page
+     * does: the last one is kept from the episode's own question, never there. `later`: where that is asked again.
      */
     decide: {
-      words: 'animate it again, or keep the last one',
+      words: 'animate it again',
       later: 'If you change nothing on its storyboard, you are asked here again in a few minutes whether to keep it.',
     },
   },
@@ -384,7 +385,7 @@ export function storyOwnerStepOf(status: ProjectStatus): StoryOwnerStep | null {
 
 /**
  * The owner's step in their words: "approve its script", "have it voiced" (KI-656), "try its narration again" (KI-658),
- * "animate it again, or keep the last one" (KI-968).
+ * "animate it again" (KI-968).
  */
 export function storyOwnerWords(step: StoryOwnerStep): string {
   const you = EPISODE_PROGRESS_WORDS.you;

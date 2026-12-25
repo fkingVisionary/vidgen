@@ -714,11 +714,34 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
     clean(watch);
   });
 
+  it('says at the second stop that a change came to nothing, and the video can still be kept (KI-968)', () => {
+    const watch = (why: string) =>
+      stop(
+        'first-watch',
+        'Story K1 "The Cobra Effect" is finished: watch it before the other stories are made. ' +
+          `The fix asked for on it was not made (${why}), so this render is still the one to keep. ` +
+          '"Make the rest" keeps this render as story 1. The Judge only advised on it (PASS): It holds (test).',
+      );
+    const failed = watch('its new render failed');
+    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this”.');
+    const unmade = watch('nothing was rendered');
+    expect(unmade.sentence).toBe('No new video of “The Cobra Effect” was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this”.');
+    for (const h of [failed, unmade]) {
+      expect(h.choices.map((c) => c.label)).toEqual(['Make the rest', 'Fix this']);
+      clean(h);
+    }
+  });
+
   it('says where to make a change it could not make', () => {
     const h = stop('first-refused', "Story K1's script cannot be changed from here: the script is not approved. Change it on the story's script page");
     expect(h.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.');
     expect(h.choices.map((c) => c.label)).toEqual(['Go on: I made the change on the story’s page']);
     clean(h);
+    // KI-968: a finished video that could not be rendered again is not lost: going on brings it back.
+    const video = stop('first-refused', "Story K1 cannot be rendered again from here: the render (about $6.00) is over what the story may spend on it ($0.00). Fix it on the story's storyboard page and render it again there, or go on: the finished story comes back to you as it is");
+    expect(video.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you are asked about it again.');
+    expect(video.choices.map((c) => c.label)).toEqual(['Go on: show me the finished story again']);
+    clean(video);
   });
 });
 

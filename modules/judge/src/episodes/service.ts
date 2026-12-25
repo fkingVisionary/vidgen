@@ -856,7 +856,10 @@ export class EpisodeService {
       }
       const reopened = input.action === 'REOPEN' ? await this.reopenFromHold(tx, episode, held.data.key, actor, note) : null;
       if (input.action === 'ACCEPT') await this.acceptRender(tx, episode, held.data.key, actor, note);
-      if (input.action === 'GRANT') lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note)];
+      if (input.action === 'GRANT') {
+        const replaceable = held.data.choices.some((c) => c.action === 'REPLACE');
+        lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note, replaceable)];
+      }
       // The learning loop's record, once the answer's own writes are in (LEARNING_LOOP.md §3.2).
       const captured = await captureFact(tx, { event: event.id }, { live: true, logger: this.logger });
       return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id, ownerDecision: primaryDecision(captured) } satisfies EpisodeResumption;
@@ -913,8 +916,17 @@ export class EpisodeService {
    * the hold offered it. The GRANT commitment is checked against the episode cap first (a 409 with the numbers when it
    * does not fit). EPISODE_BUDGET_GRANTED on the frame project raises the story's cap (grantsFor), which the Autopilot's
    * own budget check reads; the caller nudges the story, whose Autopilot tries the step again. Returns the story project.
+   * Refused for want of room, it names only what the owner can do (KI-968): replacing the story where the hold offers
+   * it (`replaceable`) and the story is not made yet, else a higher budget for the episode.
    */
-  private async grantFromHold(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<string> {
+  private async grantFromHold(
+    tx: Prisma.TransactionClient,
+    episode: Episode,
+    key: string,
+    actor: string,
+    note: string | null,
+    replaceable: boolean,
+  ): Promise<string> {
     const of = escalationOfKey(key);
     if (!of) throw new ConflictError("GRANT gives a story over its share more from the episode's budget: this hold is about something else");
     const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { message: true, project: { select: { title: true } } } });
@@ -925,8 +937,12 @@ export class EpisodeService {
     const grantUsd = overshareGrantUsd(over, budget.storyCapUsd, budget.headroomUsd);
     const x = grantUsd === null ? null : commitmentUsd(grantCommitment(budget, of.projectId, grantUsd));
     if (grantUsd === null || x === null || budget.committedUsd + x > budget.episodeCapUsd + 1e-9) {
+      const next =
+        replaceable && !(await madeNow(tx, of.projectId))
+          ? 'Replace the story, or go on without it'
+          : `Raise the episode's budget first ("Change budget" on this page), then give the story more`;
       throw new ConflictError(
-        `"${title}" needs $${Math.max(0, over.toUsd - over.capUsd).toFixed(2)} more than its share for ${over.what}, and the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap: there is no room to give it more. Replace the story, or go on without it`,
+        `"${title}" needs $${Math.max(0, over.toUsd - over.capUsd).toFixed(2)} more than its share for ${over.what}, and the episode has $${budget.committedUsd.toFixed(2)} committed of its $${budget.episodeCapUsd.toFixed(2)} cap: there is no room to give it more. ${next}`,
       );
     }
     const data = EpisodeBudgetGrantData.parse({ projectId: of.projectId, usd: grantUsd, reason: `${actor} gave "${title}" more than its share: ${over.what} would have taken it to $${over.toUsd.toFixed(2)} of its $${over.capUsd.toFixed(2)}${note ? `: ${note}` : ''}`.slice(0, 1000) });

@@ -226,8 +226,8 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     // KI-968: once they said they would re-plan it, the Judge has nothing more to watch: it is theirs, unless something runs.
     const replan = { ...base, render: { status: 'SUCCEEDED' as const, passed: false, replan: true } };
     const decide = { kind: 'DECIDE' as const, job: 'ANIMATION_RENDER' as const };
-    expect(storyLaneOf(replan)).toMatchObject({ at: 'RENDER', state: 'YOU', doing: 'Waits for you: animate it again, or keep the last one', you: decide });
-    expect([storyStepHref(decide, 'p1'), storyStepAction(decide), storyOwnerWords(decide)]).toEqual(['/projects/p1/animation#render', 'Open the animation', 'animate it again, or keep the last one']);
+    expect(storyLaneOf(replan)).toMatchObject({ at: 'RENDER', state: 'YOU', doing: 'Waits for you: animate it again', you: decide });
+    expect([storyStepHref(decide, 'p1'), storyStepAction(decide), storyOwnerWords(decide)]).toEqual(['/projects/p1/animation#render', 'Open the animation', 'animate it again']);
     expect(storyLaneOf({ ...replan, queued: ['ANIMATION_RENDER'] }).you).toBeUndefined();
     expect(storyLaneOf({ ...replan, running: ['ANIMATION_RENDER'] })).toMatchObject({ state: 'WORKING' });
     expect(storyLaneOf({ ...replan, held: true })).toMatchObject({ state: 'YOU', doing: W.held });

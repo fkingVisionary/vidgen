@@ -293,6 +293,11 @@ export const OWNER_HOLD_WORDS = {
   /** "Make one story first" (PILOT-SAFE-1, SW-040): the two stops, by the story's title. */
   firstScript: 'Read the script of {story}, the first story, before anything is recorded. Nothing has been spent on the other stories yet.',
   firstWatch: 'Watch {story}, the first story, finished. The other stories start when you say so.',
+  /** KI-968: the second stop again, on the same finished video, once a fix asked for there came to nothing. */
+  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this”.',
+  firstWatchUnmade: 'No new video of {story} was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this”.',
+  /** The same refusal for a finished video: going on brings that video back to be kept. */
+  firstRefusedRender: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you are asked about it again.',
   firstRefused: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.',
   /**
    * L0-FRAME (KI-640): at L0 nobody but the owner moves the presenter’s lines on. Each sentence says the step and where
@@ -347,6 +352,7 @@ export const OWNER_HOLD_WORDS = {
     makeTheRest: 'Make the rest',
     fixThis: 'Fix this',
     changedThere: 'Go on: I made the change on the story’s page',
+    showFinished: 'Go on: show me the finished story again',
     /** KI-937 */
     writeAgain: 'Write them again',
     askJudgeAgain: 'Ask the Judge again',
@@ -850,7 +856,10 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       // "Make one story first" (PILOT-SAFE-1): "Story K1 "…"'s script passed …" / "Story K1 "…" is finished …".
       const s = story ?? (/^Story K\d+ "([^"]+)"/.exec(raw)?.[1] ? quoted(/^Story K\d+ "([^"]+)"/.exec(raw)![1]!) : 'the first story');
       const script = input.code === 'first-script';
-      sentence = fill(script ? W.firstScript : W.firstWatch, { story: s });
+      // KI-968: "… The fix asked for on it was not made (its new render failed), so …" (steps/first-story.ts).
+      const unmade = script ? null : /\bThe fix asked for on it was not made \((its new render failed)?/.exec(raw);
+      const watch = !unmade ? W.firstWatch : unmade[1] ? W.firstWatchFailed : W.firstWatchUnmade;
+      sentence = fill(script ? W.firstScript : watch, { story: s });
       // "Make the rest" starts the research of every other story straight away (their sum), and the studio then runs a
       // few steps by itself (`laterUsd`): both from the caller's estimates, neither said where it passed none.
       const rest = !script && research !== null && estimates?.restStories ? Math.round(research * estimates.restStories * 100) / 100 : null;
@@ -863,8 +872,11 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       break;
     }
     case 'first-refused': {
-      sentence = W.firstRefused;
-      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.changedThere, null) : generic(c)));
+      // A script that could not be changed, or (KI-968) a finished video that could not be rendered again.
+      const render = /\bcannot be rendered again from here\b/.test(raw);
+      sentence = render ? W.firstRefusedRender : W.firstRefused;
+      const go = render ? C.showFinished : C.changedThere;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, go, null) : generic(c)));
       break;
     }
     // L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page (no choice here).

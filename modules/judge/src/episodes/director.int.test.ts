@@ -349,7 +349,12 @@ describe("a story its Autopilot escalated (PILOT-DRY)", () => {
     // No room in the episode at the owner's answer (its cap lowered meanwhile): refused with the numbers, nothing granted, still held.
     const row = await episodeRow(ep.episodeId);
     await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: 54.5 } });
-    await expect(ep.episodes.resume(ep.episodeId, { action: 'GRANT' }, 'owner')).rejects.toThrow(/needs \$0\.60 more than its share for the script \(about \$2\.00\), and the episode has \$[\d.]+ committed of its \$54\.50 cap: there is no room/);
+    await expect(ep.episodes.resume(ep.episodeId, { action: 'GRANT' }, 'owner')).rejects.toThrow(/needs \$0\.60 more than its share for the script \(about \$2\.00\), and the episode has \$[\d.]+ committed of its \$54\.50 cap: there is no room to give it more\. Replace the story, or go on without it$/);
+    // KI-968: made since the hold was raised, it is not replaced any more: the refusal does not send its owner there.
+    await db.project.update({ where: { id: k2 }, data: { status: 'VOICE_COMPLETE' } });
+    const raiseIt = /no room to give it more\. Raise the episode's budget first \("Change budget" on this page\)/;
+    await expect(ep.episodes.resume(ep.episodeId, { action: 'GRANT' }, 'owner')).rejects.toThrow(raiseIt);
+    await db.project.update({ where: { id: k2 }, data: { status: 'STORY_APPROVED' } });
     expect(await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED)).toHaveLength(0);
     await db.episode.update({ where: { id: ep.episodeId }, data: { episodeCapUsd: row.episodeCapUsd } });
 
