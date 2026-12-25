@@ -17,9 +17,9 @@ export function studioStorage(storage: StorageProvider, studioId: string): Stora
   return {
     info: storage.info,
     put: async (k, body, opts) => object(await storage.put(key(k), body, opts)),
-    get: async k => storage.get(key(k)),
-    head: async k => {
-      const result = await storage.head(key(k));
+    get: async (k, opts) => storage.get(key(k), opts),
+    head: async (k, opts) => {
+      const result = await storage.head(key(k), opts);
       return result ? object(result) : null;
     },
     getRange: async (k, start, end, opts) => storage.getRange(key(k), start, end, opts),

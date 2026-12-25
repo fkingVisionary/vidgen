@@ -8,7 +8,11 @@ import type { StageHandlers } from './handlers.ts';
 import { closeInterruptedCalls } from './interrupted-calls.ts';
 import { silentLogger, type Logger } from './logger.ts';
 import type { ProjectService } from './project-service.ts';
-import type { JobClaim, JobQueue } from './queue.ts';
+import { giveTryBack, type JobClaim, type JobQueue } from './queue.ts';
+import {
+  MOST_ATTEMPTS, PROGRESS_AFTER_MS, SERVICE_RETRY_DELAYS_MS,
+  serviceFault, serviceRetryDelayMs, transactionMayPass, dueWords,
+} from './retry.ts';
 
 export interface JobRunnerOptions {
   db: Database;
@@ -25,6 +29,10 @@ export interface JobRunnerOptions {
   heartbeatIntervalMs?: number;
   retryBaseDelayMs?: number;
   retryMaxDelayMs?: number;
+  /** The waits after a service was down (KI-970). None where `retryBaseDelayMs` is 0: a drain retries at once. */
+  serviceRetryDelaysMs?: readonly number[];
+  /** How long an attempt must have run for what it got done to give it its try back. */
+  progressAfterMs?: number;
   /**
    * Called once a job's outcome is committed (it succeeded, or failed for
    * good): the autopilot looks at the project then. Awaited, so a drain runs
@@ -49,6 +57,11 @@ export function retryDelayMs(attempt: number, baseMs: number, maxMs: number): nu
 
 const errorMessage = (err: unknown) => (err instanceof Error ? `${err.name}: ${err.message}` : String(err));
 
+/** Wide limits for the transaction that writes a job's outcome (KI-970): it is the last step of hours of work. */
+const RECORD_LIMITS = { maxWait: 20_000, timeout: 60_000 };
+/** The pauses before an outcome that could not be written is written again: a database restart is over within them. */
+const RECORD_PAUSES_MS = [1_000, 3_000, 10_000, 30_000, 60_000];
+
 /**
  * Executes queued jobs. In V1 it runs inside the API process
  * (WORKER_ENABLED=true); `apps/api/src/worker.ts` runs the same runner as a
@@ -71,6 +84,8 @@ export class JobRunner {
       heartbeatIntervalMs: 30_000,
       retryBaseDelayMs: 5_000,
       retryMaxDelayMs: 5 * 60_000,
+      serviceRetryDelaysMs: opts.retryBaseDelayMs === 0 ? [0] : SERVICE_RETRY_DELAYS_MS,
+      progressAfterMs: PROGRESS_AFTER_MS,
       ...defined,
       logger: (opts.logger ?? silentLogger).child({ workerId: this.workerId }),
     };
@@ -170,9 +185,11 @@ export class JobRunner {
     const log = this.o.logger.child({ jobId: job.id, projectId: job.projectId, jobType: job.type, attempt: job.attempts });
     const started = performance.now();
     const lost = new AbortController();
+    const triesAtClaim = job.maxAttempts;
     const heartbeat = setInterval(() => {
       this.o.queue.heartbeat(job.id, this.workerId, job.attempts).then((owned) => {
         if (!owned) lost.abort();
+        else return this.creditProgress(job, triesAtClaim, performance.now() - started, log);
       }).catch((err) => log.warn({ err: errorMessage(err) }, 'heartbeat failed'));
     }, this.o.heartbeatIntervalMs);
     heartbeat.unref();
@@ -205,36 +222,7 @@ export class JobRunner {
       const isMock = handler.mock || ctx.usedMockProvider();
       const durationMs = Math.round(performance.now() - started);
 
-      const committed = await this.o.db.$transaction(async (tx) => {
-        const claimed = await tx.job.updateMany({
-          where: { id: job.id, status: 'RUNNING', lockedBy: this.workerId, attempts: job.attempts },
-          data: {
-            status: 'SUCCEEDED',
-            result: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
-            isMock,
-            error: null,
-            completedAt: new Date(),
-            lockedAt: null,
-            lockedBy: null,
-          },
-        });
-        if (claimed.count === 0) {
-          log.warn({}, 'job lock lost before completion; result discarded');
-          return false;
-        }
-        const done = await tx.job.findUniqueOrThrow({ where: { id: job.id } });
-        await tx.projectEvent.create({
-          data: {
-            projectId: job.projectId,
-            jobId: job.id,
-            type: EVENT.JOB_SUCCEEDED,
-            message: `${job.type} succeeded${isMock ? ' (MOCK)' : ''} in ${durationMs}ms`,
-            data: { durationMs, attempt: job.attempts, isMock },
-          },
-        });
-        await this.o.projects.onJobSucceeded(tx, done);
-        return true;
-      });
+      const committed = await this.recordSuccess(job, result, { isMock, durationMs }, log);
       if (!committed) return;
       log.info({ durationMs, status: 'SUCCEEDED', isMock }, 'job succeeded');
       await this.settled(job, log);
@@ -243,7 +231,7 @@ export class JobRunner {
         log.warn({}, 'job lock lost; obsolete attempt stopped');
       } else if (this.abort.signal.aborted) {
         // Interrupted by shutdown (e.g. a Railway redeploy), not by a fault: hand the job back without using up an attempt.
-        await this.release(job, log);
+        await this.release(job, triesAtClaim, log);
       } else {
         await this.handleFailure(job, err, log, { durationMs: Math.round(performance.now() - started) });
       }
@@ -252,14 +240,87 @@ export class JobRunner {
     }
   }
 
-  private async release(job: Job, log: Logger): Promise<void> {
+  /**
+   * KI-970: an attempt that has run for a while and got something done gets its try back, so that a long render is
+   * ended by three failures with nothing done between them, not by three in its whole life (MOST_ATTEMPTS in all). The
+   * job in memory is raised with the row: it is the one the stage has, and a stage asks it whether this is the last
+   * try before it writes that its work failed. So it is done while the attempt runs, and not once it has failed.
+   */
+  private async creditProgress(job: Job, triesAtClaim: number, ranMs: number, log: Logger): Promise<void> {
+    if (ranMs < this.o.progressAfterMs || triesAtClaim >= MOST_ATTEMPTS || job.maxAttempts > triesAtClaim) return;
+    if (!(await giveTryBack(this.o.db, job, triesAtClaim, this.o.progressAfterMs))) return;
+    job.maxAttempts = triesAtClaim + 1;
+    log.info({ maxAttempts: job.maxAttempts }, 'this attempt got something done; its try is given back');
+  }
+
+  /**
+   * Marks the job done, with what follows from it, in one transaction. False: another worker has the job now. By this
+   * point hours of work are saved, so a database that is away for a moment is waited for (KI-970).
+   */
+  private recordSuccess(
+    job: Job, result: unknown, { isMock, durationMs }: { isMock: boolean; durationMs: number }, log: Logger,
+  ): Promise<boolean> {
+    const completedAt = new Date();
+    return this.record(log, RECORD_PAUSES_MS, async (tx) => {
+      const claimed = await tx.job.updateMany({
+        where: { id: job.id, status: 'RUNNING', lockedBy: this.workerId, attempts: job.attempts },
+        data: {
+          status: 'SUCCEEDED',
+          result: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue,
+          isMock,
+          error: null,
+          completedAt,
+          lockedAt: null,
+          lockedBy: null,
+        },
+      });
+      if (claimed.count === 0) {
+        if (await recordedAlready(tx, job, 'SUCCEEDED', completedAt)) return true;
+        log.warn({}, 'job lock lost before completion; result discarded');
+        return false;
+      }
+      const done = await tx.job.findUniqueOrThrow({ where: { id: job.id } });
+      await tx.projectEvent.create({
+        data: {
+          projectId: job.projectId,
+          jobId: job.id,
+          type: EVENT.JOB_SUCCEEDED,
+          message: `${job.type} succeeded${isMock ? ' (MOCK)' : ''} in ${durationMs}ms`,
+          data: { durationMs, attempt: job.attempts, isMock },
+        },
+      });
+      await this.o.projects.onJobSucceeded(tx, done);
+      return true;
+    });
+  }
+
+  /**
+   * One transaction that writes a job's outcome, done again after each pause while the database is away (or busy, or
+   * met another transaction). Each run is guarded by the claim, so one whose answer was lost after it was saved is
+   * not written twice. A shutdown ends the pause and leaves one last run.
+   */
+  private async record<T>(log: Logger, pausesMs: readonly number[], write: (tx: Tx) => Promise<T>): Promise<T> {
+    for (let run = 0; ; run++) {
+      const stopping = this.abort.signal.aborted;
+      try {
+        return await this.o.db.$transaction(write, RECORD_LIMITS);
+      } catch (err) {
+        const pause = pausesMs[run];
+        if (pause === undefined || stopping || !transactionMayPass(err)) throw err;
+        log.warn({ err: errorMessage(err), pauseMs: pause }, 'the job\'s outcome could not be saved; saving it again');
+        await sleep(pause, this.abort.signal);
+      }
+    }
+  }
+
+  private async release(job: Job, triesAtClaim: number, log: Logger): Promise<void> {
     try {
       // KI-513: it keeps its place in the queue (its run_after, never later than now): it was the one to run, and is
-      // not put behind the jobs queued while it ran.
+      // not put behind the jobs queued while it ran. The try is handed back whole, so one given for progress goes too.
       await this.o.db.$executeRaw`
         UPDATE jobs
-           SET status = 'QUEUED', attempts = GREATEST(attempts - 1, 0), locked_at = NULL, locked_by = NULL,
-               run_after = LEAST(run_after, now()), updated_at = now()
+           SET status = 'QUEUED', attempts = GREATEST(attempts - 1, 0), max_attempts = ${triesAtClaim},
+               locked_at = NULL, locked_by = NULL, run_after = LEAST(run_after, now()), updated_at = now()
          WHERE id = ${job.id}::uuid AND status = 'RUNNING' AND locked_by = ${this.workerId} AND attempts = ${job.attempts}`;
       log.warn({ status: 'RELEASED' }, 'job interrupted by shutdown; returned to the queue');
     } catch (err) {
@@ -272,8 +333,11 @@ export class JobRunner {
     if (!lockOwner) return false;
     const message = errorMessage(err).slice(0, 4_000);
     const retry = isRetryable(err) && job.attempts < job.maxAttempts;
+    const completedAt = new Date();
     try {
-      const changed = await this.o.db.$transaction(async (tx) => {
+      // KI-970: the database that was away when the job failed is often away still, and a failure that is not written
+      // leaves the job running in name until its lock runs out. A worker found dead is looked at again each minute.
+      const changed = await this.record(log, abandoned ? [] : RECORD_PAUSES_MS, async (tx) => {
         if (abandoned) {
           // The scan is a hint. A heartbeat or another attempt could have
           // arrived since. Recheck the exact, still-expired claim under the
@@ -292,9 +356,9 @@ export class JobRunner {
         if (stopped) {
           const n = await tx.job.updateMany({
             where: { id: job.id, status: 'RUNNING', lockedBy: lockOwner, attempts: job.attempts },
-            data: { status: 'CANCELLED', error: message, completedAt: new Date(), lockedAt: null, lockedBy: null },
+            data: { status: 'CANCELLED', error: message, completedAt, lockedAt: null, lockedBy: null },
           });
-          if (n.count === 0) return false;
+          if (n.count === 0) return recordedAlready(tx, job, 'CANCELLED', completedAt);
           // A render's own code leaves its row waiting for the next try when a try fails ("Retrying: …"). There is no
           // next try, so the row is closed here, as onJobFailed closes the row of a job that failed for good: left
           // open, all that reads it (the story's page, the episode's lanes) waited for a render nobody was making.
@@ -315,7 +379,13 @@ export class JobRunner {
           });
           log.warn({ durationMs, status: 'CANCELLED', stopped, err: message }, 'job failed; not retried: its episode or project was stopped');
         } else if (retry) {
-          const delayMs = retryDelayMs(job.attempts, this.o.retryBaseDelayMs, this.o.retryMaxDelayMs);
+          // KI-970: a service that is down is waited for; a job's own error is tried again at once, as ever.
+          const down = serviceFault(err, Object.values(this.o.providers));
+          const delayMs = down
+            ? serviceRetryDelayMs(job.attempts, this.o.serviceRetryDelaysMs)
+            : retryDelayMs(job.attempts, this.o.retryBaseDelayMs, this.o.retryMaxDelayMs);
+          const attempt = `${job.type} attempt ${job.attempts}/${job.maxAttempts}`;
+          const next = `This step is tried again ${dueWords(delayMs)}; what is already saved is kept.`;
           const n = await tx.$executeRaw`
             UPDATE jobs
                SET status = 'QUEUED', error = ${message}, locked_at = NULL, locked_by = NULL, updated_at = now(),
@@ -327,17 +397,19 @@ export class JobRunner {
               projectId: job.projectId,
               jobId: job.id,
               type: EVENT.JOB_RETRY_SCHEDULED,
-              message: `${job.type} attempt ${job.attempts}/${job.maxAttempts} failed; retrying in ${Math.round(delayMs / 1000)}s: ${message}`,
-              data: { attempt: job.attempts, delayMs, error: message },
+              message: down
+                ? `${down}. ${next} (${attempt}: ${message})`
+                : `${attempt} failed; retrying in ${Math.round(delayMs / 1000)}s: ${message}`,
+              data: { attempt: job.attempts, delayMs, error: message, ...(down ? { serviceDown: down } : {}) },
             },
           });
           log.warn({ durationMs, status: 'RETRY_SCHEDULED', delayMs, err: message }, 'job failed; retry scheduled');
         } else {
           const n = await tx.job.updateMany({
             where: { id: job.id, status: 'RUNNING', lockedBy: lockOwner, attempts: job.attempts },
-            data: { status: 'FAILED', error: message, completedAt: new Date(), lockedAt: null, lockedBy: null },
+            data: { status: 'FAILED', error: message, completedAt, lockedAt: null, lockedBy: null },
           });
-          if (n.count === 0) return false;
+          if (n.count === 0) return recordedAlready(tx, job, 'FAILED', completedAt);
           const failed = await tx.job.findUniqueOrThrow({ where: { id: job.id } });
           await tx.projectEvent.create({
             data: {
@@ -404,6 +476,13 @@ export const RENDER_STOPPED_NOTE: Record<Stopped, string> = {
   EPISODE_CANCELLED: 'This render was not finished: its episode was stopped while the render was being made.',
   ARCHIVED: 'This render was not finished: its project was archived while the render was being made.',
 };
+
+/** Whether this very claim wrote that outcome already: its first answer was lost with the connection (KI-970). */
+async function recordedAlready(
+  tx: Tx, job: JobClaim, status: 'SUCCEEDED' | 'FAILED' | 'CANCELLED', completedAt: Date,
+): Promise<boolean> {
+  return !!(await tx.job.findFirst({ where: { id: job.id, status, attempts: job.attempts, completedAt } }));
+}
 
 /** Whether a project is an episode's member (story or frame) that is stopped; null for a film, or a member that goes on. */
 async function stoppedMemberOf(tx: Tx, projectId: string): Promise<Stopped | null> {

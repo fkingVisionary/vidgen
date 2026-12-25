@@ -36,7 +36,7 @@ function fakeS3(refuse: Record<string, [number, string]> = {}, refuseStreamed?: 
     if (!o) return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
     return new Response(method === 'HEAD' ? null : o, { status: 200, headers: { 'content-length': String(o.byteLength), 'content-type': 'text/plain' } });
   };
-  const s3 = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'media-abc', accessKeyId: 'AKID', secretAccessKey: 'SECRET-never-shown', fetch: fetchImpl });
+  const s3 = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'media-abc', accessKeyId: 'AKID', secretAccessKey: 'SECRET-never-shown', fetch: fetchImpl, retryPausesMs: [] });
   return { s3, objects, calls, headers };
 }
 
@@ -106,7 +106,7 @@ describe('probeStorage', () => {
     // The object is still deleted.
     expect(unreadable.objects.size).toBe(0);
 
-    const offline = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'b', accessKeyId: 'a', secretAccessKey: 's', fetch: async () => Promise.reject(new TypeError('fetch failed')) });
+    const offline = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'b', accessKeyId: 'a', secretAccessKey: 's', retryPausesMs: [], fetch: async () => Promise.reject(new TypeError('fetch failed')) });
     expect(await probeStorage(offline)).toEqual({ ok: false, detail: expect.stringMatching(/^put failed: \[s3\] PUT healthchecks\/.*: fetch failed$/) });
   });
 

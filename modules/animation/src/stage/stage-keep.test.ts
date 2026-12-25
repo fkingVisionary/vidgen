@@ -464,7 +464,7 @@ describe('STAGEKEEP-1 (KI-896): the file and the checkpoint never fail a render'
     s.objects.set(keptStagingKey('project-1'), '{ not json');
     expect(await loadKeptStaging(s.storage as never, 'project-1')).toBeNull();
     const broken = { head: async () => { throw new Error('down'); }, get: async () => { throw new Error('down'); } };
-    expect(await loadKeptStaging(broken as never, 'project-1')).toBeNull();
+    await expect(loadKeptStaging(broken as never, 'project-1')).rejects.toThrow('down'); // KI-970: that is not 'no file'
   });
 
   it('WRITE (F6): each write is tried three times; a storage that stays down is said (false), never thrown', async () => {

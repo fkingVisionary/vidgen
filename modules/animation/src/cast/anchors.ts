@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { anchorsFor, DEFAULT_RECENT_YEARS, type ChannelStyleAnchors, type ChannelStyleGuideContent, type StoryLookChoice } from '@docengine/core';
 import type { Database, MediaAsset, Tx } from '@docengine/database';
-import { sniffImage, type StorageProvider } from '@docengine/providers';
+import { noSuchObject, sniffImage, type StorageProvider } from '@docengine/providers';
 import sharp from 'sharp';
 import { storeLibraryAsset } from '../assets.ts';
 
@@ -33,22 +33,31 @@ export interface LoadedAnchor {
 export interface LoadedAnchors {
   character: LoadedAnchor | null;
   set: LoadedAnchor | null;
-  /** Anchors named on the guide that could not be read (the generation goes on without them, flagged). */
+  /** Anchors named on the guide that are not there (the generation goes on without them, flagged). */
   problems: string[];
 }
 
-/** The guide's anchors with their bytes (an anchor that cannot be read is left out and reported). */
+/**
+ * The guide's anchors with their bytes. One whose asset or file is not there is left out and reported. Any other
+ * failure is thrown (KI-970): for a storage that did not answer for a moment a whole story would be drawn, and paid
+ * for, from words only.
+ */
 export async function loadAnchors(db: Db, storage: StorageProvider, anchors: ChannelStyleAnchors): Promise<LoadedAnchors> {
   const out: LoadedAnchors = { character: null, set: null, problems: [] };
   for (const role of ['character', 'set'] as const) {
     const id = anchors[role];
     if (!id) continue;
+    const missing = (why: string) => out.problems.push(`the ${role} style anchor ${id} cannot be read (${why})`);
+    const asset = await db.mediaAsset.findUnique({ where: { id }, select: { storageKey: true } });
+    if (!asset) {
+      missing('no such asset');
+      continue;
+    }
     try {
-      const asset = await db.mediaAsset.findUnique({ where: { id }, select: { storageKey: true } });
-      if (!asset) throw new Error('no such asset');
       out[role] = { assetId: id, bytes: await storage.get(asset.storageKey) };
     } catch (err) {
-      out.problems.push(`the ${role} style anchor ${id} cannot be read (${err instanceof Error ? err.message : String(err)})`);
+      if (!noSuchObject(err)) throw err;
+      missing((err as Error).message);
     }
   }
   return out;

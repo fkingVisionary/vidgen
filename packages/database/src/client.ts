@@ -6,7 +6,30 @@ export interface DatabaseOptions {
   connectionString: string;
   /** Connection pool size. Keep modest on Railway's smaller Postgres plans. */
   maxConnections?: number;
+  /** Other time limits than DATABASE_LIMITS (tests). */
+  limits?: Partial<typeof DATABASE_LIMITS>;
 }
+
+/**
+ * KI-970: how long the app waits for the database before it says so. There were no limits: it waited for ever for a
+ * free connection, for a row held elsewhere, and for the answer of a server that had gone without closing.
+ *
+ * Wide on purpose. The longest transactions in the code are given 60 s; the video is made in this same process, so a
+ * busy moment there must not read as a database that does not answer (30 s to connect, not less). Migrations are run by
+ * Prisma's own command with a connection of its own, so none of these limits touch them.
+ */
+export const DATABASE_LIMITS = {
+  /** A connection that is quiet for this long is asked whether the other end is still there. */
+  keepAliveMs: 10_000,
+  /** Getting a connection: a free one of the pool, or a new one. */
+  connectMs: 30_000,
+  /** One statement, start to finish. */
+  statementMs: 120_000,
+  /** Waiting for a row or a lock another transaction holds. */
+  lockMs: 60_000,
+  /** An open transaction nothing is asked of. */
+  idleInTransactionMs: 120_000,
+};
 
 /**
  * A pooled connection that sends one query at a time. Prisma's driver adapter
@@ -37,8 +60,23 @@ class OneQueryAtATime extends pg.Client {
 export function createDatabase(opts: DatabaseOptions): PrismaClient {
   if (!opts.connectionString) throw new Error('DATABASE_URL is not set');
   // Keep lock/lease clocks, raw SQL timestamps and Prisma Date parameters in the same zone
-  // even when the server default uses a local offset.
-  const adapter = new PrismaPg({ connectionString: opts.connectionString, options: '-c timezone=UTC', max: opts.maxConnections ?? 10, Client: OneQueryAtATime });
+  // even when the server default uses a local offset. The server's own time limits go the same way (KI-970).
+  const limits = { ...DATABASE_LIMITS, ...opts.limits };
+  const settings = {
+    timezone: 'UTC',
+    statement_timeout: limits.statementMs,
+    lock_timeout: limits.lockMs,
+    idle_in_transaction_session_timeout: limits.idleInTransactionMs,
+  };
+  const adapter = new PrismaPg({
+    connectionString: opts.connectionString,
+    options: Object.entries(settings).map(([name, value]) => `-c ${name}=${value}`).join(' '),
+    max: opts.maxConnections ?? 10,
+    connectionTimeoutMillis: limits.connectMs,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: limits.keepAliveMs,
+    Client: OneQueryAtATime,
+  });
   return new PrismaClient({ adapter });
 }
 

@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runStorageContract } from '../contract/index.ts';
+import { noSuchObject } from '../storage.ts';
 import { S3StorageProvider, presignUrl, signHeaders } from './s3.ts';
 import { startFakeS3 } from './testing.ts';
 
@@ -124,7 +125,7 @@ describe('the S3 storage provider (fake endpoint, no network)', () => {
         }),
         { status: 200 },
       );
-    const flaky = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'media-abc123', accessKeyId: 'AKID', secretAccessKey: 'SECRET', fetch: async () => broken() });
+    const flaky = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'media-abc123', accessKeyId: 'AKID', secretAccessKey: 'SECRET', fetch: async () => broken(), retryPausesMs: [] });
     await expect(flaky.get('projects/p1/a.mp3')).rejects.toMatchObject({
       name: 'ProviderError',
       message: '[s3] GET projects/p1/a.mp3: HTTP 200, then reading the response failed: The operation was aborted due to timeout',
@@ -142,6 +143,141 @@ describe('the S3 storage provider (fake endpoint, no network)', () => {
   });
 });
 
+describe('a request that fails in passing is sent again (KI-970; fake endpoint, no network)', () => {
+  const KEY = 'projects/p1/a.mp3';
+  const ok = () => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg', 'content-length': '3' } });
+  const refused = (status: number, code = 'Code') => () => new Response(`<Error><Code>${code}</Code></Error>`, { status });
+  const brokenOff = () => new Response(new ReadableStream({ pull: (c) => c.error(new Error('reset by the other end')) }), { status: 200 });
+  type Answer = () => Response | Promise<Response>;
+
+  /** A store that gives these answers in turn, the last one for ever; `signals` are the time limits it was asked under. */
+  function store(answers: Answer[], opts: { timeoutMs?: number; retryPausesMs?: number[] } = {}) {
+    const methods: string[] = [];
+    const signals: AbortSignal[] = [];
+    const bodies: Uint8Array[] = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const answer = answers[Math.min(methods.length, answers.length - 1)]!;
+      methods.push(init!.method!);
+      signals.push(init!.signal!);
+      if (init!.body) bodies.push(new Uint8Array(await new Response(init!.body).arrayBuffer()));
+      return answer();
+    };
+    const s3 = new S3StorageProvider({ endpoint: 'https://t3.storageapi.dev', region: 'auto', bucket: 'media', accessKeyId: 'AKID', secretAccessKey: 'SECRET', fetch: fetchImpl, retryPausesMs: [1, 1, 1], ...opts });
+    return { s3, methods, signals, bodies };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each<[string, (s3: S3StorageProvider) => Promise<unknown>, unknown]>([
+    ['get', (s3) => s3.get(KEY), new Uint8Array([1, 2, 3])],
+    ['put', (s3) => s3.put(KEY, 'the same bytes', { contentType: 'text/plain' }), { key: KEY, size: 14, contentType: 'text/plain' }],
+    ['head', (s3) => s3.head(KEY), { key: KEY, size: 3, contentType: 'audio/mpeg' }],
+    ['delete', (s3) => s3.delete(KEY), undefined],
+  ])('%s: 503, 503, then 200 succeeds, each try with a time limit of its own', async (_what, ask, answer) => {
+    const { s3, methods, signals, bodies } = store([refused(503), refused(503), ok]);
+    expect(await ask(s3)).toEqual(answer);
+    expect(methods).toHaveLength(3);
+    expect(new Set(signals).size).toBe(3);
+    // An upload is sent whole each time.
+    expect(new Set(bodies.map((b) => new TextDecoder().decode(b))).size).toBe(bodies.length ? 1 : 0);
+  });
+
+  it('a lost connection, a body that broke off and a 429 are passing too; the fourth failure is the last, and says so', async () => {
+    const lost = () => Promise.reject(new TypeError('fetch failed'));
+    const passing = store([lost, brokenOff, refused(429), ok]);
+    expect([...(await passing.s3.get(KEY))]).toEqual([1, 2, 3]);
+    const down = store([refused(503, 'SlowDown')]);
+    await expect(down.s3.get(KEY)).rejects.toMatchObject({ name: 'ProviderError', status: 503, retryable: true, message: `[s3] GET ${KEY}: HTTP 503 SlowDown` });
+    expect(down.methods).toHaveLength(4);
+  });
+
+  it('what is not there, and what is refused, is not asked for again; only the first says "no such object"', async () => {
+    const missing = store([refused(404, 'NoSuchKey')]);
+    const err = await missing.s3.get(KEY).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 404, retryable: false });
+    expect(noSuchObject(err)).toBe(true);
+    expect(await missing.s3.head(KEY)).toBeNull();
+    expect(missing.methods).toEqual(['GET', 'HEAD']);
+
+    const denied = store([refused(403, 'AccessDenied')]);
+    const no = await denied.s3.get(KEY).catch((e: unknown) => e);
+    expect(no).toMatchObject({ status: 403, retryable: false });
+    expect(denied.methods).toHaveLength(1);
+    // A store that cannot do what is asked says so with a 5xx of its own.
+    const unable = store([refused(501, 'NotImplemented')]);
+    await expect(unable.s3.put(KEY, 'x', { contentType: 'text/plain' })).rejects.toMatchObject({ status: 501, retryable: false });
+    expect(unable.methods).toHaveLength(1);
+    const away = await store([refused(503)]).s3.head(KEY).catch((e: unknown) => e);
+    expect([no, away, new Error('404'), null].map(noSuchObject)).toEqual([false, false, false, false]);
+  });
+
+  it('a try that gets no answer is cut off at its own limit, and the next one starts afresh', async () => {
+    const { s3, signals, methods } = store([() => new Promise<Response>((_, reject) => signals[0]!.addEventListener('abort', () => reject(signals[0]!.reason as Error))), ok], { timeoutMs: 50 });
+    expect(await s3.head(KEY)).toMatchObject({ size: 3 });
+    expect(methods).toHaveLength(2);
+    expect(signals.map((s) => s.aborted)).toEqual([true, false]);
+  });
+
+  it.each<[string, (s3: S3StorageProvider) => Promise<unknown>, number, number[], number]>([
+    // 60 s a try: the third starts with 58 s left and gets no more; there is no room for a fourth.
+    ['get', (s3) => s3.get(KEY), 3, [60_000, 60_000, 58_000], 180_000],
+    ['put', (s3) => s3.put(KEY, 'x', { contentType: 'text/plain' }), 3, [60_000, 60_000, 58_000], 180_000],
+    // A look is given 10 s in all.
+    ['head', (s3) => s3.head(KEY), 2, [5_000, 4_500], 10_000],
+  ])('%s: all tries together stay within the cap', async (_what, ask, tries, limits, all) => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: false });
+    const given: number[] = [];
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => (given.push(ms), new AbortController().signal));
+    // Every try takes all the time it was given, and the pauses pass at once.
+    const { s3, methods } = store([async () => {
+      vi.advanceTimersByTime(given.at(-1)!);
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }], { retryPausesMs: undefined });
+    const started = performance.now();
+    const failed = expect(ask(s3)).rejects.toMatchObject({ retryable: true });
+    while (vi.getTimerCount() === 0) await Promise.resolve();
+    for (let i = 1; i < tries; i++) await vi.advanceTimersByTimeAsync(i === 1 ? 500 : 1_500);
+    await failed;
+    expect(methods).toHaveLength(tries);
+    expect(given).toEqual(limits);
+    expect(performance.now() - started).toBe(all);
+  });
+
+  it('a caller that cancels is answered at once, in a try or in the pause after it, and nothing more is sent', async () => {
+    const inPause = store([refused(503)], { retryPausesMs: [60_000] });
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 50);
+    const started = Date.now();
+    await expect(inPause.s3.get(KEY, { signal: stop.signal })).rejects.toMatchObject({ retryable: false, message: `[s3] GET ${KEY}: cancelled` });
+    await expect(inPause.s3.put(KEY, 'x', { contentType: 'text/plain', signal: stop.signal })).rejects.toMatchObject({ retryable: false, message: `[s3] PUT ${KEY}: cancelled` });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(inPause.methods).toEqual(['GET']);
+  });
+
+  it('a file is sent, and fetched, again whole, and leaves no part behind', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 's3-again-test-'));
+    try {
+      const file = join(dir, 'a.bin');
+      const bytes = randomBytes(200_000);
+      await writeFile(file, bytes);
+      const up = store([refused(503), ok]);
+      expect(await up.s3.putFile(KEY, file, { contentType: 'video/mp4' })).toMatchObject({ size: bytes.length });
+      expect(up.bodies.map((b) => Buffer.from(b).equals(bytes))).toEqual([true, true]);
+
+      const down = store([brokenOff, ok]);
+      const out = join(dir, 'back.bin');
+      expect(await down.s3.getToFile(KEY, out)).toMatchObject({ size: 3 });
+      expect([...(await readFile(out))]).toEqual([1, 2, 3]);
+      expect((await readdir(dir)).sort()).toEqual(['a.bin', 'back.bin']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('streamed file transfers (a local HTTP endpoint)', () => {
   const KEYS = { region: 'auto', accessKeyId: 'AKID', secretAccessKey: 'SECRET', date: new Date('2026-10-05T12:00:00Z') };
   let fake: Awaited<ReturnType<typeof startFakeS3>>;
@@ -154,7 +290,7 @@ describe('streamed file transfers (a local HTTP endpoint)', () => {
 
   beforeAll(async () => {
     fake = await startFakeS3(KEYS);
-    s3 = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 2000 });
+    s3 = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 2000, retryPausesMs: [1] });
     dir = await mkdtemp(join(tmpdir(), 's3-stream-test-'));
     bytes = randomBytes(3 * 2 ** 20 + 17);
     file = join(dir, 'master.mp4');
@@ -217,7 +353,7 @@ describe('streamed file transfers (a local HTTP endpoint)', () => {
   it('a download that goes quiet is cut off after the idle timeout, retryable', async () => {
     await s3.putFile('episodes/c1/stall.mp4', file, { contentType: 'video/mp4' });
     fake.stall.add('episodes/c1/stall.mp4');
-    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300 });
+    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300, retryPausesMs: [] });
     const started = Date.now();
     await expect(quick.getToFile('episodes/c1/stall.mp4', join(dir, 'stall.mp4'))).rejects.toMatchObject({ name: 'ProviderError', retryable: true, message: expect.stringContaining('no data moved for 300 ms') });
     expect(Date.now() - started).toBeLessThan(1500);
@@ -281,7 +417,7 @@ describe('streamed file transfers (a local HTTP endpoint)', () => {
 
     await s3.putFile('episodes/c1/range-stall.mp4', file, { contentType: 'video/mp4' });
     fake.stall.add('episodes/c1/range-stall.mp4');
-    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300 });
+    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300, retryPausesMs: [] });
     const started = Date.now();
     const stalled = await quick.getRange('episodes/c1/range-stall.mp4', 0, 999_999);
     await expect(stalled.body.toArray()).rejects.toMatchObject({ name: 'ProviderError', retryable: true, message: expect.stringContaining('no data moved for 300 ms') });
@@ -289,7 +425,7 @@ describe('streamed file transfers (a local HTTP endpoint)', () => {
   });
 
   it('a reader that waits does not count against the idle timeout: only the store going quiet does', async () => {
-    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300 });
+    const quick = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 300, retryPausesMs: [] });
     const r = await quick.getRange('episodes/c1/master.mp4', 0, bytes.length - 1);
     let received = 0;
     for await (const chunk of r.body) {
@@ -328,7 +464,7 @@ describe('the S3 provider against a local endpoint that checks every signature',
   let s3: S3StorageProvider;
   beforeAll(async () => {
     fake = await startFakeS3(KEYS);
-    s3 = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 2000 });
+    s3 = new S3StorageProvider({ ...KEYS, endpoint: fake.endpoint, bucket: fake.bucket, forcePathStyle: true, now: () => KEYS.date, timeoutMs: 2000, retryPausesMs: [1] });
   });
   afterAll(async () => {
     await fake?.close();

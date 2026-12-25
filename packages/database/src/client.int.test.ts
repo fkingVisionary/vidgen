@@ -34,4 +34,29 @@ describe('createDatabase', () => {
     await db.$disconnect();
     expect((await countOverlappingQueries(() => db.$transaction((tx) => read(tx)))).overlapping).toBe(0);
   });
+
+  it('waits for the database only so long (KI-970): the limits are set on every connection, in UTC as before', async () => {
+    const [set] = await db.$queryRaw<Record<string, string>[]>`
+      SELECT current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock,
+             current_setting('idle_in_transaction_session_timeout') AS idle, current_setting('timezone') AS zone`;
+    expect(set).toEqual({ statement: '2min', lock: '1min', idle: '2min', zone: 'UTC' });
+  });
+
+  it('gives up a statement, a lock and a busy pool at their limits, and goes on working after each', async () => {
+    const limits = { statementMs: 600, lockMs: 200, connectMs: 300 };
+    const quick = createDatabase({ connectionString: assertTestDatabaseUrl(process.env.TEST_DATABASE_URL), maxConnections: 1, limits });
+    try {
+      await expect(quick.$queryRaw`SELECT pg_sleep(5)::text`).rejects.toThrow(/statement timeout/);
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`LOCK TABLE project_events IN ACCESS EXCLUSIVE MODE`;
+        await expect(quick.projectEvent.count()).rejects.toThrow(/lock timeout/);
+      });
+      const busy = quick.$queryRaw`SELECT pg_sleep(0.5)::text`.then(() => 'done');
+      await expect(quick.projectEvent.count()).rejects.toThrow(/timeout exceeded when trying to connect/);
+      expect(await busy).toBe('done');
+      expect(await quick.projectEvent.count()).toBeGreaterThanOrEqual(0);
+    } finally {
+      await quick.$disconnect();
+    }
+  });
 });

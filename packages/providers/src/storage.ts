@@ -19,7 +19,7 @@ export interface StoredObject {
   lastModified?: Date;
 }
 
-/** Options of a streamed file transfer. */
+/** Options of a transfer. */
 export interface TransferOptions {
   /**
    * Cancels the transfer: it rejects with a ProviderError saying "cancelled",
@@ -58,8 +58,9 @@ export interface StoredRange {
  */
 export interface StorageProvider {
   readonly info: ProviderInfo;
-  put(key: string, body: Uint8Array | string, opts: PutOptions): Promise<StoredObject>;
-  get(key: string): Promise<Uint8Array>;
+  put(key: string, body: Uint8Array | string, opts: PutOptions & TransferOptions): Promise<StoredObject>;
+  /** The object's bytes. One that is not there fails with status 404 (`noSuchObject`); other failures are the store's. */
+  get(key: string, opts?: TransferOptions): Promise<Uint8Array>;
   /**
    * Bytes `start` to `end` of an object, both inclusive as in an HTTP range, streamed and never read whole into memory
    * (the in-memory mock slices its copy). An `end` past the object's last byte reads to the last byte, as HTTP does.
@@ -68,7 +69,7 @@ export interface StorageProvider {
    * any byte is read; a missing object as get() does (status 404); neither is retryable.
    */
   getRange(key: string, start: number, end: number, opts?: TransferOptions): Promise<StoredRange>;
-  head(key: string): Promise<StoredObject | null>;
+  head(key: string, opts?: TransferOptions): Promise<StoredObject | null>;
   delete(key: string): Promise<void>;
   list(prefix: string): Promise<StoredObject[]>;
   getSignedUrl(key: string, opts?: SignedUrlOptions): Promise<string>;
@@ -98,6 +99,12 @@ export function fileStorage(storage: StorageProvider): FileStorageProvider {
   }
   return storage as FileStorageProvider;
 }
+
+/**
+ * Whether a read failed because the object is not there. Only that means "nothing saved": a store that did not answer
+ * says nothing about what it holds, and work taken for missing is made, and paid for, again (KI-970).
+ */
+export const noSuchObject = (err: unknown): boolean => err instanceof ProviderError && err.status === 404;
 
 /**
  * The ProviderError (status 416, not retryable) for a range getRange refuses: not a range at all, or one that starts

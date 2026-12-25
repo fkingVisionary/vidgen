@@ -9,5 +9,6 @@ export * from './batch.ts';
 export * from './interrupted-calls.ts';
 export * from './handlers.ts';
 export * from './project-service.ts';
+export * from './retry.ts';
 export * from './runner.ts';
 export { createMockStageHandlers } from './stages/mock-stages.ts';
