@@ -6,7 +6,9 @@ import {
   SUPPORTED_LANGUAGES,
   fmtClock,
   isLanguageCode,
+  isPriced,
   plainError,
+  stepAsk,
   type ApprovalDecision,
   type ProductionWithJourney,
   type JobType,
@@ -380,6 +382,8 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   );
   const heldJobs = p.actions.runnableJobs.filter(held);
   const storyPage = `/projects/${p.slug}/story`;
+  // KI-974: a retry here only checks a failed story step's saved answers again; its page has what asks for new ones.
+  const storyFailed = p.failedFromStatus === 'STORY_MINING' || p.failedFromStatus === 'STORY_ARCHITECTING';
   // How many units the selection takes: the pack's own limits (a short production's pack takes fewer).
   const selection = p.story.pack?.selection ?? STORY_LIMITS.selection;
   const scriptPage = `/projects/${p.slug}/script`;
@@ -406,7 +410,12 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
       <div className="space-y-4">
         {p.status === 'FAILED' && (
           <p className="rounded-md bg-red-50 p-3 text-sm text-red-800">
-            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {failedWay(guided)}
+            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {!guided && storyFailed ? 'What went wrong, and the button for it, are on the Story page.' : failedWay(guided)}
+            {!guided && storyFailed && (
+              <Link to={storyPage} className={`${button} mt-2 flex w-fit items-center bg-sky-700 text-white hover:bg-sky-600`}>
+                Open the Story page →
+              </Link>
+            )}
           </p>
         )}
 
@@ -466,9 +475,11 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
               {runnableJobs.map((type) => {
                 const busy = active.some((j) => j.type === type);
                 const label = ACTION_LABELS[type] ?? `Run ${JOB_TYPE_LABELS[type]}`;
-                // KI-911: the step can spend money and the button names no price: asked once before it is started.
+                // KI-911: the step can spend money and the button names no price: asked once before it is started. Its
+                // usual cost is said where one is known (KI-974) and the step is a real one here.
+                const question = isPriced(type) && realStages.includes(type) ? stepAsk(label, type) : ASK_WORDS.run(label);
                 return (
-                  <AskFirst key={type} question={ASK_WORDS.run(label)} onYes={() => enqueue.mutate(type)} off={busy || enqueue.isPending}>
+                  <AskFirst key={type} question={question} onYes={() => enqueue.mutate(type)} off={busy || enqueue.isPending}>
                     {(askFirst) => (
                       <button disabled={busy || enqueue.isPending} onClick={askFirst} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
                         {busy ? `${JOB_TYPE_LABELS[type]}: running…` : label}

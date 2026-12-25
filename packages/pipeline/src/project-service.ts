@@ -14,6 +14,7 @@ import {
   RefineScriptInput,
   ReviseScriptInput,
   STATUS_DEFINITIONS,
+  STORY_PREVIEW_WORDS,
   StoryExplorationContent,
   StoryboardJobInput,
   OPEN_PUBLICATION_STATUSES,
@@ -193,6 +194,28 @@ function refuseOnFrame(project: Project, type: JobType): void {
   const refusal = frameJobRefusal(type, transitionContext(project));
   if (refusal) throw new ConflictError(refusal);
   if (project.kind === 'EPISODE_FRAME' && type === 'SCRIPT') throw new ConflictError(FRAME_SCRIPT_REQUESTS);
+}
+
+/**
+ * KI-974: a preview is part of a storyboard, even from a whole recording, and an episode is cut from its stories'
+ * whole storyboards. One planned on a test recording, and drawn from there, would be paid for and thrown away. So an
+ * episode's story plans its storyboard on its approved narration. Films keep their previews.
+ */
+function refuseStoryPreview(project: Project, type: JobType): void {
+  if (project.kind === 'EPISODE_STORY' && type === 'STORYBOARD_PREVIEW') {
+    throw new ConflictError(STORY_PREVIEW_WORDS.plan);
+  }
+}
+
+/** KI-974: the other half of refuseStoryPreview, for a preview an episode's story already has: it is not drawn. */
+async function refuseStoryPreviewRender(tx: Tx, project: Project, input: unknown): Promise<void> {
+  if (project.kind !== 'EPISODE_STORY') return;
+  const { storyboardId } = (input ?? {}) as { storyboardId?: unknown };
+  if (typeof storyboardId !== 'string') return;
+  const board = await tx.storyboard.findUnique({ where: { id: storyboardId }, select: { scope: true } });
+  if (board?.scope === 'PARTIAL') {
+    throw new ConflictError(STORY_PREVIEW_WORDS.render);
+  }
 }
 
 export interface ProjectServiceOptions {
@@ -395,6 +418,7 @@ export class ProjectService {
     const enqueue = async (tx: Tx) => {
       let project = await this.lockToChange(tx, projectId);
       refuseOnFrame(project, input.type);
+      refuseStoryPreview(project, input.type);
       const resolution = resolveEnqueue(project.status, input.type, transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       if (STORYBOARD_JOBS.includes(input.type)) await this.requireNoStoryboardJob(tx, project.id);
@@ -440,6 +464,8 @@ export class ProjectService {
         await this.requireFrameOrder(tx, project, written, (current) => `SCRIPT job ${old.id} was for running order v${written.orderVersion}, and the episode's running order is now v${current}: ask for the frame script again for it instead of retrying`);
       }
       if (STORYBOARD_JOBS.includes(old.type)) await this.requireNoStoryboardJob(tx, project.id);
+      refuseStoryPreview(project, old.type);
+      if (old.type === 'ANIMATION_RENDER') await refuseStoryPreviewRender(tx, project, old.input);
       if (isSideJob(old.type)) {
         // A side job runs again only where it may run; it never moves the project.
         const resolution = resolveEnqueue(project.status, old.type, transitionContext(project));
@@ -579,7 +605,10 @@ export class ProjectService {
   /**
    * Run a phase again: rewind the project to the status that owns `type` (if
    * it is not already there) and enqueue the job, in one transaction. Used
-   * for "another story-mining pass" from a later story status.
+   * for "another story-mining pass" from a later story status, and after the
+   * phase failed (KI-974): a retry checks the saved answers again, so a pass
+   * whose answers failed their check needs new ones. The new job starts with
+   * none of the failed job's saved answers.
    */
   async restartPhase(projectId: string, type: JobType, input: Prisma.InputJsonValue, actor: Actor, reason: string): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
@@ -588,7 +617,7 @@ export class ProjectService {
       const phase = jobPhase(type);
       if (project.status !== phase) {
         const kind = getTransitionKind(project.status, phase, transitionContext(project));
-        if (kind !== 'REWIND') throw new ConflictError(`Cannot run ${type} again from ${project.status}`);
+        if (kind !== 'REWIND' && kind !== 'RECOVER') throw new ConflictError(`Cannot run ${type} again from ${project.status}`);
         project = await this.transition(tx, project, phase, actor, reason);
       }
       const languageVersionId = await this.resolveLanguageVersionId(tx, project);
@@ -961,6 +990,7 @@ export class ProjectService {
     const job = await this.db.$transaction(async (tx) => {
       const project = await this.lockToChange(tx, projectId);
       refuseOnFrame(project, 'STORYBOARD_PREVIEW');
+      refuseStoryPreview(project, 'STORYBOARD_PREVIEW');
       const resolution = resolveEnqueue(project.status, 'STORYBOARD_PREVIEW', transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       await this.requireNoStoryboardJob(tx, project.id);
@@ -993,6 +1023,7 @@ export class ProjectService {
       const active = await tx.job.findFirst({ where: { projectId, type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true, status: true } });
       if (active) throw new ConflictError(`An animated render is already ${active.status.toLowerCase()} (job ${active.id}): wait for it to finish`);
       const prepared = await prepare(tx, project);
+      await refuseStoryPreviewRender(tx, project, prepared.input);
       const languageVersionId = await this.resolveLanguageVersionId(tx, project);
       const job = await this.insertJob(tx, project, 'ANIMATION_RENDER', languageVersionId, prepared.input as Prisma.InputJsonValue, actor);
       await prepared.onQueued?.(tx, job);

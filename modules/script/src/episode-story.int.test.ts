@@ -96,8 +96,8 @@ describe("an anthology story's script (fake AI, real database)", () => {
       for (const system of s.ai.systems[task]!) expect(system, task).not.toContain('ANTHOLOGY EPISODE');
     }
     // Its record says it was written with the story's prompts, not a film's.
-    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2+story-2');
-    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-2');
+    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2+story-3');
+    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-3');
   });
 
   it('a single film is told nothing of it, and may say what a story may not', async () => {

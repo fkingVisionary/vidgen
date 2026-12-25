@@ -42,8 +42,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
+import { AskFirst } from './ask-first.tsx';
 import { ChangeReportView } from './editorial.tsx';
 import { formatUsd, withLocal } from '../format.ts';
+import { TITLE_LINE, sectionAsk } from '../script-fix.ts';
 import { ClaimRefs, Section } from './evidence.tsx';
 
 /**
@@ -141,6 +143,7 @@ export function SectionCard({
   section: sec,
   claims,
   cast,
+  presenter,
 }: {
   projectId: string;
   view: ScriptView;
@@ -148,12 +151,21 @@ export function SectionCard({
   section: ScriptSectionView;
   claims: ClaimView[];
   cast: Map<string, { name: string; kind: string }>;
+  /**
+   * The script is an episode's presenter's lines. `recorded`: what a new version means for lines recorded already;
+   * `title`: the section that is the episode's title.
+   */
+  presenter?: { recorded: string | null; title: number | null };
 }) {
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState(sec.editorNotes ?? '');
   const [rewriting, setRewriting] = useState(false);
   const [brief, setBrief] = useState('');
   const editable = v.editorial.edit.allowed;
+  // KI-974: the presenter's lines are never edited by hand, so their sections offer the rewrite by itself. A story's
+  // offers it beside the other decisions, as before: not under every section of a script that is approved.
+  const isTitle = !!presenter && presenter.title !== null && presenter.title === sec.sequenceNumber;
+  const rewritable = editable || (!!presenter && v.editorial.revise.allowed);
   const review = useScriptRequest((input: { reviewStatus?: SectionReviewStatus; editorNotes?: string | null }) => api.reviewScriptSection(sec.id, input), () => setNoting(false));
   const reorder = useScriptRequest((ids: string[]) => api.reorderScriptBlocks(sec.id, ids));
   const rewrite = useScriptRequest(() => api.reviseScript(projectId, { baseVersion: s.version, sections: [sec.sequenceNumber!], brief: brief.trim() }), () => setRewriting(false));
@@ -171,7 +183,7 @@ export function SectionCard({
       <header className="flex flex-wrap items-center gap-2 border-b border-stone-100 px-4 py-3">
         <span className="font-mono text-xs text-stone-400">{sec.sequenceNumber}</span>
         <h3 className="font-semibold">{sec.title}</h3>
-        <span className={`${pill} ${REVIEW_TONE[sec.reviewStatus]}`}>{SECTION_REVIEW_STATUS_LABELS[sec.reviewStatus]}</span>
+        {!presenter && <span className={`${pill} ${REVIEW_TONE[sec.reviewStatus]}`}>{SECTION_REVIEW_STATUS_LABELS[sec.reviewStatus]}</span>}
         <span className="text-xs text-stone-500 tabular-nums">
           {fmtClock(sec.estimatedDurationSec)}
           {planned ? ` / ${fmtClock(planned)} planned` : ''} · {sec.wordCount} words
@@ -213,17 +225,22 @@ export function SectionCard({
         ))}
       </ol>
       {sec.editorNotes && !noting && <p className="border-t border-stone-100 px-4 py-2 text-sm text-stone-700">Editor's note: “{sec.editorNotes}”</p>}
-      {editable && (
+      {isTitle && <p className="border-t border-stone-100 px-4 py-2 text-xs text-stone-600">{TITLE_LINE}</p>}
+      {rewritable && !isTitle && (
         <footer className="flex flex-wrap items-center gap-2 border-t border-stone-100 px-4 py-2">
-          <button disabled={review.isPending || sec.reviewStatus === 'APPROVED'} onClick={() => review.mutate({ reviewStatus: 'APPROVED' })} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
-            Approve section
-          </button>
-          <button disabled={review.isPending || sec.reviewStatus === 'REJECTED'} onClick={() => review.mutate({ reviewStatus: 'REJECTED' })} className={`${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}>
-            Reject
-          </button>
-          <button onClick={() => setNoting((x) => !x)} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`}>
-            {sec.editorNotes ? 'Edit note' : 'Add note'}
-          </button>
+          {editable && (
+            <>
+              <button disabled={review.isPending || sec.reviewStatus === 'APPROVED'} onClick={() => review.mutate({ reviewStatus: 'APPROVED' })} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
+                Approve section
+              </button>
+              <button disabled={review.isPending || sec.reviewStatus === 'REJECTED'} onClick={() => review.mutate({ reviewStatus: 'REJECTED' })} className={`${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}>
+                Reject
+              </button>
+              <button onClick={() => setNoting((x) => !x)} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`}>
+                {sec.editorNotes ? 'Edit note' : 'Add note'}
+              </button>
+            </>
+          )}
           <button disabled={!v.editorial.revise.allowed} onClick={() => setRewriting((x) => !x)} title={v.editorial.revise.reason ?? undefined} className={`${button} bg-white text-sky-800 ring-1 ring-sky-300 hover:bg-sky-50`}>
             Regenerate section…
           </button>
@@ -240,13 +257,18 @@ export function SectionCard({
       {rewriting && (
         <div className="space-y-2 border-t border-stone-100 bg-sky-50/40 px-4 py-2 text-sm">
           <p className="text-xs text-stone-600">
-            Rewrites only this section into a new version (v{(v.scripts[0]?.version ?? 0) + 1}); every other section is copied unchanged, with no model calls. The script editor, the fact checker and the performance pass review the rewrite; v{s.version} is kept.
+            Rewrites only this section into a new version (v{(v.scripts[0]?.version ?? 0) + 1}); every other section is copied unchanged, with no model calls. {presenter ? 'The fact checker checks' : 'The script editor, the fact checker and the performance pass review'} the rewrite; v{s.version} is kept.
+            {presenter?.recorded && ` ${presenter.recorded}`}
           </p>
           <HeldNote script={s} />
           <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={3} placeholder="What to change — e.g. make this more tense and less explanatory; start closer to the turn" className="w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
-          <button disabled={rewrite.isPending || brief.trim().length < 10} onClick={() => rewrite.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
-            Rewrite section {sec.sequenceNumber}
-          </button>
+          <AskFirst question={sectionAsk(sec.sequenceNumber!, v)} off={rewrite.isPending || brief.trim().length < 10} onYes={() => rewrite.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={rewrite.isPending || brief.trim().length < 10} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+                Rewrite section {sec.sequenceNumber}
+              </button>
+            )}
+          </AskFirst>
           {brief.trim().length < 10 && <span className="ml-2 text-xs text-stone-500">The brief needs at least a sentence.</span>}
         </div>
       )}

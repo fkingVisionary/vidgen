@@ -1,4 +1,4 @@
-import { FactCheckScriptInput, GenerateScriptInput, NarrateScriptInput, RefineScriptInput, ReorderScriptBlocksInput, RestoreScriptInput, ReviewScriptSectionInput, ReviseScriptInput, UpdateScriptBlockInput } from '@docengine/core';
+import { FactCheckScriptInput, GenerateScriptInput, NarrateScriptInput, RefineScriptInput, ReorderScriptBlocksInput, RestoreScriptInput, ReviewScriptSectionInput, ReviseScriptInput, ScriptContent, UpdateScriptBlockInput, titleSection } from '@docengine/core';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -58,6 +58,16 @@ export async function scriptRoutes(app: FastifyInstance, c: AppContainer): Promi
     const project = await requireProject(req.params);
     const input = ReviseScriptInput.parse(req.body ?? {});
     requireReal();
+    if (input.sections.length) {
+      // KI-974: the title is read as it is, so a rewrite of it alone would be paid for and change nothing. The page
+      // offers none. (An episode's own request to make that part again does not come this way.)
+      const where = { projectId_version: { projectId: project.id, version: input.baseVersion } };
+      const base = await c.db.script.findUnique({ where, select: { content: true } });
+      const title = titleSection(ScriptContent.safeParse(base?.content).data);
+      if (input.sections.every((n) => n === title)) {
+        throw new ConflictError('This section is the episode’s title, read word for word: name another one to change.');
+      }
+    }
     const job = await c.projects.reviseScript(project.id, input, actorOf(req));
     return reply.code(202).send(toJobView(job));
   });

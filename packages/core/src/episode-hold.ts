@@ -316,7 +316,7 @@ export const OWNER_HOLD_WORDS = {
    * it is done; the hold offers no choice, and goes by itself once the step is done there.
    */
   frameScript: 'The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.',
-  frameScriptFix: 'The presenter’s lines are written, and their checks found something to fix. Fix it on the presenter’s script page, then approve them: the episode goes on by itself once you have.',
+  frameScriptFix: 'The presenter’s lines are written, and their checks found something to fix. On the presenter’s script page, tap “Fix what the checks found”, then approve the new version: the episode goes on by itself once you have.',
   frameVoice: 'The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoicePart: 'Only part of the presenter’s lines is voiced. Have all of them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoiceReview: 'The presenter’s lines are voiced, and the narration waits for your approval. Listen to it on the presenter’s voice page and approve it: the episode goes on by itself once you have.',
@@ -384,6 +384,15 @@ export const OWNER_HOLD_WORDS = {
     lookFailed: 'We looked again for {line}, but the look stopped with an error.',
     lookEmpty: 'We looked again for {line} and found nothing we could use.',
   },
+} as const;
+
+/**
+ * KI-974: an episode's story has no preview storyboard, and none it has is drawn. The server refuses both with these
+ * words, and the Storyboard page gives them as its reason, so it never offers what is refused.
+ */
+export const STORY_PREVIEW_WORDS = {
+  plan: 'Approve the narration first: the storyboard is planned on the approved narration.',
+  render: 'This storyboard is only a preview. Plan the storyboard on the approved narration.',
 } as const;
 
 /**

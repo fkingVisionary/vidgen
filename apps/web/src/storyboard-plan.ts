@@ -21,6 +21,7 @@ import {
   SHOT_CLAIM_ROLE_LABELS,
   SIDE_JOBS,
   STATUS_LABELS,
+  STORY_PREVIEW_WORDS,
   STORYBOARD_DECISION_LABELS,
   STORYBOARD_ORIGIN_LABELS,
   STORYBOARD_STATUS_LABELS,
@@ -690,9 +691,15 @@ export const phaseOpen = (p: Pick<ProjectDetailView, 'status' | 'failedFromStatu
  * open), a preview while the narration is reviewed or just approved, or
  * nothing, and why.
  */
-export function planKind(p: Pick<ProjectDetailView, 'status' | 'failedFromStatus'>, a: Pick<StoryboardAssemblyOptionView, 'gateApproved'>): { kind: 'PREVIEW' | 'PHASE' | null; reason: string | null } {
+export function planKind(
+  p: Pick<ProjectDetailView, 'status' | 'failedFromStatus'> & Partial<Pick<ProjectDetailView, 'kind'>>,
+  a: Pick<StoryboardAssemblyOptionView, 'gateApproved'>,
+): { kind: 'PREVIEW' | 'PHASE' | null; reason: string | null } {
   if (a.gateApproved && phaseOpen(p)) return { kind: 'PHASE', reason: null };
-  if (PREVIEW_STATUSES.includes(p.status)) return { kind: 'PREVIEW', reason: null };
+  // An episode's story has no preview (KI-974): the server refuses it on any narration but the approved one.
+  const preview = PREVIEW_STATUSES.includes(p.status);
+  if (preview && p.kind !== 'EPISODE_STORY') return { kind: 'PREVIEW', reason: null };
+  if (preview && !phaseOpen(p)) return { kind: null, reason: STORY_PREVIEW_WORDS.plan };
   return {
     kind: null,
     reason: phaseOpen(p)

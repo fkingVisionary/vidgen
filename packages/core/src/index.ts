@@ -34,6 +34,7 @@ export * from './contracts/voice.ts';
 export * from './contracts/writing.ts';
 export * from './story.ts';
 export * from './script.ts';
+export * from './script-checks.ts';
 export * from './sentence-end.ts';
 export * from './well-formed.ts';
 export * from './narration.ts';
@@ -51,6 +52,7 @@ export * from './sound-note.ts';
 export * from './episode-final.ts';
 export * from './episode-progress.ts';
 export * from './era.ts';
+export * from './step-prices.ts';
 
 export * from './studio-operations.ts';
 export * from './studio-review.ts';

@@ -1,6 +1,7 @@
 import {
   AssemblyEntry,
   SIDE_JOBS,
+  STORY_PREVIEW_WORDS,
   StoryboardContent,
   VISUAL_APPROACH_LABELS,
   type ArtifactStatus,
@@ -485,6 +486,19 @@ export const PREVIEW_STATUSES: readonly ProjectStatus[] = SIDE_JOBS.STORYBOARD_P
 export const PHASE_STATUSES: readonly ProjectStatus[] = ['VOICE_COMPLETE', 'VISUAL_PLANNING', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'];
 export const phaseAllowed = (p: Pick<Project, 'status' | 'failedFromStatus'>) => PHASE_STATUSES.includes(p.status as ProjectStatus) || (p.status === 'FAILED' && p.failedFromStatus === 'VISUAL_PLANNING');
 
+/**
+ * A preview may be planned now. Never for an episode's story (KI-974): it is planned on its approved narration alone,
+ * and the server refuses the rest, so the page must not offer it.
+ */
+const previewAllowed = (p: Pick<Project, 'kind' | 'status'>) =>
+  p.kind !== 'EPISODE_STORY' && PREVIEW_STATUSES.includes(p.status as ProjectStatus);
+/** Why no storyboard can be planned at the project's status. */
+const notPlannedNow = (p: Pick<Project, 'kind' | 'status'>) =>
+  p.kind === 'EPISODE_STORY' && PREVIEW_STATUSES.includes(p.status as ProjectStatus)
+    ? STORY_PREVIEW_WORDS.plan
+    : 'A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation ' +
+      `(the project is ${p.status})`;
+
 const ok: EditorialAction = { allowed: true, reason: null };
 const no = (reason: string): EditorialAction => ({ allowed: false, reason });
 
@@ -494,15 +508,15 @@ export function editorialOf(o: { project: Project; realStage: boolean; activeJob
   // In words, and true of a job that has not started: the page shows this as the reason a button is off.
   const busy = o.activeJob ? no(`${planningNow(o.activeJob)}: wait for it to finish`) : null;
   const notReal = o.realStage ? null : no('The storyboard is planned by the model, which is not configured here (MOCK): nothing would be planned');
-  const generate = busy ?? notReal ?? (!o.approved ? no('Approve a script version and narrate it first: a storyboard is planned on the approved script\'s narration') : PREVIEW_STATUSES.includes(project.status as ProjectStatus) || phaseAllowed(project) ? ok : no(`A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation (the project is ${project.status})`));
+  const generate = busy ?? notReal ?? (!o.approved ? no('Approve a script version and narrate it first: a storyboard is planned on the approved script\'s narration') : previewAllowed(project) || phaseAllowed(project) ? ok : no(notPlannedNow(project)));
   if (!loaded) {
     const none = no('No storyboard version yet');
     return { generate, regenerateBeats: none, approach: none, edit: none, retime: none, restore: none, decide: none, decideShots: none };
   }
   const row = loaded.row;
   const newest = row.version === o.newest;
-  const kindAllowed = row.scope === 'FULL' ? phaseAllowed(project) : PREVIEW_STATUSES.includes(project.status as ProjectStatus);
-  const replan = busy ?? notReal ?? (!newest ? no(`v${o.newest} is the newest version: re-plan from it`) : !kindAllowed ? no(`A ${row.scope === 'FULL' ? 'whole-script storyboard' : 'preview'} is re-planned ${row.scope === 'FULL' ? 'from VOICE_COMPLETE until visual generation' : 'while the narration is reviewed or just approved'} (the project is ${project.status})`) : ok);
+  const kindAllowed = row.scope === 'FULL' ? phaseAllowed(project) : previewAllowed(project);
+  const replan = busy ?? notReal ?? (!newest ? no(`v${o.newest} is the newest version: re-plan from it`) : row.scope !== 'FULL' && project.kind === 'EPISODE_STORY' ? no(STORY_PREVIEW_WORDS.render) : !kindAllowed ? no(`A ${row.scope === 'FULL' ? 'whole-script storyboard' : 'preview'} is re-planned ${row.scope === 'FULL' ? 'from VOICE_COMPLETE until visual generation' : 'while the narration is reviewed or just approved'} (the project is ${project.status})`) : ok);
   const edit = busy ?? (!newest ? no(`v${o.newest} is the newest version: edit it, or restore this one first`) : ok);
   const reviewable = row.status === 'IN_REVIEW' || row.status === 'CHANGES_REQUESTED';
   // The version in review is decided even when a newer draft exists (an overtaken phase job's draft displaces no review).
@@ -626,7 +640,7 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
     };
   });
   const gateRun = runs.find((r) => r.assemblies.some((a) => a.id === gate));
-  const kind: StoryboardInputsView['kind'] = gateRun && phaseAllowed(project) ? 'PHASE' : PREVIEW_STATUSES.includes(project.status as ProjectStatus) ? 'PREVIEW' : null;
+  const kind: StoryboardInputsView['kind'] = gateRun && phaseAllowed(project) ? 'PHASE' : previewAllowed(project) ? 'PREVIEW' : null;
   const blocked = !deps.realStage
     ? 'The storyboard is planned by the model, which is not configured here (MOCK)'
     : !approved
@@ -636,7 +650,7 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
         : activeJob
           ? planningNow(activeJob)
           : !kind
-            ? `A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation (the project is ${project.status})`
+            ? notPlannedNow(project)
             : production.mode === 'CHANNEL' && !production.family
               ? (production.notices[0] ?? "The channel's visual profile is not in the library: set it again")
               : null;
