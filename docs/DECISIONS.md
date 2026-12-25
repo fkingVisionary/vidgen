@@ -6784,7 +6784,8 @@ Date: 2026-12-24. Status: in code, not yet deployed (KI-945). Reversible: the co
   code alone (`SPEND_CAP_CODE`), and the reply is carried as status 402, never tried again, whatever status it came
   with (`toProviderError`; `outOfCredit` in `packages/providers/src/types.ts` reads it). A render then stops as SW-173
   says: it keeps everything it has made, nothing is saved for the step in hand, and Retry goes on once the limit is
-  raised or its month has ended. A job outside a render fails at once.
+  raised or its month has ended. A job outside a render fails at once: since KI-967 also where the step asked a reviewer
+  whose silence it would otherwise report and go on without (research, story, script).
 -  **Why the 429 is read by its code alone.** Every other 429 is a passing limit that a later try gets past, and the
   job's tries are there for it. Read by its words, a rate limit whose sentence resembled the cap's would stop a render
   for good; a test holds that the cap's words without its code are still tried again.
@@ -6973,8 +6974,14 @@ drawings' own records, with no migration.
 -  **Once.** A request is spent when it has been tried, whichever way it went: a drawing that fails its check again and
   again is not paid for in every render. The old drawing stays, the page says so, and it can be asked for again in
   other words. One that could not be tried (the render's money, the drawing service) stays asked for.
+-  **Told wherever it is drawn.** Every picture painted over the drawing is told the note, whichever step of the render
+  paints it, and writes with the picture what came of it, so a render that stops there neither forgets the note nor
+  draws it twice. Words the drawing service refuses are sent once: the page says so, and a picture the story needs is
+  painted without them. A pose is drawn from the words it was first drawn from.
 -  **A person brings their poses.** The poses the video uses are drawn again from the person's new picture, the others
   when a video next needs them; the price counts every pose in use. One pose can be asked for alone.
+-  **A place brings itself as the story left it.** That picture is painted from the place's own, so it is drawn again
+  after it: one more picture and check, not in the price shown. A sample draws nothing that was asked for.
 -  **What cannot be asked.** The presenter (made by hand), the places they speak from (`PRESENTER_SET_KEYS`: the
   episode's own render paints them, and no story's would take the request up), a drawing not in use, and anything
   while a video of the channel is being made. A note may not name the real person a figure stands for: it is told to

@@ -75,12 +75,14 @@ export function sampleRenderInputs(a: { fixture: BenchFixture; lines: readonly S
     if (staged) s.maps = false;
     if (charted) s.charts = false;
   });
+  const { asked: _forAVideo, ...castOfSample } = a.cast;
   return {
     guide: a.guide,
     shots: tiled.shots,
     subjects: structuredClone(fixture.subjects),
     words,
-    cast: a.cast,
+    // The drawings the owner asked for again are the next video's to draw (KI-966): not the sample's, nor in its price.
+    cast: castOfSample,
     sourced: new Map(),
     emotions: said.map((l) => l.emotion),
     notes: tiled.notes,

@@ -570,7 +570,9 @@ describe('what the page says of the cast review (KI-963)', () => {
     expect(triedWords({ asked: null, tried: null })).toBeNull();
     expect(triedWords(tried(true))).toBe('Drawn again as you asked (“six fingers”).');
     expect(triedWords(tried(false))).toMatch(/new one failed its check, so the old one stayed/);
+    expect(triedWords({ asked: null, tried: { note: 'less blood', at: '2026-12-24T23:00:00.000Z', drawn: false, refused: true } })).toBe('Not drawn again: the drawing service would not take the note (“less blood”), so the old one stayed. Ask again in milder words.');
     const x = { kind: 'prop' as const, key: 'cart', note: 'three wheels' };
+    expect(askedSaid([{ ...x, drawn: false, refused: true }])).toBe('Kept, because the drawing service would not take the note: cart (“three wheels”).');
     expect(askedSaid([{ ...x, drawn: true }, { ...x, key: 'car', drawn: false }])).toBe('Drawn again: cart (“three wheels”). Kept, because the new drawing failed its check: car (“three wheels”).');
     expect(askedSaid([{ ...x, drawn: true }])).toBe('Drawn again: cart (“three wheels”).');
   });

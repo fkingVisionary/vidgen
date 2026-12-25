@@ -196,6 +196,8 @@ export class FakeResearchAI implements AIProvider {
   calls: Record<string, number> = {};
   /** Fail the next call for this task with a transient error (the job is retried). */
   failNextTask: string | null = null;
+  /** Fail every call for this task as an AI account with no credit left does (the job stops there). */
+  creditTask: string | null = null;
   /** User prompts of research.read calls, for asserting what the reader was told. */
   readPrompts: string[] = [];
   /** System prompts by task, for asserting how each step was framed. */
@@ -214,6 +216,7 @@ export class FakeResearchAI implements AIProvider {
       this.failNextTask = null;
       throw new ProviderError('fake-ai', 'overloaded (test)', true);
     }
+    if (this.creditTask === req.task) throw new ProviderError('fake-ai', 'no credit left (test)', false, { status: 402 });
     const user = req.messages.map((m) => m.content).join('\n');
     const object = this.respond(req.task, user);
     return { object: req.schema.parse(object), meta: { provider: 'fake-ai', model: 'fake-model', mock: false, usage: usage(user.length / 4, 2_000) } };

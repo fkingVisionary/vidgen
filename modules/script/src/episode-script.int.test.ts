@@ -1,7 +1,7 @@
 import { QualityReport, ScriptContent } from '@docengine/core';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import type { Prisma } from '@docengine/database';
-import { ALL_MOCK, MockAIProvider, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
+import { ALL_MOCK, MockAIProvider, ProviderError, createProviders, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { DIOCLETIAN, FRAME_TASKS, HANOI, KIPPER, PILOT_STORIES, cleanFrameFactCheck, frameMockFixtures, frameWriterOutput, framingBlock, queueFrameScriptJob, seedEpisodeFrame, storyBlock, type FrameWriterOutput } from '../../../test/fixtures/episode-frame.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
@@ -498,6 +498,18 @@ describe('episode script writer (mock AI, real database)', () => {
     await expect(service.recordApproval(frame.frameProjectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'director')).rejects.toThrow(/^Script v1 has blocking quality findings \(Every part covered by a fact check that answered\)/);
     expect(await statusOf(frame.frameProjectId)).toBe('SCRIPT_REVIEW');
     expect((await loadFrameVersion(db, frame.frameProjectId, 1))!.row.status).toBe('IN_REVIEW');
+  });
+
+  it('an AI account out of credit at the fact check stops the job: no version is saved without it (KI-967)', async () => {
+    const frame = await seedEpisodeFrame(db);
+    const s = setup(frameMockFixtures(frame.stories));
+    const answer = s.ai.generateObject.bind(s.ai);
+    s.ai.generateObject = async (req) => {
+      if (req.task === FRAME_TASKS.factCheck) throw new ProviderError('fake-ai', 'no credit left (test)', false, { status: 402 });
+      return answer(req);
+    };
+    expect(await runJob(s, frame)).toMatchObject({ status: 'FAILED', attempts: 1, error: expect.stringContaining('no credit left (test)') });
+    expect(await loadFrameVersion(db, frame.frameProjectId, 1)).toBeNull();
   });
 
   it("a revision's fact check covers the base's unchecked parts too: unavailable again, they stay unchecked; answering, it covers parts 1–5, corrects one, and the version passes", async () => {

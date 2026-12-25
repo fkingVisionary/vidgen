@@ -761,6 +761,8 @@ export class FakeStoryAI implements AIProvider {
   failNextTask: string | null = null;
   /** Fail every call for this task with a permanent error (the step is reported unavailable). */
   brokenTask: string | null = null;
+  /** Fail every call for this task as an AI account with no credit left does (the job stops there). */
+  creditTask: string | null = null;
   /** Successive story.mine responses (the last one repeats). */
   mineBatches: MinedCandidate[][] = [[...FAKE_VALID, ...FAKE_INVALID]];
   /** Critic support verdicts by candidate title (default SUPPORTED). */
@@ -797,6 +799,7 @@ export class FakeStoryAI implements AIProvider {
       throw new ProviderError('fake-ai', 'overloaded (test)', true);
     }
     if (this.brokenTask === req.task) throw new ProviderError('fake-ai', 'refused (test)', false);
+    if (this.creditTask === req.task) throw new ProviderError('fake-ai', 'no credit left (test)', false, { status: 402 });
     const object = this.respond(req.task, user);
     return {
       object: req.schema.parse(object),

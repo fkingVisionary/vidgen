@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CastLibrary, projectGuide } from '@docengine/animation';
 import { CastQaRecord } from '@docengine/core';
+import { ProviderError } from '@docengine/providers';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { PRESENTER_SETS, presenterSetSpec } from './presenter-spec.ts';
@@ -162,6 +163,55 @@ describe('EPISODE_FRAME_RENDER: what a presenter set may cost (scripted provider
     expect(again.error).toContain(`The presenter set ${STUDIO} could not be had`);
     expect([image.painted(), qa.calls.length, await paidCalls(f)]).toEqual([3, 4, calls]);
     expect(f.renderer.specs).toHaveLength(0);
+  });
+
+  it('never rejects a set for a picture nobody judged: an AI account out of credit gives the last attempt back (KI-967)', { timeout: 120_000 }, async () => {
+    const { f, image, qa } = await setup(['fail']);
+    // Two failed attempts on the row; the ceiling stopped the third.
+    await renderFrame(db, f, {}, { ...QA_MODEL, maxSetCostUsd: 0.04 }, { maxAttempts: 1 });
+    expect(attemptsOf((await studio(f))!.qa)).toEqual([false, false]);
+    // The third is painted, and the account has no credit left for its check.
+    qa.answers = ['credit'];
+    const stopped = await renderFrame(db, f, {}, QA_MODEL, { maxAttempts: 1 });
+    expect(stopped.status).toBe('FAILED');
+    expect(await studio(f)).toMatchObject({ status: 'DRAFT' });
+    expect(attemptsOf((await studio(f))!.qa)).toEqual([false, false]);
+    expect(image.painted()).toBe(3);
+    // The verdict that failed the second is kept with its reasons, so the third is told what to put right.
+    expect(CastQaRecord.parse((await studio(f))!.qa).attempts[1]!.reasons.length).toBeGreaterThan(0);
+    // With credit again the third attempt is made and judged, and the set can be used.
+    qa.answers = ['pass'];
+    await renderFrame(db, f, {}, QA_MODEL, { maxAttempts: 1 });
+    expect(await studio(f)).toMatchObject({ status: 'APPROVED' });
+  });
+
+  it('keeps the verdict of an attempt that was judged when the drawing service is what has no credit left for the next (KI-967)', { timeout: 120_000 }, async () => {
+    const { f, image, qa } = await setup(['fail']);
+    // One failed attempt on the row; the ceiling stopped the second.
+    await renderFrame(db, f, {}, { ...QA_MODEL, maxSetCostUsd: 0.035 }, { maxAttempts: 1 });
+    expect(attemptsOf((await studio(f))!.qa)).toEqual([false]);
+    // The second is painted and fails its check; the image account is empty when the third is asked for.
+    const paint = f.providers.image;
+    f.providers = {
+      ...f.providers,
+      image: new Proxy(paint, {
+        get(target, key) {
+          if (key === 'generate') {
+            return async (...args: Parameters<typeof paint.generate>) => {
+              if (image.painted() >= 2) throw new ProviderError('fake-images', 'no credit left (test)', false, { status: 402 });
+              return paint.generate(...args);
+            };
+          }
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        },
+      }),
+    };
+    const stopped = await renderFrame(db, f, {}, QA_MODEL, { maxAttempts: 1 });
+    expect(stopped.status).toBe('FAILED');
+    expect([image.painted(), qa.calls.length]).toEqual([2, 2]);
+    expect(await studio(f)).toMatchObject({ status: 'DRAFT' });
+    expect(attemptsOf((await studio(f))!.qa)).toEqual([false, false]);
   });
 
   it('leaves a set whose next attempt did not fit the ceiling a DRAFT with its attempts, never REJECTED: a later run with room paints the next', { timeout: 120_000 }, async () => {

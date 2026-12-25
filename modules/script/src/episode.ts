@@ -35,7 +35,7 @@ import {
 import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
-import { ProviderError, type ReasoningEffort } from '@docengine/providers';
+import { ProviderError, outOfCredit, type ReasoningEffort } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, quoteFoundIn, quotedPassages, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
 import { actionable, aiSignals, maskQuotes, summarise, type NarrationBlock } from '@docengine/writing';
 import { z } from 'zod';
@@ -2127,11 +2127,12 @@ class FrameRun {
     return r.object;
   }
 
-  /** The fact checker that cannot run (a permanent provider error) is reported, not fatal. */
+  /** The fact checker that cannot run (a permanent provider error) is reported, not fatal; an account out of credit stops the job (KI-967). */
   private async unavailableOnError<T>(fn: () => Promise<T>): Promise<T | { unavailable: string }> {
     try {
       return await fn();
     } catch (err) {
+      if (outOfCredit(err)) throw err;
       if (err instanceof ProviderError && !err.retryable) return { unavailable: err.message };
       throw err;
     }

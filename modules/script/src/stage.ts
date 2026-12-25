@@ -22,7 +22,7 @@ import {
 } from '@docengine/core';
 import { resolveChannelConfig } from '@docengine/channel';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ProviderError } from '@docengine/providers';
+import { ProviderError, outOfCredit } from '@docengine/providers';
 import { CostCeiling, EvidenceBase, StepCheckpoint, configScriptStyle, wordTokens } from '@docengine/story/shared';
 import { z } from 'zod';
 import { DEFAULT_SCRIPT_CONFIG, SCRIPT_STEPS, type ScriptConfig, type ScriptMode, type ScriptStep } from './config.ts';
@@ -797,11 +797,16 @@ class ScriptRun {
     ].join('\n');
   }
 
-  /** A reviewer or the performance pass that cannot run (a permanent provider error) is reported, not fatal. */
+  /**
+   * A reviewer or the performance pass that cannot run (a permanent provider error) is reported, not fatal. An AI account
+   * out of credit, or at its spending limit, says nothing about the reviewer: the job stops there, and Retry asks it again
+   * from the steps it has (KI-967).
+   */
   private async unavailableOnError<T>(fn: () => Promise<T>): Promise<T | { unavailable: string }> {
     try {
       return await fn();
     } catch (err) {
+      if (outOfCredit(err)) throw err;
       if (err instanceof ProviderError && !err.retryable) return { unavailable: err.message };
       throw err;
     }

@@ -133,6 +133,7 @@ export function personChoices(c: CastLibraryView['characters'][number]): RedrawC
 /** What became of the last time a drawing was asked for again (null: it never was). */
 export function triedWords(r: CastRedraw | undefined): string | null {
   if (!r?.tried) return null;
+  if (r.tried.refused) return `Not drawn again: the drawing service would not take the note (“${r.tried.note}”), so the old one stayed. Ask again in milder words.`;
   return r.tried.drawn ? `Drawn again as you asked (“${r.tried.note}”).` : `Tried again (“${r.tried.note}”), but the new one failed its check, so the old one stayed. Ask again in other words if it still looks wrong.`;
 }
 
@@ -698,8 +699,9 @@ export const EMPORIUM_CAUTION =
 
 /** What a render made of the drawings its owner had asked for again (KI-966). */
 export function askedSaid(asked: NonNullable<CastReviewReport['asked']>): string {
-  const names = (drawn: boolean) => asked.filter((x) => x.drawn === drawn).map((x) => `${x.key} (“${x.note}”)`).join(', ');
-  return [names(true) && `Drawn again: ${names(true)}.`, names(false) && `Kept, because the new drawing failed its check: ${names(false)}.`].filter(Boolean).join(' ');
+  const names = (of: (x: (typeof asked)[number]) => boolean) => asked.filter(of).map((x) => `${x.key} (“${x.note}”)`).join(', ');
+  const [drawn, kept, refused] = [names((x) => x.drawn), names((x) => !x.drawn && !x.refused), names((x) => !!x.refused)];
+  return [drawn && `Drawn again: ${drawn}.`, kept && `Kept, because the new drawing failed its check: ${kept}.`, refused && `Kept, because the drawing service would not take the note: ${refused}.`].filter(Boolean).join(' ');
 }
 
 /**

@@ -115,7 +115,7 @@ import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
 import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
-import { askedAmong, askedNow, redrawSettled } from '../cast/asked.ts';
+import { askedAmong, askedNow, type AskedDrawing } from '../cast/asked.ts';
 import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
 import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
@@ -734,10 +734,12 @@ class RenderRun {
     await ctx.progress(`Cast: ${cast.created.length} new library item(s) generated, ${cast.missing.length} missing, ${cast.qa.filter((q) => q.status === 'REJECTED').length} rejected by the asset QA`, { step: 'cast', created: cast.created, missing: cast.missing });
 
     // 4b. The drawings the owner asked for again on the channel's page (KI-966), before the review sees the cast.
-    const asked = await this.drawAsked(lib, cast);
+    const askable = await this.drawAsked(lib, cast);
 
     // 5. The contact-sheet review of the whole cast (one vision call; flagged items redrawn once).
-    const castReview: CastReviewReport = { ...(await this.timed('review', () => this.review(lib, cast, plan.scenes, period))), ...(asked.length ? { asked } : {}) };
+    const seen = await this.timed('review', () => this.review(lib, cast, plan.scenes, period));
+    const asked = await this.askedFor(lib, askable);
+    const castReview: CastReviewReport = { ...seen, ...(asked.length ? { asked } : {}) };
 
     // 6. Never blank: a scene with no set at all or a MOCK placeholder in a render that paints for real stops the render
     // here, before anything is rendered, with every reason. Where the channel's anchors are style only, a shot whose own
@@ -3350,6 +3352,7 @@ class RenderRun {
         period,
         look: this.look,
         ...(asked ? { rejectedBefore: asked.createdAt } : {}),
+        renderId: this.input.renderId,
         signal: ctx.signal,
         guide,
         ...(cfg.qaModel ? { qaModel: cfg.qaModel } : {}),
@@ -3702,37 +3705,42 @@ class RenderRun {
   }
 
   /**
-   * KI-966: each drawing of this render that its owner asked for again is drawn once more, told what was wrong with it, as
-   * the review's own redraws are: one that fails its check leaves the drawing as it was. One that could not be tried (the
-   * ceiling, the image provider) stays asked for. Nothing is saved as a step: the request is on the drawing until it has
-   * been tried, so a render that stopped goes on with those still owed, and what it did before is read back.
+   * KI-966: each drawing of this render that its owner asked for again is drawn once more, as the review's own redraws
+   * are: one that fails its check leaves the drawing as it was. The library tells it the note and writes what came of it
+   * with the picture (cast/asked.ts), so one drawn already in this render for another reason (the channel's new image
+   * model, a failed check) is not drawn twice. One that could not be tried (the ceiling, the image provider) stays asked
+   * for. Nothing is saved as a step: the request is on the drawing until it has been tried, so a render that stopped goes
+   * on with those still owed. The drawings looked at are returned, for what the report says of them (askedFor). A sample
+   * takes up no request: its price has none (sampleRenderInputs), and the next video draws them.
    */
-  private async drawAsked(lib: CastLibrary, cast: CastState): Promise<NonNullable<CastReviewReport['asked']>> {
+  private async drawAsked(lib: CastLibrary, cast: CastState): Promise<AskedDrawing[]> {
     const { ctx } = this;
-    const { db } = ctx;
-    const { owed, done } = await askedAmong(db, lib.channelId, [...cast.files.keys()].flatMap((p) => needOfPath(p) ?? []), this.input.renderId);
-    const out = done.map(({ kind, key, note, drawn }) => ({ kind, key, note, drawn }));
+    if (isSample(this.input)) return [];
+    const drawn = [...cast.files.keys()].flatMap((p) => needOfPath(p) ?? []);
+    const { owed } = await askedAmong(ctx.db, lib.channelId, drawn, this.input.renderId);
+    if (!owed.length) return drawn;
+    // A place before the picture of it as the story left it, which is painted from it.
+    const depth = (d: AskedDrawing) => (d.kind === 'set' && this.after ? afterDepthOf(d.key, this.after.after) : 0);
     const waiting: string[] = [];
-    for (const d of owed) {
-      const asked = await askedNow(db, lib.channelId, d);
-      if (!asked) continue; // Drawn again with its person just now.
-      const drawn = await this.redraw(lib, cast, d.kind, d.key, asked.note);
-      if (drawn === null) {
-        waiting.push(d.key);
-        continue;
-      }
-      await redrawSettled(db, lib.channelId, d, { note: asked.note, at: new Date().toISOString(), renderId: this.input.renderId, drawn });
-      out.push({ ...d, note: asked.note, drawn });
+    for (const d of [...owed].sort((a, b) => depth(a) - depth(b))) {
+      if (!(await askedNow(ctx.db, lib.channelId, d))) continue; // Drawn again with its person, or its place, just now.
+      await this.redraw(lib, cast, d.kind, d.key, null);
+      if (await askedNow(ctx.db, lib.channelId, d)) waiting.push(d.key);
     }
-    if (out.some((x) => x.drawn)) await this.refreshFiles(lib, cast);
-    if (owed.length) {
-      const said = [
-        ...(out.length ? [out.map((x) => `${x.key} ${x.drawn ? 'drawn again' : 'kept (the new one failed its check)'}`).join(', ')] : []),
-        ...(waiting.length ? [`not tried, still asked for: ${waiting.join(', ')}`] : []),
-      ];
-      await ctx.progress(`Drawings asked for again: ${said.join('; ')}`, { step: 'cast', asked: out.length, waiting: waiting.length });
-    }
-    return out;
+    const { done } = await askedAmong(ctx.db, lib.channelId, drawn, this.input.renderId);
+    if (done.some((x) => x.drawn)) await this.refreshFiles(lib, cast);
+    const said = [
+      ...(done.length ? [done.map((x) => `${x.key} ${x.drawn ? 'drawn again' : x.refused ? 'kept (the image provider refused the note)' : 'kept (the new one failed its check)'}`).join(', ')] : []),
+      ...(waiting.length ? [`not tried, still asked for: ${waiting.join(', ')}`] : []),
+    ];
+    await ctx.progress(`Drawings asked for again: ${said.join('; ')}`, { step: 'cast', asked: done.length, waiting: waiting.length });
+    return drawn;
+  }
+
+  /** What came of the requests this render saw to, read after the cast review, which may have drawn one of them again. */
+  private async askedFor(lib: CastLibrary, drawn: readonly AskedDrawing[]): Promise<NonNullable<CastReviewReport['asked']>> {
+    const { done } = await askedAmong(this.ctx.db, lib.channelId, drawn, this.input.renderId);
+    return done.map(({ kind, key, note, drawn, refused }) => ({ kind, key, note, drawn, ...(refused ? { refused } : {}) }));
   }
 
   /**
@@ -3752,15 +3760,19 @@ class RenderRun {
     return new Set(drawn.filter((d) => drawingStands({ kind: d.kind, key: d.key, madeAt: made.get(d.file) ?? null }, finished)).map((d) => d.path));
   }
 
-  /** One forced redraw of a flagged item with the review's note: true fixed (passed QA), false kept as it was, null not attempted. */
-  private async redraw(lib: CastLibrary, cast: CastState, kind: SheetItem['kind'], key: string, issue: string): Promise<boolean | null> {
+  /**
+   * One forced redraw of an item, told the review's `issue` (null: only what its owner says of it, which the library tells
+   * every picture): true fixed (passed QA), false kept as it was, null not attempted.
+   */
+  private async redraw(lib: CastLibrary, cast: CastState, kind: SheetItem['kind'], key: string, issue: string | null): Promise<boolean | null> {
     const { ctx } = this;
+    const notes = issue === null ? [] : [issue];
     try {
       if (kind === 'pose') {
         const [character, pose] = key.split('/') as [string, string];
         const characterId = cast.characters.get(character);
         if (!characterId) return null;
-        const r = await lib.ensurePose(characterId, pose, { force: true, notes: [issue] });
+        const r = await lib.ensurePose(characterId, pose, { force: true, notes });
         if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
         return r.created && r.item.status === 'APPROVED';
       }
@@ -3769,7 +3781,9 @@ class RenderRun {
       // A large prop on the cut-out cartoon without a guide is also told what it is (PILOT-FIX-5a): its picture is painted
       // from its description alone, which may name only a make or a model (a "Bell 206 JetRanger" came out a car).
       const told = spec.kind === 'prop' && cartoonWithoutGuide(visualPolicy(this.guideContent!.profile)) ? largePropNote(spec.spec.name, spec.spec.description) : null;
-      const r = spec.kind === 'character' ? await lib.ensureCharacter(spec.spec, { force: true, notes: [issue] }) : spec.kind === 'prop' ? await lib.ensureProp(spec.spec, { force: true, notes: told ? [issue, told] : [issue] }) : spec.kind === 'set' ? await lib.ensureSet(spec.spec, { force: true, notes: [issue] }) : null;
+      // A place as the story left it is painted from its picture before the change (KI-836), as it was made.
+      const afterOf = this.after?.after.get(key);
+      const r = spec.kind === 'character' ? await lib.ensureCharacter(spec.spec, { force: true, notes }) : spec.kind === 'prop' ? await lib.ensureProp(spec.spec, { force: true, notes: told ? [...notes, told] : notes }) : spec.kind === 'set' ? await lib.ensureSet(afterOf && !spec.spec.after ? { ...spec.spec, after: afterOf } : spec.spec, { force: true, notes }) : null;
       if (!r) return null;
       if (r.qa) cast.qa.push(castQaOf(kind, key, r.qa));
       if (r.created && r.item.status === 'APPROVED') {
@@ -3785,6 +3799,11 @@ class RenderRun {
             });
             if (!pose || pose.item.status === 'REJECTED') cast.files.delete(path);
           }
+        }
+        if (kind === 'set') {
+          // The picture of the place as the story left it was painted from the old one: painted again from this one, or
+          // the change would show another room. One that fails its check stays as it was.
+          for (const [after, { of }] of this.after?.after ?? []) if (of === key && cast.files.has(spritePath.set(after))) await this.redraw(lib, cast, 'set', after, null);
         }
         return true;
       }

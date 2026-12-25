@@ -187,7 +187,8 @@ export interface ReviewNoteView {
 /** A drawing its owner asked for again (KI-966), and what came of the last time. Absent from an older server's answer. */
 export interface CastRedraw {
   asked: { note: string; at: string } | null;
-  tried: { note: string; at: string; drawn: boolean } | null;
+  /** `refused`: the drawing service would not draw it with that note. */
+  tried: { note: string; at: string; drawn: boolean; refused?: boolean } | null;
 }
 
 interface CastItem {

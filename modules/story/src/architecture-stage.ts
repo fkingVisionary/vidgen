@@ -31,7 +31,7 @@ import {
 } from '@docengine/core';
 import type { Prisma, StoryArchitecture } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ProviderError } from '@docengine/providers';
+import { ProviderError, outOfCredit } from '@docengine/providers';
 import { z } from 'zod';
 import { blockingCount, buildArchitecture, coreClaimsOf, describeFinding, toArchitectOutput, totalDurationSec, type BuiltArchitecture, type SelectedUnit } from './architecture.ts';
 import { StepCheckpoint } from './checkpoint.ts';
@@ -610,7 +610,7 @@ class ArchitectureRun {
       this.noteModel(r.meta.model);
       return r.object;
     } catch (err) {
-      if (err instanceof ProviderError && err.retryable) throw err;
+      if (err instanceof ProviderError && (err.retryable || outOfCredit(err))) throw err; // KI-967
       return { unavailable: err instanceof Error ? err.message : String(err) };
     }
   }
@@ -637,7 +637,7 @@ class ArchitectureRun {
       this.noteModel(r.meta.model);
       return r.object;
     } catch (err) {
-      if (err instanceof ProviderError && err.retryable) throw err;
+      if (err instanceof ProviderError && (err.retryable || outOfCredit(err))) throw err; // KI-967
       return { unavailable: err instanceof Error ? err.message : String(err) };
     }
   }
@@ -674,7 +674,7 @@ class ArchitectureRun {
       this.noteModel(r.meta.model);
       return r.object;
     } catch (err) {
-      if (err instanceof ProviderError && err.retryable) throw err;
+      if (err instanceof ProviderError && (err.retryable || outOfCredit(err))) throw err; // KI-967
       return { unavailable: err instanceof Error ? err.message : String(err) };
     }
   }

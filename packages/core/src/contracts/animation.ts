@@ -131,8 +131,11 @@ export const CastReviewReport = z.object({
   /** `kept`: not drawn again, because a finished video of this story shows the same drawing (KI-965). */
   flagged: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), issue: z.string(), regenerated: z.boolean(), fixed: z.boolean(), kept: z.boolean().optional() })),
   notes: z.array(z.string()),
-  /** The drawings the owner had asked for again (KI-966): each with the note, and whether the new one passed its check (else the old one stays). */
-  asked: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), note: z.string(), drawn: z.boolean() })).optional(),
+  /**
+   * The drawings the owner had asked for again (KI-966): each with the note, and whether the new one passed its check
+   * (else the old one stays; `refused`: the image provider would not draw it with that note).
+   */
+  asked: z.array(z.object({ kind: z.enum(ANIMATION_CAST_KINDS), key: z.string(), note: z.string(), drawn: z.boolean(), refused: z.boolean().optional() })).optional(),
   /** The drawings its sheets had no room for (KI-963): looked at by their own check only. Absent: it saw them all, or was made before this was counted. */
   leftOut: z.number().int().min(1).optional(),
 });

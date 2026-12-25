@@ -505,7 +505,7 @@ export function pricedImageProvider(usdPerImage = 0.003): { provider: ImageProvi
 export const SCRIPTED_QA = { name: 'scripted-qa', model: 'scripted-qa-1', inputUsd: 1e-6, outputUsd: 5e-6, callUsd: 0.006 } as const;
 
 /** What the scripted QA model answers a set's asset QA with: the picture passes, it fails (text in it), or the reviewer is down. */
-export type SetQaAnswer = 'pass' | 'fail' | 'down';
+export type SetQaAnswer = 'pass' | 'fail' | 'down' | 'credit';
 
 /**
  * A vision model that is not the mock: it answers the cast's asset QA from a queue (the last answer repeats) and
@@ -530,6 +530,7 @@ export class ScriptedSetQa implements AIProvider {
     const answer = this.answers.length > 1 ? this.answers.shift()! : this.answers[0]!;
     this.calls.push({ task: req.task, model: req.model, answer });
     if (answer === 'down') throw new ProviderError(SCRIPTED_QA.name, 'the reviewer is down (test)', true);
+    if (answer === 'credit') throw new ProviderError(SCRIPTED_QA.name, 'no credit left (test)', false, { status: 402 });
     const verdict = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: answer === 'pass', keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: null, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [], issues: answer === 'pass' ? [] : ['a sign with letters on the wall (test)'] };
     return { object: req.schema.parse(verdict), meta: { provider: SCRIPTED_QA.name, model: req.model ?? SCRIPTED_QA.model, mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 5000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
   }

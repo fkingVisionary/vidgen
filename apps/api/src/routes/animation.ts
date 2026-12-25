@@ -395,7 +395,7 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     // KI-966: what its owner asked of a drawing, and what came of the last time (without who asked).
     const redraw = (qa: unknown) => {
       const [asked, tried] = [askedOf(qa), triedOf(qa)];
-      return { redraw: { asked: asked && { note: asked.note, at: asked.at }, tried: tried && { note: tried.note, at: tried.at, drawn: tried.drawn } } };
+      return { redraw: { asked: asked && { note: asked.note, at: asked.at }, tried: tried && { note: tried.note, at: tried.at, drawn: tried.drawn, ...(tried.refused ? { refused: true } : {}) } } };
     };
     return {
       channel: { id: channel.id, slug: channel.slug, name: channel.name },

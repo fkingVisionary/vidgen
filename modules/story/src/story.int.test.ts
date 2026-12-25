@@ -458,6 +458,17 @@ describe('story architecture 2.0 (fake AI, real database)', () => {
     expect(await db.contentOpportunity.count({ where: { architectureId: arch.id } })).toBe(0);
   });
 
+  it.each(['story.storyEditor', 'story.review', 'story.opportunities'])('an AI account out of credit at %s stops the job: no architecture is finished without it (KI-967)', async (task) => {
+    const s = setup();
+    const { projectId } = await mined(s);
+    await selectTitles(projectId, NO_DISPUTES);
+    s.ai.architectOptions = { secondsPerSequence: 150 };
+    s.ai.creditTask = task;
+    const job = await run(s, projectId, 'STORY_ARCHITECTURE');
+    expect(job).toMatchObject({ status: 'FAILED', attempts: 1, error: expect.stringContaining('no credit left (test)') });
+    expect(await db.storyArchitecture.count({ where: { projectId } })).toBe(0);
+  });
+
   it('fails invented people and a runtime far from the target', async () => {
     const s = setup();
     const { projectId } = await mined(s);

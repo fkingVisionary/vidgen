@@ -600,6 +600,23 @@ describe('script engine (fake AI, real database)', () => {
     expect(v1.row.stats).toMatchObject({ resumedSteps: ['plan', 'write', 'narrate', 'edit'] });
   });
 
+  it.each(['script.narrate', 'script.edit', 'script.factCheck', 'script.perform'])('an AI account out of credit at %s stops the job there, and Retry asks it from the steps already paid for (KI-967)', async (task) => {
+    const s = setup();
+    const projectId = await approvedArchitecture(s);
+    s.ai.creditTask = task;
+    const job = await s.projects.generateScript(projectId, {}, 'editor');
+    await s.runner.drain();
+    // One call, no other try, and no script finished without what it could not ask.
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: 'FAILED', attempts: 1, error: expect.stringContaining('no credit left (test)') });
+    expect(s.ai.calls[task]).toBe(1);
+    expect(await db.script.count({ where: { projectId } })).toBe(0);
+    s.ai.creditTask = null;
+    const retry = await s.projects.retryJob(job.id, 'editor');
+    await s.runner.drain();
+    expect((await db.job.findUniqueOrThrow({ where: { id: retry.id } })).status).toBe('SUCCEEDED');
+    expect(s.ai.calls).toMatchObject({ 'script.plan': 1, 'script.write': 1, 'script.narrate': 1, 'script.edit': 1, 'script.factCheck': 1, 'script.perform': 1, [task]: 2 });
+  });
+
   it('approving a newer script supersedes the approved one, and a revision needs the architecture it tells', async () => {
     const s = setup();
     const projectId = await scripted(s);

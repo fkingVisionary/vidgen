@@ -6272,9 +6272,14 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   drawing's `qa` record; `castIndex` lists those asked for, `ownCast`
   leaves another story's out, and `askedNeeds` counts them in the
   estimate (`askedRedraws`). `drawAsked` in `stage/job.ts` draws them
-  before the cast review, with the review's own `redraw`, and
-  `redrawSettled` puts `redrawTried` in the request's place. No step is
-  saved: the request itself says what is still owed.
+  before the cast review, with the review's own `redraw`. The library
+  tells the note (`ownersNote`) to every picture painted over the drawing
+  and writes `redrawTried` with the new one (`requestCarried`) or on the
+  old one that stays (`redrawSettled`), so no step is saved: the drawing's
+  record says what is still owed. A note the image provider refuses is
+  marked `refused` and never told again (`orWithoutNote`). A place brings
+  its picture "as the story left it"; a sample's cast drops the requests
+  (`sample/inputs.ts`).
 - What the cast review may draw again (KI-965, SW-188): `standing` in
   `stage/job.ts` reads the story's last three finished renders and
   `drawingStands` (`stage/keep.ts`) says of each drawing whether the

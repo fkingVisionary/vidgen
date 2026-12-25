@@ -11,12 +11,13 @@ import {
   PoseKey,
   type CastQaAttempt,
   type CastQaKeyout,
+  type CastRedrawKind,
   type SpriteBox,
   type StoryLookChoice,
 } from '@docengine/core';
 import type { CastCharacter, CastPose, CastProp, CastSet, Database, MediaAsset, Prisma } from '@docengine/database';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
-import { ProviderError, outOfCredit, type ImageReference, type ImageResult, type ProviderSet } from '@docengine/providers';
+import { ImageRefusedError, ProviderError, outOfCredit, type ImageReference, type ImageResult, type ProviderSet } from '@docengine/providers';
 // The key-out alone (pure pixel work): the vision index would load onnxruntime, which the cast library never needs.
 import { KeyoutEmptyError, keyoutWhite, type KeyoutResult } from '@docengine/providers/keyout';
 import sharp from 'sharp';
@@ -24,8 +25,9 @@ import { storeLibraryAsset } from '../assets.ts';
 import { findChannel, getEffectiveGuide, type EffectiveGuide } from '../channel/service.ts';
 import { libraryCaller, type CallProvider } from '../ledger.ts';
 import { loadAnchors, setAnchor, storyAnchors, spriteAnchor, styleSwatch, type LoadedAnchor, type LoadedAnchors } from './anchors.ts';
-import { afterSetPrompt, castSeed, characterPrompt, defaultLikenessRule, personOnly, poseDescription, posePrompt, propPrompt, seenFromWithin, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
+import { afterSetPrompt, castSeed, characterPrompt, defaultLikenessRule, isCorePose, personOnly, poseDescription, posePrompt, propPrompt, seenFromWithin, setPrompt, type CastPrompt, type PromptStyle } from './prompts.ts';
 import { objectOnly, placesIt } from './object-only.ts';
+import { askedOf, ownersNote, redrawSettled, requestCarried } from './asked.ts';
 import { samePlaceChecks } from './same-place.ts';
 import {
   DEFECT_PREFIX,
@@ -141,6 +143,8 @@ export interface CastLibraryDeps {
    * again in the same words.
    */
   rejectedBefore?: Date;
+  /** The render the pictures are drawn for (KI-966): what came of a drawing its owner asked for again says which. */
+  renderId?: string;
   /** The guide version to draw with: a render's, the version its project is pinned to (unset: the channel's newest). */
   guide?: EffectiveGuide;
 }
@@ -325,6 +329,15 @@ export const SEEN_ON_SCREEN = 'a drawing defect seen on screen: ';
 const notesWith = (notes: string[] | undefined, marks: readonly string[], kind: QaKind): string[] | undefined =>
   marks.length ? [...new Set([...(notes ?? []), ...toldReasons(marks, kind).map((m) => `${SEEN_ON_SCREEN}${m}`)])].slice(0, 8) : notes;
 
+/** The notes a picture painted over this drawing is told: what its owner says is wrong with it first (KI-966), then the call's own. */
+const toldNotes = (qa: unknown, notes: string[] | undefined): string[] | undefined => {
+  const own = ownersNote(qa);
+  return own ? [...new Set([own, ...(notes ?? [])])].slice(0, 8) : notes;
+};
+
+/** The image provider refused a picture its owner's note was part of, and the picture is needed all the same: asked for again without it. */
+class NoteRefusedError extends ImageRefusedError {}
+
 /** The channel's presenter: drawn only from its own master, never painted from a prompt (nothing was spent or stored). */
 export class CastPresenterError extends Error {
   constructor(what: string) {
@@ -502,10 +515,38 @@ export class CastLibrary {
     return { kept: await keep(existing.id, json({ ...base, [mark]: { model, at: new Date().toISOString(), passed: false } })), qa: done.qa };
   }
 
+  // ── A drawing its owner asked for again (KI-966) ───────────────────────────
+
+  /** What a picture painted over `existing` keeps of its owner's request. */
+  private carried(existing: { qa: unknown } | null, done: Passed): ReturnType<typeof requestCarried> {
+    return existing ? requestCarried(existing.qa, this.deps.renderId ?? '', done.status === 'APPROVED') : {};
+  }
+
+  /** The new picture failed its check and the drawing stays: a request on it has been tried, and is not paid for again. */
+  private async stays<T extends { id: string; qa: unknown }>(kind: CastRedrawKind, row: T): Promise<T> {
+    const asked = askedOf(row.qa);
+    if (asked) await redrawSettled(this.deps.db, kind, row.id, { note: asked.note, at: new Date().toISOString(), renderId: this.deps.renderId ?? '', drawn: false });
+    return row;
+  }
+
+  /** An ensure, made once more where the image provider refused the owner's note and the picture is needed all the same (the note is not told again). */
+  private async orWithoutNote<T>(ensure: () => Promise<T>): Promise<T> {
+    try {
+      return await ensure();
+    } catch (err) {
+      if (!(err instanceof NoteRefusedError)) throw err;
+      return ensure();
+    }
+  }
+
   // ── Characters and poses ───────────────────────────────────────────────────
 
   /** The character with this key: the APPROVED one, else painted (base sprite) with the anchor and checked. */
   async ensureCharacter(input: CastCharacterSpec, opts: EnsureOptions = {}): Promise<Ensured<CastCharacter>> {
+    return this.orWithoutNote(() => this.characterOf(input, opts));
+  }
+
+  private async characterOf(input: CastCharacterSpec, opts: EnsureOptions): Promise<Ensured<CastCharacter>> {
     const spec = CastCharacterSpec.parse(input);
     const { db } = this.deps;
     const guide = await this.guide();
@@ -520,7 +561,7 @@ export class CastLibrary {
     const paint = existing ? await this.shouldPaint(existing, guide, opts, `character ${spec.key}`, undefined, characterAsked, further) : true;
     if (existing && !paint) return { item: existing, created: false };
     const marks = marksOf(existing);
-    const notes = notesWith(opts.notes, marks, 'character');
+    const notes = notesWith(toldNotes(existing?.qa, opts.notes), marks, 'character');
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
     const p = withNotes(characterPrompt(promptStyleOf(guide, !!anchor), spec), notes);
@@ -536,6 +577,7 @@ export class CastLibrary {
       this.generate({
         kind: 'character',
         item: `character:${spec.key}`,
+        over: existing,
         prompt: p,
         size: CAST_SPRITE_SIZE,
         references: anchor ? [anchor.bytes] : [],
@@ -549,12 +591,12 @@ export class CastLibrary {
         ...roundOf(paint),
       }),
     );
-    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    if ('kept' in painted) return painted.qa ? { item: await this.stays('character', painted.kept), created: false, qa: painted.qa } : { item: painted.kept, created: false };
     const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was. The redraw of a
     // marked defect (found in the drawing itself by the re-check, FIX-AT-SOURCE, SW-049) that fails is stored as it
     // came out, REJECTED: a picture that failed a check is never used again, so the person is left out of the render.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: existing, created: false, qa: done.qa };
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: await this.stays('character', existing), created: false, qa: done.qa };
     // Marked only for what it holds or carries (KI-701: the re-check's question of a base drawing, or the look judge's
     // "holds a phone"), or for what the caller keeps (opts.keeps), a failed redraw keeps the approved picture: a thing in
     // the hands, which every render before had, is better than the person missing from every shot. Its marks are cleared
@@ -562,7 +604,7 @@ export class CastLibrary {
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && marks.every((m) => carryReason(m) || !!opts.keeps?.includes(m))) {
       const base = (unmarked(existing.qa) ?? {}) as Record<string, unknown>;
       const item = await db.castCharacter.update({ where: { id: existing.id }, data: { qa: json({ ...base, carryRedraw: { version: RECHECK_VERSION, at: new Date().toISOString(), passed: false, marks } }) } });
-      return { item, created: false, qa: done.qa };
+      return { item: await this.stays('character', item), created: false, qa: done.qa };
     }
     const stored = await this.keyed(done, `character:${spec.key}`);
     const data = {
@@ -584,7 +626,7 @@ export class CastLibrary {
       bbox: json(stored.bbox),
       costUsd: done.painted.costUsd,
       providerCallId: done.painted.callId,
-      qa: json(done.qa),
+      qa: json({ ...done.qa, ...this.carried(existing, done) }),
       status: done.status,
     };
     try {
@@ -599,8 +641,16 @@ export class CastLibrary {
     }
   }
 
-  /** A character's pose: the APPROVED one, else painted from its base (first reference) and the style anchor, and checked. */
+  /**
+   * A character's pose: the APPROVED one, else painted from its base (first reference) and the style anchor, and checked.
+   * Without a `description` it is drawn from the words it was drawn from before: a story says them once, when it first
+   * asks for the pose, and "dancing" alone is not the "mid-dance, one knee up" its scenes were staged with.
+   */
   async ensurePose(characterId: string, poseKey: string, opts: EnsureOptions & { description?: string } = {}): Promise<Ensured<CastPose>> {
+    return this.orWithoutNote(() => this.poseOf(characterId, poseKey, opts));
+  }
+
+  private async poseOf(characterId: string, poseKey: string, opts: EnsureOptions & { description?: string }): Promise<Ensured<CastPose>> {
     const key = PoseKey.parse(poseKey);
     const { db, providers } = this.deps;
     const character = await db.castCharacter.findUnique({ where: { id: characterId }, include: { baseOriginalAsset: true } });
@@ -609,7 +659,9 @@ export class CastLibrary {
     if (isPresenter(visualPolicy(guide.content.profile), untagged(character.key), character.name)) throw new CastPresenterError(`pose ${character.key}/${key}`);
     const where = { characterId_poseKey: { characterId, poseKey: key } };
     const existing = await db.castPose.findUnique({ where });
-    const poseAsked = async () => posePrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), character, poseDescription(key, opts.description)).prompt;
+    // A rejected core pose is asked for in the code's words, so that better ones there draw it again (shouldPaint).
+    const description = poseDescription(key, opts.description ?? (existing?.status === 'REJECTED' && isCorePose(key) ? undefined : existing?.description));
+    const poseAsked = async () => posePrompt(promptStyleOf(guide, !!spriteAnchor(await this.anchors(guide))), character, description).prompt;
     // Where the anchors are style only, a pose can be painted from its base drawing alone, without the anchor (PILOT-FIX-5b).
     const styleOnly = anchorIsStyleOnly(visualPolicy(guide.content.profile));
     const further = styleOnly ? async (attempts: readonly CastQaAttempt[]) => !!spriteAnchor(await this.anchors(guide)) && furtherAttempt(attempts, { kind: 'pose' }) !== null : undefined;
@@ -621,9 +673,8 @@ export class CastLibrary {
     if (character.status === 'REJECTED') throw new CastRejectedError(`character ${character.key}`, ['its base drawing failed the QA: no poses']);
     const anchors = await this.anchors(guide);
     const anchor = spriteAnchor(anchors);
-    const description = poseDescription(key, opts.description);
     const marks = marksOf(existing);
-    const notes = notesWith(opts.notes, marks, 'pose');
+    const notes = notesWith(toldNotes(existing?.qa, opts.notes), marks, 'pose');
     const p = withNotes(posePrompt(promptStyleOf(guide, !!anchor), character, description), notes);
     const base = await providers.storage.get(character.baseOriginalAsset.storageKey);
     // Without the anchor: the base drawing its only reference, the look in words (the style pack and the figure's build).
@@ -635,6 +686,7 @@ export class CastLibrary {
       this.generate({
         kind: 'pose',
         item: `pose:${character.key}/${key}`,
+        over: existing,
         prompt: p,
         size: CAST_SPRITE_SIZE,
         references: [base, ...(anchor ? [anchor.bytes] : [])],
@@ -649,11 +701,11 @@ export class CastLibrary {
         ...roundOf(paint),
       }),
     );
-    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    if ('kept' in painted) return painted.qa ? { item: await this.stays('pose', painted.kept), created: false, qa: painted.qa } : { item: painted.kept, created: false };
     const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; the redraw of a
     // marked defect that fails is stored REJECTED (as a character's): the pose is never shown with its defect.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: existing, created: false, qa: done.qa };
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED' && !marks.length) return { item: await this.stays('pose', existing), created: false, qa: done.qa };
     const stored = await this.keyed(done, `pose:${character.key}/${key}`);
     const data = {
       description,
@@ -666,7 +718,7 @@ export class CastLibrary {
       bbox: json(stored.bbox),
       costUsd: done.painted.costUsd,
       providerCallId: done.painted.callId,
-      qa: json(done.qa),
+      qa: json({ ...done.qa, ...this.carried(existing, done) }),
       status: done.status,
     };
     try {
@@ -682,6 +734,10 @@ export class CastLibrary {
   // ── Props and sets ────────────────────────────────────────────────────────
 
   async ensureProp(input: CastPropSpec, opts: EnsureOptions = {}): Promise<Ensured<CastProp>> {
+    return this.orWithoutNote(() => this.propOf(input, opts));
+  }
+
+  private async propOf(input: CastPropSpec, opts: EnsureOptions): Promise<Ensured<CastProp>> {
     const spec = CastPropSpec.parse(input);
     const { db } = this.deps;
     const where = { channelId_key: { channelId: this.channelId, key: spec.key } };
@@ -699,16 +755,17 @@ export class CastLibrary {
     // The set anchor, never the character anchor (not even as a fallback): a character reference turns an object into a character.
     const anchor = anchors.set;
     const marks = marksOf(existing);
-    const notes = placed ? [...(notesWith(opts.notes, marks, 'prop') ?? []), ALONE_RETRY] : notesWith(opts.notes, marks, 'prop');
+    const told = notesWith(toldNotes(existing?.qa, opts.notes), marks, 'prop');
+    const notes = placed ? [...(told ?? []), ALONE_RETRY] : told;
     const p = withNotes(propPrompt(promptStyleOf(guide, !!anchor), described), notes);
     const forModelOnly = existing?.status === 'APPROVED' && !marks.length && !opts.force;
     const painted = await this.forModel(
       forModelOnly ? existing : null,
       (id, qa) => db.castProp.update({ where: { id }, data: { qa } }),
-      () => this.generate({ kind: 'prop', item: `prop:${spec.key}`, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: described, notes, model: imageModelOf(guide), ...roundOf(paint) }),
+      () => this.generate({ kind: 'prop', item: `prop:${spec.key}`, over: existing, prompt: p, size: CAST_SPRITE_SIZE, references: anchor ? [anchor.bytes] : [], anchor, anchorIds: anchors, seedParts: ['prop', spec.key, guide.guideId], description: described, notes, model: imageModelOf(guide), ...roundOf(paint) }),
       placed ? 'placeRedraw' : 'modelRedraw',
     );
-    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    if ('kept' in painted) return painted.qa ? { item: await this.stays('prop', painted.kept), created: false, qa: painted.qa } : { item: painted.kept, created: false };
     const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was; so does the redraw
     // of a marked defect, and its mark is cleared (one bounded round a mark), and the redraw as the object alone made
@@ -716,10 +773,10 @@ export class CastLibrary {
     if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') {
       const tried = placed ? { placeRedraw: { at: new Date().toISOString(), passed: false } } : {};
       const qa = marks.length || placed ? await db.castProp.update({ where: { id: existing.id }, data: { qa: json({ ...(unmarked(existing.qa) as Record<string, unknown>), ...tried }) } }) : existing;
-      return { item: qa, created: false, qa: done.qa };
+      return { item: await this.stays('prop', qa), created: false, qa: done.qa };
     }
     const stored = await this.keyed(done, `prop:${spec.key}`);
-    const data = { name: spec.name, description: described, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, spriteAssetId: stored.sprite.id, originalAssetId: stored.original.id, bbox: json(stored.bbox), costUsd: done.painted.costUsd, providerCallId: done.painted.callId, qa: json(done.qa), status: done.status };
+    const data = { name: spec.name, description: described, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, spriteAssetId: stored.sprite.id, originalAssetId: stored.original.id, bbox: json(stored.bbox), costUsd: done.painted.costUsd, providerCallId: done.painted.callId, qa: json({ ...done.qa, ...this.carried(existing, done) }), status: done.status };
     try {
       const item = existing ? await db.castProp.update({ where: { id: existing.id }, data }) : await db.castProp.create({ data: { channelId: this.channelId, key: spec.key, ...data } });
       return { item, created: true, qa: done.qa };
@@ -732,7 +789,7 @@ export class CastLibrary {
 
   /** A set (background): painted at 1920×1088 from the set anchor with no characters, people or text, cropped to 1920×1080. */
   async ensureSet(input: CastSetSpec, opts: EnsureOptions = {}): Promise<Ensured<CastSet>> {
-    return this.ensureSetAs(withinSpec(CastSetSpec.parse(input)), opts, false);
+    return this.orWithoutNote(() => this.ensureSetAs(withinSpec(CastSetSpec.parse(input)), opts, false));
   }
 
   /** ensureSet; `resumable` (resumeSet only): a retry the budget refuses after a failed attempt leaves the set a DRAFT, its attempts kept. */
@@ -751,7 +808,7 @@ export class CastLibrary {
     // everything it was rejected for. Given it here, it was painted again in the same words and seeds, told nothing.
     const { updatedAt: _notForPlaces, ...row } = existing ?? {};
     if (existing && !onPaper.length && !(await this.shouldPaint({ ...row, status: existing.status }, guide, opts, `set ${spec.key}`, undefined, setAsked))) return { item: existing, created: false };
-    const notes = [...(opts.notes ?? []), ...toldReasons(onPaper, 'set')];
+    const notes = [...(toldNotes(existing?.qa, opts.notes) ?? []), ...toldReasons(onPaper, 'set')].slice(0, 8);
     const anchors = await this.anchors(guide);
     const anchor = setAnchor(anchors);
     const before = spec.after ? await this.pictureBefore(spec.key, spec.after.of) : null;
@@ -764,13 +821,13 @@ export class CastLibrary {
     const painted = await this.forModel(
       forModelOnly ? existing : null,
       (id, qa) => db.castSet.update({ where: { id }, data: { qa }, include: { imageAsset: { select: { storageKey: true } } } }),
-      () => this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide), ...(before ? { samePlace: before } : {}), ...(resumable ? { draftOnBudget: true } : {}) }),
+      () => this.generate({ kind: 'set', item: `set:${spec.key}`, over: existing, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, notes, model: imageModelOf(guide), ...(before ? { samePlace: before } : {}), ...(resumable ? { draftOnBudget: true } : {}) }),
       onPaper.length ? 'paperRedraw' : 'modelRedraw',
     );
-    if ('kept' in painted) return { item: painted.kept, created: false, ...(painted.qa ? { qa: painted.qa } : {}) };
+    if ('kept' in painted) return painted.qa ? { item: await this.stays('set', painted.kept), created: false, qa: painted.qa } : { item: painted.kept, created: false };
     const done = painted.done;
     // A forced redraw (the contact-sheet review) that fails its QA keeps the approved item as it was.
-    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: existing, created: false, qa: done.qa };
+    if (existing?.status === 'APPROVED' && done.status !== 'APPROVED') return { item: await this.stays('set', existing), created: false, qa: done.qa };
     return this.saveSet(spec, guide, p, done, existing);
   }
 
@@ -804,7 +861,7 @@ export class CastLibrary {
       metadata: { role: 'set', item: `set:${spec.key}`, croppedFrom: original.id },
     });
     await this.linkCall(painted.callId, image.id);
-    const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, imageAssetId: image.id, originalAssetId: original.id, costUsd: painted.costUsd, providerCallId: painted.callId, qa: json(done.qa), status: done.status };
+    const data = { name: spec.name, description: spec.description, styleGuideId: guide.guideId, prompt: p.prompt, negativePrompt: p.negativePrompt, seed: done.seed, imageAssetId: image.id, originalAssetId: original.id, costUsd: painted.costUsd, providerCallId: painted.callId, qa: json({ ...done.qa, ...this.carried(existing, done) }), status: done.status };
     try {
       const item = existing ? await db.castSet.update({ where: { id: existing.id }, data }) : await db.castSet.create({ data: { channelId: this.channelId, key: spec.key, ...data } });
       return { item, created: true, qa: done.qa };
@@ -830,7 +887,8 @@ export class CastLibrary {
    *
    * A picture is counted on the row as soon as it is painted, before it is judged or stored, so a run that fails
    * between the two does not paint that attempt again. (A set with no row yet has nowhere to count its first
-   * picture until it is saved: the row needs its picture.)
+   * picture until it is saved: the row needs its picture.) Two failures give the count back, as nobody judged the
+   * picture: the job being stopped, and an AI account with no credit left (KI-967).
    *
    * Any other set (none yet, APPROVED, REJECTED, retired, a draft made before the QA existed) is ensured as usual,
    * with the same rule for a refusing budget.
@@ -868,14 +926,30 @@ export class CastLibrary {
     // The verdict is kept before anything is painted, so a run that stops here does not pay for the same check again.
     await mark('DRAFT');
     // A picture just painted is counted on the row before anything else can fail (the row still shows the one before it).
+    // `unjudged`: the attempts before one that is counted and has no verdict yet.
+    let unjudged: readonly CastQaAttempt[] | null = null;
     const counted = async (all: readonly CastQaAttempt[]) => {
+      unjudged = all.slice(0, -1);
+      await write(all);
+    };
+    // A verdict that failed it is kept at once, reasons and all, for the attempt after it (one that passed is saved below).
+    const judged = async (all: readonly CastQaAttempt[]) => {
+      unjudged = null;
+      if (!all.at(-1)!.passed) await write(all);
+    };
+    const write = async (all: readonly CastQaAttempt[]) => {
       const qa: CastQaRecord = { ...record.data, status: 'UNCHECKED', attempts: [...all], checkedAt: new Date().toISOString() };
       await db.castSet.update({ where: { id: existing.id }, data: { qa: json(qa), status: 'DRAFT' } });
     };
     const p = setPrompt(promptStyleOf(guide, !!anchor), spec.description);
     // As ensureSetAs: where the anchors are style only, the reference is the anchor's style swatch.
     const reference = anchor ? (anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? await styleSwatch(anchor.bytes) : anchor.bytes) : null;
-    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, model: imageModelOf(guide), earlier: attempts, draftOnBudget: true, onPainted: counted });
+    const done = await this.generate({ kind: 'set', item: `set:${spec.key}`, prompt: p, size: CAST_SET_PAINT_SIZE, references: reference ? [reference] : [], anchor, anchorIds: anchors, seedParts: ['set', spec.key, guide.guideId], description: spec.description, model: imageModelOf(guide), earlier: attempts, draftOnBudget: true, onPainted: counted, onJudged: judged }).catch(async (err: unknown) => {
+      // The job's stop (a deploy) or an AI account with no credit left came before the picture was judged: it is not one of
+      // the attempts the QA failed. Counted as one, the last of them would reject the set for good, seen by nobody.
+      if (unjudged && (this.deps.signal?.aborted || outOfCredit(err))) await write(unjudged);
+      throw err;
+    });
     return this.saveSet(spec, guide, p, done, existing);
   }
 
@@ -1220,6 +1294,8 @@ export class CastLibrary {
   private async generate(a: {
     kind: QaKind;
     item: string;
+    /** The row it is painted over, if any: what its owner says is wrong with it is among the notes (toldNotes). */
+    over?: { id: string; status: string; qa: unknown } | null;
     prompt: CastPrompt;
     size: { width: number; height: number };
     references: ImageReference[];
@@ -1238,6 +1314,8 @@ export class CastLibrary {
     draftOnBudget?: boolean;
     /** resumeSet only: called when a picture has been painted, with every attempt so far and that picture's (counted as failed until it is judged). */
     onPainted?: (attempts: readonly CastQaAttempt[]) => Promise<void>;
+    /** resumeSet only: called when that picture has its verdict, with every attempt so far. */
+    onJudged?: (attempts: readonly CastQaAttempt[]) => Promise<void>;
     /**
      * A person, where the channel's anchors are style only and it has a figure anchor (PILOT-FIX-5b): how it is painted
      * without the anchor as its reference (its prompt, and its references: none for a character, its base drawing for
@@ -1286,7 +1364,13 @@ export class CastLibrary {
       const prompt = told.length ? retryPrompt(asked, told, a.kind) : asked;
       // Where a person can be painted without the anchor, the ledger says how each of its pictures and checks was made.
       const ledger = a.further ? { path: path ?? WITH_STYLE_REFERENCE, ...(path ? { beyondRound: whyFurther(attempts, path, a.further.shots) } : {}) } : {};
-      const painted = await this.paint(prompt, seed, a.size, without ? a.further!.withoutReference.references : a.references, { item: a.item, attempt: n, ...ledger }, a.model ?? null);
+      const painted = await this.paint(prompt, seed, a.size, without ? a.further!.withoutReference.references : a.references, { item: a.item, attempt: n, ...ledger }, a.model ?? null).catch(async (err: unknown) => {
+        const note = ownersNote(a.over?.qa);
+        if (!(err instanceof ImageRefusedError) || !a.over || !note) throw err;
+        // Sent once: a note the provider refuses would be refused in every render, and keep other redraws from being made.
+        await redrawSettled(this.deps.db, a.kind, a.over.id, { note, at: new Date().toISOString(), renderId: this.deps.renderId ?? '', drawn: false, refused: true });
+        throw a.over.status === 'APPROVED' && !markedDefects(a.over.qa).length ? err : new NoteRefusedError(this.deps.providers.image.info.name, err.message);
+      });
       await a.onPainted?.([...attempts, { seed, passed: false, vision: null, keyout: null, reasons: [] }]);
       let key: KeyoutResult | null = null;
       let keyout: CastQaKeyout | null = null;
@@ -1327,6 +1411,7 @@ export class CastLibrary {
       }
       const passed = reasons.length === 0;
       attempts.push({ seed, passed, vision, keyout, reasons, ...(without ? { withoutStyleReference: true } : {}) });
+      await a.onJudged?.(attempts);
       return true;
     };
     for (let n = attempts.length; !a.furtherOnly && n <= (a.once ? 0 : CAST_QA_MAX_REGENERATIONS); n++) {

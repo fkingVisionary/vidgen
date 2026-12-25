@@ -12,7 +12,7 @@ import {
 import type { Prisma } from '@docengine/database';
 import { askInBatch, NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, accountRefusal, providerFailure } from './failure.ts';
-import { ProviderError, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo } from '@docengine/providers';
+import { ProviderError, outOfCredit, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo } from '@docengine/providers';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
 import { EXCLUDED_DOMAINS, isExcludedDomain, preferredDomains, sourceTypeHint } from './domains.ts';
 import { buildDraft, normalizeDraft, type DossierDraft, type DraftSource, type EvidenceRecord } from './draft.ts';
@@ -1095,7 +1095,8 @@ class ResearchRun {
       this.noteModel(r.meta.model);
       output = cleanJson(r.object);
     } catch (err) {
-      if (err instanceof ProviderError && err.retryable) throw err;
+      // An AI account out of credit is no answer about the draft: the job stops, and Retry asks the reviewer again (KI-967).
+      if (err instanceof ProviderError && (err.retryable || outOfCredit(err))) throw err;
       return { unavailable: errorMessage(err) };
     }
     await this.save('review', output);

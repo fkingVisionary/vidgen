@@ -12,6 +12,10 @@ import { nameWordsIn } from './prompts.ts';
  * scene again with the same drawing. The owner now asks for it on the channel's page: nothing is drawn or paid for then.
  * The next render that uses the drawing makes it once more, told what was wrong, in the way the cast review's own redraws
  * are made (one that fails its check leaves the drawing as it was), and its price counts it.
+ *
+ * The library itself (cast/service.ts) tells the note to every picture it paints over the drawing and writes what came
+ * of it with that picture, so it does not matter which step of the render paints it: the redraw asked for, one for the
+ * channel's new image model, a failed check, the cast review.
  */
 export function askedOf(qa: unknown): CastRedrawAsked | null {
   const r = CastRedrawAsked.safeParse((qa as { redrawAsked?: unknown } | null)?.redrawAsked);
@@ -24,6 +28,27 @@ export function triedOf(qa: unknown): CastRedrawTried | null {
   return r.success ? r.data : null;
 }
 
+/**
+ * What the drawing's owner says is wrong with it: told to every picture painted over it, while it is asked for and after
+ * (a later redraw for another reason must not bring the fault back). Null: nothing, or a note the image provider refused.
+ */
+export function ownersNote(qa: unknown): string | null {
+  const tried = triedOf(qa);
+  return askedOf(qa)?.note ?? (tried && !tried.refused ? tried.note : null);
+}
+
+/**
+ * What a new picture's record keeps of the request on the drawing it was painted over (`qa`), told its note: a request is
+ * seen to by the picture that was told it, `passed` or not; one that had failed before is drawn once a picture passes.
+ */
+export function requestCarried(qa: unknown, renderId: string, passed: boolean): { redrawTried?: CastRedrawTried } {
+  const [asked, tried] = [askedOf(qa), triedOf(qa)];
+  const at = new Date().toISOString();
+  if (asked) return { redrawTried: { note: asked.note, at, renderId, drawn: passed } };
+  if (!tried) return {};
+  return { redrawTried: passed && !tried.drawn && !tried.refused ? { ...tried, at, renderId, drawn: true } : tried };
+}
+
 const TABLE: Record<CastRedrawKind, Prisma.Sql> = {
   character: Prisma.raw('cast_characters'),
   pose: Prisma.raw('cast_poses'),
@@ -32,8 +57,8 @@ const TABLE: Record<CastRedrawKind, Prisma.Sql> = {
 };
 
 /** The record with these fields written over it, in one statement: a render's own notes on the drawing are never lost. */
-const write = (db: Pick<Database, '$executeRaw'>, kind: CastRedrawKind, id: string, fields: { redrawAsked?: CastRedrawAsked; redrawTried?: CastRedrawTried }) =>
-  db.$executeRaw`UPDATE ${TABLE[kind]} SET qa = ((CASE WHEN jsonb_typeof(qa) = 'object' THEN qa ELSE '{}'::jsonb END) - 'redrawAsked') || ${JSON.stringify(fields)}::jsonb WHERE id = ${id}::uuid AND status = 'APPROVED'`;
+const write = (db: Pick<Database, '$executeRaw'>, kind: CastRedrawKind, id: string, fields: { redrawAsked?: CastRedrawAsked; redrawTried?: CastRedrawTried }, where = Prisma.sql`status = 'APPROVED'`) =>
+  db.$executeRaw`UPDATE ${TABLE[kind]} SET qa = ((CASE WHEN jsonb_typeof(qa) = 'object' THEN qa ELSE '{}'::jsonb END) - 'redrawAsked') || ${JSON.stringify(fields)}::jsonb WHERE id = ${id}::uuid AND ${where}`;
 
 interface Drawing {
   /** Its key in the library (a pose's: its person's). */
@@ -108,12 +133,12 @@ async function rowOf(db: Database, channelId: string, d: AskedDrawing): Promise<
   return row?.status === 'APPROVED' ? row : null;
 }
 
-/** What the owner asked of this drawing, read when its turn comes: a person drawn again brings new poses, asked of no one. */
+/** What is still asked of this drawing, read when its turn comes: a person drawn again brings their poses with them. */
 export async function askedNow(db: Database, channelId: string, d: AskedDrawing): Promise<CastRedrawAsked | null> {
   return askedOf((await rowOf(db, channelId, d))?.qa);
 }
 
-/** Those of a render's drawings that were asked for again, a person before their poses; and those this render already saw to (`renderId`, an earlier attempt of its job). */
+/** Those of a render's drawings that were asked for again, a person before their poses; and those this render has seen to (`renderId`), in this attempt of its job or an earlier one. */
 export async function askedAmong(db: Database, channelId: string, drawn: readonly AskedDrawing[], renderId: string): Promise<{ owed: AskedDrawing[]; done: (AskedDrawing & CastRedrawTried)[] }> {
   const order: Record<CastRedrawKind, number> = { character: 0, pose: 1, prop: 2, set: 3 };
   const owed: AskedDrawing[] = [];
@@ -127,8 +152,7 @@ export async function askedAmong(db: Database, channelId: string, drawn: readonl
   return { owed, done };
 }
 
-/** A redraw that was asked for has been tried: the request goes, and what came of it is on the drawing that is in use now. */
-export async function redrawSettled(db: Database, channelId: string, d: AskedDrawing, tried: CastRedrawTried): Promise<void> {
-  const row = await rowOf(db, channelId, d);
-  if (row) await write(db, d.kind, row.id, { redrawTried: tried });
+/** A redraw that was asked for has been tried and the drawing with this id stays: the request goes, and what came of it is on its record. */
+export async function redrawSettled(db: Pick<Database, '$executeRaw'>, kind: CastRedrawKind, id: string, tried: CastRedrawTried): Promise<void> {
+  await write(db, kind, id, { redrawTried: tried }, Prisma.sql`TRUE`);
 }

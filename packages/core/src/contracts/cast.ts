@@ -162,11 +162,12 @@ export type CastQaRecord = z.infer<typeof CastQaRecord>;
 
 /**
  * KI-966: a drawing its owner asked for again on the channel's page, kept on the drawing's QA record (`redrawAsked`): the
- * next render that uses it draws it once more, told the note. `redrawTried`: what came of the last one.
+ * next render that uses it draws it once more, told the note. `redrawTried`: what came of the last one (`refused`: the
+ * image provider would not draw it with that note; the note is not sent again).
  */
 export const CastRedrawAsked = z.object({ note: z.string().min(1).max(200), by: z.string().max(200), at: z.iso.datetime() });
 export type CastRedrawAsked = z.infer<typeof CastRedrawAsked>;
-export const CastRedrawTried = z.object({ note: z.string().max(200), at: z.iso.datetime(), renderId: z.string(), drawn: z.boolean() });
+export const CastRedrawTried = z.object({ note: z.string().max(200), at: z.iso.datetime(), renderId: z.string(), drawn: z.boolean(), refused: z.boolean().optional() });
 export type CastRedrawTried = z.infer<typeof CastRedrawTried>;
 
 export const CAST_REDRAW_KINDS = ['character', 'pose', 'prop', 'set'] as const;

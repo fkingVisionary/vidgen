@@ -134,6 +134,19 @@ describe('research stage (fake providers, real database)', () => {
     expect(text).toMatch(/fake-ai .*calls .*estimated/);
   });
 
+  it('an AI account out of credit at the review stops the job: no dossier is saved without it, and Retry asks only for the review (KI-967)', async () => {
+    const s = setup();
+    s.ai.creditTask = 'research.review';
+    const { projectId, job } = await runResearch(s);
+    expect(job).toMatchObject({ status: 'FAILED', attempts: 1, error: expect.stringContaining('no credit left (test)') });
+    expect(await db.researchDossier.count({ where: { projectId } })).toBe(0);
+    s.ai.creditTask = null;
+    const retry = await s.projects.retryJob(job.id, 'test');
+    await s.runner.drain();
+    expect((await db.job.findUniqueOrThrow({ where: { id: retry.id } })).status).toBe('SUCCEEDED');
+    expect(s.ai.calls).toMatchObject({ 'research.plan': 1, 'research.triage': 1, 'research.synthesize': 1, 'research.review': 2 });
+  });
+
   it('fails the job, keeps the dossier as DRAFT and fails the project when the quality gate fails', async () => {
     const s = setup({ ...FAKE_CORPUS_GATE, minCitedSources: 50 });
     const { projectId, job } = await runResearch(s);

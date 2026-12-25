@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { sayWhatGuide } from '@docengine/channel';
 import { ChannelStyleGuideContent, NewChannelGuideContent } from '@docengine/core';
+import { MODERN_FIGURES, MODERN_PLACES, drawModernCandidates } from '../channel/modern-anchors.ts';
+import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { getEffectiveGuide, setGuideContent } from '../channel/service.ts';
 import { LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, guideContentHash, runLookBench, type LookBenchOptions, type LookBenchProgress, type LookBenchResult } from './look.ts';
 
@@ -28,6 +30,8 @@ class ScriptedVision implements AIProvider {
   calls: { task: string; user: string }[] = [];
   rejectIf: (user: string) => boolean = () => false;
   throwIf: (user: string) => boolean = () => false;
+  /** An account with no credit left, from the check of the picture this says yes to. */
+  creditIf: (user: string) => boolean = () => false;
   constructor(input: number | null = 1e-7, output = 5e-7) {
     this.info = { kind: 'AI' as const, name: 'fake-vision', mock: false, rates: input === null ? [] : [{ provider: 'fake-vision', unit: 'INPUT_TOKENS' as const, usdPerUnit: input }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS' as const, usdPerUnit: output }] };
   }
@@ -38,6 +42,7 @@ class ScriptedVision implements AIProvider {
     const user = req.messages.map((m) => m.content).join('\n');
     this.calls.push({ task: req.task, user });
     if (req.task !== 'animation.look-judge' && this.throwIf(user)) throw new ProviderError('fake-vision', 'scripted vision failure', true);
+    if (this.creditIf(user)) throw new ProviderError('fake-vision', 'no credit left (test)', false, { status: 402 });
     const reject = req.task !== 'animation.look-judge' && this.rejectIf(user);
     const object =
       req.task === 'animation.look-judge'
@@ -337,6 +342,33 @@ describe('the bench anchor candidates across runs (until the cast)', () => {
     // Nothing else failed: the anchors were checked and set.
     expect(r.anchors.character).toMatchObject({ source: 'painted', status: 'APPROVED' });
     expect(r.cast.filter((c) => c.status === 'REJECTED')).toEqual([]);
+  });
+
+  it('an AI account out of credit ends the run at the first check it cannot answer: no picture after it is bought (KI-967)', { timeout: 120_000 }, async () => {
+    const ai = new ScriptedVision();
+    ai.creditIf = (u) => u.includes('hired by the town');
+    const images = new RecordedImages(0.001);
+    await expect(bench({ ...createProviders(ALL_MOCK), storage: keptStorage(), ai, image: images }, { runId: 'no-credit' })).rejects.toThrow('no credit left (test)');
+    const musician = images.painted.findIndex((p) => p.prompt.includes('hired by the town'));
+    expect(musician).toBeGreaterThan(0);
+    expect(images.painted).toHaveLength(musician + 1);
+  });
+
+  it('a draw of modern samples ends at the check an account out of credit cannot answer: what it has stays, the rest is not bought (KI-967)', { timeout: 120_000 }, async () => {
+    const ai = new ScriptedVision();
+    const images = new RecordedImages(0.001);
+    const providers = { ...createProviders(ALL_MOCK), storage: keptStorage(), ai, image: images };
+    const seeded = await seedSayWhat(db, providers.storage, { voice: { model: 'test-voice-model', outputFormat: 'mp3_44100_128' } });
+    expect(seeded.skipped).toBe(false);
+    let checks = 0;
+    ai.creditIf = () => ++checks > 1;
+    const progress: string[] = [];
+    const r = await drawModernCandidates({ db, providers, channelRef: 'say-what', actor: 'test', onProgress: (done, total) => progress.push(`${done}/${total}`) });
+    const all = MODERN_FIGURES.length + MODERN_PLACES.length;
+    expect([r.kept.length, r.missed.length, images.painted.length]).toEqual([1, all - 1, 2]);
+    expect(r.missed[0]!.reasons).toEqual([expect.stringContaining('no credit left (test)')]);
+    expect(r.missed.slice(1).every((m) => m.reasons[0] === 'not drawn: an account the draw needs is out of credit')).toBe(true);
+    expect(progress).toEqual([`1/${all}`, `${all}/${all}`]);
   });
 
   it('a run that fails reports what it knew: its anchors, the cast so far and its spend', { timeout: 120_000 }, async () => {

@@ -479,14 +479,18 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     expect(priced.newImages).toBe(quiet.newImages + priced.askedRedraws!);
     const painted = s.priced.prompts.length;
     s.ai.badThings = true;
+    // The cast review then finds something else wrong with the new judge: drawn once more, told both.
+    s.ai.faults = { 'the-judge': 'a robe of another colour' };
     const e = await rendered(s, story, s.on, { fixes: { '*': ['make every scene livelier'] } });
     s.ai.badThings = false;
+    s.ai.faults = {};
+    expect(e.report.castReview!.flagged).toEqual([expect.objectContaining({ kind: 'character', key: own('the-judge'), regenerated: true, fixed: true })]);
     expect(e.report.castReview!.asked).toEqual([
       { kind: 'character', key: own('the-judge'), note: 'her collar is torn', drawn: true },
       { kind: 'prop', key: own('police-car'), note: 'it has three wheels', drawn: false },
     ]);
     const told = s.priced.prompts.slice(painted);
-    expect(told.filter((p) => p.includes('her collar is torn'))).toHaveLength(1);
+    expect(told.filter((p) => p.includes('her collar is torn')).map((p) => p.includes('a robe of another colour'))).toEqual([false, true]);
     expect(told.some((p) => p.includes('it has three wheels'))).toBe(true);
     const redrawn = await judge();
     expect(redrawn.baseAssetId).not.toBe(judged.baseAssetId);

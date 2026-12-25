@@ -350,6 +350,7 @@ export class FakeScriptAI extends FakeStoryAI {
       throw new ProviderError('fake-ai', 'overloaded (test)', true);
     }
     if (this.brokenTask === req.task) throw new ProviderError('fake-ai', 'refused (test)', false);
+    if (this.creditTask === req.task) throw new ProviderError('fake-ai', 'no credit left (test)', false, { status: 402 });
     const object = this.script(req.task, user);
     return {
       object: req.schema.parse(object),

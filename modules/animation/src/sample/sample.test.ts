@@ -123,7 +123,9 @@ describe('the fixture timed on its narration', () => {
     const fixture = SAMPLE_FIXTURES['dancing-plague'];
     const before = structuredClone(fixture.shots);
     const lines = nominalLines(fixture);
-    const inputs = sampleRenderInputs({ fixture, lines, guide: { channelId: 'c' } as unknown as EffectiveGuide, cast: { characters: [], props: [], sets: [] } });
+    // The drawings the owner asked for again are the next video's (KI-966): a sample neither draws nor prices them.
+    const inputs = sampleRenderInputs({ fixture, lines, guide: { channelId: 'c' } as unknown as EffectiveGuide, cast: { characters: [], props: [], sets: [], asked: [{ kind: 'prop', key: 'police-car' }] } });
+    expect(inputs.cast).toEqual({ characters: [], props: [], sets: [] });
     expect(inputs.shots.map((s) => s.key)).toEqual(fixture.shots.map((s) => s.key));
     expect(inputs.shots[0]!.startMs).toBe(0);
     for (let i = 1; i < lines.length; i++) {
