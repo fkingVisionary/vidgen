@@ -100,7 +100,7 @@ async function attempt(ai: FakeStoryboardAI, facts: StoryboardFacts, o: { checkp
   const steps = new StepCheckpoint<string>(j.ctx, o.steps ?? storyboardSteps(sequences, batched), 'prompts (test)');
   expect(await steps.load()).toBe(true);
   const ceiling = new CostCeiling(j.ctx, o.maxUsd ?? 100, 'Storyboard planning');
-  const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: () => ceiling.check(), style: scriptStyleProfile(null), promptVersion: 'prompts (test)', models: {} };
+  const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: () => ceiling.check(), style: scriptStyleProfile(null), people: false, promptVersion: 'prompts (test)', models: {} };
   const notes: string[] = [];
   const plan = async (): Promise<StoryboardDraft> => {
     const out = await askBeats(asking, facts, { title: 'Corvel (test)', system: 'Plan the beats (test).', sequences, batched, candidates: [], owner: {}, notes });
@@ -337,8 +337,8 @@ describe('a planning answer cut off at the output limit', () => {
       const steps = new StepCheckpoint<string>(j.ctx, storyboardSteps(sequencesOf(facts), false), 'prompts (test)');
       await steps.load();
       const notes: string[] = [];
-      const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: async () => {}, style: scriptStyleProfile(null), promptVersion: 'prompts (test)', models: {} };
-      const out = await askRepair(asking, facts, { title: 'Corvel (test)', system: 'Repair (test).', beats, draft, findings: [], partition: [], what: `a repair of ${beats.map((b) => b.key).join(', ')}`, notes });
+      const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: async () => {}, style: scriptStyleProfile(null), people: false, promptVersion: 'prompts (test)', models: {} };
+      const out = await askRepair(asking, facts, { title: 'Corvel (test)', system: 'Repair (test).', beats, draft, findings: [], partition: [], lost: [], owner: {}, what: `a repair of ${beats.map((b) => b.key).join(', ')}`, notes });
       return { ai, out, notes, steps: (j.state.checkpoint as { steps: Record<string, unknown> }).steps };
     };
     const split = await run(2);
@@ -351,5 +351,22 @@ describe('a planning answer cut off at the output limit', () => {
     expect(partly.out.beats.map((b) => b.beatKey)).toEqual(['VB03']);
     expect(partly.notes).toEqual(['repair of VB01, VB02: the answer was cut off at its length limit, as one call and again as a half of it; these beats keep their shots as they were']);
     expect(partly.steps).toMatchObject({ repair: { cutOff: true }, 'repair.a': { cutOff: true } });
+  });
+
+  it("on a channel with staging rules, tells each half its own lost shots, and both the owner's notes (KI-977)", async () => {
+    const facts: StoryboardFacts = { ...film(), people: true };
+    const beats = (await attempt(new LimitedAI(), facts)).draft!.beats.slice(0, 3);
+    const draft: StoryboardDraft = { approach: 'C', beats, shots: [], subjects: [], normalization: [] };
+    const lost = ['VB01', 'VB03'].map((beatKey) => ({ beatKey, from: '⟨start⟩', to: '1.1:end', description: `The lost moment of ${beatKey} (test).` }));
+    const ai = new LimitedAI();
+    ai.limit = { repair: 2 };
+    ai.repair = () => ({ beats: [] });
+    const j = job(ai);
+    const steps = new StepCheckpoint<string>(j.ctx, storyboardSteps(sequencesOf(facts), false), 'prompts (test)');
+    await steps.load();
+    const asking: Asking = { ctx: j.ctx, cfg: DEFAULT_STORYBOARD_CONFIG, steps, check: async () => {}, style: scriptStyleProfile(null), people: false, promptVersion: 'prompts (test)', models: {} };
+    await askRepair(asking, facts, { title: 'Corvel (test)', system: 'Repair (test).', beats, draft, findings: [], partition: [], lost, owner: { ownerNotes: ['Bigger crowds (test).'] }, what: 'a repair (test)', notes: [] });
+    const told = ai.prompts['storyboard.repair']!.map((x) => [/The lost moment of VB01/.test(x), /The lost moment of VB03/.test(x), x.includes('- Bigger crowds (test).')]);
+    expect(told.slice(-2)).toEqual([[true, false, true], [false, true, true]]);
   });
 });
