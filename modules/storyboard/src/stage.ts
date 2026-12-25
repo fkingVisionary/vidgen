@@ -7,14 +7,14 @@ import { CostCeiling, StepCheckpoint } from '@docengine/story/shared';
 import { approvedScript, narrationFingerprint } from '@docengine/voice';
 import { z } from 'zod';
 import { chooseApproach, switchApproach } from './approaches.ts';
-import { askBeats, askRepair, askShots, type Asking } from './asking.ts';
+import { askBeats, askRepair, askShots, type Asking, type Replan } from './asking.ts';
 import { DEFAULT_STORYBOARD_CONFIG, beatsPerSection, storyboardSteps, type StoryboardConfig } from './config.ts';
 import { carryDecisions } from './decisions.ts';
 import { droppedNote, type DraftBeat, type PlannedStoryboard, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
 import { versionChanges } from './edits.ts';
 import { InputError, resolveInputs, type ResolvedInputs } from './inputs.ts';
 import { summaryLine } from './log.ts';
-import { applyBeatRevisions, applyRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots } from './normalize.ts';
+import { PEOPLE_REPAIRABLE, REPAIRABLE, applyBeatRevisions, applyRepair, foldShort, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sortShots, type LostShot } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { resolveVisualProduction } from './profiles.ts';
 import { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
@@ -114,6 +114,8 @@ class StoryboardRun {
     const used = await usedShotKeys(ctx.db, ctx.project.id);
     let draft: StoryboardDraft;
     let needRepair: string[] = [];
+    let untiled: string[] = [];
+    let lost: LostShot[] = [];
     let replanned: string[] = [];
     if (input.mode === 'GENERATE') {
       // S2–S3: the beats.
@@ -124,13 +126,13 @@ class StoryboardRun {
       replanned = beats.map((b) => b.key);
       await ctx.progress(`Visual beats: ${beats.length} over ${(facts.spine.totalDurationMs / 1000).toFixed(1)} s, ${subjects.length} continuity subject(s)${notes.length ? `; ${notes.length} of the model's references or ranges corrected (noted)` : ''}`, { step: 'beats', beats: beats.length, subjects: subjects.length, normalizations: notes.length });
       // S4: every section's shots.
-      ({ draft, needRepair } = await this.shots(facts, title, draft, beats, used, undefined, candidates));
+      ({ draft, needRepair, untiled, lost } = await this.shots(facts, title, draft, beats, used, undefined, candidates));
     } else if (input.mode === 'APPROACH') {
       const switched = switchApproach(base!.draft, input.approach!);
       draft = { ...switched.draft, normalization: notes };
       replanned = switched.replan;
       const beats = draft.beats.filter((b) => replanned.includes(b.key));
-      if (beats.length) ({ draft, needRepair } = await this.shots(facts, title, draft, beats, used, undefined, candidates));
+      if (beats.length) ({ draft, needRepair, untiled, lost } = await this.shots(facts, title, draft, beats, used, undefined, candidates));
       else await ctx.progress(`Approach ${input.approach} changes no beat's treatment: every shot is copied`);
     } else {
       const unknown = input.beatKeys!.filter((k) => !base!.draft.beats.some((b) => b.key === k));
@@ -139,24 +141,27 @@ class StoryboardRun {
       const set = new Set(replanned);
       const current = base!.draft.shots.filter((s) => set.has(s.beatKey));
       draft = { ...structuredClone(base!.draft), shots: base!.draft.shots.filter((s) => !set.has(s.beatKey)), normalization: notes };
-      ({ draft, needRepair } = await this.shots(facts, title, draft, draft.beats.filter((b) => set.has(b.key)), used, { instructions: input.instructions, current }, candidates));
+      ({ draft, needRepair, untiled, lost } = await this.shots(facts, title, draft, draft.beats.filter((b) => set.has(b.key)), used, { instructions: input.instructions, current, all: base!.draft.shots }, candidates));
     }
 
     // S5: judged over the whole version; S6: one repair round for what can be repaired, only of the beats this job plans (copied beats keep their shots).
     let planned = planStoryboard(draft, facts);
-    const found = repairFindings(draft, planned.qa);
+    const found = repairFindings(draft, planned.qa, facts.people ? PEOPLE_REPAIRABLE : REPAIRABLE);
     const toRepair = [...new Set([...found.keys(), ...needRepair])].filter((k) => replanned.includes(k));
     if (toRepair.length) {
-      // What sends each beat: the section pass's needRepair covers only shots that do not tile a beat; blocking findings come from judging the whole version.
-      const partition = needRepair.filter((k) => toRepair.includes(k));
-      await ctx.progress(`Sent to the repair: ${repairReasons(toRepair, found, partition)}`, {
+      // What sends each beat: the section pass's needRepair covers shots that do not tile a beat and planned shots it
+      // lost; blocking findings come from judging the whole version.
+      const partition = untiled.filter((k) => toRepair.includes(k));
+      const short = needRepair.filter((k) => toRepair.includes(k) && !untiled.includes(k));
+      await ctx.progress(`Sent to the repair: ${repairReasons(toRepair, found, partition, short)}`, {
         step: 'repair',
         beats: toRepair,
         partition,
+        ...(short.length ? { lostShots: short } : {}),
         findings: toRepair.flatMap((k) => (found.get(k) ?? []).map((f) => ({ beatKey: k, kind: f.kind, ref: f.ref, detail: f.detail }))),
       });
       const beats = draft.beats.filter((b) => toRepair.includes(b.key));
-      const out = await askRepair(this.asking, facts, { title, system: repairSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), beats, draft, findings: planned.qa, partition: needRepair, what: `a repair of ${toRepair.join(', ')}`, notes });
+      const out = await askRepair(this.asking, facts, { title, system: repairSystemPrompt(facts.profile.effective, this.framing, this.people, this.spoken), beats, draft, findings: planned.qa, partition: untiled, lost, owner: this.ownerNotes(), what: `a repair of ${toRepair.join(', ')}`, notes });
       // Only the beats it was asked to repair: an answer for another beat is dropped.
       for (const r of out.beats.filter((b) => !toRepair.includes(b.beatKey))) notes.push(droppedNote(`repair of ${r.beatKey}`, 'the replacement', 'the repair was not asked to re-plan this beat'));
       const repaired = applyRepair(draft, { beats: out.beats.filter((b) => toRepair.includes(b.beatKey)) }, facts, notes, { partition: needRepair, usedKeys: used });
@@ -164,6 +169,7 @@ class StoryboardRun {
       await ctx.progress(repairOutcome(toRepair, repaired.kept), { step: 'repair', beats: toRepair, kept: repaired.kept, notKept: toRepair.filter((k) => !repaired.kept.includes(k)) });
     } else await this.steps.skip('repair');
     draft = this.placeholders(draft, facts, notes, used);
+    draft = foldShort(draft, replanned, facts, notes);
     planned = planStoryboard(draft, facts);
 
     // S7: saved, pins re-checked.
@@ -211,9 +217,11 @@ class StoryboardRun {
   }
 
   /** S4: a shots call per section, for the beats given that start in it (cut off, asked again as two halves); each section's shots resolved and repaired to partition its beats. */
-  private async shots(facts: StoryboardFacts, title: string, draft: StoryboardDraft, beats: readonly DraftBeat[], used: readonly string[], replan: { instructions: string | undefined; current: StoryboardDraft['shots'] } | undefined, candidates: StoryboardInputs['candidates']): Promise<{ draft: StoryboardDraft; needRepair: string[] }> {
+  private async shots(facts: StoryboardFacts, title: string, draft: StoryboardDraft, beats: readonly DraftBeat[], used: readonly string[], replan: Replan | undefined, candidates: StoryboardInputs['candidates']): Promise<{ draft: StoryboardDraft; needRepair: string[]; untiled: string[]; lost: LostShot[] }> {
     const notes = draft.normalization;
     const needRepair: string[] = [];
+    const untiled: string[] = [];
+    const lost: LostShot[] = [];
     const sequenceOf = (b: DraftBeat) => {
       const p = facts.spine.point(b.narration.from);
       return p ? facts.spine.block(facts.spine.words[p.position]!.blockKey)!.sequence : facts.spine.blocks[0]!.sequence;
@@ -227,10 +235,16 @@ class StoryboardRun {
       const sectionBeats = next.beats.filter((b) => section.some((x) => x.key === b.key));
       const r = resolveShots(out.shots, sectionBeats, next, facts, notes, used);
       needRepair.push(...r.needRepair);
-      draft = { ...next, shots: sortShots([...next.shots, ...r.shots], facts.spine) };
-      await this.ctx.progress(`Section ${n}: ${r.shots.length} shot(s) over ${section.length} beat(s)${r.needRepair.length ? `; ${r.needRepair.join(', ')} not tiled by the model's shots, sent to the repair` : ''}`, { step: `shots.${n}`, shots: r.shots.length, beats: section.length, needRepair: r.needRepair });
+      untiled.push(...r.untiled);
+      lost.push(...r.lost);
+      // KI-977: a re-plan told what to change writes the rest again too: what it left empty is given back, what it lost
+      // noted.
+      const shots = replan?.instructions ? keepFromBefore(r.shots, replan.current, next.subjects, facts, replan.instructions, notes) : r.shots;
+      draft = { ...next, shots: sortShots([...next.shots, ...shots], facts.spine) };
+      const dropped = r.needRepair.filter((k) => !r.untiled.includes(k));
+      await this.ctx.progress(`Section ${n}: ${r.shots.length} shot(s) over ${section.length} beat(s)${r.untiled.length ? `; ${r.untiled.join(', ')} not tiled by the model's shots, sent to the repair` : ''}${dropped.length ? `; a planned shot of ${dropped.join(', ')} could not be placed, sent to the repair` : ''}`, { step: `shots.${n}`, shots: r.shots.length, beats: section.length, needRepair: r.needRepair });
     }
-    return { draft, needRepair };
+    return { draft, needRepair, untiled, lost };
   }
 
   /**

@@ -75,14 +75,28 @@ A device must show in what you return: SOURCE_SHOWN needs a SHOWS_SOURCE claim; 
  * whose visual.staging asks for people in every shot gets it, appended to the
  * beats, shots and repair prompts. Every other channel's prompts are as they were.
  */
-export const STORYBOARD_PEOPLE_VERSION = 'people-1';
+export const STORYBOARD_PEOPLE_VERSION = 'people-2';
 
 const PEOPLE = `PEOPLE IN EVERY SHOT (the channel's rule)
-- Every shot over the story shows at least one person from the story doing what the narration says: list them as the shot's subjects (by cast id, or an anonymous figure such as townsfolk, a crowd, a clerk). No empty streets, rooms or landscapes; a place is seen with its people in it.
+- Every shot over the story shows at least one person from the story doing what the narration says: list them as the shot's subjects, each by its continuity key (CS01, CS02…), never by a cast id. An anonymous figure (townsfolk, a crowd, a clerk) is proposed once, as a continuity subject with the beats; after that every shot lists it by its key. No empty streets, rooms or landscapes; a place is seen with its people in it.
 - An absence, a legend or a record is told through people: onlookers at what is missing (townsfolk staring at the shoes left at a shrine), a teller and listeners (a pamphlet seller telling the tale to a crowd), a reader or a clerk (a clerk at a ledger).
 - With ABSENCE the act stays unseen: the onlookers are subjects with no action of their own (the action field empty), and what they do with what is missing is their interactions.
 - A thing is shown with the people it belongs to, resting on the floor or a table, or held; never alone on a wall, a window ledge or in the air.
 - No words on the picture beyond the device a shot needs (a reconstruction label): no floating words, signs or question marks to tell what the people can show.`;
+
+/**
+ * KI-977: such a channel's stage draws no writing (SW-031, SW-048), and the planner was told so in one weak line while
+ * the look's notes, the story and the script's must-shows asked for labelled maps, name cards and plain words: a
+ * quarter of story 1's shots rested on writing that was then left out, with people looking at nothing. So this says
+ * what to show instead, last, and which instruction gives way. It bans no overlay: some rules still ask for one.
+ */
+export const STAGE = `WHAT THE STAGE DRAWS (the channel's rule; it goes before the look's notes, the story and the script's must-shows)
+- The stage draws people, things and places, and no writing at all. Where a note, the story, a must-show or the style of the show asks for written words (a name label, a labelled map, a card, a tag, a scoreboard, plain words on screen), show what the words say instead.
+- An amount is the thing itself, counted or piled: a full cage beside a small heap. A list is one thing per item, arriving as it is said. A comparison is two piles, two crowds or two people.
+- A map or chart is people pointing out or acting what it says. Give such a shot a people treatment, never MAP_ANIMATION, DATA_VISUALIZATION, INFOGRAPHIC, TIMELINE or DIAGRAM, unless it carries its data requirement.
+- Two accounts are two people telling them, one shot each.
+- Dates, names and figures are left to the narrator.
+- Nothing in description, objects or mustShow may be writing; the overlays field stays as the rules require. A blank paper may be held.`;
 
 /** The people rule for a channel that asks for it, else nothing (the prompt is unchanged). */
 const people = (on: boolean) => (on ? `\n\n${PEOPLE}` : '');
@@ -102,6 +116,12 @@ export const SPOKEN = `HONESTY IN WORDS (the channel's rule; it overrides every 
 
 /** The spoken-honesty rule for a channel that asks for it, else nothing (the prompt is unchanged). */
 const spoken = (on: boolean) => (on ? `\n\n${SPOKEN}` : '');
+
+/**
+ * What the stage draws, for a channel with the people rule (it comes last: it overrides what is above it), else
+ * nothing.
+ */
+const stage = (on: boolean) => (on ? `\n\n${STAGE}` : '');
 
 /**
  * What the storyboard is told the film is: the channel profile's
@@ -146,7 +166,7 @@ ${CLASSES}
 
 ${STORY}
 
-${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}${stage(withPeople)}`;
 }
 
 export function shotsSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false, withSpoken = false): string {
@@ -166,7 +186,7 @@ ${DEVICES}
 
 ${STORY}
 
-${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}${stage(withPeople)}`;
 }
 
 export function repairSystemPrompt(profile: VisualStyleProfileConfig, framing: string = DEFAULT_STORYBOARD_FRAMING, withPeople = false, withSpoken = false): string {
@@ -182,5 +202,5 @@ ${RULES}
 
 ${DEVICES}
 
-${look(profile)}${people(withPeople)}${spoken(withSpoken)}`;
+${look(profile)}${people(withPeople)}${spoken(withSpoken)}${stage(withPeople)}`;
 }

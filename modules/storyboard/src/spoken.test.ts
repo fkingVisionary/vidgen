@@ -3,7 +3,7 @@ import { visualPreset } from '@docengine/core';
 import { syntheticDraft, syntheticScope } from '@docengine/script/testing';
 import type { DraftSubject, PlannedStoryboard, StoryboardFacts } from './draft.ts';
 import { planStoryboard } from './plan.ts';
-import { SPOKEN, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
+import { SPOKEN, STAGE, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
 import { checkStoryboard } from './rules.ts';
 import { spokenMarking, spokenMarkingMissing, wordsHeardOver, type SpokenNeed } from './spoken.ts';
 import { DOMAIN_FILMS, domainFilm, sketchDraft, subject, syntheticFacts, withRowIds, type BeatSketch, type DomainName, type FactsOptions } from './testing.ts';
@@ -189,6 +189,34 @@ describe('UNCERTAINTY_MARKED: a map, timeline or diagram of uncertain material',
   });
 });
 
+describe('a chart of uncertain or reconstructed data (KI-977)', () => {
+  const CAPTION = { kind: 'CAPTION' as const, text: 'Estimates differ', reason: 'test', claimKeys: [], auto: false };
+  const spec = (claimKey: string, overlays: (typeof CAPTION)[]) => ({ overlays, dataSpec: { chartType: 'COMPARISON' as const, title: 'A comparison (test)', items: [{ label: 'One side (test)', figure: null, date: null, place: null, claimKey }], note: '' } });
+  /** Science's 2.1 ("Scientists still disagree …"): uncertain, so its chart shows ranges (RANGES_CAPTIONED). */
+  const ranges = (facts: StoryboardFacts, overlays: (typeof CAPTION)[] = []) =>
+    blocking(plan(facts, [{ to: '1.2:end' }, { to: '2.1:end', treatment: 'DATA_VISUALIZATION', shots: [{ claims: [{ claimKey: 'L2', role: 'DATA' }], spec: spec('L2', overlays) }] }, { to: '⟨end⟩' }]), 'UNCERTAIN_AS_FACT');
+  /** Business's 1.2: a reconstruction, so its data is hedged (HEDGED_DATA). */
+  const hedged = (facts: StoryboardFacts, overlays: (typeof CAPTION)[] = []) =>
+    blocking(plan(facts, [{ to: '1.1:end' }, { to: '1.2:end', treatment: 'DATA_VISUALIZATION', shots: [{ claims: [{ claimKey: 'B4', role: 'DATA' }], spec: spec('B4', overlays) }] }, { to: '⟨end⟩' }]), 'UNCERTAIN_AS_FACT').filter((d) => d.includes('hedged caption'));
+
+  it('a channel that tags: a caption, as before, whatever is heard', () => {
+    expect(ranges(domainFilm('science').facts)).toEqual(['SH002: uncertain data shows its ranges or competing series with a caption']);
+    expect(ranges(domainFilm('science').facts, [CAPTION])).toEqual([]);
+    const said = film('business', { '1.2': 'She reportedly showed perhaps forty devices on the table.' });
+    expect(hedged(said)).toEqual(['SH002: reconstructed data needs a hedged caption']);
+    expect(hedged(said, [CAPTION])).toEqual([]);
+  });
+
+  it('a channel that marks in words: the hedge heard over it is enough, and without one the finding stands as it did', () => {
+    expect(ranges(domainFilm('science', { spoken: true }).facts)).toEqual([]);
+    const flat = film('science', { '2.1': 'The lake was measured in three places that year.' }, { spoken: true });
+    expect(ranges(flat)).toEqual(['SH002: uncertain data shows its ranges or competing series with a caption, or has words over it that say it is uncertain']);
+    expect(ranges(flat, [CAPTION])).toEqual([]);
+    expect(hedged(film('business', { '1.2': 'She reportedly showed perhaps forty devices on the table.' }, { spoken: true }))).toEqual([]);
+    expect(hedged(film('business', { '1.2': 'She showed forty devices on the table.' }, { spoken: true }))).toEqual(['SH002: reconstructed data needs a hedged caption, or words over it that say it is uncertain']);
+  });
+});
+
 describe('FICTION_LABEL_MISSING: the fictional device the script promised to label', () => {
   /** History's plan: Mira (1.3) gets the automatic fiction label; `drop` takes it off the saved rows. */
   const check = (facts: StoryboardFacts, drop: boolean) => {
@@ -225,7 +253,9 @@ describe("the spoken rule in the storyboard's prompts (a channel's visual.honest
       expect(build(history, 'illustrated true-story documentary', true, false)).toBe(people);
       expect(people).not.toContain('HONESTY IN WORDS');
       const both = build(history, 'illustrated true-story documentary', true, true);
-      expect(both).toBe(`${people}\n\n${SPOKEN}`);
+      // What the stage draws stays last (KI-977): it overrides what is above it.
+      expect(both).toBe(people.replace(`\n\n${STAGE}`, `\n\n${SPOKEN}\n\n${STAGE}`));
+      expect(both).toContain(SPOKEN);
       expect(build(history, 'documentary')).not.toContain('HONESTY IN WORDS');
     }
     for (const w of ['No label is drawn on the picture', 'code checks the words', 'the whole sentences its words belong to', '"Illustration" label']) expect(SPOKEN).toContain(w);

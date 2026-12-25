@@ -1,4 +1,4 @@
-import { SCOPE_END, SCOPE_START, type CutPointKind, type NarrationSpine } from '@docengine/core';
+import { SCOPE_END, SCOPE_START, parseCutPointId, type CutPointKind, type NarrationSpine } from '@docengine/core';
 import type { DraftBlock, DraftSection, ScriptDraft } from '@docengine/script';
 import { sentenceSpans, wordSpans } from '@docengine/voice';
 
@@ -392,4 +392,28 @@ function silences(words: readonly SpineWord[], entries: NarrationSpine['entries'
   const last = words.at(-1);
   add(last ? soundEnd(last) : 0, total);
   return out;
+}
+
+/**
+ * The most words between a cut point a model named that is not listed and the listed one used in its place (KI-977).
+ */
+export const SNAP_WORDS = 4;
+
+/**
+ * KI-977: the listed cut point an id that names none must have meant ("1.3:7" where the brief lists "1.3:8"), or null.
+ * One mistyped number used to throw away a whole planned shot. It is the nearest point of the same block, at most
+ * SNAP_WORDS words away (the earlier of two as near), and inside `within`: the positions its caller allows, which
+ * keep it in the beat and off the shot's other end. An id that names no word of a narrated block has no near point.
+ */
+export function nearestPoint(spine: Spine, id: string, within: { from: number; to: number }): CutPoint | null {
+  const named = parseCutPointId(id);
+  const block = named && 'blockKey' in named ? spine.block(named.blockKey) : undefined;
+  if (!named || !block || !('word' in named)) return null;
+  const end = block.last + 1;
+  const position = named.word === 'end' ? end : block.first + named.word;
+  if (position > end) return null;
+  const away = (p: CutPoint) => Math.abs(p.position - position);
+  const [from, to] = [Math.max(block.first, within.from), Math.min(end, within.to)];
+  const near = spine.points.filter((p) => p.position >= from && p.position <= to && away(p) <= SNAP_WORDS);
+  return near.sort((a, b) => away(a) - away(b) || a.position - b.position)[0] ?? null;
 }

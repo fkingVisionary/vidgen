@@ -1,4 +1,6 @@
-import { NarrationSpine, ShotTiming, StoryboardContent, VisualBeatContent, type JobType } from '@docengine/core';
+import { pinProjectGuide } from '@docengine/channel';
+import { NarrationSpine, NewChannelProfile, ShotTiming, StoryboardContent, VisualBeatContent, historyEconomicsGuide, type JobType } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type Logger } from '@docengine/pipeline';
 import { ALL_MOCK, ProviderError, createProviders, type ProviderSet } from '@docengine/providers';
 import { createScriptStage } from '@docengine/script';
@@ -6,9 +8,11 @@ import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine
 import { seedFakeDossier } from '@docengine/story/testing';
 import { VoiceService, createVoiceStage, narrationSpine, voiceGate } from '@docengine/voice';
 import { describe, expect, it } from 'vitest';
+import { SAY_WHAT_PROFILE_V1 } from '../../../test/fixtures/say-what-profile.ts';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import type { StoryboardConfig } from './config.ts';
 import { storyboardGate } from './gate.ts';
+import { ensureVisualPreset } from './profiles.ts';
 import { StoryboardService } from './service.ts';
 import { createStoryboardStage } from './stage.ts';
 import { loadStoryboard } from './store.ts';
@@ -561,5 +565,124 @@ describe('the storyboard job (scripted model, MOCK voice, real database)', () =>
     expect(await db.providerCall.count({ where: { projectId, kind: 'AI' } })).toBe(calls);
     expect((await db.storyboard.findUniqueOrThrow({ where: { id: v2.storyboardId } })).voiceAssemblyId).toBe(assembly3.id);
     expect((await s.storyboards.view(projectId)).storyboard!.qa.live.filter((f) => f.kind === 'STALE_NARRATION')).toEqual([]);
+  });
+});
+
+describe('a whole storyboard for a channel with staging rules (KI-977: scripted model, MOCK voice, real database)', () => {
+  const json = (v: unknown) => v as Prisma.InputJsonValue;
+  /** The project put in a channel whose shots all show people and which marks in words. */
+  async function peopleChannel(projectId: string) {
+    const drawn = await ensureVisualPreset(db, 'illustrated-documentary');
+    const channel = await db.channel.create({ data: { slug: 'say-what', name: 'Say What?', niche: null } });
+    const guide = historyEconomicsGuide('2026-12-01T00:00:00.000Z');
+    const visual = { ...SAY_WHAT_PROFILE_V1.visual, visualProfileFamilyId: drawn.id, staging: { peopleInEveryShot: true, textPops: false, propsGrounded: true }, honestyLabels: 'spoken' as const };
+    await db.channelStyleGuide.create({
+      data: { channelId: channel.id, version: 1, visualStyle: json(guide.visualStyle), captionStyle: json(guide.captionStyle), musicTone: json(guide.musicTone), pacing: json(guide.pacing), rules: json(guide.rules), scriptStyle: 'DOCUMENTARY', profile: json(NewChannelProfile.parse({ ...SAY_WHAT_PROFILE_V1, visual })) },
+    });
+    await db.project.update({ where: { id: projectId }, data: { channelId: channel.id } });
+    await pinProjectGuide(db, projectId);
+  }
+  const rangesOf = (prompt: string) => [...prompt.matchAll(/- (VB\d+) "[^"]*" (\S+) → (\S+):/g)].map((m) => ({ key: m[1]!, from: m[2]!, to: m[3]! }));
+  /** A claim of the block that ends at a cut point, as the brief lists them: what a shot over it rests on. */
+  const claimsAt = (prompt: string, to: string) => {
+    const blocks = prompt.split('### Block ').slice(1);
+    const block = blocks.find((b) => b.startsWith(`${to.split(':')[0]} `)) ?? blocks.at(-1)!;
+    return [...block.matchAll(/^- (\S+) \(/gm)].slice(0, 1).map((m) => ({ claimKey: m[1]!, role: 'CONTEXT' as const }));
+  };
+
+  it('plans it in one round: people by any name, one repair for a chart without its data and a lost shot, and a re-plan that keeps what it was not asked to change', async () => {
+    const s = setup();
+    const { projectId, runId } = await narrated(s);
+    await peopleChannel(projectId);
+    const arch = await db.storyArchitecture.findFirstOrThrow({ where: { projectId, status: 'APPROVED' } });
+    const real = (arch.content as { cast: { id: string; name: string; kind: string }[] }).cast.find((c) => c.kind === 'REAL_PERSON')!;
+    const plain = s.ai.beats;
+    const proposed = { era: null, location: null, approximateAge: null, clothing: null, physicalDescription: null, visualIdentity: { palette: [], silhouette: null, props: [] }, designDetails: [], rules: [], claimKeys: [] };
+    s.ai.beats = (prompt) => ({
+      ...plain(prompt),
+      subjects: [
+        { ...proposed, key: 'CS01', kind: 'CHARACTER', castId: real.id, anonymous: false, name: real.name, description: `${real.name}, a man in a dark coat (test).` },
+        { ...proposed, key: 'CS02', kind: 'CHARACTER', castId: null, anonymous: true, name: 'The townsfolk', description: 'Eight people in plain coats (test).' },
+        { ...proposed, key: 'CS03', kind: 'LOCATION', castId: null, anonymous: false, name: 'The square', description: 'A town square with a well (test).' },
+      ],
+    });
+    const person = (subjectKey: string) => ({ subjectKey, role: 'PRIMARY' as const, action: '', interactions: [], likeness: 'NONE' as const, speaks: null });
+    const place = { subjectKey: 'CS03', description: 'The square (test).' };
+    let cut: { key: string; from: string; mid: string; to: string } | null = null;
+    s.ai.shots = (prompt) => {
+      // The seconds of the cut points, as the brief gives them.
+      const at = new Map([...prompt.matchAll(/⟦(\S+) \w+ · at ([\d.]+) s/g)].map((m) => [m[1]!, Number(m[2])]));
+      return {
+        beats: [],
+        shots: rangesOf(prompt).flatMap(({ key, from, to }) => {
+          const crowd = { subjects: [person('the townsfolk')], environment: place, claims: claimsAt(prompt, to) };
+          // By cast id: read as his key.
+          if (key === 'VB01') return [fakeShot(key, { from, to }, { ...crowd, subjects: [person(real.id)], description: 'He holds a card reading "Sold" (test).', lighting: 'Lamplight (test).' })];
+          // A chart with no data: it used to block the plan, with no repair asked.
+          if (key === 'VB02') return [fakeShot(key, { from, to }, { ...crowd, treatment: 'DATA_VISUALIZATION' })];
+          const ids = [...at.keys()];
+          const mid = cut ? undefined : ids.slice(ids.indexOf(from) + 1, ids.indexOf(to)).find((id) => at.get(id)! - at.get(from)! >= 1.6 && at.get(to)! - at.get(id)! >= 1.6);
+          if (!mid) return [fakeShot(key, { from, to }, crowd)];
+          cut = { key, from, mid, to };
+          // A second shot over words the first already covers: code cannot keep it.
+          return [fakeShot(key, { from, to }, crowd), fakeShot(key, { from, to: mid }, { ...crowd, description: 'The crowd turns round (test).' })];
+        }),
+      };
+    };
+    s.ai.repair = (prompt) => ({
+      beats: [...prompt.matchAll(/^## (VB\d+) "[^"]*" (\S+) → (\S+) /gm)].map(([, key, from, to]) => {
+        const crowd = { subjects: [person('CS02')], environment: { subjectKey: null, description: '' }, description: 'Townsfolk count coins into two heaps (test).', claims: claimsAt(prompt, to!) };
+        if (cut?.key === key) return { beatKey: key!, shots: [fakeShot(key!, { from: from!, to: cut!.mid }, crowd), fakeShot(key!, { from: cut!.mid, to: to! }, crowd)] };
+        return { beatKey: key!, shots: [fakeShot(key!, { from: from!, to: to! }, crowd)] };
+      }),
+    });
+    await s.storyboards.generate(projectId, { narration: { runId }, selectionRevision: (await s.storyboards.production(projectId)).revision, confirm: true }, 'editor');
+    await s.runner.drain();
+    const job = await jobOf(projectId, 'STORYBOARD_PREVIEW');
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1, error: null });
+    const split = cut!;
+    expect(split).not.toBeNull();
+    // One beats call and one repair, whatever was wrong; nothing else is paid for.
+    expect(s.ai.calls['storyboard.beats']).toBe(1);
+    expect(s.ai.calls['storyboard.repair']).toBe(1);
+    expect(await db.providerCall.count({ where: { jobId: job.id } })).toBe(2 + s.ai.calls['storyboard.shots']!);
+
+    // What the calls were told.
+    for (const task of ['storyboard.beats', 'storyboard.shots', 'storyboard.repair']) expect(s.ai.storyboardSystems[task]![0], task).toContain('WHAT THE STAGE DRAWS');
+    expect(s.ai.prompts['storyboard.beats']![0]).toContain('Proposed so far: 0 people, 0 things, 0 places.');
+    const repair = s.ai.prompts['storyboard.repair']![0]!;
+    expect(repair).toContain('- ASSET_REQUIREMENT_MISSING');
+    expect(repair).toContain('The crowd turns round (test).');
+    const progress = (await db.projectEvent.findMany({ where: { projectId, jobId: job.id, type: 'JOB_PROGRESS' } })).map((e) => e.message);
+    expect(progress).toContainEqual(expect.stringMatching(new RegExp(`^Sent to the repair: VB02 \\([^)]*ASSET_REQUIREMENT_MISSING[^)]*\\), ${split.key} \\(a planned shot of it could not be placed\\)$`)));
+    expect(progress).toContainEqual(expect.stringMatching(new RegExp(`^Repair of VB02, ${split.key}: replacement shots kept for VB02, ${split.key} `)));
+
+    // What was saved: nothing blocks but the pretend voice, every shot lists a person by key, and the places are kept.
+    const v1 = await db.storyboard.findFirstOrThrow({ where: { projectId } });
+    const qa = v1.qa as { kind: string; severity: string; ref: string | null }[];
+    expect([...new Set(qa.filter((f) => f.severity === 'BLOCKING').map((f) => f.kind))]).toEqual(['MOCK_NARRATION']);
+    expect(qa.filter((f) => f.kind === 'NO_PERSON_LISTED')).toEqual([]);
+    const loaded = (await loadStoryboard(db, v1.id))!.planned.shots;
+    expect(loaded.filter((x) => x.beatKey === split.key)).toHaveLength(2);
+    expect(loaded.find((x) => x.beatKey === 'VB01')!.subjects.map((x) => x.subjectKey)).toEqual(['CS01']);
+    expect(loaded.map((x) => x.direction.environment.subjectKey)).toEqual(loaded.map(() => 'CS03'));
+    expect(qa.filter((f) => f.kind === 'WRITTEN_DEVICE').map((f) => f.ref)).toEqual([loaded[0]!.key]);
+    const notes = StoryboardContent.parse(v1.content).normalization.join('\n');
+    expect(notes).toContain(`the subject "${real.id}" is CS01 (${real.name})`);
+    expect(notes).toMatch(/the place CS03, .*kept from SH\d+, which it replaces/);
+
+    // "Fix these" on VB01: it is shown the shot whole and the one after it, and what the new shot leaves empty is kept.
+    s.ai.shots = (prompt) => ({ beats: [], shots: rangesOf(prompt).map(({ key, from, to }) => fakeShot(key, { from, to }, { subjects: [person('CS01')], claims: claimsAt(prompt, to), description: 'He holds out a full purse (test).', lighting: '', environment: { subjectKey: null, description: '' } })) });
+    await s.storyboards.regenerateBeats(v1.id, { beatKeys: ['VB01'], instructions: 'No written card: show what it says (test).', expectedVersion: 1, confirm: true }, 'editor');
+    await s.runner.drain();
+    const asked = s.ai.prompts['storyboard.shots']!.at(-1)!;
+    expect(asked).toContain('"lighting":"Lamplight (test)."');
+    expect(asked).toContain(`The shot after it, in another beat: ${loaded[1]!.key}, `);
+    expect(asked).toContain('Keep every field a finding or the instructions do not name exactly as it is.');
+    const v2 = (await loadStoryboard(db, (await db.storyboard.findFirstOrThrow({ where: { projectId, version: 2 } })).id))!.planned;
+    expect(v2.shots[0]!.direction).toMatchObject({ description: 'He holds out a full purse (test).', lighting: 'Lamplight (test).', environment: { subjectKey: 'CS03' } });
+    expect(v2.qa.filter((f) => f.kind === 'WRITTEN_DEVICE')).toEqual([]);
+    expect(v2.shots.slice(1).map((x) => x.contentHash)).toEqual(loaded.slice(1).map((x) => x.contentHash));
+    expect(s.ai.calls['storyboard.repair']).toBe(1);
   });
 });

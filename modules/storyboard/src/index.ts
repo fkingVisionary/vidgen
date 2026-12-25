@@ -9,7 +9,7 @@
  * service (requests, edits, re-timing, restores, decisions), the STORYBOARD
  * gate, the visual profile library and the read models.
  */
-export { buildSpine, SpineIntegrityError, PAUSE_CUT_MS, SILENCE_MIN_MS, type CutPoint, type Spine, type SpineBlock, type SpineSection, type SpineWord } from './spine.ts';
+export { buildSpine, nearestPoint, SpineIntegrityError, PAUSE_CUT_MS, SILENCE_MIN_MS, type CutPoint, type Spine, type SpineBlock, type SpineSection, type SpineWord } from './spine.ts';
 export { displayId, minDurationMs, rangeOf, silenceInside, spanRows, timeStoryboard, LEAD_MAX_MS, type BeatGeometry, type ShotGeometry, type TimingResult } from './timing.ts';
 export {
   draftOf,
@@ -61,7 +61,7 @@ export { allowedMethods, archivalOnly, candidatesFor, costRollup, excludedTreatm
 export { approachSummaries, beatPeople, beatsToReplan, checkOptions, chooseApproach, optionAllowed, replacedOptions, switchApproach } from './approaches.ts';
 export { costAlternatives } from './alternatives.ts';
 export { spokenMarking, spokenMarkingMissing, wordsHeardOver, type SpokenNeed } from './spoken.ts';
-export { checkStoryboard, deviceRealized, onlookerAction, shotContext, DATA_TREATMENTS, type CheckOptions, type ShotContext } from './rules.ts';
+export { checkStoryboard, deviceRealized, onlookerAction, shotContext, writtenDevice, DATA_TREATMENTS, type CheckOptions, type ShotContext } from './rules.ts';
 export { isMoving, rhythmFindings, rhythmStats } from './rhythm.ts';
 export { avoidedMatches, periodDetails, shownWords, visibleText } from './anachronism.ts';
 export { evidenceCoverage, planStoryboard, RECONSTRUCTION_LABEL } from './plan.ts';
@@ -72,6 +72,8 @@ export {
   applyBeatRevisions,
   applyRepair,
   beatsToRepair,
+  foldShort,
+  keepFromBefore,
   markUnplanned,
   repairFindings,
   repairOutcome,
@@ -81,15 +83,17 @@ export {
   resolveShots,
   sortShots,
   unplannedShot,
+  PEOPLE_REPAIRABLE,
   REPAIR_FIX_LIMIT,
   REPAIRABLE,
+  type LostShot,
   type ResolvedShots,
 } from './normalize.ts';
 export { BeatOutput, BeatRevision, BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, SubjectOutput } from './schemas.ts';
 export { createStoryboardStage } from './stage.ts';
 export { BEATS_BATCH_BLOCKS, BEATS_BATCH_SECONDS, DEFAULT_STORYBOARD_CONFIG, beatsPerSection, STORYBOARD_STEP_KINDS, parseStoryboardModels, stepKind, storyboardSteps, type StoryboardConfig, type StoryboardStepKind } from './config.ts';
 export { DEFAULT_STORYBOARD_FRAMING, PROMPT_VERSION, STORYBOARD_PEOPLE_VERSION, STORYBOARD_SPOKEN_VERSION, beatsSystemPrompt, repairSystemPrompt, shotsSystemPrompt } from './prompts.ts';
-export { beatsPrompt, blockBrief, clock, eraBrief, markedText, repairPrompt, sectionBrief, shotsPrompt } from './render.ts';
+export { beatsPrompt, blockBrief, clock, eraBrief, markedText, repairPrompt, sectionBrief, shotAsIs, shotsPrompt } from './render.ts';
 export { InputError, gateAssemblyId, liveFacts, liveFactsMany, narrationInputs, pinnedFacts, readNarration, resolveInputs, versionFacts, type ResolveArgs, type ResolvedInputs } from './inputs.ts';
 export { STORYBOARD_INCLUDE, contentOf, latestShotDecisions, loadStoryboard, lockProject, saveVersion, toLoaded, usedShotKeys, type LoadedStoryboard, type SaveVersionArgs, type SavedVersion, type StoryboardPins, type StoryboardRow } from './store.ts';
 export { summaryLine } from './log.ts';

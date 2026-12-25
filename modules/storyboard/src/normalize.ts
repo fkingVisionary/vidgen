@@ -11,14 +11,16 @@ import {
 } from '@docengine/core';
 import type { DraftBlock } from '@docengine/script';
 import { normalize as flatten } from '@docengine/story/shared';
+import { CARRIED_SHARE, avoidWords, shownBetween, visibleText } from './anachronism.ts';
 import { checkOptions, optionAllowed } from './approaches.ts';
-import { isFictional, resolveDetail, resolveSubject } from './continuity.ts';
+import { isFictional, resolveDetail, resolveSubject, shotSubjectKeys } from './continuity.ts';
 import { droppedNote, emptyContent, nextKey, type DraftBeat, type DraftShot, type DraftSubject, type ShotContent, type StoryboardDraft, type StoryboardFacts } from './draft.ts';
 import { beatBases, blockFacts, claimAllowed, inheritedMustShow, narrativeClass } from './inherit.ts';
 import { planStoryboard } from './plan.ts';
 import { drawnInstead, excludedTreatment } from './route.ts';
+import { writtenDevice } from './rules.ts';
 import type { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, SubjectOutput } from './schemas.ts';
-import type { CutPoint, Spine } from './spine.ts';
+import { nearestPoint, type CutPoint, type Spine } from './spine.ts';
 import { minDurationMs } from './timing.ts';
 
 /**
@@ -40,7 +42,7 @@ const flat = (s: string) => flatten(s).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+
 // A section of a long film proposes its subjects knowing only the keys given before it. The same person or place under
 // a second key is drawn as someone or somewhere else; a key used again for another subject shows the wrong one.
 
-type SubjectIdentity = Pick<SubjectOutput, 'kind' | 'castId' | 'name' | 'location' | 'description' | 'era'>;
+type SubjectIdentity = Pick<SubjectOutput, 'kind' | 'castId' | 'name' | 'location' | 'description' | 'era'> & Partial<Pick<SubjectOutput, 'clothing' | 'approximateAge'>>;
 
 /** A subject's name as two sections may write it: case, articles and punctuation aside ("The Tavern." is "tavern"). */
 const subjectName = (s: Pick<SubjectOutput, 'name'>) => flat(s.name).replace(/\b(?:the|an?)\b/g, ' ').replace(/\s+/g, ' ').trim();
@@ -82,14 +84,51 @@ function erasApart(a: SubjectIdentity, b: SubjectIdentity): boolean {
 }
 
 /**
+ * The clothes of someone in custody. A bare "jumpsuit" is also a mechanic's or a robber's: it counts beside a word of
+ * custody.
+ */
+const CUSTODY_CLOTHES =
+  /\binmate\b(?!['’]s)|\b(?:prison|jail|convict)(?:er)?(?:['’]?s)?(?:[- ]issued?)?\s+(?:(?!guard|officer|warden|staff|service)[\w-]+\s+)?(?:uniform|clothes|clothing|garb|overalls|jumpsuit)\b/i;
+const JUMPSUIT = /\bjumpsuit\b/i;
+const CUSTODY_WORD = /\b(?:orange|prison(?:er)?|jail|cell(?! ?phone)|custody|convict(?:ed)?|sentenced?)\b/i;
+const inCustodyClothes = (s: SubjectIdentity) => {
+  const said = `${s.description} ${s.clothing ?? ''}`;
+  return CUSTODY_CLOTHES.test(said) || (JUMPSUIT.test(said) && CUSTODY_WORD.test(said));
+};
+
+const YOUNG = /\b(?:boy|girl|child|teenager|teenaged?|toddler|infant|young|youth|youthful)\b(?!['’]s)/i;
+const OLD = /\b(?:elderly|pensioner|old (?:man|woman|lady|age)|in (?:his|her|their) (?:late |early )?(?:sixties|seventies|eighties|nineties|[6-9]0s))\b/i;
+/** The stage of life a person's description or age names, young (to 25) or old (from 60); null: neither, or both. */
+function lifeStage(s: SubjectIdentity): 'YOUNG' | 'OLD' | null {
+  const said = `${s.description} ${s.approximateAge ?? ''}`;
+  // An age has one or two figures; four are a year.
+  const years = Number(/\b\d{1,2}(?!\d)/.exec(s.approximateAge ?? '')?.[0] ?? NaN);
+  const [young, old] = [YOUNG.test(said) || years <= 25, OLD.test(said) || years >= 60];
+  return young === old ? null : young ? 'YOUNG' : 'OLD';
+}
+
+/**
+ * KI-977: one person in two looks a single drawing cannot give, each pose being painted in one set of clothes at one
+ * age: free and in prison clothes, or young and old. Only these two: a change of coat is still one person, and a
+ * smaller gap between two eras would give one person two faces (KI-926).
+ */
+function livesApart(a: SubjectIdentity, b: SubjectIdentity): boolean {
+  if (a.kind !== 'CHARACTER' || b.kind !== 'CHARACTER') return false;
+  const [x, y] = [lifeStage(a), lifeStage(b)];
+  return inCustodyClothes(a) !== inCustodyClothes(b) || (x !== null && y !== null && x !== y);
+}
+
+/**
  * Why two subjects are one, or null: the same cast member, or (neither a cast member) the same kind under the same
  * name. Two of a name that say they are in different places stay two: "the tavern" of one town is not the other's.
  * So do two that are described apart or dated apart, cast members too: two unnamed figures of one generic name, one
  * place in 1637 and in 2008, one cast member as a boy and as an old man are two pictures, and merging them loses the
  * second. The same subject proposed twice (in much the same words, or with no description) is still one.
+ * `staged` (a channel with staging rules, whose people are drawn once each): one in prison clothes or at the other
+ * end of life stays a second subject too (livesApart).
  */
-export function sameSubject(a: SubjectIdentity, b: SubjectIdentity): string | null {
-  if (looksApart(a, b) || erasApart(a, b)) return null;
+export function sameSubject(a: SubjectIdentity, b: SubjectIdentity, staged = false): string | null {
+  if (looksApart(a, b) || erasApart(a, b) || (staged && livesApart(a, b))) return null;
   if (a.castId || b.castId) return a.castId === b.castId ? `the cast member ${a.castId}` : null;
   const name = subjectName(a);
   return a.kind === b.kind && name !== '' && name === subjectName(b) && !placedApart(a, b) ? `the ${a.kind.toLowerCase()} of that name` : null;
@@ -121,6 +160,53 @@ function blocksOf(spine: Spine, from: number, to: number): DraftBlock[] {
 }
 const sequenceOf = (facts: StoryboardFacts, b: DraftBlock): StorySequenceV2 | null => facts.scope.sequences.get(facts.spine.block(b.key)!.sequence) ?? null;
 
+/**
+ * KI-977: the subject a reference that is no key must mean: the one subject of that cast id, or the one of exactly
+ * that name (articles and case aside). The planner is told of people by cast id and by name as well as by key, and a
+ * person named either way used to be dropped from the shot. Null when none is, or when more than one could be.
+ */
+function subjectMeant(ref: string, subjects: Iterable<DraftSubject>): DraftSubject | null {
+  const all = [...subjects];
+  const only = (xs: DraftSubject[]) => (xs.length === 1 ? xs[0]! : null);
+  const cast = all.filter((s) => s.spec.castId === ref);
+  if (cast.length) return only(cast);
+  const name = subjectName({ name: ref });
+  return name ? only(all.filter((s) => subjectName(s.spec) === name)) : null;
+}
+
+/**
+ * The key a model's reference names, resolved (noted) on a channel with staging rules; anything else as it was given.
+ */
+function subjectKeyOf(
+  given: string,
+  ref: string,
+  subjects: ReadonlyMap<string, DraftSubject>,
+  facts: StoryboardFacts,
+  notes: string[],
+): string {
+  if (!facts.people || subjects.has(given)) return given;
+  const meant = subjectMeant(given, subjects.values());
+  if (!meant) return given;
+  notes.push(`${ref}: the subject "${given}" is ${meant.key} (${meant.spec.name})`);
+  return meant.key;
+}
+
+/**
+ * The listed cut point an unknown one is read as, inside these positions (KI-977, a channel with staging rules), noted;
+ * undefined: none near enough.
+ */
+function snapped(
+  facts: StoryboardFacts,
+  id: string,
+  within: { from: number; to: number },
+  ref: string,
+  notes: string[],
+): CutPoint | undefined {
+  const p = facts.people ? nearestPoint(facts.spine, id, within) : null;
+  if (p) notes.push(`${ref}: the cut point ${id} is not in the narration; ${p.id}, the nearest one listed, is used`);
+  return p ?? undefined;
+}
+
 // ── S3: beats ────────────────────────────────────────────────────────────────
 
 /**
@@ -151,7 +237,7 @@ export function resolveBeats(out: BeatsOutput, facts: StoryboardFacts, notes: st
     if (!resolved) continue;
     // KI-926: the same cast member, or the same place or thing by name, under a second key is the first subject,
     // unless the two are described or dated apart.
-    const first = subjects.map((x) => ({ key: x.key, why: sameSubject(x.spec, resolved.spec) })).find((x) => x.why !== null);
+    const first = subjects.map((x) => ({ key: x.key, why: sameSubject(x.spec, resolved.spec, facts.people) })).find((x) => x.why !== null);
     if (first) {
       merged.set(resolved.key, first.key);
       notes.push(droppedNote(first.key, `the second subject "${resolved.spec.name}" (${resolved.key})`, `it is ${first.why}; the beats naming ${resolved.key} show ${first.key}`));
@@ -163,9 +249,11 @@ export function resolveBeats(out: BeatsOutput, facts: StoryboardFacts, notes: st
 
   const ranged: { from: CutPoint; to: CutPoint; out: BeatsOutput['beats'][number] }[] = [];
   out.beats.forEach((b, i) => {
-    const from = spine.point(b.from);
-    const to = spine.point(b.to);
     const ref = `beat ${i + 1}`;
+    let from = spine.point(b.from);
+    let to = spine.point(b.to);
+    from ??= snapped(facts, b.from, { from: 0, to: (to?.position ?? spine.words.length) - 1 }, ref, notes);
+    to ??= snapped(facts, b.to, { from: (from?.position ?? 0) + 1, to: spine.words.length }, ref, notes);
     if (!from || !to) notes.push(droppedNote(ref, `the beat "${b.title}"`, `the cut point ${!from ? b.from : b.to} is not in the narration`));
     else if (from.position >= to.position) notes.push(droppedNote(ref, `the beat "${b.title}"`, `it ends (${b.to}) before it starts (${b.from})`));
     else ranged.push({ from, to, out: b });
@@ -218,7 +306,7 @@ export function resolveBeats(out: BeatsOutput, facts: StoryboardFacts, notes: st
       return false;
     });
     const documented = beatBases(scope, blocks).includes('DOCUMENTED');
-    const subjectKeys = [...new Set(r.out.subjectKeys.map((k) => merged.get(k) ?? k))].filter((k) => {
+    const subjectKeys = [...new Set(r.out.subjectKeys.map((k) => subjectKeyOf(merged.get(k) ?? k, key, known, facts, notes)))].filter((k) => {
       const s = known.get(k);
       if (!s) notes.push(droppedNote(key, `the subject ${k}`, 'no such continuity subject'));
       else if (documented && isFictional(s.spec)) notes.push(droppedNote(key, `the subject ${k} (${s.spec.name})`, 'a fictional character is never in a documented scene'));
@@ -278,6 +366,8 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
   if (o.narration) {
     from = spine.point(o.narration.from);
     to = spine.point(o.narration.to);
+    from ??= snapped(facts, o.narration.from, { from: beatRange.from.position, to: (to?.position ?? beatRange.to.position) - 1 }, ref, notes);
+    to ??= snapped(facts, o.narration.to, { from: (from?.position ?? beatRange.from.position) + 1, to: beatRange.to.position }, ref, notes);
     if (!from || !to) {
       notes.push(droppedNote(ref, 'the shot', `the cut point ${!from ? o.narration.from : o.narration.to} is not in the narration`));
       return null;
@@ -350,7 +440,8 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
     }
     return { ...d, claimKeys };
   };
-  const environmentKey = o.environment.subjectKey && subjects.has(o.environment.subjectKey) ? o.environment.subjectKey : null;
+  const place = o.environment.subjectKey ? subjectKeyOf(o.environment.subjectKey, ref, subjects, facts, notes) : null;
+  const environmentKey = place && subjects.has(place) ? place : null;
   if (o.environment.subjectKey && !environmentKey) notes.push(droppedNote(ref, `the environment ${o.environment.subjectKey}`, 'no such continuity subject'));
 
   // Claims: known, and allowed for their role over these words.
@@ -379,7 +470,8 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
   }
   const subjectList: DraftShot['subjects'] = [];
   const keys = new Set(subjects.keys());
-  for (const s of o.subjects) {
+  for (const given of o.subjects) {
+    const s = { ...given, subjectKey: subjectKeyOf(given.subjectKey, ref, subjects, facts, notes) };
     if (!subjects.has(s.subjectKey)) {
       notes.push(droppedNote(ref, `the subject ${s.subjectKey}`, 'no such continuity subject'));
       continue;
@@ -395,7 +487,8 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
       notes.push(`${ref}: ${s.subjectKey} (${subjects.get(s.subjectKey)!.spec.name}) is drawn as a period-generic figure that does not identify them, never a documented likeness: the visual profile never uses archival material`);
       likeness = 'PERIOD_GENERIC';
     }
-    const detail: ShotSubjectDetail = { role: s.role, action: s.action, interactions: s.interactions, likeness, speaks };
+    const interactions = s.interactions.map((x) => ({ ...x, withSubjectKey: subjectKeyOf(x.withSubjectKey, ref, subjects, facts, notes) }));
+    const detail: ShotSubjectDetail = { role: s.role, action: s.action, interactions, likeness, speaks };
     subjectList.push({ subjectKey: s.subjectKey, detail: resolveDetail(ref, detail, keys, notes) });
   }
   const inherited = blocks.flatMap((b) => inheritedMustShow(scope, b, sequenceOf(facts, b)));
@@ -464,9 +557,9 @@ function fromOutput(o: ShotOutput, ref: string, beat: DraftBeat, beatRange: { fr
  * extends the shot before it, an overlap trims the later shot, a shot left
  * empty is removed, and the first and last meet the beat's edges. A
  * silence-only shot stays only between two of its shots or at an edge.
- * Each fix is one note.
+ * Each fix is one note. `lost`: the narrated shots removed whole.
  */
-export function repairPartition(beat: DraftBeat, built: Built[], spine: Spine, notes: string[]): { kept: Built[]; fixes: number } {
+export function repairPartition(beat: DraftBeat, built: Built[], spine: Spine, notes: string[]): { kept: Built[]; fixes: number; lost: Built[] } {
   const from = spine.point(beat.narration.from)!;
   const to = spine.point(beat.narration.to)!;
   let fixes = 0;
@@ -476,12 +569,14 @@ export function repairPartition(beat: DraftBeat, built: Built[], spine: Spine, n
   };
   const narrated = built.filter((b) => !b.silence).sort((a, b) => a.from - b.from);
   const kept: Built[] = [];
+  const lost: Built[] = [];
   for (const b of narrated) {
     const lo = Math.max(b.from, from.position);
     const hi = Math.min(b.to, to.position);
     if (lo !== b.from || hi !== b.to) {
       if (hi <= lo) {
         fix(`${beat.key}: a shot over ${b.shot.narration!.from}–${b.shot.narration!.to} lies outside the beat; removed`);
+        lost.push(b);
         continue;
       }
       fix(`${beat.key}: a shot over ${b.shot.narration!.from}–${b.shot.narration!.to} was trimmed to the beat`);
@@ -495,6 +590,7 @@ export function repairPartition(beat: DraftBeat, built: Built[], spine: Spine, n
     } else if (prev && b.from < prev.to) {
       if (b.to <= prev.to) {
         fix(`${beat.key}: a shot inside the shot before it was removed`);
+        lost.push(b);
         continue;
       }
       fix(`${beat.key}: a shot trimmed to start where the shot before it ends`);
@@ -524,25 +620,46 @@ export function repairPartition(beat: DraftBeat, built: Built[], spine: Spine, n
       if (!between || !once) fix(`${beat.key}: the silence-only shot at ${b.silence!.id} was removed (${!once ? 'another is there' : 'it is not between two of the beat\'s shots'})`);
       return between && once;
     });
-  return { kept: [...kept, ...silences].sort((a, b) => a.from - b.from || (a.silence ? 0 : 1) - (b.silence ? 0 : 1)), fixes };
+  return { kept: [...kept, ...silences].sort((a, b) => a.from - b.from || (a.silence ? 0 : 1) - (b.silence ? 0 : 1)), fixes, lost };
 }
 
 export interface ResolvedShots {
   /** The shots, keyed in clock order after every key the draft already uses. */
   shots: DraftShot[];
-  /** Beats whose plan could not be made valid (more than REPAIR_FIX_LIMIT fixes, or no shot left): for the repair call. */
+  /**
+   * Beats for the repair call: those whose plan could not be made valid (`untiled`), and on a channel with staging
+   * rules those that lost a whole planned shot (`lost`, KI-977), however few fixes that took.
+   */
   needRepair: string[];
+  /** Beats whose plan could not be made valid: more than REPAIR_FIX_LIMIT fixes, or no shot left. */
+  untiled: string[];
+  /** The planned shots code could not keep, by beat; none on a channel without staging rules. */
+  lost: LostShot[];
+}
+
+/** A shot the model planned over some words and code had to drop: the shot beside it was stretched over them. */
+export interface LostShot {
+  beatKey: string;
+  /** The cut points it named, as given. */
+  from: string;
+  to: string;
+  description: string;
 }
 
 /**
  * A shots call resolved for some beats: each shot placed and checked, each
  * beat's shots repaired to partition it; a beat named in no shot, or beyond
- * the repair limit, is listed for the repair call.
+ * the repair limit, is listed for the repair call, and so is one that lost a
+ * planned shot (LostShot).
  */
 export function resolveShots(shots: readonly ShotOutput[], beats: readonly DraftBeat[], draft: Pick<StoryboardDraft, 'shots' | 'subjects'>, facts: StoryboardFacts, notes: string[], usedKeys: Iterable<string> = []): ResolvedShots {
   const spine = facts.spine;
   const subjects = new Map(draft.subjects.map((s) => [s.key, s]));
   const byBeat = new Map<string, Built[]>(beats.map((b) => [b.key, []]));
+  const lost: LostShot[] = [];
+  const loseShot = (beatKey: string, r: { from: string; to: string }, description: string) => {
+    if (facts.people) lost.push({ beatKey, from: r.from, to: r.to, description });
+  };
   shots.forEach((o, i) => {
     const ref = `shot ${i + 1} (${o.beatKey})`;
     const beat = beats.find((b) => b.key === o.beatKey);
@@ -553,18 +670,22 @@ export function resolveShots(shots: readonly ShotOutput[], beats: readonly Draft
     const range = { from: spine.point(beat.narration.from)!, to: spine.point(beat.narration.to)! };
     const built = fromOutput(o, ref, beat, range, facts, subjects, notes);
     if (built) byBeat.get(beat.key)!.push(built);
+    else if (o.narration) loseShot(beat.key, o.narration, o.description);
   });
   const keys = new Set([...draft.shots.map((s) => s.key), ...usedKeys]);
   const out: DraftShot[] = [];
   const needRepair: string[] = [];
+  const untiled: string[] = [];
   // A silence holds one shot: two beats meeting at a pause cannot both put one there.
   const silences = new Set(draft.shots.flatMap((s) => (s.silenceAt && spine.point(s.silenceAt) ? [spine.point(s.silenceAt)!.position] : [])));
   for (const beat of beats) {
-    const { kept, fixes } = repairPartition(beat, byBeat.get(beat.key)!, spine, notes);
+    const { kept, fixes, lost: removed } = repairPartition(beat, byBeat.get(beat.key)!, spine, notes);
+    for (const b of removed) loseShot(beat.key, b.shot.narration!, b.shot.spec.description);
     if (fixes > REPAIR_FIX_LIMIT || !kept.some((b) => !b.silence)) {
-      needRepair.push(beat.key);
+      untiled.push(beat.key);
       if (!kept.some((b) => !b.silence)) notes.push(`${beat.key}: no shot could be placed over its words`);
     }
+    if (untiled.includes(beat.key) || lost.some((x) => x.beatKey === beat.key)) needRepair.push(beat.key);
     for (const b of kept) {
       if (b.silence) {
         if (silences.has(b.silence.position)) {
@@ -578,7 +699,7 @@ export function resolveShots(shots: readonly ShotOutput[], beats: readonly Draft
       out.push({ ...b.shot, key });
     }
   }
-  return { shots: out, needRepair };
+  return { shots: out, needRepair, untiled, lost };
 }
 
 /** A beat's concept or treatment revised by a beat re-plan (a treatment outside the class matrix, or archival material on a look that never uses it, is refused, and noted). */
@@ -618,12 +739,22 @@ export const REPAIRABLE: readonly StoryboardQaFinding['kind'][] = [
   'EVIDENCE_MISSING',
 ];
 
-/** The repairable blocking findings by the beat they fall in (a finding on a shot counts for its beat), beats in the order of their first finding. */
-export function repairFindings(draft: Pick<StoryboardDraft, 'shots'>, qa: readonly StoryboardQaFinding[]): Map<string, StoryboardQaFinding[]> {
+/**
+ * KI-977: what a repair may fix on a channel with staging rules besides: a chart planned without its data (its prompt
+ * asks for people showing it) and a shot too short to be seen. Both blocked the plan with no repair asked, and only a
+ * paid re-plan by the owner cleared them. Every other channel's list is as it was.
+ */
+export const PEOPLE_REPAIRABLE: readonly StoryboardQaFinding['kind'][] = [...REPAIRABLE, 'ASSET_REQUIREMENT_MISSING', 'DURATION_IMPOSSIBLE'];
+
+/**
+ * The repairable blocking findings (`kinds`) by the beat they fall in (a finding on a shot counts for its beat), beats
+ * in the order of their first finding.
+ */
+export function repairFindings(draft: Pick<StoryboardDraft, 'shots'>, qa: readonly StoryboardQaFinding[], kinds: readonly StoryboardQaFinding['kind'][] = REPAIRABLE): Map<string, StoryboardQaFinding[]> {
   const beatOf = new Map(draft.shots.map((s) => [s.key, s.beatKey]));
   const out = new Map<string, StoryboardQaFinding[]>();
   for (const f of qa) {
-    if (f.severity !== 'BLOCKING' || !REPAIRABLE.includes(f.kind) || !f.ref) continue;
+    if (f.severity !== 'BLOCKING' || !kinds.includes(f.kind) || !f.ref) continue;
     const beat = beatOf.get(f.ref) ?? (/^VB\d+$/.test(f.ref) ? f.ref : null);
     if (beat) out.set(beat, [...(out.get(beat) ?? []), f]);
   }
@@ -633,13 +764,16 @@ export function repairFindings(draft: Pick<StoryboardDraft, 'shots'>, qa: readon
 /** The beats with repairable blocking findings (a finding on a shot counts for its beat). */
 export const beatsToRepair = (draft: Pick<StoryboardDraft, 'shots'>, qa: readonly StoryboardQaFinding[]): string[] => [...repairFindings(draft, qa).keys()];
 
-/** Why each beat goes to the repair: "VB09 (CLAIM_INVALID), VB17 (EVIDENCE_MISSING ×2; not tiled by the model's shots)". */
-export function repairReasons(beats: readonly string[], findings: ReadonlyMap<string, readonly StoryboardQaFinding[]>, partition: readonly string[]): string {
+/**
+ * Why each beat goes to the repair: "VB09 (CLAIM_INVALID), VB17 (EVIDENCE_MISSING ×2; not tiled by the model's shots)".
+ * `lost`: beats sent only because a planned shot of theirs could not be placed (KI-977).
+ */
+export function repairReasons(beats: readonly string[], findings: ReadonlyMap<string, readonly StoryboardQaFinding[]>, partition: readonly string[], lost: readonly string[] = []): string {
   return beats
     .map((k) => {
       const kinds = new Map<string, number>();
       for (const f of findings.get(k) ?? []) kinds.set(f.kind, (kinds.get(f.kind) ?? 0) + 1);
-      const why = [...(kinds.size ? [[...kinds].map(([kind, n]) => (n > 1 ? `${kind} ×${n}` : kind)).join(', ')] : []), ...(partition.includes(k) ? ["not tiled by the model's shots"] : [])];
+      const why = [...(kinds.size ? [[...kinds].map(([kind, n]) => (n > 1 ? `${kind} ×${n}` : kind)).join(', ')] : []), ...(partition.includes(k) ? ["not tiled by the model's shots"] : []), ...(lost.includes(k) ? ['a planned shot of it could not be placed'] : [])];
       return `${k} (${why.join('; ')})`;
     })
     .join(', ');
@@ -666,17 +800,157 @@ function blockingOf(qa: readonly StoryboardQaFinding[]): Map<string, number> {
 /** Findings in `b` beyond those in `a`. */
 const beyond = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>) => [...b].reduce((n, [k, c]) => n + Math.max(0, c - (a.get(k) ?? 0)), 0);
 
+// ── What a replacement keeps, and what it loses (KI-977) ─────────────────────
+// A repair, and a re-plan of beats with instructions, write a beat's shots again whole to change one thing in them. On
+// a channel with staging rules, code gives back what the new shots leave empty, and says what they no longer show.
+
+/**
+ * The shot of the beat, as it was, whose place in the narration a new one takes: the most words in common, or the same
+ * silence.
+ */
+function replacedBy(shot: DraftShot, before: readonly DraftShot[], spine: Spine): DraftShot | null {
+  if (!shot.narration) return before.find((b) => !b.narration && b.silenceAt === shot.silenceAt) ?? null;
+  const at = (id: string | undefined) => spine.point(id ?? '')?.position ?? 0;
+  const range = (s: DraftShot) => [at(s.narration?.from), at(s.narration?.to)] as const;
+  const [from, to] = range(shot);
+  const common = (b: DraftShot) => Math.min(to, range(b)[1]) - Math.max(from, range(b)[0]);
+  const beside = before.filter((b) => b.narration && !b.unplanned && common(b) > 0);
+  return beside.sort((a, b) => common(b) - common(a))[0] ?? null;
+}
+
+/**
+ * The new shots with what they left empty given back from the shots they replace: the place's key (while the new
+ * words describe much the same place, and what was asked does not name it), the look, the light, what to avoid. Never
+ * the objects, the must-shows, the details, the people or the data: emptying those can be how a finding was fixed
+ * (lostContent says what went).
+ */
+function carriedOver(
+  shots: readonly DraftShot[],
+  before: readonly DraftShot[],
+  subjects: readonly DraftSubject[],
+  spine: Spine,
+  named: (what: string) => boolean,
+  notes: string[],
+): DraftShot[] {
+  return shots.map((shot) => {
+    const old = replacedBy(shot, before, spine);
+    if (!old) return shot;
+    const [now, was] = [shot.spec, old.spec];
+    const back: string[] = [];
+    const kept = (what: string, value: string, earlier: string) => {
+      if (value.trim() || !earlier.trim()) return value;
+      back.push(what);
+      return earlier;
+    };
+    const place = now.environment.subjectKey ? undefined : subjects.find((s) => s.key === was.environment.subjectKey);
+    const alike = (p: DraftSubject) =>
+      !now.environment.description.trim() ||
+      !describedApart(`${was.environment.description} ${p.spec.name} ${p.spec.description}`, now.environment.description);
+    const samePlace = place !== undefined && !named(place.key) && !named(place.spec.name) && alike(place);
+    if (samePlace) back.push(`the place ${place.key}`);
+    // The words for the place go with its key: never those of one place under another's.
+    const unmoved = samePlace || now.environment.subjectKey === was.environment.subjectKey;
+    // Its own only: what a shot's words inherit to avoid is added again by the words it now covers.
+    const avoided = now.mustAvoid.length ? [] : was.mustAvoid.filter((m) => m.origin === 'STORYBOARD');
+    if (avoided.length) back.push('what it must avoid');
+    if (!now.shotType && was.shotType) back.push('the shot type');
+    if (!now.movement.motion && was.movement.motion) back.push('the movement');
+    const spec: ShotContent = {
+      ...now,
+      purpose: kept('the purpose', now.purpose, was.purpose),
+      description: kept('the description', now.description, was.description),
+      composition: kept('the composition', now.composition, was.composition),
+      shotType: now.shotType ?? was.shotType,
+      camera: { angle: kept('the camera', now.camera.angle, was.camera.angle), lens: now.camera.lens ?? was.camera.lens },
+      movement: now.movement.motion || !was.movement.motion ? now.movement : was.movement,
+      environment: {
+        subjectKey: samePlace ? place.key : now.environment.subjectKey,
+        description: unmoved
+          ? kept("the place's description", now.environment.description, was.environment.description)
+          : now.environment.description,
+      },
+      lighting: kept('the light', now.lighting, was.lighting),
+      mood: kept('the mood', now.mood, was.mood),
+      mustAvoid: [...now.mustAvoid, ...avoided],
+      styleOverrides: Object.keys(now.styleOverrides).length ? now.styleOverrides : was.styleOverrides,
+    };
+    const left = back.length === 1 ? 'it' : 'them';
+    if (back.length) notes.push(`${shot.key}: ${back.join(', ')} kept from ${old.key}, which it replaces (the new plan left ${left} empty)`);
+    return { ...shot, spec };
+  });
+}
+
+/**
+ * What the replaced shots showed and the new ones do not: must-shows and objects no longer in their words, and
+ * people and places no longer listed. What a finding named (`named`) went because it was asked to, and writing went
+ * because the stage draws none: neither is a loss.
+ */
+function lostContent(
+  before: readonly DraftShot[],
+  after: readonly DraftShot[],
+  subjects: readonly DraftSubject[],
+  named: (what: string) => boolean,
+): string[] {
+  const names = new Map(subjects.map((s) => [s.key, s.spec.name]));
+  const now = after.map((s) => {
+    const actions = s.subjects.map((x) => x.detail.action);
+    return [visibleText(s.spec, actions), ...shotSubjectKeys(s).map((k) => names.get(k) ?? '')].join('\n');
+  });
+  const showed = before.flatMap((s) => [...s.spec.mustShow.map((m) => m.detail), ...s.spec.objects.map((x) => x.name)]);
+  const things = [...new Set(showed)].filter((x) => {
+    const words = avoidWords(x);
+    if (!words.length || named(x) || writtenDevice(x)) return false;
+    return shownBetween(now, words).shown.length < words.length * CARRIED_SHARE;
+  });
+  const listed = new Set(after.flatMap(shotSubjectKeys));
+  const gone = [...new Set(before.flatMap(shotSubjectKeys))].filter((k) => !listed.has(k) && names.has(k));
+  const subjectsLost = gone.filter((k) => !named(k) && !named(names.get(k)!));
+  return [...things.map((x) => `"${x}"`), ...subjectsLost.map((k) => `${k} (${names.get(k)})`)];
+}
+
+/**
+ * KI-977: the new shots of some beats beside the ones they replace, on a channel with staging rules: what they left
+ * empty given back, and what they no longer show noted for a person to weigh. `asked`: the findings, or the
+ * instructions, they were written for. `giveBack` false: only what they lost is noted.
+ */
+export function keepFromBefore(
+  shots: readonly DraftShot[],
+  before: readonly DraftShot[],
+  subjects: readonly DraftSubject[],
+  facts: StoryboardFacts,
+  asked: string,
+  notes: string[],
+  giveBack = true,
+): DraftShot[] {
+  if (!facts.people) return [...shots];
+  const said = ` ${flat(asked)} `;
+  const named = (what: string) => said.includes(` ${flat(what)} `);
+  const kept = [...new Set(shots.map((s) => s.beatKey))].flatMap((beatKey) => {
+    const was = before.filter((s) => s.beatKey === beatKey);
+    const own = shots.filter((s) => s.beatKey === beatKey);
+    const now = giveBack ? carriedOver(own, was, subjects, facts.spine, named, notes) : own;
+    const lost = lostContent(was, now, subjects, named);
+    const why = 'its new shots no longer show what the ones they replace did: check that nothing is missing';
+    if (lost.length) notes.push(droppedNote(beatKey, lost.join(', '), why));
+    return now;
+  });
+  return sortShots(kept, facts.spine);
+}
+
 /**
  * The repair call's replacements, judged beat by beat as reviewPatch judges a
  * change: a beat's new shots are kept only when they remove blocking
  * findings and add none — or, for a beat sent by the partition limit
  * (`partition`, resolveShots' needRepair), when they cover it within the
  * limit and add none, since code's own fixes left it without a finding to
- * remove. Then the whole set is checked once more, and if together they add
- * any blocking finding none is kept. Every decision is noted.
+ * remove. What a kept replacement leaves empty or no longer shows is given
+ * back or noted (keepFromBefore), never a reason to refuse it. Then the whole
+ * set is checked once more, and if together they add any blocking finding
+ * none is kept. Every decision is noted.
  */
 export function applyRepair(draft: StoryboardDraft, out: RepairOutput, facts: StoryboardFacts, notes: string[], o: { partition?: readonly string[]; usedKeys?: readonly string[] } = {}): { draft: StoryboardDraft; kept: string[] } {
-  const baseline = blockingOf(planStoryboard(draft, facts).qa);
+  const first = planStoryboard(draft, facts).qa;
+  const baseline = blockingOf(first);
   let current = draft;
   const kept: string[] = [];
   for (const r of out.beats) {
@@ -688,21 +962,35 @@ export function applyRepair(draft: StoryboardDraft, out: RepairOutput, facts: St
     const local: string[] = [];
     const others = current.shots.filter((s) => s.beatKey !== beat.key);
     const resolved = resolveShots(r.shots, [beat], { shots: others, subjects: current.subjects }, facts, local, [...current.shots.map((s) => s.key), ...(o.usedKeys ?? [])]);
-    if (resolved.needRepair.length) {
+    if (resolved.untiled.length) {
       notes.push(`${beat.key}: the repair was not kept — its shots still do not cover the beat (${local.length} fixes needed)`);
       continue;
     }
-    const candidate: StoryboardDraft = { ...current, shots: sortShots([...others, ...resolved.shots], facts.spine) };
-    const now = blockingOf(planStoryboard(candidate, facts).qa);
+    const was = current.shots.filter((s) => s.beatKey === beat.key);
+    const about = first.filter((f) => f.severity === 'BLOCKING' && f.ref && (f.ref === beat.key || was.some((s) => s.key === f.ref)));
     const before = blockingOf(planStoryboard(current, facts).qa);
-    const added = beyond(before, now);
-    const removed = beyond(now, before);
+    const weigh = (giveBack: boolean) => {
+      const told = [...local];
+      const shots = keepFromBefore(resolved.shots, was, current.subjects, facts, about.map((f) => f.detail).join('\n'), told, giveBack);
+      const candidate: StoryboardDraft = { ...current, shots: sortShots([...others, ...shots], facts.spine) };
+      const now = blockingOf(planStoryboard(candidate, facts).qa);
+      return { candidate, told, added: beyond(before, now), removed: beyond(now, before) };
+    };
+    const kindly = weigh(true);
+    // What code gives back is a help, never the reason a repair is refused.
+    const bare = facts.people && kindly.added ? weigh(false) : null;
+    const { candidate, told, added, removed } = bare && !bare.added ? bare : kindly;
     const partition = o.partition?.includes(beat.key) ?? false;
     if (added || (removed === 0 && !partition)) {
       notes.push(`${beat.key}: the repair was not kept — ${added ? `it adds ${added} blocking finding(s)` : 'it removes no blocking finding'}`);
       continue;
     }
-    notes.push(...local);
+    // KI-977: a beat asked again only for a planned shot it lost is no better off when its replacement lost one too.
+    if (removed === 0 && resolved.lost.length && was.some((s) => s.narration)) {
+      notes.push(`${beat.key}: the repair was not kept — a planned shot of it could not be placed either`);
+      continue;
+    }
+    notes.push(...told);
     notes.push(`${beat.key}: re-planned by the repair (${removed ? `${removed} blocking finding(s) removed` : 'its shots now cover it within the repair limit'})`);
     current = candidate;
     kept.push(beat.key);
@@ -714,6 +1002,55 @@ export function applyRepair(draft: StoryboardDraft, out: RepairOutput, facts: St
     }
   }
   return { draft: current, kept };
+}
+
+/**
+ * KI-977: a shot of these beats still too short to be seen once the repair is done, folded into the shot beside it in
+ * its beat (the one before it, else the one after), which keeps its own picture and takes the words, the claims and
+ * the people of the short one, as a person merging two shots does. Done only when it removes a blocking finding and
+ * adds none, and noted. Only on a channel with staging rules.
+ */
+export function foldShort(
+  draft: StoryboardDraft,
+  beatKeys: readonly string[],
+  facts: StoryboardFacts,
+  notes: string[],
+): StoryboardDraft {
+  if (!facts.people) return draft;
+  let current = draft;
+  let planned = planStoryboard(current, facts);
+  const at = (id: string) => facts.spine.point(id)?.position;
+  for (const { key } of draft.shots.filter((x) => x.narration && !x.unplanned && beatKeys.includes(x.beatKey))) {
+    const s = current.shots.find((x) => x.key === key);
+    const timed = planned.shots.find((x) => x.key === key);
+    if (!s || !timed || timed.startMs === null || timed.endMs === null) continue;
+    const ms = timed.endMs - timed.startMs;
+    if (ms >= minDurationMs(s.treatment)) continue;
+    const beside = current.shots.filter((x) => x.beatKey === s.beatKey && x.key !== key && x.narration && !x.unplanned);
+    const before = beside.find((x) => at(x.narration!.to) === at(s.narration!.from));
+    const into = before ?? beside.find((x) => at(x.narration!.from) === at(s.narration!.to));
+    if (!into) continue;
+    const wide: DraftShot = {
+      ...into,
+      narration: before ? { from: into.narration!.from, to: s.narration!.to } : { from: s.narration!.from, to: into.narration!.to },
+      ...(before ? { visualTo: s.visualTo, cutOut: s.cutOut } : { visualFrom: s.visualFrom, cutIn: s.cutIn }),
+      claims: [...into.claims, ...s.claims.filter((c) => !into.claims.some((x) => x.claimKey === c.claimKey && x.role === c.role))],
+      subjects: [...into.subjects, ...s.subjects.filter((x) => !into.subjects.some((y) => y.subjectKey === x.subjectKey))],
+    };
+    const shots = current.shots.filter((x) => x.key !== key).map((x) => (x.key === into.key ? wide : x));
+    const candidate: StoryboardDraft = { ...current, shots };
+    const next = planStoryboard(candidate, facts);
+    const [was, now] = [blockingOf(planned.qa), blockingOf(next.qa)];
+    if (beyond(was, now) > 0 || beyond(now, was) === 0) {
+      notes.push(`${key}: it lasts ${ms} ms, too short to be seen, and could not be folded into ${into.key} without a new blocking finding`);
+      continue;
+    }
+    const seen = s.spec.description.length > 120 ? `${s.spec.description.slice(0, 119)}…` : s.spec.description;
+    const what = `the ${ms} ms shot beside it${seen ? ` ("${seen}")` : ''}`;
+    notes.push(droppedNote(into.key, what, 'it was too short to be seen; its words, claims and people are kept here'));
+    [current, planned] = [candidate, next];
+  }
+  return current;
 }
 
 /** One placeholder shot covering a beat whose plan could not be made valid: no content, so it blocks (SHOT_UNPLANNED). */

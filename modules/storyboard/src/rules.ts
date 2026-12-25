@@ -19,7 +19,8 @@ import {
 } from '@docengine/core';
 import type { DraftBlock } from '@docengine/script';
 import { checkFigures, checkPerson, extractFigures, isYear, mentionsName, nameTokens, normalize, quoteFoundIn, unknownProperNouns, wordTokens } from '@docengine/story/shared';
-import { avoidedMatches, avoidWords, periodDetails, showsAll, visibleText } from './anachronism.ts';
+import { CARRIED_SHARE, avoidedMatches, avoidWords, periodDetails, shownBetween, shownWords, showsAll, stem, visibleText } from './anachronism.ts';
+import { shotSubjectKeys } from './continuity.ts';
 import { droppedReferences, type PlannedShot, type PlannedStoryboard, type PlannedSubject, type StoryboardFacts } from './draft.ts';
 import { beatBases, claimFacts, contextClaims, coveredClaims, inheritedMustAvoid, inheritedMustShow, isFictional, isReal, labelObligation, shownClaimKeys, shownFacts, type ClaimFact } from './inherit.ts';
 import { rhythmFindings } from './rhythm.ts';
@@ -254,6 +255,46 @@ export function onlookerAction(action: string): boolean {
   return !!first && verbStems(first).some((s) => ONLOOKER_VERBS.has(s));
 }
 
+/**
+ * KI-977: the ways a plan says that its picture is read, not seen: something carrying quoted words, a name card, a
+ * labelled map, a scoreboard, two halves of a screen. A phrase list, stated as such: it finds the usual ways, warns,
+ * and never blocks.
+ */
+const WRITTEN_DEVICES: readonly RegExp[] = [
+  /\b(?:reading|reads|titled|inscribed|headed|marked|stamped|captioned|spelling(?: out)?|with the words?)[\s:,]+["“‘']/gi,
+  /\b(?:tag|label|sign|card|placard|banner|caption|headline)s?[\s:,]+["“‘']/gi,
+  /\b(?:name|date|place|title|caption|text|score)[- ]?(?:card|tag|label|plate)s?\b/gi,
+  /\bprice[- ]tags?\b/gi,
+  /\bscore[- ]?boards?\b/gi,
+  /\bsplit[- ](?:screen|stage|frame|picture)s?\b/gi,
+  /(?<!un-)\b(?:labell?ed|tagged|captioned)\b/gi,
+  /\b(?:words?|text|writing|title|caption)s? on(?:[- ]| the )?screen\b|\bon[- ]?screen (?:words?|text|title|caption|label)s?\b/gi,
+];
+/**
+ * The one mark a drawn page of this channel carries, however it is put: its "Illustration" label is no writing of the
+ * shot's.
+ */
+const ILLUSTRATION_MARK =
+  /(?:\b(?:labell?ed|tagged|marked|captioned|stamped|titled|reading|reads)\s+)?(?:as\s+)?(?:\b(?:an?|the|small|tiny)\s+)*["“‘']?\billustration\b["”’']?(?:\s+(?:label|tag|mark|caption|card|stamp)s?\b)?/gi;
+/**
+ * Said just before it, in the same clause: the writing is not there ("no name cards", "a blank card", "never
+ * labelled").
+ */
+const NOT_WRITTEN = /\b(?:no|not|never|nor|without|blank|empty|unmarked|instead of|rather than)\b(?:\s+[\w'’-]+){0,3}\s*$/i;
+
+/** The words of a text that plan writing in the picture, as found and clipped; null: none. */
+export function writtenDevice(text: string): string | null {
+  const t = text.replace(ILLUSTRATION_MARK, ' ');
+  for (const pattern of WRITTEN_DEVICES) {
+    for (const m of t.matchAll(pattern)) {
+      if (NOT_WRITTEN.test(t.slice(0, m.index).split(/[.;:,!?()\n]/).at(-1)!)) continue;
+      const rest = t.slice(m.index).split('\n')[0]!.trim();
+      return rest.length > 60 ? `${rest.slice(0, 60).replace(/\s+\S*$/, '')}…` : rest;
+    }
+  }
+  return null;
+}
+
 /** Whether a declared device really shows in the shot (rule 11), and why not. */
 export function deviceRealized(shot: PlannedShot, ctx: ShotContext, p: PlannedStoryboard, facts: StoryboardFacts): string | null {
   const d = shot.direction.uncertaintyDevice;
@@ -377,12 +418,15 @@ function shotRules(shot: PlannedShot, p: PlannedStoryboard, facts: StoryboardFac
       if (missing) uncertain.push(`a ${t} of uncertain material marks what is uncertain (a device, or the words over it): ${missing}`);
     } else if (!captioned && !shot.direction.overlays.some((o) => o.kind === 'RECONSTRUCTION_LABEL')) uncertain.push(`a ${t} of uncertain material marks what is uncertain (a device or a caption)`);
   }
+  // KI-977: a channel that marks in words draws no caption, so the hedge heard over a chart or a map marks its data
+  // too.
+  const hedgeHeard = facts.spoken === true && spokenMarkingMissing(wordsHeardOver(facts.spine, shot), 'uncertain') === null;
   if (rule?.condition === 'HEDGED_DATA') {
     const weak = role('DATA').filter((c) => c.claim?.verdict !== 'ESTABLISHED' && c.claim?.verdict !== 'PROBABLE');
     if (weak.length) uncertain.push(`reconstructed data rests on ${weak.map((c) => `${c.key} (${c.claim?.verdict})`).join(', ')}`);
-    if (!captioned && device === 'NONE') uncertain.push('reconstructed data needs a hedged caption');
+    if (!captioned && device === 'NONE' && !hedgeHeard) uncertain.push(`reconstructed data needs a hedged caption${facts.spoken ? ', or words over it that say it is uncertain' : ''}`);
   }
-  if (rule?.condition === 'RANGES_CAPTIONED' && !captioned) uncertain.push('uncertain data shows its ranges or competing series with a caption');
+  if (rule?.condition === 'RANGES_CAPTIONED' && !captioned && !hedgeHeard) uncertain.push(`uncertain data shows its ranges or competing series with a caption${facts.spoken ? ', or has words over it that say it is uncertain' : ''}`);
   // Rule 6: a disputed or unconfirmed event is never plain footage.
   const unrealized = deviceRealized(shot, ctx, p, facts);
   if (depiction === 'RECONSTRUCTED') {
@@ -583,6 +627,21 @@ function warnings(p: PlannedStoryboard, facts: StoryboardFacts, subjects: Readon
     }
     if (implications.length) out.push(finding('VISUAL_IMPLICATION', shot.key, `${shot.key} ${implications.join('; ')}`));
 
+    // KI-977, behind the people rule: what such a channel's stage cannot draw, or would have to make up.
+    if (facts.people) {
+      const d = shot.direction;
+      const planned = [d.description, ...d.objects.map((x) => x.name), ...d.mustShow.map((x) => x.detail)];
+      const written = [...new Set(planned.flatMap((x) => writtenDevice(x) ?? []))].map((x) => `"${x}"`).join('; ');
+      if (written) {
+        const instead = 'the stage draws no writing, so show the thing itself or the people telling it';
+        out.push(finding('WRITTEN_DEVICE', shot.key, `${shot.key} plans written words (${written}): ${instead}`));
+      }
+      if (shot.treatment !== 'TRANSITION' && !ctx.subjects.some((x) => x.spec.kind === 'CHARACTER')) {
+        const why = 'every shot of this channel shows people, and the stage would have to guess who stands here';
+        out.push(finding('NO_PERSON_LISTED', shot.key, `${shot.key} lists no person: ${why}`));
+      }
+    }
+
     const avoid = [...shot.direction.mustAvoid.map((m) => m.text), ...inheritedMustAvoid(ctx.blocks, ctx.sequences).map((m) => m.text)];
     const matches = avoidedMatches(text, [...new Set(avoid)]);
     // Once per shot, however it is cased or punctuated: a shot never names itself among the others.
@@ -632,8 +691,77 @@ function warnings(p: PlannedStoryboard, facts: StoryboardFacts, subjects: Readon
     // A block's own must-show of the same detail speaks for the sequence's: carried over that block, it carries the sequence's too; dropped, it is reported once.
     if (ask.origin === 'SEQUENCE' && ask.blocks.some((k) => asks.has(own(k, ask.detail)))) continue;
     const covering = p.shots.filter((s) => s.blocks.some((r) => ask.blocks.includes(r.blockKey)));
-    if (covering.some((s) => s.direction.mustShow.some((x) => carries(x.detail, ask.detail)) || shows(s, ask.detail))) continue;
     const beat = p.beats.find((x) => x.blocks.some((r) => r.blockKey === ask.blocks[0]));
-    out.push(finding('MUST_SHOW_DROPPED', beat?.key ?? null, `The ${ask.origin === 'SCRIPT' ? 'script' : 'sequence'} asks to show "${ask.detail}" over ${ask.blocks.join(', ')}; no shot over those words names it`));
+    const asked = `The ${ask.origin === 'SCRIPT' ? 'script' : 'sequence'} asks to show "${ask.detail}" over ${ask.blocks.join(', ')}`;
+    if (facts.people) {
+      const lost = mustShowLost(ask.detail, covering, p.subjects);
+      if (lost) out.push(finding('MUST_SHOW_DROPPED', beat?.key ?? null, `${asked}; ${lost}`));
+      continue;
+    }
+    if (covering.some((s) => s.direction.mustShow.some((x) => carries(x.detail, ask.detail)) || shows(s, ask.detail))) continue;
+    out.push(finding('MUST_SHOW_DROPPED', beat?.key ?? null, `${asked}; no shot over those words names it`));
   }
+}
+
+/**
+ * Words that say how a thing is put on a screen, not what is seen: a stage that draws no writing owes no one a label or
+ * a card (KI-977).
+ */
+const PRESENTATION_WORDS = new Set(
+  'label labelled labeled tag tagged card caption captioned title titled text word writing written reading reads sign stamp stamped name date legend overlay insert panel graphic infographic diagram chart graph map timeline scoreboard split screen onscreen illustration illustrated drawn cartoon animated character style stylised stylized'
+    .split(' ')
+    .map(stem),
+);
+
+/** Words that only join a must-show's things together: a shot says them another way ("beside" a gate, "next to" it). */
+const JOINING_WORDS = new Set('beside behind near next onto into under over above below between inside outside around through across against along from his her their its each other another while being'.split(' ').map(stem));
+/**
+ * Words in quotation marks and figures of a must-show: writing, which the stage draws none of and the narrator says
+ * (KI-977).
+ */
+const SAID_NOT_SHOWN = /["“][^"“”]*["”]|(?<![\w-])[$£€]?\d[\d,.]*(?:s|%)?(?![\w-])/g;
+
+/**
+ * KI-977: what the shots over a must-show leave out of it, in words, or null: it is carried. A block's words are
+ * shared out over two to four shots, and what it asks for with them, so one shot naming every word was the wrong
+ * test: 45 warnings on story 1's storyboard, nearly all of them false. Carried now: three quarters of its words
+ * between the shots, two of them (or all, when there are two or fewer) in one shot, words of presentation and those
+ * that only join others left out.
+ * A person, place or thing of the continuity list that it names is missed whatever the share: a small loss, but the
+ * one that matters. Words are all code can compare: a paraphrase in other words can still mislead.
+ */
+function mustShowLost(
+  detail: string,
+  covering: readonly PlannedShot[],
+  subjects: readonly PlannedSubject[],
+): string | null {
+  const bySubject = new Map(subjects.map((s) => [s.key, s.spec]));
+  // A shot shows the people and the place it lists by key, whatever words its description uses for them.
+  const text = (s: PlannedShot) => {
+    const listed = shotSubjectKeys(s).flatMap((k) => bySubject.get(k)?.name ?? []);
+    return [visibleText(s.direction, s.subjects.map((x) => x.detail.action)), ...listed].join('\n');
+  };
+  const texts = covering.map(text);
+  const said = shownWords(detail, 2);
+  const names = (s: PlannedSubject, words: ReadonlySet<string>) => {
+    const own = avoidWords(s.spec.name);
+    return own.length > 0 && own.every((w) => words.has(w));
+  };
+  const person = (s: PlannedSubject) => s.spec.castKind === 'REAL_PERSON';
+  const missed = subjects.filter((s) => {
+    // A map is people telling what it says here, never a thing to draw.
+    if (s.spec.kind === 'MAP' || !(person(s) ? mentionsName(detail, s.spec.name) : names(s, said))) return false;
+    if (covering.some((x) => shotSubjectKeys(x).includes(s.key))) return false;
+    return !texts.some((t) => (person(s) ? mentionsName(t, s.spec.name) : names(s, shownWords(t, 2))));
+  });
+  if (missed.length) return `no shot over those words shows ${[...new Set(missed.map((s) => s.spec.name))].join(', ')}`;
+  const owed = (w: string) => said.has(w) && !PRESENTATION_WORDS.has(w) && !JOINING_WORDS.has(w);
+  const wanted = avoidWords(detail.replace(SAID_NOT_SHOWN, ' ')).filter(owed);
+  if (!wanted.length) return null;
+  const { shown, most } = shownBetween(texts, wanted);
+  if (shown.length >= wanted.length * CARRIED_SHARE && most >= Math.min(2, wanted.length)) return null;
+  // Said back in the words it was asked in, not in the forms code compares.
+  const left = [...new Set(wordTokens(detail))].filter((t) => wanted.includes(stem(t)) && !shown.includes(stem(t)));
+  if (!left.length) return 'no one shot over those words shows it, only words of it here and there';
+  return `the shots over those words leave out ${left.map((w) => `"${w}"`).join(', ')}`;
 }

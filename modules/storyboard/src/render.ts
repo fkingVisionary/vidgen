@@ -1,8 +1,10 @@
-import { VISUAL_APPROACH_LABELS, type StoryboardInputs, type StoryboardQaFinding, type StorySequenceV2, type VisualApproach } from '@docengine/core';
+import { STORY_CAST_LIMITS, VISUAL_APPROACH_LABELS, type ContinuityKind, type StoryboardInputs, type StoryboardQaFinding, type StorySequenceV2, type VisualApproach } from '@docengine/core';
 import type { DraftBlock } from '@docengine/script';
 import type { DraftBeat, DraftShot, DraftSubject, StoryboardFacts } from './draft.ts';
 import { blockFacts } from './inherit.ts';
+import type { LostShot } from './normalize.ts';
 import { excludedTreatment } from './route.ts';
+import type { ShotOutput } from './schemas.ts';
 import type { CutPoint, SpineBlock } from './spine.ts';
 
 /**
@@ -28,11 +30,21 @@ export function clock(ms: number): string {
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const list = (xs: readonly string[]) => xs.filter((x) => x.trim()).join('; ');
 
-/** A cut point as the brief marks it between words: its id, kind and silence. */
-function marker(p: CutPoint): string {
+/**
+ * A cut point as the brief marks it between words: its id, kind and silence. `timed` (a channel with staging rules,
+ * KI-977): its second on the clock too, so that whoever plans sees how long a shot between two of them lasts.
+ */
+function marker(p: CutPoint, timed: boolean): string {
   const pause = p.silence.endMs - p.silence.startMs;
-  return `⟦${p.id} ${p.kind.toLowerCase()}${pause >= 100 ? ` · ${seconds(pause)} silence` : ''}${p.clipEdge ? ' · clip edge' : ''}⟧`;
+  return `⟦${p.id} ${p.kind.toLowerCase()}${timed ? ` · at ${seconds(p.atMs)}` : ''}${pause >= 100 ? ` · ${seconds(pause)} silence` : ''}${p.clipEdge ? ' · clip edge' : ''}⟧`;
 }
+
+/**
+ * KI-977: how short a shot may be, said where the cut points' seconds are read. The planner saw no lengths, so a
+ * one-word reaction became a shot under 0.7 s, which blocks approval. Asked for more than the rules require, on
+ * purpose.
+ */
+const SHOT_LENGTHS = 'Each cut point below gives its second on the narration (at 12.3 s): read from them how long a shot would last. A shot lasts at least 1.5 s, never under 1 s: a shorter reaction shares its shot with the words beside it. The seconds are for choosing cut points only; never return one.';
 
 /** A block's words with every cut point inside or around it marked. */
 export function markedText(facts: StoryboardFacts, b: SpineBlock): string {
@@ -40,12 +52,12 @@ export function markedText(facts: StoryboardFacts, b: SpineBlock): string {
   const parts: string[] = [];
   for (let i = b.first; i <= b.last; i++) {
     const p = spine.at(i);
-    if (p) parts.push(marker(p));
+    if (p) parts.push(marker(p, facts.people === true));
     const w = spine.words[i]!;
     parts.push(w.timed ? w.text : `${w.text}°`);
   }
   const end = spine.at(b.last + 1);
-  if (end) parts.push(marker(end));
+  if (end) parts.push(marker(end, facts.people === true));
   return parts.join(' ');
 }
 
@@ -176,6 +188,7 @@ function header(facts: StoryboardFacts, title: string): string {
   return [
     `# ${title}`,
     `Narration: voice run ${n.run.number} (${n.run.kind.toLowerCase()}), assembly v${n.assembly.version}, ${seconds(facts.spine.totalDurationMs)}; ${facts.spine.blocks.length} block(s) narrated${facts.spine.outOfScope.length ? `, ${facts.spine.outOfScope.length} of the script not narrated (out of scope)` : ''}; takes ${approved}/${n.takes.length} approved.`,
+    ...(facts.people ? [SHOT_LENGTHS] : []),
   ].join('\n');
 }
 
@@ -198,6 +211,20 @@ function ownerNotesBrief(notes: readonly string[] | undefined): string[] {
   return notes?.length ? [`## The owner's notes on this episode's first story (follow them where they apply)\n${notes.map((n) => `- ${n}`).join('\n')}`] : [];
 }
 
+const PLACE_KINDS: readonly ContinuityKind[] = ['ENVIRONMENT', 'LOCATION', 'BUILDING'];
+
+/**
+ * KI-977: what one film of a channel with staging rules can hold, and how much of it is proposed so far (a long
+ * script proposes its subjects section by section, none knowing the total). A guide for the planner, never a check.
+ */
+function castLimitsBrief(subjects: readonly DraftSubject[]): string {
+  const people = subjects.filter((s) => s.spec.kind === 'CHARACTER').length;
+  const places = subjects.filter((s) => PLACE_KINDS.includes(s.spec.kind)).length;
+  const things = subjects.length - people - places;
+  const L = STORY_CAST_LIMITS;
+  return `## What the whole film can hold\nAt most ${L.people} people, ${L.things} things and ${L.places} places are drawn. Proposed so far: ${people} people, ${things} things, ${places} places. Use a subject already proposed again before proposing a new one. Group anonymous people (one crowd, one set of guards); never merge two parties the story contrasts.`;
+}
+
 /**
  * The beats call's brief: the whole scope, or one section of a long one (with the subjects proposed so far). `blocks`:
  * only these blocks of it, in order (one half of a call whose one answer was cut off: the task then names their range).
@@ -218,6 +245,7 @@ export function beatsPrompt(facts: StoryboardFacts, o: { title: string; sequence
     ...(era ? [era] : []),
     continuityBrief(facts, sequences),
     ...(o.subjects?.length ? [`${subjectsBrief(o.subjects)}\nKeep these keys for the same subjects; number new ones after them.`] : []),
+    ...(facts.people ? [castLimitsBrief(o.subjects ?? [])] : []),
     ...ownerNotesBrief(o.ownerNotes),
     `# Task\nPlan the visual beats from ${first.id} to ${last.id}${o.blocks ? ` (this part${o.sequence !== undefined ? ` of section ${o.sequence}` : ''} only)` : o.sequence !== undefined ? ` (section ${o.sequence} only)` : ''}: every word in exactly one beat, beats in order, each from and to a cut point above. Give each beat its three approach options, and propose the continuity subjects.`,
   ].join('\n\n');
@@ -240,9 +268,103 @@ function blocksOfBeats(facts: StoryboardFacts, beats: readonly DraftBeat[]): Spi
   return facts.spine.blocks.filter((b) => keys.has(b.key));
 }
 
+/**
+ * KI-977: a shot as it is, every content field under the name its answer has: what a repair or a re-plan is asked to
+ * write again whole, so that nothing it was not shown is lost. The labels code adds by itself are left out.
+ */
+export function shotAsIs(s: DraftShot): ShotOutput & { key: string } {
+  const { spec } = s;
+  const style = spec.styleOverrides;
+  return {
+    key: s.key,
+    beatKey: s.beatKey,
+    narration: s.narration,
+    silenceAt: s.silenceAt,
+    visualFrom: s.visualFrom,
+    visualTo: s.visualTo,
+    cutIn: s.cutIn,
+    cutOut: s.cutOut,
+    // A placeholder has no treatment; it is listed as it is, empty.
+    treatment: s.treatment as ShotOutput['treatment'],
+    method: s.method,
+    infoClass: s.proposedClass,
+    purpose: spec.purpose,
+    description: spec.description,
+    composition: spec.composition,
+    shotType: spec.shotType,
+    camera: spec.camera,
+    movement: spec.movement,
+    environment: spec.environment,
+    objects: spec.objects,
+    lighting: spec.lighting,
+    mood: spec.mood,
+    transitionIn: spec.transitionIn,
+    transitionOut: spec.transitionOut,
+    continuityNotes: spec.continuity.notes,
+    mustShow: spec.mustShow.map((m) => ({ detail: m.detail, claimKeys: m.claimKeys })),
+    // A stored shot also holds what its words inherit to avoid: code adds that again.
+    mustAvoid: spec.mustAvoid.filter((m) => m.origin === 'STORYBOARD').map((m) => m.text),
+    specifics: spec.specifics,
+    overlays: spec.overlays.filter((o) => !o.auto).map((o) => ({ kind: o.kind, text: o.text, reason: o.reason, claimKeys: o.claimKeys })),
+    uncertaintyDevice: spec.uncertaintyDevice,
+    dataSpec: spec.dataSpec,
+    style: {
+      realism: style.realism ?? null,
+      filmGrain: style.filmGrain ?? null,
+      motionIntensity: style.motionIntensity ?? null,
+      lighting: style.lighting ?? null,
+    },
+    subjects: s.subjects.map((x) => ({ subjectKey: x.subjectKey, ...x.detail })),
+    claims: s.claims,
+    notes: spec.notes,
+  };
+}
+
+/** KI-977: the shot before a beat and the shot after it, a line each, for the new shots between them to match. */
+function besideBeat(
+  facts: StoryboardFacts,
+  b: DraftBeat,
+  shots: readonly DraftShot[],
+): { before: string; after: string } {
+  const at = (id: string) => facts.spine.point(id)?.position ?? -1;
+  // A shot over a pause alone comes before the words that start there.
+  const place = (s: DraftShot) => at(s.narration?.from ?? s.silenceAt ?? '') * 2 + (s.narration ? 1 : 0);
+  const others = shots.filter((s) => s.beatKey !== b.key && place(s) >= 0).sort((x, y) => place(x) - place(y));
+  const line = (s: DraftShot | undefined, none: string) => {
+    if (!s) return none;
+    const text = s.spec.description.replace(/\s+/g, ' ');
+    const listed = [...s.subjects.map((x) => x.subjectKey), ...(s.spec.environment.subjectKey ? [`in ${s.spec.environment.subjectKey}`] : [])];
+    return `${s.key}, ${s.treatment ?? 'no plan'} — ${text.length > 240 ? `${text.slice(0, 239)}…` : text || '(no description)'}${listed.length ? ` (${listed.join(', ')})` : ''}`;
+  };
+  return {
+    before: `The shot before it, in another beat: ${line(others.filter((s) => place(s) <= at(b.narration.from) * 2).at(-1), 'none, the narration starts here')}`,
+    after: `The shot after it, in another beat: ${line(others.find((s) => place(s) >= at(b.narration.to) * 2), 'none, the narration ends here')}`,
+  };
+}
+
+/**
+ * The shots of these beats as they are, for a re-plan that changes only what it is told to (KI-977): each beat's whole,
+ * between the two beside it.
+ */
+function currentBrief(
+  facts: StoryboardFacts,
+  beats: readonly DraftBeat[],
+  current: readonly DraftShot[],
+  all: readonly DraftShot[],
+): string {
+  const parts = beats.map((b) => {
+    const { before, after } = besideBeat(facts, b, all);
+    return [`### ${b.key}`, before, ...current.filter((s) => s.beatKey === b.key).map((s) => `- ${JSON.stringify(shotAsIs(s))}`), after].join('\n');
+  });
+  return `## Their shots now (write them again whole, changing only what the instructions ask)\n${parts.join('\n')}`;
+}
+
 /** A shots call's brief: one section's beats, the approach's treatment for each, their narration, the subjects and the cast. */
-export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: readonly DraftBeat[]; subjects: readonly DraftSubject[]; approach: VisualApproach; instructions?: string; current?: readonly DraftShot[]; candidates?: StoryboardInputs['candidates']; ownerNotes?: readonly string[] }): string {
+export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: readonly DraftBeat[]; subjects: readonly DraftSubject[]; approach: VisualApproach; instructions?: string; current?: readonly DraftShot[]; /** Every shot of the version, for those beside a beat. */ all?: readonly DraftShot[]; candidates?: StoryboardInputs['candidates']; ownerNotes?: readonly string[] }): string {
   const blocks = blocksOfBeats(facts, o.beats);
+  // KI-977: with instructions ("Fix these"), a channel with staging rules shows each shot whole; without, all is
+  // planned afresh.
+  const whole = facts.people === true && !!o.instructions;
   const era = o.candidates ? eraBrief(facts, o.candidates, [...new Set(blocks.map((b) => b.sequence))]) : null;
   const parts = [
     header(facts, o.title),
@@ -253,34 +375,52 @@ export function shotsPrompt(facts: StoryboardFacts, o: { title: string; beats: r
     dataBrief(facts),
     ...(era ? [era] : []),
   ];
-  if (o.current?.length) parts.push(`## Their shots now (to be replaced)\n${o.current.map((s) => `- ${s.key} of ${s.beatKey}: ${s.narration ? `${s.narration.from} → ${s.narration.to}` : `silence at ${s.silenceAt}`}, ${s.treatment ?? 'no plan'} — ${s.spec.description || '(no description)'}`).join('\n')}`);
+  if (o.current?.length && whole) parts.push(currentBrief(facts, o.beats, o.current, o.all ?? o.current));
+  else if (o.current?.length) parts.push(`## Their shots now (to be replaced)\n${o.current.map((s) => `- ${s.key} of ${s.beatKey}: ${s.narration ? `${s.narration.from} → ${s.narration.to}` : `silence at ${s.silenceAt}`}, ${s.treatment ?? 'no plan'} — ${s.spec.description || '(no description)'}`).join('\n')}`);
   parts.push(...ownerNotesBrief(o.ownerNotes));
   if (o.instructions) parts.push(`## The editor's instructions\n${o.instructions}`);
   parts.push(
-    `# Task\nPlan the shots of ${o.beats.map((b) => b.key).join(', ')}: each beat tiled by its shots from its first cut point to its last.${o.instructions ? ' Follow the editor\'s instructions; you may revise a beat\'s concept or treatment (beats), within the class matrix.' : ' Leave beats empty unless a beat\'s concept must change.'}`,
+    `# Task\nPlan the shots of ${o.beats.map((b) => b.key).join(', ')}: each beat tiled by its shots from its first cut point to its last.${o.instructions ? ' Follow the editor\'s instructions; you may revise a beat\'s concept or treatment (beats), within the class matrix.' : ' Leave beats empty unless a beat\'s concept must change.'}${whole ? ' Keep every field a finding or the instructions do not name exactly as it is.' : ''}`,
   );
   return parts.join('\n\n');
 }
 
-/** The repair call's brief: each beat with its shots as they are and what the checks found. */
-export function repairPrompt(facts: StoryboardFacts, o: { title: string; beats: readonly DraftBeat[]; shots: readonly DraftShot[]; subjects: readonly DraftSubject[]; approach: VisualApproach; findings: readonly StoryboardQaFinding[]; partition: readonly string[] }): string {
+/**
+ * What a repair already being asked is told of besides, on a channel with staging rules: warnings, which never ask for
+ * one (KI-977).
+ */
+const TOLD_TOO: readonly StoryboardQaFinding['kind'][] = ['WRITTEN_DEVICE', 'NO_PERSON_LISTED'];
+
+/**
+ * The repair call's brief: each beat with its shots as they are and what the checks found. On a channel with staging
+ * rules (KI-977) the shots are whole (shotAsIs), between the two beside them, with the planned shots code had to drop
+ * and the owner's notes: a repair wrote back what it was shown, so what it was not shown was lost.
+ */
+export function repairPrompt(facts: StoryboardFacts, o: { title: string; beats: readonly DraftBeat[]; shots: readonly DraftShot[]; subjects: readonly DraftSubject[]; approach: VisualApproach; findings: readonly StoryboardQaFinding[]; partition: readonly string[]; lost?: readonly LostShot[]; ownerNotes?: readonly string[] }): string {
+  const people = facts.people === true;
   const parts = [header(facts, o.title), castBrief(facts), subjectsBrief(o.subjects)];
   for (const b of o.beats) {
     const own = o.shots.filter((s) => s.beatKey === b.key);
     const keys = new Set([b.key, ...own.map((s) => s.key)]);
-    const found = o.findings.filter((f) => f.severity === 'BLOCKING' && f.ref && keys.has(f.ref));
+    const found = o.findings.filter((f) => (f.severity === 'BLOCKING' || (people && TOLD_TOO.includes(f.kind))) && f.ref && keys.has(f.ref));
+    const beside = people ? besideBeat(facts, b, o.shots) : null;
+    const asIs = (s: DraftShot) => (people ? shotAsIs(s) : { key: s.key, narration: s.narration, silenceAt: s.silenceAt, treatment: s.treatment, method: s.method, claims: s.claims, subjects: s.subjects.map((x) => ({ subjectKey: x.subjectKey, ...x.detail })), description: s.spec.description, specifics: s.spec.specifics, overlays: s.spec.overlays, uncertaintyDevice: s.spec.uncertaintyDevice });
     parts.push(
       [
         `## ${b.key} "${b.content.title}" ${b.narration.from} → ${b.narration.to} (${b.content.options[o.approach].treatment})`,
         o.partition.includes(b.key) ? 'Its shots did not tile it: they were repaired by code beyond the limit.' : '',
+        ...(o.lost ?? []).filter((x) => x.beatKey === b.key).map((x) => `A shot planned over ${x.from} → ${x.to} could not be placed there, so the shot beside it was stretched over its words. Plan that moment again, at cut points listed below: ${x.description || '(no description)'}`),
         `Findings:\n${found.length ? found.map((f) => `- ${f.kind}${f.ref ? ` (${f.ref})` : ''}: ${f.detail}`).join('\n') : '- none that name it (see above)'}`,
-        `Shots now:\n${own.length ? own.map((s) => `- ${JSON.stringify({ key: s.key, narration: s.narration, silenceAt: s.silenceAt, treatment: s.treatment, method: s.method, claims: s.claims, subjects: s.subjects.map((x) => ({ subjectKey: x.subjectKey, ...x.detail })), description: s.spec.description, specifics: s.spec.specifics, overlays: s.spec.overlays, uncertaintyDevice: s.spec.uncertaintyDevice })}`).join('\n') : '- none'}`,
+        beside?.before ?? '',
+        `Shots now:\n${own.length ? own.map((s) => `- ${JSON.stringify(asIs(s))}`).join('\n') : '- none'}`,
+        beside?.after ?? '',
       ]
         .filter(Boolean)
         .join('\n'),
     );
   }
   parts.push(narrationBriefs(facts, blocksOfBeats(facts, o.beats)));
-  parts.push(`# Task\nReturn replacement shots for ${o.beats.map((b) => b.key).join(', ')}: each beat whole, tiled from its first cut point to its last, its findings fixed and nothing made worse.`);
+  if (people) parts.push(...ownerNotesBrief(o.ownerNotes));
+  parts.push(`# Task\nReturn replacement shots for ${o.beats.map((b) => b.key).join(', ')}: each beat whole, tiled from its first cut point to its last, its findings fixed and nothing made worse.${people ? ' Keep every field a finding does not name exactly as it is.' : ''}`);
   return parts.join('\n\n');
 }

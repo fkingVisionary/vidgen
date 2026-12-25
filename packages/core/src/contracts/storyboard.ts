@@ -508,6 +508,13 @@ export const ContinuitySpec = z.object({
 });
 export type ContinuitySpec = z.infer<typeof ContinuitySpec>;
 
+/**
+ * KI-977: how many people, things and places a film of a channel with staging rules can hold, told to the planner of
+ * its beats, which knew no limit: story 1's proposed 26 people for a cast of twelve. They are the cast plan's own
+ * numbers, and a test in the animation module keeps them equal. Guidance in the brief, never a check.
+ */
+export const STORY_CAST_LIMITS = { people: 12, things: 16, places: 12 } as const;
+
 // ── QA ───────────────────────────────────────────────────────────────────────
 
 /** Deterministic storyboard QA (brief §24, guardrails §11), recomputed live in views, decisions and the gate. */
@@ -570,6 +577,10 @@ export const STORYBOARD_FINDING_KINDS = [
   'VISUAL_IMPLICATION',
   'ANACHRONISM_RISK',
   'MUST_SHOW_DROPPED',
+  /** KI-977: a shot of a channel whose stage draws no writing rests on written words (a name card, a labelled map). */
+  'WRITTEN_DEVICE',
+  /** KI-977: a shot of a channel that asks for people in every shot lists no person. */
+  'NO_PERSON_LISTED',
   'FRAMING_FACTUAL_VISUAL',
   /** The takes timing it are not all approved (approving the version needs them approved). */
   'PROVISIONAL_TIMING',
