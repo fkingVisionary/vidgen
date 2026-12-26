@@ -194,7 +194,7 @@ describe('what sending it back costs, and its second tap (KI-989)', () => {
     // The opening, the links and the ending are one piece of work.
     expect(againLines(v, ['OPENING', 'LINKS', 'ENDING'], 'visual')).toEqual([{ label: 'The opening, The links between stories, The ending', text: 'about $1.20 and 25 min of work, as before' }]);
     expect(againLines(v, ['OPENING', 'S2', 'ENDING'], 'visual')).toEqual([
-      { label: 'The opening, The ending', text: 'about $1.20 and 25 min of work, as before' },
+      { label: 'The opening, The ending', text: 'at most about $1.20 and 25 min of work, as before' },
       { label: "Diocletian's price edict", text: 'usually about $15.15 and 1 h 30 min of work' },
       { label: 'Together', text: 'about $16.35 and 1 h 55 min of work' },
     ]);

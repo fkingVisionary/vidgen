@@ -155,6 +155,8 @@ export interface EpisodeAccountCheckView {
   answered: boolean;
   /** The channel's sign-in has ended: it has to be connected again. */
   signInEnded: boolean;
+  /** Connecting the channel again is what helps, though the page still counts it as connected: the link stands beside. */
+  connectAgain?: true;
   /** What came of it, in the owner's words. */
   sentence: string;
 }
@@ -174,7 +176,10 @@ export interface EpisodeRemakeFigure {
 /** By what is wrong there. The title and thumbnail have no such question: both say the same. */
 export type EpisodeRemakeFigures = Record<'words' | 'visual', EpisodeRemakeFigure>;
 
-/** The places of the presenter's parts: made from one project, in one go, however many of them are named (KI-989). */
+/**
+ * The places of the presenter's parts (KI-989): they are made from one project and share its figures. New words make all
+ * of them again; what is shown only those that are named.
+ */
 export const EPISODE_PRESENTER_PLACES: readonly string[] = ['OPENING', 'LINKS', 'ENDING'];
 
 /** One place the owner can say is wrong ("Not this one"): what decideFinal's REJECT targets. */
@@ -322,7 +327,8 @@ export const EPISODE_FINAL_WORDS = {
     ready: 'YouTube says that your account can take this video.',
     notYet: 'YouTube still says that your account cannot take videos over 15 minutes. If you have just confirmed it, wait a minute and press “Check again”.',
     signInEnded: 'YouTube no longer accepts the channel’s sign-in. Connect it again.',
-    notAsked: 'YouTube could not be asked just now. What you see here is from the last time it answered.',
+    /** No answer, or one that is a refusal: true of both. */
+    notAsked: 'YouTube did not say anything new about your account just now. What you see here is from the last time it did.',
     notStated: 'YouTube answered, but did not say whether your account can take long videos. What you see here is what was known before.',
     studioKey: 'Google did not accept the studio’s own key, so YouTube could not be asked, and an upload would not go through now. This is a setting of the studio, not of your channel, and connecting the channel again does not help.',
     keyChanged: 'The studio’s key was changed since this channel was connected, so YouTube could not be asked, and an upload would not go through now. Connect the channel again on its page.',

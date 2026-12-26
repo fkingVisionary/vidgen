@@ -406,10 +406,10 @@ describe('Watch and approve (V5)', () => {
     const storyId = segment.storyProjectId!;
     /** A finished job of a real run (written by hand: nothing is made or paid), `minutes` long, with what its calls cost. */
     let at = Date.now() - 86_400_000;
-    const job = async (projectId: string, type: 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER' | 'EPISODE_FRAME_RENDER', minutes: number, calls: Partial<Prisma.ProviderCallUncheckedCreateInput>[], o: { input?: Prisma.InputJsonValue; isMock?: boolean; status?: 'SUCCEEDED' | 'FAILED'; attempts?: number } = {}) => {
+    const job = async (projectId: string, type: 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER' | 'EPISODE_FRAME_RENDER', minutes: number, calls: Partial<Prisma.ProviderCallUncheckedCreateInput>[], o: { input?: Prisma.InputJsonValue; isMock?: boolean; status?: 'SUCCEEDED' | 'FAILED'; attempts?: number; result?: Prisma.InputJsonValue } = {}) => {
       const startedAt = new Date(at);
       at += minutes * 60_000 + 1_000;
-      const j = await db.job.create({ data: { projectId, type, status: o.status ?? 'SUCCEEDED', phaseSeq: at % 1_000_000, input: o.input ?? {}, attempts: o.attempts ?? 1, isMock: o.isMock ?? false, startedAt, completedAt: new Date(startedAt.getTime() + minutes * 60_000) } });
+      const j = await db.job.create({ data: { projectId, type, status: o.status ?? 'SUCCEEDED', phaseSeq: at % 1_000_000, input: o.input ?? {}, attempts: o.attempts ?? 1, isMock: o.isMock ?? false, ...(o.result ? { result: o.result } : {}), startedAt, completedAt: new Date(startedAt.getTime() + minutes * 60_000) } });
       for (const call of calls) await db.providerCall.create({ data: { projectId, jobId: j.id, kind: 'AI', provider: 'test', operation: 'test', status: 'SUCCEEDED', startedAt, ...call } });
       return j;
     };
@@ -474,6 +474,8 @@ describe('Watch and approve (V5)', () => {
     // One that took scenes over from the render before (KI-896), and the presenter's parts that were sent back: parts.
     await render(await job(storyId, 'ANIMATION_RENDER', 4, [{ actualCostUsd: 0.6 }]), board.id, { report: { stagingKept: { mode: 'on', of: 100, kept: 97 } } });
     await job(frameId, 'EPISODE_FRAME_RENDER', 3, [{ actualCostUsd: 0.1 }], { input: { fixes: { INTRO: ['slower'] } } });
+    // Asked for again after a story changed, it made one part and left the others as they were: a part too.
+    await job(frameId, 'EPISODE_FRAME_RENDER', 2, [{ actualCostUsd: 0.05 }], { result: { rendered: ['LINK1'], skipped: ['INTRO', 'OUTRO'] } });
     expect((await again()).S1!.visual.usd).toBe(9);
     expect((await again()).OPENING!.visual).toEqual({ basis: 'RECORDED', usd: 1.2, minutes: 25 });
 

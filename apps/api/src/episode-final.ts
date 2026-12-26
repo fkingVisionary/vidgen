@@ -188,7 +188,12 @@ export function accountCheckView(
   if (check && !v.account.connected) return { answered: true, signInEnded: true, sentence: w.signInEnded };
   // It is asked at most once a minute, so an answer from the minute before counts as one now.
   const answered = check !== null && !check.unread && askedAt.getTime() - check.checkedAt.getTime() < CONNECTION_CHECK_MIN_MS;
-  if (!answered) return { answered, signInEnded: false, sentence: check?.unread ? w[UNREAD_WORDS[check.unread]] : w.notAsked };
+  if (!answered) {
+    const again = check?.unread === 'KEY_CHANGED' ? { connectAgain: true as const } : {};
+    return { answered, signInEnded: false, ...again, sentence: check?.unread ? w[UNREAD_WORDS[check.unread]] : w.notAsked };
+  }
+  // Connected a moment ago, and it did not state this: that is no "still not".
+  if (check.longUploads === null) return { answered: false, signInEnded: false, sentence: w.notStated };
   return { answered, signInEnded: false, sentence: isLong(v.cut?.durationMs ?? null) && !v.account.longUploads ? w.notYet : w.ready };
 }
 
@@ -265,7 +270,7 @@ export function sendBackPlaces(segments: readonly { segmentKey: string; role: st
 
 /**
  * What making each place again costs and takes (KI-989), by the place's key; nothing for EPISODE, which stops it. The
- * presenter's places share one figure: they are parts of one project and are made again in one go. When the figures
+ * presenter's places share one figure, as they are parts of one project (EPISODE_PRESENTER_PLACES). When the figures
  * cannot be read every one is unknown, and the page says so: they never keep it from opening.
  */
 async function remakeFigures(

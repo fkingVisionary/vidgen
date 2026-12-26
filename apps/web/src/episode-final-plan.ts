@@ -265,18 +265,24 @@ export interface AgainLine {
 
 /**
  * What making the picked places again costs and takes, a line each, and their sum where there are several. The
- * presenter's places are one piece of work, however many are picked, so they share a line and are counted once. Until
- * the owner said whether it is what is said or shown, both are given, so the choice is made knowing what each costs.
+ * presenter's places share their figures, so they share a line and are counted once: for some of them, what is shown
+ * costs at most that. Until the owner said whether it is what is said or shown, both are given, so the choice is made
+ * knowing what each costs.
  */
 export function againLines(v: Pick<EpisodeFinalView, 'sendBack'>, picked: readonly string[], kind: 'words' | 'visual' | null): AgainLine[] {
   const places = v.sendBack.places.filter((p) => picked.includes(p.key) && p.key !== 'EPISODE');
   const presenter = places.filter((p) => EPISODE_PRESENTER_PLACES.includes(p.key));
   const groups = places.filter((p) => !presenter.includes(p) || p === presenter[0]).map((p) => ({ key: p.key, segment: p.segment, label: (p === presenter[0] ? presenter : [p]).map((x) => x.label).join(', ') }));
   const of = (key: string, k: 'words' | 'visual') => v.sendBack.again[key]?.[k] ?? UNKNOWN;
+  const some = presenter.length > 0 && presenter.length < v.sendBack.places.filter((p) => EPISODE_PRESENTER_PLACES.includes(p.key)).length;
+  const words = (key: string, k: 'words' | 'visual') => {
+    const said = figureWords(of(key, k));
+    return some && k === 'visual' && key === presenter[0]!.key && said.startsWith('about ') ? `at most ${said}` : said;
+  };
   const lines = groups.map((g): AgainLine => {
     if (!g.segment) return { label: g.label, text: figureWords(of(g.key, 'words')) };
-    if (kind) return { label: g.label, text: figureWords(of(g.key, kind)) };
-    return { label: g.label, text: v.sendBack.kinds.map((k) => `${k.label}: ${figureWords(of(g.key, k.kind))}`).join('. ') };
+    if (kind) return { label: g.label, text: words(g.key, kind) };
+    return { label: g.label, text: v.sendBack.kinds.map((k) => `${k.label}: ${words(g.key, k.kind)}`).join('. ') };
   });
   if (groups.length < 2 || !kind) return lines;
   const figures = groups.map((g) => of(g.key, kind));

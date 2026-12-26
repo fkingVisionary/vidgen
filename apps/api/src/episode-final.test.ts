@@ -209,12 +209,14 @@ describe('what came of asking YouTube about the account again (KI-989)', () => {
     const unread = (why: ConnectionCheck['unread'], secondsAgo = 3 * 86_400) => accountCheckView({ ...at(secondsAgo), unread: why }, page(), NOW);
     expect(unread('NO_ANSWER')).toEqual({ answered: false, signInEnded: false, sentence: words.notAsked });
     expect(unread('STUDIO_KEY')).toEqual({ answered: false, signInEnded: false, sentence: words.studioKey });
-    expect(unread('KEY_CHANGED')).toEqual({ answered: false, signInEnded: false, sentence: words.keyChanged });
+    expect(unread('KEY_CHANGED')).toEqual({ answered: false, signInEnded: false, connectAgain: true, sentence: words.keyChanged });
     expect(unread('NOT_STATED')).toEqual({ answered: false, signInEnded: false, sentence: words.notStated });
     expect(unread('STUDIO_KEY', 30).sentence).toBe(words.studioKey);
     expect(words.studioKey).toMatch(/connecting the channel again does not help/);
     expect(words.keyChanged).toMatch(/Connect the channel again/);
     expect(words.notStated).not.toMatch(/could not be asked/);
+    // Connected a moment ago, and YouTube did not state it then: it did not say that the account still cannot.
+    expect(accountCheckView({ longUploads: null, checkedAt: at(5).checkedAt }, page(), NOW)).toEqual({ answered: false, signInEnded: false, sentence: words.notStated });
     // The look itself found that Google no longer takes the sign-in.
     expect(accountCheckView(at(3 * 86_400), page({ connected: false }), NOW)).toEqual({ answered: true, signInEnded: true, sentence: words.signInEnded });
     // Never connected: nothing was looked at, so no sign-in is said to have ended.

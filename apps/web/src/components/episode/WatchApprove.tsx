@@ -652,7 +652,8 @@ function useAccountCheck(v: EpisodeFinalView) {
   const own = useMutation({ mutationFn: look });
   const told = (by: 'OWNER' | 'PAGE', r: { data: EpisodeAccountCheckView | undefined; error: Error | null }) =>
     r.error ? accountSaid(by, { error: { message: r.error.message, status: r.error instanceof ApiError ? r.error.status : undefined } }) : r.data ? accountSaid(by, { check: r.data }) : null;
-  return { said: own.data || own.error ? told('OWNER', own) : told('PAGE', opening), pending: opening.isFetching || own.isPending, checking: own.isPending, again: () => own.mutate() };
+  const newest = own.data || own.error ? own : opening;
+  return { said: newest === own ? told('OWNER', own) : told('PAGE', opening), connectAgain: !!newest.data?.connectAgain, pending: opening.isFetching || own.isPending, checking: own.isPending, again: () => own.mutate() };
 }
 
 /** The page at Gate 2. */
@@ -721,7 +722,12 @@ export function WatchApprove({ v }: { v: EpisodeFinalView }) {
           )}
           {account.said && !account.checking && (
             <p role="status" className="text-sm leading-snug break-words text-stone-700" data-account-said>
-              {account.said}
+              {account.said}{' '}
+              {account.connectAgain && !notConnected && (
+                <a href={v.account.connectHref} className="inline-flex min-h-11 items-center font-semibold underline" data-connect-again>
+                  {WATCH_WORDS.connect}
+                </a>
+              )}
             </p>
           )}
           <div className="space-y-2">

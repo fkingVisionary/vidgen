@@ -119,7 +119,10 @@ export function storyRemake(runs: readonly StepRun[], durations: UnitDurations):
   return { visual: figure('visual'), words: figure('words') };
 }
 
-/** The presenter's parts, which are made again together: the frame project's own runs, else unknown. */
+/**
+ * The presenter's parts: the frame project's own runs, else unknown. New words are recorded and shown again for all of
+ * them; of what is shown only the parts named are made again, so for one or two of them that figure is the most it is.
+ */
 export function presenterRemake(runs: readonly StepRun[]): EpisodeRemakeFigures {
   const own = figuresOf(runs, 'EPISODE_FRAME_RENDER', ['SCRIPT', 'VOICE']);
   return { visual: own.visual ?? UNKNOWN_REMAKE, words: own.words ?? UNKNOWN_REMAKE };
@@ -167,7 +170,9 @@ export async function loadStepRuns(db: Pick<Database, '$queryRaw'>, projectIds: 
     SELECT j.project_id::text AS project_id, j.type::text AS type, j.status::text AS status,
            COALESCE(r.storyboard_id::text, md5(j.input::text)) AS work,
            c.usd, NOT (j.is_mock OR c.unknown) AS priced,
-           (COALESCE(r.kept, 0) > 0 OR (j.type = 'EPISODE_FRAME_RENDER' AND jsonb_exists(j.input, 'fixes'))) AS partial,
+           (COALESCE(r.kept, 0) > 0 OR (j.type = 'EPISODE_FRAME_RENDER' AND (jsonb_exists(j.input, 'fixes')
+             -- asked for again after a story changed, it makes only the parts that are not as they were
+             OR COALESCE(jsonb_path_exists(j.result, '$.skipped[0]'), false)))) AS partial,
            CASE WHEN j.started_at IS NULL THEN 0
                 WHEN j.status = 'CANCELLED' OR ${INTERRUPTED} THEN NULL
                 ELSE extract(epoch FROM j.completed_at - j.started_at) END::float8 AS seconds
