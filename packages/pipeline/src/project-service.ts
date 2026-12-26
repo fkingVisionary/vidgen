@@ -488,7 +488,16 @@ export class ProjectService {
         // KI-984: a failed render's Retry stands beside the form for a new one: whichever is asked for second waits, as
         // the form itself does, wherever the project was when the other began.
         if (old.type === 'ANIMATION_RENDER') await this.requireNoRender(tx, project.id);
-        return this.insertJob(tx, project, old.type, old.languageVersionId, old.input as Prisma.InputJsonValue, actor, old.id, old.checkpoint);
+        const again = await this.insertJob(tx, project, old.type, old.languageVersionId, old.input as Prisma.InputJsonValue, actor, old.id, old.checkpoint);
+        // Its row waits with the new job from now on. Left as it was until a worker took the job (an hour, behind
+        // another story's render), all that reads it went on saying that the render had failed.
+        if (old.type === 'ANIMATION_RENDER') {
+          await tx.animationRender.updateMany({
+            where: { jobId: old.id, projectId: project.id, status: { not: 'SUCCEEDED' } },
+            data: { status: 'QUEUED', jobId: again.id, error: null, finishedAt: null },
+          });
+        }
+        return again;
       }
       const phase = jobPhase(old.type);
 
@@ -1411,9 +1420,13 @@ export class ProjectService {
     // worker died on the job's last try) left the row RUNNING, and all that reads the row (the story's page, the
     // episode's lanes) waited for a render nobody was making. A row the job's code has closed is left as it is.
     if (job.type === 'ANIMATION_RENDER') {
+      // KI-984: one that could not read what it was asked for never began, and every try of it stops the same way. Its
+      // own words stay: by them the Animation page offers no Retry (renderRetry), and nothing is said to be kept.
+      const unread = /^(?:[A-Za-z]*Error: )?The render job's input cannot be read/.test(job.error ?? '');
+      const error = how.abandoned ? RENDER_ABANDONED_NOTE : unread ? job.error : RENDER_UNFINISHED_NOTE;
       await tx.animationRender.updateMany({
         where: { jobId: job.id, status: { in: ['QUEUED', 'RUNNING'] } },
-        data: { status: 'FAILED', error: how.abandoned ? RENDER_ABANDONED_NOTE : RENDER_UNFINISHED_NOTE, finishedAt: new Date() },
+        data: { status: 'FAILED', error, finishedAt: new Date() },
       });
     }
     if (isSideJob(job.type)) return; // a failed side job leaves the project where it is (the job shows the error)

@@ -1290,7 +1290,7 @@ describe('"Fix this" on a finished story (KI-984)', () => {
     expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
   });
 
-  it('over what the episode has left, no budget rises by itself: it is said once, and nothing starts', async () => {
+  it('over what the episode has left, no budget rises by itself: it is said once, nothing starts, and the finished video can be kept', async () => {
     const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 90 });
     await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 50 });
     await advance(s.d, s.ep.episodeId);
@@ -1300,8 +1300,31 @@ describe('"Fix this" on a finished story (KI-984)', () => {
     expect(committedUsd + 6).toBeGreaterThan(episodeCapUsd);
     await s.resume({ action: 'CONTINUE' });
     expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
-    expect(await s.held()).toMatchObject({ kind: 'budget', key: expect.stringMatching(/:episode$/), message: expect.stringContaining('$6.00') });
+    const hold = await s.held();
+    expect(hold).toMatchObject({ kind: 'budget', key: expect.stringMatching(/:episode$/), message: expect.stringContaining('$6.00') });
+    expect(hold.choices.map((c) => c.action)).toEqual(['CONTINUE', 'ACCEPT']);
+    // Going on with nothing raised finds no more room: asked again, and still nothing is granted.
+    await s.resume({ action: 'CONTINUE' });
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
     expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
+    // Kept as it is: the finished video joins the episode, with no money and no render (it was the larger budget or none).
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
+  });
+
+  it('is told before anything is sent where the episode has no room for the render, and what its budget has to be', async () => {
+    const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 90 });
+    const room = () => s.ep.episodes.renderAgainRoom(s.story, { animation: s.animation, renderCeilingUsd: 10 });
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 0, blocked: null });
+    await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 50 });
+    const { committedUsd } = await episodeBudget(db, s.ep.episodeId);
+    const needs = Math.ceil(Math.round((committedUsd + 6) * 100) / 100);
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 6, blocked: expect.stringContaining(`It has to be at least $${needs} first`) });
+    // With that budget it can be sent, and asks for the render's price alone.
+    await db.episode.update({ where: { id: s.ep.episodeId }, data: { episodeCapUsd: needs } });
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 6, blocked: null });
   });
 
   it('a render that cannot be asked for now is said once, with the finished video to keep; "try again" asks for it once it can be', async () => {

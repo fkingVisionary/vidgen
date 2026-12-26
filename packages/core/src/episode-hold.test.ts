@@ -374,6 +374,16 @@ describe('ownerHold: every hold in the owner words', () => {
       details: null,
       choices: [{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: null }],
     });
+    // KI-984: a story made again as its owner asked: what for, and the finished video to keep instead.
+    const goOn = { action: 'CONTINUE' as const, label: "Go on: the episode's cap is raised" };
+    const asked = "The episode cannot afford to grant story K1 \"The Van\" $6.00 for its render again as its owner asked: it has $87.60 committed of its $88.00 cap. Raise the episode's cap, then go on";
+    const again = hold({ kind: 'budget', code: 'budget', message: asked, choices: [goOn, { action: 'ACCEPT', label: "Keep K1's render as it is" }] });
+    expect(again.sentence).toMatch(/^There is not enough left in this episode’s budget to make .+ again with your change\. It needs to be at least \$94\. Or keep the finished video as it is\.$/);
+    expect(again.choices.map((c) => c.action)).toEqual(['CONTINUE', 'ACCEPT']);
+    expect(again.choices[1]!.label).toMatch(/^Keep .+ as it is$/);
+    const first = hold({ kind: 'budget', code: 'budget', message: asked, choices: [goOn, { action: 'ACCEPT', label: 'Keep it as it is: show me the finished story again' }] });
+    expect(first.choices[1]!.label).toBe(OWNER_HOLD_WORDS.choice.keepAndShow);
+    expect(hold({ kind: 'budget', code: 'budget', message: asked, choices: [goOn] }).sentence).not.toContain('keep');
     const fix = hold({ kind: 'budget', code: 'budget', message: "Cut v2 needs K5's pictures rendered again, which commits about $16.55: the episode has $80.00 committed of its $88.00 cap, so nothing is started. Raise the episode's cap, then go on", choices: [{ action: 'CONTINUE', label: 'Try the fix again: the episode can afford it now' }] });
     expect(fix.sentence).toBe('There is not enough left in this episode’s budget to fix the video. It needs to be at least $97.');
     expect(fix.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: null }]);

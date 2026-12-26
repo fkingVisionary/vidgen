@@ -203,8 +203,16 @@ export function FixForm({
 }) {
   const id = useId();
   const [words, setWords] = useState(start);
-  // Read as the form opens: what a story has left changes with every render of it.
-  const again = useQuery({ queryKey: ['render-again', projectId], queryFn: () => api.renderAgain(projectId!), enabled: projectId !== null, retry: 1, refetchOnMount: 'always' });
+  // Read as the form opens: what a story has left changes with every render of it. Read again while it cannot be made:
+  // its owner raises the episode's budget meanwhile, further down this page, and their words stay in the box.
+  const again = useQuery({
+    queryKey: ['render-again', projectId],
+    queryFn: () => api.renderAgain(projectId!),
+    enabled: projectId !== null,
+    retry: 1,
+    refetchOnMount: 'always',
+    refetchInterval: (q) => (q.state.data?.blocked ? 10_000 : false),
+  });
   const reading = projectId !== null && again.isPending;
   const cost = fixCost(again.data ? { ...again.data, blocked: again.data.blocked && plainReason(again.data.blocked) } : null);
   const problem = changeProblem(words);

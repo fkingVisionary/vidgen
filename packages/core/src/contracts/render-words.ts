@@ -108,11 +108,64 @@ export function watchedScenes(list: unknown): WatchedScene[] {
 
 /** A time as a player shows it ("3:12"), not a time of day ("9:30 pm") nor a longer figure ("1:02:33"). */
 const TIME = /(?<![\d:.])\d{1,3}:[0-5]\d(?![\d:]|\.\d)(?!\s*(?:[ap]\.?m\b|o['’]?clock\b))/i;
-/** A scene's number: not the start of a time ("scene 3:12"), nor a length ("scene 18, 2 seconds longer"). */
-const NUMBER = String.raw`\d{1,3}[a-z]?\b(?!:|\s*(?:s|secs?|seconds?|mins?|minutes?|times)\b)`;
-/** "scene 18", "scenes 18, 19 and 21", "scenes 18 to 20" (never "shot 3": the owner's pages say scene). */
-const SCENES = String.raw`\bscenes?\s+${NUMBER}(?:\s*(?:,|and|&|to|-|–)\s*${NUMBER})*`;
+/** A scene's number ("Scene 18: too dark"): not of a time ("scene 3:12") or a length ("scene 18, 2 seconds longer"). */
+const NUMBER = String.raw`\d{1,3}[a-z]?\b(?!:\d|\s*(?:s|secs?|seconds?|mins?|minutes?|times)\b)`;
+/** What stands between two numbers of a list of scenes. */
+const BETWEEN = String.raw`,\s*(?:and|&)|,|and|&|to|-|–`;
+/**
+ * "scene 18", "scenes 18, 19 and 21", "scenes 18 to 20" (never "shot 3": the owner's pages say scene), with every
+ * number after the first that may belong to it: scenesSaid says which do.
+ */
+const SCENES = String.raw`\bscenes?\s+${NUMBER}(?:\s*(?:${BETWEEN})\s*${NUMBER})*`;
 const NAMED = new RegExp(`${TIME.source}|${SCENES}|\\bSH\\d+[a-z]?\\b`, 'gi');
+const FURTHER = new RegExp(String.raw`(\s*)(${BETWEEN})(\s*)(0*\d{1,3})[a-z]?\b`, 'gi');
+
+/**
+ * What may follow a scene's number in a list, and not the number of some people or things ("scene 18, 3 guards"): the
+ * end, a stop or a comma, another number of the list, or a word that goes on about the scenes ("are", "need", "the").
+ */
+const GOES_ON = new RegExp(
+  String.raw`^\s*(?:$|[.,;:!?)\]"'”’…]|(?:and|&|to|or|-|–)\s*\d|(?:${[
+    "is|are|was|were|has|have|had|do|does|did|don['’]t|doesn['’]t|look|looks|feel|feels|seem|seems",
+    'need|needs|go|goes|run|runs|should|must|can|could|may|might|will|would',
+    'too|both|all|still|again|also|not|please|where|when|while|because|but|so',
+    'the|a|an|this|that|it|he|she|they|we|you|i|his|her|their|my|nobody|nothing|someone|everyone|everybody',
+    'in|on|at|from|for|with|without|until|after|before',
+  ].join('|')})\b)`,
+  'i',
+);
+
+/**
+ * How much of a match of SCENES names scenes: its first number always, a further one only where it reads as a scene's.
+ * "In scene 18, 3 guards stand too close" is about scene 18: read on over the comma, the render was told of scene 3
+ * too, and the guards lost their number. A scene missed here is still in the words, and the form shows before "Send"
+ * which ones were read. `after`: the note behind the match.
+ */
+function scenesSaid(said: string, after: string): string {
+  const many = /^scenes/i.test(said);
+  const first = new RegExp(String.raw`^scenes?\s+0*(\d{1,3})[a-z]?`, 'i').exec(said)!;
+  let end = first[0].length;
+  let last = Number(first[1]);
+  let listed = false;
+  for (const m of said.slice(end).matchAll(FURTHER)) {
+    const n = Number(m[4]);
+    const joined = /and|&/i.test(m[2]!);
+    const range = /^(?:to|-|–)$/i.test(m[2]!);
+    const next = first[0].length + m.index + m[0].length;
+    const goesOn = GOES_ON.test(said.slice(next) + after);
+    // "scenes 18 to 20", "scene 18-20"; not "change scene 18 to 3 guards". After one "scene", a comma begins something
+    // else; after "scenes", the "and" of the list ends it, whatever follows ("scenes 5 and 6 guards face away").
+    let belongs = goesOn;
+    if (range) belongs = n > last && (many || goesOn || !(m[1] || m[3]));
+    else if (many) belongs ||= joined && !listed;
+    else belongs &&= joined;
+    if (!belongs) break;
+    listed ||= joined;
+    last = n;
+    end = next;
+  }
+  return said.slice(0, end);
+}
 
 /** The scenes the numbers of "scenes 18 to 20" name. */
 function numbered(text: string, scenes: readonly WatchedScene[]): WatchedScene[] {
@@ -155,22 +208,24 @@ export function aimWords(note: string, scenes: readonly WatchedScene[]): AimedWo
   const found = new Set<string>();
   const unknown: string[] = [];
   let last = '';
-  const words = note.replace(NAMED, (said) => {
+  const words = note.replace(NAMED, (match: string, at: number) => {
+    const said = /^scene/i.test(match) ? scenesSaid(match, note.slice(at + match.length)) : match;
+    const rest = match.slice(said.length);
     if (/^SH\d/i.test(said)) {
       const s = scenes.find((x) => x.key.toLowerCase() === said.toLowerCase());
       if (s) found.add(s.key);
-      return said;
+      return match;
     }
     const about = /^\d/.test(said) ? shownAt(said, scenes) : numbered(said, scenes);
     if (!about.length) {
       if (scenes.length) unknown.push(said);
-      return said;
+      return match;
     }
     about.forEach((s) => found.add(s.key));
     const keys = [...new Set(about.map((s) => s.key.toUpperCase()))].join(', ');
-    if (keys === last) return said;
+    if (keys === last) return match;
     last = keys;
-    return `${said} (${keys})`;
+    return `${said} (${keys})${rest}`;
   });
   const about = scenes.filter((s, i) => found.has(s.key) && scenes.findIndex((x) => x.key === s.key) === i);
   return { scenes: about, unknown: [...new Set(unknown)], words: allTold(words) ? words : note };

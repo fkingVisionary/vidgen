@@ -63,6 +63,8 @@ export const EPISODE_PROGRESS_WORDS = {
     ONE_RENDER: 'Waits: one story is animated at a time',
     /** KI-937: its render was started by its owner while another story's runs: it waits in the queue for its turn. */
     QUEUED_BEHIND_RENDER: 'Waiting its turn: another story is being animated now',
+    /** KI-984: sent back with its owner's words; its render is asked for once no other story of the episode renders. */
+    AGAIN: 'Waits its turn to be animated again with your change',
     PASSED: 'Passed by the Judge. It joins the episode shortly.',
     RETRY: 'Being tried again',
     /** A render a restart (a deploy) stopped, waiting for the next worker: it carries on where it stopped (KI-23). */
@@ -342,8 +344,9 @@ export interface StoryFacts {
    * where its running attempt resumed after a restart, and whether it waits after one (KI-23). `replan`: the Judge only
    * advised on it, and its owner answered that they would re-plan the story (KI-968). `kept`: its owner kept it
    * finished, with "Make the rest" (KI-968): the Judge only advised on it, and has nothing left to say.
+   * `again`: its owner sent it back with their words ("Fix this", KI-984), and no render was asked for since.
    */
-  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean; replan?: boolean; kept?: boolean } | null;
+  render?: { status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; passed: boolean; resumed?: { scene: number; scenes: number } | null; interrupted?: boolean; replan?: boolean; kept?: boolean; again?: boolean } | null;
   /** Its queued job waits for a service that is down (KI-970, serviceAwayWords): said, not "Waiting to start". */
   away?: string | null;
   /** Its part of the running order in force (null: no order yet). */
@@ -599,7 +602,9 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
     } else if (retried) {
       [state, doing] = anyRuns ? ['WORKING', w.wait.RETRY] : ['WAIT', toStart];
     } else if (at === 'RENDER') {
-      if (f.segment?.status === 'FAILED' || render?.status === 'FAILED') {
+      const asked = running.has('ANIMATION_RENDER') || queued.has('ANIMATION_RENDER');
+      if (render?.again && !render.passed && !asked) [state, doing] = ['WAIT', w.wait.AGAIN];
+      else if (f.segment?.status === 'FAILED' || render?.status === 'FAILED') {
         // KI-658: at L0 its owner starts it again on the Animation page, once nothing of its own runs or is queued.
         const again: StoryOwnerStep | null = f.owner && !anyRuns && !anyQueued ? { kind: 'RETRY', job: 'ANIMATION_RENDER' } : null;
         state = 'FAILED';

@@ -54,6 +54,10 @@ describe('standingEscalation: a failed step is not the owner’s once it is bein
     expect(standingEscalation(failed, { ...none, renderAgain: true })).toBeNull();
     expect(standingEscalation({ ...failed, kind: 'job-failed' }, { ...none, jobsActive: true })).toBeNull();
   });
+  it('is not the owner’s once they sent the finished render back with their words, whatever it was about (KI-984)', () => {
+    for (const kind of ['render-failed', 'other', 'budget'] as const) expect(standingEscalation({ ...failed, kind }, { ...none, fixAsked: true }), kind).toBeNull();
+    expect(standingEscalation(failed, { ...none, fixAsked: false })).toBe(failed);
+  });
   it('leaves every other escalation as it is: a budget or a send-back used up is the owner’s whatever runs', () => {
     const budget = { kind: 'budget' as const, message: 'over its cap', at };
     expect(standingEscalation(budget, { jobsActive: true, render: { status: 'QUEUED', createdAt: later }, renderAgain: true })).toBe(budget);

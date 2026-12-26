@@ -613,7 +613,7 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
           The render failed: {plainReason(r.error).replace(/\.$/, '')}. {!retries ? NO_RETRY_SAID : r.jobId ? `${RETRY_SAID} ${AGAIN_SAID}` : AGAIN_SAID}
         </p>
       )}
-      {r.status === 'FAILED' && retries && r.jobId && <RenderRetry projectId={r.projectId} jobId={r.jobId} busy={busy} />}
+      {r.status === 'FAILED' && retries && r.jobId && <RenderRetry key={r.jobId} projectId={r.projectId} jobId={r.jobId} busy={busy} />}
       {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}
       {r.videoUrl && <VideoPlayer src={r.videoUrl} className="aspect-video w-full max-w-3xl rounded-md bg-black" data-render-video />}
       {r.report ? (
@@ -653,7 +653,8 @@ function RenderRetry({ projectId, jobId, busy }: { projectId: string; jobId: str
     },
   });
   const ask = retryAsk(jobId, inbox.data?.cards);
-  // Once it was sent the page shows the render waiting to start; until that is read, it is not offered twice.
+  // Once it was sent the render waits to start (retryJob), which the page shows; until that is read, it is not offered
+  // twice. A second failure is another job's, with a Retry of its own.
   const off = busy || retry.isPending || retry.isSuccess;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-render-retry={projectId}>

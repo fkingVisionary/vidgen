@@ -6,7 +6,7 @@ import { reconcileMember } from './ledger.ts';
 import type { ProductionView } from './production-facts.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
 import { FIX_UNMADE, MEMBER_ESCALATED, STORY_EARLIER, STORY_RENDER, STORY_RENDER_BUDGET, escalationOfKey, memberEscalationAnswered, storyFix } from './steps/common.ts';
-import { decideFirstStory, firstMovedOn, firstScriptAnswered, firstScriptKey, firstWatchAnswered, firstWatchKey, type FirstStoryLoad } from './steps/first-story.ts';
+import { decideFirstStory, firstMovedOn, firstScriptAnswered, firstScriptKey, firstWatchAnswered, firstWatchBudgetKey, firstWatchKey, firstWatchRefusedKey, type FirstStoryLoad } from './steps/first-story.ts';
 import { advisedRenderHold, decideProducing, earlierVideoHold, type AdvisedRender, type ProducingExtra, type StoryRenderAgain } from './steps/producing.ts';
 import { decideScripting } from './steps/scripting.ts';
 
@@ -133,6 +133,24 @@ describe('SCRIPTING at L0: story 1 made on its own pages', () => {
     expect(firstMovedOn({ status: 'STORYBOARD_APPROVED', archived: false, activeJobs: [], advised: null }, ADVICE)).toBeNull();
   });
 
+  // KI-984: its "Fix this" came to a question about money, or could not be started; it was rendered on its own page.
+  it.each([
+    ['its share is short', firstWatchBudgetKey(P1, 'change-1')],
+    ['the episode’s budget is short', `${firstWatchBudgetKey(P1, 'change-1')}:episode`],
+    ['it could not be rendered from here', firstWatchRefusedKey(P1, 'sb')],
+  ])('clears the hold a fix to story 1 came to once a render of it was asked for since, and never before: %s', (_, key) => {
+    const heldAt = at('2026-12-07T12:20:00.000Z');
+    const change: ResumeSnap = { id: 'change-1', action: 'CHANGE', escalationKey: firstWatchKey(P1, ADVICE), candidateKey: null, kind: 'first-watch', code: 'first-watch', createdAt: at('2026-12-07T12:10:00.000Z') };
+    const read = (member: Partial<MemberSnap>) => firstWatchAnswered(oneFirst({ go: true, status: 'STORYBOARD_APPROVED', resumes: [change], member, held: { key, at: heldAt } }));
+    const old = { at: at('2026-12-07T11:00:00.000Z'), failed: false };
+    // It stands with nothing new, and while another step runs: the Director would only set it again.
+    for (const m of [{}, { lastRender: old }, { lastRender: old, activeJobs: ['STORYBOARD_PREVIEW' as const] }]) expect(read(m)).toBeNull();
+    const why = expect.stringMatching(/^nothing more is asked for the fix to story 1 \(/);
+    expect(read({ lastRender: old, activeJobs: ['ANIMATION_RENDER'] })).toEqual({ escalationId: 'esc-1', heldAt, why });
+    for (const failed of [false, true]) expect(read({ lastRender: { at: at('2026-12-07T12:21:00.000Z'), failed } })).toMatchObject({ why });
+    expect(read({ archived: true })).toMatchObject({ why });
+  });
+
   it('counts a story voiced before the episode narrates as scripted', () => {
     const released = oneFirst({ go: true, status: 'STORYBOARD_APPROVED' });
     const all = { ...released, episode: { ...released.episode, restStartedAt: at('2026-12-07T13:00:00.000Z'), firstCommissions: 3 } };
@@ -227,6 +245,7 @@ describe('PRODUCING at L0: a render the Judge only advised on waits for its owne
     ['the render was kept instead, on the same hold', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', FIX_KEY, { id: 'keep', createdAt: at('2026-12-07T13:05:00.000Z') })] }, null],
     ['kept where the fix needed more money', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-1`, { id: 'keep' })] }, null],
     ['kept where it could not be rendered', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER}${P1}:${EVENT_ID}:change-1`, { id: 'keep' })] }, null],
+    ['kept where the episode’s own budget had no room for it', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-1:episode`, { id: 'keep' })] }, null],
     ['the price of an earlier fix, kept as it was, says nothing about this one', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-0`, { id: 'keep' })] }, 'ASK'],
     ['its finished render is another one now', { resumes: [answer('CHANGE', FIX_KEY)], keepable: 'ev-newer' }, null],
   ])('what came of a fix: %s', (_, o, state) => {
