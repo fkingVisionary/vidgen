@@ -2,13 +2,13 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SAY_WHAT_CAPTION_LOOK } from '@docengine/channel';
-import { EpisodeCutManifest, EpisodeSettings } from '@docengine/core';
+import { CAPTION_LOOK_CUE_STYLE, EpisodeCutManifest, EpisodeSettings } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { MockAIProvider, fileStorage, type ObjectGenerationRequest, type ObjectGenerationResult } from '@docengine/providers';
-import { CAPTION_BURN_VERSION, probeVideo } from '@docengine/render';
-import { afterEach, describe, expect, it } from 'vitest';
+import { CAPTION_BURN_VERSION, episodeCues, probeVideo, type CaptionCue } from '@docengine/render';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useTestDatabase } from '../../../test/helpers.ts';
-import { createEpisodeAssembleStage, type EpisodeAssembleDeps } from './assemble.ts';
+import { createEpisodeAssembleStage, segmentNarrationWords, type EpisodeAssembleDeps } from './assemble.ts';
 import { CutCaptionBurn, burnKeyOf, captionBurnKey } from './caption-burn.ts';
 import { createEpisodeQaStage } from './qa.ts';
 import {
@@ -30,6 +30,18 @@ import { CAPTIONS_BRAND_RULE, EPISODE_QA_TASK } from './vision-review.ts';
  * burned cut (a scripted reviewer standing in for the QA model, told the captions are intended) and borrows no report
  * from the unburned cut of the same manifest.
  */
+
+/** KI-988: what each burn was given, in order. The burn itself is the real one. */
+type Burn = { cues: readonly CaptionCue[]; crf?: number; maxrateKbps?: number; threads?: number };
+const burns = vi.hoisted(() => [] as Burn[]);
+vi.mock('@docengine/render', async (original) => {
+  const real = await original<typeof import('@docengine/render')>();
+  const burnCaptions: typeof real.burnCaptions = (a) => {
+    burns.push(a);
+    return real.burnCaptions(a);
+  };
+  return { ...real, burnCaptions };
+});
 
 const db = useTestDatabase();
 const dirs: string[] = [];
@@ -111,6 +123,20 @@ const reportOf = async (cutId: string) => {
   return db.qaReport.findUniqueOrThrow({ where: { id: cut.qaReportId! } });
 };
 
+const textsOf = (cues: readonly CaptionCue[]) => cues.map((c) => c.words.map((w) => w.text).join(' '));
+type Placed = Parameters<typeof segmentNarrationWords>[1] & { offsetMs?: number | null; durationMs?: number | null };
+/** The captions of these parts: as the look cuts them (KI-988), and as they are cut without one. The two differ. */
+async function captionsOf(parts: readonly Placed[]): Promise<string[]> {
+  const spoken = [];
+  for (const s of parts) {
+    const narration = await segmentNarrationWords(db, s);
+    spoken.push({ startMs: s.offsetMs ?? 0, durationMs: s.durationMs!, ...narration });
+  }
+  const cut = textsOf(episodeCues(spoken, CAPTION_LOOK_CUE_STYLE, { look: SAY_WHAT_CAPTION_LOOK }));
+  expect(cut).not.toEqual(textsOf(episodeCues(spoken, CAPTION_LOOK_CUE_STYLE)));
+  return cut;
+}
+
 const stored = async (f: EpisodeMediaFixture, assetId: string) => new TextDecoder().decode(await f.providers.storage.get((await db.mediaAsset.findUniqueOrThrow({ where: { id: assetId } })).storageKey));
 
 describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
@@ -139,7 +165,10 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     expect(two.assetId).not.toBe(one.assetId);
     const burn = CutCaptionBurn.parse((two.manifest as { captionBurn?: unknown }).captionBurn);
     expect(burn).toMatchObject({ key: captionBurnKey(SAY_WHAT_CAPTION_LOOK, []), version: CAPTION_BURN_VERSION, skipRoles: [] });
-    expect(burn.cues).toBeGreaterThan(0);
+    // KI-988: the captions in the picture are the look's own cut of the cut's words.
+    const inPicture = await captionsOf(EpisodeCutManifest.parse(two.manifest).segments);
+    expect(textsOf(burns.at(-1)!.cues)).toEqual(inPicture);
+    expect(burn.cues).toBe(inPicture.length);
     expect(burn.events).toBeGreaterThanOrEqual(burn.cues);
 
     // The master is the target stream and as long as before; the sidecars are the same files' words, byte for byte.
@@ -211,7 +240,11 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     await setFrameCaptionLook(db, f.frame.frameProjectId, SAY_WHAT_CAPTION_LOOK);
     const preview = await previewStoryCaptions(db, f.providers.storage, { storyProjectId, out: join(dir, 'preview', 'S1.mp4') });
     expect(preview).toMatchObject({ renderId: s1.renderId, assetId: s1.assetId, look: SAY_WHAT_CAPTION_LOOK, key: storyPreviewKey(SAY_WHAT_CAPTION_LOOK) });
-    expect(preview.cues).toBeGreaterThan(0);
+    // KI-988: cut as the episode's own captions are, and encoded as its key says it is, with four threads.
+    const inPicture = await captionsOf([{ key: 'S1', role: 'STORY', assetId: s1.assetId, durationMs: s1.durationMs }]);
+    expect(textsOf(burns.at(-1)!.cues)).toEqual(inPicture);
+    expect(preview.cues).toBe(inPicture.length);
+    expect(burns.at(-1)).toMatchObject({ crf: 23, maxrateKbps: 8_000, threads: 4 });
     expect(['pinned', 'newest']).toContain(preview.lookFrom);
     expect(Math.abs(preview.durationMs - s1.durationMs)).toBeLessThanOrEqual(40);
     const probe = await probeVideo(preview.out, { width: TEST_TARGET.width, height: TEST_TARGET.height, durationMs: s1.durationMs });

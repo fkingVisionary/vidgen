@@ -208,6 +208,13 @@ const previewFailures = new Map<string, number>();
 export const PREVIEW_RETRY_MS = 10 * 60_000;
 
 /**
+ * How long one preview may take in all, from fetching the video to storing the copy (KI-988). The burns take turns, so
+ * one that hangs would hold up every other story's until the general limit of a run, six hours. A preview takes some
+ * minutes; one that is not done at this limit is stopped and counts as a failure, and the next story has its turn.
+ */
+export const PREVIEW_LIMIT_MS = 45 * 60_000;
+
+/**
  * The key of the preview storyCaptionPreviewAsset makes for the story now: its caption look (the guide version the
  * story is pinned to, else its channel's newest), keyed as the preview keys it (storyPreviewKey). 'none': no look, or a
  * guide that cannot be read (that burn fails at once, and is remembered under this name).
@@ -239,8 +246,8 @@ async function somethingRenders(db: Database): Promise<boolean> {
  * once and reused), so the next look at the page plays the episode's own captions in a file a phone can take. Never a
  * failure of the page, which does not wait for it: a story whose guide has no caption look, or a burn that fails,
  * keeps the captions the page lays over the render. One burn at a time, and none is started while a video is being made
- * (KI-988): the page asks again on its next read. A burn that failed is logged once and left alone for
- * PREVIEW_RETRY_MS (previewFailures). Settles when this try is over; never rejects.
+ * (KI-988): the page asks again on its next read. A burn that failed, or was stopped at PREVIEW_LIMIT_MS, is logged
+ * once and left alone for PREVIEW_RETRY_MS (previewFailures). Settles when this try is over; never rejects.
  */
 export async function startCaptionPreview(db: Database, providers: ProviderSet, story: { projectId: string; renderId: string }): Promise<void> {
   const { renderId } = story;
@@ -255,15 +262,21 @@ export async function startCaptionPreview(db: Database, providers: ProviderSet, 
     const burn = `${renderId}:${await previewBurnKey(db, story.projectId)}`;
     const failedAt = previewFailures.get(burn);
     if (failedAt !== undefined && Date.now() - failedAt < PREVIEW_RETRY_MS) return;
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(), PREVIEW_LIMIT_MS);
     try {
-      await storyCaptionPreviewAsset(db, providers.storage, { renderId });
+      await storyCaptionPreviewAsset(db, providers.storage, { renderId, signal: limit.signal });
       previewFailures.delete(burn);
     } catch (err) {
       const now = Date.now();
+      const failure = err instanceof Error ? err.message : String(err);
+      const late = `it took more than ${PREVIEW_LIMIT_MS / 60_000} minutes and was stopped`;
       // A failure old enough to be tried again holds nothing back any more: forgotten, so the list stays short.
       for (const [key, at] of previewFailures) if (now - at >= PREVIEW_RETRY_MS) previewFailures.delete(key);
       previewFailures.set(burn, now);
-      console.warn(`A story's captioned preview (render ${renderId}) was not made; the page keeps the full video with captions laid over it, and the preview is not tried again for ${PREVIEW_RETRY_MS / 60_000} minutes: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`A story's captioned preview (render ${renderId}) was not made; the page keeps the full video with captions laid over it, and the preview is not tried again for ${PREVIEW_RETRY_MS / 60_000} minutes: ${limit.signal.aborted ? late : failure}`);
+    } finally {
+      clearTimeout(timer);
     }
   } finally {
     previewsUnderway.delete(renderId);

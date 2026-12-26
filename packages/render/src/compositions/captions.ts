@@ -35,7 +35,7 @@ export const CAPTION_RULES = {
 
 const TAG = /\[[^\]]*\]/g;
 const FULL_STOP = /\.["'”’)\]]*$/;
-const CLAUSE_END = /[,;:—–]["'”’)]*$/;
+export const CLAUSE_END = /[,;:—–]["'”’)]*$/;
 const PUNCTUATED = /[.!?…,;:—–]["'”’)]*$/;
 
 const textLength = (words: readonly RenderCaptionWord[]) => words.reduce((n, w, i) => n + w.text.length + (i ? 1 : 0), 0);

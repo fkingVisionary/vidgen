@@ -20,6 +20,19 @@ const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
 /** What a timed word is known by: its start on the timeline's clock, and the word. */
 export const wordKey = (startMs: number, word: string) => `${startMs}|${word}`;
 
+/**
+ * Tells the words of one key apart by their order: the voice gives both halves of "10:10" or "7/7" the same start, so
+ * that they came out as "10 10" (KI-988). The first keeps its key, the next is its second, and so on.
+ */
+function inOrder(): (key: string) => string {
+  const seen = new Map<string, number>();
+  return (key) => {
+    const before = seen.get(key) ?? 0;
+    seen.set(key, before + 1);
+    return before ? `${key}|${before + 1}` : key;
+  };
+}
+
 /** Where `word` stands as a whole word in `text` from `from` on (not inside a longer word), or -1. */
 function findWord(text: string, word: string, from: number): number {
   for (let at = text.indexOf(word, from); at >= 0; at = text.indexOf(word, at + 1)) {
@@ -41,7 +54,7 @@ const JOINS = /^(?:[%°]?[:/–‐‑-][$£€¥]?|°)$/;
 function writtenForms(entries: readonly WrittenEntry[]): { marked: Map<string, string>; joins: Map<string, string> } {
   const marked = new Map<string, string>();
   const joins = new Map<string, string>();
-  const seen = new Set<string>();
+  const numbered = inOrder();
   const marksOnly = (piece: string) => piece.length > 0 && !LETTER_OR_DIGIT.test(piece);
   for (const e of entries) {
     // Tags blanked in place, so every word's offset stands.
@@ -49,9 +62,11 @@ function writtenForms(entries: readonly WrittenEntry[]): { marked: Map<string, s
     const placed: { key: string; start: number; end: number }[] = [];
     let cursor = 0;
     for (const w of e.words) {
+      // Counted before it is looked for: a word that is not found is one of its key all the same.
+      const key = numbered(wordKey(w.startMs, w.word));
       const at = findWord(text, w.word, cursor);
       if (at < 0) continue;
-      placed.push({ key: wordKey(w.startMs, w.word), start: at, end: at + w.word.length });
+      placed.push({ key, start: at, end: at + w.word.length });
       cursor = at + w.word.length;
     }
     if (!placed.length) continue;
@@ -77,11 +92,6 @@ function writtenForms(entries: readonly WrittenEntry[]): { marked: Map<string, s
       }
     }
     placed.forEach((p, i) => marked.set(p.key, `${lead[i]}${text.slice(p.start, p.end)}${tail[i]}`));
-    for (const { key } of placed) {
-      // Two words of one key (the same word at the same moment) cannot be told apart: neither is joined to another.
-      if (seen.has(key)) joins.delete(key);
-      seen.add(key);
-    }
   }
   return { marked, joins };
 }
@@ -92,14 +102,15 @@ function writtenForms(entries: readonly WrittenEntry[]): { marked: Map<string, s
  * builder, which breaks a cue at a sentence end or a clause, never could. Each word takes the marks next to it up to
  * the next space or word ("“Alkmaar”,", "time—"); a mark standing alone (" — ") goes on the word before it, or on
  * the first word when none is before it; performance tags are left out. A word not found in its entry's text keeps
- * its own form. Keyed by wordKey.
+ * its own form. Keyed by wordKey; a second word of one key, by that key and its number (inOrder).
  */
 export const punctuatedWords = (entries: readonly WrittenEntry[]): Map<string, string> => writtenForms(entries).marked;
 
 /**
  * Timed words, each with its key on the entries' timeline, in their written forms, those of one unspaced written piece
  * joined into one (KI-988): the voice times "7" and "15" of "7:15" apart, and the captions wrote "7: 15" and could
- * break inside it. A joined piece lasts from its first word's start to its last word's end.
+ * break inside it. A joined piece lasts from its first word's start to its last word's end. `words` come in the
+ * order of the entries: of two that share a key, the first is the first there too.
  */
 export function joinedWords(
   entries: readonly WrittenEntry[],
@@ -107,8 +118,10 @@ export function joinedWords(
 ): RenderCaptionWord[] {
   const { marked, joins } = writtenForms(entries);
   const out: RenderCaptionWord[] = [];
+  const numbered = inOrder();
   let before: string | undefined;
-  for (const { key, text, startMs, endMs } of words) {
+  for (const { key: known, text, startMs, endMs } of words) {
+    const key = numbered(known);
     const written = marked.get(key) ?? text;
     const last = out.at(-1);
     if (last && before !== undefined && joins.get(key) === before) {

@@ -8,9 +8,10 @@ const guide = (look?: string): Guide => ({ channelId: 'C1', content: { profile: 
 const burn = vi.hoisted(() => ({
   /** The renders a burn was started for, in order. */
   started: [] as string[],
-  /** What the next burns do: fail, or store the preview; after waiting for `hold`, where one is set. */
+  /** What the next burns do: fail, or store the preview; after waiting for `hold`, where one is set; or hang. */
   fail: true,
   hold: null as null | Promise<void>,
+  hangs: false,
   pinned: null as unknown,
   newest: null as unknown,
   guideFails: false,
@@ -21,8 +22,11 @@ const burn = vi.hoisted(() => ({
 vi.mock('@docengine/episode-media', () => ({
   storyPreviewKey: (look: { name: string }) => `preview-of-${look.name}`,
   findStoryCaptionPreview: vi.fn(async () => null),
-  storyCaptionPreviewAsset: vi.fn(async (_db: unknown, _storage: unknown, a: { renderId: string }) => {
+  storyCaptionPreviewAsset: vi.fn(async (_db: unknown, _storage: unknown, a: { renderId: string; signal?: AbortSignal }) => {
     burn.started.push(a.renderId);
+    // Like a program that never ends: only its signal stops it, and the failure says no more than that.
+    const aborted = new Error('The operation was aborted');
+    if (burn.hangs) await new Promise((_, stopped) => a.signal?.addEventListener('abort', () => stopped(aborted)));
     if (burn.hold) await burn.hold;
     if (burn.fail) throw new Error('the encoder stopped');
     return { assetId: 'A-preview', isMock: false };
@@ -37,7 +41,7 @@ vi.mock('@docengine/animation', async (original) => ({
   getEffectiveGuide: vi.fn(async () => burn.newest),
 }));
 
-const { PREVIEW_RETRY_MS, firstStorySpend, startCaptionPreview } = await import('./first-story.ts');
+const { PREVIEW_LIMIT_MS, PREVIEW_RETRY_MS, firstStorySpend, startCaptionPreview } = await import('./first-story.ts');
 
 const asked: unknown[] = [];
 const db = {
@@ -64,6 +68,7 @@ describe("story 1's captioned preview, started by the page", () => {
     burn.started.length = 0;
     burn.fail = true;
     burn.hold = null;
+    burn.hangs = false;
     burn.pinned = guide('look-1');
     burn.newest = guide('look-newest');
     burn.guideFails = false;
@@ -172,6 +177,31 @@ describe("story 1's captioned preview, started by the page", () => {
     burn.fail = true;
     await Promise.all(['R-three', 'R-four'].map((renderId) => startCaptionPreview(db, providers, { projectId: 'P1', renderId })));
     expect(burn.started).toEqual(['R-one', 'R-two', 'R-three', 'R-four']);
+  });
+
+  it('one that hangs is stopped after 45 minutes, a failure like any other: the next has its turn (KI-988)', async () => {
+    burn.fail = false;
+    burn.hangs = true;
+    const stuck = { projectId: 'P1', renderId: 'R-stuck' };
+    const first = startCaptionPreview(db, providers, stuck);
+    const second = startCaptionPreview(db, providers, { projectId: 'P2', renderId: 'R-next' });
+    expect(PREVIEW_LIMIT_MS).toBe(2_700_000);
+    await vi.advanceTimersByTimeAsync(PREVIEW_LIMIT_MS - 1);
+    expect(burn.started).toEqual(['R-stuck']);
+    burn.hangs = false;
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([first, second]);
+    expect(burn.started).toEqual(['R-stuck', 'R-next']);
+    expect(warned).toHaveBeenCalledTimes(1);
+    const said = /render R-stuck\) was not made.*not tried again for 10 minutes: it took more than 45 minutes and was stopped$/;
+    expect(warned.mock.calls[0]![0]).toMatch(said);
+    // Left alone like any failure, then tried again. No timer of a burn that is over is left running.
+    await startCaptionPreview(db, providers, stuck);
+    expect(burn.started).toHaveLength(2);
+    vi.setSystemTime(Date.now() + PREVIEW_RETRY_MS);
+    await startCaptionPreview(db, providers, stuck);
+    expect(burn.started).toEqual(['R-stuck', 'R-next', 'R-stuck']);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('starts none while a video is being made or waits to be, and holds nothing against it (KI-988)', async () => {

@@ -70,9 +70,31 @@ describe('writtenWords: the parts of one unspaced written piece are one word (KI
     expect(writtenWords([entry('A state-of-the-art lock.', ['A', 'state', 'the', 'art', 'lock'])]).map((w) => w.text)).toEqual(['A', 'state', 'the-art', 'lock.']);
   });
 
-  it('two words that cannot be told apart are joined to nothing', () => {
-    const e = { text: '7:7 and 7:7.', words: ['7', '7', 'and', '7', '7'].map((word) => ({ word, startMs: 0, endMs: 200 })) };
-    expect(writtenWords([e])).toHaveLength(5);
+  it.each([
+    ['It opened at 10:10 a.m. that day.', 'It opened at 10 10 a.m that day', ['It', 'opened', 'at', '10:10', 'a.m.', 'that', 'day.']],
+    ['It was 11:11, he said.', 'It was 11 11 he said', ['It', 'was', '11:11,', 'he', 'said.']],
+    ['On 7/7 nobody came.', 'On 7 7 nobody came', ['On', '7/7', 'nobody', 'came.']],
+    ['He counted 10:10:10 twice.', 'He counted 10 10 10 twice', ['He', 'counted', '10:10:10', 'twice.']],
+  ])('the same number twice, at one moment, is told apart by its order: %s', (text, said, words) => {
+    // The voice says "ten ten" as one spoken form: it gives both halves the same start and the same end.
+    const e = entry(text, said.split(' '));
+    const first = e.words.find((w) => /^\d/.test(w.word))!;
+    const timed = { text, words: e.words.map((w) => (/^\d/.test(w.word) ? { ...first } : w)) };
+    const out = writtenWords([timed]);
+    expect(out.map((w) => w.text)).toEqual(words);
+    expect(out.find((w) => /^\d/.test(w.text))).toMatchObject({ startMs: first.startMs, endMs: first.endMs });
+  });
+
+  it('one of the two that was not timed, or one in another part, joins nothing wrongly', () => {
+    const at = (words: string[], startMs: number) => words.map((word) => ({ word, startMs, endMs: startMs + 200 }));
+    const texts = (...es: [string, string[]][]) =>
+      writtenWords(es.map(([text, ws]) => ({ text, words: at(ws, 0) }))).map((w) => w.text);
+    // Every word at one moment: still by their order, and each pair is its own.
+    expect(texts(['7:7 and 7:7.', ['7', '7', 'and', '7', '7']])).toEqual(['7:7', 'and', '7:7.']);
+    // The last word of one part and the first of the next share a moment and a number.
+    expect(texts(['Room 7:', ['Room', '7']], ['7 men.', ['7', 'men']])).toEqual(['Room', '7:', '7', 'men.']);
+    // One "10" alone was timed.
+    expect(texts(['At 10:10 he left.', ['At', '10', 'he', 'left']])).toEqual(['At', '10', 'he', 'left.']);
   });
 
   it('joins only words that follow each other in the list given (a segment that starts inside a piece)', () => {

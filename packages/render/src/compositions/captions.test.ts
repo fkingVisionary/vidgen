@@ -373,13 +373,40 @@ describe('the lines of a caption in a look (captionLookLines, KI-988)', () => {
     ['Across town, a stolen helicopter', ['Across town,', 'a stolen helicopter']],
     ['is heading for a cash depot.', ['is heading', 'for a cash depot.']],
     ['Three of them, armed,', ['Three of them,', 'armed,']],
-    // Not inside a number where both lines fit another way.
-    ['off at four forty-three.', ['off', 'at four forty-three.']],
+    // Not inside a number where both lines fit another way, even if a word is then left alone on its line.
+    ['off at four forty-three.', ['off at', 'four forty-three.']],
+    ['and sixteen minutes', ['and', 'sixteen minutes']],
+    // No word alone on a line where a split near it is more even.
+    ['at the helicopter base.', ['at the', 'helicopter base.']],
+    ['through the cage locks', ['through the', 'cage locks']],
+    ['Sacks of cash go up', ['Sacks of cash', 'go up']],
+    // At a comma it may stand alone, and where every other split is too wide for the band.
+    ['timeline, what was left', ['timeline,', 'what was left']],
+    ['Twenty-one G4S staff', ['Twenty-one G4S', 'staff']],
     // Short enough: one line.
     ['And they waited.', ['And they waited.']],
     ['Donaudampfschifffahrtsgesellschaft', ['Donaudampfschifffahrtsgesellschaft']],
   ])('%s', (text, drawn) => {
     expect(lines(text)).toEqual(drawn);
+  });
+
+  it('story 1: 51 of its captions of three words or more have a line of one word, 68 before that cost anything', () => {
+    const alone = inLook(STORY_ONE_WORDS)
+      .filter((c) => c.words.length > 2)
+      .map((c) => captionLookLines(LOOK, c.words, BAND).map((l) => l.map((w) => w.text)))
+      .filter((ls) => ls.length === 2 && ls.some((l) => l.length === 1));
+    expect(alone).toHaveLength(51);
+    // Those left with a short word alone: every other split is wider than the band, or inside a number.
+    const short = alone.filter((ls) => ls.some((l) => l.length === 1 && l[0]!.length <= 5));
+    expect(short.map((ls) => ls.map((l) => l.join(' ')).join(' / '))).toEqual([
+      'The warning / comes',
+      'Twenty-one G4S / staff',
+      'at / five thirty-eight,',
+      'and / sixteen minutes',
+      'after / the evacuation.',
+      'pilot / had trained.',
+      'Which leaves / those',
+    ]);
   });
 
   it('never draws a line wider than the band, and splits a caption that fits no way where it is drawn largest', () => {
