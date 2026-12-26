@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { seedAnimationLibrary } from '../channel/seed.ts';
+import { STICK_BUILD } from './prompts.ts';
 import { FACE_CLOSE_UP, PROPORTIONS_REASON } from './qa.ts';
 import { CastLibrary, CastRejectedError } from './service.ts';
 
@@ -74,10 +75,10 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect(pose.qa!.attempts[0]!.reasons).toEqual([`drawing defect: ${DEFECT}`]);
     expect(pose.qa!.attempts[0]!.vision).toMatchObject({ drawingDefects: [DEFECT], singleFigure: true, fullBody: true, noText: true });
     expect(pose.qa!.attempts[1]!.reasons).toEqual([]);
-    // Two pictures of the pose, the second told what was wrong with the first.
+    // Two pictures of the pose, the second told how it is to be, never the defect by name (KI-980).
     expect(requests).toHaveLength(3);
-    expect(requests[1]!.prompt).not.toContain('rejected because');
-    expect(requests[2]!.prompt).toContain(`The previous attempt was rejected because: drawing defect: ${DEFECT}. Avoid that this time`);
+    expect(requests[1]!.prompt).not.toMatch(/rejected because|This time/);
+    expect(requests[2]!.prompt).toBe(`${requests[1]!.prompt}. This time: draw a simple face, its eyes alike and each with exactly one pupil`);
     expect(requests[2]!.seed).not.toBe(requests[1]!.seed);
     // The picture that is kept is the second one (the row's seed is the retry's).
     expect(pose.item.seed).toBe(requests[2]!.seed);
@@ -126,7 +127,10 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect(made.qa!.attempts[0]!.reasons).toEqual([`not the brief: ${SKIRT}`, `not the brief: ${MOUSTACHE}`]);
     expect(made.qa!.attempts[0]!.vision).toMatchObject({ offBrief: [SKIRT, MOUSTACHE] });
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.prompt).toContain(`The previous attempt was rejected because: not the brief: ${SKIRT}; not the brief: ${MOUSTACHE}. Avoid that this time`);
+    const who = `${listener.description}; wearing exactly this and nothing else: ${listener.costume}`;
+    expect(requests[1]!.prompt).toBe(
+      `${requests[0]!.prompt}. This time: draw the person described: ${who}; with ${listener.features}`,
+    );
     // The QA was asked for it, with the brief's clothes in the item it judges.
     for (const call of ai.seen) {
       expect(call.system).toContain("- offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes");
@@ -147,9 +151,9 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect(chunky.qa!.attempts).toHaveLength(3);
     for (const a of chunky.qa!.attempts) expect(a.reasons).toEqual([PROPORTIONS_REASON, 'the arms are as thick as the body']);
     expect(requests).toHaveLength(3);
-    // The prompt itself says how the body is built; each retry is told what was wrong.
+    // The prompt itself says how the body is built; each retry is told it again, without the check's remark (KI-980).
     expect(requests[0]!.prompt).toContain("The body is built exactly as the reference's figure is: a giant round head about as tall as all the rest of the figure, a small simple body, arms and legs as thin as sticks");
-    for (const r of requests.slice(1)) expect(r.prompt).toContain(`The previous attempt was rejected because: ${PROPORTIONS_REASON}; the arms are as thick as the body. Avoid that this time`);
+    for (const r of requests.slice(1)) expect(r.prompt).toBe(`${requests[0]!.prompt}. This time: build the figure so: ${STICK_BUILD}`);
     // Rejected under this guide: not painted again (staging avoids it), and the reasons are the rejection's.
     await expect(cast.ensureCharacter(DANCER)).rejects.toMatchObject({ name: 'CastRejectedError', reasons: [PROPORTIONS_REASON, 'the arms are as thick as the body'] });
     expect(requests).toHaveLength(3);

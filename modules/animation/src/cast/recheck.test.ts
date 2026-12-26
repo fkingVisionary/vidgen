@@ -315,7 +315,7 @@ describe('the re-check of an approved person (FIX-AT-SOURCE, SW-049)', () => {
     expect(t.requests.length).toBeGreaterThan(painted + 1);
     // Each attempt told the hands are empty, never the boxes.
     for (const req of t.requests.slice(painted)) expect(req.prompt).not.toMatch(/box/i);
-    expect(t.requests.at(-1)!.prompt).toContain(`The previous attempt was rejected because: ${CARRIES_RETRY}`);
+    expect(t.requests.at(-1)!.prompt).toContain('. This time: draw the person with both hands empty, holding and carrying nothing');
     expect(again).toMatchObject({ created: false, item: { id: made.item.id, status: 'APPROVED', baseAssetId: made.item.baseAssetId } });
     expect(again.qa!.status).toBe('REJECTED');
     // Kept as it was: still approved, its marks cleared and the failure noted; its pose stays.

@@ -3,6 +3,7 @@ import type { ChatImage } from '@docengine/providers';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { anchorIsStyleOnly, flatLook, lookWords, presenterDescribed, visualPolicy, withArticle } from '../visual-policy.ts';
+import type { OwnFace } from './own-face.ts';
 import { namesSceneThing } from './prompts.ts';
 
 /**
@@ -50,7 +51,7 @@ import { namesSceneThing } from './prompts.ts';
  */
 
 export const QA_TASK = 'animation.cast-qa';
-export const QA_PROMPT_VERSION = 'animation-cast-qa-1.12-2026-12-09';
+export const QA_PROMPT_VERSION = 'animation-cast-qa-1.13-2026-12-25';
 
 /**
  * A face or a mask drawn as a racial caricature is a drawing defect whatever the brief says (CUT-3, KI-705): story 1's
@@ -206,7 +207,7 @@ export type QaKind = 'character' | 'pose' | 'prop' | 'set';
 export const CastQaVisionWithPresenter = CastQaVision.extend({ resemblesPresenter: z.boolean() });
 
 /** A verdict as judged: resemblesPresenter only on a channel with a presenter; rightPlace, matchesProportions and drawingDefects only where the anchors are style only. */
-export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[]; parts?: FigureParts | null; otherThings?: string[]; objectDefects?: string[] };
+export type QaVerdict = CastQaVision & { resemblesPresenter?: boolean; rightPlace?: boolean | null; matchesProportions?: boolean | null; drawingDefects?: string[]; offBrief?: string[]; parts?: FigureParts | null; otherThings?: string[]; objectDefects?: string[]; rightThing?: boolean | null; faces?: PoseFaces | null; standsAsReference?: boolean | null };
 
 /** What a set is also asked where the anchors are style only: the place asked for, never the anchor's own (null for other kinds). */
 const RIGHT_PLACE = { rightPlace: z.boolean().nullable() };
@@ -243,6 +244,21 @@ const FIGURE_CHECKS = {
   objectDefects: z.array(z.string().trim().min(1).max(200)).max(6),
 };
 
+/** Which way a pose's figure is drawn facing: an edge of the picture, or the viewer (when in doubt too). */
+export const PoseFaces = z.enum(['left', 'right', 'viewer']);
+export type PoseFaces = z.infer<typeof PoseFaces>;
+
+/**
+ * What QA 1.13 also asks where the anchors are style only (KI-980): of a prop, whether it is the thing asked for; of a
+ * pose, which way it faces and whether it only stands as the base drawing does, both recorded and never a fault. Each
+ * may be left out or null: an answer without them reads as before.
+ */
+const NEW_CHECKS = {
+  rightThing: z.boolean().nullable().optional(),
+  faces: PoseFaces.nullable().optional(),
+  standsAsReference: z.boolean().nullable().optional(),
+};
+
 /** A figure: the kinds whose build and drawing defects are checked. */
 const isFigure = (kind: QaKind): boolean => kind === 'character' || kind === 'pose';
 
@@ -259,7 +275,7 @@ export const PROPORTIONS_REASON = "the body is not built like the style referenc
 export const qaVisionSchema = (guide: Pick<ChannelStyleGuideContent, 'profile'>): z.ZodType<QaVerdict> => {
   const v = visualPolicy(guide.profile);
   const base = v.presenter ? CastQaVisionWithPresenter : CastQaVision;
-  return anchorIsStyleOnly(v) ? base.extend(RIGHT_PLACE).extend(FIGURE_CHECKS) : base;
+  return anchorIsStyleOnly(v) ? base.extend(RIGHT_PLACE).extend(FIGURE_CHECKS).extend(NEW_CHECKS) : base;
 };
 
 /** The QA's system prompt: the channel's look and visual policy (the guide version's profile) are what each check judges against. */
@@ -288,7 +304,10 @@ export function qaSystemPrompt(guide: ChannelStyleGuideContent): string {
 - parts (CHARACTERS AND POSES ONLY, else null): COUNT what you see of the figure, one by one: heads, arms, hands, legs and eyes (an eye behind glasses counts; an eye or a limb the pose, a mask or a held thing hides does not). Count the hands arm by arm: trace each arm from its shoulder to its end, where its hand is; then look for any other hand anywhere (on a hip, at the side, behind the back, beside the head, resting on a folded arm): a hand that is not at the end of one of the two arms counts too, so folded arms with a hand also on the hip are three hands. Use the BODY CLOSE-UP for the arms and hands. One person has one head and at most two of each of the others: more fails the picture, whatever else you answer.
 - otherThings (CHARACTERS AND POSES ONLY, else []): everything drawn in the picture that is neither the person nor something they wear or hold, each in a few words with where it is ("a small blue helicopter beside the head", "a car cut off at the right edge", "a building behind the legs"); [] when the person stands alone on the white. Look at every edge and corner and around the head: a small, faint or half-hidden thing counts. Something the ITEM's pose names as what the person sits on, leans on or holds is not an entry; whatever else the ITEM says about where they are, what they stand by or what their story is, the picture holds nothing but the person. Any entry fails the picture, which is then drawn again.
 - offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes, each in a few words ("a skirt and a laced bodice where the brief says a jerkin and hose", "a thick moustache on a figure dressed as a woman"); [] when it is. Check two things. THE CLOTHES are the brief's garments, of the kind the brief names: a jerkin is not a bodice, hose are not a skirt, a felt hat is not a bonnet, a basket or an apron the brief never mentions is not its costume. THE FACE AND THE CLOTHES agree with each other and with the brief (a man, a woman, as the brief says or its clothes show): a beard or a moustache on a figure dressed as a woman, or a woman's dress, bodice or bonnet on a figure the brief makes a man, is an entry unless the brief asks for it. Judge real contradictions strictly and small details loosely: another shade of a colour, a different hat brim, hair length, a thicker or thinner moustache on a man, a missing button are never entries. Any entry fails the picture, which is then drawn again and told what you wrote.
-- objectDefects (PROPS AND SETS ONLY, else []): every defect plainly in the object or the place, each in a few words ("red drips run down the right box", "the place stands on blank white paper"); [] when it is clean. Check: no blood, wounds, gore, or red drips or splashes the ITEM does not ask for (a cracked box is not a bleeding one); a SET is a full scene that fills the whole picture to every edge, so a place drawn on a sheet of blank paper, with a white margin or border round it (a cutaway standing on white), is an entry; white the place itself has (a white sky, a white wall, snow) is not. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again.`
+- objectDefects (PROPS AND SETS ONLY, else []): every defect plainly in the object or the place, each in a few words ("red drips run down the right box", "the place stands on blank white paper"); [] when it is clean. Check: no blood, wounds, gore, or red drips or splashes the ITEM does not ask for (a cracked box is not a bleeding one); a SET is a full scene that fills the whole picture to every edge, so a place drawn on a sheet of blank paper, with a white margin or border round it (a cutaway standing on white), is an entry; white the place itself has (a white sky, a white wall, snow) is not. List only what you can plainly see: a guess is not a defect. Any entry fails the picture, which is then drawn again.
+- rightThing (PROPS ONLY, else null): false only when the CANDIDATE is plainly another KIND of thing than the one the ITEM names (a car where the ITEM is a helicopter, a chair where it is a safe). true when it is that kind of thing, however simply it is drawn and whatever its shade, size, make or small parts. null when the ITEM does not plainly say what kind of thing it is, or you cannot tell.
+- faces (POSES ONLY, else null): the way the person's face and body are turned, by the edges of the CANDIDATE as you look at it, never by the person's own left and right: 'right' when plainly turned toward its right edge, 'left' when plainly turned toward its left edge, 'viewer' when they face you, when the face and the body are turned different ways, or when you are in doubt. This is a record, never a fault: whichever way they face, name it in no other check and in no issue, whatever the ITEM says.
+- standsAsReference (POSES ONLY, else null): true when the CANDIDATE only stands as the BASE DRAWING does and does nothing of what the ITEM's pose says; false when it does it. This is a record, never a fault: name it in no other check and in no issue.`
     : '';
   return `You are the art QA of ${withArticle(v.descriptor)}. You check ONE newly generated picture before it enters the cast library.
 
@@ -307,9 +326,27 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 - issues: short, concrete problems that would look wrong on screen (empty when none).`;
 }
 
-export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean; bodyCloseUp?: boolean }): string {
+/** What the check of a thing with a face or legs of its own is told of them (ownFaceOf, KI-980). */
+const ITS_OWN_FACE: Record<OwnFace, string> = {
+  // A shark, told of "the legs such an animal has", could come with legs and not fail for them.
+  animal:
+    'an animal, with the face, the mouth and the limbs its kind has (a dog has four legs, a fish or a snake has none)',
+  likeness: 'a thing made with a face or a figure of its own',
+};
+
+/**
+ * What the check of a prop drawn again is told of its owner's note (KI-980): the painter is told it, and the check, told
+ * only what the thing was first called, took the sledgehammer its owner asked for to be a wrong crowbar.
+ */
+const askedByOwner = (note: string): string =>
+  `Its owner had it drawn again and said: "${note.trim().replace(/\s+/g, ' ')}". Where that asks for another kind of ` +
+  'thing than the ITEM names, it is the thing asked for (rightThing); it changes no other check.';
+
+export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean; bodyCloseUp?: boolean; ownFace?: OwnFace | null; note?: string }): string {
   return [
     `ITEM: a ${a.kind} — ${a.description}`,
+    ...(a.note ? [askedByOwner(a.note)] : []),
+    ...(a.ownFace ? [`This prop is ${ITS_OWN_FACE[a.ownFace]}: they are expected and never a fault (singleFigure is true for exactly one of it).`] : []),
     ...(a.kind === 'pose' ? ['The BASE DRAWING image is this character as already approved: the pose must be the same person.'] : []),
     `PERIOD: ${a.period ?? 'as the description says'}`,
     a.anchored ? 'Images: STYLE ANCHOR (the approved style), then CANDIDATE (as generated), then KEYED SPRITE (cut out, on a checker of transparency shown as grey).' : 'Images: CANDIDATE (as generated), then KEYED SPRITE. No style anchor is set for this channel yet: judge the style against the channel look.',
@@ -431,6 +468,8 @@ export function visionPassed(v: QaVerdict, kind: QaKind = 'character'): boolean 
   // A set or a prop with a defect of its own (QA 1.12: gore not asked for, a place on blank paper).
   if (kind === 'set') return v.singleFigure && v.noText && v.rightPlace !== false && !v.objectDefects?.length;
   if (isThing(kind) && v.objectDefects?.length) return false;
+  // A prop that is plainly another thing than the one asked for (QA 1.13: a car for a helicopter); no answer passes.
+  if (kind === 'prop' && v.rightThing === false) return false;
   // A pose of a different-looking person is a different character on screen (the guide lost his beard between poses).
   if (kind === 'pose' && v.sameCharacter === false) return false;
   // A figure built unlike the anchor's, or with a drawing defect (where the anchors are style only: else the keys are absent).
@@ -463,6 +502,16 @@ const CARRY_WORDS = /^(?:drawing defect: )?(?:carr(?:y|ies|ying)|hold(?:s|ing)?)
 /** A reason that is about a thing the base drawing holds or carries (told as CARRIES_RETRY, kept rather than lost on a failed redraw). */
 export const carryReason = (r: string): boolean => r.startsWith(CARRIES_PREFIX) || CARRY_WORDS.test(r);
 
+/** Why a prop that is plainly another kind of thing than the one asked for is drawn again (KI-980). */
+export const WRONG_THING_REASON = 'plainly another kind of thing than the one asked for';
+/**
+ * Whether the only thing wrong with a prop is that it is another thing than the one asked for (KI-980). Such a picture
+ * is drawn again once; the check may be the one that is wrong, and a shot without its thing is worse than a shot with
+ * an odd one, so after a second "no" the picture is kept, marked (wrongThing in service.ts).
+ */
+export const onlyWrongThing = (v: QaVerdict | null): boolean =>
+  v?.rightThing === false && visionPassed({ ...v, rightThing: null }, 'prop');
+
 /** How a retry is told about blood, wounds or drips it was not asked for (QA 1.12): never by name, which draws them again. */
 export const GORE_RETRY = 'marks of injury or mess were drawn that the description does not ask for: draw everything clean and whole, exactly as described';
 /** How a set's retry is told about blank paper round the place (CUT-4): as what to draw, never the paper by name. */
@@ -491,6 +540,228 @@ export function toldReasons(reasons: readonly string[], kind: QaKind = 'characte
             : r;
   return [...new Set(reasons.map(told))];
 }
+
+// ── What the next try is told, where the anchors are style only (KI-980) ────────
+
+/**
+ * What a drawing is to be, in the words of its request: a retry says it again instead of naming what came out wrong.
+ * Given only where the anchors are style only; without it a retry is told as ever (retryPrompt).
+ */
+export interface RetryWords {
+  /** Who the person is ("a stern woman in her fifties"). */
+  person?: string | null;
+  costume?: string | null;
+  features?: string | null;
+  /** The seat or the desk a pose needs (furnitureOf). */
+  furniture?: string | null;
+  /** How this channel's figures are built (STICK_BUILD), where its prompts say so. */
+  build?: string | null;
+  /** What a prop is, by its own noun ("a helicopter"); none where nothing names it (plainThing). */
+  thing?: string | null;
+  /** Its owner asked for the thing again: their note is in the request, as its fix. */
+  asked?: boolean;
+  /** The thing has a face or legs of its own (own-face.ts). */
+  ownFace?: boolean;
+}
+
+/** What a picture is told to be where writing was found in it: never "no text", which is text in its words. */
+const plainSurfaces = (kind: QaKind): string =>
+  isFigure(kind)
+    ? 'draw everything the person wears or holds with a plain, blank surface'
+    : kind === 'set'
+      ? 'draw every sign, board, screen, page and label in the place as a plain blank shape'
+      : 'draw every surface of it plain and blank';
+const NAMES_WRITING =
+  /\b(?:text|letters?|lettering|words?|writing|written|numbers?(?!\s+of\b)|numerals?|digits?|logos?|signature|watermark)\b/i;
+const FURNITURE = '(?:chair|seat|stool|bench|desk|table|counter)';
+const NAMES_SEAT = new RegExp(
+  `\\bon (?:thin )?air\\b|\\bmid-?air\\b|\\b(?:no|without an?|without|missing) ${FURNITURE}\\b` +
+    `|\\b${FURNITURE}\\b.*\\b(?:not there|missing|absent)\\b`,
+  'i',
+);
+const NAMES_EMPTY_HAND = /\bempty (?:raised )?(?:fist|hand)s?\b/i;
+const NAMES_FLOATING = /\b(?:float\w*|hover\w*|hang(?:s|ing)? in (?:the )?air|not touching)\b/i;
+/** A part of the body too many, which may be said to float as well. */
+const NAMES_EXTRA = /\b(?:extra|third|second|fourth|another|stray|spare|\d)\b/i;
+const NAMES_CARICATURE = /\b(?:blackface|caricature\w*|racist|lips?|rings? (?:a?round|about))\b/i;
+const NAMES_MASK = /\b(?:masks?|balaclavas?)\b/i;
+const NAMES_OUTLINE = /\b(?:outlines?|unfinished|uncolou?red|melt\w*|smudg\w*|left white|(?:broken|open) lines?)\b/i;
+const NAMES_FACE = /\b(?:faces?|eyes?|mouths?|smil\w*|character)\b/i;
+/** Words for a man or a woman; a German or a human is neither. */
+const MAN_OR_WOMAN =
+  '(?!(?:hu|ger|ro)m[ae]n)[a-z]*m[ae]n|females?|males?|girls?|boys?|lad(?:y|ies)|beard\\w*|mou?stach\\w*|stubble';
+const CHILDREN = 'child(?:ren)?|kids?|teen\\w*|bab(?:y|ies)|girls?|boys?';
+const AGED = 'elderly|aged|adults?|(?:old|young)(?:er)?|(?:twen|thir|for|fif|six|seven|eigh|nine)ties';
+/**
+ * What can be wrong with who a person is, whatever they wear: a man for a woman, a child for a man, an old man for a
+ * young one. Beside each, the words of a request that say how it is right ("a judge in her fifties").
+ */
+const WHO_THEY_ARE: readonly { fault: RegExp; said: RegExp }[] = [
+  {
+    fault: new RegExp(`\\b(?:${MAN_OR_WOMAN})\\b`, 'i'),
+    said: new RegExp(
+      `\\b(?:${MAN_OR_WOMAN}|he|him|his|she|hers?|clean-shaven|(?:grand)?(?:mother|father|son|daughter)|wife|husband` +
+        '|widow(?:er)?|sister|brother|nun|monk|queen|king|waitress|actress|hostess|stewardess)\\b',
+      'i',
+    ),
+  },
+  {
+    fault: new RegExp(`\\b(?:${CHILDREN})\\b`, 'i'),
+    said: new RegExp(`\\b(?:${CHILDREN}|${AGED}|${MAN_OR_WOMAN})\\b`, 'i'),
+  },
+  {
+    // An old man, and never an old coat.
+    fault: /\b(?:elderly|ages?|aged|adults?|(?:old|young)(?:er)?\s+(?:wo)?m[ae]n|years old)\b/i,
+    said: new RegExp(`\\b(?:${CHILDREN}|${AGED})\\b`, 'i'),
+  },
+];
+
+/** A part of a figure, and how it is right (partTold). */
+const PARTS: readonly [RegExp, string][] = [
+  [/\bheads?\b/i, 'draw one head, whole, on one body'],
+  [/\b(?:eyes?|pupils?|eyebrows?)\b/i, 'draw a simple face, its eyes alike and each with exactly one pupil'],
+  [
+    /\b(?:arms?|hands?|fingers?|thumbs?|fists?|elbows?)\b/i,
+    'draw exactly two arms, each whole and ending in one simple hand',
+  ],
+  [/\b(?:legs?|foot|feet|knees?|shoes?)\b/i, 'draw exactly two legs, each whole and ending in one foot'],
+  [/\b(?:mouths?|noses?|ears?|faces?)\b/i, 'draw one simple face, each part of it once'],
+];
+
+/**
+ * How the part a defect is about is right: the one it calls extra or a third, else the first it names. "A third hand
+ * beside the head" is a hand too many, and was told "draw one head", its hand never spoken of.
+ */
+function partTold(d: string): string | null {
+  const first = (text: string) =>
+    PARTS.map(([re, todo]) => ({ at: text.search(re), todo }))
+      .filter((x) => x.at >= 0)
+      .sort((a, b) => a.at - b.at)[0]?.todo ?? null;
+  return first(d.slice(NAMES_EXTRA.exec(d)?.index ?? 0)) ?? first(d);
+}
+
+/** A drawing defect of a person as what to draw instead, or null where there is no better wording than its own. */
+function defectTold(d: string, w: RetryWords): string | null {
+  if (NAMES_CARICATURE.test(d)) {
+    return NAMES_MASK.test(d)
+      ? 'draw the mask in one plain colour, its eye and mouth holes plain openings'
+      : 'draw a plain simple face with small eyes and a small mouth of one thin line';
+  }
+  if (NAMES_WRITING.test(d)) return plainSurfaces('pose');
+  if (NAMES_SEAT.test(d)) {
+    return (
+      w.furniture ??
+      'draw the seat or the desk the pose uses whole, under or before the person, its legs on the ground'
+    );
+  }
+  if (NAMES_EMPTY_HAND.test(d)) return 'draw the thing the pose names held in the hand, the fingers closed around it';
+  if (NAMES_FLOATING.test(d) && !NAMES_EXTRA.test(d)) {
+    return 'draw what the person holds gripped in the hand, and what they wear touching the body';
+  }
+  if (NAMES_OUTLINE.test(d)) return 'draw every outline clean and closed, and colour every part in';
+  return partTold(d);
+}
+
+/**
+ * One reason as an instruction for the next try (KI-980), or null where there is no better wording than the reason's
+ * own. The image model draws every thing it is told of: "rejected because: a third arm" is a third arm in its words,
+ * and "has text in it" is text. So the retry says how the picture is to be, in the words of its request.
+ */
+function instruction(r: string, kind: QaKind, w: RetryWords): string | null {
+  const figure = isFigure(kind);
+  if (kind === 'character' && carryReason(r)) {
+    return 'draw the person with both hands empty, holding and carrying nothing';
+  }
+  if (figure && (r.startsWith(NOT_ALONE_PREFIX) || namesSceneThing(r))) {
+    return 'draw only the person, alone on plain white, with nothing beside, behind or around them';
+  }
+  if (GORE_WORDS.test(r)) return 'draw everything clean and whole, exactly as described';
+  if (kind === 'set' && PAPER_WORDS.test(r)) {
+    return 'draw a full scene, its ground, walls and sky right out to every edge and corner of the picture';
+  }
+  if (r === WRONG_THING_REASON) {
+    // Never the thing by the name it had, which took back what its owner asked for ("a sledgehammer, not a crowbar").
+    if (w.asked) return 'draw the one thing described, changed as the fix says';
+    return w.thing ? `the one thing in the picture is ${w.thing}` : null;
+  }
+  if (r === PROPORTIONS_REASON) {
+    return w.build
+      ? `build the figure so: ${w.build}`
+      : "build the figure as the style reference's is: the same size of head, arms and legs as thin";
+  }
+  if (r.startsWith(OFF_BRIEF_PREFIX)) {
+    // "A man where the brief says a woman" is no fault of the clothes: who they are is said too. Where the request says
+    // nothing of it, the reason's own words are all there is.
+    const who = [w.person, w.features].filter(Boolean).join(', ');
+    if (WHO_THEY_ARE.some(({ fault, said }) => fault.test(r) && !said.test(who))) return null;
+    const as = [
+      w.person && `described: ${w.person}`,
+      w.costume && `wearing exactly this and nothing else: ${w.costume}`,
+      w.features && `with ${w.features}`,
+    ];
+    const said = as.filter(Boolean).join('; ');
+    return said ? `draw the person ${said}` : null;
+  }
+  if (r.startsWith("looks like the channel's presenter")) {
+    return figure
+      ? 'draw the person described, with a face, hair and clothes of their own'
+      : 'draw only what is described';
+  }
+  if (r === 'not the same person as the base drawing') {
+    const features = w.features ? ` (${w.features})` : '';
+    return (
+      `draw the very same person as in the first reference image: the same face, hair and facial hair${features}, ` +
+      'the same clothes'
+    );
+  }
+  if (r === 'has text in it') return plainSurfaces(kind);
+  if (r === 'has people in it') return 'draw the place empty: only its own architecture, furniture and things';
+  if (r === 'not a single figure') {
+    if (figure) return 'draw one person only, with one head and one body';
+    return `draw exactly one of it, on its own${w.ownFace ? '' : ', as the plain lifeless thing it is'}`;
+  }
+  if (r === 'not full body') return 'draw the whole of it inside the picture, with white left free on every side';
+  if (/\bkey(?:ed)?[- ]?out\b|did not key/i.test(r)) {
+    return 'draw it whole, in clean closed outlines, on a plain pure white background with white on every side';
+  }
+  if (/^the subject is tiny/.test(r)) return 'draw it large in the picture, on a plain pure white background';
+  if (r.startsWith("shows the style reference's own place")) {
+    return 'draw the place described and no other, with its own architecture, furniture and layout';
+  }
+  if (r.startsWith('the picture is not the place in the reference picture')) {
+    return 'paint the reference picture again, the very same view, layout, colours and light, changed only as told';
+  }
+  if (r === STYLE_MISMATCH_REASON) {
+    return 'keep to the drawing style described: its line, its colours, its simple shapes';
+  }
+  if (!r.startsWith(DEFECT_PREFIX)) return null;
+  const defect = r.slice(DEFECT_PREFIX.length);
+  if (figure) return defectTold(defect, w);
+  if (NAMES_WRITING.test(defect)) return plainSurfaces(kind);
+  return kind === 'prop' && !w.ownFace && NAMES_FACE.test(defect) ? 'draw it as the plain lifeless thing it is' : null;
+}
+
+/**
+ * What the next try is told, where the anchors are style only: how the picture is to be, once each, and the reasons
+ * nothing better can be said for, in their own words. At most six in all, the first of them.
+ */
+export function retryTold(
+  reasons: readonly string[],
+  kind: QaKind,
+  w: RetryWords,
+): { todo: string[]; rejected: string[] } {
+  const told = new Map<string, boolean>();
+  for (const reason of reasons) {
+    const r = reason.trim();
+    const todo = instruction(r, kind, w);
+    const words = (todo ?? r).replace(/[.;\s]+$/, '');
+    if (words && !told.has(words)) told.set(words, todo !== null);
+  }
+  const kept = [...told].slice(0, 6);
+  const of = (instructed: boolean) => kept.filter(([, x]) => x === instructed).map(([words]) => words);
+  return { todo: of(true), rejected: of(false) };
+}
+
 /** How a picture not in the style anchor's drawing style reads (advisory, except for a picture painted without the anchor as its reference). */
 export const STYLE_MISMATCH_REASON = 'does not match the style anchor';
 
@@ -505,6 +776,7 @@ export function faultClass(reason: string): string {
   if (carryReason(reason)) return 'holds something';
   if (reason.startsWith(DEFECT_PREFIX)) return 'drawing defect';
   if (reason === PROPORTIONS_REASON) return 'build';
+  if (reason === WRONG_THING_REASON) return 'wrong thing';
   if (reason === 'not the same person as the base drawing') return 'another person';
   if (reason === STYLE_MISMATCH_REASON || reason.startsWith('painted without the style reference')) return 'style';
   if (reason.startsWith('blank paper')) return 'paper';
@@ -537,6 +809,7 @@ export function visionReasons(v: QaVerdict, kind: QaKind = 'character'): string[
   if (isFigure(kind)) for (const d of v.offBrief ?? []) out.push(`${OFF_BRIEF_PREFIX}${d}`);
   if (isFigure(kind)) for (const d of v.otherThings ?? []) out.push(`${NOT_ALONE_PREFIX}${d}`);
   if (isThing(kind)) for (const d of v.objectDefects ?? []) out.push(`${DEFECT_PREFIX}${d}`);
+  if (kind === 'prop' && v.rightThing === false) out.push(WRONG_THING_REASON);
   if (kind === 'set' && v.rightPlace === false) out.push("shows the style reference's own place (its room, buildings, furniture or layout) instead of the place described");
   if (v.resemblesPresenter === true) out.push("looks like the channel's presenter (drawn only from its own master, never generated)");
   return [...out, ...v.issues];

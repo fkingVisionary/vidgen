@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CAST_POSE_DESCRIPTIONS, CAST_POSE_KEYS, REAL_LIKENESS_RULE, type CastBasis, type CastPoseKey, type ChannelStylePack } from '@docengine/core';
 import { DEFAULT_VISUAL_POLICY, anchorIsStyleOnly, cartoonWithoutGuide, flatLook, type VisualPolicy } from '../visual-policy.ts';
+import type { OwnFace } from './own-face.ts';
 
 /**
  * Cast prompts are deterministic (no model call): the channel's style pack,
@@ -87,6 +88,18 @@ export interface PromptStyle {
 }
 
 const policyOf = (s: PromptStyle) => s.visual ?? DEFAULT_VISUAL_POLICY;
+
+/**
+ * Whom a drawing is for (KI-980). `newStory`: its key carries its story's tag (tagOf, story-keys.ts). Where the anchors
+ * are style only, such a drawing is asked for in better words: the action first and the way it faces, a thing by its
+ * name, the shade of a dark coat, a place from close enough. A drawing of a story made before the tags keeps the words
+ * it was asked for in: with others, each one that story had rejected would be bought again (shouldPaint compares them).
+ * `view`: the place is asked for as one wide view (CastSetSpec).
+ */
+export interface DrawnFor {
+  newStory?: boolean;
+  view?: 'WIDE' | undefined;
+}
 
 /**
  * The anchor is given for its style only (2026-12-07): the first live look
@@ -301,6 +314,8 @@ const stickFigures = (s: PromptStyle): boolean => {
 /** How such a figure is built, in the order the eye reads it. */
 export const STICK_BUILD =
   'a giant round head about as tall as all the rest of the figure, a small simple body, arms and legs as thin as sticks (each one thin line of even width, never thick, rounded, muscular or realistically shaped), small simple hands and feet, a face of very few lines with small dot eyes';
+/** How this channel's figures are built, where its prompts say so (KI-980: a retry says it again), else null. */
+export const buildOf = (s: PromptStyle): string | null => (stickFigures(s) ? STICK_BUILD : null);
 /** What such a figure is never drawn as. */
 const STICK_AVOID = ['thick arms', 'thick legs', 'muscular limbs', 'realistic anatomy', 'realistic body proportions', 'small head', 'detailed realistic face'];
 /**
@@ -344,6 +359,92 @@ export function withoutLighting(text: string): string {
   return clean(text.replace(LIGHTING, ' ').replace(/\s+,/g, ',').replace(/,\s*,+/g, ',').replace(/\b(?:and|with|in|under|by)\s*(?=[,.;]|$)/gi, '')) || clean(text);
 }
 
+const wordsOf = (...lines: string[]) => `(?:${lines.join(' ').replaceAll(' ', '|').replaceAll('_', '\\s+')})`;
+/** A time of day, and a light to see by. */
+const TIME = wordsOf(
+  'night(?:-?time|fall)? midnight dusk twilight dawn daybreak sun(?:set|rise|down) (?:first|last)_light',
+);
+const GLOW = wordsOf('(?:moon|star|street|lamp|fire|torch|candle-?|lantern-?|half-?)light darkness gloom shadows?');
+/** A time of day before "light", "glow" or "sky" ("the evening light"): clothes are never called so. */
+const OF_DAY = `(?:${TIME}|morning|evening)\\s+`;
+/** What may stand before "light", "glow" or "sky". */
+const TONE = `(?:${wordsOf(
+  'soft dim low cold cool warm pale blue golden orange red fading failing early late dark deep harsh bright grey',
+  'morning evening',
+)}|${TIME})\\s+`;
+const AFTER_LIGHT = wordsOf(
+  'with without while as in on at by under near beside behind against from to toward towards for over through across',
+  'into around after before holding carrying wearing looking standing walking running sitting waiting pointing leaning',
+  'reaching crouching kneeling talking watching',
+);
+/** Where a phrase of light ends. Before a noun it is none: "in the dark coat", "at midnight blue". */
+const LIGHT_ENDS = `(?=\\s*(?:$|[,.;:!?)])|\\s+(?:and|or|but|${AFTER_LIGHT})\\b)`;
+/**
+ * The same for "dark" and "light", which are colours of clothes and hair too. A comma or an "and" goes on with those
+ * as often as it ends the phrase ("in the dark, heavy coat", "framed by dark and curly hair"), so after one they are
+ * light only where something else plainly begins: "in the dark, a torch in his hand", "in the dark and holding a lamp".
+ */
+const SHADE_ENDS =
+  `(?=\\s*(?:$|[.;:!?)])|\\s+${AFTER_LIGHT}(?![\\w-])` +
+  '|(?:\\s*,(?:\\s*and)?|\\s+(?:and|but))\\s+' +
+  `(?:an?|the|his|her|their|its|one|two|both|no|${AFTER_LIGHT})(?![\\w-])` +
+  '|\\s*,\\s*[a-z]+\\s*(?:$|[.;:!?)]))';
+/** What a light is the light of ("of a lantern"). */
+const OF_ONE = '\\s+of\\s+(?:an?|the|one|his|her|their)\\s+(?:[a-z-]+\\s+)?[a-z-]+';
+const OF_IT = `(?:${OF_ONE})?`;
+const LIGHT_PHRASES = new RegExp(
+  [
+    // "at night", "late at night", "by moonlight", "after dark", "through the night".
+    `(?:\\b(?:late|early)\\s+)?\\b${wordsOf('at by around before after until till during through throughout')}` +
+      `\\s+(?:the\\s+)?(?:(?:middle|dead)\\s+of\\s+(?:the\\s+)?)?(?:${TIME}|${GLOW}|evening)${LIGHT_ENDS}`,
+    `\\b(?:before|after|until|till)\\s+dark${LIGHT_ENDS}`,
+    `\\b(?:by|around|through|throughout)\\s+(?:the\\s+)?dark${SHADE_ENDS}`,
+    // "in the evening light", "in the glow of a lantern", "early in the morning".
+    `(?:\\b(?:late|early)\\s+)?\\bin\\s+(?:the|an?)\\s+` +
+      `(?:(?:${TONE}){0,2}${OF_DAY}(?:light|glow)|(?:${TONE}){0,3}glow|(?:${TONE}){1,3}(?:${TIME}|${GLOW}))` +
+      `${OF_IT}${LIGHT_ENDS}`,
+    `(?:\\b(?:late|early)\\s+)?\\bin\\s+the\\s+(?:evening|morning|${TIME}|${GLOW})${OF_IT}${LIGHT_ENDS}`,
+    // "in the light of a lamp", "in the dark", "in a soft light"; never "in a dark, hooded jacket".
+    `\\bin\\s+(?:the|an?)\\s+(?:${TONE}){0,3}(?:light|dark)${OF_ONE}${LIGHT_ENDS}`,
+    `\\bin\\s+(?:the\\s+(?:${TONE}){0,3}(?:light|dark)|an?\\s+(?:${TONE}){1,3}light)${SHADE_ENDS}`,
+    // "in dim light", "in darkness".
+    `\\bin\\s+(?:(?:${TONE}){0,2}${OF_DAY}(?:light|glow)|(?:${TONE}){1,3}glow|(?:${TONE}){0,2}${GLOW})${LIGHT_ENDS}`,
+    `\\bin\\s+(?:${TONE}){1,3}light${SHADE_ENDS}`,
+    // "under the stars", "against the evening sky".
+    `\\b(?:under|beneath|against)\\s+(?:(?:the|a)\\s+)?` +
+      `(?:(?:${TONE}){1,2}sky|(?:${TONE})?(?:moon|stars|${GLOW}))${LIGHT_ENDS}`,
+    // "dimly lit by a lantern", "silhouetted against the window".
+    `(?:\\b(?:only|dimly|softly|brightly|warmly|barely|half|back)[\\s-]+)?` +
+      `\\blit\\s+(?:only\\s+)?(?:by|from)\\s+[^,.;]+?${LIGHT_ENDS}`,
+    `\\bsilhouetted\\s+against\\s+[^,.;]+?${LIGHT_ENDS}`,
+    // The words that say nothing but light, wherever they stand.
+    '\\b(?:(?:dimly|softly|poorly|barely|half)[\\s-]+lit|(?:moon|star|back|lamp-?|candle-?|torch-?|lantern-?)lit)\\b',
+    '\\b(?:in\\s+silhouette|silhouetted|shadowy|chiaroscuro)\\b',
+    // A clause that is a time of day and nothing else ("a guard, night").
+    `(?<=[,;.]\\s*)(?:(?:late|early)\\s+)?(?:${TIME}|${GLOW}|evening|morning)(?=\\s*(?:$|[,.;]))`,
+  ].join('|'),
+  'gi',
+);
+
+/**
+ * What a new story's person or thing is told to be, without the phrases that only say what light or what time of day
+ * they are in (KI-980). withoutLighting takes the words themselves out wherever they stand, and the shade of the
+ * clothes, the hair and the skin went with them: "a dark suit" was painted "a suit", "a man with dark skin" "a man
+ * with skin", "a midnight blue uniform" "a blue uniform" and "a night watchman" "a watchman", while the check was told
+ * the whole words and failed what came of it. Places keep withoutLighting: their light is the renderer's tint.
+ */
+export function withoutLightPhrases(text: string): string {
+  const kept = text.replace(LIGHT_PHRASES, ' ');
+  if (kept === text) return clean(text);
+  const tidy = kept
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/([,;:])(?:\s*[,;:])+/g, '$1')
+    .replace(/\b(?:and|with|in|under|by)\s*(?=[,.;]|$)/gi, '')
+    .replace(/^[\s,;:.]+/, '');
+  return clean(tidy) || clean(text);
+}
+
 export interface CharacterLook {
   name: string;
   description: string;
@@ -364,21 +465,40 @@ export interface CharacterLook {
 export const CLOTHES_FIRST = 'one single person dressed in exactly these clothes, in these colours, and no others';
 
 /**
+ * A mask over the whole face, and how it is drawn (KI-980): its dark colour now reaches the painter, and a dark mask
+ * drawn with pale lips or rings round the eyes reads as blackface, which the check fails (CARICATURE_RULE, KI-705).
+ * Said as what to draw, in the check's own words.
+ */
+const FACE_MASK = /\b(?:balaclavas?|(?:ski|stocking)[ -]masks?)\b/i;
+export const MASK_PLAIN = 'the mask is one plain colour, its eye and mouth holes plain openings';
+
+/** A person's words as a new story's drawing says them: no phrase of light, and a mask over the face drawn plainly. */
+const newWords = (text: string): string => {
+  const said = withoutLightPhrases(text);
+  return FACE_MASK.test(said) ? `${said} (${MASK_PLAIN})` : said;
+};
+
+/**
  * The look part of a character's prompt: one person, the costume, the distinguishing features (`clothesFirst`: the
  * costume before the person). `alone` (ALONE_AND_BLANK's channels): each of them without the vehicles and places it
- * names (personOnly).
+ * names (personOnly). `newStory`: in a new story's words (newWords).
  */
-function lookOf(c: CharacterLook, v: Pick<VisualPolicy, 'lighting' | 'shading'>, clothesFirst = false, alone = false): string {
+function lookOf(
+  c: CharacterLook,
+  v: Pick<VisualPolicy, 'lighting' | 'shading'>,
+  { clothesFirst = false, alone = false, newStory = false },
+): string {
+  const words = newStory ? newWords : withoutLighting;
   const own = (text: string | null | undefined) => (alone ? personOnly(text) : (text ?? ''));
-  const generic = own(c.genericFigure);
-  const said = c.basis === 'REAL_LABELLED' ? null : withoutLighting(own(c.description));
+  const generic = newStory ? newWords(own(c.genericFigure)) : own(c.genericFigure);
+  const said = c.basis === 'REAL_LABELLED' ? null : words(own(c.description));
   const body = c.basis === 'REAL_LABELLED' ? (flatLook(v) ? `a generic cartoon figure${generic ? `: ${clean(generic)}` : ''}, not a likeness of any real person` : `a generic illustrated figure with ${GENERIC_FACE}: ${clean(c.genericFigure!)}, not a likeness of any real person`) : said;
   const costume = own(c.costume).trim();
   const features = own(c.features).trim();
   if (clothesFirst && costume) {
-    return [`${CLOTHES_FIRST}: ${withoutLighting(costume)}`, body ? `the person: ${body}` : null, features ? `distinguishing features: ${withoutLighting(features)}` : null].filter(Boolean).join('; ');
+    return [`${CLOTHES_FIRST}: ${words(costume)}`, body ? `the person: ${body}` : null, features ? `distinguishing features: ${words(features)}` : null].filter(Boolean).join('; ');
   }
-  return [body ? `one single person: ${body}` : 'one single person', costume ? `wearing ${withoutLighting(costume)}` : null, features ? `distinguishing features: ${withoutLighting(features)}` : null].filter(Boolean).join('; ');
+  return [body ? `one single person: ${body}` : 'one single person', costume ? `wearing ${words(costume)}` : null, features ? `distinguishing features: ${words(features)}` : null].filter(Boolean).join('; ');
 }
 
 const SINGLE_AVOID = ['two people', 'several people', 'crowd', 'group', 'extra heads', 'merged figures', 'scattered eyes', 'floating eyes'];
@@ -387,15 +507,17 @@ const SINGLE_AVOID = ['two people', 'several people', 'crowd', 'group', 'extra h
  * A character's base drawing. `clothesFirst` (a person painted without the style anchor as its reference, PILOT-FIX-5b):
  * its costume is said before anything else about it (CLOTHES_FIRST).
  */
-export function characterPrompt(style: ChannelStylePack | PromptStyle, c: CharacterLook, o: { clothesFirst?: boolean } = {}): CastPrompt {
+export function characterPrompt(style: ChannelStylePack | PromptStyle, c: CharacterLook, o: { clothesFirst?: boolean } & DrawnFor = {}): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
+  const alone = aloneAndBlank(s);
+  const look = lookOf(c, policyOf(s), { clothesFirst: o.clothesFirst, alone, newStory: alone && o.newStory });
   if (c.basis === 'REAL_LABELLED') {
     if (!c.genericFigure) throw new CastPromptError(`${c.name} is a real person: a generic figure to draw instead of a likeness is required`);
     const named = nameWordsIn(c.name, `${c.genericFigure} ${c.costume ?? ''} ${c.features ?? ''}`);
     if (named.length) throw new CastPromptError(`The generic figure for ${c.name} names them (${named.join(', ')}): describe a generic figure, never the person`);
   }
   return {
-    prompt: `${styleOpening(s)}. ${lookOf(c, policyOf(s), o.clothesFirst, aloneAndBlank(s))}. ${aloneAndBlank(s) ? `${ALONE_AND_BLANK}. ${EMPTY_HANDED}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
+    prompt: `${styleOpening(s)}. ${look}. ${alone ? `${ALONE_AND_BLANK}. ${EMPTY_HANDED}. ` : ''}${styleOnly(s) ? `${DIFFERENT_PERSON}. ` : ''}${stickFigures(s) ? `The body is built ${s.anchored ? "exactly as the reference's figure is" : 'like this'}: ${STICK_BUILD}. ` : ''}Full body from head to feet, standing, facing the viewer, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stickFigures(s) ? STICK_AVOID : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
@@ -409,10 +531,124 @@ export function poseDescription(poseKey: string, given?: string | null): string 
 }
 
 /**
+ * How a pose that is about something beside the person is turned (KI-980): the stage takes every drawing to face right
+ * and mirrors it for the other way, and nothing had said so to the painter. A pose of someone pointing came back
+ * pointing left, or facing the viewer as the reference stands, and on screen they pointed away from the thing.
+ */
+export const TURNED_RIGHT = 'body and face turned three-quarters toward the RIGHT side of the picture';
+
+/** The words between a look, a reach or a shout and what it is about. */
+const AT = '(?:at|to|toward|towards|into|through|across|over|off|out|ahead|sideways|down at|up at)';
+/**
+ * Looking, in any form: a pose nobody described is asked for in the words of its key, "look toward door"
+ * (poseDescription), and with "looking" and "looks" alone such a pose was turned any way. A look is no way: "a look of
+ * horror over his face".
+ */
+const LOOKS =
+  '(?:(?:look|peer|peek|squint)(?:s|ing)|(?:glanc|gaz|star)(?:es|ing)' +
+  '|(?<!\\b(?:an?|the|his|her|their|one)\\s+(?:[a-z-]+\\s+)?)(?:look|peer|peek|squint|glance|gaze|stare))';
+/** What is looked round, and not merely round about: "peeking round the corner". */
+const ROUND = '(?:a?round)\\s+(?:the\\s+|an?\\s+)?(?:corner|door(?:way|frame)?|edge|curtain|pillar|wall|tree|side)';
+/** What a hand is laid over: "hand over mouth" hands nothing over. */
+const BODY = '(?:mouth|face|eyes?|ears?|nose|head|heart|chest|stomach|belly|forehead|chin|brow|lips|shoulder)';
+/** The poses that are about something beside the person: they point, look, reach, hand over or lean. */
+const ACTS_ON = new RegExp(
+  `\\b(?:${[
+    'pointing',
+    `points?\\s+${AT}`,
+    `${LOOKS}(?:\\s+[a-z]+){0,2}\\s+(?:${AT}|${ROUND})`,
+    `(?:points?|${LOOKS}|fac(?:e|es|ing)|turn(?:s|ed|ing)?)\\s+(?:to\\s+)?(?:the\\s+)?(?:side|left|right)`,
+    'watching',
+    `(?:gestur(?:e|es|ing)|(?:aim|shout|yell)(?:s|ing)?)\\s+(?:[a-z]+\\s+){0,3}${AT}`,
+    'handing',
+    'hands\\s+(?:over\\s+)?(?:an?|some|something|it)',
+    // As a key says it ("hand over bag"), and never "his hand over a cup".
+    `(?<!\\b(?:an?|the|one|his|her|their|left|right|other|free)\\s)` +
+      `hand\\s+(?:over(?!\\s+(?:(?:his|her|their|the)\\s+)?${BODY}\\b)|an?|some|something|it)`,
+    '(?:pass|offer)(?:es|s|ing)?\\s+(?:an?|the|some|something|it|his|her|their)',
+    // "Giving a folder to a judge", "showing him a card".
+    '(?:giv(?:e|es|ing)|show(?:s|ing)?|pass(?:es|ing)?|offer(?:s|ing)?|present(?:s|ing)?)\\s+' +
+      '(?:(?:[a-z]+\\s+){1,4}to|(?:someone|somebody|him|her|them)\\s+(?:an?|the|some|something|it|his|her|their))',
+    'hold(?:s|ing)?\\s+(?:out|(?!(?:both|his|her|their)\\s+(?:arms|hands))(?:[a-z]+\\s+){1,4}out(?!\\s+of))',
+    'reach(?:es|ing)?\\s+(?:[a-z]+\\s+){0,2}(?:for|to|toward|towards|out|across|over)',
+    'shak(?:e|es|ing)\\s+hands',
+    'lean(?:s|ing)(?!\\s+back)',
+    'lean\\s+(?:on|against|over|across|forwards?|in|into|out|to|toward|towards)',
+    'push(?:es|ing)?(?!\\s+ups?\\b)',
+  ].join('|')})\\b`,
+  'i',
+);
+/** ... unless it is at the viewer, up, round about or away, at the person's own watch or feet, or seen from behind. */
+const NOT_BESIDE = new RegExp(
+  `\\b(?:${[
+    "(?:at|to|toward|towards|into|facing)\\s+(?:the\\s+)?(?:viewer|camera|audience|reader|lens|us)\\b(?!['’]s)",
+    '(?:facing|straight|directly)\\s+(?:front|forward|forwards|ahead)',
+    `(?:point(?:s|ing)?|${LOOKS})\\s+(?:straight\\s+)?(?:up|upward|upwards|skyward)\\b(?!\\s+at)`,
+    '(?:at|to|toward)\\s+(?:the\\s+)?(?:sky|ceiling|stars|clouds|himself|herself|themselves|itself)',
+    '(?:at|to)\\s+(?:his|her|their|its)\\s+(?:own\\s+)?(?:[a-z]+\\s+)?' +
+      '(?:watch|wristwatch|wrist|hands?|palms?|feet|shoes|chest|head|face|nose|temple)',
+    '(?:at|to)\\s+(?:watch|wristwatch|wrist|hands|palms|feet|shoes)',
+    `${LOOKS}\\s+(?!${ROUND}\\b)(?:all\\s+)?(?:around|round|about|back|backward|backwards|away)`,
+    '(?:over|across)\\s+(?:(?:the|his|her|their|one)\\s+)?shoulder',
+    '(?:facing|turned)\\s+away|from\\s+(?:behind|the\\s+back)|back\\s+to\\s+the\\s+viewer',
+    'left\\s+(?:and|or|to|then)\\s+(?:the\\s+)?right|right\\s+(?:and|or|to|then)\\s+(?:the\\s+)?left|both\\s+(?:ways|sides)',
+  ].join('|')})\\b`,
+  'i',
+);
+/** A pose drawn from the side, to the right, says its way already ("side view facing right"). */
+const SIDE_ON = /\b(?:side view|side-on|profile)\b.*\bright\b|\bright\b.*\b(?:side view|side-on|profile)\b/i;
+
+/** "Left" where it is a way or a side, never a hand, an arm or a lapel, nor "left and right". */
+const LEFT = `left(wards?|(?:[- ]hand)?\\s+side)?(?=${[
+  '\\s*(?:$|[.;:)])',
+  '\\s*,(?!\\s*(?:then\\s+)?right)',
+  '\\s+(?:with|while|as|at|in|on|to\\s+(?:an?|his|her|their))\\b',
+  '\\s+and\\b(?!\\s+(?:then\\s+)?(?:the\\s+)?right)',
+  '\\s+of\\s+the\\s+(?:picture|frame|scene|screen|image|stage)\\b',
+].join('|')})`;
+/**
+ * What a person does to the left, by its words and never by an "-ing": "nothing left in the sack", "the last thing
+ * left" and "having left with the bag" say no way, and came out as "nothing right in the sack".
+ */
+const GOES = [
+  'point|look|glanc|gaz|star|peer|peek|squint|fac|turn|lean|reach|push|pull|aim|gestur|wav|nod|shout|yell',
+  'walk|run|step|head|mov|go|rush|dash|sprint|strid|march|creep|crawl|sneak|jump|leap|div|lung|dodg|duck|climb|driv',
+  'stand|sit|kneel|crouch|bend|bow|twist|tilt|swing|throw|kick|slid|veer|swerv|edg|shift',
+].join('|');
+const TO_THE_LEFT = new RegExp(
+  `\\b((?:(?:to|toward|towards|on|at|from|facing)\\s+(?:the|(?:the\\s+)?viewer['’]s)\\s+(?:far\\s+)?)` +
+    `|(?:${GOES})(?:[a-z]?ing|e?s|[a-z]?ed|e)?\\s+(?:to\\s+)?)${LEFT}`,
+  'gi',
+);
+/** "To his left" is the picture's right of someone facing the viewer, and nobody reads it so: TURNED_RIGHT says it. */
+const TO_THEIR_SIDE = new RegExp(
+  `\\s*\\b(?:to|toward|towards|on)\\s+(?:his|her|their|its)\\s+(?:own\\s+)?(?:right(?=\\s*(?:$|[,.;]))|${LEFT})`,
+  'gi',
+);
+
+/**
+ * A new story's pose in the words it is drawn and checked with (KI-980): the person alone (personOnly), no phrase of
+ * light, and, where the pose is about something beside them, the way they are turned, with any "to the left" of the
+ * request put right. Read off the whole request, before the thing it is about goes out of it ("looking at the
+ * helicopter" is drawn "looking"); the words never say where that thing is, or it would be drawn too.
+ */
+export function poseWords(description: string): string {
+  const aside = description.replace(TO_THEIR_SIDE, '');
+  const turned = aside !== description || (ACTS_ON.test(description) && !NOT_BESIDE.test(description));
+  const righted = aside.replace(TO_THE_LEFT, (_, before: string, side?: string) => `${before}right${side ?? ''}`);
+  const doing = withoutLightPhrases(personOnly(righted)).replace(/[\s,;.]+$/, '');
+  if (!doing) return CAST_POSE_DESCRIPTIONS.neutral;
+  return turned && !SIDE_ON.test(righted) ? `${doing}, ${TURNED_RIGHT}` : doing;
+}
+
+/**
  * A pose from the character's base image as the first reference (and the
  * style anchor as the second): the same character, same costume, a new pose.
+ *
+ * For a new story (`o.newStory`, KI-980) the words begin with what the person does. Told first, and at length, to be
+ * the same as the reference, the image model drew the reference again: the pose was a few words after some two hundred.
  */
-export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: CastBasis; costume?: string | null; features?: string | null }, description: string): CastPrompt {
+export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: CastBasis; costume?: string | null; features?: string | null }, description: string, o: DrawnFor = {}): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   const face = c.basis === 'REAL_LABELLED' && !flatLook(policyOf(s)) ? `same face (${GENERIC_FACE})` : 'same face';
   const stick = stickFigures(s);
@@ -423,12 +659,20 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const features = own(c.features);
   const costume = own(c.costume);
   // A pose that was nothing but where the person stands ("beside the helicopter") is drawn standing relaxed.
-  const doing = alone ? personOnly(description) || CAST_POSE_DESCRIPTIONS.neutral : description;
+  const newStory = alone && !!o.newStory;
+  const doing = newStory ? poseWords(description) : alone ? personOnly(description) || CAST_POSE_DESCRIPTIONS.neutral : description;
   // A pose drawn alone still has the seat it sits on and the desk it works at (CUT-2).
   const furniture = alone ? furnitureOf(doing) : null;
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
+  const words = newStory ? newWords : withoutLighting;
+  const same = `${face}, same facial hair and hair${features ? ` (${words(features)})` : ''}, same clothes${costume ? ` (${words(costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}`;
+  const style2 = `${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}`;
+  const held = stick ? ` (${HELD_IN_HAND})` : '';
+  const who = newStory
+    ? `${doing}${held}. This is what the character of the first reference image does now, in place of how they stand there: the same character, ${same}, ${style2}`
+    : `the same character as the first reference image, ${same}, ${style2}, now ${withoutLighting(doing)}${held}`;
   return {
-    prompt: `the same character as the first reference image, ${face}, same facial hair and hair${features ? ` (${withoutLighting(features)})` : ''}, same clothes${costume ? ` (${withoutLighting(costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}, ${styleOpening(s, true)}${styleOnly(s) ? ` (${SECOND_IS_STYLE_ONLY})` : ''}, now ${withoutLighting(doing)}${stick ? ` (${HELD_IN_HAND})` : ''}, one single person${alone ? ` (${ALONE_AND_BLANK})` : ''}${furniture ? ` (${furniture})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `${who}, one single person${alone ? ` (${ALONE_AND_BLANK})` : ''}${furniture ? ` (${furniture})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stick ? [...STICK_AVOID, 'floating object', 'object hanging in the air'] : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }
@@ -446,6 +690,21 @@ export function objectStyle(fragment: string, v: Pick<VisualPolicy, 'medium' | '
   return flatLook(v) ? 'simple 2D cartoon, flat colours, bold outline' : `${clean(v.medium)}, bold closed outline${v.shading === 'cel' ? ', cel shading' : ''}`;
 }
 
+/** How a thing with a face or legs of its own is asked for (own-face.ts, KI-980). */
+const LIVING = {
+  animal: {
+    a: 'a single animal',
+    the: 'The animal',
+    // No word of legs: a shark or a snake asked for "with the legs such an animal has" is given some.
+    just: 'Just the animal itself, whole, with the face and the body such an animal has',
+  },
+  likeness: {
+    a: 'a single inanimate object',
+    the: 'The object',
+    just: 'Just the object, with the face or figure such an object has',
+  },
+} as const satisfies Record<OwnFace, unknown>;
+
 /** What an object is never drawn with (the window and the door that grew faces and legs in the first quality render). */
 const OBJECT_AVOID = ['face', 'eyes', 'mouth', 'arms', 'legs', 'feet', 'anthropomorphic object', 'cartoon character', 'mascot'];
 
@@ -453,29 +712,53 @@ const OBJECT_AVOID = ['face', 'eyes', 'mouth', 'arms', 'legs', 'feet', 'anthropo
  * A prop: one inanimate object. Its reference is the SET anchor (line and
  * colours), never the character anchor: with a character as the reference
  * the image model draws the object as a character (a face, arms and legs).
+ *
+ * For a new story (`o.newStory`, KI-980) an animal, a statue or a mask is asked for with the face and legs it has
+ * (`ownFace`, ownFaceOf), and the shade of a thing's own colour stays in its words (withoutLightPhrases).
  */
-export function propPrompt(style: ChannelStylePack | PromptStyle, description: string): CastPrompt {
+export function propPrompt(style: ChannelStylePack | PromptStyle, description: string, o: DrawnFor & { ownFace?: OwnFace | null } = {}): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   const v = policyOf(s);
+  const newStory = !!o.newStory && aloneAndBlank(s);
+  const living = newStory && o.ownFace ? LIVING[o.ownFace] : null;
   return {
-    prompt: `a single inanimate object drawn as ${flatLook(v) ? 'a simple 2D cartoon prop' : 'an illustrated prop'}${s.anchored ? (styleOnly(s) ? ', matching the line and the way of colouring of the reference image (the reference is another picture, given only for its drawing style: draw nothing that is in it)' : ', matching the line and colours of the reference image') : ''}: ${objectStyle(s.pack.promptFragment, v)}. The object: ${withoutLighting(description)}. Just the object, it is not a character: no face, no eyes, no mouth, no arms, no legs. No people, no hands, no text, isolated, ${spriteFraming(v)}`,
-    negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(v), ['people', 'hands'], OBJECT_AVOID),
+    prompt: `${living?.a ?? 'a single inanimate object'} drawn as ${flatLook(v) ? 'a simple 2D cartoon prop' : 'an illustrated prop'}${s.anchored ? (styleOnly(s) ? ', matching the line and the way of colouring of the reference image (the reference is another picture, given only for its drawing style: draw nothing that is in it)' : ', matching the line and colours of the reference image') : ''}: ${objectStyle(s.pack.promptFragment, v)}. ${living?.the ?? 'The object'}: ${newStory ? withoutLightPhrases(description) : withoutLighting(description)}. ${living?.just ?? 'Just the object, it is not a character: no face, no eyes, no mouth, no arms, no legs'}. No people, ${living ? '' : 'no hands, '}no text, isolated, ${spriteFraming(v)}`,
+    negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(v), living ? ['people'] : ['people', 'hands', ...OBJECT_AVOID]),
   };
 }
+
+/**
+ * How near a new story's place is seen from (KI-980). As a "wide shot" a room was painted from its far corner, its
+ * doors, desks and chairs small, and the people drawn at their own height over it stood as giants on a strip of floor.
+ * It names nobody: a person in a place's words is drawn into the place.
+ */
+export const NEAR_VIEW =
+  'a medium view at standing eye level, from a few steps away, the floor or ground across the whole front of the picture, its doors, furniture and fittings drawn large';
+/** A place asked for from far or from above is that view, and no view from a few steps away at eye level. */
+const FAR_VIEW = new RegExp(
+  '\\b(?:(?:seen|viewed|shown|drawn|view)\\s+from\\s+(?:high|far|above|afar|the\\s+air|(?:a|some)\\s+(?:height|distance)' +
+    "|(?:a|the)\\s+(?:helicopter|plane))|aerial\\s+view|bird['’]?s?[- ]eye|looking\\s+straight\\s+down|panorama)\\b",
+  'i',
+);
+/** The size of shot a place is asked for in: a new story's near view, else today's words. */
+const shotOf = (description: string, o: DrawnFor): string =>
+  o.newStory && o.view !== 'WIDE' && !FAR_VIEW.test(description) ? NEAR_VIEW : 'wide shot';
 
 /**
  * A set: the set anchor's style, no people, characters or text. In flat even
  * light it is daylight (night is the renderer's tint, so its light words are
  * taken out); under dramatic lighting it is painted in the light its
- * description names, with atmosphere, depth and perspective.
+ * description names, with atmosphere, depth and perspective. A new story's
+ * place is seen from near where the anchors are style only (`o`, KI-980).
  */
-export function setPrompt(style: ChannelStylePack | PromptStyle, description: string): CastPrompt {
+export function setPrompt(style: ChannelStylePack | PromptStyle, description: string, o: DrawnFor = {}): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   const v = policyOf(s);
   const dramatic = v.lighting === 'dramatic';
+  const shot = styleOnly(s) ? shotOf(description, o) : 'wide shot';
   const look = dramatic
-    ? `an illustrated environment with dramatic lighting, atmosphere, depth and perspective${v.shading === 'cel' ? ', cel-shaded' : ''}, wide shot, an empty stage for the characters`
-    : `simple flat background, wide shot, flat even lighting${v.shading === 'cel' ? ', cel shading' : ''}, empty stage for cartoon characters`;
+    ? `an illustrated environment with dramatic lighting, atmosphere, depth and perspective${v.shading === 'cel' ? ', cel-shaded' : ''}, ${shot}, an empty stage for the characters`
+    : `simple flat background, ${shot}, flat even lighting${v.shading === 'cel' ? ', cel shading' : ''}, empty stage for cartoon characters`;
   const place = dramatic ? clean(description) : withoutLighting(description);
   // Style only: the place first and in full, what the reference is for, then the look in the words that describe a
   // picture (never its figure words, which draw people into a set).
@@ -501,13 +784,15 @@ export const SAME_PLACE_AGAIN =
 /**
  * A place as the story left it (KI-836, stage/state.ts), painted from its own picture before the change (the
  * reference): the same place in the same words as setPrompt's, told to keep the reference picture and change only
- * what `change` says ("its glass broken; its steel door blown open").
+ * what `change` says ("its glass broken; its steel door blown open"). A new story's names no size of shot (KI-980): the
+ * picture it is painted from has one, and "wide shot" beside "the same view" asked for two.
  */
-export function afterSetPrompt(style: ChannelStylePack | PromptStyle, description: string, change: string): CastPrompt {
+export function afterSetPrompt(style: ChannelStylePack | PromptStyle, description: string, change: string, o: DrawnFor = {}): CastPrompt {
   const s = 'pack' in style ? style : { pack: style, anchored: false };
   const v = policyOf(s);
   const dramatic = v.lighting === 'dramatic';
-  const look = dramatic ? 'an illustrated environment, wide shot, an empty stage for the characters' : 'simple flat background, wide shot, flat even lighting, empty stage for cartoon characters';
+  const shot = o.newStory && aloneAndBlank(s) ? '' : 'wide shot, ';
+  const look = dramatic ? `an illustrated environment, ${shot}an empty stage for the characters` : `simple flat background, ${shot}flat even lighting, empty stage for cartoon characters`;
   const place = dramatic ? clean(description) : withoutLighting(description);
   const changed = clean(change).replace(/[.\s]+$/, '');
   return {

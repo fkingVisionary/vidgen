@@ -341,7 +341,7 @@ export type CastPropSpec = z.infer<typeof CastPropSpec>;
 /**
  * A set (KI-836): `after`, the place of set `of` as the story left it, painted from that set's approved picture (its
  * reference) changed only by `change` ("its glass broken"); it cannot be had without that picture. `view` (KI-978): the
- * place is asked for as one wide view; nothing asks for it yet, and no prompt prints it.
+ * place is asked for as one wide view; without it a new story's place is asked for from near (setPrompt, KI-980).
  */
 export const CastSetSpec = z.object({
   key: CastKey,
