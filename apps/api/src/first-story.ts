@@ -277,13 +277,16 @@ async function previewBurnKey(db: Database, projectId: string): Promise<string> 
 /** KI-988: the burns of this process one after the other: each waits here until those before it are over. */
 let previewTurn: Promise<void> = Promise.resolve();
 
-/** Whether a video is being made, or waits to be: a render needs the machine more than a copy to watch does. */
-async function somethingRenders(db: Database): Promise<boolean> {
+/**
+ * Whether a video is being made, checked or sent to YouTube, or waits to be: each needs the machine (and an upload the
+ * disk) more than a copy to watch does.
+ */
+async function machineBusy(db: Database): Promise<boolean> {
   const job = await db.job.findFirst({
-    where: { type: { in: [...SAMPLE_BLOCKING_JOBS] }, status: { in: ['QUEUED', 'RUNNING'] } },
+    where: { type: { in: [...SAMPLE_BLOCKING_JOBS, 'EPISODE_QA'] }, status: { in: ['QUEUED', 'RUNNING'] } },
     select: { id: true },
   });
-  return job !== null;
+  return job !== null || (await db.publication.findFirst({ where: { status: 'UPLOADING' }, select: { id: true } })) !== null;
 }
 
 /**
@@ -303,7 +306,7 @@ export async function startCaptionPreview(db: Database, providers: ProviderSet, 
   previewTurn = new Promise((resolve) => (done = resolve));
   try {
     await before;
-    if (await somethingRenders(db).catch(() => true)) return;
+    if (await machineBusy(db).catch(() => true)) return;
     const burn = `${renderId}:${await previewBurnKey(db, story.projectId)}`;
     const failedAt = previewFailures.get(burn);
     if (failedAt !== undefined && Date.now() - failedAt < PREVIEW_RETRY_MS) return;

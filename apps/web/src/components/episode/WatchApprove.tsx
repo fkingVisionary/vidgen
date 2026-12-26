@@ -25,6 +25,7 @@ import {
   timeProblem,
   toLocalInput,
   togglePlace,
+  uploadHeldBy,
   uploadingTitleOf,
   whenWords,
   type AgainLine,
@@ -764,13 +765,15 @@ export function Uploading({ v }: { v: EpisodeFinalView }) {
   const p = v.publication;
   const waiting = p?.status === 'WAITING';
   // KI-989: nothing turns while nothing goes on: an upload that waits, and one whose server gave no sign of life.
-  const still = waiting || !!p?.looksAgainAt;
+  // Nor for one that waits until its paused channel is resumed (KI-990): it says so, and not "Uploading…".
+  const held = uploadHeldBy(v);
+  const still = waiting || !!p?.looksAgainAt || held !== null;
   return (
     <section className="space-y-3 rounded-xl border border-stone-200 bg-white px-4 py-4" aria-live="polite" data-uploading={p?.status ?? 'SCHEDULED'}>
       <div className="flex items-start gap-3">
         {still ? <span className="mt-[5px] size-2.5 shrink-0 rounded-full bg-stone-400 ring-4 ring-stone-200" aria-hidden="true" /> : <Spinner />}
         <div className="min-w-0 space-y-0.5">
-          <p className="text-base font-semibold break-words text-stone-900">{uploadingTitleOf(p)}</p>
+          <p className="text-base font-semibold break-words text-stone-900">{held ?? uploadingTitleOf(p)}</p>
           <p className="text-sm text-stone-600">{WATCH_WORDS.uploadingNote}</p>
           {waiting && <Details text={p?.error ?? null} />}
         </div>

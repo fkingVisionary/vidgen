@@ -34,6 +34,7 @@ import {
   timeProblem,
   toLocalInput,
   togglePlace,
+  uploadHeldBy,
   uploadingTitleOf,
   whenWords,
   type SendBackStep,
@@ -486,6 +487,18 @@ describe('words and modes', () => {
     expect(uploadingTitleOf(p, { ...at, now: Date.parse('2026-12-05T03:36:00Z') })).toBe('The upload was interrupted. The studio looks at it again by itself');
     // One that goes on says its step.
     expect(uploadingTitleOf({ ...p, sentence: 'Sending it to YouTube (1.8 GB)', looksAgainAt: null }, at)).toBe('Sending it to YouTube (1.8 GB)');
+  });
+
+  it('KI-990: an upload that waits for its paused channel says so, and one under way or already out does not', () => {
+    const words = 'You approved it, but Say What? is paused: the upload to YouTube waits until it is resumed';
+    const of = (channel: EpisodeFinalView['channel']['status'], status: 'SCHEDULED' | 'WAITING' | 'UPLOADING', url: string | null = null) =>
+      uploadHeldBy({ channel: { status: channel }, publication: { status, url }, cannotApprove: words });
+    for (const status of ['SCHEDULED', 'WAITING'] as const) expect(of('PAUSED', status)).toBe(words);
+    expect(of('ACTIVE', 'SCHEDULED')).toBeNull();
+    // It finishes whatever its channel is now; so do the last steps of one that is on YouTube.
+    expect(of('PAUSED', 'UPLOADING')).toBeNull();
+    expect(of('PAUSED', 'WAITING', 'https://www.youtube.com/watch?v=video-1')).toBeNull();
+    expect(uploadHeldBy({ channel: { status: 'PAUSED' }, publication: null, cannotApprove: words })).toBeNull();
   });
 
   it('a waiting upload is headed by what it waits for and when it is tried again, as the view says it', () => {

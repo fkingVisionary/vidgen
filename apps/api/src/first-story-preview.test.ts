@@ -17,6 +17,8 @@ const burn = vi.hoisted(() => ({
   guideFails: false,
   /** A video is being made, or the job list cannot be read. */
   rendering: false as boolean | 'unreadable',
+  /** A finished video is being sent to YouTube. */
+  uploading: false,
 }));
 
 vi.mock('@docengine/episode-media', () => ({
@@ -52,6 +54,7 @@ const db = {
       return burn.rendering ? { id: 'J1' } : null;
     },
   },
+  publication: { findFirst: async () => (burn.uploading ? { id: 'U1' } : null) },
 } as unknown as Database;
 const providers = { storage: {} } as unknown as ProviderSet;
 const T0 = Date.UTC(2026, 5, 1, 9);
@@ -73,6 +76,7 @@ describe("story 1's captioned preview, started by the page", () => {
     burn.newest = guide('look-newest');
     burn.guideFails = false;
     burn.rendering = false;
+    burn.uploading = false;
     asked.length = 0;
     warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
@@ -204,18 +208,21 @@ describe("story 1's captioned preview, started by the page", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('starts none while a video is being made or waits to be, and holds nothing against it (KI-988)', async () => {
+  it('starts none while a video is being made, checked or uploaded, or waits to be, and holds nothing against it (KI-988)', async () => {
     burn.fail = false;
     const story = { projectId: 'P1', renderId: 'R-waits' };
     for (const rendering of [true, 'unreadable'] as const) {
       burn.rendering = rendering;
       await startCaptionPreview(db, providers, story);
     }
+    burn.rendering = false;
+    burn.uploading = true;
+    await startCaptionPreview(db, providers, story);
+    burn.uploading = false;
     expect(burn.started).toEqual([]);
     expect(warned).not.toHaveBeenCalled();
-    expect(asked[0]).toMatchObject({ where: { type: { in: ['ANIMATION_RENDER', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE'] }, status: { in: ['QUEUED', 'RUNNING'] } } });
+    expect(asked[0]).toMatchObject({ where: { type: { in: ['ANIMATION_RENDER', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE', 'EPISODE_QA'] }, status: { in: ['QUEUED', 'RUNNING'] } } });
     // The next read of the page after it starts it.
-    burn.rendering = false;
     await startCaptionPreview(db, providers, story);
     expect(burn.started).toEqual(['R-waits']);
   });

@@ -386,6 +386,13 @@ export function uploadingTitleOf(
   return p?.sentence?.trim() || (p?.status === 'WAITING' ? WATCH_WORDS.waitingTitle : WATCH_WORDS.uploadingTitle);
 }
 
+/**
+ * KI-990: an approved upload that has not started and will not while its channel is paused (or archived): the view's own
+ * sentence about it, in place of "Uploading…" (null: it goes on, or its video is on YouTube already).
+ */
+export const uploadHeldBy = (v: Pick<EpisodeFinalView, 'cannotApprove'> & { channel: Pick<EpisodeFinalView['channel'], 'status'>; publication: Pick<EpisodeFinalPublicationView, 'status' | 'url'> | null }): string | null =>
+  v.channel.status !== 'ACTIVE' && v.publication && !v.publication.url && ['SCHEDULED', 'WAITING'].includes(v.publication.status) ? v.cannotApprove : null;
+
 /** What the episode's page shows: watching and deciding, the upload going on, or what went out. */
 export type FinalMode = 'WATCH' | 'UPLOADING' | 'OUT' | null;
 export function finalMode(v: Pick<EpisodeFinalView, 'status' | 'publication'>): FinalMode {

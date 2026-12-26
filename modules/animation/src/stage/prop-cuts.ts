@@ -124,7 +124,7 @@ const holding = (pose: string, thing: readonly string[]) => heldWords(nameOf(pos
 /** The words of NOT_IN_HAND of someone on, up or by a thing, or with none: they do not say which way it is. */
 const NO_WAY = new Set('nodding guarding climb climbing riding driving jumping mounting straddling'.split(' '));
 /** The words of someone turned to a thing: looking at it, pointing to it, reaching for it, showing it (KI-983). */
-const TURNED_TO = new Set([
+export const TURNED_TO: ReadonlySet<string> = new Set([
   ...[...NOT_IN_HAND].filter((w) => !NO_WAY.has(w)),
   ...'tap taps tapping reach reaches reaching show shows showing present presents presenting'.split(' '),
 ]);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { DANGER_WORDS } from './danger.ts';
 import { SEATED_POSE } from './places.ts';
 import { ACTOR_SAFE_X, unseenOf } from './plan.ts';
+import { turnedTo } from './prop-cuts.ts';
 import { FLOOR_Y, facesLeft, stoodByRules, type RuledActor } from './rules.ts';
 import type { ActorOutput, ChoreographyOutput, SceneOutput } from './schemas.ts';
 import { NEW_STORY_SUFFIX, type CastPlan, type ShotInput, type StageWord } from './types.ts';
@@ -172,10 +173,6 @@ export function dangersOf(
   return new Set([...staged.filter((p) => p.danger === true).map((p) => p.prop), ...named.map((t) => t.key)]);
 }
 
-/** A pose named for someone looking at a thing, pointing to it, reaching for it or showing it. */
-const TO_A_THING =
-  /(?:^|-)(?:look|point|star|peer|glanc|gaz|gestur|watch|reach|tap|show|present)(?:e|s|es|ing|ping)?(?:-|$)/;
-
 /** A thing this near someone (a share of the frame's width) is on neither side of them (danger.ts, facingDanger). */
 const AT_THEM = 0.02;
 
@@ -247,7 +244,7 @@ export function seenThere(
  * staging rules stand them (stoodOf: a crowded group is spread out first). Null, and so nothing is said, where the
  * stage may turn them another way:
  * - a danger, which whoever does not handle it is turned to, rests on their other side, or a thing does and a pose of
- *   theirs looks at one or points to one (KI-983 turns them to it). Who handles a danger, and which thing a look is at,
+ *   theirs looks at one or points to one (KI-983 turns them to it: turnedTo, whose words these are). Who handles a danger, and which thing a look is at,
  *   is only known once the scene is built;
  * - people an earlier scene showed in this place (`seen`: seenThere) are stood where they were, and there they face
  *   another way than where the answer puts them;
@@ -280,7 +277,7 @@ function facedAs(
     const seated = a.poses.length > 0 && a.poses.every((p) => SEATED_POSE.test(p.pose));
     const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
     if (usual[i] !== asKept[i] || (alone && walksOn) || (seen.get(id)?.still && (alone || seated))) return null;
-    const looks = !a.talk.length && a.poses.some((p) => TO_A_THING.test(p.pose));
+    const looks = !a.talk.length && a.poses.some((p) => turnedTo(p.pose) !== null);
     const behind = (thing: number) =>
       [at[i]!, kept[i]!].some((x) => Math.abs(thing - x) > AT_THEM && (thing < x) !== usual[i]);
     return things.some((t) => (t.danger || looks) && behind(t.x)) ? null : usual[i]!;

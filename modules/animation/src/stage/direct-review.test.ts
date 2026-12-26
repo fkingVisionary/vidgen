@@ -28,6 +28,7 @@ import {
 } from './direct-review.ts';
 import { facingDanger } from './danger.ts';
 import { faceTheAction } from './places.ts';
+import { TURNED_TO } from './prop-cuts.ts';
 import { applyStagingRules } from './rules.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { CastPlan, ShotInput, StageWord } from './types.ts';
@@ -293,6 +294,13 @@ describe('KI-982: what the director of a new story is told besides', () => {
       ['speaking as they do', [person('w', 0.7, talking)], [thing(0.9, { prop: 'tv' })], ['left']],
       ['a thing behind them, and no such pose', [person('w', 0.7)], [thing(0.9, { prop: 'tv' })], ['left']],
     ];
+    // Every word the stage turns them for (KI-983), and none of those that only look about.
+    for (const word of TURNED_TO) {
+      const pose = { poses: [{ at: 'w1', pose: `${word}-at-tv` }] };
+      rows.push([`${word} at a thing behind them`, [person('w', 0.7, pose)], [thing(0.9, { prop: 'tv' })], [null]]);
+    }
+    const about = { poses: [{ at: 'w1', pose: 'looking-around' }] };
+    rows.push(['looking about them', [person('w', 0.7, about)], [thing(0.9, { prop: 'tv' })], ['left']]);
     for (const [name, actors, props, want] of rows) {
       const ctx = { shot: shot('SH001'), words, names, newStory: true, dangers };
       const said = stagingText(scene('SH001', { actors, props }), ctx).split('\n').filter((l) => l.startsWith('- the'));
