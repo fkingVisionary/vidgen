@@ -141,10 +141,10 @@ describe('the Needs-you card of a stop', () => {
   }) as unknown as AttentionEpisode;
   it('says which stop waits, and opens its section', () => {
     const read = episodeCard(episode('first-script'))!;
-    expect(read).toMatchObject({ kind: 'EPISODE_HOLD', label: 'Waiting for you: read story 1’s script', actions: [{ label: 'Read the script', href: '/episodes/ep-1#first-story' }] });
+    expect(read).toMatchObject({ kind: 'EPISODE_HOLD', label: 'Waiting for you: read the first story’s script', actions: [{ label: 'Read the script', href: '/episodes/ep-1#first-story' }] });
     expect(read.sentence).toBe('Read the script of “The Tulip”, the first story, before anything is recorded. Nothing has been spent on the other stories yet.');
     const watch = episodeCard(episode('first-watch'))!;
-    expect(watch).toMatchObject({ label: 'Waiting for you: watch story 1', actions: [{ label: 'Watch story 1' }] });
+    expect(watch).toMatchObject({ label: 'Waiting for you: watch the first story', actions: [{ label: 'Watch the story' }] });
   });
 });
 

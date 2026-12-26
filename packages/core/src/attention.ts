@@ -297,12 +297,15 @@ export const ATTENTION_WORDS = {
     /** KI-976: the episodes' reading failed: said openly, with the way to the episode's own page. */
     EPISODE_UNREAD: 'What waits for you on this episode could not be read just now. Open it to see.',
   },
-  /** The two stops of an episode made one story first (PILOT-SAFE-1, SW-040): an EPISODE_HOLD card says which. */
+  /**
+   * The two stops of an episode made one story first (PILOT-SAFE-1, SW-040): an EPISODE_HOLD card says which. No number
+   * (KI-993): the story made first need not stand first in the video, and the card's sentence names it.
+   */
   firstStory: {
-    readLabel: 'Waiting for you: read story 1’s script',
-    watchLabel: 'Waiting for you: watch story 1',
+    readLabel: 'Waiting for you: read the first story’s script',
+    watchLabel: 'Waiting for you: watch the first story',
     read: 'Read the script',
-    watch: 'Watch story 1',
+    watch: 'Watch the story',
   },
   /** Buttons that are not the progress model's. */
   actions: {

@@ -333,7 +333,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     expect(await lastEscalation(ep.frameProjectId)).toMatchObject({ kind: 'first-script', code: 'first-script', key: `first-script:${p1}:${pass1}` });
     let page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
     expect(page.firstStory).toMatchObject({ stage: 'READ' });
-    expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: 'Waiting for you: read story 1’s script' });
+    expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: `Waiting for you: read the script of “${page.firstStory!.title}”` });
     let read = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
     expect(read).toMatchObject({ stage: 'READ', stop: 'READ', story: { projectId: p1, title: 'The Great Hanoi Rat Hunt' }, judge: { verdict: 'PASS', score: 8.4 }, rest: { stories: 2 } });
     expect(read.script!.parts.flatMap((p) => p.paragraphs.map((x) => x.text))).toEqual(PILOT[0]!.claims);
@@ -401,7 +401,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     const watchHold = await lastEscalation(ep.frameProjectId);
     expect(watchHold).toMatchObject({ kind: 'first-watch', code: 'first-watch' });
     page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
-    expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: 'Waiting for you: watch story 1' });
+    expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: `Waiting for you: watch “${page.firstStory!.title}”` });
     const watch = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
     expect(watch).toMatchObject({ stage: 'WATCH', stop: 'WATCH', video: { url: `/api/media/${r1.assetId}`, seconds: 300, mock: true }, judge: { verdict: 'PASS' }, notes: [{ text: words }] });
     expect(watch.choices.map((c) => c.label)).toEqual(['Make the rest', 'Fix this']);
@@ -535,7 +535,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     const refused = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
     expect(refused.openHold).toMatchObject({ code: 'first-refused', sentence: OWNER_HOLD_WORDS.firstRefusedRender });
     expect(refused.openHold!.choices.map((c) => c.label)).toEqual(['Keep it as it is: show me the finished story again']);
-    expect(refused.progress.now.sentence).not.toBe('Waiting for you: watch story 1');
+    expect(refused.progress.now.sentence).not.toMatch(/^Waiting for you: watch /);
     expect(refused.firstStory).toMatchObject({ stage: 'MAKING' });
     // The fix made on the story's page: a new render, passed; "Go on" brings the stop back on it.
     await renderPassed(db, p1);

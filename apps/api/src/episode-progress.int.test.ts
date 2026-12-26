@@ -1,6 +1,6 @@
 import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { SAY_WHAT_CAPTION_LOOK } from '@docengine/channel';
-import { EPISODE_ESCALATED, EPISODE_PROGRESS_WORDS as W, EPISODE_RESUMED, type EpisodePageView } from '@docengine/core';
+import { EPISODE_ESCALATED, EPISODE_PROGRESS_WORDS as W, EPISODE_RESUMED, serviceAwayError, type EpisodePageView } from '@docengine/core';
 import { storyPreviewAssetId, storyPreviewKey } from '@docengine/episode-media';
 import { EVENT } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
@@ -44,7 +44,7 @@ describe('the episode as a progress view (V4)', () => {
     const page = await loadEpisodePage(db, ep.episodeId);
     const g = page.progress;
     expect(page.status).toBe('COMMISSIONING');
-    expect(g.now).toMatchObject({ tone: 'NOW', sentence: 'Working: researching story 1 of 3', more: W.now.nothingYou });
+    expect(g.now).toMatchObject({ tone: 'NOW', sentence: `Working: researching “${g.stories[0]!.title}”`, more: W.now.nothingYou });
     expect(g.stories.map((s) => [s.n, s.step, s.state, s.doing, s.done, s.total])).toEqual([
       [1, 'Research', 'WORKING', 'Researching', 0, 7],
       [2, 'Research', 'WAIT', W.wait.QUEUED, 0, 7],
@@ -301,7 +301,7 @@ describe('the episode as a progress view (V4)', () => {
     const paused = `${channel.name} is paused: this episode goes on when you resume it.`;
 
     const page = await loadEpisodePage(db, ep.episodeId);
-    expect(page.progress.now).toEqual({ tone: 'WAITING', sentence: paused, more: 'Work already running finishes: researching story 1 of 3.' });
+    expect(page.progress.now).toEqual({ tone: 'WAITING', sentence: paused, more: `Work already running finishes: researching “${page.progress.stories[0]!.title}”.` });
     expect(page.progress.channelNote).toEqual({ kind: 'PAUSED', sentence: paused, href: `/channels/${channel.slug}`, link: 'Resume it on its page' });
     const [card] = await loadEpisodeSummaries(db, { open: true });
     expect(card!.progress.now.sentence).toBe(paused);
@@ -310,7 +310,7 @@ describe('the episode as a progress view (V4)', () => {
     // Resumed at L0 (by design): nothing is paused, and the page and card say the stories wait for the owner.
     await db.channel.update({ where: { id: channelId }, data: { status: 'ACTIVE', autonomyLevel: 'L0' } });
     const resumed = await loadEpisodePage(db, ep.episodeId);
-    expect(resumed.progress.now.sentence).toBe('Working: researching story 1 of 3');
+    expect(resumed.progress.now.sentence).toBe(`Working: researching “${resumed.progress.stories[0]!.title}”`);
     expect(resumed.progress.channelNote).toMatchObject({ kind: 'L0', href: `/channels/${channel.slug}`, link: 'Set the level on its page' });
     expect(resumed.progress.channelNote!.sentence).toMatch(/is set to Manual, so the stories of this episode wait for you at every step\. Set it to Two gates on the channel page/);
     expect((await loadEpisodeSummaries(db, { open: true }))[0]!.progress.channelNote?.kind).toBe('L0');
@@ -362,6 +362,26 @@ describe('the episode as a progress view (V4)', () => {
     noCodes(out);
     const [card] = await loadEpisodeSummaries(db, {});
     expect(card!.progress.now.sentence).toBe('Out on YouTube, private');
+  });
+
+  it('KI-993: one service down for every story it waits for is the top line, on the page and the card; down for some, it is not', async () => {
+    const ep = await startedStage(db);
+    const error = serviceAwayError('The web search is having trouble (HTTP 503)', 'ProviderError: [x] HTTP 503');
+    const now = Date.now();
+    for (const [i, id] of ep.stories.entries())
+      await db.job.updateMany({ where: { projectId: id, type: 'RESEARCH' }, data: { status: 'QUEUED', startedAt: null, attempts: 1, runAfter: new Date(now + (5 + 3 * i) * 60_000), error } });
+    const said = 'The web search is having trouble. It is tried again by itself in about 5 minutes: nothing for you to do.';
+    const page = await loadEpisodePage(db, ep.episodeId);
+    expect(page.progress.now).toEqual({ tone: 'WAITING', sentence: said, more: null });
+    // The words are the story's own line's.
+    expect(page.progress.stories[0]!.doing).toBe(said);
+    noCodes(page);
+    const [card] = await loadEpisodeSummaries(db, { open: true });
+    expect(card!.progress.now.sentence).toBe(said);
+    // Story 2 goes on: the episode is not held up by the service alone.
+    await db.job.updateMany({ where: { projectId: ep.stories[1]!, type: 'RESEARCH' }, data: { status: 'RUNNING', startedAt: new Date() } });
+    const some = await loadEpisodePage(db, ep.episodeId);
+    expect(some.progress.now.sentence).toBe(`Working: researching “${some.progress.stories[1]!.title}”`);
   });
 
   it('KI-976: at its narration’s check at Manual, a story whose whole script is not recorded is to be recorded, not approved', async () => {

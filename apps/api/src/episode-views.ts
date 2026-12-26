@@ -810,6 +810,9 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     const m = moving.get(j.episode_id) ?? { running: false, queued: false };
     moving.set(j.episode_id, { running: m.running || j.running > 0, queued: m.queued || j.queued > 0 });
   }
+  // KI-993: what each project's queued job waits for while a service is down, and when it is tried again: the journey
+  // says it once for the episode when it holds up every story it waits for.
+  const held = new Map(jobs.flatMap((j) => ((words) => (words ? [[j.project_id, { words, at: j.retry_at!.getTime() }] as const] : []))(awayOf(j, now))));
   return {
     episodes,
     candidates: group(candidates, (c) => c.episodeId),
@@ -824,7 +827,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
         // working: a job of it is running (a queued one no worker has taken is not work); queued: one waits to run (a
         // failed story's retry, say). waitsForYou: nothing of a story waits for the owner on its own yet (the Director
         // decides its gates).
-        rows.map((p): EpisodeJourneyStory => ({ projectId: p.id, status: p.status, failedFromStatus: p.failedFromStatus, working: running.has(p.id), queued: queued.has(p.id), waitsForYou: false })),
+        rows.map((p): EpisodeJourneyStory => ({ projectId: p.id, status: p.status, failedFromStatus: p.failedFromStatus, working: running.has(p.id), queued: queued.has(p.id), waitsForYou: false, away: held.get(p.id) ?? null })),
       ]),
     ),
     spend,
@@ -1591,7 +1594,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     journey: journey.now,
     finding: !!activity.finding,
     ownRunning,
-    lanes: lanes.map((x) => ({ n: x.n, at: x.lane.at, state: x.lane.state })),
+    lanes: lanes.map((x) => ({ n: x.n, title: x.title, at: x.lane.at, state: x.lane.state })),
     frame: frame?.lane ?? null,
     needs: needsYou,
     waiting: waiting?.sentence ?? null,

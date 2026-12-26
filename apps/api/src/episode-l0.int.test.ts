@@ -302,7 +302,7 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     const watch1 = await lastEscalation(ep.frameProjectId);
     expect(watch1).toMatchObject({ kind: 'first-watch', key: `first-watch:${p1}:${r1.judgementId}`, message: expect.stringContaining(`The Judge only advised on it (${r1.verdict}): ${r1.summary}`) });
     let page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
-    expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: 'Waiting for you: watch story 1' });
+    expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: `Waiting for you: watch “${page.firstStory!.title}”` });
     const watch = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
     expect(watch).toMatchObject({ stage: 'WATCH', stop: 'WATCH', video: { url: `/api/media/${r1.assetId}` }, judge: { verdict: r1.verdict } });
 

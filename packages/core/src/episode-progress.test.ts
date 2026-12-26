@@ -530,17 +530,19 @@ describe('episodeNowOf: the now line', () => {
 
   it('says what runs, story by story, and the presenter, with what needs the owner under it', () => {
     const lanes = [
-      { n: 1, at: null, state: 'DONE' as const },
-      { n: 2, at: 'RENDER' as const, state: 'WORKING' as const },
-      { n: 3, at: 'STORYBOARD' as const, state: 'WORKING' as const },
+      { n: 1, title: 'The Cobra Effect', at: null, state: 'DONE' as const },
+      { n: 2, title: 'The Emu War', at: 'RENDER' as const, state: 'WORKING' as const },
+      { n: 3, title: 'Sparrows', at: 'STORYBOARD' as const, state: 'WORKING' as const },
     ];
-    expect(episodeNowOf(now({ lanes }))).toEqual({ tone: 'NOW', sentence: 'Working: animating story 2 of 3 and storyboarding story 3 of 3', more: W.now.nothingYou });
+    // KI-993: one story by its title, more than one as a count.
+    expect(episodeNowOf(now({ lanes }))).toEqual({ tone: 'NOW', sentence: 'Working: animating “The Emu War” and storyboarding “Sparrows”', more: W.now.nothingYou });
+    expect(episodeNowOf(now({ lanes: lanes.map((l) => (l.n === 3 ? { ...l, at: 'RENDER' as const } : l)) })).sentence).toBe('Working: animating 2 of 3 stories');
     expect(episodeNowOf(now({ lanes: lanes.slice(0, 2), frame: { state: 'WORKING', doing: W.frame.recording }, needs: [{ title: 'Check how 2 names are said in “X”' }] }))).toEqual({
       tone: 'NOW',
-      sentence: "Working: animating story 2 of 3 and recording the presenter's lines",
+      sentence: "Working: animating “The Emu War” and recording the presenter's lines",
       more: '1 thing below needs you.',
     });
-    expect(episodeNowOf(now({ lanes: [{ n: 2, at: 'COMMISSION', state: 'JUDGE' }], status: 'COMMISSIONING' })).sentence).toBe('Working: the Judge is checking story 2 of 3');
+    expect(episodeNowOf(now({ lanes: [{ n: 2, at: 'COMMISSION', state: 'JUDGE' }], status: 'COMMISSIONING' })).sentence).toBe('Working: the Judge is checking story 2');
   });
 
   it('the episode’s own step runs: the pitch, the assembly, the final check', () => {
@@ -559,9 +561,8 @@ describe('episodeNowOf: the now line', () => {
   it('a hold, Gate 1 and Gate 2 need the owner; an ended episode is stopped', () => {
     expect(episodeNowOf(now({ held: true })).sentence).toBe(W.now.held);
     // "Make one story first" (PILOT-SAFE-1): its stops say which, and that nothing else is spent meanwhile.
-    expect(episodeNowOf(now({ held: true, stop: 'READ' }))).toEqual({ tone: 'YOU', sentence: 'Waiting for you: read story 1’s script', more: W.now.heldStopMore });
-    expect(episodeNowOf(now({ held: true, stop: 'WATCH' })).sentence).toBe('Waiting for you: watch story 1');
-    expect(episodeNowOf(now({ held: false, stop: 'READ' })).sentence).not.toBe(W.now.heldRead);
+    const read = 'Waiting for you: read the script of “The Cobra Effect”';
+    expect(episodeNowOf(now({ held: true, stop: 'READ', journey: { tone: 'YOU', text: read, more: 'Nothing moves until you answer.' } }))).toEqual({ tone: 'YOU', sentence: read, more: W.now.heldStopMore });
     // L0-FRAME (KI-640): the presenter's step, done on the presenter's page (nothing to answer here).
     expect(episodeNowOf(now({ held: true, frameHold: 'SCRIPT' }))).toEqual({ tone: 'YOU', sentence: 'Waiting for you: approve the presenter’s lines', more: W.now.heldFrameMore });
     expect(episodeNowOf(now({ held: true, frameHold: 'VOICE' })).sentence).toBe('Waiting for you: have the presenter’s lines voiced');
@@ -576,17 +577,23 @@ describe('episodeNowOf: the now line', () => {
   it('nothing runs and nothing needs the owner: the Director’s wait, else the journey', () => {
     expect(episodeNowOf(now({ waiting: '2 of 3 stories have their pictures (The X not yet)' }))).toMatchObject({ tone: 'WAITING', sentence: 'Waiting: 2 of 3 stories have their pictures (The X not yet)' });
     expect(episodeNowOf(now())).toMatchObject({ tone: 'WAITING', sentence: 'Waiting: the next step is not running yet' });
+    // KI-993: one service holds up every story it waits for: that, not how many are done. Work, and the owner's own, still lead.
+    const down = 'The voice service is having trouble. It is tried again by itself in about 5 minutes: nothing for you to do.';
+    const trouble = { waiting: '1 of 3 stories are narrated', journey: { tone: 'WAITING' as const, text: down, more: null, trouble: true as const } };
+    expect(episodeNowOf(now(trouble))).toEqual({ tone: 'WAITING', sentence: down, more: null });
+    expect(episodeNowOf(now({ ...trouble, frame: { state: 'WORKING', doing: W.frame.recording } })).tone).toBe('NOW');
+    expect(episodeNowOf(now({ ...trouble, needs: [{ title: 'Check a' }] })).sentence).toBe('Needs you: check a');
     expect(episodeNowOf(now({ journey: { tone: 'NOW', text: 'Getting the next step ready', more: null } }))).toMatchObject({ tone: 'NOW', sentence: 'Working: getting the next step ready' });
   });
 
   it('a paused or archived channel leads the sentence while the episode is open; what runs goes on under it (KI-366)', () => {
     const lanes = [{ n: 1, at: 'RENDER' as const, state: 'WORKING' as const }];
     const paused = { name: 'Say What?', status: 'PAUSED' as const };
-    expect(episodeNowOf(now({ lanes, channel: paused }))).toEqual({ tone: 'WAITING', sentence: 'Say What? is paused: this episode goes on when you resume it.', more: 'Work already running finishes: animating story 1 of 3.' });
+    expect(episodeNowOf(now({ lanes, channel: paused }))).toEqual({ tone: 'WAITING', sentence: 'Say What? is paused: this episode goes on when you resume it.', more: 'Work already running finishes: animating story 1.' });
     expect(episodeNowOf(now({ channel: paused }))).toEqual({ tone: 'WAITING', sentence: 'Say What? is paused: this episode goes on when you resume it.', more: 'Waiting: the next step is not running yet' });
     expect(episodeNowOf(now({ held: true, channel: { name: 'Say What?', status: 'ARCHIVED' } }))).toMatchObject({ sentence: 'Say What? is archived: this episode goes on when you bring it back.', more: W.now.held });
     // Active, or the episode over: as before.
-    expect(episodeNowOf(now({ lanes, channel: { name: 'Say What?', status: 'ACTIVE' } })).sentence).toBe('Working: animating story 1 of 3');
+    expect(episodeNowOf(now({ lanes, channel: { name: 'Say What?', status: 'ACTIVE' } })).sentence).toBe('Working: animating story 1');
     expect(episodeNowOf(now({ status: 'CANCELLED', channel: paused })).sentence).toBe('Stopped: the episode was cancelled');
     expect(episodeNowOf(now({ status: 'PUBLISHED', channel: paused })).sentence).toBe(W.now.published);
   });
