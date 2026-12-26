@@ -6,6 +6,8 @@ import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, char
 import { isFictional } from '@docengine/storyboard';
 import { NOT_THE_THING, singular, tokensOf } from './closeups.ts';
 import { drawingThing, kindDrawingsFor, oneOf, storyThings, type Particular } from './kinds.ts';
+import { PAIRED, harnessOf, harnessSizeOf, isPartOf, namesBothOf, namesPartOf, sameHarness } from './harness.ts';
+import type { Harness } from './harness.ts';
 import { kindMentions, largeKindsNamed } from './place-words.ts';
 import { VEHICLE_KINDS, isRoom, vehicleKindOf } from './places.ts';
 import { plainWords } from './plain-words.ts';
@@ -753,7 +755,10 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const sized = (p: CastPlan['props'][number], stated = p.sizeVsPerson): CastPlan['props'][number] => {
     if (!scaled) return p;
     const lib = approvedProp(p);
-    const real = realSizeOf(lib?.name, lib?.description, withSort(p, story).name, p.description);
+    // An animal with its cart is as tall as the animal, whichever of the two its words begin with.
+    const pair = fresh ? harnessOf(lib?.name ?? p.name, lib?.description ?? p.description) : null;
+    const known = realSizeOf(lib?.name, lib?.description, withSort(p, story).name, p.description);
+    const real = pair ? harnessSizeOf(pair) : known;
     if (real) {
       if (Math.abs(real.size - stated) > 1e-9) {
         const is = `prop "${p.key}" is ${withArticle(real.kind)}: ${real.size} of a person's height (not ${stated})`;
@@ -782,7 +787,8 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   const sizeAdded = (key: string, name: string, description: string): number => {
     if (!fresh || !scaled) return DEFAULT_PROP_SIZE;
     const row = ctx.cast.props.find((x) => x.key === key);
-    const real = realSizeOf(row?.name, row?.description, name, description)?.size;
+    const pair = harnessOf(row?.name ?? name, row?.description ?? description);
+    const real = pair ? harnessSizeOf(pair).size : realSizeOf(row?.name, row?.description, name, description)?.size;
     return real ?? likelySizeOf(row?.name ?? name) ?? DEFAULT_PROP_SIZE;
   };
   const addedAs = (p: CastPlan['props'][number]) =>
@@ -954,7 +960,7 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const left: ShownThing[] = [];
     const drawn = [...props, ...kin(props, [])];
     const { missing, there, refused, unread } = thingsShown({ props: drawn, sets, characters }, ctx, alone, story);
-    for (const x of there) notes.push(`no prop added for "${x.names[0]}" (${x.shots.join(', ')}): ${x.where}`);
+    for (const x of there) notes.push(`no prop added for ${quoted(x)} (${x.shots.join(', ')}): ${x.where}`);
     if (refused.length) notes.push(`${NOT_BY_CODE}${namedWithShots(refused)}`);
     if (unread.length) notes.push(`${UNREAD_VEHICLE}${namedWithShots(unread)}`);
     for (const x of missing) {
@@ -975,8 +981,10 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       const description = row?.description ?? framed(key, name, words);
       const sizeVsPerson = sizeAdded(key, name, words);
       const made = sized({ key, name: row?.name ?? name, description, reuse: !!row, sizeVsPerson });
-      const called = x.names.map((n) => `"${n}"`).join(' and ');
-      notes.push(`${addedAs(made)}: the storyboard has ${called} in ${where}, and the plan had no drawing of it`);
+      const called = x.said.map((n) => `"${n}"`).join(' and ');
+      // Of an object that names two things, the storyboard's own words, and which of the two this one is.
+      const it = x.said.every((n) => x.names.includes(n)) ? 'it' : `"${x.names[0]}"`;
+      notes.push(`${addedAs(made)}: the storyboard has ${called} in ${where}, and the plan had no drawing of ${it}`);
       props.push(made);
     }
     // Two notes: a short one for whoever watches the render, and all of them with their shots for its report.
@@ -1009,12 +1017,16 @@ interface NamedThing {
   unread: boolean;
   /** A vehicle by its make and model alone ("Nissan Cedric"): whose it is, or how it looks, nothing says. */
   model: boolean;
+  /** An animal with what it pulls or carries (harness.ts); null: none. Absent in the plan of a story made before it. */
+  harness?: Harness | null;
 }
 /** A thing the storyboard says a shot shows, which the plan has no drawing of (KI-981). */
 interface ShownThing extends NamedThing {
   shots: string[];
   /** Everything those shots call it. */
   names: string[];
+  /** The storyboard's own words for it, as the notes quote them: the whole object where it names more than this. */
+  said: string[];
   /** The shot's must-show or its words name it; else it is the one thing of a shot with nobody in it. */
   promised: boolean;
 }
@@ -1027,8 +1039,11 @@ const ALL_LEFT = 'every thing left out for want of room, with its shots: ';
 const NOT_BY_CODE = 'not drawn by code (writing, a graphic, a person, furniture or a part of its place): ';
 /** Opens the note of the vehicles code leaves out, for no word says how large they are: whoever watches is told it. */
 const UNREAD_VEHICLE = 'not drawn, for no word says what kind of vehicle it is: ';
-const namedWithShots = (things: readonly Pick<ShownThing, 'names' | 'shots'>[]): string =>
-  things.map((x) => `"${x.names[0]}" (${x.shots.join(', ')})`).join(', ');
+/** A thing as a note names it: "chisel" of "Hammer and chisel". */
+const quoted = ({ names: [name], said: [whole] }: Pick<ShownThing, 'names' | 'said'>): string =>
+  `"${name}"${whole === name ? '' : ` of "${whole}"`}`;
+const namedWithShots = (things: readonly Pick<ShownThing, 'names' | 'said' | 'shots'>[]): string =>
+  things.map((x) => `${quoted(x)} (${x.shots.join(', ')})`).join(', ');
 
 /** Where or how: what follows a word that says how a thing is left. */
 const LEFT_HOW =
@@ -1097,12 +1112,84 @@ const FURNITURE = endsIn('table desk chair bench shelf shelve counter');
 /** A card that only holds words ("a place card", "a date card"); a playing card and a key card are things. */
 const WORD_CARD = endsIn('(?:place|name|date|time|title|caption|year|number|info|text|label|board)_card');
 
-/** An object of the storyboard's list as a thing to draw: without its writing, and without where or how it is left. */
-export function thingNamed(object: string): string {
-  const said = plainWords(object).text.replace(LABELLED, '').trim().replace(/^(?:an?|the)\s+/i, '');
-  // A sign that is still in it stands between words that describe the thing: "old, worn boots".
-  return beforeEnd(said, PLACED).replace(/\s*[,()]+\s*/g, ' ').trim().slice(0, 120);
+/** People by their work, beside those NOT_ADDED has: a "safe and manager" is a safe, and somebody to cast. */
+const A_PERSON = endsIn(
+  'rider jockey manager director courier detective inspector sergeant captain reporter journalist photographer lawyer',
+  'nurse doctor farmer passenger customer witness suspect hostage prisoner accomplice technician mechanic engineer',
+  '(?:police|gun|door|fire|post|watch|work|trades|milk|sales)(?:wo)?m[ae]n',
+);
+
+/** Two things made to be used as one, or one by their name, which are drawn as one: a bow lies there with its arrow. */
+const MADE_AS_ONE = new RegExp(
+  `\\b(?:${PAIRED}|bows? and arrows?|ball and chain|(?:pad)?lock and chain|chain and (?:pad)?lock|cups? and saucers?` +
+    '|block and tackle|rod and (?:line|reel)|hook and line|mortar and pestle|pestle and mortar|skull and crossbones' +
+    '|needle and thread|dustpan and brush|salt and pepper|hat and coat|bread and butter|fish and chips|gin and tonic' +
+    '|stars and stripes|bed and breakfast)\\b',
+  'gi',
+);
+/** Said after an "and", and no thing of its own: "and more", "and lands on the roof". */
+const NO_THING_AFTER =
+  /^(?:more|others?|so on|all|then|also|now|not|no|nothing|is|are|was|has)\b|^[a-z]+s\s+(?:an?|the|it|its|his|her)\b/i;
+/** What ends as a doing word does and is a thing ("a gold ring"); "engine running" is none. */
+const ING_THING = /(?:paint|(?:ear|key)?r|str|w|draw|engrav|etch|carv|cloth|bedd|sl|spr)ings?$/i;
+/** Whether some words are a thing's name and no more: what says how the first thing is left, is none. */
+function isBareThing(name: string): boolean {
+  const last = name.split(/\s+/).at(-1) ?? '';
+  if (!last || onlyDescribes(name) || onlyDescribes(last) || NO_THING_AFTER.test(name)) return false;
+  return !/ing$/i.test(last) || ING_THING.test(last);
 }
+
+/** A picture is of everything said after its "of": "photograph of the manager and the vault". */
+const PICTURE_OF = /\b(?:photo(?:graph)?|picture|painting|portrait|drawing|sketch|map|poster|model)(?:e?s)? of\b/i;
+
+/** The things some words name, each without where or how it is left. */
+function namesIn(said: string): string[] {
+  // The "and" inside such a pair ends nothing: "a cup and saucer on the table", "the horse and cart sign".
+  const asOne = said.replace(MADE_AS_ONE, (pair) => pair.replace(/ and /gi, '_and_'));
+  const own = harnessOf(said)?.words ?? said.slice(0, beforeEnd(asOne, PLACED).length);
+  // A sign that is still in it stands between words that describe the thing: "old, worn boots".
+  const named = (words: string) => words.replace(/\s*[,()]+\s*/g, ' ').trim().slice(0, 120);
+  const [name, tail] = [named(own), said.slice(own.length)];
+  if (!name) return [];
+  const bare = (words: string) => words.replace(/^(?:an?|the|another|his|her|their)\s+/i, '');
+  // "X, Y and Z", where each of them is a thing and no word of how X is left ("getaway car, engine running and …").
+  const listed = /^\s*,\s*((?!its\s).+\sand\s.+)$/i.exec(tail)?.[1];
+  const items = listed ? namesIn(bare(listed)) : [];
+  if (items.length > 1 && items.every(isBareThing)) return [name, ...items];
+  // "X and Y", and "X on the bench and a Y".
+  const joined = /^\s*,?\s*and\s+(.+)$/i.exec(tail)?.[1];
+  const beside = /\sand\s+((?:an?|another|two|three|four|five|six)\s.+)$/i.exec(tail)?.[1];
+  const after = joined ?? beside;
+  // "Painting and its frame": a part of the first.
+  if (!after || /^its\b/i.test(after)) return [name];
+  const next = bare(after);
+  const more = namesIn(next);
+  if (!more[0] || !isBareThing(more[0])) return [name];
+  // "Bag of cash and jewels", "safe with a dial and a handle" and "Smith and Wesson revolver" are one thing each.
+  const same = next === after || /^(?:his|her|their)\b/i.test(after);
+  const holds = PICTURE_OF.test(name) || (same && /\bof\b/i.test(name));
+  const has = /\bwith\b/i.test(name) && !/^(?:the|another|his|her|their)\b/i.test(after);
+  const known = !!likelySizeOf(name) || inTheHand(name);
+  const maker = /^[A-Z][a-z]+$/.test(name) && /^[A-Z]\S+ [a-z]/.test(more[0]) && !known;
+  if (joined && !harnessOf(said) && (holds || has || maker)) {
+    const upTo = said.length - next.length + next.indexOf(more[0]) + more[0].length;
+    return [named(said.slice(0, upTo)), ...more.slice(1)];
+  }
+  return [name, ...more];
+}
+
+/**
+ * The things an object of the storyboard's list is, as things to draw: without its writing, and without where or how it
+ * is left. Mostly one. "Hammer and chisel" is two, for each lies in a hand of its own, is asked for by the check as
+ * "exactly one object", and may be in the plan already: it was read as far as its "and", and the chisel was lost
+ * without a word. An animal and what it pulls are one (harness.ts), and so is what is made to be used as one.
+ */
+export function thingsNamed(object: string): string[] {
+  const said = plainWords(object).text.replace(LABELLED, '').trim().replace(/^(?:an?|the)\s+/i, '');
+  return [...new Set(namesIn(said.replace(/\s+/g, ' ')))];
+}
+/** The thing an object of the storyboard's list is; of two, the first. */
+export const thingNamed = (object: string): string => thingsNamed(object)[0] ?? '';
 
 /** One of a thing, though its word ends as several do. */
 const ONE_IN_S = /^(?:canvas|atlas|lens)$/;
@@ -1176,8 +1263,25 @@ function asThing(object: string, period = '', story: StoryOwn = NO_STORY): Named
   };
 }
 
-/** Whether some words name a thing: by its noun, or its large kind. */
-function namesThing(x: Pick<NamedThing, 'noun' | 'kind'>, text: string): boolean {
+/** The same, with the animal in harness it is: by its own words, or by the storyboard's for its thing of that name. */
+function asShown(name: string, period = '', story = NO_STORY, subjects: readonly SubjectInput[] = []): NamedThing {
+  const [thing, own] = [asThing(name, period, story), harnessOf(name)];
+  if (own) return { ...thing, harness: own };
+  const told = subjects
+    .filter((s) => ['VEHICLE', 'OBJECT'].includes(s.spec.kind))
+    .find((s) => thingNamed(s.spec.name).toLowerCase() === name.toLowerCase());
+  const harness = told ? harnessOf(told.spec.name, told.spec.description) : null;
+  if (!harness) return { ...thing, harness: null };
+  // Its name alone does not say so, and it is drawn from no more than that: "drawn by four horses", as the story says.
+  const animal = withArticle(harness.animal);
+  const by = /\b(?:pulled|drawn|hauled|dragged|towed) by [^,.;]+$/i.exec(harness.words)?.[0];
+  const both = by ?? (harness.thing ? `pulled by ${animal}` : `${animal} with its load`);
+  return { ...thing, harness, description: `${thing.description}, ${both}` };
+}
+
+/** Whether some words name a thing: by its noun, or its large kind; an animal in harness by either of the two. */
+function namesThing(x: Pick<NamedThing, 'noun' | 'kind' | 'harness'>, text: string): boolean {
+  if (x.harness && namesPartOf(text, x.harness)) return true;
   return wordsIn(text).includes(x.noun) || (!!x.kind && kindsIn(text).includes(x.kind));
 }
 
@@ -1329,6 +1433,8 @@ function storyOf(subjects: readonly SubjectInput[], fresh: boolean): StoryOwn & 
   const plain = subjects.map((s) => {
     const { kind, name, description } = s.spec;
     if (kind !== 'VEHICLE' && kind !== 'OBJECT') return s;
+    // An animal in harness is called what it is: "Horse and cart" was made a "Horse cart and cart".
+    if (harnessOf(name, description)) return s;
     const sort = sortSaid(s.spec);
     const small = [name, description].some((text) => SMALL_HEAD.test(thingHead(text).join(' ')));
     if (!sort && (kind !== 'VEHICLE' || small)) return s;
@@ -1390,6 +1496,7 @@ function mayBeOwn(words: readonly string[], t: OwnThing): boolean {
 function sortNamed(name: string, { own }: StoryOwn): string | null | undefined {
   // "Yamaha Guitar" is a guitar: what has a size of its own is no vehicle.
   if (SMALL_HEAD.test(thingHead(name).join(' ')) || inTheHand(name) || likelySizeOf(name)) return undefined;
+  if (harnessOf(name)) return undefined;
   const [words, noun, made] = [tellingWords(name), nounOf(name), isMade(name)];
   const sorts = new Set(own.filter((t) => (made || t.names.has(noun)) && mayBeOwn(words, t)).map((t) => t.sort));
   return sorts.size === 1 ? [...sorts][0]! : made || sorts.size ? null : undefined;
@@ -1439,7 +1546,7 @@ function storysOwn(d: Named, { things, own }: StoryOwn): { t: Particular; sure: 
  * helicopters" were two in one picture. One of the story's own is drawn in its own words and colours, as KIND-1 does.
  */
 function asDrawn(x: ShownThing, story: StoryOwn): Named {
-  if (!isVehicle(x.kind)) return x;
+  if (!isVehicle(x.kind) || x.harness) return x;
   const t = x.names.map((n) => storysOwn(asThing(n, '', story), story)).find((own) => own?.sure)?.t;
   const name = oneOf(t ?? { name: x.name, several: !isOne(x.name) }).replace(/^the\s+/i, '').slice(0, 120);
   const said = [...(story.own.find((o) => o.key === t?.key)?.words ?? [])].filter((w) => COLOUR.test(w));
@@ -1549,7 +1656,7 @@ const FULL_OF = new RegExp(
  * thing, one of its noun that is not told apart ("a cash box" is no "decoy box"). Its noun, not any word of the
  * drawing's name: a violin counted as drawn where the plan had a "violin case", and a safe where it had the key.
  */
-function drawnBy(x: NamedThing, drawing: Named, story: StoryOwn = NO_STORY): Same {
+function drawnByWords(x: NamedThing, drawing: Named, story: StoryOwn): Same {
   const p = withSort(drawing, story);
   if ([p.name, drawing.name].some((name) => name.trim().toLowerCase() === x.name.toLowerCase())) return 'YES';
   if (!x.noun) return null;
@@ -1562,6 +1669,45 @@ function drawnBy(x: NamedThing, drawing: Named, story: StoryOwn = NO_STORY): Sam
   const inside = FULL_OF.exec(p.name)?.[1] ?? '';
   const holds = nounOf(inside) === x.noun && !toldApart(x, { name: inside, description: p.description });
   return holds ? 'YES' : null;
+}
+
+/** Words of an animal in harness that tell it from no other: how it is joined to what it pulls. */
+const ANY_HARNESS = /^(?:drawn|harness|load|laden|(?:pull|draw|haul|drag|tow|carry|bear)(?:ing)?)$/;
+/** The words of its own an animal in harness, or its horse or its cart alone, has: "the baker's horse and cart". */
+const ownWords = (name: string, h: Harness): string[] =>
+  wordsIn(name).filter(
+    (w) =>
+      !isPartOf(w, h) && !ANY_HARNESS.test(w) && !NOT_THE_THING.has(w) && !COUNTED.test(w) && !onlyDescribes(w) &&
+      w !== 'and' && w !== 'with' && w !== 'by',
+  );
+
+/**
+ * Whether a drawing is of a thing a shot names (drawnByWords), an animal in harness told by the pair (KI-981). A "Horse
+ * and cart" is the plan's "Hay cart", drawn by a brown horse, whichever of the two the plan names it by, and was drawn
+ * a second time beside it as a loose horse; it is no lone horse and no lone cart, for the other half would be missing
+ * from the shot. Its cart or its horse alone may be the pair's: MAYBE, so that a note says it is taken for it.
+ */
+function drawnBy(x: NamedThing, drawing: Named, story: StoryOwn = NO_STORY): Same {
+  let same = drawnByWords(x, drawing, story);
+  // A story made before this is read as it was. Else a drawing of a "hammer and chisel" is one of the chisel too.
+  if (x.harness !== undefined && !same) {
+    const parts = thingsNamed(drawing.name).slice(1);
+    same = parts.some((name) => drawnByWords(x, { name, description: '' }, story)) ? 'YES' : null;
+  }
+  if (x.harness === undefined || drawing.name.trim().toLowerCase() === x.name.toLowerCase()) return same;
+  const its = harnessOf(drawing.name, drawing.description);
+  if (!its) return x.harness ? null : same;
+  const said = wordsIn(`${drawing.name} ${drawing.description}`);
+  const painted = paintedApart(wordsIn(x.name), said);
+  if (!x.harness) {
+    const part = isPartOf(x.noun, its) && ownWords(x.name, its).every((w) => said.includes(w)) && !painted;
+    return same ?? (part ? 'MAYBE' : null);
+  }
+  const like = sameHarness(x.harness, its);
+  const [mine, theirs] = [ownWords(x.name, its), ownWords(drawing.name, its)];
+  const apart = mine.length > 0 && theirs.length > 0 && !sharedWith(mine, said).length;
+  if (!like || apart || painted) return null;
+  return like === 'SAME' ? 'YES' : 'MAYBE';
 }
 
 /** The drawing of a thing among some: the one its words say, else one that may be it. */
@@ -1577,11 +1723,13 @@ const drawingOf = <P extends Named>(
  * be it and no word says which, none is: the bank's car would be shown for the thief's.
  */
 export const plannedThing = (plan: Pick<CastPlan, 'props'>, object: string): CastPlan['props'][number] | undefined => {
-  const name = thingNamed(object);
-  const x = name ? asThing(name) : null;
-  if (!x) return undefined;
-  const maybe = plan.props.filter((p) => drawnBy(x, p) === 'MAYBE');
-  return plan.props.find((p) => drawnBy(x, p) === 'YES') ?? (maybe.length === 1 ? maybe[0] : undefined);
+  // Of an object that names two, the first the plan draws.
+  for (const x of thingsNamed(object).map((name) => asShown(name))) {
+    const maybe = plan.props.filter((p) => drawnBy(x, p) === 'MAYBE');
+    const p = plan.props.find((y) => drawnBy(x, y) === 'YES') ?? (maybe.length === 1 ? maybe[0] : undefined);
+    if (p) return p;
+  }
+  return undefined;
 };
 
 /**
@@ -1589,7 +1737,9 @@ export const plannedThing = (plan: Pick<CastPlan, 'props'>, object: string): Cas
  * from it. Any "box" in the vault's words hid the cash box the story is about. "Safe deposit boxes" are no "metal cash
  * box", and several with no words of their own ("bags on a belt") are not the "black duffel bag"; one is ("a safe").
  */
-function isThere(x: Pick<NamedThing, 'name' | 'noun' | 'kind'>, text: string): boolean {
+function isThere(x: Pick<NamedThing, 'name' | 'noun' | 'kind' | 'harness'>, text: string): boolean {
+  // A street with a horse in it has no horse and cart.
+  if (x.harness) return namesBothOf(text, x.harness);
   const mine = marksOfThing(x.name, x.noun);
   const phrases = text.toLowerCase().split(/[^\w\s'\u2019-]/).flatMap((c) => c.split(HEAD_END));
   const named = phrases.flatMap((phrase) => {
@@ -1631,7 +1781,7 @@ const ELSEWHERE = new RegExp(
  * Whether some words have a thing in somebody's hands or stolen: then it is a thing of the story, whatever its place
  * has. Never for a word said of another thing ("a glass pyramid and the stolen helicopter").
  */
-const isHandled = (x: Pick<NamedThing, 'noun' | 'kind'>, words: string): boolean =>
+const isHandled = (x: Pick<NamedThing, 'noun' | 'kind' | 'harness'>, words: string): boolean =>
   words.split(ELSEWHERE).some((part) => {
     const takes = TAKES.exec(part);
     if (takes && namesThing(x, part.slice(takes.index))) return true;
@@ -1644,7 +1794,8 @@ const isHandled = (x: Pick<NamedThing, 'noun' | 'kind'>, words: string): boolean
  * words or its narration (`words`) names: the choreographer stages only what is in the plan, so a shot that must show
  * the crowbar was staged without one, and the picture's check found it missing after the shot was paid for. A shot with
  * nobody in it (`alone`) shows its first thing, promised or not. The two were two lists, and the first, with no limit,
- * filled the plan with things of one shot each before the most used promised one had its turn.
+ * filled the plan with things of one shot each before the most used promised one had its turn. An object that names two
+ * things ("Hammer and chisel") is shown or promised whole: by the words for either, both are.
  *
  * Not one that the shot's place has in its picture, or that its people wear, unless the shot has it held, carried or
  * stolen; nor one a vehicle of the plan is taken for: `there` names those, for the notes. `refused`: what code makes
@@ -1688,20 +1839,23 @@ function thingsShown(
     const here = new Set(shot.subjects.map((s) => s.subjectKey));
     const people = plan.characters.filter((c) => subjectsPlayed(c).some((k) => here.has(k)));
     const worn = people.map((c) => c.costume).join('. ');
-    const objects = shot.spec.objects.flatMap((o) => {
-      const name = thingNamed(o.name);
-      return name ? [{ said: o.name, name }] : [];
+    const objects = shot.spec.objects.flatMap((of) => {
+      const things = thingsNamed(of.name).map((name) => ({ name, thing: asShown(name, period, story, ctx.subjects) }));
+      const promised = things.some(({ thing }) => namesThing(thing, said));
+      // What is said after an "and" and is no thing of its own ("and its frame") is quoted too.
+      const cut = things.length > 1 || (/\band\b/i.test(of.name) && !/\band\b/i.test(things[0]?.name ?? ''));
+      return things.map((o) => ({ ...o, of, promised, said: of.name, quote: cut ? of.name.trim() : o.name }));
     });
     const empty = alone(shot);
-    const only = empty ? objects.find((o) => mayBeAdded(o.name, !stagedMap(shot))) : undefined;
+    const mayBeShown = (name: string) => mayBeAdded(name, !stagedMap(shot)) && !A_PERSON.test(nounOf(name));
+    const only = empty ? objects.find((o) => mayBeShown(o.name))?.of : undefined;
     for (const object of objects) {
-      const { name } = object;
-      const thing = asThing(name, period, story);
-      const promised = namesThing(thing, said);
+      const { name, thing, promised } = object;
       // A shot with nobody and none it may show says so of all of them: its picture is its place alone.
-      if (!promised && object !== only && (!empty || only)) continue;
-      const x: ShownThing = { ...thing, shots: [shot.key], names: [name], promised };
-      if (object !== only && others.has(x.noun)) continue;
+      if (!promised && object.of !== only && (!empty || only)) continue;
+      const shown = object.of === only && mayBeShown(name);
+      const x: ShownThing = { ...thing, shots: [shot.key], names: [name], said: [object.quote], promised };
+      if (!shown && others.has(x.noun)) continue;
       const same = plan.props.map((p) => ({ name: `"${p.name}"`, is: drawnBy(x, p, story) })).filter((p) => p.is);
       if (same.some((p) => p.is === 'YES')) continue;
       if (same.length) {
@@ -1716,13 +1870,14 @@ function thingsShown(
         put(had, { ...x, where }, (y) => y.where === where);
         continue;
       }
-      const handled = object === only || [object.said, ...must].some((words) => isHandled(x, words));
+      const handled = shown || [object.said, ...must].some((words) => isHandled(x, words));
       // One the storyboard gave its plain word is there by its own name, or by that word: not as any car of a street.
       const byName = x.name === name ? x : { ...x, name, kind: null };
       const has = (words: string) =>
         isThere(byName, words) || (x !== byName && isThere({ ...x, noun: nounOf(x.name), kind: null }, words));
       const inPlace = !!place && has(`${place.name}. ${place.description}`);
-      if (object !== only && (!mayBeAdded(x.name) || FURNITURE.test(nounOf(x.name)))) {
+      const byCode = mayBeAdded(x.name) && !FURNITURE.test(nounOf(x.name)) && !A_PERSON.test(nounOf(x.name));
+      if (!shown && !byCode) {
         if (!inPlace) put(refused, x);
         continue;
       }
@@ -1737,11 +1892,20 @@ function thingsShown(
       }
       const before = drawingOf(x, out, story);
       if (!before) {
+        // The cart of an earlier shot is this horse's: the pair is drawn, and the cart alone is not.
+        for (const y of x.harness ? out.filter((o) => !o.harness && drawnBy(o, x, story)) : []) {
+          out.splice(out.indexOf(y), 1);
+          x.shots = [...new Set([...y.shots, ...x.shots])];
+          x.names.push(...y.names);
+          x.said.push(...y.said);
+          x.promised ||= y.promised;
+        }
         out.push(x);
         continue;
       }
       if (!before.shots.includes(shot.key)) before.shots.push(shot.key);
       if (!before.names.some((n) => n.toLowerCase() === name.toLowerCase())) before.names.push(name);
+      if (!before.said.some((n) => n.toLowerCase() === object.quote.toLowerCase())) before.said.push(object.quote);
       before.promised ||= promised;
     }
   }
@@ -1776,7 +1940,9 @@ function seenWide(
     const seen = new Set(kindsIn(s.spec.description));
     const must = s.spec.mustShow.flatMap((m) => kindsIn(m.detail)).filter((kind) => seen.has(kind));
     const called = (name: string) => withSort({ name, description: '' }, ctx.story).name;
-    return shown.some((x) => x && vehicle(vehicleKindOf(called(x.name)))) || must.some(vehicle);
+    // A horse and its cart are as wide as a car, whatever the cart is called.
+    const pair = shown.some((x) => x && harnessOf(x.name, 'description' in x ? x.description : ''));
+    return pair || shown.some((x) => x && vehicle(vehicleKindOf(called(x.name)))) || must.some(vehicle);
   });
 }
 

@@ -50,6 +50,7 @@ import {
   type PromptStyle,
 } from './prompts.ts';
 import { objectOnly, placesIt } from './object-only.ts';
+import { harnessOf } from '../stage/harness.ts';
 import { largeKindIn, looksAlone, nounPhrase, ownFaceOf, type OwnFace } from './own-face.ts';
 import { askedOf, noteDrawn, ownersNote, redrawSettled, requestCarried, triedOf } from './asked.ts';
 import { samePlaceChecks } from './same-place.ts';
@@ -90,7 +91,7 @@ import {
   type RetryWords,
 } from './qa.ts';
 import { SilentCalls, answerAgain, isPassing, isSchemaMismatch } from '../stage/service-wait.ts';
-import { drawnAsOf, largeKindOf } from '../stage/scale.ts';
+import { drawnAsOf, largeKindOf, onlyDescribes } from '../stage/scale.ts';
 import { tagOf, untagged } from '../stage/story-keys.ts';
 import { PRESENTER_NEVER_PAINTED, anchorIsStyleOnly, isPresenter, visualPolicy, withArticle } from '../visual-policy.ts';
 
@@ -1174,7 +1175,12 @@ export class CastLibrary {
           ownFace,
           notes,
           words: styleOnly
-            ? { thing: plainThing(spec.name, described), ownFace: !!ownFace, asked: !!ownersNote(existing?.qa) }
+            ? {
+                thing: plainThing(spec.name, described, { newStory: better }),
+                ownFace: !!ownFace,
+                inHarness: ownFace === 'harness',
+                asked: !!ownersNote(existing?.qa),
+              }
             : undefined,
           model: imageModelOf(guide),
           ...roundOf(paint),
@@ -2116,7 +2122,7 @@ function personWords(
     const own = personOnly(text);
     return own ? (o.newStory ? withoutLightPhrases(own) : withoutLighting(own)) : null;
   };
-  const furniture = pose === undefined ? null : furnitureOf(personOnly(pose));
+  const furniture = pose === undefined ? null : furnitureOf(personOnly(pose), !!o.newStory);
   const person = words(c.basis === 'REAL_LABELLED' ? c.genericFigure : c.description);
   return { person, costume: words(c.costume), features: words(c.features), furniture, build: buildOf(style) };
 }
@@ -2205,14 +2211,40 @@ function saysItself(name: string, noun: string, description: string): boolean {
 }
 
 /**
+ * A thing its name gives by two nouns ("Bow and arrow"), both of them (KI-981): its check is to find "exactly one
+ * object", and a description that names one of the two says nothing of the other. Null for any other name ("Black and
+ * white photograph"), and where the description says itself what the thing is.
+ */
+function bothNamed(name: string, description: string): { words: string; nouns: string[] } | null {
+  if (/["\u201c\u201d]/.test(name) || NO_NAME.test(name)) return null;
+  const words = objectOnly(name).replace(/^.*['\u2019]s?\s+/, '').replace(/^(?:an?|the)\s+/i, '').trim();
+  const nouns = (/^([\w\s-]+) and ([\w\s-]+)$/i.exec(words) ?? []).slice(1).map((x) => x.split(/\s+/).at(-1)!);
+  if (nouns.length < 2 || nouns.some((noun) => onlyDescribes(noun)) || /^[A-Z]/.test(nouns[1]!)) return null;
+  if (/\b(?:and .* and|with|of|in|on|for|from)\b/i.test(words)) return null;
+  if (PICTURE.test(nounPhrase(description)) || largeKindIn(description) || ownFaceOf(name, description)) return null;
+  return { words: words.toLowerCase(), nouns: nouns.map((noun) => noun.toLowerCase()) };
+}
+
+/**
  * What a new story's thing is drawn from and checked against (KI-980): its description, led by what it is where the
  * description does not say so. A description that said only what a thing looks like ("a large canvas holdall", "white,
  * with a blue stripe") was painted as something else, and its check, told the same words, could not see it. For a make
  * or a model the plain word leads ("a helicopter", drawnAsOf), and for a measure what it is of ("pair of handcuffs"). A
  * make no plain word is known of leads by its whole name where the description says looks alone: it says more than
- * nothing ("Boeing 727: white with a red stripe").
+ * nothing ("Boeing 727: white with a red stripe"). An animal in harness is always said with what it pulls or carries:
+ * "a brown horse with a white nose" of a "Horse and cart" would be painted, and passed, without its cart (KI-981).
  */
 export function propBrief(name: string, description: string): string {
+  if (harnessOf(name, description)) {
+    if (harnessOf('', description)) return description;
+    const own = (harnessOf(name)?.words ?? objectOnly(name)).replace(/^.*['\u2019]s?\s+/, '');
+    return `${own.replace(/^(?:an?|the)\s+/i, '').toLowerCase()}: ${description}`;
+  }
+  const both = bothNamed(name, description);
+  if (both) {
+    const says = both.nouns.every((noun) => namesNoun(noun, description));
+    return `${says ? '' : `${both.words}: `}${description.replace(/[\s.,;]+$/, '')}, drawn together as one object`;
+  }
   const as = drawnAsOf(name, description);
   if (as) return namesNoun(as, description) ? description : `${withArticle(as)}: ${description}`;
   const called = calledThing(name);
@@ -2233,9 +2265,11 @@ const OPENING = new RegExp(
  * the plain word of a make, what its name calls it, else what its description opens with ("a folded sheet of cream
  * paper"), else the whole name of a make ("the Boeing 727"). Null where none names it: the first words of a description
  * are often looks alone, and "the one thing in the picture is heavy" ("heavy, old steel safe with a dial") corrected
- * nothing.
+ * nothing. In a new story an animal in harness is both, never "the horse" or "the cart".
  */
-export function plainThing(name: string, description: string): string | null {
+export function plainThing(name: string, description: string, o: DrawnFor = {}): string | null {
+  const pair = o.newStory ? harnessOf(name, description) : null;
+  if (pair) return `the ${pair.animal} with ${pair.thing ? `the ${pair.thing} it pulls` : 'its load'}`;
   const as = drawnAsOf(name, description);
   if (as) return withArticle(as);
   const called = calledThing(name);

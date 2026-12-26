@@ -475,6 +475,22 @@ describe("Say What?: a new story's drawings are asked for in better words, and n
     expect(requests[2]!.prompt).toContain('The object: white with a blue stripe. Just the object');
   });
 
+  it('a horse and cart are painted and checked as both; an older story’s is asked for in its own words', async () => {
+    const { ai, requests, cast } = await library([{ ...FINE, singleFigure: false }, FINE]);
+    const cart = { name: 'Cart', description: 'a small wooden cart pulled by a brown horse' };
+    const made = await cast.ensureProp({ ...cart, key: `cart-${TAG}` });
+    expect(made.item.status).toBe('APPROVED');
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.prompt).toContain(`The animal and what it pulls or carries: ${cart.description}. Draw both, each`);
+    expect(requests[0]!.prompt).not.toMatch(/no face|not a character|a single animal/);
+    expect(requests[1]!.prompt).toContain('draw the animal and what it pulls or carries, joined as one, both whole');
+    expect(requests[1]!.prompt).not.toMatch(/lifeless|exactly one of it/);
+    expect(ai.seen[0]!.user).toContain('This prop is an animal in harness');
+    await cast.ensureProp({ ...cart, key: 'cart' });
+    expect(requests[2]!.prompt).toContain('Just the object, it is not a character: no face');
+    expect(ai.seen[2]!.user).not.toContain('in harness');
+  });
+
   it('a pose begins with its action, turned the way the stage takes it, is checked for the same, and its record says the way it faces', async () => {
     const { ai, requests, cast } = await library([FINE]);
     const clerk = await cast.ensureCharacter({ key: `clerk-${TAG}`, ...CLERK });

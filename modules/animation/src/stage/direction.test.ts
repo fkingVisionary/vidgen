@@ -26,6 +26,7 @@ import {
   plannedThing,
   storyLook,
   thingNamed,
+  thingsNamed,
 } from './direction.ts';
 import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, leftOutNote, periodOf, reviewTiles, REVIEW_TILES } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
@@ -1328,5 +1329,193 @@ describe('KI-981: the things and places the shots promise', () => {
     const wide = (p: ReturnType<typeof plan>) => p.sets.filter((x) => x.view === 'WIDE').map((x) => x.name);
     expect(wide(plan(shots, [], {}, sets))).toEqual(['Depot roof', 'Field', 'Hangar', 'Map of the coast']);
     expect(wide(plan(shots, [], { cast: empty }, sets))).toEqual([]);
+  });
+
+  // An animal and what it pulls are one thing in the picture. "Horse and cart" was read as far as its "and": a lone
+  // horse was drawn beside the cart the plan had, and the note said that the storyboard has a "Horse".
+  const PAIR = 'The horse and cart in the street';
+  const HARNESSED = 'a brown horse harnessed to a small wooden cart';
+  const added = (p: ReturnType<typeof plan>) => p.notes.filter((n) => n.includes(' added, '));
+
+  it.each([
+    ['Horse and cart', PAIR, 1],
+    ['The horse and cart in the street', PAIR, 1],
+    ['Horse and carriage', 'The horse and carriage', 1],
+    ['Horse-drawn cart', 'The cart outside the bank', 1],
+    ['Hay cart pulled by a donkey', 'The hay cart in the lane', 0.8],
+    ['Ox cart', 'The ox cart', 0.85],
+    ['Donkey with a load on its back', 'The donkey on the path', 0.8],
+  ])('%s is one drawing, whole and as tall as its animal, and the note has its own words', (object, shows, size) => {
+    const name = object.replace(/^The | in the street$| on its back$/g, '');
+    for (const shot of [at('SH001', [object], [shows]), at('SH001', [object], [], {}, nobody)]) {
+      const p = plan([shot]);
+      const made = { name, description: `a single ${name}`, sizeVsPerson: size, large: true };
+      expect(p.props).toEqual([expect.objectContaining(made)]);
+      expect(added(p)).toEqual([expect.stringContaining(`the storyboard has "${name}" in SH001, and the plan had no`)]);
+    }
+  });
+
+  it.each([
+    ['Horse and cart', 'Hay cart', 'a wooden cart of hay drawn by a brown horse'],
+    ['Horse and cart', 'Horse-drawn cart', 'an old cart with two big wheels'],
+    ['Horse and cart', 'The farmer', HARNESSED],
+    ['Horse-drawn cart', 'Horse and cart', HARNESSED],
+    ['Horse', 'Horse and cart', HARNESSED],
+  ])("%s is the plan's %s, %s: nothing is added", (object, name, description) => {
+    const p = plan([at('SH001', [object], [PAIR])], [row('it', name, description)]);
+    expect(bare(p)).toEqual(['it']);
+    expect(p.props[0]).toMatchObject({ sizeVsPerson: 1, large: true });
+  });
+
+  it.each([
+    ['Cart', 'Horse and cart', HARNESSED],
+    ['Horse and cart', 'Wagon', 'a wooden wagon drawn by a black pony'],
+  ])("%s may be the plan's %s, %s: it is taken for it, and a note says so", (object, name, description) => {
+    const p = plan([at('SH001', [object], [PAIR])], [row('it', name, description)]);
+    expect(bare(p)).toEqual(['it']);
+    expect(p.notes).toContain(`no prop added for "${object}" (SH001): the plan's "${name}" is taken for it`);
+  });
+
+  it.each([
+    // Half of the pair is not the pair, and another pair is another.
+    ['Horse and cart', 'Horse', 'a brown horse'],
+    ['Horse and cart', 'Cart', 'a small wooden cart'],
+    ['Horse-drawn cart', 'Cart', 'a small wooden cart'],
+    ['Horse and cart', 'Ox cart', 'a cart pulled by two oxen'],
+    ["The baker's horse and cart", "The milkman's horse and cart", HARNESSED],
+    ['Luggage cart', 'Horse and cart', HARNESSED],
+    ['Police horse', 'Horse and cart', HARNESSED],
+  ])('%s is not the plan\'s %s, %s, and is drawn as well', (object, name, description) => {
+    const shot = at('SH001', [object], [`${PAIR}, the luggage cart and the police horse`]);
+    expect(plan([shot], [row('it', name, description)]).props).toHaveLength(2);
+  });
+
+  it('a shot of the cart alone and one of the pair, in either order, are one drawing', () => {
+    const [cart, pair] = [at('SH001', ['Cart'], ['The cart']), at('SH002', ['Horse and cart'], [PAIR])];
+    for (const shots of [[cart, pair], [pair, cart]]) {
+      const p = plan(shots);
+      expect(p.props.map((x) => x.name)).toEqual(['Horse and cart']);
+      expect(added(p)).toHaveLength(1);
+      expect(added(p)[0]).toContain('"Horse and cart" and "Cart" in SH00');
+    }
+  });
+
+  it("a place has the pair only where its words have both, and the storyboard's own words may tell of the animal", () => {
+    const shown = (description: string) =>
+      plan([at('SH001', ['Horse and cart'], [PAIR], { environment: { subjectKey: null, description } })]).props.length;
+    expect(shown('a street with a horse and cart')).toBe(0);
+    expect(shown('a street with a horse at a trough')).toBe(1);
+    expect(shown('a street with a cart')).toBe(1);
+    const cart = subject('V1', { name: 'The milk cart', kind: 'VEHICLE', description: 'a cart pulled by a grey horse' });
+    const p = plan([at('SH001', ['Milk cart'], ['The milk cart'])], [], { subjects: [CLERK, cart] });
+    expect(p.props).toEqual([
+      expect.objectContaining({ description: 'a single Milk cart, pulled by a grey horse', sizeVsPerson: 1 }),
+    ]);
+    const pair = subject('V1', { name: 'Horse and cart', kind: 'VEHICLE', description: 'a brown horse pulling a cart' });
+    const own = plan([at('SH001', ['Horse and cart'], [PAIR])], [], { subjects: [CLERK, pair] });
+    expect(own.props.map((x) => x.name)).toEqual(['Horse and cart']);
+  });
+
+  it("the art director's own pair is as tall as its animal in a new story; story 1's plan is as it was", () => {
+    const props = [row('it', 'Hay cart', 'a wooden cart of hay pulled by a grey donkey', { sizeVsPerson: 0.6 })];
+    const p = plan([at('SH001', [], [])], props);
+    expect(p.props[0]).toMatchObject({ sizeVsPerson: 0.8, large: true });
+    expect(p.notes).toContain(
+      `prop "it-${TAG}" is a donkey with its cart: 0.8 of a person's height (not 0.6), on the floor behind the people`,
+    );
+    const old = { cast: empty };
+    expect(plan([at('SH001', [], [])], props, old).props[0]).toMatchObject({ sizeVsPerson: 0.6 });
+    for (const [object, size] of [['Horse-drawn cart', 0.6], ['Horse and cart', 1], ['Hammer and chisel', 0.2]]) {
+      const was = plan([at('SH001', [object as string], [], {}, nobody)], [], old);
+      expect(was.props).toEqual([expect.objectContaining({ name: object, sizeVsPerson: size })]);
+    }
+  });
+
+  it.each([
+    ['Hammer and chisel', ['Hammer', 'chisel']],
+    ['Crowbar and torch', ['Crowbar', 'torch']],
+    ['A crowbar and a torch on the bench', ['crowbar', 'torch']],
+    ['Crowbar on the bench and a torch', ['Crowbar', 'torch']],
+    ['Letter and envelope', ['Letter', 'envelope']],
+    ['Crowbar, torch and rope', ['Crowbar', 'torch', 'rope']],
+    ['Crowbar, a torch, two ropes and a sack', ['Crowbar', 'torch', 'two ropes', 'sack']],
+    ['Barrel and horse and cart', ['Barrel', 'horse and cart']],
+    // Made to be used as one, and drawn so.
+    ['Bow and arrow', ['Bow and arrow']],
+    ['A cup and saucer on the table', ['cup and saucer']],
+    ['Salt and pepper shakers', ['Salt and pepper shakers']],
+    ['Toy horse and cart on the shelf', ['Toy horse and cart']],
+    ['Horse and cart sign over the door', ['Horse and cart sign']],
+    // One thing after all: what describes it, what is said of it, and a maker's name.
+    ['Black and white photograph on the wall', ['Black and white photograph']],
+    ['Safe and wide open', ['Safe']],
+    ['Painting and its frame', ['Painting']],
+    ['Sledgehammer on the seat, its head wet and dusty', ['Sledgehammer']],
+    ['Getaway car, engine running and doors open', ['Getaway car']],
+    ['Smith and Wesson revolver', ['Smith and Wesson revolver']],
+    ['Lost and found box', ['Lost and found box']],
+    ['Police blue and white tape', ['Police blue and white tape']],
+    ['Bag of cash and jewels', ['Bag of cash and jewels']],
+    ['Safe with a dial and a handle', ['Safe with a dial and a handle']],
+    ['Photograph of the manager and his wife', ['Photograph of the manager and his wife']],
+    ['Photograph of the vault and the manager', ['Photograph of the vault and the manager']],
+    ['Key of the safe and the crowbar', ['Key of the safe', 'crowbar']],
+    ['Sacks of cash by the wall', ['Sacks of cash']],
+  ])('%s names: %j', (object, names) => {
+    expect(thingsNamed(object)).toEqual(names);
+    expect(thingNamed(object)).toBe(names[0]);
+  });
+
+  it.each([
+    ['Hammer and chisel', 'He opens the box with the hammer and chisel', ['Hammer', 'chisel']],
+    ['Safe and dynamite', 'The safe and the dynamite', ['Safe', 'dynamite']],
+    ['Crowbar and torch', 'The torch in his hand', ['Crowbar', 'torch']],
+    ['Letter and envelope', 'The letter', ['Letter', 'envelope']],
+  ])('%s, "%s": both are drawn, and each note has the words of the storyboard', (object, shows, names) => {
+    for (const shot of [at('SH001', [object], [shows]), at('SH001', [object], [], {}, nobody)]) {
+      const p = plan([shot]);
+      expect(p.props.map((x) => x.name)).toEqual(names);
+      for (const [i, n] of names.entries()) {
+        const said = `the storyboard has "${object}" in SH001, and the plan had no drawing of "${n}"`;
+        expect(added(p)[i]).toContain(said);
+      }
+    }
+    // A plan that draws both in one picture has both of them.
+    expect(plan([at('SH001', [object], [shows])], [row('both', object)]).props).toHaveLength(1);
+    // What the plan draws is not drawn again; the other one is.
+    const half = plan([at('SH001', [object], [shows])], [row('one', names[0]!)]);
+    expect(half.props.map((x) => x.name)).toEqual(names);
+    expect(added(half)).toHaveLength(1);
+  });
+
+  it('what is no thing to draw in a pair is named in a note, and never lost in silence', () => {
+    const said = (object: string, o: Partial<ShotInput> = {}) => {
+      const p = plan([at('SH001', [object], o.subjects ? [] : [`The ${object}`], {}, o)]);
+      return [p.props.map((x) => x.name), p.notes.find((n) => n.startsWith('not drawn by code'))];
+    };
+    const no = 'not drawn by code (writing, a graphic, a person, furniture or a part of its place): ';
+    for (const o of [{}, nobody]) {
+      expect(said('Horse and rider', o)).toEqual([['Horse'], `${no}"rider" of "Horse and rider" (SH001)`]);
+      expect(said('Safe and manager', o)).toEqual([['Safe'], `${no}"manager" of "Safe and manager" (SH001)`]);
+      expect(said('Crowbar and broken window', o)).toEqual([
+        ['Crowbar'],
+        `${no}"broken window" of "Crowbar and broken window" (SH001)`,
+      ]);
+    }
+  });
+
+  it('the plan\'s drawing of either half, or of the pair under another name, is found for its shot', () => {
+    const props = [{ key: 'c', name: 'Chisel', description: 'a steel chisel', reuse: false, sizeVsPerson: 0.2 }];
+    expect(plannedThing({ props }, 'Hammer and chisel')?.key).toBe('c');
+    const cart = [{ ...props[0]!, name: 'Hay cart', description: 'a cart of hay drawn by a horse' }];
+    expect(plannedThing({ props: cart }, 'Horse and cart')?.key).toBe('c');
+    expect(plannedThing({ props: [{ ...cart[0]!, description: 'a cart of hay' }] }, 'Horse and cart')).toBeUndefined();
+  });
+
+  it('a place where an animal in harness stands is asked for wide, as one with a vehicle is', () => {
+    const place = { key: 'lane', name: 'Lane', description: 'a lane between two hedges', reuse: false, shots: ['SH001'] };
+    const wide = (object: string) => plan([at('SH001', [object], [])], [], {}, [place]).sets[0]!.view;
+    expect(wide('Horse and cart')).toBe('WIDE');
+    expect(wide('Horse')).toBeUndefined();
   });
 });

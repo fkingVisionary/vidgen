@@ -212,6 +212,39 @@ describe('a pose drawn alone keeps the seat it sits on and the desk it works at 
   it('sitting on the floor, and standing poses, add nothing', () => {
     expect(furnitureOf('sitting on the floor, hugging knees')).toBeNull();
     expect(furnitureOf('arms folded, looking up')).toBeNull();
+    expect(furnitureOf('sitting on the pavement', true)).toBeNull();
+    expect(furnitureOf('sitting on the roof, looking down', true)).toBeNull();
+    // A thing sits there, and not the person.
+    expect(furnitureOf('pointing at a small sack of cash sitting on its ledge', true)).toBeNull();
+  });
+  it.each([
+    ['sitting on the horse, holding the reins', 'the horse they sit on is drawn whole under them, its legs on the ground'],
+    ['sits on a wooden crate', 'the wooden crate they sit on is drawn whole under them'],
+    ['perched on the edge of an old barrel', 'the old barrel they sit on is drawn whole under them'],
+    ['sitting back on the desk, arms folded', 'the desk they sit on is drawn whole under them'],
+    ['sitting on a pile of sacks', 'the pile of sacks they sit on is drawn whole under them'],
+    ['sitting quietly on a low wall', 'the part of the low wall they sit on is drawn under them'],
+  ])('a new story: %s has no chair, but what it names', (doing, drawn) => {
+    const said = `${drawn}: nobody sits on air; this is the only thing drawn besides the person`;
+    expect(furnitureOf(doing, true)).toBe(said);
+    const { prompt } = posePrompt(style, person, doing, { newStory: true });
+    expect(prompt).toContain(said);
+    expect(prompt).not.toContain('chair');
+    // An older story's poses are asked for in the words they had, or each one it rejected would be bought again.
+    expect(furnitureOf(doing)).toContain('the chair (or the stool');
+    expect(posePrompt(style, person, doing).prompt).toContain('the chair (or the stool');
+  });
+  it.each([
+    'sitting on a chair',
+    'sitting upright, hands on knees',
+    'sitting on a bench by the wall',
+    'seated at a desk, a crate beside him',
+    'sitting at the table, on the phone',
+    'sitting on the edge of his seat',
+    'seated at a desk, stamping a report',
+  ])('a new story: %s has its seat, as it had', (doing) => {
+    expect(furnitureOf(doing, true)).toBe(furnitureOf(doing));
+    expect(furnitureOf(doing, true)).toContain('the chair (or the stool');
     expect(posePrompt(style, person, 'arms folded, looking up').prompt).not.toContain('drawn whole');
   });
   it('a channel whose people are not drawn alone is as before', () => {
@@ -591,6 +624,59 @@ describe('a new story’s thing is asked for by what it is, and with the face it
     expect(qaPrompt({ ...ask, ownFace: 'animal' })).toContain('they are expected and never a fault');
     expect(qaPrompt(ask)).not.toContain('never a fault');
     expect(qaPrompt({ ...ask, ownFace: null })).toBe(qaPrompt(ask));
+  });
+
+  it.each([
+    ['Bow and arrow', 'dark wood', 'bow and arrow: dark wood, drawn together as one object'],
+    ['Bow and arrow', 'a single Bow and arrow', 'a single Bow and arrow, drawn together as one object'],
+    ['Hammer and chisel', 'a steel chisel.', 'hammer and chisel: a steel chisel, drawn together as one object'],
+    // One thing after all: as they were.
+    ['Black and white photograph', 'a small photograph', 'a small photograph'],
+    ['Romeo and Juliet', 'a gilt picture frame', 'a gilt picture frame'],
+    ['Hammer', 'a steel hammer', 'a steel hammer'],
+    ['Horse and rider', 'a brown horse', 'horse and rider: a brown horse'],
+  ])('a thing of two nouns is asked for and checked as both, together: %s, "%s"', (name, description, brief) => {
+    expect(propBrief(name, description)).toBe(brief);
+  });
+
+  // Asked for as "a single animal ... just the animal itself", or as "an inanimate object ... no face, no legs".
+  it.each([
+    ['Horse and cart', 'a brown horse harnessed to a small wooden cart', null],
+    ['Horse and cart', 'a single Horse and cart', null],
+    ['Cart', 'a small wooden cart pulled by a brown horse', null],
+    ['Horse-drawn cart', 'a small wooden cart', 'horse-drawn cart: a small wooden cart'],
+    ['Horse and cart', 'a brown horse with a white nose', 'horse and cart: a brown horse with a white nose'],
+    ['The hay cart', 'piled high, pulled by a donkey', 'hay cart: piled high, pulled by a donkey'],
+  ])('%s, "%s": both are asked for, whole, and both are expected by the check', (name, description, words) => {
+    const asked = propBrief(name, description);
+    expect(asked).toBe(words ?? description);
+    const ownFace = ownFaceOf(name, description);
+    const p = propPrompt(style, asked, { newStory: true, ownFace });
+    expect(p.prompt).toContain(
+      'an animal in harness together with what it pulls or carries, drawn as a simple 2D cartoon prop',
+    );
+    expect(p.prompt).toContain(`The animal and what it pulls or carries: ${asked}. Draw both, each whole`);
+    expect(`${p.prompt} ${p.negativePrompt}`).not.toMatch(/a single animal|just the animal|inanimate|no face|legs, /i);
+    const check = qaPrompt({ kind: 'prop', description: asked, period: null, anchored: true, ownFace });
+    expect(check).toContain('Both are expected and never a fault');
+    expect(check).toContain('fullBody is false where either of them is missing or cut off');
+    expect(check).not.toContain('exactly one of it');
+    // Its owner may ask for the cart alone, and is not told that a horse is missing.
+    const told = { kind: 'prop' as const, description: asked, period: null, anchored: true, ownFace };
+    expect(qaPrompt({ ...told, note: 'only the cart, please' })).toContain('that one is enough');
+    expect(check).not.toContain('that one is enough');
+    // The next try is never told to draw one of the two alone.
+    const thing = plainThing(name, description, { newStory: true })!;
+    const again = retryTold([WRONG_THING_REASON, 'not a single figure', 'not full body'], 'prop', {
+      thing,
+      ownFace: true,
+      inHarness: true,
+    }).todo;
+    expect(thing).toMatch(/^the (?:horse|donkey) with the cart it pulls$/);
+    expect(again).toHaveLength(2);
+    // An older story's retry says what it said.
+    if (name === 'Cart') expect(plainThing(name, description)).toBe(description);
+    expect(again[1]).toMatch(/^draw the animal and what it pulls or carries, joined as one, both whole/);
   });
 });
 
