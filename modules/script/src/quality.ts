@@ -1,7 +1,7 @@
 import { SCRIPT_SCORES, SCRIPT_TIMING, fmtClock, fmtVariance, type CheckFinding, type CoherenceIssue, type QualityCheck, type QualityJudgment, type QualityMeasurement, type QualityReport, type ScriptContent, type ScriptTiming } from '@docengine/core';
 import { rhythmProfile, summarise as fingerprint } from '@docengine/writing';
-import { factIssuesOf } from './carry.ts';
-import { allBlocks, type ScriptDraft } from './draft.ts';
+import { factIssuesOf, spokenText, wordsMark } from './carry.ts';
+import { allBlocks, type DraftBlock, type ScriptDraft } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
 import { NARRATION_CHECKLIST, REFINEMENT_CHECKLIST } from './prompts.ts';
 import { SCRIPT_BLOCKING, type ScriptFinding, type ScriptFindingKind } from './rules.ts';
@@ -18,8 +18,8 @@ import { SCRIPT_BLOCKING, type ScriptFinding, type ScriptFindingKind } from './r
 
 const GROUPS: { id: string; label: string; kinds: ScriptFindingKind[] }[] = [
   { id: 'evidence', label: 'Every fact traces to the approved architecture', kinds: ['CLAIM_OUTSIDE_ARCHITECTURE', 'NOT_IN_ARCHITECTURE', 'BLOCK_WITHOUT_EVIDENCE'] },
-  { id: 'figures_names', label: 'Figures, dates and names come from the evidence', kinds: ['UNSUPPORTED_FIGURE', 'NUMBER_IN_WORDS_UNSTATED', 'PERSON_OUTSIDE_ARCHITECTURE', 'UNKNOWN_NAME'] },
-  { id: 'assertions', label: 'Every factual assertion rests on a claim the block cites', kinds: ['PERSON_WITHOUT_EVIDENCE', 'ASSERTION_UNCITED', 'CLAIM_LINK_LOST', 'PERSON_WITHOUT_EVIDENCE_SCENE', 'UNCITED_CLAIM_MATCH'] },
+  { id: 'figures_names', label: 'Figures, dates and names come from the evidence', kinds: ['UNSUPPORTED_FIGURE', 'NUMBER_IN_WORDS_UNSTATED', 'FIGURE_FROM_WEAK_CLAIM', 'FIGURE_OF_OTHER_FACT', 'PERSON_OUTSIDE_ARCHITECTURE', 'UNKNOWN_NAME'] },
+  { id: 'assertions', label: 'Every factual assertion rests on a claim the block cites', kinds: ['PERSON_WITHOUT_EVIDENCE', 'ASSERTION_UNCITED', 'CLAIM_LINK_LOST', 'PERSON_WITHOUT_EVIDENCE_SCENE', 'UNCITED_CLAIM_MATCH', 'ASSERTION_MAYBE_UNCITED'] },
   { id: 'information_classes', label: 'Information classes are preserved', kinds: ['CLASS_MISMATCH', 'DOCUMENTED_NOT_ESTABLISHED', 'FRAMING_WITH_FACTS', 'FICTION_NOT_ALLOWED'] },
   { id: 'uncertainty', label: 'Uncertain history is worded as uncertain, never upgraded', kinds: ['MYTH_AS_FACT', 'DISPUTED_AS_FACT', 'UNVERIFIED_AS_FACT', 'PROBABLE_UNHEDGED', 'UNCERTAINTY_UPGRADED'] },
   { id: 'fiction_boundary', label: 'Fiction stays fiction', kinds: ['FICTION_IN_DOCUMENTED', 'FICTION_REAL_INTERACTION', 'FICTION_DOCUMENTED_ACT', 'FICTION_WITH_FACTS', 'FICTION_INVENTED_LINE'] },
@@ -32,7 +32,11 @@ const GROUPS: { id: string; label: string; kinds: ScriptFindingKind[] }[] = [
   { id: 'meta_narration', label: 'The story, not the film about it', kinds: ['META_NARRATION', 'EPISODE_REFERENCE'] },
   { id: 'introductions', label: 'People and devices introduced once, plainly', kinds: ['DEVICE_RELABELLED', 'DEVICE_LABEL_STACKED', 'DEVICE_UNINTRODUCED', 'PERSON_UNINTRODUCED'] },
   { id: 'reconstruction_budget', label: 'Reconstruction and fiction within budget', kinds: ['RECONSTRUCTION_BUDGET'] },
-  { id: 'real_people', label: 'Real people are not given invented thoughts', kinds: ['REAL_INTERIORITY', 'INVENTED_INTERIORITY'] },
+  {
+    id: 'real_people',
+    label: 'Real people are not given invented thoughts',
+    kinds: ['REAL_INTERIORITY', 'INVENTED_INTERIORITY', 'FEELING_UNRECORDED'],
+  },
   {
     id: 'spoken_language',
     label: 'Written for the ear',
@@ -62,6 +66,24 @@ function failedFinding(f: ScriptFinding): CheckFinding {
 const EVIDENCE_KINDS: ScriptFindingKind[] = ['BLOCK_WITHOUT_EVIDENCE', 'UNSUPPORTED_FIGURE', 'PERSON_WITHOUT_EVIDENCE', 'ASSERTION_UNCITED', 'CLAIM_LINK_LOST', 'UNCERTAINTY_UPGRADED', 'UNCITED_CLAIM_MATCH'];
 const refsOf = (fs: readonly ScriptFinding[], kinds: readonly ScriptFindingKind[]) => fs.filter((f) => kinds.includes(f.kind)).map((f) => f.ref ?? 'script');
 const listed = (refs: readonly string[]) => (refs.length ? `${refs.slice(0, 12).join(', ')}${refs.length > 12 ? ` (+${refs.length - 12})` : ''}` : null);
+
+/**
+ * KI-997: the blocks whose spoken words are not those the fact checker read. A change of the delivery or the picture
+ * notes leaves them as checked, and so does an edit that a later fact check read; words put back that were changed
+ * before the check are new to it. A version made before the marks were kept has the generated words to go by: there a
+ * hand-edited block that says something else counts.
+ */
+const reworded = (b: DraftBlock): boolean =>
+  b.factChecked !== undefined
+    ? wordsMark(b.text) !== b.factChecked
+    : b.editedAt !== null && spokenText(b.text) !== spokenText(b.generatedText);
+
+/** What the 'fact_checked' line says of a version that was fact-checked: which words nobody but the rules has read. */
+function factChecked(unread: readonly DraftBlock[]): string {
+  if (!unread.length) return 'Reviewed';
+  const blocks = `${unread.length > 1 ? 'blocks' : 'block'} ${listed(unread.map((b) => b.key))}`;
+  return `The words of ${blocks} were changed after the fact check: only the automatic checks have read the new ones`;
+}
 
 export function computeScriptReport(args: {
   findings: readonly ScriptFinding[];
@@ -104,14 +126,27 @@ export function computeScriptReport(args: {
     metric: timing.totalSec,
     threshold: timing.targetSec,
   });
+  // KI-997: a critical issue the fact checker gave no block is only recorded (no edit could settle it), so the line
+  // that says its critical issues are fixed says that there is one to read.
+  const unplaced = factIssuesOf(content).filter((i) => i.severity === 'CRITICAL' && !i.ref);
+  const settled = checks.find((c) => c.id === 'fact_check')!;
+  if (unplaced.length) {
+    if (settled.status === 'PASS') Object.assign(settled, { status: 'WARN', detail: '' });
+    const notes = unplaced.map((i) => `"${i.note}"`).join('; ');
+    settled.detail = [settled.detail, `The fact checker found something serious and named no block for it: ${notes}`]
+      .filter(Boolean)
+      .join('; ');
+    settled.metric = (settled.metric ?? 0) + unplaced.length;
+  }
+  const unread = args.draft ? allBlocks(args.draft).filter(reworded) : [];
   // The fact checker must have reviewed the version (fail closed): a checker that could not answer (a truncated
   // answer, a refusal, an overflowing context) leaves the facts unchecked, so approval waits for a fact check.
   checks.splice(checks.findIndex((c) => c.id === 'fact_check') + 1, 0, {
     id: 'fact_checked',
     label: 'The fact checker reviewed this version',
-    status: content.factCheck ? 'PASS' : 'FAIL',
+    status: !content.factCheck ? 'FAIL' : unread.length ? 'WARN' : 'PASS',
     detail: content.factCheck
-      ? 'Reviewed'
+      ? factChecked(unread)
       : `Not fact-checked${args.reviewers?.factCheck ? ` (${args.reviewers.factCheck})` : ''}: approval waits until a fact check of this version answers (run a fact check, or make a new version)`,
     metric: content.factCheck ? 1 : 0,
     threshold: 1,

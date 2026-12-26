@@ -258,6 +258,52 @@ describe('Story Engine 2.0 scoring', () => {
     for (const bad of ['State it as fact', 'He sold it', 'This claim is probable']) expect(HEDGE_PATTERN.test(bad)).toBe(false);
   });
 
+  it('KI-997: reads a hedge in the past tense, not a person who suggested, reported or pointed to something', () => {
+    for (const ok of [
+      'The records suggested a leak',
+      'Every document pointed to him; the letters indicated a sale',
+      'The accounts all implied that he knew',
+      'He seemed to know the way',
+      'The guard appeared to be asleep',
+      'It seemed a good price',
+      'Historians thought it was a copy',
+      'Maybe he sold it',
+      'By most accounts he was rich',
+      'One account says he fled',
+      'It’s said he fled',
+      "It's said he fled",
+      'He is said to have fled',
+      'He was reported to have fled',
+      'Newspapers reported a crowd of thousands',
+      'He later recalled a crowd of thousands',
+      'Some say he fled',
+      'As far as anyone knows, he fled',
+    ]) {
+      expect(HEDGE_PATTERN.test(ok), ok).toBe(true);
+    }
+    for (const bad of [
+      'He suggested a bribe',
+      'The clerk indicated the door',
+      'She pointed to the tower',
+      'He was suggested for the post',
+      'It seemed to him',
+      'He appeared to the crowd',
+      'He appeared in court',
+      'It appeared three years later',
+      'It appeared in the paper',
+      'A neighbour reported a noise',
+      'The theft was reported to the police',
+      'He reported for duty',
+      'He thought it was a copy',
+      'Witnesses indicated the door',
+      'He had some say in it',
+      'He said so on both accounts',
+      'They said it was hot',
+    ]) {
+      expect(HEDGE_PATTERN.test(bad), bad).toBe(false);
+    }
+  });
+
   it('measures reconstruction and fiction against the 40% / 25% budget', () => {
     const shares = informationShares(['DOCUMENTED', 'DOCUMENTED', 'RECONSTRUCTION', 'FICTION', 'UNCERTAIN']);
     expect(shares).toEqual({ DOCUMENTED: 0.4, RECONSTRUCTION: 0.2, UNCERTAIN: 0.2, FICTION: 0.2 });

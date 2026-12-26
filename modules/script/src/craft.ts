@@ -3,7 +3,7 @@ import { extractFigures, sentences, wordTokens } from '@docengine/story/shared';
 import { DISPUTED_PATTERN, isHedgePhrase, stem } from './wording.ts';
 import { allBlocks, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import type { ScriptFinding } from './rules.ts';
-import { fictionalCast, realCast, type ScriptScope } from './scope.ts';
+import { fictionalCast, namedIn, realCast, type ScriptScope } from './scope.ts';
 
 /**
  * Script Quality Rules: the craft of a told story, checked deterministically
@@ -1078,11 +1078,12 @@ function evidenceCompleteness(draft: ScriptDraft, scope: ScriptScope, out: Scrip
   const claimWords = new Map(scope.claims.map((k) => [k, new Set(wordTokens(scope.evidence.textFor([k])))]));
   const statementWords = new Map(scope.claims.map((k) => [k, [...new Set(contentWords(scope.evidence.claim(k)?.statement ?? ''))]]));
   for (const b of blocks) {
-    const words = new Set(wordTokens(b.text));
     const cited = new Set(b.claimKeys.flatMap((k) => [...(claimWords.get(k) ?? [])]));
     for (const p of people) {
-      if (!p.tokens.some((t) => words.has(t))) continue;
-      if (p.member.claimKeys.some((k) => b.claimKeys.includes(k)) || p.tokens.some((t) => cited.has(t))) continue;
+      if (!namedIn(b.text, p)) continue;
+      // A claim may call them by their rank or office as well ("the judge ruled").
+      const called = [...p.tokens, ...(p.ranks ?? [])];
+      if (p.member.claimKeys.some((k) => b.claimKeys.includes(k)) || called.some((t) => cited.has(t))) continue;
       const about = scope.claims.filter((k) => p.member.claimKeys.includes(k) || p.tokens.some((t) => claimWords.get(k)?.has(t))).slice(0, 3);
       out.push({
         kind: b.infoClass === 'RECONSTRUCTION' ? 'PERSON_WITHOUT_EVIDENCE_SCENE' : 'PERSON_WITHOUT_EVIDENCE',

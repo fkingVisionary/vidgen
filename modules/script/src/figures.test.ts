@@ -2,10 +2,18 @@ import { EvidenceBase } from '@docengine/story/shared';
 import { fakeEvidenceInput } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { allBlocks } from './draft.ts';
-import { bareNumberWords, blockFigures } from './figures.ts';
+import { bareNumberWords, blockFigures, figuresResting } from './figures.ts';
+import { reviewPatch } from './review.ts';
 import { SCRIPT_BLOCKING, SCRIPT_WARNINGS, checkScript } from './rules.ts';
 import { buildScope, type ScriptScope } from './scope.ts';
-import { fixtureArchitecture, fixtureBlock, fixtureDraft, fixtureScope } from './testing.ts';
+import {
+  fixtureArchitecture,
+  fixtureBlock,
+  fixtureDraft,
+  fixtureScope,
+  syntheticDraft,
+  syntheticScope,
+} from './testing.ts';
 
 /** The fixture with the craftsman's wage (C018) cited beside the court case: its evidence supports money context. */
 function moneyScope(): ScriptScope {
@@ -17,7 +25,7 @@ function moneyScope(): ScriptScope {
 }
 
 /** Nothing found: no figure without a claim, no claim to link, no number in words to warn of. */
-const NONE = { unsupported: [], links: [], unstated: [] };
+const NONE = { unsupported: [], links: [], unstated: [], weak: [] };
 
 describe('a block’s figures, read as narration says them (KI-925)', () => {
   const scope = fixtureScope();
@@ -148,5 +156,122 @@ describe('the script rules on figures in words (KI-925)', () => {
     // A decade, a year or a range said in words, hyperbole and a count: nothing at all.
     expect(figures('In the sixteen thirties, and in sixteen thirty-six to thirty-seven, the courts heard it a thousand times. Three. Two. One.')).toEqual([]);
     expect(figures('In April 1637 the courts sent the contracts back. Ten. Nine. Eight.')).toEqual([]);
+  });
+});
+
+describe('a figure only a claim that is not established has (KI-997)', () => {
+  const scope = syntheticScope({
+    question: 'Who sold the tower?',
+    claims: [
+      {
+        key: 'C001',
+        statement: 'In 1925 a newspaper wrote that the tower was rusting, on 13 May.',
+        verdict: 'PROBABLE',
+      },
+      { key: 'C004', statement: 'Victor Lustig met six scrap dealers in Paris.' },
+      {
+        key: 'C012',
+        statement: 'A dealer paid seventy thousand francs, or 1,840 pounds, for the tower.',
+        verdict: 'DISPUTED',
+      },
+      { key: 'C013', statement: 'Eleven letters were sent to 14 dealers.', verdict: 'UNVERIFIED' },
+      { key: 'C014', statement: 'The tower was built in 1889 for a fair of 1889.' },
+      { key: 'C015', statement: 'Some say it was built for only 20 years from 1889.', verdict: 'DISPUTED' },
+    ],
+    sequences: [
+      {
+        title: 'One',
+        beats: [
+          { id: 'B1', basis: 'DOCUMENTED', claimKeys: ['C004', 'C014'] },
+          { id: 'B2', basis: 'UNCERTAIN', claimKeys: ['C001', 'C012', 'C013', 'C015'] },
+        ],
+      },
+    ],
+  });
+  const read = (text: string) => {
+    const f = blockFigures(text, ['C004'], scope);
+    return {
+      links: f.links.map((l) => `${l.figure} ${l.claimKeys.join(' ')}`),
+      weak: f.weak.map((w) => `${w.figure} ${w.claimKey}`),
+      unsupported: f.unsupported,
+    };
+  };
+
+  it.each([
+    // A year, a day of a month and a bare number in words are shared by chance: noted, never linked.
+    ['Paris, 1925.', [], ['1925 C001']],
+    ['On 13 May 1925 they met.', [], ['13 C001', '1925 C001']],
+    ['On May 13, they met.', [], ['13 C001']],
+    ['Eleven dealers came.', [], ['eleven C013']],
+    // A sum, a count in digits or a figure with a scale word is what a claim is about: linked, and so judged.
+    ['It cost seventy thousand francs.', ['seventy thousand C012'], []],
+    ['It cost 1,840 pounds.', ['1840 C012'], []],
+    ['He wrote to 14 dealers.', ['14 C013'], []],
+    // The same number as a year and as a sum: the sum decides.
+    ['In 1925 it cost 1925 pounds.', ['1925 C001'], []],
+    // An established claim is linked whatever the figure is, and is taken before a doubtful one.
+    ['Built in 1889, it stood.', ['1889 C014'], []],
+  ])('%s', (text, links, weak) => {
+    expect(read(text)).toEqual({ links, weak, unsupported: [] });
+  });
+
+  it.each([
+    // Two of three: the text says it as money, the claim does, both count the same thing.
+    ['A bribe of fifty kronor changed hands.', 'Fifty kronor changed hands.', true],
+    ['The guard was paid 50 kronor.', 'They paid the guard fifty kronor.', true],
+    ['The guard was paid 50 pounds.', 'The guard got fifty quid.', true],
+    ['A dealer paid seventy francs.', 'He paid seventy.', true],
+    // One alone is chance.
+    ['A dealer paid seventy francs.', 'He was seventy.', false],
+    ['A dealer paid seventy francs.', 'Seventy dealers came.', false],
+    ['A dealer paid seventy francs.', 'He got home at seventy.', false],
+    ['Eleven men waited in the hall.', 'He paid eleven.', false],
+    ['The reward stood for seventy days.', 'He got seventy days.', false],
+  ])('beside a doubtful "%s", a bare number in words is its sum or a chance: %s', (statement, text, sum) => {
+    const doubtful = syntheticScope({
+      question: 'Who paid?',
+      claims: [
+        { key: 'C001', statement: 'Six dealers met.' },
+        { key: 'C002', statement, verdict: 'DISPUTED' },
+      ],
+      sequences: [
+        {
+          title: 'One',
+          beats: [
+            { id: 'B1', basis: 'DOCUMENTED', claimKeys: ['C001'] },
+            { id: 'B2', basis: 'UNCERTAIN', claimKeys: ['C002'] },
+          ],
+        },
+      ],
+    });
+    const f = blockFigures(text, ['C001'], doubtful);
+    expect([f.links.length, f.weak.length]).toEqual(sum ? [1, 0] : [0, 1]);
+  });
+
+  it('names the figures a cited claim is there for', () => {
+    const text = 'In 1889 it cost seventy thousand francs.';
+    expect(figuresResting(text, ['C012', 'C014'], 'C012', scope)).toEqual(['seventy thousand']);
+    expect(figuresResting(text, ['C012', 'C014', 'C015'], 'C015', scope)).toEqual([]);
+    expect(figuresResting('It was paid for.', ['C012'], 'C012', scope)).toEqual([]);
+  });
+
+  it('leaves the claims a reviewer cites as they are: an edit back to the established claim stays there', () => {
+    const line = 'Paris, 1925. Six dealers sit down for a secret meeting.';
+    const draft = syntheticDraft(scope, [
+      [{ text: line, infoClass: 'DOCUMENTED', beatIds: ['B1'], claimKeys: ['C004', 'C001'] }],
+    ]);
+    expect(allBlocks(draft)[0]!.claimKeys).toEqual(['C001', 'C004']);
+    const change = {
+      ref: '1.1',
+      reason: 'The article is not what this says.',
+      text: line,
+      infoClass: null,
+      claimKeys: ['C004'],
+      beatIds: null,
+    };
+    const ctx = { scope, target: { minSec: 1, maxSec: 400, targetSec: 60 }, allowed: new Set([1]), base: null };
+    const r = reviewPatch(draft, { edits: [change], removals: [], insertions: [] }, 'FACT_CHECKER', ctx);
+    expect(r.changes[0]!.status).toBe('ACCEPTED');
+    expect(allBlocks(r.draft)[0]!.claimKeys).toEqual(['C004']);
   });
 });

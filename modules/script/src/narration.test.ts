@@ -781,6 +781,26 @@ describe('what counts as a hedge and a date', () => {
     expect(uncertaintyOf('According to a notary, he probably refused; the price is disputed.')).toEqual(new Map([['hedge', 2], ['disputed', 1]]));
   });
 
+  it('KI-997: counts a doubt two rules accept once, so the same doubt in other words is not a lost one', () => {
+    for (const [text, family] of [
+      ['Nobody knows for sure.', 'disputed'],
+      ['The accounts differ.', 'disputed'],
+      ["We'll never know.", 'disputed'],
+      ['The numbers are shaky.', 'disputed'],
+      ['It is said to be cursed.', 'unverified'],
+      ["It's said to be cursed.", 'hedge'],
+      ['It is said that he fled.', 'hedge'],
+      ['Legend has it that he fled.', 'legend'],
+      ['Later tales said that he fled.', 'legend'],
+      ['Nobody can prove it.', 'unverified'],
+      ["The records don't say so.", 'unverified'],
+    ] as const) {
+      const n = [...uncertaintyOf(text)];
+      expect(n.reduce((sum, [, x]) => sum + x, 0), text).toBe(1);
+      expect(n[0]![0], text).toBe(family);
+    }
+  });
+
   it('names months, weekdays and seasons — "May" the month, not "may" the verb', () => {
     expect([...calendarWords('In April 1637, on a Monday, the courts met.')]).toEqual(['april', 'monday']);
     expect([...calendarWords('They may sell in May.')]).toEqual(['may']);

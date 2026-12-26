@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type DraftBlock, type ScriptDraft } from './draft.ts';
 import { computeScriptReport } from './quality.ts';
 import { DISPUTED_PATTERN, EPISODE_REFERENCE_PATTERN, MYTH_PATTERN, SCRIPT_BLOCKING, UNVERIFIED_PATTERN, checkScript, episodeReference, type ScriptFindingKind } from './rules.ts';
-import { castTokens, type ScriptScope } from './scope.ts';
+import { castInfo, type ScriptScope } from './scope.ts';
 import { fixtureBlock, fixtureDraft, fixtureScope } from './testing.ts';
 import { allBlocks } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
@@ -93,7 +93,14 @@ describe('the script rules', () => {
     it('fails a myth stated as established fact', () => {
       const asFact = withBlock(3, 0, { text: 'The trade ruined a nation.', infoClass: 'UNCERTAIN', beatIds: ['3.1'], claimKeys: ['C010'] });
       expect(kinds(asFact)).toContain('MYTH_AS_FACT');
-      const documented = withBlock(3, 0, { text: 'The legend says the trade ruined a nation.', infoClass: 'DOCUMENTED', beatIds: ['3.1'], claimKeys: ['C010'] });
+      // By an editor's change of the class: a writer's is put right as it comes in (draft.test.ts, KI-997).
+      const legend = {
+        text: 'The legend says the trade ruined a nation.',
+        infoClass: 'DOCUMENTED' as const,
+        beatIds: ['3.1'],
+        claimKeys: ['C010'],
+      };
+      const documented = withBlock(3, 0, legend, { infoClass: 'DOCUMENTED' });
       expect(kinds(documented)).toEqual(expect.arrayContaining(['MYTH_AS_FACT', 'DOCUMENTED_NOT_ESTABLISHED', 'CLASS_MISMATCH']));
     });
 
@@ -340,7 +347,7 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
   it('forbidden: with nobody invented in the cast, real people, roles and groups may ask, tell, take and pay in the present tense (KI-994)', () => {
     const cast = new Map([...forbidden.cast].filter(([, c]) => !c.fictional));
     const person = [...cast.values()].find((c) => !c.fictional)!;
-    const named = (id: string, name: string, kind: 'REAL_ROLE' | 'REAL_GROUP') => cast.set(id, { member: { ...person.member, id, name, kind }, fictional: false, tokens: castTokens({ ...person.member, id, name, kind }) });
+    const named = (id: string, name: string, kind: 'REAL_ROLE' | 'REAL_GROUP') => cast.set(id, castInfo({ ...person.member, id, name, kind }));
     named('R8', 'The policeman', 'REAL_ROLE');
     named('R9', 'The guards', 'REAL_GROUP');
     const you = [...forbidden.cast].filter(([, c]) => c.member.kind === 'POV_PROXY');
@@ -394,7 +401,7 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
     const person = [...cast.values()].find((c) => c.member.kind === 'REAL_PERSON')!;
     const named = (name: string) => {
       const member = { ...person.member, id: 'R7', name, claimKeys: ['C008'] };
-      return { ...forbidden, cast: new Map([...cast, ['R7', { member, fictional: false, tokens: castTokens(member) }]]) };
+      return { ...forbidden, cast: new Map([...cast, ['R7', castInfo(member)]]) };
     };
     const at = (text: string, name: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] }), named(name)).map((f) => f.kind);
     const lies = [
@@ -404,6 +411,11 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
       ['Proefman believes none of it.', 'Judge Cornelis Proefman'],
     ] as const;
     for (const [text, name] of lies) expect(at(text, name), text).toEqual(expect.arrayContaining(['INVENTED_INTERIORITY', 'PERSON_WITHOUT_EVIDENCE']));
+    // A rank that is an everyday word as well: the officer, and never the size of a thing (KI-997).
+    expect(at('The major feared the worst.', 'Major Proefman')).toEqual(expect.arrayContaining(['INVENTED_INTERIORITY', 'PERSON_WITHOUT_EVIDENCE']));
+    expect(at('The major was gone by noon.', 'Major Proefman')).toContain('PERSON_WITHOUT_EVIDENCE');
+    for (const thing of ['The major problem is the price.', 'The wheat had a major problem.', 'The major banks said no.']) expect(at(thing, 'Major Proefman'), thing).not.toContain('PERSON_WITHOUT_EVIDENCE');
+    expect(at('The general public lost interest.', 'General Proefman')).not.toContain('PERSON_WITHOUT_EVIDENCE');
     // Nobody is called by "Miss" alone, and a person without the rank is not the judge.
     expect(at('They miss the last boat.', 'Miss Proefman')).not.toContain('PERSON_WITHOUT_EVIDENCE');
     expect(at('The judge believes none of it.', 'Cornelis Proefman')).not.toContain('INVENTED_INTERIORITY');

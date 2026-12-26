@@ -331,10 +331,10 @@ describe('Story Engine 2.0 architecture: uncertain history keeps its status', ()
 
   it('a PROBABLE claim is hedged in words: an instruction that names no doubt gets the standard hedge first', () => {
     const told = (instruction: string) => build(draft((o) => (seq(o, 5).presentation = [{ claimKey: 'C006', presentation: 'HEDGE', instruction }])));
-    for (const good of ['Contemporary accounts indicate that many refused to pay.', 'Records suggest many buyers refused.']) {
+    for (const good of ['Contemporary accounts indicate that many refused to pay.', 'Records suggest many buyers refused.', 'By most accounts he is the author.']) {
       expect(told(good).content.sequences[4]!.presentation[0]!.instruction).toBe(good);
     }
-    for (const weak of ['This claim is probable.', 'By most accounts he is the author.', 'Attribute it to the state archive.']) {
+    for (const weak of ['This claim is probable.', 'Name him as the author.', 'Attribute it to the state archive.']) {
       const built = told(weak);
       expect(built.findings).toEqual([]);
       expect(built.content.sequences[4]!.presentation[0]!.instruction).toBe(`${DEFAULT_PRESENTATION_INSTRUCTION.HEDGE} ${weak}`);

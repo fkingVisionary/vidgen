@@ -1,7 +1,9 @@
-import type { RuntimeTarget } from '@docengine/core';
+import type { ClaimVerdict, RuntimeTarget } from '@docengine/core';
+import type { EvidenceBase } from '@docengine/story/shared';
 import { describe, expect, it } from 'vitest';
-import { claimLinksLost, evidenceInvariants } from './evidence.ts';
+import { claimLinksLost, doubtTold, evidenceInvariants } from './evidence.ts';
 import { checkScript, SCRIPT_BLOCKING, type ScriptFinding } from './rules.ts';
+import { castTokens, namedIn } from './scope.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
 
 /**
@@ -31,6 +33,40 @@ const history = syntheticScope({
     { title: 'The legend', beats: [{ id: '2.1', basis: 'UNCERTAIN', function: 'CONFLICT', claimKeys: ['H2'] }, { id: '2.2', basis: 'RECONSTRUCTION', function: 'ESCALATION', claimKeys: ['H1'] }] },
     { title: 'The flood', beats: [{ id: '3.1', basis: 'UNCERTAIN', function: 'REVEAL', claimKeys: ['H3'] }, { id: '3.2', basis: 'DOCUMENTED', function: 'CONSEQUENCE', claimKeys: ['H4', 'H5'], castIds: ['R1'] }] },
   ],
+});
+
+describe('a doubt is told of the claim it is about (KI-997)', () => {
+  const statements: Record<string, [ClaimVerdict, string]> = {
+    G1: ['ESTABLISHED', 'The night guard Tomas Brekke found the empty frames.'],
+    G2: ['UNVERIFIED', 'The night guard Tomas Brekke was drunk on duty.'],
+    G3: ['PROBABLE', 'Observers reported that each flock seemed to have a leader, a tall bird that kept watch.'],
+    G4: ['MYTH', 'The thieves left a rose in each empty frame.'],
+  };
+  const evidence = {
+    claim: (key: string) => {
+      const c = statements[key];
+      return c ? ({ verdict: c[0], statement: c[1] } as ReturnType<EvidenceBase['claim']>) : undefined;
+    },
+  };
+
+  it.each([
+    // It shares a word with the claim; one that another cited claim has too does not tell which is doubted.
+    ['Nobody can prove that Brekke was drunk.', 'G2', true],
+    ['Nobody can prove that Brekke lied. Brekke was drunk on duty.', 'G2', false],
+    // It says nothing but the doubt, after the claim, or first of all.
+    ['Brekke was drunk on duty. Nobody can prove it.', 'G2', true],
+    ['Nobody can prove it. Brekke was drunk on duty.', 'G2', true],
+    ['Brekke found the frames. Nobody can prove it. Brekke was drunk on duty.', 'G2', false],
+    // The claim's own words of doubt; no sentence that tells the claim in its words; a doubt that always counted.
+    ['The birds seemed to have officers. Each flock had a leader that kept watch.', 'G3', true],
+    ['Every gang has its flower. Nobody can prove a thing about theirs.', 'G4', true],
+    ['The museum was said to be haunted. Legend says so. The thieves left a rose in each frame.', 'G4', true],
+    // Nothing to doubt.
+    ['Brekke found the empty frames.', 'G1', true],
+    ['Brekke was drunk on duty.', 'G9', true],
+  ])('%s (%s): %s', (text, key, told) => {
+    expect(doubtTold(text, key, ['G1', key], evidence)).toBe(told);
+  });
 });
 
 describe('truth status never upgraded (history)', () => {
@@ -154,5 +190,79 @@ describe('claim links kept (business)', () => {
     const after = before();
     after.sections[1]!.blocks[0]!.text = 'In five years, from 1998 to 2003, Corra Bakeries opened forty shops.';
     expect(claimLinksLost(after, before(), business)).toEqual([]);
+  });
+});
+
+// ── KI-997: who is named, and which fact a year or a sum belongs to ─────────
+
+describe('who a sentence names (KI-997)', () => {
+  const person = (name: string) => {
+    const scope = syntheticScope({
+      question: 'Who?',
+      claims: [{ key: 'P1', statement: `${name} was there.` }],
+      cast: [{ id: 'R1', name, kind: 'REAL_PERSON', description: 'Somebody.', claimKeys: ['P1'] }],
+      sequences: [{ title: 'One', beats: [{ id: '1.1', basis: 'DOCUMENTED', claimKeys: ['P1'], castIds: ['R1'] }] }],
+    });
+    return scope.cast.get('R1')!;
+  };
+
+  it.each([
+    ['Major G. P. W. Meredith', ['meredith'], 'Meredith asked for more.', true],
+    ['Major G. P. W. Meredith', ['meredith'], 'The major asked for more.', true],
+    ['Major G. P. W. Meredith', ['meredith'], 'By now the wheat had a major problem.', false],
+    ['General Aldo Ferrant', ['aldo', 'ferrant'], 'In general, the men obeyed.', false],
+    // A rank's word that is the name itself stays a name.
+    ['John Major', ['john', 'major'], 'Major lost the vote.', true],
+    ['Rosa Green', ['rosa', 'green'], 'They had one green field left.', false],
+    ['Rosa Green', ['rosa', 'green'], 'Then Green left.', true],
+    ['Rosa Green', ['rosa', 'green'], 'ROSA GREEN left.', true],
+    // A name its owner writes small is found as it is written.
+    ['bell hooks', ['bell', 'hooks'], 'Then hooks left.', true],
+  ])('%s, known by %j: %s', (name, tokens, text, named) => {
+    const c = person(name);
+    expect(castTokens(c.member)).toEqual(tokens);
+    expect(namedIn(text, c)).toBe(named);
+  });
+});
+
+describe('a year or a sum of another fact (KI-997)', () => {
+  const theft = syntheticScope({
+    question: 'Who took the painting?',
+    claims: [
+      { key: 'T1', statement: 'In 1994 the dealer was tried for the theft and acquitted by the jury.' },
+      { key: 'T2', statement: 'In 1995 the painting was found in a locker at the station.' },
+      { key: 'T3', statement: 'The museum paid a reward of 20,000 pounds to the finder.' },
+      { key: 'T4', statement: 'The painting was insured for 50,000 pounds.' },
+    ],
+    sequences: [{ title: 'One', beats: [{ id: '1.1', basis: 'DOCUMENTED', claimKeys: ['T1', 'T2', 'T3', 'T4'] }] }],
+  });
+  const notes = (text: string, claimKeys: string[]) =>
+    kinds(
+      checkScript(syntheticDraft(theft, [[{ text, infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys }]]), theft, {
+        target: TARGET,
+      }),
+      'FIGURE_OF_OTHER_FACT',
+    );
+
+  it.each([
+    ['In 1995 the dealer was tried for the theft.', ['T1'], 'T1 says 1994'],
+    ['In 1995 the dealer was tried for the theft.', ['T1', 'T2'], 'T1 says 1994'],
+    ['The museum paid a reward of 50,000 pounds.', ['T3'], 'T3 says 20,000 pounds'],
+  ])('is noted: %s', (text, cited, clash) => {
+    const fs = notes(text, cited);
+    expect(fs).toHaveLength(1);
+    expect(fs[0]!.detail).toContain(clash);
+    expect(SCRIPT_BLOCKING).not.toContain(fs[0]!.kind);
+  });
+
+  it.each([
+    ['In 1994 the dealer was tried for the theft.', ['T1', 'T2']],
+    ['In 1995 the painting turned up at the station.', ['T1', 'T2']],
+    // Two facts in one sentence, each with its own figure, or with one that is the other's.
+    ['The dealer was tried for the theft in 1994, and in 1995 the painting was found.', ['T1', 'T2']],
+    ['By 1995 the trial was over.', ['T1', 'T2']],
+    ['The museum paid a reward of 20,000 pounds for a painting insured for 50,000.', ['T3', 'T4']],
+  ])('is not: %s', (text, cited) => {
+    expect(notes(text, cited)).toEqual([]);
   });
 });

@@ -52,6 +52,9 @@ export async function saveVersion(tx: Tx, a: SaveVersionArgs): Promise<{ id: str
   const replaced = await tx.script.findMany({ where: { projectId: a.projectId, status: { in: ['DRAFT', 'IN_REVIEW'] } }, select: { id: true, version: true } });
   if (replaced.length) await tx.script.updateMany({ where: { id: { in: replaced.map((r) => r.id) } }, data: { status: 'SUPERSEDED' } });
   const blocks = allBlocks(a.draft);
+  const { factCheckedWords: _marks, ...content } = a.content;
+  const marks = blocks.flatMap((b) => (b.factChecked === undefined ? [] : [[b.key, b.factChecked] as const]));
+  const saved: ScriptContent = { ...content, ...(marks.length ? { factCheckedWords: Object.fromEntries(marks) } : {}) };
   const script = await tx.script.create({
     data: {
       projectId: a.projectId,
@@ -59,7 +62,7 @@ export async function saveVersion(tx: Tx, a: SaveVersionArgs): Promise<{ id: str
       version,
       status: a.status,
       engineVersion: a.content.engineVersion,
-      content: a.content as unknown as Prisma.InputJsonValue,
+      content: saved as unknown as Prisma.InputJsonValue,
       qualityReport: a.report as unknown as Prisma.InputJsonValue,
       qualityPassed: a.report.passed,
       stats: a.stats as Prisma.InputJsonValue,
@@ -178,6 +181,7 @@ export function toDraft(row: ScriptRow, languageVersionId: string | null = null)
       key: b.blockKey,
       text: b.text,
       generatedText: b.generatedText,
+      ...(content?.factCheckedWords?.[b.blockKey] ? { factChecked: content.factCheckedWords[b.blockKey] } : {}),
       infoClass: b.infoClass as ScriptBlockClass,
       beatIds: b.beatIds,
       claimKeys: [...b.claims].sort((x, y) => x.claim.sortOrder - y.claim.sortOrder).map((c) => c.claim.claimKey),

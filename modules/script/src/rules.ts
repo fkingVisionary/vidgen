@@ -16,11 +16,11 @@ import {
 import { stockPhrases } from '@docengine/writing';
 import { openCritical, spokenText } from './carry.ts';
 import { editorialFindings } from './editorial.ts';
-import { blockFigures } from './figures.ts';
-import { evidenceInvariants } from './evidence.ts';
+import { blockFigures, figuresResting } from './figures.ts';
+import { doubtTold, evidenceInvariants } from './evidence.ts';
 import { craftFindings, humanIn, inEscalation, partOfRefrain, protectedBlocks, renderTrimPlan, trimPlan, type Refrain, type TrimPlan } from './craft.ts';
 import { allBlocks, fictionalMentions, sectionDurationSec, spokenDevices, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
-import { DISPUTED_PATTERN, MYTH_PATTERN, PROBABILITY_PATTERN, UNVERIFIED_PATTERN, stem } from './wording.ts';
+import { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN, eitherApostrophe, stem } from './wording.ts';
 import { beatClasses, realCast, type ScriptScope } from './scope.ts';
 
 /**
@@ -106,6 +106,10 @@ export const SCRIPT_FINDING_KINDS = [
   'NAME_WITHOUT_PRONUNCIATION', // a name in the script without a pronunciation note
   'VISUAL_WITHOUT_EVIDENCE', // a historical detail to show, without its claims
   'NUMBER_IN_WORDS_UNSTATED', // a number said in words, with no scale word, that no claim states ("eleven years later")
+  'FIGURE_FROM_WEAK_CLAIM', // a year, a day or a number in words that only an uncited, not ESTABLISHED claim states
+  'FIGURE_OF_OTHER_FACT', // a year or a sum said of a cited claim's event, for which that claim gives another
+  'FEELING_UNRECORDED', // a named person given a feeling no cited claim records, where the channel invents none
+  'ASSERTION_MAYBE_UNCITED', // a sentence about a real person that shares one ordinary word with an uncited claim
   // Script quality rules (craft.ts): warnings
   'RETOLD_CONTENT', // a block that says again what an earlier block said
   'RECAP_SECTION', // a section that spends a large share of its time retelling earlier sections
@@ -155,6 +159,12 @@ export interface ScriptFinding {
   /** Block key ("3.4"), section ("S3"), or null for the script. */
   ref: string | null;
   detail: string;
+  /**
+   * KI-997: what the finding is about (claims, names, figures), apart from the words that quote the block. A reviewer's
+   * change is judged by it: the same fault in a sentence that was put better is not a new one (review.ts). Left out:
+   * the detail says it. Empty: the block as a whole.
+   */
+  about?: readonly string[];
 }
 
 export const isBlocking = (f: ScriptFinding) => SCRIPT_BLOCKING.includes(f.kind);
@@ -179,7 +189,9 @@ const ON_RECORD = new RegExp(
   'iu',
 );
 /** Words a narrator uses to admit not knowing what someone thought. */
-const UNKNOWABLE = /\b(we (?:can't|cannot|don't|do not) know|no (?:record|source|letter|diary) (?:tells|says|records|shows)|perhaps|may have|might have|must have|probably|likely)\b/i;
+const UNKNOWABLE = eitherApostrophe(
+  /\b(we (?:can't|cannot|don't|do not) know|no (?:record|source|letter|diary) (?:tells|says|records|shows)|perhaps|may have|might have|must have|probably|likely)\b/i,
+);
 /**
  * Where the channel invents nothing, more ways of saying the motive is not known: that nobody knows it, that
  * historians disagree about it, that the sources do not say it.
@@ -197,38 +209,264 @@ const FEELING = new Set(['felt', 'feels', 'feel']);
 /** A pronoun that stands for a person the block has already named. */
 const PERSON_PRONOUNS = new Set(['he', 'she']);
 
+/** A thought, feeling or motive a sentence gives a person: who (the word that names them) and the thought's word. */
+interface Thought {
+  sentence: string;
+  who: string;
+  verb: string;
+  /** The word after it ("suspected nothing", "felt cheated"). */
+  next: string | undefined;
+}
+
+/** Does the sentence itself hedge what it says, admit not knowing it, or put it on the record? */
+const vouchedFor = (s: string) => HEDGE_PATTERN.test(s) || NOT_KNOWN.test(s) || ON_RECORD.test(s);
+
 /**
- * The first sentence that gives one of `subjects` (or "he"/"she", once one of them is named in the block) a thought,
- * feeling or motive, and neither hedges it, admits not knowing it, nor puts it on the record. Each sentence answers
- * for itself: a letter quoted in one sentence does not put on the record what the next one invents.
+ * The thoughts, feelings and motives a text gives one of `subjects` (or "he"/"she", once one of them is named in the
+ * block: the one named last), in sentences that neither hedge them, admit not knowing them, nor put them on the
+ * record, sentence by sentence. Each sentence answers for itself: a letter quoted in one sentence does not put on the
+ * record what the next one invents.
  */
+function thoughtsGiven(text: string, subjects: readonly string[]): Thought[][] {
+  const out: Thought[][] = [];
+  if (subjects.length === 0) return out;
+  let named: string | null = null;
+  for (const s of sentences(text)) {
+    const words = wordTokens(s);
+    const given: Thought[] = [];
+    for (let i = 0; i < words.length - 1; i++) {
+      const w = words[i]!;
+      if (subjects.includes(w)) named = w;
+      const who: string | null = subjects.includes(w) || PERSON_PRONOUNS.has(w) ? named : null;
+      if (!who || !INNER_VERBS.has(words[i + 1]!)) continue;
+      const next = words[i + 2] === 'the' ? words[i + 3] : words[i + 2];
+      if (FEELING.has(words[i + 1]!) && next !== undefined && BODILY.has(next)) continue;
+      given.push({ sentence: s, who, verb: words[i + 1]!, next });
+    }
+    if (named && subjects.includes(words.at(-1) ?? '')) named = words.at(-1)!;
+    if (given.length && !vouchedFor(s)) out.push(given);
+  }
+  return out;
+}
+
+/** The first sentence that invents a thought, feeling or motive (thoughtsGiven), or null. */
 export function inventedInteriority(text: string, subjects: readonly string[]): string | null {
   return inventedInteriorities(text, subjects)[0] ?? null;
 }
 
 /** Every such sentence, in order (the episode's frame counts them). */
 export function inventedInteriorities(text: string, subjects: readonly string[]): string[] {
+  return thoughtsGiven(text, subjects).map((given) => given[0]!.sentence);
+}
+
+/** KI-997: the words evidence uses for one thought: "Poisson was suspicious" records that he suspected something. */
+const THOUGHTS = [
+  'suspect suspects suspected suspicious suspicion suspicions',
+  'believe believes believed belief convinced',
+  'fear fears feared afraid',
+  'hope hopes hoped hopeful',
+  'worry worries worried',
+  'regret regrets regretted',
+  'think thinks thought',
+  'wonder wonders wondered',
+  'realise realises realised realize realizes realized',
+  'dream dreams dreamed dreamt',
+  'imagine imagines imagined',
+  'panic panics panicked',
+  'despair despairs despaired',
+  'feel feels felt',
+].map((x) => x.split(' '));
+const thoughtOf = (verb: string) => THOUGHTS.find((x) => x.includes(verb)) ?? [verb];
+/** Said after "was" these are the person's own state; "was suspected" is somebody else's thought about them. */
+const OWN_STATE = new Set(['suspicious', 'convinced', 'afraid', 'worried', 'hopeful']);
+const BE = new Set(['is', 'are', 'was', 'were', 'be', 'been', 'being']);
+const BECAME = new Set([...BE, 'became', 'grew']);
+/** As words are cut for these rules: "didn't" is "didn" and "t". */
+const DENIED = new Set('not never no nothing nobody none hardly without neither didn wasn weren'.split(' '));
+/** What follows a thought word that is said about the person: "suspected of the theft", "believed to have fled". */
+const ABOUT_THEM = new Set(['of', 'by', 'to']);
+
+/** A sentence in words, its commas and other marks kept as "," or ";": they part who thinks from who is only named. */
+const clauseWords = (s: string): string[] =>
+  s.split(/([,;:()–—])(?!\d)/).flatMap((x, i) => (i % 2 ? [x === ',' ? ',' : ';'] : wordTokens(x)));
+const setOf = (list: string): ReadonlySet<string> => new Set(list.split(' '));
+/** What may stand between a person and their own thought: "Poisson then at last believed", "began to suspect". */
+const BEFORE_THOUGHT = setOf(
+  'is was were been had has did didn could couldn t became grew began came started to himself herself then at last ' +
+    'soon now later first once again also too always only still even already no not never longer hardly',
+);
+const NOT_ADVERBS = setOf('family ally assembly bully');
+const mayStandBefore = (w: string) => BEFORE_THOUGHT.has(w) || (w.endsWith('ly') && !NOT_ADVERBS.has(w));
+const OF_ONESELF = setOf('said wrote admitted confessed recalled testified');
+/** Thoughts as nouns, which take "'s": "Vinter's fear of prison". */
+const THOUGHT_NOUNS = setOf('fear fears belief suspicion suspicions hope hopes regret regrets worry worries despair');
+const DETERMINERS = setOf('a an the his her their its one that this');
+const PREPOSITIONS = setOf(
+  'of for from with without to by against about near beside behind between before after in on at as like over into ' +
+    'under until since during through',
+);
+const RELATIVE = setOf('who whom whose which');
+const CONJUNCTIONS = setOf('but so because when while although though if where yet');
+/** Verb forms the ending does not show. */
+const VERB_FORMS = setOf(
+  'told met saw sent paid gave took found knew thought said made let left caught held sought brought led got wrote ' +
+    'heard kept won shot hit beat struck bought sold hid fought spoke came went ' +
+    'began became grew is was were has had did',
+);
+const NOT_VERBS = setOf('evening morning building wedding spring king meeting hearing red bed hundred');
+const verbal = (w: string) =>
+  !NOT_VERBS.has(w) && (/(?:ed|ing)$/.test(w) || INTERACTION_VERBS.has(w) || VERB_FORMS.has(w));
+const governs = (w: string) => verbal(w) || PREPOSITIONS.has(w) || RELATIVE.has(w);
+
+/**
+ * Is a name the subject of what follows it, by the words before it? It is where they are nothing, a title ("the scrap
+ * dealer") or a phrase that opens the clause ("in the end"). It is not where one of them takes the name ("detectives
+ * who questioned Vinter suspected", "the wife of Vinter feared"), nor inside what others said or thought of the person.
+ */
+function isSubject(before: readonly string[]): boolean {
+  let from = before.length;
+  for (; from > 0; from--) {
+    const w = before[from - 1]!;
+    if (w === ',' || w === ';' || CONJUNCTIONS.has(w)) break;
+    // "Detectives believed that Vinter feared"; not "that night Vinter feared".
+    const last = before[from - 2];
+    if (w === 'that' && last !== undefined && !/[,;]/.test(last) && !PREPOSITIONS.has(last))
+      return /^(?:show|record)/.test(last);
+    if (w !== 'and' && w !== 'or') continue;
+    if (last === ',') break;
+    // "Lustig hinted at a bribe and Poisson believed": a new clause. "Who questioned Lund and Vinter": one more object.
+    const first = before.slice(before.slice(0, from - 1).lastIndexOf(';') + 1, from - 1);
+    if (first.some(verbal) && !first.some((x) => RELATIVE.has(x) || (verbal(x) && x.endsWith('ing')))) break;
+    return isTitle(first);
+  }
+  return isTitle(before.slice(from));
+}
+function isTitle(lead: readonly string[]): boolean {
+  const adverbs = Math.max(0, lead.findIndex((w) => !mayStandBefore(w) || governs(w)));
+  const said = lead.slice(PREPOSITIONS.has(lead[adverbs] ?? '') ? adverbs + 1 : adverbs);
+  // "The retired dealer Poisson" is a title too.
+  return said.every((w, i) => !governs(w) || (i === 1 && said.length > 2 && DETERMINERS.has(said[0]!)));
+}
+/** Is a name what ", who …" is said of? Not in "the wife of Vinter, who", nor in "Lund and Vinter, who". */
+const isMeant = (before: readonly string[]): boolean =>
+  !before.slice(before.findLastIndex(verbal) + 1).some((w) => ['of', 'with', 'near', 'and', 'or'].includes(w));
+
+/** The words between a person (`own`: what names them) and the thought at `at`, when the sentence makes it theirs. */
+function thoughtOfTheirs(said: readonly string[], at: number, own: ReadonlySet<string>): string[] | null {
+  let i = at - 1;
+  const skip = () => {
+    while (i >= 0 && mayStandBefore(said[i]!)) i--;
+  };
+  const possessive = said[i] === 's' && THOUGHT_NOUNS.has(said[at]!);
+  if (possessive) i--;
+  skip();
+  // "Vinter admitted that he feared prison"; never "Lund told Vinter he feared prison".
+  if (PERSON_PRONOUNS.has(said[i] ?? '')) {
+    i -= said[i - 1] === 'that' ? 2 : 1;
+    if (!OF_ONESELF.has(said[i] ?? '')) return null;
+    i--;
+    skip();
+  }
+  const who = said[i] === 'who';
+  if (who) i--;
+  if (who && said[i] === ',' && own.has(said[i - 1] ?? '')) i--;
+  else if (said[i] === ',') {
+    // "Poisson, a scrap dealer, believed him"; never "police, who questioned Vinter, believed him".
+    const open = said.lastIndexOf(',', i - 1);
+    if (open < 0 || !DETERMINERS.has(said[open + 1]!)) return null;
+    i = open - 1;
+  }
+  if (!own.has(said[i] ?? '')) return null;
+  let start = i;
+  while (start > 0 && (own.has(said[start - 1]!) || said[start - 1]!.length === 1) && !/[,;]/.test(said[start - 1]!))
+    start--;
+  const before = said.slice(0, start);
+  // "Police questioned Vinter, who feared prison": his, though he is not the subject of the first half.
+  return possessive || (who ? isMeant(before) : isSubject(before)) ? said.slice(i + 1, at) : null;
+}
+
+/**
+ * KI-997: is this thought in the evidence, as this person's own? In stories of fraud and panic the turn is what
+ * somebody believed, and the rule refused it even where an ESTABLISHED claim of the block says so. One sentence of an
+ * ESTABLISHED claim the block cites, or of a verified quotation of it, must give it to the same person, as the subject
+ * of the thought: a claim that detectives suspected somebody after they questioned Vinter records nothing of Vinter's.
+ * The words are read by their forms, and where those leave it open the thought stays an invention, as every other one
+ * does. What the thought was about is not compared ("believed him", "believed the tower was cursed"): the fact checker
+ * reads that.
+ */
+function thoughtRecorded(t: Thought, claimKeys: readonly string[], scope: ScriptScope): boolean {
+  const people = realCast(scope).filter((c) => c.member.kind !== 'POV_PROXY');
+  const mine = people.filter((c) => c.tokens.includes(t.who) || c.ranks?.includes(t.who));
+  // Of two people who share a name, only the word the script used tells them apart.
+  const own = new Set([
+    t.who,
+    ...mine
+      .flatMap((c) => c.tokens)
+      .filter((x) => mine.length === 1 && !people.some((p) => p !== mine[0] && p.tokens.includes(x))),
+  ]);
+  const thought = thoughtOf(t.verb);
+  const denied = t.next !== undefined && DENIED.has(t.next);
+  return claimKeys
+    .filter((k) => scope.evidence.claim(k)?.verdict === 'ESTABLISHED')
+    .flatMap((k) => [scope.evidence.claim(k)!.statement, ...scope.evidence.verifiedQuotes(k)])
+    .flatMap(sentences)
+    .map(clauseWords)
+    .some((said) =>
+      said.some((w, at) => {
+        if (!thought.includes(w)) return false;
+        // "Felt" says nothing by itself: what was felt must be in the evidence too.
+        if (FEELING.has(t.verb) && (t.next === undefined || !said.slice(at + 1, at + 4).includes(t.next))) return false;
+        const between = thoughtOfTheirs(said, at, own);
+        if (!between) return false;
+        const next = said[at + 1] ?? '';
+        // "Lustig convinced him" is no belief of Lustig's; "Lustig was convinced" is.
+        if (OWN_STATE.has(w) && w !== 'worried' && !between.some((x) => BECAME.has(x))) return false;
+        if (!OWN_STATE.has(w) && w.endsWith('ed') && (ABOUT_THEM.has(next) || between.some((x) => BE.has(x))))
+          return false;
+        return [...between, next].some((x) => DENIED.has(x)) === denied;
+      }),
+    );
+}
+
+/** Feelings in plain adjectives and verbs, which the thought verbs miss ("Poisson was heartbroken", "he loved it"). */
+const FEELINGS = new Set('heartbroken furious humiliated delighted jealous ashamed terrified proud'.split(' '));
+const LIKINGS = new Set('loved loves hated hates enjoyed enjoys'.split(' '));
+
+/**
+ * KI-997: the feelings a text gives a named person that no ESTABLISHED claim of the block has a word of, in sentences
+ * that vouch for none of it. A word list, so it only warns: the fact checker, who reads the evidence, looks at them.
+ */
+function feelingsGiven(
+  text: string,
+  subjects: readonly string[],
+  claimKeys: readonly string[],
+  scope: ScriptScope,
+): string[] {
+  const firm = claimKeys.filter((k) => scope.evidence.claim(k)?.verdict === 'ESTABLISHED');
+  const recorded = new Set(wordTokens(scope.evidence.textFor(firm)).map(stem));
   const out: string[] = [];
-  if (subjects.length === 0) return out;
   let named = false;
   for (const s of sentences(text)) {
     const words = wordTokens(s);
-    let gives = false;
-    for (let i = 0; i < words.length - 1; i++) {
-      const w = words[i]!;
-      const subject = subjects.includes(w) || (named && PERSON_PRONOUNS.has(w));
+    words.forEach((w, i) => {
       if (subjects.includes(w)) named = true;
-      if (!subject || !INNER_VERBS.has(words[i + 1]!)) continue;
-      const next = words[i + 2] === 'the' ? words[i + 3] : words[i + 2];
-      if (FEELING.has(words[i + 1]!) && next !== undefined && BODILY.has(next)) continue;
-      gives = true;
-    }
-    if (gives && !HEDGE_PATTERN.test(s) && !NOT_KNOWN.test(s) && !ON_RECORD.test(s)) out.push(s);
+      if (!subjects.includes(w) && !(named && PERSON_PRONOUNS.has(w))) return;
+      const after = words.slice(i + 1, i + 5);
+      const felt = LIKINGS.has(after[0] ?? '')
+        ? after[0]
+        : BE.has(after[0] ?? '')
+          ? after.slice(1).find((x) => FEELINGS.has(x))
+          : undefined;
+      if (felt && !recorded.has(stem(felt)) && !vouchedFor(s)) out.push(felt);
+    });
   }
-  return out;
+  return [...new Set(out)];
 }
 
-/** How each verdict that is not ESTABLISHED must be worded (the episode's frame reads it too). */
+/**
+ * How each verdict that is not ESTABLISHED must be worded. A story's block must say it of that claim (evidence.ts,
+ * doubtTold); the episode's frame, which reads this table too, still goes by the words alone (KI-997).
+ */
 export const WORDING: Partial<Record<ClaimVerdict, { pattern: RegExp; kind: ScriptFindingKind; what: string }>> = {
   PROBABLE: { pattern: HEDGE_PATTERN, kind: 'PROBABLE_UNHEDGED', what: 'is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")' },
   DISPUTED: { pattern: DISPUTED_PATTERN, kind: 'DISPUTED_AS_FACT', what: 'is DISPUTED but the narration does not say it is disputed' },
@@ -276,27 +514,40 @@ const COMPATIBLE: Record<Exclude<ScriptBlockClass, 'FRAMING'>, ReadonlySet<strin
 
 function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, out: ScriptFinding[]): void {
   const at = `Block ${b.key}`;
-  const f = (kind: ScriptFindingKind, detail: string) => out.push({ kind, ref: b.key, detail: `${at}: ${detail}` });
+  const f = (kind: ScriptFindingKind, detail: string, about?: readonly string[]) =>
+    out.push({ kind, ref: b.key, detail: `${at}: ${detail}`, ...(about ? { about } : {}) });
   const text = b.text;
   const words = new Set(wordTokens(text));
   const fictional = spokenDevices(scope);
   const real = realCast(scope);
   const povPresent = fictional.some((c) => c.member.kind === 'POV_PROXY');
   const fictionalTokens = fictional.flatMap((c) => c.tokens);
-  const realTokens = real.flatMap((c) => c.tokens);
+  // "The major feared for his men" is about Major Meredith: here a rank stands beside what the person does (KI-997).
+  const realTokens = real.flatMap((c) => [...c.tokens, ...(c.ranks ?? [])]);
   const verdict = (k: string) => scope.evidence.claim(k)?.verdict;
   /** The channel uses no fiction devices: no invented lines, thoughts or motives. */
   const forbidden = scope.fictionDevices === 'forbidden';
 
   // Evidence boundary.
   const outside = b.claimKeys.filter((k) => !scope.claimSet.has(k));
-  if (outside.length) f('CLAIM_OUTSIDE_ARCHITECTURE', `cites ${outside.join(', ')}, which the approved architecture does not cite`);
+  if (outside.length) f('CLAIM_OUTSIDE_ARCHITECTURE', `cites ${outside.join(', ')}, which the approved architecture does not cite`, outside);
   if (b.infoClass !== 'FRAMING' && b.beatIds.length === 0) f('NOT_IN_ARCHITECTURE', 'realises no beat of the architecture: narration tells the approved story, nothing else');
   const foreign = b.beatIds.filter((id) => scope.beats.get(id)?.sequence !== sectionSeq);
   if (foreign.length) out.push({ kind: 'BEAT_FROM_OTHER_SEQUENCE', ref: b.key, detail: `${at} tells ${foreign.join(', ')}, from another sequence` });
   if ((b.infoClass === 'DOCUMENTED' || b.infoClass === 'UNCERTAIN' || b.infoClass === 'RECONSTRUCTION') && b.claimKeys.length === 0) {
-    f('BLOCK_WITHOUT_EVIDENCE', `${b.infoClass.toLowerCase()} narration that cites no claim`);
+    f('BLOCK_WITHOUT_EVIDENCE', `${b.infoClass.toLowerCase()} narration that cites no claim`, []);
   }
+
+  /**
+   * KI-997: a claim may be cited only because the block says its figure (the code links it for that), and the finding
+   * says so: whoever mends it can then change the figure, not only the class or the wording.
+   */
+  const forFigures = (keys: readonly string[]): string => {
+    const said = keys.flatMap((k) =>
+      figuresResting(text, b.claimKeys, k, scope).map((x) => `${x} is a figure of ${k}`),
+    );
+    return said.length ? ` (${said.join('; ')})` : '';
+  };
 
   // Information classes.
   if (b.infoClass !== 'FRAMING') {
@@ -310,7 +561,13 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
   }
   if (b.infoClass === 'DOCUMENTED') {
     const weak = b.claimKeys.filter((k) => verdict(k) !== 'ESTABLISHED');
-    if (weak.length) f('DOCUMENTED_NOT_ESTABLISHED', `is stated as documented fact but rests on ${weak.map((k) => `${k} (${verdict(k)})`).join(', ')}: tell it as uncertain history`);
+    const rests = weak.map((k) => `${k} (${verdict(k)})`).join(', ');
+    if (weak.length)
+      f(
+        'DOCUMENTED_NOT_ESTABLISHED',
+        `is stated as documented fact but rests on ${rests}: tell it as uncertain history${forFigures(weak)}`,
+        weak,
+      );
   }
   if (b.infoClass === 'FRAMING' && (b.claimKeys.length > 0 || extractFigures(text).length > 0)) f('FRAMING_WITH_FACTS', 'a framing line carries no facts: no claims, figures or dates');
 
@@ -321,28 +578,51 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
     const rule = v ? WORDING[v] : undefined;
     if (!rule) continue;
     const mythOutside = v === 'MYTH' && b.infoClass !== 'UNCERTAIN';
-    if (mythOutside || !rule.pattern.test(text)) byKind.set(rule.kind, [...(byKind.get(rule.kind) ?? []), k]);
+    if (mythOutside || !doubtTold(text, k, b.claimKeys, scope.evidence))
+      byKind.set(rule.kind, [...(byKind.get(rule.kind) ?? []), k]);
   }
   for (const [kind, keys] of byKind) {
     const rule = Object.values(WORDING).find((r) => r!.kind === kind)!;
     const myth = kind === 'MYTH_AS_FACT' && b.infoClass !== 'UNCERTAIN' ? ` (and myth belongs in uncertain narration, not ${b.infoClass})` : '';
-    f(kind, `${keys.join(', ')} ${rule.what}${myth}`);
+    // KI-997: who reads "nobody can prove" in the block and this finding beside it is told what is wrong with it.
+    const elsewhere = !myth && rule.pattern.test(text) ? ' (the doubt in it is about something else)' : '';
+    f(kind, `${keys.join(', ')} ${rule.what}${elsewhere}${myth}${forFigures(keys)}`, keys);
   }
 
   // Figures, people, names.
   if (b.infoClass === 'FICTION') {
     const figures = extractFigures(text);
-    if (figures.length) f('FICTION_WITH_FACTS', `fiction carries no facts, but it states ${figures.join(', ')}`);
+    if (figures.length)
+      f('FICTION_WITH_FACTS', `fiction carries no facts, but it states ${figures.join(', ')}`, figures);
   } else if (b.infoClass !== 'FRAMING') {
     const fig = blockFigures(text, b.claimKeys, scope);
-    if (fig.unsupported.length) f('UNSUPPORTED_FIGURE', `${fig.unsupported.join(', ')} is in no claim of the approved architecture`);
+    if (fig.unsupported.length)
+      f(
+        'UNSUPPORTED_FIGURE',
+        `${fig.unsupported.join(', ')} is in no claim of the approved architecture`,
+        fig.unsupported,
+      );
     // KI-925: a bare number in words is as often the writer's own arithmetic or a turn of phrase as a mistake: a warning.
     if (fig.unstated.length) out.push({ kind: 'NUMBER_IN_WORDS_UNSTATED', ref: b.key, detail: `${at} says ${fig.unstated.map((n) => `"${n}"`).join(', ')}, which no claim of the approved architecture states; check it against the evidence (the writer's own sum or conversion stands when it is right)` });
+    if (fig.weak.length) {
+      const from = fig.weak.map((w) => `${w.figure} stands only in ${w.claimKey} (${verdict(w.claimKey)})`).join(', ');
+      out.push({
+        kind: 'FIGURE_FROM_WEAK_CLAIM',
+        ref: b.key,
+        detail: `${at}: ${from}, which the block does not cite; check that it is right here`,
+      });
+    }
   }
   const outsiders = peopleMentioned([text], scope.outsiders);
-  if (outsiders.length) f('PERSON_OUTSIDE_ARCHITECTURE', `names ${outsiders.join(', ')}, whom the approved architecture does not include`);
+  if (outsiders.length)
+    f(
+      'PERSON_OUTSIDE_ARCHITECTURE',
+      `names ${outsiders.join(', ')}, whom the approved architecture does not include`,
+      outsiders,
+    );
   const unknown = unknownProperNouns(text, scope.known);
-  if (unknown.length) f('UNKNOWN_NAME', `names ${unknown.join(', ')}, which the evidence and the cast do not know`);
+  if (unknown.length)
+    f('UNKNOWN_NAME', `names ${unknown.join(', ')}, which the evidence and the cast do not know`, unknown);
 
   // Fiction boundary.
   const fictionHere = fictionalMentions(text, scope);
@@ -388,8 +668,22 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
   // Thoughts and motives: a warning, or (fiction devices forbidden) blocking, for real people and devices alike.
   const realSubjects = realTokens.filter((t) => t !== 'you' && t !== 'your');
   if (forbidden) {
-    const invented = inventedInteriority(text, [...realSubjects, ...fictionalTokens.filter((t) => t !== 'you' && t !== 'your')]);
-    if (invented) f('INVENTED_INTERIORITY', `"${invented}" gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows`);
+    const subjects = [...realSubjects, ...fictionalTokens.filter((t) => t !== 'you' && t !== 'your')];
+    const invented = thoughtsGiven(text, subjects).flat().filter((t) => !thoughtRecorded(t, b.claimKeys, scope));
+    if (invented.length) {
+      const about = [...new Set(invented.map((t) => `${t.who}:${thoughtOf(t.verb)[0]}`))];
+      f(
+        'INVENTED_INTERIORITY',
+        `"${invented[0]!.sentence}" gives someone a thought, feeling or motive no source records, and the channel invents none: say what the record shows, or that nobody knows`,
+        about,
+      );
+    }
+    const felt = feelingsGiven(text, subjects, b.claimKeys, scope);
+    if (felt.length) {
+      const what = `may give a person a feeling no cited claim records (${felt.join(', ')})`;
+      const detail = `${at} ${what}; check it against the evidence, or say what the record shows`;
+      out.push({ kind: 'FEELING_UNRECORDED', ref: b.key, detail });
+    }
   } else if (subjectVerbObject(text, realSubjects, MENTAL_VERBS) && !HEDGE_PATTERN.test(text) && !UNKNOWABLE.test(text)) {
     out.push({ kind: 'REAL_INTERIORITY', ref: b.key, detail: `${at} may give a real person thoughts or feelings no source records; frame them ("we can't know what he thought")` });
   }

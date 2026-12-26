@@ -672,3 +672,4 @@ export function syntheticDraft(scope: ScriptScope, sections: SyntheticBlock[][])
 }
 
 export type { NarrationOutput, WriterOutput } from './schemas.ts';
+export { HEDGE_LINES, type HedgeLines } from './testing-lies.ts';
