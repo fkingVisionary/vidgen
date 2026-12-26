@@ -2,6 +2,7 @@ import { ProviderError } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { MAX_PLAN_CHARACTERS } from './direction.ts';
+import { setNeedOfRow } from './plan.ts';
 import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptCastKey, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter } from './types.ts';
 
@@ -77,6 +78,38 @@ describe('KEEP-1: a story keeps its cast from one render to the next', () => {
       ['set-office', false, ['SH004', 'SH005']],
     ]);
     expect(notes).toEqual(["places of the new plan not used, its shots kept in the story's own places: set-car-park"]);
+  });
+
+  it('KI-981: a place of the story planned as one wide view is still one when its drawing is made again', () => {
+    const place = (key: string, shots: string[], o: Partial<CastPlan['sets'][number]> = {}) => ({
+      key,
+      name: key,
+      description: `a ${key}`,
+      reuse: false,
+      shots,
+      ...o,
+    });
+    const wide = { view: 'WIDE' as const };
+    const kept = plan({
+      sets: [place('roof', ['SH001'], wide), place('vault', ['SH002']), place('yard', ['SH003'])],
+    });
+    const story = storyCastOfPlan(kept, 'the cast kept for this story');
+    // The storyboard changed: the art director is asked again. The yard has a vehicle now; the roof goes unnamed.
+    const answer = plan({ sets: [place('yard', ['SH003'], wide), place('office', ['SH004', 'SH005'])] });
+    const inUse = library({ sets: [['roof', 'roof'], ['vault', 'vault'], ['yard', 'yard']] });
+    const { plan: held } = withStoryCast(answer, story, { cast: inUse, shots });
+    // A redraw is asked for from the library's row, which has no view: the plan says it (setNeedOfRow).
+    const again = (of: CastPlan, key: string) => setNeedOfRow({ key, name: key, description: `a ${key}` }, of).spec;
+    expect(held.sets.map((s) => [s.key, s.reuse, again(held, s.key).view])).toEqual([
+      ['roof', true, 'WIDE'],
+      ['vault', true, undefined],
+      ['yard', true, 'WIDE'],
+      ['office', false, undefined],
+    ]);
+    // A plan taken as it is keeps it too; a place that had none is given no field.
+    expect(again(asReused(kept, inUse), 'roof').view).toBe('WIDE');
+    expect(held.sets[1]).not.toHaveProperty('view');
+    expect(story.sets[1]).not.toHaveProperty('view');
   });
 
   it("a new thing named as one of the story's things is that thing", () => {

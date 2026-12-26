@@ -335,17 +335,54 @@ const ITS_OWN_FACE: Record<OwnFace, string> = {
 };
 
 /**
- * What the check of a prop drawn again is told of its owner's note (KI-980): the painter is told it, and the check, told
- * only what the thing was first called, took the sledgehammer its owner asked for to be a wrong crowbar.
+ * Where an owner's note counts, by what it is of: whether the picture is the thing, the place or the person asked for.
+ * Every other check is as it was. What is said of a person or a place is often a complaint ("her collar is torn"),
+ * which asks for no torn collar.
  */
-const askedByOwner = (note: string): string =>
-  `Its owner had it drawn again and said: "${note.trim().replace(/\s+/g, ' ')}". Where that asks for another kind of ` +
-  'thing than the ITEM names, it is the thing asked for (rightThing); it changes no other check.';
+const STILL_A_FAULT = 'and a fault they complain of is still a fault';
+const ASKED_FOR: Record<QaKind, string> = {
+  prop: 'kind of thing than the ITEM names, it is the thing asked for (rightThing)',
+  set:
+    "place than the ITEM describes, it is the place asked for (rightPlace), but never the STYLE ANCHOR's own place, " +
+    STILL_A_FAULT,
+  character:
+    'person, face or costume than the ITEM describes, it is the one asked for and no entry of offBrief, ' +
+    STILL_A_FAULT,
+  // Said of the one pose: its person may be without the hat they have in every other.
+  pose:
+    'face, hair or costume than the ITEM describes or the BASE DRAWING shows, it is the one asked for: no entry of ' +
+    `offBrief, and no reason for sameCharacter to be false, ${STILL_A_FAULT}`,
+};
 
-export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean; bodyCloseUp?: boolean; ownFace?: OwnFace | null; note?: string }): string {
+/**
+ * What the check of a drawing made again is told of its owner's note (KI-980): the painter is told it, and the check,
+ * told only what the thing was first called, took the sledgehammer its owner asked for to be a wrong crowbar; a street
+ * asked for in place of a square, or a man in place of a woman, fails the same way untold, each try of it paid for.
+ * `what`: the drawing it was said of.
+ */
+const askedByOwner = (note: string, kind: QaKind, what = 'it'): string =>
+  `Its owner had ${what} drawn again and said: "${note.trim().replace(/\s+/g, ' ')}". Where that asks for another ` +
+  `${ASKED_FOR[kind]}; it changes no other check.`;
+
+/**
+ * `note`: what the owner of the drawing it is painted over says of it. `personNote`: a pose's, the note the drawing of
+ * its person was made with (noteDrawn).
+ */
+export function qaPrompt(a: {
+  kind: QaKind;
+  description: string;
+  period: string | null;
+  anchored: boolean;
+  closeUp?: boolean;
+  bodyCloseUp?: boolean;
+  ownFace?: OwnFace | null;
+  note?: string;
+  personNote?: string;
+}): string {
   return [
     `ITEM: a ${a.kind} — ${a.description}`,
-    ...(a.note ? [askedByOwner(a.note)] : []),
+    ...(a.personNote ? [askedByOwner(a.personNote, 'character', 'the person of the BASE DRAWING')] : []),
+    ...(a.note ? [askedByOwner(a.note, a.kind)] : []),
     ...(a.ownFace ? [`This prop is ${ITS_OWN_FACE[a.ownFace]}: they are expected and never a fault (singleFigure is true for exactly one of it).`] : []),
     ...(a.kind === 'pose' ? ['The BASE DRAWING image is this character as already approved: the pose must be the same person.'] : []),
     `PERIOD: ${a.period ?? 'as the description says'}`,
@@ -558,8 +595,13 @@ export interface RetryWords {
   build?: string | null;
   /** What a prop is, by its own noun ("a helicopter"); none where nothing names it (plainThing). */
   thing?: string | null;
-  /** Its owner asked for the thing again: their note is in the request, as its fix. */
+  /** Its owner asked for it again: their note is in the request, as its fix. */
   asked?: boolean;
+  /**
+   * A pose of a person their owner had drawn again: the base drawing (its first reference) shows them as asked, and the
+   * words here may still say how they were.
+   */
+  changed?: boolean;
   /** The thing has a face or legs of its own (own-face.ts). */
   ownFace?: boolean;
 }
@@ -689,6 +731,11 @@ function instruction(r: string, kind: QaKind, w: RetryWords): string | null {
       ? `build the figure so: ${w.build}`
       : "build the figure as the style reference's is: the same size of head, arms and legs as thin";
   }
+  if (r.startsWith(OFF_BRIEF_PREFIX) && (w.asked || w.changed)) {
+    // Never the words they had: those take back what their owner asked for ("make her a man", KI-980).
+    const who = w.changed ? 'the very same person as in the first reference image' : 'the person described';
+    return `draw ${who}${w.asked ? ', changed as the fix says' : ''}`;
+  }
   if (r.startsWith(OFF_BRIEF_PREFIX)) {
     // "A man where the brief says a woman" is no fault of the clothes: who they are is said too. Where the request says
     // nothing of it, the reason's own words are all there is.
@@ -708,10 +755,10 @@ function instruction(r: string, kind: QaKind, w: RetryWords): string | null {
       : 'draw only what is described';
   }
   if (r === 'not the same person as the base drawing') {
-    const features = w.features ? ` (${w.features})` : '';
+    const features = w.features && !w.changed ? ` (${w.features})` : '';
     return (
       `draw the very same person as in the first reference image: the same face, hair and facial hair${features}, ` +
-      'the same clothes'
+      `the same clothes${w.asked ? ', changed only as the fix says' : ''}`
     );
   }
   if (r === 'has text in it') return plainSurfaces(kind);
@@ -726,7 +773,8 @@ function instruction(r: string, kind: QaKind, w: RetryWords): string | null {
   }
   if (/^the subject is tiny/.test(r)) return 'draw it large in the picture, on a plain pure white background';
   if (r.startsWith("shows the style reference's own place")) {
-    return 'draw the place described and no other, with its own architecture, furniture and layout';
+    const fixed = w.asked ? ', changed as the fix says' : '';
+    return `draw the place described and no other${fixed}, with its own architecture, furniture and layout`;
   }
   if (r.startsWith('the picture is not the place in the reference picture')) {
     return 'paint the reference picture again, the very same view, layout, colours and light, changed only as told';

@@ -11,8 +11,37 @@ import { z } from 'zod';
 import { SAY_WHAT_FIXTURE } from '../bench/fixtures.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { directReviewSteps, redirectStep } from './direct-review.ts';
-import { ArtDirectionOutput, CAST_PLAN_LIMITS, CAST_PLAN_LIMITS_LINE, checkCastPlan, derivedCastPlan } from './direction.ts';
-import { STEPS_AFTER_STAGING, UNJUDGED_NAMED, artDirectorAsks, castPlanCorrection, forRound, hadAfterAll, lookCheck, restageRound, roundAsks, runStep, runSteps, savedPastRuns, schemaCorrection, setAskedAgain, shareInBatch, stepsAfterRound, storedFilmOf, unjudgedScenes, type LookAsked } from './job.ts';
+import {
+  ArtDirectionOutput,
+  CAST_PLAN_LIMITS,
+  CAST_PLAN_LIMITS_LINE,
+  castReviewPrompt,
+  checkCastPlan,
+  derivedCastPlan,
+} from './direction.ts';
+import {
+  STEPS_AFTER_STAGING,
+  UNJUDGED_NAMED,
+  artDirectorAsks,
+  castPlanContext,
+  castPlanCorrection,
+  forRound,
+  hadAfterAll,
+  lookCheck,
+  propReviewed,
+  restageRound,
+  roundAsks,
+  runStep,
+  runSteps,
+  savedPastRuns,
+  schemaCorrection,
+  setAskedAgain,
+  shareInBatch,
+  stepsAfterRound,
+  storedFilmOf,
+  unjudgedScenes,
+  type LookAsked,
+} from './job.ts';
 import { batches, scoreOf, type LookScene } from './look.ts';
 
 /**
@@ -166,6 +195,74 @@ describe('the art director is asked again before its cast is thrown away (KI-905
     const plan = checkCastPlan({ ...designed, sets: [{ ...designed.sets[0]!, shots: [...shots(107), ...f.shots.map((s) => s.key)] }] }, ctxPlan);
     const known = new Set(f.shots.map((s) => s.key));
     expect(plan.sets.flatMap((s) => s.shots).every((k) => known.has(k))).toBe(true);
+  });
+});
+
+describe('the plan is checked against the words spoken over its shots (KI-981)', () => {
+  const [first, ...rest] = f.shots;
+  // The narrator says it over the shot, and neither its must-show nor its stressed words do.
+  const objects = [{ name: 'Crowbar', basis: 'INVENTED' as const, claimKeys: [] }];
+  const heard = { ...first!, emphasis: [], spec: { ...first!.spec, mustShow: [], objects } };
+  const said = ['the', 'crowbar', 'bends'].map((text, i) => {
+    const startMs = first!.startMs + i * 300;
+    return { id: `w${i}`, text, startMs, endMs: startMs + 200 };
+  });
+  const inputs = (words: typeof said) => ({
+    shots: [heard, ...rest],
+    subjects: f.subjects,
+    words,
+    guide: { content: sayWhat },
+  });
+  const answer: ArtDirectionOutput = { period: f.period, characters: [], props: [], sets: [], unseen: [], notes: [] };
+  const TAG = 's0a1b2c';
+
+  it('a thing only the narrator names is drawn for a new story, in the plan as answered and as derived', () => {
+    const cast = { ...empty, keys: { tag: TAG, guarded: true } };
+    const [spoken, silent] = [castPlanContext(inputs(said), cast), castPlanContext(inputs([]), cast)];
+    const keys = (p: ReturnType<typeof checkCastPlan>) => p.props.map((x) => x.key);
+    expect(keys(checkCastPlan(answer, spoken))).toContain(`crowbar-${TAG}`);
+    expect(keys(checkCastPlan(answer, silent))).not.toContain(`crowbar-${TAG}`);
+    expect(keys(derivedCastPlan({ ...spoken, period: f.period }))).toContain(`crowbar-${TAG}`);
+  });
+
+  it("story 1's plan is the same to the letter with the words and without them", () => {
+    for (const keys of [undefined, { tag: TAG, guarded: false }]) {
+      const cast = { ...empty, ...(keys ? { keys } : {}) };
+      const [spoken, silent] = [castPlanContext(inputs(said), cast), castPlanContext(inputs([]), cast)];
+      expect(checkCastPlan(answer, spoken)).toEqual(checkCastPlan(answer, silent));
+      const { period } = f;
+      expect(derivedCastPlan({ ...spoken, period })).toEqual(derivedCastPlan({ ...silent, period }));
+    }
+  });
+
+  it('the rest is what the plan was checked against before: the look and the staging rules of the channel', () => {
+    const { words, ...before } = castPlanContext(inputs(said), empty);
+    expect(words).toEqual(said);
+    expect(before).toEqual({ ...ctxPlan, shots: inputs(said).shots, staged: true });
+  });
+});
+
+describe('a thing drawn again as its owner asked is not taken back by our own words (KI-980)', () => {
+  const crowbar = { name: 'The crowbar', description: 'a long black steel crowbar' };
+  const NOTE = 'it should be a sledgehammer,\n not a crowbar';
+
+  it('the cast review is told what they said, after what it was called', () => {
+    const told = propReviewed('crowbar', crowbar, NOTE);
+    const content = castReviewPrompt({ period: 'today', items: [], anchored: false, props: [told] });
+    expect(content.split('\n').at(-1)).toBe(
+      '- prop crowbar: The crowbar: a long black steel crowbar. Drawn again for its owner, who said ' +
+        '"it should be a sledgehammer, not a crowbar": where that asks for another thing, it is that thing',
+    );
+    const jet = { name: 'Bell 206 JetRanger', description: 'white with a blue stripe' };
+    const cut = propReviewed('jet', jet, 'the tail is cut off');
+    expect(cut.name).toMatch(/^Bell 206 JetRanger \(a helicopter\): white with a blue stripe\. Drawn again for /);
+  });
+
+  it('one nobody asked about is told as it was', () => {
+    expect(propReviewed('crowbar', crowbar, null)).toEqual({ key: 'crowbar', ...crowbar, drawnAs: null });
+    const jet = { name: 'Bell 206 JetRanger', description: 'white with a blue stripe' };
+    expect(propReviewed('jet', jet, null)).toEqual({ key: 'jet', ...jet, drawnAs: 'helicopter' });
+    expect(propReviewed('gone', null, null)).toEqual({ key: 'gone', name: 'gone', description: '', drawnAs: null });
   });
 });
 

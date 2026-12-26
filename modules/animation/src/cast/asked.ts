@@ -38,6 +38,15 @@ export function ownersNote(qa: unknown): string | null {
 }
 
 /**
+ * The owner's note the drawing in use was made with (KI-980): it shows what they asked for, whatever its first words
+ * say. Null where none was, and where the picture told their note failed its check and the one before it stayed.
+ */
+export function noteDrawn(qa: unknown): string | null {
+  const tried = triedOf(qa);
+  return tried?.drawn ? tried.note : null;
+}
+
+/**
  * What a new picture's record keeps of the request on the drawing it was painted over (`qa`), told its note: a request is
  * seen to by the picture that was told it, `passed` or not; one that had failed before is drawn once a picture passes.
  */

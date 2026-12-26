@@ -543,10 +543,11 @@ export function likelySizeOf(name: string): number | null {
  * What the contact-sheet review's redraw of a large prop is told it is (PILOT-FIX-5a): its picture is painted from its
  * description alone, which may name only a make or a model, so the redraw is given its name and, for a make or a
  * model, the plain word (`the object is "The abandoned Bell 206 JetRanger", a helicopter`). Null for anything that is
- * no large object.
+ * no large object, and for one with its owner's note on it (`asked`): the redraw is told their words, and ours beside
+ * them would take them back ("make it a van"; `the object is "Police helicopter"`, KI-980).
  */
-export function largePropNote(name: string, description: string): string | null {
-  if (!largeKindOf(name, description)) return null;
+export function largePropNote(name: string, description: string, asked: string | null = null): string | null {
+  if (asked || !largeKindOf(name, description)) return null;
   const as = drawnAsOf(name, description);
   return `the object is "${name.trim()}"${as ? `, ${withArticle(as)}` : ''}`;
 }

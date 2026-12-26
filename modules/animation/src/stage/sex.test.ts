@@ -97,6 +97,16 @@ describe('sexClaims: the reused people whose drawing the re-check is asked about
     expect(sexClaims([person()], [row({ key: 'somebody-else' })]).size).toBe(0);
   });
 
+  it('asks nothing of a drawing made with its owner’s note, which may have made her a man (KI-980)', () => {
+    const at = '2026-12-26T09:00:00.000Z';
+    const tried = (drawn: boolean) => ({ note: 'make her a man', at, renderId: 'r9', drawn });
+    expect(sexClaims([person()], [row({ qa: { redrawTried: tried(true) } })]).size).toBe(0);
+    // Asked for and not had: the drawing is the one it was, and is asked about as ever.
+    expect(sexClaims([person()], [row({ qa: { redrawTried: tried(false) } })]).size).toBe(1);
+    const asked = { note: 'make her a man', by: 'the owner', at };
+    expect(sexClaims([person()], [row({ qa: { redrawAsked: asked } })]).size).toBe(1);
+  });
+
   it('asks nothing of a woman whose face is hidden (no drawing of her plainly shows a woman), but still of a masked man', () => {
     const robber = person({ key: 'the-robbers-1', description: 'one single robber, a woman, in her thirties; round masked heads', features: 'a lean build' });
     expect(sexClaims([robber], [row({ key: 'the-robbers-1' })]).size).toBe(0);

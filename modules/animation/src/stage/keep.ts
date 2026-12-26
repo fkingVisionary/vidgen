@@ -149,8 +149,8 @@ export interface StoryCast {
   /** KI-896: the period the story's plan was made with (a kept plan's; none for a cast read from a render's report). */
   period?: string;
   characters: (Pick<CastPlanCharacter, 'key' | 'name' | 'subjectKey' | 'basis' | 'description' | 'costume' | 'features'> & { alsoPlays: string[]; role?: string; genericFigure?: string | null; group?: string | null })[];
-  /** Each place with the staged shots it was the place of. */
-  sets: { key: string; name: string; description: string; shots: string[] }[];
+  /** Each place with the staged shots it was the place of; `view`: a kept plan's, asked for as one wide view. */
+  sets: { key: string; name: string; description: string; shots: string[]; view?: 'WIDE' }[];
   props: { key: string; name: string; description: string; sizeVsPerson?: number; large?: boolean }[];
 }
 
@@ -160,7 +160,13 @@ export function storyCastOfPlan(plan: CastPlan, from: string): StoryCast {
     from,
     period: plan.period,
     characters: plan.characters.map((c) => ({ key: c.key, name: c.name, subjectKey: c.subjectKey, alsoPlays: c.alsoPlays ?? [], basis: c.basis, description: c.description, costume: c.costume, features: c.features, role: c.role, genericFigure: c.genericFigure, group: c.group })),
-    sets: plan.sets.map((s) => ({ key: s.key, name: s.name, description: s.description, shots: [...s.shots] })),
+    sets: plan.sets.map(({ key, name, description, shots, view }) => ({
+      key,
+      name,
+      description,
+      shots: [...shots],
+      ...(view ? { view } : {}),
+    })),
     props: plan.props.map((p) => ({ key: p.key, name: p.name, description: p.description, sizeVsPerson: p.sizeVsPerson, ...(p.large ? { large: true } : {}) })),
   };
 }
@@ -328,10 +334,21 @@ export function withStoryCast(plan: CastPlan, story: StoryCast, a: { cast: CastI
   const added = characters.filter((c) => !keptKeys.has(c.key) && !c.reuse).map((c) => c.key);
   if (added.length) notes.push(`new people for subjects the story's cast does not play: ${added.join(', ')}`);
 
-  // Each staged shot the story's cast set somewhere keeps its place; the plan's sets keep the shots left to them.
-  const keptSets = story.sets
+  // Each staged shot the story's cast set somewhere keeps its place; the plan's sets keep the shots left to them. A
+  // place planned as one wide view stays one (KI-981): the plan is all that says so when its drawing is made again (its
+  // owner asks, the review flags it, the channel's image model changes; setNeedOfRow), and without it the place came
+  // back as the part where its people stand, with no room for the helicopter in it.
+  const wide = new Set([...story.sets, ...plan.sets].filter((s) => s.view === 'WIDE').map((s) => s.key));
+  const keptSets: CastPlan['sets'] = story.sets
     .filter((s) => approved.sets.has(s.key))
-    .map((s) => ({ key: s.key, name: s.name, description: s.description, reuse: true, shots: s.shots.filter((k) => staged.has(k)) }))
+    .map(({ key, name, description, shots }) => ({
+      key,
+      name,
+      description,
+      reuse: true,
+      shots: shots.filter((k) => staged.has(k)),
+      ...(wide.has(key) ? { view: 'WIDE' as const } : {}),
+    }))
     .filter((s) => s.shots.length);
   const placed = new Set(keptSets.flatMap((s) => s.shots));
   const sets: CastPlan['sets'] = [...keptSets];
