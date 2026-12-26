@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { ownerFixes } from '../../modules/judge/src/episodes/steps/first-story.ts';
+import { ownerFixes } from '../../packages/core/src/index.ts';
 import { ALL_MOCK, createProviders, type ObjectGenerationRequest } from '../../packages/providers/src/index.ts';
 import { FIX_READ, FIX_THIS, RehearsalMemory } from './faults.ts';
 import { ScriptedAI } from './scripted-ai.ts';
