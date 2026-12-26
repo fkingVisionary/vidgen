@@ -14,6 +14,7 @@ import {
   RefineScriptInput,
   ReviseScriptInput,
   STATUS_DEFINITIONS,
+  STORY_PREVIEW_WORDS,
   StoryExplorationContent,
   StoryboardJobInput,
   OPEN_PUBLICATION_STATUSES,
@@ -44,7 +45,7 @@ import {
   type TransitionContext,
   type TransitionKind,
 } from '@docengine/core';
-import type { Approval, ContentOpportunity, Database, Job, Prisma, Project, StoryCandidate, Tx } from '@docengine/database';
+import { WHOLE_BOARD, type Approval, type ContentOpportunity, type Database, type Job, type Prisma, type Project, type StoryCandidate, type Tx } from '@docengine/database';
 import { captureFact } from './decisions.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { EVENT } from './events.ts';
@@ -193,6 +194,43 @@ function refuseOnFrame(project: Project, type: JobType): void {
   const refusal = frameJobRefusal(type, transitionContext(project));
   if (refusal) throw new ConflictError(refusal);
   if (project.kind === 'EPISODE_FRAME' && type === 'SCRIPT') throw new ConflictError(FRAME_SCRIPT_REQUESTS);
+}
+
+/** The newest version of a project's scripts or structures. */
+const newestOf = (projectId: string) =>
+  ({ where: { projectId }, orderBy: { version: 'desc' }, select: { version: true } }) as const;
+
+/**
+ * KI-974: a paid new version is refused where a newer one is there than the page that asks for it knew (`expected`).
+ * A page left open on an old version bought the same fix again, and it took the newer one's place at the gate. An
+ * older version is still revised on purpose: its page knows the newest one then.
+ */
+function refuseBehind(expected: number | undefined, newest: number | undefined): void {
+  if (expected === undefined || newest === undefined || newest <= expected) return;
+  throw new ConflictError(`A newer version is there (v${newest}): look at it first. Nothing was started.`);
+}
+
+/**
+ * KI-974: a preview is part of a storyboard, even from a whole recording, and an episode is cut from its stories'
+ * whole storyboards. One planned on a test recording, and drawn from there, would be paid for and thrown away. So an
+ * episode's story plans its storyboard on its approved narration. Films keep their previews.
+ */
+function refuseStoryPreview(project: Project, type: JobType): void {
+  if (project.kind === 'EPISODE_STORY' && type === 'STORYBOARD_PREVIEW') {
+    throw new ConflictError(STORY_PREVIEW_WORDS.plan);
+  }
+}
+
+/** KI-974: the other half of refuseStoryPreview, for a preview an episode's story already has: it is not drawn. */
+async function refuseStoryPreviewRender(tx: Tx, project: Project, input: unknown): Promise<void> {
+  if (project.kind !== 'EPISODE_STORY') return;
+  const { storyboardId } = (input ?? {}) as { storyboardId?: unknown };
+  if (typeof storyboardId !== 'string') return;
+  const board = await tx.storyboard.findUnique({ where: { id: storyboardId }, select: { scope: true } });
+  // KI-992: one planned on the whole recording, as the pilot's first story's was, is the story's storyboard.
+  if (board?.scope === 'PARTIAL' && !(await tx.storyboard.count({ where: { id: storyboardId, ...WHOLE_BOARD } }))) {
+    throw new ConflictError(STORY_PREVIEW_WORDS.render);
+  }
 }
 
 export interface ProjectServiceOptions {
@@ -395,6 +433,7 @@ export class ProjectService {
     const enqueue = async (tx: Tx) => {
       let project = await this.lockToChange(tx, projectId);
       refuseOnFrame(project, input.type);
+      refuseStoryPreview(project, input.type);
       const resolution = resolveEnqueue(project.status, input.type, transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       if (STORYBOARD_JOBS.includes(input.type)) await this.requireNoStoryboardJob(tx, project.id);
@@ -440,6 +479,8 @@ export class ProjectService {
         await this.requireFrameOrder(tx, project, written, (current) => `SCRIPT job ${old.id} was for running order v${written.orderVersion}, and the episode's running order is now v${current}: ask for the frame script again for it instead of retrying`);
       }
       if (STORYBOARD_JOBS.includes(old.type)) await this.requireNoStoryboardJob(tx, project.id);
+      refuseStoryPreview(project, old.type);
+      if (old.type === 'ANIMATION_RENDER') await refuseStoryPreviewRender(tx, project, old.input);
       if (isSideJob(old.type)) {
         // A side job runs again only where it may run; it never moves the project.
         const resolution = resolveEnqueue(project.status, old.type, transitionContext(project));
@@ -579,7 +620,10 @@ export class ProjectService {
   /**
    * Run a phase again: rewind the project to the status that owns `type` (if
    * it is not already there) and enqueue the job, in one transaction. Used
-   * for "another story-mining pass" from a later story status.
+   * for "another story-mining pass" from a later story status, and after the
+   * phase failed (KI-974): a retry checks the saved answers again, so a pass
+   * whose answers failed their check needs new ones. The new job starts with
+   * none of the failed job's saved answers.
    */
   async restartPhase(projectId: string, type: JobType, input: Prisma.InputJsonValue, actor: Actor, reason: string): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
@@ -588,7 +632,7 @@ export class ProjectService {
       const phase = jobPhase(type);
       if (project.status !== phase) {
         const kind = getTransitionKind(project.status, phase, transitionContext(project));
-        if (kind !== 'REWIND') throw new ConflictError(`Cannot run ${type} again from ${project.status}`);
+        if (kind !== 'REWIND' && kind !== 'RECOVER') throw new ConflictError(`Cannot run ${type} again from ${project.status}`);
         project = await this.transition(tx, project, phase, actor, reason);
       }
       const languageVersionId = await this.resolveLanguageVersionId(tx, project);
@@ -620,6 +664,8 @@ export class ProjectService {
       }
       const base = await tx.storyArchitecture.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { id: true, version: true, packId: true } });
       if (!base) throw new NotFoundError('Story architecture', `v${input.baseVersion}`);
+      const newest = await tx.storyArchitecture.findFirst(newestOf(projectId));
+      refuseBehind(input.expectedNewest, newest?.version);
       const problem = await this.storyPoolProblem(tx, projectId, base.packId, `Architecture v${base.version}`);
       if (problem) throw new ConflictError(problem);
       if (input.angle) await this.requireAngle(tx, projectId, base.packId!, input.angle);
@@ -747,7 +793,7 @@ export class ProjectService {
         { actor, baseVersion: base.version, sections, brief: input.brief, ...(input.maxSec ? { maxSec: input.maxSec } : {}) },
       );
       return { notes: input.brief, revise: { baseVersion: base.version, sections, ...(input.maxSec ? { maxSec: input.maxSec } : {}) }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}), ...(episodeFrame ? { episodeFrame } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -775,7 +821,7 @@ export class ProjectService {
         { actor, baseVersion: base.version, kind: 'REFINEMENT', instructions },
       );
       return { ...(instructions ? { notes: instructions } : {}), revise: { baseVersion: base.version, sections: [], refine: true }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -803,7 +849,7 @@ export class ProjectService {
         { actor, baseVersion: base.version, kind: 'NARRATION', instructions },
       );
       return { ...(instructions ? { notes: instructions } : {}), revise: { baseVersion: base.version, sections: [], refine: false, narration: true }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -840,7 +886,7 @@ export class ProjectService {
       }
       await this.event(tx, projectId, EVENT.SCRIPT_REVISION_REQUESTED, `v${base.version} to be fact-checked again as it stands`, { actor, baseVersion: base.version, kind: 'FACT_CHECK' });
       return { revise: { baseVersion: base.version, sections: [], factCheck: true }, ...(episodeFrame ? { episodeFrame } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -854,7 +900,15 @@ export class ProjectService {
    * the request is not for before anything else is checked (but an archived
    * frame, which is refused first).
    */
-  private async scriptJob(projectId: string, actor: Actor, reason: string, requestFor: ScriptRequestFor, prepare: (tx: Tx, project: Project) => Promise<Record<string, unknown>>): Promise<Job> {
+  private async scriptJob(
+    projectId: string,
+    actor: Actor,
+    reason: string,
+    requestFor: ScriptRequestFor,
+    prepare: (tx: Tx, project: Project) => Promise<Record<string, unknown>>,
+    /** The newest script the asker knew of (KI-974): the same version is not rewritten and paid for twice. */
+    expectedNewest?: number,
+  ): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
       let project = await this.lockToChange(tx, projectId);
       const refusal = requestFor(project);
@@ -867,6 +921,9 @@ export class ProjectService {
             ? `An episode's frame script is written from IDEA, again in the script phase, or after its narration is complete (the project is ${project.status})`
             : `A script can be written once the story architecture is approved (the project is ${project.status})`,
         );
+      }
+      if (expectedNewest !== undefined) {
+        refuseBehind(expectedNewest, (await tx.script.findFirst(newestOf(projectId)))?.version);
       }
       const input = await prepare(tx, project);
       if (project.status !== 'SCRIPT_DRAFT') {
@@ -961,6 +1018,7 @@ export class ProjectService {
     const job = await this.db.$transaction(async (tx) => {
       const project = await this.lockToChange(tx, projectId);
       refuseOnFrame(project, 'STORYBOARD_PREVIEW');
+      refuseStoryPreview(project, 'STORYBOARD_PREVIEW');
       const resolution = resolveEnqueue(project.status, 'STORYBOARD_PREVIEW', transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
       await this.requireNoStoryboardJob(tx, project.id);
@@ -993,6 +1051,7 @@ export class ProjectService {
       const active = await tx.job.findFirst({ where: { projectId, type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true, status: true } });
       if (active) throw new ConflictError(`An animated render is already ${active.status.toLowerCase()} (job ${active.id}): wait for it to finish`);
       const prepared = await prepare(tx, project);
+      await refuseStoryPreviewRender(tx, project, prepared.input);
       const languageVersionId = await this.resolveLanguageVersionId(tx, project);
       const job = await this.insertJob(tx, project, 'ANIMATION_RENDER', languageVersionId, prepared.input as Prisma.InputJsonValue, actor);
       await prepared.onQueued?.(tx, job);

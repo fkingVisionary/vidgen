@@ -12,6 +12,7 @@ import {
   EPISODE_PROGRESS_WORDS,
   frameHoldHref,
   frameHoldStepOf,
+  episodeWaitsOf,
   ownerHold,
   isSideJob,
   jobPhase,
@@ -25,8 +26,11 @@ import {
   type EpisodeHoldKind,
   type FilmSnapshot,
   type HoldChoiceEstimates,
+  type EpisodeWait,
   type FrameHoldStep,
   type JobType,
+  type OpenEpisode,
+  type OpenEpisodes,
   type ProductionProgress,
   type RetryBasis,
   type SnapshotJob,
@@ -42,6 +46,10 @@ import { boardFilms, type BoardFilmsCache, type ProgressDeps } from './progress/
  * films); an idea pitched to an active channel is a Gate 1 card; a channel whose publishing account answers with an
  * error is a card of its own. Paused and archived channels make none (their films wait on purpose, the progress model
  * says so), and archived films are not read.
+ *
+ * KI-976: what waits inside an open episode (a story's step at Manual, names to check, a step that failed) is read by
+ * the loader of the episode's own page and never worked out again here: each item that page lists is a card, in its
+ * words, so Home, the badge and the page cannot say different things.
  *
  * The derivation is pure (deriveAttention: rows in, cards out); the loader reads them set-based: the board's own
  * reading of the films (a fixed number of statements, whatever their number) and one statement each for the ideas and
@@ -137,6 +145,8 @@ export interface AttentionSources {
   costumes?: readonly AttentionCostumes[];
   /** Open episodes waiting on the owner (absent: episodes are switched off). */
   episodes?: readonly AttentionEpisode[];
+  /** KI-976: the open episodes as their own pages read them (absent: not read here). */
+  open?: OpenEpisodes;
   home: AttentionHome;
   /** The retries' estimates, by the failed job's id (none: the step's usual cost). */
   estimates?: ReadonlyMap<string, RetryEstimate>;
@@ -405,13 +415,143 @@ function frameHoldCard(e: AttentionEpisode, href: string, step: FrameHoldStep): 
   };
 }
 
+/** What a card about an open episode as a whole says of it (its title, its page, its channel). */
+const ofEpisode = (e: Pick<OpenEpisode, 'id' | 'title' | 'href' | 'channel'>) => ({
+  subject: { type: 'PRODUCTION' as const, id: e.id, title: e.title, href: e.href },
+  production: { kind: 'EPISODE' as const, id: e.id, slug: `episode-${e.id}`, title: e.title, href: e.href },
+  episode: { id: e.id, title: e.title, href: e.href },
+  channel: e.channel,
+  code: null,
+});
+
+/**
+ * KI-976: one item of an episode's "Needs you" (a story's step, names to check, a step that failed) as a card, in the
+ * item's own words, with the link the page gives it.
+ */
+function waitCard(e: OpenEpisode, n: EpisodeWait): AttentionCard {
+  return {
+    ...ofEpisode(e),
+    id: `${n.card}:${n.projectId}`,
+    kind: n.card,
+    group: ATTENTION_GROUP_OF[n.card],
+    label: ATTENTION_WORDS.kinds[n.card],
+    sentence: n.title,
+    detail: n.detail,
+    since: n.since ?? e.since,
+    actions: [link('OPEN', n.action, n.href ?? e.href)],
+    mock: e.mock,
+  };
+}
+
+/** KI-976: an approved episode whose newest upload failed, in the words its page says it in; it is approved again there. */
+function uploadCard(e: OpenEpisode): AttentionCard | null {
+  if (e.status !== 'APPROVED' || e.upload?.status !== 'FAILED') return null;
+  const kind = 'UPLOAD_FAILED';
+  return {
+    ...ofEpisode(e),
+    id: `${kind}:${e.id}`,
+    kind,
+    group: ATTENTION_GROUP_OF[kind],
+    label: ATTENTION_WORDS.kinds[kind],
+    sentence: e.upload.sentence,
+    detail: e.upload.detail,
+    since: e.upload.at,
+    actions: [link('OPEN', ATTENTION_WORDS.actions.OPEN_EPISODE, e.href)],
+    mock: e.mock,
+  };
+}
+
+/**
+ * KI-976: a hold its page asks about that made no card (one that offers no choice and is not one of the kinds
+ * episodeCard knows): said as the page says it, so that no hold is silent. Not at Gate 1, where a hold with nothing to
+ * answer goes with the stories to pick.
+ */
+function bareHoldCard(e: OpenEpisode): AttentionCard | null {
+  const n = e.progress.needsYou.find((x) => x.kind === 'HOLD');
+  if (!n || e.status === 'PITCHED') return null;
+  const kind = 'EPISODE_HOLD';
+  return {
+    ...ofEpisode(e),
+    id: `${kind}:${e.id}`,
+    kind,
+    group: ATTENTION_GROUP_OF[kind],
+    label: ATTENTION_WORDS.kinds[kind],
+    sentence: n.detail ?? n.title,
+    detail: null,
+    since: n.since ?? e.since,
+    actions: [link('OPEN', n.href ? n.action : ATTENTION_WORDS.actions.OPEN_EPISODE, n.href ?? e.href)],
+    mock: e.mock,
+  };
+}
+
+/** KI-976: an open episode that could not be read this time: said openly, with the way to its page. */
+function unreadCard(e: OpenEpisodes['unread'][number], serverNow: string): AttentionCard {
+  const kind = 'EPISODE_UNREAD';
+  return {
+    ...ofEpisode(e),
+    id: `${kind}:${e.id}`,
+    kind,
+    group: ATTENTION_GROUP_OF[kind],
+    label: ATTENTION_WORDS.kinds[kind],
+    sentence: ATTENTION_WORDS.sentences.EPISODE_UNREAD,
+    detail: null,
+    since: serverNow,
+    actions: [link('OPEN', ATTENTION_WORDS.actions.OPEN_EPISODE, e.href)],
+    mock: false,
+  };
+}
+
+/** The queue takes no new job of a paused or archived channel: what waits there for a worker does not move. */
+const NOT_TAKEN: readonly string[] = ['PAUSED', 'ARCHIVED'];
+
+/**
+ * Something of the episode is being worked on, or waits for a worker: as its page's now sentence and its jobs say. In
+ * a paused channel only what already runs counts: the page says there that the episode goes on once the channel does
+ * (KI-976).
+ */
+const episodeMoves = ({ progress: p }: OpenEpisode) =>
+  p.activity.running || p.now.tone === 'NOW' || (p.activity.queued && !NOT_TAKEN.includes(p.channelNote?.kind ?? ''));
+
 /** The queue, in its one order (compareAttention), and the counts beside it. */
 export function deriveAttention(src: AttentionSources): { cards: AttentionCard[]; attention: AttentionSummary } {
   const films = src.films.map((f) => productionCard(f, src.home, src.estimates)).filter((c): c is AttentionCard => c !== null);
-  const episodes = (src.episodes ?? []).map(episodeCard).filter((c): c is AttentionCard => c !== null);
-  const cards = [...films, ...src.ideas.map((i) => ideaCard(i, src.home)), ...src.connections.map(connectionCard), ...(src.costumes ?? []).map(costumesCard), ...episodes].sort(compareAttention);
-  const running = src.films.filter((f) => MOVING.has(f.progress.waitingOn.who)).length;
-  return { cards, attention: { count: cards.length, productions: films.length, running, serverNow: src.serverNow } };
+  // An archived channel's episodes are over for Home, as for the statement that reads the episodes' gates and holds.
+  const open = (src.open?.read ?? []).filter((e) => e.progress.channelNote?.kind !== 'ARCHIVED');
+  const pageHold = new Map(open.map((e) => [e.id, e.hold?.sentence] as const));
+  // KI-937, KI-976: a held episode's card says its hold in its page's sentence, whose figures are read from the episode.
+  const own = (src.episodes ?? []).flatMap((row) => {
+    const card = episodeCard(row);
+    if (card === null) return [];
+    const said = card.kind === 'EPISODE_HOLD' ? pageHold.get(row.id) : undefined;
+    return [said ? { ...card, sentence: said } : card];
+  });
+  const owned = new Set(own.map((c) => c.subject.id));
+  const inside = open
+    .flatMap((e) => [
+      owned.has(e.id) ? null : bareHoldCard(e),
+      uploadCard(e),
+      ...episodeWaitsOf(e).map((n) => waitCard(e, n)),
+    ])
+    .filter((c): c is AttentionCard => c !== null);
+  const unread = (src.open?.unread ?? []).map((e) => unreadCard(e, src.serverNow));
+  const cards = [
+    ...films,
+    ...src.ideas.map((i) => ideaCard(i, src.home)),
+    ...src.connections.map(connectionCard),
+    ...(src.costumes ?? []).map(costumesCard),
+    ...own,
+    ...inside,
+    ...unread,
+  ].sort(compareAttention);
+  const moving = src.films.filter((f) => MOVING.has(f.progress.waitingOn.who)).length;
+  const running = moving + open.filter(episodeMoves).length;
+  // KI-976: what an episode's page lists for the owner and no card here says (a paused channel's stories to pick).
+  const said = new Set(cards.flatMap((c) => (c.episode ? [c.episode.id] : [])));
+  const elsewhere = open
+    .filter((e) => e.progress.needsYou.length > 0 && !said.has(e.id))
+    .map((e) => ({ id: e.id, title: e.title, href: e.href, sentence: e.progress.now.sentence }));
+  const attention = { count: cards.length, productions: films.length, running, serverNow: src.serverNow };
+  return { cards, attention: elsewhere.length ? { ...attention, episodes: elsewhere } : attention };
 }
 
 // ── The loader ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -433,8 +573,12 @@ export function retryEstimator(db: Database): RetryEstimator {
 }
 
 export interface AttentionLoad {
-  /** The board's reading of the films, shared for a few seconds with the board itself (none: read now). */
-  cache?: BoardFilmsCache;
+  /**
+   * The board's reading of the films, shared for a few seconds with the board itself (none: read now). KI-976: with
+   * it, the open episodes as their own pages read them, shared the same way (`episodes`; without it they are not read,
+   * and only an episode's own gate and hold make cards).
+   */
+  cache?: BoardFilmsCache & { episodes?: () => Promise<OpenEpisodes> };
   /** Prices each retry a card offers (none: the step's usual cost). */
   estimate?: RetryEstimator;
   /** Anthology episodes are switched on (EPISODES_ENABLED): their cards are read (none: not read). */
@@ -478,7 +622,10 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
        AND c.status::text = 'ACTIVE' AND NOT c.internal
      GROUP BY c.id, c.slug, c.name
      ORDER BY min(m.created_at)`;
-  const [{ now, films }, ideas, connections, episodes, costumes] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead, episodesRead, costumesRead]);
+  // KI-976: one that fails names each open episode it could not read (the caller's own rule); where even that fails, so
+  // does the queue, which then says that it could not be read.
+  const openRead = load.episodes && load.cache?.episodes ? load.cache.episodes() : Promise.resolve(null);
+  const [{ now, films }, ideas, connections, episodes, costumes, open] = await Promise.all([load.cache ? load.cache.read(deps) : boardFilms(deps), ideasRead, connectionsRead, episodesRead, costumesRead, openRead]);
   const attentionFilms = films.map((f) => ({ snapshot: f.loaded.snapshot, progress: f.progress }));
   const estimates = new Map<string, RetryEstimate>();
   if (load.estimate) {
@@ -504,6 +651,7 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
     connections: connections.map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, error: c.last_error, since: c.updated_at.toISOString() })),
     costumes: costumes.filter((c) => c.n > 0).map((c) => ({ channel: { id: c.channel_id, slug: c.slug, name: c.name }, count: c.n, since: c.since.toISOString(), mock: c.mock === true })),
     ...(load.episodes ? { episodes: withMoney } : {}),
+    ...(open ? { open } : {}),
     home,
     estimates,
   };

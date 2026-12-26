@@ -8,15 +8,27 @@ import {
   type StoryboardVersionView,
   type VisualApproach,
 } from '@docengine/core';
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
-import { withLocal } from '../format.ts';
 import { ANCHORS } from '../next-step.ts';
 import { APPROVED_NEXT, APPROVE_WHOLE, PLAN_ONLY, activeJobWords, failureWords } from '../storyboard-job-words.ts';
-import { approvalNeeds, assemblyText, blockRange, inputsStrip, planDefaults, planKind, planRunText, productionText, sameSettings, statusWords } from '../storyboard-plan.ts';
+import {
+  approvalNeeds,
+  assemblyText,
+  blockRange,
+  inputsStrip,
+  partial,
+  planDefaults,
+  planKind,
+  planRunText,
+  planTerms,
+  productionText,
+  sameSettings,
+  statusWords,
+} from '../storyboard-plan.ts';
 import { FixBlockingFindings, ReplanBeats } from './storyboard-shots.tsx';
-import { RaceNotice, Why, useEdits, useStoryboardRequest, versionRace, type EditContext } from './storyboard.tsx';
+import { PlanTermsContext, RaceNotice, Why, useEdits, useStoryboardRequest, versionRace, type EditContext } from './storyboard.tsx';
 import { ProductionLine, VisualSelectionForm } from './visual-profiles.tsx';
 import { approve, danger, input, link, primary, secondary, summary } from './ui.ts';
 
@@ -29,8 +41,6 @@ import { approve, danger, input, link, primary, secondary, summary } from './ui.
  * the version (a whole-script version under review is decided at the
  * STORYBOARD gate). Nothing here generates a picture.
  */
-
-const usd = (n: number) => withLocal(`$${n.toFixed(2)}`, n);
 
 /** The storyboard jobs of the project, newest first. */
 const storyboardJobs = (p: ProjectDetailView) => p.jobs.filter((j) => j.type === 'VISUAL_PLAN' || j.type === 'STORYBOARD_PREVIEW');
@@ -205,6 +215,7 @@ function PlanForm({ project: p, inputs, allowed, named, onQueued, again = false 
   const assembly = run?.assemblies.find((a) => a.id === assemblyId) ?? null;
   const [approach, setApproach] = useState<VisualApproach | ''>('');
   const [confirmed, setConfirmed] = useState<string | null>(null);
+  const terms = planTerms(p, inputs.planningCeilingUsd);
   const kind = assembly ? planKind(p, assembly) : { kind: null, reason: 'Choose the narration to time it on' };
   const request = { narration: { runId, assemblyId }, ...(approach ? { approach } : {}), selectionRevision: inputs.profile.revision };
   // A preview or the phase job: the same request may become the other when the project's status moves, so the tick names it too.
@@ -294,7 +305,10 @@ function PlanForm({ project: p, inputs, allowed, named, onQueued, again = false 
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1" checked={confirmed === key} onChange={(e) => setConfirmed(e.target.checked ? key : null)} />
             <span>
-              I confirm a paid planning job{kind.kind === 'PREVIEW' ? ' (a preview: the project status does not change)' : ''}: model calls only, at most {usd(inputs.planningCeilingUsd)} (the planning ceiling). Nothing is generated: no picture, video, voice or render.
+              I confirm a paid planning job
+              {kind.kind === 'PREVIEW' ? ' (a preview: the project status does not change)' : ''}: model calls only,{' '}
+              {terms.cost}. Nothing is generated: no picture, video, voice or render.
+              {terms.again ? ` ${terms.again}` : ''}
             </span>
           </label>
           <button type="button" disabled={send.isPending || confirmed !== key} onClick={() => send.mutate(undefined)} className={`${primary} min-h-10 px-4`}>
@@ -319,6 +333,7 @@ function SwitchApproach({ version: v }: { version: StoryboardVersionView }) {
   const [confirmed, setConfirmed] = useState<string | null>(null);
   // The tick belongs to this approach from this version: another version shown asks again.
   const key = `${v.id}:${approach}`;
+  const { cost, again } = useContext(PlanTermsContext);
   const send = useStoryboardRequest(() => api.switchApproach(v.id, { approach, expectedVersion: v.version, confirm: true }), () => setConfirmed(null));
   const summary = v.approaches.find((a) => a.approach === approach);
   return (
@@ -336,7 +351,10 @@ function SwitchApproach({ version: v }: { version: StoryboardVersionView }) {
       {summary && <p className="text-xs text-stone-500">About {summary.estimatedShots} shots; generated video {Math.round(summary.generatedVideoShare * 100)}% of the runtime (see the Overview for its forecast).</p>}
       <label className="flex items-start gap-2 text-xs">
         <input type="checkbox" className="mt-0.5" checked={confirmed === key} onChange={(e) => setConfirmed(e.target.checked ? key : null)} />
-        <span>I confirm a paid planning job for the beats whose treatment changes: model calls only, within the planning ceiling. Nothing is generated; v{v.version} is kept.</span>
+        <span>
+          I confirm a paid planning job for the beats whose treatment changes: model calls only, {cost}. Nothing is
+          generated; v{v.version} is kept.{again ? ` ${again}` : ''}
+        </span>
       </label>
       <button type="button" disabled={confirmed !== key || send.isPending} onClick={() => send.mutate(undefined)} className={primary}>
         Plan approach {approach}
@@ -420,7 +438,11 @@ function DecisionPanel({ project: p, view, version: v, onReload }: { project: Pr
   const race = versionRace(decide.error);
   return (
     <div id={ANCHORS.decision} className={`scroll-mt-4 rounded-md border-2 p-3 ${allowed.allowed ? 'border-violet-300 bg-violet-50' : 'border-stone-200 bg-stone-50'}`} data-decision>
-      <p className="font-semibold text-violet-900">{gate ? `Storyboard approval — v${v.version} (the whole script)` : `Your decision on v${v.version} (a preview)`}</p>
+      <p className="font-semibold text-violet-900">
+        {gate
+          ? `Storyboard approval — v${v.version} (the whole script)`
+          : `Your decision on v${v.version} (${partial(v) ? 'a preview' : 'the whole story'})`}
+      </p>
       {!allowed.allowed ? (
         <p className="mt-1 text-sm text-stone-600">{allowed.reason}</p>
       ) : (
@@ -428,7 +450,11 @@ function DecisionPanel({ project: p, view, version: v, onReload }: { project: Pr
           <p className="text-sm text-violet-900">
             {gate
               ? APPROVE_WHOLE
-              : `Approving this preview records your decision on v${v.version} and starts nothing: the film’s storyboard is approved later, on the whole script. Request changes keeps it open for edits; Reject is final for this version.`}
+              : !partial(v)
+                ? `Approving records your decision on v${v.version} and starts nothing: this story’s video is made ` +
+                  'from it, once you start it on the Animation page. Request changes keeps it open for edits; Reject ' +
+                  'is final for this version.'
+                : `Approving this preview records your decision on v${v.version} and starts nothing: the film’s storyboard is approved later, on the whole script. Request changes keeps it open for edits; Reject is final for this version.`}
           </p>
           {needs.length > 0 && (
             <div className="text-sm text-red-800" data-approval-needs>

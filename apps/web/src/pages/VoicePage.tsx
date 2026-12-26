@@ -39,18 +39,20 @@ import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { api } from '../api.ts';
 import { StatusBadge } from '../components/badges.tsx';
 import { Section } from '../components/evidence.tsx';
-import { NextStepCard, useAnchor } from '../components/NextStep.tsx';
+import { AskFirst } from '../components/ask-first.tsx';
+import { NextStepCard, useAnchor, useNextStep } from '../components/NextStep.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
 import { AssemblyStatus, ChunkCard, choiceProblem, choiceRequest, Findings, Length, NumberedText, Player, RUN_CHOICE, TakeChoiceFields, button, clock, link, pill, secondary, seconds, useVoiceRequest, type ChunkContext, type TakeChoice } from '../components/voice.tsx';
 import { ConfigTable, isConflict, OverridesEditor, SaveAsProfile, type OverrideField } from '../components/voice-profiles.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
-import { ANCHORS, storyboardRun } from '../next-step.ts';
+import { ANCHORS, heldBackNote, recordAside, storyboardRun } from '../next-step.ts';
 import {
   CHUNK_SIZES,
   CONTEXTS,
   FINAL_NARRATION,
   NO_CONTEXT,
   approveAllText,
+  approveStops,
   contextLabel,
   costText,
   costWords,
@@ -63,7 +65,6 @@ import {
   plansEstimate,
   noOwnVoiceLabel,
   noPhonemesText,
-  oldNamesStop,
   oldReadingsNext,
   oldReadingsText,
   productionMode,
@@ -71,12 +72,18 @@ import {
   profileLabel,
   profileNameFor,
   pruneOverrides,
+  recordCard,
+  recordPlanKey,
+  recordRequest,
+  recordsAllAgain,
+  recordsNow,
   runOption,
   sameOverrides,
   sizeLabel,
   splitFindings,
   takesEstimate,
   versionEffective,
+  voiceOpens,
   type EditedOverrides,
 } from '../voice-plan.ts';
 
@@ -144,9 +151,17 @@ export function VoicePage() {
   };
   const pending = v.pronunciations.filter((x) => x.status !== 'APPROVED' && !x.withdrawn).length;
   const chosen = chosenRun(v.runs, v.production.profile?.origin, v.project.id)?.run.number ?? null;
+  // KI-975: a link that asks for the whole recording opens with the one card that records it, while that is next.
+  const linked = params.get('scope') === 'full' ? ('FULL' as const) : undefined;
+  const opens = voiceOpens(p.kind, linked);
+  const recording = linkedTab === 'generate' && linked === 'FULL' && recordsNow(p, v);
+  const openNames = () => {
+    setTab('pronunciation');
+    document.getElementById('voice-panel')?.scrollIntoView({ block: 'start' });
+  };
   const tabs: [Tab, string][] = [
     ['run', v.run ? `Voice run ${v.run.number}` : 'Runs'],
-    ['generate', 'Audition & generate'],
+    ['generate', opens.tab],
     ['pronunciation', `Pronunciation${pending ? ` (${pending} to check)` : ''}`],
     ['profile', 'Production profile'],
   ];
@@ -180,7 +195,7 @@ export function VoicePage() {
             ))}
         </div>
         <ProjectNav project={p} />
-        <NextStepCard project={p} />
+        <TopCard record={recording} project={p} view={v} onQueued={showRun} onNames={openNames} />
         <p className="mt-2 text-xs text-stone-500">
           {v.script ? `Narration of the approved script v${v.script.version}.` : 'No approved script yet.'} Generated in small chunks of natural speech, each take kept and reviewed on its own; the script is never changed — spoken forms and performance directions are derived and shown beside it. Real audio timing, not a words-per-minute estimate, is what the storyboard will be timed against.
         </p>
@@ -210,8 +225,11 @@ export function VoicePage() {
         ))}
       </div>
       <div role="tabpanel" id="voice-panel" aria-labelledby={`voice-tab-${tab}`}>
-        {tab === 'run' && (v.run ? <RunTab key={v.run.id} view={v} run={v.run} project={p} projectRef={id} running={running} onOpen={showRun} onTab={setTab} /> : <p className="text-sm text-stone-500">No voice run yet: start with an audition of the opening.</p>)}
-        {tab === 'generate' && <GenerateTab view={v} projectId={p.id} onQueued={showRun} scope={params.get('scope') === 'full' ? 'FULL' : undefined} />}
+        {tab === 'run' && (v.run ? <RunTab key={v.run.id} view={v} run={v.run} project={p} projectRef={id} running={running} onOpen={showRun} onTab={setTab} /> : <NothingRecorded project={p} empty={opens.empty} />)}
+        {/* A link followed on the page itself chooses its scope again. */}
+        {tab === 'generate' && (
+          <GenerateTab key={linked ?? 'any'} view={v} projectId={p.id} onQueued={showRun} opens={opens} />
+        )}
         {tab === 'pronunciation' && <PronunciationTab view={v} items={v.pronunciations} />}
         {tab === 'profile' && <ProductionTab view={v} projectId={p.id} />}
       </div>
@@ -243,11 +261,20 @@ function ProviderStrip({ view: v }: { view: VoiceView }) {
   );
 }
 
+/** A button that waits for something said beside it. */
+const GREY = 'bg-stone-300 text-stone-700';
+
+/**
+ * KI-975: "Approve narration" waits, grey, until every take it needs is approved, and says how many are; the gate would
+ * refuse it with one finding a take. KI-973: so it does while a part says a name the old way, which is said first
+ * (approveStops). "Send back" needs none of them.
+ */
 export function Gate({ view: v, projectId }: { view: VoiceView; projectId: string }) {
   const [notes, setNotes] = useState('');
   const decide = useVoiceRequest((decision: 'APPROVED' | 'REJECTED') => api.approve(projectId, { gate: 'VOICE', decision, ...(notes ? { notes } : {}) }));
   if (v.project.status !== 'VOICE_REVIEW' && v.project.status !== 'VOICE_COMPLETE') return null;
-  const stop = oldNamesStop(v);
+  const stops = approveStops(v);
+  const whole = v.runs.find((r) => r.kind === 'FULL' && !r.stale);
   return (
     <Section title="Final narration approval" id={ANCHORS.gate}>
       {v.project.status === 'VOICE_COMPLETE' ? (
@@ -259,14 +286,39 @@ export function Gate({ view: v, projectId }: { view: VoiceView; projectId: strin
           <p className="text-sm text-stone-600">Approve the assembled narration of the whole approved script: every chunk's current take approved, nothing blocking. An audition is not the narration.</p>
           <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes (optional)" className="w-full max-w-md rounded-md border border-stone-300 px-2 py-1 text-sm" />
           <div className="flex flex-wrap gap-2">
-            <button disabled={decide.isPending || !!stop} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-600 text-white hover:bg-emerald-700`}>
+            <button
+              disabled={decide.isPending || stops.length > 0}
+              onClick={() => decide.mutate('APPROVED')}
+              className={`${button} min-h-11 ${stops.length ? GREY : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}
+              data-approve-narration
+            >
               Approve narration
             </button>
-            <button disabled={decide.isPending} onClick={() => decide.mutate('REJECTED')} className={`${button} bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}>
+            <button
+              disabled={decide.isPending}
+              onClick={() => decide.mutate('REJECTED')}
+              className={`${button} min-h-11 bg-white text-red-700 ring-1 ring-red-300 hover:bg-red-50`}
+            >
               Send back
             </button>
           </div>
-          {stop && <p className="text-sm text-amber-900">{stop}</p>}
+          {stops.map(({ text, at }) => (
+            <p
+              key={at}
+              className={`text-sm ${at === 'names' ? 'text-amber-900' : 'text-stone-700'}`}
+              data-approve-waits={at}
+            >
+              {text}{' '}
+              {whole && (
+                <Link
+                  to={`/projects/${v.project.slug}/voice?run=${whole.number}#${ANCHORS[at]}`}
+                  className="inline-flex min-h-11 items-center underline"
+                >
+                  Go to {at === 'names' ? 'that box in' : 'the takes of'} run {whole.number}
+                </Link>
+              )}
+            </p>
+          ))}
           {decide.error && <p className="text-sm text-red-700">{decide.error.message}</p>}
         </div>
       )}
@@ -398,7 +450,7 @@ function RunTab({ view: v, run: r, project, projectRef, running, onOpen, onTab }
       {findings.final.length > 0 && (
         <Section title="Before this can be the final narration">
           <p className="mb-2 text-sm text-stone-700" data-final-note>
-            {finalNote(r)}
+            {finalNote(r, project.kind)}
           </p>
           <ul className="space-y-2 text-sm" data-final-findings>
             {findings.final.map((f, i) => (
@@ -415,7 +467,7 @@ function RunTab({ view: v, run: r, project, projectRef, running, onOpen, onTab }
                 )}
                 {(f.kind === 'INCOMPLETE_NARRATION' || f.kind === 'STALE_SCRIPT') && (
                   <button onClick={() => onTab('generate')} className={link}>
-                    Narrate it on the Audition &amp; generate tab
+                    {voiceOpens(project.kind, undefined).there}
                   </button>
                 )}
               </li>
@@ -503,7 +555,8 @@ function TakesReview({ run: r, project, findings }: { run: VoiceRunView; project
   const approveAll = useVoiceRequest(() => api.approveAllTakes(r.id));
   const approved = r.takes.APPROVED ?? 0;
   const all = r.chunkCount > 0 && approved === r.chunkCount;
-  const board = health.data ? storyboardRun(project, r, health.data.realStages) : null;
+  const step = useNextStep(project);
+  const board = health.data ? storyboardRun(project, r, health.data.realStages, step) : null;
   return (
     <Section title={`Takes of run ${r.number}`} id={ANCHORS.takes}>
       <p className="text-sm text-stone-800" data-takes-approved>
@@ -889,7 +942,17 @@ function houseDefault(v: VoiceView): EffectiveVoiceConfig {
 
 const RUN_FIELDS: OverrideField[] = ['numberStyle', 'settings'];
 
-function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: VoiceView; projectId: string; onQueued: (run: number) => void; scope?: VoiceScope['kind'] }) {
+/** What is folded away on the Generate tab (KI-975): the line that opens it. */
+const FOLD = 'inline-flex min-h-11 cursor-pointer items-center text-sm text-stone-600 underline';
+
+interface GenerateTabProps {
+  view: VoiceView;
+  projectId: string;
+  onQueued: (run: number) => void;
+  opens: ReturnType<typeof voiceOpens>;
+}
+
+function GenerateTab({ view: v, projectId, onQueued, opens }: GenerateTabProps) {
   const production = v.production;
   // Another saved profile, heard as saved at its current version (an audition); '' is the production profile. Any version of
   // production's own family takes this project's overrides, so a newer one (production pinned) is not "another": it is chosen on the Production profile tab.
@@ -899,8 +962,8 @@ function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: Vo
   const config = chosen ? versionEffective(chosen.current) : (production.effective ?? houseDefault(v));
   const named = productionName(production) ?? 'the house profile, made at the first plan';
   const defaultWord = chosen ? `${chosen.name} v${chosen.current.version}` : 'Production profile';
-  // A next step to narrate the whole script opens with the whole script chosen.
-  const [kind, setKind] = useState<VoiceScope['kind']>(linked ?? 'AUDITION');
+  // A next step to narrate the whole script opens with it chosen, and so does a part of an episode (KI-975).
+  const [kind, setKind] = useState<VoiceScope['kind']>(opens.scope);
   const [secondsWanted, setSeconds] = useState(100);
   const [section, setSection] = useState(1);
   const [blocks, setBlocks] = useState('');
@@ -934,6 +997,16 @@ function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: Vo
   if (!v.editorial.generate.allowed) return <p className="text-sm text-stone-600">{v.editorial.generate.reason}</p>;
   const effective = strategy || config.strategy;
   const ready = !problems.length && (compare !== 'profiles' || (picked.length >= 2 && picked.length <= 4));
+  const experiment = (
+    <AcceptanceExperiment
+      view={v}
+      projectId={projectId}
+      onQueued={onQueued}
+      profileId={chosen?.current.id}
+      profileName={chosen ? `${chosen.name} v${chosen.current.version}` : named}
+      model={config.model}
+    />
+  );
   return (
     <div className="space-y-4">
       <Section title="Voice profile">
@@ -956,7 +1029,7 @@ function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: Vo
           {!chosen && production.newer && production.family ? ` ${production.family.name} v${production.newer.version} is its current version: follow it on the Production profile tab to narrate with it.` : ''}
         </p>
       </Section>
-      <AcceptanceExperiment view={v} projectId={projectId} onQueued={onQueued} profileId={chosen?.current.id} profileName={chosen ? `${chosen.name} v${chosen.current.version}` : named} model={config.model} />
+      {!opens.folded && experiment}
       <Section title="What to narrate">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">
@@ -1084,18 +1157,162 @@ function GenerateTab({ view: v, projectId, onQueued, scope: linked }: { view: Vo
         {p.plan.error && <p className="mt-2 text-sm text-red-700">{p.plan.error.message}</p>}
       </Section>
 
-      {p.plans && !compared && <PlanView plan={p.plans[0]!.plan} settings={v.provider.settings} />}
+      {/* KI-975: the button first, then the pieces it would send: below them, it was far down a phone’s screen. */}
+      {p.plans && (
+        <Section title="Generate">
+          <GenerateBox plans={p.plans} multi={!!compared} confirmed={p.confirmed} setConfirmed={p.setConfirmed} create={create} label={compared ? `Generate the comparison (${p.plans.length} runs)` : kind === 'AUDITION' ? 'Generate the audition' : 'Generate'} again={recordsAllAgain(kind, v)} />
+        </Section>
+      )}
+      {p.plans && !compared && (
+        <PlanView plan={p.plans[0]!.plan} settings={v.provider.settings} folded={opens.folded} />
+      )}
       {p.plans && compared && (
         <Section title={`Plan — ${compared.name}, ${p.plans.length} variants`}>
           <VariantPlans plans={p.plans} />
         </Section>
       )}
-      {p.plans && (
-        <Section title="Generate">
-          <GenerateBox plans={p.plans} multi={!!compared} confirmed={p.confirmed} setConfirmed={p.setConfirmed} create={create} label={compared ? `Generate the comparison (${p.plans.length} runs)` : kind === 'AUDITION' ? 'Generate the audition' : 'Generate'} />
-        </Section>
+      {opens.folded && (
+        <details data-folded-experiment>
+          <summary className={FOLD}>Compare ways to read the opening (an experiment, not needed)</summary>
+          <div className="mt-2">{experiment}</div>
+        </details>
       )}
     </div>
+  );
+}
+
+interface RecordCardProps {
+  project: ProjectDetailView;
+  view: VoiceView;
+  onQueued: (run: number) => void;
+  onNames: () => void;
+}
+
+/**
+ * The card on top of the page: the record card where the link asks for the whole recording (`record`), else the next
+ * step. KI-975: a story that waits for its episode (its running order may still shorten it), or that its owner is asked
+ * something about first, keeps the next step, which says so, whatever the link asks: a link followed too early must not
+ * offer to pay for a recording made again later.
+ * The ordinary way below stays, for an owner who goes ahead all the same.
+ */
+export function TopCard({ record, ...card }: RecordCardProps & { record: boolean }) {
+  const step = useNextStep(card.project);
+  const waits = card.project.kind === 'EPISODE_STORY' && (step?.tone !== 'TODO' || heldBackNote(step) !== null);
+  return record && !waits ? <RecordCard {...card} /> : <NextStepCard project={card.project} />;
+}
+
+/**
+ * KI-975: the one card a link to the whole recording opens with: what is sent, how long it is, what it costs, and one
+ * button, asked once before it spends. Its plan is the free one "Plan" below makes (nothing is generated), read once
+ * for the script, the voice and the names it belongs to (recordPlanKey). Where it cannot be read, or the voice has no
+ * price yet, there is no button here, and the ordinary way stands below. The server checks the voice and the names
+ * again when it is sent.
+ * After a recording that failed, its Retry comes first: it records only what is missing, and this button all of it.
+ */
+export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCardProps) {
+  const queryClient = useQueryClient();
+  const plan = useQuery({
+    queryKey: recordPlanKey(p.id, v),
+    queryFn: async () => {
+      const made = await api.voiceRunPlan(p.id, { scope: { kind: 'FULL' }, options: {} });
+      // The plan brought the list of names up to date: the page shows how many are to decide.
+      void queryClient.invalidateQueries({ queryKey: ['voice'] });
+      return made;
+    },
+    staleTime: Infinity,
+    retry: false,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const card = recordCard(p.kind, plan.isError ? null : (plan.data ?? null), v.pronunciations);
+  const aside = recordAside(p);
+  const record = useVoiceRequest(async () => {
+    const { run } = await api.createVoiceRun(p.id, recordRequest(plan.data!));
+    onQueued(run);
+  });
+  const off = !card.question || plan.isFetching || record.isPending || record.isSuccess;
+  const readAgain = () => {
+    record.reset();
+    void plan.refetch();
+  };
+  const again = (label: string) => (
+    <button type="button" disabled={plan.isFetching} onClick={readAgain} className={`${secondary} min-h-11`}>
+      {plan.isFetching ? 'Reading…' : label}
+    </button>
+  );
+  const frame = 'mt-3 space-y-3 rounded-lg border-2 border-sky-300 bg-sky-50 p-3';
+  const main = `${button} min-h-11 bg-sky-700 text-white hover:bg-sky-600`;
+  const cheaper = aside && (
+    <div className="space-y-2 text-sm text-stone-700" data-record-aside>
+      <p className="break-words">{aside.text}</p>
+      <Link
+        to={aside.action.to}
+        className={aside.first ? `${main} inline-flex items-center` : 'inline-flex min-h-11 items-center underline'}
+      >
+        {aside.action.label}
+      </Link>
+    </div>
+  );
+  return (
+    <section className={frame} aria-label={card.label} data-record-card>
+      <div>
+        <p className="text-xs font-semibold tracking-wide text-sky-800 uppercase">Next step</p>
+        <h2 className="text-base font-semibold text-stone-900">{card.label}</h2>
+      </div>
+      {aside?.first && cheaper}
+      <div>
+        {aside?.first && <p className="text-sm text-stone-700">Or record all of it again:</p>}
+        {card.facts && (
+          <p className="text-sm break-words text-stone-900" data-record-facts>
+            {card.facts.join(' · ')}
+          </p>
+        )}
+        {plan.isPending && <p className="text-sm text-stone-600">Reading the price… nothing is recorded yet.</p>}
+        {card.warning && <p className="mt-1 text-sm break-words text-amber-900">{card.warning}</p>}
+      </div>
+      {plan.isError ? (
+        <div className="space-y-2">
+          <p className="text-sm text-stone-800">
+            The price could not be read. You can still record it the ordinary way below: Plan, then Generate.
+          </p>
+          <p className="text-xs break-words text-stone-600">{plan.error.message}</p>
+          {again('Read the price again')}
+        </div>
+      ) : card.blocked ? (
+        <div className="space-y-2">
+          <p className="text-sm break-words text-red-800">{card.blocked}</p>
+          {card.names.length > 0 ? (
+            <button type="button" onClick={onNames} className={main}>
+              Decide the names ↓
+            </button>
+          ) : (
+            again('Check again')
+          )}
+        </div>
+      ) : (
+        <AskFirst question={card.question ?? ''} onYes={() => record.mutate(undefined)} off={off}>
+          {(ask) => (
+            <button
+              type="button"
+              disabled={off}
+              onClick={ask}
+              className={`${aside?.first ? `${secondary} min-h-11` : main} w-full sm:w-auto`}
+              data-record-all
+            >
+              {record.isPending ? 'Starting…' : card.label}
+            </button>
+          )}
+        </AskFirst>
+      )}
+      {record.error && (
+        <div className="space-y-2">
+          <p className="text-sm break-words text-red-700">{record.error.message}</p>
+          {isConflict(record.error) && again('Read the price again')}
+        </div>
+      )}
+      {!aside?.first && cheaper}
+    </section>
   );
 }
 
@@ -1141,8 +1358,21 @@ function AcceptanceExperiment({ view: v, projectId, onQueued, profileId, profile
   );
 }
 
-/** What generating the plans would send and cost, and the confirmation: always for a comparison, above the threshold for one run. */
-function GenerateBox({ plans, multi, confirmed, setConfirmed, create, label }: { plans: VariantPlan[]; multi: boolean; confirmed: boolean; setConfirmed: (on: boolean) => void; create: { isPending: boolean; error: Error | null; mutate: (arg: undefined) => void }; label: string }) {
+/**
+ * The run tab with nothing on it: how to begin, or what comes first where the episode holds the recording back, as the
+ * next step on top says it (KI-975).
+ */
+function NothingRecorded({ project, empty }: { project: ProjectDetailView; empty: string }) {
+  const step = useNextStep(project);
+  const text = project.kind !== 'FILM' && step && heldBackNote(step) ? `Nothing is recorded yet. ${step.text}` : empty;
+  return <p className="text-sm text-stone-500">{text}</p>;
+}
+
+/**
+ * What generating the plans would send and cost, and the confirmation: always for a comparison, above the threshold for
+ * one run. `again`: all of it is recorded already (recordsAllAgain).
+ */
+function GenerateBox({ plans, multi, confirmed, setConfirmed, create, label, again = null }: { again?: string | null; plans: VariantPlan[]; multi: boolean; confirmed: boolean; setConfirmed: (on: boolean) => void; create: { isPending: boolean; error: Error | null; mutate: (arg: undefined) => void }; label: string }) {
   const blocked = [...new Set(plans.map((x) => x.plan.blocked).filter((x): x is string => !!x))];
   const total = plansEstimate(plans.map((x) => x.plan));
   const first = plans[0]!.plan;
@@ -1151,6 +1381,11 @@ function GenerateBox({ plans, multi, confirmed, setConfirmed, create, label }: {
   if (blocked.length) return <p className="text-sm text-red-800">{blocked.join('; ')}</p>;
   return (
     <div className="space-y-2">
+      {again && (
+        <p className="text-sm break-words text-amber-900" data-recorded-again>
+          {again}
+        </p>
+      )}
       <p className="text-sm text-stone-600">
         {multi ? `${plans.length} runs in one job` : 'One run'} of {first.description.toLowerCase()} with {profiles.length === 1 ? `${profiles[0]} (${first.profile.provider} ${first.profile.modelId})` : `${profiles.length} saved profiles`}: {total.takes} takes, about {total.characters.toLocaleString()} characters, {costWords(total)}.
       </p>
@@ -1227,7 +1462,14 @@ function PlanChunks({ chunks }: { chunks: VoicePlanChunkView[] }) {
   );
 }
 
-function PlanView({ plan, settings }: { plan: VoicePlanView; settings: readonly VoiceSettingDescriptor[] }) {
+interface PlanViewProps {
+  plan: VoicePlanView;
+  settings: readonly VoiceSettingDescriptor[];
+  /** Its pieces wait behind one line (KI-975). */
+  folded: boolean;
+}
+
+function PlanView({ plan, settings, folded }: PlanViewProps) {
   const c = plan.coverage;
   const covered: [boolean, string][] = [
     [c.dramaticOpening, 'the opening'],
@@ -1238,6 +1480,12 @@ function PlanView({ plan, settings }: { plan: VoicePlanView; settings: readonly 
     [c.performanceMoment, 'a performance moment'],
   ];
   const cfg = plan.configuration;
+  const pieces = (
+    <>
+      <p className="mt-2 text-xs text-stone-500">Seconds are planned from spoken words at the narration rate and the chunk's pace; the audio's own length replaces them. Sentence numbers are what “Regenerate with…” directions address.</p>
+      <PlanChunks chunks={plan.chunks} />
+    </>
+  );
   return (
     <Section title={`Plan — ${plan.description}`}>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-4">
@@ -1266,8 +1514,14 @@ function PlanView({ plan, settings }: { plan: VoicePlanView; settings: readonly 
           <ConfigTable config={cfg.effective} provenance={cfg.provenance} settings={settings} ignored={cfg.ignored} />
         </div>
       </details>
-      <p className="mt-2 text-xs text-stone-500">Seconds are planned from spoken words at the narration rate and the chunk's pace; the audio's own length replaces them. Sentence numbers are what “Regenerate with…” directions address.</p>
-      <PlanChunks chunks={plan.chunks} />
+      {folded ? (
+        <details className="mt-1" data-plan-pieces>
+          <summary className={FOLD}>The {plan.chunks.length} pieces it is recorded in</summary>
+          {pieces}
+        </details>
+      ) : (
+        pieces
+      )}
     </Section>
   );
 }

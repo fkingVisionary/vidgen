@@ -13,6 +13,7 @@ import { parseEnv } from './env.ts';
 import { ALL_MOCK, MockAIProvider, createProviders } from '@docengine/providers';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { createScriptStage } from '@docengine/script';
+import { scriptFix } from '../../web/src/script-fix.ts';
 import { frameMockFixtures, queueFrameScriptJob, seedEpisodeFrame } from '../../../test/fixtures/episode-frame.ts';
 import { FAKE_CORPUS_GATE, FakeResearchAI, FakeResearchProvider } from '@docengine/research/testing';
 import { FakeStoryAI, seedFakeDossier } from '@docengine/story/testing';
@@ -851,6 +852,49 @@ describe('writing engine API', () => {
     expect(v2.varianceSec).toBeCloseTo(v2.totalSec - 130, 1);
     // The version before it is still timed against its own range.
     expect(await timing(1)).toMatchObject({ maxSec: 240 });
+  });
+
+  it('a script that failed by an older rule and passes today’s can be approved, not only written again (KI-974)', async () => {
+    const { app, c } = await start({}, { fakeScript: true });
+    const id = await drafted(app, c);
+    const url = `/api/projects/${id}`;
+    const view = async () => (await app.inject({ method: 'GET', url: `${url}/script` })).json<ScriptView>();
+    const page = async () => (await app.inject({ method: 'GET', url })).json<ProjectDetailView>();
+    const payload = { baseVersion: 1, brief: 'Cut this script to 140 seconds or less (test).', maxSec: 140 };
+    expect((await app.inject({ method: 'POST', url: `${url}/script/revise`, payload })).statusCode).toBe(202);
+    await c.runner.drain();
+    const row = await db.script.findFirstOrThrow({ where: { projectId: id, version: 2 } });
+    expect(row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: true });
+    // As an approval before KI-972 left it: measured against the project's whole range, and refused as too short.
+    const report = row.qualityReport as { checks: { id: string }[] };
+    const short = { status: 'FAIL', detail: 'Too short (test).' };
+    const checks = report.checks.map((x) => (x.id === 'runtime' ? { ...x, ...short } : x));
+    const qualityReport = { ...report, passed: false, checks } as Prisma.InputJsonValue;
+    await db.script.update({ where: { id: row.id }, data: { qualityPassed: false, qualityReport } });
+
+    const shown = await view();
+    expect(shown.script).toMatchObject({ version: 2, qualityPassed: true, blocking: [] });
+    expect(shown.scripts.map((x) => [x.version, x.qualityPassed])).toEqual([[2, true], [1, true]]);
+    expect(shown.editorial.approve).toEqual({ allowed: true, reason: null });
+    expect(scriptFix(shown.script!, shown.editorial)).toBeNull();
+    expect((await page()).script).toMatchObject({ version: 2, qualityPassed: true });
+    // Reading it stores nothing. One that today's rules fail as well stays as it is stored.
+    const stored = () => db.script.findUniqueOrThrow({ where: { id: row.id } });
+    expect(await stored()).toMatchObject({ qualityPassed: false });
+    await db.script.update({ where: { id: row.id }, data: { stats: {} } });
+    const longer = { targetMinutesMin: 6, targetMinutesMax: 8, targetMinutesExplicit: true };
+    await db.project.update({ where: { id }, data: longer });
+    const still = await view();
+    const blocking = [expect.stringContaining('Too short (test).')];
+    expect(still.script).toMatchObject({ qualityPassed: false, blocking });
+    expect(still.editorial.approve.allowed).toBe(false);
+    expect((await page()).script).toMatchObject({ version: 2, qualityPassed: false });
+
+    await db.script.update({ where: { id: row.id }, data: { stats: row.stats as Prisma.InputJsonValue } });
+    const approve = { gate: 'SCRIPT', decision: 'APPROVED' };
+    const approved = await app.inject({ method: 'POST', url: `${url}/approvals`, payload: approve });
+    expect(approved.json<ProjectDetailView>()).toMatchObject({ status: 'SCRIPT_APPROVED' });
+    expect(await stored()).toMatchObject({ status: 'APPROVED', qualityPassed: true });
   });
 
   it('credits a change to whoever made the wording: a reviewer of the run, or the editor who reworded it by hand since (also on a restored copy)', async () => {

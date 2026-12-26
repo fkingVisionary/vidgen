@@ -1008,6 +1008,8 @@ export const STORYBOARD_FINDING_LABELS: Record<StoryboardFindingKind, string> = 
   VISUAL_IMPLICATION: 'Visual claim to check',
   ANACHRONISM_RISK: 'Possible anachronism',
   MUST_SHOW_DROPPED: 'Must-show detail dropped',
+  WRITTEN_DEVICE: 'Written words planned in the picture',
+  NO_PERSON_LISTED: 'No person listed in the shot',
   FRAMING_FACTUAL_VISUAL: 'Factual visual over framing narration',
   PROVISIONAL_TIMING: 'Provisional timing (takes not all approved)',
   UNALIGNED_TAKE: 'Take without word timings',

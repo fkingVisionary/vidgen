@@ -1,4 +1,6 @@
 import {
+  ATTENTION_WORDS,
+  EPISODE_PROGRESS_WORDS,
   GATE_LABELS,
   JOB_TYPE_LABELS,
   STATUS_LABELS,
@@ -6,7 +8,9 @@ import {
   SUPPORTED_LANGUAGES,
   fmtClock,
   isLanguageCode,
+  isPriced,
   plainError,
+  stepAsk,
   type ApprovalDecision,
   type ProductionWithJourney,
   type JobType,
@@ -32,10 +36,11 @@ import { StoryboardStatusBadge } from '../components/storyboard.tsx';
 import { link } from '../components/ui.ts';
 import { formatDate, formatRuntime, formatUsd, withLocal } from '../format.ts';
 import { pollInterval, showNextStep } from '../making-plan.ts';
-import { ANCHORS, failedWay } from '../next-step.ts';
+import { ANCHORS, failedWay, scriptToFix } from '../next-step.ts';
 import { refreshState } from '../refresh-plan.ts';
 import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
+import { voiceGateNote } from '../voice-plan.ts';
 
 export function ProjectPage() {
   const { id = '' } = useParams();
@@ -380,6 +385,8 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   );
   const heldJobs = p.actions.runnableJobs.filter(held);
   const storyPage = `/projects/${p.slug}/story`;
+  // KI-974: a retry here only checks a failed story step's saved answers again; its page has what asks for new ones.
+  const storyFailed = p.failedFromStatus === 'STORY_MINING' || p.failedFromStatus === 'STORY_ARCHITECTING';
   // How many units the selection takes: the pack's own limits (a short production's pack takes fewer).
   const selection = p.story.pack?.selection ?? STORY_LIMITS.selection;
   const scriptPage = `/projects/${p.slug}/script`;
@@ -399,6 +406,8 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   });
   // Real narration is approved on the Voice page, where what stops it is said (an audition is never the narration).
   const voiceGate = p.actions.gate?.gate === 'VOICE' && voiceOnItsPage;
+  // KI-974: its checks stop the approval, which the server refuses: the way on is its own page, not a button here.
+  const scriptFails = p.actions.gate?.gate === 'SCRIPT' && scriptToFix(p);
   const guided = useNextStep(p);
 
   return (
@@ -406,7 +415,12 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
       <div className="space-y-4">
         {p.status === 'FAILED' && (
           <p className="rounded-md bg-red-50 p-3 text-sm text-red-800">
-            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {failedWay(guided)}
+            Failed during <strong>{p.failedFromStatus ? STATUS_LABELS[p.failedFromStatus] : 'an unknown phase'}</strong>. {!guided && storyFailed ? 'What went wrong, and the button for it, are on the Story page.' : failedWay(guided)}
+            {!guided && storyFailed && (
+              <Link to={storyPage} className={`${button} mt-2 flex w-fit items-center bg-sky-700 text-white hover:bg-sky-600`}>
+                Open the Story page →
+              </Link>
+            )}
           </p>
         )}
 
@@ -466,9 +480,11 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
               {runnableJobs.map((type) => {
                 const busy = active.some((j) => j.type === type);
                 const label = ACTION_LABELS[type] ?? `Run ${JOB_TYPE_LABELS[type]}`;
-                // KI-911: the step can spend money and the button names no price: asked once before it is started.
+                // KI-911: the step can spend money and the button names no price: asked once before it is started. Its
+                // usual cost is said where one is known (KI-974) and the step is a real one here.
+                const question = isPriced(type) && realStages.includes(type) ? stepAsk(label, type) : ASK_WORDS.run(label);
                 return (
-                  <AskFirst key={type} question={ASK_WORDS.run(label)} onYes={() => enqueue.mutate(type)} off={busy || enqueue.isPending}>
+                  <AskFirst key={type} question={question} onYes={() => enqueue.mutate(type)} off={busy || enqueue.isPending}>
                     {(askFirst) => (
                       <button disabled={busy || enqueue.isPending} onClick={askFirst} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
                         {busy ? `${JOB_TYPE_LABELS[type]}: running…` : label}
@@ -488,7 +504,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
         {/* The film's final narration is decided on the Voice page: a note here, not a second call to action beside the next step. */}
         {voiceGate && (
           <p className="rounded-md bg-stone-100 p-3 text-sm text-stone-700" data-voice-gate-note>
-            The film's final narration is approved on the Voice page, once the whole script is narrated and every take is approved: an audition is never the final narration.{' '}
+            {voiceGateNote(p.kind)}{' '}
             <Link to={`/projects/${p.slug}/voice#${ANCHORS.gate}`} className="font-medium underline">
               Final narration approval
             </Link>
@@ -516,7 +532,11 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
             )}
             {p.actions.gate.gate === 'SCRIPT' && p.script && (
               <div className="mt-1">
-                <p className="text-xs text-violet-800">Read the script before deciding: blocking findings and rejected sections stop approval.</p>
+                <p className="text-xs text-violet-800">
+                  {scriptFails
+                    ? EPISODE_PROGRESS_WORDS.you.fix.why
+                    : 'Read the script before deciding: blocking findings and rejected sections stop approval.'}
+                </p>
                 <Link to={scriptPage} className={`${button} mt-1 inline-flex items-center bg-violet-700 text-white hover:bg-violet-600`}>
                   Open script v{p.script.version} →
                 </Link>
@@ -542,9 +562,11 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
                   rows={2}
                 />
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <button disabled={!p.actions.canApprove || decide.isPending} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
-                    Approve → {STATUS_LABELS[p.actions.gate.onApprove]}
-                  </button>
+                  {!scriptFails && (
+                    <button disabled={!p.actions.canApprove || decide.isPending} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
+                      Approve → {STATUS_LABELS[p.actions.gate.onApprove]}
+                    </button>
+                  )}
                   {/* KI-971: rejecting research buys it again: asked once, as on its own page. Other gates act at once,
                       and have no question: one left open here must not answer for the gate that comes next. */}
                   {researchGate ? (
@@ -712,7 +734,7 @@ function JobRetry({ jobId, held, busy, cards, onRetry }: { jobId: string; held: 
  * card where it adds something, and what it has cost. Plain words only: the stages, the sixteen steps and the facts
  * are under "All the details".
  */
-function ProjectTop({ project, progress, actions }: { project: ProjectDetailView; progress: UseQueryResult<ProductionWithJourney>; actions: boolean }) {
+export function ProjectTop({ project, progress, actions }: { project: ProjectDetailView; progress: UseQueryResult<ProductionWithJourney>; actions: boolean }) {
   const next = useNextStep(project);
   const openDetails = () => {
     const el = document.getElementById('details');
@@ -741,11 +763,11 @@ function ProjectTop({ project, progress, actions }: { project: ProjectDetailView
       <FilmHoldBanner project={project} />
       {!film && (
         <>
-          {/* The project's view carries no id of its episode, so the link goes to the list the episode is on. */}
+          {/* KI-976: to its episode; where the project's view names none (episodes switched off), to the list. */}
           <div data-episode-part>
             <p className="text-sm break-words text-stone-700">{project.kind === 'EPISODE_STORY' ? 'This story is part of an episode' : 'This is part of an episode'}: its steps are on the episode's page.</p>
-            <Link to="/making" className="inline-flex min-h-11 items-center text-sm font-medium text-stone-900 underline underline-offset-2">
-              Find the episode in Making
+            <Link to={project.episode?.href ?? '/making'} className="inline-flex min-h-11 items-center text-sm font-medium text-stone-900 underline underline-offset-2">
+              {project.episode ? ATTENTION_WORDS.actions.OPEN_EPISODE : 'Find the episode in Making'}
             </Link>
           </div>
           {actions && <NextStepCard project={project} />}

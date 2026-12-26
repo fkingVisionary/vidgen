@@ -11,7 +11,7 @@ import { createScriptStage } from '@docengine/script';
 import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine/story';
 import { seedFakeDossier } from '@docengine/story/testing';
 import { FakeStoryboardAI, acmeCatalog, cutPointsIn, fakeBeats } from '@docengine/storyboard/testing';
-import { StoryboardService, createStoryboardStage, storyboardGate } from '@docengine/storyboard';
+import { StoryboardService, createStoryboardStage, storyboardGate, type SubjectOutput } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
 import { renderVideo, type RenderVideoOptions } from '@docengine/render';
 import sharp from 'sharp';
@@ -79,6 +79,43 @@ const ROOF_PLANNED = 'a flat grey depot roof with a glass pyramid in the middle'
  * review (flags the bulb once) and the look judge (the first shot under the
  * bar on the first look, fine after it is re-staged).
  */
+/** KI-978: clothes with a word on them. */
+const WORDY_CLOTHES =
+  'a brown coat with "TULIPS" across the back, a white falling collar, brown breeches and a tall black hat';
+
+/** KI-978: someone of no subject under the key of the story's lookout, so that nobody plays the lookout. */
+const NEIGHBOUR = {
+  key: 'the-lookout',
+  name: 'A neighbour',
+  subjectKey: null,
+  alsoPlays: [],
+  basis: 'GENERIC',
+  reuse: false,
+  description: 'a thin old man',
+  costume: 'a grey coat, grey breeches and a flat cap',
+  features: 'a long nose',
+  role: 'a neighbour',
+  genericFigure: null,
+};
+/** KI-978: the storyboard's lookout, seen in the second shot. */
+const LOOKOUT: SubjectOutput = {
+  key: 'CS01',
+  kind: 'CHARACTER',
+  castId: null,
+  anonymous: true,
+  name: 'The lookout',
+  description: 'A young man who keeps watch (test).',
+  era: null,
+  location: null,
+  approximateAge: null,
+  clothing: null,
+  physicalDescription: null,
+  visualIdentity: { palette: [], silhouette: null, props: [] },
+  designDetails: [],
+  rules: [],
+  claimKeys: [],
+};
+
 /** The director's note on the scene it sends back (DIRECT-REVIEW). */
 const DIRECTOR_NOTE = "on the bulb's word the trader changes to the pointing pose and the camera punches in on the bulb";
 
@@ -119,6 +156,11 @@ class FakeRenderAI extends FakeStoryboardAI {
   /** DIRECT-REVIEW (SW-133): the director's user messages, and whether its call is refused. */
   directReads: string[] = [];
   directRefused = false;
+  /**
+   * KI-978: the plan's words deny and dictate writing, and a person of it has the key the lookout's own name gives; the
+   * choreographer stages a pose it never asks for, and a scene staged again one with a word in it.
+   */
+  wordy = false;
   /** KI-969: what the service fails an animation call with, by its task and words, before anything is answered. */
   fault: ((task: string, user: string) => ProviderError | null) | null = null;
 
@@ -137,14 +179,15 @@ class FakeRenderAI extends FakeStoryboardAI {
         period: 'Haarlem, 1637',
         characters: [
           this.reusedTrader
-            ? { key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: true, description: this.reusedTrader.description, costume: 'a brown coat, a white falling collar and a brown skirt', features: this.reusedTrader.features, role: 'an anonymous trader', genericFigure: null }
-            : { key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null },
+            ? { key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: true, description: this.reusedTrader.description, costume: 'a brown coat with a plain round badge, a white falling collar and a brown skirt', features: this.reusedTrader.features, role: 'an anonymous trader', genericFigure: null }
+            : { key: 'bulb-trader', name: 'A bulb trader', subjectKey: null, alsoPlays: [], basis: 'GENERIC', reuse: false, description: 'a plump middle-aged man', costume: this.wordy ? WORDY_CLOTHES : 'a brown coat, a white falling collar, brown breeches and a tall black hat', features: 'a forked beard and red cheeks', role: 'an anonymous trader', genericFigure: null },
+          ...(this.wordy ? [NEIGHBOUR] : []),
         ],
         props: [
-          { key: 'tulip-bulb', name: 'Tulip bulb', description: 'a single brown tulip bulb with a pale tip', reuse: false, sizeVsPerson: 0.12 },
+          { key: 'tulip-bulb', name: 'Tulip bulb', description: `a single brown tulip bulb with a pale tip${this.wordy ? ', no lettering or numbers on it' : ''}`, reuse: false, sizeVsPerson: 0.12 },
           ...(this.roof ? [{ key: 'getaway-helicopter', name: 'Getaway helicopter', description: 'a small white helicopter with a red stripe', reuse: user.includes('- prop getaway-helicopter'), sizeVsPerson: 1.5 }] : []),
         ],
-        sets: [this.roof ? { key: ROOF_SET, name: 'Depot roof', description: ROOF_PLANNED, reuse: true, shots: [first] } : { key: 'quay-at-dusk', name: 'Quay', description: `an empty canal quay with brick houses${this.quayDoor ? ' and a wooden door' : ''}`, reuse: false, shots: this.quayDoor ? [...user.matchAll(/^- (SH\d+):/gm)].map((m) => m[1]!) : [first] }],
+        sets: [this.roof ? { key: ROOF_SET, name: 'Depot roof', description: ROOF_PLANNED, reuse: true, shots: [first] } : { key: 'quay-at-dusk', name: 'Quay', description: `an empty canal quay with brick houses${this.quayDoor ? ' and a wooden door' : ''}${this.wordy ? ', no signs, no words' : ''}`, reuse: false, shots: this.quayDoor ? [...user.matchAll(/^- (SH\d+):/gm)].map((m) => m[1]!) : [first] }],
         unseen: [],
         notes: [],
       });
@@ -194,6 +237,9 @@ class FakeRenderAI extends FakeStoryboardAI {
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     const first = shots[0]!;
     const w = (i: number) => first.words[Math.min(first.words.length - 1, i)]!;
+    // The scene the look judge sent back is staged again with a pose whose words dictate one of their own.
+    const card = this.wordy && this.lookCalls > 0 && user.includes('RE-STAGING');
+    const SHOW_CARD = { character: 'bulb-trader', pose: 'show-card', description: 'holding up a card reading YES' };
     const out: ChoreographyOutput = {
       scenes: [
         {
@@ -211,7 +257,11 @@ class FakeRenderAI extends FakeStoryboardAI {
               flip: false,
               enter: { at: w(0), from: 'left' },
               exit: null,
-              poses: [{ at: w(3), pose: 'point' }],
+              poses: [
+                ...(this.wordy ? [{ at: w(1), pose: 'think' }] : []),
+                { at: w(3), pose: 'point' },
+                ...(card ? [{ at: w(5), pose: 'show-card' }] : []),
+              ],
               talk: [{ from: w(1), to: w(5) }],
               hops: [w(6)],
               sizeGag: false,
@@ -226,7 +276,15 @@ class FakeRenderAI extends FakeStoryboardAI {
           camera: [{ at: w(7), zoom: 1.2, x: 0, y: 0, ease: 'snap' }],
         },
       ],
-      newCast: { characters: [], poses: [{ character: 'bulb-trader', pose: 'point', description: null }], props: [], sets: [] },
+      newCast: {
+        characters: [],
+        poses: [
+          { character: 'bulb-trader', pose: 'point', description: null },
+          ...(card ? [SHOW_CARD] : []),
+        ],
+        props: [],
+        sets: [],
+      },
     };
     // Pops off (Say What?'s guide v6, SW-031): its answer schema has no pops field, so the scenes leave them out.
     if ((req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops')) return answer({ ...out, scenes: out.scenes.map(({ pops: _pops, ...scene }) => scene) });
@@ -593,6 +651,76 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(r3.report.director).toEqual({ bar: 7, scores: [], sentBack: [], restaged: [], notes: [`${key}: not read by the director ([fake-ai] animation.direct-review: the request was refused)`] });
     expect(r3.notes).toContain("Director's review: 0 of 1 scene(s) read, 0 under 7 of 10");
   });
+
+  it(
+    'Say What? (KI-978): only the writing goes out of the cast\'s words; a pose staged but not asked for is drawn',
+    { timeout: 600_000 },
+    async () => {
+      const priced = pricedImages(0.001);
+      const s = setup(priced.image);
+      s.ai.reviewFlags = false;
+      s.ai.wordy = true;
+      // The second shot shows the storyboard's lookout. The look judge sends the first scene back at its first look.
+      s.ai.beats = (prompt) => ({ ...twoBeats(prompt), subjects: [LOOKOUT] });
+      const plain = s.ai.shots;
+      s.ai.shots = (prompt) => {
+        const out = plain(prompt);
+        const seen = { subjectKey: 'CS01', action: 'keeps watch', interactions: [], speaks: null };
+        out.shots.at(-1)!.subjects.push({ ...seen, role: 'PRIMARY', likeness: 'PERIOD_GENERIC' });
+        return out;
+      };
+      const { projectId, storyboardId, version } = await approvedStoryboard(s, 'say-what');
+      const { render, job } = await s.animation.render(
+        projectId,
+        { storyboardId, version, confirm: true, maxCostUsd: 2 },
+        'editor',
+      );
+      await s.runner.drain();
+      const done = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+      expect(done.error).toBeNull();
+      const report = AnimationRenderReport.parse((await s.animation.get(render.id)).report);
+      expect(report.missingCast).toEqual([]);
+
+      // The bulb, the quay and the trader are all drawn, from words that say nothing of writing; "think" is drawn too.
+      const drawn = report.newCast.map((c) => `${c.kind}:${c.key}`);
+      expect(drawn).toEqual(
+        expect.arrayContaining([
+          'prop:tulip-bulb',
+          'set:quay-at-dusk',
+          'character:bulb-trader',
+          'pose:bulb-trader/point',
+          'pose:bulb-trader/think',
+          'pose:bulb-trader/show-card',
+        ]),
+      );
+      const plan = report.castPlan!;
+      expect(plan.props.find((p) => p.key === 'tulip-bulb')!.description).toBe(
+        'a single brown tulip bulb with a pale tip',
+      );
+      expect(plan.sets.find((x) => x.key === 'quay-at-dusk')!.description).toBe(
+        'an empty canal quay with brick houses',
+      );
+      expect(plan.characters.find((c) => c.key === 'bulb-trader')!.costume).toBe(
+        'a brown coat, a white falling collar, brown breeches and a tall black hat',
+      );
+      expect(priced.prompts.some((p) => p.includes('TULIPS') || p.includes('reading YES'))).toBe(false);
+      expect(priced.prompts.some((p) => p.includes('holding up a card'))).toBe(true);
+      // The report counts what was mended, the pose of the scene staged again too; while it runs the render says the
+      // plan's part of it, and whom of the story nobody plays.
+      const mended = (n: number) => `writing taken out of the words of ${n} drawing(s)`;
+      expect(plan.notes).toEqual(
+        expect.arrayContaining([
+          mended(4),
+          'poses: 1 staged but not asked for were added, 0 refused, 0 dropped for want of a drawing',
+        ]),
+      );
+      const said = (await db.projectEvent.findMany({ where: { jobId: job.id, type: 'JOB_PROGRESS' } })).map(
+        (e) => e.message,
+      );
+      const lookout = await db.continuitySubject.findFirstOrThrow({ where: { storyboardId } });
+      expect(said).toContain(`Art direction: nobody plays the lookout (${lookout.subjectKey}); ${mended(3)}`);
+    },
+  );
 
   it('History & Economics: a set that fails its QA does not fail the render or get painted again; its scene stands in a nearby set, as it always did', { timeout: 300_000 }, async () => {
     const priced = pricedImages(0.001);
@@ -1411,6 +1539,8 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(redrawn.length).toBeGreaterThan(0);
     expect(redrawn[0]).toContain(SHE.description);
     expect(redrawn[0]).toContain(SEX_CLAIMS.woman);
+    // Her coat stays with its plain badge (KI-978): the whole clause went for the word.
+    expect(redrawn[0]).toContain('a brown coat with a plain round badge');
     const after = await trader();
     expect(after).toMatchObject({ status: 'APPROVED', description: SHE.description, features: SHE.features });
     expect(after.baseAssetId).not.toBe(first.item.baseAssetId);
@@ -1460,8 +1590,10 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     const s = setup();
     const { projectId, storyboardId, version } = await approvedStoryboard(s);
     await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
-    // The project's kind alone picks the variant: the same storyboard, the same job, the same channel.
+    // The project's kind alone picks the variant: the same storyboard, the same job, the same channel. Of the whole
+    // story, as an episode renders no other (KI-974).
     await db.project.update({ where: { id: projectId }, data: { kind: 'EPISODE_STORY' } });
+    await db.storyboard.update({ where: { id: storyboardId }, data: { scope: 'FULL' } });
 
     const { render, job } = await s.animation.render(projectId, { storyboardId, version, confirm: true, maxCostUsd: 2 }, 'editor');
     await s.runner.drain();

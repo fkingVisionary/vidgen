@@ -43,8 +43,21 @@ export interface ArtifactDeps {
   storyboards: { view(projectRef: string, v?: number): Promise<StoryboardView> };
 }
 
-/** Upper bound of a digest, in characters (the prompt stays well inside one call's budget). */
+/**
+ * Upper bound of a digest, in characters (the prompt stays well inside one call's budget); a storyboard's and a
+ * render's is higher (LISTED_DIGEST_MAX_CHARS).
+ */
 export const DIGEST_MAX_CHARS = 24_000;
+
+/**
+ * KI-977: the bound of a storyboard's digest and of a render's, one line a shot, a beat and a scene: of a five-minute
+ * story's 107 shots and 83 beats, 24,000 characters held none once its warnings were listed, and the Judge scored a
+ * storyboard it had not seen. It is still one call, a few cents dearer when the digest is that long.
+ */
+export const LISTED_DIGEST_MAX_CHARS = 48_000;
+
+/** The most the findings of a storyboard or a narration take of its digest, before their blocking ones (KI-977). */
+export const FINDINGS_MAX_CHARS = 6_000;
 
 /** A value as compact JSON, cut at `max` characters with a marker. */
 export function excerpt(value: unknown, max: number): string {
@@ -95,6 +108,54 @@ function section(title: string, body: string): string {
   return `## ${title}\n${body.trim()}\n`;
 }
 
+interface Finding {
+  kind: string;
+  severity: string;
+  ref: string | null;
+  detail: string;
+}
+/** How the warnings of a kind are told, fullest first: how many examples, each cut at how many characters. */
+const TOLD = [
+  { examples: 3, chars: 300 },
+  { examples: 3, chars: 140 },
+  { examples: 1, chars: 140 },
+  { examples: 0, chars: 0 },
+] as const;
+
+/**
+ * KI-977: the findings of a version as the Judge reads them, in at most `max` characters: one line each while they
+ * fit, as they always were. Else every blocking one whole, then one line for each kind of warning: how many, every key
+ * it names, and up to three examples, told as fully as there is room for. Story 1's 169 warnings took 30,000
+ * characters and left no room for one of its shots. Blocking findings are never shortened, even past `max`.
+ */
+export function findingsDigest(findings: readonly Finding[], max: number = FINDINGS_MAX_CHARS): string {
+  const line = (f: Finding) => `- [${f.severity}] ${f.kind}${f.ref ? ` ${f.ref}` : ''}: ${f.detail}`;
+  const whole = findings.map(line).join('\n');
+  if (whole.length <= max) return whole || '- no findings';
+  const blocking = findings.filter((f) => f.severity === 'BLOCKING');
+  const kinds = new Map<string, Finding[]>();
+  for (const f of findings) if (f.severity !== 'BLOCKING') kinds.set(f.kind, [...(kinds.get(f.kind) ?? []), f]);
+  if (!kinds.size) return whole;
+  const counted = (fs: readonly Finding[], told: (typeof TOLD)[number], most: number) => {
+    const keys = [...new Set(fs.flatMap((f) => f.ref ?? []))];
+    const named = keys.length > most ? [...keys.slice(0, most), `and ${keys.length - most} more`] : keys;
+    const examples = fs.slice(0, told.examples).map((f) => excerpt(f.detail, told.chars));
+    return `- [${fs[0]!.severity}] ${fs[0]!.kind}, ${fs.length} in all${named.length ? ` (${named.join(', ')})` : ''}${examples.length ? `${fs.length > examples.length ? '; for example' : ''}: ${examples.join(' | ')}` : ''}`;
+  };
+  const summary = (told: (typeof TOLD)[number], most = Infinity) =>
+    [...blocking.map(line), `(${countOf(findings.length - blocking.length, 'warning')}, counted by kind to leave room for the rest:)`, ...[...kinds.values()].map((fs) => counted(fs, told, most))].join('\n');
+  for (const told of TOLD) {
+    const text = summary(told);
+    if (text.length <= max) return text;
+  }
+  // Too many keys for the room left: as many of each kind as fit, the rest counted.
+  for (let most = 64; most >= 1; most = Math.floor(most / 2)) {
+    const text = summary(TOLD.at(-1)!, most);
+    if (text.length <= max) return text;
+  }
+  return summary(TOLD.at(-1)!, 0);
+}
+
 /**
  * A digest section of one line per shot, scene or beat (KI-899). `rank` says what a line carries: 0 nothing (it
  * passed), 1 a flag (a warning, a note), 2 a fault (a failed check, a rejection).
@@ -115,31 +176,31 @@ interface Listing {
 type Bounded = Pick<GateArtifact, 'digest' | 'digestCut'>;
 
 /** The one line a listing that lost lines opens with: how it is ordered, and how many lines were left out. */
-const leftOutLine = (l: Listing, c: { faults: number; faultsLeftOut: number; clean: number; cleanLeftOut: number }) =>
-  `(Listed in part, to fit the ${DIGEST_MAX_CHARS} characters the Judge reads. With ${l.fault}: ${countOf(c.faults - c.faultsLeftOut, l.unit)}, listed first${c.faultsLeftOut ? ` (${c.faultsLeftOut} more left out)` : ''}. With none: ${c.clean - c.cleanLeftOut}, in order; ${c.cleanLeftOut} left out.)`;
+const leftOutLine = (l: Listing, max: number, c: { faults: number; faultsLeftOut: number; clean: number; cleanLeftOut: number }) =>
+  `(Listed in part, to fit the ${max} characters the Judge reads. With ${l.fault}: ${countOf(c.faults - c.faultsLeftOut, l.unit)}, listed first${c.faultsLeftOut ? ` (${c.faultsLeftOut} more left out)` : ''}. With none: ${c.clean - c.cleanLeftOut}, in order; ${c.cleanLeftOut} left out.)`;
 
 /**
- * A digest within DIGEST_MAX_CHARS, and what the bound left out of it (KI-899: a digest is never cut silently, and the
- * last shots of a long story are no longer the first thing lost). One that fits is written whole, every listing in the
- * artifact's own order, as it always was. One that does not fit leaves out whole lines of its listings instead of its
- * end: the lines that carry a fault or a flag are kept first (faults before flags), then the clean ones in order, line
- * by line across the listings (two lists of the same scenes stop at the same scene). A listing that lost lines is
- * written with its faults first and opens with one line saying how many lines were left out; one that lost none keeps
- * its order. Only when the rest of the digest is over the bound by itself is its end cut, with a marker that counts it;
- * the marker is inside the bound too, so no digest is ever longer than DIGEST_MAX_CHARS.
+ * A digest within its gate's bound (`max`), and what the bound left out of it (KI-899: a digest is never cut silently,
+ * and the last shots of a long story are no longer the first thing lost). One that fits is written whole, every listing
+ * in the artifact's own order, as it always was. One that does not fit leaves out whole lines of its listings instead
+ * of its end: the lines that carry a fault or a flag are kept first (faults before flags), then the clean ones in
+ * order, line by line across the listings (two lists of the same scenes stop at the same scene). A listing that lost
+ * lines is written with its faults first and opens with one line saying how many lines were left out; one that lost
+ * none keeps its order. Only when the rest of the digest is over the bound by itself is its end cut, with a marker that
+ * counts it; the marker is inside the bound too, so no digest is ever longer than its bound.
  */
-function bounded(parts: (string | Listing)[]): Bounded {
+function bounded(parts: (string | Listing)[], max: number = DIGEST_MAX_CHARS): Bounded {
   const whole = (p: string | Listing) => (typeof p === 'string' ? p : section(p.title, p.lines.map((x) => x.text).join('\n') || (p.none ?? '')));
   const full = parts.map(whole).join('\n');
-  if (full.length <= DIGEST_MAX_CHARS) return { digest: full };
+  if (full.length <= max) return { digest: full };
   const listings = parts.filter((p): p is Listing => typeof p !== 'string' && p.lines.length > 0);
   // The room for lines is the bound less everything else, each listing counted with its left-out line at its longest
   // (every number as long as the listing's line count, the plural, and faults left out too).
   const longest = (l: Listing) => {
     const n = Math.max(2, l.lines.length);
-    return leftOutLine(l, { faults: 2 * n, faultsLeftOut: n, clean: 2 * n, cleanLeftOut: n });
+    return leftOutLine(l, max, { faults: 2 * n, faultsLeftOut: n, clean: 2 * n, cleanLeftOut: n });
   };
-  let room = DIGEST_MAX_CHARS - parts.map((p) => (typeof p !== 'string' && p.lines.length ? section(p.title, longest(p)) : whole(p))).join('\n').length;
+  let room = max - parts.map((p) => (typeof p !== 'string' && p.lines.length ? section(p.title, longest(p)) : whole(p))).join('\n').length;
   const kept = new Map(listings.map((l) => [l, new Set<number>()]));
   const byNeed = listings.flatMap((l, at) => l.lines.map((x, i) => ({ l, at, i, rank: x.rank, chars: x.text.length + 1 }))).sort((a, b) => b.rank - a.rank || a.i - b.i || a.at - b.at);
   for (const x of byNeed) {
@@ -160,16 +221,16 @@ function bounded(parts: (string | Listing)[]): Bounded {
       cuts.push({ section: p.title, unit: p.unit, lines: lines.length, faults, faultsLeftOut: c.faultsLeftOut, cleanLeftOut: c.cleanLeftOut });
       lineChars += left.reduce((n, x) => n + x.text.length + 1, 0);
       const shown = lines.filter((x) => keep.has(x.i)).sort((a, b) => b.rank - a.rank || a.i - b.i);
-      return section(p.title, [leftOutLine(p, c), ...shown.map((x) => x.text)].join('\n'));
+      return section(p.title, [leftOutLine(p, max, c), ...shown.map((x) => x.text)].join('\n'));
     })
     .join('\n');
   // KI-899: the marker that counts a cut end is written inside the bound (room is kept for its count at its longest).
   // Written after it, the counted marker made a cut digest longer than the bound and the short marker it had before,
   // which the gates' callers and tests hold a digest to.
   const cutMark = (chars: number) => `\n… [digest cut: ${chars} more characters]`;
-  const tailChars = out.length > DIGEST_MAX_CHARS ? out.length - (DIGEST_MAX_CHARS - cutMark(out.length).length) : 0;
+  const tailChars = out.length > max ? out.length - (max - cutMark(out.length).length) : 0;
   const digest = tailChars ? `${out.slice(0, out.length - tailChars)}${cutMark(tailChars)}` : out;
-  return { digest, digestCut: { fullChars: full.length, maxChars: DIGEST_MAX_CHARS, cutChars: lineChars + tailChars, tailChars, listings: cuts } };
+  return { digest, digestCut: { fullChars: full.length, maxChars: max, cutChars: lineChars + tailChars, tailChars, listings: cuts } };
 }
 
 async function research(db: Database, projectId: string): Promise<GateArtifact | null> {
@@ -298,6 +359,22 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
 const frameSections = (frame: LoadedFrame): FrameCheckSection[] => frame.draft.sections.map((x) => ({ seq: x.sequence, key: x.key, blocks: x.blocks }));
 
 /**
+ * The frame's parts as the Judge reads them: each with its word budget and what it must not give away. A link may name
+ * what the story straight after it opens on, a payoff or not: its writer is told so and its check allows it (KI-979,
+ * checkSpoilers), so the Judge is told too, and does not send back what was asked for.
+ */
+export function framePartLines(meta: Pick<LoadedFrame['meta'], 'parts' | 'stories' | 'subscribeAsk'>): string[] {
+  return meta.parts.map((p) => {
+    const next = p.ahead.length < meta.stories.length ? meta.stories.find((x) => x.key === p.ahead[0]) : undefined;
+    const free = (next?.openers ?? []).filter((k) => next!.payoff.includes(k)).map((k) => `${next!.key}:${k}`);
+    const but = free.length ? ` (but ${free.join(', ')}, which ${next!.key} opens on, may be cited here)` : '';
+    const before = p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away${but}` : '';
+    const ask = p.key === meta.subscribeAsk?.key ? "; it opens with the episode's one short ask to subscribe, which the channel asks for" : '';
+    return `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${before}${ask}`;
+  });
+}
+
+/**
  * What the Judge reads of an episode's frame script (EPISODE_SCRIPT_RUBRIC's artifact): the cold open, the
  * introduction, each transition (between which stories) and the conclusion as numbered sections, each block with the
  * story claims it cites, those claims with their verdicts, the parts' word budgets, the quality gate and the fact check.
@@ -316,8 +393,7 @@ async function frameDigest(
     .map((c) => ({ key: cited.get(c.id)!, line: `- ${cited.get(c.id)} [${c.verdict} · ${c.confidence}] ${excerpt(c.statement, 300)}` }))
     .sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }))
     .map((x) => x.line);
-  const ask = frame.meta.subscribeAsk?.key;
-  const parts = frame.meta.parts.map((p) => `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away` : ''}${p.key === ask ? "; it opens with the episode's one short ask to subscribe, which the channel asks for" : ''}`);
+  const parts = framePartLines(frame.meta);
   const payoffs = frame.meta.stories.map((x) => `- ${x.key}: ${x.payoff.length ? x.payoff.map((k) => `${x.key}:${k}`).join(', ') : 'none'}`);
   const stories = frame.meta.stories.map((x) => x.key);
   return bounded([
@@ -359,7 +435,7 @@ async function narration(d: ArtifactDeps, projectId: string): Promise<GateArtifa
     label: `the narration (voice run ${run.number}, assembly v${assembly.version})`,
     ...bounded([
       section('Facts', `Whole script v${approved.version}: ${run.chunks.length} chunks, ${Math.round(assembly.totalDurationMs / 1000)} s assembled, ${assembly.complete ? 'complete' : 'INCOMPLETE'}; current takes ${tally}`),
-      section('Voice QA (live)', findings.map((f) => `- [${f.severity}] ${f.kind}${f.ref ? ` ${f.ref}` : ''}: ${f.detail}`).join('\n') || '- no findings'),
+      section('Voice QA (live)', findingsDigest(findings)),
       section('Pronunciations', pronunciations.map((p) => `- ${p.term}: ${p.status} (${p.method})`).join('\n') || '- none'),
       section('Chunks', run.chunks.map((c) => `#${c.chunkIndex + 1} ${c.current ? `${Math.round((c.current.durationMs ?? 0) / 100) / 10} s ${c.current.status}` : 'no take'}: ${excerpt(c.sourceText, 220)}`).join('\n')),
     ]),
@@ -392,7 +468,7 @@ async function storyboard(d: ArtifactDeps, projectId: string): Promise<GateArtif
     label: `the storyboard v${v.version}`,
     ...bounded([
       section('Facts', `${v.beatCount} beats, ${v.shotCount} shots over ${Math.round((v.runtimeMs ?? 0) / 1000)} s; approach ${v.approach}; forecast ${v.estimatedCostUsd === null ? 'unpriced' : `$${v.estimatedCostUsd.toFixed(2)}`} (${v.unpricedShotCount} unpriced shots); narration ${v.inputs.narration.approval}`),
-      section('Live QA', v.qa.live.map((f) => `- [${f.severity}] ${f.kind}${f.ref ? ` ${f.ref}` : ''}: ${f.detail}`).join('\n') || '- no findings'),
+      section('Live QA', findingsDigest(v.qa.live)),
       section('Rhythm', excerpt(v.rhythm, 1500)),
       section('Evidence coverage', `${v.evidenceCoverage.traced}/${v.evidenceCoverage.factualShots} factual shots traced${v.evidenceCoverage.untraced.length ? `; untraced: ${v.evidenceCoverage.untraced.join(', ')}` : ''}`),
       {
@@ -407,7 +483,7 @@ async function storyboard(d: ArtifactDeps, projectId: string): Promise<GateArtif
         fault: 'a QA finding, a rejection, no plan or no traced evidence',
         lines: v.shots.map((s) => ({ text: `- ${s.key} (${s.beatKey}) ${Math.round(s.durationMs / 100) / 10} s: ${excerpt(s.spec.description, 240)}`, rank: shotRank.get(s.key) ?? 0 })),
       },
-    ]),
+    ], LISTED_DIGEST_MAX_CHARS),
     facts: { gate: 'STORYBOARD', storyboardFindings: v.qa.live, narrationApproval: v.inputs.narration.approval, beatOfShot: Object.fromEntries(v.shots.map((s) => [s.key, s.beatKey])), rejectedShots },
     beatKeys: v.beats.map((b) => b.key),
   };
@@ -539,7 +615,7 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
         fault: 'a measured fault, a change by code or the simple staging standing in',
         lines: scenes.map((x) => ({ text: `- ${x.id} ${x.template}/${x.source}: ${excerpt(x.notes.join('; '), 240) || 'as staged'}`, rank: sceneRank(x) })),
       },
-    ]),
+    ], LISTED_DIGEST_MAX_CHARS),
     facts: { gate: 'ANIMATION', ...(reported ? { render: facts } : {}) },
   };
 }

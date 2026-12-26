@@ -21,6 +21,7 @@ import {
   SHOT_CLAIM_ROLE_LABELS,
   SIDE_JOBS,
   STATUS_LABELS,
+  STORY_PREVIEW_WORDS,
   STORYBOARD_DECISION_LABELS,
   STORYBOARD_ORIGIN_LABELS,
   STORYBOARD_STATUS_LABELS,
@@ -284,9 +285,16 @@ export function bucketLabel(key: string): string {
 
 // ── Versions, inputs and the project page ────────────────────────────────────
 
+/**
+ * A version that covers only a part. KI-992: a story approved from a preview of its whole recording has its whole
+ * storyboard in it, stored as a preview: it is not called one, or its owner would think there is still one to make.
+ */
+export const partial = (v: Pick<StoryboardSummaryView, 'scope' | 'wholeStory'>): boolean =>
+  v.scope === 'PARTIAL' && !v.wholeStory;
+
 /** "v3 — In review — Edited (from v2)", as the version picker lists it. */
-export function versionLabel(v: Pick<StoryboardSummaryView, 'version' | 'status' | 'origin' | 'baseVersion' | 'scope' | 'stale'>): string {
-  return `v${v.version} — ${STORYBOARD_STATUS_LABELS[v.status]} — ${STORYBOARD_ORIGIN_LABELS[v.origin]}${v.baseVersion ? ` (from v${v.baseVersion})` : ''}${v.scope === 'PARTIAL' ? ' · preview' : ''}${v.stale ? ' · stale' : ''}`;
+export function versionLabel(v: Pick<StoryboardSummaryView, 'version' | 'status' | 'origin' | 'baseVersion' | 'scope' | 'wholeStory' | 'stale'>): string {
+  return `v${v.version} — ${STORYBOARD_STATUS_LABELS[v.status]} — ${STORYBOARD_ORIGIN_LABELS[v.origin]}${v.baseVersion ? ` (from v${v.baseVersion})` : ''}${partial(v) ? ' · preview' : ''}${v.stale ? ' · stale' : ''}`;
 }
 
 /** The takes a version is timed on, approved now. */
@@ -324,19 +332,32 @@ export function hasStoryboardPage(p: Pick<ProjectDetailView, 'status' | 'failedF
   return status !== null && STORYBOARD_PHASE.includes(status);
 }
 
-/** The Storyboard pill's note: "planning…", "approval needed", "stale", "preview v2", "v3" or "ready to plan". */
-export function storyboardNote(p: Pick<ProjectDetailView, 'status' | 'storyboard'>): string | null {
-  if (p.status === 'VISUAL_PLANNING') return 'planning…';
+/**
+ * A tab's note for a step at work ("planning…"), said only while a job of it waits or runs (KI-976): with none the
+ * step was sent back, and it is the owner's turn, not the studio's.
+ */
+export const workNote = (p: Pick<ProjectDetailView, 'jobs'>, type: JobType, working: string): string =>
+  p.jobs.some((j) => j.type === type && (j.status === 'QUEUED' || j.status === 'RUNNING')) ? working : 'sent back';
+
+/**
+ * The Storyboard pill's note: "planning…", "sent back", "approval needed", "stale", "preview v2", "v3" or "ready to
+ * plan". A story of an episode is planned once its narration is approved, never before (KI-974).
+ */
+export function storyboardNote(
+  p: Pick<ProjectDetailView, 'status' | 'storyboard' | 'jobs'> & Partial<Pick<ProjectDetailView, 'kind'>>,
+): string | null {
+  if (p.status === 'VISUAL_PLANNING') return workNote(p, 'VISUAL_PLAN', 'planning…');
   if (p.status === 'STORYBOARD_REVIEW') return 'approval needed';
   const s = p.storyboard;
   if (s?.stale) return 'stale';
-  if (s) return s.scope === 'PARTIAL' ? `preview v${s.version}` : `v${s.version}`;
+  if (s) return partial(s) ? `preview v${s.version}` : `v${s.version}`;
+  if (p.kind === 'EPISODE_STORY' && p.status === 'VOICE_REVIEW') return 'after the narration';
   return STORYBOARD_PHASE.includes(p.status) ? 'ready to plan' : null;
 }
 
 /** The project card's line: "v2 · In review · preview · 1:49.8 · 14 beats, 16 shots". */
 export function summaryLine(s: StoryboardSummaryView): string {
-  return [`v${s.version}`, STORYBOARD_STATUS_LABELS[s.status], s.scope === 'PARTIAL' ? 'preview' : 'whole script', s.runtimeMs !== null ? clock(s.runtimeMs) : null, `${s.beatCount} beats, ${s.shotCount} shots`].filter(Boolean).join(' · ');
+  return [`v${s.version}`, STORYBOARD_STATUS_LABELS[s.status], partial(s) ? 'preview' : 'whole script', s.runtimeMs !== null ? clock(s.runtimeMs) : null, `${s.beatCount} beats, ${s.shotCount} shots`].filter(Boolean).join(' · ');
 }
 
 /** A person's decision as read: "Approved by Ana — carried from v1: “steady”". */
@@ -690,9 +711,15 @@ export const phaseOpen = (p: Pick<ProjectDetailView, 'status' | 'failedFromStatu
  * open), a preview while the narration is reviewed or just approved, or
  * nothing, and why.
  */
-export function planKind(p: Pick<ProjectDetailView, 'status' | 'failedFromStatus'>, a: Pick<StoryboardAssemblyOptionView, 'gateApproved'>): { kind: 'PREVIEW' | 'PHASE' | null; reason: string | null } {
+export function planKind(
+  p: Pick<ProjectDetailView, 'status' | 'failedFromStatus'> & Partial<Pick<ProjectDetailView, 'kind'>>,
+  a: Pick<StoryboardAssemblyOptionView, 'gateApproved'>,
+): { kind: 'PREVIEW' | 'PHASE' | null; reason: string | null } {
   if (a.gateApproved && phaseOpen(p)) return { kind: 'PHASE', reason: null };
-  if (PREVIEW_STATUSES.includes(p.status)) return { kind: 'PREVIEW', reason: null };
+  // An episode's story has no preview (KI-974): the server refuses it on any narration but the approved one.
+  const preview = PREVIEW_STATUSES.includes(p.status);
+  if (preview && p.kind !== 'EPISODE_STORY') return { kind: 'PREVIEW', reason: null };
+  if (preview && !phaseOpen(p)) return { kind: null, reason: STORY_PREVIEW_WORDS.plan };
   return {
     kind: null,
     reason: phaseOpen(p)
@@ -725,6 +752,30 @@ export function planRunText(r: Pick<StoryboardInputsView['runs'][number], 'numbe
 /** "Assembly v2 · 1:49.8 · takes 11/11 approved · mock audio" as the plan form lists it. */
 export function assemblyText(a: Pick<StoryboardAssemblyOptionView, 'version' | 'totalDurationMs' | 'takes' | 'mock' | 'gateApproved' | 'complete'>): string {
   return [`Assembly v${a.version}`, clock(a.totalDurationMs), `takes ${a.takes.approved}/${a.takes.total} approved`, a.gateApproved ? 'the film’s approved narration' : null, a.complete ? 'the whole script' : null, a.mock ? 'mock audio' : null].filter(Boolean).join(' · ');
+}
+
+/** What the tick of a paid plan says: the most it may cost, and what it does to an approval there is. */
+export interface PlanTerms {
+  cost: string;
+  /** Null: no storyboard is approved now. */
+  again: string | null;
+}
+
+/**
+ * KI-974: the figure of every paid plan, first or again, and that a new version of an approved storyboard asks for the
+ * owner's approval anew: the project goes back to its review, also a story whose storyboard was approved as a preview
+ * (KI-992).
+ */
+export function planTerms(p: Pick<ProjectDetailView, 'status' | 'storyboard'>, ceilingUsd: number): PlanTerms {
+  const s = p.storyboard;
+  const stands = s?.status === 'APPROVED' || (!!s?.approved && !s.approved.stale);
+  const approved = p.status === 'STORYBOARD_APPROVED' || (p.status === 'VOICE_COMPLETE' && !!s?.wholeStory && stands);
+  return {
+    cost: `at most ${withLocal(`$${ceilingUsd.toFixed(2)}`, ceilingUsd)} (the planning ceiling)`,
+    again: approved
+      ? 'The storyboard is approved now: the new version goes back to review and needs your approval again.'
+      : null,
+  };
 }
 
 // ── Decisions ────────────────────────────────────────────────────────────────

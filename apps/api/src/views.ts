@@ -18,6 +18,7 @@ import { filmArchiveBlockers, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import type { StoryboardService } from '@docengine/storyboard';
 import { loadNarrationSummary } from '@docengine/voice';
+import { JOB_FIRST_RENDER, JOB_STARTED_AGAIN, episodeTitle } from './episode-views.ts';
 import { loadScriptSummary } from './script-views.ts';
 import { loadStorySummary } from './story-views.ts';
 
@@ -160,6 +161,45 @@ async function costSummary(db: Database, project: Project): Promise<CostSummaryV
   };
 }
 
+/**
+ * KI-976: the episode a story or the presenter's lines belong to, for the way back to it. Null for a film, and where
+ * the episodes are switched off (`on`: they have no page then).
+ */
+async function episodeOf(
+  db: Database,
+  project: Pick<Project, 'id' | 'kind'>,
+  on: boolean,
+): Promise<ProjectDetailView['episode']> {
+  if (project.kind === 'FILM' || !on) return null;
+  const e = await db.episode.findFirst({
+    where: {
+      channel: { internal: false },
+      OR: [{ frameProjectId: project.id }, { projects: { some: { id: project.id } } }],
+    },
+    select: { id: true, theme: true, settings: true },
+  });
+  return e && { id: e.id, title: episodeTitle(e), href: `/episodes/${e.id}` };
+}
+
+/**
+ * KI-976: of the project's running jobs, which were worked on before their present start and which makes a story's
+ * first animated video, by the rules its episode's lanes go by.
+ */
+async function runningJobFacts(
+  db: Database,
+  projectId: string,
+): Promise<Map<string, Pick<JobView, 'startedAgain' | 'firstRender'>>> {
+  const rows = await db.$queryRaw<{ id: string; again: boolean; first: boolean }[]>`
+    SELECT j.id, ${JOB_STARTED_AGAIN} AS again, ${JOB_FIRST_RENDER} AS first
+      FROM jobs j JOIN projects p ON p.id = j.project_id
+     WHERE j.project_id = ${projectId}::uuid AND j.status = 'RUNNING'`;
+  const facts = (r: (typeof rows)[number]) => ({
+    ...(r.again ? { startedAgain: true } : {}),
+    ...(r.first ? { firstRender: true } : {}),
+  });
+  return new Map(rows.map((r) => [r.id, facts(r)]));
+}
+
 export async function loadProjectDetail(
   db: Database,
   projects: ProjectService,
@@ -167,11 +207,12 @@ export async function loadProjectDetail(
   providers: Pick<ProviderSet, 'voice'>,
   autopilot: Pick<Autopilot, 'state'>,
   idOrSlug: string,
+  episodes = false,
 ): Promise<ProjectDetailView | null> {
   const project = await findProject(db, idOrSlug);
   if (!project) return null;
 
-  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState, channel, archiveBlockers] = await Promise.all([
+  const [languageVersions, jobs, approvals, events, costs, phaseJobsComplete, rt, latestDossier, story, script, storyboard, narration, autopilotState, channel, archiveBlockers, episode, running] = await Promise.all([
     db.languageVersion.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'asc' } }),
     db.job.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50, omit: JOB_VIEW_OMIT }),
     db.approval.findMany({ where: { projectId: project.id }, orderBy: { createdAt: 'desc' }, take: 50 }),
@@ -181,12 +222,14 @@ export async function loadProjectDetail(
     runtimes(db, [project.id]),
     db.researchDossier.findFirst({ where: { projectId: project.id }, orderBy: { version: 'desc' }, include: { _count: { select: { claims: true } } } }),
     loadStorySummary(db, project.id),
-    loadScriptSummary(db, project.id),
+    loadScriptSummary(db, project),
     storyboards.summary(project.id),
     loadNarrationSummary({ db, providers }, project),
     autopilot.state(project.id),
     project.channelId ? db.channel.findUnique({ where: { id: project.channelId }, select: SUMMARY_CHANNEL }) : null,
     project.kind === 'FILM' && !project.archivedAt ? filmArchiveBlockers(db, project.id) : [],
+    episodeOf(db, project, episodes),
+    runningJobFacts(db, project.id),
   ]);
 
   // An episode's frame project is offered only its own jobs and rewinds (a film's kind changes nothing).
@@ -206,7 +249,7 @@ export async function loadProjectDetail(
       isMaster: lv.language === project.masterLanguage,
       status: lv.status,
     })),
-    jobs: jobs.map(toJobView),
+    jobs: jobs.map((j) => ({ ...toJobView(j), ...(j.status === 'RUNNING' ? running.get(j.id) : undefined) })),
     approvals: approvals.map(toApprovalView),
     events: events.map(toEventView),
     costs,
@@ -225,5 +268,6 @@ export async function loadProjectDetail(
     storyboard,
     narration,
     autopilot: autopilotState,
+    episode,
   };
 }

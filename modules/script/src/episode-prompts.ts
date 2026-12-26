@@ -6,7 +6,7 @@ import { PRESENTER_EXPRESSIONS, PRESENTER_POSES, type OpeningStyle } from '@doce
  * The channel's script style and fiction policy are appended by the caller, as for every script prompt.
  */
 
-export const EPISODE_PROMPT_VERSION = 'episode-script-1.2-2026-12-10';
+export const EPISODE_PROMPT_VERSION = 'episode-script-1.3-2026-12-25';
 
 /**
  * The bridges a transition never says (KI-898): one list for THE PARTS below, which tells the writer, and for the
@@ -16,12 +16,18 @@ export const EPISODE_PROMPT_VERSION = 'episode-script-1.2-2026-12-10';
  */
 export const BANNED_BRIDGES = ['next up', 'our next story', 'moving on', 'but first', 'stay tuned', 'coming up', 'without further ado', 'speaking of'] as const;
 
+/**
+ * The one payoff claim a transition may cite before its story plays (KI-979): the writer's half of checkSpoilers'
+ * exception, said in the NO SPOILERS line of both kinds of opening.
+ */
+const OPENER_EXCEPTION = "One exception, marked with the story where it applies: a payoff claim the story opens on may be cited in the transition straight into it, and nowhere earlier; say no more of it than the story's first two lines say.";
+
 const PARTS = `THE PARTS (one each, in the running order's order; a transition between every two stories)
 - COLD_OPEN: the episode's opening lines, before any greeting. Tease the episode's most arresting verified moments, a few stories at most, so the viewer must stay to find out how they come out. Tease with the stories' tease-able claims; never give away a payoff: raise the question, keep the answer.
 - INTRO: short. The presenter says hello in the first person, says the channel's tagline, and promises what is coming (the theme, how many stories, why they belong together). Nothing else.
-- Each transition (T1 bridges S1 → S2, T2 bridges S2 → S3, …): the story that just ended has landed its payoff; carry that payoff, its last thought or its feeling, into the next story's hook in a sentence or two. A transition is a bridge, not a summary and not a trailer. Never ${BANNED_BRIDGES.map((p) => `"${p}"`).join(', ')}.
-- CONCLUSION: tie the episode's theme together across the stories (what they show side by side that none shows alone), add one last surprise — a verified claim the episode has not used, or a connection between two stories the viewer did not see coming — and sign off as the presenter, with the tagline.
-- NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played — not in the cold open, not in the introduction, not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff.`;
+- Each transition (T1 bridges S1 → S2, T2 bridges S2 → S3, …): the story that just ended has landed its payoff; carry that payoff, its last thought or its feeling, towards the next story in a sentence or two. It ends on the question or turn that the next story's first line answers, never the line itself, and it never says the last story's closing line again. A transition is a bridge, not a summary and not a trailer. Never ${BANNED_BRIDGES.map((p) => `"${p}"`).join(', ')}.
+- CONCLUSION: tie the episode's theme together across the stories (what they show side by side that none shows alone), add one last surprise: a connection between two stories the viewer did not see coming, or a small detail a story only touched on. Then sign off as the presenter, with the tagline.
+- NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played — not in the cold open, not in the introduction, not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff. ${OPENER_EXCEPTION}`;
 
 /** A line of THE PARTS, from its first words to its end ("- COLD_OPEN: …"). */
 const partLine = (key: string) => {
@@ -46,7 +52,7 @@ const TITLE_FLASH_PARTS = PARTS.replace(
   )
   .replace(
     partLine('NO SPOILERS'),
-    "- NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played: not in the introduction (which names nothing of any story), and not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff.",
+    `- NO SPOILERS: a story's payoff claims, and the outcome they reveal, never appear before the story has played: not in the introduction (which names nothing of any story), and not in any transition up to and including the one into that story. A transition may carry the payoff of the story that just ended; the conclusion may land any payoff. ${OPENER_EXCEPTION}`,
   );
 
 const EVIDENCE = `THE EVIDENCE BOUNDARY
@@ -82,7 +88,7 @@ Each part has a word budget (spoken words: a figure counts as it is read aloud):
 export const FRAME_STYLE_OVERRIDE = `THE EPISODE'S PARTS — this overrides any instruction above about greetings, openings and endings where the two differ: an episode's connective parts have jobs a story's narration does not.
 - The episode's opening lines are the COLD_OPEN's: no greeting there, the most arresting verified moments straight away.
 - The INTRO greets: you say hello in the first person and say the channel's tagline, as THE PARTS ask.
-- Each transition ends on the next story's hook. The CONCLUSION ends on your sign-off with the tagline, not on a turn.
+- Each transition ends on the question or turn that the next story's first line answers, never the line itself. The CONCLUSION ends on your sign-off with the tagline, not on a turn.
 - Everything else above stands: the voice, the evidence boundary, the information classes and the delivery.`;
 
 /**
@@ -92,7 +98,7 @@ export const FRAME_STYLE_OVERRIDE = `THE EPISODE'S PARTS — this overrides any 
 export const TITLE_FLASH_STYLE_OVERRIDE = `THE EPISODE'S PARTS — this overrides any instruction above about greetings, openings and endings where the two differ: an episode's connective parts have jobs a story's narration does not.
 - The episode opens on its title, read aloud (the COLD_OPEN, written for you); the INTRO follows straight after it.
 - The INTRO greets: you say hello in the first person and say the channel's tagline, as THE PARTS ask; then the theme and the promise, never a story's people, places, dates, figures, events or outcomes.
-- Each transition ends on the next story's hook. The CONCLUSION ends on your sign-off with the tagline, not on a turn.
+- Each transition ends on the question or turn that the next story's first line answers, never the line itself. The CONCLUSION ends on your sign-off with the tagline, not on a turn.
 - Everything else above stands: the voice, the evidence boundary, the information classes and the delivery.`;
 
 /** The override for a frame's writer and repair by how the episode opens: today's teaser (FRAME_STYLE_OVERRIDE), or the title flash. */

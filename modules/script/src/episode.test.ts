@@ -1,5 +1,6 @@
-import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, Rubric, ScriptVisual, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
+import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, QualityReport, Rubric, ScriptVisual, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
+import { ProviderError, type ReasoningEffort } from '@docengine/providers';
 import { EvidenceBase } from '@docengine/story/shared';
 import { fakeEvidenceInput } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +11,7 @@ import {
   applyFramePatch,
   checkCitations,
   checkClaimKeys,
+  checkEcho,
   checkFramingFigures,
   checkParts,
   checkSourcing,
@@ -21,11 +23,14 @@ import {
   episodeConfigOf,
   episodeJobInput,
   estimatedPayoffBlockKeys,
+  FRAME_CHECK_KINDS,
+  FRAME_CHECKS,
   framePrechecks,
   frameReport,
   frameRulesOf,
   keepRepair,
   lowEnd,
+  onceMoreWhenCutOff,
   payoffBlockKeys,
   refuseFrameInput,
   runEpisodeScript,
@@ -51,6 +56,15 @@ const words = (n: number) => `${Array.from({ length: n }, () => 'word').join(' '
 
 /** The synthetic tulip dossier as story S1 of an episode. */
 const union = EvidenceBase.union([{ prefix: 'S1', base: new EvidenceBase(fakeEvidenceInput()) }]);
+
+/** A dossier whose claims are these statements, as a story writes its research (made up for the test). */
+const dossierOf = (statements: readonly string[]) => {
+  const base = fakeEvidenceInput();
+  return new EvidenceBase({
+    ...base,
+    claims: statements.map((statement, i) => ({ ...base.claims[0]!, id: `claim-${i}`, key: `C${String(i + 1).padStart(3, '0')}`, statement, popularVersion: null, notes: null, citations: [] })),
+  });
+};
 
 describe('word budgets', () => {
   it("turn a part's planned seconds into spoken words at 2.5 a second (the Say What? format's parts)", () => {
@@ -96,6 +110,43 @@ describe('the frame checks', () => {
     expect(checkSpoilers(answer('T1', 3, ['S1:C005']), payoff, ['S2', 'S3'])).toEqual([]);
     expect(checkSpoilers(answer('T2', 4, ['S2:C005']), payoff, ['S3'])).toEqual([]);
     expect(checkSpoilers(answer('CONCLUSION', 5, ['S1:C005', 'S2:C005']), payoff, [])).toEqual([]);
+  });
+
+  it('KI-979: a payoff claim the next story opens on is free in the transition straight into it, and in no other part', () => {
+    // C001 is told in S2's first two blocks and again in its last fifth, so it is a payoff claim the story opens on.
+    const payoff = new Set(['S2:C001', 'S2:C005', 'S3:C001']);
+    const openers = new Set(['S2:C001', 'S2:C002', 'S3:C001']);
+    const cites = (key: string, seq: number, claimKeys: string[]) => section(key, seq, [doc('The story opens on this (test).', claimKeys)]);
+    expect(checkSpoilers(cites('T1', 3, ['S2:C001', 'S2:C002']), payoff, ['S2', 'S3'], openers)).toEqual([]);
+    // The answer itself, and another story's opening claim, stay refused there; so does the claim one part too early.
+    expect(checkSpoilers(cites('T1', 3, ['S2:C001', 'S2:C005']), payoff, ['S2', 'S3'], openers)[0]!.detail).toContain('cites S2:C005, S2\'s payoff');
+    expect(checkSpoilers(cites('T1', 3, ['S3:C001']), payoff, ['S2', 'S3'], openers).map((f) => f.kind)).toEqual(['SPOILER']);
+    // validateFrame and the gate's pre-checks give the exception to the transitions alone.
+    const wide = { min: 1, max: 200, target: 20 };
+    const meta: EpisodeScriptMeta = {
+      episodeId: 'episode-test',
+      orderVersion: 1,
+      parts: [
+        { seq: 1, key: 'COLD_OPEN', words: wide, ahead: ['S1', 'S2'] },
+        { seq: 2, key: 'INTRO', words: wide, ahead: ['S1', 'S2'] },
+        { seq: 3, key: 'T1', words: wide, ahead: ['S2'] },
+        { seq: 4, key: 'CONCLUSION', words: wide, ahead: [] },
+      ],
+      stories: [
+        { key: 'S1', projectId: 'p1', scriptId: 's1', scriptVersion: 1, voiceAssemblyId: null, cited: ['C001'], payoff: ['C001'], openers: ['C001'] },
+        { key: 'S2', projectId: 'p2', scriptId: 's2', scriptVersion: 1, voiceAssemblyId: null, cited: ['C001'], payoff: ['C001'], openers: ['C001'] },
+      ],
+      ownWords: [],
+    };
+    const everywhere = [cites('COLD_OPEN', 1, ['S1:C001']), cites('INTRO', 2, ['S1:C001', 'S2:C001']), cites('T1', 3, ['S2:C001']), cites('CONCLUSION', 4, ['S1:C001', 'S2:C001'])];
+    const spoilers = (m: EpisodeScriptMeta) => framePrechecks(m, everywhere).filter((f) => f.kind === 'SPOILER').map((f) => f.part);
+    expect(spoilers(meta)).toEqual(['COLD_OPEN', 'INTRO']);
+    const parts = meta.parts;
+    const rules: FrameRules = { parts, resolvable: new Set(['S1:C001', 'S2:C001']), payoff: new Set(['S1:C001', 'S2:C001']), openers: new Set(['S1:C001', 'S2:C001']), storyCount: 2 };
+    expect(validateFrame(everywhere, rules).filter((f) => f.kind === 'SPOILER').map((f) => f.part)).toEqual(['COLD_OPEN', 'INTRO']);
+    // A version saved before the stories' opening claims were kept: its transition is refused the claim, as it was.
+    const older = { ...meta, stories: meta.stories.map(({ openers: _none, ...s }) => s) };
+    expect(spoilers(older)).toEqual(['COLD_OPEN', 'INTRO', 'T1']);
   });
 
   it("an unresolved claim key: every key names a claim its story's approved script cites", () => {
@@ -193,6 +244,92 @@ describe('the frame checks', () => {
     expect(found(framing('Then Pieter Graanhout won.'))).toEqual(['the names "Pieter", "Graanhout" are in no claim the block cites ("Then Pieter Graanhout won.")']);
   });
 
+  // The dossiers of a week of stories: research capitalises everyday words inside its own names and headlines.
+  const headlines = dossierOf([
+    'The Great Emu War began in the First World War years, near the State Supreme Court (test).',
+    'Officers of the New York Police Department and the National Bank met on Black Friday (test).',
+    'A paper ran the headline "Out Of The Dust: When Nothing Was Enough" (test).',
+    'Admiral Hope commanded the Prohibition patrol, and the Crowd was his ship (test).',
+    'Jan Testbroek sold a lesson in patience to a bird keeper (test).',
+    'The banker John Law owed money to Joy Adamson and Dawn Mabey on Armistice Day (test).',
+  ]);
+  const named = (text: string) => checkSourcing(section('T1', 3, [framing(text)]), headlines).map((f) => f.detail.replace(/^Section 3 \(T1\), block 3\.1: /, ''));
+
+  it.each([
+    // Function words, ordinals and words of time or place the dossiers capitalise in a name or a headline.
+    'First, the bad news.',
+    'Great plan.',
+    'New idea: wait.',
+    'Last one, I promise.',
+    'World records have been set for less.',
+    'Nothing about this was sensible.',
+    'Court was busy that day.',
+    'Out of ideas, they tried money.',
+    'When the dust settled, nobody was happy.',
+    'Enough said.',
+    'Which takes nerve.',
+    'Next came the bill.',
+    'Out came the scissors.',
+    'None made it.',
+    'Another came back.',
+    'Easier said than done.',
+    'There is a lesson here.',
+    "Don't ask.",
+    // Nouns for things, states and groups, whatever verb follows.
+    'Police were called.',
+    'Police arrested nobody.',
+    'Hope was in short supply.',
+    "Hope wasn't on the ship's list.",
+    'Law is no laughing matter.',
+    'Law at last.',
+    'Day one.',
+    'War is rarely this silly.',
+    'Bureaucracy won.',
+    'Paperwork won.',
+    'Crime paid.',
+    'Gravity won.',
+    'Lunch went cold.',
+    'Confidence sells.',
+    // A plain word after a colon.
+    'Tonight: Four true stories.',
+    'The lesson: Never trust a bird.',
+    'The lesson: Patience pays.',
+  ])('KI-979: an ordinary line is no unsourced name: "%s"', (line) => {
+    expect(named(line)).toEqual([]);
+  });
+
+  it.each([
+    ['Testbroek kept a tavern.', '"Testbroek"'],
+    ['The buyer: Rembrandt.', '"Rembrandt"'],
+    ['The buyer: Testbroek, of all people.', '"Testbroek"'],
+    // A common noun the dossiers know only as a person's name, whatever the person does.
+    ['Hope said nothing.', '"Hope"'],
+    ['Hope ordered the attack.', '"Hope"'],
+    ["Hope's last ship sank.", '"Hope"'],
+    ['The captain: Hope.', '"Hope"'],
+    ['Law died poor.', '"Law"'],
+    ['Law had a plan.', '"Law"'],
+    ['Law promised everyone a fortune.', '"Law"'],
+    ['Dawn opened the door.', '"Dawn"'],
+    ['Joy lied.', '"Joy"'],
+    ['Pearce sent guns.', '"Pearce"'],
+    ['Then Pieter Graanhout won.', '"Pieter", "Graanhout"'],
+    ['Rembrandt bought a bulb.', '"Rembrandt"'],
+    // A word for an idea the dossiers write only with a capital is the name of a thing: it still needs its claim.
+    ['Prohibition won.', '"Prohibition"'],
+    // The name stands elsewhere in the sentence with its capital too, so the colon frees nothing.
+    ['The winner: Patience, though Patience was a horse.', '"Patience"'],
+  ])('KI-979: a name still needs its claim: "%s"', (line, name) => {
+    expect(named(line)).toHaveLength(1);
+    expect(named(line)[0]).toContain(`the name${name.includes(',') ? 's' : ''} ${name} `);
+  });
+
+  it("KI-979: a person's thoughts are still caught behind a word the name check lets go", () => {
+    const thoughts = (text: string) => checkWording(section('T1', 3, [framing(text)]), headlines).map((f) => f.kind);
+    expect(named('Police feared the worst.')).toEqual([]);
+    expect(thoughts('Police feared the worst.')).toEqual(['INTERIORITY']);
+  });
+
   it('numbers as they are said: digits of any size, spelled-out numbers, but not a lone "one", an ordinal or a fraction', () => {
     const values = (text: string) => spokenNumbers(text).map((n) => [n.text, n.value]);
     expect(values('7 taverns, 5,500 guilders and 5.500 more')).toEqual([['7', 7], ['5,500', 5500], ['5.500', 5500]]);
@@ -272,6 +409,46 @@ describe('the frame checks', () => {
     expect(hosted(framing('Professor Quill thinks you will love this one.'), [])).toEqual(['INTERIORITY']);
     expect(hosted(doc('In Alkmaar, Jan Testbroek thought his bulbs were worth a fortune.', ['S1:C004']))).toEqual(['INTERIORITY']);
     expect(hosted(doc('Professor Quill thinks Jan Testbroek feared the worst.', ['S1:C004']))).toEqual(['INTERIORITY']);
+  });
+
+  it('KI-979: a transition that says a story\'s own line again is a warning, on whichever side of it the line is', () => {
+    const around = {
+      before: { key: 'S1', first: ['It began with a flower (test).'], last: ['Nobody paid.', 'And the innkeeper left his orphans ninety thousand guilders in bulbs.'] },
+      after: { key: 'S2', first: ['On the island of Saltrock, the lamp came on every night by itself.', 'No keeper had lived there for a year.'], last: ['The lamp went out in spring.'] },
+    };
+    const found = (text: string, own: string[] = []) => checkEcho(section('T1', 3, [framing('A quiet start.'), framing(text)]), around, own);
+    // Six words in a row, or most of a sentence's content words, of either story's neighbouring blocks.
+    expect(found('So the innkeeper left his orphans ninety thousand guilders in bulbs, and that was that.')).toEqual([
+      { kind: 'ECHO', severity: 'WARNING', section: 3, part: 'T1', ref: '3.2', detail: 'Section 3 (T1), block 3.2: "the innkeeper left his orphans ninety thousand guilders in bulbs" says again how S1 ends, which the viewer has just heard: carry its thought on in other words' },
+    ]);
+    expect(found('Every night, on the island of Saltrock, the lamp came on.')[0]!.detail).toBe('Section 3 (T1), block 3.2: "on the island of saltrock the lamp came on" says how S2 begins, which the viewer is about to hear: end on the question or turn that line answers');
+    expect(found('Every night the Saltrock island lamp would light itself.').map((f) => f.kind)).toEqual(['ECHO']);
+    // The question the next line answers, a shared word or two, and a short line are no echo.
+    for (const line of ['A lamp needs someone to light it. What if there is no one?', 'Bulbs, it turns out, are a poor thing to leave anyone.', 'Nobody paid.', 'The island comes next.']) expect(found(line), line).toEqual([]);
+    // What the other ends of the two stories say is not heard here.
+    expect(found('The lamp went out in spring, and it began with a flower.')).toEqual([]);
+    // The presenter's own words are no echo: a story's title is said by both.
+    expect(found('The Lamp That Lit Itself Every Night, they call it.', ['The Lamp That Lit Itself Every Night'])).toEqual([]);
+  });
+
+  it('KI-979: validateFrame looks for an echo in the transitions alone, and only where the stories\' lines are known', () => {
+    const line = 'The lamp came on every night by itself, with no keeper.';
+    const wide = { min: 1, max: 200, target: 20 };
+    const parts: FrameRules['parts'] = [
+      { seq: 1, key: 'COLD_OPEN', words: wide, ahead: ['S1', 'S2', 'S3'] },
+      { seq: 2, key: 'INTRO', words: wide, ahead: ['S1', 'S2', 'S3'] },
+      { seq: 3, key: 'T1', words: wide, ahead: ['S2', 'S3'] },
+      { seq: 4, key: 'T2', words: wide, ahead: ['S3'] },
+      { seq: 5, key: 'CONCLUSION', words: wide, ahead: [] },
+    ];
+    const edges = (key: string, first: string, last: string) => ({ key, first: [first], last: [last] });
+    const rules: FrameRules = { parts, resolvable: new Set(), payoff: new Set(), storyCount: 3, around: [edges('S1', 'One (test).', 'Two (test).'), edges('S2', line, 'Three (test).'), edges('S3', 'Four (test).', 'Five (test).')] };
+    const everywhere = parts.map((p) => section(p.key, p.seq, [framing(line)]));
+    const echoes = (r: FrameRules) => validateFrame(everywhere, r).filter((f) => f.kind === 'ECHO');
+    // The cold open teases, the conclusion lands: neither is heard beside the line. T2 follows S2's end, not its start.
+    expect(echoes(rules).map((f) => [f.severity, f.part])).toEqual([['WARNING', 'T1']]);
+    const { around: _none, ...older } = rules;
+    expect(echoes(older)).toEqual([]);
   });
 
   it('every part asked for, once; nothing outside the running order', () => {
@@ -652,6 +829,7 @@ describe('the quality report', () => {
       'episode.quotes': 'PASS',
       'episode.interiority': 'PASS',
       'episode.house-voice': 'PASS',
+      'episode.echo': 'PASS',
       'episode.fact-check': 'PASS',
       'episode.fact-checked': 'PASS',
       'episode.narration': 'WARN',
@@ -669,6 +847,46 @@ describe('the quality report', () => {
     // A carried open issue on a version whose own fact check did not answer fails both.
     const both = frameReport([], { factCheck: null, carried: [open], unavailable: 'down (test)', unchecked: [1], stories: [] });
     expect(both.checks.filter((c) => c.status === 'FAIL').map((c) => c.id)).toEqual(['episode.fact-check', 'episode.fact-checked']);
+  });
+
+  const plain = { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, stories: [] };
+
+  it('KI-979: every kind of finding is in exactly one check of the report, and none is ever dropped from it', () => {
+    // An intro that still gave a story away had no check, so its report read "passed" and the owner was told so.
+    for (const kind of FRAME_CHECK_KINDS) {
+      const holding = FRAME_CHECKS.filter((c) => c.kinds.includes(kind)).map((c) => c.id);
+      if (kind === 'UNCHECKED') {
+        expect(holding, 'the pre-checks alone say a part is unchecked: the report has episode.fact-checked').toEqual([]);
+        continue;
+      }
+      expect(holding, kind).toHaveLength(1);
+      const report = frameReport([{ kind, severity: 'PROBLEM', section: 2, part: 'INTRO', ref: '2.1', detail: `${kind} (test)` }], plain);
+      expect(report.passed, kind).toBe(false);
+      expect(report.checks.filter((c) => c.status === 'FAIL').map((c) => [c.id, c.detail]), kind).toEqual([[holding[0], `${kind} (test)`]]);
+    }
+    expect(new Set(FRAME_CHECKS.map((c) => c.id)).size).toBe(FRAME_CHECKS.length);
+  });
+
+  it('KI-979: a check that is not PASS names the sections a rewrite needs, and none where it cannot say', () => {
+    const at = (kind: 'WORDS' | 'SPOILER' | 'PARTS', severity: 'PROBLEM' | 'WARNING', n: number | null) => ({ kind, severity, section: n, part: null, ref: null, detail: 'x (test)' });
+    const sections = (findings: Parameters<typeof frameReport>[0], extra: Partial<Parameters<typeof frameReport>[1]> = {}) =>
+      Object.fromEntries(frameReport(findings, { ...plain, ...extra }).checks.flatMap((c) => (c.sections ? [[c.id, c.sections]] : [])));
+    // Once each and in order; with a problem, the problems' parts alone (the warnings' parts pass as they are).
+    expect(sections([at('SPOILER', 'PROBLEM', 3), at('SPOILER', 'PROBLEM', 1), at('SPOILER', 'PROBLEM', 3), at('WORDS', 'PROBLEM', 5), at('WORDS', 'WARNING', 2)])).toEqual({ 'episode.spoilers': [1, 3], 'episode.words': [5] });
+    expect(sections([at('WORDS', 'WARNING', 2)])).toEqual({ 'episode.words': [2] });
+    // A finding about the whole script: no list, so the whole script is what is rewritten.
+    expect(sections([at('PARTS', 'PROBLEM', 2), at('PARTS', 'PROBLEM', null)])).toEqual({});
+    // The fact check's open issues, by their block; one that names none leaves the list out.
+    const open = (ref: string) => ({ ref, severity: 'CRITICAL' as const, kind: 'WRONG_NUMBER', note: 'wrong (test)', resolution: 'open: for the editor' });
+    expect(sections([], { factCheck: { verdict: 'x', issues: [open('4.2'), open('1.1')] } })).toEqual({ 'episode.fact-check': [1, 4] });
+    expect(sections([], { factCheck: { verdict: 'x', issues: [open('4.2'), open('the intro')] } })).toEqual({});
+    // A missing fact check is settled by a fact check, never by a rewrite: it names no section.
+    expect(sections([], { factCheck: null, unavailable: 'down (test)', unchecked: [1, 2] })).toEqual({});
+    // A report saved before the sections were kept still reads.
+    const saved = QualityReport.parse(JSON.parse(JSON.stringify(frameReport([at('WORDS', 'WARNING', 2)], plain))));
+    expect(saved.checks.find((c) => c.id === 'episode.words')!.sections).toEqual([2]);
+    const { sections: _none, ...older } = saved.checks[0]!;
+    expect(QualityReport.parse({ ...saved, checks: [older] }).checks[0]).toEqual(older);
   });
 
   it('fails closed, under its own check: a fact check that did not answer, or parts no answering fact check has covered, keep the version from approval', () => {
@@ -727,14 +945,50 @@ describe('the token budgets', () => {
   it("the frame's fact check answers in as many tokens as a film's (it may return a patch over every part)", () => {
     expect(DEFAULT_EPISODE_SCRIPT_CONFIG.maxTokens.factCheck).toBe(DEFAULT_SCRIPT_CONFIG.maxTokens.factCheck);
     expect(DEFAULT_EPISODE_SCRIPT_CONFIG.maxTokens.factCheck).toBe(48_000);
-    expect(episodeConfigOf({ ...DEFAULT_SCRIPT_CONFIG, maxTokens: { ...DEFAULT_SCRIPT_CONFIG.maxTokens, factCheck: 50_000 } }).maxTokens).toEqual({ write: 16_000, repair: 16_000, factCheck: 50_000 });
+    // KI-979: the writer's thinking counts against its limit too, so it has twice the 16k its parts were given.
+    expect(episodeConfigOf({ ...DEFAULT_SCRIPT_CONFIG, maxTokens: { ...DEFAULT_SCRIPT_CONFIG.maxTokens, factCheck: 50_000 } }).maxTokens).toEqual({ write: 32_000, repair: 32_000, factCheck: 50_000 });
+  });
+
+  it('KI-979: an answer cut off at the limit is asked for once more, at medium effort; any other failure is not', async () => {
+    const cutOff = () => new ProviderError('anthropic', 'episode-script.write: output truncated at max_tokens=32000', false);
+    const run = async (answers: (Error | string)[], known = false) => {
+      const asked: (ReasoningEffort | undefined)[] = [];
+      let kept = 0;
+      let before = 0;
+      const ask = async (effort?: ReasoningEffort) => {
+        asked.push(effort);
+        const next = answers.shift()!;
+        if (next instanceof Error) throw next;
+        return next;
+      };
+      const o = { known, keep: async () => { kept += 1; }, before: async () => { before += 1; } };
+      const out = await onceMoreWhenCutOff(ask, o).catch((e: unknown) => e);
+      return { out, asked, kept, before };
+    };
+    expect(await run(['the parts'])).toEqual({ out: 'the parts', asked: [undefined], kept: 0, before: 0 });
+    expect(await run([cutOff(), 'the parts'])).toEqual({ out: 'the parts', asked: [undefined, 'medium'], kept: 1, before: 1 });
+    // Cut off in an earlier attempt: the full ask is not bought again.
+    expect(await run(['the parts'], true)).toEqual({ out: 'the parts', asked: ['medium'], kept: 0, before: 1 });
+    // Cut off twice: it fails as it did before, never a third paid ask.
+    const twice = await run([cutOff(), cutOff(), 'never asked']);
+    expect(twice).toMatchObject({ asked: [undefined, 'medium'], kept: 1, before: 1 });
+    expect((twice.out as Error).message).toContain('output truncated');
+    const credit = await run([new ProviderError('anthropic', 'no credit (test)', false, { status: 402 })]);
+    expect(credit).toMatchObject({ asked: [undefined], kept: 0, before: 0 });
+    // The cost ceiling is asked before the second call: over it, nothing more is bought, and the cut-off is kept.
+    const over = new Error('over the ceiling (test)');
+    let calls = 0;
+    let kept = 0;
+    const overIt = { known: false, keep: async () => { kept += 1; }, before: async () => { throw over; } };
+    await expect(onceMoreWhenCutOff(async () => { calls += 1; throw cutOff(); }, overIt)).rejects.toBe(over);
+    expect([calls, kept]).toEqual([1, 1]);
   });
 });
 
 describe('the rubric and the prompts', () => {
-  it("episode-script.1 is the SCRIPT gate's data: the six §7.4 criteria, pass score 7.5", () => {
+  it("episode-script.3 is the SCRIPT gate's data: the six §7.4 criteria, pass score 7.5", () => {
     expect(Rubric.parse(EPISODE_SCRIPT_RUBRIC)).toEqual(EPISODE_SCRIPT_RUBRIC);
-    expect(EPISODE_SCRIPT_RUBRIC).toMatchObject({ gate: 'SCRIPT', version: 'episode-script.1', passScore: 7.5 });
+    expect(EPISODE_SCRIPT_RUBRIC).toMatchObject({ gate: 'SCRIPT', version: 'episode-script.3', passScore: 7.5 });
     expect(EPISODE_SCRIPT_RUBRIC.criteria.map((c) => [c.id, c.weight, c.passAt])).toEqual([
       ['cold-open-tease', 2, 7],
       ['intro', 1, 6],

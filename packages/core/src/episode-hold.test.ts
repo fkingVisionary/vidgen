@@ -739,7 +739,7 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
         lastFix,
       );
     const failed = watch('its new render failed');
-    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for. “Fix this” starts a new render, and pays for its planning again.');
+    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.');
     const unmade = watch('nothing was rendered');
     expect(unmade.sentence).toBe('No new video of “The Cobra Effect” was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).');
     for (const h of [failed, unmade]) {
@@ -775,7 +775,8 @@ describe('ownerHold: the presenter’s lines held for the owner at L0 (L0-FRAME,
     expect(script.sentence).toBe('The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.');
     expect(script.choices).toEqual([]);
     const fix = frame('frame-script', "The frame's script v2 for running order v1 is written and waits for the owner's approval (at L0 nothing judges or approves it on its own): read the presenter's lines on /projects/f/script and approve them, once what its checks found is fixed; the episode goes on by itself once they are approved");
-    expect(fix.sentence).toBe('The presenter’s lines are written, and their checks found something to fix. Fix it on the presenter’s script page, then approve them: the episode goes on by itself once you have.');
+    // KI-974: it names the button that does it, as the page has it (script-fix.ts in the web app).
+    expect(fix.sentence).toBe('The presenter’s lines are written, and their checks found something to fix. On the presenter’s script page, tap “Fix what the checks found”, or do what the page says if that button is not there. Then approve the new version: the episode goes on by itself once you have.');
     const voice = "The frame's script v1 for running order v1 is approved and waits to be voiced (at L0 nothing voices it on its own): have the presenter's lines voiced on /projects/f/voice?tab=generate&scope=full";
     const all = frame('frame-voice', `${voice}, then approve their narration; the episode goes on by itself once it is approved`);
     expect(all.sentence).toBe('The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.');

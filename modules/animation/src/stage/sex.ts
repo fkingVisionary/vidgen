@@ -1,5 +1,6 @@
 import type { CastCharacterSpec } from '@docengine/core';
 import { plainCharacter } from './plan.ts';
+import { plainWords, type WordsOf } from './plain-words.ts';
 import type { MemberSex } from './rules.ts';
 import type { CastPlanCharacter } from './types.ts';
 
@@ -102,9 +103,19 @@ export function sexClaims(plan: readonly CastPlanCharacter[], rows: readonly Sex
  * The spec a reused person is drawn again from when their drawing showed the wrong sex: the plan's words (what would
  * put text into the picture taken out, as for a person drawn new), the library's where the plan's are empty; the
  * library's key, basis and likeness. The library keeps these words, so the next plan's reuse reads who they are.
+ * `staged` (a channel with staging rules, KI-978): only the writing goes out of them, never a clause with a cap in it.
  */
-export function planSpec(c: CastPlanCharacter, row: CastCharacterSpec): CastCharacterSpec {
-  const plain = plainCharacter({ description: c.description, costume: c.costume, features: c.features, genericFigure: c.genericFigure }).character;
+export function planSpec(c: CastPlanCharacter, row: CastCharacterSpec, staged = false): CastCharacterSpec {
+  const said = { description: c.description, costume: c.costume, features: c.features, genericFigure: c.genericFigure };
+  const bare = (x: string | null, of: WordsOf = 'person') => plainWords(x ?? '', of).text;
+  const plain = staged
+    ? {
+        description: bare(said.description),
+        costume: bare(said.costume, 'thing'),
+        features: bare(said.features),
+        genericFigure: bare(said.genericFigure),
+      }
+    : plainCharacter(said).character;
   const or = (mine: string | null | undefined, theirs: string | null | undefined, max: number) => ((mine ?? '').trim() || (theirs ?? '').trim()).slice(0, max);
   return {
     ...row,

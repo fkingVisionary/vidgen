@@ -11,18 +11,25 @@ import type { OpeningStyle, Rubric, RubricCriterion } from '@docengine/core';
  * `framePrechecks` in episode.ts.
  */
 
+/**
+ * What a transition is judged on, as the writer's prompt asks for it (KI-979: it ends on the question or turn the next
+ * story's first line answers, never on the line itself). The versions below were raised with these words.
+ */
+const TRANSITIONS_QUESTION =
+  'Does each transition carry the last story\'s payoff to the question the next story\'s first line answers, without saying that line itself, naturally and without "next up" clichés?';
+
 const c = (id: string, label: string, question: string, weight: number, passAt: number): RubricCriterion => ({ id, label, question, weight, passAt });
 
 export const EPISODE_SCRIPT_RUBRIC: Rubric & { gate: 'SCRIPT' } = {
   gate: 'SCRIPT',
-  version: 'episode-script.1',
+  version: 'episode-script.3',
   artifact:
     "The episode's frame script under review: the cold open, the introduction, each transition (between which stories) and the conclusion as numbered sections, each block with the story claims it cites and their verdicts; the quality gate and the fact check. Name every fix by its section number.",
   passScore: 7.5,
   criteria: [
     c('cold-open-tease', 'Cold open tease', "Does the cold open tease the episode's most arresting verified moments, so the viewer must stay, without spoiling any payoff?", 2, 7),
     c('intro', 'Introduction', "Is the intro short and in the presenter's voice, with the tagline and a clear promise of what is coming?", 1, 6),
-    c('transitions', 'Transitions', 'Does each transition carry the last story\'s payoff into the next story\'s hook, naturally and without "next up" clichés?', 2, 6),
+    c('transitions', 'Transitions', TRANSITIONS_QUESTION, 2, 6),
     c('conclusion', 'Conclusion', 'Does the conclusion tie the theme together, add a last surprise and sign off?', 1.5, 6),
     c('accuracy', 'Accuracy', "Is every fact a story's approved claim, worded as its verdict allows, with nothing new?", 3, 7),
     c('presenter-voice', 'Presenter voice', 'First person, conversational, curious, occasionally cheeky, never mocking victims?', 1.5, 6),
@@ -36,7 +43,7 @@ export const EPISODE_SCRIPT_RUBRIC: Rubric & { gate: 'SCRIPT' } = {
  */
 export const EPISODE_SCRIPT_TITLE_FLASH_RUBRIC: Rubric & { gate: 'SCRIPT' } = {
   gate: 'SCRIPT',
-  version: 'episode-script.2-title-flash',
+  version: 'episode-script.4-title-flash',
   artifact:
     "The frame script: the title flash (the episode's title alone, written by code), the introduction, each transition (between which stories) and the conclusion as numbered sections, each block with its cited claims and verdicts; the quality gate and the fact check. Name every fix by section number.",
   passScore: 7.5,
@@ -56,8 +63,7 @@ export const EPISODE_SCRIPT_TITLE_FLASH_RUBRIC: Rubric & { gate: 'SCRIPT' } = {
  * The transitions question of a frame whose first transition opens with the episode's one ask to subscribe (SW-055):
  * the channel asks for that line, so it is judged on being short, warm and the presenter's own, never as a cliché.
  */
-export const SUBSCRIBE_TRANSITIONS_QUESTION =
-  'Does each transition carry the last story\'s payoff into the next story\'s hook, naturally and without "next up" clichés? The first transition opens with the episode\'s one short ask to subscribe, which the channel asks for: judge that line on being brief, warm and in the presenter\'s voice, not as a cliché; an ask anywhere else, or a second one, fails this criterion.';
+export const SUBSCRIBE_TRANSITIONS_QUESTION = `${TRANSITIONS_QUESTION} The first transition opens with the episode's one short ask to subscribe, which the channel asks for: judge that line on being brief, warm and in the presenter's voice, not as a cliché; an ask anywhere else, or a second one, fails this criterion.`;
 
 /**
  * The frame's SCRIPT rubric by how its episode opens: a teaser (EPISODE_SCRIPT_RUBRIC, as it always was) or a title

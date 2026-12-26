@@ -1,6 +1,7 @@
 import {
   AssemblyEntry,
   SIDE_JOBS,
+  STORY_PREVIEW_WORDS,
   StoryboardContent,
   VISUAL_APPROACH_LABELS,
   type ArtifactStatus,
@@ -36,7 +37,7 @@ import {
   type WhyChainView,
   DEFAULT_VISUAL_PROFILE_CONFIG,
 } from '@docengine/core';
-import type { Database, Project, StoryboardDecision, Tx, VisualProfile, VisualProfileFamily } from '@docengine/database';
+import { WHOLE_BOARD, type Database, type Project, type StoryboardDecision, type Tx, type VisualProfile, type VisualProfileFamily } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
 import { approvedScript, narrationFingerprint } from '@docengine/voice';
 import { z } from 'zod';
@@ -122,7 +123,29 @@ export async function liveQa(db: Db, loaded: LoadedStoryboard, catalog: VisualCa
 
 type SummaryRow = { id: string; version: number; status: string; scope: string; runtimeMs: number | null; beatCount: number; shotCount: number; estimatedCostUsd: unknown; costBasis: string | null; unpricedShotCount: number; qaPassed: boolean; qa: unknown; decidedBy: string | null; decidedAt: Date | null; createdBy: string | null; createdAt: Date };
 
-function summaryOf(row: SummaryRow, content: StoryboardContent, now: { stale: boolean; approval: NarrationApproval }): StoryboardSummaryView {
+/** KI-992: the previews among these versions that are the storyboard of their whole story (WHOLE_BOARD). */
+async function wholePreviews(db: Db, rows: readonly Pick<SummaryRow, 'id' | 'scope'>[]): Promise<ReadonlySet<string>> {
+  const ids = rows.filter((r) => r.scope === 'PARTIAL').map((r) => r.id);
+  if (!ids.length) return new Set();
+  const whole = await db.storyboard.findMany({ where: { id: { in: ids }, ...WHOLE_BOARD }, select: { id: true } });
+  return new Set(whole.map((b) => b.id));
+}
+
+/**
+ * KI-992: whether beats of this version are planned again as its story's own storyboard, by the phase job: a FULL one,
+ * and a story's preview of the whole recording that is the approved one now. What comes of it is a FULL version, under
+ * review at the storyboard gate as any other. A story recorded again since needs a new plan, not a re-plan.
+ */
+export async function replansWhole(
+  db: Db,
+  row: Pick<SummaryRow, 'id' | 'scope'> & { projectId: string; voiceAssemblyId: string | null },
+): Promise<boolean> {
+  if (row.scope === 'FULL') return true;
+  if (!(await wholePreviews(db, [row])).has(row.id)) return false;
+  return row.voiceAssemblyId !== null && row.voiceAssemblyId === (await gateAssemblyId(db, row.projectId));
+}
+
+function summaryOf(row: SummaryRow, content: StoryboardContent, now: { stale: boolean; approval: NarrationApproval; whole: ReadonlySet<string> }): StoryboardSummaryView {
   const qa = z.array(z.object({ severity: z.string() }).passthrough()).parse(row.qa);
   const n = content.inputs.narration;
   return {
@@ -130,6 +153,7 @@ function summaryOf(row: SummaryRow, content: StoryboardContent, now: { stale: bo
     version: row.version,
     status: row.status as StoryboardSummaryView['status'],
     scope: row.scope as StoryboardSummaryView['scope'],
+    ...(now.whole.has(row.id) ? { wholeStory: true as const } : {}),
     origin: content.provenance.origin,
     baseVersion: content.provenance.baseVersion,
     approach: content.approaches.chosen,
@@ -161,10 +185,11 @@ export async function storyboardSummaries(db: Db, projectId: string, catalog: Vi
     return { row: r, content, pinned };
   });
   const lives = await liveFactsMany(db, projectId, parsed.map((p) => ({ pinned: p.pinned, voiceRunId: p.row.voiceRunId })), catalog);
+  const whole = await wholePreviews(db, rows);
   return parsed.map((p, i) => {
     const live = lives[i]!;
     const stale = staleFindings(p.pinned, live);
-    return summaryOf(p.row, p.content, { stale: isStale(stale), approval: liveNarrationApproval(p.pinned, live, live.pinnedAssemblyStatus) });
+    return summaryOf(p.row, p.content, { stale: isStale(stale), approval: liveNarrationApproval(p.pinned, live, live.pinnedAssemblyStatus), whole });
   });
 }
 
@@ -185,7 +210,7 @@ export async function storyboardSummary(db: Db, projectId: string, catalog: Visu
   const pinnedPrior = prior ? pinnedOf(prior, StoryboardContent.parse(prior.content)) : null;
   const [live, livePrior] = await liveFactsMany(db, projectId, [{ pinned, voiceRunId: newest.voiceRunId }, ...(prior ? [{ pinned: pinnedPrior!, voiceRunId: prior.voiceRunId }] : [])], catalog);
   return {
-    ...summaryOf(newest, content, { stale: isStale(staleFindings(pinned, live!)), approval: liveNarrationApproval(pinned, live!, live!.pinnedAssemblyStatus) }),
+    ...summaryOf(newest, content, { stale: isStale(staleFindings(pinned, live!)), approval: liveNarrationApproval(pinned, live!, live!.pinnedAssemblyStatus), whole: await wholePreviews(db, [newest]) }),
     approved: prior ? { version: prior.version, stale: isStale(staleFindings(pinnedPrior!, livePrior!)) } : null,
   };
 }
@@ -391,7 +416,7 @@ async function versionView(c: VersionContext): Promise<StoryboardVersionView> {
   const newer = c.newer ? await newerOf(db, c.newer, planned.shots) : null;
   const superseded = await supersededOf(db, row);
   const versionDecisions = decisions.filter((d) => !d.shotId).reverse();
-  const summary = summaryOf(row, content, { stale: qa.stale, approval: qa.approval });
+  const summary = summaryOf(row, content, { stale: qa.stale, approval: qa.approval, whole: await wholePreviews(db, [row]) });
   return {
     ...summary,
     inputs: content.inputs,
@@ -485,24 +510,41 @@ export const PREVIEW_STATUSES: readonly ProjectStatus[] = SIDE_JOBS.STORYBOARD_P
 export const PHASE_STATUSES: readonly ProjectStatus[] = ['VOICE_COMPLETE', 'VISUAL_PLANNING', 'STORYBOARD_REVIEW', 'STORYBOARD_APPROVED'];
 export const phaseAllowed = (p: Pick<Project, 'status' | 'failedFromStatus'>) => PHASE_STATUSES.includes(p.status as ProjectStatus) || (p.status === 'FAILED' && p.failedFromStatus === 'VISUAL_PLANNING');
 
+/**
+ * A preview may be planned now. Never for an episode's story (KI-974): it is planned on its approved narration alone,
+ * and the server refuses the rest, so the page must not offer it.
+ */
+const previewAllowed = (p: Pick<Project, 'kind' | 'status'>) =>
+  p.kind !== 'EPISODE_STORY' && PREVIEW_STATUSES.includes(p.status as ProjectStatus);
+/** Why no storyboard can be planned at the project's status. */
+const notPlannedNow = (p: Pick<Project, 'kind' | 'status'>) =>
+  p.kind === 'EPISODE_STORY' && PREVIEW_STATUSES.includes(p.status as ProjectStatus)
+    ? STORY_PREVIEW_WORDS.plan
+    : 'A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation ' +
+      `(the project is ${p.status})`;
+
 const ok: EditorialAction = { allowed: true, reason: null };
 const no = (reason: string): EditorialAction => ({ allowed: false, reason });
 
-/** What the editor can do on the page now, and why not. */
-export function editorialOf(o: { project: Project; realStage: boolean; activeJob: { type: string; status: string } | null; approved: boolean; loaded: LoadedStoryboard | null; newest: number; underReview: string | null; canRetime: boolean }): StoryboardEditorialActions {
+/**
+ * What the editor can do on the page now, and why not. `whole`: a preview that is re-planned as its story's
+ * (replansWhole).
+ */
+export function editorialOf(o: { project: Project; realStage: boolean; activeJob: { type: string; status: string } | null; approved: boolean; loaded: LoadedStoryboard | null; newest: number; underReview: string | null; canRetime: boolean; whole?: boolean }): StoryboardEditorialActions {
   const { project, loaded } = o;
   // In words, and true of a job that has not started: the page shows this as the reason a button is off.
   const busy = o.activeJob ? no(`${planningNow(o.activeJob)}: wait for it to finish`) : null;
   const notReal = o.realStage ? null : no('The storyboard is planned by the model, which is not configured here (MOCK): nothing would be planned');
-  const generate = busy ?? notReal ?? (!o.approved ? no('Approve a script version and narrate it first: a storyboard is planned on the approved script\'s narration') : PREVIEW_STATUSES.includes(project.status as ProjectStatus) || phaseAllowed(project) ? ok : no(`A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation (the project is ${project.status})`));
+  const generate = busy ?? notReal ?? (!o.approved ? no('Approve a script version and narrate it first: a storyboard is planned on the approved script\'s narration') : previewAllowed(project) || phaseAllowed(project) ? ok : no(notPlannedNow(project)));
   if (!loaded) {
     const none = no('No storyboard version yet');
     return { generate, regenerateBeats: none, approach: none, edit: none, retime: none, restore: none, decide: none, decideShots: none };
   }
   const row = loaded.row;
   const newest = row.version === o.newest;
-  const kindAllowed = row.scope === 'FULL' ? phaseAllowed(project) : PREVIEW_STATUSES.includes(project.status as ProjectStatus);
-  const replan = busy ?? notReal ?? (!newest ? no(`v${o.newest} is the newest version: re-plan from it`) : !kindAllowed ? no(`A ${row.scope === 'FULL' ? 'whole-script storyboard' : 'preview'} is re-planned ${row.scope === 'FULL' ? 'from VOICE_COMPLETE until visual generation' : 'while the narration is reviewed or just approved'} (the project is ${project.status})`) : ok);
+  const whole = row.scope === 'FULL' || !!o.whole;
+  const kindAllowed = whole ? phaseAllowed(project) : previewAllowed(project);
+  const replan = busy ?? notReal ?? (!newest ? no(`v${o.newest} is the newest version: re-plan from it`) : !whole && project.kind === 'EPISODE_STORY' ? no(STORY_PREVIEW_WORDS.render) : !kindAllowed ? no(`A ${whole ? 'whole-script storyboard' : 'preview'} is re-planned ${whole ? 'from VOICE_COMPLETE until visual generation' : 'while the narration is reviewed or just approved'} (the project is ${project.status})`) : ok);
   const edit = busy ?? (!newest ? no(`v${o.newest} is the newest version: edit it, or restore this one first`) : ok);
   const reviewable = row.status === 'IN_REVIEW' || row.status === 'CHANGES_REQUESTED';
   // The version in review is decided even when a newer draft exists (an overtaken phase job's draft displaces no review).
@@ -547,7 +589,7 @@ export async function loadStoryboardView(deps: StoryboardViewDeps, project: Proj
     const entries = z.array(AssemblyEntry).min(1).safeParse(latest?.entries);
     canRetime = !!latest && latest.id !== loaded.row.voiceAssemblyId && entries.success && narrationFingerprint(entries.data) !== loaded.row.narrationFingerprint;
   }
-  const editorial = editorialOf({ project, realStage: deps.realStage, activeJob, approved, loaded, newest, underReview: underReview?.id ?? null, canRetime });
+  const editorial = editorialOf({ project, realStage: deps.realStage, activeJob, approved, loaded, newest, underReview: underReview?.id ?? null, canRetime, whole: loaded ? await replansWhole(db, loaded.row) : false });
   let storyboard: StoryboardVersionView | null = null;
   if (loaded) {
     const qa = await liveQa(db, loaded, catalog);
@@ -626,7 +668,7 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
     };
   });
   const gateRun = runs.find((r) => r.assemblies.some((a) => a.id === gate));
-  const kind: StoryboardInputsView['kind'] = gateRun && phaseAllowed(project) ? 'PHASE' : PREVIEW_STATUSES.includes(project.status as ProjectStatus) ? 'PREVIEW' : null;
+  const kind: StoryboardInputsView['kind'] = gateRun && phaseAllowed(project) ? 'PHASE' : previewAllowed(project) ? 'PREVIEW' : null;
   const blocked = !deps.realStage
     ? 'The storyboard is planned by the model, which is not configured here (MOCK)'
     : !approved
@@ -636,7 +678,7 @@ export async function loadStoryboardInputs(deps: StoryboardViewDeps, project: Pr
         : activeJob
           ? planningNow(activeJob)
           : !kind
-            ? `A storyboard is planned while the narration is reviewed or after it is approved, and before visual generation (the project is ${project.status})`
+            ? notPlannedNow(project)
             : production.mode === 'CHANNEL' && !production.family
               ? (production.notices[0] ?? "The channel's visual profile is not in the library: set it again")
               : null;

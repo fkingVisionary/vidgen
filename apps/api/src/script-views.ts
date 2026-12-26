@@ -1,8 +1,8 @@
 import {
+  CheckFinding,
   QualityReport,
   ScriptContent,
   StoryArchitectureContentV2,
-  runtimeTarget,
   scriptTiming,
   versionTarget,
   type ArtifactCostView,
@@ -24,8 +24,9 @@ import {
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { FRAME_SCRIPT_STATUSES } from '@docengine/pipeline';
-import { SCRIPT_INCLUDE, blockingDetails, checkScript, compareDrafts, evidenceChanges, factIssuesOf, loadById, moneyUses, narrationBlocks, scopeFor, scriptNames, toDraft, uncertaintyOf, voicePlan, type LoadedScript, type ScriptDraft, type ScriptRow } from '@docengine/script';
+import { SCRIPT_INCLUDE, blockingDetails, checkScript, compareDrafts, evidenceChanges, factIssuesOf, loadById, moneyUses, narrationBlocks, passesNow, scopeFor, scriptNames, toDraft, uncertaintyOf, voicePlan, type LoadedScript, type ScriptDraft, type ScriptRow } from '@docengine/script';
 import { changeReport, deliveryMark, diagnose, directionLeaks } from '@docengine/writing';
+import { z } from 'zod';
 import { jobCost } from './research-views.ts';
 import { evidenceFor } from './story-views.ts';
 
@@ -54,14 +55,46 @@ function summary(row: { id: string; version: number; status: ScriptSummaryView['
   };
 }
 
-export async function loadScriptSummary(db: Database, projectId: string): Promise<ScriptSummaryView | null> {
-  const row = await db.script.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, include: SUMMARY_INCLUDE });
-  return row ? summary(row) : null;
+/**
+ * The report of a version under review that failed by an older rule and passes today's, as its approval will find it
+ * (KI-974); null for any other, whose own stands.
+ */
+async function passedSince(
+  db: Database,
+  project: Project,
+  row: Pick<ScriptRow, 'id' | 'status' | 'storyId' | 'qualityPassed'>,
+): Promise<QualityReport | null> {
+  const failed = project.status === 'SCRIPT_REVIEW' && row.status === 'IN_REVIEW' && !row.qualityPassed;
+  return failed && row.storyId ? passesNow(db, row.id, row.storyId, project) : null;
+}
+
+export async function loadScriptSummary(db: Database, project: Project): Promise<ScriptSummaryView | null> {
+  const newest = { where: { projectId: project.id }, orderBy: { version: 'desc' }, include: SUMMARY_INCLUDE } as const;
+  const row = await db.script.findFirst(newest);
+  if (!row) return null;
+  return { ...summary(row), qualityPassed: row.qualityPassed || (await passedSince(db, project, row)) !== null };
+}
+
+/**
+ * A version's report as it was saved. A check may say more than its contract reads: what failed it, finding by finding
+ * (a story's script). It is optional, and kept for the page's one-tap fix, which writes only those sections again
+ * (KI-974); the sections that a check of the presenter's lines names are in the contract (KI-979).
+ */
+export function savedReport(raw: unknown): ReturnType<typeof QualityReport.safeParse> {
+  const report = QualityReport.safeParse(raw);
+  if (!report.success) return report;
+  const saved = (raw as { checks: { findings?: unknown }[] }).checks;
+  const checks = report.data.checks.map((c, i) => {
+    const findings = z.array(CheckFinding).safeParse(saved[i]?.findings);
+    return { ...c, ...(findings.success ? { findings: findings.data } : {}) };
+  });
+  return { ...report, data: { ...report.data, checks } };
 }
 
 async function loadVersionView(db: Database, project: Project, row: ScriptRow & { story: { version: number } | null; revisionOf: { version: number } | null }): Promise<ScriptVersionView> {
   const { draft, content } = toDraft(row);
-  const report = QualityReport.safeParse(row.qualityReport);
+  const today = await passedSince(db, project, row);
+  const report = savedReport(today ?? row.qualityReport);
   const architecture = row.storyId ? await db.storyArchitecture.findUnique({ where: { id: row.storyId }, select: { content: true, dossierId: true } }) : null;
   const arch = architecture ? StoryArchitectureContentV2.safeParse(architecture.content) : null;
   const blocks = draft.sections.flatMap((s) => s.blocks);
@@ -90,6 +123,7 @@ async function loadVersionView(db: Database, project: Project, row: ScriptRow & 
   const plan = voicePlan(draft);
   return {
     ...summary(row),
+    qualityPassed: row.qualityPassed || today !== null,
     content,
     sections,
     // A version cut to a length was written to it, and what is made from it will be too (KI-972).
@@ -118,7 +152,7 @@ export async function loadScriptView(db: Database, project: Project, opts: { ver
   const script = full ? await loadVersionView(db, project, full) : null;
   const archContent = approved ? StoryArchitectureContentV2.safeParse(approved.content) : null;
   return {
-    scripts: rows.map(summary),
+    scripts: rows.map((r) => ({ ...summary(r), ...(r.id === script?.id && { qualityPassed: script.qualityPassed }) })),
     script,
     architecture: approved
       ? {
@@ -136,7 +170,11 @@ export async function loadScriptView(db: Database, project: Project, opts: { ver
   };
 }
 
-function editorialActions(project: Project, shown: ScriptVersionView | null, approved: { id: string; version: number; engineVersion: number } | null, running: boolean, realStage: boolean): ScriptEditorialActions {
+/** What a presenter's line is changed by (KI-974): its section, written again by the episode's writer. */
+const FRAME_LINE = 'To change a line, use "Regenerate section" and say what to change';
+
+/** What may be done with the shown version now, and why not. The same rules as ProjectService's, which has the last word. */
+export function editorialActions(project: Pick<Project, 'kind' | 'status' | 'failedFromStatus'>, shown: ScriptVersionView | null, approved: { id: string; version: number; engineVersion: number } | null, running: boolean, realStage: boolean): ScriptEditorialActions {
   const failedScript = project.status === 'FAILED' && project.failedFromStatus === 'SCRIPT_DRAFT';
   const scriptPhase = ['STORY_APPROVED', 'SCRIPT_DRAFT', 'SCRIPT_REVIEW', 'SCRIPT_APPROVED'].includes(project.status) || failedScript;
   const base = !realStage
@@ -151,26 +189,34 @@ function editorialActions(project: Project, shown: ScriptVersionView | null, app
             ? `Architecture v${approved.version} was built by story engine 1; the script engine needs a Story Engine 2.0 architecture`
             : null;
   const current = shown && approved ? shown.content?.architecture?.id === approved.id : false;
-  const reviseReason = base ?? (!shown ? 'No script yet' : !current ? `Script v${shown.version} tells an earlier architecture: write a new draft` : null);
-  const editReason =
+  const storyRevise = base ?? (!shown ? 'No script yet' : !current ? `Script v${shown.version} tells an earlier architecture: write a new draft` : null);
+  // Under review is one question, whether its words are edited here another: a presenter's script is approved like any
+  // other but has no hand edits (KI-974), and one answer for both would refuse its approval with them.
+  const reviewReason =
     !shown ? 'No script yet' : project.status !== 'SCRIPT_REVIEW' ? `The script is edited while it is under review (the project is ${project.status})` : shown.status !== 'IN_REVIEW' ? `Script v${shown.version} is ${shown.status.toLowerCase()}: only the version under review can be changed` : null;
   const rejected = shown?.sections.filter((s) => s.reviewStatus === 'REJECTED').map((s) => s.sequenceNumber) ?? [];
-  const approveReason = editReason ?? (!shown!.qualityPassed ? 'Blocking quality findings: fix them before approving' : rejected.length ? `Rejected section(s) ${rejected.join(', ')}: rewrite or approve them first` : null);
+  const approveReason = reviewReason ?? (!shown!.qualityPassed ? 'Blocking quality findings: fix them before approving' : rejected.length ? `Rejected section(s) ${rejected.join(', ')}: rewrite or approve them first` : null);
   // An episode's frame script is fact-checked over every part, as it stands, for its running order (a stale order is refused when it is queued).
-  // The frame's other actions are the frame editor's (A7): here they keep the film rules, which refuse a frame for want of an architecture.
+  // Its sections are written again by the episode's writer from a brief (KI-974); nothing else here is for its lines.
   // Where ProjectService takes a frame's script job from (besides a failed script run): from VOICE_COMPLETE it rewinds the frame to the script phase.
   const frame = project.kind === 'EPISODE_FRAME';
   const framePhase = FRAME_SCRIPT_STATUSES.includes(project.status) || failedScript;
-  const frameFactCheckReason = !realStage
-    ? 'The script stage is a MOCK here: a fact check needs the real AI provider'
+  const frameReason = (what: string, done: string) => !realStage
+    ? `The script stage is a MOCK here: ${what} needs the real AI provider`
     : running
       ? 'A script job is running'
       : !framePhase
-        ? `Not while the project is in ${project.status}: a frame's script is checked from its first draft until its narration is complete`
+        ? `Not while the project is in ${project.status}: a frame's script is ${done} from its first draft until its narration is complete`
         : !shown
           ? 'No script yet'
           : null;
-  const factCheckReason = frame ? frameFactCheckReason : reviseReason;
+  const reviseReason = frame ? frameReason('writing', 'written again') : storyRevise;
+  const factCheckReason = frame ? frameReason('a fact check', 'checked') : storyRevise;
+  // Writing it from nothing is the episode's, for its running order: here it is never started for a frame.
+  const frameLine = shown ? FRAME_LINE : 'No script yet';
+  const editReason = frame ? frameLine : reviewReason;
+  const wholeReason = frame ? frameLine : reviseReason;
+  const generateReason = frame ? frameLine : base;
   const restoreReason = !shown
     ? 'No script yet'
     : project.status !== 'SCRIPT_REVIEW'
@@ -181,10 +227,10 @@ function editorialActions(project: Project, shown: ScriptVersionView | null, app
           ? `Script v${shown.version} tells an earlier architecture`
           : null;
   return {
-    generate: { allowed: base === null, reason: base },
+    generate: { allowed: generateReason === null, reason: generateReason },
     revise: { allowed: reviseReason === null, reason: reviseReason },
-    refine: { allowed: reviseReason === null, reason: reviseReason },
-    narrate: { allowed: reviseReason === null, reason: reviseReason },
+    refine: { allowed: wholeReason === null, reason: wholeReason },
+    narrate: { allowed: wholeReason === null, reason: wholeReason },
     factCheck: { allowed: factCheckReason === null, reason: factCheckReason },
     edit: { allowed: editReason === null, reason: editReason },
     approve: { allowed: approveReason === null, reason: approveReason },
@@ -281,7 +327,7 @@ export async function loadScriptEditorial(db: Database, projectId: string, versi
   const { draft, content } = loaded;
   const scope = row.storyId ? await scopeFor(db, row.storyId).catch(() => null) : null;
   const blocks = narrationBlocks(draft);
-  const findings = scope ? checkScript(draft, scope, { target: runtimeTarget(project), factIssues: factIssuesOf(content) }) : [];
+  const findings = scope ? checkScript(draft, scope, { target: versionTarget(project, row.stats), factIssues: factIssuesOf(content) }) : [];
   const kinds: Record<string, number> = {};
   for (const f of findings) kinds[f.kind] = (kinds[f.kind] ?? 0) + 1;
   const diagnostics = diagnose({ blocks, findings: kinds, money: scope ? moneyUses(draft, scope) : [], names: scope ? scriptNames(draft, scope) : [] }).diagnostics;

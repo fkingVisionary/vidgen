@@ -3,6 +3,8 @@ import { EPISODE_ESCALATED, EPISODE_PROGRESS_WORDS as W, EPISODE_RESUMED, type E
 import { EVENT } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
+import { scriptApproved } from '../../../test/fixtures/episode-director.ts';
+import { voiceProfile } from '../../../test/fixtures/episode-production.ts';
 import { frameRenderingStage, gate2Stage, heldStage, startedStage } from '../../../test/fixtures/episode-progress.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
 import { loadEpisodePage, loadEpisodeSummaries } from './episode-views.ts';
@@ -99,6 +101,8 @@ describe('the episode as a progress view (V4)', () => {
   it("the presenter's parts rendering: every story animated and in the order, the runtime checked, names to check", async () => {
     const f = await frameRenderingStage(db);
     const s2 = f.stories[1]!;
+    const rendering = { projectId: f.frameProjectId, type: 'EPISODE_FRAME_RENDER' } as const;
+    await db.job.updateMany({ where: rendering, data: { startedAt: new Date(Date.now() - 25.5 * 60_000) } });
 
     const page = await loadEpisodePage(db, f.episodeId);
     const g = page.progress;
@@ -110,7 +114,9 @@ describe('the episode as a progress view (V4)', () => {
       expect(s.runtime).toEqual({ seconds: 300, basis: 'ANIMATION' });
       expect(s.narration).toMatchObject({ url: expect.stringMatching(/^\/api\/voice\/assemblies\/.+\/audio$/) });
     }
+    // KI-976: his lane says when that began. The sentence on top, about no step of the episode's own, does not.
     expect(g.frame).toMatchObject({ state: 'WORKING', done: 3, total: 4, narration: { seconds: 160 } });
+    expect(g.frame!.started).toBe('Started 25 min ago.');
     expect(g.frame!.parts.map((p) => [p.label, p.state, p.seconds])).toEqual([
       ['Cold open', 'DONE', 12],
       ['Introduction', 'DONE', 12],
@@ -298,7 +304,15 @@ describe('the episode as a progress view (V4)', () => {
     const ep = await db.episode.findUniqueOrThrow({ where: { id: g2.episodeId }, select: { channelId: true } });
     const pub = await db.publication.create({ data: { projectId: g2.frameProjectId, channelId: ep.channelId, renderId: g2.gate2.cut.id, episodeCutId: g2.gate2.cut.id, packageId: g2.gate2.packageId, title: 'The pilot (test)', privacy: 'private', approvedBy: 'owner', status: 'UPLOADING' } });
     const uploading = await loadEpisodePage(db, g2.episodeId);
-    expect(uploading.progress.now.sentence).not.toBe('Out on YouTube, private');
+    // KI-335, KI-976: it says that it is uploading, as its Publishing section does, not that no step is running.
+    expect(uploading.progress.now).toMatchObject({ tone: 'NOW', sentence: 'Uploading to YouTube…' });
+    // KI-976: refused, it says so, in the same words (it said "Waiting: the next step is not running yet").
+    await db.publication.update({ where: { id: pub.id }, data: { status: 'FAILED', error: 'quotaExceeded (test)' } });
+    const failed = await loadEpisodePage(db, g2.episodeId);
+    expect(failed.journey.now).toMatchObject({ tone: 'FAILED', text: 'The upload did not go through' });
+    expect(failed.progress.now).toMatchObject({ tone: 'FAILED', sentence: 'The upload did not go through', more: failed.journey.now.more });
+    expect(failed.journey.now.more).toBeTruthy();
+    noCodes(failed);
     await db.publication.update({ where: { id: pub.id }, data: { status: 'PUBLISHED', uploadedAt: new Date(), url: 'https://example.invalid/watch' } });
     const out = await loadEpisodePage(db, g2.episodeId);
     expect(out.progress.now).toEqual({ tone: 'DONE', sentence: 'Out on YouTube, private', more: null });
@@ -306,5 +320,104 @@ describe('the episode as a progress view (V4)', () => {
     noCodes(out);
     const [card] = await loadEpisodeSummaries(db, {});
     expect(card!.progress.now.sentence).toBe('Out on YouTube, private');
+  });
+
+  it('KI-976: at its narration’s check at Manual, a story whose whole script is not recorded is to be recorded, not approved', async () => {
+    const ep = await startedStage(db);
+    const k2 = ep.stories[1]!;
+    await db.job.deleteMany({ where: { projectId: { in: ep.stories } } });
+    await scriptApproved(db, k2);
+    const came = new Date(Date.now() - 3 * 3_600_000);
+    await db.project.update({ where: { id: k2 }, data: { status: 'VOICE_REVIEW', statusChangedAt: came } });
+    await db.episode.update({ where: { id: ep.episodeId }, data: { status: 'NARRATING' } });
+    const old = await db.script.findFirstOrThrow({ where: { projectId: k2, status: 'APPROVED' } });
+    const profileId = await voiceProfile(db);
+    const { id: languageVersionId } = await db.languageVersion.upsert({ where: { projectId_language: { projectId: k2, language: 'en' } }, create: { projectId: k2, language: 'en' }, update: {} });
+    const run = (scriptId: string, kind: 'AUDITION' | 'FULL', number: number) => db.voiceRun.create({ data: { projectId: k2, languageVersionId, scriptId, profileId, number, kind, scope: { kind }, strategy: 'RESTRAINED', settings: {} } });
+    const step = async () => (await loadEpisodePage(db, ep.episodeId)).progress.needsYou.find((n) => n.projectId === k2)!;
+    const start = { kind: 'STEP', title: expect.stringMatching(/: start the recording$/), detail: W.you.record.why, href: `/projects/${k2}/voice?tab=generate&scope=full`, card: 'NEXT_STEP', since: came.toISOString() };
+
+    // A short try of the voice alone: there is nothing to approve yet.
+    await run(old.id, 'AUDITION', 1);
+    expect(await step()).toMatchObject(start);
+    // The whole script recorded: its approval waits.
+    await run(old.id, 'FULL', 2);
+    expect(await step()).toMatchObject({ title: expect.stringMatching(/: approve its narration$/), href: `/projects/${k2}/voice#narration-gate`, card: 'STAGE_GATE' });
+    // A newer script approved since: the recording is of an older one.
+    await db.script.create({ data: { projectId: k2, storyId: old.storyId, version: 2, status: 'APPROVED', title: 'A story (test)', estimatedDurationSec: 330, qualityPassed: true } });
+    expect(await step()).toMatchObject(start);
+    noCodes(await loadEpisodePage(db, ep.episodeId));
+  });
+
+  it.each([
+    ['ASSEMBLING', 'EPISODE_ASSEMBLE', W.now.own.ASSEMBLING],
+    ['QA', 'EPISODE_QA', W.now.own.QA],
+  ] as const)('KI-976: the episode’s own step at %s says when it began, on its page and its card', async (...at) => {
+    const [status, type, doing] = at;
+    const f = await frameRenderingStage(db);
+    const projectId = f.frameProjectId;
+    await db.voicePronunciation.updateMany({ where: { term: { in: f.names } }, data: { status: 'APPROVED' } });
+    await db.job.updateMany({ where: { projectId }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await db.episodeSegment.updateMany({ where: { episodeId: f.episodeId }, data: { status: 'RENDERED' } });
+    await db.episode.update({ where: { id: f.episodeId }, data: { status } });
+    const startedAt = new Date(Date.now() - 12.5 * 60_000);
+    const own = await db.job.create({ data: { projectId, type, status: 'RUNNING', phaseSeq: 1, attempts: 1, startedAt } });
+    const now = async () => (await loadEpisodePage(db, f.episodeId)).progress.now;
+    expect(await now()).toMatchObject({ tone: 'NOW', sentence: `Working: ${doing}`, started: 'Started 12 min ago.' });
+    expect((await loadEpisodeSummaries(db, { open: true }))[0]!.progress.now.started).toBe('Started 12 min ago.');
+    // Tried again, it says so; only waiting to start, it has no start to say.
+    await db.job.update({ where: { id: own.id }, data: { attempts: 2 } });
+    expect((await now()).started).toBe('Started again 12 min ago.');
+    await db.job.update({ where: { id: own.id }, data: { status: 'QUEUED' } });
+    expect(await now()).not.toHaveProperty('started');
+  });
+
+  it('KI-976: a render says when it began and what a first one takes; failed, it waits since it ended', async () => {
+    const ep = await heldStage(db);
+    const k1 = ep.stories[0]!;
+    await db.episode.update({ where: { id: ep.episodeId }, data: { status: 'PRODUCING', holdReason: null, heldAt: null } });
+    const script = await db.script.findFirstOrThrow({ where: { projectId: k1, status: 'APPROVED' } });
+    const board = await db.storyboard.create({ data: { projectId: k1, scriptId: script.id, version: 1, status: 'APPROVED', shotCount: 12 } });
+    await db.project.update({ where: { id: k1 }, data: { status: 'STORYBOARD_APPROVED', statusChangedAt: new Date(Date.now() - 9 * 3_600_000) } });
+    const at = new Date(Date.now() - 80.5 * 60_000);
+    const job = await db.job.create({ data: { projectId: k1, type: 'ANIMATION_RENDER', status: 'RUNNING', phaseSeq: 9, attempts: 1, startedAt: at } });
+    const render = await db.animationRender.create({ data: { projectId: k1, storyboardId: board.id, storyboardVersion: 1, status: 'RUNNING', maxCostUsd: 1, startedAt: at } });
+    const lane = async () => (await loadEpisodePage(db, ep.episodeId)).progress.stories.find((s) => s.projectId === k1)!;
+    expect(await lane()).toMatchObject({ state: 'WORKING', doing: W.working.RENDER, started: "Started 1 h 20 min ago. A story's first render takes several hours." });
+    // K3's research runs too: its own start, and nothing of a render.
+    expect((await loadEpisodePage(db, ep.episodeId)).progress.stories.find((s) => s.projectId === ep.stories[2]!)).toMatchObject({ state: 'WORKING', started: 'Started just now.' });
+
+    // What it said in the try that runs changes nothing. A shutdown hands the try back, so a render that carried on
+    // after one is on its first try again: what it said before its present start tells that it had been worked on.
+    const said = { projectId: k1, jobId: job.id, type: EVENT.JOB_PROGRESS, message: 'Rendering: 40% (test)' };
+    await db.projectEvent.create({ data: { ...said, createdAt: new Date(at.getTime() + 60_000) } });
+    expect((await lane()).started).toMatch(/^Started 1 h 20 min ago\./);
+    await db.job.update({ where: { id: job.id }, data: { startedAt: new Date(Date.now() - 10.5 * 60_000) } });
+    expect(await db.job.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ attempts: 1 });
+    expect((await lane()).started).toBe("Started again 10 min ago. A story's first render takes several hours.");
+
+    // A step that says nothing while it calls a service: a call made before its present start tells the same. So does a
+    // second try, whatever is recorded of the first.
+    const k3 = ep.stories[2]!;
+    const research = await db.job.findFirstOrThrow({ where: { projectId: k3, type: 'RESEARCH' } });
+    const third = async () => {
+      const { stories } = (await loadEpisodePage(db, ep.episodeId)).progress;
+      return stories.find((s) => s.projectId === k3)!.started;
+    };
+    const call = { projectId: k3, jobId: research.id, provider: 'mock', kind: 'AI', operation: 'test', isMock: true } as const;
+    await db.providerCall.create({ data: { ...call, startedAt: new Date() } });
+    expect(await third()).toBe('Started just now.');
+    const old = await db.providerCall.create({ data: { ...call, startedAt: new Date(Date.now() - 3_600_000) } });
+    expect(await third()).toBe('Started again just now.');
+    await db.providerCall.delete({ where: { id: old.id } });
+    await db.job.update({ where: { id: research.id }, data: { attempts: 2 } });
+    expect(await third()).toBe('Started again just now.');
+
+    // It fails: it is the owner's at Manual, since it ended (the status it stands at is hours old).
+    const ended = new Date(Date.now() - 5 * 60_000);
+    await db.job.update({ where: { id: job.id }, data: { status: 'FAILED', completedAt: ended } });
+    await db.animationRender.update({ where: { id: render.id }, data: { status: 'FAILED', error: 'out of credit', finishedAt: ended } });
+    expect(await lane()).not.toHaveProperty('started');
+    expect((await loadEpisodePage(db, ep.episodeId)).progress.needsYou.find((n) => n.projectId === k1)).toMatchObject({ kind: 'STEP', card: 'RENDER_FAILED', since: ended.toISOString() });
   });
 });

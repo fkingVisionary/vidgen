@@ -1,3 +1,4 @@
+import { FRAME_CHECKS, frameReport, type FrameFinding } from '@docengine/script';
 import { LOOK_BROKEN_MAX, MOUTH_LEVEL, NARRATOR_AWAY_REASONS, NARRATOR_MOUTH, encodeMouthLevels, narratorMouthOffFrames, presenterMascotFilesIn, type AnimationPresenterReport, type NarratorAwayReason } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { renderFactsOf } from './artifacts.ts';
@@ -640,5 +641,33 @@ describe('no failed check of a render is left unsaid (KI-908)', () => {
     // With scenes under its bar the check is read through them, as before.
     const under = renderPrecheck({ ...CLEAN, failedChecks: [{ name: 'look', detail: '1 under the bar' }], lookFailing: [{ id: 'SH009', shotKey: 'SH009', score: 4, issues: ['too dark'] }] })!;
     expect(under.summary).not.toContain('gave no verdict');
+  });
+});
+
+describe('a frame report check the pre-checks found again is listed once (KI-979)', () => {
+  const problem = (kind: FrameFinding['kind'], section: number, part: string, detail: string): FrameFinding => ({ kind, severity: 'PROBLEM', section, part, ref: `${section}.1`, detail: `Section ${section} (${part}), block ${section}.1: ${detail}` });
+  const extra = { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, stories: [], titleFlash: true, subscribeAsk: true };
+  /** The gate's pre-check of a frame whose report failed on `findings`, which the pre-checks found again. */
+  const again = (findings: FrameFinding[]) => {
+    const report = frameReport(findings, extra);
+    const failedChecks = report.checks.filter((c) => c.status === 'FAIL').map((c) => ({ id: c.id, label: c.label, detail: c.detail }));
+    return precheck({ gate: 'SCRIPT', qualityPassed: report.passed, failedChecks, rejectedSections: [], frameFindings: findings })!;
+  };
+
+  it('every check of the report that holds findings is known to the gate: a new one cannot be left out', () => {
+    const ids = frameReport([], extra).checks.map((c) => c.id);
+    // The fact check's two rows are settled by a fact check, and the narration row by the stories' own narration.
+    const own = ['episode.fact-check', 'episode.fact-checked', 'episode.narration'];
+    expect(ids).toEqual(expect.arrayContaining(own));
+    expect([...verdict.FRAME_CHECKS_PRECHECKED.keys()].sort()).toEqual(ids.filter((id) => !own.includes(id)).sort());
+    for (const c of FRAME_CHECKS) expect(verdict.FRAME_CHECKS_PRECHECKED.get(c.id), c.id).toEqual(c.kinds);
+  });
+
+  it("the opening's and the ask's problems are one fix each, of their own part", () => {
+    const spoiled = problem('INTRO_SPOILER', 2, 'INTRO', 'names Hanoi, which is S1\'s (test)');
+    const title = problem('TITLE', 1, 'COLD_OPEN', 'reads something else than the title (test)');
+    const ask = problem('SUBSCRIBE', 3, 'T1', 'asks twice (test)');
+    expect(again([spoiled]).fixes).toEqual([{ instruction: "Section 2 (INTRO): block 2.1: names Hanoi, which is S1's (test)", target: '2' }]);
+    expect(again([title, spoiled, ask]).fixes.map((x) => x.target)).toEqual(['1', '2', '3']);
   });
 });

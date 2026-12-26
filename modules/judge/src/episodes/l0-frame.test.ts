@@ -479,6 +479,43 @@ describe("a frame step its own money does not cover: “go on” allows the amou
     expect(said(free).choices).toEqual([{ action: 'CONTINUE', label: 'Try that step again', aboutUsd: null }]);
   });
 
+  it('KI-979: the narrated frame asks nothing about a length the owner went on at before it was written', () => {
+    // The window is 5–15 minutes; the owner went on at 16:00 when the scripts were estimated.
+    const measured = (storySeconds: number, o: { orderVersion?: number; answered?: boolean; recordedToo?: boolean } = {}) => {
+      const voice = { id: ASSEMBLY, totalDurationMs: 100_000, createdAt: at('2026-12-07T10:30:00.000Z') };
+      const { snap, x } = withMoney({ status: 'VOICE_COMPLETE', approved, voice, jobs: [job('SCRIPT', 'SUCCEEDED'), job('VOICE', 'SUCCEEDED')] }, { spentUsd: 5.2, capUsd: 6 }, [], []);
+      const c = snap.candidates[0]!;
+      const window = { minSec: 300, maxSec: 900 };
+      const asked: RuntimeCheck = { stage: 'ESTIMATE', orderVersion: o.orderVersion ?? 1, window, totalSec: 960, stories: [{ key: c.key, sec: 860 }], frameSec: 100, action: 'ESCALATE', target: null };
+      const row = { standby: null, wanted: null, tighten: null, createdAt: at('2026-12-07T09:00:00.000Z') };
+      const askedKey = runtimeCheckKey('ESTIMATE', asked.orderVersion, ['script-1']);
+      const view: ProductionView = {
+        ...x.view,
+        stories: new Map([[c.key, { candidateKey: c.key, candidateId: c.id, projectId: P1, tone: 'wry', preferredHits: 0, script: { id: 'script-1', version: 1, estimatedSec: 860 }, voice: { id: STORY_VOICE, totalDurationMs: storySeconds * 1000 - 800 } }]]),
+        checks: [{ ...row, id: 'check-asked', key: askedKey, check: asked }],
+      };
+      const held: EpisodeSnapshot = {
+        ...snap,
+        episode: { ...snap.episode, settings: { ...snap.episode.settings!, runtimeMinutes: { min: 5, max: 15 } } },
+        resumes: o.answered === false ? [] : [{ ...goOn(`runtime:${askedKey}`), action: 'PROCEED' as const }],
+      };
+      const first = decideFrame(held, { ...x, view });
+      if (!o.recordedToo) return first;
+      const { key, check } = (first as { action: { key: string; check: RuntimeCheck } }).action;
+      return decideFrame(held, { ...x, view: { ...view, checks: [...view.checks, { ...row, id: 'check-frame', key, check }] } });
+    };
+    // 30 s longer: recorded with its real numbers and the reason, then the lane goes on (null: nothing to decide here).
+    const said30 = measured(890);
+    expect(said30).toMatchObject({ kind: 'act', action: { kind: 'RUNTIME', check: { stage: 'FRAME', action: 'ESCALATE', target: null, totalSec: 990 }, note: 'the owner already went on at 16 min' } });
+    expect(said30 && 'why' in said30 ? said30.why : '').toBe('the frame is narrated: the episode measures 16.5 min: the owner already went on at 16 min');
+    expect(measured(890, { recordedToo: true })).toBeNull();
+    // Two minutes longer, no answer, an answer about another running order, or too short instead: asked as before.
+    for (const ask of [measured(980, { recordedToo: true }), measured(890, { recordedToo: true, answered: false }), measured(890, { recordedToo: true, orderVersion: 2 }), measured(180, { recordedToo: true })]) {
+      expect(ask).toMatchObject({ kind: 'hold', hold: { kind: 'runtime', code: 'runtime-window' } });
+    }
+    expect((measured(980) as { action: object }).action).not.toHaveProperty('note');
+  });
+
   it("what a frame render may spend on presenter pictures is the render stage's own ceiling", () => {
     // The judge package does not depend on episode-media: the figure is kept here too, and read against its source.
     const source = readFileSync(new URL('../../../episode-media/src/frame-render.ts', import.meta.url), 'utf8');

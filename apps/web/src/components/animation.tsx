@@ -1,4 +1,4 @@
-import { ANIMATION_RENDER_LIST_LIMIT, LOOK_BROKEN_MAX, lookTiers, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
+import { ANIMATION_RENDER_LIST_LIMIT, LOOK_BROKEN_MAX, lookTiers, startedWords, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -258,9 +258,19 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
 
 // ── Progress and the renders ─────────────────────────────────────────────────
 
-/** A render waiting or running: what it does now (the job's latest progress), updating as it goes. */
-export function RenderProgress({ project: p, render }: { project: ProjectDetailView; render: Pick<AnimationRenderSummaryView, 'status' | 'storyboardVersion'> }) {
+/**
+ * A render waiting or running: what it does now (the job's latest progress), updating as it goes. KI-976: and when it
+ * began, with what a story's first one takes: the server says which that is, as it does on the episode's page.
+ */
+export function RenderProgress({ project: p, render }: {
+  project: ProjectDetailView;
+  render: Pick<AnimationRenderSummaryView, 'status' | 'storyboardVersion'>;
+}) {
   const latest = render.status === 'RUNNING' ? renderProgressEvent(p) : null;
+  const running = render.status === 'RUNNING';
+  const job = running ? p.jobs.find((j) => j.type === 'ANIMATION_RENDER' && j.status === 'RUNNING') : undefined;
+  const { startedAgain: again, firstRender } = job ?? {};
+  const started = job ? startedWords(job.startedAt, new Date(), { again, firstRender }) : null;
   // The page reads its project again every few seconds while a job runs, so the time is told afresh with it.
   const last = latest ? lastStepWords(latest.createdAt, Date.now()) : null;
   return (
@@ -268,6 +278,7 @@ export function RenderProgress({ project: p, render }: { project: ProjectDetailV
       <p className="font-medium">
         {render.status === 'QUEUED' ? 'Waiting to start' : 'Rendering'} the animated video of storyboard v{render.storyboardVersion}: choreography, cast images, the render, the mix, then the checks. This page updates as it goes.
       </p>
+      {started && <p className="mt-1 text-sm break-words" data-started>{started}</p>}
       {/* KI-911: the job's own progress line names frames and parts; said in plain words, and only once it runs. */}
       {latest && <p className="mt-1 text-sm break-words">{progressWords(latest.message)}</p>}
       {last && (
@@ -519,7 +530,7 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
       {r.status === 'FAILED' && r.error && (
         <p className="rounded-md bg-red-50 p-3 text-sm break-words text-red-800" data-render-error>
           {/* The stored reason says what happened, what is kept and what to do first; where Retry is, is said here, once. */}
-          The render failed: {plainReason(r.error).replace(/\.$/, '')}. Retry is on its failed job in the project&apos;s Jobs list, and reuses the planning and drawings already paid for. Rendering it again with the form above reuses the drawings, but pays for the planning again.
+          The render failed: {plainReason(r.error).replace(/\.$/, '')}. Retry is on its failed job in the project&apos;s Jobs list, and reuses the planning and drawings already paid for, unless the studio was updated since: then the planning is paid again. Rendering it again with the form above reuses the drawings, but pays for the planning again.
         </p>
       )}
       {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}

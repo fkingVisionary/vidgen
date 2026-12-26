@@ -1,6 +1,6 @@
 import { fixtureDraft, fixtureScope } from '@docengine/script/testing';
 import { describe, expect, it } from 'vitest';
-import { buildSpine, SpineIntegrityError } from './spine.ts';
+import { buildSpine, nearestPoint, SpineIntegrityError } from './spine.ts';
 import { domainFilm, sketchDraft, syntheticSpine, withRowIds } from './testing.ts';
 import { timeStoryboard } from './timing.ts';
 
@@ -188,5 +188,42 @@ describe('integrity: the narration must belong to the script', () => {
     const { script } = history();
     const narration = syntheticSpine(script, { blocks: ['1.1', '1.2'] });
     expect(() => buildSpine({ ...narration, run: { ...narration.run, scopeBlockKeys: ['1.1', '1.2', '1.3'] } }, script)).toThrow(/block 1\.3 is not narrated in full/);
+  });
+});
+
+describe('the listed cut point an unlisted one must have meant (KI-977)', () => {
+  // The twenty words of 1.3 are listed at 1.3:1, 1.3:9, 1.3:16 and its end.
+  const { spine } = history().facts;
+  const all = { from: 0, to: spine.words.length };
+  const at = (id: string) => spine.point(id)!.position;
+  const meant = (id: string, within = all, of = spine) => nearestPoint(of, id, within)?.id ?? null;
+
+  it('is the nearest of the same block, at most four words away, the earlier of two as near', () => {
+    const table: [string, string | null][] = [
+      ['1.3:3', '1.3:1'],
+      ['1.3:5', '1.3:1'],
+      ['1.3:6', '1.3:9'],
+      ['1.3:14', '1.3:16'],
+      ['1.3:19', '1.3:end'],
+      // The last block ends where the narration does.
+      ['3.1:8', '⟨end⟩'],
+      // Not a word of the block, a block that is not narrated, no word at all.
+      ['1.3:21', null],
+      ['9.9:3', null],
+      ['the start', null],
+      ['⟨start⟩', null],
+    ];
+    for (const [id, point] of table) expect(meant(id), id).toBe(point);
+    // A take without word times is listed at its two ends alone: its middle has none near.
+    const untimed = domainFilm('history', { missingAlignment: ['1.3'] }).facts.spine;
+    expect(['1.3:4', '1.3:10', '1.3:17'].map((id) => meant(id, all, untimed))).toEqual(['1.2:end', null, '1.3:end']);
+  });
+
+  it("stays inside the positions its caller allows, so in its beat and off the shot's other end", () => {
+    // The shot starts at 1.3:1: its end is not read as that same point, and no other is within four words.
+    expect(meant('1.3:3', { from: at('1.3:1') + 1, to: spine.words.length })).toBeNull();
+    // The beat ends at 1.3:9: 1.3:14 is nearest to the point after it, and too far from the ones inside.
+    expect(meant('1.3:14', { from: 0, to: at('1.3:9') })).toBeNull();
+    expect(meant('1.3:12', { from: 0, to: at('1.3:9') })).toBe('1.3:9');
   });
 });

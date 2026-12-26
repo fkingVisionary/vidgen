@@ -1,4 +1,4 @@
-import { SCRIPT_SCORES, SCRIPT_TIMING, fmtClock, fmtVariance, type CoherenceIssue, type QualityCheck, type QualityJudgment, type QualityMeasurement, type QualityReport, type ScriptContent, type ScriptTiming } from '@docengine/core';
+import { SCRIPT_SCORES, SCRIPT_TIMING, fmtClock, fmtVariance, type CheckFinding, type CoherenceIssue, type QualityCheck, type QualityJudgment, type QualityMeasurement, type QualityReport, type ScriptContent, type ScriptTiming } from '@docengine/core';
 import { rhythmProfile, summarise as fingerprint } from '@docengine/writing';
 import { factIssuesOf } from './carry.ts';
 import { allBlocks, type ScriptDraft } from './draft.ts';
@@ -50,6 +50,15 @@ const GROUPS: { id: string; label: string; kinds: ScriptFindingKind[] }[] = [
 
 const summarise = (fs: readonly ScriptFinding[], max = 6) => fs.slice(0, max).map((f) => f.detail).join('; ') + (fs.length > max ? `; (+${fs.length - max} more)` : '');
 
+/** Blocking faults of the whole telling: writing the section they stand in again does not settle them. */
+const WHOLE_SCRIPT: readonly ScriptFindingKind[] = ['CENTRAL_QUESTION_NOT_POSED', 'CENTRAL_QUESTION_ABANDONED'];
+
+/** A finding that fails a check, with the section to write again for it ("3.4" and "S3" are section 3; KI-974). */
+function failedFinding(f: ScriptFinding): CheckFinding {
+  const section = WHOLE_SCRIPT.includes(f.kind) ? undefined : /^S?(\d+)(?:\.\d+)?$/.exec(f.ref ?? '')?.[1];
+  return { detail: f.detail, section: section === undefined ? null : Number(section) };
+}
+
 const EVIDENCE_KINDS: ScriptFindingKind[] = ['BLOCK_WITHOUT_EVIDENCE', 'UNSUPPORTED_FIGURE', 'PERSON_WITHOUT_EVIDENCE', 'ASSERTION_UNCITED', 'CLAIM_LINK_LOST', 'UNCERTAINTY_UPGRADED', 'UNCITED_CLAIM_MATCH'];
 const refsOf = (fs: readonly ScriptFinding[], kinds: readonly ScriptFindingKind[]) => fs.filter((f) => kinds.includes(f.kind)).map((f) => f.ref ?? 'script');
 const listed = (refs: readonly string[]) => (refs.length ? `${refs.slice(0, 12).join(', ')}${refs.length > 12 ? ` (+${refs.length - 12})` : ''}` : null);
@@ -72,7 +81,17 @@ export function computeScriptReport(args: {
     // A group fails on a blocking finding, never on a warning that shares its group.
     const failing = fs.filter((f) => SCRIPT_BLOCKING.includes(f.kind));
     const shown = [...failing, ...fs.filter((f) => !failing.includes(f))];
-    checks.push({ id: g.id, label: g.label, status: fs.length === 0 ? 'PASS' : failing.length ? 'FAIL' : 'WARN', detail: fs.length ? summarise(shown) : 'No findings', metric: fs.length, threshold: 0 });
+    const check: QualityCheck & { findings?: CheckFinding[] } = {
+      id: g.id,
+      label: g.label,
+      status: fs.length === 0 ? 'PASS' : failing.length ? 'FAIL' : 'WARN',
+      detail: fs.length ? summarise(shown) : 'No findings',
+      metric: fs.length,
+      threshold: 0,
+      // KI-974: what failed it, apart from the warnings in its text, so that the page's fix writes only that again.
+      ...(failing.length ? { findings: failing.map(failedFinding) } : {}),
+    };
+    checks.push(check);
   }
   // Runtime, with its numbers.
   const off = findings.some((f) => f.kind === 'RUNTIME_OFF');

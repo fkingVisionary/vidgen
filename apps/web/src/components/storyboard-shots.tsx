@@ -50,13 +50,13 @@ import {
   type VisualBeatView,
   type VisualTreatment,
 } from '@docengine/core';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { cutPointsBetween, decisionText, lowerClasses, moved, nextInBeat, nextShot, rangeText, recommendationText, relationText, secondsText, shotCostText, shotForm, shotFormProblems, shotPatch, estimateUsd, type ShotForm, type SubjectRow } from '../storyboard-plan.ts';
 import { blockingFix, fixWords } from '../storyboard-fix.ts';
 import { sentJobWords } from '../storyboard-job-words.ts';
 import { ClassBadge } from './script.tsx';
-import { DepictionBadge, RaceNotice, ReviewBadge, StoryboardFindings, ToneChip, TreatmentBadge, WhyChain, useEdits, useStoryboardRequest, type EditContext } from './storyboard.tsx';
+import { DepictionBadge, PlanTermsContext, RaceNotice, ReviewBadge, StoryboardFindings, ToneChip, TreatmentBadge, WhyChain, useEdits, useStoryboardRequest, type EditContext } from './storyboard.tsx';
 import { approve, danger, input, link, pill, primary, secondary, summary } from './ui.ts';
 
 /**
@@ -206,6 +206,7 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
   const [keys, setKeys] = useState<string[]>(preset);
   const [instructions, setInstructions] = useState('');
   const [confirmed, setConfirmed] = useState<string | null>(null);
+  const { cost, again } = useContext(PlanTermsContext);
   // The tick belongs to these beats of this version, with these instructions.
   const request = JSON.stringify({ id: v.id, keys, instructions });
   const send = useStoryboardRequest(
@@ -238,7 +239,10 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
       </label>
       <label className="flex items-start gap-2 text-xs">
         <input type="checkbox" className="mt-0.5" checked={confirmed === request} onChange={(e) => setConfirmed(e.target.checked ? request : null)} />
-        <span>I confirm a paid planning job for {keys.length ? keys.join(', ') : 'the beats chosen'}: model calls only, within the planning ceiling. Nothing is generated; a new version is saved and this one is kept.</span>
+        <span>
+          I confirm a paid planning job for {keys.length ? keys.join(', ') : 'the beats chosen'}: model calls only,{' '}
+          {cost}. Nothing is generated; a new version is saved and this one is kept.{again ? ` ${again}` : ''}
+        </span>
       </label>
       <button type="button" disabled={!keys.length || confirmed !== request || send.isPending} onClick={() => send.mutate(undefined)} className={primary}>
         Re-plan {keys.length === 1 ? keys[0] : `${keys.length} beats`}
@@ -270,6 +274,7 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
 export function FixBlockingFindings({ version: v, replan, job = null }: { version: StoryboardVersionView; replan: EditorialAction; job?: Pick<JobView, 'status' | 'attempts'> | null }) {
   const fix = blockingFix(v);
   const [confirmed, setConfirmed] = useState<string | null>(null);
+  const { cost, again } = useContext(PlanTermsContext);
   const request = JSON.stringify({ id: v.id, keys: fix?.beatKeys ?? [] });
   const send = useStoryboardRequest(
     () => api.regenerateBeats(v.id, { beatKeys: fix!.beatKeys, instructions: fix!.instructions, expectedVersion: v.version, confirm: true }),
@@ -292,7 +297,8 @@ export function FixBlockingFindings({ version: v, replan, job = null }: { versio
           <label className="flex items-start gap-2 text-xs">
             <input type="checkbox" className="mt-0.5" checked={confirmed === request} onChange={(e) => setConfirmed(e.target.checked ? request : null)} />
             <span>
-              I confirm a paid planning job for {fix.beatKeys.join(', ')}, {words.confirm}: model calls only, within the planning ceiling. Nothing is generated.
+              I confirm a paid planning job for {fix.beatKeys.join(', ')}, {words.confirm}: model calls only, {cost}.
+              Nothing is generated.{again ? ` ${again}` : ''}
             </span>
           </label>
           <button type="button" disabled={confirmed !== request || send.isPending} onClick={() => send.mutate(undefined)} className={primary}>

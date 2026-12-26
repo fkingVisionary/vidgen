@@ -25,6 +25,7 @@ import {
   scaledRuntimeWindow,
   EPISODE_PROGRESS_WORDS,
   classifyEscalation,
+  episodeNeedCard,
   episodeNowOf,
   frameHoldHref,
   frameHoldStepOf,
@@ -32,6 +33,7 @@ import {
   partLabel,
   runtimeOf,
   sectionsOf,
+  startedWords,
   storiesLineOf,
   serviceAwayWords,
   storyLaneOf,
@@ -55,6 +57,7 @@ import {
   type EpisodeSegmentView,
   type EpisodeStatus,
   type EpisodeSummaryView,
+  type EpisodeUploadView,
   type EpisodeView,
   type EpisodeBudgetView,
   type EpisodeChannelNoteView,
@@ -106,6 +109,8 @@ import {
 } from '@docengine/judge';
 import { EVENT, NotFoundError } from '@docengine/pipeline';
 import { z } from 'zod';
+// The two read models use each other's functions, only once both are loaded (nothing of either runs as it loads).
+import { publicationView } from './episode-final.ts';
 import { ownerWaitSentence, waitingData, waitingViewOf, type StoryTitles, type WaitingData } from './episode-words.ts';
 import { firstStoryState, oneStoryFirstDefault, stopOfHold } from './first-story.ts';
 import { mediaUrl } from './media.ts';
@@ -127,6 +132,12 @@ const isOpen = (s: EpisodeStatus) => !CLOSED_EPISODE_STATUSES.includes(s);
 
 /** What a new episode is called until its pitch gives it a theme (and no topic was asked for). */
 export const UNTITLED_EPISODE = 'A new episode';
+
+/** An episode's title: its theme, else the topic it was asked for, else that it is new. */
+export function episodeTitle(e: { theme: string; settings: unknown }): string {
+  const settings = EpisodeSettings.safeParse(e.settings);
+  return e.theme || (settings.success ? settings.data.topic : null) || UNTITLED_EPISODE;
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const num = (d: Prisma.Decimal | number | string | null | undefined) => (d === null || d === undefined ? 0 : Number(d));
@@ -403,9 +414,14 @@ interface Loaded {
   now: Date;
   /** V4, by project: the episodes' stories and frames. */
   members: Map<string, MemberRow>;
-  /** V4, by project: the types of its jobs running and queued. */
-  /** `away`: what a queued one says while it waits for a service that is down (KI-970; null: none does). */
-  jobTypes: Map<string, { running: JobType[]; queued: JobType[]; away: string | null }>;
+  /**
+   * V4, by project: the types of its jobs running and queued. KI-976: with when each running one started (its newest
+   * attempt: a job keeps no other), and whether it had been worked on before that (JOB_STARTED_AGAIN). `away`: what a
+   * queued one says while it waits for a service that is down (KI-970; null: none does).
+   */
+  jobTypes: Map<string, {
+    running: JobType[]; queued: JobType[]; started: Map<JobType, { at: Date; again: boolean }>; away: string | null;
+  }>;
   /** V4, by story project: its newest animation render, and its newest finished one (with its MP4). */
   renders: Map<string, { latest: RenderRow | null; finished: RenderRow | null }>;
   /** By frame project: its frame render a restart stopped (queued again) or that resumed after one (KI-23). */
@@ -414,6 +430,10 @@ interface Loaded {
   actions: Map<string, ActionRow>;
   /** V4, by project: the names that wait for the owner's pronunciation (the newest card's, not yet approved). */
   names: Map<string, string[]>;
+  /** KI-976, by project: since when the first of those names waits: the first card that asked for it. */
+  namesAt: Map<string, Date>;
+  /** KI-976, by story project at its narration's check: whether the whole of its approved script is recorded. */
+  fullRuns: Map<string, boolean>;
   /** By channel id: its name, status and level (KI-365, KI-366). */
   channels: Map<string, ChannelFacts>;
   /** AUTOPILOT_ENABLED (unset: on). */
@@ -422,6 +442,8 @@ interface Loaded {
   budgets: Map<string, EpisodeBudget | null>;
   /** By APPROVED episode: its upload once the platform has it, in the owner's words (KI-519; episodeOutSentence). */
   out: Map<string, string>;
+  /** By APPROVED episode: its newest upload, in the words its page says it in (KI-976; publicationView). */
+  uploads: Map<string, EpisodeUploadView>;
 }
 
 /** What the episodes' views are read with besides the database. */
@@ -429,6 +451,33 @@ export interface EpisodeViewOptions {
   /** AUTOPILOT_ENABLED: the Autopilot moves a channel's stories at L1 (unset: on). */
   autopilotEnabled?: boolean;
 }
+
+/**
+ * KI-976: whether the running job `j` had been worked on before its present start: it is on another try, or it said
+ * what it did, or called a service, before then. Its count of tries alone does not tell: a shutdown hands the try back,
+ * so after every deploy a render that had worked for hours is on its first try again. The five seconds are for two
+ * clocks: the database sets a job's start, the worker the times of what it writes (the progress model allows the same).
+ * The one rule for an episode's lanes and for a project's jobs, so that no two pages say different things of one job.
+ */
+export const JOB_STARTED_AGAIN = Prisma.sql`(j.attempts > 1
+  OR EXISTS (SELECT 1 FROM project_events said
+              WHERE said.job_id = j.id AND said.type = ${EVENT.JOB_PROGRESS}
+                AND said.created_at < j.started_at - interval '5 seconds')
+  OR EXISTS (SELECT 1 FROM provider_calls called
+              WHERE called.job_id = j.id AND called.started_at < j.started_at - interval '5 seconds'))`;
+
+/** KI-927, KI-992: whether the render `r` is of a whole story's storyboard; the render of a part is not the story's. */
+const WHOLE_RENDER = Prisma.sql`EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND ${wholeBoardSql('s')})`;
+/** Whether the render `r` made its video. */
+const FINISHED_RENDER = Prisma.sql`(r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)`;
+
+/**
+ * KI-976: whether the job `j` of the project `p` makes a story's first animated video: none of the whole story is
+ * finished yet. For a project's jobs; an episode's lanes go by the same two rules (loadRows), so that the Animation
+ * page and the episode's page promise the same time.
+ */
+export const JOB_FIRST_RENDER = Prisma.sql`(j.type = 'ANIMATION_RENDER' AND p.kind = 'EPISODE_STORY' AND NOT EXISTS (
+  SELECT 1 FROM animation_renders r WHERE r.project_id = p.id AND ${FINISHED_RENDER} AND ${WHOLE_RENDER}))`;
 
 // ── V4's rows ────────────────────────────────────────────────────────────────
 
@@ -439,8 +488,8 @@ interface MemberRow {
   title: string;
   status: ProjectStatus;
   failedFromStatus: ProjectStatus | null;
-  /** Its newest script's status ([]: it has none). */
-  scripts: { status: string }[];
+  /** Its newest script's status, and whether its checks found nothing that stops its approval ([]: it has none). */
+  scripts: { status: string; qualityPassed: boolean }[];
   statusChangedAt: Date;
   archivedAt: Date | null;
 }
@@ -454,6 +503,8 @@ interface RenderRow {
   /** Of its report, only `durationMs`, `narrationOffsetMs` and `sfx` (placed, missing, mixedWithout): what the page reads. */
   report: unknown;
   created_at: Date;
+  /** When it ended (KI-976: since when a failed one waits to be tried again). */
+  finished_at: Date | null;
   /** SUCCEEDED with its MP4. */
   finished: boolean;
   /** Queued again after a restart stopped it (KI-23). */
@@ -540,20 +591,21 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
 }
 
 /**
- * The rows of these episodes (already read with EPISODE_INCLUDE): ten more statements, whatever their number (V4 adds
- * each story's renders and the Autopilot's newest action on each member), one more when a pronunciation card names
- * names, and for each pitched one its owner's asks for more stories (ownerTopUps: one open pitch a channel at most).
+ * The rows of these episodes (already read with EPISODE_INCLUDE): eleven more statements, whatever their number (V4 adds
+ * each story's renders and the Autopilot's newest action on each member; KI-976 the stories whose narration is recorded
+ * in full), one more when a pronunciation card names names, and for each pitched one its owner's asks for more stories
+ * (ownerTopUps: one open pitch a channel at most).
  */
 async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOptions = {}): Promise<Loaded> {
   const now = new Date();
   const autopilot = o.autopilotEnabled ?? true;
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), channels: new Map(), autopilot, budgets: new Map(), out: new Map() };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), namesAt: new Map(), fullRuns: new Map(), channels: new Map(), autopilot, budgets: new Map(), out: new Map(), uploads: new Map() };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
   const approved = episodes.filter((e) => e.status === 'APPROVED');
-  const [budgets, channels, candidates, segments, stored, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs, publications] = await Promise.all([
+  const [budgets, channels, candidates, segments, stored, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs, publications, voiced] = await Promise.all([
     // The open episodes' budgets (KI-278: what is committed and expected), a few statements each.
     Promise.all(episodes.filter((e) => isOpen(e.status)).map(async (e) => [e.id, await readBudget(db, e.id)] as const)),
     // The episodes' channels: whether one is paused, and its level (KI-365, KI-366).
@@ -566,15 +618,19 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
       select: {
         id: true, episodeId: true, kind: true, title: true, status: true, failedFromStatus: true,
         statusChangedAt: true, archivedAt: true,
-        // The status of its newest script: one turned down is revised, not started (KI-972).
-        scripts: { orderBy: { version: 'desc' }, take: 1, select: { status: true } },
+        // Of its newest script: one turned down is revised, not started (KI-972), and one whose checks failed is
+        // fixed, not approved (KI-974).
+        scripts: { orderBy: { version: 'desc' }, take: 1, select: { status: true, qualityPassed: true } },
       },
     }),
     // The jobs moving or waiting to move, by project (the episode's frame and its stories), with their types.
     // KI-970: with the first line of the error of the one that waits longest to be tried again, and when that is.
-    db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number; running_types: string[] | null; queued_types: string[] | null; retry_at: Date | null; retry_said: string | null }[]>`
+    db.$queryRaw<{ episode_id: string; project_id: string; running: number; queued: number; running_types: string[] | null; queued_types: string[] | null; started: Record<string, { at: number; again: boolean }> | null; retry_at: Date | null; retry_said: string | null }[]>`
       SELECT p.episode_id, p.id AS project_id, (count(*) FILTER (WHERE j.status = 'RUNNING'))::int AS running, (count(*) FILTER (WHERE j.status = 'QUEUED'))::int AS queued,
              array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'RUNNING') AS running_types, array_agg(DISTINCT j.type::text) FILTER (WHERE j.status = 'QUEUED') AS queued_types,
+             jsonb_object_agg(j.type::text, jsonb_build_object('at', round(extract(epoch FROM j.started_at) * 1000),
+                                                               'again', ${JOB_STARTED_AGAIN}) ORDER BY j.started_at DESC)
+               FILTER (WHERE j.status = 'RUNNING' AND j.started_at IS NOT NULL) AS started,
              max(j.run_after) FILTER (WHERE j.status = 'QUEUED' AND j.attempts > 0) AS retry_at,
              (array_agg(split_part(j.error, E'\\n', 1) ORDER BY j.run_after DESC)
                FILTER (WHERE j.status = 'QUEUED' AND j.attempts > 0))[1] AS retry_said
@@ -611,14 +667,14 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     // what the page reads (its length, where its narration starts, and what soundNoteOf reads of its sound effects):
     // a report runs to every scene of the story, and the page is read every few seconds.
     db.$queryRaw<RenderRow[]>`
-      SELECT DISTINCT ON (r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id,
+      SELECT DISTINCT ON (r.project_id, ${FINISHED_RENDER}) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id,
              CASE WHEN jsonb_typeof(r.report) = 'object' THEN jsonb_build_object(
                'durationMs', r.report -> 'durationMs',
                'narrationOffsetMs', r.report -> 'narrationOffsetMs',
                'sfx', CASE WHEN jsonb_typeof(r.report -> 'sfx') = 'object' THEN jsonb_build_object(
                  'placed', r.report #> '{sfx,placed}', 'missing', r.report #> '{sfx,missing}', 'mixedWithout', r.report #> '{sfx,mixedWithout}') END) END AS report,
-             r.created_at,
-             (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished,
+             r.created_at, r.finished_at,
+             ${FINISHED_RENDER} AS finished,
              COALESCE(r.error = ${INTERRUPTED_NOTE}, false) AS interrupted,
              (SELECT e.data FROM project_events e
                WHERE e.project_id = r.project_id AND e.type = ${EVENT.ANIMATION_RENDER_RESUMED} AND e.data ->> 'renderId' = r.id::text
@@ -627,8 +683,8 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
              EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.status = 'APPROVED') AS current_board
         FROM animation_renders r JOIN projects p ON p.id = r.project_id
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
-         AND EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND ${wholeBoardSql('s')})
-       ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
+         AND ${WHOLE_RENDER}
+       ORDER BY r.project_id, ${FINISHED_RENDER}, r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
     // KI-510: with whether its owner went on from its hold: "Render it again" on a failed render (render_again), or, on
     // a finished one the Judge only advised on, "I will re-plan it" (replan, KI-968).
@@ -653,10 +709,24 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
                ORDER BY e.created_at DESC LIMIT 1) AS resumed
         FROM jobs j
        WHERE j.project_id IN (${frameList}) AND j.type = 'EPISODE_FRAME_RENDER' AND j.status IN ('QUEUED', 'RUNNING')`,
-    // KI-519: the APPROVED episodes' uploads (their frame projects' publications), newest first.
+    // KI-519: the APPROVED episodes' uploads (their frame projects' publications), newest first (the order in which the
+    // Operations page's alerts take the latest one).
     approved.length
-      ? db.publication.findMany({ where: { projectId: { in: approved.map((e) => e.frameProjectId) } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { projectId: true, status: true, privacy: true, publishAt: true } })
+      ? db.publication.findMany({
+          where: { projectId: { in: approved.map((e) => e.frameProjectId) } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        })
       : Promise.resolve([]),
+    // KI-976: the stories at their narration's check, and whether the whole of the script they are recorded from (the
+    // newest approved one) has a full run: the Voice page's own rule for what its approval takes.
+    db.$queryRaw<{ project_id: string; full_run: boolean }[]>`
+      SELECT s.project_id,
+             EXISTS (SELECT 1 FROM voice_runs v
+                      WHERE v.project_id = s.project_id AND v.script_id = s.id AND v.kind = 'FULL') AS full_run
+        FROM (SELECT DISTINCT ON (x.project_id) x.project_id, x.id FROM scripts x JOIN projects p ON p.id = x.project_id
+               WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY' AND p.status = 'VOICE_REVIEW'
+                 AND x.status = 'APPROVED'
+               ORDER BY x.project_id, x.version DESC) s`,
   ]);
   const named = new Map<string, { at: Date; stories: NamedStory[] }>();
   const statusAt = new Map<string, Date>();
@@ -683,11 +753,30 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
   }
   // KI-992: a story whose whole storyboard was approved as a preview stands at its approved storyboard.
   const members = await atTheirBoard(db, stored);
-  // The newest card's names that still wait (one more statement, only when a card names any).
-  const decided = cards.length ? await db.voicePronunciation.findMany({ where: { id: { in: cards.map((c) => c.pronunciationId) }, status: { not: 'APPROVED' } }, select: { id: true } }) : [];
-  const open = new Set(decided.map((d) => d.id));
+  // The newest card's names that still wait (one more statement, only when a card names any), each since the first card
+  // that asked for it (KI-976): a new card is made of every name still open whenever one more is left, and the wait of
+  // one story's names does not begin again because another story's are left too.
+  const asked = cards.map((c) => Prisma.sql`${c.pronunciationId}::uuid`);
+  const waits = cards.length
+    ? await db.$queryRaw<{ id: string; since: Date | null }[]>`
+        SELECT v.id,
+               (SELECT min(e.created_at) FROM project_events e
+                 WHERE e.project_id IN (${frameList}) AND e.type = ${EPISODE_PRONUNCIATIONS_NEEDED}
+                   AND e.data -> 'names' @> jsonb_build_array(jsonb_build_object('pronunciationId', v.id::text)))
+                 AS since
+          FROM voice_pronunciations v
+         WHERE v.id IN (${Prisma.join(asked)}) AND v.status <> 'APPROVED'`
+    : [];
+  const open = new Map(waits.map((w) => [w.id, w.since]));
   const names = new Map<string, string[]>();
-  for (const c of cards) if (open.has(c.pronunciationId)) names.set(c.projectId, [...(names.get(c.projectId) ?? []), c.term]);
+  const namesAt = new Map<string, Date>();
+  for (const c of cards) {
+    if (!open.has(c.pronunciationId)) continue;
+    names.set(c.projectId, [...(names.get(c.projectId) ?? []), c.term]);
+    const since = open.get(c.pronunciationId);
+    const first = namesAt.get(c.projectId);
+    if (since && (!first || since < first)) namesAt.set(c.projectId, since);
+  }
   const renderOf = new Map<string, { latest: RenderRow | null; finished: RenderRow | null }>();
   for (const r of renders) {
     const cur = renderOf.get(r.project_id) ?? { latest: null, finished: null };
@@ -732,15 +821,17 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     mock: new Set(mock.map((m) => m.episode_id)),
     now,
     members: new Map(members.map((m) => [m.id, m])),
-    jobTypes: new Map(jobs.map((j) => [j.project_id, { running: (j.running_types ?? []) as JobType[], queued: (j.queued_types ?? []) as JobType[], away: awayOf(j, now) }])),
+    jobTypes: new Map(jobs.map((j) => [j.project_id, { running: (j.running_types ?? []) as JobType[], queued: (j.queued_types ?? []) as JobType[], started: startsOf(j.started), away: awayOf(j, now) }])),
     renders: renderOf,
     frameRestarts: frameRestartsOf(frameJobs),
     actions: new Map(actions.map((a) => [a.project_id, a])),
     names,
+    namesAt,
+    fullRuns: new Map(voiced.map((v) => [v.project_id, v.full_run])),
     channels: new Map(channels.map((ch) => [ch.id, { name: ch.name, slug: ch.slug, status: ch.status, autonomyLevel: ch.autonomyLevel }])),
     autopilot,
     budgets: new Map(budgets),
-    out: outOf(approved, publications, now),
+    ...uploadsOf(approved, publications, now),
   };
 }
 
@@ -748,16 +839,32 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
 const awayOf = (j: { retry_at: Date | null; retry_said: string | null }, now: Date): string | null =>
   j.retry_at && serviceAwayWords(j.retry_said, j.retry_at.getTime() - now.getTime());
 
-/** By APPROVED episode: its newest publication's sentence once it is out (KI-519), from its frame project's publications, newest first. */
-function outOf(approved: readonly EpisodeRow[], publications: readonly { projectId: string; status: string; privacy: string; publishAt: Date | null }[], now: Date): Map<string, string> {
+/** The running jobs' starts of one project as the jobs' statement gives them, by type (KI-976). */
+const startsOf = (started: Record<string, { at: number; again: boolean }> | null) =>
+  new Map(Object.entries(started ?? {}).map(([t, s]) => [t as JobType, { at: new Date(s.at), again: s.again }]));
+
+/**
+ * By APPROVED episode, from its frame project's publications, newest first: its newest one's sentence once it is out
+ * (KI-519), and where it stands in the words the episode's page says it in (KI-976: a failed one was said nowhere else).
+ */
+function uploadsOf(
+  approved: readonly EpisodeRow[],
+  publications: readonly Prisma.PublicationGetPayload<object>[],
+  now: Date,
+): Pick<Loaded, 'out' | 'uploads'> {
   const newest = new Map<string, (typeof publications)[number]>();
   for (const p of publications) if (!newest.has(p.projectId)) newest.set(p.projectId, p);
   const out = new Map<string, string>();
+  const uploads = new Map<string, EpisodeUploadView>();
   for (const e of approved) {
-    const said = episodeOutSentence(newest.get(e.frameProjectId), now);
+    const p = newest.get(e.frameProjectId);
+    if (!p) continue;
+    const said = episodeOutSentence(p, now);
     if (said) out.set(e.id, said);
+    const v = publicationView(p, now);
+    uploads.set(e.id, { status: v.status, sentence: v.sentence, detail: v.error, at: p.updatedAt.toISOString() });
   }
-  return out;
+  return { out, uploads };
 }
 
 /** The episode's budget, or null when a grant on it cannot be read (the page says committed is not shown). */
@@ -930,7 +1037,7 @@ function activityOf(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null):
   const named = l.named.get(e.frameProjectId)?.stories ?? [];
   const looking = e.status === 'PITCHED' && named.some((s) => namedView(s, hold).looking);
   const more = e.status === 'PITCHED' && !!l.topUps.get(e.id)?.pending;
-  return { ...jobs, fresh: l.now.getTime() - changed < FRESH_MS, finding: looking ? 'LOOKING' : more ? 'MORE' : null, out: l.out.get(e.id) ?? null };
+  return { ...jobs, fresh: l.now.getTime() - changed < FRESH_MS, finding: looking ? 'LOOKING' : more ? 'MORE' : null, out: l.out.get(e.id) ?? null, upload: l.uploads.get(e.id) ?? null };
 }
 
 /** The stories to pick: the owner's named ones first (pinned, in the owner's order), then the pitch's by rank. Struck and dropped ones are left out. */
@@ -1120,6 +1227,11 @@ export interface MemberNeedFacts {
    * null: none, or one the open hold, or a stop of "Make one story first", already asks for).
    */
   step?: StoryOwnerStep | null;
+  /** KI-976: since when its names wait, and since when its step does (absent or null: not known). */
+  namesSince?: Date | null;
+  stepSince?: Date | null;
+  /** KI-976: the open hold is this member's escalation: the hold's own card asks it, so the escalation makes none. */
+  asked?: boolean;
 }
 
 const quoted = (title: string) => `“${title}”`;
@@ -1135,11 +1247,14 @@ const firstSentence = (message: string, titles: StoryTitles) => {
 /**
  * The second line of a story's step in Needs you: the step that failed, named (never its error, KI-369), and for a
  * failed animation or narration which button goes on from what is already paid (KI-968, KI-970); what becomes of a
- * finished animation its owner said they would re-plan (KI-968). Null: nothing more to say.
+ * finished animation its owner said they would re-plan (KI-968); why a narration at its check is still to be recorded
+ * (KI-976); why a script is not to be approved yet (KI-974). Null: nothing more to say.
  */
 function stepDetail(step: StoryOwnerStep, title: string): string | null {
   const you = EPISODE_PROGRESS_WORDS.you;
   if (step.kind === 'DECIDE') return you.decide.later;
+  if (step.kind === 'START' && step.record) return you.record.why;
+  if (step.kind === 'APPROVE' && step.fix) return you.fix.why;
   if (step.kind !== 'RETRY') return null;
   const failed = storyStepFailedSentence(step.job, quoted(title));
   if (step.job === 'VOICE') return `${failed} ${you.retryVoice}`;
@@ -1151,27 +1266,35 @@ function stepDetail(step: StoryOwnerStep, title: string): string | null {
  * page; an L0 frame hold, L0-FRAME, on the frame's own page, which its link opens), then the names to check (on each
  * member's voice page), each member's escalation (on its project), and at L0 each story's step only its owner takes
  * (KI-656: "“<title>”: approve its script", in lane order, linked to the page and tab where it is done; KI-658: a step
- * of theirs that failed, "“<title>”: try its narration again", linked to where it is tried again).
+ * of theirs that failed, "“<title>”: try its narration again", linked to where it is tried again). KI-976: each of a
+ * member's says its project, since when it waits, and the card it makes on Home (episodeWaitsOf reads them). What the
+ * open hold asks makes no card of its own: the hold has one.
  */
 export function needsYouOf(f: {
   status: EpisodeStatus;
   hold: (Pick<EpisodeOpenHoldView, 'sentence' | 'at'> & Partial<Pick<EpisodeOpenHoldView, 'code'>>) | null;
   /** The frame project: an L0 frame hold links to its page (absent: none is linked). */
   frameProjectId?: string;
+  /** KI-976: the story or the presenter's lines the hold is about (absent or null: the episode as a whole). */
+  holdAbout?: string | null;
   finding: boolean;
   members: readonly MemberNeedFacts[];
   titles?: StoryTitles;
 }): EpisodeNeedView[] {
   const w = EPISODE_PROGRESS_WORDS.needs;
   const out: EpisodeNeedView[] = [];
+  const about = f.holdAbout ? { projectId: f.holdAbout } : {};
   const frameStep = f.hold && f.frameProjectId ? frameHoldStepOf(f.hold.code) : null;
-  if (f.hold && frameStep) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: frameHoldHref(frameStep, f.frameProjectId!), action: w.frameStep[frameStep], since: f.hold.at });
+  if (f.hold && frameStep) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: frameHoldHref(frameStep, f.frameProjectId!), action: w.frameStep[frameStep], since: f.hold.at, ...about });
   // KI-937 (H2): a failed step of the presenter's that could not be tried again from here is tried again on their page.
-  else if (f.hold && f.frameProjectId && f.hold.code === 'frame-retry-refused') out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: `/projects/${f.frameProjectId}`, action: w.frameAction, since: f.hold.at });
-  else if (f.hold) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: null, action: w.answerAction, since: f.hold.at });
+  else if (f.hold && f.frameProjectId && f.hold.code === 'frame-retry-refused') out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: `/projects/${f.frameProjectId}`, action: w.frameAction, since: f.hold.at, ...about });
+  else if (f.hold) out.push({ kind: 'HOLD', title: w.hold, detail: f.hold.sentence, story: null, href: null, action: w.answerAction, since: f.hold.at, ...about });
   else if (f.status === 'PITCHED' && !f.finding) out.push({ kind: 'GATE_1', title: w.gate1, detail: null, story: null, href: null, action: w.answerAction, since: null });
   else if (f.status === 'AWAITING_APPROVAL') out.push({ kind: 'GATE_2', title: w.gate2, detail: null, story: null, href: null, action: w.watchAction, since: null });
   if (CLOSED_EPISODE_STATUSES.includes(f.status)) return out;
+  // KI-976: the Director's hold for names (its code) asks for these, a story's and the presenter's alike, and is asked
+  // again whenever one more is left. Once the owner said "Go on" with a name undecided, its own card asks for it.
+  const namesHeld = f.hold?.code === 'names';
   for (const m of f.members) {
     if (!m.names.length) continue;
     const title = m.n === null ? lowerFirst(EPISODE_PROGRESS_WORDS.frame.title) : quoted(m.title);
@@ -1183,7 +1306,9 @@ export function needsYouOf(f: {
       // Straight to the names, each with what the pronunciation pass proposed for it (KI-370).
       href: `/projects/${m.projectId}/voice?tab=pronunciation`,
       action: w.namesAction,
-      since: null,
+      since: m.namesSince?.toISOString() ?? null,
+      projectId: m.projectId,
+      ...(namesHeld ? {} : { card: episodeNeedCard({ names: true }) }),
     });
   }
   for (const m of f.members) {
@@ -1198,6 +1323,8 @@ export function needsYouOf(f: {
       href: `/projects/${m.projectId}`,
       action: m.n === null ? w.frameAction : w.storyAction,
       since: m.escalation.at.toISOString(),
+      projectId: m.projectId,
+      ...(m.asked ? {} : { card: episodeNeedCard({ escalation: m.escalation.kind }) }),
     });
   }
   // KI-656: at L0 a story waiting for its owner's step was listed nowhere (its lane said the Judge had it). KI-658: nor
@@ -1205,7 +1332,17 @@ export function needsYouOf(f: {
   for (const m of f.members) {
     if (m.n === null || !m.step) continue;
     const detail = stepDetail(m.step, m.title);
-    out.push({ kind: 'STEP', title: `${quoted(m.title)}: ${storyOwnerWords(m.step)}`, detail, story: m.n, href: storyStepHref(m.step, m.projectId), action: storyStepAction(m.step), since: null });
+    out.push({
+      kind: 'STEP',
+      title: `${quoted(m.title)}: ${storyOwnerWords(m.step)}`,
+      detail,
+      story: m.n,
+      href: storyStepHref(m.step, m.projectId),
+      action: storyStepAction(m.step),
+      since: m.stepSince?.toISOString() ?? null,
+      projectId: m.projectId,
+      card: episodeNeedCard({ step: m.step }),
+    });
   }
   return out;
 }
@@ -1237,6 +1374,37 @@ interface LaneFacts {
   escalation: ReturnType<typeof escalationOf>;
   names: string[];
   held: boolean;
+  /** KI-976: since when the step its lane asks of its owner waits (null: the lane asks none). */
+  stepSince: Date | null;
+  /** KI-976: when the work its lane says began (null: none runs, or its start is not known). */
+  started: string | null;
+}
+
+/**
+ * KI-976: when the work a lane says is being done began: of its animation when that is what runs, else of the job that
+ * has run the longest. A job that had been worked on before says so: the time is its newest try's, not the work's.
+ */
+function startedOf(
+  jobs: { started: Map<JobType, { at: Date; again: boolean }> } | undefined,
+  now: Date,
+  o: { firstRender?: boolean } = {},
+): string | null {
+  if (!jobs?.started.size) return null;
+  const render = jobs.started.get('ANIMATION_RENDER') ?? null;
+  const job = render ?? [...jobs.started.values()].reduce((a, b) => (b.at < a.at ? b : a));
+  return startedWords(job.at, now, { again: job.again, firstRender: !!render && !!o.firstRender });
+}
+
+/**
+ * KI-976: since when a story's step waits for its owner: since its failed animation ended, or since the finished one
+ * they said they would make again did; for any other step (a gate, a step to start, one that failed the story) since
+ * the story came to the status it is at.
+ */
+function stepSinceOf(step: StoryOwnerStep | undefined, member: MemberRow | null, render: RenderRow | null): Date | null {
+  if (!step) return null;
+  const came = member?.statusChangedAt ?? null;
+  const ofRender = step.kind === 'DECIDE' || (step.kind === 'RETRY' && step.job === 'ANIMATION_RENDER');
+  return ofRender ? (render?.finished_at ?? render?.created_at ?? came) : came;
 }
 
 /** The stories' lanes, in the journey's order (the running order once there is one, rank before), each from its facts. */
@@ -1285,6 +1453,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       status: member?.status ?? null,
       failedFromStatus: member?.failedFromStatus ?? null,
       scriptTurnedDown: member?.scripts[0]?.status === 'REJECTED',
+      scriptFails: member?.scripts[0]?.status === 'IN_REVIEW' && !member.scripts[0].qualityPassed,
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
       render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted, replan, kept } : null,
@@ -1294,10 +1463,12 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       escalation: escalation ? { kind: escalation.kind } : null,
       names: names.length,
       held,
+      ...(projectId !== null && l.fullRuns.has(projectId) ? { hasFullRun: l.fullRuns.get(projectId)! } : {}),
       empty: c === null && projectId === null,
       ...(owner ? { owner, ahead: projectId !== null && projectId === ahead } : {}),
     });
-    return { n: jl.n, title: jl.title, era: jl.era, projectId, candidate: c, member, segment, lane, escalation, names, held };
+    const started = lane.state === 'WORKING' ? startedOf(jobs, l.now, { firstRender: !renders?.finished }) : null;
+    return { n: jl.n, title: jl.title, era: jl.era, projectId, candidate: c, member, segment, lane, escalation, names, held, stepSince: stepSinceOf(lane.you, member, render), started };
   });
 }
 
@@ -1324,7 +1495,8 @@ function frameOf(e: EpisodeRow, l: Loaded, held: FrameHoldStep | null = null) {
     away: jobs?.away ?? null,
     ...(l.frameRestarts.get(e.frameProjectId) ?? {}),
   });
-  return { member, parts, escalation, names, lane };
+  const started = lane.state === 'WORKING' ? startedOf(jobs, l.now) : null;
+  return { member, parts, escalation, names, lane, started };
 }
 
 /** The episode's own jobs (on its frame) that are its step: the pitch, the assembly, the final check. */
@@ -1341,18 +1513,27 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
   const channel = l.channels.get(e.channelId) ?? null;
   // KI-656: the story a stop of "Make one story first" asks about (read its script, watch it), while one is open.
   const stopped = hold && isOpen(e.status) && stopOfHold(e.holdReason) ? (firstStoryState(e, l.candidates.get(e.id) ?? [])?.projectId ?? null) : null;
+  // KI-976: the member the open hold asks about: its escalation is the hold's question, already on the hold's card.
+  const holdKey = e.holdReason ? (l.escalation.get(e.frameProjectId)?.data.key ?? '') : '';
+  const asked = (projectId: string, held = false) => held || holdKey.startsWith(`${MEMBER_ESCALATED_KEY}${projectId}:`);
+  const askedStory = lanes.find((x) => x.projectId !== null && asked(x.projectId, x.held))?.projectId ?? null;
+  const holdAbout = frameHold || asked(e.frameProjectId) ? e.frameProjectId : (stopped ?? askedStory);
+  const namesSince = (projectId: string) => l.namesAt.get(projectId) ?? null;
   const needsYou = needsYouOf({
     status: e.status,
     hold,
     frameProjectId: e.frameProjectId,
+    holdAbout,
     finding: !!activity.finding,
     titles,
     members: [
-      ...lanes.flatMap((x) => (x.projectId ? [{ n: x.n, title: x.title, projectId: x.projectId, escalation: x.escalation, names: x.names, step: listedStep(x, stopped) }] : [])),
-      ...(frame ? [{ n: null, title: EPISODE_PROGRESS_WORDS.frame.title, projectId: e.frameProjectId, escalation: frame.escalation, names: frame.names }] : []),
+      ...lanes.flatMap((x) => (x.projectId ? [{ n: x.n, title: x.title, projectId: x.projectId, escalation: x.escalation, names: x.names, namesSince: namesSince(x.projectId), step: listedStep(x, stopped), stepSince: x.stepSince, asked: asked(x.projectId, x.held) }] : [])),
+      ...(frame ? [{ n: null, title: EPISODE_PROGRESS_WORDS.frame.title, projectId: e.frameProjectId, escalation: frame.escalation, names: frame.names, namesSince: namesSince(e.frameProjectId), asked: asked(e.frameProjectId) }] : []),
     ],
   });
-  const now = episodeNowOf({
+  const ownJobs = l.jobTypes.get(e.frameProjectId);
+  const ownRunning = (ownJobs?.running ?? []).some((t) => OWN_JOBS.includes(t));
+  const said = episodeNowOf({
     status: e.status,
     storiesTarget: e.storiesTarget,
     held: hold !== null && isOpen(e.status),
@@ -1360,18 +1541,21 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     frameHold,
     journey: journey.now,
     finding: !!activity.finding,
-    ownRunning: (l.jobTypes.get(e.frameProjectId)?.running ?? []).some((t) => OWN_JOBS.includes(t)),
+    ownRunning,
     lanes: lanes.map((x) => ({ n: x.n, at: x.lane.at, state: x.lane.state })),
     frame: frame?.lane ?? null,
     needs: needsYou,
     waiting: waiting?.sentence ?? null,
     channel: channel ? { name: channel.name, status: channel.status } : null,
   });
+  // KI-976: when the episode's own step began (the pitch, putting the video together, the final check).
+  const ownStarted = ownRunning && said.tone === 'NOW' ? startedOf(ownJobs, l.now) : null;
+  const now = ownStarted ? { ...said, started: ownStarted } : said;
   const summary: EpisodeProgressSummaryView = {
     now,
     channelNote: channelNoteOf(e.status, channel, l.autopilot, lanes.length === 0 || lanes.some((x) => x.lane.state !== 'DONE')),
     needsYou,
-    stories: lanes.map((x) => ({ n: x.n, title: x.title, step: x.lane.at ? EPISODE_PROGRESS_WORDS.steps[x.lane.at] : null, doing: x.lane.doing, state: x.lane.state, done: x.lane.done, total: x.lane.total })),
+    stories: lanes.map((x) => ({ n: x.n, title: x.title, step: x.lane.at ? EPISODE_PROGRESS_WORDS.steps[x.lane.at] : null, doing: x.lane.doing, state: x.lane.state, done: x.lane.done, total: x.lane.total, ...(x.started ? { started: x.started } : {}), ...(x.lane.asks ? { asks: x.lane.asks } : {}) })),
     storiesLine: storiesLineOf(lanes.map((x) => x.lane)),
     activity: { running: activity.running, queued: activity.queued },
   };
@@ -1537,6 +1721,7 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
       doing: frame.lane.doing,
       done: frame.lane.done,
       total: frame.lane.total,
+      ...(frame.started ? { started: frame.started } : {}),
       parts: frame.parts.map((s, i) => ({ label: labels.get(s.id) ?? EPISODE_PROGRESS_WORDS.frame.parts[s.role], state: frame.lane.parts[i] ?? 'TODO', seconds: s.durationMs ? Math.round(s.durationMs / 1000) : null, videoUrl: s.status === 'RENDERED' && s.assetId ? mediaUrl(s.assetId) : null })),
       spentUsd: fm?.spentUsd ?? rows.spent.get(e.frameProjectId) ?? 0,
       capUsd: fm?.capUsd ?? null,
@@ -1586,13 +1771,14 @@ function summaryOf(e: EpisodeRow, l: Loaded): EpisodeSummaryView {
     id: e.id,
     channel: e.channel,
     status: e.status,
-    title: e.theme || topic || UNTITLED_EPISODE,
+    title: episodeTitle(e),
     theme: e.theme || null,
     topic,
     storiesTarget: e.storiesTarget,
     pilot: view.pilot,
     open: isOpen(e.status),
     hold: hold ? { sentence: hold.sentence, at: hold.at } : null,
+    ...(l.uploads.has(e.id) ? { upload: l.uploads.get(e.id)! } : {}),
     waiting,
     journey,
     frameUrl: l.frames.get(e.id) ?? null,

@@ -664,6 +664,27 @@ describe('script engine (fake AI, real database)', () => {
 
     await expect(s.projects.reviseScript(projectId, { baseVersion: 9, brief: 'Anything at all (test).' }, 'editor')).rejects.toThrow(/Script v9 not found/);
     await expect(s.projects.reviseScript(projectId, { baseVersion: 2, sections: [42], brief: 'Anything at all (test).' }, 'editor')).rejects.toThrow(/has no section 42/);
+    // KI-974: a page still open on v1 buys nothing twice, whichever of its paid buttons is tapped.
+    const state = async () => [await db.job.count({ where: { projectId } }), await statusOf(projectId)];
+    const before = await state();
+    const behind = { baseVersion: 1, expectedNewest: 1 };
+    const brief = 'Sharper ending for this section (test).';
+    for (const ask of [
+      () => s.projects.reviseScript(projectId, { ...behind, sections: [3], brief }, 'editor'),
+      () => s.projects.refineScript(projectId, behind, 'editor'),
+      () => s.projects.narrateScript(projectId, behind, 'editor'),
+      () => s.projects.factCheckScript(projectId, behind, 'editor'),
+    ]) {
+      await expect(ask()).rejects.toThrow('A newer version is there (v2): look at it first. Nothing was started.');
+    }
+    expect(await state()).toEqual(before);
+    // An older version is still revised on purpose, by a page that knows the newest.
+    const known = { baseVersion: 1, expectedNewest: 2, sections: [3], brief };
+    const older = await s.projects.reviseScript(projectId, known, 'editor');
+    expect(older.input).toMatchObject({ revise: { baseVersion: 1, sections: [3] } });
+    expect(older.input).not.toHaveProperty('expectedNewest');
+    await s.runner.drain();
+    expect((await version(projectId, 3)).row.status).toBe('IN_REVIEW');
     // A newer approved architecture: the old scripts tell an earlier one.
     const arch = await db.storyArchitecture.findFirstOrThrow({ where: { projectId, status: 'APPROVED' } });
     await db.storyArchitecture.update({ where: { id: arch.id }, data: { status: 'SUPERSEDED' } });

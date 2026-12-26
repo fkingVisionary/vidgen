@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { JOB_TYPE_LABELS, STATUS_LABELS, roundUsd, type JobType, type StudioActiveJob, type StudioAlert, type StudioEpisodeReport, type StudioHeartbeatView, type StudioOperationsView, type StudioSpend, type StudioSpendRow } from '@docengine/core';
+import { ATTENTION_GROUP_OF, JOB_TYPE_LABELS, STATUS_LABELS, episodeWaitsOf, roundUsd, type JobType, type OpenEpisodes, type StudioActiveJob, type StudioAlert, type StudioEpisodeReport, type StudioHeartbeatView, type StudioOperationsView, type StudioSpend, type StudioSpendRow } from '@docengine/core';
 import { Prisma, type Database, type Tx } from '@docengine/database';
 import { UPLOAD_STALE_MS } from '@docengine/judge';
 import type { FastifyInstance } from 'fastify';
 import { SCHEDULER_LEASE_MS } from './background.ts';
+import { boardCacheOf, type SharedReadsDeps } from './board-cache.ts';
 import type { AppContainer } from './container.ts';
 
 const DAY = 86_400_000;
@@ -388,8 +389,48 @@ async function productionAlerts(db: Tx, now: Date): Promise<StudioAlert[]> {
   return alerts;
 }
 
+/** How many of the episodes' own waits become alerts at most, as the other lists here. */
+const EPISODE_ALERTS_MAX = 16;
+
+/**
+ * KI-976: what waits or has failed inside an open episode (a story's step at Manual, names to check): the cards Home
+ * makes of the same reading (episodeWaitsOf), in the same words, those that failed first and then the longest waiting.
+ * The episode's own gate, hold and failed upload have their alerts above. An episode that could not be read is said,
+ * never left out. Null: episodes are switched off. `failed`: nothing of them could be read.
+ */
+export function episodeAlerts(open: OpenEpisodes | 'failed' | null): StudioAlert[] {
+  if (open === null) return [];
+  const unread = (name: string, id: string, episodeId: string | null): StudioAlert => ({
+    id: `unread-${id}`, kind: 'stalled', severity: 'warning', projectId: null, episodeId,
+    message: `What waits for you on ${name} could not be read just now. Open Making to see.`,
+  });
+  if (open === 'failed') return [unread('your episodes', 'all', null)];
+  const waits = open.read
+    .flatMap((e) => episodeWaitsOf(e).map((n) => ({ e, n, failed: ATTENTION_GROUP_OF[n.card] === 'FAILED' })))
+    .sort((a, b) =>
+      Number(b.failed) - Number(a.failed)
+      || (a.n.since ?? '').localeCompare(b.n.since ?? '')
+      || a.n.projectId.localeCompare(b.n.projectId));
+  return [
+    ...open.unread.map((e) => unread(title(e.title), e.id, e.id)),
+    ...waits.slice(0, EPISODE_ALERTS_MAX).map(({ e, n, failed }): StudioAlert => ({
+      id: `wait-${e.id}-${n.projectId}-${n.card}-${n.since ?? 'open'}`,
+      kind: failed ? 'failed' : 'approval',
+      severity: failed ? 'critical' : 'info',
+      message: `${title(e.title)}: ${n.title}${/[.!?]$/.test(n.title) ? '' : '.'}`,
+      projectId: n.projectId,
+      episodeId: e.id,
+    })),
+  ];
+}
+
 /** A consistent database snapshot. No scans of application-side prompt/log payloads or per-job round trips. */
-export function studioOperationsSnapshot(db: Database, lockTimeoutMs: number, uptimeMs: number): Promise<StudioOperationsView> {
+export function studioOperationsSnapshot(
+  db: Database,
+  lockTimeoutMs: number,
+  uptimeMs: number,
+  open: OpenEpisodes | 'failed' | null = null,
+): Promise<StudioOperationsView> {
   return db.$transaction(async (tx) => {
     const [clock] = await tx.$queryRaw<{ now: Date }[]>`SELECT CURRENT_TIMESTAMP(3) AS now`;
     const now = clock!.now;
@@ -401,7 +442,11 @@ export function studioOperationsSnapshot(db: Database, lockTimeoutMs: number, up
     const { retriedJobs, retryAttempts, failedJobs, ...queue } = await jobSummary(tx, since, now, stale);
     const jobs = await activeJobs(tx, stale);
     const heartbeats = await health(tx, now);
-    const alerts = [...systemAlerts(heartbeats, jobs, costs.totals, uptimeMs), ...await productionAlerts(tx, now)];
+    const alerts = [
+      ...systemAlerts(heartbeats, jobs, costs.totals, uptimeMs),
+      ...await productionAlerts(tx, now),
+      ...episodeAlerts(open),
+    ];
     // A phone can remember which incidents it has seen without storing episode or project identifiers.
     for (const alert of alerts) alert.id = createHash('sha256').update(alert.id).digest('base64url');
     const priority = { critical: 0, warning: 1, info: 2 };
@@ -410,8 +455,13 @@ export function studioOperationsSnapshot(db: Database, lockTimeoutMs: number, up
   }, { isolationLevel: 'RepeatableRead', timeout: 10_000 });
 }
 
+/** What the page reads with: the shared readings, and whether episodes are switched on (absent: they are not). */
+type OperationsDeps = SharedReadsDeps & {
+  env: Pick<AppContainer['env'], 'JOB_LOCK_TIMEOUT_MS'> & Partial<Pick<AppContainer['env'], 'EPISODES_ENABLED'>>;
+};
+
 /** One studio per DB. Concurrent polls share a read only inside this app instance. */
-export async function studioOperationsRoutes(app: FastifyInstance, c: { db: Database; env: Pick<AppContainer['env'], 'NODE_ENV' | 'JOB_LOCK_TIMEOUT_MS'> }): Promise<void> {
+export async function studioOperationsRoutes(app: FastifyInstance, c: OperationsDeps): Promise<void> {
   const started = performance.now();
   let reading: Promise<StudioOperationsView> | null = null;
   let until = 0;
@@ -419,7 +469,14 @@ export async function studioOperationsRoutes(app: FastifyInstance, c: { db: Data
     reply.header('cache-control', 'private, no-store');
     if (!reading || performance.now() >= until) {
       until = Infinity;
-      reading = studioOperationsSnapshot(c.db, c.env.JOB_LOCK_TIMEOUT_MS, performance.now() - started).then(
+      // KI-976: the open episodes, by their own pages' loader (the reading Home shares), before the snapshot's own
+      // transaction.
+      const open = c.env.EPISODES_ENABLED
+        ? boardCacheOf(c).episodes().catch(() => 'failed' as const)
+        : Promise.resolve(null);
+      const snapshot = (read: OpenEpisodes | 'failed' | null) =>
+        studioOperationsSnapshot(c.db, c.env.JOB_LOCK_TIMEOUT_MS, performance.now() - started, read);
+      reading = open.then(snapshot).then(
         (result) => { until = performance.now() + (c.env.NODE_ENV === 'test' ? 0 : 5_000); return result; },
         (error) => { reading = null; throw error; },
       );

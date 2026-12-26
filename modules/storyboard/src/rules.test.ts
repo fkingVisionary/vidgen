@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { DraftSubject, PlannedStoryboard, StoryboardFacts } from './draft.ts';
 import { markUnplanned } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
-import { checkStoryboard, onlookerAction } from './rules.ts';
+import { checkStoryboard, onlookerAction, writtenDevice } from './rules.ts';
 import { DOMAIN_FILMS, domainFilm, profileSnapshot, sketchDraft, subject, syntheticFacts, withRowIds, type BeatSketch, type ShotSketch } from './testing.ts';
 import { syntheticDraft, syntheticScope, type SyntheticSpec } from '@docengine/script/testing';
 
@@ -660,5 +660,227 @@ describe('warning precision on a Haarlem tavern, winter 1636', () => {
       'CS01: Requires A Haarlem notary continuity asset: it appears in SH002, SH003 and no reference exists yet',
       'CS01: A Haarlem notary is shown with different likenesses (SILHOUETTE, PERIOD_GENERIC)',
     ]);
+  });
+});
+
+describe('what a stage that draws no writing is planned to write (KI-977)', () => {
+  it('finds the usual ways, and neither the "Illustration" mark, a blank paper nor writing said to be absent', () => {
+    const found: [string, string][] = [
+      ['Two boxes tagged GOOD and BAD on a table.', 'tagged GOOD and BAD on a table.'],
+      ['He holds a card reading "1997".', 'reading "1997".'],
+      ['A labelled map of the county on the wall.', 'labelled map of the county on the wall.'],
+      ['A name card under each man.', 'name card under each man.'],
+      ['a date card', 'date card'],
+      ['a place card', 'place card'],
+      ['A scoreboard counts the vans.', 'scoreboard counts the vans.'],
+      ['A split screen: the vault and the kitchen.', 'split screen: the vault and the kitchen.'],
+      ['Price tags hang from the sofa.', 'Price tags hang from the sofa.'],
+      ['The words on screen say it again.', 'words on screen say it again.'],
+      ['A banner: "Welcome home".', 'banner: "Welcome home".'],
+      // Without quotation marks, as story 1's was planned.
+      ['A giant tag: Depot total: about 1 billion SEK.', 'tag: Depot total: about 1 billion SEK.'],
+      ['Two labels: inside, outside.', 'labels: inside, outside.'],
+      ['A sign that says EXIT over the door.', 'sign that says EXIT over the door.'],
+      ['A card reading Thank you.', 'card reading Thank you.'],
+      ['A document stamped APPROVED', 'stamped APPROVED'],
+      ['A note reading HELP', 'reading HELP'],
+      ['A newspaper with the words HELICOPTER ROBBERY', 'with the words HELICOPTER ROBBERY'],
+      ['A crate labelled Inside Job.', 'labelled Inside Job.'],
+      // Amounts above all: the owner's own complaint.
+      ['A ledger page with 39 million written on it', 'with 39 million written on it'],
+      ['A price of 39 million floats above the men', 'price of 39 million floats above the men'],
+      ['The total pops up over the crowd.', 'total pops up over the crowd.'],
+      ['A big number 39 million beside the cage', 'big number 39 million beside the cage'],
+      ['Big red letters spell out NOTHING', 'letters spell out NOTHING'],
+      ['The total in big numbers above the cage', 'total in big numbers above the cage'],
+      ['The word LIAR written on his forehead', 'LIAR written on his forehead'],
+      ['A date written on the clock face', 'written on the clock face'],
+      ['A board reading FBI over the door', 'reading FBI over the door'],
+    ];
+    for (const [text, written] of found) expect(writtenDevice(text), text).toBe(written);
+    const drawn = [
+      'A small "Illustration" label in the corner.',
+      'The scene is tagged as an "Illustration".',
+      'A small label: Illustration, in the corner.',
+      'A small label that says Illustration.',
+      'He gives the sign: the van pulls out.',
+      'Four men play cards: one of them deals.',
+      'A blank card: nobody knows his name.',
+      'He holds a blank paper.',
+      'She reads the letter to the others.',
+      'Four clerks count cash; no name cards.',
+      'An unlabelled box. A blank name tag.',
+      'A crowd shares one table, never labelled.',
+      'He marks the place on the floor with a boot.',
+      'A signpost at the crossroads, empty.',
+      'The van reads as old: rust, one lamp.',
+      'A dog tagged along behind the robbers.',
+      'A large number of men wait at the gate.',
+      'A number of men appear at the gate.',
+      'A hooded figure appears at the gate.',
+      'Years later a van appears; the price rises and a crowd appears.',
+      'A page with nothing written on it.',
+      'He spells out the plan to the others.',
+      'A guard stamped on the floor.',
+      'A pile of 39 million kronor beside a small heap.',
+      // A feeling on a face, a crowd, a thing people read.
+      'The pilot, shock written across his face, stares at the roof.',
+      'Fear is written on their faces.',
+      'With panic written across his face the guard runs.',
+      "Relief written over the old guard's face.",
+      'Guards arrive in large numbers.',
+      'A pilot reading GPS coordinates from a handheld.',
+      'A clerk reads FBI files.',
+    ];
+    for (const text of drawn) expect(writtenDevice(text), text).toBeNull();
+    expect(writtenDevice(`He holds a sign reading "${'very '.repeat(30)}long".`)!.length).toBeLessThanOrEqual(61);
+  });
+
+  const people = (shots: ShotSketch[], on = true, subjects = [MIRA, BRANDT]) => {
+    const { facts } = domainFilm('history', on ? { people: true } : {});
+    return plan(facts, [{ to: '1.2:end' }, { to: '1.3:end', treatment: 'CINEMATIC_RECONSTRUCTION', shots }, { to: '⟨end⟩' }], subjects);
+  };
+  const of = (p: PlannedStoryboard, kind: StoryboardFindingKind, ref = 'SH002') => p.qa.filter((f) => f.kind === kind && f.ref === ref);
+  const mira = [{ subjectKey: 'CS01', detail: detail({ action: 'runs with a bucket', likeness: 'PERIOD_GENERIC' }) }];
+
+  it('WRITTEN_DEVICE: in the description, an object or its own must-show, one warning a shot that never blocks; only on such a channel', () => {
+    const spec: ShotSketch['spec'] = { description: 'Mira runs past a sign reading "Quay".', objects: [{ name: 'a name card', basis: 'INVENTED', claimKeys: [] }], mustShow: [{ detail: 'a scoreboard of the buckets', claimKeys: [], origin: 'STORYBOARD' }] };
+    const p = people([{ subjects: mira, spec }]);
+    expect(of(p, 'WRITTEN_DEVICE')).toEqual([
+      expect.objectContaining({ severity: 'WARNING', detail: 'SH002 plans written words ("reading "Quay"."; "name card"; "scoreboard of the buckets"): the stage draws no writing, so show the thing itself or the people telling it' }),
+    ]);
+    expect(blocking(p, 'WRITTEN_DEVICE')).toEqual([]);
+    expect(of(people([{ subjects: mira, spec }], false), 'WRITTEN_DEVICE')).toEqual([]);
+    expect(of(people([{ subjects: mira, spec: { description: 'Mira holds a blank paper.' } }]), 'WRITTEN_DEVICE')).toEqual([]);
+  });
+
+  it('NO_PERSON_LISTED: a shot with nobody in it, or only a thing, warns; one with a person, and any other channel, does not', () => {
+    const cart = subject('CS03', { name: 'The cart', kind: 'VEHICLE' });
+    const alone = people([{ subjects: [{ subjectKey: 'CS03', detail: detail() }] }], true, [MIRA, BRANDT, cart]);
+    expect(of(alone, 'NO_PERSON_LISTED')).toEqual([expect.objectContaining({ severity: 'WARNING', detail: 'SH002 lists no person: every shot of this channel shows people, and the stage would have to guess who stands here' })]);
+    expect(of(people([{}]), 'NO_PERSON_LISTED')).toHaveLength(1);
+    expect(of(people([{ subjects: mira }]), 'NO_PERSON_LISTED')).toEqual([]);
+    expect(of(people([{}], false), 'NO_PERSON_LISTED')).toEqual([]);
+    // A placeholder that stands in for no plan is said once, as that.
+    const { facts } = domainFilm('history', { people: true });
+    const placed = planStoryboard(markUnplanned(sketchDraft(facts, [{ to: '1.2:end' }, { to: '⟨end⟩' }]), ['VB02'], facts, []), facts);
+    expect(placed.qa.filter((f) => f.ref === 'SH003').map((f) => f.kind)).toContain('SHOT_UNPLANNED');
+    expect(of(placed, 'NO_PERSON_LISTED', 'SH003')).toEqual([]);
+  });
+});
+
+describe('MUST_SHOW_DROPPED on a channel with staging rules (KI-977)', () => {
+  const cage = subject('CS03', { name: 'The cash cage', kind: 'OBJECT' });
+  const county = subject('CS04', { name: 'The county map', kind: 'MAP' });
+  /**
+   * What is said of one must-show of history's 1.2, by the shots over it (a text: its description; keys: the subjects
+   * it lists).
+   */
+  const dropped = (ask: string, shots: (string | { text: string; keys: string[] })[], people = true, more: ReturnType<typeof subject>[] = []) => {
+    const film = structuredClone(DOMAIN_FILMS.history);
+    const block = film.blocks[0]![1]!;
+    block.visual = { ...block.visual!, mustShow: [{ detail: ask, claimKeys: ['H1'] }] };
+    const scope = syntheticScope(film.spec);
+    const facts = syntheticFacts(scope, withRowIds(syntheticDraft(scope, film.blocks)), people ? { people: true } : {});
+    const cuts = ['1.2:2', '1.2:9'].slice(0, shots.length - 1);
+    const sketches = shots.map((s, i): ShotSketch => {
+      const { text, keys } = typeof s === 'string' ? { text: s, keys: [] } : s;
+      return { ...(cuts[i] ? { to: cuts[i] } : {}), subjects: keys.map((subjectKey) => ({ subjectKey, detail: detail() })), spec: { description: text } };
+    });
+    return plan(facts, [{ to: '1.1:end' }, { to: '1.2:end', shots: sketches }, { to: '⟨end⟩' }], [MIRA, BRANDT, cage, county, ...more]).qa.filter((f) => f.kind === 'MUST_SHOW_DROPPED').map((f) => f.detail.split('; ').slice(1).join('; '));
+  };
+  const left = (...words: string[]) => [`the shots over those words leave out ${words.map((w) => `"${w}"`).join(', ')}`];
+
+  it('counts what the shots show between them: three quarters of its words, two of them in one shot', () => {
+    const table: [string, string[], string[]][] = [
+      // Every word, over two shots.
+      ['a guard asleep beside an open gate', ['A guard is asleep on a crate.', 'The gate stands open.'], []],
+      // Three of four.
+      ['four men loading barrels onto a barge', ['Four men roll barrels.', 'A long barge waits.'], []],
+      ['a guard asleep beside an open gate', ['A guard is awake.', 'A dog on the quay.'], left('asleep', 'open', 'gate')],
+      // One word in each shot is nobody showing it.
+      ['guard asleep gate', ['A guard walks.', 'A cat asleep.', 'The gate.'], ['no one shot over those words shows it, only words of it here and there']],
+      // Two words or one: all of them, in one shot.
+      ['burning warehouses', ['Warehouses burn behind the crowd.', 'Smoke.'], []],
+      ['burning warehouses', ['The warehouses stand.', 'Smoke.'], left('burning')],
+      ['burning warehouses', ['A crate burning.', 'The warehouses stand.'], ['no one shot over those words shows it, only words of it here and there']],
+      // What a shot says is not there is not shown.
+      ['burning warehouses', ['No burning warehouses yet.', 'Smoke.'], left('burning', 'warehouses')],
+    ];
+    for (const [ask, shots, said] of table) expect(dropped(ask, shots), `${ask}: ${shots.join(' / ')}`).toEqual(said);
+  });
+
+  it('owes no one a label, a card, quoted words or a figure', () => {
+    expect(dropped('a labelled map card reading "The County"', ['Men point down the road.', 'Smoke.'])).toEqual([]);
+    expect(dropped('a small pile of 100 coins labelled "Tuesday"', ['A small pile of coins.', 'Smoke.'])).toEqual([]);
+    expect(dropped('the year 1771 on a stone', ['A stone in the grass.', 'Smoke.'])).toEqual(left('year'));
+  });
+
+  it('owes no one the writing it was asked for as things to see, nor the place a map is of', () => {
+    const shown = ['Men stack a full cage of cash.', 'One man looks at a small heap.'];
+    const table: [string, string[]][] = [
+      // Story 1's own words.
+      ['a giant tag: Depot total: about 1 billion SEK', []],
+      ['a scoreboard with two rows: Explosives: real, but inside', []],
+      ['a labelled map of the county', []],
+      ['big red letters spell out NOTHING', []],
+      ['a price of 39 million floats above', []],
+      ["a card reading 'Sold for nothing'", []],
+      // What is there to see beside the writing is still owed.
+      ['a guard asleep under a sign that says EXIT', left('guard', 'asleep')],
+      ['a map of the county showing the bridge', left('bridge')],
+      ['a split screen: the vault and the kitchen', left('vault', 'kitchen')],
+      ['a cage holding about 39 million kronor', left('holding')],
+      ['men looking at a heap of cash in large numbers', []],
+    ];
+    for (const [ask, said] of table) expect(dropped(ask, shown), ask).toEqual(said);
+    // A place the writing or the map names is no place left out; one to be seen is, and a person always.
+    const yard = subject('CS05', { name: 'The county yard', kind: 'LOCATION' });
+    const over = (ask: string) => dropped(ask, shown, true, [yard]);
+    expect(over('a labelled map of the county yard')).toEqual([]);
+    expect(over('a giant tag: county yard total: about 1 billion SEK')).toEqual([]);
+    expect(over('men stack cash in the county yard')).toEqual(['no shot over those words shows The county yard']);
+    expect(over('a name card: Elias Brandt')).toEqual(['no shot over those words shows Elias Brandt']);
+  });
+
+  it('still owes a person, a thing or a place that a card is "with" or "showing", which may be its picture', () => {
+    const story = [
+      subject('CS05', { name: 'The helicopter', kind: 'VEHICLE' }),
+      subject('CS06', { name: 'The depot roof', kind: 'LOCATION' }),
+      subject('CS07', { name: 'The robbers', kind: 'CHARACTER' }),
+      subject('CS08', { name: 'The explosives', kind: 'OBJECT' }),
+    ];
+    const without = ['A clerk drinks coffee.', 'A cat sleeps.'];
+    const table: [string, string][] = [
+      ['a title card with the helicopter landing on the depot roof', 'The helicopter, The depot roof'],
+      ['a name card showing the robbers beside the helicopter', 'The helicopter, The robbers'],
+      ['a scoreboard with the robbers on one side and the helicopter on the other', 'The helicopter, The robbers'],
+      ['a place card with the helicopter behind it', 'The helicopter'],
+      ['the helicopter on the depot roof', 'The helicopter, The depot roof'],
+    ];
+    for (const [ask, missing] of table) expect(dropped(ask, without, true, story), ask).toEqual([`no shot over those words shows ${missing}`]);
+    // Shown, nothing more is owed; and what comes after a colon, or in quotation marks, is writing.
+    expect(dropped(table[0]![0], [{ text: 'It lands.', keys: ['CS05', 'CS06'] }, 'A cat sleeps.'], true, story)).toEqual([]);
+    expect(dropped('a scoreboard with two rows: Explosives: real, but inside', without, true, story)).toEqual([]);
+    expect(dropped('a place card: "with the helicopter"', without, true, story)).toEqual([]);
+    expect(dropped('a name card with "The robbers" on it', without, true, story)).toEqual([]);
+  });
+
+  it('always warns when a person or a thing of the continuity list that it names is in none of the shots', () => {
+    const ask = 'Elias Brandt points four men at the open gate of the yard';
+    const shows = ['Four men at the open gate of the yard.', 'One of them points.'];
+    expect(dropped(ask, shows)).toEqual(['no shot over those words shows Elias Brandt']);
+    // Listed by key, or named in the words: he is there.
+    expect(dropped(ask, [{ text: shows[0]!, keys: ['CS02'] }, shows[1]!])).toEqual([]);
+    expect(dropped(ask, [shows[0]!, 'Brandt points.'])).toEqual([]);
+    expect(dropped('men round the cash cage, stacking notes in the low light', ['Men stacking notes in the low light.', 'They sit round a crate.'])).toEqual(['no shot over those words shows The cash cage']);
+    expect(dropped('men round the cash cage, stacking notes in the low light', [{ text: 'Men stacking notes in the low light.', keys: ['CS03'] }, 'They sit round it.'])).toEqual([]);
+    // A map is people telling what it says: it is no thing to miss.
+    expect(dropped('men round the county map', ['Men stand round in the county.', 'Smoke.'])).toEqual([]);
+  });
+
+  it('every other channel is asked as it was: one shot naming the whole of it', () => {
+    expect(dropped('a guard asleep beside an open gate', ['A guard is asleep on a crate.', 'The gate stands open.'], false)).toEqual(['no shot over those words names it']);
+    expect(dropped('a guard asleep beside an open gate', ['A guard asleep beside an open gate.', 'Smoke.'], false)).toEqual([]);
   });
 });

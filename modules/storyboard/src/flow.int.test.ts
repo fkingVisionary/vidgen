@@ -326,6 +326,53 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
     expect(await db.job.count({ where: { projectId } })).toBe(jobs);
   });
 
+  it('KI-992: a story approved from a whole preview has its beats re-planned at the gate, as any story', async () => {
+    const s = setup();
+    const projectId = await approvedScript(s);
+    await s.voice.plan(projectId, { scope: { kind: 'FULL' } });
+    for (const p of await db.voicePronunciation.findMany({ where: { projectId } })) {
+      await s.voice.updatePronunciation(p.id, { method: 'DEFAULT', status: 'APPROVED' }, 'editor');
+    }
+    const { run: number } = await s.voice.createRun(projectId, { scope: { kind: 'FULL' }, confirm: true }, 'editor');
+    await s.runner.drain();
+    const run = await db.voiceRun.findUniqueOrThrow({ where: { projectId_number: { projectId, number } } });
+    // As the pilot's story 1 was made: planned before its recording was approved, so stored as a preview.
+    await s.storyboards.generate(projectId, { narration: { runId: run.id }, selectionRevision: 0, confirm: true }, 'editor');
+    await s.runner.drain();
+    await realTakes(run.id);
+    await s.voice.approveAll(run.id, 'editor');
+    await s.projects.recordApproval(projectId, { gate: 'VOICE', decision: 'APPROVED' }, 'editor');
+    const v1 = await db.storyboard.findFirstOrThrow({ where: { projectId } });
+    expect(v1.scope).toBe('PARTIAL');
+    await s.storyboards.decide(v1.id, { decision: 'APPROVED', expectedVersion: 1 }, 'reviewer');
+    expect((await s.storyboards.summary(projectId))!.wholeStory).toBeUndefined();
+    await db.project.update({ where: { id: projectId }, data: { kind: 'EPISODE_STORY' } });
+    expect(await s.storyboards.summary(projectId)).toMatchObject({ scope: 'PARTIAL', wholeStory: true, stale: false });
+
+    const inOrder = { where: { storyboardId: v1.id }, orderBy: { sortOrder: 'asc' as const } };
+    const beat = (await db.visualBeat.findFirstOrThrow(inOrder)).beatKey;
+    const ask = { beatKeys: [beat!], instructions: 'Calmer (test).', expectedVersion: 1, confirm: true as const };
+    // Another recording was approved since: the old storyboard is not the one to go on from.
+    const newest = { where: { projectId, gate: 'VOICE' as const }, orderBy: { createdAt: 'desc' as const } };
+    const gate = await db.approval.findFirstOrThrow(newest);
+    await db.approval.update({ where: { id: gate.id }, data: { voiceAssemblyId: null } });
+    expect((await s.storyboards.view(projectId)).editorial.regenerateBeats.allowed).toBe(false);
+    await expect(s.storyboards.regenerateBeats(v1.id, ask, 'editor')).rejects.toThrow(ConflictError);
+    await db.approval.update({ where: { id: gate.id }, data: { voiceAssemblyId: gate.voiceAssemblyId } });
+
+    const { editorial } = await s.storyboards.view(projectId);
+    const free = { allowed: true, reason: null };
+    expect([editorial.regenerateBeats, editorial.approach]).toEqual([free, free]);
+    const { job } = await s.storyboards.regenerateBeats(v1.id, ask, 'editor');
+    expect(job.type).toBe('VISUAL_PLAN');
+    await s.runner.drain();
+    // The new version is a whole one, under review at the gate; the finished one stands until it is approved.
+    const v2 = await db.storyboard.findFirstOrThrow({ where: { projectId, version: 2 } });
+    expect(v2).toMatchObject({ scope: 'FULL', status: 'IN_REVIEW' });
+    expect((await db.project.findUniqueOrThrow({ where: { id: projectId } })).status).toBe('STORYBOARD_REVIEW');
+    expect((await db.storyboard.findUniqueOrThrow({ where: { id: v1.id } })).status).toBe('APPROVED');
+  });
+
   it('a phase job overtaken by a rewind saves a draft that displaces no review', async () => {
     const s = setup();
     const projectId = await approvedScript(s);

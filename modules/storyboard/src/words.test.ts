@@ -1,4 +1,4 @@
-import { STORYBOARD_FINDING_KINDS } from '@docengine/core';
+import { STORYBOARD_FINDING_KINDS, STORY_PREVIEW_WORDS } from '@docengine/core';
 import type { Project } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
 import { decideVersion, type DecisionDeps } from './decisions.ts';
@@ -68,6 +68,25 @@ describe('where the storyboard says them', () => {
     expect(editorial({ type: 'VISUAL_PLAN', status: 'QUEUED' }).generate).toEqual({ allowed: false, reason: 'The storyboard is waiting to be planned: wait for it to finish' });
     expect(editorial({ type: 'STORYBOARD_PREVIEW', status: 'RUNNING' }).generate).toEqual({ allowed: false, reason: 'A storyboard preview is being planned: wait for it to finish' });
     expect(editorial(null).generate).toEqual({ allowed: true, reason: null });
+  });
+
+  it('an episode\'s story is offered no preview, which the server refuses: the reason says what comes first (KI-974)', () => {
+    const story = (status: string, loaded: unknown = null, whole = false) =>
+      editorialOf({ project: { kind: 'EPISODE_STORY', status, failedFromStatus: null } as unknown as Project, realStage: true, activeJob: null, approved: true, loaded: loaded as never, newest: 1, underReview: null, canRetime: false, whole });
+    const [plan, render] = [{ allowed: false, reason: STORY_PREVIEW_WORDS.plan }, { allowed: false, reason: STORY_PREVIEW_WORDS.render }];
+    expect(story('VOICE_REVIEW').generate).toEqual(plan);
+    // Its narration approved, the whole storyboard is planned as before.
+    expect(story('VOICE_COMPLETE').generate).toEqual({ allowed: true, reason: null });
+    expect(story('SCRIPT_APPROVED').generate.reason).toMatch(/^A storyboard is planned while the narration is reviewed/);
+    // A preview it already has is not planned again either; a whole one is.
+    const board = (scope: string) => ({ row: { id: 'b1', version: 1, scope, status: 'IN_REVIEW' } });
+    const preview = story('VOICE_COMPLETE', board('PARTIAL'));
+    expect([preview.regenerateBeats, preview.approach]).toEqual([render, render]);
+    expect(story('VOICE_COMPLETE', board('FULL')).regenerateBeats).toEqual({ allowed: true, reason: null });
+    // KI-992: and so is a preview of the whole recording, which is the story's storyboard.
+    const pilot = story('VOICE_COMPLETE', board('PARTIAL'), true);
+    expect([pilot.regenerateBeats, pilot.approach]).toEqual([{ allowed: true, reason: null }, { allowed: true, reason: null }]);
+    expect(story('VOICE_REVIEW', board('PARTIAL'), true).regenerateBeats.allowed).toBe(false);
   });
 
   it('a decision on a whole-script storyboard outside its review is refused in the page\'s words', async () => {

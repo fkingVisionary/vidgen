@@ -149,6 +149,28 @@ export function secondMemberNeeds(inputs: Pick<RenderInputs, 'shots' | 'subjects
 }
 
 /**
+ * The estimate allows one more pose to draw for this many choreographed shots (KI-978). Story 1's fourth render lost 35
+ * stagings of a pose in its 107 shots for want of a drawing, and a pose staged in several shots is drawn once.
+ */
+export const SHOTS_A_STAGED_POSE = 4;
+
+/**
+ * The poses the scenes will stage without having asked for them (askForStagedPoses, KI-978), as the estimate counts
+ * them: one in SHOTS_A_STAGED_POSE choreographed shots, each a picture with its asset QA. None where the channel has no
+ * staging rules: such a pose is dropped there, and the estimate is what it was.
+ */
+export function stagedPoseNeeds(
+  inputs: Pick<RenderInputs, 'shots'> & { guide?: Pick<RenderInputs['guide'], 'content'> },
+): CastNeed[] {
+  if (!stagingRules(inputs.guide?.content.profile)) return [];
+  const length = Math.ceil(inputs.shots.filter(choreographed).length / SHOTS_A_STAGED_POSE);
+  const character = 'staged-pose';
+  return Array.from({ length }, (_, i) => `pose-${i + 1}`).map((pose): CastNeed => {
+    return { kind: 'pose', key: `${character}/${pose}`, character, pose, description: null };
+  });
+}
+
+/**
  * The pictures of places as the story left them a render may paint (STATE-1, KI-836), as the estimate counts them:
  * afterSetsHeard over its choreographed shots, each a set painted from its place's picture, with its asset QA. None
  * where the channel's look stages no such pictures: every other channel's estimate is what it was.
@@ -237,9 +259,10 @@ export function estimateRender(given: Omit<RenderInputs, 'storyboard'>, provider
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
     add(usd);
   }
-  // The people the choreographer may add (PILOT-FIX-6), the second members of a group (GROUP-1) and the places as the
-  // story left them (STATE-1) are pictures like the others: their images and QA are counted.
-  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs), ...secondMemberNeeds(inputs), ...afterSetNeeds(inputs), ...kindDrawingNeeds(inputs), ...askedNeeds(inputs)];
+  // The people the choreographer may add (PILOT-FIX-6), the second members of a group (GROUP-1), the poses staged but
+  // not asked for (KI-978) and the places as the story left them (STATE-1) are pictures like the others: their images
+  // and QA are counted.
+  const needs = [...expectedNeeds(inputs), ...extraNeeds(inputs), ...secondMemberNeeds(inputs), ...stagedPoseNeeds(inputs), ...afterSetNeeds(inputs), ...kindDrawingNeeds(inputs), ...askedNeeds(inputs)];
   const period = title;
   const direction = artDirectionSystemPrompt(inputs.guide.content, { character: true, set: true }).length + artDirectionPrompt({ title, period, shots: inputs.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, people: !!stagingRules(inputs.guide.content.profile)?.people }).length;
   add(mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, direction + 2 * 6400, artDirectionMaxTokens(inputs.shots.length), opts.model));

@@ -306,7 +306,7 @@ export const OWNER_HOLD_WORDS = {
   firstScript: 'Read the script of {story}, the first story, before anything is recorded. Nothing has been spent on the other stories yet.',
   firstWatch: 'Watch {story}, the first story, finished. The other stories start when you say so.',
   /** KI-968: the second stop again, on the same finished video, once a fix asked for there came to nothing. */
-  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for. “Fix this” starts a new render, and pays for its planning again.',
+  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.',
   firstWatchUnmade: 'No new video of {story} was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).',
   /** The same refusal for a finished video: going on brings that video back to be kept. */
   firstRefusedRender: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you can ask for the same change again there (your words are kept).',
@@ -316,7 +316,8 @@ export const OWNER_HOLD_WORDS = {
    * it is done; the hold offers no choice, and goes by itself once the step is done there.
    */
   frameScript: 'The presenter’s lines are written and wait for your approval. Read them on the presenter’s script page and approve them: the episode goes on by itself once you have.',
-  frameScriptFix: 'The presenter’s lines are written, and their checks found something to fix. Fix it on the presenter’s script page, then approve them: the episode goes on by itself once you have.',
+  /** KI-974: a fault in the episode's title has no button on that page, which says what to do instead. */
+  frameScriptFix: 'The presenter’s lines are written, and their checks found something to fix. On the presenter’s script page, tap “Fix what the checks found”, or do what the page says if that button is not there. Then approve the new version: the episode goes on by itself once you have.',
   frameVoice: 'The presenter’s lines are approved and wait to be voiced. Have them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoicePart: 'Only part of the presenter’s lines is voiced. Have all of them voiced on the presenter’s voice page, then approve the narration: the episode goes on by itself once you have.',
   frameVoiceReview: 'The presenter’s lines are voiced, and the narration waits for your approval. Listen to it on the presenter’s voice page and approve it: the episode goes on by itself once you have.',
@@ -384,6 +385,15 @@ export const OWNER_HOLD_WORDS = {
     lookFailed: 'We looked again for {line}, but the look stopped with an error.',
     lookEmpty: 'We looked again for {line} and found nothing we could use.',
   },
+} as const;
+
+/**
+ * KI-974: an episode's story has no preview storyboard, and none it has is drawn. The server refuses both with these
+ * words, and the Storyboard page gives them as its reason, so it never offers what is refused.
+ */
+export const STORY_PREVIEW_WORDS = {
+  plan: 'Approve the narration first: the storyboard is planned on the approved narration.',
+  render: 'This storyboard is only a preview. Plan the storyboard on the approved narration.',
 } as const;
 
 /**

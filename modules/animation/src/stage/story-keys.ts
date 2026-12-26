@@ -295,6 +295,12 @@ export function decideStoryKeys(a: { projectId: string; sample: boolean; kept: {
 }
 
 /**
+ * Whether a story is a new one (KI-978): it files its drawings under its own tag. Never a sample, never a story from
+ * before the tags, and none while the switch is off (no keys).
+ */
+export const isNewStory = (keys: StoryKeys | null | undefined): boolean => keys?.guarded ?? false;
+
+/**
  * The render's 'cast-keys' line (information). A story that keeps its own drawings: how many it held under its tag when
  * the render started, how many this render made under it, and the keys that were asked under another key and moved
  * (none is the aim: each one is a place in the code that made a plain key). A story from before the tags: that its keys

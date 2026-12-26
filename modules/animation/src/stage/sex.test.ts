@@ -151,6 +151,19 @@ describe('planSpec: what a reused person of the wrong sex is drawn again from', 
     expect(spec.description).toBe('A woman');
   });
 
+  it('KI-978: with staging rules only the writing goes, never the cap it is on nor what the person does', () => {
+    const wordy = person({
+      description: 'A woman, a depot worker writing on a clipboard',
+      costume: 'navy peaked cap with a plain round badge, navy jumper with a name tag, black shoes',
+    });
+    expect(planSpec(wordy, fromRow, true)).toMatchObject({
+      description: 'A woman, a depot worker writing on a clipboard',
+      costume: 'navy peaked cap with a plain round badge, navy jumper, black shoes',
+    });
+    // Everywhere else the clause goes with the word, as it did.
+    expect(planSpec(wordy, fromRow)).toMatchObject({ description: 'A woman', costume: 'black shoes' });
+  });
+
   it('a real person drawn as a generic figure takes the plan’s figure', () => {
     const real = { ...fromRow, basis: 'REAL_LABELLED' as const, genericFigure: 'a generic court clerk' };
     expect(planSpec(person({ basis: 'REAL_LABELLED', genericFigure: 'A woman, a generic court clerk in a grey suit' }), real).genericFigure).toBe('A woman, a generic court clerk in a grey suit');

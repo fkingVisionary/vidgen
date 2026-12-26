@@ -60,6 +60,11 @@ export interface StoryboardSummaryView {
   version: number;
   status: StoryboardStatus;
   scope: StoryboardScope;
+  /**
+   * KI-992: stored as a preview (`scope` stays PARTIAL for good), and the storyboard of its whole story all the same:
+   * it was planned on the complete recording. Absent for every other version.
+   */
+  wholeStory?: true;
   origin: StoryboardOrigin;
   baseVersion: number | null;
   approach: VisualApproach;

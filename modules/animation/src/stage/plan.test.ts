@@ -11,10 +11,11 @@ import { ensureMotion, finalizeStage, withoutMissing } from './motion.ts';
 import { DRAMATIC_LOOK_PROFILE_V1 } from '../../../../test/fixtures/say-what-profile.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { checkCastPlan, derivedCastPlan } from './direction.ts';
-import { BUBBLE_OPEN_MS, DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, bubbleContents, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
+import { BUBBLE_OPEN_MS, DOCUMENT_PROP, ILLUSTRATION_LABEL, PRESENTER_NEVER_PAINTED, bubbleContents, checkNewCast, choreographed, figureValue, guideOf, mappedScene, planScenes, routeOf, setNeedOf, setNeedOfRow, simpleStaging, stageFromChoreography, storyCast } from './plan.ts';
 import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { SceneOutput, type ChoreographyOutput } from './schemas.ts';
 import { TITLE_CARD_MS, assembleSpec, tileShots } from './spec.ts';
+import { ownNeed, ownPlan, storyTag } from './story-keys.ts';
 import { spritePath, type CastIndex, type PlanContext, type ShotInput, type StageWord } from './types.ts';
 
 /**
@@ -388,6 +389,34 @@ describe('the choreography → a stage scene', () => {
     const sourced = shot({ treatment: 'ARCHIVAL_IMAGE', sourcedImage: 'sourced/abc.png' });
     expect(choreographed(sourced)).toBe(false);
     expect(mappedScene(sourced, words, 'document')).toMatchObject({ template: 'document', params: { image: 'sourced/abc.png' } });
+  });
+});
+
+describe('KI-978: a place planned as one wide view is asked for so everywhere', () => {
+  const set = { key: 'lobby', name: 'Lobby', description: 'a marble lobby with two desks', reuse: false, shots: ['SH001'] };
+  const plan = (o: Partial<typeof set> & { view?: 'WIDE' } = {}) => ({ ...derivedCastPlan({ shots: [shot()], subjects: [], cast, period: 'p' }), characters: [], props: [], sets: [{ ...set, ...o }] });
+  const wide = plan({ view: 'WIDE' });
+  const row = { key: 'lobby', name: 'Lobby', description: 'a marble lobby with two desks' };
+
+  it('from the plan to the painter: the shot that plays in it, and the planned set', () => {
+    expect(setNeedOf(shot(), wide).spec).toEqual({ ...row, view: 'WIDE' });
+    expect(checkNewCast(empty, { subjects: [], cast, plan: wide }, []).sets.get('lobby')!.spec).toEqual({ ...row, view: 'WIDE' });
+    // Under a story's own keys (KI-895) it is still wide.
+    const keys = { tag: storyTag('a-story'), guarded: true };
+    expect(ownNeed(keys, setNeedOf(shot(), wide)).spec).toMatchObject({ key: `lobby-${keys.tag}`, view: 'WIDE' });
+    expect(ownPlan(keys, wide).sets[0]).toMatchObject({ key: `lobby-${keys.tag}`, view: 'WIDE' });
+  });
+
+  it('painted again from its library row, which keeps no view: the view is put back from the plan', () => {
+    expect(setNeedOfRow(row, wide)).toEqual({ kind: 'set', key: 'lobby', spec: { ...row, view: 'WIDE' } });
+    // More of the row (its id, its picture) is never asked for.
+    expect(setNeedOfRow({ ...row, id: 'x', status: 'APPROVED' } as typeof row, wide).spec).toEqual({ ...row, view: 'WIDE' });
+  });
+
+  it('nothing sets it yet: every place is asked for in the words it always was', () => {
+    expect(setNeedOf(shot(), plan()).spec).toEqual(row);
+    expect(checkNewCast(empty, { subjects: [], cast, plan: plan() }, []).sets.get('lobby')!.spec).toEqual(row);
+    for (const p of [plan(), null, { sets: [] }]) expect(setNeedOfRow(row, p).spec).toEqual(row);
   });
 });
 

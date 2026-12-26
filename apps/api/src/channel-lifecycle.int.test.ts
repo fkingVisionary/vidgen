@@ -155,6 +155,52 @@ describe('PUT /api/channels/:ref/status', () => {
     expect(await db.channelStatusChange.count({ where: { channelId } })).toBe(5);
   });
 
+  it('counts before a raise the projects the raise then sends the autopilot to, of any kind (KI-975)', async () => {
+    const s = await start();
+    const { channelId } = await seedAnimationLibrary(db);
+    const autonomy = async () => (await s.call('GET', `/api/channels/${H}`)).json<ChannelView>().autonomy;
+    expect(await autonomy()).toEqual({ autopilotOn: s.c.env.AUTOPILOT_ENABLED, wouldMove: 0, films: 0 });
+
+    const first = await film(s, channelId, 'Tulip Mania');
+    await film(s, channelId, 'The South Sea Bubble');
+    // An episode's story and its presenter's part are projects too: they move, and are no films.
+    const part = async (kind: 'EPISODE_STORY' | 'EPISODE_FRAME') => {
+      const id = await film(s, channelId, kind);
+      await db.project.update({ where: { id }, data: { kind } });
+      return id;
+    };
+    const story = await part('EPISODE_STORY');
+    const frame = await part('EPISODE_FRAME');
+    // None of these moves: published, an archived film, a story its episode archived, another channel's.
+    const out = await film(s, channelId, 'Out');
+    await db.project.update({ where: { id: out }, data: { status: 'PUBLISHED' } });
+    const shelved = await film(s, channelId, 'Shelved');
+    await db.project.updateMany({
+      where: { id: { in: [shelved, await part('EPISODE_STORY')] } },
+      data: { archivedAt: new Date() },
+    });
+    await film(s, await secondChannel(s), 'Elsewhere');
+
+    expect(await autonomy()).toMatchObject({ wouldMove: 4, films: 2 });
+    const moved: string[] = [];
+    s.c.autopilot.advance = (async (id: string) => void moved.push(id)) as never;
+    const raised = await s.call('PUT', `/api/channels/${H}/autonomy`, { level: 'L1' });
+    expect(raised.statusCode, raised.body).toBe(200);
+    expect(raised.json<{ projects: number }>().projects).toBe((await autonomy())!.wouldMove);
+    expect(moved).toHaveLength(4);
+    expect(moved).toEqual(expect.arrayContaining([first, story, frame]));
+    // Lowered: nothing is moved.
+    expect((await s.call('PUT', `/api/channels/${H}/autonomy`, { level: 'L0' })).statusCode).toBe(200);
+    expect(moved).toHaveLength(4);
+
+    // Resumed at the level a pause recorded: the same projects again.
+    expect((await s.call('PUT', `/api/channels/${H}/autonomy`, { level: 'L1' })).statusCode).toBe(200);
+    await setStatus(s, H, { status: 'PAUSED' });
+    moved.length = 0;
+    expect((await setStatus(s, H, { status: 'ACTIVE', restoreLevel: true })).statusCode).toBe(200);
+    expect(moved).toHaveLength((await autonomy())!.wouldMove);
+  });
+
   it('refuses a status it does not know, a fold named without an archive, and a channel that does not exist', async () => {
     const s = await start();
     await seedAnimationLibrary(db);

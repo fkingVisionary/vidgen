@@ -1,6 +1,7 @@
 import {
   NARRATIVE_MODE_LABELS,
   POV_STRATEGY_LABELS,
+  stepAsk,
   type ProjectDetailView,
   type StoryAngle,
   type StoryExplorationView,
@@ -8,7 +9,10 @@ import {
 } from '@docengine/core';
 import { useMemo, useState } from 'react';
 import { api } from '../api.ts';
+import { RETRY_KEEPS } from '../ask-plan.ts';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
+import { structureApprovalGoes } from '../story-fix.ts';
+import { AskFirst } from './ask-first.tsx';
 import { HistoricalBadge } from './badges.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section, type SourceLike } from './evidence.tsx';
 import { useStoryRequest } from './revision.tsx';
@@ -55,7 +59,7 @@ export function AnglesTab({ project: p, view: v, nav }: { project: ProjectDetail
           <button disabled={retry.isPending || !v.editorial.angles.allowed} onClick={() => retry.mutate(job.id)} className={`${button} mt-2 bg-red-700 text-white hover:bg-red-600`}>
             Retry
           </button>
-          <p className="mt-1 text-xs">Retry reuses completed model calls (they are not paid again) and checks their output again with the current rules.</p>
+          <p className="mt-1 text-xs">{RETRY_KEEPS} Their output is checked again with the current rules.</p>
           {retry.error && <p className="mt-1 text-sm text-red-700">{retry.error.message}</p>}
         </div>
       )}
@@ -116,9 +120,14 @@ function ExploreForm({ project: p, view: v, running, onQueued }: { project: Proj
             )}
           </div>
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Brief for the exploration (optional) — e.g. one angle should follow the buyers, another the courts" className="w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
-          <button disabled={explore.isPending || running} onClick={() => explore.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
-            Explore Alternative Angles
-          </button>
+          {/* KI-974: the studio has no usual cost for this step, so none is named. */}
+          <AskFirst question="Explore Alternative Angles? It can spend money: cost unknown (no price yet)." off={explore.isPending || running} onYes={() => explore.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={explore.isPending || running} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+                Explore Alternative Angles
+              </button>
+            )}
+          </AskFirst>
         </>
       )}
       {explore.error && <p className="text-sm text-red-700">{explore.error.message}</p>}
@@ -410,7 +419,16 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
   const baseVersion = base ?? ofPack[0]?.version ?? null;
   const ref = { exploration: e.version, key: a.key };
   const develop = useStoryRequest(
-    () => (fresh ? api.buildArchitecture(p.id, { angle: ref, ...(brief.trim() ? { notes: brief.trim() } : {}) }) : api.reviseArchitecture(p.id, { baseVersion: baseVersion!, brief: brief.trim(), aspects: ['ANGLE'], angle: ref })),
+    () =>
+      fresh
+        ? api.buildArchitecture(p.id, { angle: ref, ...(brief.trim() ? { notes: brief.trim() } : {}) })
+        : api.reviseArchitecture(p.id, {
+            baseVersion: baseVersion!,
+            expectedNewest: v.architectures[0]?.version,
+            brief: brief.trim(),
+            aspects: ['ANGLE'],
+            angle: ref,
+          }),
     () => {
       setOpen(false);
       onQueued();
@@ -418,6 +436,9 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
   );
   const blocked = fresh ? (v.editorial.angles.allowed ? null : v.editorial.angles.reason) : v.editorial.revise.reason;
   const short = !fresh && brief.trim().length < 10;
+  const off = develop.isPending || short || (!fresh && baseVersion === null);
+  const label = fresh ? 'Build an architecture on this angle' : `Revise v${baseVersion} toward ${a.key}`;
+  const question = stepAsk(label, 'STORY_ARCHITECTURE') + structureApprovalGoes(p.status);
   if (!open) {
     return (
       <div className="border-t border-stone-100 pt-3">
@@ -433,7 +454,7 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
       <p className="text-xs text-stone-600">
         {fresh
           ? `Builds a new architecture on angle ${a.key} from the current selection: the architect follows the angle and may also use units you approved but did not select. Every earlier version is kept.`
-          : `Revises v${baseVersion} toward angle ${a.key}: a new version from the same story pack, reviewed again by the Story Editor and the Fact Checker. v${baseVersion} is kept unchanged.`}
+          : `Revises v${baseVersion} toward angle ${a.key}: a new version from the same story pack, reviewed again by the Story Editor and the Fact Checker. v${baseVersion} is kept unchanged.${structureApprovalGoes(p.status)}`}
       </p>
       {!fresh && ofPack.length > 1 && (
         <label className="flex flex-col gap-1 text-sm sm:flex-row sm:items-center">
@@ -449,9 +470,13 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
       )}
       <textarea value={brief} onChange={(x) => setBrief(x.target.value)} rows={3} aria-label={fresh ? 'Instructions for the architect' : 'Editorial brief'} className="w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
       <div className="flex flex-wrap gap-2">
-        <button disabled={develop.isPending || short || (!fresh && baseVersion === null)} onClick={() => develop.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
-          {fresh ? 'Build an architecture on this angle' : `Revise v${baseVersion} toward ${a.key}`}
-        </button>
+        <AskFirst question={question} off={off} onYes={() => develop.mutate(undefined)}>
+          {(ask) => (
+            <button disabled={off} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+              {label}
+            </button>
+          )}
+        </AskFirst>
         <button onClick={() => setOpen(false)} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`}>
           Cancel
         </button>

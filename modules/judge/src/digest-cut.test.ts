@@ -2,7 +2,7 @@ import type { StoryboardQaFinding } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
 import { activityDetail } from './activity.ts';
-import { DIGEST_MAX_CHARS, loadGateArtifact, renderArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
+import { DIGEST_MAX_CHARS, FINDINGS_MAX_CHARS, LISTED_DIGEST_MAX_CHARS, findingsDigest, loadGateArtifact, renderArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { DigestCut, digestCutOf, digestCutWords } from './digest-cut.ts';
 import { Judge } from './judge.ts';
 import { FakeStudioAI } from './testing.ts';
@@ -18,6 +18,8 @@ const described = (n: number, chars = 230) => `Shot ${n}: the crew crosses the y
 
 interface BoardOptions {
   shots: number;
+  /** One beat to four shots unless a test says otherwise. */
+  beats?: number;
   /** Live QA findings (warnings, unless a test says otherwise). */
   findings?: StoryboardQaFinding[];
   /** Shots a person rejected. */
@@ -27,9 +29,9 @@ interface BoardOptions {
   unplanned?: string[];
 }
 
-/** A storyboard version under review, four shots to a beat, as the storyboard view returns it. */
+/** A storyboard version under review, its shots shared out over its beats, as the storyboard view returns it. */
 function board(o: BoardOptions) {
-  const beats = Math.ceil(o.shots / 4);
+  const beats = o.beats ?? Math.ceil(o.shots / 4);
   return {
     id: 'board-1',
     version: 2,
@@ -45,7 +47,7 @@ function board(o: BoardOptions) {
     evidenceCoverage: { factualShots: o.shots, traced: o.shots - (o.untraced?.length ?? 0), untraced: o.untraced ?? [] },
     decisions: (o.rejected ?? []).map((shotKey) => ({ shotKey, decision: 'REJECTED' })),
     beats: Array.from({ length: beats }, (_, i) => ({ key: `VB${pad(i + 1)}`, treatment: 'STAGED_SCENE', infoClass: 'DOCUMENTED', durationMs: 16_000, content: { title: `Beat ${i + 1}` } })),
-    shots: Array.from({ length: o.shots }, (_, i) => ({ key: `SH${pad(i + 1)}`, beatKey: `VB${pad(Math.floor(i / 4) + 1)}`, durationMs: 4000, unplanned: (o.unplanned ?? []).includes(`SH${pad(i + 1)}`), spec: { description: described(i + 1) } })),
+    shots: Array.from({ length: o.shots }, (_, i) => ({ key: `SH${pad(i + 1)}`, beatKey: `VB${pad(Math.floor((i * beats) / o.shots) + 1)}`, durationMs: 4000, unplanned: (o.unplanned ?? []).includes(`SH${pad(i + 1)}`), spec: { description: described(i + 1) } })),
   };
 }
 
@@ -62,50 +64,50 @@ const sectionOf = (digest: string, title: string) => (digest.split(`## ${title}\
 const shotLine = (n: number) => `- SH${pad(n)} (VB${pad(Math.floor((n - 1) / 4) + 1)}) 4 s: ${described(n)}`;
 
 describe('the storyboard digest the Judge reads (KI-899)', () => {
-  it('a 120-shot storyboard whose faults sit in its last shots: they are kept and written first, clean shots are left out and counted', async () => {
-    const a = await storyboard({ shots: 120, findings: [warning('SH118')], rejected: ['SH119'], untraced: ['SH120'] });
+  it('a 200-shot storyboard whose faults sit in its last shots: they are kept and written first, clean shots are left out and counted', async () => {
+    const a = await storyboard({ shots: 200, findings: [warning('SH198')], rejected: ['SH199'], untraced: ['SH200'] });
     // By arithmetic the whole digest is over the bound, and it used to lose its end: the last shots.
-    expect(a.digestCut!.fullChars).toBeGreaterThan(DIGEST_MAX_CHARS);
-    expect(a.digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
+    expect(a.digestCut!.fullChars).toBeGreaterThan(LISTED_DIGEST_MAX_CHARS);
+    expect(a.digest.length).toBeLessThanOrEqual(LISTED_DIGEST_MAX_CHARS);
     expect(a.digest).not.toContain('[digest cut');
 
     const shots = sectionOf(a.digest, 'Shots');
     // The rejection (a fault) before the warning and the untraced shot (flags), then the clean shots in story order.
-    expect(shots.slice(1, 6)).toEqual([shotLine(119), shotLine(118), shotLine(120), shotLine(1), shotLine(2)]);
+    expect(shots.slice(1, 6)).toEqual([shotLine(199), shotLine(198), shotLine(200), shotLine(1), shotLine(2)]);
     const cleanShown = shots.length - 4;
-    const leftOut = 117 - cleanShown;
+    const leftOut = 197 - cleanShown;
     expect(leftOut).toBeGreaterThan(0);
     expect(shots.at(-1)).toBe(shotLine(cleanShown));
     // One line says how the list is ordered and how many clean lines were left out.
-    expect(shots[0]).toBe(`(Listed in part, to fit the 24000 characters the Judge reads. With a QA finding, a rejection, no plan or no traced evidence: 3 shots, listed first. With none: ${cleanShown}, in order; ${leftOut} left out.)`);
+    expect(shots[0]).toBe(`(Listed in part, to fit the 48000 characters the Judge reads. With a QA finding, a rejection, no plan or no traced evidence: 3 shots, listed first. With none: ${cleanShown}, in order; ${leftOut} left out.)`);
 
     // Everything else is whole and in its own order: the findings, and every beat.
-    expect(a.digest).toContain('- [WARNING] CONTINUITY_RISK SH118: SH118: the coat changes colour (test)');
-    expect(sectionOf(a.digest, 'Beats').map((l) => l.split(' ')[1])).toEqual(Array.from({ length: 30 }, (_, i) => `VB${pad(i + 1)}`));
+    expect(a.digest).toContain('- [WARNING] CONTINUITY_RISK SH198: SH198: the coat changes colour (test)');
+    expect(sectionOf(a.digest, 'Beats').map((l) => l.split(' ')[1])).toEqual(Array.from({ length: 50 }, (_, i) => `VB${pad(i + 1)}`));
 
     // What was left out is reported with the artifact.
     const lineChars = shotLine(1).length + 1;
     // The three flagged shots end the whole digest, past the bound: a cut of its end lost exactly them.
-    expect(a.digestCut!.fullChars - 3 * lineChars).toBeGreaterThan(DIGEST_MAX_CHARS);
+    expect(a.digestCut!.fullChars - 3 * lineChars).toBeGreaterThan(LISTED_DIGEST_MAX_CHARS);
     expect(a.digestCut).toEqual({
       fullChars: a.digestCut!.fullChars,
-      maxChars: DIGEST_MAX_CHARS,
+      maxChars: LISTED_DIGEST_MAX_CHARS,
       cutChars: leftOut * lineChars,
       tailChars: 0,
-      listings: [{ section: 'Shots', unit: 'shot', lines: 120, faults: 3, faultsLeftOut: 0, cleanLeftOut: leftOut }],
+      listings: [{ section: 'Shots', unit: 'shot', lines: 200, faults: 3, faultsLeftOut: 0, cleanLeftOut: leftOut }],
     });
     // No more was left out than the bound asked for: the digest is full to within two lines (a line that did not fit,
     // and the room kept for the left-out lines at their longest).
-    expect(DIGEST_MAX_CHARS - a.digest.length).toBeLessThan(2 * lineChars);
-    expect(digestCutWords(a.digestCut!)).toBe(`The Judge read this in part. Left out: ${leftOut} clean shots; every line with a fault or a flag was read (${a.digestCut!.fullChars} characters, over the 24000 the Judge reads).`);
+    expect(LISTED_DIGEST_MAX_CHARS - a.digest.length).toBeLessThan(2 * lineChars);
+    expect(digestCutWords(a.digestCut!)).toBe(`The Judge read this in part. Left out: ${leftOut} clean shots; every line with a fault or a flag was read (${a.digestCut!.fullChars} characters, over the 48000 the Judge reads).`);
   });
 
   it('a shot with no plan is a fault too: kept, and written before the flags, as the one line says', async () => {
-    const a = await storyboard({ shots: 120, findings: [warning('SH118')], unplanned: ['SH120'] });
+    const a = await storyboard({ shots: 200, findings: [warning('SH198')], unplanned: ['SH200'] });
     const shots = sectionOf(a.digest, 'Shots');
     expect(shots[0]).toContain('With a QA finding, a rejection, no plan or no traced evidence: 2 shots, listed first. With none: ');
-    expect(shots.slice(1, 4)).toEqual([shotLine(120), shotLine(118), shotLine(1)]);
-    expect(a.digestCut!.listings).toEqual([{ section: 'Shots', unit: 'shot', lines: 120, faults: 2, faultsLeftOut: 0, cleanLeftOut: 120 - (shots.length - 1) }]);
+    expect(shots.slice(1, 4)).toEqual([shotLine(200), shotLine(198), shotLine(1)]);
+    expect(a.digestCut!.listings).toEqual([{ section: 'Shots', unit: 'shot', lines: 200, faults: 2, faultsLeftOut: 0, cleanLeftOut: 200 - (shots.length - 1) }]);
   });
 
   it('a storyboard that fits is written whole and in story order, as it always was, and reports no cut', async () => {
@@ -127,14 +129,14 @@ describe('the storyboard digest the Judge reads (KI-899)', () => {
   });
 
   it('when the lines with a fault or a flag do not fit by themselves, the ones left out are counted too, never dropped silently', async () => {
-    const a = await storyboard({ shots: 120, findings: Array.from({ length: 120 }, (_, i) => warning(`SH${pad(i + 1)}`)) });
-    expect(a.digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
+    const a = await storyboard({ shots: 200, findings: Array.from({ length: 200 }, (_, i) => warning(`SH${pad(i + 1)}`)) });
+    expect(a.digest.length).toBeLessThanOrEqual(LISTED_DIGEST_MAX_CHARS);
     const [shots] = a.digestCut!.listings.filter((l) => l.section === 'Shots');
-    expect(shots).toMatchObject({ lines: 120, faults: 120, cleanLeftOut: 0 });
+    expect(shots).toMatchObject({ lines: 200, faults: 200, cleanLeftOut: 0 });
     expect(shots!.faultsLeftOut).toBeGreaterThan(0);
     const listed = sectionOf(a.digest, 'Shots');
-    expect(listed[0]).toContain(`With a QA finding, a rejection, no plan or no traced evidence: ${120 - shots!.faultsLeftOut} shots, listed first (${shots!.faultsLeftOut} more left out). With none: 0, in order; 0 left out.`);
-    expect(listed).toHaveLength(1 + 120 - shots!.faultsLeftOut);
+    expect(listed[0]).toContain(`With a QA finding, a rejection, no plan or no traced evidence: ${200 - shots!.faultsLeftOut} shots, listed first (${shots!.faultsLeftOut} more left out). With none: 0, in order; 0 left out.`);
+    expect(listed).toHaveLength(1 + 200 - shots!.faultsLeftOut);
     const words = digestCutWords(a.digestCut!);
     expect(words).toContain(`${shots!.faultsLeftOut} shots with a fault or a flag`);
     expect(words).not.toContain('every line with a fault or a flag was read');
@@ -165,22 +167,22 @@ function renderDeps(n: number, scoreAt: (i: number) => number = (i) => (i === n 
 
 describe('the render digest the Judge reads (KI-899)', () => {
   it('scenes with a measured fault are written first in both scene lists, and the two lists stop at the same scene', async () => {
-    const a = (await renderArtifact(renderDeps(110), 'project-1', 'render-1'))!;
-    expect(a.digestCut!.fullChars).toBeGreaterThan(DIGEST_MAX_CHARS);
-    expect(a.digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
+    const a = (await renderArtifact(renderDeps(210), 'project-1', 'render-1'))!;
+    expect(a.digestCut!.fullChars).toBeGreaterThan(LISTED_DIGEST_MAX_CHARS);
+    expect(a.digest.length).toBeLessThanOrEqual(LISTED_DIGEST_MAX_CHARS);
     const look = sectionOf(a.digest, 'Look judge (bar 6/10)');
     const scenes = sectionOf(a.digest, 'Scenes (what code changed)');
-    expect(look[1]).toMatch(/^- sc-110 4\/10 UNDER THE BAR: /);
+    expect(look[1]).toMatch(/^- sc-210 4\/10 UNDER THE BAR: /);
     expect(look[2]).toMatch(/^- sc-001 7\/10: /);
-    // Under the bar (sc-110) and nobody on stage (sc-109): both first in the list of what code changed.
-    expect(scenes.slice(1, 4).map((l) => l.split(' ')[1])).toEqual(['sc-109', 'sc-110', 'sc-001']);
+    // Under the bar (sc-210) and nobody on stage (sc-209): both first in the list of what code changed.
+    expect(scenes.slice(1, 4).map((l) => l.split(' ')[1])).toEqual(['sc-209', 'sc-210', 'sc-001']);
     // Line by line across the two lists: they stop within a scene of each other.
     const last = (lines: string[]) => Number(lines.at(-1)!.slice(5, 8));
     expect(Math.abs(last(look) - last(scenes))).toBeLessThanOrEqual(1);
     expect(a.digestCut!.tailChars).toBe(0);
     expect(a.digestCut!.listings.map((l) => [l.section, l.unit, l.lines, l.faults, l.cleanLeftOut])).toEqual([
-      ['Look judge (bar 6/10)', 'scene', 110, 110, 0],
-      ['Scenes (what code changed)', 'scene', 110, 110, 0],
+      ['Look judge (bar 6/10)', 'scene', 210, 210, 0],
+      ['Scenes (what code changed)', 'scene', 210, 210, 0],
     ]);
     // Every line here carries a flag, so flags are among what was left out: said, not hidden.
     expect(a.digestCut!.listings.every((l) => l.faultsLeftOut > 0)).toBe(true);
@@ -189,16 +191,16 @@ describe('the render digest the Judge reads (KI-899)', () => {
 
   it('a scene the look judge calls broken is said so, and is the last a digest over its bound leaves out (KI-900)', async () => {
     // Every scene under the bar, as story 1's renders score against a bar of 8; three of them broken, late in the story.
-    const brokenAt = new Set([70, 95, 109]);
-    const a = (await renderArtifact(renderDeps(110, (i) => (brokenAt.has(i) ? 2 : 5)), 'project-1', 'render-1'))!;
-    expect(a.digestCut!.fullChars).toBeGreaterThan(DIGEST_MAX_CHARS);
+    const brokenAt = new Set([150, 175, 209]);
+    const a = (await renderArtifact(renderDeps(210, (i) => (brokenAt.has(i) ? 2 : 5)), 'project-1', 'render-1'))!;
+    expect(a.digestCut!.fullChars).toBeGreaterThan(LISTED_DIGEST_MAX_CHARS);
     const look = sectionOf(a.digest, 'Look judge (bar 6/10)');
-    expect(look.slice(1, 5).map((l) => l.split(': ')[0])).toEqual(['- sc-071 2/10 BROKEN (3 or lower)', '- sc-096 2/10 BROKEN (3 or lower)', '- sc-110 2/10 BROKEN (3 or lower)', '- sc-001 5/10 UNDER THE BAR']);
+    expect(look.slice(1, 5).map((l) => l.split(': ')[0])).toEqual(['- sc-151 2/10 BROKEN (3 or lower)', '- sc-176 2/10 BROKEN (3 or lower)', '- sc-210 2/10 BROKEN (3 or lower)', '- sc-001 5/10 UNDER THE BAR']);
     // Under-the-bar scenes were left out for want of room, a broken one never.
     expect(a.digestCut!.listings.find((l) => l.section === 'Look judge (bar 6/10)')!.faultsLeftOut).toBeGreaterThan(0);
     expect(look.filter((l) => l.includes('BROKEN'))).toHaveLength(3);
     // The list of what code changed keeps the same scenes first, so both of a broken scene's lines are read.
-    expect(sectionOf(a.digest, 'Scenes (what code changed)').slice(1, 5).map((l) => l.split(' ')[1])).toEqual(['sc-071', 'sc-096', 'sc-110', 'sc-001']);
+    expect(sectionOf(a.digest, 'Scenes (what code changed)').slice(1, 5).map((l) => l.split(' ')[1])).toEqual(['sc-151', 'sc-176', 'sc-210', 'sc-001']);
     // A broken scene in a render that fits: said in place, the list in the story's order.
     const fits = (await renderArtifact(renderDeps(8, (i) => (i === 2 ? 3 : i === 5 ? 4 : 7)), 'project-1', 'render-1'))!;
     expect(sectionOf(fits.digest, 'Look judge (bar 6/10)').map((l) => l.split(': ')[0])).toEqual(['- sc-001 7/10', '- sc-002 7/10', '- sc-003 3/10 BROKEN (3 or lower)', '- sc-004 7/10', '- sc-005 7/10', '- sc-006 4/10 UNDER THE BAR', '- sc-007 7/10', '- sc-008 7/10']);
@@ -265,20 +267,70 @@ describe('a digest with no list to shorten (KI-899)', () => {
 
 describe('a digest whose text outside its lists is over the bound by itself (KI-899)', () => {
   it('leaves out every line of its lists and cuts its end, within the bound, and records both', async () => {
-    // 120 findings of 250 characters: the Live QA section alone is over the bound, and it comes before the lists.
-    const findings = Array.from({ length: 120 }, (_, i) => ({ ...warning(`SH${pad(i + 1)}`), detail: 'd'.repeat(250) }));
-    const a = await storyboard({ shots: 120, findings });
-    expect(a.digest.length).toBeLessThanOrEqual(DIGEST_MAX_CHARS);
+    // 200 blocking findings of 250 characters, which are never shortened: their section alone is over the bound, and it
+    // comes before the lists.
+    const findings = Array.from({ length: 200 }, (_, i) => ({ ...warning(`SH${pad(i + 1)}`), severity: 'BLOCKING' as const, detail: 'd'.repeat(250) }));
+    const a = await storyboard({ shots: 200, findings });
+    expect(a.digest.length).toBeLessThanOrEqual(LISTED_DIGEST_MAX_CHARS);
     expect(a.digest).toMatch(/\n… \[digest cut: \d+ more characters\]$/);
     expect(a.digest).not.toContain('## Shots');
     const cut = a.digestCut!;
     expect(cut.tailChars).toBeGreaterThan(0);
     expect(cut.listings).toEqual([
-      { section: 'Beats', unit: 'beat', lines: 30, faults: 30, faultsLeftOut: 30, cleanLeftOut: 0 },
-      { section: 'Shots', unit: 'shot', lines: 120, faults: 120, faultsLeftOut: 120, cleanLeftOut: 0 },
+      { section: 'Beats', unit: 'beat', lines: 50, faults: 50, faultsLeftOut: 50, cleanLeftOut: 0 },
+      { section: 'Shots', unit: 'shot', lines: 200, faults: 200, faultsLeftOut: 200, cleanLeftOut: 0 },
     ]);
     expect(cut.cutChars).toBeGreaterThan(cut.tailChars);
-    expect(digestCutWords(cut)).toBe(`The Judge read this in part. Left out: 30 beats with a fault or a flag, 120 shots with a fault or a flag and the last ${cut.tailChars} characters (${cut.fullChars} characters, over the 24000 the Judge reads).`);
+    expect(digestCutWords(cut)).toBe(`The Judge read this in part. Left out: 50 beats with a fault or a flag, 200 shots with a fault or a flag and the last ${cut.tailChars} characters (${cut.fullChars} characters, over the 48000 the Judge reads).`);
+  });
+});
+
+describe('the findings a digest gives (KI-977)', () => {
+  const KINDS = ['CONTINUITY_RISK', 'MUST_SHOW_DROPPED', 'ANACHRONISM_RISK', 'VISUAL_IMPLICATION', 'LONG_HOLD'];
+  const many = (n: number, chars = 180, shots = 107) =>
+    Array.from({ length: n }, (_, i) => ({ kind: KINDS[i % KINDS.length]!, severity: 'WARNING', ref: `SH${pad((i % shots) + 1)}`, detail: `Warning ${i + 1} (test) `.padEnd(chars, 'w') }));
+
+  it('are one line each while they fit, and none is said so', () => {
+    expect(findingsDigest([])).toBe('- no findings');
+    expect(findingsDigest([{ kind: 'TAKE_REJECTED', severity: 'BLOCKING', ref: '#3', detail: 'rejected (test)' }, { kind: 'PACE', severity: 'WARNING', ref: null, detail: 'slow (test)' }])).toBe('- [BLOCKING] TAKE_REJECTED #3: rejected (test)\n- [WARNING] PACE: slow (test)');
+  });
+
+  it('are counted by kind when they do not fit: how many, every key, three examples, in at most 6,000 characters', () => {
+    const lines = findingsDigest(many(169)).split('\n');
+    expect(lines.join('\n').length).toBeLessThanOrEqual(FINDINGS_MAX_CHARS);
+    expect(lines).toHaveLength(1 + KINDS.length);
+    expect(lines[0]).toBe('(169 warnings, counted by kind to leave room for the rest:)');
+    expect(lines[1]).toMatch(/^- \[WARNING\] CONTINUITY_RISK, 34 in all \(SH001, SH006, /);
+    expect(lines[1]!.split(' | ')).toHaveLength(3);
+    const keys = new Set(lines.flatMap((l) => l.match(/SH\d{3}/g) ?? []));
+    expect(keys.size).toBe(107);
+  });
+
+  it('stay under 6,000 characters with 400 warnings, and with more keys than there is room for', () => {
+    expect(findingsDigest(many(400)).length).toBeLessThanOrEqual(FINDINGS_MAX_CHARS);
+    const crowded = findingsDigest(many(4000, 180, 900));
+    expect(crowded.length).toBeLessThanOrEqual(FINDINGS_MAX_CHARS);
+    expect(crowded).toMatch(/CONTINUITY_RISK, 800 in all \(SH001, .*and \d+ more\)/);
+  });
+
+  it('give every blocking finding whole, before the warnings, whatever room it takes', () => {
+    const blocking = Array.from({ length: 30 }, (_, i) => ({ kind: 'CLAIM_INVALID', severity: 'BLOCKING', ref: `SH${pad(i + 1)}`, detail: `Fault ${i + 1} (test) `.padEnd(260, 'b') }));
+    const told = findingsDigest([...many(200), ...blocking]);
+    expect(told.split('\n').slice(0, 30)).toEqual(blocking.map((f) => `- [BLOCKING] CLAIM_INVALID ${f.ref}: ${f.detail}`));
+    expect(told).toContain('(200 warnings, counted by kind to leave room for the rest:)\n- [WARNING] CONTINUITY_RISK, 40 in all');
+  });
+
+  it("a storyboard of story 1's size (83 beats, 107 shots, 169 warnings) is read whole: every beat, every shot and each kind of warning", async () => {
+    const a = await storyboard({ shots: 107, beats: 83, findings: many(169) as StoryboardQaFinding[], untraced: ['SH107'] });
+    expect('digestCut' in a).toBe(false);
+    expect(a.digest.length).toBeLessThanOrEqual(LISTED_DIGEST_MAX_CHARS);
+    expect(sectionOf(a.digest, 'Shots')).toEqual(Array.from({ length: 107 }, (_, i) => expect.stringMatching(new RegExp(`^- SH${pad(i + 1)} .*${described(i + 1)}$`))));
+    expect(sectionOf(a.digest, 'Beats')).toHaveLength(83);
+    expect(sectionOf(a.digest, 'Live QA').join('\n').length).toBeLessThanOrEqual(FINDINGS_MAX_CHARS);
+    expect(a.digest).toContain('## Rhythm\n');
+    expect(a.digest).toContain('## Evidence coverage\n106/107');
+    // The pre-check's facts are the findings themselves, whatever the text says of them.
+    expect(a.facts.gate === 'STORYBOARD' && a.facts.storyboardFindings).toHaveLength(169);
   });
 });
 
@@ -323,12 +375,12 @@ const judged = async (artifact: GateArtifact) => {
 
 describe('a judgement of a digest read in part (KI-899)', () => {
   it('keeps what was left out with the judgement (its event and its ledger row), and says so on its line', async () => {
-    const artifact = await storyboard({ shots: 120, findings: [warning('SH118')], untraced: ['SH120'] });
+    const artifact = await storyboard({ shots: 200, findings: [warning('SH198')], untraced: ['SH200'] });
     const { result, event, request, prompt } = await judged(artifact);
     expect(result.judgement).toMatchObject({ verdict: 'PASS', precheck: false });
     // The Judge's model read the flagged last shots.
-    expect(prompt).toContain(shotLine(118));
-    expect(prompt).toContain(shotLine(120));
+    expect(prompt).toContain(shotLine(198));
+    expect(prompt).toContain(shotLine(200));
     expect(event.data.digest).toEqual(artifact.digestCut);
     expect(digestCutOf(event.data)).toEqual(artifact.digestCut);
     expect(request?.digest).toEqual(artifact.digestCut);
@@ -347,7 +399,7 @@ describe('a judgement of a digest read in part (KI-899)', () => {
     expect(activityDetail({ source: 'JUDGEMENT_RECORDED', message: whole.event.message, data: whole.event.data })).toBeNull();
 
     // A rejected shot sends the storyboard back before any model call: nobody read the digest.
-    const sentBack = await judged(await storyboard({ shots: 120, rejected: ['SH119'] }));
+    const sentBack = await judged(await storyboard({ shots: 200, rejected: ['SH199'] }));
     expect(sentBack.result.judgement).toMatchObject({ verdict: 'SEND_BACK', precheck: true });
     expect(sentBack.result.artifact.digestCut).toBeDefined();
     expect(sentBack.prompt).toBeUndefined();

@@ -6,14 +6,14 @@ import { api } from '../api.ts';
 import { StatusBadge } from '../components/badges.tsx';
 import { NextStepCard, useAnchor } from '../components/NextStep.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
-import { StoryboardStatusBadge, type EditContext } from '../components/storyboard.tsx';
+import { PlanTermsContext, StoryboardStatusBadge, type EditContext } from '../components/storyboard.tsx';
 import { InputsStrip, StoryboardActions } from '../components/storyboard-actions.tsx';
 import { CostsTab } from '../components/storyboard-costs.tsx';
 import { ContinuityTab, EvidenceTab, QaTab } from '../components/storyboard-evidence.tsx';
 import { OverviewTab } from '../components/storyboard-overview.tsx';
 import { ShotsTab } from '../components/storyboard-shots.tsx';
 import { TimelineTab } from '../components/storyboard-timeline.tsx';
-import { findingCounts, versionLabel } from '../storyboard-plan.ts';
+import { findingCounts, planTerms, versionLabel } from '../storyboard-plan.ts';
 
 const TABS = ['overview', 'timeline', 'shots', 'costs', 'evidence', 'continuity', 'qa'] as const;
 type Tab = (typeof TABS)[number];
@@ -111,7 +111,7 @@ export function StoryboardPage() {
     qa: live ? `QA (${live.blocking} blocking, ${live.warnings} to check)` : 'QA',
   };
 
-  return (
+  const page = (
     <div className="space-y-6">
       <div>
         <Link to={`/projects/${p.slug}`} className="text-sm text-stone-500 hover:underline">
@@ -176,4 +176,5 @@ export function StoryboardPage() {
       )}
     </div>
   );
+  return <PlanTermsContext value={planTerms(p, inputs.data.planningCeilingUsd)}>{page}</PlanTermsContext>;
 }

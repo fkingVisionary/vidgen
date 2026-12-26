@@ -5,8 +5,8 @@ import {
   ReviewScriptSectionInput,
   StoryArchitectureContentV2,
   UpdateScriptBlockInput,
-  runtimeTarget,
   scriptTiming,
+  versionTarget,
   type ScriptContent,
 } from '@docengine/core';
 import type { Database, Prisma, Project, Tx } from '@docengine/database';
@@ -81,11 +81,16 @@ async function editable(tx: Tx, scriptId: string): Promise<{ project: Project; s
   return { project, script };
 }
 
+/** What a script's length is measured by. */
+type Timed = Parameters<typeof versionTarget>[0];
+
 /** The gate on a version as it now stands, with the rules as they are now (no model calls). */
-async function gateOf(tx: Tx, scriptId: string, project: Project, scope: ScriptScope, note: string) {
+async function gateOf(tx: Database | Tx, scriptId: string, project: Timed, scope: ScriptScope, note: string) {
   const row = await tx.script.findUniqueOrThrow({ where: { id: scriptId }, include: SCRIPT_INCLUDE });
   const { draft, content } = toDraft(row);
-  const target = runtimeTarget(project);
+  // The length the job that made it was held to (KI-972): a script cut to fit its episode passed that check, and against
+  // the project's own range it was refused at approval as too short, with every version made from it.
+  const target = versionTarget(project, row.stats);
   // The same comparison the job made: the version it came from (its refrains must survive) and the lines kept on purpose.
   const baseId = content?.provenance.baseId ?? null;
   const previous = baseId && baseId !== scriptId ? ((await loadById(tx, baseId))?.draft ?? null) : null;
@@ -111,6 +116,27 @@ export async function recheckForApproval(tx: Tx, projectId: string): Promise<voi
   const outcome = (r: QualityReport) => r.checks.map((c) => `${c.id}:${c.status}`).join(' ');
   if (stored.success && script.qualityPassed === report.passed && outcome(stored.data) === outcome(report)) return;
   await tx.script.update({ where: { id: script.id }, data: { qualityReport: report as unknown as Prisma.InputJsonValue, qualityPassed: report.passed } });
+}
+
+/**
+ * The report of a version whose stored one fails and that passes by the rules as they are now; null: it still fails,
+ * or cannot be checked here. Only an approval or an edit brings a stored report up to date, and no page offers the
+ * approval of a version that fails: one an older rule had failed (a script cut to a length, as too short: KI-972) was
+ * left with a paid rewrite as its only way on (KI-974). It is only read here: the approval stores it.
+ */
+export async function passesNow(
+  db: Database,
+  scriptId: string,
+  storyId: string,
+  project: Timed,
+): Promise<QualityReport | null> {
+  const note = 'Checked again as it is read (rules only, no model calls): the rules as they are now';
+  try {
+    const { report } = await gateOf(db, scriptId, project, await scopeFor(db, storyId), note);
+    return report.passed ? report : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Re-run the gate on a version as it now stands, and store the result with its totals. */
@@ -256,7 +282,8 @@ export class ScriptEditing {
         },
       };
       const languageVersionId = loaded.row.scenes[0]?.narrations[0]?.languageVersionId ?? (await tx.languageVersion.findFirstOrThrow({ where: { projectId, isMaster: true }, select: { id: true } })).id;
-      const target = runtimeTarget(project);
+      // A copy of a cut version is held to that length too: its record, with the length, is copied below.
+      const target = versionTarget(project, loaded.row.stats);
       const findings = checkScript(loaded.draft, scope, { target, factIssues: factIssuesOf(content) });
       const report = computeScriptReport({ findings, timing: scriptTiming(allBlocks(loaded.draft), target), content, notes: [`Restored from v${input.version} (no model calls)`], draft: loaded.draft });
       const saved = await saveVersion(tx, {

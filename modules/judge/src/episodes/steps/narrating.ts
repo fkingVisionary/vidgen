@@ -1,6 +1,6 @@
 import type { Applied, Decision, DirectorCtx, EpisodeSnapshot } from '../director-ctx.ts';
 import { loadProductionView, memberOf, narratedOrLater, recordedCheck, standbyOf, type ProductionView } from '../production-facts.ts';
-import { measuredAction, runtimeAdjustmentsUsed, runtimeCheckKey, storySec, type RuntimeStory } from '../runtime.ts';
+import { alreadyAccepted, measuredAction, runtimeAdjustmentsUsed, runtimeCheckKey, storySec, type RuntimeStory } from '../runtime.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
 import { channelRefusal, cannotStartHold, resumedFor } from './common.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
@@ -23,8 +23,10 @@ import { watched } from './waiting.ts';
  *      under it, the standby promoted or a story added (under canCommit; `budget` when it does not fit) and ORDERING;
  *      over it, the weakest dropped (a new order by code, no Judge) and PRODUCING, or the longest story that may be cut
  *      tightened (rewound to its approved script, "cut to N s"), staying here; the owner (`runtime`) when none of
- *      these can be made. A story storyboarded or rendered, or tightened once in the order version, is never cut
- *      (notCut). PRODUCING releases the stories' holds: every member is nudged with the status change (KI-122).
+ *      these can be made. None of it for a length the owner already went on at for this order (alreadyAccepted,
+ *      KI-979): it is recorded and the episode goes on. A story storyboarded or rendered, or tightened once in the
+ *      order version, is never cut (notCut). PRODUCING releases the stories' holds: every member is nudged with the
+ *      status change (KI-122).
  */
 
 export type NarratingAction = ReconcileAction | ReleaseStandbyStep | RuntimeActionStep | TightenStep;
@@ -105,7 +107,11 @@ export function decideNarrating(snap: EpisodeSnapshot, x: NarratingExtra): Decis
   const release = (why: string): Decision<NarratingAction> => ({ kind: 'act', action: { kind: 'RELEASE_STANDBY', candidateId: standby!.id, candidateKey: standby!.key, to: 'RESERVE', why, ledger: true }, why });
   const produce = (how: string): Decision<NarratingAction> => ({ kind: 'status', to: 'PRODUCING', reason: `The measured runtime is ${minutes(check.totalSec)}${how}: the stories are storyboarded and rendered now, and the frame is written for running order v${v}` });
 
+  const accepted = alreadyAccepted(snap, view, check);
   if (!recorded) {
+    if (accepted) {
+      return { kind: 'act', action: { kind: 'RUNTIME', key, check: { ...check, action: 'ESCALATE', target: null }, note: accepted }, why: `the measured runtime is ${minutes(check.totalSec)}: ${accepted}` };
+    }
     if (check.action === 'ADD_STORY' && resumedFor(snap, `budget:runtime-add:${key}`, 'PROCEED')) {
       return { kind: 'act', action: { kind: 'RUNTIME', key, check: { ...check, action: 'ESCALATE', target: null }, wanted: 'ADD_STORY' }, why: 'the owner chose to go on without a story more' };
     }
@@ -126,9 +132,11 @@ export function decideNarrating(snap: EpisodeSnapshot, x: NarratingExtra): Decis
       return produce(`, inside the episode's ${minutes(check.window.minSec)}–${minutes(check.window.maxSec)}`);
     case 'ESCALATE': {
       const holdKey = `runtime:${key}`;
-      if (resumedFor(snap, holdKey, 'PROCEED')) {
-        if (standby) return release(`the owner went on at the measured ${minutes(check.totalSec)}: standby ${standby.key} is not needed`);
-        return produce(` (outside the window; the owner went on)`);
+      const answered = resumedFor(snap, holdKey, 'PROCEED');
+      if (answered || accepted) {
+        const how = answered ? 'the owner went on' : accepted!;
+        if (standby) return release(`the measured runtime is ${minutes(check.totalSec)}, outside the window, and ${how}: standby ${standby.key} is not needed`);
+        return produce(` (outside the window; ${how})`);
       }
       const over = check.totalSec > check.window.maxSec;
       return {

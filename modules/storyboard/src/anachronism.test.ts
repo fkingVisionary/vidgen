@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avoidWords, avoidedMatches, shownWords, showsAll, stem } from './anachronism.ts';
+import { avoidWords, avoidedMatches, shownBetween, shownWords, showsAll, stem } from './anachronism.ts';
 
 /**
  * The word matching behind ANACHRONISM_RISK and MUST_SHOW_DROPPED, on a
@@ -88,6 +88,15 @@ describe('negation', () => {
     expect(showsAll('Promissory clause; notes on the wall; hands of a clock; changing light', wanted)).toBe(false);
     expect(showsAll('Traders wait, no promissory notes changing hands yet', wanted)).toBe(false);
     expect(showsAll('anything', [])).toBe(false);
+  });
+
+  it('shownBetween: what several texts show of a phrase between them, and the most one of them does (KI-977)', () => {
+    const wanted = avoidWords('promissory notes changing hands');
+    expect(shownBetween(['Promissory notes on the table.', 'Money changing hands.'], wanted)).toEqual({ shown: wanted, most: 2 });
+    expect(shownBetween(['Notes.', 'No hands on the table.'], wanted)).toEqual({ shown: [stem('notes')], most: 1 });
+    expect(shownBetween([], wanted)).toEqual({ shown: [], most: 0 });
+    // Told in another form of the verb it is still shown; another word is not.
+    expect(shownBetween(['Men load a barge, sit down, run.'], avoidWords('loading sitting running walking')).shown).toEqual(avoidWords('loading sitting running'));
   });
 
   it('shownWords leaves out only the negated words', () => {

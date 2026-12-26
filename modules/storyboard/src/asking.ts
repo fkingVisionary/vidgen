@@ -1,11 +1,12 @@
-import { withScriptStyle, type ScriptStyleProfile, type StoryboardInputs, type StoryboardQaFinding } from '@docengine/core';
+import { type ScriptStyleProfile, type StoryboardInputs, type StoryboardQaFinding } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { isOutputCutOff } from '@docengine/providers';
 import type { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { halfSteps, stepKind, type StoryboardConfig } from './config.ts';
 import type { DraftBeat, DraftShot, DraftSubject, StoryboardDraft, StoryboardFacts } from './draft.ts';
-import { addSectionSubjects } from './normalize.ts';
+import { addSectionSubjects, type LostShot } from './normalize.ts';
+import { sentPrompt } from './prompts.ts';
 import { beatsPrompt, repairPrompt, shotsPrompt } from './render.ts';
 import { BeatsOutput, RepairOutput, ShotsOutput, type SubjectOutput } from './schemas.ts';
 import type { SpineBlock } from './spine.ts';
@@ -47,6 +48,8 @@ export interface Asking {
   /** The job's cost ceiling: checked before every paid call, each half of a cut-off one included. */
   check: () => Promise<void>;
   style: ScriptStyleProfile;
+  /** Whether the channel asks for people in every shot: every call is then told, last, what its stage draws. */
+  people: boolean;
   promptVersion: string;
   /** The model that served each step (as the provider reported it, or as checkpointed). */
   models: Record<string, string>;
@@ -84,7 +87,7 @@ export async function askStep<T>(a: Asking, step: string, q: Question<T>, conten
             task: q.task,
             schema: q.schema,
             schemaName: q.schemaName,
-            system: withScriptStyle(q.system, a.style, 'storyboard'),
+            system: sentPrompt(q.system, a.style, a.people),
             ...(q.cache ? { cacheSystemPrompt: true } : {}),
             messages: [{ role: 'user', content }],
             effort: cfg.effort[kind],
@@ -229,13 +232,23 @@ export async function askBeats(
 }
 
 /**
+ * A re-plan of beats: the editor's instructions, the shots being replaced, and every shot of the version they come from
+ * (those beside a beat are shown with it).
+ */
+export interface Replan {
+  instructions: string | undefined;
+  current: readonly DraftShot[];
+  all: readonly DraftShot[];
+}
+
+/**
  * S4: the shots call of one section, for the beats given that start in it. Cut off, it is asked again for the first
  * half of those beats and for the second; each beat is tiled by its own shots, so the two answers are one answer.
  */
 export function askShots(
   a: Asking,
   facts: StoryboardFacts,
-  o: { title: string; system: string; section: number; beats: readonly DraftBeat[]; draft: Pick<StoryboardDraft, 'subjects' | 'approach'>; candidates: StoryboardInputs['candidates']; owner: { ownerNotes?: string[] }; replan: { instructions: string | undefined; current: readonly DraftShot[] } | undefined; cache: boolean },
+  o: { title: string; system: string; section: number; beats: readonly DraftBeat[]; draft: Pick<StoryboardDraft, 'subjects' | 'approach'>; candidates: StoryboardInputs['candidates']; owner: { ownerNotes?: string[] }; replan: Replan | undefined; cache: boolean },
 ): Promise<ShotsOutput> {
   const { replan } = o;
   return askHalved<DraftBeat, ShotsOutput>(a, {
@@ -243,7 +256,7 @@ export function askShots(
     question: { task: 'storyboard.shots', schema: ShotsOutput, schemaName: 'StoryboardShots', system: o.system, summarize: (x) => ({ shots: x.shots.length, beats: x.beats.length }), cache: o.cache },
     part: o.beats,
     content: (part) =>
-      shotsPrompt(facts, { title: o.title, beats: part, subjects: o.draft.subjects, approach: o.draft.approach, candidates: o.candidates, ...o.owner, ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => part.some((b) => b.key === s.beatKey)) } : {}) }),
+      shotsPrompt(facts, { title: o.title, beats: part, subjects: o.draft.subjects, approach: o.draft.approach, candidates: o.candidates, ...o.owner, ...(replan?.instructions ? { instructions: replan.instructions } : {}), ...(replan ? { current: replan.current.filter((s) => part.some((b) => b.key === s.beatKey)), all: replan.all } : {}) }),
     what: (part, half) => `the ${half ? `${half} half of the ` : ''}shots of section ${o.section} (${part.map((b) => b.key).join(', ')})`,
     join: (first, second) => ({ shots: [...first.shots, ...second.shots], beats: [...first.beats, ...second.beats] }),
     cutOffAgain: (halved) => {
@@ -261,13 +274,13 @@ export function askShots(
 export function askRepair(
   a: Asking,
   facts: StoryboardFacts,
-  o: { title: string; system: string; beats: readonly DraftBeat[]; draft: Pick<StoryboardDraft, 'shots' | 'subjects' | 'approach'>; findings: readonly StoryboardQaFinding[]; partition: readonly string[]; what: string; notes: string[] },
+  o: { title: string; system: string; beats: readonly DraftBeat[]; draft: Pick<StoryboardDraft, 'shots' | 'subjects' | 'approach'>; findings: readonly StoryboardQaFinding[]; partition: readonly string[]; lost: readonly LostShot[]; owner: { ownerNotes?: string[] }; what: string; notes: string[] },
 ): Promise<RepairOutput> {
   return askHalved<DraftBeat, RepairOutput>(a, {
     step: 'repair',
     question: { task: 'storyboard.repair', schema: RepairOutput, schemaName: 'StoryboardRepair', system: o.system, summarize: (x) => ({ beats: x.beats.length, shots: x.beats.reduce((s, b) => s + b.shots.length, 0) }) },
     part: o.beats,
-    content: (part) => repairPrompt(facts, { title: o.title, beats: part, shots: o.draft.shots, subjects: o.draft.subjects, approach: o.draft.approach, findings: o.findings, partition: o.partition }),
+    content: (part) => repairPrompt(facts, { title: o.title, beats: part, shots: o.draft.shots, subjects: o.draft.subjects, approach: o.draft.approach, findings: o.findings, partition: o.partition, lost: o.lost, ...o.owner }),
     what: (part, half) => (half ? `a repair of ${part.map((b) => b.key).join(', ')} (the ${half} half)` : o.what),
     join: (first, second) => ({ beats: [...first.beats, ...second.beats] }),
     cutOffAgain: (halved, part) => {

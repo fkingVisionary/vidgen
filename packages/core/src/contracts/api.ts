@@ -123,12 +123,20 @@ export const StoryJobInput = z.object({
 export type StoryJobInput = z.infer<typeof StoryJobInput>;
 
 /**
+ * The newest version the page knew when a paid new version was asked for (KI-974). A page still open on an old one
+ * bought the same fix twice: with this, the request is refused once a newer version is there. Left out by the studio's
+ * own steps, which read the newest version themselves.
+ */
+const expectedNewest = z.number().int().min(1).optional();
+
+/**
  * Reconsider an architecture: the architect revises version `baseVersion`
  * from the editor's brief, using only the story pack and the approved
  * dossier. A new version is created; every earlier version is kept.
  */
 export const ReviseArchitectureInput = z.object({
   baseVersion: z.number().int().min(1),
+  expectedNewest,
   brief: z.string().trim().min(10, 'Say what is not working (at least a sentence)').max(5000),
   aspects: z.array(z.enum(REVISION_ASPECTS)).max(REVISION_ASPECTS.length).default([]),
   preferences: StoryPreferences.optional(),
@@ -228,6 +236,7 @@ export type GenerateScriptInput = z.infer<typeof GenerateScriptInput>;
  */
 export const ReviseScriptInput = z.object({
   baseVersion: z.number().int().min(1),
+  expectedNewest,
   sections: z.array(z.number().int().min(1)).max(60).default([]),
   brief: z.string().trim().min(10, 'Say what to change (at least a sentence)').max(5000),
   allowPerformanceOverMax: z.boolean().optional(),
@@ -247,6 +256,7 @@ export type ReviseScriptInput = z.input<typeof ReviseScriptInput>;
  */
 export const RefineScriptInput = z.object({
   baseVersion: z.number().int().min(1),
+  expectedNewest,
   instructions: z.string().trim().max(5000).optional(),
   allowPerformanceOverMax: z.boolean().optional(),
 });
@@ -262,6 +272,7 @@ export type RefineScriptInput = z.input<typeof RefineScriptInput>;
  */
 export const NarrateScriptInput = z.object({
   baseVersion: z.number().int().min(1),
+  expectedNewest,
   instructions: z.string().trim().max(5000).optional(),
   allowPerformanceOverMax: z.boolean().optional(),
 });
@@ -273,7 +284,7 @@ export type NarrateScriptInput = z.input<typeof NarrateScriptInput>;
  * judged like any reviewer's). What the editor does after a critical fact
  * issue: change the block's narration, then have it fact-checked again.
  */
-export const FactCheckScriptInput = z.object({ baseVersion: z.number().int().min(1) });
+export const FactCheckScriptInput = z.object({ baseVersion: z.number().int().min(1), expectedNewest });
 export type FactCheckScriptInput = z.input<typeof FactCheckScriptInput>;
 
 /** The editor's change to one narration block (the version under review only). */

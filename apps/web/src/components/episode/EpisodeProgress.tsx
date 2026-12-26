@@ -59,6 +59,7 @@ export function ProgressNow({ now }: { now: EpisodeNowView }) {
         <span className={`mt-[7px] size-2.5 shrink-0 rounded-full ring-4 ${DOT[now.tone]}`} aria-hidden="true" />
         <div className="min-w-0 space-y-0.5">
           <h2 className="text-base leading-snug font-semibold break-words text-stone-900">{now.sentence}</h2>
+          {now.started && <p className="text-sm break-words text-stone-600" data-started>{now.started}</p>}
           {now.more && <p className="text-sm break-words text-stone-600">{now.more}</p>}
         </div>
       </div>
@@ -252,6 +253,7 @@ function StoryLane({ s }: { s: EpisodeStoryProgressView }) {
           {s.done} of {s.total}
         </span>
       </div>
+      {s.started && <p className="mt-0.5 text-sm break-words text-stone-600" data-started>{s.started}</p>}
       {own.map((line) => (
         <p key={line} className="mt-0.5 text-xs font-semibold break-words text-amber-900" data-lane-needs>
           {line}
@@ -319,6 +321,7 @@ export function FrameLane({ frame }: { frame: NonNullable<EpisodeProgressView['f
       <p className={`mt-1.5 text-sm break-words ${STATE_TEXT[frame.state]}`} data-doing>
         {frame.doing}
       </p>
+      {frame.started && <p className="mt-0.5 text-sm break-words text-stone-600" data-started>{frame.started}</p>}
       {frame.parts.length > 0 && (
         <ul className="mt-2 flex flex-wrap gap-1.5" aria-label="Parts">
           {frame.parts.map((p) => (

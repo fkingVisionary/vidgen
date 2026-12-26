@@ -87,9 +87,9 @@ export interface VersionChoice {
 const STATUS_WORDS: Record<string, string> = { DRAFT: 'a draft', IN_REVIEW: 'in review', CHANGES_REQUESTED: 'waiting for changes', REJECTED: 'rejected', SUPERSEDED: 'replaced by a newer version', APPROVED: 'approved' };
 
 /** Every version, newest first, each with why it cannot be rendered (only an approved version is). */
-export function versionChoices(versions: readonly Pick<StoryboardSummaryView, 'id' | 'version' | 'status' | 'scope'>[]): VersionChoice[] {
+export function versionChoices(versions: readonly Pick<StoryboardSummaryView, 'id' | 'version' | 'status' | 'scope' | 'wholeStory'>[]): VersionChoice[] {
   return versions.map((v) => {
-    const what = `Storyboard v${v.version}${v.scope === 'PARTIAL' ? ' (preview)' : ''}`;
+    const what = `Storyboard v${v.version}${v.scope === 'PARTIAL' && !v.wholeStory ? ' (preview)' : ''}`;
     const ok = v.status === 'APPROVED';
     return { id: v.id, version: v.version, label: ok ? `${what} — approved` : `${what} — ${STATUS_WORDS[v.status] ?? v.status.toLowerCase()}`, reason: ok ? null : `Only an approved version is rendered: v${v.version} is ${STATUS_WORDS[v.status] ?? v.status.toLowerCase()}` };
   });

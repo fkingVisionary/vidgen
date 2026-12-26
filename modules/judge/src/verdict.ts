@@ -1,7 +1,7 @@
 import { clearOfCornerX } from '@docengine/animation';
 import { ANIMATION_STAGING_CHECKS, AnimationPresenterReport, LOOK_BROKEN_MAX, NARRATOR_MOUTH, RENDER_LIMITS, RenderCaptionWord, RenderNarrator, decodeMouthLevels, narratorMouthOffFrames, narratorZone, type NarratorBleed, type NarratorSpan } from '@docengine/core';
 import type { AnimationStagingCheck, CommissionOutput, CommissioningOutcome, JudgeFix, JudgeOutput, JudgeRisk, JudgeScore, JudgeVerdict, ModelVerdict, RiskFlag, Rubric, StoryboardQaFinding, VoiceQaFinding, JudgeGate, NarrationApproval } from '@docengine/core';
-import type { FrameCheckKind, FrameFinding } from '@docengine/script';
+import { FRAME_CHECKS, type FrameCheckKind, type FrameFinding } from '@docengine/script';
 import { decideCommission, textPieces, type CommissionDecision, type CommissionFacts } from './commissioning.ts';
 
 export type { FrameFinding };
@@ -245,16 +245,13 @@ function findingsPrecheck(f: GateFacts, first: readonly JudgeFix[] = []): Preche
 }
 
 /**
- * The frame report's checks (modules/script frameReport) whose failures the frame's own pre-checks report again, by
- * the kinds of finding they hold: listed once, from the pre-checks. The unchecked parts' own check
- * (episode.fact-checked, apart from the fact check's open issues) is always the fact-check fix: see framePrecheck.
+ * The frame report's checks (modules/script frameReport) by the kinds of finding they hold: a check whose kinds the
+ * frame's own pre-checks found again is listed once, from the pre-checks. Every check of findings stands here (KI-979:
+ * read from the writer's own list, so the opening's, the ask's or a new one cannot be forgotten); one of kinds the
+ * pre-checks never look for (sourcing, wording) keeps its own fix, as no pre-check names it. The unchecked parts' own
+ * check (episode.fact-checked, apart from the fact check's open issues) is always the fact-check fix (framePrecheck).
  */
-const FRAME_CHECKS_PRECHECKED: ReadonlyMap<string, readonly FrameCheckKind[]> = new Map([
-  ['episode.words', ['WORDS']],
-  ['episode.claim-keys', ['CLAIM_KEY']],
-  ['episode.spoilers', ['SPOILER']],
-  ['episode.framing-figures', ['FRAMING_FIGURE']],
-]);
+export const FRAME_CHECKS_PRECHECKED: ReadonlyMap<string, readonly FrameCheckKind[]> = new Map(FRAME_CHECKS.map((c) => [c.id, c.kinds]));
 
 /** The fix that settles a frame's unchecked parts: a fact check of the version as it stands, never a rewrite. */
 export const FRAME_FACT_CHECK_FIX = 'Fact-check the frame as it stands';

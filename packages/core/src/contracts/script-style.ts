@@ -165,7 +165,8 @@ export const SCRIPT_STYLE_PROFILES: Readonly<Record<ScriptStyleKey, ScriptStyleP
         ['retention', 'Built for retention', 'Do the opening lines land the most surprising true thing and the stakes (no greeting, no context first); does an open loop set up early pay off at the end; does every section open with a reason to keep watching and end on a turn; is there never a minute without a reveal, reversal or rise in stakes?'],
       ],
       STORYBOARD: [
-        ['shows-the-evidence', 'Shows the evidence', 'Where the narration cites a record, does the picture show it (the document, the ledger, the map, the chart)?'],
+        // KI-977: a stage that draws no writing shows a record by the thing, or by who holds it: that is showing it too.
+        ['shows-the-evidence', 'Shows the evidence', 'Where the narration cites a record, does the picture show it: the thing itself (the letter, the ledger, the map), a person holding it or reading it out, or its own graphic?'],
         ['payoff-shot', 'A shot for the payoff', 'Does each "say what?" moment get its own clear shot with one focal subject, held long enough to land?'],
       ],
     },

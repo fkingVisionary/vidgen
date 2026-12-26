@@ -358,6 +358,62 @@ describe('storyboardPreview: a side job', () => {
   });
 });
 
+describe("KI-974: an episode's story plans its storyboard on its approved narration, never a preview", () => {
+  const PREVIEW = new ConflictError('Approve the narration first: the storyboard is planned on the approved narration.');
+  const PARTIAL = new ConflictError('This storyboard is only a preview. Plan the storyboard on the approved narration.');
+  const story = async (projects: ProjectService, status: ProjectStatus) => {
+    const s = await seed(projects, status);
+    return { ...s, project: await db.project.update({ where: { id: s.project.id }, data: { kind: 'EPISODE_STORY' } }) };
+  };
+
+  it('is refused a preview of a test and of a whole recording, through every way one is queued, before anything is prepared', async () => {
+    const { projects } = setup();
+    for (const status of ['VOICE_REVIEW', 'VOICE_COMPLETE'] as const) {
+      for (const kind of ['AUDITION', 'FULL'] as const) {
+        const s = await story(projects, status);
+        await db.voiceRun.update({ where: { id: s.run.id }, data: { kind } });
+        let prepared = false;
+        const prepare = async () => {
+          prepared = true;
+          return s.request;
+        };
+        await expect(projects.storyboardPreview(s.project.id, 'editor', 'Preview', prepare), `${status} ${kind}`).rejects.toThrow(PREVIEW);
+        await expect(projects.enqueueJob(s.project.id, { type: 'STORYBOARD_PREVIEW' }, 'editor'), `${status} ${kind}`).rejects.toThrow(PREVIEW);
+        expect(prepared, `${status} ${kind}`).toBe(false);
+        expect(await db.job.count({ where: { projectId: s.project.id } }), `${status} ${kind}`).toBe(0);
+        // One that failed before this rule is not run again either.
+        const old = await db.job.create({ data: { projectId: s.project.id, languageVersionId: s.lv.id, type: 'STORYBOARD_PREVIEW', status: 'FAILED', phaseSeq: 7, input: s.request as object } });
+        await expect(projects.retryJob(old.id, 'editor'), `${status} ${kind}`).rejects.toThrow(PREVIEW);
+      }
+    }
+    // Its own storyboard, on the narration its gate approved, is planned as ever.
+    const s = await story(projects, 'VOICE_COMPLETE');
+    expect(await projects.storyboardJob(s.project.id, 'editor', 'Plan', async () => s.request)).toMatchObject({ type: 'VISUAL_PLAN', status: 'QUEUED' });
+  });
+
+  it('is refused a render of a preview it already has; its whole storyboard is rendered, and so is a film’s preview', async () => {
+    const { projects } = setup();
+    const board = (s: { project: Project; script: { id: string } }, scope: 'FULL' | 'PARTIAL', version: number) =>
+      db.storyboard.create({ data: { projectId: s.project.id, scriptId: s.script.id, version, status: 'APPROVED', scope } });
+    const render = (projectId: string, storyboardId: string, onQueued?: () => Promise<void>) =>
+      projects.animationRenderJob(projectId, 'editor', 'Render', async () => ({ input: { storyboardId }, ...(onQueued ? { onQueued } : {}) }));
+
+    const s = await story(projects, 'STORYBOARD_APPROVED');
+    const [whole, preview] = [await board(s, 'FULL', 1), await board(s, 'PARTIAL', 2)];
+    let queued = false;
+    await expect(render(s.project.id, preview.id, async () => void (queued = true))).rejects.toThrow(PARTIAL);
+    expect(queued).toBe(false);
+    expect(await db.job.count({ where: { projectId: s.project.id } })).toBe(0);
+    const old = await db.job.create({ data: { projectId: s.project.id, languageVersionId: s.lv.id, type: 'ANIMATION_RENDER', status: 'FAILED', phaseSeq: 7, input: { storyboardId: preview.id } } });
+    await expect(projects.retryJob(old.id, 'editor')).rejects.toThrow(PARTIAL);
+    expect(await render(s.project.id, whole.id)).toMatchObject({ type: 'ANIMATION_RENDER', status: 'QUEUED', input: { storyboardId: whole.id } });
+
+    const film = await seed(projects, 'STORYBOARD_APPROVED');
+    const part = await board(film, 'PARTIAL', 1);
+    expect(await render(film.project.id, part.id)).toMatchObject({ type: 'ANIMATION_RENDER', status: 'QUEUED' });
+  });
+});
+
 describe('reopenStoryboardReview', () => {
   it('re-opens an approved storyboard’s gate in the caller’s transaction, and the gate decides again', async () => {
     const { projects } = setup();

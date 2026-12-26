@@ -85,7 +85,10 @@ export interface SyntheticStory {
   claims: SyntheticClaim[];
   /** Six blocks in three sections, 50 s each: "3.1" (200–250 s) lands the payoff, C005. */
   blocks: SyntheticBlock[];
-  /** What the scripted frame writer says: a cold open tease, a hook to bridge into, a FRAMING afterglow to bridge out of, the payoff landed in the conclusion, a last surprise. */
+  /**
+   * What the scripted frame writer says: a cold open tease, the bridge into the story (never its first line said
+   * again), a FRAMING afterglow to bridge out of, the payoff landed in the conclusion, a last surprise.
+   */
   frame: { tease: FrameLine; hook: FrameLine; afterglow: FrameLine; landing: FrameLine; surprise: FrameLine };
 }
 
@@ -128,7 +131,7 @@ export const VELDMOOR: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001', 'C002'], 'In March 1892, the town hall clock of Veldmoor started running backwards, and for forty-one days the whole town set its watches by it.'),
-    hook: line('DOCUMENTED', ['C001', 'C002'], 'In March 1892, the town hall clock of Veldmoor began to run backwards, and nobody in town would stop it.'),
+    hook: line('DOCUMENTED', ['C001', 'C002'], 'In 1892, the people of Veldmoor had a clock that would not do as it was told.'),
     afterglow: line('FRAMING', [], 'A whole town chose to live with a mistake.'),
     landing: line('DOCUMENTED', ['C005'], 'The clock was solved by a letter. The clockmaker, Anselm Brask, had refitted the escape wheel upside down, and he confessed it to the council.'),
     surprise: line('UNCERTAIN', ['C004'], 'And one last thing. In Veldmoor, the story goes that the clock was turning back time for a hanged man. The records show no hanging at all.'),
@@ -161,7 +164,7 @@ export const SALTROCK: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001'], 'In the winter of 1911, the Saltrock lighthouse kept shining for nineteen nights after its keeper had left the island.'),
-    hook: line('DOCUMENTED', ['C001', 'C002'], 'On Saltrock, the fishermen logged the lighthouse beam turning on time, every night, after the keeper had left the island.'),
+    hook: line('DOCUMENTED', ['C001', 'C002'], 'On Saltrock, an island with no keeper left on it, somebody was still lighting the lamp.'),
     afterglow: line('FRAMING', [], 'Someone stayed when everyone else had gone.'),
     landing: line('DOCUMENTED', ['C005'], "On the island, the keeper's daughter, Maren Holt, had stayed behind and kept the lamp burning alone."),
     surprise: line('UNCERTAIN', ['C004'], 'And one last thing. Nobody even agrees how the keeper of the Saltrock lighthouse left: accounts disagree on whether he went willingly or a passing ship took him off.'),
@@ -194,7 +197,7 @@ export const ORLEN: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001', 'C002'], 'And in 1934, a bank in Orlen kept a parrot in its counting room, a parrot that repeated every number it heard.'),
-    hook: line('DOCUMENTED', ['C001'], 'In 1934, the Orlen savings bank had a very different kind of keeper: a parrot called Admiral.'),
+    hook: line('DOCUMENTED', ['C001'], 'In Orlen, in 1934, a bank had a very different kind of keeper, and this one had feathers.'),
     afterglow: line('FRAMING', [], 'Some secrets should never be said out loud.'),
     landing: line('DOCUMENTED', ['C005'], "And in 1935, a burglar opened the bank's vault with the numbers the parrot had repeated, so the bank changed its combination to a word."),
     surprise: line('UNCERTAIN', ['C004'], "And one last thing. The parrot is said to have bitten the bank's director on his very first day, though nobody can confirm it."),
@@ -227,7 +230,7 @@ export const HARROW: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001', 'C002'], 'In 1868, the towns of Harrow and Barrow each built half of one road, and the halves missed each other by twelve metres.'),
-    hook: line('DOCUMENTED', ['C001'], 'In 1868, the towns of Harrow and Barrow each set out to build half of one road.'),
+    hook: line('DOCUMENTED', ['C001'], 'In 1868, Harrow and Barrow agreed to share one very simple job.'),
     afterglow: line('FRAMING', [], 'Neighbours, a gap, and a bridge to close it.'),
     landing: line('DOCUMENTED', ['C005'], 'And in 1871, the gap in the road was closed by a short wooden bridge that both towns paid for.'),
     surprise: line('UNCERTAIN', ['C004'], "And one last thing. Historians still disagree on which town's surveyor made the mistake."),
@@ -260,7 +263,7 @@ export const KESTREL: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001'], 'In January 1957, the observers on Kestrel Peak recorded snow rising past the windows of their weather station.'),
-    hook: line('DOCUMENTED', ['C001'], 'In January 1957, the observers on Kestrel Peak watched snow rising past the windows of their station.'),
+    hook: line('DOCUMENTED', ['C001'], 'Up on Kestrel Peak, in 1957, the people who measured the weather met some that went the wrong way.'),
     afterglow: line('FRAMING', [], 'Even the weather can surprise the people who measure it.'),
     landing: line('DOCUMENTED', ['C005'], "And the snow on the peak was simply riding an updraft over the ridge, strong enough to carry it upwards, as the station's anemometer showed."),
     surprise: line('UNCERTAIN', ['C004'], 'And one last thing. A popular tale says that the mountain itself was breathing out, which is a lovely story and nothing more.'),
@@ -301,7 +304,7 @@ export const HANOI: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001'], 'In 1902, the French colonial administration of Hanoi paid a bounty of one cent for each rat tail.'),
-    hook: line('DOCUMENTED', ['C001'], 'In 1902, the French colonial administration of Hanoi paid a bounty of one cent for each rat tail.'),
+    hook: line('DOCUMENTED', ['C001'], 'In 1902, Hanoi had more rats than it could count, and an office with a plan.'),
     afterglow: line('FRAMING', [], 'A city paid to be rid of its rats, and got more of them.'),
     landing: line('DOCUMENTED', ['C005'], 'In Hanoi, the hunters cut off the tails, released the rats to breed, and rat farms appeared outside the city.'),
     surprise: line('UNCERTAIN', ['C004'], 'And one last thing. A story often told says the rat catchers of Hanoi became rich men. No record shows it.'),
@@ -334,8 +337,8 @@ export const DIOCLETIAN: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001'], 'In 301 AD, the Roman emperor Diocletian fixed the highest price of more than 1,000 goods and services.'),
-    hook: line('DOCUMENTED', ['C001'], 'In 301 AD, the Roman emperor Diocletian fixed the highest price of more than 1,000 goods and services, by law.'),
-    afterglow: line('FRAMING', [], 'An emperor could set a price, but he could not make anyone sell at it.'),
+    hook: line('DOCUMENTED', ['C001'], 'When money itself stops working, an emperor like Diocletian reaches for the law.'),
+    afterglow: line('FRAMING', [], "An emperor's word reached a long way, and it still could not fill a market stall."),
     landing: line('DOCUMENTED', ['C005'], 'According to Lactantius, merchants stopped bringing their goods to market, and the edict was abandoned.'),
     surprise: line('UNCERTAIN', ['C004'], 'Historians still dispute how widely the edict was ever enforced.'),
   },
@@ -367,7 +370,7 @@ export const KIPPER: SyntheticStory = {
   ],
   frame: {
     tease: line('DOCUMENTED', ['C001'], 'From 1619, mints across the Holy Roman Empire debased their own coins to pay for the war.'),
-    hook: line('DOCUMENTED', ['C001'], 'From 1619, mints across the Holy Roman Empire debased their own coins to pay for the war.'),
+    hook: line('DOCUMENTED', ['C001'], 'Across the Holy Roman Empire, the next rulers short of money went to work on the coins themselves.'),
     afterglow: line('FRAMING', [], 'When everyone cheats, the cheating has to stop somewhere.'),
     landing: line('DOCUMENTED', ['C005'], 'In 1623, the princes and cities returned to the old standard of the Reichstaler, and the crisis ended.'),
     surprise: line('UNCERTAIN', ['C004'], 'Some accounts, still unconfirmed, say towns paid their soldiers in coins made mostly of copper.'),

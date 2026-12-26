@@ -80,6 +80,32 @@ describe('ProjectService (PostgreSQL)', () => {
     expect(rewound.data).toMatchObject({ from: 'STORY_REVIEW', to: 'STORY_MINING', kind: 'REWIND', reason: 'Another mining pass', actor: 'editor' });
   });
 
+  it('KI-974: a phase that failed takes a new pass, asked again from nothing; other failures are as before', async () => {
+    const p = await service.createProject(tulipInput, 'test');
+    const failedAt = (failedFromStatus: 'RESEARCHING' | 'STORY_MINING' | 'STORY_ARCHITECTING') =>
+      db.project.update({ where: { id: p.id }, data: { status: 'FAILED', failedFromStatus, phaseSeq: 5 } });
+    const failed = await db.job.create({ data: { projectId: p.id, type: 'STORY_MINING', status: 'FAILED', phaseSeq: 5, checkpoint: { mine: 'saved' }, error: 'Story mining quality gate failed: …' } });
+
+    // Failed before it, at the research: it cannot be skipped, as before.
+    await failedAt('RESEARCHING');
+    await expect(service.restartPhase(p.id, 'STORY_MINING', {}, 'editor', 'Another pass')).rejects.toThrow(new ConflictError('Cannot run STORY_MINING again from FAILED'));
+    expect(await db.job.count({ where: { projectId: p.id } })).toBe(1);
+
+    await failedAt('STORY_MINING');
+    const job = await service.restartPhase(p.id, 'STORY_MINING', { notes: 'Too few candidates' }, 'editor', 'Another pass');
+    expect(job).toMatchObject({ type: 'STORY_MINING', status: 'QUEUED', phaseSeq: 5, input: { notes: 'Too few candidates' }, checkpoint: null });
+    expect(await db.project.findUniqueOrThrow({ where: { id: p.id } })).toMatchObject({ status: 'STORY_MINING', failedFromStatus: null, phaseSeq: 5 });
+    expect(await lastStatusChange(p.id)).toMatchObject({ from: 'FAILED', to: 'STORY_MINING', kind: 'RECOVER', reason: 'Another pass', actor: 'editor' });
+    // The failed attempt keeps what it paid for: a retry could still have used it.
+    expect(await db.job.findUniqueOrThrow({ where: { id: failed.id } })).toMatchObject({ status: 'FAILED', checkpoint: { mine: 'saved' } });
+
+    // Failed after it, at the structure: back to the mining, a new phase run, as before.
+    await db.job.update({ where: { id: job.id }, data: { status: 'SUCCEEDED' } });
+    await failedAt('STORY_ARCHITECTING');
+    expect(await service.restartPhase(p.id, 'STORY_MINING', {}, 'editor', 'Another pass')).toMatchObject({ status: 'QUEUED', phaseSeq: 6 });
+    expect(await lastStatusChange(p.id)).toMatchObject({ from: 'FAILED', to: 'STORY_MINING', kind: 'REWIND' });
+  });
+
   it('enforces one language version per language', async () => {
     const p = await service.createProject(tulipInput, 'test');
     await db.languageVersion.create({ data: { projectId: p.id, language: 'es' } });

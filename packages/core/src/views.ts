@@ -108,6 +108,16 @@ export interface JobView {
   result: unknown;
   createdAt: string;
   startedAt: string | null;
+  /**
+   * KI-976: it runs, and it had been worked on before `startedAt`: another try, or it carried on after a restart (a job
+   * keeps only its newest start). Said by the project view alone; absent: no, or not asked.
+   */
+  startedAgain?: boolean;
+  /**
+   * KI-976: it runs, and it makes the first animated video of an episode's story: none of the whole story is finished
+   * yet (a preview's is not the story's). Said by the project view alone; absent: no, or not asked.
+   */
+  firstRender?: boolean;
   completedAt: string | null;
 }
 
@@ -177,6 +187,8 @@ export interface ProjectDetailView extends ProjectSummaryView {
   narration: NarrationSummaryView;
   /** Where the autopilot stands (OFF unless the project's channel is above L0). */
   autopilot: AutopilotStateView;
+  /** KI-976: the episode a story or the presenter's lines belong to, for the way back to it; null for a film. */
+  episode: { id: string; title: string; href: string } | null;
 }
 
 export interface DossierSummaryView {

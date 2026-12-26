@@ -760,6 +760,15 @@ describe('editorial revision loop (fake AI, real database)', () => {
     await expect(s.projects.reviseArchitecture(projectId, { baseVersion: 9, brief: BRIEF, aspects: [] }, 'editor')).rejects.toThrow(/Story architecture v9 not found|not found/i);
     await expect(s.projects.reviseArchitecture(projectId, { baseVersion: 1, brief: 'too short', aspects: [] }, 'editor')).rejects.toThrow(/at least a sentence/);
     await expect(s.projects.reviseArchitecture(projectId, { baseVersion: 1, brief: BRIEF, aspects: [], angle: { exploration: 3, key: 'A1' } }, 'editor')).rejects.toThrow(/Angle exploration/);
+    // KI-974: a page still open on v1 does not buy the same revision again once v2 is there.
+    const jobs = () => db.job.count({ where: { projectId } });
+    await revise(s, projectId, { baseVersion: 1, expectedNewest: 1, brief: BRIEF, aspects: [] });
+    const before = await jobs();
+    const behind = { baseVersion: 1, expectedNewest: 1, brief: BRIEF, aspects: [] };
+    await expect(s.projects.reviseArchitecture(projectId, behind, 'editor')).rejects.toThrow(
+      'A newer version is there (v2): look at it first. Nothing was started.',
+    );
+    expect(await jobs()).toBe(before);
     // After another mining pass, an architecture of the old pack cannot be revised.
     await s.projects.restartPhase(projectId, 'STORY_MINING', {}, 'editor', 'Another pass');
     await s.runner.drain();

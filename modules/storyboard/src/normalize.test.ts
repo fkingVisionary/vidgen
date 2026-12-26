@@ -3,10 +3,10 @@ import { fixtureDraft, fixtureScope } from '@docengine/script/testing';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { StoryboardDraft, StoryboardFacts } from './draft.ts';
-import { addSectionSubjects, applyBeatRevisions, applyRepair, beatsToRepair, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sameSubject } from './normalize.ts';
+import { PEOPLE_REPAIRABLE, addSectionSubjects, applyBeatRevisions, applyRepair, beatsToRepair, foldShort, inOwnWords, instructionsFor, keepFromBefore, markUnplanned, repairFindings, repairOutcome, repairReasons, resolveBeats, resolveShots, sameSubject } from './normalize.ts';
 import { planStoryboard } from './plan.ts';
 import { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, type BeatOutput, type SubjectOutput } from './schemas.ts';
-import { DOMAIN_FILMS, FakeStoryboardAI, domainFilm, fakeBeats, fakeShot, syntheticFacts, withRowIds, type DomainName } from './testing.ts';
+import { DOMAIN_FILMS, FakeStoryboardAI, domainFilm, fakeBeats, fakeShot, sketchDraft, subject, syntheticFacts, withRowIds, type DomainName } from './testing.ts';
 
 /**
  * The model I/O contract (§2.11): bounded, typed output only; every
@@ -561,4 +561,461 @@ describe('the scripted AI, end to end over the five films and the Tulip-shaped f
       expect(fakeBeats(prompt).beats).toHaveLength(facts.spine.blocks.length);
     });
   }
+});
+
+describe('one person, two looks (KI-977, a channel with staging rules)', () => {
+  const someone = (description: string, o: Partial<SubjectOutput> = {}) => mira({ castId: 'R1', name: 'Dan Holt', description, ...o });
+  const one = 'the cast member R1';
+  /** Said of both, so that each description is much the same as the other: they used to be merged. */
+  const LOOK = 'A stout man with a grey moustache, round glasses and heavy hands,';
+
+  it('stay two in prison clothes and out of them, and at the two ends of life; one in another coat', () => {
+    const table: [string, SubjectOutput, SubjectOutput, string | null][] = [
+      ['a police uniform and a prison jumpsuit', someone(`${LOOK} in a dark police uniform.`), someone(`${LOOK} in an orange jumpsuit.`), null],
+      ['a suit and prison clothes, in the clothing', someone('A stout man.', { clothing: 'a grey suit' }), someone('A stout man.', { clothing: 'prison uniform' }), null],
+      ['in a coat and an inmate', someone('A stout man in a long coat.'), someone('A stout man, now an inmate.'), null],
+      // Told again without his clothes, he is the same prisoner: two of him would be two faces (KI-926).
+      ['a prisoner told shorter', someone(`${LOOK} in an orange prison jumpsuit.`), someone('A stout man with a grey moustache.'), one],
+      ['a prisoner not described', someone(`${LOOK} in an orange prison jumpsuit.`), someone(''), one],
+      ['a prisoner, and one with an empty clothing', someone(LOOK, { clothing: 'prison uniform' }), someone(LOOK, { clothing: ' ' }), one],
+      ['a boy and an old man', someone(`${LOOK} here a boy.`), someone(`${LOOK} here an old man.`), null],
+      ['a young man and one in his seventies', someone(`${LOOK} here a young man.`), someone(`${LOOK} here in his seventies.`), null],
+      ['by the ages given', someone(LOOK, { approximateAge: '20s' }), someone(LOOK, { approximateAge: 'about 70' }), null],
+      ['a guard who watches the inmates is no inmate', someone(`${LOOK} guarding the inmates.`), someone(LOOK), one],
+      ['a year of birth is no age', someone(LOOK, { approximateAge: 'born 1950' }), someone(LOOK, { approximateAge: '20s' }), one],
+      ['a few years on', someone(LOOK, { approximateAge: '30' }), someone(LOOK, { approximateAge: '45' }), one],
+      ['a change of coat', someone(`${LOOK} in a brown coat.`), someone(`${LOOK} in a green coat.`), one],
+      ['both in prison clothes', someone(`${LOOK} in an orange jumpsuit.`), someone(`${LOOK} in a prison uniform.`), one],
+      ["a mechanic's jumpsuit is no prison's", someone(`${LOOK} in a blue jumpsuit.`), someone(`${LOOK} in a coat.`), one],
+      ["a prison guard's uniform is not a prisoner's", someone(`${LOOK} in a prison guard uniform.`), someone(`${LOOK} in a coat.`), one],
+      ['only one of them says how old', someone('A stout man.'), someone('A stout old man.'), one],
+      ['both young', someone(`${LOOK} a young man.`), someone(`${LOOK} a boy almost.`), one],
+    ];
+    for (const [what, a, b, why] of table) {
+      expect(sameSubject(a, b, true), what).toBe(why);
+      expect(sameSubject(b, a, true), what).toBe(why);
+      // Every other channel tells its subjects apart as it did.
+      expect(sameSubject(a, b), what).toBe(one);
+    }
+    // A place is never young.
+    const shop = (description: string) => mira({ castId: null, kind: 'BUILDING', name: 'The shop', description });
+    expect(sameSubject(shop('A shop with an old man at the door.'), shop('A shop with a boy at the door.'), true)).toBe('the building of that name');
+  });
+
+  it('are both kept in the beats of a channel with people, and merged as before in any other', () => {
+    const subjects = [someone(`${LOOK} in a dark police uniform.`, { key: 'CS01' }), someone(`${LOOK} in an orange jumpsuit.`, { key: 'CS02' })];
+    const kept = (people: boolean) => resolveBeats({ beats: [beat('⟨start⟩', '⟨end⟩', { subjectKeys: ['CS02'] })], subjects }, domainFilm('history', people ? { people } : {}).facts, []).subjects.map((s) => s.key);
+    expect(kept(true)).toEqual(['CS01', 'CS02']);
+    expect(kept(false)).toEqual(['CS01']);
+  });
+});
+
+/** A film of a channel with staging rules, one beat for each of these ranges, and the subjects of its version. */
+const HOLT = subject('CS01', { name: 'Elias Brandt', kind: 'CHARACTER', castId: 'R1', castKind: 'REAL_PERSON', basis: 'DOCUMENTED', description: 'A tall harbourmaster in a dark coat.' });
+const CROWD = subject('CS02', { name: 'The dock workers', kind: 'CHARACTER', anonymous: true, description: 'Six dock workers in shirts.' });
+const QUAY = subject('CS03', { name: 'The quay', kind: 'LOCATION', description: 'A timber quay with a crane.' });
+const OFFICE = subject('CS04', { name: 'The office', kind: 'LOCATION', description: 'A small room with a desk.' });
+const peopleFilm = () => {
+  const { facts } = domainFilm('history', { people: true });
+  const draft = sketchDraft(facts, [{ to: '1.2:end' }, { to: '1.3:end' }, { to: '⟨end⟩' }], { subjects: [HOLT, CROWD, QUAY, OFFICE] });
+  return { facts, draft };
+};
+const listed = (subjectKey: string, action = '', interactions: ShotOutput['subjects'][number]['interactions'] = []): ShotOutput['subjects'][number] => ({ subjectKey, role: 'PRIMARY', action, interactions, likeness: 'NONE', speaks: null });
+
+describe('a person named another way is still that person (KI-977, a channel with staging rules)', () => {
+  const place = (facts: StoryboardFacts, draft: StoryboardDraft, o: Partial<ShotOutput>, subjects = draft.subjects) => {
+    const notes: string[] = [];
+    const [shot] = resolveShots([fakeShot('VB03', { from: '1.3:end', to: '⟨end⟩' }, o)], [draft.beats[2]!], { shots: draft.shots.slice(0, 2), subjects }, facts, notes).shots;
+    return { shot: shot!, notes };
+  };
+
+  it('a cast id or an exact name is read as the key it means, in the subjects, what they do with one another, and the place', () => {
+    const { facts, draft } = peopleFilm();
+    const { shot, notes } = place(facts, draft, {
+      subjects: [listed('R1', 'points', [{ withSubjectKey: 'the dock workers', kind: 'SPEAKS_TO' }]), listed('The Dock Workers')],
+      environment: { subjectKey: 'The Quay', description: 'A quay (test).' },
+    });
+    expect(shot.subjects.map((s) => s.subjectKey)).toEqual(['CS01', 'CS02']);
+    expect(shot.subjects[0]!.detail.interactions.map((x) => x.withSubjectKey)).toEqual(['CS02']);
+    expect(shot.spec.environment.subjectKey).toBe('CS03');
+    expect(notes).toEqual([
+      'shot 1 (VB03): the subject "The Quay" is CS03 (The quay)',
+      'shot 1 (VB03): the subject "R1" is CS01 (Elias Brandt)',
+      'shot 1 (VB03): the subject "the dock workers" is CS02 (The dock workers)',
+      'shot 1 (VB03): the subject "The Dock Workers" is CS02 (The dock workers)',
+    ].map((n) => expect.stringContaining(n.split(': ')[1]!)));
+  });
+
+  it('one person named twice, by key and by cast id, is listed once', () => {
+    const { facts, draft } = peopleFilm();
+    const { shot } = place(facts, draft, { subjects: [listed('R1', 'points'), listed('CS01')] });
+    expect(shot.subjects.map((s) => [s.subjectKey, s.detail.action])).toEqual([['CS01', 'points']]);
+  });
+
+  it('one that is nobody, or could be two, is dropped as before; the shot warns and nobody is made up', () => {
+    const { facts, draft } = peopleFilm();
+    const twice = [...draft.subjects, subject('CS05', { name: 'Elias Brandt, older', kind: 'CHARACTER', castId: 'R1', castKind: 'REAL_PERSON', basis: 'DOCUMENTED' })];
+    for (const [ref, subjects] of [['R7', draft.subjects], ['A bystander', draft.subjects], ['R1', twice]] as const) {
+      const { shot, notes } = place(facts, draft, { subjects: [listed(ref)] }, subjects);
+      expect(shot.subjects, ref).toEqual([]);
+      expect(notes.at(-1), ref).toContain(`dropped the subject ${ref}`);
+      const p = planStoryboard({ ...draft, shots: [...draft.shots.slice(0, 2), shot], subjects, normalization: notes }, facts);
+      expect(p.subjects).toHaveLength(subjects.length);
+      expect(p.qa.filter((f) => f.kind === 'NO_PERSON_LISTED' && f.ref === shot.key).map((f) => f.severity)).toEqual(['WARNING']);
+      expect(p.qa.filter((f) => f.kind === 'MODEL_REFERENCE_DROPPED' && f.severity === 'WARNING').length, ref).toBeGreaterThan(0);
+    }
+  });
+
+  it('in the beats too, and never on another channel', () => {
+    const keys = (people: boolean) => {
+      const notes: string[] = [];
+      const { beats } = resolveBeats({ beats: [beat('⟨start⟩', '1.3:end'), beat('1.3:end', '⟨end⟩', { subjectKeys: ['R1', 'the quay'] })], subjects: [mira({ castId: 'R1', name: 'Elias Brandt', description: 'A tall man.' }), mira({ key: 'CS02', castId: null, kind: 'LOCATION', name: 'The quay' })] }, domainFilm('history', people ? { people } : {}).facts, notes);
+      return beats[1]!.content.continuity.subjectKeys;
+    };
+    expect(keys(true)).toEqual(['CS01', 'CS02']);
+    expect(keys(false)).toEqual([]);
+    const { draft } = peopleFilm();
+    const other = place(domainFilm('history').facts, draft, { subjects: [listed('R1')], environment: { subjectKey: 'The quay', description: '' } });
+    expect([other.shot.subjects, other.shot.spec.environment.subjectKey]).toEqual([[], null]);
+  });
+});
+
+describe('a cut point that is not listed (KI-977, a channel with staging rules)', () => {
+  const range = (facts: StoryboardFacts, from: string, to: string) => {
+    const { draft } = peopleFilm();
+    const notes: string[] = [];
+    const r = resolveShots([fakeShot('VB02', { from, to })], [draft.beats[1]!], { shots: [], subjects: [] }, facts, notes);
+    return { ...r, notes };
+  };
+
+  it('is read as the listed one beside it, noted; too far, in another beat or on the other end, the shot is dropped as before', () => {
+    const { facts } = peopleFilm();
+    const near = range(facts, '1.2:end', '1.3:19');
+    expect(near.shots.map((s) => s.narration)).toEqual([{ from: '1.2:end', to: '1.3:end' }]);
+    expect(near.notes).toEqual([expect.stringContaining('the cut point 1.3:19 is not in the narration; 1.3:end, the nearest one listed, is used')]);
+    expect([near.needRepair, near.lost]).toEqual([[], []]);
+    // 1.3:3 is nearest to 1.3:1, which is where the shot starts; the next one is six words on.
+    for (const [from, to] of [['1.3:1', '1.3:3'], ['1.2:end', '9.9:3'], ['1.2:end', '2.1:9']] as const) {
+      const r = range(facts, from, to);
+      expect(r.notes[0], to).toContain('dropped the shot');
+      expect(r.lost, to).toEqual([{ beatKey: 'VB02', from, to, description: 'An empty quay at dusk (test).' }]);
+      expect(r.needRepair, to).toEqual(['VB02']);
+    }
+  });
+
+  it('also where a beat starts or ends; another channel keeps its rule', () => {
+    const ends = (people: boolean) => {
+      const notes: string[] = [];
+      const { beats } = resolveBeats({ beats: [beat('⟨start⟩', '1.2:13'), beat('1.2:13', '⟨end⟩')], subjects: [] }, domainFilm('history', people ? { people } : {}).facts, notes);
+      return { at: beats.map((b) => `${b.narration.from}–${b.narration.to}`), notes };
+    };
+    expect(ends(true).at).toEqual(['⟨start⟩–1.2:end', '1.2:end–⟨end⟩']);
+    expect(ends(true).notes).toHaveLength(2);
+    expect(ends(false).notes.some((n) => n.includes('nearest one listed'))).toBe(false);
+    expect(range(domainFilm('history').facts, '1.2:end', '1.3:19')).toMatchObject({ lost: [], needRepair: ['VB02'] });
+  });
+});
+
+describe('a beat that lost a whole planned shot (KI-977)', () => {
+  const shots = [
+    fakeShot('VB02', { from: '1.2:end', to: '1.3:end' }),
+    // Inside the first: code removes it and the first covers its words.
+    fakeShot('VB02', { from: '1.3:9', to: '1.3:16' }, { description: 'The bucket spills (test).' }),
+  ];
+  const resolve = (people: boolean) => {
+    const { draft } = peopleFilm();
+    return resolveShots(shots, [draft.beats[1]!], { shots: [], subjects: [] }, domainFilm('history', people ? { people } : {}).facts, []);
+  };
+
+  it('goes to the repair however few fixes it took, with what was lost; a beat of another channel is left as code fixed it', () => {
+    expect(resolve(true)).toMatchObject({ needRepair: ['VB02'], untiled: [], lost: [{ beatKey: 'VB02', from: '1.3:9', to: '1.3:16', description: 'The bucket spills (test).' }] });
+    expect(resolve(false)).toMatchObject({ needRepair: [], untiled: [], lost: [] });
+    expect(repairReasons(['VB01', 'VB02'], new Map(), ['VB01'], ['VB02'])).toBe("VB01 (not tiled by the model's shots), VB02 (a planned shot of it could not be placed)");
+  });
+
+  const replace = (out: ShotOutput[], sent: { partition?: string[]; lost?: string[] }) => {
+    const { facts, draft } = peopleFilm();
+    const notes: string[] = [];
+    return { kept: applyRepair(draft, { beats: [{ beatKey: 'VB02', shots: out }] }, facts, notes, sent).kept, notes };
+  };
+
+  it('takes a replacement that places it, though no blocking finding goes; one that loses a shot again is not kept', () => {
+    const placed = [fakeShot('VB02', { from: '1.2:end', to: '1.3:9' }), fakeShot('VB02', { from: '1.3:9', to: '1.3:end' })];
+    expect(replace(placed, { lost: ['VB02'] }).kept).toEqual(['VB02']);
+    const again = replace(shots, { lost: ['VB02'] });
+    expect(again.kept).toEqual([]);
+    expect(again.notes).toEqual(['VB02: the repair was not kept — a planned shot of it could not be placed either']);
+  });
+
+  it('is not the beat no shots tiled: its replacement covers it and is kept, and what could not be placed is noted', () => {
+    const { kept, notes } = replace(shots, { partition: ['VB02'] });
+    expect(kept).toEqual(['VB02']);
+    expect(notes).toContain('VB02: a shot inside the shot before it was removed');
+    expect(notes.at(-1)).toBe('VB02: re-planned by the repair (its shots now cover it within the repair limit)');
+  });
+});
+
+describe('what a repair may fix on a channel with staging rules (KI-977)', () => {
+  it('also a chart without its data and a shot too short to be seen; every other channel’s list is as it was', () => {
+    const { facts } = domainFilm('science', { people: true });
+    const draft = sketchDraft(facts, [{ to: '2.1:end' }, { to: '⟨end⟩', treatment: 'DATA_VISUALIZATION', shots: [{ claims: [{ claimKey: 'L4', role: 'DATA' }] }] }]);
+    const qa = planStoryboard(draft, facts).qa;
+    expect(qa.filter((f) => f.severity === 'BLOCKING').map((f) => f.kind)).toEqual(['ASSET_REQUIREMENT_MISSING']);
+    expect([...repairFindings(draft, qa).keys()]).toEqual([]);
+    expect([...repairFindings(draft, qa, PEOPLE_REPAIRABLE).keys()]).toEqual(['VB02']);
+    // The warnings of such a channel never ask for a repair.
+    expect(qa.filter((f) => f.kind === 'NO_PERSON_LISTED').length).toBeGreaterThan(0);
+    expect(PEOPLE_REPAIRABLE).not.toContain('NO_PERSON_LISTED');
+    expect(PEOPLE_REPAIRABLE).not.toContain('WRITTEN_DEVICE');
+    expect(PEOPLE_REPAIRABLE).toContain('DURATION_IMPOSSIBLE');
+  });
+});
+
+describe('what a replacement leaves empty, and what it no longer shows (KI-977)', () => {
+  /**
+   * VB03's one shot before a repair: Brandt and the workers on the quay, a chest between them; it declares a device it
+   * does not show (blocking).
+   */
+  const before = (facts: StoryboardFacts, draft: StoryboardDraft): StoryboardDraft => {
+    const own = draft.shots[2]!;
+    const shot = {
+      ...own,
+      subjects: [HOLT, CROWD].map((s) => ({ subjectKey: s.key, detail: { role: 'PRIMARY' as const, action: '', interactions: [], likeness: 'NONE' as const, speaks: null } })),
+      spec: { ...own.spec, description: 'Brandt and the dock workers stand round an iron chest.', environment: { subjectKey: 'CS03', description: 'The quay by night.' }, lighting: 'Torchlight.', mood: 'Tense.', objects: [{ name: 'an iron chest', basis: 'INVENTED' as const, claimKeys: [] }], mustAvoid: [{ text: 'modern clothing', origin: 'STORYBOARD' as const }], uncertaintyDevice: 'SOURCE_SHOWN' as const },
+    };
+    return { ...draft, shots: [draft.shots[0]!, draft.shots[1]!, shot] };
+  };
+  const repaired = (o: Partial<ShotOutput>) => {
+    const { facts, draft } = peopleFilm();
+    const start = before(facts, draft);
+    expect(repairFindings(start, planStoryboard(start, facts).qa).has('VB03')).toBe(true);
+    const notes: string[] = [];
+    const out = applyRepair(start, { beats: [{ beatKey: 'VB03', shots: [fakeShot('VB03', { from: '1.3:end', to: '⟨end⟩' }, o)] }] }, facts, notes);
+    return { kept: out.kept, shot: out.draft.shots[2]!, notes };
+  };
+  const empty: Partial<ShotOutput> = { description: 'Brandt and the dock workers round an iron chest.', environment: { subjectKey: null, description: '' }, lighting: '', mood: '', subjects: [listed('CS01'), listed('CS02')] };
+
+  it('gives back the place and the look the new shot leaves empty, and says so', () => {
+    const { kept, shot, notes } = repaired(empty);
+    expect(kept).toEqual(['VB03']);
+    expect(shot.spec.environment).toEqual({ subjectKey: 'CS03', description: 'The quay by night.' });
+    expect([shot.spec.lighting, shot.spec.mood, shot.spec.mustAvoid.map((m) => m.text)]).toEqual(['Torchlight.', 'Tense.', ['modern clothing']]);
+    expect(notes.some((n) => /^SH\d+: the place CS03, what it must avoid, .* kept from SH003, which it replaces \(the new plan left them empty\)$/.test(n))).toBe(true);
+    expect(notes.some((n) => n.includes('no longer show'))).toBe(false);
+  });
+
+  it('leaves what the new shot says: another place by key, or in other words, keeps its own', () => {
+    expect(repaired({ ...empty, environment: { subjectKey: 'CS04', description: '' } }).shot.spec.environment).toEqual({ subjectKey: 'CS04', description: '' });
+    const moved = { subjectKey: null, description: 'A crowded courtroom with benches and a judge.' };
+    expect(repaired({ ...empty, environment: moved }).shot.spec.environment).toEqual(moved);
+    expect(repaired({ ...empty, lighting: 'Daylight.' }).shot.spec.lighting).toBe('Daylight.');
+  });
+
+  it('keeps a repair that clears the finding whatever it lost, and says what it no longer shows', () => {
+    const { kept, notes } = repaired({ ...empty, description: 'A man on a quay.', subjects: [listed('CS01')] });
+    expect(kept).toEqual(['VB03']);
+    expect(notes).toContain('VB03: dropped "an iron chest", CS02 (The dock workers) — its new shots no longer show what the ones they replace did: check that nothing is missing');
+  });
+
+  it('counts nothing as lost that it was asked to take out, nor writing; and does nothing on another channel', () => {
+    const { facts, draft } = peopleFilm();
+    const start = before(facts, draft);
+    const old = { ...start.shots[2]!, spec: { ...start.shots[2]!.spec, objects: ['an iron chest', 'a name card'].map((name) => ({ name, basis: 'INVENTED' as const, claimKeys: [] })) } };
+    const now = { ...draft.shots[2]!, key: 'SH009', spec: { ...draft.shots[2]!.spec, description: 'Brandt alone.' }, subjects: old.subjects.slice(0, 1) };
+    const said = (asked: string, film = facts) => {
+      const notes: string[] = [];
+      const [shot] = keepFromBefore([now], [old], { ...draft, shots: draft.shots.slice(0, 2) }, film, () => asked, notes);
+      return { lost: notes.filter((n) => n.includes('no longer show')).map((n) => n.split(' — ')[0]), place: shot!.spec.environment.subjectKey };
+    };
+    expect(said('')).toEqual({ lost: ['VB03: dropped "an iron chest", CS02 (The dock workers)'], place: 'CS03' });
+    expect(said('SH003 shows an iron chest and CS02: take them out, and leave the quay')).toEqual({ lost: [], place: null });
+    expect(said('', domainFilm('history').facts)).toEqual({ lost: [], place: null });
+  });
+
+  it('gives nothing back that would keep the finding alive: the repair that left it out is kept as it is', () => {
+    const { facts, draft } = peopleFilm();
+    // The look of the film is unreal enough for the device; the old shot asked for a photoreal one of its own (blocking).
+    const film: StoryboardFacts = { ...facts, profile: { ...facts.profile, effective: { ...facts.profile.effective, realism: 'ILLUSTRATED' } } };
+    const own = draft.shots[2]!;
+    const start: StoryboardDraft = { ...draft, shots: [draft.shots[0]!, draft.shots[1]!, { ...own, spec: { ...own.spec, uncertaintyDevice: 'STYLISED_UNREAL', styleOverrides: { realism: 'PHOTOREAL' }, lighting: 'Torchlight.' } }] };
+    expect(repairFindings(start, planStoryboard(start, film).qa).get('VB03')!.map((f) => f.kind)).toEqual(['DEVICE_UNREALIZED']);
+    const replacement = fakeShot('VB03', { from: '1.3:end', to: '⟨end⟩' }, { uncertaintyDevice: 'STYLISED_UNREAL', lighting: '' });
+    const notes: string[] = [];
+    const out = applyRepair(start, { beats: [{ beatKey: 'VB03', shots: [replacement] }] }, film, notes);
+    expect(out.kept).toEqual(['VB03']);
+    expect(out.draft.shots[2]!.spec).toMatchObject({ styleOverrides: {}, lighting: '' });
+    expect(notes).toEqual(['VB03: re-planned by the repair (1 blocking finding(s) removed)']);
+    // The same for a re-plan with instructions, which would else ask for a paid repair of what code put back.
+    const again: string[] = [];
+    const rest = { ...start, shots: start.shots.slice(0, 2) };
+    const [shot] = keepFromBefore([{ ...out.draft.shots[2]!, key: 'SH009' }], [start.shots[2]!], rest, film, () => '', again);
+    expect([shot!.spec.styleOverrides, again]).toEqual([{}, []]);
+  });
+});
+
+describe('a re-plan asked for in someone’s own words (KI-977)', () => {
+  const { facts, draft } = peopleFilm();
+  const own = draft.shots[2]!;
+  const was = {
+    ...own,
+    spec: {
+      ...own.spec, description: 'A dock worker stands with an empty hand.', composition: 'Low and wide.', mood: 'Tense.', lighting: 'Torchlight.', shotType: 'CLOSE_UP' as const,
+      camera: { angle: 'From below.', lens: '35 mm' }, movement: { motion: 'PAN' as const, intensity: 'LOW' as const, note: '' }, environment: { subjectKey: 'CS03', description: 'The quay by night, torches on poles behind the crates near the wall.' },
+      mustAvoid: ['a pistol in his hand', 'modern clothing'].map((text) => ({ text, origin: 'STORYBOARD' as const })), styleOverrides: { filmGrain: 'HEAVY' as const },
+    },
+  };
+  /** What VB03's one shot comes to when its new plan leaves all of that empty. */
+  const replanned = (asked: string, environment = { subjectKey: 'CS03' as string | null, description: '' }) => {
+    const now = { ...own, key: 'SH009', spec: { ...own.spec, description: 'A dock worker lifts a pistol in his hand.', lighting: '', mood: '', environment } };
+    const notes: string[] = [];
+    const [shot] = keepFromBefore([now], [was], { ...draft, shots: draft.shots.slice(0, 2) }, facts, (k) => instructionsFor(k, [was], asked), notes, inOwnWords(asked));
+    const { mustAvoid, lighting, mood, composition, shotType, camera, movement, styleOverrides } = shot!.spec;
+    return { look: { mustAvoid: mustAvoid.map((m) => m.text), lighting, mood, composition, shotType, lens: camera.lens, motion: movement.motion, styleOverrides }, place: shot!.spec.environment, notes };
+  };
+  const NOTHING = { mustAvoid: [], lighting: '', mood: '', composition: '', shotType: null, lens: null, motion: null, styleOverrides: {} };
+  const PISTOL = 'Show the pistol in his hand now. No torchlight and no film grain any more.';
+
+  it('leaves empty what its plan leaves empty, and notes it: to avoid nothing, or have no torchlight, is to empty a field', () => {
+    const { look, place, notes } = replanned(PISTOL);
+    expect(look).toEqual(NOTHING);
+    expect(place).toEqual({ subjectKey: 'CS03', description: was.spec.environment.description });
+    expect(notes).toEqual([
+      "SH009: the place's description kept from SH003, which it replaces (the new plan left it empty)",
+      'SH009: what it must avoid, the shot type, the lens, the movement, the style, the composition, the camera, the light, the mood are empty in the plan made to the instructions, and left so (SH003, which it replaces, had them)',
+    ]);
+    // The Judge's own words too, whichever beat they start with.
+    expect(replanned('The Judge sent this back. Fix:\n- SH003: put the pistol in his hand').look).toEqual(NOTHING);
+  });
+
+  it('gives back the place, unless it is what was asked about', () => {
+    const none = { subjectKey: null, description: '' };
+    expect(replanned(PISTOL, none).place).toEqual(was.spec.environment);
+    // "The quay" by any word of it; its description by any word of that.
+    expect(replanned('Not on a quay any more.', none).place).toEqual(none);
+    // Taken to another place by words that do not name this one: the quay was put back under them.
+    expect(replanned('Move this to the vault.', none).place).toEqual(none);
+    expect(replanned('No torches.', none).place).toEqual({ subjectKey: 'CS03', description: '' });
+    // A word that only joins others is about nothing.
+    expect(replanned('Put a barrel behind him, near the men.', none).place).toEqual(was.spec.environment);
+  });
+
+  it('gives back a place that the words only name, and says so wherever one is left empty', () => {
+    const none = { subjectKey: null, description: '' };
+    for (const asked of [
+      'Show three men on the quay, not two.',
+      'The dock worker walks along the old quay faster.',
+      'Put him behind the crates on the quay.',
+      'Make the quay fuller: more people.',
+      'Move him to the front of the quay.',
+      'Set the scene at night.',
+      'Move it into close-up.',
+      "Don't show the quay workers yet.",
+      'Do not change this quay, only add people.',
+    ]) {
+      expect(replanned(asked, none).place, asked).toEqual(was.spec.environment);
+      expect(replanned(asked, none).notes.join('\n'), asked).toContain("the place CS03, the place's description kept");
+    }
+    for (const asked of [
+      'Not on a quay any more.',
+      'Move this to the vault.',
+      'Not CS03.',
+      'Replace the quay with the office.',
+      'The quay should go.',
+    ]) {
+      const { notes } = replanned(asked, none);
+      expect(notes.join('\n'), asked).toMatch(/SH009: the place CS03,.* empty in the plan made to the instructions/);
+    }
+  });
+
+  it('is not the note "Fix these" writes, nor said of a beat it says nothing about: there all is given back', () => {
+    const { mustAvoid, lighting, styleOverrides } = was.spec;
+    const kept = { mustAvoid: mustAvoid.map((m) => m.text), lighting, mood: 'Tense.', composition: 'Low and wide.', shotType: 'CLOSE_UP', lens: '35 mm', motion: 'PAN', styleOverrides };
+    const listed = (finding: string) => `Fix each blocking finding below.\nFindings:\n- SH003: ${finding}`;
+    expect(replanned(listed('declares ABSENCE, but CS02 acts')).look).toEqual(kept);
+    expect(replanned('VB01: less crowded, and no torchlight.').look).toEqual(kept);
+    // A thing to avoid that the finding is about is not put back.
+    expect(replanned(listed('shows what it must avoid (a pistol in his hand)')).look).toEqual({ ...kept, mustAvoid: ['modern clothing'] });
+  });
+});
+
+describe('what a re-plan of several beats was told of each (KI-977)', () => {
+  const { facts, draft } = peopleFilm();
+  const LEAD = "Fix each blocking finding below. Keep each beat's range.\nFindings:";
+
+  it('a line is about the keys it starts with, or names; one with none is about every beat', () => {
+    const told = (beatKey: string, text: string) => instructionsFor(beatKey, draft.shots, text);
+    const listed = `${LEAD}\n- SH002: declares ABSENCE, but CS02 acts, unlike SH003\n- SH001, SH003: says it as a fact`;
+    expect(told('VB02', listed)).toBe(`${LEAD}\n- SH002: declares ABSENCE, but CS02 acts, unlike SH003`);
+    expect(told('VB03', listed)).toBe(`${LEAD}\n- SH001, SH003: says it as a fact`);
+    expect(told('VB02', 'Show the quay.\nVB03 needs the crane, as SH002 has it.\nVB01: no chest.')).toBe('Show the quay.\nVB03 needs the crane, as SH002 has it.');
+    expect(told('VB03', '- VB02: less crowded')).toBe('');
+  });
+
+  it('a person or a place another beat was told of is still missed, and still given back, in this one', () => {
+    const shot = (i: 1 | 2, over: Partial<StoryboardDraft['shots'][number]['spec']>, keys: string[]) => {
+      const own = draft.shots[i]!;
+      return { ...own, spec: { ...own.spec, ...over }, subjects: keys.map((subjectKey) => ({ subjectKey, detail: { role: 'PRIMARY' as const, action: '', interactions: [], likeness: 'NONE' as const, speaks: null } })) };
+    };
+    const quay = { environment: { subjectKey: 'CS03', description: '' } };
+    const was = [shot(1, quay, ['CS02']), shot(2, quay, ['CS01', 'CS02'])];
+    const now = [shot(1, {}, ['CS02']), shot(2, {}, ['CS01'])].map((s, i) => ({ ...s, key: `SH00${i + 8}` }));
+    const notes: string[] = [];
+    const asked = `${LEAD}\n- SH002: declares ABSENCE, but CS02 performs an action on screen in CS03`;
+    const out = keepFromBefore(now, was, { ...draft, shots: [draft.shots[0]!] }, facts, (k) => instructionsFor(k, was, asked), notes);
+    expect(out.map((s) => s.spec.environment.subjectKey)).toEqual([null, 'CS03']);
+    expect(notes).toEqual([
+      expect.stringMatching(/^SH009: the place CS03 kept from SH003/),
+      'VB03: dropped CS02 (The dock workers) — its new shots no longer show what the ones they replace did: check that nothing is missing',
+    ]);
+  });
+});
+
+describe('a shot still too short after the repair (KI-977)', () => {
+  /** 1.3 in two shots, the first over its first word alone (600 ms). */
+  const short = (people: boolean) => {
+    const { facts } = domainFilm('history', people ? { people } : {});
+    const draft = sketchDraft(facts, [{ to: '1.2:end' }, { to: '1.3:end', shots: [{ to: '1.3:1', spec: { description: 'Mira turns.' }, subjects: [{ subjectKey: 'CS02', detail: { role: 'PRIMARY', action: '', interactions: [], likeness: 'NONE', speaks: null } }], claims: [{ claimKey: 'H5', role: 'CONTEXT' }] }, { spec: { description: 'Mira runs.' } }] }, { to: '⟨end⟩' }], { subjects: [HOLT, CROWD] });
+    return { facts, draft };
+  };
+  const tooShort = (facts: StoryboardFacts, draft: StoryboardDraft) => planStoryboard(draft, facts).qa.filter((f) => f.kind === 'DURATION_IMPOSSIBLE').map((f) => f.ref);
+
+  it('is folded into the shot beside it in its beat, which keeps its picture and takes the words, the claims and the people', () => {
+    const { facts, draft } = short(true);
+    expect(tooShort(facts, draft)).toEqual(['SH002']);
+    const notes: string[] = [];
+    const out = foldShort(draft, ['VB02'], facts, notes);
+    expect(tooShort(facts, out)).toEqual([]);
+    expect(out.shots.map((s) => [s.key, s.narration!.from, s.narration!.to])).toEqual([['SH001', '⟨start⟩', '1.2:end'], ['SH003', '1.2:end', '1.3:end'], ['SH004', '1.3:end', '⟨end⟩']]);
+    expect(out.shots[1]).toMatchObject({ spec: { description: 'Mira runs.' }, claims: [{ claimKey: 'H5', role: 'CONTEXT' }], subjects: [{ subjectKey: 'CS02' }] });
+    expect(notes).toEqual([expect.stringMatching(/^SH003: dropped the \d+ ms shot beside it \("Mira turns\."\) — it was too short to be seen; its words, claims and people are kept here$/)]);
+  });
+
+  it('goes to the shot after it where the one before cannot take it; the note that neither can comes only then', () => {
+    const { facts } = domainFilm('history', { people: true });
+    const runs = [{ subjectKey: 'CS02', detail: { role: 'PRIMARY' as const, action: 'runs away', interactions: [], likeness: 'NONE' as const, speaks: null } }];
+    // Nobody may act on screen in a shot that declares an absence: taking in the one who runs would block.
+    const absent = { spec: { description: 'An empty hook.', uncertaintyDevice: 'ABSENCE' as const } };
+    const beside = (after: object) => sketchDraft(facts, [{ to: '1.1:end' }, { to: '1.3:end', shots: [{ to: '1.2:end', ...absent }, { to: '1.3:1', subjects: runs, spec: { description: 'The workers run.' } }, after] }, { to: '⟨end⟩' }], { subjects: [HOLT, CROWD] });
+    const plain = beside({ spec: { description: 'The quay again.' } });
+    expect(tooShort(facts, plain)).toEqual(['SH003']);
+    const notes: string[] = [];
+    const out = foldShort(plain, ['VB02'], facts, notes);
+    expect(tooShort(facts, out)).toEqual([]);
+    expect(out.shots.map((s) => [s.key, s.narration!.from, s.narration!.to]).slice(1, 3)).toEqual([['SH002', '1.1:end', '1.2:end'], ['SH004', '1.2:end', '1.3:end']]);
+    expect(notes).toEqual([expect.stringMatching(/^SH004: dropped the \d+ ms shot beside it \("The workers run\."\)/)]);
+    const neither: string[] = [];
+    const both = beside(absent);
+    expect(foldShort(both, ['VB02'], facts, neither)).toBe(both);
+    expect(neither).toEqual([expect.stringMatching(/^SH003: it lasts \d+ ms, too short to be seen, and could not be folded into SH002 or SH004 without a new blocking finding$/)]);
+  });
+
+  it('is left alone in a beat this job did not plan, with no shot beside it, and on every other channel', () => {
+    const { facts, draft } = short(true);
+    expect(foldShort(draft, ['VB01', 'VB03'], facts, [])).toBe(draft);
+    const alone = sketchDraft(facts, [{ to: '1.2:end' }, { to: '1.3:1' }, { to: '⟨end⟩' }]);
+    expect(tooShort(facts, alone)).toEqual(['SH002']);
+    expect(foldShort(alone, ['VB02'], facts, [])).toBe(alone);
+    const other = short(false);
+    expect(foldShort(other.draft, ['VB02'], other.facts, [])).toBe(other.draft);
+  });
 });

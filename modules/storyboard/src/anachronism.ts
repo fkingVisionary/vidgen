@@ -93,6 +93,30 @@ export function showsAll(text: string, words: readonly string[]): boolean {
   });
 }
 
+/** A word without the ending a verb takes, so that "men loading cash" is shown by "the men load cash" (KI-977). */
+function root(word: string): string {
+  const bare = /^(.{3,}?)(?:ing|ed|e)$/.exec(word)?.[1] ?? word;
+  return bare.length > 3 && /([bdfglmnprt])\1$/.test(bare) ? bare.slice(0, -1) : bare;
+}
+
+/**
+ * KI-977: which of these content words the texts of several shots show between them, outside a negation, and the most
+ * any one of them shows: what a block asks for is normally shared out over the two to four shots of its words.
+ */
+export function shownBetween(texts: readonly string[], words: readonly string[]): { shown: string[]; most: number } {
+  const each = texts.map((t) => {
+    const shown = new Set([...shownWords(t, words.length)].map(root));
+    return words.filter((w) => shown.has(root(w)));
+  });
+  return { shown: words.filter((w) => each.some((x) => x.includes(w))), most: Math.max(0, ...each.map((x) => x.length)) };
+}
+
+/**
+ * The share of a thing's words the shots show between them for it to count as shown (KI-977; an estimate made on story
+ * 1's storyboard).
+ */
+export const CARRIED_SHARE = 0.75;
+
 /** Avoid items whose content words all appear in the text, outside a negation (each item once, whatever its case). */
 export function avoidedMatches(text: string, avoid: readonly string[]): string[] {
   const seen = new Set<string>();
