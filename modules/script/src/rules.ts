@@ -291,8 +291,8 @@ const setOf = (list: string): ReadonlySet<string> => new Set(list.split(' '));
 /** What may stand between a person and their own thought: "Poisson then at last believed", "began to suspect". */
 const BEFORE_THOUGHT = setOf(
   'is was were been had has did didn could couldn t became become grew began begun came started to himself herself ' +
-    'then at last soon now later first once again also too always only still even already long often no not never ' +
-    'longer hardly',
+    'then both at last soon now later first once again also too always only still even already long often no not ' +
+    'never longer hardly',
 );
 /** When and how somebody thinks it. Of the others in "-ly", many leave it open: "allegedly", "nearly", "falsely". */
 const ADVERBS = setOf(
@@ -500,6 +500,8 @@ function thoughtOfTheirs(said: readonly string[], at: number, own: ReadonlySet<s
   const who = said[i] === 'who';
   if (who) i--;
   const addsWho = who && said[i] === ',' && own.has(said[i - 1] ?? '');
+  /** Where the words that lead to the thought start: what stands between two commas after the name is none of them. */
+  let from: number | null = null;
   if (addsWho) i--;
   else if (said[i] === ',') {
     // "Poisson, a scrap dealer, believed him"; never "police, who questioned Vinter, believed him", nor "Vinter, the
@@ -508,6 +510,7 @@ function thoughtOfTheirs(said: readonly string[], at: number, own: ReadonlySet<s
     const aside = said[open + 1]!;
     // "Vinter, who had hidden them, panicked" is his too: whatever that clause ends in, it is about him.
     if (open < 0 || !(aside === 'who' || (DETERMINERS.has(aside) && !verbal(said[i - 1]!)))) return null;
+    from = i + 1;
     i = open - 1;
   }
   if (!own.has(said[i] ?? '')) return null;
@@ -519,7 +522,7 @@ function thoughtOfTheirs(said: readonly string[], at: number, own: ReadonlySet<s
   // "Police questioned Vinter, who feared prison": his, though he is not the subject of the first half. "Nobody knows
   // if it was Vinter who feared prison" and "no sign of Vinter's fear" say nothing of the kind.
   if ((possessive || (who && !addsWho)) && leavesOpen(sinceMark(before))) return null;
-  return possessive || (who ? isMeant(before) : isSubject(before, answers)) ? said.slice(i + 1, at) : null;
+  return possessive || (who ? isMeant(before) : isSubject(before, answers)) ? said.slice(from ?? i + 1, at) : null;
 }
 
 /** More words that leave what a text says open, and the places where a thing is only told: "in the film". */
