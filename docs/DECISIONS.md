@@ -7123,7 +7123,7 @@ Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-973).
 
 ## SW-214: A story's preview counts as its storyboard when it was planned on the whole recording (KI-992)
 
-Date: 2026-12-26. Status: in code, not yet deployed (KI-992). Reversible: the code; no migration.
+Date: 2026-12-26. Status: LIVE at `3efc021` since 2026-12-26 01:18 UTC (KI-992). Reversible: the code; no migration.
 
 -  **The rule.** An episode's story is made when a render exists of its whole storyboard. Whole is one the project's
   own planning step made, or one planned as a preview on a complete recording of the whole script, as the pilot's
