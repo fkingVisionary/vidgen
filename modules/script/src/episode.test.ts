@@ -33,6 +33,7 @@ import {
   keepRepair,
   lowEnd,
   mendFrameOutput,
+  mendsKept,
   onceMoreWhenCutOff,
   payoffBlockKeys,
   readBlockRef,
@@ -410,6 +411,7 @@ describe('the frame checks', () => {
       [['The haul was 39 million kronor.'], 'All 39 million kronor were gone.'],
       [['The ring was worth £2 million.'], 'It was worth two million pounds.'],
       [['They took $5.3 million.'], 'They took over five million dollars.'],
+      [['They took $5.325 million.'], 'They took over five million dollars.'],
       [['They took 39.6 million kronor.'], 'They took nearly forty million kronor.'],
       [['They took 1.5 billion kronor.'], 'They took one and a half billion kronor.'],
       [['The vault held 39 men.'], 'The vault held about forty men.'],
@@ -457,6 +459,9 @@ describe('the frame checks', () => {
       // Two years do not say which came first, nor how long anything else took.
       [['The museum was robbed in 1994.', 'The museum said sorry in 2006.'], 'The museum said sorry twelve years before the theft.', 'PROBLEM', 'twelve'],
       [['The museum was robbed in 1994.', 'The museum said sorry in 2006.'], 'They got twelve years in prison.', 'PROBLEM', 'twelve'],
+      [['The gang was arrested in 2009.', 'The last man left prison in 2020.'], 'The gang got eleven years in prison between them.', 'PROBLEM', 'eleven'],
+      [['The gang was arrested in 2009.', 'The last man left prison in 2020.'], 'They got 11 years between them.', 'PROBLEM', '11'],
+      [['They took $5.325 million.'], 'They took over five billion dollars.', 'PROBLEM', 'five billion'],
       // Said the other way round it is the same lie: the right number of years, reported for its order, in digits too.
       [sorry, 'The museum was robbed twelve years after it said sorry.', 'WARNING', 'twelve" order'],
       [sorry, 'He walked free twelve years later.', 'WARNING', 'twelve" order'],
@@ -782,6 +787,21 @@ describe('slips of form in the paid answers, read by code (KI-999)', () => {
     // The checks then find nothing: the paid repair is not started for a missing key.
     const fixed = section('T1', 2, [doc('The robbers went to the museum in Stockholm.', ['S1:C001', 'S1:C002'])]);
     expect(checkSourcing(fixed, two)).toEqual([]);
+  });
+
+  it('a claim that code added is told once more when the repair copied it into its own block', () => {
+    const added = { key: 'S1:C002', name: 'Stockholm' };
+    const writer = [
+      { part: 'T1', what: 'The part "t1" is read as T1' },
+      { part: 'T1', what: 'Block 2.1: S1:C002 is cited too, for the name "Stockholm"', added },
+    ];
+    const part = (repaired: boolean, ...claimKeys: string[][]) => [{ key: 'T1', seq: 2, repaired, blocks: claimKeys.map((k) => ({ claimKeys: k })) }];
+    // The writer's part: its own mends. The repair's: its own, and the claim it copied, in the block that has it now.
+    expect(mendsKept(writer, [], part(false, ['S1:C001', 'S1:C002']))).toEqual(writer.map((m) => m.what));
+    expect(mendsKept(writer, [{ part: 'T1', what: 'x' }], part(true, ['S1:C001'], ['S1:C002']))).toEqual(['Block 2.2: S1:C002 is cited too, for the name "Stockholm"', 'x']);
+    // Not where the repair left the claim out, nor twice where code added it to the repair's block as well.
+    expect(mendsKept(writer, [], part(true, ['S1:C001']))).toEqual([]);
+    expect(mendsKept(writer, [{ part: 'T1', what: 'x', added }], part(true, ['S1:C002']))).toEqual(['x']);
   });
 
   it('leaves to the repair what is not plain: another story, two stories, a payoff still to come, a verdict that does not fit, a framing line', () => {

@@ -332,7 +332,9 @@ function readFigures(source: string, narration: boolean): { figures: StatedFigur
     }
     const raw = tokens[i]!.digits;
     if (raw === undefined) continue;
-    const digits = /^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, '');
+    // Before a scale word a point is a decimal point: "$5.325 million" is no five thousand million.
+    const decimal = /^\d{1,3}\.\d{3}$/.test(raw) && near(i + 1) && SCALE_WORDS.has(one(i + 1) ?? '');
+    const digits = /^\d{1,3}(?:[,.]\d{3})+$/.test(raw) && !decimal ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, '');
     const n = Number(digits);
     if (!Number.isFinite(n)) continue;
     let scale = 1;

@@ -564,6 +564,8 @@ const isNumberWord = (w: string) => w in UNITS || w in TENS || w === 'hundred' |
 /** Figures in digits: "5,500" and "5.500" are 5500 (as the shared extractFigures reads them), "1630s" is 1630. */
 const DIGITS = /\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
 
+/** One group of three behind a point: "5.325" is 5,325 on its own and a decimal in "5.325 million". */
+const DECIMAL = /^\d{1,3}\.\d{3}$/;
 /** A year written in digits: never multiplied by the word after it ("in 1998 million-dollar deals"). */
 const YEAR_DIGITS = /^(?:1\d|20)\d\d$/;
 const anyOf = (words: readonly string[]) => `(?:${words.join('|')})`;
@@ -677,9 +679,11 @@ export function spokenNumbers(source: string): SpokenNumber[] {
   }
   for (const m of source.matchAll(DIGITS)) {
     const raw = m[0];
-    const value = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
-    if (!Number.isFinite(value)) continue;
     const scaled = YEAR_DIGITS.test(raw) ? null : DIGIT_SCALE.exec(source.slice(m.index + raw.length));
+    // Before a scale word a point is a decimal point ("$5.325 million"), never the mark of the thousands.
+    const grouped = /^\d{1,3}(?:[,.]\d{3})+$/.test(raw) && !(scaled && DECIMAL.test(raw));
+    const value = Number(grouped ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
+    if (!Number.isFinite(value)) continue;
     if (scaled) take(m.index, raw + scaled[0], (value + (scaled[1] ? 0.5 : 0)) * scaleOf(scaled[2]!));
     else take(m.index, raw, value);
   }
@@ -772,16 +776,21 @@ function yearsApart(cited: string): Set<number> {
   return new Set(years.flatMap((a) => years.map((b) => Math.abs(a - b))).filter((gap) => gap > 0));
 }
 
+/** What a sentence in prison is told with. */
+const SERVED = /\b(?:prison|jail|jailed|behind bars|sentenced?|sentences|served?|serving|got|given|spent)\b/iu;
+
 /**
  * How a number is said as the years between two events (KI-999). APART: "ninety-eight years apart", "seventy-two years
  * lie between them", "separated by ten years", which hold whichever came first. ORDER: "twelve years later", "twelve
  * years after the theft", which also say what came first; the two years alone do not say that, so the line is reported.
- * Null: anything else, "twelve years before" and "ago" among them, which stay refused unless a claim says them.
+ * Null: anything else, "twelve years before" and "ago" among them, which stay refused unless a claim says them, and a
+ * sentence that people share out ("eleven years in prison between them"), which lies between no two events.
  */
 function yearGap(n: SpokenNumber, sentence: string): 'APART' | 'ORDER' | null {
   const after = /^[\s-]years?(?![\p{L}])(.*)$/isu.exec(sentence.slice(n.at + n.text.length))?.[1];
   if (after === undefined) return null;
   if (/^\s+(?:later|after(?:wards?)?)(?!\p{L})/iu.test(after)) return 'ORDER';
+  if (/\bbetween them\b/iu.test(sentence) && SERVED.test(sentence)) return null;
   const apart = /^(?:\s+(?!before|earlier|ago)[\p{L}'’]+){0,2}\s+(?:apart|between|separat(?:e|es|ed|ing))(?!\p{L})/iu;
   if (apart.test(after)) return 'APART';
   if (/^\s+(?:before|earlier|ago)(?!\p{L})/iu.test(after)) return null;
@@ -2222,6 +2231,27 @@ function claimsForNames(
 interface Mend {
   part: string;
   what: string;
+  /** A claim code added to a block for a name in its words. */
+  added?: { key: string; name: string };
+}
+
+const citedToo = (at: string, x: { key: string; name: string }) => `${at}: ${x.key} is cited too, for the name "${x.name}"`;
+
+/**
+ * The mends of the version each part is kept in. A repair is shown the draft as code mended it: where it copied a claim
+ * that code had added, nobody else says so, so that one mend of the writer's draft is told of the block that has it now.
+ */
+export function mendsKept(writer: readonly Mend[], repair: readonly Mend[], parts: readonly { key: string; seq: number; repaired: boolean; blocks: readonly { claimKeys: readonly string[] }[] }[]): string[] {
+  return parts.flatMap((p) => {
+    const own = (from: readonly Mend[]) => from.filter((m) => m.part === p.key);
+    if (!p.repaired) return own(writer).map((m) => m.what);
+    const copied = own(writer).flatMap(({ added }) => {
+      if (!added || own(repair).some((m) => m.added?.key === added.key)) return [];
+      const n = p.blocks.findIndex((b) => b.claimKeys.includes(added.key));
+      return n < 0 ? [] : [citedToo(`Block ${p.seq}.${n + 1}`, added)];
+    });
+    return [...copied, ...own(repair).map((m) => m.what)];
+  });
 }
 
 /** A writer's (or the repair's) answer with its slips of form mended, and each mend told (KI-999). */
@@ -2243,7 +2273,7 @@ export function mendFrameOutput(
       const keys = readClaimKeys(written, rules.resolvable);
       if (!sameKeys(keys, written)) mended(`${at}: ${quoted(written)} is read as ${keys.join(', ')}`);
       const added = cites ? claimsForNames(b, keys, cites.ahead, rules) : [];
-      for (const x of added) mended(`${at}: ${x.key} is cited too, for the name "${x.name}"`);
+      for (const { key: claim, name } of added) mends.push({ part: key, what: citedToo(at, { key: claim, name }), added: { key: claim, name } });
       return { ...b, claimKeys: unique([...keys, ...added.map((x) => x.key)]) };
     });
     return { ...p, key, blocks };
@@ -2708,12 +2738,9 @@ class FrameRun {
         }
       } else await this.steps.skip('repair');
       // What was mended in the version each part is kept in: the repair's, or the writer's.
-      const saved = (from: 'writer' | 'repair', m: Mend) => {
-        const seq = c.parts.find((p) => p.key === m.part)?.seq ?? 0;
-        return modelWrite.has(seq) && repaired.includes(seq) === (from === 'repair');
-      };
-      const kept = [...mended.filter((m) => saved('writer', m)), ...repairMends.filter((m) => saved('repair', m))];
-      mends.push(...kept.map((m) => m.what));
+      const theirs = c.parts.filter((p) => modelWrite.has(p.seq));
+      const blocksOf = (seq: number) => draft.sections.find((s) => s.sequence === seq)?.blocks ?? [];
+      mends.push(...mendsKept(mended, repairMends, theirs.map((p) => ({ key: p.key, seq: p.seq, repaired: repaired.includes(p.seq), blocks: blocksOf(p.seq) }))));
     }
 
     // 3. The fact checker, on the parts this run covers, against the union of the stories' evidence.
