@@ -576,7 +576,7 @@ export function sayWhatProfile(ids: SayWhatIds = {}): ChannelProfileInput {
         grain: 0.1,
         vignette: 0.2,
       },
-      // Burned in until the episode's sidecar captions exist (KNOWN_ISSUES KI-56).
+      // Burned in on the owner's choice; the caption files beside the video are made as well (KNOWN_ISSUES KI-56).
       burnInCaptions: true,
       // One caption look for films, the sample and the episode's burn over its whole cut (SW-041).
       captionLook: sayWhatCaptionLook(),
