@@ -90,6 +90,11 @@ import { CLIP_VIGNETTE, CONNECTIVE_TIMING, FRAME_RENDER_VERSION, LOWER_THIRD_TEX
  * episode-frame.7 (LIPS-1): mouth.ts's lively rule closes the narrator's mouth at a join between two words only where
  * the voice falls there, when the voice's characters are timed. A connective segment of a channel with the lively
  * mouth talks with it, so its mouth can differ: the version moves (presenter-spec.ts).
+ * episode-frame.8 (HOST-4, KI-983): presenter.tsx draws natural blinks where a presenter scene asks for them, and
+ * presenter-spec.ts asks in every segment of a channel with the lively mouth: the version moves. Any other segment
+ * carries no such field and is drawn as it was (presenter.int.test.ts compares the pixels, presenter-spec.test.ts the
+ * spec). With it episode.tsx gives a stage scene its place on the video's clock, which the stories' people sway on: no
+ * connective segment has a stage scene.
  */
 
 /** What draws a connective segment: the spec builders here, and what packages/render draws for a presenter, clip or title-flash scene and over every scene. */
@@ -130,7 +135,7 @@ const CONSTANTS = {
   framing: NARRATOR_FRAMING,
 };
 
-const RECORDED = { version: 'episode-frame.7', digest: '1a94ee71d8044da916fee4e39cee78930910aa6338e953321c48f2c8899d39a9' };
+const RECORDED = { version: 'episode-frame.8', digest: 'f67686020ea41dfd09ea594eed11bfec3c410e6c56be97c5703023572e1c4fe8' };
 
 function lookDigest(): string {
   const hash = createHash('sha256');

@@ -404,6 +404,11 @@ export const StagePose = z.object({
    * pose's picture (an arm flung out widens it on one side), and a change of pose slid the head across.
    */
   dx: z.number().min(-0.5).max(0.5).optional(),
+  /**
+   * The drawing sits its person on a seat, and the seat is part of the drawing (KI-983): it neither leaves the floor in
+   * a hop nor leans as they talk (stage-motion.ts seatedTallAt). Absent: acted as someone standing, as before.
+   */
+  seated: z.boolean().optional(),
 });
 export type StagePose = z.infer<typeof StagePose>;
 
@@ -730,6 +735,11 @@ const PresenterParamsObject = z.object({
   /** Beats in time order: expression swaps cross-fade over 4 frames, pose changes dissolve over 6. */
   track: z.array(PresenterBeat).min(1).max(P.maxBeats),
   mouth: z.object({ fps: z.literal(RENDER_LIMITS.fps), levels: MouthLevels }),
+  /**
+   * He blinks now and then, at the uneven times the stories' narrator does, clear of his changes of face and pose
+   * (KI-983). Absent: his eyes stay open between changes, as before.
+   */
+  blink: z.literal(true).optional(),
   lowerThird: PresenterLowerThird.optional(),
   sting: z.enum(PRESENTER_STINGS).optional(),
   /** The wordmark the sting shows: an outlined logo SVG (no live text). Required with a sting. */

@@ -1,7 +1,8 @@
 import type { RenderStageParams } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { FLOORS_LINE, KEEP_CLEAR_LINE, SOLIDS_LINE, STAND_LINE, SURFACES_CLEAR_PROMPT_VERSION, SurfacesOutput, cleanSurfaces, restingPlace, settleProps, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt } from './surfaces.ts';
+import { FLOORS_LINE, KEEP_CLEAR_LINE, SOLIDS_LINE, STAND_LINE, SURFACES_CLEAR_PROMPT_VERSION, SurfacesOutput, cleanSurfaces, restingPlace, settleProps, settleReachOf, storedSurfaces, surfacesClearSystemPrompt, surfacesSystemPrompt } from './surfaces.ts';
 import { popRange } from './plan.ts';
+import { STAGED_ADULT } from './set-scale.ts';
 import { FIXTURE } from './direction.ts';
 
 const tavern = { floorY: 0.95, surfaces: [{ label: 'long table', y: 0.6, x0: 0.3, x1: 0.75 }, { label: 'mantel', y: 0.4, x0: 0.8, x1: 0.95 }] };
@@ -21,6 +22,41 @@ describe('props obey gravity', () => {
     expect(restingPlace(0.25, 0.1, tavern)).toMatchObject({ on: 'long table', y: 0.55 });
     expect(restingPlace(0.05, 0.1, { floorY: 0.95, surfaces: [] })).toMatchObject({ on: 'the floor', y: 0.9 });
     expect(restingPlace(0.5, 0.1, null)).toMatchObject({ on: 'the floor' });
+  });
+
+  it('is moved onto a table no further aside than a quarter of the frame, and less where people are drawn smaller (KI-983)', () => {
+    const room = { floorY: 0.95, surfaces: [{ label: 'desk', y: 0.6, x0: 0.6, x1: 0.8 }], stand: { y: 0.95, x0: 0, x1: 1, person: STAGED_ADULT } };
+    const wide = { ...room, stand: { y: 0.95, x0: 0, x1: 1, person: STAGED_ADULT / 3 } };
+    expect([settleReachOf(null), settleReachOf(room), settleReachOf({ ...room, stand: { y: 0.95, x0: 0, x1: 1, person: 0.9 } })]).toEqual([0.25, 0.25, 0.25]);
+    expect(settleReachOf(wide)).toBeCloseTo(0.25 / 3, 9);
+    // 0.18 of the frame to the desk: near in a room, two people away on a wide place.
+    expect(restingPlace(0.45, 0.1, room)).toMatchObject({ on: 'desk' });
+    expect(restingPlace(0.45, 0.1, wide)).toEqual({ x: 0.45, y: 0.9, on: 'the floor' });
+    // Beside it, and over it, in the wide place too.
+    expect(restingPlace(0.58, 0.1, wide)).toMatchObject({ on: 'desk' });
+    expect(restingPlace(0.61, 0.1, wide)).toMatchObject({ on: 'desk' });
+    // Never more than the quarter, measured to where it lies.
+    expect(restingPlace(0.36, 0.1, room)).toMatchObject({ on: 'the floor' });
+  });
+
+  it('goes by how wide its drawing is, not by its height (KI-983)', () => {
+    const room = { floorY: 0.95, surfaces: [{ label: 'side table', y: 0.6, x0: 0.6, x1: 0.72 }] };
+    const settle = (shape: number | null) => settleProps(scene([prop('p1', [{ atMs: 0, x: 0.66, y: 0.3 }], 'rests')]), room, false, undefined, () => shape).params.props[0]!.keys[0]!;
+    // 0.1 tall: three times as wide as tall is 0.169 of the frame, and the table is 0.12.
+    expect(settle(3)).toMatchObject({ x: 0.66, y: 0.9 });
+    expect(settle(1)).toMatchObject({ x: 0.66, y: 0.55 });
+    // A drawing whose shape is not known: as before.
+    expect(settle(null)).toEqual(settleProps(scene([prop('p1', [{ atMs: 0, x: 0.66, y: 0.3 }], 'rests')]), room).params.props[0]!.keys[0]!);
+    // A wide thing at the frame's edge lies inside it; a tall narrow one is not stood on a table too small for its height.
+    expect(restingPlace(0.02, 0.1, null, false, 0.3).x).toBe(0.15);
+    expect(restingPlace(0.66, 0.6, room, false, 0.05)).toMatchObject({ on: 'the floor' });
+  });
+
+  it('says so where a thing was moved aside by more than half a person (KI-983)', () => {
+    const room = { floorY: 0.95, surfaces: [{ label: 'desk', y: 0.6, x0: 0.6, x1: 0.8 }], stand: { y: 0.95, x0: 0, x1: 1, person: STAGED_ADULT } };
+    const note = (x: number) => settleProps(scene([prop('p1', [{ atMs: 0, x, y: 0.35 }], 'rests')]), room).notes[0];
+    expect(note(0.59)).toBe('prop p1 rests on desk');
+    expect(note(0.45)).toBe('prop p1 rests on desk, 0.172 of the frame to the side of where it was staged (more than half a person)');
   });
 
   it('a thrown prop that stops in the frame lands on a surface; one that flies out keeps its path', () => {

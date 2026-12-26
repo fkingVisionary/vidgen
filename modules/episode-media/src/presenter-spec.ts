@@ -80,8 +80,12 @@ import { frameAt, frameMs } from './tools.ts';
  * the narrator's mouth at a join between two words only where the voice falls there (joinDepth, mouth.ts), not at
  * every join. A segment of a channel with the lively mouth can talk differently. The segments episode-frame.6 named
  * move to it; a segment with none of them keeps episode-frame.3 or .2.
+ *
+ * episode-frame.8 (HOST-4, KI-983): in a segment of a channel with the lively mouth the presenter blinks now and then
+ * (RenderPresenterParams.blink), at the uneven times the stories' narrator does. The segments episode-frame.7 named
+ * move to it; a segment with none of them keeps episode-frame.3 or .2, and its presenter's eyes stay as they were.
  */
-export const FRAME_RENDER_VERSION = 'episode-frame.7';
+export const FRAME_RENDER_VERSION = 'episode-frame.8';
 
 /** The version of a segment SCENE-2 does not touch that shows a clip or a still rendered again without a story's narrator: its picture is episode-frame.3's to the pixel. */
 export const NARRATED_FRAME_RENDER_VERSION = 'episode-frame.3';
@@ -543,6 +547,9 @@ function presenterParams(
     mascot: presenterMascotFilesIn(FRAME_PUBLIC.mascotDir),
     track: presenterTrack(o.blocks, (ms) => ms + o.offsetMs - o.sceneStartMs, o.sceneMs, overrides, o.fallback),
     mouth: { fps: RENDER_LIMITS.fps, levels: encodeMouthLevels(levels) },
+    // The presenter of a channel with the lively mouth blinks (HOST-4, KI-983). Any other channel's segments may keep
+    // their version (frameRenderVersionOf), so they keep their picture too.
+    ...(a.mouth ? { blink: true as const } : {}),
     ...(o.lowerThird && span ? { lowerThird: { kicker: o.lowerThird.kicker, title: o.lowerThird.title, ...span, ...(a.captionLift !== undefined ? { bottom: a.captionLift } : {}) } } : {}),
     ...(o.sting ? { sting: o.sting, logo: FRAME_PUBLIC.logo } : {}),
   };

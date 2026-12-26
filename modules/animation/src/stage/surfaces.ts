@@ -5,8 +5,10 @@ import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, flatLook, type VisualPolicy } from '../visual-policy.ts';
 import { FLOOR_LABEL_MAX } from './place.ts';
 import { aloftAt } from './flight.ts';
-import { FLOOR_Y, flies, isInsertCard, pictured } from './rules.ts';
+import type { SpriteAspect } from './motion.ts';
+import { FLOOR_Y, FRAME_ASPECT, flies, isInsertCard, pictured } from './rules.ts';
 import { onTheFloor, type LargeProps } from './scale.ts';
+import { STAGED_ADULT } from './set-scale.ts';
 import { SEEN_SCALE, brought, setOffFrom } from './prop-cuts.ts';
 
 /**
@@ -368,20 +370,57 @@ const widthOf = (height: number) => (height * 0.8 * 9) / 16;
 /** Inside the frame enough to be seen resting there. */
 const inFrame = (x: number, y: number) => x > 0.02 && x < 0.98 && y > 0.02 && y < 0.98;
 
-/** The resting place for a prop near x: on the surface under it (the nearest one), else on the floor; `floorOnly` (a large object): the floor. */
-export function restingPlace(x: number, height: number, s: SetSurfaces | null, floorOnly = false): { x: number; y: number; on: string } {
-  const half = widthOf(height) / 2;
-  const fits = (surf: Surface) => surf.x1 - surf.x0 >= half * 2;
+/**
+ * How far to the side of where it was staged a thing may be set down on a table top (a share of the frame's width), in
+ * a place whose people are drawn as tall as the staging's.
+ */
+const SETTLE_REACH = 0.25;
+
+/** How tall a standing adult is drawn in a place, never more than the staging's. */
+const adultIn = (s: SetSurfaces | null) => Math.min(STAGED_ADULT, s?.stand?.person ?? STAGED_ADULT);
+
+/**
+ * How far to the side a thing may be moved onto a table in a place (KI-983): SETTLE_REACH at the staging's scale, less
+ * by as much as the place's people are drawn smaller (as staging.ts's tableRiseOf has a table's height). A quarter of
+ * the frame is about a person's height in a room and more than two on a wide place, where a bag dropped beside a man
+ * went to a desk across it.
+ */
+export const settleReachOf = (s: SetSurfaces | null): number => (SETTLE_REACH * adultIn(s)) / STAGED_ADULT;
+
+/**
+ * The resting place for a prop near x: on the surface under it (the nearest one within settleReachOf), else on the
+ * floor; `floorOnly` (a large object): the floor. `width`: how wide it is drawn, a share of the frame's width, where
+ * that is known (KI-983: a wide thing hung over the table's edge). A narrow one still needs as wide a table as any
+ * thing of its height: a ladder does not stand on a stool.
+ */
+export function restingPlace(
+  x: number,
+  height: number,
+  s: SetSurfaces | null,
+  floorOnly = false,
+  width: number = widthOf(height),
+): { x: number; y: number; on: string } {
+  const half = Math.min(1, width) / 2;
+  const fits = (surf: Surface) => surf.x1 - surf.x0 >= Math.max(width, widthOf(height));
   const candidates = floorOnly ? [] : (s?.surfaces ?? []).filter(fits);
   const dist = (surf: Surface) => (x < surf.x0 ? surf.x0 - x : x > surf.x1 ? x - surf.x1 : 0);
   const best = candidates.sort((a, b) => dist(a) - dist(b))[0];
-  if (best && dist(best) <= 0.25) {
+  if (best) {
     const cx = Math.min(best.x1 - half, Math.max(best.x0 + half, x));
-    return { x: round3(cx), y: round3(best.y - height / 2), on: best.label };
+    // Under it, or no further aside than the place's reach, all the way to where it lies.
+    const near = dist(best) === 0 || Math.abs(cx - x) <= settleReachOf(s);
+    if (near) return { x: round3(cx), y: round3(best.y - height / 2), on: best.label };
   }
   const floor = s?.floorY ?? FLOOR_Y;
   return { x: round3(Math.min(1 - half, Math.max(half, x))), y: round3(floor - height / 2), on: 'the floor' };
 }
+
+/** What a settled thing's note adds where it was moved aside by more than half a person's height there (KI-983). */
+const farAside = (from: number, to: number, s: SetSurfaces | null): string => {
+  const moved = Math.abs(to - from);
+  if (moved <= adultIn(s) / 2 / FRAME_ASPECT) return '';
+  return `, ${round3(moved)} of the frame to the side of where it was staged (more than half a person)`;
+};
 
 /**
  * Every prop of a scene settled: a resting prop sits on the surface under it,
@@ -390,12 +429,18 @@ export function restingPlace(x: number, height: number, s: SetSurfaces | null, f
  * (`large`) stands on the floor all the way, behind the actors, wherever it
  * rests or drives. A thing in the air (KI-802) is the flight pass's, as placed,
  * and a thought bubble's picture of a thing (KI-805) is the bubble's, where it is
- * in it. Returns what moved.
+ * in it. `aspect`: the drawings' own shapes, for how wide each thing is (KI-983).
+ * Returns what moved.
  */
-export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel = false, large?: Pick<LargeProps, 'sprites'>): { params: RenderStageParams; notes: string[] } {
+export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel = false, large?: Pick<LargeProps, 'sprites'>, aspect?: SpriteAspect): { params: RenderStageParams; notes: string[] } {
   // An insert card has no floor and no furniture: its object is shown in the middle of the card.
   if (isInsertCard(p)) return { params: p, notes: [] };
   const notes: string[] = [];
+  // How wide a thing is drawn across the frame, where its drawing's shape is known (else about as wide as it is tall).
+  const spotFor = (prop: StageProp, x: number) => {
+    const shape = aspect?.(prop.sprite);
+    return restingPlace(x, prop.height, s, false, shape ? (prop.height * shape) / FRAME_ASPECT : undefined);
+  };
   const props: StageProp[] = p.props.map((prop) => {
     if (flies(prop) || pictured(p, prop)) return prop;
     if (large?.sprites.has(prop.sprite)) {
@@ -413,8 +458,8 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel 
     const keys = [...prop.keys];
     if (placement === 'rests') {
       const last = keys[keys.length - 1]!;
-      const spot = restingPlace(last.x, prop.height, s);
-      if (Math.abs(spot.y - last.y) > 0.01 || Math.abs(spot.x - last.x) > 0.01) notes.push(`prop ${prop.id} rests on ${spot.on}`);
+      const spot = spotFor(prop, last.x);
+      if (Math.abs(spot.y - last.y) > 0.01 || Math.abs(spot.x - last.x) > 0.01) notes.push(`prop ${prop.id} rests on ${spot.on}${farAside(last.x, spot.x, s)}`);
       return { ...prop, keys: [{ atMs: keys[0]!.atMs, x: spot.x, y: spot.y, rotation: 0 }], arc: 0, zIndex: Math.min(prop.zIndex, 9) };
     }
     const last = keys[keys.length - 1]!;
@@ -434,9 +479,9 @@ export function settleProps(p: RenderStageParams, s: SetSurfaces | null, travel 
       if (along) notes.push(`prop ${prop.id} moves along the floor or a table top`);
     }
     if (!lands) return along ? { ...prop, keys } : prop;
-    const spot = restingPlace(last.x, prop.height, s);
+    const spot = spotFor(prop, last.x);
     keys[keys.length - 1] = { ...last, x: spot.x, y: spot.y, rotation: Math.round((last.rotation ?? 0) / 180) * 180 };
-    notes.push(`prop ${prop.id} lands on ${spot.on}`);
+    notes.push(`prop ${prop.id} lands on ${spot.on}${farAside(last.x, spot.x, s)}`);
     return { ...prop, keys, landing: prop.landing ?? 'bounce' };
   });
   return { params: { ...p, props }, notes };
@@ -656,7 +701,7 @@ export function propIssues(p: RenderStageParams, s: SetSurfaces | null, maxHeigh
  * taken out of the scene (the place without the object is a picture; the
  * object pasted over it is not).
  */
-export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps): { params: RenderStageParams; notes: string[]; caught: PropIssue[] } {
+export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeight?: number, travel = false, large?: LargeProps, aspect?: SpriteAspect): { params: RenderStageParams; notes: string[]; caught: PropIssue[] } {
   const caught = propIssues(p, s, maxHeight, travel, large);
   if (!caught.length) return { params: p, notes: [], caught };
   const notes: string[] = [];
@@ -665,11 +710,11 @@ export function groundProps(p: RenderStageParams, s: SetSurfaces | null, maxHeig
   const cap = (x: StageProp) => (isLarge(x) ? large!.maxHeight : maxHeight);
   if (caught.some((i) => i.kind === 'too-large')) {
     const tooLarge = new Set(caught.filter((i) => i.kind === 'too-large').map((i) => i.prop));
-    params = settleProps({ ...p, props: p.props.map((x) => (tooLarge.has(x.id) && cap(x) !== undefined ? { ...x, height: cap(x)! } : x)) }, s, travel, large).params;
+    params = settleProps({ ...p, props: p.props.map((x) => (tooLarge.has(x.id) && cap(x) !== undefined ? { ...x, height: cap(x)! } : x)) }, s, travel, large, aspect).params;
     for (const i of caught.filter((x) => x.kind === 'too-large')) notes.push(`prop ${i.prop} made smaller and set down: ${i.why}`);
   } else if (caught.some((i) => isLarge(p.props.find((x) => x.id === i.prop)!))) {
     // A large object off the floor is set on it before anything is left out.
-    params = settleProps(p, s, travel, large).params;
+    params = settleProps(p, s, travel, large, aspect).params;
   }
   const left = propIssues(params, s, maxHeight, travel, large);
   if (left.length) {

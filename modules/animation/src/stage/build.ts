@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, RenderStageParams, TRANSITION_MS, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
-import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
+import { STAGE_MOTION, cameraAt, facingAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './closeups.ts';
 import { clearedOut, dangerAsBuilt, dangerSafe, walksPastDanger, dangerZones, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, waryPick, waryStandIns, type SceneDanger, type WaryOpts } from './danger.ts';
@@ -15,7 +15,7 @@ import { ensureMotion, finalizeStage, heldWorseAt, keepActorsInFrame, poseShift,
 import { posesAtCuts, posesHeld, sameHands } from './pose-pace.ts';
 import { markHeld, thingName } from './framed.ts';
 import { clearNarratorZone, cornerFrames, walkCornerFrames, walksPastCorner, type ClearedCorner, type CornerAside } from './narrator.ts';
-import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, personOfSprite, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
+import { SEATED_POSE, alreadyHere, blockingAfter, copiesNew, faceTheAction, facingAfter, facingThings, heldAtCut, keepBlocking, keepFacing, keepPosing, keepSizes, leaveAfterCut, leaveBeforeCut, movedHere, personOf, personOfSprite, posesAhead, posingAfter, sizingAfter, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, paintedVehicles, vehicleInPicture, vehiclesThatFit, noPopAways, noPopIns, passedAcross, walkBackOn, walkOffSides, waysClear, type Blocking, type ComeOnOpts, type Facing, type PlacesOf, type Posing, type Sizing, type Spots, type StandingByPlace } from './places.ts';
 import { placeOfSet } from './place.ts';
 import type { PlannedScene } from './plan.ts';
 import { basePathOf, headPlaceOf, withHeadsKept, withPoseScales, withoutOffModel, type HeadShape, type PoseHead } from './pose-scale.ts';
@@ -27,7 +27,7 @@ import type { EdgeField } from './tangents.ts';
 import type { SpecScene } from './spec.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { copiesApart } from './copies.ts';
-import { seatedThrough } from './seated.ts';
+import { seatedThrough, withSeats } from './seated.ts';
 import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, restedWhereBuilt, restingBefore, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { PEOPLE_MIN_SHARE, presentShare } from './staging.ts';
@@ -401,7 +401,30 @@ function storyBuilt(a: Parameters<typeof buildScenes>[0], facesOff: FacesOff): {
     spots = more;
     run = next;
   }
-  return { built: run.built, refaced };
+  return { built: seatsMarked(run.built, a.seated), refaced };
+}
+
+/**
+ * A story as built, each pose drawn on a seat marked for the renderer (KI-983, withSeats), in every play of a shot.
+ * Last of all: the steps before it make poses of their own, and tell a changed person by the object they are.
+ */
+function seatsMarked(b: BuiltScenes, seated: ((sprite: string) => boolean) | undefined): BuiltScenes {
+  if (!seated) return b;
+  // A shot's params are held in several places at once (its corner's too): each stays one object.
+  const done = new Map<RenderStageParams, RenderStageParams>();
+  const mark = (p: RenderStageParams): RenderStageParams => {
+    const now = done.get(p) ?? withSeats(p, seated);
+    done.set(p, now);
+    return now;
+  };
+  const on = <T extends { params: RenderStageParams }>(x: T): T => ({ ...x, params: mark(x.params) });
+  const aside = (y: CornerAside): CornerAside => ({ ...on(y), ...(y.next ? { next: on(y.next) } : {}), ...(y.stay ? { stay: on(y.stay) } : {}) });
+  return {
+    ...b,
+    final: b.final.map((x) => (x.template === 'stage' ? { ...x, params: mark(x.params as RenderStageParams) } : x)),
+    ...(b.corners ? { corners: new Map([...b.corners].map(([id, c]) => [id, on(c)] as const)) } : {}),
+    ...(b.asides ? { asides: new Map([...b.asides].map(([id, y]) => [id, aside(y)] as const)) } : {}),
+  };
 }
 
 /** How many times at most buildScenes builds the story to stand people where a later shot needs them (KI-774). */
@@ -857,11 +880,11 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     const lit = { params: unflown.length ? { ...flying.params, props: flying.params.props.filter((y) => !unflown.includes(y)) } : flying.params };
     // No prop floats: each rests on a surface of its set, or lands on one (or leaves the frame).
     // On the floor of the set its people stand on (KI-781): its own floor line and the tables standing on it.
-    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, surfacesAt(a.surfaces, lit.params.set), a.grounded, a.large));
+    const settled = guarded(lit.params, 'settling the props', settleProps(lit.params, surfacesAt(a.surfaces, lit.params.set), a.grounded, a.large, a.spriteAspect));
     // The precheck: nothing hangs in mid-air over the place, nothing is larger than a prop can be.
     // Every camera key keeps the actors inside the frame, before and after the punch-ins (which zoom in).
     const where = surfacesAt(a.surfaces, lit.params.set);
-    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded, a.large));
+    const grounded = guarded(settled.params, 'the prop precheck', groundProps(settled.params, where, a.maxPropHeight, a.grounded, a.large, a.spriteAspect));
     if (grounded.notes.length && grounded.params !== settled.params) {
       f.notes.push(...grounded.notes);
       caught.push({ id: x.id, shotKey: x.shotKey ?? null, notes: grounded.notes });
@@ -1203,9 +1226,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     // Everyone faces the action where they now stand, turning round where that changes (KI-740); each turn starts a
     // pose, whose head is kept in place (KI-735).
     // ...and anyone kept back from a danger faces it (THREAT-1, KI-835).
-    const turning = a.places ? faceTheAction(strode.params, sceneMs, hold, a.seated, facingDanger(strode.params, dangerHere)) : null;
+    // Someone looking at a thing, or pointing to it, faces it (KI-983); a danger beside them wins.
+    const things = a.places ? facingThings(strode.params, a.about?.get(x.id)) : new Map<string, number>();
+    const dangersAt = facingDanger(strode.params, dangerHere);
+    const turning = a.places ? faceTheAction(strode.params, sceneMs, hold, a.seated, new Map([...things, ...dangersAt])) : null;
     const turnedRaw = turning ? guarded(strode.params, 'facing the action', turning) : { params: strode.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
+    const toThings = turnedRaw.params.actors.filter((y) => {
+      const thing = dangersAt.has(y.id) ? undefined : things.get(y.id);
+      return thing !== undefined && facingAt(y, y.poses.at(-1)!.atMs) === y.x > thing;
+    });
+    if (toThings.length) f.notes.push(`${toThings.length} person(s) face the thing they look at or point to, not the group's middle (KI-983)`);
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...
     const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;
     // ...as far as the people beside them allow (KI-768): a turn swings the drawing under the head, which the spacing did

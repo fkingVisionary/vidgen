@@ -15,7 +15,8 @@
  * - All effects together: under speech at least the smaller of the two
  *   speech figures under the voice, in the gaps the smaller of the two gap
  *   figures; and wherever music plays (inside a cue, between its fades),
- *   never above the music bus in any short-term window.
+ *   never above the music bus in any short-term window, a rest in the music
+ *   aside (KI-983: musicRests; only the voice's figures hold there).
  *
  * The mixer aims every effect at its figure; a measure more than
  * `toleranceDb` short of it fails (the render's 'sfx-levels' check), and
@@ -42,6 +43,7 @@ import {
   type Span,
   regionWindows,
   windowLufs,
+  median,
   prefixSums,
   ratiosPass,
 } from './loudness.ts';
@@ -86,6 +88,10 @@ export interface PlannedEffect extends EffectCue, CueGains {
 export const MOMENTARY_MS = 400;
 /** How far under the music the effects bus is aimed (it fails only above it). */
 export const UNDER_MUSIC_MARGIN_DB = 1;
+/** Music more than this under the middle of its cue rests there (KI-983: a quiet bar): the effects are not held under it. */
+export const MUSIC_REST_DB = 6;
+/** An effect this far under all of them together in a window is not what is too loud in it. */
+const NOT_ITS_DOING_DB = 10;
 /**
  * A window under speech whose voice is this far under the voice's level is a
  * pause in it (the words' timings say speech, the voice says next to nothing:
@@ -126,8 +132,12 @@ export interface EffectLevelReport {
   /** The voice's loudness over all speech; null if the narration is silent. */
   voiceLufs: number | null;
   effects: EffectReport[];
-  /** All effects together (before the duck; as heard, after it): under the voice, and the smallest margin under the music bus where music plays (as heard: the beds', which the duck takes down with the music; null: they never sound together). */
-  bus: CueRatios & { belowMusicDb: number | null; ok: boolean };
+  /**
+   * All effects together (before the duck; as heard, after it): under the voice, and the smallest margin under the music bus where music plays (as heard: the beds', which the duck takes down with the music; null: they never sound together).
+   * `restsBelowMusicDb`: the same where the music rests (musicRests), which no rule holds: below 0, they are heard over
+   * a quiet bar. Absent: it never rests under them.
+   */
+  bus: CueRatios & { belowMusicDb: number | null; restsBelowMusicDb?: number; ok: boolean };
   ok: boolean;
   /** Measured as heard (SOUND-3): after the voice's duck, spot effects unducked. Absent: before the duck. */
   heard?: true;
@@ -252,17 +262,54 @@ export const musicWindows = (music: readonly { startMs: number; endMs: number; f
   return [...out.values()].sort((a, b) => a[0] - b[0]);
 };
 
-/** The smallest music − effects (dB) over windows where both sound; null when they never do. */
-export const belowMusic = (musicBus: Float64Array, fxBus: Float64Array, windows: readonly BlockWindow[]): { db: number | null; short: BlockWindow[] } => {
+/**
+ * Those windows (musicWindows), told apart by how loud the music is in them (KI-983): `held`, and `rests`, where it is
+ * more than MUSIC_REST_DB under the middle of its own cue (each section plays another track). One quiet bar pushed a
+ * bed down under it from its first second to its last (27 dB under its figure in a run on test sounds), where nobody
+ * hears it. A cue is set lower under the words than in the voice's pauses, so each kind of window has its own middle:
+ * the music under the words is no rest. `musicBus`: prefixSums of its block energies as they are measured.
+ */
+export const musicRests = (
+  musicBus: Float64Array,
+  music: Parameters<typeof musicWindows>[0],
+  gaps: readonly Span[],
+): { held: BlockWindow[]; rests: BlockWindow[] } => {
+  const { blockMs } = MUSIC_LEVEL_RULE;
+  // Whether at least half of a window lies in the voice's pauses.
+  const pause = ([a, b]: BlockWindow) => {
+    const inGap = (g: Span) => Math.max(0, Math.min(g.endMs, b * blockMs) - Math.max(g.startMs, a * blockMs));
+    return 2 * gaps.reduce((ms, g) => ms + inGap(g), 0) >= (b - a) * blockMs;
+  };
+  const loud = new Set<string>();
+  for (const m of music) {
+    const own = musicWindows([m]).map((w) => ({ w, level: windowLufs(musicBus, w[0], w[1]), pause: pause(w) }));
+    const middle = (inPause: boolean) => median(own.filter((x) => x.pause === inPause).map((x) => x.level)) ?? -Infinity;
+    const [words, pauses] = [middle(false), middle(true)];
+    for (const x of own) if (x.level >= (x.pause ? pauses : words) - MUSIC_REST_DB) loud.add(`${x.w[0]}:${x.w[1]}`);
+  }
+  const all = musicWindows(music);
+  const isLoud = (w: BlockWindow) => loud.has(`${w[0]}:${w[1]}`);
+  return { held: all.filter(isLoud), rests: all.filter((w) => !isLoud(w)) };
+};
+
+/**
+ * The smallest music − effects (dB) over windows where both sound, null when they never do; and each window short of
+ * the margin, with its own.
+ */
+export const belowMusic = (
+  musicBus: Float64Array,
+  fxBus: Float64Array,
+  windows: readonly BlockWindow[],
+): { db: number | null; short: { window: BlockWindow; db: number }[] } => {
   let db: number | null = null;
-  const short: BlockWindow[] = [];
+  const short: { window: BlockWindow; db: number }[] = [];
   for (const w of windows) {
     const fx = windowLufs(fxBus, w[0], w[1]);
     const music = windowLufs(musicBus, w[0], w[1]);
     if (fx === -Infinity || music === -Infinity) continue;
     const d = music - fx;
     db = db === null ? d : Math.min(db, d);
-    if (d < UNDER_MUSIC_MARGIN_DB) short.push(w);
+    if (d < UNDER_MUSIC_MARGIN_DB) short.push({ window: w, db: d });
   }
   return { db, short };
 };
@@ -350,27 +397,35 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
 
   // All together: under the voice, and under the music where it plays.
   const targets = busTargets(rule);
-  const windows = o.music ? musicWindows(o.music.cues) : [];
+  // Under the music: the effects the duck takes down with it. As heard that is the beds against the ducked music; a
+  // spot effect plays unducked, set against the voice, and stands over the ducked music under the words by design.
+  const music = o.music ? prefixSums(o.music.ducked === false ? o.music.energies : ducked(o.music.energies)) : null;
+  const windows = o.music && music ? musicRests(music, o.music.cues, o.gaps) : { held: [], rests: [] };
   const measureBus = () => {
     const bus = sumEnergies(states.map((s) => s.energies), blocks);
     const ratios = effectRatios(o.voice, prefixSums(bus), o.voiceLufs, o.speech, o.gaps, { startMs: 0, endMs: o.durationMs });
-    // Under the music: the effects the duck takes down with it. As heard that is the beds against the ducked music; a
-    // spot effect plays unducked, set against the voice, and stands over the ducked music under the words by design.
-    const heardMusic = o.music ? (o.music.ducked === false ? o.music.energies : ducked(o.music.energies)) : null;
-    const under = o.music && heardMusic ? belowMusic(prefixSums(heardMusic), prefixSums(sumEnergies(states.filter((s) => !s.base.unducked).map((s) => s.energies), blocks)), windows) : { db: null, short: [] };
-    return { ratios, under };
+    const beds = prefixSums(sumEnergies(states.filter((s) => !s.base.unducked).map((s) => s.energies), blocks));
+    const under = music ? belowMusic(music, beds, windows.held) : { db: null, short: [] };
+    return { ratios, beds, under };
   };
   let bus = measureBus();
-  const touches = (s: Span, w: BlockWindow) => s.startMs < w[1] * MUSIC_LEVEL_RULE.blockMs && s.endMs > w[0] * MUSIC_LEVEL_RULE.blockMs;
+  // What an effect is lowered by for the music: the most they are all short by in a window it is heard in (KI-983: the
+  // story's worst window lowered every effect with any window short, one a minute away from it as much).
+  const musicCut = (st: (typeof states)[number]): number => {
+    if (st.base.unducked || !bus.under.short.length) return 0;
+    const own = prefixSums(st.energies);
+    const heardIn = ([a, b]: BlockWindow) => windowLufs(own, a, b) > windowLufs(bus.beds, a, b) - NOT_ITS_DOING_DB;
+    const short = bus.under.short.filter((x) => heardIn(x.window)).map((x) => UNDER_MUSIC_MARGIN_DB - x.db);
+    return short.length ? Math.max(...short) + CORRECTION_MARGIN_DB : 0;
+  };
   for (let pass = 1; pass < MAX_EFFECT_PASSES; pass++) {
     const voiceShort = !ratiosPass(bus.ratios, { speechDb: targets.speechDb - AIM_SLACK_DB, gapDb: targets.gapDb - AIM_SLACK_DB });
     if (!voiceShort && !bus.under.short.length) break;
     const voiceCut = (r: number | null, t: number) => (r !== null && r < t ? t - r + CORRECTION_MARGIN_DB : 0);
     const cutDb = Math.max(voiceCut(bus.ratios.speechRatioDb, targets.speechDb), voiceCut(bus.ratios.gapRatioDb, targets.gapDb));
-    const musicCutDb = bus.under.db !== null && bus.under.db < UNDER_MUSIC_MARGIN_DB ? UNDER_MUSIC_MARGIN_DB - bus.under.db + CORRECTION_MARGIN_DB : 0;
     for (const st of states) {
-      // Lowered: every effect when the sum is too loud for the voice, and the ones sounding where it is above the music.
-      const cut = Math.max(voiceShort ? cutDb : 0, !st.base.unducked && bus.under.short.some((w) => touches(st.base, w)) ? musicCutDb : 0);
+      // Lowered: every effect when the sum is too loud for the voice, and each by its own where it is above the music.
+      const cut = Math.max(voiceShort ? cutDb : 0, musicCut(st));
       if (cut <= 0) continue;
       st.gains = { speechGainDb: clampGain(st.gains.speechGainDb - cut), gapGainDb: clampGain(st.gains.gapGainDb - cut) };
       Object.assign(st, await st.measure(st.gains));
@@ -395,6 +450,7 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
     passes: st.passes,
     ...(st.base.role === 'spot' && st.base.dbBelowVoice !== undefined ? { targetDb: st.base.dbBelowVoice } : {}),
   }));
+  const resting = music && windows.rests.length ? round(belowMusic(music, bus.beds, windows.rests).db) : null;
   const busOk = ratiosPass(bus.ratios, { speechDb: targets.speechDb - rule.toleranceDb, gapDb: targets.gapDb - rule.toleranceDb }) && (bus.under.db === null || bus.under.db >= 0);
   return {
     planned,
@@ -411,7 +467,7 @@ export const levelEffects = async (o: EffectLevelInput): Promise<{ planned: Plan
       },
       voiceLufs: o.voiceLufs === null ? null : +o.voiceLufs.toFixed(2),
       effects,
-      bus: { speechRatioDb: round(bus.ratios.speechRatioDb), gapRatioDb: round(bus.ratios.gapRatioDb), belowMusicDb: round(bus.under.db), ok: busOk },
+      bus: { speechRatioDb: round(bus.ratios.speechRatioDb), gapRatioDb: round(bus.ratios.gapRatioDb), belowMusicDb: round(bus.under.db), ...(resting !== null ? { restsBelowMusicDb: resting } : {}), ok: busOk },
       ok: effects.every((e) => e.ok) && busOk,
       ...(heard ? { heard: true as const } : {}),
     },

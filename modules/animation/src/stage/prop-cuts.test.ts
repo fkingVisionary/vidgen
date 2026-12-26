@@ -6,7 +6,7 @@ import { captionHits, clearCaptionBand } from './captions.ts';
 import { OBJECT_SIZE_SEEN, continuityFlags, type ContinuityScene } from './continuity.ts';
 import { openingsFolded } from './framing.ts';
 import type { PlannedScene } from './plan.ts';
-import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, keepingTheirs, objectsBefore, objectsKept, objectsLeft, ownAtCut, propsFolded, restedWhereBuilt, restingBefore, stillThere, takenTimes, takersOf, type Away } from './prop-cuts.ts';
+import { PROP_OPENING_MS, TAKE_SEEN_MS, brought, heldBetween, isKept, keepingTheirs, objectsBefore, objectsKept, objectsLeft, ownAtCut, propsFolded, restedWhereBuilt, restingBefore, stillThere, takenTimes, takersOf, turnedTo, type Away } from './prop-cuts.ts';
 
 /**
  * KI-776 and KI-766: props at a cut. Story 1's render 4 keyed 58 of its 63 props on their shot's first word, so each
@@ -479,6 +479,23 @@ describe("a pose's name is read for what is in their hands, not what they point 
       ['kept1', 1500, 0],
       ['kept2', 1500, 0],
     ]);
+  });
+});
+
+describe('a pose named for someone turned to a thing (KI-983)', () => {
+  it('looking at it, pointing to it, reaching for it, tapping or showing it; not about them, nor someone on it, nor in any other doing', () => {
+    for (const pose of ['pointing', 'looking-at-map', 'peering-into-bag', 'tapping', 'reaching-out', 'showing-phone', 'presenting', 'watching-the-helicopter', 'arms-crossed-staring']) expect(turnedTo(sprite('officer', pose)), pose).not.toBeNull();
+    for (const pose of ['base', 'holding-phone', 'looking-around', 'looking-back', 'pointing-away', 'climbing-ladder', 'riding-helicopter', 'guarding-door', 'nodding', 'shrug', 'pointed-hat']) expect(turnedTo(sprite('officer', pose)), pose).toBeNull();
+  });
+
+  it('names the thing where its words do, after the doing word', () => {
+    const names = (pose: string, thing: string) => turnedTo(sprite('officer', pose))!.names(thing);
+    expect(names('looking-at-boxes', BOXES)).toBe(true);
+    expect(names('pointing-at-sack', SACK)).toBe(true);
+    expect(names('pointing', SACK)).toBe(false);
+    expect(names('pointing-at-tray', SACK)).toBe(false);
+    // The tray is in the hand that does not point.
+    expect(names('tray-in-hand-pointing', TRAY)).toBe(false);
   });
 });
 

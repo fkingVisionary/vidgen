@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { VOICE_PAUSE_DB, bedGains, belowMusic, busTargets, effectPasses, effectProblems, effectRatios, levelEffects, musicWindows, peakMomentaryLufs, spotRatio, type EffectCue, type EffectLevelRule, type PlannedEffect } from './effects.ts';
+import { MUSIC_REST_DB, VOICE_PAUSE_DB, bedGains, belowMusic, busTargets, effectPasses, effectProblems, effectRatios, levelEffects, musicRests, musicWindows, peakMomentaryLufs, spotRatio, type EffectCue, type EffectLevelRule, type PlannedEffect } from './effects.ts';
 import { energyToLufs, gapsFromWords, prefixSums, speechFromGaps, voiceLevelLufs, type Span } from './loudness.ts';
 import { effectPcmArgs, mixGraph, renderMixArgs, type PlannedCue } from './mix.ts';
 
@@ -200,6 +200,79 @@ describe('as heard (SOUND-3): spot effects without the duck, the beds with it, e
     expect(report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
     expect(report.effects[0]!.speechRatioDb!).toBeGreaterThanOrEqual(30);
     expect(report.ok).toBe(true);
+  });
+});
+
+describe('ambience under music that is not even (KI-983)', () => {
+  const lufs = (at: (b: number) => number) => new Float64Array(BLOCKS).map((_, b) => db(at(b) + 0.691));
+  const whole = [{ startMs: 0, endMs: DURATION, fadeInMs: 0, fadeOutMs: 0 }];
+  const level = (energies: Float64Array, o: { cues?: typeof whole; beds?: EffectCue[] } = {}) =>
+    levelEffects({ ...base, cues: o.beds ?? [bed()], music: { energies, cues: o.cues ?? whole, ducked: false }, meter: scripted({ bed: -20, one: -20, two: -20 }) });
+
+  it('keeps its figures through a bar where the music all but stops, and says how far over it that is', async () => {
+    // Music 22 under the voice where he talks and 14 in his pause (8 and 4 over the bed), next to silent for 3 s of the first words.
+    const r = await level(lufs((b) => (b >= 30 && b < 60 ? -80 : b >= 80 && b < 120 ? -34 : -42)));
+    expect(r.planned[0]).toMatchObject({ speechGainDb: -30, gapGainDb: -18 });
+    expect(r.report.effects[0]).toMatchObject({ speechRatioDb: 30, gapRatioDb: 18, ok: true });
+    expect(r.report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+    expect(r.report.bus.restsBelowMusicDb).toBe(-30);
+    expect(r.report.ok).toBe(true);
+  });
+
+  it('without music, or under music well over it: its figures, and nothing said of rests', async () => {
+    const none = await levelEffects({ ...base, cues: [bed()], meter: scripted({ bed: -20 }) });
+    const loud = await level(lufs(() => -25));
+    for (const r of [none, loud]) {
+      expect(r.planned[0]).toMatchObject({ speechGainDb: -30, gapGainDb: -18 });
+      expect(r.report.bus).not.toHaveProperty('restsBelowMusicDb');
+      expect(r.report.ok).toBe(true);
+    }
+  });
+
+  it('never above music that is quiet all through: a quiet cue is no rest', async () => {
+    const r = await level(lufs(() => -55));
+    expect(r.report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+    expect(r.report.effects[0]!.speechRatioDb!).toBeGreaterThan(35);
+    expect(r.report.ok).toBe(true);
+  });
+
+  it('each bed is lowered by what it is short itself, not by the worst of the story', async () => {
+    // One bed in each stretch of words, each with its own music: 0.5 dB and 8 dB too quiet for it.
+    const two = [bed({ id: 'one', endMs: 8000 }), bed({ id: 'two', startMs: 12_000 })];
+    const cues = [{ ...whole[0]!, endMs: 8000 }, { ...whole[0]!, startMs: 12_000 }];
+    const { planned, report } = await level(lufs((b) => (b < 100 ? -50.5 : -58)), { cues, beds: two });
+    const [one, other] = planned.map((p) => -30 - p.speechGainDb);
+    expect(one!).toBeGreaterThan(1);
+    expect(one!).toBeLessThan(3);
+    expect(other!).toBeGreaterThan(8);
+    expect(other!).toBeLessThan(11);
+    expect(report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+    expect(report.ok).toBe(true);
+  });
+
+  it('two that sound together both come down; one far under the other is left where it is', async () => {
+    const quiet = scripted({ one: -20, two: -80 });
+    const music = { energies: lufs(() => -53), cues: whole, ducked: false };
+    const together = await level(music.energies, { beds: [bed({ id: 'one' }), bed({ id: 'two' })] });
+    expect(together.planned[0]!.speechGainDb).toBe(together.planned[1]!.speechGainDb);
+    expect(together.report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+    // The second as delivered is next to silent, and raised at most 12 dB: far under the first where the music is short.
+    const apart = await levelEffects({ ...base, cues: [bed({ id: 'one' }), bed({ id: 'two' })], music, meter: quiet });
+    expect(apart.planned[0]!.gapGainDb).toBeLessThan(-30);
+    expect(apart.planned[1]!.speechGainDb).toBe(12);
+    expect(apart.report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+  });
+
+  it('a rest is told by its own cue, and by its own kind of moment: the words, or the pauses between them', () => {
+    const cues = [{ startMs: 0, endMs: 12_000, fadeInMs: 0, fadeOutMs: 0 }, { startMs: 12_000, endMs: DURATION, fadeInMs: 0, fadeOutMs: 0 }];
+    // Set 12 dB lower under the words than in the pause (8-12 s), and the second cue 20 dB under the first: no rests.
+    const steady = prefixSums(lufs((b) => (b < 80 ? -42 : b < 120 ? -30 : -62)));
+    expect(musicRests(steady, cues, gaps)).toEqual({ held: musicWindows(cues), rests: [] });
+    // The second cue drops by more than MUSIC_REST_DB for its last 4 s; by less, it is still held.
+    const drop = (by: number) => musicRests(prefixSums(lufs((b) => (b < 80 ? -42 : b < 120 ? -30 : b < 160 ? -62 : -62 - by))), cues, gaps).rests;
+    expect(drop(MUSIC_REST_DB - 0.5)).toEqual([]);
+    expect(drop(20).length).toBeGreaterThan(0);
+    expect(drop(20).every(([a]) => a >= 130)).toBe(true);
   });
 });
 

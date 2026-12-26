@@ -5,7 +5,8 @@ import { posesFolded } from './framing.ts';
 import { cutOffAt, heldShortAt, poseShift, type SpriteAspect } from './motion.ts';
 import { MAX_POSE_SHIFT, SHIFT_NOISE } from './pose-scale.ts';
 import { placeOfSet } from './place.ts';
-import { ACTOR_HEIGHT, FRAME_ASPECT, halfWidth, pictured } from './rules.ts';
+import { SEEN_SCALE, heldBetween, thingItself, turnedTo } from './prop-cuts.ts';
+import { ACTOR_HEIGHT, FRAME_ASPECT, flies, halfWidth, pictured } from './rules.ts';
 import { anyThing, largeKindOf, largeThingOf } from './scale.ts';
 import { NEAR_SPOT_WALK_MS, nearSpotMs, spacingFaults } from './spacing.ts';
 import { needOfPath, spritePath, type CastPlan } from './types.ts';
@@ -2127,7 +2128,8 @@ const groupFacing = (a: StageActor, group: readonly StageActor[]): boolean => {
  * way the shot faces them then (keepFacing's: the way they faced when the story last left the place).
  */
 function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seated: ((sprite: string) => boolean) | undefined, until: number, toward?: number): { start: boolean; turns: { atMs: number; to: boolean }[]; walksOn: boolean; turn: number | null; out: boolean | null } {
-  // Someone kept back from a danger faces it (THREAT-1), alone or not; everyone else faces the group.
+  // Someone kept back from a danger faces it (THREAT-1), and someone looking at or pointing to a thing faces that
+  // (KI-983, facingThings), alone or not; everyone else faces the group.
   const alone = all.length === 1 && toward === undefined;
   const target = toward !== undefined ? a.x > toward : groupFacing(a, all);
   const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
@@ -2179,6 +2181,46 @@ function turnTime(a: StageActor, from: number, until: number): number | null {
   return from <= until ? from : null;
 }
 
+/** A thing this near someone (a share of the frame's width) is at them: it is on neither side of them. */
+const AT_THEM = 0.08;
+
+/**
+ * The x of what someone looks at, points to or reaches for, by actor (KI-983). The rule of the group's centre (alone,
+ * the frame's) turned a man alone just past the middle away from the two phones he was drawn tapping, on his other
+ * side. Someone has an entry only where nothing is in doubt: no line of theirs in the shot, a drawing of theirs named
+ * for it (turnedTo), and the things it can be standing in the picture all to one side of them, none of them at them.
+ * The things it can be: those their own drawing names, else those the shot's words are about (`about`: framed.ts
+ * thingsAbout), else, for someone alone, everything standing. Among others a look that names nothing may be at one of
+ * them, so nobody turns their back on the group for it. A thing in someone's hands, riding on a shape, in a thought
+ * bubble or in the air does not stand.
+ */
+export function facingThings(
+  p: Pick<RenderStageParams, 'actors' | 'props' | 'shapes'>,
+  about?: ReadonlySet<string>,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  const endOf = (x: RenderStageParams['props'][number]) => x.keys[x.keys.length - 1]!;
+  const inside = (v: number) => v > 0 && v < 1;
+  const standing = p.props.filter((x) => {
+    const end = endOf(x);
+    const seen = inside(end.x) && inside(end.y) && (end.scale ?? 1) >= SEEN_SCALE;
+    return seen && !x.piece && !flies(x) && thingItself(p, x) && !heldBetween(p, x.sprite, 0, Infinity);
+  });
+  if (!standing.length) return out;
+  for (const a of p.actors) {
+    const looks = a.talk.length ? [] : a.poses.flatMap((x) => turnedTo(x.sprite) ?? []);
+    if (!looks.length) continue;
+    const named = standing.filter((x) => looks.some((l) => l.names(x.sprite)));
+    const told = named.length ? named : standing.filter((x) => about?.has(x.sprite));
+    const xs = (told.length ? told : p.actors.length === 1 ? standing : []).map((x) => endOf(x).x);
+    const right = xs.filter((x) => x > a.x + AT_THEM);
+    const left = xs.filter((x) => x < a.x - AT_THEM);
+    if (xs.length && right.length === xs.length) out.set(a.id, Math.min(...right));
+    else if (xs.length && left.length === xs.length) out.set(a.id, Math.max(...left));
+  }
+  return out;
+}
+
 /**
  * Everyone faces the action (KI-740), as the staging rules face them (toward the group's centre; alone, the frame's)
  * where they finally stand, and turns round where that changes:
@@ -2189,7 +2231,8 @@ function turnTime(a: StageActor, from: number, until: number): number | null {
  *   soon after);
  * - someone walking off faces the way they go, turning as they set off;
  * - anyone else faces the group from the first frame.
- * Someone alone in the shot has no one to turn to: they keep the way they walk on or stood at the cut.
+ * Someone alone in the shot has no one to turn to: they keep the way they walk on or stood at the cut. `toward`: the x
+ * someone faces in place of the group (a danger, facingDanger; the thing they look at or point to, facingThings).
  * Each turn starts a pose (the one showing, again, where none starts there), so withHeadsKept keeps the head in its
  * place across it.
  */

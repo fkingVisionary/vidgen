@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CARTOON_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderSpec } from '@docengine/core';
+import { CARTOON_RENDER_STYLE, RENDER_SPEC_VERSION, type RenderSpec, type RenderStageParams, type StageActor } from '@docengine/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { longestStillMs } from './compositions/stage-motion.ts';
+import { longestStillMs, SHRINK_OUT_MS, STAGE_MOTION } from './compositions/stage-motion.ts';
 import { probeVideo } from './mix.ts';
 import { renderVideo } from './render.ts';
 
@@ -36,6 +36,9 @@ beforeAll(async () => {
   sprite('actor.png', 120, 240, [220, 40, 40], figure);
   sprite('actor-point.png', 120, 240, [220, 40, 40], `${figure}+255*between(X,80,119)*between(Y,120,135)`);
   sprite('ball.png', 80, 80, [40, 90, 220], "255*lt(hypot(X-40,Y-40),38)");
+  // The same figure filed as one of the cast is, by who it is.
+  mkdirSync(join(dir, 'characters', 'robber'), { recursive: true });
+  for (const name of ['standing', 'sitting']) copyFileSync(join(dir, 'actor.png'), join(dir, 'characters', 'robber', `${name}.png`));
 });
 
 afterAll(async () => {
@@ -132,6 +135,67 @@ describe('stage template render', () => {
     expect(diff(late, later, W * 0.2, H * 0.1, W * 0.9, H * 0.8)).toBeGreaterThan(0.05);
     // The camera is still: the top-left corner of the set is unchanged (encoder noise only).
     expect(diff(early, late, 0, 0, 80, 50)).toBeLessThan(1.5);
+  });
+
+  it('people sway on through a cut, someone seated stays on the floor, and a shape shrinks away (KI-983)', { timeout: 300_000 }, async () => {
+    const white = (o: Partial<RenderStageParams>): RenderStageParams => ({ set: { colour: '#ffffff', pattern: 'none' }, actors: [], props: [], pops: [], shapes: [], camera: { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'snap' }] }, effects: [], ...o });
+    const person = (id: string, o: Partial<StageActor> = {}): StageActor => ({ id, poses: [{ atMs: 0, sprite: 'characters/robber/standing.png' }], x: 0.3, y: 0.92, height: 0.6, enter: { atMs: 0, from: 'here' }, hops: [], talk: [], zIndex: 1, ...o });
+    const other = person('a1', { poses: [{ atMs: 0, sprite: 'actor-point.png' }], x: 0.75 });
+    const acts = { hops: [300], talk: [[100, 900]] as [number, number][] };
+    const scenes: RenderStageParams[] = [
+      // One person over a cut: alone, then second in the list with someone else beside them.
+      white({ actors: [person('a1')] }),
+      white({ actors: [other, person('a2')] }),
+      // The same talk and the same hop, in a drawing on a seat and in one that is not.
+      white({ actors: [person('a1', { ...acts, poses: [{ atMs: 0, sprite: 'characters/robber/sitting.png', seated: true }] })] }),
+      white({ actors: [person('a1', acts)] }),
+      white({ shapes: [{ id: 's1', kind: 'ellipse', x: 0.5, y: 0.5, w: 0.4, h: 0.5, fill: '#202020', atMs: 0, untilMs: 500, rotationKeys: [], zIndex: 1 }] }),
+    ];
+    const film: RenderSpec = {
+      ...spec,
+      durationMs: scenes.length * 1000,
+      scenes: scenes.map((params, i) => ({ id: `film-${i}`, shotKey: `SH00${i + 1}`, startMs: i * 1000, endMs: (i + 1) * 1000, transitionIn: 'cut', transitionOut: 'cut', template: 'stage', params })),
+      captions: { style: 'bold', words: [] },
+    };
+    const video = join(dir, 'film.mp4');
+    expect(await renderVideo(film, { outFile: video, publicDir: dir, browserExecutable, concurrency: 2 })).toMatchObject({ frames: scenes.length * 30 });
+    const all = execFileSync(ffmpeg, ['-v', 'error', '-i', video, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 256 * 1024 * 1024 });
+    /** What is drawn dark on the white set in a frame, in the left half (or all of it): how many pixels, the middle of its head across, its highest and lowest rows. */
+    const drawn = (frame: number, right = W / 2) => {
+      const at = (x: number, y: number) => all[frame * W * H + y * W + x]! < 128;
+      let [area, sum, n, top, bottom] = [0, 0, 0, H, 0];
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < right; x++) {
+          if (!at(x, y)) continue;
+          area++;
+          top = Math.min(top, y);
+          bottom = Math.max(bottom, y);
+        }
+      }
+      for (let y = top; y < top + 60; y++) for (let x = 0; x < right; x++) if (at(x, y)) ((sum += x), n++);
+      return { area, head: sum / n, top, bottom };
+    };
+    // Over the cut (frame 29 to 30) the head moves as little as from any frame to the next.
+    const heads = Array.from({ length: 60 }, (_, f) => drawn(f).head);
+    const steps = heads.slice(1).map((x, f) => Math.abs(x - heads[f]!));
+    expect(Math.max(...heads) - Math.min(...heads)).toBeGreaterThan(1.5);
+    expect(steps[29]!).toBeLessThan(0.6);
+    expect(steps[29]!).toBeLessThan(2 * Math.max(...steps.filter((_, f) => f !== 29)) + 0.1);
+    // Seated, the feet are on one row all through the hop and the line, and the head gives a little; standing, they leave the floor.
+    const frames = Array.from({ length: 30 }, (_, f) => f);
+    const seat = frames.map((f) => drawn(60 + f));
+    const stood = frames.map((f) => drawn(90 + f));
+    const range = (xs: number[]) => Math.max(...xs) - Math.min(...xs);
+    expect(range(seat.map((x) => x.bottom))).toBeLessThanOrEqual(1);
+    expect(range(seat.map((x) => x.top))).toBeGreaterThanOrEqual(3);
+    expect(range(seat.map((x) => x.head))).toBeLessThan(0.5);
+    expect(range(stood.map((x) => x.bottom))).toBeGreaterThan(0.6 * H * STAGE_MOTION.hopLift * 0.6);
+    // The shape: whole to its last moment (frame 15 of its scene), smaller on the frames after it, and then gone.
+    const shape = [14, 15, 16, 17, 18, 15 + Math.ceil((SHRINK_OUT_MS * 30) / 1000)].map((f) => drawn(120 + f, W).area);
+    expect(shape[1]).toBe(shape[0]);
+    for (const k of [2, 3, 4]) expect(shape[k]!).toBeLessThan(shape[k - 1]! * 0.75);
+    expect(shape[4]!).toBeGreaterThan(0);
+    expect(shape[5]).toBe(0);
   });
 
   it('a grade darkens the scene under the pops, and the tag label sits on a dark tag', { timeout: 300_000 }, async () => {

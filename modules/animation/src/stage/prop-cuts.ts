@@ -74,7 +74,7 @@ function thingWords(name: string): string[] {
 /** Words of where someone is, or which way they look, go or point: the thing a pose names next is not in their hands (KI-810). */
 const PLACING = new Set('at to toward towards into onto on in inside outside behind beside by near past through across around against under beneath below above over off from for along beyond upon'.split(' '));
 /** Doing words whose thing is looked at, pointed at, or gone onto or into, not held ("watching the helicopter", "climbing the ladder"). */
-const NOT_IN_HAND = new Set(
+export const NOT_IN_HAND: ReadonlySet<string> = new Set(
   'look looks looking point points pointing stare stares staring peer peering glance glancing gaze gazing eyeing watching gesturing nodding guarding admiring climb climbing riding driving boarding entering approaching kicking jumping facing mounting straddling'.split(' '),
 );
 /** Doing words whose thing is in hand ("hold the tray", "grab the bag"); any other word ending in -ing is another doing word too. */
@@ -120,6 +120,29 @@ const sameThing = (a: string, b: string) => {
 
 /** Whether a pose's drawing is named for the thing in their hands (`thing`: a prop's thing words; heldWords, KI-810). */
 const holding = (pose: string, thing: readonly string[]) => heldWords(nameOf(pose)).some((w) => thing.some((t) => sameThing(w, t)));
+
+/** The words of NOT_IN_HAND of someone on, up or by a thing, or with none: they do not say which way it is. */
+const NO_WAY = new Set('nodding guarding climb climbing riding driving jumping mounting straddling'.split(' '));
+/** The words of someone turned to a thing: looking at it, pointing to it, reaching for it, showing it (KI-983). */
+const TURNED_TO = new Set([
+  ...[...NOT_IN_HAND].filter((w) => !NO_WAY.has(w)),
+  ...'tap taps tapping reach reaches reaching show shows showing present presents presenting'.split(' '),
+]);
+/** After one of those: they look about them, or behind them, not at the thing before them. */
+const ABOUT_THEM = new Set('about around round away back'.split(' '));
+
+/**
+ * Whether a pose's drawing is named for someone turned to a thing (KI-983: "pointing", "tapping-domino", not
+ * "looking-around"): what tells whether it names a prop of the scene as that thing ("pointing-at-sacks" and the sacks),
+ * or null.
+ */
+export function turnedTo(pose: string): { names: (prop: string) => boolean } | null {
+  const words = nameOf(pose).split(/[^a-z]+/).filter(Boolean);
+  const at = words.findIndex((w) => TURNED_TO.has(w));
+  const after = words.slice(at + 1);
+  if (at < 0 || after.some((w) => ABOUT_THEM.has(w))) return null;
+  return { names: (prop) => thingWords(nameOf(prop)).some((t) => after.some((w) => sameThing(w, t))) };
+}
 
 /**
  * Whether a pose's drawing has in hand a large thing the shot shows standing (KI-843): the thing drawn twice, once at

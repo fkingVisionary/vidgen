@@ -193,6 +193,15 @@ describe('stage template', () => {
     expect(RenderStageParams.parse(stageParams()).props[0]!.piece).toBeUndefined();
   });
 
+  it('takes a pose drawn on a seat, and says nothing of one that is not marked (KI-983)', () => {
+    const [actor] = stageParams().actors;
+    const seated = stageParams({ actors: [{ ...actor, poses: [{ atMs: 0, sprite: 'toon/m1-sit.png', seated: true }, { atMs: 300, sprite: 'toon/m1.png' }] }] });
+    expect(sceneIssues(seated)).toEqual([]);
+    expect(RenderStageParams.parse(seated).actors[0]!.poses.map((x) => x.seated)).toEqual([true, undefined]);
+    // A scene staged before the mark is read as it was written: no field is added to it.
+    expect(RenderStageParams.parse(stageParams()).actors[0]!.poses.every((x) => !('seated' in x))).toBe(true);
+  });
+
   it('keeps every time inside the scene', () => {
     expect(sceneIssues(stageParams(), 420)).toEqual([
       "params.actors.0.exit.atMs: 450 ms is after the scene's end (420 ms)",
@@ -319,6 +328,13 @@ describe('presenter and clip scenes', () => {
     ...motion('clip', startMs, endMs),
     template: 'clip',
     params: { video: 'clips/s1.mp4', inMs: 12_000, outMs: 18_000, lowerThird: { kicker: 'COMING UP', title: 'The lost train' }, vignette: 0.4, ...params },
+  });
+
+  it('takes a presenter who blinks, and adds nothing to one who does not (KI-983)', () => {
+    expect(issues(spec([presenter({ blink: true })]))).toEqual([]);
+    expect(issues(spec([presenter({ blink: false })])).length).toBe(1);
+    const parsed = RenderSpec.parse(spec([presenter()])).scenes[0]!;
+    expect('blink' in (parsed as { params: object }).params).toBe(false);
   });
 
   it('accepts a presenter with every option and a clip, with the connective boundary', () => {

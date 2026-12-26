@@ -28,6 +28,15 @@ export const STAGE_MOTION = {
   talkBob: 0.0125,
   idleTilt: 1.2,
   talkTilt: 2.5,
+  /** How long the standing sway takes to grow into the talking one, and to die back into it (KI-983: talkAt). */
+  talkBlendMs: 500,
+  /**
+   * Someone who sits (KI-983: seatedTallAt), shares of the drawing's height, about its foot: how much a hop, or a
+   * change of drawing, presses them down, and how much taller and shorter they breathe at rest and as they talk.
+   */
+  seatedGive: 0.02,
+  seatedIdle: 0.003,
+  seatedTalk: 0.006,
   /** A bounce landing: rebounds over this long, the first one this fraction of the prop's height; the squash lasts landingSquashMs. */
   landingMs: 600,
   landingBounce: 0.12,
@@ -191,15 +200,106 @@ export const poseSquash = (poses: readonly StagePose[], ms: number, motion: Stag
 export const hopLift = (hops: readonly number[], ms: number, motion: StageMotion = 'cartoon'): number =>
   motion === 'calm' ? 0 : hops.reduce((acc, at) => acc + (ms >= at && ms < at + STAGE_MOTION.hopMs ? Math.sin(((ms - at) / STAGE_MOTION.hopMs) * Math.PI) * STAGE_MOTION.hopLift : 0), 0);
 
-export const isTalking = (talk: readonly (readonly [number, number])[], ms: number) => talk.some(([a, b]) => ms >= a && ms <= b);
+/**
+ * How much of the talking sway someone has at a time, 0 (standing) to 1 (KI-983). A line's sway grows from nothing over
+ * talkBlendMs and has died away again as the line ends (a line shorter than the two ramps: over half of it each). The
+ * switch from one sway to the other moved a standing person's head by up to 40 px in one frame. Both ramps lie inside
+ * the line, so nobody is mid-sway where a scene starts or ends, and a person's sway runs on over a cut with no need to
+ * know what they do in the scene beside it (a piece of the video is drawn without its neighbours, chunks.ts).
+ */
+export const talkAt = (talk: readonly (readonly [number, number])[], ms: number): number =>
+  talk.reduce((most, [a, b]) => {
+    if (ms <= a || ms >= b) return most;
+    const t = Math.min(ms - a, b - ms) / Math.min(STAGE_MOTION.talkBlendMs, (b - a) / 2);
+    return Math.max(most, t >= 1 ? 1 : t * t * (3 - 2 * t));
+  }, 0);
 
-/** Idle or talking bob (fraction of height, up positive) and tilt (degrees); `phase` keeps actors out of step. A calm stage's actors hold still. */
-export const actorBob = (actor: Pick<StageActor, 'talk'>, ms: number, phase: number, motion: StageMotion = 'cartoon') => {
+/**
+ * Idle and talking bob (fraction of height, up positive) and tilt (degrees); `phase` keeps actors out of step. A calm
+ * stage's actors hold still. The sway runs on `clockMs`, the whole video's time (KI-983), so a cut within a place does
+ * not start it again; `ms`, the scene's, says when they talk.
+ */
+export const actorBob = (
+  actor: Pick<StageActor, 'talk'>,
+  ms: number,
+  phase: number,
+  motion: StageMotion = 'cartoon',
+  clockMs: number = ms,
+) => {
   if (motion === 'calm') return { lift: 0, tilt: 0 };
-  const talking = isTalking(actor.talk, ms);
-  return talking
-    ? { lift: Math.sin(ms / 73 + phase) * STAGE_MOTION.talkBob, tilt: Math.sin(ms / 110 + phase) * STAGE_MOTION.talkTilt }
-    : { lift: Math.sin(ms / 300 + phase) * STAGE_MOTION.idleBob, tilt: Math.sin(ms / 767 + phase) * STAGE_MOTION.idleTilt };
+  const m = STAGE_MOTION;
+  const talking = talkAt(actor.talk, ms);
+  const mix = (idle: number, talk: number) => idle + (talk - idle) * talking;
+  return {
+    lift: mix(Math.sin(clockMs / 300 + phase) * m.idleBob, Math.sin(clockMs / 73 + phase) * m.talkBob),
+    tilt: mix(Math.sin(clockMs / 767 + phase) * m.idleTilt, Math.sin(clockMs / 110 + phase) * m.talkTilt),
+  };
+};
+
+type Swayer = Pick<StageActor, 'id' | 'x' | 'poses'>;
+
+/**
+ * Whose sway an actor has (KI-983): the person drawn (the folder of their drawings, characters/<who>), and which of
+ * them where a scene draws one person more than once (left to right). An actor's id says neither: it is its place in
+ * the scene's list, and the same person's sway started somewhere else at every cut.
+ */
+export const swayKeyOf = (actor: Swayer, actors: readonly Swayer[]): string => {
+  const who = (a: Swayer) => /(?:^|\/)characters\/([^/]+)\//.exec(a.poses[0]?.sprite ?? '')?.[1] ?? a.id;
+  const key = who(actor);
+  const copies = actors.filter((a) => who(a) === key).sort((a, b) => a.x - b.x);
+  return `${key}:${Math.max(0, copies.findIndex((a) => a.id === actor.id))}`;
+};
+
+/**
+ * How tall someone who sits is drawn, a share of their drawing's height (KI-983). A seat is part of the drawing, so a
+ * hop lifted the chair with its sitter and the talking tilt rocked it on the floor. Seated, nothing leaves the floor or
+ * leans: a hop (its time stays, the sounds are laid on it) and a change of drawing press them down a little and let
+ * them up again, and the bob is a breath of the same height, all about the drawing's foot.
+ */
+export const seatedTallAt = (
+  actor: Pick<StageActor, 'talk' | 'hops' | 'poses'>,
+  ms: number,
+  phase: number,
+  motion: StageMotion = 'cartoon',
+  clockMs: number = ms,
+): number => {
+  if (motion === 'calm') return 1;
+  const m = STAGE_MOTION;
+  const talking = talkAt(actor.talk, ms);
+  const [rest, talk] = [Math.sin(clockMs / 300 + phase) * m.seatedIdle, Math.sin(clockMs / 73 + phase) * m.seatedTalk];
+  const breath = rest * (1 - talking) + talk * talking;
+  const press = Math.max(hopLift(actor.hops, ms) / m.hopLift, (poseSquash(actor.poses, ms) - 1) / m.squash);
+  return 1 + breath - m.seatedGive * Math.min(1, press);
+};
+
+/**
+ * What an actor's body does at a time: off the floor by `lift` (a share of their height), leaning by `tilt` (degrees),
+ * drawn `wide` by `tall` of its size, the last three about the foot.
+ */
+export interface ActorBody {
+  lift: number;
+  tilt: number;
+  wide: number;
+  tall: number;
+}
+
+/**
+ * The acting of an actor as the stage draws it: the squash of a pose swap, hops and the sway; seated, only their height
+ * gives (seatedTallAt).
+ */
+export const actorBodyAt = (
+  actor: Pick<StageActor, 'talk' | 'hops' | 'poses'>,
+  ms: number,
+  phase: number,
+  motion: StageMotion = 'cartoon',
+  clockMs: number = ms,
+): ActorBody => {
+  if (actor.poses[poseIndexAt(actor.poses, ms)]?.seated) {
+    return { lift: 0, tilt: 0, wide: 1, tall: seatedTallAt(actor, ms, phase, motion, clockMs) };
+  }
+  const bob = actorBob(actor, ms, phase, motion, clockMs);
+  const squash = poseSquash(actor.poses, ms, motion);
+  return { lift: hopLift(actor.hops, ms, motion) + bob.lift, tilt: bob.tilt, wide: squash, tall: 1 / squash };
 };
 
 /** Off-screen offset (px) an actor slides from or to on a side, given its foot point and height in px. */
@@ -416,11 +516,24 @@ export const propAt = (prop: Pick<StageProp, 'keys' | 'arc' | 'landing'> & Parti
   return state;
 };
 
+/** How long a shape, and comic text, takes to shrink away once its time is over. */
+export const SHRINK_OUT_MS = 120;
+
+/**
+ * How much of its size a shape or comic text is drawn at, its opening aside: 1 while it shows, shrinking to nothing
+ * over SHRINK_OUT_MS once its time is over (KI-983: a thought bubble was there on one frame and gone on the next), and
+ * 0 while it is not drawn.
+ */
+export const closingAt = (x: Pick<StageShape, 'atMs' | 'untilMs'>, ms: number): number => {
+  if (ms < x.atMs) return 0;
+  return x.untilMs === undefined || ms <= x.untilMs ? 1 : Math.max(0, 1 - (ms - x.untilMs) / SHRINK_OUT_MS);
+};
+
 /**
  * Whether a prop riding on a shape is drawn at a time: only while its shape shows (a picture in a thought bubble opens
- * and ends with it, KI-806); one riding on nothing, always.
+ * and ends with it, KI-806), its shrinking away included; one riding on nothing, always.
  */
-export const ridesShownAt = (host: Pick<StageShape, 'atMs' | 'untilMs'> | undefined, ms: number): boolean => !host || (ms >= host.atMs && (host.untilMs === undefined || ms <= host.untilMs));
+export const ridesShownAt = (host: Pick<StageShape, 'atMs' | 'untilMs'> | undefined, ms: number): boolean => !host || closingAt(host, ms) > 0;
 
 /** A point turned by `deg` about a centre (px; y down, so positive degrees turn clockwise on screen, as CSS rotate does). */
 export const turnAbout = (x: number, y: number, cx: number, cy: number, deg: number) => {

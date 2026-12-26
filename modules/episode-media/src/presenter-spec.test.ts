@@ -52,6 +52,7 @@ import {
   presenterTrack,
   type FrameBlockTiming,
   type PartNarration,
+  type SegmentMouth,
 } from './presenter-spec.ts';
 
 const FRAME_MS = 1000 / MOUTH_RULE.fps;
@@ -651,11 +652,11 @@ describe('the narrator\'s halo over a clip', () => {
 });
 
 describe('the frame render version', () => {
-  it('moves to episode-frame.7 only for a title flash or a segment the narrator is drawn in, and keeps every other segment on its version', () => {
-    expect(FRAME_RENDER_VERSION).toBe('episode-frame.7');
+  it('moves to episode-frame.8 only for a title flash or a segment the narrator is drawn in, and keeps every other segment on its version', () => {
+    expect(FRAME_RENDER_VERSION).toBe('episode-frame.8');
     // The title flash, the cold open with the channel's narrator, or any segment of a channel with the lively mouth.
-    expect(frameRenderVersionOf(true, true)).toBe('episode-frame.7');
-    expect(frameRenderVersionOf(false, true)).toBe('episode-frame.7');
+    expect(frameRenderVersionOf(true, true)).toBe('episode-frame.8');
+    expect(frameRenderVersionOf(false, true)).toBe('episode-frame.8');
     // A clip or a still rendered again without a story's narrator, nothing of SCENE-2: episode-frame.3, as before.
     expect(frameRenderVersionOf(true)).toBe(NARRATED_FRAME_RENDER_VERSION);
     expect(NARRATED_FRAME_RENDER_VERSION).toBe('episode-frame.3');
@@ -799,6 +800,20 @@ describe("one narrator in the whole episode: the cold open's narrator and the pr
     // And a presenter segment without it is the one built before SCENE-2, to the byte (digested at 7438239).
     const before = buildPresenterSpec({ ...common, role: 'INTRO', segmentKey: 'INTRO', narration, envelope, backdrop: studio, lowerThird: { kicker: 'A', title: 'B' } });
     expect(digest(before)).toBe('f59304460b27f50dfcdcb8980fc13b0e832e5b2347da24ae76f2c59001768dc8');
+  });
+
+  it('the presenter blinks in every presenter scene of a channel with the lively mouth, and in none of any other (HOST-4, KI-983)', () => {
+    const presenters = (spec: RenderSpec) => spec.scenes.flatMap((s) => (s.template === 'presenter' ? [s.params] : []));
+    const intro = (mouth: SegmentMouth | null) => buildPresenterSpec({ ...common, role: 'INTRO', segmentKey: 'INTRO', narration, envelope, backdrop: studio, lowerThird: null, mouth }).spec;
+    const cold = (mouth: SegmentMouth | null) => buildColdOpenSpec({ ...input, narrator: coldOpenNarratorOf(v6), mouth }).spec;
+    for (const build of [intro, cold]) {
+      const [lively, plain] = [presenters(build({ lateMs: 0 })), presenters(build(null))];
+      expect(lively.length).toBeGreaterThan(0);
+      expect(lively.map((p) => p.blink)).toEqual(lively.map(() => true));
+      expect(plain.every((p) => !('blink' in p))).toBe(true);
+      // The one difference beside the mouth itself: his track, his place and his backdrop are the same.
+      expect(lively.map(({ blink: _blink, mouth: _mouth, ...rest }) => rest)).toEqual(plain.map(({ mouth: _mouth, ...rest }) => rest));
+    }
   });
 
   it("gives each part its takes' characters on the frame narration's clock (the frame render's, KI-356)", () => {

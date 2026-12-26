@@ -16,7 +16,8 @@ import {
 } from '@docengine/core';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FIGURE_BOX, mascotBox } from './compositions/mascot-rig.ts';
+import { FIGURE_BOX, mascotBox, presenterTimeline } from './compositions/mascot-rig.ts';
+import { presenterBlinks } from './compositions/presenter.tsx';
 import { mouthLevels } from './mouth.ts';
 import { renderStills, renderVideo } from './render.ts';
 
@@ -319,6 +320,43 @@ describe('presenter template render', () => {
     const b = grab(video, 24);
     expect(difference(a, b, W, figure).mean).toBeGreaterThan(0.3);
     expect(difference(a, b, W, { x0: W - 120, y0: 0, x1: W, y1: 80 }).mean).toBeLessThan(1);
+  });
+
+  it('blinks where his spec asks for it, at the same uneven frames every time, and is drawn as before where it does not (HOST-4, KI-983)', { timeout: 180_000 }, async () => {
+    const tl = (track: RenderPresenterParams['track'], frames = 1800) => presenterTimeline(track, new Uint8Array(0), frames, 30);
+    const still = [{ fromMs: 0, expression: 'default', pose: 'front' }] as const;
+    const at = presenterBlinks(tl([...still]));
+    expect(presenterBlinks(tl([...still]))).toEqual(at);
+    // A minute at rest: a blink every few seconds, no two gaps alike.
+    const between = at.slice(1).map((f, i) => f - at[i]!);
+    expect(at.length).toBeGreaterThan(10);
+    expect(Math.min(...between)).toBeGreaterThan(60);
+    expect(new Set(between).size).toBeGreaterThan(between.length / 2);
+    // A change of face shuts his eyes itself: no blink close to it.
+    const change = at[2]!;
+    const turning = presenterBlinks(tl([...still, { fromMs: (change * 1000) / 30, expression: 'excited', pose: 'front' }]));
+    expect(turning).toEqual(at.filter((f) => f !== change));
+
+    const spec = (blink: boolean) => presenterSpec(3000, { ...atRest(), ...(blink ? { blink: true as const } : {}) });
+    const shut = at[0]! + 1;
+    const frames = [at[0]! - 5, shut, at[0]! + 10];
+    const shoot = async (blink: boolean, outDir: string) => Promise.all((await renderStills(spec(blink), { frames, outDir: join(dir, outDir), publicDir: dir, browserExecutable })).map(async (f) => (await rgb(f)).data));
+    const [open, blinking] = [await shoot(false, 'open'), await shoot(true, 'blinking')];
+    const eyes = mascotBox(W, H, 'left', 1);
+    const screen = { x0: Math.floor(eyes.left + 282 * eyes.unit), y0: Math.floor(eyes.top + 317 * eyes.unit), x1: Math.ceil(eyes.left + 780 * eyes.unit), y1: Math.ceil(eyes.top + 710 * eyes.unit) };
+    // Before and after the blink the picture is the same to the pixel; on it, only his screen changes.
+    expect([open[0]!.equals(blinking[0]!), open[2]!.equals(blinking[2]!)]).toEqual([true, true]);
+    let [inside, outside] = [0, 0];
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const k = (y * W + x) * 3;
+        if (open[1]![k] === blinking[1]![k] && open[1]![k + 1] === blinking[1]![k + 1] && open[1]![k + 2] === blinking[1]![k + 2]) continue;
+        if (x >= screen.x0 && x < screen.x1 && y >= screen.y0 && y < screen.y1) inside++;
+        else outside++;
+      }
+    }
+    expect(inside).toBeGreaterThan(100);
+    expect(outside).toBe(0);
   });
 
   it('never draws the mascot from anything but its vector set', { timeout: 120_000 }, async () => {
