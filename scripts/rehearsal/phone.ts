@@ -8,6 +8,7 @@
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { faultFile, type RehearsalFault } from './faults.ts';
+import { MOST_SCREENS, type Pictures, type Touch } from './pictures.ts';
 
 export const BASE = process.env.BASE ?? 'http://127.0.0.1:3471';
 const DIR = process.env.REHEARSAL_DIR ?? '.';
@@ -80,6 +81,8 @@ export interface Memory {
   fixAsked: number;
   /** How many stagings had read the whole of "Fix this" when story 1 came back, before any other story was staged. */
   fixRead: number;
+  /** The story asked for alone after story 1, and what had a project when it was there to watch (KI-1008). */
+  next: { key: string; title: string; started: string[] } | null;
   /** Each story's number when it was picked, by its project: the running order gives them others. */
   stories: Record<string, number>;
   armed: RehearsalFault[];
@@ -97,6 +100,7 @@ const EMPTY: Memory = {
   doneParts: [],
   fixAsked: 0,
   fixRead: 0,
+  next: null,
   stories: {},
   armed: [],
   taps: [],
@@ -112,6 +116,8 @@ export class Phone {
     : structuredClone(EMPTY);
   /** The part being played. */
   part = '';
+  /** Takes the pictures, where the run was asked for them (journey.ts opens it). */
+  camera: Pictures | null = null;
   /** When this run began. What stopped an earlier one may be tried once more: it was started again for that. */
   private readonly began = new Date().toISOString();
 
@@ -123,6 +129,15 @@ export class Phone {
     const line = JSON.stringify({ at: new Date().toISOString(), part: this.part, kind, ...data });
     appendFileSync(LOG, `${line}\n`);
     console.log(line.slice(0, 900));
+  }
+
+  /** What the page at this address shows now, kept as a picture. One that cannot be taken stops nothing. */
+  async picture(name: string, path: string, touches: readonly Touch[] = []): Promise<void> {
+    // Stories 1, 3 and 4 have the pages of story 2, the first one an owner meets all of them with.
+    const most = /^story [134] /.test(name) ? MOST_SCREENS.again : MOST_SCREENS.all;
+    await this.camera?.take(name, path, touches, most).catch((err: unknown) => {
+      this.log('no-picture', { name, path, why: err instanceof Error ? err.message : String(err) });
+    });
   }
 
   /** A read, tried again while the server cannot be reached (as a page does): a restart is not a failure. */
@@ -219,12 +234,13 @@ export class Phone {
 
   private readonly shown = new Map<string, string>();
 
-  /** What a page says at one place, kept when it changes, and looked over for words no owner should read. */
-  said(where: string, text: string): void {
-    if (this.shown.get(where) === text) return;
+  /** What a page says at one place, kept when it changes (true), and looked over for words no owner should read. */
+  said(where: string, text: string): boolean {
+    if (this.shown.get(where) === text) return false;
     this.shown.set(where, text);
     this.log('page', { where, text });
     this.readable(where, text);
+    return true;
   }
 
   private readable(where: string, said: string): void {

@@ -5,10 +5,14 @@
  * after it was answered, a button that is off, or nothing that moves. It never approves the finished video, so nothing
  * is published.
  *
- * On the way one story's outline, one script and the presenter's lines each fail their check once, the model is
- * overloaded once, the voice service is down while stories 2 to 4 are recorded, and the Judge asks to drop a story that
- * is already made. Each is answered by what the page offers for it. Where a page says that the budget is too small, the
- * budget is raised first, to the sum the page names.
+ * After story 1 the page asks "Which story next?" (KI-1008): the third one is asked for alone, made and watched, and the
+ * other two are started there with "Make all the others now".
+ *
+ * On the way one story's outline, one script and the presenter's lines each fail their check once, a storyboard has a
+ * part that could not be planned, the model is overloaded once, the voice service is down while the last two stories are
+ * recorded, the drawing service is down during one render and out of credit at another, and the Judge asks to drop a
+ * story that is already made. Each is answered by what the page offers for it. Where a page says that the budget is too
+ * small, the budget is raised first, to the sum the page names.
  *
  * Not played: a channel that makes the steps itself (any level above Manual), the topic ideas, the "Why?" asked after a
  * decision, a server that is started again on purpose, and the approval of the finished video. The rehearsal of
@@ -31,7 +35,9 @@ import type {
   EpisodePageView,
   HealthView,
   InboxView,
+  NextStoryOption,
   OwnerHoldChoice,
+  RenderAgainView,
 } from '../../packages/core/src/index.ts';
 import {
   BUDGET_WORDS,
@@ -46,11 +52,16 @@ import {
 import {
   changeProblem,
   FIRST_STORY_WORDS,
+  fixCost,
+  makeNextMoney,
+  makeNextNote,
+  makeNextPrices,
   makeRestMoney,
   makeRestNote,
   makeRestPrices,
   naming,
 } from '../../apps/web/src/first-story-plan.ts';
+import { WATCH_WORDS } from '../../apps/web/src/episode-final-plan.ts';
 import { isWanted, PART_NAMES, USAGE, type PartName } from './begin.ts';
 import { FIX_READ, FIX_THIS, REHEARSAL_FAULTS, RehearsalMemory, type RehearsalFault } from './faults.ts';
 import { ProjectPages, type FaultAt } from './owner-steps.ts';
@@ -58,6 +69,7 @@ import {
   BASE,
   dollarsIn,
   down,
+  mend,
   OPENED,
   Phone,
   Refused,
@@ -67,6 +79,7 @@ import {
   type MoneyAt,
   type TapFor,
 } from './phone.ts';
+import { Pictures } from './pictures.ts';
 import { prices } from './prices.ts';
 
 const CHANNEL = 'say-what';
@@ -113,8 +126,10 @@ const beyond = (e: EpisodePageView, ...statuses: string[]) => !['PITCHING', 'PIT
 const PLAYED: Record<PartName, Omit<Part, 'name'>> = {
   start: { minutes: 30, done: (e) => beyond(e) },
   'story-1': { minutes: 150, done: (e) => e.openHold?.kind === 'first-watch' },
-  // The change is asked for in it: it ends when "Make the rest" is tapped.
-  'fix-and-make-the-rest': { minutes: 150, done: (e) => e.firstStory?.stage === 'REST' },
+  // The change is asked for in it: it ends when one story is asked for next, or all the others at once.
+  'fix-and-next': { minutes: 150, done: (e) => e.firstStory?.stage === 'REST' || (e.firstStory?.n ?? 1) > 1 },
+  // The one story asked for: it ends when the others are started.
+  'story-2': { minutes: 200, done: (e) => e.firstStory?.stage === 'REST' },
   // The running order is made as the last script is approved, so what the Judge says of it is set before that.
   scripts: { minutes: 120, faults: ['judge-drop'], done: (e) => beyond(e, 'COMMISSIONING', 'SCRIPTING') },
   'running-order': {
@@ -122,7 +137,7 @@ const PLAYED: Record<PartName, Omit<Part, 'name'>> = {
     faults: ['presenter-check'],
     done: (e) => beyond(e, 'COMMISSIONING', 'SCRIPTING', 'ORDERING'),
   },
-  'stories-2-to-4': { minutes: 230, done: (e) => madeStories(e) === STORIES },
+  'stories-3-and-4': { minutes: 230, done: (e) => madeStories(e) === STORIES },
   'presenter-and-assembly': { minutes: 230, done: (e) => e.status === 'AWAITING_APPROVAL' && !e.openHold },
 };
 const PARTS: readonly Part[] = PART_NAMES.map((name) => ({ name, ...PLAYED[name] }));
@@ -132,8 +147,8 @@ const PARTS: readonly Part[] = PART_NAMES.map((name) => ({ name, ...PLAYED[name]
  * side, so another one may reach the service first and meet it instead.
  */
 const STORY_FAULTS: Record<number, ReturnType<typeof faultsAt>> = {
-  2: faultsAt({ STORY_ARCHITECTURE: 'story-check', VISUAL_PLAN: 'model-busy' }),
-  3: faultsAt({ SCRIPT: 'script-check' }),
+  2: faultsAt({ STORY_ARCHITECTURE: 'story-check', VISUAL_PLAN: 'model-busy', ANIMATION_RENDER: 'pictures-down' }),
+  3: faultsAt({ SCRIPT: 'script-check', VISUAL_PLAN: 'board-check', ANIMATION_RENDER: 'no-credit' }),
   4: faultsAt({ VOICE: 'voice-down' }),
 };
 function faultsAt(of: Partial<Record<Parameters<FaultAt>[0], RehearsalFault>>): FaultAt {
@@ -142,19 +157,46 @@ function faultsAt(of: Partial<Record<Parameters<FaultAt>[0], RehearsalFault>>): 
 
 // ── One look at the episode's page ───────────────────────────────────────────
 
-/** What the page says, kept where it changed. */
-function look(e: EpisodePageView): void {
+/** What the page says, kept where it changed, and what Home and the page then show. */
+async function look(e: EpisodePageView): Promise<void> {
   const p = e.progress;
-  phone.said('episode: now', `${p.now.sentence}${p.now.more ? ` ${p.now.more}` : ''}`);
-  phone.said('episode: needs you', p.needsYou.map((n) => `${n.title}: ${n.detail ?? ''} [${n.action}]`).join(' | '));
+  const now = [
+    phone.said('episode: now', `${p.now.sentence}${p.now.more ? ` ${p.now.more}` : ''}`),
+    phone.said(
+      'episode: needs you',
+      p.needsYou.map((n) => `${n.title}: ${n.detail ?? ''} [${n.action}]`).join(' | '),
+    ),
+  ];
   for (const s of p.stories) {
     if (s.projectId && !m.stories[s.projectId]) m.stories[s.projectId] = s.n;
     const was = s.projectId && m.stories[s.projectId];
     const who = was && was !== s.n ? `story ${was}, now number ${s.n}` : `story ${s.n}`;
-    phone.said(`episode: ${who}`, `${s.step ?? 'done'}: ${s.doing}${s.needsYou ? ` (${s.needsYou})` : ''}`);
+    const line = `${s.step ?? 'done'}: ${s.doing}${s.needsYou ? ` (${s.needsYou})` : ''}`;
+    now.push(phone.said(`episode: ${who}`, line));
   }
   if (p.frame) phone.said('episode: presenter', p.frame.steps.map((s) => `${s.label}: ${s.state}`).join(', '));
   if (p.channelNote) phone.said('episode: channel note', p.channelNote.sentence);
+  if (!now.includes(true)) return;
+  await phone.picture(`episode ${p.now.sentence}`, `/episodes/${e.id}`);
+  await phone.picture(`home ${p.now.sentence}`, '/');
+}
+
+/** Once the page says that a render waits for the drawing service, the service answers again. */
+async function drawingAgain(e: EpisodePageView): Promise<void> {
+  if (!down('pictures-down')) return;
+  const waiting = e.progress.stories.find((s) => /not answering|is having trouble/.test(s.doing));
+  const since = Date.parse(m.taps.findLast((t) => t.tapped.startsWith('Render the animated'))?.at ?? '');
+  if (!waiting && !(Date.now() - since > 6 * 60_000)) return;
+  if (!waiting) {
+    phone.find({
+      where: 'episode page: a render while the drawing service is down',
+      said: e.progress.stories.map((s) => s.doing).join(' | '),
+      better: 'That the render waits for the drawing service, and that nothing is lost.',
+    });
+  }
+  const slug = waiting?.href?.split('/')[2];
+  if (slug) await phone.picture('a render that waits for the drawing service', `/projects/${slug}/animation`);
+  mend('pictures-down');
 }
 
 const storyOf = (e: EpisodePageView, projectId: string | undefined): TapFor => {
@@ -163,10 +205,17 @@ const storyOf = (e: EpisodePageView, projectId: string | undefined): TapFor => {
   return n ? `story ${n}` : 'episode';
 };
 
+/** The pages of this run, kept: each knows the status it was last pictured in. */
+const opened = new Map<string, ProjectPages>();
+
 /** The page of a story, or of the presenter's lines, with what is to go wrong on it. */
 function pagesOf(e: EpisodePageView, projectId: string): ProjectPages {
   const who = storyOf(e, projectId);
-  return new ProjectPages(phone, who, projectId, STORY_FAULTS[Number(who.replace('story ', ''))]);
+  const known = opened.get(`${who} ${projectId}`);
+  if (known) return known;
+  const pages = new ProjectPages(phone, who, projectId, STORY_FAULTS[Number(who.replace('story ', ''))]);
+  opened.set(`${who} ${projectId}`, pages);
+  return pages;
 }
 
 /** Does the one thing the page asks for now. False: it asks for nothing that can be done yet. */
@@ -247,6 +296,9 @@ async function start(e: EpisodePageView): Promise<boolean> {
   if (!e.oneStoryFirstDefault) {
     throw new Stuck('"Make one story first" is not on by itself for a channel’s first episode');
   }
+  const picks = picked.map((p) => ({ tap: p.title }));
+  await phone.picture('the stories picked', page, [...picks, { look: 'Make one story first' }]);
+  await phone.picture('Start tapped', page, [...picks, { tap: SHEET_WORDS.start }]);
   for (const p of picked) phone.tap({ for: 'episode', page, tapped: `Pick “${p.title}”` });
   phone.tap({ for: 'episode', page, tapped: SHEET_WORDS.start });
   const first = picked.map((p) => p.key);
@@ -313,6 +365,7 @@ async function goOn(e: EpisodePageView, said: string, who: TapFor, taken: OwnerH
   // "Raise the budget below, then tap “Go on”": the page's own order.
   if (budgetHoldHint(e) && taken.action === 'CONTINUE') await raiseBudget(e, budgetNamed(said), taken.label);
   const page = `/episodes/${e.id}`;
+  await phone.picture(`hold ${taken.label}`, page, [{ tap: taken.label }]);
   const asks = choiceCost(taken.aboutUsd) || taken.confirm;
   const price = costOf(taken).trim();
   const usd = dollarsIn(price);
@@ -345,6 +398,9 @@ async function raiseBudget(e: EpisodePageView, toUsd: number, before: string): P
   if (typed.capUsd === null) {
     throw new Stuck(`"${BUDGET_WORDS.open}" does not take ${dollars(toUsd)}: ${typed.problem}`);
   }
+  const box = { tap: '[data-change-budget-open]' };
+  await phone.picture('Change budget', page, [box]);
+  await phone.picture('Change budget typed', page, [box, { type: String(toUsd) }]);
   phone.tap({ for: 'episode', page, tapped: BUDGET_WORDS.open });
   phone.tap({ for: 'episode', page, tapped: `${BUDGET_WORDS.save} (${BUDGET_WORDS.label}: ${toUsd})` });
   const changed = await phone.send<EpisodeCapChange>('POST', `/api/episodes/${e.id}/cap`, { capUsd: typed.capUsd });
@@ -364,9 +420,11 @@ async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<v
   const W = FIRST_STORY_WORDS;
   const page = `/episodes/${e.id}`;
   const v = await phone.get<EpisodeFirstStoryView>(`/api/episodes/${e.id}/first-story`);
-  if (v.judge) phone.said('story 1: the Judge', `${v.judge.verdict}: ${v.judge.summary} ${v.judge.notes.join(' ')}`);
+  const who: TapFor = `story ${v.n ?? 1}`;
+  const heldAt = v.heldAt ? { heldAt: v.heldAt } : {};
+  if (v.judge) phone.said(`${who}: the Judge`, `${v.judge.verdict}: ${v.judge.summary} ${v.judge.notes.join(' ')}`);
   if (v.stop === 'WATCH' && !v.video) throw new Stuck('Story 1 waits to be watched, and there is no video to play');
-  if (v.video) await playable(v.video.url, 'story 1');
+  if (v.video) await playable(v.video.url, who);
   const approved = m.taps.find((t) => t.for === 'story 1' && t.tapped === 'Approve Entire Script');
   if (v.stop === 'READ' && approved) {
     phone.find({
@@ -378,8 +436,16 @@ async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<v
   if (taken.action === 'CHANGE') {
     const problem = changeProblem(FIX_THIS);
     if (problem) throw new Stuck(`"${W.watch.fix}" does not take the note: ${problem}`);
-    const price = costOf(taken).trim();
-    const usd = dollarsIn(price);
+    const again = await phone.get<RenderAgainView>(`/api/projects/${v.story!.projectId}/animation/again`);
+    const cost = fixCost(again);
+    if (cost.off) throw new Stuck(`"${W.watch.fix}" cannot be sent: ${cost.line}`);
+    const price = cost.line;
+    const said = dollarsIn(price);
+    const usd = said && { from: said.from, to: again.limitUsd ?? said.to, limit: true as const };
+    const box = [{ tap: W.watch.fix }, { type: FIX_THIS }];
+    await phone.picture('Fix this', page, [{ tap: W.watch.fix }]);
+    await phone.picture('Fix this written', page, box);
+    await phone.picture('Fix this sent', page, [...box, { tap: W.send }]);
     if (!usd) {
       phone.find({
         where: `episode page: "${W.watch.fix}", before "${W.send}"`,
@@ -387,20 +453,25 @@ async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<v
         better: 'What the new video can cost, and one question before it is paid for, as "Make the rest" has.',
       });
     }
-    phone.tap({ for: 'story 1', page, tapped: W.watch.fix });
-    phone.tap({
-      for: 'story 1',
+    phone.tap({ for: who, page, tapped: W.watch.fix });
+    phone.tapAsked({
+      for: who,
       page,
       tapped: `${W.send} (${FIX_THIS.length} characters)`,
+      asked: cost.ask,
       ...(usd ? { price, usd } : { unpriced: true }),
     });
-    await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CHANGE', note: FIX_THIS });
+    await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CHANGE', note: FIX_THIS, ...heldAt });
     m.fixAsked += 1;
     phone.save();
     return;
   }
   if (v.stop === 'WATCH') {
-    m.fixRead = new RehearsalMemory().count(FIX_READ);
+    if (!m.next) m.fixRead = new RehearsalMemory().count(FIX_READ);
+    const asked = m.next ? undefined : thirdOf(v.next ?? []);
+    if (asked) return oneNext(e, v, asked);
+    if (m.next) m.next.started = e.progress.stories.flatMap((s) => (s.projectId ? [s.title] : []));
+    if (v.next?.length) await phone.picture('Make all the others now', page, [{ tap: W.next.all }]);
     e = await enoughForTheRest(e, v);
   }
   const note = v.stop === 'WATCH' ? restNote(e, v) : naming(W.read.looksGoodNote, v.story?.title);
@@ -408,16 +479,68 @@ async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<v
   const usd = dollarsIn(note);
   const words =
     v.stop === 'WATCH'
-      ? { tapped: W.watch.makeRest, asked: W.watch.makeRestAsk }
+      ? v.next?.length
+        ? { tapped: W.next.all, asked: W.next.allAsk }
+        : { tapped: W.watch.makeRest, asked: W.watch.makeRestAsk }
       : { tapped: W.read.looksGood, asked: naming(W.read.looksGoodAsk, v.story?.title) };
+  await phone.picture(words.tapped, page, [{ tap: words.tapped }]);
   phone.tapAsked({
-    for: v.stop === 'WATCH' ? 'episode' : 'story 1',
+    for: v.stop === 'WATCH' ? 'episode' : who,
     page,
     ...words,
     price: note,
     ...(usd ? { usd } : { unpriced: true }),
   });
-  await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CONTINUE' });
+  await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CONTINUE', ...heldAt });
+}
+
+/** The third story of the episode: the second of those that can be asked for after story 1. */
+const thirdOf = (options: readonly NextStoryOption[]): NextStoryOption | undefined => options[1] ?? options[0];
+
+/**
+ * "Which story next?" (KI-1008): one story marked and asked for alone, the budget raised first where the card says it is
+ * too small for that one.
+ */
+async function oneNext(e: EpisodePageView, v: EpisodeFirstStoryView, option: NextStoryOption): Promise<void> {
+  const W = FIRST_STORY_WORDS.next;
+  const page = `/episodes/${e.id}`;
+  const label = naming(W.make, option.title);
+  const pick = { tap: option.title };
+  const options = v.next ?? [];
+  phone.said('Which story next?', options.map((o) => `“${o.title}”: ${o.pitch}`).join(' | '));
+  await phone.picture('Which story next', page, [pick, { look: label }]);
+  await phone.picture('Which story next, asked', page, [pick, { tap: label }]);
+  const note = (at: EpisodePageView) =>
+    makeNextNote({
+      title: option.title,
+      last: v.rest.stories <= 1,
+      watched: { title: v.story?.title, costUsd: v.rest.spentUsd },
+      budget: at.progress.budget,
+      shareUsd: at.storyCapUsd,
+      canRaise: canChangeBudget(at.status),
+      ...makeNextPrices(at.openHold),
+    });
+  const { needUsd } = makeNextMoney(e.progress.budget, e.storyCapUsd);
+  if (needUsd !== null) {
+    phone.said('one story next: the budget is too small', note(e));
+    await raiseBudget(e, needUsd, label);
+    e = await episodeOf(e.id);
+  }
+  phone.said('one story next: before going on', note(e));
+  const usd = dollarsIn(note(e));
+  phone.tap({ for: 'episode', page, tapped: `“${option.title}”` });
+  phone.tapAsked({
+    for: 'episode',
+    page,
+    tapped: label,
+    asked: naming(W.ask, option.title),
+    price: note(e),
+    ...(usd ? { usd } : { unpriced: true }),
+  });
+  const answer = { action: 'CONTINUE', candidateKey: option.key, ...(v.heldAt ? { heldAt: v.heldAt } : {}) };
+  await phone.send('POST', `/api/episodes/${e.id}/resume`, answer);
+  m.next = { key: option.key, title: option.title, started: [] };
+  phone.save();
 }
 
 /** What stands under "Make the rest". */
@@ -487,7 +610,8 @@ async function play(part: Part, id: string): Promise<void> {
   for (const f of part.faults ?? []) phone.arm(f);
   for (;;) {
     const e = await episodeOf(id);
-    look(e);
+    await look(e);
+    await drawingAgain(e);
     if (part.done(e)) break;
     if (['DENIED', 'REJECTED', 'CANCELLED'].includes(e.status)) {
       throw new Stuck(`The episode has ended: ${e.progress.now.sentence}`);
@@ -517,6 +641,8 @@ async function play(part: Part, id: string): Promise<void> {
     await sleep(2_500);
   }
   await money(id);
+  await phone.picture(`money after ${part.name}`, '/money');
+  await phone.picture(`making after ${part.name}`, '/making');
   m.doneParts.push(part.name);
   phone.log('part-done', { taps: m.taps.length, stops: m.stops.length });
   phone.save();
@@ -586,6 +712,8 @@ async function pitch(): Promise<string> {
   if (other.length) throw new Error(`Not a rehearsal server: ${other.join(', ')}`);
   phone.log('server', { pretend: real, mock: health.providers.filter((p) => p.mock).map((p) => p.kind) });
   await phone.send('PUT', `/api/channels/${CHANNEL}/autonomy`, { level: 'L0' });
+  await phone.picture('home before anything', '/');
+  await phone.picture('a new video', '/new');
   phone.tap({ for: 'episode', page: '/new-video', tapped: SHEET_WORDS.findStories });
   const body = { stories: STORIES, suggest: 6, topic: TOPIC, named: NAMED };
   return (await phone.send<{ id: string }>('POST', `/api/channels/${CHANNEL}/episodes/pitch`, body)).id;
@@ -629,6 +757,10 @@ async function report(id: string): Promise<boolean> {
     ],
     ['no step cost more than the price or the limit its page named', compared.every((p) => !p.over)],
     ['every priced call has a price in the ledger', ledger.unpriced === 0],
+    [
+      'only the story asked for next was started with it',
+      !!m.next && m.next.started.length === 2 && m.next.started.includes(m.next.title),
+    ],
     ['the whole of "Fix this" was read by those who staged story 1 again', m.fixRead > 0],
     ['everything that was to go wrong did', REHEARSAL_FAULTS.every((f) => m.armed.includes(f) && !down(f))],
     ['nothing was sent to a publisher', ledger.publications === 0 && final.publication === null],
@@ -685,22 +817,36 @@ async function report(id: string): Promise<boolean> {
   return checks.every(([, ok]) => ok);
 }
 
+/** The last page before the video goes out, looked at from all sides. Nothing of it is answered. */
+async function lastPage(id: string): Promise<void> {
+  const page = `/episodes/${id}`;
+  await phone.picture('the last page', page);
+  await phone.picture('the last page, Approve', page, [{ tap: WATCH_WORDS.approve }]);
+  await phone.picture('the last page, Not this one', page, [{ tap: WATCH_WORDS.notThis }]);
+  await phone.picture('the last page, what goes out', page, [{ tap: WATCH_WORDS.goesOut }]);
+  await phone.picture('home at the end', '/');
+}
+
 async function main(): Promise<void> {
   const [want = ''] = process.argv.slice(2);
   if (!isWanted(want)) throw new Error(USAGE);
   const upTo = want === 'all' ? PARTS.length - 1 : PARTS.findIndex((p) => p.name === want);
   if (upTo >= 0) {
+    phone.camera = await Pictures.open(BASE);
     m.episodeId ??= await pitch();
     phone.save();
     for (const part of PARTS.slice(0, upTo + 1)) if (!m.doneParts.includes(part.name)) await play(part, m.episodeId);
   }
   if (!m.episodeId) throw new Error('No episode was started yet');
+  if (want === 'all') await lastPage(m.episodeId);
   if (want === 'all' || want === 'report') process.exitCode = (await report(m.episodeId)) ? 0 : 1;
 }
 
-main().catch((err: unknown) => {
-  const stopped = err instanceof Stuck || err instanceof Refused;
-  phone.log(stopped ? 'stuck' : 'error', { why: err instanceof Error ? err.message : String(err) });
-  if (!stopped) console.error(err);
-  process.exitCode = 1;
-});
+main()
+  .catch((err: unknown) => {
+    const stopped = err instanceof Stuck || err instanceof Refused;
+    phone.log(stopped ? 'stuck' : 'error', { why: err instanceof Error ? err.message : String(err) });
+    if (!stopped) console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(() => phone.camera?.close());

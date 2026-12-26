@@ -25,6 +25,7 @@
  *   video id answered in place) as the publishing client, and Say What? connected to a stand-in account, so that Gate 2's
  *   Approve is taken, recorded (LEARN-0) and uploaded to nowhere (PILOT-DRY-2). No credential: the client id is a
  *   placeholder and the stand-in refresh token is sealed with the development key.
+ * REHEARSAL_PACE_MS: how long a scripted answer takes (faults.ts). REHEARSAL_WEB_DIST: the built web app, to be served.
  * REHEARSAL_WORKER=0: the pages alone, without the worker, as they are served for a moment after a deployment.
  *
  * journey.ts plays with REHEARSAL_AI and REHEARSAL_VOICE scripted, the platform unset and the worker on (run.sh sets
@@ -187,7 +188,8 @@ async function main(): Promise<void> {
     DATABASE_URL: database,
     PORT: process.env.PORT ?? '3471',
     LOG_LEVEL: process.env.LOG_LEVEL ?? 'info',
-    WEB_DIST_DIR: '/nonexistent',
+    // The built web app, where pictures of its pages are taken (pictures.ts); the driver alone needs none.
+    WEB_DIST_DIR: process.env.REHEARSAL_WEB_DIST ?? '/nonexistent',
     ...(process.env.REHEARSAL_WORKER === '0' ? { WORKER_ENABLED: 'false' } : {}),
     ...(process.env.WORKER_POLL_INTERVAL_MS ? { WORKER_POLL_INTERVAL_MS: process.env.WORKER_POLL_INTERVAL_MS } : {}),
     ...(process.env.ANIMATION_RENDER_CONCURRENCY ? { ANIMATION_RENDER_CONCURRENCY: process.env.ANIMATION_RENDER_CONCURRENCY } : {}),

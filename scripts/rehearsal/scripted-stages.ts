@@ -12,6 +12,7 @@ import { frameCapUsd } from '../../modules/judge/src/index.ts';
 import {
   ALL_MOCK,
   createProviders,
+  ProviderError,
   type ImageProvider,
   type ImageRequest,
   type ImageResult,
@@ -19,6 +20,7 @@ import {
 import { TARGET_STREAM } from '../../packages/render/src/index.ts';
 import { frameRenderOptions, type AppContainer } from '../../apps/api/src/container.ts';
 import type { Env } from '../../apps/api/src/env.ts';
+import { pace, RehearsalMemory } from './faults.ts';
 
 /**
  * The stages the rehearsal runs on scripted content (PILOT-DRY), installed in the running server's job runner in place
@@ -36,6 +38,7 @@ export const scriptedResearch: StageHandler = {
   async run(ctx) {
     const { db, project, job } = ctx;
     await ctx.progress('Scripted research (rehearsal): the test dossier is written as the research stage leaves it');
+    await pace(2);
     const sources = new Map<string, string>();
     const tag = job.id.slice(-8);
     for (const s of FAKE_SOURCES) {
@@ -149,7 +152,15 @@ export class ScriptedImages implements ImageProvider {
     return this.inner.check();
   }
 
+  constructor(private readonly memory = new RehearsalMemory()) {}
+
   async generate(req: ImageRequest): Promise<ImageResult> {
+    if (this.memory.faultStands('pictures-down')) {
+      throw new ProviderError(SCRIPTED_IMAGES, 'the service does not answer (rehearsal)', true, { status: 503 });
+    }
+    if (this.memory.faultStands('no-credit')) {
+      throw new ProviderError(SCRIPTED_IMAGES, 'the account has no credit left (rehearsal)', false, { status: 402 });
+    }
     const r = await this.inner.generate(req);
     const usage = [{ unit: 'IMAGES' as const, quantity: 1 }];
     const meta = { ...r.meta, provider: SCRIPTED_IMAGES, mock: false, usage, actualCostUsd: USD_PER_PICTURE };

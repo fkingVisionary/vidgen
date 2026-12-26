@@ -9,7 +9,7 @@ import { FakeStudioAI } from '../../modules/judge/src/testing.ts';
 import { fakeShot } from '../../modules/storyboard/src/testing.ts';
 import type { AIProvider, ObjectGenerationRequest, ObjectGenerationResult } from '../../packages/providers/src/index.ts';
 import type { WriterOutput } from '../../modules/script/src/schemas.ts';
-import { FIX_READ, holdsWholeFix, RehearsalMemory } from './faults.ts';
+import { FIX_READ, holdsWholeFix, pace, RehearsalMemory } from './faults.ts';
 
 /**
  * The pilot rehearsal's scripted model (PILOT-DRY). The app's MOCK AI never invents structured content (it answers only
@@ -232,7 +232,9 @@ export class ScriptedAI extends FakeStudioAI {
     // One shot a beat. The fake itself knows only the beats of its newest answer, and a story of this length is planned
     // a section at a time: every section's beats first, then every section's shots.
     this.shots = (prompt) => ({
-      shots: beatsToPlan(prompt).map((b) => fakeShot(b.key, { from: b.from, to: b.to })),
+      shots: beatsToPlan(prompt)
+        .filter((b) => b.key !== 'VB01' || !this.memory.faultStands('board-check'))
+        .map((b) => fakeShot(b.key, { from: b.from, to: b.to })),
       beats: [],
     });
     this.factChecker = () => {
@@ -261,6 +263,8 @@ export class ScriptedAI extends FakeStudioAI {
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     const r = await this.answerOf(req);
+    // A render asks dozens of times and is long enough as it is.
+    if (!req.task.startsWith('animation.')) await pace();
     return this.heavy(req.task, r);
   }
 

@@ -13,10 +13,11 @@ import { parseEnv } from 'node:util';
 export const PART_NAMES = [
   'start',
   'story-1',
-  'fix-and-make-the-rest',
+  'fix-and-next',
+  'story-2',
   'scripts',
   'running-order',
-  'stories-2-to-4',
+  'stories-3-and-4',
   'presenter-and-assembly',
 ] as const;
 export type PartName = (typeof PART_NAMES)[number];

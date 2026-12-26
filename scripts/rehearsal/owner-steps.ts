@@ -31,8 +31,10 @@ import {
   approvedVersion,
   confirmText,
   estimateText,
+  renderJobs,
   renderLabel,
   renderRequest,
+  renderRetry,
   renderState,
 } from '../../apps/web/src/animation-plan.ts';
 import { retryAsk } from '../../apps/web/src/ask-plan.ts';
@@ -42,9 +44,10 @@ import { recordedAgain, scriptFix, scriptFixWords } from '../../apps/web/src/scr
 import { STORY_FIX_WORDS, storyFix } from '../../apps/web/src/story-fix.ts';
 import { blockingFix, fixWords } from '../../apps/web/src/storyboard-fix.ts';
 import { approvalNeeds, planDefaults } from '../../apps/web/src/storyboard-plan.ts';
-import { recordCard, recordRequest, type RecordCardWords } from '../../apps/web/src/voice-plan.ts';
+import { namesHelp, recordCard, recordRequest, type RecordCardWords } from '../../apps/web/src/voice-plan.ts';
 import type { RehearsalFault } from './faults.ts';
 import { dollarsIn, down, mend, Stuck, type Phone, type TapFor } from './phone.ts';
+import type { Touch } from './pictures.ts';
 
 /** What one look at a project's page came to: a tap, or nothing for the owner to do there now (and why). */
 export type Step = { tapped: true } | { tapped: false; why: string };
@@ -52,9 +55,16 @@ const TAPPED: Step = { tapped: true };
 const waits = (why: string): Step => ({ tapped: false, why });
 
 /** What goes wrong at a step of this project, if anything: said before the tap that is to meet it. */
-export type FaultAt = (step: 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN') => RehearsalFault | null;
+export type FaultAt = (
+  step: 'STORY_ARCHITECTURE' | 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER',
+) => RehearsalFault | null;
+
+/** The start of a button's words, to find it by on its page: the price after them is written another way there. */
+const known = (words: string): string => words.replace(/ \((?:about|~|paid).*$/, '').slice(0, 60);
 
 export class ProjectPages {
+  private status: string | null = null;
+
   constructor(
     private readonly phone: Phone,
     private readonly who: TapFor,
@@ -90,13 +100,25 @@ export class ProjectPages {
     send: () => Promise<JobView>,
   ): Promise<void> {
     const usd = dollarsIn(t.price ?? t.asked);
+    await this.shows(t.page, 'before');
+    // On the Voice page a button of the same words stands first: it opens the card with the price, and that one asks.
+    const tap1 = { tap: known(t.tapped) };
+    await this.shows(t.page, t.tapped, t.page.endsWith('/voice') ? [tap1, tap1] : [tap1]);
     const tap = this.phone.tapAsked({ for: this.who, ...t, ...(usd ? { usd } : {}) });
     this.phone.started(tap, (await send()).id);
+    await this.shows(t.page, `under way after ${t.tapped}`);
   }
+
+  /** What one of the pages shows, as a picture. */
+  private shows = (page: string, when: string, touches: readonly Touch[] = []): Promise<void> =>
+    this.phone.picture(`${this.who} ${page.split('/').at(-1)} ${when}`, page, touches);
 
   /** The step the project stands at: taken, or why there is none now. */
   async next(): Promise<Step> {
     const p = await this.read<ProjectDetailView>();
+    // Once per status of the project: this is read at every look.
+    if (this.status !== p.status) await this.phone.picture(`${this.who} project ${p.status}`, `/projects/${p.slug}`);
+    this.status = p.status;
     const running = p.jobs.find((j) => j.status === 'QUEUED' || j.status === 'RUNNING');
     if (running) return waits(`${running.type} is ${running.status.toLowerCase()}`);
     switch (p.status) {
@@ -134,6 +156,8 @@ export class ProjectPages {
     gate: string,
     artifactId?: string,
   ): Promise<Step> {
+    await this.shows(`/projects/${p.slug}/${page}`, `to approve ${gate}`);
+    await this.shows(`/projects/${p.slug}/${page}`, label, [{ tap: known(label) }]);
     this.phone.tap({ for: this.who, page: `/projects/${p.slug}/${page}`, tapped: label });
     await this.post('/approvals', { gate, decision: 'APPROVED', ...(artifactId ? { artifactId } : {}) });
     return TAPPED;
@@ -265,9 +289,13 @@ export class ProjectPages {
       offered: [open],
       chosen: open,
     });
+    await this.shows(page, 'names to decide');
+    await this.phone.picture(`${this.who} the names`, `${page}?tab=pronunciation`);
     this.phone.tap({ for: this.who, page, tapped: open });
+    v = await this.namesAtOnce(p, v);
     for (const name of card.names) {
       const row = v.pronunciations.find((x) => x.term === name);
+      if (row?.status === 'APPROVED') continue;
       if (!row) throw new Stuck(`${this.who}: "${name}" is to be decided, and the page does not list it`);
       const say = row.proposal ?? { method: row.method, pronunciation: row.pronunciation };
       if (row.proposal) {
@@ -298,6 +326,27 @@ export class ProjectPages {
     return TAPPED;
   }
 
+  /** What stands over the names (KI-993): suggestions asked for, then the taps that decide several at once. */
+  private async namesAtOnce(p: ProjectDetailView, v: VoiceView): Promise<VoiceView> {
+    const page = `/projects/${p.slug}/voice?tab=pronunciation`;
+    const { ask } = namesHelp(v);
+    if (ask) {
+      await this.phone.picture(`${this.who} ${ask.label}`, page, [{ tap: ask.label.slice(0, 22) }]);
+      const usd = dollarsIn(ask.label);
+      this.phone.tap({ for: this.who, page, tapped: ask.label, price: ask.label, ...(usd ? { usd } : {}) });
+      await this.post('/voice/pronunciations/suggest');
+      v = await this.read<VoiceView>('/voice');
+      await this.phone.picture(`${this.who} the names with suggestions`, page);
+    }
+    const { useAll, asWritten } = namesHelp(v);
+    for (const all of [useAll, asWritten]) {
+      if (!all) continue;
+      this.phone.tap({ for: this.who, page, tapped: all.label });
+      await this.post('/voice/pronunciations/approve', { names: all.names });
+    }
+    return this.read<VoiceView>('/voice');
+  }
+
   private async listen(p: ProjectDetailView): Promise<Step> {
     const v = await this.read<VoiceView>('/voice');
     const page = `/projects/${p.slug}/voice`;
@@ -305,6 +354,8 @@ export class ProjectPages {
     if (!full) return this.record(p);
     if ((full.takes.APPROVED ?? 0) < full.chunkCount) {
       const label = 'Approve all takes without blocking findings';
+      await this.shows(page, 'to listen to');
+      await this.shows(page, label, [{ tap: label }]);
       this.phone.tap({ for: this.who, page, tapped: label });
       const done = await this.phone.send<{ approved: number }>('POST', `/api/voice/runs/${full.id}/approve-all`);
       if (!done.approved) throw new Stuck(`${this.who}: "${label}" approved none of the ${full.chunkCount} takes`);
@@ -327,11 +378,14 @@ export class ProjectPages {
     if (!narration) throw new Stuck(`${this.who}: no narration is offered to plan the storyboard on`);
     this.meet('VISUAL_PLAN');
     const price = `at most $${inputs.planningCeilingUsd.toFixed(2)}`;
+    await this.shows(page, 'to plan');
+    await this.shows(page, label, [{ tap: 'I confirm' }, { look: label }]);
     this.phone.tap({ for: this.who, page, tapped: 'I confirm a paid planning job', price });
     const usd = { from: 0, to: inputs.planningCeilingUsd, limit: true as const };
     const tap = this.phone.tap({ for: this.who, page, tapped: label, price, usd });
     const body = { narration, selectionRevision: inputs.profile.revision, confirm: true };
     this.phone.started(tap, (await this.post<{ job: JobView }>('/storyboard/generate', body)).job.id);
+    await this.shows(page, 'being planned');
     return TAPPED;
   }
 
@@ -342,9 +396,11 @@ export class ProjectPages {
     if (!v) throw new Stuck(`${this.who}: the storyboard to review is not on its page`);
     const expectedVersion = view.versions[0]!.version;
     const needs = approvalNeeds(v);
+    await this.shows(page, needs.length ? 'with findings' : 'to approve');
     if (!needs.length) {
       const label = `Approve v${v.version}`;
       this.on(label, view.editorial.decide);
+      await this.shows(page, label, [{ tap: 'Approve v' }]);
       this.phone.tap({ for: this.who, page, tapped: label });
       await this.phone.send('POST', `/api/storyboards/${v.id}/decision`, { decision: 'APPROVED', expectedVersion });
       return TAPPED;
@@ -362,6 +418,8 @@ export class ProjectPages {
       chosen: offered,
     });
     if (!fix || !offered) throw new Stuck(`${this.who}: ${said}, and the page offers no fix`);
+    await this.shows(page, offered, [{ tap: known(offered) }]);
+    mend('board-check');
     this.phone.tap({ for: this.who, page, tapped: 'I confirm a paid planning job' });
     const tap = this.phone.tap({ for: this.who, page, tapped: offered });
     const body = { beatKeys: fix.beatKeys, instructions: fix.instructions, expectedVersion: v.version, confirm: true };
@@ -372,18 +430,48 @@ export class ProjectPages {
     return TAPPED;
   }
 
-  /** The video: the tick with its estimate, then the paid button. A failed one is made again from the same form. */
+  /** The video: the tick with its estimate, then the paid button. One that failed goes on from its Retry. */
   private async render(p: ProjectDetailView, card: NextStep): Promise<Step> {
-    if (renderState(ownRenders(p)) === 'DONE') return waits(card.text);
+    const state = renderState(ownRenders(p));
+    if (state === 'DONE') return waits(card.text);
     const page = `/projects/${p.slug}/animation`;
+    const failed = state === 'FAILED' ? renderJobs(ownRenders(p))[0] : undefined;
+    if (failed && renderRetry(failed.error)) return this.renderAgain(page, failed);
     const e = await this.read<AnimationEstimateView>('/animation/estimate');
     if (e.blocked) throw new Stuck(`${this.who}: the video cannot be made: ${e.blocked}`);
     this.phone.said(`${this.who}: render form`, estimateText(e));
+    this.meet('ANIMATION_RENDER');
+    await this.shows(page, 'to render');
+    await this.shows(page, 'render confirmed', [{ tap: 'I confirm a paid render' }, { look: 'Render the animated video (paid' }]);
     this.phone.tap({ for: this.who, page, tapped: confirmText(e) });
     const usd = { from: e.totalUsd ?? 0, to: e.ceilingUsd, limit: true as const };
     const tap = this.phone.tap({ for: this.who, page, tapped: renderLabel(e), price: estimateText(e), usd });
     this.phone.started(tap, (await this.post<{ job: JobView }>('/animation/renders', renderRequest(e))).job.id);
+    await this.shows(page, 'render under way');
     return TAPPED;
+  }
+
+  /** "Retry" under a render that stopped, once what stopped it is put right (the drawing service's account here). */
+  private async renderAgain(page: string, job: Pick<JobView, 'id' | 'error'>): Promise<Step> {
+    const { question, price } = await this.askedOf(job.id);
+    this.phone.stop({
+      for: this.who,
+      code: 'render-stopped',
+      said: `${page}: the render stopped`,
+      details: job.error,
+      offered: [`Retry${price ? ` (${price})` : ''}`],
+      chosen: 'Retry',
+    });
+    mend('no-credit');
+    await this.ask({ page, tapped: 'Retry', asked: question, retryOf: job.id, ...(price ? { price } : {}) }, () =>
+      this.phone.send<JobView>('POST', `/api/jobs/${job.id}/retry`),
+    );
+    return TAPPED;
+  }
+
+  /** What a Retry asks: a recording's from its own project, any other job's from its card on Home. */
+  private async askedOf(jobId: string, recordings?: ProjectDetailView['narration']['retries']) {
+    return retryAsk(jobId, (await this.phone.get<InboxView>('/api/inbox')).cards, recordings);
   }
 
   /** A step that failed: what its page puts first. */
@@ -440,8 +528,7 @@ export class ProjectPages {
     if (!job) throw new Stuck(`${this.who}: it failed at ${from}, and no failed job is on its page`);
     // The service that was down is up again, as an owner reads in its own word that it is.
     if (from === 'VOICE_GENERATING' && down('voice-down')) mend('voice-down');
-    const cards = (await this.phone.get<InboxView>('/api/inbox')).cards;
-    const ask = retryAsk(job.id, cards);
+    const ask = await this.askedOf(job.id, p.narration.retries);
     stopped(`/projects/${p.slug}`, [`Retry${ask.price ? ` (${ask.price})` : ''}`], job.error);
     await this.ask(
       {
