@@ -17,6 +17,7 @@ import { createAnimationRenderStage } from './job.ts';
 import type { ChoreographyOutput } from './schemas.ts';
 import { AnimationService } from './service.ts';
 import { storyTag } from './story-keys.ts';
+import { plainChunk } from './testing-plain-chunk.ts';
 
 /**
  * Said and shown through the ANIMATION_RENDER job (SHOWN-1, KI-901), against a real database with MOCK images, storage
@@ -161,7 +162,7 @@ function setup() {
         SCRIPT: createScriptStage(),
         VOICE: createVoiceStage({ concurrency: 2 }),
         STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
-        ANIMATION_RENDER: createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...render, ...(browserExecutable ? { browserExecutable } : {}) }),
+        ANIMATION_RENDER: createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, renderChunk: plainChunk, narrationAudio: (id) => voice.assemblyAudio(id), ...render, ...(browserExecutable ? { browserExecutable } : {}) }),
       },
       retryBaseDelayMs: 0,
       pollIntervalMs: 200,

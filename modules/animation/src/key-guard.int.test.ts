@@ -18,6 +18,7 @@ import { keptCastKey, loadKeptCast, saveKeptCast } from './stage/keep.ts';
 import type { ChoreographyOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
 import { CAST_KEYS_CHECK, storyTag, tagOf } from './stage/story-keys.ts';
+import { plainChunk } from './stage/testing-plain-chunk.ts';
 import { needOfPath } from './stage/types.ts';
 
 /**
@@ -159,7 +160,7 @@ function setup(image: ImageProvider) {
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
   /** A runner whose render stage has the switch as given: 'off' is the stage as it was before the tags. */
   const runner = (keyGuard: 'on' | 'off') => {
-    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, keyGuard, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
+    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, renderChunk: plainChunk, keyGuard, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
     return new JobRunner({
       db,
       queue: new PostgresJobQueue(db),
