@@ -22,12 +22,12 @@ describe("story 1's video at Stop 2", () => {
   });
 
   it('plays the render with the captions laid over it until the preview is stored', async () => {
-    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-render', seconds: 181, captions: { timelineUrl: '/api/voice/assemblies/V1/timeline', narrationOffsetMs: 1200 }, mock: false, soundNote: null, missingNote: null });
+    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-render', fullAssetId: null, seconds: 181, captions: { timelineUrl: '/api/voice/assemblies/V1/timeline', narrationOffsetMs: 1200 }, mock: false, soundNote: null, missingNote: null });
   });
 
-  it('plays the stored preview with the episode captions burned in, and lays none over it', async () => {
+  it('plays the stored preview with the episode captions burned in, lays none over it, and names the full file (KI-988)', async () => {
     preview.found = { assetId: 'A-preview', isMock: true };
-    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-preview', seconds: 181, captions: null, mock: true, soundNote: null, missingNote: null });
+    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-preview', fullAssetId: 'A-render', seconds: 181, captions: null, mock: true, soundNote: null, missingNote: null });
   });
 
   it('keeps the overlay when the preview cannot be looked up (a guide with no caption look)', async () => {

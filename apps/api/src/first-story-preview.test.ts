@@ -14,10 +14,12 @@ const burn = vi.hoisted(() => ({
   pinned: null as unknown,
   newest: null as unknown,
   guideFails: false,
+  /** A video is being made, or the job list cannot be read. */
+  rendering: false as boolean | 'unreadable',
 }));
 
 vi.mock('@docengine/episode-media', () => ({
-  captionBurnKey: (look: { name: string }) => `burn-of-${look.name}`,
+  storyPreviewKey: (look: { name: string }) => `preview-of-${look.name}`,
   findStoryCaptionPreview: vi.fn(async () => null),
   storyCaptionPreviewAsset: vi.fn(async (_db: unknown, _storage: unknown, a: { renderId: string }) => {
     burn.started.push(a.renderId);
@@ -37,7 +39,16 @@ vi.mock('@docengine/animation', async (original) => ({
 
 const { PREVIEW_RETRY_MS, firstStorySpend, startCaptionPreview } = await import('./first-story.ts');
 
-const db = {} as Database;
+const asked: unknown[] = [];
+const db = {
+  job: {
+    findFirst: async (a: unknown) => {
+      asked.push(a);
+      if (burn.rendering === 'unreadable') throw new Error('the database is away');
+      return burn.rendering ? { id: 'J1' } : null;
+    },
+  },
+} as unknown as Database;
 const providers = { storage: {} } as unknown as ProviderSet;
 const T0 = Date.UTC(2026, 5, 1, 9);
 
@@ -56,6 +67,8 @@ describe("story 1's captioned preview, started by the page", () => {
     burn.pinned = guide('look-1');
     burn.newest = guide('look-newest');
     burn.guideFails = false;
+    burn.rendering = false;
+    asked.length = 0;
     warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(() => {
@@ -68,7 +81,7 @@ describe("story 1's captioned preview, started by the page", () => {
     await startCaptionPreview(db, providers, story);
     expect(burn.started).toEqual(['R-held']);
     expect(warned).toHaveBeenCalledTimes(1);
-    expect(warned.mock.calls[0]![0]).toMatch(/render R-held\) was not made; Stop 2 keeps the overlaid captions.*not tried again for 10 minutes: the encoder stopped$/);
+    expect(warned.mock.calls[0]![0]).toMatch(/render R-held\) was not made; the page keeps the full video with captions laid over it.*not tried again for 10 minutes: the encoder stopped$/);
 
     // The page keeps asking: nothing is started, nothing more is logged.
     for (const later of [3_000, 60_000, PREVIEW_RETRY_MS - 1]) {
@@ -141,6 +154,40 @@ describe("story 1's captioned preview, started by the page", () => {
     burn.hold = null;
     await startCaptionPreview(db, providers, story);
     expect(burn.started).toHaveLength(3);
+  });
+
+  it('two burns run one after the other, whichever story each is of (KI-988)', async () => {
+    burn.fail = false;
+    let release = () => {};
+    burn.hold = new Promise<void>((done) => (release = done));
+    const first = startCaptionPreview(db, providers, { projectId: 'P1', renderId: 'R-one' });
+    const second = startCaptionPreview(db, providers, { projectId: 'P2', renderId: 'R-two' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(burn.started).toEqual(['R-one']);
+    release();
+    await Promise.all([first, second]);
+    expect(burn.started).toEqual(['R-one', 'R-two']);
+    // One that fails gives its turn up as well.
+    burn.hold = null;
+    burn.fail = true;
+    await Promise.all(['R-three', 'R-four'].map((renderId) => startCaptionPreview(db, providers, { projectId: 'P1', renderId })));
+    expect(burn.started).toEqual(['R-one', 'R-two', 'R-three', 'R-four']);
+  });
+
+  it('starts none while a video is being made or waits to be, and holds nothing against it (KI-988)', async () => {
+    burn.fail = false;
+    const story = { projectId: 'P1', renderId: 'R-waits' };
+    for (const rendering of [true, 'unreadable'] as const) {
+      burn.rendering = rendering;
+      await startCaptionPreview(db, providers, story);
+    }
+    expect(burn.started).toEqual([]);
+    expect(warned).not.toHaveBeenCalled();
+    expect(asked[0]).toMatchObject({ where: { type: { in: ['ANIMATION_RENDER', 'EPISODE_FRAME_RENDER', 'EPISODE_ASSEMBLE'] }, status: { in: ['QUEUED', 'RUNNING'] } } });
+    // The next read of the page after it starts it.
+    burn.rendering = false;
+    await startCaptionPreview(db, providers, story);
+    expect(burn.started).toEqual(['R-waits']);
   });
 
   it('never fails the page that started it', async () => {

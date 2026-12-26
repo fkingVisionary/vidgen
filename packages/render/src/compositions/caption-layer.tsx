@@ -40,8 +40,8 @@ export const CaptionLayer: FC<{ captions: RenderCaptions; narrator?: Pick<Render
   const { fps } = useVideoConfig();
   const { style, width, height, u } = useTheme();
   const inset = captionInset(narrator, width, height);
-  // A cue never runs across a scene cut (the spec's scene starts).
-  const cues = useMemo(() => buildCaptionCues(captions.words, captions.style, cuts), [captions, cuts]);
+  // A cue never runs across a scene cut (the spec's scene starts); in a look it breaks as the episode's burn does.
+  const cues = useMemo(() => buildCaptionCues(captions.words, captions.style, cuts, { look: captions.look }), [captions, cuts]);
   const ms = (frame * 1000) / fps;
   const cue = cueAt(cues, ms);
   if (!cue) return null;

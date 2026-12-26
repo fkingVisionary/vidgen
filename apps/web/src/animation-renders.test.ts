@@ -35,6 +35,26 @@ const render = (n: number, over: Partial<AnimationRenderView> = {}): AnimationRe
   finishedAt: '2026-03-01T10:09:00.000Z',
   ...over,
 });
+/** The report of a finished render, with nothing amiss but what was left out. */
+const report = (missingCast: AnimationRenderReport['missingCast']): AnimationRenderReport => ({
+  width: 1920,
+  height: 1080,
+  durationMs: 110_000,
+  scenes: { total: 1, byTemplate: { stage: 1 }, bySource: { choreography: 1 }, list: [] },
+  fallbacks: [],
+  newCast: [{ kind: 'character', key: 'pieter', costUsd: 0.002 }],
+  missingCast,
+  music: { narrationOnly: true, coverage: 0, cues: [], attributions: [], notes: [] },
+  levels: { ok: true, rule: { speechDb: 20, gapDb: 8 }, cues: [], bus: null },
+  loudness: { integratedLufs: -14, truePeakDb: -1.2 },
+  stillCheck: { maxStaticHoldMs: 3000, ok: true, scenes: [] },
+  probe: null,
+  checks: [],
+  checksPassed: true,
+  render: { frames: 3300, framesPerSecond: 7.25, renderMs: 455_000, bundleMs: 4000 },
+  costs: { estimateUsd: 0.39, ceilingUsd: 3, spentUsd: 0.25, aiUsd: 0.24, imagesUsd: 0.01 },
+  stepsMs: { total: 512_000 },
+});
 const row = (n: number, over: Partial<AnimationRenderSummaryView> = {}): AnimationRenderSummaryView => ({ ...renderSummary(render(n)), ...over });
 
 /**
@@ -55,6 +75,28 @@ describe('the renders of the Animation page', () => {
     expect(drawn(createElement(RendersList, { renders: full, selected: null, onSelect: () => {} }))).toContain(`The list shows the newest ${ANIMATION_RENDER_LIST_LIMIT} renders.`);
     expect(drawn(createElement(RendersList, { renders: full.slice(1), selected: null, onSelect: () => {} }))).not.toContain('The list shows the newest');
     expect(drawn(createElement(RendersList, { renders: [], selected: null, onSelect: () => {} }))).toContain('No render yet.');
+  });
+
+  it("lays the narration's captions over an episode's story, and none over a film, whose own are in its picture (KI-988)", () => {
+    const timelineUrl = '/api/voice/assemblies/V1/timeline';
+    const client = new QueryClient();
+    client.setQueryData(['narration-timeline', timelineUrl], { timeline: [{ text: 'It began.', words: [{ word: 'It', startMs: 0, endMs: 200 }, { word: 'began', startMs: 250, endMs: 600 }] }] });
+    const shown = (over: Partial<AnimationRenderView>) =>
+      renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, createElement(RenderDetail, { render: render(1, over), channel: undefined }))));
+    const member = { ...report([]), variant: 'EPISODE_MEMBER' as const, narrationOffsetMs: 400 };
+    const story = shown({ voiceAssemblyId: 'V1', report: member });
+    expect(story).toMatch(/<track kind="captions" src="blob:/);
+    expect(story).toContain('data-render-video');
+    const none = [
+      { voiceAssemblyId: 'V1', report: report([]) },
+      { voiceAssemblyId: null, report: member },
+      { voiceAssemblyId: 'V1', report: null },
+    ];
+    for (const film of none) {
+      const html = shown(film);
+      expect(html).toContain('data-render-video');
+      expect(html).not.toContain('<track');
+    }
   });
 
   it('the open render says its report is loading, or why it is not here, and only then that it has none', () => {
@@ -122,25 +164,6 @@ describe('the renders of the Animation page', () => {
   });
 
   it('what was left out stands above what was drawn, by why, and says nothing where nothing is missing (KI-984)', () => {
-    const report = (missingCast: AnimationRenderReport['missingCast']): AnimationRenderReport => ({
-      width: 1920,
-      height: 1080,
-      durationMs: 110_000,
-      scenes: { total: 1, byTemplate: { stage: 1 }, bySource: { choreography: 1 }, list: [] },
-      fallbacks: [],
-      newCast: [{ kind: 'character', key: 'pieter', costUsd: 0.002 }],
-      missingCast,
-      music: { narrationOnly: true, coverage: 0, cues: [], attributions: [], notes: [] },
-      levels: { ok: true, rule: { speechDb: 20, gapDb: 8 }, cues: [], bus: null },
-      loudness: { integratedLufs: -14, truePeakDb: -1.2 },
-      stillCheck: { maxStaticHoldMs: 3000, ok: true, scenes: [] },
-      probe: null,
-      checks: [],
-      checksPassed: true,
-      render: { frames: 3300, framesPerSecond: 7.25, renderMs: 455_000, bundleMs: 4000 },
-      costs: { estimateUsd: 0.39, ceilingUsd: 3, spentUsd: 0.25, aiUsd: 0.24, imagesUsd: 0.01 },
-      stepsMs: { total: 512_000 },
-    });
     const shown = (missingCast: AnimationRenderReport['missingCast']) => drawn(createElement(RenderDetail, { render: render(1, { report: report(missingCast) }), channel: undefined }));
     const reason = 'failed the asset QA after its regenerations';
     const html = shown([{ kind: 'prop', key: 'white-van', reason }, { kind: 'prop', key: 'safe', reason }, { kind: 'prop', key: 'map', reason: "over the render's ceiling" }]);

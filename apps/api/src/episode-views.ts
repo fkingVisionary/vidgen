@@ -84,7 +84,7 @@ import {
 import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { channelConfigById } from '@docengine/channel';
 import { atTheirBoard, Prisma, wholeBoardSql, type Database } from '@docengine/database';
-import { cutWatchOf } from '@docengine/episode-media';
+import { burnKeyOf, cutWatchOf, storyCaptionPreviews, type StoryPreviews } from '@docengine/episode-media';
 import {
   FRAME_RESERVE_USD,
   FIX_TAIL_USD,
@@ -450,6 +450,11 @@ interface Loaded {
 export interface EpisodeViewOptions {
   /** AUTOPILOT_ENABLED: the Autopilot moves a channel's stories at L1 (unset: on). */
   autopilotEnabled?: boolean;
+  /**
+   * KI-988: told, on every read of an open episode's page, the finished renders that have no lighter copy to watch yet
+   * (unset: none is made). It must not be waited for: the page plays the full video until the copy is there.
+   */
+  makePreviews?: (renders: { projectId: string; renderId: string }[]) => void;
 }
 
 /**
@@ -956,7 +961,8 @@ export function playedOf(cut: { assetId: string | null; manifest: unknown }): { 
   return watch ? { videoUrl: mediaUrl(watch.assetId), watchCopy: true } : { videoUrl: mediaUrl(cut.assetId), watchCopy: false };
 }
 
-function cutView(c: Omit<Prisma.EpisodeCutGetPayload<object>, 'manifest'> & { manifest: unknown }): EpisodeCutView {
+/** A cut as the page shows it. */
+export function cutView(c: Omit<Prisma.EpisodeCutGetPayload<object>, 'manifest'> & { manifest: unknown }): EpisodeCutView {
   return {
     id: c.id,
     version: c.version,
@@ -966,7 +972,8 @@ function cutView(c: Omit<Prisma.EpisodeCutGetPayload<object>, 'manifest'> & { ma
     // A 2160p master's copy to watch when it has one (KI-751): the page plays it on a phone.
     videoUrl: playedOf(c).videoUrl,
     srtUrl: c.srtAssetId ? mediaUrl(c.srtAssetId) : null,
-    vttUrl: c.vttAssetId ? mediaUrl(c.vttAssetId) : null,
+    // KI-988: captions burned into the picture are not laid over it a second time; the caption file stays (srtUrl).
+    vttUrl: c.vttAssetId && burnKeyOf(c.manifest) === null ? mediaUrl(c.vttAssetId) : null,
     chapters: parsed(Chapters, c.chapters, []),
     loudness: c.loudness ? parsed(EpisodeLoudness.nullable(), c.loudness, null) : null,
     qaReportId: c.qaReportId,
@@ -1675,10 +1682,31 @@ const plannedMid = (s: SegmentRow) => {
   return Math.round((p.min + p.max) / 2);
 };
 
+/**
+ * KI-988: by finished render, the lighter copy the page plays of it (storyCaptionPreviews; none when that cannot be
+ * read, and the page plays the videos themselves). The finished stories of an open episode that have no copy yet are
+ * named to `makePreviews`; not one whose storyboard was replaced, as another render of it is coming.
+ */
+async function storyCopies(
+  db: Database,
+  e: EpisodeRow,
+  renders: readonly RenderRow[],
+  o: EpisodeViewOptions,
+): Promise<StoryPreviews['stored']> {
+  const asked = renders.map((r) => ({ renderId: r.id, projectId: r.project_id }));
+  const none: StoryPreviews = { stored: new Map(), missing: [] };
+  const { stored, missing } = await storyCaptionPreviews(db, asked).catch(() => none);
+  const current = new Set(renders.filter((r) => r.current_board).map((r) => r.id));
+  const wanted = missing.filter((m) => current.has(m.renderId));
+  if (wanted.length && isOpen(e.status)) o.makePreviews?.(wanted);
+  return stored;
+}
+
 /** The page's progress view: the summary's, with each story's picture, media, spend and length, the frame, the order, the runtime and the cost. */
-async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeOpenHoldView | null, journey: Journey, waiting: { sentence: string } | null): Promise<EpisodeProgressView> {
+async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeOpenHoldView | null, journey: Journey, waiting: { sentence: string } | null, o: EpisodeViewOptions): Promise<EpisodeProgressView> {
   const { summary, lanes, frame } = progressCore(e, l, hold, journey, waiting);
-  const rows = await progressRows(db, e, l);
+  const made = lanes.flatMap((x) => (x.projectId ? (l.renders.get(x.projectId)?.finished ?? []) : []));
+  const [rows, copies] = await Promise.all([progressRows(db, e, l), storyCopies(db, e, made, o)]);
   const budgetOf = new Map((rows.budget?.members ?? []).map((m) => [m.projectId, m]));
   const estimate = [...rows.checks].reverse().find((c) => c.check.stage === 'ESTIMATE')?.check ?? null;
   const measured = [...rows.checks].reverse().find((c) => c.check.stage !== 'ESTIMATE')?.check ?? null;
@@ -1692,6 +1720,8 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
     const offsetMs = inEpisode && x.segment!.narrationOffsetMs !== null ? x.segment!.narrationOffsetMs : typeof report?.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0;
     const assemblyId = finished?.voice_assembly_id ?? null;
     const videoAsset = inEpisode ? x.segment!.assetId! : (finished?.asset_id ?? null);
+    // KI-988: the lighter copy, when what is played is the render it was made of.
+    const copy = finished && videoAsset === finished.asset_id ? copies.get(finished.id) : undefined;
     const narration = p ? (rows.assemblies.get(p) ?? null) : null;
     const key = x.candidate?.candidateKey ?? null;
     const measuredSec = key ? (measured?.stories.find((s) => s.key === key)?.sec ?? null) : null;
@@ -1713,7 +1743,17 @@ async function progressPage(db: Database, e: EpisodeRow, view: EpisodeView, l: L
       runtime,
       narration,
       video: videoAsset
-        ? { url: mediaUrl(videoAsset), seconds: renderMs !== null ? Math.round(renderMs / 1000) : null, inEpisode, captions: assemblyId ? { timelineUrl: `/api/voice/assemblies/${assemblyId}/timeline`, narrationOffsetMs: offsetMs ?? 0 } : null, soundNote: soundNoteOf(finished?.report ?? null) }
+        ? {
+            url: mediaUrl(copy?.assetId ?? videoAsset),
+            ...(copy ? { fullUrl: mediaUrl(videoAsset) } : {}),
+            seconds: renderMs !== null ? Math.round(renderMs / 1000) : null,
+            inEpisode,
+            captions:
+              assemblyId && !copy
+                ? { timelineUrl: `/api/voice/assemblies/${assemblyId}/timeline`, narrationOffsetMs: offsetMs ?? 0 }
+                : null,
+            soundNote: soundNoteOf(finished?.report ?? null),
+          }
         : null,
       href: p ? `/projects/${p}` : null,
     };
@@ -1833,12 +1873,15 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
   if (!e || e.channel.internal) throw new NotFoundError('Episode', id);
   const row: EpisodeRow = { ...e, channel: { id: e.channel.id, slug: e.channel.slug, name: e.channel.name } };
   // KI-937: the page reads nothing of a decision's evidence, and of a cut's manifest (every segment it was made of)
-  // only its copy to watch (playedOf): neither is loaded whole for a page that is read every few seconds.
+  // only its copy to watch (playedOf) and its burned captions (cutView, KI-988): neither is loaded whole for a page
+  // that is read every few seconds.
   const [l, ledger, cutRows, watches, channel, firstDefault] = await Promise.all([
     loadRows(db, [row], o),
     db.commissioningDecision.findMany({ where: { episodeId: id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], omit: { evidence: true } }),
     db.episodeCut.findMany({ where: { episodeId: id }, orderBy: { version: 'asc' }, omit: { manifest: true } }),
-    db.$queryRaw<{ id: string; watch: unknown }[]>`SELECT c.id, c.manifest -> 'watch' AS watch FROM episode_cuts c WHERE c.episode_id = ${id}::uuid`,
+    db.$queryRaw<{ id: string; watch: unknown; burn: unknown }[]>`
+      SELECT c.id, c.manifest -> 'watch' AS watch, c.manifest -> 'captionBurn' AS burn
+        FROM episode_cuts c WHERE c.episode_id = ${id}::uuid`,
     db.channel.findUniqueOrThrow({ where: { id: row.channelId }, select: { status: true } }),
     row.status === 'PITCHED' || row.status === 'PITCHING' ? oneStoryFirstDefault(db, row.channelId) : Promise.resolve(false),
   ]);
@@ -1849,8 +1892,8 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
     list.push(decisionView(d));
     decisions.set(d.candidateId, list);
   }
-  const watchOf = new Map(watches.map((w) => [w.id, w.watch]));
-  const cuts = cutRows.map((c) => ({ ...c, manifest: { watch: watchOf.get(c.id) ?? null } }));
+  const watchOf = new Map(watches.map((w) => [w.id, { watch: w.watch, captionBurn: w.burn }]));
+  const cuts = cutRows.map((c) => ({ ...c, manifest: watchOf.get(c.id) ?? {} }));
   const view = episodeView(row, l, { decisions, cuts: cuts.map(cutView) });
   const settings = EpisodeSettings.safeParse(row.settings);
   const openHold = moneyHoldOf(row, view, l);
@@ -1858,7 +1901,7 @@ export async function loadEpisodePage(db: Database, id: string, o: EpisodeViewOp
   const named = namedStories.map((s) => namedView(s, openHold));
   const waiting = waitingOf(row, l);
   const journey = journeyOf(row, view, l, openHold);
-  const progress = await progressPage(db, row, view, l, openHold, journey, waiting);
+  const progress = await progressPage(db, row, view, l, openHold, journey, waiting, o);
   return {
     ...view,
     topic: settings.success ? (settings.data.topic ?? null) : null,

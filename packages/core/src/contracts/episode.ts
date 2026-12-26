@@ -1229,10 +1229,12 @@ export interface EpisodeFirstStoryView {
   /**
    * The finished story (the second stop): its video, with captions from the narration it was timed on. `soundNote`
    * (KI-935): what to say under it when it was made without sound effects it was planned with (soundNoteOf).
-   * `missingNote` (KI-984): the same for drawings it was made without (missingSentence).
+   * `missingNote` (KI-984): the same for drawings it was made without (missingSentence). `fullUrl` (KI-988): the
+   * full-quality video, where `url` is a lighter copy of it to watch.
    */
   video: {
     url: string;
+    fullUrl?: string | null;
     seconds: number | null;
     captions: { timelineUrl: string; narrationOffsetMs: number } | null;
     mock: boolean;

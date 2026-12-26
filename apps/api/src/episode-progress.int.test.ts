@@ -1,8 +1,11 @@
 import { INTERRUPTED_NOTE } from '@docengine/animation';
+import { SAY_WHAT_CAPTION_LOOK } from '@docengine/channel';
 import { EPISODE_ESCALATED, EPISODE_PROGRESS_WORDS as W, EPISODE_RESUMED, type EpisodePageView } from '@docengine/core';
+import { storyPreviewAssetId, storyPreviewKey } from '@docengine/episode-media';
 import { EVENT } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
+import { setFrameCaptionLook } from '../../../modules/episode-media/src/testing.ts';
 import { scriptApproved } from '../../../test/fixtures/episode-director.ts';
 import { voiceProfile } from '../../../test/fixtures/episode-production.ts';
 import { frameRenderingStage, gate2Stage, heldStage, startedStage } from '../../../test/fixtures/episode-progress.ts';
@@ -149,6 +152,45 @@ describe('the episode as a progress view (V4)', () => {
     const [card] = await loadEpisodeSummaries(db, { open: true });
     expect(card!.progress.needsYou.map((n) => n.title)).toEqual([`Check how 1 name is said in “${g.stories[1]!.title}”`]);
     expect(card!.progress.storiesLine).toBe('All 3 stories animated');
+  });
+
+  it('KI-988: each finished story plays its lighter copy once it is stored, with the full video beside it; until then one is asked for', async () => {
+    const f = await frameRenderingStage(db);
+    const asked: { projectId: string; renderId: string }[][] = [];
+    const read = async () => (await loadEpisodePage(db, f.episodeId, { makePreviews: (r) => asked.push(r) })).progress.stories;
+    const before = await read();
+    const renders = await db.animationRender.findMany({ where: { projectId: { in: f.stories } }, select: { id: true, projectId: true, assetId: true } });
+    // The channel has no caption look: there is no captioned copy to make, and the videos play as they are.
+    expect(asked).toEqual([]);
+    expect(before.map((s) => s.video!.url).sort()).toEqual(renders.map((r) => `/api/media/${r.assetId}`).sort());
+    expect(before.every((s) => s.video!.captions !== null && s.video!.fullUrl === undefined)).toBe(true);
+
+    await setFrameCaptionLook(db, f.frameProjectId, SAY_WHAT_CAPTION_LOOK);
+    await read();
+    const mine = (id: string) => renders.find((r) => r.projectId === id)!;
+    const [first, second, third] = f.stories as [string, string, string];
+    expect(new Set(asked.pop()!.map((r) => r.renderId))).toEqual(new Set(renders.map((r) => r.id)));
+
+    // The first story's copy is stored, and the second one's storyboard is replaced: another render of it is coming.
+    const id = storyPreviewAssetId(mine(first).id, storyPreviewKey(SAY_WHAT_CAPTION_LOOK));
+    await db.mediaAsset.create({
+      data: { id, projectId: first, kind: 'RENDER', storageKey: `test/${id}.mp4`, mimeType: 'video/mp4', durationMs: 300_000, provider: 'story-caption-preview', isMock: true },
+    });
+    await db.storyboard.updateMany({ where: { projectId: second }, data: { status: 'SUPERSEDED' } });
+    const after = new Map((await read()).map((s) => [s.projectId, s]));
+    expect(after.get(first)!.video).toMatchObject({ url: `/api/media/${id}`, fullUrl: `/api/media/${mine(first).assetId}`, captions: null, seconds: 300, inEpisode: true });
+    expect(after.get(third)!.video).toMatchObject({ url: `/api/media/${mine(third).assetId}`, captions: { narrationOffsetMs: 400 } });
+    expect(after.get(third)!.video!.fullUrl).toBeUndefined();
+    expect(asked.pop()).toEqual([{ projectId: third, renderId: mine(third).id }]);
+    // The episode is still made from the render itself.
+    const segment = await db.episodeSegment.findFirstOrThrow({ where: { episodeId: f.episodeId, storyProjectId: first } });
+    expect(segment.assetId).toBe(mine(first).assetId);
+
+    // An episode that is over asks for nothing.
+    asked.length = 0;
+    await db.episode.update({ where: { id: f.episodeId }, data: { status: 'CANCELLED' } });
+    await read();
+    expect(asked).toEqual([]);
   });
 
   it('a render a restart stopped: it waits to carry on, then says where it resumed (a story at its scene, the presenter at its part; KI-23)', async () => {

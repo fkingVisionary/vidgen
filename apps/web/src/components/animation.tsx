@@ -42,8 +42,8 @@ import { fixTargetWords, sceneName, verdictWords } from '../judge-plan.ts';
 import { pickable } from '../lifecycle-plan.ts';
 import { ANCHORS } from '../next-step.ts';
 import { AskFirst } from './ask-first.tsx';
+import { StoryPlayer } from './episode/EpisodeProgress.tsx';
 import { Details } from './episode/sheet.tsx';
-import { VideoPlayer } from './player.tsx';
 import { ReviewNoteItem, useChannelChange } from './review-notes.tsx';
 import { input, pill, primary, secondary } from './ui.ts';
 
@@ -614,8 +614,14 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
         </p>
       )}
       {r.status === 'FAILED' && retries && r.jobId && <RenderRetry projectId={r.projectId} jobId={r.jobId} busy={busy} />}
-      {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}
-      {r.videoUrl && <VideoPlayer src={r.videoUrl} className="aspect-video w-full max-w-3xl rounded-md bg-black" data-render-video />}
+      {/* A film's captions, if any, are drawn into its picture. A story's are not: they are laid over it (KI-988). */}
+      {r.videoUrl && (
+        <StoryPlayer
+          video={{ url: r.videoUrl, captions: overlayOf(r) }}
+          className="aspect-video w-full max-w-3xl rounded-md bg-black"
+          data-render-video
+        />
+      )}
       {r.report ? (
         <Report report={r.report} />
       ) : reportRead.state === 'READING' ? (
@@ -632,6 +638,12 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
     </section>
   );
 }
+
+/** The captions laid over an episode's story (null: a film, a render with no narration, or a report not read yet). */
+const overlayOf = (r: AnimationRenderView) =>
+  r.voiceAssemblyId && r.report?.variant === 'EPISODE_MEMBER'
+    ? { timelineUrl: `/api/voice/assemblies/${r.voiceAssemblyId}/timeline`, narrationOffsetMs: r.report.narrationOffsetMs ?? 0 }
+    : null;
 
 const RETRY_SAID = '“Retry” goes on from the planning and drawings already paid for, unless the studio was updated since: then the planning is paid again.';
 const AGAIN_SAID = 'Rendering it again with the form above reuses the drawings, but pays for the planning again.';

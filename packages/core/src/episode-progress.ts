@@ -1087,9 +1087,10 @@ export interface EpisodeStoryProgressView extends EpisodeStoryLineView {
    * Its newest finished animation (ranged MP4): passed by the Judge and in the episode, or not yet. Captions come from
    * its narration's timeline (`timelineUrl`, words on the narration's clock) shifted by where the narration starts in
    * the MP4 (`narrationOffsetMs`). `soundNote` (KI-935): what to say under it when it was made without sound effects
-   * it was planned with (soundNoteOf).
+   * it was planned with (soundNoteOf). `fullUrl` (KI-988): the full-quality video the episode is made from, where `url`
+   * is a lighter copy of it to watch (its captions burned in, so `captions` is null).
    */
-  video: { url: string; seconds: number | null; inEpisode: boolean; captions: { timelineUrl: string; narrationOffsetMs: number } | null; soundNote?: string | null } | null;
+  video: { url: string; fullUrl?: string | null; seconds: number | null; inEpisode: boolean; captions: { timelineUrl: string; narrationOffsetMs: number } | null; soundNote?: string | null } | null;
   /** The story's own page. */
   href: string | null;
 }

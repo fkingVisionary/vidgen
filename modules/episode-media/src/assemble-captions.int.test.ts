@@ -11,7 +11,14 @@ import { useTestDatabase } from '../../../test/helpers.ts';
 import { createEpisodeAssembleStage, type EpisodeAssembleDeps } from './assemble.ts';
 import { CutCaptionBurn, burnKeyOf, captionBurnKey } from './caption-burn.ts';
 import { createEpisodeQaStage } from './qa.ts';
-import { findStoryCaptionPreview, previewStoryCaptions, storyCaptionPreviewAsset, storyPreviewAssetId } from './story-preview.ts';
+import {
+  findStoryCaptionPreview,
+  previewStoryCaptions,
+  storyCaptionPreviewAsset,
+  storyCaptionPreviews,
+  storyPreviewAssetId,
+  storyPreviewKey,
+} from './story-preview.ts';
 import { TEST_TARGET, createCut, renderFrame, runFrameJob, seedEpisodeMedia, setFrameCaptionLook, type EpisodeMediaFixture } from './testing.ts';
 import { runFfmpeg } from './tools.ts';
 import { CAPTIONS_BRAND_RULE, EPISODE_QA_TASK } from './vision-review.ts';
@@ -118,8 +125,13 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
 
     // The look on the frame project's guide version: the same segments make the same manifest, but another master.
     await setFrameCaptionLook(db, f.frame.frameProjectId, SAY_WHAT_CAPTION_LOOK);
+    // KI-988: a lighter copy of a story is stored to be watched. The episode is made from the render's own file still.
+    const copy = await storyCaptionPreviewAsset(db, f.providers.storage, { renderId: f.renders.S1!.renderId, workDir: f.dir });
     const v2 = await createCut(db, f);
     expect(v2.manifestHash).toBe(v1.manifestHash);
+    const used = EpisodeCutManifest.parse(v2.manifest).segments.map((s) => s.assetId);
+    expect(used).toEqual(expect.arrayContaining([f.renders.S1!.assetId, f.renders.S2!.assetId]));
+    expect(used).not.toContain(copy.assetId);
     const second = await assembleJob(f, v2.id);
     expect(second.status, second.error ?? '').toBe('SUCCEEDED');
     expect(second.result).not.toHaveProperty('reusedFrom');
@@ -189,11 +201,16 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     const f = await seedEpisodeMedia(db, { dir });
     const s1 = f.renders.S1!;
     const storyProjectId = (await db.animationRender.findUniqueOrThrow({ where: { id: s1.renderId } })).projectId;
+    // Both stories' renders, as the episode page asks for them: no look yet, so no preview is stored or missing.
+    const finished = await Promise.all(
+      [s1, f.renders.S2!].map(async (r) => ({ renderId: r.renderId, projectId: (await db.animationRender.findUniqueOrThrow({ where: { id: r.renderId } })).projectId })),
+    );
+    expect(await storyCaptionPreviews(db, finished)).toEqual({ stored: new Map(), missing: [] });
     // The story's channel has no look yet: nothing to draw.
     await expect(previewStoryCaptions(db, f.providers.storage, { storyProjectId, out: join(dir, 'none.mp4') })).rejects.toThrow(/Caption look/);
     await setFrameCaptionLook(db, f.frame.frameProjectId, SAY_WHAT_CAPTION_LOOK);
     const preview = await previewStoryCaptions(db, f.providers.storage, { storyProjectId, out: join(dir, 'preview', 'S1.mp4') });
-    expect(preview).toMatchObject({ renderId: s1.renderId, assetId: s1.assetId, look: SAY_WHAT_CAPTION_LOOK, key: captionBurnKey(SAY_WHAT_CAPTION_LOOK, []) });
+    expect(preview).toMatchObject({ renderId: s1.renderId, assetId: s1.assetId, look: SAY_WHAT_CAPTION_LOOK, key: storyPreviewKey(SAY_WHAT_CAPTION_LOOK) });
     expect(preview.cues).toBeGreaterThan(0);
     expect(['pinned', 'newest']).toContain(preview.lookFrom);
     expect(Math.abs(preview.durationMs - s1.durationMs)).toBeLessThanOrEqual(40);
@@ -205,6 +222,7 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
 
     // Stored, on demand: the first call burns and stores one asset of the story project; a later one (by the render's id alone) returns it.
     expect(await findStoryCaptionPreview(db, { renderId: s1.renderId })).toBeNull();
+    expect(await storyCaptionPreviews(db, finished)).toEqual({ stored: new Map(), missing: finished });
     const asset = await storyCaptionPreviewAsset(db, f.providers.storage, { storyProjectId, workDir: dir });
     expect(asset).toMatchObject({ assetId: storyPreviewAssetId(s1.renderId, preview.key), renderId: s1.renderId, sourceAssetId: s1.assetId, key: preview.key, reused: false });
     expect(asset.ms).toBeGreaterThan(0);
@@ -221,6 +239,10 @@ describe("EPISODE_ASSEMBLE and the channel's caption look (SW-041)", () => {
     expect(await db.mediaAsset.count({ where: { provider: 'story-caption-preview' } })).toBe(1);
     // Found without burning (what a page can play at once).
     expect(await findStoryCaptionPreview(db, { renderId: s1.renderId })).toMatchObject({ assetId: asset.assetId, reused: true });
+    expect(await storyCaptionPreviews(db, finished)).toEqual({
+      stored: new Map([[s1.renderId, { assetId: asset.assetId, isMock: row.isMock }]]),
+      missing: finished.slice(1),
+    });
   });
 
   it('EPISODE_QA passes the burned cut, its reviewer told the captions are intended, and borrows no report from the unburned cut', { timeout: 240_000 }, async () => {

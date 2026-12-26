@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { getEffectiveGuide, libraryCaller, projectGuide, sampleVoice, voiceUsd } from '@docengine/animation';
+import { SAMPLE_BLOCKING_JOBS, getEffectiveGuide, libraryCaller, projectGuide, sampleVoice, voiceUsd } from '@docengine/animation';
 import {
   EPISODE_RESUMED,
   EpisodeEscalatedData,
@@ -17,7 +17,7 @@ import {
   type Rubric,
 } from '@docengine/core';
 import { APPROVED_WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
-import { captionBurnKey, findStoryCaptionPreview, storyCaptionPreviewAsset } from '@docengine/episode-media';
+import { findStoryCaptionPreview, storyCaptionPreviewAsset, storyPreviewKey } from '@docengine/episode-media';
 import { episodeBudget, spentUsd as ledgerSpentUsd } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import { buildAssetKey, type ProviderSet } from '@docengine/providers';
@@ -147,6 +147,8 @@ export interface FirstStoryPlayback {
   renderId: string;
   /** The media asset the player plays. */
   assetId: string;
+  /** KI-988: the render's own full-quality file, where a lighter copy of it is played (null: it is played itself). */
+  fullAssetId: string | null;
   seconds: number | null;
   /** Captions the page lays over the player from the narration's timeline (null: none, or burned into the asset). */
   captions: { timelineUrl: string; narrationOffsetMs: number } | null;
@@ -162,8 +164,8 @@ export interface FirstStoryPlayback {
  * approved storyboard (null: none yet). Its captioned preview (CAPS-1: the episode's own caption look burned in, as
  * the episode will show it) once one is stored, with `captions` null so the page lays no second set over it; until
  * then the render as it is, with the page laying captions over it from the narration's timeline (KI-497). The preview
- * is made in the background when the stop is first shown (startCaptionPreview); a story whose guide has no caption
- * look gets none and keeps the overlay. Nothing else on the page or the API reads the render's asset.
+ * is made in the background when the video is first shown (startCaptionPreview); a story whose guide has no caption
+ * look gets none and keeps the overlay. The preview is a lighter copy (KI-988): `fullAssetId` names the render's file.
  */
 export async function firstStoryPlayback(db: Database, projectId: string): Promise<FirstStoryPlayback | null> {
   const render = await db.animationRender.findFirst({
@@ -180,10 +182,11 @@ export async function firstStoryPlayback(db: Database, projectId: string): Promi
   const soundNote = soundNoteOf(render.report);
   const missing = missingDrawings(render.report);
   const missingNote = missing ? missingSentence(missing) : null;
-  if (preview) return { renderId: render.id, assetId: preview.assetId, seconds: ms !== null ? Math.round(ms / 1000) : null, captions: null, mock: preview.isMock, soundNote, missingNote };
+  if (preview) return { renderId: render.id, assetId: preview.assetId, fullAssetId: render.assetId, seconds: ms !== null ? Math.round(ms / 1000) : null, captions: null, mock: preview.isMock, soundNote, missingNote };
   return {
     renderId: render.id,
     assetId: render.assetId,
+    fullAssetId: null,
     seconds: ms !== null ? Math.round(ms / 1000) : null,
     captions: render.voiceAssemblyId ? { timelineUrl: `/api/voice/assemblies/${render.voiceAssemblyId}/timeline`, narrationOffsetMs: typeof report.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0 } : null,
     mock: render.asset?.isMock ?? false,
@@ -205,32 +208,50 @@ const previewFailures = new Map<string, number>();
 export const PREVIEW_RETRY_MS = 10 * 60_000;
 
 /**
- * The key of the burn storyCaptionPreviewAsset makes for the story now: its caption look (the guide version the story
- * is pinned to, else its channel's newest), keyed as the burn keys it. 'none': no look, or a guide that cannot be read
- * (that burn fails at once, and is remembered under this name).
+ * The key of the preview storyCaptionPreviewAsset makes for the story now: its caption look (the guide version the
+ * story is pinned to, else its channel's newest), keyed as the preview keys it (storyPreviewKey). 'none': no look, or a
+ * guide that cannot be read (that burn fails at once, and is remembered under this name).
  */
 async function previewBurnKey(db: Database, projectId: string): Promise<string> {
   try {
     const pinned = await projectGuide(db, projectId);
     const look = pinned?.content.profile.visual.captionLook ?? (pinned ? (await getEffectiveGuide(db, pinned.channelId)).content.profile.visual.captionLook : undefined);
-    return look ? captionBurnKey(look, []) : 'none';
+    return look ? storyPreviewKey(look) : 'none';
   } catch {
     return 'none';
   }
 }
 
+/** KI-988: the burns of this process one after the other: each waits here until those before it are over. */
+let previewTurn: Promise<void> = Promise.resolve();
+
+/** Whether a video is being made, or waits to be: a render needs the machine more than a copy to watch does. */
+async function somethingRenders(db: Database): Promise<boolean> {
+  const job = await db.job.findFirst({
+    where: { type: { in: [...SAMPLE_BLOCKING_JOBS] }, status: { in: ['QUEUED', 'RUNNING'] } },
+    select: { id: true },
+  });
+  return job !== null;
+}
+
 /**
- * Makes story 1's captioned preview in the background (storyCaptionPreviewAsset: about a minute of CPU for a
- * three-minute story, stored once and reused), so the next look at Stop 2 plays the episode's own captions. Never a
+ * Makes a finished story's captioned preview in the background (storyCaptionPreviewAsset: a few minutes of CPU, stored
+ * once and reused), so the next look at the page plays the episode's own captions in a file a phone can take. Never a
  * failure of the page, which does not wait for it: a story whose guide has no caption look, or a burn that fails,
- * keeps the captions the page lays over the render. A burn that failed is logged once and left alone for
+ * keeps the captions the page lays over the render. One burn at a time, and none is started while a video is being made
+ * (KI-988): the page asks again on its next read. A burn that failed is logged once and left alone for
  * PREVIEW_RETRY_MS (previewFailures). Settles when this try is over; never rejects.
  */
 export async function startCaptionPreview(db: Database, providers: ProviderSet, story: { projectId: string; renderId: string }): Promise<void> {
   const { renderId } = story;
   if (previewsUnderway.has(renderId)) return;
   previewsUnderway.add(renderId);
+  const before = previewTurn;
+  let done = () => {};
+  previewTurn = new Promise((resolve) => (done = resolve));
   try {
+    await before;
+    if (await somethingRenders(db).catch(() => true)) return;
     const burn = `${renderId}:${await previewBurnKey(db, story.projectId)}`;
     const failedAt = previewFailures.get(burn);
     if (failedAt !== undefined && Date.now() - failedAt < PREVIEW_RETRY_MS) return;
@@ -242,10 +263,11 @@ export async function startCaptionPreview(db: Database, providers: ProviderSet, 
       // A failure old enough to be tried again holds nothing back any more: forgotten, so the list stays short.
       for (const [key, at] of previewFailures) if (now - at >= PREVIEW_RETRY_MS) previewFailures.delete(key);
       previewFailures.set(burn, now);
-      console.warn(`Story 1's captioned preview (render ${renderId}) was not made; Stop 2 keeps the overlaid captions, and the preview is not tried again for ${PREVIEW_RETRY_MS / 60_000} minutes: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn(`A story's captioned preview (render ${renderId}) was not made; the page keeps the full video with captions laid over it, and the preview is not tried again for ${PREVIEW_RETRY_MS / 60_000} minutes: ${err instanceof Error ? err.message : String(err)}`);
     }
   } finally {
     previewsUnderway.delete(renderId);
+    done();
   }
 }
 
@@ -351,9 +373,10 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
     if (state.stage === 'WATCH' || state.stage === 'REST' || state.stage === 'MAKING') {
       const play = await firstStoryPlayback(db, projectId);
       if (play) {
-        video = { url: mediaUrl(play.assetId), seconds: play.seconds, captions: play.captions, mock: play.mock, soundNote: play.soundNote, missingNote: play.missingNote };
+        video = { url: mediaUrl(play.assetId), ...(play.fullAssetId ? { fullUrl: mediaUrl(play.fullAssetId) } : {}), seconds: play.seconds, captions: play.captions, mock: play.mock, soundNote: play.soundNote, missingNote: play.missingNote };
         if (video.mock) mock = true;
-        if (stop === 'WATCH' && play.captions) void startCaptionPreview(db, providers, { projectId, renderId: play.renderId });
+        // KI-988: once "Make the rest" is chosen too, or a preview gone stale after that was never made again.
+        if (play.captions) void startCaptionPreview(db, providers, { projectId, renderId: play.renderId });
         if (stop === 'WATCH') {
           // The Judge's decision on the render, or (L0-EP: at L0 it does not decide) its advice on it.
           const j = await db.judgement.findFirst({ where: { projectId, gate: 'ANIMATION', artifactId: play.renderId }, orderBy: [{ advisory: 'asc' }, { createdAt: 'desc' }], select: { verdict: true, score: true, summary: true, scores: true, fixes: true, rubric: true } });

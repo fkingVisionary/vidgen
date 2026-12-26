@@ -37,6 +37,7 @@ export * from './story.ts';
 export * from './script.ts';
 export * from './script-checks.ts';
 export * from './sentence-end.ts';
+export * from './written-words.ts';
 export * from './well-formed.ts';
 export * from './narration.ts';
 export * from './views.ts';

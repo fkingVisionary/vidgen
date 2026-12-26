@@ -1,4 +1,5 @@
 import { CAPTION_FONT_METRICS, type CaptionLook, type CaptionLookFont, type RenderCaptionWord } from '@docengine/core';
+import { breakCost } from './captions.ts';
 
 /**
  * A caption look on a frame (CAPS-1, SW-041), pure: where each line of a cue sits, at what size, with what outline
@@ -82,24 +83,28 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 const joined = (ws: readonly { text: string }[]) => ws.map((w) => w.text).join(' ');
 
+/** What two lines of uneven widths cost, beside a break (breakCost): their difference as a share of the band, squared. */
+const UNEVEN_LINES = 4;
+
 /**
  * A cue's words as the look's lines: one line when it holds at most `lineChars` characters and fits the band at the
- * look's size; else (two lines allowed) split where the wider of the two lines is narrowest (the first no wider than
- * it must be: on a tie, the shorter first line), so a two-line cue keeps the look's size wherever it can.
+ * look's size; else (two lines allowed) split where it reads best among the splits whose two lines fit the band at
+ * that size (KI-988): at a comma or a phrase and near the middle, not after "of the" or inside a number. When no split
+ * fits, split where the wider of the two lines is narrowest (on a tie, the shorter first line), so the cue is drawn no
+ * smaller than it has to be.
  */
 export function captionLookLines(look: CaptionLook, words: readonly RenderCaptionWord[], bandEm: number): RenderCaptionWord[][] {
   const em = (ws: readonly RenderCaptionWord[]) => textWidthEm(joined(ws), look.font) + 2 * look.outline;
   if (look.maxLines === 1 || words.length < 2 || (joined(words).length <= look.lineChars && em(words) <= bandEm)) return [[...words]];
-  let best = 1;
-  let bestWidth = Infinity;
-  for (let k = 1; k < words.length; k++) {
-    const w = Math.max(em(words.slice(0, k)), em(words.slice(k)));
-    if (w < bestWidth - 1e-9) {
-      best = k;
-      bestWidth = w;
-    }
-  }
-  return [words.slice(0, best), words.slice(best)];
+  const splits = words.slice(1).map((_, i) => {
+    const [first, second] = [em(words.slice(0, i + 1)), em(words.slice(i + 1))];
+    const uneven = UNEVEN_LINES * ((first - second) / bandEm) ** 2;
+    return { at: i + 1, width: Math.max(first, second), cost: breakCost(words, i + 1) + uneven };
+  });
+  const fitting = splits.filter((s) => s.width <= bandEm);
+  const least = (of: typeof splits, by: 'cost' | 'width') => of.reduce((a, b) => (b[by] < a[by] - 1e-9 ? b : a));
+  const { at } = fitting.length ? least(fitting, 'cost') : least(splits, 'width');
+  return [words.slice(0, at), words.slice(at)];
 }
 
 /** The lines of a cue as the look draws them on a width × height frame. */

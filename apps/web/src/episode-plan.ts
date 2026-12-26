@@ -4,7 +4,9 @@ import {
   EpisodePitchInput,
   OWNER_HOLD_WORDS,
   lowestCapUsd,
+  sentenceEndMarks,
   usdToMicros,
+  writtenWords,
   type EpisodeCapChange,
   type EpisodeCountOption,
   type EpisodeNeedView,
@@ -704,8 +706,9 @@ export function runtimeScale(window: { minSec: number; maxSec: number }, marks: 
   return { from, to, window: { left: at(window.minSec), width: at(window.maxSec) - at(window.minSec) }, marks: marks.map(at) };
 }
 
-/** A part of the narration as its timeline gives it: its words on the narration's clock. */
+/** A part of the narration as its timeline gives it: as written, and its words on the narration's clock. */
 export interface TimedWords {
+  text: string;
   words: readonly { word: string; startMs: number; endMs: number }[];
 }
 
@@ -717,28 +720,67 @@ const vttTime = (ms: number) => {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(t % 1000).padStart(3, '0')}`;
 };
 
+/** A word in a WebVTT cue: "&" and "<" would start an entity or a tag. */
+const vttText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 /**
- * A story's captions as WebVTT, from the narration its animation was timed on: each part's words in cues of at most
- * `maxChars` characters (never across two parts), moved by where the narration starts in the MP4. Null with no words.
+ * Where a caption is laid over a story's video (KI-988): in the band Say What?'s caption look draws the episode's own
+ * in, from 71% of the picture down and in its middle half. Left to the browser they stood along the bottom edge, over
+ * the picture's whole width.
+ */
+const CAPTION_BAND = 'line:71% position:50% size:50% align:center';
+
+/**
+ * A story's captions as WebVTT, from the narration its animation was timed on: each part's words as the script writes
+ * them, in cues of at most `maxChars` characters (never across two parts or two sentences), moved by where the
+ * narration starts in the MP4. Null with no words.
  */
 export function captionsVtt(parts: readonly TimedWords[], offsetMs: number, maxChars = 42): string | null {
   const cues: string[] = [];
   for (const part of parts) {
-    let line: { word: string; startMs: number; endMs: number }[] = [];
+    const words = writtenWords([part]);
+    const ends = sentenceEndMarks(words.map((w) => w.text));
+    let line: typeof words = [];
     const flush = () => {
       if (!line.length) return;
-      cues.push(`${vttTime(line[0]!.startMs + offsetMs)} --> ${vttTime(line.at(-1)!.endMs + offsetMs)}\n${line.map((w) => w.word).join(' ')}`);
+      const times = `${vttTime(line[0]!.startMs + offsetMs)} --> ${vttTime(line.at(-1)!.endMs + offsetMs)}`;
+      cues.push(`${times} ${CAPTION_BAND}\n${line.map((w) => vttText(w.text)).join(' ')}`);
       line = [];
     };
-    for (const w of part.words) {
-      const text = [...line.map((x) => x.word), w.word].join(' ');
-      if (line.length && text.length > maxChars) flush();
+    words.forEach((w, i) => {
+      if (line.length && [...line, w].map((x) => x.text).join(' ').length > maxChars) flush();
       line.push(w);
-      if (/[.!?]$/.test(w.word)) flush();
-    }
+      if (ends[i]) flush();
+    });
     flush();
   }
   return cues.length ? `WEBVTT\n\n${cues.join('\n\n')}\n` : null;
+}
+
+/** A story's video as a player shows it: its file, the full one where that is a lighter copy, and its captions. */
+export interface PlayedVideo {
+  url: string;
+  fullUrl?: string | null;
+  captions: { timelineUrl: string; narrationOffsetMs: number } | null;
+}
+/** What an open player has started: of which render (its own file), what it plays and the key of its player. */
+export interface StartedVideo {
+  of: string;
+  video: PlayedVideo;
+  key: string;
+}
+/** The render a video is of, by its own file. */
+export const renderFileOf = (video: PlayedVideo): string => video.fullUrl ?? video.url;
+
+/**
+ * What an open player goes on playing (KI-988). The page is read again every few seconds, and the lighter copy of a
+ * video may be ready meanwhile: a player that was started keeps the file it started, and its place in it; one that was
+ * not takes the newest. Captions that are read after it was started are laid over the file it plays. Another render of
+ * the story is another video, and is shown at once.
+ */
+export function keptVideo(started: StartedVideo | null, video: PlayedVideo): StartedVideo | null {
+  if (!started || started.of !== renderFileOf(video)) return null;
+  return started.video.url === video.url ? { ...started, video } : started;
 }
 
 /** The words the progress view's own sections say (the server sends the rest). */
@@ -756,6 +798,8 @@ export const PROGRESS_PAGE_WORDS = {
   inEpisode: 'In the episode: passed by the Judge',
   notYetChecked: 'Not checked by the Judge yet',
   noCaptions: 'No captions: its narration has no timed words',
+  lighterCopy: 'A lighter copy for watching. The episode is made from the full-quality video.',
+  fullVideo: 'Watch the full-quality video',
   stepOf: 'Step {n} of {total}: {step}',
   allDone: 'All {total} steps done',
   basis: { ANIMATION: 'animated', NARRATION: 'narrated', ESTIMATE: 'script estimate' },

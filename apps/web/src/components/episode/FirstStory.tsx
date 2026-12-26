@@ -1,16 +1,15 @@
 import type { EpisodeFirstStoryView, EpisodePageView } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { plainReason } from '../../animation-plan.ts';
-import { episodeMediaApi, episodesApi } from '../../api.ts';
-import { BUDGET_WORDS, SHEET_WORDS, canChangeBudget, captionsVtt, plainRefusal } from '../../episode-plan.ts';
+import { episodesApi } from '../../api.ts';
+import { BUDGET_WORDS, SHEET_WORDS, canChangeBudget, plainRefusal } from '../../episode-plan.ts';
 import { FIRST_STORY_WORDS as W, changeProblem, changeStart, fill, firstStoryRefetchMs, makeRestMoney, makeRestNote, makeRestPrices, naming, notesTitle, playable, sampleLimit, showsChip, spokenTime, stageWords, termCostLine, verdictWords } from '../../first-story-plan.ts';
 import { refreshState, retryingMs } from '../../refresh-plan.ts';
-import { VideoPlayer } from '../player.tsx';
 import { MockLabel } from '../progress.tsx';
 import { RefreshNote, whyOf } from '../refresh-note.tsx';
 import { ReviewNoteItem } from '../review-notes.tsx';
-import { useVttUrl } from './EpisodeProgress.tsx';
+import { StoryPlayer } from './EpisodeProgress.tsx';
 import { FixForm } from './sheet.tsx';
 
 /**
@@ -321,19 +320,21 @@ function WatchStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstS
   );
 }
 
-/** Story 1's video, with captions from the narration it was timed on. */
+/** Story 1's finished video, and what it was made without. */
 function FinishedStory({ video }: { video: NonNullable<EpisodeFirstStoryView['video']> }) {
-  const timeline = useQuery({ queryKey: ['narration-timeline', video.captions?.timelineUrl], queryFn: () => episodeMediaApi.timeline(video.captions!.timelineUrl), enabled: !!video.captions, staleTime: Number.POSITIVE_INFINITY });
-  const vtt = useMemo(() => (timeline.data ? captionsVtt(timeline.data.timeline, video.captions?.narrationOffsetMs ?? 0) : null), [timeline.data, video.captions?.narrationOffsetMs]);
-  const url = useVttUrl(vtt);
   return (
     <div className="space-y-1" data-first-story-video>
-      <VideoPlayer key={url ?? 'none'} src={video.url} captions={url ? { url } : null} className="aspect-video w-full rounded-lg bg-black" />
-      <p className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-        {video.seconds !== null && <span className="tabular-nums">{spokenTime(video.seconds)}</span>}
-        {timeline.isSuccess && !vtt && <span>{W.watch.noCaptions}</span>}
-        {video.mock && <MockLabel />}
-      </p>
+      <StoryPlayer
+        video={video}
+        className="aspect-video w-full rounded-lg bg-black"
+        said={(noCaptions) => (
+          <p className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+            {video.seconds !== null && <span className="tabular-nums">{spokenTime(video.seconds)}</span>}
+            {noCaptions && <span>{W.watch.noCaptions}</span>}
+            {video.mock && <MockLabel />}
+          </p>
+        )}
+      />
       {video.soundNote && (
         <p className="text-xs text-amber-800" data-sound-note>
           {video.soundNote}

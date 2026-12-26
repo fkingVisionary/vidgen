@@ -6,6 +6,7 @@ import {
   STORY_ESTIMATE_USD,
   STORY_STEP_ESTIMATES_USD,
   budgetViewOf,
+  cutView,
   escalationOf,
   expectedBeforeStartUsd,
   expectedTotalUsdOf,
@@ -23,6 +24,38 @@ import {
 /** V4's derivations in the read model that are not core's: needs you, the hold over a story, the order's why, the cost. */
 
 const at = new Date('2026-12-01T10:00:00Z');
+
+describe('cutView: the captions of a cut (KI-988)', () => {
+  const cut = {
+    id: 'cut-1',
+    episodeId: 'episode-1',
+    version: 1,
+    status: 'READY',
+    orderVersion: 1,
+    manifestHash: 'h',
+    assetId: 'master',
+    srtAssetId: 'srt',
+    vttAssetId: 'vtt',
+    chapters: [],
+    loudness: null,
+    qaReportId: null,
+    durationMs: 1000,
+    createdAt: at,
+  };
+  const view = (manifest: unknown, o: object = {}) => cutView({ ...cut, ...o, manifest } as unknown as Parameters<typeof cutView>[0]);
+  const captionBurn = { key: 'k', version: 'caption-burn.3', cues: 3, events: 5, ms: 10, skipRoles: [] };
+
+  it('lays no caption file over a picture that has the captions burned in; the file stays to download', () => {
+    expect(view({ captionBurn })).toMatchObject({ srtUrl: '/api/media/srt', vttUrl: null });
+    // As the page loads it: the copy to watch and the burn alone, the copy played.
+    expect(view({ watch: null, captionBurn })).toMatchObject({ videoUrl: '/api/media/master', srtUrl: '/api/media/srt', vttUrl: null });
+  });
+
+  it.each([[{ captionBurn: null }], [{ watch: null, captionBurn: null }], [{}], [null]])('lays it over one that has none: %j', (manifest) => {
+    expect(view(manifest)).toMatchObject({ srtUrl: '/api/media/srt', vttUrl: '/api/media/vtt' });
+    expect(view(manifest, { srtAssetId: null, vttAssetId: null })).toMatchObject({ srtUrl: null, vttUrl: null });
+  });
+});
 
 describe('escalationOf', () => {
   it('reads an open escalation from the Autopilot’s newest action, classified by its code', () => {

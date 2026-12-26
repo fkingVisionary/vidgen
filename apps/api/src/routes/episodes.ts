@@ -5,8 +5,8 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import type { AppContainer } from '../container.ts';
-import { episodeReadiness, loadEpisodePage, loadEpisodeSummaries } from '../episode-views.ts';
-import { loadFirstStory, sampleFirstStoryTerm, type TermSampleResult } from '../first-story.ts';
+import { episodeReadiness, loadEpisodePage, loadEpisodeSummaries, type EpisodeViewOptions } from '../episode-views.ts';
+import { loadFirstStory, sampleFirstStoryTerm, startCaptionPreview, type TermSampleResult } from '../first-story.ts';
 
 /** What every episode route answers while EPISODES_ENABLED is off. */
 export const EPISODES_OFF = 'Episodes are switched off';
@@ -102,7 +102,11 @@ export async function episodeRoutes(app: FastifyInstance, c: AppContainer): Prom
   /** One episode, as its page shows it. */
   app.get('/api/episodes/:id', async (req, reply): Promise<EpisodePageView | undefined> => {
     if (!service(reply)) return;
-    return loadEpisodePage(c.db, episodeId(req.params), { autopilotEnabled: c.env.AUTOPILOT_ENABLED });
+    // KI-988: a finished story with no lighter copy to watch has one made; the page does not wait for it.
+    const makePreviews: EpisodeViewOptions['makePreviews'] = (renders) => {
+      for (const r of renders) void startCaptionPreview(c.db, c.providers, r);
+    };
+    return loadEpisodePage(c.db, episodeId(req.params), { autopilotEnabled: c.env.AUTOPILOT_ENABLED, makePreviews });
   });
 
   /**
