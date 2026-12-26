@@ -16,7 +16,7 @@ import type {
   ProjectDetailView,
   StoryboardSummaryView,
 } from '@docengine/core';
-import { ANIMATION_RENDER_LIST_LIMIT, ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, INFORMATION_CHECKS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
+import { ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, INFORMATION_CHECKS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
 import type { CastLibraryView, CastRedraw } from './api.ts';
 import { formatLength, withLocal } from './format.ts';
 
@@ -414,15 +414,6 @@ export function renderProgressEvent(p: Pick<ProjectDetailView, 'events' | 'jobs'
   const latest = p.events.find((e) => e.type === 'JOB_PROGRESS');
   return latest && started && Date.parse(latest.createdAt) >= Date.parse(started) ? latest : null;
 }
-
-/** A story none of whose renders is finished yet (the list is whole: a full one may have left one out). KI-976. */
-export const isFirstRender = (
-  p: Pick<ProjectDetailView, 'kind'>,
-  renders: readonly Pick<AnimationRenderSummaryView, 'status'>[],
-): boolean =>
-  p.kind === 'EPISODE_STORY'
-  && renders.length < ANIMATION_RENDER_LIST_LIMIT
-  && !renders.some((r) => r.status === 'SUCCEEDED');
 
 /** A render whose last step is older than this is said to be slower than usual: its longest planned wait is an hour. */
 export const QUIET_AFTER_MS = 90 * 60_000;

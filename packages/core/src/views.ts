@@ -113,6 +113,11 @@ export interface JobView {
    * keeps only its newest start). Said by the project view alone; absent: no, or not asked.
    */
   startedAgain?: boolean;
+  /**
+   * KI-976: it runs, and it makes the first animated video of an episode's story: none of the whole story is finished
+   * yet (a preview's is not the story's). Said by the project view alone; absent: no, or not asked.
+   */
+  firstRender?: boolean;
   completedAt: string | null;
 }
 

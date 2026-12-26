@@ -101,6 +101,8 @@ describe('the episode as a progress view (V4)', () => {
   it("the presenter's parts rendering: every story animated and in the order, the runtime checked, names to check", async () => {
     const f = await frameRenderingStage(db);
     const s2 = f.stories[1]!;
+    const rendering = { projectId: f.frameProjectId, type: 'EPISODE_FRAME_RENDER' } as const;
+    await db.job.updateMany({ where: rendering, data: { startedAt: new Date(Date.now() - 25.5 * 60_000) } });
 
     const page = await loadEpisodePage(db, f.episodeId);
     const g = page.progress;
@@ -112,7 +114,9 @@ describe('the episode as a progress view (V4)', () => {
       expect(s.runtime).toEqual({ seconds: 300, basis: 'ANIMATION' });
       expect(s.narration).toMatchObject({ url: expect.stringMatching(/^\/api\/voice\/assemblies\/.+\/audio$/) });
     }
+    // KI-976: his lane says when that began. The sentence on top, about no step of the episode's own, does not.
     expect(g.frame).toMatchObject({ state: 'WORKING', done: 3, total: 4, narration: { seconds: 160 } });
+    expect(g.frame!.started).toBe('Started 25 min ago.');
     expect(g.frame!.parts.map((p) => [p.label, p.state, p.seconds])).toEqual([
       ['Cold open', 'DONE', 12],
       ['Introduction', 'DONE', 12],
@@ -343,6 +347,29 @@ describe('the episode as a progress view (V4)', () => {
     await db.script.create({ data: { projectId: k2, storyId: old.storyId, version: 2, status: 'APPROVED', title: 'A story (test)', estimatedDurationSec: 330, qualityPassed: true } });
     expect(await step()).toMatchObject(start);
     noCodes(await loadEpisodePage(db, ep.episodeId));
+  });
+
+  it.each([
+    ['ASSEMBLING', 'EPISODE_ASSEMBLE', W.now.own.ASSEMBLING],
+    ['QA', 'EPISODE_QA', W.now.own.QA],
+  ] as const)('KI-976: the episode’s own step at %s says when it began, on its page and its card', async (...at) => {
+    const [status, type, doing] = at;
+    const f = await frameRenderingStage(db);
+    const projectId = f.frameProjectId;
+    await db.voicePronunciation.updateMany({ where: { term: { in: f.names } }, data: { status: 'APPROVED' } });
+    await db.job.updateMany({ where: { projectId }, data: { status: 'SUCCEEDED', completedAt: new Date() } });
+    await db.episodeSegment.updateMany({ where: { episodeId: f.episodeId }, data: { status: 'RENDERED' } });
+    await db.episode.update({ where: { id: f.episodeId }, data: { status } });
+    const startedAt = new Date(Date.now() - 12.5 * 60_000);
+    const own = await db.job.create({ data: { projectId, type, status: 'RUNNING', phaseSeq: 1, attempts: 1, startedAt } });
+    const now = async () => (await loadEpisodePage(db, f.episodeId)).progress.now;
+    expect(await now()).toMatchObject({ tone: 'NOW', sentence: `Working: ${doing}`, started: 'Started 12 min ago.' });
+    expect((await loadEpisodeSummaries(db, { open: true }))[0]!.progress.now.started).toBe('Started 12 min ago.');
+    // Tried again, it says so; only waiting to start, it has no start to say.
+    await db.job.update({ where: { id: own.id }, data: { attempts: 2 } });
+    expect((await now()).started).toBe('Started again 12 min ago.');
+    await db.job.update({ where: { id: own.id }, data: { status: 'QUEUED' } });
+    expect(await now()).not.toHaveProperty('started');
   });
 
   it('KI-976: a render says when it began and what a first one takes; failed, it waits since it ended', async () => {

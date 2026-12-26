@@ -260,18 +260,17 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
 
 /**
  * A render waiting or running: what it does now (the job's latest progress), updating as it goes. KI-976: and when it
- * began, with what a story's first one takes (`first`: this story has no finished render yet).
+ * began, with what a story's first one takes: the server says which that is, as it does on the episode's page.
  */
-export function RenderProgress({ project: p, render, first = false }: {
+export function RenderProgress({ project: p, render }: {
   project: ProjectDetailView;
   render: Pick<AnimationRenderSummaryView, 'status' | 'storyboardVersion'>;
-  first?: boolean;
 }) {
   const latest = render.status === 'RUNNING' ? renderProgressEvent(p) : null;
   const running = render.status === 'RUNNING';
   const job = running ? p.jobs.find((j) => j.type === 'ANIMATION_RENDER' && j.status === 'RUNNING') : undefined;
-  const again = !!job?.startedAgain;
-  const started = job ? startedWords(job.startedAt, new Date(), { again, firstRender: first }) : null;
+  const { startedAgain: again, firstRender } = job ?? {};
+  const started = job ? startedWords(job.startedAt, new Date(), { again, firstRender }) : null;
   // The page reads its project again every few seconds while a job runs, so the time is told afresh with it.
   const last = latest ? lastStepWords(latest.createdAt, Date.now()) : null;
   return (

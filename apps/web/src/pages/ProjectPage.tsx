@@ -1,4 +1,5 @@
 import {
+  ATTENTION_WORDS,
   GATE_LABELS,
   JOB_TYPE_LABELS,
   STATUS_LABELS,
@@ -723,7 +724,7 @@ function JobRetry({ jobId, held, busy, cards, onRetry }: { jobId: string; held: 
  * card where it adds something, and what it has cost. Plain words only: the stages, the sixteen steps and the facts
  * are under "All the details".
  */
-function ProjectTop({ project, progress, actions }: { project: ProjectDetailView; progress: UseQueryResult<ProductionWithJourney>; actions: boolean }) {
+export function ProjectTop({ project, progress, actions }: { project: ProjectDetailView; progress: UseQueryResult<ProductionWithJourney>; actions: boolean }) {
   const next = useNextStep(project);
   const openDetails = () => {
     const el = document.getElementById('details');
@@ -752,11 +753,11 @@ function ProjectTop({ project, progress, actions }: { project: ProjectDetailView
       <FilmHoldBanner project={project} />
       {!film && (
         <>
-          {/* The project's view carries no id of its episode, so the link goes to the list the episode is on. */}
+          {/* KI-976: to its episode; where the project's view names none (episodes switched off), to the list. */}
           <div data-episode-part>
             <p className="text-sm break-words text-stone-700">{project.kind === 'EPISODE_STORY' ? 'This story is part of an episode' : 'This is part of an episode'}: its steps are on the episode's page.</p>
-            <Link to="/making" className="inline-flex min-h-11 items-center text-sm font-medium text-stone-900 underline underline-offset-2">
-              Find the episode in Making
+            <Link to={project.episode?.href ?? '/making'} className="inline-flex min-h-11 items-center text-sm font-medium text-stone-900 underline underline-offset-2">
+              {project.episode ? ATTENTION_WORDS.actions.OPEN_EPISODE : 'Find the episode in Making'}
             </Link>
           </div>
           {actions && <NextStepCard project={project} />}

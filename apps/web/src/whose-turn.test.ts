@@ -6,7 +6,9 @@ import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { RenderProgress } from './components/animation.tsx';
 import { AttentionQueue } from './components/attention.tsx';
+import { FrameLane, ProgressNow, StoryLanes } from './components/episode/EpisodeProgress.tsx';
 import { ProjectNav } from './components/ProjectNav.tsx';
+import { ProjectTop } from './pages/ProjectPage.tsx';
 
 /** A part of a page as the server would draw it: no queries run, no effects. */
 function drawn(part: ReactElement): string {
@@ -73,6 +75,25 @@ describe('the bar on every story page (KI-976)', () => {
   });
 });
 
+describe('a part’s own page says where its steps are (KI-976)', () => {
+  const top = (o: Project) => {
+    // Only a film has a progress of its own to read: for a part of an episode it is never asked.
+    const progress = { isPending: false, isError: false } as Parameters<typeof ProjectTop>[0]['progress'];
+    const html = drawn(createElement(ProjectTop, { project: project(o), progress, actions: false }));
+    return html.match(/<div data-episode-part[^>]*>.*?<a [^>]*href="([^"]*)"[^>]*>([^<]*)<\/a>/)?.slice(1) ?? null;
+  };
+
+  const OPEN = ['/episodes/e1', 'Open the episode'];
+  it.each<[string, ProjectDetailView['kind'], ProjectDetailView['episode'], string[] | null]>([
+    ['a story', 'EPISODE_STORY', EPISODE, OPEN],
+    ['the presenter’s lines', 'EPISODE_FRAME', EPISODE, OPEN],
+    ['a story whose episode is not known', 'EPISODE_STORY', null, ['/making', 'Find the episode in Making']],
+    ['a film', 'FILM', null, null],
+  ])('%s', (_name, kind, episode, way) => {
+    expect(top({ kind, episode, status: 'VOICE_REVIEW' })).toEqual(way);
+  });
+});
+
 describe('Home’s empty queue (KI-976)', () => {
   const home = (attention: Partial<AttentionSummary>) =>
     drawn(
@@ -99,21 +120,39 @@ describe('Home’s empty queue (KI-976)', () => {
 });
 
 describe('a render says when it began (KI-976)', () => {
-  const at = (status: 'QUEUED' | 'RUNNING', first: boolean, o: { startedAgain?: boolean } = {}) => {
+  const at = (status: 'QUEUED' | 'RUNNING', o: { startedAgain?: boolean; firstRender?: boolean } = {}) => {
     const startedAt = new Date(Date.now() - 80.5 * 60_000).toISOString();
     const job = { type: 'ANIMATION_RENDER', status, attempts: 1, startedAt, ...o };
     const p = { ...project({ kind: 'EPISODE_STORY', status: 'STORYBOARD_APPROVED', episode: EPISODE }), jobs: [job] };
-    const props = { project: p as unknown as ProjectDetailView, render: { status, storyboardVersion: 1 }, first };
+    const props = { project: p as unknown as ProjectDetailView, render: { status, storyboardVersion: 1 } };
     return drawn(createElement(RenderProgress, props));
   };
 
   it('with what a story’s first one takes; one that still waits to start has no start to say', () => {
-    expect(at('RUNNING', true)).toContain('Started 1 h 20 min ago. A story&#x27;s first render takes several hours.');
-    expect(at('RUNNING', false)).toContain('>Started 1 h 20 min ago.</p>');
-    expect(at('QUEUED', true)).not.toContain('data-started');
+    const firstRender = true;
+    const hours = 'A story&#x27;s first render takes several hours.';
+    expect(at('RUNNING', { firstRender })).toContain(`Started 1 h 20 min ago. ${hours}`);
+    expect(at('RUNNING')).toContain('>Started 1 h 20 min ago.</p>');
+    expect(at('QUEUED', { firstRender })).not.toContain('data-started');
+  });
+
+  it('on its episode’s page in the three places it can be: the top, a story’s lane, the presenter’s', () => {
+    const said = 'Started 1 h 20 min ago.';
+    type Lane = Parameters<typeof StoryLanes>[0]['stories'][number];
+    type Frame = Parameters<typeof FrameLane>[0]['frame'];
+    const none = { runtime: null, spentUsd: null, capUsd: null, narration: null, video: null, steps: [], parts: [] };
+    const lane = { state: 'WORKING', title: 'The Edict', doing: 'Animating', done: 6, total: 7, ...none };
+    const now = { tone: 'NOW', sentence: 'Working: the final check', more: null } as const;
+    const places = (o: { started?: string }) => [
+      drawn(createElement(ProgressNow, { now: { ...now, ...o } })),
+      drawn(createElement(StoryLanes, { stories: [{ ...lane, n: 1, ...o } as unknown as Lane] })),
+      drawn(createElement(FrameLane, { frame: { ...lane, ...o } as unknown as Frame })),
+    ];
+    for (const html of places({ started: said })) expect(html).toContain(`data-started="true">${said}</p>`);
+    for (const html of places({})) expect(html).not.toContain('data-started');
   });
 
   it('that it started again, once it carried on after a restart: the server tells, for its tries do not', () => {
-    expect(at('RUNNING', false, { startedAgain: true })).toContain('>Started again 1 h 20 min ago.</p>');
+    expect(at('RUNNING', { startedAgain: true })).toContain('>Started again 1 h 20 min ago.</p>');
   });
 });

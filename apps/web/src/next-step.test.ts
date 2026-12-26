@@ -19,10 +19,12 @@ import {
   failedWay,
   nextStep,
   ownRenders,
+  recordAside,
   runName,
   stepPage,
   storyOnEpisode,
   storyboardRun,
+  type NextStep,
   type StoryOnEpisode,
 } from './next-step.ts';
 
@@ -449,16 +451,67 @@ describe('the next step of a part of an episode (KI-975)', () => {
     expect(says('WORKING', lineAt('ORDERING', 'SCRIPT_APPROVED'))).toMatch(/^Autopilot is working/);
   });
 
-  it('a story whose recording failed: Retry is named first, then all of it again on the same link', () => {
+  /** A recording that stopped, as the voice job leaves its error after its last try. */
+  const stopped = {
+    ...job('VOICE', 'FAILED'),
+    error: 'Error: Your voice plan has too few characters left. It said: [elevenlabs] HTTP 401: quota_exceeded',
+  };
+  const FAILED: ['EPISODE_STORY' | 'EPISODE_FRAME', string, string, string][] = [
+    ['EPISODE_STORY', 'the story', 'record all of it again', 'Record the whole story'],
+    ['EPISODE_FRAME', 'the presenter’s lines', 'record them all again', 'Record the presenter’s lines'],
+  ];
+  it.each(FAILED)('%s whose recording failed: to its Retry, as a film’s, and why it stopped (KI-970)', (kind, ...words) => {
+    const [what, whole, label] = words;
+    const again: NextStep = {
+      text: `Recording ${what} failed: ${whole}.`,
+      action: { label, to: RECORD },
+      tone: 'TODO',
+    };
     for (const run of all) {
-      const failed = part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'VOICE_GENERATING', narration: RUNS[run] });
-      expect(nextStep(failed, REAL)).toEqual({
-        text: 'Recording the story failed. Press Retry to record only what is missing, or record all of it again.',
-        action: { label: 'Record the whole story', to: RECORD },
+      const from = { failedFromStatus: 'VOICE_GENERATING', narration: RUNS[run] } as const;
+      const failed = (jobs: JobView[]) => part(kind, 'FAILED', { ...from, jobs });
+      // A job of another kind stands before it, and an older try that went well after it.
+      const jobs = [job('SCRIPT', 'FAILED'), stopped, job('VOICE', 'SUCCEEDED')];
+      const step = nextStep(failed(jobs), REAL);
+      expect(step, run).toEqual({
+        text:
+          `Recording ${what} stopped. Retry on its failed job makes only the parts that are missing; ` +
+          'a new recording pays for all of them again.',
+        action: { label: 'Open its jobs', to: '/projects/tulip-mania#jobs' },
         tone: 'TODO',
-        note: 'What was recorded before it failed is kept. Retry is in the jobs list on its own page.',
+        note: 'Your voice plan has too few characters left.',
       });
+      // The project's page points to the same Retry, and so does the Voice page's card, before all of it again.
+      expect(failedWay(step)).toBe('Retry the failed job below, or rewind.');
+      expect(recordAside(failed(jobs)), run).toMatchObject({ first: true, action: { to: step!.action.to } });
+
+      // With no failed job in the list there is no Retry to press: all of it is recorded again, and nothing names one.
+      for (const none of [[], [job('VOICE', 'SUCCEEDED')]]) {
+        expect(nextStep(failed(none), REAL), run).toEqual(again);
+        expect(failedWay(again)).toBe('Start it again from its page (the next step above), or rewind.');
+        expect(recordAside(failed(none)), run).toBeNull();
+      }
     }
+  });
+
+  it.each(['FILM', 'EPISODE_STORY', 'EPISODE_FRAME'] as const)(
+    '%s with every take approved, and a name corrected since: to the part that says it the old way (KI-973)',
+    (kind) => {
+      const step = (oldNames?: number) => {
+        const full = wholeRun(40, oldNames ? { oldNames } : {});
+        return nextStep({ ...project('VOICE_REVIEW', { narration: narration(full, { full }) }), kind }, REAL);
+      };
+      expect(step(1)).toEqual({
+        text: '1 part still says a name the old way: record it again, then approve the narration.',
+        action: { label: 'Record that part again', to: `/projects/tulip-mania/voice?run=9#${ANCHORS.names}` },
+        tone: 'TODO',
+      });
+      expect(step(2)?.action.label).toBe('Record those parts again');
+      expect(step()?.action).toEqual({ label: 'Approve the narration', to: GATE });
+    },
+  );
+
+  it('a story whose storyboard failed is planned again; one that failed before is left to its own pages', () => {
     const planning = part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'VISUAL_PLANNING' });
     expect(nextStep(planning, REAL)?.action.to).toBe(PLAN);
     expect(nextStep(part('EPISODE_STORY', 'FAILED', { failedFromStatus: 'SCRIPT_DRAFT' }), REAL)).toBeNull();
@@ -779,17 +832,11 @@ describe('the next step of a part of an episode (KI-975)', () => {
     expect(done({ autopilot: auto('WAITING') })?.text).toBe('Waiting for you: the narration.');
   });
 
-  it('the presenter being recorded, or failed: wait, or record all of it again', () => {
+  it('the presenter being recorded: wait; failed before his recording: his own pages say what to do', () => {
     expect(nextStep(part('EPISODE_FRAME', 'VOICE_REVIEW', { jobs: [job('VOICE', 'QUEUED')] }), REAL)?.tone).toBe(
       'WAIT',
     );
-    const failed = (from: ProjectDetailView['status']) =>
-      nextStep(part('EPISODE_FRAME', 'FAILED', { failedFromStatus: from }), REAL);
-    expect(failed('VOICE_GENERATING')).toMatchObject({ tone: 'TODO', action: { to: RECORD } });
-    expect(failed('VOICE_GENERATING')?.text).toBe(
-      'Recording the presenter’s lines failed. Press Retry to record only what is missing, or record them all again.',
-    );
-    expect(failed('SCRIPT_DRAFT')).toBeNull();
+    expect(nextStep(part('EPISODE_FRAME', 'FAILED', { failedFromStatus: 'SCRIPT_DRAFT' }), REAL)).toBeNull();
     expect(nextStep(part('EPISODE_FRAME', 'SCRIPT_REVIEW'), ['VOICE'])).toBeNull();
   });
 

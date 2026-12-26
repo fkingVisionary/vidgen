@@ -501,8 +501,16 @@ function unreadCard(e: OpenEpisodes['unread'][number], serverNow: string): Atten
   };
 }
 
-/** Something of the episode is being worked on, or waits for a worker: as its page's now sentence and its jobs say. */
-const episodeMoves = ({ progress: p }: OpenEpisode) => p.activity.running || p.activity.queued || p.now.tone === 'NOW';
+/** The queue takes no new job of a paused or archived channel: what waits there for a worker does not move. */
+const NOT_TAKEN: readonly string[] = ['PAUSED', 'ARCHIVED'];
+
+/**
+ * Something of the episode is being worked on, or waits for a worker: as its page's now sentence and its jobs say. In
+ * a paused channel only what already runs counts: the page says there that the episode goes on once the channel does
+ * (KI-976).
+ */
+const episodeMoves = ({ progress: p }: OpenEpisode) =>
+  p.activity.running || p.now.tone === 'NOW' || (p.activity.queued && !NOT_TAKEN.includes(p.channelNote?.kind ?? ''));
 
 /** The queue, in its one order (compareAttention), and the counts beside it. */
 export function deriveAttention(src: AttentionSources): { cards: AttentionCard[]; attention: AttentionSummary } {
