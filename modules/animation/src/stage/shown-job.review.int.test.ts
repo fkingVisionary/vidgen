@@ -17,6 +17,7 @@ import { INFORMATION_CHECKS } from '../sfx/checks.ts';
 import { createAnimationRenderStage } from './job.ts';
 import type { ChoreographyOutput } from './schemas.ts';
 import { AnimationService } from './service.ts';
+import { plainChunk } from './testing-plain-chunk.ts';
 
 /**
  * Said and shown through the ANIMATION_RENDER job, attacked (SHOWN-1, KI-901: the second engineer's cases), against a
@@ -182,7 +183,7 @@ function studio() {
   const storyboards = new StoryboardService({ db, projects, catalog, realStage: true, planningCeilingUsd: 5, toJobView: (j) => j });
   const animation = new AnimationService({ db, projects, providers, ceilingUsd: 3, realStage: true, keyGuard: 'on' });
   const samples = new SampleService({ db, projects, providers, ceilingUsd: 5, realStage: true });
-  const size = { width: 640, height: 360, concurrency: 2, ...(browserExecutable ? { browserExecutable } : {}) };
+  const size = { width: 640, height: 360, concurrency: 2, renderChunk: plainChunk, ...(browserExecutable ? { browserExecutable } : {}) };
   return { ai, providers, projects, voice, storyboards, animation, samples, runner, size };
 }
 type Studio = ReturnType<typeof studio>;

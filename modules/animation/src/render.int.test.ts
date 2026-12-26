@@ -30,6 +30,7 @@ import { SEX_CLAIMS } from './stage/sex.ts';
 import type { ChoreographyOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
 import { FEW_ASKS, SERVICE_WAIT_MS, type ServiceClock } from './stage/service-wait.ts';
+import { plainChunk } from './stage/testing-plain-chunk.ts';
 
 /**
  * The ANIMATION_RENDER job end to end against a real database, with a
@@ -83,7 +84,7 @@ const ROOF_PLANNED = 'a flat grey depot roof with a glass pyramid in the middle'
 const WORDY_CLOTHES =
   'a brown coat with "TULIPS" across the back, a white falling collar, brown breeches and a tall black hat';
 
-/** KI-978: someone of no subject under the key of the story's lookout, so that nobody plays the lookout. */
+/** KI-978: someone of no subject under the key of the story's lookout (KI-981: who is then drawn under another key). */
 const NEIGHBOUR = {
   key: 'the-lookout',
   name: 'A neighbour',
@@ -366,7 +367,8 @@ function noWaiting(): { clock: ServiceClock; slept: number[] } {
   return { clock: { now: () => at, sleep }, slept };
 }
 
-function setup(image?: ImageProvider) {
+/** `video`: 'real' for a test that looks at the video itself (plainChunk says why the others do not draw it). */
+function setup(image?: ImageProvider, video: 'plain' | 'real' = 'plain') {
   const ai = new FakeRenderAI();
   ai.beats = twoBeats;
   const providers: ProviderSet = { ...createProviders(ALL_MOCK), ai, ...(image ? { image } : {}) };
@@ -378,7 +380,7 @@ function setup(image?: ImageProvider) {
     extra: Partial<Parameters<typeof createAnimationRenderStage>[0]> = {},
     runs: Partial<JobRunnerOptions> = {},
   ) => {
-    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, lookRestage: true, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...extra });
+    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, lookRestage: true, narrationAudio: (id) => voice.assemblyAudio(id), ...(video === 'plain' ? { renderChunk: plainChunk } : {}), ...(browserExecutable ? { browserExecutable } : {}), ...extra });
     return new JobRunner({
       db,
       queue: new PostgresJobQueue(db),
@@ -446,7 +448,7 @@ const jobOf = (projectId: string, type: JobType) => db.job.findFirstOrThrow({ wh
 
 describe('the animated render (scripted AI, MOCK images, storage and voice, real database, real Remotion and ffmpeg)', () => {
   it('renders an approved two-shot storyboard into an MP4 that passes the probe check, with a complete report, the project left where it was', { timeout: 600_000 }, async () => {
-    const s = setup();
+    const s = setup(undefined, 'real');
     const { projectId, storyboardId, version } = await approvedStoryboard(s);
     expect(await db.shot.count({ where: { storyboardId } })).toBe(2);
     await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
@@ -706,7 +708,8 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
       expect(priced.prompts.some((p) => p.includes('TULIPS') || p.includes('reading YES'))).toBe(false);
       expect(priced.prompts.some((p) => p.includes('holding up a card'))).toBe(true);
       // The report counts what was mended, the pose of the scene staged again too; while it runs the render says the
-      // plan's part of it, and whom of the story nobody plays.
+      // plan's part of it. A stranger of the plan has the key of the lookout's name: the lookout is a person of their own
+      // all the same (KI-981), so nobody is left that nobody plays (own-shots.test.ts holds who is said to be).
       const mended = (n: number) => `writing taken out of the words of ${n} drawing(s)`;
       expect(plan.notes).toEqual(
         expect.arrayContaining([
@@ -718,7 +721,10 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
         (e) => e.message,
       );
       const lookout = await db.continuitySubject.findFirstOrThrow({ where: { storyboardId } });
-      expect(said).toContain(`Art direction: nobody plays the lookout (${lookout.subjectKey}); ${mended(3)}`);
+      const drawnAs = plan.characters.find((c) => c.subjectKey === lookout.subjectKey);
+      expect(drawnAs).toMatchObject({ key: 'the-lookout-2' });
+      expect(drawn).toContain('character:the-lookout-2');
+      expect(said).toContain(`Art direction: ${mended(3)}`);
     },
   );
 
@@ -1587,7 +1593,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
   });
 
   it("renders an anthology episode's story as a member segment: no title card, no burned-in captions, and a report that says where its narration starts", { timeout: 600_000 }, async () => {
-    const s = setup();
+    const s = setup(undefined, 'real');
     const { projectId, storyboardId, version } = await approvedStoryboard(s);
     await importTrack({ db, storage: s.providers.storage }, { bytes: wav(30) }, { source: 'OTHER', title: 'Test bed', artist: null, licence: 'Test licence.', attribution: 'Music: Test bed (test)', originUrl: null, tags: { tones: ['serious', 'dramatic'], energy: 2, instrumentation: ['sine'] } }, 'test');
     // The project's kind alone picks the variant: the same storyboard, the same job, the same channel. Of the whole
@@ -1633,7 +1639,7 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     expect(asset).toMatchObject({ projectId, kind: 'VIDEO_CLIP', mimeType: 'video/mp4' });
   });
   it('resumes a render interrupted by a restart from the chunks it stored, and the video matches a single pass frame for frame and sample for sample (KI-23)', { timeout: 900_000 }, async () => {
-    const s = setup();
+    const s = setup(undefined, 'real');
     // Both renders draw the same video: no review redraw, every scene passes its first look.
     s.ai.reviewFlags = false;
     s.ai.lookCalls = 1;

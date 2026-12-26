@@ -22,6 +22,7 @@ import { keptStagingKey, loadKeptStaging, type KeepStagingMode } from './stage/k
 import type { ChoreographyOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
 import { storyTag, tagged } from './stage/story-keys.ts';
+import { plainChunk } from './stage/testing-plain-chunk.ts';
 
 /**
  * STAGEKEEP-1 (KI-896), the second engineer's proofs through the ANIMATION_RENDER job: a real database, a scripted AI
@@ -218,7 +219,7 @@ function setup(o: { batch?: boolean } = {}) {
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
   /** A runner whose render stage has the switch as given (absent: the stage's own default). KEYGUARD-1 is on. */
   const runner = (keepStaging: KeepStagingMode | undefined, c: { directReview?: boolean; providers?: ProviderSet } = {}) => {
-    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, keyGuard: 'on', directReview: c.directReview ?? false, ...(keepStaging ? { keepStaging } : {}), narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
+    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, renderChunk: plainChunk, keyGuard: 'on', directReview: c.directReview ?? false, ...(keepStaging ? { keepStaging } : {}), narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
     return new JobRunner({
       db,
       queue: new PostgresJobQueue(db),

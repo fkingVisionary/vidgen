@@ -16,6 +16,7 @@ import { reviseGuide, setProjectChannel } from '../channel/service.ts';
 import { importTrack } from '../music/library.ts';
 import { createAnimationRenderStage } from '../stage/job.ts';
 import { AnimationService } from '../stage/service.ts';
+import { plainChunk } from '../stage/testing-plain-chunk.ts';
 import { INFORMATION_CHECKS, type SfxReport } from './checks.ts';
 import { findSound } from './library.ts';
 import { overClear } from './plan.ts';
@@ -213,7 +214,7 @@ function setup(opts: { reuse?: boolean } = {}) {
       SCRIPT: createScriptStage(),
       VOICE: createVoiceStage({ concurrency: 2 }),
       STORYBOARD_PREVIEW: createStoryboardStage('STORYBOARD_PREVIEW', { catalog }),
-      ANIMATION_RENDER: createAnimationRenderStage({ serviceClock: noWaiting(), width: 640, height: 360, concurrency: 2, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...(opts.reuse !== undefined ? { sfxReuseAcrossVideos: opts.reuse } : {}) }),
+      ANIMATION_RENDER: createAnimationRenderStage({ serviceClock: noWaiting(), width: 640, height: 360, concurrency: 2, renderChunk: plainChunk, narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}), ...(opts.reuse !== undefined ? { sfxReuseAcrossVideos: opts.reuse } : {}) }),
     },
     retryBaseDelayMs: 0,
   });

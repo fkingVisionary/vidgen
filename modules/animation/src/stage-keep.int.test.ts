@@ -23,6 +23,7 @@ import { StorySoundStaging, storySoundKey } from './sfx/preview.ts';
 import { directReviewVersion } from './stage/direct-review.ts';
 import { CARRY_ON_RULE, POSE_REQUEST_RULE, STRESS_RULE } from './stage/prompts.ts';
 import { storyTag, tagged, untagged } from './stage/story-keys.ts';
+import { plainChunk } from './stage/testing-plain-chunk.ts';
 
 /**
  * STAGEKEEP-1 (KI-896) through the ANIMATION_RENDER job, against a real database with a scripted AI, a priced stand-in
@@ -188,7 +189,7 @@ function setup(keyGuard: 'on' | 'off' = 'on') {
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
   /** A runner whose render stage has the switch as given (absent: the stage's own default). KEYGUARD-1 is on unless a test turns it off. */
   const runner = (keepStaging?: KeepStagingMode, directReview = false) => {
-    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, keyGuard, directReview, ...(keepStaging ? { keepStaging } : {}), narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
+    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, renderChunk: plainChunk, keyGuard, directReview, ...(keepStaging ? { keepStaging } : {}), narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
     return new JobRunner({
       db,
       queue: new PostgresJobQueue(db),
