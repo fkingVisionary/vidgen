@@ -115,7 +115,9 @@ describe('the question before a paid tap (KI-911)', () => {
     expect(one).toContain('the 1 part still to be made, for about $0.10.');
     // Nothing to buy, or a practice run: no figure at all.
     expect(said({ parts: 0, aboutUsd: 0 })).toEqual({
-      question: 'Try this again? No part is left to record, so it costs nothing.',
+      question:
+        'Try this again? It records nothing new, so it costs nothing. A part the voice refused for its own words has to ' +
+        'be put right on the Voice page first.',
       price: null,
     });
     expect(said({ mock: true, aboutUsd: 0 })).toEqual({

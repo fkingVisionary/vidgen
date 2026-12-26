@@ -35,8 +35,13 @@ export const ASK_WORDS = {
   retryVoice: (parts: number, price: string) =>
     `Try this again? It records the ${parts === 1 ? '1 part' : `${parts} parts`} still to be made, ` +
     `for about ${price}. Parts already recorded are kept and not paid for again.`,
-  /** The same with every part made, or given up for a reason of its own: nothing is bought. */
-  retryVoiceNothing: 'Try this again? No part is left to record, so it costs nothing.',
+  /**
+   * The same with nothing to ask the voice for: every part is made, or was refused for its own words, which a retry
+   * does not ask for again (KI-993). It says so, or the owner taps it for nothing.
+   */
+  retryVoiceNothing:
+    'Try this again? It records nothing new, so it costs nothing. A part the voice refused for its own words has to ' +
+    'be put right on the Voice page first.',
   /** The same on a practice run. */
   retryVoicePractice: 'Try this again? This is a practice run, so it costs nothing.',
   /** The price line under the button of a stopped recording. */

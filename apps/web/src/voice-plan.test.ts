@@ -1089,6 +1089,9 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     ).not.toBe(decided);
     expect(key({ script: { id: 'script-2', version: 3 } })).not.toBe(first);
     expect(key({ production: { ...voiceView().production, revision: 4 } })).not.toBe(first);
+    // KI-993: a name no recording waits for does not hold it back, decided or not.
+    const spare = { ...said('Leiden', 'PENDING'), notNeeded: { ruleSays: null } };
+    expect(key({ pronunciations: [said('Thijs', 'APPROVED', 'Tice'), said('Haarlem', 'APPROVED', 'Harlem'), spare] })).toBe(decided);
     // Nothing else on the page does: runs, jobs, takes.
     expect(key({ runs: [run()], editorial: { generate: may, approve: may } })).toBe(first);
   });

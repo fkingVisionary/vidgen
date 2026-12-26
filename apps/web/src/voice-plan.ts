@@ -747,13 +747,14 @@ export function recordsAllAgain(
 
 type Decided = readonly Pick<
   VoiceView['pronunciations'][number],
-  'term' | 'method' | 'pronunciation' | 'status' | 'withdrawn'
+  'term' | 'method' | 'pronunciation' | 'status' | 'withdrawn' | 'notNeeded'
 >[];
 
 /**
  * What the record card's price belongs to: the script, the voice, and the names once every one is decided. The price is
  * read once for it and again only when one of them changes: never at a key press, nor when the page is looked at again.
- * Names still to decide do not count: the first reading itself puts them on the list.
+ * Names still to decide do not count: the first reading itself puts them on the list. Nor does an undecided name no
+ * recording waits for (KI-993): it would hold the old price on the card after the last name that counts is decided.
  */
 export function recordPlanKey(
   projectId: string,
@@ -762,7 +763,7 @@ export function recordPlanKey(
     pronunciations: Decided;
   },
 ): readonly unknown[] {
-  const names = v.pronunciations.filter((x) => !x.withdrawn);
+  const names = v.pronunciations.filter((x) => !x.withdrawn && (x.status === 'APPROVED' || !x.notNeeded));
   const decided = names.every((x) => x.status === 'APPROVED');
   const said = decided ? names.map((x) => `${x.term}=${x.method}:${x.pronunciation ?? ''}`).sort() : [];
   const voice = [v.production.profile?.id ?? null, v.production.revision];
