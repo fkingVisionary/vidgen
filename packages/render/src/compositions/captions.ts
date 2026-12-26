@@ -97,8 +97,8 @@ const isMonth = (text: string | undefined) => !!text && MONTHS.has(trimmed(text)
 
 /**
  * Whether the pieces on both sides of the place before word `k` are one number, date or clock time: a number and its
- * unit ("60 million kronor"), a month and its day or year ("November 24, 1971"), a time in words ("eight minutes past
- * five").
+ * unit ("60 million kronor"), a number said with "and" ("two hundred and fifty", "two and a half million"), a month and
+ * its day or year ("November 24, 1971"), a time in words ("eight minutes past five").
  */
 function insideNumber(words: readonly RenderCaptionWord[], k: number): boolean {
   const at = (i: number) => words[i]?.text ?? '';
@@ -114,10 +114,25 @@ function insideNumber(words: readonly RenderCaptionWord[], k: number): boolean {
   if (a === 'of' && isMonth(at(k)) && day(bare(at(k - 2)))) return true;
   if (UNITS.has(b) && (number(a) || IS_SCALE.has(a))) return true;
   if (number(a) && number(b)) return spelled(a) === spelled(b);
+  // On both sides of the "and" of "two hundred and fifty", and anywhere inside "two and a half".
+  if (b === 'and' && IS_SCALE.has(a) && number(bare(at(k + 1)))) return true;
+  if (a === 'and' && IS_SCALE.has(bare(at(k - 2))) && number(b)) return true;
+  const andAHalf = (i: number) =>
+    number(bare(at(i))) && !CLAUSE_END.test(at(i)) && bare(at(i + 1)) === 'and' && bare(at(i + 2)) === 'a' && bare(at(i + 3)) === 'half';
+  if (andAHalf(k - 1) || andAHalf(k - 2) || andAHalf(k - 3) || (andAHalf(k - 4) && UNITS.has(b))) return true;
   // "ten to six", "eight minutes past five", "a quarter past five", "two to three men".
   const counted = (w: string) => number(w) || w === 'minutes' || w === 'minute' || w === 'quarter' || w === 'half';
   if ((b === 'to' || b === 'past') && number(bare(at(k + 1)))) return counted(a);
   return (a === 'to' || a === 'past') && number(b) && counted(bare(at(k - 2)));
+}
+
+/**
+ * Whether the full stop of word `i` closes no sentence, so that the word leads on to its name ("Dr. | Snow", "J. P. |
+ * Morgan"). Not one that closes a measure or a time ("7 a.m. | on Monday"): there a line may well end.
+ */
+export function leadsToItsName(words: readonly RenderCaptionWord[], i: number): boolean {
+  const { text } = words[i]!;
+  return FULL_STOP.test(text) && !UNITS.has(bare(text)) && !sentenceEndMarks(words.map((w) => w.text))[i];
 }
 
 /** What a break costs, beside each other (KI-988); a caption more costs 1. */

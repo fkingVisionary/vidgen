@@ -272,6 +272,9 @@ describe('captions of a look: cut where the whole stretch reads best (KI-988)', 
     ['Then at the very same place at eight minutes past five the phone rang.', 'eight minutes past five'],
     ['The doors at the front of the bank opened at five thirty-eight that day.', 'five thirty-eight'],
     ['The snow that morning lay on the roof of the bank 20 centimetres or 8 inches deep.', '8 inches'],
+    ['They got away from the train with two hundred and fifty pounds of gold.', 'two hundred and fifty pounds'],
+    ['The bill for the whole thing came to three hundred and twelve pounds.', 'three hundred and twelve'],
+    ['The job took all of them about two and a half years to prepare.', 'two and a half years'],
   ])('never cuts inside a number, a date or a time: %s (%s)', (line, whole) => {
     // Wherever in the caption the voice comes to it: a longer or shorter run of words before it.
     for (const before of ['', 'So ', 'And so then ', 'Nobody ever found out why ']) {
@@ -383,6 +386,10 @@ describe('the lines of a caption in a look (captionLookLines, KI-988)', () => {
     // At a comma it may stand alone, and where every other split is too wide for the band.
     ['timeline, what was left', ['timeline,', 'what was left']],
     ['Twenty-one G4S staff', ['Twenty-one G4S', 'staff']],
+    // "Dr." and initials stay with the name after them; after "a.m." a line may end.
+    ['had asked Dr. Snow about', ['had asked', 'Dr. Snow about']],
+    ['and then J. P. Morgan paid.', ['and then', 'J. P. Morgan paid.']],
+    ['opened at 7:15 a.m. on Monday', ['opened at 7:15 a.m.', 'on Monday']],
     // Short enough: one line.
     ['And they waited.', ['And they waited.']],
     ['Donaudampfschifffahrtsgesellschaft', ['Donaudampfschifffahrtsgesellschaft']],

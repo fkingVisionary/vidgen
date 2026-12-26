@@ -45,10 +45,10 @@ function findWord(text: string, word: string, from: number): number {
 
 /**
  * What stands between two timed words of one written piece: a colon, a slash, an en dash, a hyphen or a degree sign,
- * with a "%", a "°" or a currency sign beside it ("7:15", "9/11", "3–2", "20°C", "$3–$5"). Not an em dash: it
- * parts two words however it is written ("time—and money").
+ * with a "%", a "°" or a currency sign beside it ("7:15", "9/11", "3–2", "20°C", "$3–$5"), or a currency sign or a
+ * "&" alone ("US$60", "AT&T"). Not an em dash: it parts two words however it is written ("time—and money").
  */
-const JOINS = /^(?:[%°]?[:/–‐‑-][$£€¥]?|°)$/;
+const JOINS = /^(?:[%°]?[:/–‐‑-][$£€¥]?|[°$£€¥&])$/;
 
 /** Each word's written form (punctuatedWords), and the words in one piece with the word before them (KI-988). */
 function writtenForms(entries: readonly WrittenEntry[]): { marked: Map<string, string>; joins: Map<string, string> } {
@@ -87,7 +87,8 @@ function writtenForms(entries: readonly WrittenEntry[]): { marked: Map<string, s
       } else {
         // The piece touching the word before, and any standing alone, go on it; that touching this word, on this one.
         const last = pieces.at(-1)!;
-        tail[i - 1] += pieces.slice(0, -1).filter(marksOnly).join('');
+        // An "&" keeps its space ("Smith & Sons"): it is read as a word, where a dash or a comma belongs to one.
+        tail[i - 1] += pieces.slice(0, -1).filter(marksOnly).map((p) => (p === '&' ? ' &' : p)).join('');
         if (marksOnly(last)) lead[i] += last;
       }
     }

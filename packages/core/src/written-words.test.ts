@@ -45,6 +45,9 @@ describe('writtenWords: the parts of one unspaced written piece are one word (KI
     ['Open 24/7, they said.', 'Open 24 7 they said', ['Open', '24/7,', 'they', 'said.']],
     ['They won 3–2.', 'They won 3 2', ['They', 'won', '3–2.']],
     ['At 20°C it melts.', 'At 20 C it melts', ['At', '20°C', 'it', 'melts.']],
+    ['For US$60 million, at AT&T.', 'For US 60 million at AT T', ['For', 'US$60', 'million,', 'at', 'AT&T.']],
+    // An "&" between two spaces parts two words and keeps its space; "$60" is one word as it is.
+    ['Smith & Sons had $60.', 'Smith Sons had 60', ['Smith &', 'Sons', 'had', '$60.']],
     ['The odds were 1,000:1 against.', 'The odds were 1,000 1 against', ['The', 'odds', 'were', '1,000:1', 'against.']],
     ['A four-storey house.', 'A four storey house', ['A', 'four-storey', 'house.']],
     ['A state-of-the-art lock.', 'A state of the art lock', ['A', 'state-of-the-art', 'lock.']],
