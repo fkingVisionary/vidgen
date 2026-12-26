@@ -6,10 +6,14 @@
  * often no more than a name ("Black Hawk", a helicopter; "Dove with Green Peas", a painting), so what the description
  * says the thing is goes before it.
  */
+import { harnessOf } from '../stage/harness.ts';
 import { largeKindOf, type LargeKind } from '../stage/scale.ts';
 
-/** What has a face of its own: an animal, or a thing made in the likeness of a person or an animal. */
-export type OwnFace = 'animal' | 'likeness';
+/**
+ * What has a face of its own: an animal, a thing made in the likeness of a person or an animal, or an animal in harness
+ * (harness.ts), of which half is an animal and half a cart, a carriage or a load.
+ */
+export type OwnFace = 'animal' | 'likeness' | 'harness';
 
 const anyOf = (...lines: string[]) => lines.join(' ').replaceAll(' ', '|').replaceAll('_', ' ');
 
@@ -173,7 +177,7 @@ export const looksAlone = (description: string): boolean =>
   NO_KIND.test(nounPhrase(description).split(' ').at(-1)!);
 
 /** What a text says of a thing's face: one of its own, none, or nothing either way (null: "Rex", "brown and white"). */
-function faceIn(text: string): OwnFace | 'none' | 'copy' | null {
+function faceIn(text: string): 'animal' | 'likeness' | 'none' | 'copy' | null {
   const noun = nounPhrase(text);
   if (NOT_ONE.test(noun) || FACELESS.test(noun)) return 'none';
   if (MAKES.test(noun)) return null;
@@ -187,9 +191,11 @@ function faceIn(text: string): OwnFace | 'none' | 'copy' | null {
  * Whether a thing has a face or legs of its own, read off the noun of its name and of its description ("Rex", "a large
  * brown guard dog"). A description that says it is another thing decides against its name ("Black Hawk", "a dark green
  * military helicopter"; "Dove with Green Peas", "a flat picture frame"). Null for every other thing: it is drawn, and
- * checked, as an object without them.
+ * checked, as an object without them. An animal and what it pulls are known before either of the two is read alone:
+ * the one was "just the animal", the other an object with no legs, and each lost the other half (KI-981).
  */
 export function ownFaceOf(name: string, description = ''): OwnFace | null {
+  if (harnessOf(name, description)) return 'harness';
   const [called, told] = [faceIn(name), faceIn(description)];
   if (told === 'none' || (called === 'none' && told !== 'likeness')) return null;
   if (called === 'likeness' || told === 'likeness') return 'likeness';

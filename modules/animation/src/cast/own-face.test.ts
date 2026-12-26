@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { ownFaceOf } from './own-face.ts';
 
+const HARNESSED = 'a brown horse harnessed to a small wooden cart';
+
 // KI-980: a guard dog, a horse or a statue was asked for with "no face, no legs", and its check failed one that had
 // them. Only the thing's own noun decides: a dog lead is no dog.
 describe('things with a face or legs of their own (KI-980)', () => {
   it.each([
     ['a large brown guard dog with a studded collar', 'animal'],
     ['the police horse', 'animal'],
-    ['two horses pulling a cart', 'animal'],
     ['a pair of horses', 'animal'],
     ['a pack of dogs, barking', 'animal'],
     ['a German shepherd lying on its side', 'animal'],
@@ -57,7 +58,6 @@ describe('things with a face or legs of their own (KI-980)', () => {
     'a chicken wing',
     "a guard dog's collar",
     'a horse box',
-    'a horse-drawn carriage',
     'a bird cage with a parrot in it',
     'a mouse trap',
     "a doll's house",
@@ -104,7 +104,6 @@ describe('things with a face or legs of their own (KI-980)', () => {
     ['The guard dog', 'large and brown, with a studded collar', 'animal'],
     ['The guard dog', 'a big mean brute with a studded collar', 'animal'],
     ['The guard dog', 'brown, leather collar', 'animal'],
-    ['The horse', 'brown, pulling a cart', 'animal'],
     ['The police horse', 'brown, with a white stripe down its nose', 'animal'],
     ['Maltese Falcon', 'a small black statuette of a bird', 'likeness'],
     ['The statue', 'a large lion on a plinth', 'likeness'],
@@ -117,4 +116,52 @@ describe('things with a face or legs of their own (KI-980)', () => {
     ['The Lion', 'a round wooden box', null],
     ['Bear costume', 'brown fur with a big round head', 'likeness'],
   ] as const)('%s, "%s": %s', (name, description, kind) => expect(ownFaceOf(name, description)).toBe(kind));
+
+  // An animal and what it pulls or carries: "just the animal ... nothing else" and "no face, no legs" both lost half.
+  it.each([
+    ['Horse and cart', HARNESSED],
+    ['Horse and cart', ''],
+    ['Horse and cart', 'an old wooden cart with two big wheels'],
+    ['Horse and carriage', 'black, with a tall wheel'],
+    ['Horse-drawn cart', 'a small wooden cart'],
+    ['a horse-drawn carriage', ''],
+    ['Cart', 'a small wooden cart pulled by a brown horse'],
+    ['Hay cart', 'a wooden cart piled high with hay, pulled by a grey donkey'],
+    ['Hay cart', 'piled high with hay and pulled by a donkey'],
+    ['Ox cart', 'brown and old'],
+    ['two horses pulling a cart', ''],
+    ['The horse', 'brown, pulling a cart'],
+    ['The coach', 'a golden carriage drawn by a team of white horses'],
+    ['The donkey', 'a grey donkey with two heavy sacks on its back'],
+    ['The mule', 'a mule laden with crates'],
+    ['Old Bess', 'a large, brown horse hitched to a small, old wagon'],
+    ['Milk cart', 'a white cart, a grey horse in front'],
+    ['Cart', 'an old cart in the lane, a brown horse harnessed to it'],
+    ['The sledge', 'a sledge pulled by six huskies'],
+    ['The missing horse and cart', ''],
+  ])('%s, "%s": an animal in harness', (name, description) => expect(ownFaceOf(name, description)).toBe('harness'));
+
+  it.each([
+    ['Horse', 'a brown horse', 'animal'],
+    ['Cart horse', 'a heavy brown horse', 'animal'],
+    ['The horse', 'a brown horse tied to a post beside a cart', 'animal'],
+    ['The horse', 'a horse carrying a rider', 'animal'],
+    ['The horse', 'a brown horse in a stable with a cart', 'animal'],
+    ['Cart', 'a wooden cart in a yard with a horse', null],
+    ['Guard dog', 'a dog pulling at its chain', 'animal'],
+    ['Cart', 'a small wooden cart', null],
+    ['Luggage cart', 'a steel cart with four wheels', null],
+    ['Horse box', 'a white trailer', null],
+    ['Horse and Carriage', 'a white van', null],
+    ['Horse and cart sign', 'a wooden pub sign', null],
+    ['Saddle', 'a leather saddle for a horse pulling a cart', null],
+    ['Cart', 'a horse-drawn cart without its horse', null],
+    ['Cart', 'a cart with a horse painted on its side', null],
+    ['Horse and cart', 'a flat picture frame with a simple landscape inside', null],
+    ['Railway carriage', 'a railway carriage with a horse in it', null],
+    ['Toy horse and cart', 'painted wood', 'likeness'],
+    ['Horse and cart', 'a small brass ornament', 'likeness'],
+  ] as const)('%s, "%s": %s, and no animal in harness', (name, description, kind) => {
+    expect(ownFaceOf(name, description)).toBe(kind);
+  });
 });

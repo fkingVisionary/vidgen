@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CAST_POSE_DESCRIPTIONS, CAST_POSE_KEYS, REAL_LIKENESS_RULE, type CastBasis, type CastPoseKey, type ChannelStylePack } from '@docengine/core';
 import { DEFAULT_VISUAL_POLICY, anchorIsStyleOnly, cartoonWithoutGuide, flatLook, type VisualPolicy } from '../visual-policy.ts';
-import type { OwnFace } from './own-face.ts';
+import { nounPhrase, ownFaceOf, type OwnFace } from './own-face.ts';
 
 /**
  * Cast prompts are deterministic (no model call): the channel's style pack,
@@ -146,15 +146,64 @@ const SITS = /\b(?:sit|sits|sitting|seated|perched)\b/i;
 const ON_THE_FLOOR = /\b(?:floor|ground|grass|kerb|curb|steps?|stairs?)\b/i;
 /** A pose that works at, on or over a piece of furniture it names. */
 const AT_FURNITURE = /\b(?:at|over|on|onto|behind|across|against)\s+(?:a|an|the|his|her|their|its)\s+(?:[a-z]+\s+)?(desk|table|bench|counter|workbench|lectern|podium)\b/i;
+/** Where a pose says what it sits on: "perched on the edge of an old barrel". */
+const SAT_ON = new RegExp(
+  '\\b(?:sit|sits|sitting|seated|perched)' +
+    '(?:\\s+(?:[a-z]+ly|down|back|up|still|alone|upright|astride|cross-legged|side-?saddle))*' +
+    '\\s+(?:on\\s+top\\s+of|on|upon|atop|astride)\\s+' +
+    '(?:(?:an?|the)\\s+(?:[a-z]+\\s+)?(?:edge|end|back|side|top|corner|rim)\\s+of\\s+)?([^,.;:()]+)',
+  'i',
+);
+/** The floor and the ground by their other names: nothing of them is drawn under a person who sits there. */
+const THE_GROUND = new RegExp(
+  '\\b(?:floor|ground|grass|kerb|curb|steps?|stairs?|staircase|landing|pavement|sidewalk|roads?|street|sand|beach' +
+    '|snow|earth|dirt|mud|lawn|field|hill(?:side)?|rug|carpet|mat|deck|roof(?:top)?|dock|pier|jetty|quay|platform' +
+    '|shore|(?:river)?bank)$',
+);
+/** Things people sit on that are no seat. A seat, or a word not known here, is asked for as a chair, as ever. */
+const NO_SEAT = new RegExp(
+  '\\b(?:crate|box|chest|trunk|suitcase|case|barrel|drum|bucket|keg|log|stump|rock|stone|boulder|bale' +
+    '|sack|bag|safe|tyre|tire|desk|table|counter|workbench|bed|bunk|mattress|cushion|pile|stack|heap)(?:e?s)?$',
+);
+/** Things of a place that are longer than the person: of a wall only the part under them. */
+const LONG_ONE = /\b(?:wall|fence|railing|ledge|(?:window)?sill|parapet|gate|branch|balustrade)(?:e?s)?$/;
+/**
+ * What a new story's pose sits its person on where that is no seat (KI-980): the words that ask for it, or null for the
+ * ground, and `said`, where the pose says so. Null where it names no such thing. Somebody "sitting on the horse" was
+ * told to be drawn on a chair, for every sitting person was.
+ */
+function satOn(doing: string): { drawn: string | null; said: string } | null {
+  const found = SAT_ON.exec(doing);
+  if (!found) return null;
+  const where = found[1]!.replace(/^(?:an?|the|his|her|their|its|some)\s+/i, '').replace(/['\u2019]s?\s+back\b/i, '');
+  const next = where.split(/\s(?:next|to|an?|the|his|her|their|its)\s/i)[0]!;
+  // "A pile of sacks" is sat on whole; of any other thing its own noun counts ("a crate of apples").
+  const heap = /^(?:[a-z]+\s+)*(?:pile|stack|heap)\s+of\s+(?=[a-z])/i.exec(next)?.[0] ?? '';
+  const on = `${heap.toLowerCase()}${nounPhrase(next.slice(heap.length))}`;
+  const said = found[0];
+  if (THE_GROUND.test(on)) return { drawn: null, said };
+  if (LONG_ONE.test(on)) return { drawn: `the part of the ${on} they sit on is drawn under them`, said };
+  const whole = `the ${on} they sit on is drawn whole under them`;
+  if (ownFaceOf(on) === 'animal') return { drawn: `${whole}, its legs on the ground`, said };
+  return heap || NO_SEAT.test(on) ? { drawn: whole, said } : null;
+}
 /**
  * What a pose must draw besides the person (CUT-2, SW-052): the seat it sits on, the desk or table it works at. Story 1's
  * drawings, told to show the person alone, sat on air at no desk (a review official, a guard, a pilot) and a judge
  * stamped down on a bench that was not there; on screen they hovered in rooms with no chair.
+ *
+ * In a new story (KI-980) somebody who sits on a horse, a crate or a wall is drawn on that and not on a chair, and on
+ * the ground on nothing (satOn). An older story's words stay as they are: a pose its check rejected is bought again
+ * only where its words change.
  */
-export function furnitureOf(doing: string): string | null {
+export function furnitureOf(doing: string, newStory = false): string | null {
   const parts: string[] = [];
-  if (SITS.test(doing) && !ON_THE_FLOOR.test(doing)) parts.push('the chair (or the stool or bench the pose names) they sit on is drawn whole under them, its legs on the ground: nobody sits on air');
-  const at = AT_FURNITURE.exec(doing);
+  // "A sack of cash sitting on its ledge": the sack sits there, and not the person.
+  const words = newStory ? doing.replace(/\bsit(?:s|ting)\s+on\s+its\b/gi, 'on its') : doing;
+  const own = newStory ? satOn(words) : null;
+  if (own?.drawn) parts.push(`${own.drawn}: nobody sits on air`);
+  if (!own && SITS.test(words) && !ON_THE_FLOOR.test(words)) parts.push('the chair (or the stool or bench the pose names) they sit on is drawn whole under them, its legs on the ground: nobody sits on air');
+  const at = AT_FURNITURE.exec(own ? words.replace(own.said, ' ') : words);
   if (at) parts.push(`the ${at[1]!.toLowerCase()} they use is drawn whole in front of them`);
   return parts.length ? `${parts.join('; ')}; this is the only thing drawn besides the person` : null;
 }
@@ -662,7 +711,7 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const newStory = alone && !!o.newStory;
   const doing = newStory ? poseWords(description) : alone ? personOnly(description) || CAST_POSE_DESCRIPTIONS.neutral : description;
   // A pose drawn alone still has the seat it sits on and the desk it works at (CUT-2).
-  const furniture = alone ? furnitureOf(doing) : null;
+  const furniture = alone ? furnitureOf(doing, newStory) : null;
   // The face is the identity: a pose that only carried the costume lost the guide's beard in every pose.
   const words = newStory ? newWords : withoutLighting;
   const same = `${face}, same facial hair and hair${features ? ` (${words(features)})` : ''}, same clothes${costume ? ` (${words(costume)})` : ''}, same colours, same proportions${stick ? ` (${STICK_BUILD})` : ''}`;
@@ -702,6 +751,14 @@ const LIVING = {
     a: 'a single inanimate object',
     the: 'The object',
     just: 'Just the object, with the face or figure such an object has',
+  },
+  // Asked for as "just the animal, nothing else" its cart was left out; as an object with no legs, its horse was.
+  harness: {
+    a: 'an animal in harness together with what it pulls or carries,',
+    the: 'The animal and what it pulls or carries',
+    just:
+      'Draw both, each whole and joined to the other as they belong, seen from the side: the animal with the face, ' +
+      'the body and the legs it has, and all of what it pulls or carries; nothing else',
   },
 } as const satisfies Record<OwnFace, unknown>;
 

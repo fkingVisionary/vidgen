@@ -326,12 +326,21 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 - issues: short, concrete problems that would look wrong on screen (empty when none).`;
 }
 
+const expected = (what: string): string =>
+  `This prop is ${what}: they are expected and never a fault (singleFigure is true for exactly one of it).`;
 /** What the check of a thing with a face or legs of its own is told of them (ownFaceOf, KI-980). */
 const ITS_OWN_FACE: Record<OwnFace, string> = {
   // A shark, told of "the legs such an animal has", could come with legs and not fail for them.
-  animal:
+  animal: expected(
     'an animal, with the face, the mouth and the limbs its kind has (a dog has four legs, a fish or a snake has none)',
-  likeness: 'a thing made with a face or a figure of its own',
+  ),
+  likeness: expected('a thing made with a face or a figure of its own'),
+  // A right drawing of a horse and cart failed twice over: for the horse's legs, and as two things (KI-981).
+  harness:
+    'This prop is an animal in harness: an animal, with the face, the mouth and the legs its kind has, and what it ' +
+    'pulls or carries. Both are expected and never a fault: singleFigure is true for the animal (or the team of them ' +
+    'the ITEM names) together with the one thing it pulls or carries, and fullBody is false where either of them is ' +
+    'missing or cut off.',
 };
 
 /**
@@ -383,7 +392,9 @@ export function qaPrompt(a: {
     `ITEM: a ${a.kind} — ${a.description}`,
     ...(a.personNote ? [askedByOwner(a.personNote, 'character', 'the person of the BASE DRAWING')] : []),
     ...(a.note ? [askedByOwner(a.note, a.kind)] : []),
-    ...(a.ownFace ? [`This prop is ${ITS_OWN_FACE[a.ownFace]}: they are expected and never a fault (singleFigure is true for exactly one of it).`] : []),
+    ...(a.ownFace ? [ITS_OWN_FACE[a.ownFace]] : []),
+    // "Only the cart, please": the horse that is gone is no fault then.
+    ...(a.ownFace === 'harness' && a.note ? ['Where its owner asks for one of the two alone, that one is enough.'] : []),
     ...(a.kind === 'pose' ? ['The BASE DRAWING image is this character as already approved: the pose must be the same person.'] : []),
     `PERIOD: ${a.period ?? 'as the description says'}`,
     a.anchored ? 'Images: STYLE ANCHOR (the approved style), then CANDIDATE (as generated), then KEYED SPRITE (cut out, on a checker of transparency shown as grey).' : 'Images: CANDIDATE (as generated), then KEYED SPRITE. No style anchor is set for this channel yet: judge the style against the channel look.',
@@ -604,6 +615,8 @@ export interface RetryWords {
   changed?: boolean;
   /** The thing has a face or legs of its own (own-face.ts). */
   ownFace?: boolean;
+  /** It is an animal with what it pulls or carries, which is never to be drawn as one of the two (harness.ts). */
+  inHarness?: boolean;
 }
 
 /** What a picture is told to be where writing was found in it: never "no text", which is text in its words. */
@@ -763,6 +776,10 @@ function instruction(r: string, kind: QaKind, w: RetryWords): string | null {
   }
   if (r === 'has text in it') return plainSurfaces(kind);
   if (r === 'has people in it') return 'draw the place empty: only its own architecture, furniture and things';
+  if (w.inHarness && (r === 'not a single figure' || r === 'not full body')) {
+    const both = `the animal and what it pulls or carries${w.asked ? ', changed as the fix says' : ''}`;
+    return `draw ${both}, joined as one, both whole, with white left free on every side`;
+  }
   if (r === 'not a single figure') {
     if (figure) return 'draw one person only, with one head and one body';
     return `draw exactly one of it, on its own${w.ownFace ? '' : ', as the plain lifeless thing it is'}`;
