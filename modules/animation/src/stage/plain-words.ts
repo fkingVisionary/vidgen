@@ -69,7 +69,11 @@ const AND_PART =
 const WRITES = '(?:(?:hand-?)?written|scribbled|scrawled|typed|lettered|chalked|spelled\\s+out|spelt\\s+out)';
 const PUT =
   `(?:${WRITES}|painted|printed|stitched|sewn|embroidered|stamped|engraved|carved|scratched|sprayed|stencill?ed` +
-  '|marked|inked|drawn)';
+  '|marked|inked|drawn|tattooed)';
+/** What it is written or sewn in: "in red letters", "in white thread", "in pink icing". */
+const WRITTEN_IN =
+  '(?:letters|lettering|capitals|type|print|ink|writing|chalk|pencil|crayon|marker|paint|charcoal|icing|thread' +
+  '|stitching)\\b';
 const COLOUR =
   '(?:(?:dark|light|pale|bright|deep)\\s+)?(?:red|black|white|blue|green|yellow|orange|gold(?:en)?|silver|brass' +
   '|gr[ea]y|brown|pink|purple|navy|cream)';
@@ -77,6 +81,11 @@ const COLOUR =
 const DESCRIBES =
   `(?:${COLOUR}|big|small|large|huge|tiny|bold|thick|thin|tall|old|neat|messy|fine|curly|curved|fancy|ornate` +
   '|elegant|faded|faint|bright|dark|light|pale|glowing|neon|foreign|strange|printed|painted|raised|some|more)';
+
+/** "A yellow vest marked POLICE over a dark blue uniform": what a thing is worn over is no place on it. */
+const GARMENT =
+  '(?:uniforms?|(?:t-)?shirts?|blouses?|jumpers?|sweaters?|jackets?|coats?|suits?|dress(?:es)?|overalls|jumpsuits?' +
+  '|clothes|clothing|trousers|jeans|skirts?)';
 
 const DENY = '(?:with\\s+no|without|free\\s+(?:of|from)|and\\s+no|no)';
 /** Up to three describing words before what is denied ("no visible lettering", "without his usual badge"). */
@@ -88,6 +97,7 @@ const SEPARATOR = '(?:\\s*,\\s*(?:(?:or|and|nor)\\s+)?|\\s+(?:or|and|nor)\\s+|\\
 /** How surely there is none: "at all", "anywhere", "in the picture", "or the like". */
 const SURELY = new RegExp(
   '^(?:\\s+(?:at\\s+all|anywhere(?:\\s+else)?|whatsoever|visible|shown|of\\s+any\\s+(?:kind|sort)' +
+    `|(?:showing|to\\s+see)(?=${CLAUSE_END})` +
     `|to\\s+be\\s+(?:seen|read)|${PUT}(?=${CLAUSE_END})` +
     '|(?:in|above|around|behind|below|beside|between|inside|near|under)\\s+(?:it|them)' +
     '|in\\s+(?:any\\s+language|(?:the\\s+)?(?:picture|image|frame|scene|shot|view|sight|background)))' +
@@ -103,9 +113,13 @@ const PEOPLE =
 const LOOK = `(?:${COLOUR}|plain|blank)\\b`;
 const PLACE_NOUN = `(?!${STOP}|${OWN}\\b)${WORD}`;
 const OR = '(?:(?:\\s*,)?\\s+(?:or|nor)\\s+|\\s*/\\s*)';
-/** "On the tail", "on screens", "on tie or lapel", "engraved on it": where the first of a list of places stands. */
+/**
+ * "On the tail", "on screens", "on tie or lapel", "engraved on it": where the first of a list of places stands. "Above
+ * the door" is one too: "a counter with no signs above the door" was left a counter above the door.
+ */
 const ON_PLACE = new RegExp(
-  `^\\s+(?:(?:${PUT}\\s+)?(?:on|across)|${PUT}\\s+(?:in|into|over|along|around|above))\\s+` +
+  `^\\s+(?:above|over(?!\\s+(?:${WORD}\\s+){0,4}${GARMENT}\\b))\\s+${SPOT}` +
+    `|^\\s+(?:(?:${PUT}\\s+)?(?:on|across)|${PUT}\\s+(?:in|into|over|along|around|above))\\s+` +
     '(?:(?:or|and)\\s+(?:around|above|below|near|in|inside|under|behind)\\s+)?' +
     `(?:${SPOT}|(?:${PART}|clothing|paper|screen)${PART_END}` +
     `|(?!${LOOK}|${STOP}|${PEOPLE})${WORD}(?=${CLAUSE_END}|${OR})` +
@@ -134,7 +148,7 @@ const AND_BARE = new RegExp(`^\\s+and\\s+(?!${PEOPLE})${PLACE_NOUN}(?=${CLAUSE_E
 /** The words before the last place of a list: "on", ", doors or", "and on", "painted along". */
 const LISTED_BY = new RegExp(
   '^(?:.*(?:\\b(?:or|nor|and)\\b|/))?\\s*' +
-    `(?:${PUT}\\s+(?:in|into|over|along|around|above|on|across)\\b|(?:on|across)\\b)?\\s*`,
+    `(?:${PUT}\\s+(?:in|into|over|along|around|above|on|across)\\b|(?:on|across|above|over)\\b)?\\s*`,
   'i',
 );
 
@@ -142,19 +156,23 @@ const LISTED_BY = new RegExp(
  * How much of what stands after a denial only says where there is none, the whole list of it ("on the tail, doors or
  * belly"). Only its first place was read, and the rest became something denied: "no text on the screens or papers" was
  * "no papers", and "no badges on the chest or sleeves" a uniform with no sleeves. `only`: its clause does nothing but
- * deny. `place`: the last one of its list.
+ * deny. `place`: the last one of its list; `from`: where the first one's own words begin.
  */
-function nowhere(rest: string, only: boolean): { length: number; place: string } {
+function nowhere(rest: string, only: boolean): { length: number; place: string; from: number } {
   let length = 0;
   let place = '';
+  let from = 0;
   for (;;) {
     const left = rest.slice(length);
     const on = ON_PLACE.exec(left);
     const more = place ? (OR_PLACE.exec(left) ?? AND_PLACE.exec(left) ?? (only ? AND_BARE.exec(left) : null)) : null;
     const m = SURELY.exec(left) ?? on ?? more;
-    if (!m) return { length, place };
+    if (!m) return { length, place, from };
     length += m[0].length;
-    if (m !== null && (m === on || m === more)) place = m[0].replace(LISTED_BY, '');
+    if (m !== on && m !== more) continue;
+    const first = !place;
+    place = m[0].replace(LISTED_BY, '');
+    if (first) from = length - place.length;
   }
 }
 
@@ -166,6 +184,11 @@ const DENIED_WITH = new RegExp(
     `((?:${SEPARATOR}${PLAINLY}${DENIED}${NOT_OF})+)`,
   'gi',
 );
+/**
+ * The comma before the last thing denied with the writing. "No tie, jacket or badge" was left "no tie, jacket", which
+ * asks for the jacket: it is "no tie or jacket" once the badge is cut.
+ */
+const LAST_OF_LIST = /\s*,\s*(?=[\w-]+$)/;
 const DENIES_WRITING = new RegExp(`^(?:no|without)\\s+${DENIED}`, 'i');
 const NOTHING_WRITTEN = /\b(?:with\s+|and\s+)?nothing\s+(?:is\s+)?(?:written|printed)\b/gi;
 
@@ -176,10 +199,6 @@ const SAYS =
 const HAS =
   '(?:(?:(?:marked|printed|painted|stamped|covered|filled|embroidered|engraved|decorated)\\s+(?:with|in)|full\\s+of' +
   '|with|bearing|showing|displaying|carrying|featuring|having|and|of)\\s+)';
-/** "A yellow vest marked POLICE over a dark blue uniform": what a thing is worn over is no place on it. */
-const GARMENT =
-  '(?:uniforms?|(?:t-)?shirts?|blouses?|jumpers?|sweaters?|jackets?|coats?|suits?|dress(?:es)?|overalls|jumpsuits?' +
-  '|clothes|clothing|trousers|jeans|skirts?)';
 /** "A sign reading HELP over his head" is how somebody holds it. */
 const OVER_HIM = '(?:over|above)\\s+(?:his|her|their|its)\\s+(?:heads?|shoulders?|face|eyes|mouth|knees?|lap)\\b';
 /** Where the writing is, and what it is written in ("on the chest", "painted across the window", "in red letters"). */
@@ -187,10 +206,11 @@ const PLACED =
   `(?:\\s+(?:(?:${PUT}\\s+)?(?:(?!over\\s+${OWN}\\s+(?:(?!${STOP})${WORD}\\s+){0,3}${GARMENT}\\b|${OVER_HIM})` +
   `(?:on|across|over|along|around|above|down)\\s+${SPOT}${AND_PART}?|by\\s+hand\\b` +
   '|on\\s+top\\b(?!\\s+of)' +
-  `|in\\s+(?:(?!${JOIN})[\\w-]+\\s+){0,3}` +
-  '(?:letters|lettering|capitals|type|print|ink|writing|chalk|pencil|crayon|marker|paint)\\b' +
+  '|in\\s+(?:each|every|all)\\s+(?:\\w+\\s+)?corners?\\b' +
+  `|in\\s+(?:(?!${JOIN})[\\w-]+\\s+){0,3}${WRITTEN_IN}` +
   // "In blue" goes with the words it colours: "a white van with the words POLICE in blue" was left a van in blue.
-  `|in\\s+${COLOUR}(?:\\s+and\\s+${COLOUR})?(?=${CLAUSE_END}|\\s+(?:on|across|along|over|with|and|at)\\b))` +
+  `|in\\s+${COLOUR}(?:\\s+and\\s+${COLOUR})?` +
+  `(?=${CLAUSE_END}|\\s+(?:(?:on|across|along|over|with|and|at)\\b|${ARRANGED})))` +
   `|${PUT}(?=${CLAUSE_END}|\\s+(?:on|across|over|in|and|with|at)\\b)` +
   `|(?:pinned|taped|clipped|attached|stuck|glued|tied|sewn|fixed)\\s+(?:to|on|onto)\\s+${SPOT}` +
   '|from\\s+(?:\\d+|zero|one)\\s+to\\s+\\w+))';
@@ -261,17 +281,21 @@ const TIME = new RegExp(
 /** What may stand after writing's own name; before another noun it only describes that one ("a word processor"). */
 const NOT_A_PART =
   '(?=\\s*(?:$|[,;.:()\\u0001])|\\s+(?:above|across|along|and|around|at|below|by|covering|down|for|from|in|of|on|or' +
-  '|over|painted|printed|running|stitched|that|under|which|with)\\b' +
-  // How the thing itself is, never its writing: "with a name tag hanging from his neck" is no man who hangs.
+  '|over|painted|printed|running|sewn|stitched|tattooed|that|under|which|with)\\b' +
+  // How the thing itself is, never its writing: "with a name tag hanging from his neck" is no man who hangs, so only
+  // what things hang on is read as where the thing hangs.
   '|\\s+(?:worn\\s+(?!away\\b|off\\b)|(?:parked|driving|waiting|standing|moored|leading)\\b' +
-  '|(?:pinned|taped|clipped|attached|stuck|glued|tied|sewn|fixed)\\s+(?:to|on|onto)\\b))';
+  '|hanging\\s+(?:on|from|against)\\s+(?:an?|the)\\s+(?:\\w+\\s+)?' +
+  '(?:hooks?|walls?|doors?|pegs?|rails?|racks?|nails?)\\b' +
+  '|(?:beside|behind|near|next\\s+to|between|against|outside|inside)\\s+(?:an?|two|three|some)\\b' +
+  '|(?:pinned|taped|clipped|attached|stuck|glued|tied|fixed)\\s+(?:to|on|onto)\\b))';
 const SAID_WORDS = '(?<=\\b(?:words?|text|wording|slogan|caption|headline|inscription))';
 const NOT_ING = `(?:(?!${JOIN}|\\w+ing\\b)[\\w'’-]+\\s+)`;
 /** "with rows of numbers", "and a name tag", "covered in writing", ", gold lettering on the glass". */
 const WITH_WRITING = new RegExp(
   // "Red and black numbers": what is joined before the writing describes it too, and goes with it.
   `(^|[,;(]\\s*|\\.\\s+|\\b${HAS})((?:(?:${DESCRIBES}(?:\\s*,)?\\s+)+and\\s+)?${NOT_ING}{0,4}?` +
-    `(?:(?:rows?|lines?|pages?|lots?|columns?|strings?|bits?)\\s+of\\s+${NOT_ING}{0,2})?)` +
+    `(?:(?:rows?|lines?|lots?|columns?|strings?|bits?)\\s+of\\s+${NOT_ING}{0,2})?)` +
     `(${WRITTEN})${NOT_OF}` +
     // "The word POLICE", "the text: pay up", "the words Grand opening" as far as the picture goes on.
     `(?:(?:\\s+${SAID}|${SAID_WORDS}\\s*:\\s*[^,;.()\\u0001]{1,120})?${NOT_A_PART}` +
@@ -301,6 +325,28 @@ const WITH_CAPITALS = new RegExp(
     `${CAPITALS}(?:\\s+(?:(?:of|the|and|&)\\s+)?(?:${CAPITALS}|\\d+\\b)){0,5}` +
     `(?:${PLACED}+|(?=\\s+(?:(?:on|across|over)\\s+an?|worn)\\s))`,
   'g',
+);
+/**
+ * "A banner with FREE THE FIVE", "the sign CLOSED on a door": what carries words has them on it wherever it is said to
+ * be, as far as its clause or the picture's next thing.
+ */
+const CARRIES_CAPITALS = new RegExp(
+  `(?<=\\b${CARRIER}\\s)((?:with|bearing|showing|displaying|featuring)\\s+)(?!${NAMED_IN_CAPITALS})` +
+    `${CAPITALS}(?:\\s+(?:(?:of|the|and|&)\\s+)?(?:${CAPITALS}|\\d+\\b)){0,7}(?=${CLAUSE_END}|\\s+${GOES_ON})`,
+  'g',
+);
+const SIGN_SAYS = new RegExp(
+  '(?<=\\b(?:signs?|posters?|banners?|placards?|notices?|headlines?|labels?|plaques?|stickers?))()' +
+    `\\s+(?!${NAMED_IN_CAPITALS})${CAPITALS}(?:\\s+(?:(?:of|the|and|&)\\s+)?(?:${CAPITALS}|\\d+\\b)){0,7}` +
+    `(?=${CLAUSE_END}|\\s+${GOES_ON})`,
+  'g',
+);
+/** "The sum 39 million", "an amount of $500": the figure goes, and the sum that somebody writes stays. */
+const SUM_SAID = new RegExp(
+  '(?<=\\b(?:sums?|amounts?|figures?|prices?|totals?))\\s+(?:of\\s+)?[$£€]?\\d[\\d.,]*(?<![.,])' +
+    '(?:\\s+(?:hundred|thousand|million|billion|per\\s?cent|dollars?|pounds?|crowns?|kronor|marks?|francs?|euros?))*' +
+    `(?=${CLAUSE_END}|\\s+${STOP})`,
+  'gi',
 );
 /** Letters are post, unless they are said to be painted on something ("gold letters across the window"). */
 const PAINTED_LETTERS = new RegExp(
@@ -361,6 +407,12 @@ const DICTATES_QUOTED = new RegExp(
     `(?:\\s*:)?\\s+)?(?:${SAYS}(?:\\s*:)?\\s+)?${QUOTES}${ON_IT}`,
   'gi',
 );
+/** 'A man called "Red" by his friends': who calls him so goes with the name. */
+const CALLED = new RegExp(
+  `\\s*\\b(?:called|nicknamed|dubbed|known\\s+as)\\s+${QUOTES}` +
+    `\\s+(?:by|among)\\s+(?:(?:all|most|some)\\s+(?:of\\s+)?)?(?:(?:the|his|her|its|their)\\s+)?(?!${STOP})${WORD}`,
+  'gi',
+);
 /** A name for someone or something, in quotes and small letters: 'the "boss" of the gang'. */
 const NICKNAME = new RegExp(
   `(\\b(?:the|an?|his|her|their|so-called)\\s+)["“‘']([a-z][a-z -]{1,30})["”’']` +
@@ -402,6 +454,11 @@ export interface PlainWords {
   text: string;
   /** What was cut, for the notes; empty: nothing. */
   cut: string[];
+  /**
+   * The first clause went with its writing, and others stay: a thing's own name is mostly there ("a newspaper with a
+   * big headline, folded in half"), so the words no longer say what is drawn.
+   */
+  headless?: true;
 }
 
 const squeezed = (x: string) => x.replace(/\s+/g, ' ').trim();
@@ -421,13 +478,16 @@ const ON_A_PART = new RegExp(
  * The words that join what stands after a cut to what stood before it, and how much of `rest` they stand for: "with no
  * signs and a long counter" is "with a long counter", "with green text on a black screen" is "with a black screen".
  */
-function rejoined(joined: string, rest: string): { keep: string; skip: number } {
+function rejoined(joined: string, rest: string, before = ''): { keep: string; skip: number } {
   const on = /^of\b/i.test(joined) ? null : ON_A_PART.exec(rest);
   const onIt = /^(?:bearing|showing|displaying|and)\b/i.exec(joined)?.[0] ?? 'with';
   if (on) return { keep: ` ${onIt} `, skip: on[0].length };
   const and = AND.exec(rest);
   const has = /^(?:with|bearing|showing|displaying|carrying|featuring|having)\b/i.test(joined);
   if (!and || !has) return { keep: '', skip: 0 };
+  // "A panel with dials showing numbers and a joystick": the joystick is on the panel, never on the dials.
+  const onAPart = /^(?:bearing|showing|displaying)\b/i.test(joined) && /\bwith\s[^,;.]*$/i.test(before);
+  if (onAPart) return { keep: '', skip: 0 };
   const ownWord = /^(?:with|without)\b/i.test(rest.slice(and[0].length));
   return { keep: ownWord ? ' ' : ` ${joined.split(/\s+/)[0]!} `, skip: and[0].length };
 }
@@ -478,6 +538,13 @@ const ON_ITSELF = new RegExp(`(?:^(?:it|them|anything)|\\b(?:${PART}|${GARMENT}|
 /** "Without the word POLICE on it", "no letter H": the word itself goes too. */
 const THE_WORD = new RegExp(`^\\s*:?\\s+(?:${IN_CAPITALS}(?:\\s+${IN_CAPITALS}){0,7}|${QUOTES})`);
 
+/** The places of a list that are there themselves: "the crates or barrels" are, "the signs" would be writing. */
+const placesOf = (list: string): string =>
+  list
+    .split(new RegExp(SEPARATOR))
+    .filter((x) => !new RegExp(`^(?:${OWN}\\s+)?${DENIED}$`, 'i').test(x.trim()))
+    .join(' and ');
+
 function withoutDenials(text: string, cut: string[]): string {
   const first = replacedAll(text, NOTHING_WRITTEN, (m, rest) => {
     const { length } = nowhere(rest, false);
@@ -489,21 +556,22 @@ function withoutDenials(text: string, cut: string[]): string {
     if (DENIES_WRITING.test(m[1]!)) return { put: m[0], skip: 0 };
     const { length } = nowhere(rest, true);
     cut.push(squeezed((m[2]! + rest.slice(0, length)).replace(/^[\s,]*(?:(?:or|and|nor)\s+)?/i, '')));
-    return { put: m[1]!, skip: length };
+    return { put: m[1]!.replace(LAST_OF_LIST, ' or '), skip: length };
   });
   return replacedAll(second, DENIAL, (m, rest) => {
     const joined = m[1]!.toLowerCase().replace(/\s+/g, ' ');
     const word = THE_WORD.exec(rest)?.[0].length ?? 0;
-    const { length: where, place } = nowhere(rest.slice(word), joined === 'no');
+    const { length: where, place, from } = nowhere(rest.slice(word), joined === 'no');
     const length = word + where;
     const after = rest.slice(length);
     cut.push(squeezed(m[0] + rest.slice(0, length)));
     const also = (place ? ALSO_PEOPLE : ALSO).exec(after);
     if (also) return { put: `${joined} `, skip: length + also[0].length };
     if (THERE.test(after) && place && !ON_ITSELF.test(place)) {
-      const last = squeezed(`${m[0]}${rest.slice(0, length - place.length)}`);
-      cut[cut.length - 1] = last.replace(/(?:[\s,]+(?:or|nor|and|on|across))+$/i, '');
-      return { put: joined === 'no' ? place : ` with ${place}`, skip: length };
+      const there = placesOf(rest.slice(word + from, length)) || place;
+      const gone = rest.slice(0, there === place ? length - place.length : word + from);
+      cut[cut.length - 1] = squeezed(`${m[0]}${gone}`).replace(/(?:[\s,]+(?:or|nor|and|on|across|above|over))+$/i, '');
+      return { put: joined === 'no' ? there : ` with ${there}`, skip: length };
     }
     const alone = joined === 'no' && /(?:^|[,;.(])\s*$/.test(m.input.slice(0, m.index));
     if (alone) return { put: '', skip: length + (BY_A_THING.exec(after)?.[0].length ?? 0) };
@@ -614,12 +682,13 @@ function withoutDictated(text: string, cut: string[], of: WordsOf): string {
     cut.push(squeezed(all));
     return '';
   });
+  out = out.replace(CALLED, gone);
   out = out.replace(DICTATES_QUOTED, (all: string, at: number, whole: string) => quoted(all, whole.slice(0, at)));
   out = out.replace(TIME, gone);
   for (const re of [DICTATES_CAPITALS, DICTATES_ON, DICTATES])
     out = out.replace(re, (all: string, at: number, whole: string) => said(all, whole.slice(0, at)));
   out = out.replace(PAGE_WRITTEN, gone);
-  for (const re of [WITH_WRITTEN, WITH_CAPITALS, WITH_WRITING, PAINTED_LETTERS]) {
+  for (const re of [WITH_WRITTEN, WITH_CAPITALS, CARRIES_CAPITALS, SIGN_SAYS, WITH_WRITING, PAINTED_LETTERS]) {
     out = replacedAll(out, re, (m, rest) => {
       const joined = m[1] ?? '';
       const kept = { put: m[0], skip: 0 };
@@ -639,11 +708,12 @@ function withoutDictated(text: string, cut: string[], of: WordsOf): string {
       }
       gone(m[0]);
       if (!/\w/.test(joined)) return { put: `${joined}${CUT}`, skip: 0 };
-      const { keep, skip } = rejoined(joined, rest);
+      const { keep, skip } = rejoined(joined, rest, m.input.slice(0, m.index));
       return { put: `${CUT}${keep}`, skip };
     });
   }
   if (person) out = out.replace(WORD_SAID, gone);
+  out = out.replace(SUM_SAID, gone);
   return out.replace(NUMBERED, (all: string, at: number, whole: string) => {
     const before = whole.slice(0, at);
     const its = ITS_OBJECT.test(before);
@@ -656,10 +726,7 @@ function withoutDictated(text: string, cut: string[], of: WordsOf): string {
   });
 }
 
-/**
- * A clause after its cuts: no word left hanging; empty where its own thing is made to be written on, and was to be. A
- * `whole` one lost nothing, and its last word stays ("lights on"). Who "holds a card" still holds it.
- */
+/** A clause after its cuts: no word left hanging. A `whole` one lost nothing, and its last word stays ("lights on"). */
 function tidyClause(clause: string, of: WordsOf, whole: boolean): string {
   let c = squeezed(clause.replace(LEFT_PLACE, '').replaceAll(CUT, ' '))
     .replace(/\(\s*\)/g, '')
@@ -669,25 +736,43 @@ function tidyClause(clause: string, of: WordsOf, whole: boolean): string {
     if (!whole) c = c.replace(LEFT_AT_END[of], '');
     c = c.replace(LEFT_AT_START, '').replace(/^[\s:–—-]+|[\s:–—-]+$/g, '');
   }
-  const held = of === 'person' && DOES.test(c);
-  return clause.includes(CUT) && WRITTEN_THING.test(c) && !held ? '' : c;
+  return c;
 }
+
+/**
+ * Whether a tidied clause goes as well: its own thing is made to be written on, and was to be. Who "holds a card"
+ * still holds it.
+ */
+const goesToo = (clause: string, left: string, of: WordsOf): boolean =>
+  clause.includes(CUT) && WRITTEN_THING.test(left) && !(of === 'person' && DOES.test(left));
 
 /** The clauses of a text, each as it stands. */
 const clausesOf = (text: string): string[] =>
   text.split(/[,;]|(?<=[.!?])\s+/).map((c) => squeezed(c.replace(/[.!?]+\s*$/, '')));
 
-/** `text` with its clauses tidied; those that stand in `was` as well lost nothing, and keep their last word. */
-function tidied(text: string, was: string, of: WordsOf): string {
+/**
+ * `text` with its clauses tidied; those that stand in `was` as well lost nothing, and keep their last word. `headless`:
+ * the first of them that says anything went with its writing.
+ */
+function tidied(text: string, was: string, of: WordsOf): { text: string; headless: boolean } {
   const whole = new Set(clausesOf(was));
+  let first = true;
+  let headless = false;
+  const clauseOf = (c: string): string => {
+    const left = tidyClause(c, of, whole.has(squeezed(c)));
+    const goes = goesToo(c, left, of);
+    if (first && goes) headless = true;
+    if (left) first = false;
+    return goes ? '' : left;
+  };
   const sentence = (x: string): string => {
     const end = /[.!?]+\s*$/.exec(x)?.[0] ?? '';
     const clauses = x.slice(0, x.length - end.length).split(',');
-    const kept = clauses.map((c) => tidyClause(c, of, whole.has(squeezed(c)))).filter(Boolean).join(', ');
+    const kept = clauses.map(clauseOf).filter(Boolean).join(', ');
     return kept && kept + end.trim();
   };
   const part = (x: string) => x.split(/(?<=[.!?])\s+/).map(sentence).filter(Boolean).join(' ');
-  return text.split(';').map(part).filter(Boolean).join('; ');
+  return { text: text.split(';').map(part).filter(Boolean).join('; '), headless };
 }
 
 /** How often a text is gone over at most: one cut can bring another together ("with a name tag and a number"). */
@@ -700,12 +785,15 @@ const PASSES = 4;
  */
 export function plainWords(text: string, of: WordsOf = 'thing'): PlainWords {
   const cut: string[] = [];
+  let headless = false;
   let now = text.trim().replace(NICKNAME, '$1$2');
   for (let i = 0; i < PASSES; i++) {
     const before = cut.length;
     const next = withoutDictated(withoutDenials(now, cut), cut, of);
     if (cut.length === before) break;
-    now = tidied(next, now, of);
+    const left = tidied(next, now, of);
+    headless ||= left.headless;
+    now = left.text;
   }
-  return { text: now, cut };
+  return { text: now, cut, ...(headless && now ? { headless } : {}) };
 }

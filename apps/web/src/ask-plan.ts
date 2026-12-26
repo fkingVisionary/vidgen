@@ -28,8 +28,8 @@ export const ASK_WORDS = {
   },
   /** The same with a time to go public: YouTube keeps it private until then, whatever privacy is chosen. */
   publishAt: (when: string) => `Approve this video and schedule it on YouTube? It goes up as Private and turns Public on ${when}.`,
-  /** A failed job run again: what it already paid for is kept and used. */
-  retry: 'Try this again? It can spend money. Work already paid for is reused.',
+  /** A failed job run again: what it already paid for is kept and used, but for what RETRY_KEEPS says. */
+  retry: 'Try this again? It can spend money. Work already paid for is reused, unless the studio was updated since.',
   /** One paid look by the Judge. */
   judge: 'Ask the Judge? It costs about $0.15.',
   /** The same look where the page cannot tell whether it is paid for here: the most it can cost. */
@@ -42,6 +42,15 @@ export const ASK_WORDS = {
   autopilot: 'Run the autopilot now? The studio’s own checker looks at this now and does only what the channel lets it do on its own. A look costs about $0.15. A step it starts can cost more.',
   autopilotPractice: 'Run the autopilot now? The studio’s own checker looks at this now and does only what the channel lets it do on its own. This is a practice run, so it costs nothing.',
 } as const;
+
+/**
+ * What a Retry reuses, where a step's answers are kept (a script, the presenter's lines, a storyboard, a story's
+ * structure), KI-974. They are kept with the instructions they were asked by: where an update of the studio changed
+ * those since, all of them are asked for anew, at the step's usual price. The pages promised that none is paid twice.
+ */
+export const RETRY_KEEPS =
+  'Retry goes on from the answers already received: they are not paid again, unless the studio was updated since. ' +
+  'Then it may start again, at its usual price.';
 
 /** What a page knows of the studio's providers (the health view's list): which of them are stand-ins. */
 type Providers = readonly { kind: string; mock: boolean }[] | null | undefined;

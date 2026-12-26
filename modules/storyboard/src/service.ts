@@ -41,7 +41,17 @@ import {
   setVisualSelection,
   updateVisualProfileFamily,
 } from './profiles.ts';
-import { PREVIEW_STATUSES, loadStoryboardInputs, loadStoryboardView, loadVisualLibrary, loadVisualProduction, loadVisualProfileHistory, phaseAllowed, storyboardSummary } from './views.ts';
+import {
+  PREVIEW_STATUSES,
+  loadStoryboardInputs,
+  loadStoryboardView,
+  loadVisualLibrary,
+  loadVisualProduction,
+  loadVisualProfileHistory,
+  phaseAllowed,
+  replansWhole,
+  storyboardSummary,
+} from './views.ts';
 
 /**
  * The editor's side of the Storyboard Engine: plan a storyboard of a voice
@@ -155,7 +165,8 @@ export class StoryboardService {
       const row = await this.version(storyboardId);
       if (!row.voiceRunId || !row.voiceAssemblyId) throw new ConflictError(`Storyboard v${row.version}'s narration no longer exists: plan a new storyboard`);
       const base = { id: row.id, version: row.version, runId: row.voiceRunId, assemblyId: row.voiceAssemblyId };
-      const job = await this.enqueue(row.project, row.scope === 'FULL', actor, reason(row.version), async (tx, p) => {
+      const whole = await replansWhole(this.db, row);
+      const job = await this.enqueue(row.project, whole, actor, reason(row.version), async (tx, p) => {
         await requireNewest(tx, p.id, expected);
         const production = await resolveVisualProduction(tx, p.id);
         return { ...request(base), selectionRevision: production.revision };

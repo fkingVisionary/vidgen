@@ -3,7 +3,6 @@ import { ConflictError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../auth.ts';
-import { boardCacheOf } from '../board-cache.ts';
 import { VISUAL_GENERATION_HELD, nudgeAfterDecision, visualGenerationHeld, type AppContainer } from '../container.ts';
 import { loadResearchView } from '../research-views.ts';
 import { architecturePreflight } from '../story-views.ts';
@@ -19,17 +18,11 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     if (!project) throw new NotFoundError('Project', id);
     return project;
   };
-  const open = c.env.EPISODES_ENABLED ? () => boardCacheOf(c).episodes() : null;
   const detail = async (id: string) => {
-    const d = await loadProjectDetail(c.db, c.projects, c.storyboards, c.providers, c.autopilot, id, open);
+    const episodes = c.env.EPISODES_ENABLED;
+    const d = await loadProjectDetail(c.db, c.projects, c.storyboards, c.providers, c.autopilot, id, episodes);
     if (!d) throw new NotFoundError('Project', id);
     return d;
-  };
-
-  /** After a change made here: the episodes are read anew too, so the answer does not carry a step just done (KI-976). */
-  const changed = (id: string) => {
-    boardCacheOf(c).clear();
-    return detail(id);
   };
 
   /** The projects; archived films are left out unless ?include=archived (the header says how many were left out). */
@@ -48,7 +41,7 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     const named = (key: 'targetMinutesMin' | 'targetMinutesMax') => (body as Record<string, unknown>)[key] !== undefined;
     const { targetMinutesMin: _min, targetMinutesMax: _max, ...unset } = input;
     const project = await c.projects.createProject(named('targetMinutesMin') || named('targetMinutesMax') ? input : unset, actorOf(req));
-    return reply.code(201).send(await changed(project.id));
+    return reply.code(201).send(await detail(project.id));
   });
 
   app.get('/api/projects/:id', async (req) => detail(Params.parse(req.params).id));
@@ -94,7 +87,7 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     // One of an episode's projects: its Director looks too, so a hold the decision answered is lifted now, not at its next
     // sweep (L0-FRAME: the frame's script or narration approved on its own page at L0).
     if (project.episodeId) c.director?.nudge(project.episodeId);
-    return reply.code(201).send(await changed(project.id));
+    return reply.code(201).send(await detail(project.id));
   });
 
   /** Research dossier viewer: latest version, or ?version=N. */
@@ -110,7 +103,7 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.post('/api/projects/:id/rewind', async (req) => {
     const project = await requireProject(req.params);
     await c.projects.rewind(project.id, RewindInput.parse(req.body ?? {}), actorOf(req));
-    return changed(project.id);
+    return detail(project.id);
   });
 
   /**
@@ -124,7 +117,7 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     const actor = actorOf(req);
     await c.projects.archiveProject(project.id, input, actor);
     req.log.info({ actor, projectId: project.id, reason: input.reason }, 'film archived');
-    return changed(project.id);
+    return detail(project.id);
   });
 
   /** Bring an archived film back ({ reason? }): it is where it was, and behaves as before. */
@@ -134,6 +127,6 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     const actor = actorOf(req);
     await c.projects.unarchiveProject(project.id, input, actor);
     req.log.info({ actor, projectId: project.id, reason: input.reason ?? null }, 'film brought back');
-    return changed(project.id);
+    return detail(project.id);
   });
 }

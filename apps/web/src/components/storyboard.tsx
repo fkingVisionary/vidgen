@@ -24,9 +24,9 @@ import {
   type VisualTreatment,
 } from '@docengine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { createContext, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../api.ts';
-import { TONE_PILL, whyChain } from '../storyboard-plan.ts';
+import { TONE_PILL, whyChain, type PlanTerms } from '../storyboard-plan.ts';
 import { pill, primary, secondary, summary, tag } from './ui.ts';
 
 /**
@@ -36,6 +36,12 @@ import { pill, primary, secondary, summary, tag } from './ui.ts';
  * change of one already saved; a version saved elsewhere in the meantime
  * is a 409 that keeps what the editor wrote.
  */
+
+/**
+ * What the tick of every paid plan on the page says (planTerms), given once by the page: the ticks are far apart, in
+ * the actions, the overview, the shots and the checks. With no page around it a tick names the ceiling alone.
+ */
+export const PlanTermsContext = createContext<PlanTerms>({ cost: 'within the planning ceiling', again: null });
 
 /** Read the storyboard views, the project and the visual profiles again after a change. */
 export function useStoryboardRequest<T, R = unknown>(fn: (arg: T) => Promise<R>, onDone?: (result: R) => void) {

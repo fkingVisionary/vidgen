@@ -85,6 +85,7 @@ import {
   shotFormProblems,
   shotPatch,
   statusNoteText,
+  planTerms,
   storyboardNote,
   summaryLine,
   takesApproved,
@@ -372,6 +373,9 @@ describe('versions, inputs and the project page', () => {
     expect(versionLabel(summary())).toBe('v3 — In review — Edited (from v2) · preview');
     expect(versionLabel(summary({ version: 1, origin: 'GENERATED', baseVersion: null, scope: 'FULL', status: 'CHANGES_REQUESTED', stale: true }))).toBe('v1 — Changes requested — Planned from the narration · stale');
     expect(summaryLine(summary())).toBe('v3 · In review · preview · 1:49.8 · 14 beats, 16 shots');
+    // KI-992: stored as a preview, and of the whole story all the same.
+    expect(versionLabel(summary({ wholeStory: true }))).toBe('v3 — In review — Edited (from v2)');
+    expect(summaryLine(summary({ wholeStory: true }))).toBe('v3 · In review · whole script · 1:49.8 · 14 beats, 16 shots');
   });
 
   it('read the inputs strip from what the version froze, the takes approved now', () => {
@@ -392,7 +396,7 @@ describe('versions, inputs and the project page', () => {
   });
 
   it('show the Storyboard pill once narration is under review, with what needs doing', () => {
-    const p = (status: ProjectDetailView['status'], storyboard: StoryboardSummaryView | null = null, failedFromStatus: ProjectDetailView['failedFromStatus'] = null) => ({ status, storyboard: storyboard && { ...storyboard, approved: null }, failedFromStatus });
+    const p = (status: ProjectDetailView['status'], storyboard: StoryboardSummaryView | null = null, failedFromStatus: ProjectDetailView['failedFromStatus'] = null) => ({ status, storyboard: storyboard && { ...storyboard, approved: null }, failedFromStatus, jobs: [] as ProjectDetailView['jobs'] });
     expect(hasStoryboardPage(p('SCRIPT_APPROVED'))).toBe(false);
     expect(hasStoryboardPage(p('VOICE_REVIEW'))).toBe(true);
     expect(hasStoryboardPage(p('FAILED', null, 'VISUAL_PLANNING'))).toBe(true);
@@ -402,8 +406,36 @@ describe('versions, inputs and the project page', () => {
     expect(storyboardNote(p('VOICE_REVIEW', summary({ stale: true })))).toBe('stale');
     expect(storyboardNote(p('STORYBOARD_APPROVED', summary({ scope: 'FULL', version: 4 })))).toBe('v4');
     expect(storyboardNote(p('STORYBOARD_REVIEW', summary({ scope: 'FULL' })))).toBe('approval needed');
-    expect(storyboardNote(p('VISUAL_PLANNING'))).toBe('planning…');
+    // Planning only while a job of it waits or runs: sent back, it waits for the owner (KI-976).
+    const planning = (...jobs: [string, string][]) => {
+      const views = jobs.map(([type, status]) => ({ type, status })) as ProjectDetailView['jobs'];
+      return storyboardNote({ ...p('VISUAL_PLANNING'), jobs: views });
+    };
+    expect(planning(['VISUAL_PLAN', 'QUEUED'])).toBe('planning…');
+    expect(planning(['VOICE', 'RUNNING'], ['VISUAL_PLAN', 'SUCCEEDED'])).toBe('sent back');
     expect(storyboardNote(p('SCRIPT_APPROVED'))).toBeNull();
+    // A story is planned on its approved narration alone; approved as a preview of all of it, it is whole.
+    const story = (o: Parameters<typeof storyboardNote>[0]) => storyboardNote({ ...o, kind: 'EPISODE_STORY' });
+    expect(story(p('VOICE_REVIEW'))).toBe('after the narration');
+    expect(story(p('VOICE_COMPLETE'))).toBe('ready to plan');
+    expect(story(p('VOICE_COMPLETE', summary({ wholeStory: true })))).toBe('v3');
+  });
+
+  it('name the most a paid plan may cost, and that an approved storyboard goes back to its review (KI-974)', () => {
+    const at = (status: ProjectDetailView['status'], s: StoryboardSummaryView | null = null, standing?: number) => {
+      const approved = standing ? ({ version: standing, stale: false } as never) : null;
+      return planTerms({ status, storyboard: s && { ...s, approved } }, 5);
+    };
+    const again = 'The storyboard is approved now: the new version goes back to review and needs your approval again.';
+    const whole = { scope: 'FULL', status: 'APPROVED' } as const;
+    expect(at('VOICE_COMPLETE').cost).toMatch(/^at most \$5\.00.* \(the planning ceiling\)$/);
+    expect(at('STORYBOARD_APPROVED', summary(whole)).again).toBe(again);
+    // Approved as a preview of the whole recording, a story stands at its narration (KI-992).
+    expect(at('VOICE_COMPLETE', summary({ wholeStory: true, status: 'APPROVED' })).again).toBe(again);
+    expect(at('VOICE_COMPLETE', summary({ wholeStory: true }), 2).again).toBe(again);
+    expect(at('VOICE_COMPLETE', summary({ wholeStory: true })).again).toBeNull();
+    expect(at('VOICE_COMPLETE', summary({ status: 'APPROVED' })).again).toBeNull();
+    expect(at('STORYBOARD_REVIEW', summary({ scope: 'FULL' })).again).toBeNull();
   });
 
   it('say who decided a version, never that a person superseded it', () => {

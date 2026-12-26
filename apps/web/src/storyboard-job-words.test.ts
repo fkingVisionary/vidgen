@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RETRY_KEEPS } from './ask-plan.ts';
 import { APPROVED_NEXT, APPROVE_WHOLE, PLAN_ONLY, WAITING, activeJobWords, failureWords, sentJobWords } from './storyboard-job-words.ts';
 
 /**
@@ -32,19 +33,19 @@ describe('a storyboard job that has not finished', () => {
 describe('a storyboard job that failed', () => {
   const failed = (error: string | null, type: 'VISUAL_PLAN' | 'STORYBOARD_PREVIEW' = 'VISUAL_PLAN') => failureWords({ type, status: 'FAILED', error });
 
-  it('says a part too long to plan in the job\'s own sentence, and that Retry would not help or cost', () => {
+  it('says a part too long to plan in the job\'s own sentence, and that Retry would not help', () => {
     const sentence = 'Section 3 of the script is too long to plan in one go: the answer was cut off, and again when the section was asked in two halves. Shorten that section, then plan the storyboard again.';
-    expect(failed(`NonRetryableError: ${sentence}`)).toEqual({ lead: 'The storyboard plan stopped: one part was too long to plan.', detail: sentence, retry: 'Retry would stop at the same place; it costs nothing. Do what the sentence above says instead.' });
+    expect(failed(`NonRetryableError: ${sentence}`)).toEqual({ lead: 'The storyboard plan stopped: one part was too long to plan.', detail: sentence, retry: 'Retry would stop at the same place. Do what the sentence above says instead.' });
   });
 
   it('says a cut-off answer of an older job in words, never the provider\'s raw text, and what Retry costs', () => {
     const words = failed('ProviderError: [anthropic] storyboard.shots: output truncated at max_tokens=64000');
-    expect(words).toEqual({ lead: 'The storyboard plan stopped: an answer was too long and was cut off.', detail: null, retry: 'Retry asks for that part again, then in two halves if it is cut off again. That costs money; the answers already received are kept and not paid again.' });
+    expect(words).toEqual({ lead: 'The storyboard plan stopped: an answer was too long and was cut off.', detail: null, retry: `That part is asked for again, then in two halves if it is cut off again, and that costs money. ${RETRY_KEEPS}` });
   });
 
   it('says the spending limit with its two amounts', () => {
     const words = failed('CostCeilingError: Storyboard planning stopped: estimated spend $5.20 exceeds the per-job ceiling of $5', 'STORYBOARD_PREVIEW');
-    expect(words).toEqual({ lead: 'The storyboard preview stopped at its spending limit: about $5.20 spent, and the limit for one plan is $5.', detail: null, retry: 'Retry carries on from the answers already received, which are not paid again, and may spend up to the same limit once more.' });
+    expect(words).toEqual({ lead: 'The storyboard preview stopped at its spending limit: about $5.20 spent, and the limit for one plan is $5.', detail: null, retry: `${RETRY_KEEPS} It may spend up to the same limit once more.` });
   });
 
   it('says the script changed meanwhile, and that Retry would stop the same way', () => {
@@ -56,9 +57,9 @@ describe('a storyboard job that failed', () => {
 
   it('gives any other reason without the error\'s code name or a provider\'s raw body', () => {
     expect(failed('CostCeilingError: Storyboard planning stopped: estimated spend $12.00 exceeds the per-job ceiling of $7.5.').lead).toBe('The storyboard plan stopped at its spending limit: about $12.00 spent, and the limit for one plan is $7.5.');
-    expect(failed('NonRetryableError: Storyboard v2 has no beat VB09')).toEqual({ lead: 'The storyboard plan stopped.', detail: 'Storyboard v2 has no beat VB09', retry: 'Retry carries on from the answers already received: they are not paid again.' });
+    expect(failed('NonRetryableError: Storyboard v2 has no beat VB09')).toEqual({ lead: 'The storyboard plan stopped.', detail: 'Storyboard v2 has no beat VB09', retry: RETRY_KEEPS });
     expect(failed('ProviderError: [anthropic] overloaded ({"type":"overloaded_error"})').detail).toBe('Overloaded');
-    expect(failed(null)).toEqual({ lead: 'The storyboard plan stopped.', detail: null, retry: 'Retry carries on from the answers already received: they are not paid again.' });
+    expect(failed(null)).toEqual({ lead: 'The storyboard plan stopped.', detail: null, retry: RETRY_KEEPS });
     expect(failureWords({ type: 'VISUAL_PLAN', status: 'CANCELLED', error: null }).lead).toBe('The storyboard plan was cancelled.');
   });
 

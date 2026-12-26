@@ -71,8 +71,8 @@ describe('where the storyboard says them', () => {
   });
 
   it('an episode\'s story is offered no preview, which the server refuses: the reason says what comes first (KI-974)', () => {
-    const story = (status: string, loaded: unknown = null) =>
-      editorialOf({ project: { kind: 'EPISODE_STORY', status, failedFromStatus: null } as unknown as Project, realStage: true, activeJob: null, approved: true, loaded: loaded as never, newest: 1, underReview: null, canRetime: false });
+    const story = (status: string, loaded: unknown = null, whole = false) =>
+      editorialOf({ project: { kind: 'EPISODE_STORY', status, failedFromStatus: null } as unknown as Project, realStage: true, activeJob: null, approved: true, loaded: loaded as never, newest: 1, underReview: null, canRetime: false, whole });
     const [plan, render] = [{ allowed: false, reason: STORY_PREVIEW_WORDS.plan }, { allowed: false, reason: STORY_PREVIEW_WORDS.render }];
     expect(story('VOICE_REVIEW').generate).toEqual(plan);
     // Its narration approved, the whole storyboard is planned as before.
@@ -83,6 +83,10 @@ describe('where the storyboard says them', () => {
     const preview = story('VOICE_COMPLETE', board('PARTIAL'));
     expect([preview.regenerateBeats, preview.approach]).toEqual([render, render]);
     expect(story('VOICE_COMPLETE', board('FULL')).regenerateBeats).toEqual({ allowed: true, reason: null });
+    // KI-992: and so is a preview of the whole recording, which is the story's storyboard.
+    const pilot = story('VOICE_COMPLETE', board('PARTIAL'), true);
+    expect([pilot.regenerateBeats, pilot.approach]).toEqual([{ allowed: true, reason: null }, { allowed: true, reason: null }]);
+    expect(story('VOICE_REVIEW', board('PARTIAL'), true).regenerateBeats.allowed).toBe(false);
   });
 
   it('a decision on a whole-script storyboard outside its review is refused in the page\'s words', async () => {

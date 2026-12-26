@@ -892,9 +892,29 @@ describe('a re-plan asked for in someone’s own words (KI-977)', () => {
     expect(replanned(PISTOL, none).place).toEqual(was.spec.environment);
     // "The quay" by any word of it; its description by any word of that.
     expect(replanned('Not on a quay any more.', none).place).toEqual(none);
+    // Taken to another place by words that do not name this one: the quay was put back under them.
+    expect(replanned('Move this to the vault.', none).place).toEqual(none);
     expect(replanned('No torches.', none).place).toEqual({ subjectKey: 'CS03', description: '' });
     // A word that only joins others is about nothing.
     expect(replanned('Put a barrel behind him, near the men.', none).place).toEqual(was.spec.environment);
+  });
+
+  it('gives back a place that the words only name, and says so wherever one is left empty', () => {
+    const none = { subjectKey: null, description: '' };
+    for (const asked of [
+      'Show three men on the quay, not two.',
+      'The dock worker walks along the old quay faster.',
+      'Put him behind the crates on the quay.',
+      'Make the quay fuller: more people.',
+      'Move him to the front of the quay.',
+    ]) {
+      expect(replanned(asked, none).place, asked).toEqual(was.spec.environment);
+      expect(replanned(asked, none).notes.join('\n'), asked).toContain("the place CS03, the place's description kept");
+    }
+    for (const asked of ['Not on a quay any more.', 'Move this to the vault.', 'Not CS03.']) {
+      const { notes } = replanned(asked, none);
+      expect(notes.join('\n'), asked).toMatch(/SH009: the place CS03,.* empty in the plan made to the instructions/);
+    }
   });
 
   it('is not the note "Fix these" writes, nor said of a beat it says nothing about: there all is given back', () => {

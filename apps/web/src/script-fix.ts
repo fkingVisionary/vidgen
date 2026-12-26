@@ -202,6 +202,15 @@ export const recordedAgain = (p: Pick<ProjectDetailView, 'narration'>): string |
     ? 'The lines are already recorded: once you approve the new version, all of them are recorded again.'
     : null;
 
+/**
+ * What the page says once the script is approved. For a part of an episode the next step under it says the rest
+ * (KI-975): its episode may first settle the running order, so its narration is not always what comes next.
+ */
+export const scriptApproved = (kind: ProjectDetailView['kind']): string =>
+  kind === 'FILM'
+    ? 'Script approved. Nothing starts by itself: its narration is the next step, on the Voice page.'
+    : 'Script approved.';
+
 /** Said before the tap where the newest version is approved: asking for another gives that approval up (KI-974). */
 export const approvalGoes = (v: Pick<ScriptView, 'scripts'>): string =>
   v.scripts[0]?.status === 'APPROVED'

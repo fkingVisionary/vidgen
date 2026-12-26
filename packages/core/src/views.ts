@@ -189,11 +189,6 @@ export interface ProjectDetailView extends ProjectSummaryView {
   autopilot: AutopilotStateView;
   /** KI-976: the episode a story or the presenter's lines belong to, for the way back to it; null for a film. */
   episode: { id: string; title: string; href: string } | null;
-  /**
-   * KI-976: what the episode's own page says waits for its owner on this project now, in its words (null: nothing, a
-   * film, or an episode that is over or could not be read this time).
-   */
-  ownerStep: { title: string; detail: string | null; href: string; action: string } | null;
 }
 
 export interface DossierSummaryView {

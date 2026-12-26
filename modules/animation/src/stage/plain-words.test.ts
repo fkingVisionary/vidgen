@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { plainWords, type WordsOf } from './plain-words.ts';
+import { plainThing } from './plan.ts';
 
 /**
  * KI-978 (SW-200): the words a person, a thing, a place or a pose is drawn from, without the wording that would put
@@ -60,6 +61,35 @@ describe('wording that only denies writing is cut, and the thing stays', () => {
       ['no beard, no glasses', 'no beard, no glasses'],
     ]);
   });
+
+  // "No tie, jacket or badge" was left "no tie, jacket", and the painter was asked for the jacket.
+  it('a list that loses its end is still a list that is denied', () => {
+    table([
+      [
+        'a white shirt with rolled sleeves, no tie, jacket or badge, black trousers',
+        'a white shirt with rolled sleeves, no tie or jacket, black trousers',
+      ],
+      ['a brown suit, no hat, tie or name tag, worn shoes', 'a brown suit, no hat or tie, worn shoes'],
+      [
+        'a green balaclava and jumpsuit, no gun, bag or logos, black gloves',
+        'a green balaclava and jumpsuit, no gun or bag, black gloves',
+      ],
+      ['a black jumpsuit with no belt, helmet or markings, boots', 'a black jumpsuit with no belt or helmet, boots'],
+      ['no beard, glasses or badge, a square jaw', 'no beard or glasses, a square jaw'],
+      ['no tattoos, scars or writing, short dark hair', 'no tattoos or scars, short dark hair'],
+      [
+        'An empty street in 1518, no people, carts or signs, timber houses',
+        'An empty street in 1518, no people or carts, timber houses',
+      ],
+      [
+        'A football stadium, no crowd, banners or text, floodlights on.',
+        'A football stadium, no crowd or banners, floodlights on.',
+      ],
+      ['A courtroom, no people, flags or writing', 'A courtroom, no people or flags'],
+      ['A wheat field, no people, emus or signs', 'A wheat field, no people or emus'],
+      ['a plain coat, no hat, scarf, gloves or badge', 'a plain coat, no hat, scarf or gloves'],
+    ]);
+  });
 });
 
 describe('the place of a denial goes with it, the whole list of it', () => {
@@ -115,7 +145,21 @@ describe('the place of a denial goes with it, the whole list of it', () => {
       ['a depot, no writing on the crates stacked by the wall', 'a depot, the crates stacked by the wall'],
       ['an office, no text on the signs or papers lying on the desk', 'an office, papers lying on the desk'],
       ['an office, no text on the screens showing blue bars', 'an office, the screens showing blue bars'],
-      ['a shop front, no signs above the door, a lamp', 'a shop front, the door, a lamp'],
+      // "Above the door" is where there is none too: it was left "a bank counter above the door".
+      ['a shop front, no signs above the door, a lamp', 'a shop front, a lamp'],
+      ['a long bank counter, no signs above the door, black boots', 'a long bank counter, black boots'],
+      ['a long bank counter with no signs above the door', 'a long bank counter'],
+      ['a room with no signs above the long counter and two chairs', 'a room with two chairs'],
+      ['a vest with no text over a blue uniform', 'a vest over a blue uniform'],
+      // Every place that is there stays, not the last of them alone; a sign would be writing.
+      [
+        'A ship hold, no text on the crates or barrels stacked against the hull.',
+        'A ship hold, the crates and barrels stacked against the hull.',
+      ],
+      [
+        'a postman uniform with a leather bag, no letters showing, a peaked cap',
+        'a postman uniform with a leather bag, a peaked cap',
+      ],
       ['a window with no writing on the glass and no price tags', 'a window with no price tags'],
     ]);
   });
@@ -204,6 +248,33 @@ describe('wording that dictates writing is cut from its connecting word on', () 
       ['a red box with white lettering on a table', 'a red box on a table'],
       ['a crumpled note with "HELP" scribbled on it', 'a crumpled note'],
       ['a robber known as "The Fox" in a red mask', 'a robber in a red mask'],
+    ]);
+  });
+
+  it('what the words are written, sewn or tattooed in goes with them, and nothing else does', () => {
+    table([
+      [
+        'a navy police uniform with the words Royal Mail in gold hanging on a hook',
+        'a navy police uniform hanging on a hook',
+      ],
+      ['a jacket with the word POLIS sewn in white thread', 'a jacket'],
+      ['a cake with Happy Birthday written in pink icing on a table', 'a cake on a table'],
+      ['a wall with names written in charcoal', 'a wall'],
+      ['a playing card with a number in each corner and a red heart', 'a playing card with a red heart'],
+      ['a prisoner with the number 46664 tattooed on his arm', 'a prisoner'],
+      [
+        'a printer with ink on his apron and a page of text in his hand',
+        'a printer with ink on his apron and a page in his hand',
+      ],
+      [
+        'an instrument panel with dials showing numbers and a joystick',
+        'an instrument panel with dials and a joystick',
+      ],
+      ['a screen showing text and a red arrow', 'a screen showing a red arrow'],
+      ['a man called "Red" by his friends', 'a man'],
+      // Where the thing itself is, never its writing.
+      ['a crate stamped with a number hanging on a hook', 'a crate hanging on a hook'],
+      ['a van with a big logo beside a wooden bench', 'a van beside a wooden bench'],
     ]);
   });
 
@@ -376,6 +447,11 @@ describe("what a person does is never cut: 'writing' and 'reading' are poses", (
         ['stands and wears a number on his chest', 'stands'],
         ['holding a card with a few words on it', 'holding a card'],
         ['holding a sign reading the end is near', 'holding a sign'],
+        ['holds a banner with FREE THE FIVE, marching', 'holds a banner, marching'],
+        ['a prisoner with a shaved head and a number tattooed on his arm', 'a prisoner with a shaved head'],
+        ['reading the sign CLOSED on a door', 'reading the sign on a door'],
+        ['writing the sum 39 million on a board', 'writing the sum on a board'],
+        ['a man with a name tag hanging from his neck', 'a man with a name tag hanging from his neck'],
         // Somebody writes or reads it: the words go, what they do stays.
         ['writing "HELP" on the wall', 'writing on the wall'],
         ['leaning on a wall reading "Aftonbladet"', 'leaning on a wall reading'],
@@ -384,6 +460,43 @@ describe("what a person does is never cut: 'writing' and 'reading' are poses", (
     );
     // On a thing the same words are writing: a poster does not write.
     table([['a poster, writing on a white band', 'a poster, a white band']]);
+  });
+});
+
+describe('a thing that is asked for by its name (KI-978)', () => {
+  // The painter is told the description alone: "a newspaper with a big headline, folded in half" was painted from
+  // "folded in half", and paid for.
+  it('is still said to be there when its own clause went with its writing', () => {
+    const rows: [string, string, string][] = [
+      ['newspaper', 'a newspaper with a big headline, folded in half', 'folded in half'],
+      ['newspaper', 'an old newspaper with rows of text, yellowed and creased', 'yellowed and creased'],
+      [
+        'newspaper',
+        "a newspaper with the headline 'HOSTAGES', a photo of a bank below it",
+        'a photo of a bank below it',
+      ],
+      ['alarm clock', 'a brass alarm clock showing 5:15, two bells on top', 'two bells on top'],
+      [
+        'pocket watch',
+        'a gold pocket watch showing 10:20, a cracked glass and a long chain',
+        'a cracked glass and a long chain',
+      ],
+      ['grandfather clock', 'a tall grandfather clock at 9 am, a swinging brass pendulum', 'a swinging brass pendulum'],
+      ['placard', 'a wooden placard reading FREE BREAD, nailed to a long stick', 'nailed to a long stick'],
+      ['press card', 'no text, a press card with a number, on a blue cord', 'on a blue cord'],
+    ];
+    for (const [name, said, rest] of rows) {
+      expect(plainThing(name, said)).toMatchObject({ description: `a plain blank ${name}, ${rest}` });
+    }
+    // Nothing left at all, and a thing that is still there in its own words.
+    expect(plainThing('wall clock', 'a wall clock showing 04:43').description).toBe('a plain blank wall clock');
+    expect(plainThing('uniform', 'a flight suit, a name card reading Air Force, a cap').description).toBe(
+      'a flight suit, a cap',
+    );
+    expect(plainThing('desk', 'a desk, a wall clock showing 04:43, a lamp').description).toBe('a desk, a lamp');
+    expect(plainThing('radio', 'a portable radio marked SR 45, a long aerial').description).toBe(
+      'a portable radio, a long aerial',
+    );
   });
 });
 
@@ -403,6 +516,7 @@ describe('what a note is told, and a second look', () => {
       'reading "Aftonbladet" on a bench, a cap with SWAT on the front',
       'a hall, no text on the signs or papers lying on a desk, no text on the walls, papers or people',
       'dials the number 112, writes HELP on a card marked POLICE over a football shirt number 9',
+      'a banner with FREE THE FIVE, no hat, tie or badge, a number tattooed on his arm, the sum 39 million on a card',
     ]) {
       for (const of of ['thing', 'person'] as const) {
         const left = plainWords(said, of);

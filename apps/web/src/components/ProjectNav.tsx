@@ -1,9 +1,9 @@
 import { PROJECT_STATUSES, STORY_LIMITS, type ProjectDetailView, type ProjectStatus } from '@docengine/core';
 import { NavLink } from 'react-router';
 import { animationNote, hasAnimationPage } from '../animation-plan.ts';
-import { stepPage } from '../next-step.ts';
+import { heldBackNote, stepPage, type NextStep } from '../next-step.ts';
 import { useNextStep } from './NextStep.tsx';
-import { hasStoryboardPage, storyboardNote } from '../storyboard-plan.ts';
+import { hasStoryboardPage, storyboardNote, workNote } from '../storyboard-plan.ts';
 import { BackToEpisode } from './episode/BackToEpisode.tsx';
 
 const PROJECT_ORDER: readonly ProjectStatus[] = PROJECT_STATUSES;
@@ -22,14 +22,14 @@ function storyNote(p: ProjectDetailView): string | null {
     case 'RESEARCH_COMPLETE':
       return 'ready to mine';
     case 'STORY_MINING':
-      return 'mining…';
+      return workNote(p, 'STORY_MINING', 'mining…');
     case 'STORY_SELECTION': {
       // The pack's own limits: a short production's pack takes fewer units.
       const { min, max } = p.story.pack?.selection ?? STORY_LIMITS.selection;
       return `choose ${min}–${max}`;
     }
     case 'STORY_ARCHITECTING':
-      return 'building…';
+      return workNote(p, 'STORY_ARCHITECTURE', 'building…');
     case 'STORY_REVIEW':
       return 'approval needed';
     default:
@@ -51,7 +51,7 @@ function scriptNote(p: ProjectDetailView): string | null {
     case 'STORY_APPROVED':
       return p.script ? `v${p.script.version}` : 'ready to write';
     case 'SCRIPT_DRAFT':
-      return 'writing…';
+      return workNote(p, 'SCRIPT', 'writing…');
     case 'SCRIPT_REVIEW':
       return 'approval needed';
     default:
@@ -69,15 +69,16 @@ export function hasVoicePage(p: ProjectDetailView): boolean {
 
 /**
  * KI-976: a part of an episode is recorded whole, in its channel's voice: until the whole of its script as it stands is
- * recorded, that is its next step, as the episode's page says, and never an audition or the takes of one.
+ * recorded, that is its next step, as the episode's page says, and never an audition or the takes of one. Where that
+ * page has something first, it is not ready either (KI-975).
  */
-function voiceNote(p: ProjectDetailView): string | null {
+function voiceNote(p: ProjectDetailView, step: NextStep | null): string | null {
   const part = p.kind !== 'FILM';
   switch (p.status) {
     case 'SCRIPT_APPROVED':
-      return part ? 'ready to record' : 'ready to audition';
+      return part ? (heldBackNote(step) ?? 'ready to record') : 'ready to audition';
     case 'VOICE_GENERATING':
-      return 'generating…';
+      return workNote(p, 'VOICE', 'generating…');
     case 'VOICE_REVIEW': {
       if (part && !p.narration.full) return 'ready to record';
       // The takes a next step names: the whole narration's once there is one, else the chosen run's.
@@ -126,11 +127,13 @@ export function ProjectNav({ project: p }: { project: ProjectDetailView }) {
     items.push({ to: `${base}/script`, label: 'Script', note: scriptNote(p), attention: p.status === 'SCRIPT_REVIEW' || (p.status === 'STORY_APPROVED' && !p.script) });
   }
   if (hasVoicePage(p)) {
-    items.push({ to: `${base}/voice`, label: 'Voice', note: voiceNote(p), attention: marked(`${base}/voice`, p.status === 'SCRIPT_APPROVED' || p.status === 'VOICE_REVIEW') });
+    items.push({ to: `${base}/voice`, label: 'Voice', note: voiceNote(p, step), attention: marked(`${base}/voice`, p.status === 'SCRIPT_APPROVED' || p.status === 'VOICE_REVIEW') });
   }
   const pictures = p.kind !== 'EPISODE_FRAME';
   if (pictures && hasStoryboardPage(p)) {
-    items.push({ to: `${base}/storyboard`, label: 'Storyboard', note: storyboardNote(p), attention: marked(`${base}/storyboard`, p.status === 'STORYBOARD_REVIEW' || (p.status === 'VOICE_COMPLETE' && !p.storyboard)) });
+    const toPlan = p.kind === 'EPISODE_STORY' && p.status === 'VOICE_COMPLETE' && !p.storyboard;
+    const held = toPlan ? heldBackNote(step) : null;
+    items.push({ to: `${base}/storyboard`, label: 'Storyboard', note: held ?? storyboardNote(p), attention: marked(`${base}/storyboard`, p.status === 'STORYBOARD_REVIEW' || (p.status === 'VOICE_COMPLETE' && !p.storyboard)) });
   }
   if (pictures && hasAnimationPage(p)) {
     items.push({ to: `${base}/animation`, label: 'Animation', note: animationNote(p), attention: marked(`${base}/animation`, false) });

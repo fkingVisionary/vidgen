@@ -1,4 +1,10 @@
-import type { AttentionSummary, ProjectDetailView, ProjectStatus } from '@docengine/core';
+import {
+  EPISODE_PROGRESS_WORDS,
+  type AttentionSummary,
+  type JobView,
+  type ProjectDetailView,
+  type ProjectStatus,
+} from '@docengine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -8,7 +14,7 @@ import { RenderProgress } from './components/animation.tsx';
 import { AttentionQueue } from './components/attention.tsx';
 import { FrameLane, ProgressNow, StoryLanes } from './components/episode/EpisodeProgress.tsx';
 import { ProjectNav } from './components/ProjectNav.tsx';
-import { ProjectTop } from './pages/ProjectPage.tsx';
+import { NextActions, ProjectTop } from './pages/ProjectPage.tsx';
 
 /** A part of a page as the server would draw it: no queries run, no effects. */
 function drawn(part: ReactElement): string {
@@ -18,7 +24,7 @@ function drawn(part: ReactElement): string {
   );
 }
 
-type Project = Pick<ProjectDetailView, 'kind' | 'episode' | 'status'> & { full?: boolean };
+type Project = Pick<ProjectDetailView, 'kind' | 'episode' | 'status'> & { full?: boolean; jobs?: JobView[] };
 
 /** Only what the bar and a render's progress read of a project. */
 const project = ({ full = false, ...o }: Project) =>
@@ -72,6 +78,70 @@ describe('the bar on every story page (KI-976)', () => {
     ['a film with only an audition', 'FILM', 'VOICE_REVIEW', false, 'review takes'],
   ])('the Voice tab’s note: %s', (_name, kind, status, full, note) => {
     expect(nav({ kind, status, full, episode: kind === 'FILM' ? null : EPISODE })).toContain(`>${note}</span>`);
+  });
+});
+
+describe('the tabs of a story that has to wait, or was sent back', () => {
+  /** The bar once the studio's health and the story's line on its episode are read. */
+  const bar = (status: ProjectStatus, line: object) => {
+    const client = new QueryClient({ defaultOptions: { queries: { enabled: false } } });
+    client.setQueryData(['health'], { realStages: ['VOICE', 'VISUAL_PLAN'], episodes: true });
+    const lanes = [{ n: 1, projectId: 'p-2' }];
+    const episode = { href: '/episodes/e1', journey: { lanes }, progress: { stories: [{ n: 1, ...line }] } };
+    client.setQueryData(['episodes', 'all', status], [episode]);
+    const shown = createElement(ProjectNav, { project: project({ kind: 'EPISODE_STORY', status, episode: EPISODE }) });
+    const page = createElement(MemoryRouter, null, shown);
+    return renderToStaticMarkup(createElement(QueryClientProvider, { client }, page));
+  };
+  const { wait, held } = EPISODE_PROGRESS_WORDS;
+
+  it('its Voice tab is not "ready to record" while its next step is a wait (KI-975)', () => {
+    const waits = '>waits for its episode</span>';
+    expect(bar('SCRIPT_APPROVED', { state: 'WAIT', doing: wait.ORDER })).toContain(waits);
+    expect(bar('SCRIPT_APPROVED', { state: 'YOU', doing: held, asks: 'HOLD' })).toContain(waits);
+    const own = { state: 'YOU', doing: 'Waits for you: have it voiced' };
+    expect(bar('SCRIPT_APPROVED', own)).toContain('>ready to record</span>');
+  });
+
+  it('nor its Storyboard tab "ready to plan"', () => {
+    expect(bar('VOICE_COMPLETE', { state: 'WAIT', doing: wait.RUNTIME })).toContain('>waits for its episode</span>');
+    const own = { state: 'YOU', doing: 'Waits for you: have it planned' };
+    expect(bar('VOICE_COMPLETE', own)).toContain('>ready to plan</span>');
+    const reviewed = nav({ kind: 'EPISODE_STORY', status: 'VOICE_REVIEW', full: true, episode: EPISODE });
+    expect(reviewed).toContain('>after the narration</span>');
+  });
+
+  it.each<[ProjectStatus, JobView['type'], string]>([
+    ['STORY_MINING', 'STORY_MINING', 'mining…'],
+    ['STORY_ARCHITECTING', 'STORY_ARCHITECTURE', 'building…'],
+    ['SCRIPT_DRAFT', 'SCRIPT', 'writing…'],
+    ['VOICE_GENERATING', 'VOICE', 'generating…'],
+    ['VISUAL_PLANNING', 'VISUAL_PLAN', 'planning…'],
+  ])('at %s a tab says that work goes on only while a job of it does (KI-976)', (status, type, working) => {
+    const at = (jobs: JobView[]) => nav({ kind: 'EPISODE_STORY', status, episode: EPISODE, jobs });
+    const job = (s: JobView['status']) => ({ id: 'j', type, status: s }) as JobView;
+    for (const s of ['QUEUED', 'RUNNING'] as const) expect(at([job(s)])).toContain(`>${working}</span>`);
+    expect(at([job('SUCCEEDED')])).toContain('>sent back</span>');
+    expect(at([job('SUCCEEDED')])).not.toContain(working);
+  });
+});
+
+describe('the approval of a script on the project page (KI-974)', () => {
+  const card = (script: object) => {
+    const gate = { gate: 'SCRIPT', onApprove: 'SCRIPT_APPROVED', onReject: 'SCRIPT_DRAFT' };
+    const actions = { runnableJobs: [], startsPhase: null, rewindTargets: [], canApprove: true, gate };
+    const p = { ...project({ kind: 'EPISODE_STORY', status: 'SCRIPT_REVIEW', episode: EPISODE }), script, actions };
+    return drawn(createElement(NextActions, { project: p as unknown as ProjectDetailView }));
+  };
+
+  it('offers no approval that the server refuses: the way on is the script’s own page', () => {
+    const failed = card({ version: 2, status: 'IN_REVIEW', qualityPassed: false });
+    expect(failed).toContain(EPISODE_PROGRESS_WORDS.you.fix.why);
+    expect(failed).toContain('Open script v2 →');
+    expect(failed).not.toContain('Approve →');
+    const passed = card({ version: 2, status: 'IN_REVIEW', qualityPassed: true });
+    expect(passed).toContain('Approve →');
+    expect(passed).not.toContain(EPISODE_PROGRESS_WORDS.you.fix.why);
   });
 });
 

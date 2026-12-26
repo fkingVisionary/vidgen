@@ -137,6 +137,7 @@ export function RevisePanel({ project: p, view: v, architecture: a, onQueued }: 
       const preferences = preferencesInput(prefs);
       return api.reviseArchitecture(p.id, {
         baseVersion: a.version,
+        expectedNewest: v.architectures[0]?.version,
         brief: brief.trim(),
         aspects,
         ...(preferences ? { preferences } : {}),

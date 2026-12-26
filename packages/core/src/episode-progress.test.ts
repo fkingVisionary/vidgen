@@ -101,6 +101,38 @@ describe('storyLaneOf: a story through its seven steps', () => {
     expect(storyLaneOf(story({ status: 'SCRIPT_APPROVED', episodeStatus: 'NARRATING', names: 1, running: ['VOICE'] }))).toMatchObject({ state: 'WORKING' });
   });
 
+  it('says what the owner is asked, for a page that offers the next paid step (KI-975)', () => {
+    const asks = (o: Partial<StoryFacts>) => storyLaneOf(story({ owner: true, ...o })).asks;
+    for (const [episodeStatus, status] of [
+      ['ORDERING', 'SCRIPT_APPROVED'],
+      ['NARRATING', 'VOICE_COMPLETE'],
+    ] as const) {
+      const at = { episodeStatus, status };
+      expect(asks({ ...at, held: true })).toBe('HOLD');
+      expect(asks({ ...at, names: 2 })).toBe('NAMES');
+      expect(asks({ ...at, escalation: { kind: 'budget' }, held: true })).toBe('ESCALATION');
+      // A wait, names while a job runs, and their own ordinary step ask nothing of the kind.
+      expect(storyLaneOf(story({ owner: true, ...at }))).not.toHaveProperty('asks');
+      expect(asks({ ...at, names: 2, running: ['VOICE'] })).toBeUndefined();
+    }
+    expect(asks({ episodeStatus: 'NARRATING', status: 'SCRIPT_APPROVED' })).toBeUndefined();
+  });
+
+  it('a script whose checks failed waits to be fixed, not approved (KI-974)', () => {
+    const lane = (o: Partial<StoryFacts>) => storyLaneOf(story({ owner: true, status: 'SCRIPT_REVIEW', ...o }));
+    expect(lane({ scriptFails: true })).toMatchObject({ state: 'YOU', doing: 'Waits for you: have its script fixed' });
+    expect(lane({ scriptFails: false })).toMatchObject({ state: 'YOU', doing: 'Waits for you: approve its script' });
+    const step = storyOwnerStepOf('SCRIPT_REVIEW', { scriptFails: true })!;
+    expect(step).toEqual({ kind: 'APPROVE', gate: 'SCRIPT', fix: true });
+    expect([storyStepHref(step, 'p1'), storyStepAction(step), storyOwnerWords(step)]).toEqual([
+      '/projects/p1/script',
+      'Open the script',
+      'have its script fixed',
+    ]);
+    // Only at its review: later the script is approved, whatever an old check said.
+    expect(storyOwnerStepOf('SCRIPT_APPROVED', { scriptFails: true })).toEqual({ kind: 'START', job: 'VOICE' });
+  });
+
   it('a failed story stands failed at the step it failed in, unless it is being tried again', () => {
     expect(states(story({ status: 'FAILED', failedFromStatus: 'RESEARCHING' }))).toEqual(['FAILED', 'TODO', 'TODO', 'TODO', 'TODO', 'TODO', 'TODO']);
     expect(storyLaneOf(story({ status: 'FAILED', failedFromStatus: 'RESEARCHING' })).doing).toBe(W.failed.RESEARCH);

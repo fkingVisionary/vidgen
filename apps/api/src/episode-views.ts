@@ -488,8 +488,8 @@ interface MemberRow {
   title: string;
   status: ProjectStatus;
   failedFromStatus: ProjectStatus | null;
-  /** Its newest script's status ([]: it has none). */
-  scripts: { status: string }[];
+  /** Its newest script's status, and whether its checks found nothing that stops its approval ([]: it has none). */
+  scripts: { status: string; qualityPassed: boolean }[];
   statusChangedAt: Date;
   archivedAt: Date | null;
 }
@@ -618,8 +618,9 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
       select: {
         id: true, episodeId: true, kind: true, title: true, status: true, failedFromStatus: true,
         statusChangedAt: true, archivedAt: true,
-        // The status of its newest script: one turned down is revised, not started (KI-972).
-        scripts: { orderBy: { version: 'desc' }, take: 1, select: { status: true } },
+        // Of its newest script: one turned down is revised, not started (KI-972), and one whose checks failed is
+        // fixed, not approved (KI-974).
+        scripts: { orderBy: { version: 'desc' }, take: 1, select: { status: true, qualityPassed: true } },
       },
     }),
     // The jobs moving or waiting to move, by project (the episode's frame and its stories), with their types.
@@ -1247,12 +1248,13 @@ const firstSentence = (message: string, titles: StoryTitles) => {
  * The second line of a story's step in Needs you: the step that failed, named (never its error, KI-369), and for a
  * failed animation or narration which button goes on from what is already paid (KI-968, KI-970); what becomes of a
  * finished animation its owner said they would re-plan (KI-968); why a narration at its check is still to be recorded
- * (KI-976). Null: nothing more to say.
+ * (KI-976); why a script is not to be approved yet (KI-974). Null: nothing more to say.
  */
 function stepDetail(step: StoryOwnerStep, title: string): string | null {
   const you = EPISODE_PROGRESS_WORDS.you;
   if (step.kind === 'DECIDE') return you.decide.later;
   if (step.kind === 'START' && step.record) return you.record.why;
+  if (step.kind === 'APPROVE' && step.fix) return you.fix.why;
   if (step.kind !== 'RETRY') return null;
   const failed = storyStepFailedSentence(step.job, quoted(title));
   if (step.job === 'VOICE') return `${failed} ${you.retryVoice}`;
@@ -1451,6 +1453,7 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
       status: member?.status ?? null,
       failedFromStatus: member?.failedFromStatus ?? null,
       scriptTurnedDown: member?.scripts[0]?.status === 'REJECTED',
+      scriptFails: member?.scripts[0]?.status === 'IN_REVIEW' && !member.scripts[0].qualityPassed,
       running: jobs?.running ?? [],
       queued: jobs?.queued ?? [],
       render: animation ? { status: animation.status, passed: passedRender(action), resumed: animation.status === 'RUNNING' ? resumedOf(animation.resumed) : null, interrupted: animation.status === 'QUEUED' && animation.interrupted, replan, kept } : null,
@@ -1552,7 +1555,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     now,
     channelNote: channelNoteOf(e.status, channel, l.autopilot, lanes.length === 0 || lanes.some((x) => x.lane.state !== 'DONE')),
     needsYou,
-    stories: lanes.map((x) => ({ n: x.n, title: x.title, step: x.lane.at ? EPISODE_PROGRESS_WORDS.steps[x.lane.at] : null, doing: x.lane.doing, state: x.lane.state, done: x.lane.done, total: x.lane.total, ...(x.started ? { started: x.started } : {}) })),
+    stories: lanes.map((x) => ({ n: x.n, title: x.title, step: x.lane.at ? EPISODE_PROGRESS_WORDS.steps[x.lane.at] : null, doing: x.lane.doing, state: x.lane.state, done: x.lane.done, total: x.lane.total, ...(x.started ? { started: x.started } : {}), ...(x.lane.asks ? { asks: x.lane.asks } : {}) })),
     storiesLine: storiesLineOf(lanes.map((x) => x.lane)),
     activity: { running: activity.running, queued: activity.queued },
   };

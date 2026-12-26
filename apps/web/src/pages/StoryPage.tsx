@@ -48,8 +48,16 @@ import { OpportunitiesTab } from '../components/opportunities.tsx';
 import { NO_PREFERENCES, PreferenceFields, RevisePanel, VersionHistory, VersionRecord, preferencesInput, useStoryRequest, type PreferenceState } from '../components/revision.tsx';
 import { AngleEditor, CandidateStory, DualScores, WhyCompelling } from '../components/story-v2.tsx';
 import { AboutLocal } from '../components/progress.tsx';
+import { RETRY_KEEPS } from '../ask-plan.ts';
 import { formatDate, formatUsd } from '../format.ts';
-import { BRIEF_CHARS, STORY_FIX_WORDS, noteToSend, storyFix, type ArchitecturePreferences } from '../story-fix.ts';
+import {
+  BRIEF_CHARS,
+  STORY_FIX_WORDS,
+  noteToSend,
+  storyApprovalGoes,
+  storyFix,
+  type ArchitecturePreferences,
+} from '../story-fix.ts';
 
 type Tab = 'candidates' | 'selection' | 'angles' | 'architecture' | 'opportunities' | 'quality' | 'runs';
 
@@ -235,7 +243,12 @@ export function StoryActions({
   const back = useStoryRequest(() => api.rewind(p.id, { to: 'STORY_SELECTION', reason: 'Back to the selection after a failed story architecture run' }));
   const correct = useStoryRequest(
     ({ preferences, ...a }: { baseVersion: number; brief: string; preferences: ArchitecturePreferences | undefined }) =>
-      api.reviseArchitecture(p.id, { ...a, aspects: [], ...(preferences ? { preferences } : {}) }),
+      api.reviseArchitecture(p.id, {
+        ...a,
+        expectedNewest: v.architectures[0]?.version,
+        aspects: [],
+        ...(preferences ? { preferences } : {}),
+      }),
     onArchitectureQueued,
   );
   const error = mine.error ?? build.error ?? decide.error ?? retry.error ?? back.error ?? correct.error;
@@ -264,13 +277,13 @@ export function StoryActions({
     <details key={mineAgain ? 'again' : 'more'} className="text-sm" open={mineAgain}>
       <summary className="cursor-pointer text-stone-600">Request another mining pass…</summary>
       <p className="mt-1 text-xs text-stone-500">
-        Mines the dossier again with your brief. Candidates you approved or flagged are carried over; rejected ones are not proposed again. Any architecture under review is superseded.
+        Mines the dossier again with your brief. Candidates you approved or flagged are carried over; rejected ones are not proposed again. Any architecture under review is superseded.{storyApprovalGoes(p.status)}
       </p>
       <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={mineAgain ? 6 : 2} maxLength={BRIEF_CHARS} aria-label="Brief for the mining pass" placeholder="Brief for the pass (optional) — e.g. find more stories about the courts and the contracts" className="mt-2 w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
       {mineAgain && STORY_FIX_WORDS.left(fix.brief) && <p className="text-xs text-stone-600">{STORY_FIX_WORDS.left(fix.brief)}</p>}
       {mineAgain && fix.brief.sent.length > 0 && <p className="text-xs text-stone-600">{STORY_FIX_WORDS.addToNote}</p>}
       {mineAgain && fix.askedUnread && <p className="text-xs text-amber-800">{STORY_FIX_WORDS.askedUnread.MINE_AGAIN}</p>}
-      <AskFirst question={mineAgain ? STORY_FIX_WORDS.mineAsk : stepAsk('Run another mining pass', 'STORY_MINING')} off={busy} onYes={() => mine.mutate(undefined)}>
+      <AskFirst question={mineAgain ? STORY_FIX_WORDS.mineAsk : stepAsk('Run another mining pass', 'STORY_MINING') + storyApprovalGoes(p.status)} off={busy} onYes={() => mine.mutate(undefined)}>
         {(ask) => (
           <button disabled={busy} onClick={ask} className={`${button} mt-1 ${mineAgain ? 'bg-sky-700 hover:bg-sky-600' : 'bg-stone-800'} text-white`}>
             {mineAgain ? STORY_FIX_WORDS.mineAgain : 'Run another mining pass'}
@@ -423,7 +436,7 @@ export function StoryActions({
           </div>
           <p className="mt-2 text-xs">
             {fix.main === 'RETRY'
-              ? 'Retry continues from the last completed model call: completed calls are reused, not paid again, and their output is checked again with the current rules.'
+              ? `${RETRY_KEEPS} Their output is checked again with the current rules.`
               : STORY_FIX_WORDS.againNote}{' '}
             {failedArchitecture
               ? 'Back to story selection lets you change the selection or add instructions, then generate a new architecture (new model calls). You can also revise a version again with another brief (below); earlier versions are never changed.'

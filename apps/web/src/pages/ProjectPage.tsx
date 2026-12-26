@@ -1,5 +1,6 @@
 import {
   ATTENTION_WORDS,
+  EPISODE_PROGRESS_WORDS,
   GATE_LABELS,
   JOB_TYPE_LABELS,
   STATUS_LABELS,
@@ -39,6 +40,7 @@ import { ANCHORS, failedWay } from '../next-step.ts';
 import { refreshState } from '../refresh-plan.ts';
 import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 import { generationHeld, hasStoryboardPage, rollupText, summaryLine } from '../storyboard-plan.ts';
+import { voiceGateNote } from '../voice-plan.ts';
 
 export function ProjectPage() {
   const { id = '' } = useParams();
@@ -404,6 +406,9 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
   });
   // Real narration is approved on the Voice page, where what stops it is said (an audition is never the narration).
   const voiceGate = p.actions.gate?.gate === 'VOICE' && voiceOnItsPage;
+  // KI-974: its checks stop the approval, which the server refuses: the way on is its own page, not a button here.
+  const scriptFails =
+    p.actions.gate?.gate === 'SCRIPT' && p.script?.status === 'IN_REVIEW' && !p.script.qualityPassed;
   const guided = useNextStep(p);
 
   return (
@@ -500,7 +505,7 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
         {/* The film's final narration is decided on the Voice page: a note here, not a second call to action beside the next step. */}
         {voiceGate && (
           <p className="rounded-md bg-stone-100 p-3 text-sm text-stone-700" data-voice-gate-note>
-            The film's final narration is approved on the Voice page, once the whole script is narrated and every take is approved: an audition is never the final narration.{' '}
+            {voiceGateNote(p.kind)}{' '}
             <Link to={`/projects/${p.slug}/voice#${ANCHORS.gate}`} className="font-medium underline">
               Final narration approval
             </Link>
@@ -528,7 +533,11 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
             )}
             {p.actions.gate.gate === 'SCRIPT' && p.script && (
               <div className="mt-1">
-                <p className="text-xs text-violet-800">Read the script before deciding: blocking findings and rejected sections stop approval.</p>
+                <p className="text-xs text-violet-800">
+                  {scriptFails
+                    ? EPISODE_PROGRESS_WORDS.you.fix.why
+                    : 'Read the script before deciding: blocking findings and rejected sections stop approval.'}
+                </p>
                 <Link to={scriptPage} className={`${button} mt-1 inline-flex items-center bg-violet-700 text-white hover:bg-violet-600`}>
                   Open script v{p.script.version} →
                 </Link>
@@ -554,9 +563,11 @@ export function NextActions({ project: p }: { project: ProjectDetailView }) {
                   rows={2}
                 />
                 <div className="mt-2 flex flex-wrap gap-2">
-                  <button disabled={!p.actions.canApprove || decide.isPending} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
-                    Approve → {STATUS_LABELS[p.actions.gate.onApprove]}
-                  </button>
+                  {!scriptFails && (
+                    <button disabled={!p.actions.canApprove || decide.isPending} onClick={() => decide.mutate('APPROVED')} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
+                      Approve → {STATUS_LABELS[p.actions.gate.onApprove]}
+                    </button>
+                  )}
                   {/* KI-971: rejecting research buys it again: asked once, as on its own page. Other gates act at once,
                       and have no question: one left open here must not answer for the gate that comes next. */}
                   {researchGate ? (

@@ -669,6 +669,18 @@ const RECORDED: Readonly<Record<ProjectKind, string>> = {
   EPISODE_FRAME: 'the presenter’s lines',
 };
 
+/** Where the project page says that its final narration is approved: on the Voice page, by what is recorded there. */
+export function voiceGateNote(kind: ProjectKind): string {
+  if (kind === 'FILM') {
+    return (
+      "The film's final narration is approved on the Voice page, once the whole script is narrated and every take is " +
+      'approved: an audition is never the final narration.'
+    );
+  }
+  const whose = kind === 'EPISODE_FRAME' ? 'The presenter’s' : 'The story’s';
+  return `${whose} narration is approved on the Voice page, once all of it is recorded and every take is approved.`;
+}
+
 /**
  * How the Voice page opens. A film starts with an audition, which finds its narrator, with every part of the page open.
  * A story and the presenter of an episode speak with the channel's voice and are recorded whole, so for them, and for
@@ -705,6 +717,24 @@ export function recordsNow(
   const at = p.status === 'FAILED' ? p.failedFromStatus : p.status;
   if (!v.editorial.generate.allowed || p.autopilot?.state === 'WORKING' || at === 'VOICE_COMPLETE') return false;
   return !(at === 'VOICE_REVIEW' && v.runs.some((r) => r.kind === 'FULL' && !r.stale));
+}
+
+/**
+ * What is said above the button that records all of it, where all of it is recorded already (null: it is not). The
+ * Record tab stays open then, with the whole story chosen, and nothing on it told that all of it would be bought again.
+ */
+export function recordsAllAgain(
+  scope: VoiceScope['kind'],
+  v: { project: Pick<VoiceView['project'], 'status'>; runs: readonly Pick<VoiceRunSummaryView, 'kind' | 'stale'>[] },
+): string | null {
+  const approved = v.project.status === 'VOICE_COMPLETE';
+  if (scope !== 'FULL' || !(approved || v.project.status === 'VOICE_REVIEW')) return null;
+  if (!v.runs.some((r) => r.kind === 'FULL' && !r.stale)) return null;
+  return approved
+    ? 'All of it is already recorded and approved: this records all of it again, at the whole price below, and the ' +
+        'new recording needs your approval.'
+    : 'All of it is already recorded: this records all of it again, at the whole price below, and you listen to the ' +
+        'new recording from the start.';
 }
 
 type Decided = readonly Pick<

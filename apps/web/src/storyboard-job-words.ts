@@ -1,4 +1,5 @@
 import { plainError, type JobView } from '@docengine/core';
+import { RETRY_KEEPS } from './ask-plan.ts';
 
 /**
  * What the Storyboard page says of its planning job, in sentences read on a phone (NS-11 and the queued sentence):
@@ -44,24 +45,22 @@ export interface FailureWords {
   retry: string;
 }
 
-const KEPT = 'Retry carries on from the answers already received: they are not paid again.';
-
 export function failureWords(job: Pick<Job, 'type' | 'status' | 'error'>): FailureWords {
   const what = job.type === 'STORYBOARD_PREVIEW' ? 'The storyboard preview' : 'The storyboard plan';
   const error = job.error ?? '';
   const reason = plainError(error, 400);
-  if (job.status === 'CANCELLED') return { lead: `${what} was cancelled.`, detail: reason, retry: KEPT };
+  if (job.status === 'CANCELLED') return { lead: `${what} was cancelled.`, detail: reason, retry: RETRY_KEEPS };
   // A part too long to plan even in two halves: the job's own sentence says which part and what to do.
   if (/is too long to plan in one go: the answer was cut off/.test(error)) {
-    return { lead: `${what} stopped: one part was too long to plan.`, detail: reason, retry: 'Retry would stop at the same place; it costs nothing. Do what the sentence above says instead.' };
+    return { lead: `${what} stopped: one part was too long to plan.`, detail: reason, retry: 'Retry would stop at the same place. Do what the sentence above says instead.' };
   }
   // A job that failed before a cut-off answer was asked again in halves: only the provider's raw words were kept.
   if (/output truncated at max_tokens/.test(error)) {
-    return { lead: `${what} stopped: an answer was too long and was cut off.`, detail: null, retry: 'Retry asks for that part again, then in two halves if it is cut off again. That costs money; the answers already received are kept and not paid again.' };
+    return { lead: `${what} stopped: an answer was too long and was cut off.`, detail: null, retry: `That part is asked for again, then in two halves if it is cut off again, and that costs money. ${RETRY_KEEPS}` };
   }
   const ceiling = /estimated spend \$(\d+(?:\.\d+)?) exceeds the per-job ceiling of \$(\d+(?:\.\d+)?)/.exec(error);
   if (ceiling) {
-    return { lead: `${what} stopped at its spending limit: about $${ceiling[1]} spent, and the limit for one plan is $${ceiling[2]}.`, detail: null, retry: 'Retry carries on from the answers already received, which are not paid again, and may spend up to the same limit once more.' };
+    return { lead: `${what} stopped at its spending limit: about $${ceiling[1]} spent, and the limit for one plan is $${ceiling[2]}.`, detail: null, retry: `${RETRY_KEEPS} It may spend up to the same limit once more.` };
   }
   // The approved script is no longer the one narrated: found when the job starts, or when it saves.
   if (/is no longer the approved script|but the approved script is v\d+/.test(error)) {
@@ -71,7 +70,7 @@ export function failureWords(job: Pick<Job, 'type' | 'status' | 'error'>): Failu
       retry: 'Retry would stop the same way. A storyboard is planned on the narration of the approved script: make that narration first if it is not made yet, then plan the storyboard again.',
     };
   }
-  return { lead: `${what} stopped.`, detail: reason, retry: KEPT };
+  return { lead: `${what} stopped.`, detail: reason, retry: RETRY_KEEPS };
 }
 
 /** What the line of inputs ends with: this step plans, and makes nothing. */

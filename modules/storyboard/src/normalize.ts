@@ -21,6 +21,7 @@ import { drawnInstead, excludedTreatment } from './route.ts';
 import { JOINING_WORDS, writtenDevice } from './rules.ts';
 import type { BeatsOutput, RepairOutput, ShotOutput, ShotsOutput, SubjectOutput } from './schemas.ts';
 import { nearestPoint, type CutPoint, type Spine } from './spine.ts';
+import { movesElsewhere, takesAway } from './taken-away.ts';
 import { minDurationMs } from './timing.ts';
 
 /**
@@ -836,6 +837,8 @@ function replacedBy(shot: DraftShot, before: readonly DraftShot[], spine: Spine)
 interface Asked {
   /** Whether it names this, whole ("CS03", "the quay"). */
   named: (what: string) => boolean;
+  /** The words themselves. */
+  text: string;
   /** Its content words. */
   words: ReadonlySet<string>;
   /** Someone's own words, not a list of findings: a field the new shots leave empty may be the answer to them. */
@@ -849,20 +852,21 @@ interface Asked {
  * (lostContent says what went). A thing to avoid that was asked about is not given back either.
  * Asked in someone's own words, a field may be empty because they wanted it so ("no torchlight any more"), and the
  * planner was shown each field and told to keep the rest: then only what no shot can do without is given back (its
- * purpose, its description, its place, whose description only when nothing in it was asked about), and the rest is
- * noted as left empty.
+ * purpose, its description, and its place with its description unless the words take them away), and the rest is noted
+ * as left empty.
  */
 function carriedOver(
   shots: readonly DraftShot[],
   before: readonly DraftShot[],
   subjects: readonly DraftSubject[],
   spine: Spine,
-  { named, words, ownWords }: Asked,
+  { named, text: told, words, ownWords }: Asked,
   notes: { given: string[]; left: string[] },
 ): DraftShot[] {
   const contentWords = (text: string) => avoidWords(text).filter((w) => !JOINING_WORDS.has(w));
-  // In someone's own words, any word of it is enough ("not on a quay any more" is about The old quay).
-  const about = (text: string) => ownWords && contentWords(text).some((w) => words.has(w));
+  // In someone's own words, one word of it is enough ("not on a quay any more" is about The old quay), where they take
+  // it away: "three hostages in the lobby, not two" only says where they are, and the shot lost its place for it.
+  const gone = (what: string) => ownWords && takesAway(told, what);
   const askedFor = (item: string[]) => item.length > 0 && item.every((w) => words.has(w));
   return shots.map((shot) => {
     const old = replacedBy(shot, before, spine);
@@ -886,9 +890,11 @@ function carriedOver(
     const alike = (p: DraftSubject) =>
       !now.environment.description.trim() ||
       !describedApart(`${was.environment.description} ${p.spec.name} ${p.spec.description}`, now.environment.description);
-    const asked = (p: DraftSubject) => named(p.key) || named(p.spec.name) || about(p.spec.name);
+    const asked = ({ key, spec: { name } }: DraftSubject) =>
+      ownWords ? gone(key) || gone(name) || movesElsewhere(told, name) : named(key) || named(name);
     const samePlace = place !== undefined && !asked(place) && alike(place);
     if (samePlace) back.push(`the place ${place.key}`);
+    else if (place && ownWords) left.push(`the place ${place.key}`);
     // The words for the place go with its key: never those of one place under another's.
     const unmoved = samePlace || now.environment.subjectKey === was.environment.subjectKey;
     // Its own only: what a shot's words inherit to avoid is added again by the words it now covers.
@@ -900,7 +906,7 @@ function carriedOver(
     const has = (style: ShotContent['styleOverrides']) => Object.keys(style).length > 0;
     const styled = refilled('the style', !has(now.styleOverrides) && has(was.styleOverrides));
     const [placed, wasPlaced] = [now.environment.description, was.environment.description];
-    const described = about(wasPlaced) ? text : kept;
+    const described = gone(wasPlaced) ? text : kept;
     const spec: ShotContent = {
       ...now,
       purpose: kept('the purpose', now.purpose, was.purpose),
@@ -1012,7 +1018,7 @@ export function keepFromBefore(
     const own = shots.filter((s) => s.beatKey === beatKey);
     const told = { given: [] as string[], left: [] as string[] };
     // A beat its instructions say nothing of was not asked to leave anything empty.
-    const what: Asked = { named, words: new Set(avoidWords(text)), ownWords: ownWords && text.trim() !== '' };
+    const what: Asked = { named, text, words: new Set(avoidWords(text)), ownWords: ownWords && text.trim() !== '' };
     const given = carriedOver(own, was, subjects, facts.spine, what, told);
     const helps = told.given.length > 0 && beyond(blocking(own), blocking(given)) === 0;
     if (helps) notes.push(...told.given);

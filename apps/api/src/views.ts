@@ -1,5 +1,4 @@
 import {
-  ATTENTION_WORDS,
   aimMaxMinutes,
   sumUsd,
   type CostBasis,
@@ -9,7 +8,6 @@ import {
   type ApprovalView,
   type CostSummaryView,
   type JobView,
-  type OpenEpisodes,
   type ProjectDetailView,
   type ProjectEventView,
   type ProjectSummaryView,
@@ -164,35 +162,23 @@ async function costSummary(db: Database, project: Project): Promise<CostSummaryV
 }
 
 /**
- * KI-976: the episode a story or the presenter's lines belong to, and what its own page says waits for its owner on
- * this project: read by that page's loader (`open`: the reading Home shares), never worked out again here. A film reads
- * nothing. Without `open` (episodes are switched off: they have no page) there is no way back to give. A reading that
- * fails leaves the way back and says no step.
+ * KI-976: the episode a story or the presenter's lines belong to, for the way back to it. Null for a film, and where
+ * the episodes are switched off (`on`: they have no page then).
  */
 async function episodeOf(
   db: Database,
   project: Pick<Project, 'id' | 'kind'>,
-  open: (() => Promise<OpenEpisodes>) | null,
-): Promise<Pick<ProjectDetailView, 'episode' | 'ownerStep'>> {
-  if (project.kind === 'FILM' || !open) return { episode: null, ownerStep: null };
-  const [e, read] = await Promise.all([
-    db.episode.findFirst({
-      where: {
-        channel: { internal: false },
-        OR: [{ frameProjectId: project.id }, { projects: { some: { id: project.id } } }],
-      },
-      select: { id: true, theme: true, settings: true },
-    }),
-    open().catch(() => null),
-  ]);
-  if (!e) return { episode: null, ownerStep: null };
-  const href = `/episodes/${e.id}`;
-  const need = read?.read.find((x) => x.id === e.id)?.progress.needsYou.find((n) => n.projectId === project.id);
-  const episode = { id: e.id, title: episodeTitle(e), href };
-  if (!need) return { episode, ownerStep: null };
-  // A hold is answered on the episode's page: its item gives no page of its own.
-  const action = need.href ? need.action : ATTENTION_WORDS.actions.OPEN_EPISODE;
-  return { episode, ownerStep: { title: need.title, detail: need.detail, href: need.href ?? href, action } };
+  on: boolean,
+): Promise<ProjectDetailView['episode']> {
+  if (project.kind === 'FILM' || !on) return null;
+  const e = await db.episode.findFirst({
+    where: {
+      channel: { internal: false },
+      OR: [{ frameProjectId: project.id }, { projects: { some: { id: project.id } } }],
+    },
+    select: { id: true, theme: true, settings: true },
+  });
+  return e && { id: e.id, title: episodeTitle(e), href: `/episodes/${e.id}` };
 }
 
 /**
@@ -221,7 +207,7 @@ export async function loadProjectDetail(
   providers: Pick<ProviderSet, 'voice'>,
   autopilot: Pick<Autopilot, 'state'>,
   idOrSlug: string,
-  open: (() => Promise<OpenEpisodes>) | null = null,
+  episodes = false,
 ): Promise<ProjectDetailView | null> {
   const project = await findProject(db, idOrSlug);
   if (!project) return null;
@@ -242,7 +228,7 @@ export async function loadProjectDetail(
     autopilot.state(project.id),
     project.channelId ? db.channel.findUnique({ where: { id: project.channelId }, select: SUMMARY_CHANNEL }) : null,
     project.kind === 'FILM' && !project.archivedAt ? filmArchiveBlockers(db, project.id) : [],
-    episodeOf(db, project, open),
+    episodeOf(db, project, episodes),
     runningJobFacts(db, project.id),
   ]);
 
@@ -282,6 +268,6 @@ export async function loadProjectDetail(
     storyboard,
     narration,
     autopilot: autopilotState,
-    ...episode,
+    episode,
   };
 }

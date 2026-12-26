@@ -9,6 +9,7 @@ import {
 } from '@docengine/core';
 import { useMemo, useState } from 'react';
 import { api } from '../api.ts';
+import { RETRY_KEEPS } from '../ask-plan.ts';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
 import { AskFirst } from './ask-first.tsx';
 import { HistoricalBadge } from './badges.tsx';
@@ -57,7 +58,7 @@ export function AnglesTab({ project: p, view: v, nav }: { project: ProjectDetail
           <button disabled={retry.isPending || !v.editorial.angles.allowed} onClick={() => retry.mutate(job.id)} className={`${button} mt-2 bg-red-700 text-white hover:bg-red-600`}>
             Retry
           </button>
-          <p className="mt-1 text-xs">Retry reuses completed model calls (they are not paid again) and checks their output again with the current rules.</p>
+          <p className="mt-1 text-xs">{RETRY_KEEPS} Their output is checked again with the current rules.</p>
           {retry.error && <p className="mt-1 text-sm text-red-700">{retry.error.message}</p>}
         </div>
       )}
@@ -417,7 +418,16 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
   const baseVersion = base ?? ofPack[0]?.version ?? null;
   const ref = { exploration: e.version, key: a.key };
   const develop = useStoryRequest(
-    () => (fresh ? api.buildArchitecture(p.id, { angle: ref, ...(brief.trim() ? { notes: brief.trim() } : {}) }) : api.reviseArchitecture(p.id, { baseVersion: baseVersion!, brief: brief.trim(), aspects: ['ANGLE'], angle: ref })),
+    () =>
+      fresh
+        ? api.buildArchitecture(p.id, { angle: ref, ...(brief.trim() ? { notes: brief.trim() } : {}) })
+        : api.reviseArchitecture(p.id, {
+            baseVersion: baseVersion!,
+            expectedNewest: v.architectures[0]?.version,
+            brief: brief.trim(),
+            aspects: ['ANGLE'],
+            angle: ref,
+          }),
     () => {
       setOpen(false);
       onQueued();

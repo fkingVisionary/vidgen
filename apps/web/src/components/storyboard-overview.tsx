@@ -11,11 +11,11 @@ import {
   type StoryboardSummaryView,
   type StoryboardVersionView,
 } from '@docengine/core';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { api } from '../api.ts';
 import { formatDate } from '../format.ts';
 import { APPROACH_SHOTS_HINT, TONE_BAR, approachMixLine, approachesNote, blockRange, changesLines, clock, decidedText, decisionText, findingCounts, percent, rollupText, secondsText, staleFindings, statusNoteText, takesApproved, treatmentMix, versionLabel } from '../storyboard-plan.ts';
-import { NarrationApprovalBadge, Stat, StoryboardStatusBadge, ToneChip, Why, useStoryboardRequest } from './storyboard.tsx';
+import { NarrationApprovalBadge, PlanTermsContext, Stat, StoryboardStatusBadge, ToneChip, Why, useStoryboardRequest } from './storyboard.tsx';
 import { link, pill, primary, secondary } from './ui.ts';
 
 /**
@@ -119,6 +119,7 @@ function ApproachCard({ approach: a, version: v, allowed }: { approach: Approach
   const [open, setOpen] = useState(false);
   // The tick belongs to this approach from this version: another version shown asks again.
   const key = `${v.id}:${a.approach}`;
+  const { cost, again } = useContext(PlanTermsContext);
   const [confirmed, setConfirmed] = useState<string | null>(null);
   const send = useStoryboardRequest(() => api.switchApproach(v.id, { approach: a.approach, expectedVersion: v.version, confirm: true }), () => {
     setOpen(false);
@@ -151,7 +152,10 @@ function ApproachCard({ approach: a, version: v, allowed }: { approach: Approach
             <>
               <label className="flex items-start gap-2">
                 <input type="checkbox" className="mt-0.5" checked={confirmed === key} onChange={(e) => setConfirmed(e.target.checked ? key : null)} />
-                <span>I confirm a paid planning job: model calls only, within the planning ceiling, for the beats whose treatment changes. Nothing is generated; v{v.version} is kept.</span>
+                <span>
+                  I confirm a paid planning job for the beats whose treatment changes: model calls only, {cost}. Nothing
+                  is generated; v{v.version} is kept.{again ? ` ${again}` : ''}
+                </span>
               </label>
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={confirmed !== key || send.isPending} onClick={() => send.mutate(undefined)} className={primary}>

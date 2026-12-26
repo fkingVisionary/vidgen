@@ -56,6 +56,7 @@ import {
   recordCard,
   recordPlanKey,
   recordRequest,
+  recordsAllAgain,
   recordsNow,
   runOption,
   sameOverrides,
@@ -67,6 +68,7 @@ import {
   takeLabels,
   takesEstimate,
   versionEffective,
+  voiceGateNote,
   voiceOpens,
 } from './voice-plan.ts';
 
@@ -755,6 +757,29 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     expect(now('SCRIPT_APPROVED', {}, 'WAITING')).toBe(true);
   });
 
+  it('says on the Record tab that all of it is recorded already, before it is paid for again', () => {
+    type Scope = Parameters<typeof recordsAllAgain>[0];
+    const said = (status: ProjectDetailView['status'], runs: Parameters<typeof run>[0][], scope: Scope = 'FULL') =>
+      recordsAllAgain(scope, { project: { status }, runs: runs.map((r) => run(r)) });
+    expect(said('VOICE_REVIEW', [{}])).toMatch(/^All of it is already recorded: this records all of it again, at the/);
+    const approved = said('VOICE_COMPLETE', [{}]);
+    expect(approved).toMatch(/^All of it is already recorded and approved: .* needs your approval\.$/);
+    // Not recorded whole, recorded from another script, sent back, or only a part of it asked for now.
+    expect(said('VOICE_REVIEW', [])).toBeNull();
+    expect(said('VOICE_REVIEW', [{ kind: 'AUDITION' }, { stale: true }])).toBeNull();
+    expect(said('VOICE_GENERATING', [{}])).toBeNull();
+    expect(said('VOICE_COMPLETE', [{}], 'SECTION')).toBeNull();
+  });
+
+  it('names on the project page whose narration is approved, and an audition only for a film', () => {
+    expect(voiceGateNote('FILM')).toMatch(/^The film's final narration .* an audition is never the final narration\.$/);
+    for (const [kind, whose] of [['EPISODE_STORY', 'The story’s'], ['EPISODE_FRAME', 'The presenter’s']] as const) {
+      expect(voiceGateNote(kind)).toBe(
+        `${whose} narration is approved on the Voice page, once all of it is recorded and every take is approved.`,
+      );
+    }
+  });
+
   it('names the characters, the length and the price once, and asks with them before it starts', () => {
     expect(recordCard('EPISODE_STORY', plan())).toEqual({
       label: 'Record the whole story',
@@ -863,7 +888,7 @@ describe('the Voice page of a part of an episode, and a link to the whole record
       view?: Partial<VoiceView>;
       plan?: VoicePlanView;
       /** The story's line on its episode (none: no episode names it). */
-      line?: { state: string; doing: string };
+      line?: { state: string; doing: string; asks?: string };
     } = {},
   ) {
     const client = new QueryClient();
@@ -979,6 +1004,19 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     const turn = { state: 'YOU', doing: 'Waits for you: have it voiced' };
     expect(page('EPISODE_STORY', LINK, { plan: plan(), line: turn }).html).toContain('data-record-card');
     expect(page('EPISODE_FRAME', LINK, { plan: plan(), line: waits }).html).toContain('data-record-card');
+  });
+
+  it('nor one its owner is asked about first, and the empty run tab says the same (KI-975)', () => {
+    const held = { state: 'YOU', doing: 'Waits for you: the episode is on hold over it', asks: 'HOLD' };
+    const { html, plans } = page('EPISODE_STORY', LINK, { line: held });
+    expect(html).not.toContain('data-record-card');
+    expect(html).toContain('Open the episode');
+    expect(plans).toHaveLength(0);
+    // The tab that shows a recording says why there is none, and not how to make one.
+    const empty = page('EPISODE_STORY', '', { line: { state: 'WAIT', doing: 'Waits for the running order' } }).html;
+    expect(empty).toContain('Nothing is recorded yet. Waits for the running order.');
+    const turn = page('EPISODE_STORY', '', { line: { state: 'YOU', doing: 'Waits for you: have it voiced' } }).html;
+    expect(turn).toContain(voiceOpens('EPISODE_STORY', undefined).empty);
   });
 
   it('a voice with no price: the card says so and has no button that records', () => {

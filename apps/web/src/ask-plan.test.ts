@@ -22,7 +22,7 @@ vi.mock('./components/ask-first.tsx', async (load) => {
 
 describe('the question before a paid tap (KI-911)', () => {
   it('says what it does and that it spends money, in short plain sentences', () => {
-    expect(ASK_WORDS.retry).toBe('Try this again? It can spend money. Work already paid for is reused.');
+    expect(ASK_WORDS.retry).toBe('Try this again? It can spend money. Work already paid for is reused, unless the studio was updated since.');
     expect(ASK_WORDS.judge).toBe('Ask the Judge? It costs about $0.15.');
     expect(ASK_WORDS.run('Run Research')).toBe('Run Research? It can spend money.');
   });

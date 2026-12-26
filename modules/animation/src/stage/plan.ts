@@ -290,12 +290,16 @@ export function plainPerson<T extends PersonWords>(c: T, period = false): { char
 /**
  * KI-978 (SURFACE-1): a new thing's words with only the writing taken out of them; one with nothing left is drawn as
  * what it is called, blank. Story 1's fourth render refused both its helicopters, whose words said "no lettering".
+ * The painter is told these words alone, never the name: a newspaper that lost its own clause with its headline would
+ * be painted as "folded in half", so what it is called stands in front of the rest.
  */
 export function plainThing(name: string, description: string): { description: string; cut: string[] } {
-  const { text, cut } = plainWords(description);
+  const { text, cut, headless } = plainWords(description);
+  if (text && !headless) return { description: text, cut };
   // A word in capitals in its name is what would be written on it ("WANTED poster").
   const called = plainWords(name).text.replace(/\b[A-Z]{4,}\b\s*/g, '').trim();
-  return { description: text || `a plain blank ${called || name}`.slice(0, 800), cut };
+  const blank = `a plain blank ${called || name}`;
+  return { description: (text ? `${blank}, ${text}` : blank).slice(0, 800), cut };
 }
 
 export interface PlannedScene {

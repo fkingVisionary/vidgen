@@ -103,6 +103,11 @@ export const EPISODE_PROGRESS_WORDS = {
      * second line, true of both.
      */
     record: { words: 'start the recording', why: 'The whole script, as it stands now, has not been recorded yet.' },
+    /** KI-974: its script's checks found what stops the approval, which is refused until it is fixed there. */
+    fix: {
+      words: 'have its script fixed',
+      why: 'Its checks found something that stops the approval. Its page says what, and how to have it fixed.',
+    },
     /**
      * KI-658: a step of theirs that failed (the story failed in it, or its animation render did), which they try again
      * (storyStepHref says where). Its lane says "Failed: try its narration again"; Needs you says "“<title>”: try its
@@ -343,6 +348,8 @@ export interface StoryFacts {
   otherRendering?: boolean;
   /** At its script step: its newest version was turned down (KI-972), so the next one is a revision, not a start. */
   scriptTurnedDown?: boolean;
+  /** At its script's check: the checks of the version under review found what stops its approval (KI-974). */
+  scriptFails?: boolean;
   /** An escalation open on it (the Autopilot asked the owner since it came to its status). */
   escalation?: { kind: EscalationKind | 'other' } | null;
   /** How many of its names wait for the owner's pronunciation. */
@@ -369,6 +376,12 @@ export interface StoryFacts {
   ahead?: boolean;
 }
 
+/**
+ * KI-975: what the owner is asked about a story before its own next step: its episode is on hold over it, how its names
+ * are said, or what the studio could not decide or do itself.
+ */
+export type StoryAsked = 'HOLD' | 'NAMES' | 'ESCALATION';
+
 /** A lane as the progress view says it. */
 export interface StoryLane {
   steps: LaneStepView[];
@@ -385,6 +398,8 @@ export interface StoryLane {
    * that failed, to try again (state FAILED). Absent otherwise.
    */
   you?: StoryOwnerStep;
+  /** KI-975: what its owner is asked about it before its own next step (absent: nothing). */
+  asks?: StoryAsked;
 }
 
 // ── KI-656: a story's steps nobody but its owner takes ───────────────────────
@@ -397,7 +412,8 @@ export type StoryOwnerJob = 'STORY_MINING' | 'STORY_ARCHITECTURE' | 'SCRIPT' | '
  * they start again where they started it (KI-658); or a finished animation they said they would make again (KI-968).
  */
 export type StoryOwnerStep =
-  | { kind: 'APPROVE'; gate: StoryOwnerGate }
+  /** `fix` (KI-974): what the script's checks found is to be fixed first: until then its approval is refused. */
+  | { kind: 'APPROVE'; gate: StoryOwnerGate; fix?: true }
   /** `revise` (KI-972): its script was turned down. `record` (KI-976): at the narration's check, not recorded yet. */
   | { kind: 'START'; job: StoryOwnerJob; revise?: true; record?: true }
   | { kind: 'RETRY'; job: StoryOwnerJob }
@@ -425,9 +441,14 @@ const ownerJob = (job: JobType): job is StoryOwnerJob => Object.hasOwn(STEP_PAGE
  *
  * KI-976: any voice job brings a story to its narration's check, a short try of the voice too, and the approval there
  * takes only a full recording of the script as it stands. Without one (`hasFullRun` false) the owner's step is to start
- * that recording, not to approve what the page then refuses. Not known (absent): the approval, as before.
+ * that recording, not to approve what the page then refuses. Not known (absent): the approval, as before. KI-974: nor
+ * is a script approved whose checks failed (`scriptFails`): the step there is to have it fixed.
  */
-export function storyOwnerStepOf(status: ProjectStatus, o: Pick<StoryFacts, 'hasFullRun'> = {}): StoryOwnerStep | null {
+export function storyOwnerStepOf(
+  status: ProjectStatus,
+  o: Pick<StoryFacts, 'hasFullRun' | 'scriptFails'> = {},
+): StoryOwnerStep | null {
+  if (status === 'SCRIPT_REVIEW' && o.scriptFails) return { kind: 'APPROVE', gate: 'SCRIPT', fix: true };
   if (status === 'STORYBOARD_APPROVED') return { kind: 'START', job: 'ANIMATION_RENDER' };
   if (status === 'VOICE_REVIEW' && o.hasFullRun === false) return { kind: 'START', job: 'VOICE', record: true };
   if (status === 'FAILED' || LANE_STEP_OF_STATUS[status] === 'RENDER') return null;
@@ -439,13 +460,14 @@ export function storyOwnerStepOf(status: ProjectStatus, o: Pick<StoryFacts, 'has
 
 /**
  * The owner's step in their words: "approve its script", "have it voiced" (KI-656), "try its narration again" (KI-658),
- * "animate it again" (KI-968), "start the recording" (KI-976).
+ * "animate it again" (KI-968), "start the recording" (KI-976), "have its script fixed" (KI-974).
  */
 export function storyOwnerWords(step: StoryOwnerStep): string {
   const you = EPISODE_PROGRESS_WORDS.you;
   if (step.kind === 'DECIDE') return you.decide.words;
   if (step.kind === 'START' && step.revise) return you.revise;
   if (step.kind === 'START' && step.record) return you.record.words;
+  if (step.kind === 'APPROVE' && step.fix) return you.fix.words;
   return step.kind === 'APPROVE' ? you.approve[step.gate] : step.kind === 'RETRY' ? you.retry[step.job] : you.start[step.job];
 }
 
@@ -531,6 +553,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
   let state: LaneStepState = 'DONE';
   let doing: string = kept ? w.kept : w.done;
   let you: StoryOwnerStep | null = null;
+  let asks: StoryAsked | null = null;
   if (at !== null) {
     const stepRuns = STEP_JOBS[at].some((t) => running.has(t));
     const stepQueued = STEP_JOBS[at].some((t) => queued.has(t));
@@ -551,17 +574,17 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
       // The episode was stopped: nothing more is done to the story (a job still running finishes, and says so above).
       [state, doing] = ['TODO', w.stoppedWith];
     } else if (f.escalation && !anyRuns) {
-      state = 'YOU';
+      [state, asks] = ['YOU', 'ESCALATION'];
       doing = w.escalation[f.escalation.kind] ?? w.escalation.other!;
     } else if (f.held) {
-      state = 'YOU';
+      [state, asks] = ['YOU', 'HOLD'];
       doing = w.held;
       // KI-968: the hold asks about the finished video, and never offers to try the render that failed after it again:
       // that stays its owner's step beside the hold (listedStep), as it is where no hold is open.
       const failedRender = at === 'RENDER' && render?.status === 'FAILED';
       if (f.owner && failedRender && !anyRuns && !anyQueued) you = { kind: 'RETRY', job: 'ANIMATION_RENDER' };
     } else if ((f.names ?? 0) > 0 && !anyRuns) {
-      state = 'YOU';
+      [state, asks] = ['YOU', 'NAMES'];
       doing = f.names === 1 ? w.names.one : fill(w.names.many, { n: f.names! });
     } else if (failed && !retried) {
       // KI-658: where nobody but the owner moves the story on, a step of theirs that failed is theirs to try again.
@@ -612,7 +635,7 @@ export function storyLaneOf(f: StoryFacts): StoryLane {
   }
   const atIndex = at === null ? STORY_LANE_STEPS.length : STORY_LANE_STEPS.indexOf(at);
   const steps: LaneStepView[] = STORY_LANE_STEPS.map((step, i) => ({ step, label: w.steps[step], state: i < atIndex ? 'DONE' : i === atIndex ? state : 'TODO' }));
-  return { steps, at, state, doing, done: Math.min(atIndex, STORY_LANE_STEPS.length), total: STORY_LANE_STEPS.length, ...(you ? { you } : {}) };
+  return { steps, at, state, doing, done: Math.min(atIndex, STORY_LANE_STEPS.length), total: STORY_LANE_STEPS.length, ...(you ? { you } : {}), ...(asks ? { asks } : {}) };
 }
 
 const TRIED_AGAIN = 'This step is tried again by itself; what is already saved is kept.';
@@ -1034,6 +1057,8 @@ export interface EpisodeStoryLineView {
   total: number;
   /** KI-976: when the work running on it began (startedWords; absent: nothing runs, or its start is not known). */
   started?: string;
+  /** KI-975: what its owner is asked about it before its own next step (absent: nothing). */
+  asks?: StoryAsked;
 }
 
 /** A story's lane on the page. */

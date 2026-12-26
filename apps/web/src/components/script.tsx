@@ -168,7 +168,16 @@ export function SectionCard({
   const rewritable = editable || (!!presenter && v.editorial.revise.allowed);
   const review = useScriptRequest((input: { reviewStatus?: SectionReviewStatus; editorNotes?: string | null }) => api.reviewScriptSection(sec.id, input), () => setNoting(false));
   const reorder = useScriptRequest((ids: string[]) => api.reorderScriptBlocks(sec.id, ids));
-  const rewrite = useScriptRequest(() => api.reviseScript(projectId, { baseVersion: s.version, sections: [sec.sequenceNumber!], brief: brief.trim() }), () => setRewriting(false));
+  const rewrite = useScriptRequest(
+    () =>
+      api.reviseScript(projectId, {
+        baseVersion: s.version,
+        expectedNewest: v.scripts[0]?.version,
+        sections: [sec.sequenceNumber!],
+        brief: brief.trim(),
+      }),
+    () => setRewriting(false),
+  );
   const move = (i: number, d: -1 | 1) => {
     const ids = sec.blocks.map((b) => b.id);
     const j = i + d;

@@ -13,7 +13,17 @@ import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { SectionCard, VoiceTab } from './components/script.tsx';
 import { ScriptActions } from './pages/ScriptPage.tsx';
-import { TITLE_FAULT, TITLE_LINE, approvalGoes, onlyTitleFault, recordedAgain, scriptFix, scriptFixWords, sectionAsk } from './script-fix.ts';
+import {
+  TITLE_FAULT,
+  TITLE_LINE,
+  approvalGoes,
+  onlyTitleFault,
+  recordedAgain,
+  scriptApproved,
+  scriptFix,
+  scriptFixWords,
+  sectionAsk,
+} from './script-fix.ts';
 import { BRIEF_CHARS } from './story-fix.ts';
 
 /** What the script page offers when the checks stop the approval (KI-974): the fix, or the fact check that is due. */
@@ -310,6 +320,12 @@ describe('the approval box as the page draws it', () => {
 });
 
 describe('what the script page says of the narration to come', () => {
+  it('approved: a film’s comes next; a part of an episode has its next step under it, maybe a wait (KI-975)', () => {
+    expect(scriptApproved('FILM')).toMatch(/its narration is the next step, on the Voice page\.$/);
+    expect(scriptApproved('EPISODE_STORY')).toBe('Script approved.');
+    expect(scriptApproved('EPISODE_FRAME')).toBe('Script approved.');
+  });
+
   const tab = (film: boolean) => {
     const props = { projectId: 'p1', script: { content: null } as ScriptVersionView, film };
     return renderToStaticMarkup(createElement(MemoryRouter, null, createElement(VoiceTab, props)));

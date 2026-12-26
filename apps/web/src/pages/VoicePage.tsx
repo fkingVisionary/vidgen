@@ -45,7 +45,7 @@ import { ProjectNav } from '../components/ProjectNav.tsx';
 import { AssemblyStatus, ChunkCard, choiceProblem, choiceRequest, Findings, Length, NumberedText, Player, RUN_CHOICE, TakeChoiceFields, button, clock, link, pill, secondary, seconds, useVoiceRequest, type ChunkContext, type TakeChoice } from '../components/voice.tsx';
 import { ConfigTable, isConflict, OverridesEditor, SaveAsProfile, type OverrideField } from '../components/voice-profiles.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
-import { ANCHORS, recordAside, storyboardRun } from '../next-step.ts';
+import { ANCHORS, heldBackNote, recordAside, storyboardRun } from '../next-step.ts';
 import {
   CHUNK_SIZES,
   CONTEXTS,
@@ -75,6 +75,7 @@ import {
   recordCard,
   recordPlanKey,
   recordRequest,
+  recordsAllAgain,
   recordsNow,
   runOption,
   sameOverrides,
@@ -224,7 +225,7 @@ export function VoicePage() {
         ))}
       </div>
       <div role="tabpanel" id="voice-panel" aria-labelledby={`voice-tab-${tab}`}>
-        {tab === 'run' && (v.run ? <RunTab key={v.run.id} view={v} run={v.run} project={p} projectRef={id} running={running} onOpen={showRun} onTab={setTab} /> : <p className="text-sm text-stone-500">{opens.empty}</p>)}
+        {tab === 'run' && (v.run ? <RunTab key={v.run.id} view={v} run={v.run} project={p} projectRef={id} running={running} onOpen={showRun} onTab={setTab} /> : <NothingRecorded project={p} empty={opens.empty} />)}
         {/* A link followed on the page itself chooses its scope again. */}
         {tab === 'generate' && (
           <GenerateTab key={linked ?? 'any'} view={v} projectId={p.id} onQueued={showRun} opens={opens} />
@@ -554,7 +555,8 @@ function TakesReview({ run: r, project, findings }: { run: VoiceRunView; project
   const approveAll = useVoiceRequest(() => api.approveAllTakes(r.id));
   const approved = r.takes.APPROVED ?? 0;
   const all = r.chunkCount > 0 && approved === r.chunkCount;
-  const board = health.data ? storyboardRun(project, r, health.data.realStages) : null;
+  const step = useNextStep(project);
+  const board = health.data ? storyboardRun(project, r, health.data.realStages, step) : null;
   return (
     <Section title={`Takes of run ${r.number}`} id={ANCHORS.takes}>
       <p className="text-sm text-stone-800" data-takes-approved>
@@ -1158,7 +1160,7 @@ function GenerateTab({ view: v, projectId, onQueued, opens }: GenerateTabProps) 
       {/* KI-975: the button first, then the pieces it would send: below them, it was far down a phone’s screen. */}
       {p.plans && (
         <Section title="Generate">
-          <GenerateBox plans={p.plans} multi={!!compared} confirmed={p.confirmed} setConfirmed={p.setConfirmed} create={create} label={compared ? `Generate the comparison (${p.plans.length} runs)` : kind === 'AUDITION' ? 'Generate the audition' : 'Generate'} />
+          <GenerateBox plans={p.plans} multi={!!compared} confirmed={p.confirmed} setConfirmed={p.setConfirmed} create={create} label={compared ? `Generate the comparison (${p.plans.length} runs)` : kind === 'AUDITION' ? 'Generate the audition' : 'Generate'} again={recordsAllAgain(kind, v)} />
         </Section>
       )}
       {p.plans && !compared && (
@@ -1188,13 +1190,14 @@ interface RecordCardProps {
 
 /**
  * The card on top of the page: the record card where the link asks for the whole recording (`record`), else the next
- * step. KI-975: a story that waits for its episode (its running order may still shorten it) keeps the next step, which
- * says so, whatever the link asks: a link followed too early must not offer to pay for a recording made again later.
+ * step. KI-975: a story that waits for its episode (its running order may still shorten it), or that its owner is asked
+ * something about first, keeps the next step, which says so, whatever the link asks: a link followed too early must not
+ * offer to pay for a recording made again later.
  * The ordinary way below stays, for an owner who goes ahead all the same.
  */
 export function TopCard({ record, ...card }: RecordCardProps & { record: boolean }) {
   const step = useNextStep(card.project);
-  const waits = card.project.kind === 'EPISODE_STORY' && step?.tone !== 'TODO';
+  const waits = card.project.kind === 'EPISODE_STORY' && (step?.tone !== 'TODO' || heldBackNote(step) !== null);
   return record && !waits ? <RecordCard {...card} /> : <NextStepCard project={card.project} />;
 }
 
@@ -1355,8 +1358,21 @@ function AcceptanceExperiment({ view: v, projectId, onQueued, profileId, profile
   );
 }
 
-/** What generating the plans would send and cost, and the confirmation: always for a comparison, above the threshold for one run. */
-function GenerateBox({ plans, multi, confirmed, setConfirmed, create, label }: { plans: VariantPlan[]; multi: boolean; confirmed: boolean; setConfirmed: (on: boolean) => void; create: { isPending: boolean; error: Error | null; mutate: (arg: undefined) => void }; label: string }) {
+/**
+ * The run tab with nothing on it: how to begin, or what comes first where the episode holds the recording back, as the
+ * next step on top says it (KI-975).
+ */
+function NothingRecorded({ project, empty }: { project: ProjectDetailView; empty: string }) {
+  const step = useNextStep(project);
+  const text = project.kind !== 'FILM' && step && heldBackNote(step) ? `Nothing is recorded yet. ${step.text}` : empty;
+  return <p className="text-sm text-stone-500">{text}</p>;
+}
+
+/**
+ * What generating the plans would send and cost, and the confirmation: always for a comparison, above the threshold for
+ * one run. `again`: all of it is recorded already (recordsAllAgain).
+ */
+function GenerateBox({ plans, multi, confirmed, setConfirmed, create, label, again = null }: { again?: string | null; plans: VariantPlan[]; multi: boolean; confirmed: boolean; setConfirmed: (on: boolean) => void; create: { isPending: boolean; error: Error | null; mutate: (arg: undefined) => void }; label: string }) {
   const blocked = [...new Set(plans.map((x) => x.plan.blocked).filter((x): x is string => !!x))];
   const total = plansEstimate(plans.map((x) => x.plan));
   const first = plans[0]!.plan;
@@ -1365,6 +1381,11 @@ function GenerateBox({ plans, multi, confirmed, setConfirmed, create, label }: {
   if (blocked.length) return <p className="text-sm text-red-800">{blocked.join('; ')}</p>;
   return (
     <div className="space-y-2">
+      {again && (
+        <p className="text-sm break-words text-amber-900" data-recorded-again>
+          {again}
+        </p>
+      )}
       <p className="text-sm text-stone-600">
         {multi ? `${plans.length} runs in one job` : 'One run'} of {first.description.toLowerCase()} with {profiles.length === 1 ? `${profiles[0]} (${first.profile.provider} ${first.profile.modelId})` : `${profiles.length} saved profiles`}: {total.takes} takes, about {total.characters.toLocaleString()} characters, {costWords(total)}.
       </p>

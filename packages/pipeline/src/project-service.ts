@@ -196,6 +196,20 @@ function refuseOnFrame(project: Project, type: JobType): void {
   if (project.kind === 'EPISODE_FRAME' && type === 'SCRIPT') throw new ConflictError(FRAME_SCRIPT_REQUESTS);
 }
 
+/** The newest version of a project's scripts or structures. */
+const newestOf = (projectId: string) =>
+  ({ where: { projectId }, orderBy: { version: 'desc' }, select: { version: true } }) as const;
+
+/**
+ * KI-974: a paid new version is refused where a newer one is there than the page that asks for it knew (`expected`).
+ * A page left open on an old version bought the same fix again, and it took the newer one's place at the gate. An
+ * older version is still revised on purpose: its page knows the newest one then.
+ */
+function refuseBehind(expected: number | undefined, newest: number | undefined): void {
+  if (expected === undefined || newest === undefined || newest <= expected) return;
+  throw new ConflictError(`A newer version is there (v${newest}): look at it first. Nothing was started.`);
+}
+
 /**
  * KI-974: a preview is part of a storyboard, even from a whole recording, and an episode is cut from its stories'
  * whole storyboards. One planned on a test recording, and drawn from there, would be paid for and thrown away. So an
@@ -650,6 +664,8 @@ export class ProjectService {
       }
       const base = await tx.storyArchitecture.findUnique({ where: { projectId_version: { projectId, version: input.baseVersion } }, select: { id: true, version: true, packId: true } });
       if (!base) throw new NotFoundError('Story architecture', `v${input.baseVersion}`);
+      const newest = await tx.storyArchitecture.findFirst(newestOf(projectId));
+      refuseBehind(input.expectedNewest, newest?.version);
       const problem = await this.storyPoolProblem(tx, projectId, base.packId, `Architecture v${base.version}`);
       if (problem) throw new ConflictError(problem);
       if (input.angle) await this.requireAngle(tx, projectId, base.packId!, input.angle);
@@ -777,7 +793,7 @@ export class ProjectService {
         { actor, baseVersion: base.version, sections, brief: input.brief, ...(input.maxSec ? { maxSec: input.maxSec } : {}) },
       );
       return { notes: input.brief, revise: { baseVersion: base.version, sections, ...(input.maxSec ? { maxSec: input.maxSec } : {}) }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}), ...(episodeFrame ? { episodeFrame } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -805,7 +821,7 @@ export class ProjectService {
         { actor, baseVersion: base.version, kind: 'REFINEMENT', instructions },
       );
       return { ...(instructions ? { notes: instructions } : {}), revise: { baseVersion: base.version, sections: [], refine: true }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -833,7 +849,7 @@ export class ProjectService {
         { actor, baseVersion: base.version, kind: 'NARRATION', instructions },
       );
       return { ...(instructions ? { notes: instructions } : {}), revise: { baseVersion: base.version, sections: [], refine: false, narration: true }, ...(input.allowPerformanceOverMax ? { allowPerformanceOverMax: true } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -870,7 +886,7 @@ export class ProjectService {
       }
       await this.event(tx, projectId, EVENT.SCRIPT_REVISION_REQUESTED, `v${base.version} to be fact-checked again as it stands`, { actor, baseVersion: base.version, kind: 'FACT_CHECK' });
       return { revise: { baseVersion: base.version, sections: [], factCheck: true }, ...(episodeFrame ? { episodeFrame } : {}) };
-    });
+    }, input.expectedNewest);
   }
 
   /**
@@ -884,7 +900,15 @@ export class ProjectService {
    * the request is not for before anything else is checked (but an archived
    * frame, which is refused first).
    */
-  private async scriptJob(projectId: string, actor: Actor, reason: string, requestFor: ScriptRequestFor, prepare: (tx: Tx, project: Project) => Promise<Record<string, unknown>>): Promise<Job> {
+  private async scriptJob(
+    projectId: string,
+    actor: Actor,
+    reason: string,
+    requestFor: ScriptRequestFor,
+    prepare: (tx: Tx, project: Project) => Promise<Record<string, unknown>>,
+    /** The newest script the asker knew of (KI-974): the same version is not rewritten and paid for twice. */
+    expectedNewest?: number,
+  ): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
       let project = await this.lockToChange(tx, projectId);
       const refusal = requestFor(project);
@@ -897,6 +921,9 @@ export class ProjectService {
             ? `An episode's frame script is written from IDEA, again in the script phase, or after its narration is complete (the project is ${project.status})`
             : `A script can be written once the story architecture is approved (the project is ${project.status})`,
         );
+      }
+      if (expectedNewest !== undefined) {
+        refuseBehind(expectedNewest, (await tx.script.findFirst(newestOf(projectId)))?.version);
       }
       const input = await prepare(tx, project);
       if (project.status !== 'SCRIPT_DRAFT') {

@@ -1,6 +1,7 @@
 import {
   ReviseArchitectureInput,
   stepPrice,
+  type ProjectStatus,
   type QualityReport,
   type StoryArchitectureView,
   type StoryView,
@@ -166,6 +167,16 @@ export function storyFix(
   const preferences = own ? chosenFor(v.architecture) : undefined;
   return { main: 'CORRECT', findings, brief, baseVersion: draft.version, preferences, askedUnread: !own };
 }
+
+/**
+ * Said with the price of another search for stories where the structure is approved already (KI-974): that approval is
+ * given up with it, and the page named the search's own price only.
+ */
+export const storyApprovalGoes = (status: ProjectStatus): string =>
+  status === 'STORY_APPROVED'
+    ? ' The story is approved now: after this it needs a new structure ' +
+      `(${stepPrice('STORY_ARCHITECTURE')}) and your approval again.`
+    : '';
 
 export const STORY_FIX_WORDS = {
   /** Above the list, where the check is what failed. */

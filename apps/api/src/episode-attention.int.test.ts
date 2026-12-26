@@ -1,6 +1,17 @@
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { ATTENTION_WORDS, EPISODE_ESCALATED, EPISODE_MORE_ASKED, type AttentionSummary, type EpisodePageView, type EpisodeSummaryView, type InboxView, type ProjectDetailView, type StudioOperationsView } from '@docengine/core';
+import {
+  ATTENTION_WORDS,
+  EPISODE_ESCALATED,
+  EPISODE_MORE_ASKED,
+  EPISODE_PROGRESS_WORDS,
+  type AttentionSummary,
+  type EpisodePageView,
+  type EpisodeSummaryView,
+  type InboxView,
+  type ProjectDetailView,
+  type StudioOperationsView,
+} from '@docengine/core';
 import {
   EPISODE_NAMED_STORIES,
   EPISODE_PRONUNCIATIONS_NEEDED,
@@ -226,19 +237,40 @@ describe('KI-976: whose turn it is inside an open episode', () => {
     expect(alerts).toEqual([{ id: expect.any(String), kind: 'approval', severity: 'info', message: 'Tiny causes: “The Edict”: approve its script.', projectId: ep.k2, episodeId: ep.episodeId }]);
     expect((await s.get<StudioOperationsView>('/api/studio/operations')).alerts.map((a) => a.id)).toEqual(ops.alerts.map((a) => a.id));
 
-    // The story's own pages: the way back, and what the episode's page asks of it; the other stories and the presenter's
-    // lines have the way back alone.
+    // The own pages of the stories and of the presenter's lines: the way back to the episode.
     const back = { id: ep.episodeId, title: 'Tiny causes', href: `/episodes/${ep.episodeId}` };
     const project = (id: string) => s.get<ProjectDetailView>(`/api/projects/${id}`);
-    expect(await project(ep.k2)).toMatchObject({ episode: back, ownerStep: { title: need[0]!.title, detail: null, href: need[0]!.href, action: 'Open the script' } });
-    expect(await project(ep.k1)).toMatchObject({ episode: back, ownerStep: null });
-    expect(await project(ep.frameProjectId)).toMatchObject({ kind: 'EPISODE_FRAME', episode: back, ownerStep: null });
+    expect((await project(ep.k2)).episode).toEqual(back);
+    expect((await project(ep.k1)).episode).toEqual(back);
+    expect(await project(ep.frameProjectId)).toMatchObject({ kind: 'EPISODE_FRAME', episode: back });
 
     // Another story is worked on: Home says both. Its script approved: nothing of the episode's waits any more.
     await db.job.create({ data: { projectId: ep.k3, type: 'SCRIPT', status: 'RUNNING', phaseSeq: 9, attempts: 1, startedAt: new Date() } });
     expect(await s.get<AttentionSummary>('/api/inbox/count')).toMatchObject({ count: 1, running: 1 });
     await db.project.update({ where: { id: ep.k2 }, data: { status: 'SCRIPT_APPROVED' } });
     expect(await s.get<AttentionSummary>('/api/inbox/count')).toMatchObject({ count: 0, running: 1 });
+  });
+
+  it('a script whose checks failed: every place asks to have it fixed, never to approve it (KI-974)', async () => {
+    const s = await start();
+    const ep = await atScriptGate();
+    const script = { projectId: ep.k2, status: 'IN_REVIEW' as const };
+    await db.script.updateMany({ where: script, data: { qualityPassed: false } });
+    const page = await s.get<EpisodePageView>(`/api/episodes/${ep.episodeId}`);
+    expect(page.progress.needsYou).toMatchObject([
+      {
+        title: '“The Edict”: have its script fixed',
+        detail: EPISODE_PROGRESS_WORDS.you.fix.why,
+        href: `/projects/${ep.k2}/script`,
+        action: 'Open the script',
+      },
+    ]);
+    const cards = async () => of(await s.get<InboxView>('/api/inbox'), ep.episodeId).map((c) => c.sentence);
+    expect(await cards()).toEqual(['“The Edict”: have its script fixed']);
+    // Fixed: the newest version is the one to approve.
+    await db.script.updateMany({ where: script, data: { status: 'SUPERSEDED' } });
+    await db.script.create({ data: { ...script, version: 2, qualityPassed: true } });
+    expect(await cards()).toEqual(['“The Edict”: approve its script']);
   });
 
   it('a step that failed at Manual: one failed card and one critical alert, since it failed', async () => {
@@ -488,24 +520,25 @@ describe('KI-976: whose turn it is inside an open episode', () => {
     expect(of(inbox, ep.episodeId)).toMatchObject([{ kind: 'EPISODE_UNREAD', sentence: ATTENTION_WORDS.sentences.EPISODE_UNREAD, subject: { title: 'Tiny causes' }, actions: [{ label: 'Open the episode', href: `/episodes/${ep.episodeId}` }] }]);
     expect((await s.get<AttentionSummary>('/api/inbox/count')).count).toBe(1);
     expect((await s.get<StudioOperationsView>('/api/studio/operations')).alerts.filter((a) => a.episodeId === ep.episodeId)).toMatchObject([{ kind: 'stalled', severity: 'warning' }]);
-    expect(await s.get<ProjectDetailView>(`/api/projects/${ep.k2}`)).toMatchObject({ episode: { id: ep.episodeId, title: 'Tiny causes' }, ownerStep: null });
+    const story = await s.get<ProjectDetailView>(`/api/projects/${ep.k2}`);
+    expect(story.episode).toMatchObject({ id: ep.episodeId, title: 'Tiny causes' });
   });
 
   it('a film has no episode and looks as before; with episodes switched off a story has none either', async () => {
     const film = await db.project.create({ data: { slug: 'a-film', title: 'A film', topic: 'x' } });
     const s = await start();
-    expect(await s.get<ProjectDetailView>(`/api/projects/${film.id}`)).toMatchObject({ kind: 'FILM', episode: null, ownerStep: null });
+    expect(await s.get<ProjectDetailView>(`/api/projects/${film.id}`)).toMatchObject({ kind: 'FILM', episode: null });
     expect(boardCacheOf(s.c).episodeReads).toBe(0);
     const ep = await atScriptGate();
     const off = await start(false);
-    expect(await off.get<ProjectDetailView>(`/api/projects/${ep.k2}`)).toMatchObject({ episode: null, ownerStep: null });
+    expect(await off.get<ProjectDetailView>(`/api/projects/${ep.k2}`)).toMatchObject({ episode: null });
     const inbox = await off.get<InboxView>('/api/inbox');
     expect(of(inbox, ep.episodeId)).toEqual([]);
     // The film itself is the one card, as before.
     expect((inbox.cards ?? []).map((c) => c.subject.id)).toEqual([film.id]);
   });
 
-  it('Home, the badge and a story’s page asking at once read the episodes once between them', async () => {
+  it('Home and the badge asking at once read the episodes once; a story’s own page never does', async () => {
     const s = await start();
     const ep = await atScriptGate();
     const cache = boardCacheOf(s.c);
@@ -513,16 +546,19 @@ describe('KI-976: whose turn it is inside an open episode', () => {
     const [a, b] = await Promise.all([cache.episodes(), cache.episodes()]);
     expect(a).toBe(b);
     expect(cache.episodeReads).toBe(before + 1);
-    // Each reads them, and through that shared reading: one more a request, as a test keeps nothing between two.
-    const pages = ['/api/inbox', '/api/inbox/count', `/api/projects/${ep.k2}`];
+    // A story's page asks for itself every few seconds while something runs: it reads its own episode's name alone.
+    await s.get(`/api/projects/${ep.k2}`);
+    expect(cache.episodeReads).toBe(before + 1);
+    // The others read them, and through that shared reading: one more a request, as a test keeps nothing between two.
+    const pages = ['/api/inbox', '/api/inbox/count'];
     for (const [i, url] of pages.entries()) {
       await s.get(url);
       expect(cache.episodeReads, url).toBe(before + 2 + i);
     }
-    // Kept for a while, as on the server (and longer here, for a slow machine): one reading for the three.
+    // Kept for a while, as on the server (and longer here, for a slow machine): one reading for the two.
     Object.assign(cache, { shareMs: 60_000 });
     cache.clear();
     await Promise.all(pages.map((url) => s.get(url)));
-    expect(cache.episodeReads).toBe(before + 5);
+    expect(cache.episodeReads).toBe(before + 4);
   });
 });

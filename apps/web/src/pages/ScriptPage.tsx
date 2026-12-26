@@ -7,11 +7,22 @@ import { AskFirst } from '../components/ask-first.tsx';
 import { StatusBadge } from '../components/badges.tsx';
 import { QualityReportView, Section } from '../components/evidence.tsx';
 import { ProjectNav } from '../components/ProjectNav.tsx';
+import { NextStepCard } from '../components/NextStep.tsx';
 import { AssessmentList, HeldNote, JudgmentsSection, MeasurementsSection, ReviewChangesSection, SectionCard, TimingSummary, VersionsTab, VoiceTab, answeredBy, button, heldToSec, useScriptRequest } from '../components/script.tsx';
 import { EditorialTab } from '../components/editorial.tsx';
 import { AboutLocal } from '../components/progress.tsx';
+import { RETRY_KEEPS } from '../ask-plan.ts';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
-import { TITLE_FAULT, approvalGoes, onlyTitleFault, recordedAgain, scriptFix, scriptFixWords, type ScriptFix } from '../script-fix.ts';
+import {
+  TITLE_FAULT,
+  approvalGoes,
+  onlyTitleFault,
+  recordedAgain,
+  scriptApproved,
+  scriptFix,
+  scriptFixWords,
+  type ScriptFix,
+} from '../script-fix.ts';
 
 type Tab = 'script' | 'editorial' | 'quality' | 'voice' | 'versions' | 'runs';
 
@@ -233,25 +244,27 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   // Off by default: the performance pass stays within the runtime maximum unless the user says otherwise.
   const [overMax, setOverMax] = useState(false);
   const over = overMax ? { allowPerformanceOverMax: true } : {};
+  /** The version a paid request is for, and the newest this page knows: a page left behind buys nothing twice. */
+  const on = () => ({ baseVersion: s!.version, expectedNewest: v.scripts[0]?.version });
   const generate = useScriptRequest(() => api.generateScript(p.id, { ...(notes.trim() ? { notes: notes.trim() } : {}), ...over }), () => {
     setNotes('');
     onQueued();
   });
-  const revise = useScriptRequest(() => api.reviseScript(p.id, { baseVersion: s!.version, brief: brief.trim(), ...over }), () => {
+  const revise = useScriptRequest(() => api.reviseScript(p.id, { ...on(), brief: brief.trim(), ...over }), () => {
     setTyped(null);
     onQueued();
   });
   const [direction, setDirection] = useState('');
-  const refine = useScriptRequest(() => api.refineScript(p.id, { baseVersion: s!.version, ...(direction.trim() ? { instructions: direction.trim() } : {}), ...over }), () => {
+  const refine = useScriptRequest(() => api.refineScript(p.id, { ...on(), ...(direction.trim() ? { instructions: direction.trim() } : {}), ...over }), () => {
     setDirection('');
     onQueued();
   });
   const [voiceNotes, setVoiceNotes] = useState('');
-  const narrate = useScriptRequest(() => api.narrateScript(p.id, { baseVersion: s!.version, ...(voiceNotes.trim() ? { instructions: voiceNotes.trim() } : {}), ...over }), () => {
+  const narrate = useScriptRequest(() => api.narrateScript(p.id, { ...on(), ...(voiceNotes.trim() ? { instructions: voiceNotes.trim() } : {}), ...over }), () => {
     setVoiceNotes('');
     onQueued();
   });
-  const factCheck = useScriptRequest(() => api.factCheckScript(p.id, { baseVersion: s!.version }), onQueued);
+  const factCheck = useScriptRequest(() => api.factCheckScript(p.id, on()), onQueued);
   // The gate waits for a fact check: changed narration not checked since, or a fact checker that never answered (an
   // episode frame's parts no fact check that answered has covered, too).
   const factCheckDue = !!s?.qualityReport?.checks.some((c) => (c.id === 'fact_check' || c.id === 'fact_checked' || c.id === 'episode.fact-checked') && c.status === 'FAIL');
@@ -287,8 +300,8 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   const repair = useScriptRequest(
     (f: ScriptFix) =>
       f.does === 'FACT_CHECK'
-        ? api.factCheckScript(p.id, { baseVersion: s!.version })
-        : api.reviseScript(p.id, { baseVersion: s!.version, sections: f.sections, brief: f.brief.text }),
+        ? api.factCheckScript(p.id, on())
+        : api.reviseScript(p.id, { ...on(), sections: f.sections, brief: f.brief.text }),
     onQueued,
   );
   const error = generate.error ?? revise.error ?? refine.error ?? narrate.error ?? factCheck.error ?? decide.error ?? retry.error ?? repair.error;
@@ -371,7 +384,12 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
         </div>
       )}
 
-      {p.status === 'SCRIPT_APPROVED' && <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-900">Script approved. Nothing starts by itself: its narration is the next step, on the Voice page.</p>}
+      {p.status === 'SCRIPT_APPROVED' && (
+        <>
+          <p className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-900">{scriptApproved(p.kind)}</p>
+          {p.kind !== 'FILM' && <NextStepCard project={p} />}
+        </>
+      )}
 
       {failed && (
         <div className="rounded-md bg-red-50 p-3 text-sm text-red-800">
@@ -382,7 +400,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
               Retry
             </button>
           )}
-          <p className="mt-1 text-xs">Retry continues from the last completed model call: completed calls are reused, not paid again.</p>
+          <p className="mt-1 text-xs">{RETRY_KEEPS}</p>
         </div>
       )}
 

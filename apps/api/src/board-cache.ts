@@ -21,8 +21,8 @@ interface Reading {
 
 /**
  * The board's shared reading of the films, and beside it (KI-976) the open episodes as their own pages read them,
- * shared the same way: Home's queue, the badge's count, the Operations page's alerts and a story's own pages read them
- * once between them every few seconds, single-flight. A reading that failed is not kept.
+ * shared the same way: Home's queue, the badge's count and the Operations page's alerts read them once between them
+ * every few seconds, single-flight. A reading that failed is not kept.
  */
 export class BoardCache extends BoardFilmsCache {
   private open: Reading | null = null;

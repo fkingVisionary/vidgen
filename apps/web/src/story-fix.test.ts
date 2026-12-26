@@ -5,7 +5,19 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { StoryActions } from './pages/StoryPage.tsx';
-import { ASKED, BRIEF_CHARS, CORRECT_LEAD, MINE_LEAD, STORY_FIX_WORDS, askedIn, chosenFor, noteToSend, storyFix, wholeBrief } from './story-fix.ts';
+import {
+  ASKED,
+  BRIEF_CHARS,
+  CORRECT_LEAD,
+  MINE_LEAD,
+  STORY_FIX_WORDS,
+  askedIn,
+  chosenFor,
+  noteToSend,
+  storyApprovalGoes,
+  storyFix,
+  wholeBrief,
+} from './story-fix.ts';
 
 /** What a failed story step offers first (KI-974): new answers where the answers failed the check, else today's Retry. */
 
@@ -197,11 +209,11 @@ describe('the brief', () => {
 });
 
 describe('the failed box as the page draws it', () => {
-  const html = (failedFromStatus: string, error: string, v: StoryView) => {
+  const html = (failedFromStatus: string, error: string, v: StoryView, status = 'FAILED') => {
     const project = {
       id: 'p1',
       slug: 'tulips',
-      status: 'FAILED',
+      status,
       failedFromStatus,
       jobs: [{ id: 'j1', type: failedFromStatus === 'STORY_MINING' ? 'STORY_MINING' : 'STORY_ARCHITECTURE', status: 'FAILED', error }],
       events: [],
@@ -235,8 +247,21 @@ describe('the failed box as the page draws it', () => {
     expect(older).toContain(STORY_FIX_WORDS.askedUnread.CORRECT);
   });
 
+  it('another search says that it gives up an approved structure, and nothing of it before (KI-974)', () => {
+    const gone = 'after this it needs a new structure (about US$1.50) and your approval again.';
+    expect(storyApprovalGoes('STORY_APPROVED')).toContain(gone);
+    for (const status of ['STORY_SELECTION', 'STORY_REVIEW', 'FAILED'] as const) {
+      expect(storyApprovalGoes(status)).toBe('');
+    }
+    // On the page: in the box, before the button is tapped.
+    expect(html('STORY_APPROVED', '', view({}), 'STORY_APPROVED')).toContain(gone);
+    expect(html('STORY_REVIEW', '', view({}), 'STORY_REVIEW')).not.toContain(gone);
+  });
+
   it('a service that was down: Retry as today, and the mining box there, closed and empty', () => {
     const out = html('STORY_MINING', 'ProviderError: [anthropic] overloaded (529)', view({}));
+    // What it reuses is not promised across an update of the studio, which asks for some answers anew.
+    expect(out).toContain('they are not paid again, unless the studio was updated since.');
     expect(out).toMatch(/>Retry</);
     expect(out).toContain('ProviderError: [anthropic] overloaded (529)');
     expect(out).toContain('Request another mining pass…');
