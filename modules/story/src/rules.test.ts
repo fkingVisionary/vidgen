@@ -53,6 +53,74 @@ describe('checkFigures', () => {
     expect(spoken('Two billion kronor changed hands, and four hundred officers searched the harbour.', ['C002']).unsupported).toEqual(['two billion', 'four hundred']);
   });
 
+  describe('how a number is written (KI-996)', () => {
+    /** A claim with its numbers in words, one with a year, and one with a range of years. */
+    const base = ransomDossier();
+    const of = (n: number, statement: string) => ({ ...base.claims[0]!, id: `claim-W${n}`, key: `C00${n}`, statement });
+    const worded = new EvidenceBase({ ...base, claims: [of(1, 'Sixty-six men held the camp.'), of(2, 'The keys were copied in May 1855.'), of(3, 'The two camps stood side by side from 1860 to 1872.'), of(4, 'Sixty horses were lost.')] });
+    const strict = (text: string, keys: string[], linkFrom: string[] = []) => checkFigures([text], keys, worded, { strictYears: true, linkFrom });
+
+    it.each([
+      ['66 men wait', 'C001'],
+      ['a crime of the 1850s', 'C002'],
+      ['a 19th-century safe', 'C002'],
+      ['the camps of 1860-72', 'C003'],
+      ['twelve years, 1860–1872', 'C003'],
+    ])('%s: the evidence states it', (text, key) => {
+      expect(strict(text, [key])).toEqual({ unsupported: [], links: [] });
+      expect(checkFigures([text], [], worded, { linkFrom: [key] }).unsupported).toEqual([]);
+    });
+
+    it.each([
+      ['66 men wait', 'C004', ['66']],
+      ['a crime of the 1870s', 'C002', ['1870']],
+      ['a 20th-century safe', 'C002', ['20']],
+      ['the camps of 1860-74', 'C003', ['1874']],
+      ['72 men wait', 'C003', ['72']],
+      ['24 hours later', 'C001', ['24']],
+    ])('%s: %s does not state it', (text, key, unsupported) => {
+      expect(strict(text, [key]).unsupported).toEqual(unsupported);
+    });
+
+    describe('digits with a scale word', () => {
+      const claims = [
+        of(1, 'Three hundred million yen were gone.'),
+        of(2, 'The loss was 300,000,000 yen.'),
+        of(3, 'A clerk counted the boxes.'),
+        of(4, 'The three-hundred-million-yen theft was never solved.'),
+      ];
+      const sums = new EvidenceBase({ ...base, claims });
+      const check = (text: string, keys: string[], linkFrom: string[] = keys) =>
+        checkFigures([text], keys, sums, { strictYears: true, linkFrom });
+
+      it.each(['C001', 'C002', 'C004'])('count where %s has the same sum in words or in full', (key) => {
+        for (const text of ['300 million yen', 'the 300-million-yen theft', 'a loss of 300 million']) {
+          expect(check(text, [key]), text).toEqual({ unsupported: [], links: [] });
+          expect(checkFigures([text], [key], sums).unsupported, text).toEqual([]);
+        }
+        for (const text of ['300 thousand yen', '300 billion yen', '300 men', '300 million yen and 300 men']) {
+          expect(check(text, [key]).unsupported, text).toEqual(['300']);
+        }
+        expect(check('200 million yen', [key]).unsupported).toEqual(['200']);
+      });
+
+      it('link the claim that says it, where the text may use it', () => {
+        const links = [{ figure: '300 million', claimKeys: ['C002'] }];
+        expect(check('300 million yen', ['C003'], ['C002', 'C003'])).toEqual({ unsupported: [], links });
+        expect(check('300 million yen', ['C003']).unsupported).toEqual(['300']);
+      });
+    });
+
+    it('a number the evidence has in words links the claim that says it; a decade links none', () => {
+      expect(strict('66 men wait in the 1850s', ['C004'], ['C001', 'C002'])).toEqual({ unsupported: [], links: [{ figure: '66', claimKeys: ['C001'] }] });
+    });
+
+    it('years that need no claim: anywhere in the dossier, a range and a decade with them', () => {
+      expect(checkFigures(['1860-72, the 1850s, the 19th century'], ['C001'], worded)).toEqual({ unsupported: [], links: [] });
+      expect(checkFigures(['1860-73, the 1820s, the 18th century'], ['C001'], worded).unsupported).toEqual(['1873', '1820', '18']);
+    });
+  });
+
   it('leaves small counts, ordinals and years said in words alone, and still checks the digits beside them', () => {
     expect(spoken('Six men waited in the nineteenth century, in nineteen eighty.', ['C001'])).toEqual({ unsupported: [], links: [] });
     expect(spoken('Six men waited with 45 crates.', ['C001']).unsupported).toEqual(['45']);

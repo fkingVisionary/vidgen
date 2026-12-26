@@ -53,7 +53,7 @@ export const MinedCandidate = z.object({
   protagonist: z.string().describe('who carries the story: a person, group or role from the characters; empty if the evidence records none'),
   setting: z.string(),
   timePeriod: z.string(),
-  desire: z.string().describe('what the protagonist wanted, as their recorded actions show'),
+  desire: z.string().describe('what the protagonist wanted, as their recorded actions show; empty if nothing records it'),
   couldGain: z.string().describe('what they stood to gain'),
   couldLose: z.string().describe('what they stood to lose'),
   immediateProblem: z.string().describe('the problem in front of them when the story starts'),
@@ -154,10 +154,10 @@ export const ArchitectBeat = z.object({
     .describe('planned lines of speech, if any; empty for most beats'),
 });
 
-const SettingFieldOutput = z.object({ value: z.string(), basis: z.enum(['DOCUMENTED', 'RECONSTRUCTION']) });
+const SettingFieldOutput = z.object({ value: z.string().describe('in sentence case; capitals only for real names'), basis: z.enum(['DOCUMENTED', 'RECONSTRUCTION']) });
 
 export const ArchitectSequence = z.object({
-  title: z.string(),
+  title: z.string().describe('in sentence case; capitals only for real names'),
   purpose: z.string().describe('what this sequence does for the documentary'),
   mode: z.enum(NARRATIVE_MODES),
   candidateKeys: z.array(z.string()).describe('selected story units this sequence tells, e.g. ["S03"]'),

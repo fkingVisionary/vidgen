@@ -158,6 +158,17 @@ describe('content opportunities', () => {
     expect(r.opportunities.map((o) => o.title).sort()).toEqual(['A figure from its claims', 'A verified quotation']);
   });
 
+  it('KI-996: a title in Title Case is a title; one that names somebody the hook names too is still removed', () => {
+    for (const title of ['Two Blinking Boxes', 'Thirty Seconds to Spare', "They Didn't Blow the Skylight", 'The Longest Run']) expect(run([short({ title })]).removed, title).toEqual([]);
+    expect(run([short({ title: 'Willem Fakerson Arrives', hook: 'Was Fakerson really worth a house?' })]).removed[0]!.reason).toBe('names Fakerson, which neither the evidence nor the declared cast knows');
+    expect(run([short({ title: 'The bet of Fakerson' })]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+    // Viewers read this title, so what may be a name goes too.
+    expect(run([short({ title: 'Murder in Lisbon' })]).removed[0]!.reason).toMatch(/^names Lisbon,/);
+    expect(run([short({ title: 'Meeting Fakerson' })]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+    const affair = short({ title: 'The Fakerson Affair', hook: 'Fakerson opened the door.' });
+    expect(run([affair]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+  });
+
   it('lets LONG_FORM and SHORT coexist on the same beats, and fits durations, independence and scores to the format', () => {
     const r = run([
       short({ title: 'Long thread on the price', format: 'LONG_FORM', targetDurationSec: 120 }),

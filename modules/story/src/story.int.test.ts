@@ -1,4 +1,4 @@
-import { ContentOpportunityContent, QualityReport, StoryArchitectureContent, StoryArchitectureContentV2, StoryExplorationContent, StoryPackContent, StoryScoresV2, type JobType } from '@docengine/core';
+import { ContentOpportunityContent, DEFAULT_PRESENTATION_INSTRUCTION, QualityReport, StoryArchitectureContent, StoryArchitectureContentV2, StoryExplorationContent, StoryPackContent, StoryScoresV2, type JobType } from '@docengine/core';
 import { Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
@@ -344,42 +344,45 @@ describe('story architecture 2.0 (fake AI, real database)', () => {
 
   const UNCERTAIN = ['The Semper Augustus price', 'The ruin that never happened', 'Proefman in court', 'The tavern colleges', 'Striped tulips'];
 
-  it('lets the fact checker fix uncertain material told without its presentation', async () => {
+  it('mends labels the verdicts settle, and lets the fact checker fix a myth told as fact', async () => {
     const s = setup();
     const { projectId } = await mined(s);
     await selectTitles(projectId, UNCERTAIN);
-    s.ai.architectOptions = { omitPresentation: true, secondsPerSequence: 150 };
+    // Every claim's beat DOCUMENTED and no presentation at all: only the myth is left for the fact checker (KI-996).
+    s.ai.architectOptions = { allDocumented: true, omitPresentation: true, secondsPerSequence: 150 };
     s.ai.factCheckFixes = true;
     const job = await run(s, projectId, 'STORY_ARCHITECTURE');
 
     expect(job.status).toBe('SUCCEEDED');
     const arch = await latestArchitecture(projectId);
-    expect(arch.stats).toMatchObject({ revisedByFactChecker: true, finalFindings: 0 });
-    expect((arch.stats as { draftFindings: number }).draftFindings).toBe(5);
+    expect(arch.stats).toMatchObject({ draftFindings: 2, revisedByFactChecker: true, finalFindings: 0 });
     const report = QualityReport.parse(arch.qualityReport);
     expect(report.coherenceIssues[0]).toMatchObject({ severity: 'CRITICAL', resolution: 'Fixed in the revised architecture' });
+    expect(report.normalizations).toEqual(expect.arrayContaining([expect.stringMatching(/^Sequence \d: beat \d\.2 is now UNCERTAIN, not DOCUMENTED: it rests on C009 \(DISPUTED\)$/)]));
     const content = StoryArchitectureContentV2.parse(arch.content);
     const semper = content.sequences.find((sq) => sq.claimKeys.includes('C009'))!;
-    expect(semper.presentation).toEqual([{ claimKey: 'C009', presentation: 'PRESENT_AS_DISPUTED', instruction: 'Present it as disputed and give both sides (test). (review fix)' }]);
+    expect(semper.presentation).toEqual([{ claimKey: 'C009', presentation: 'PRESENT_AS_DISPUTED', instruction: DEFAULT_PRESENTATION_INSTRUCTION.PRESENT_AS_DISPUTED }]);
     expect(semper.historicalStatus).toBe('CONTESTED');
     const ruin = content.sequences.find((sq) => sq.claimKeys.includes('C010'))!;
-    expect(ruin.presentation).toEqual([{ claimKey: 'C010', presentation: 'INVESTIGATE_AS_MYTH', instruction: 'Tell it as a legend under investigation (test). (review fix)' }]);
+    expect(ruin.beats.find((b) => b.claimKeys.includes('C010'))!.basis).toBe('UNCERTAIN');
+    expect(ruin.presentation).toEqual([{ claimKey: 'C010', presentation: 'INVESTIGATE_AS_MYTH', instruction: DEFAULT_PRESENTATION_INSTRUCTION.INVESTIGATE_AS_MYTH }]);
     // Opportunities carry the architecture's presentation for the claims they use.
     for (const o of await opportunitiesOf(arch.id)) {
       const c = ContentOpportunityContent.parse(o.content);
-      for (const k of c.claimKeys.filter((x) => ['C009', 'C010'].includes(x))) expect(c.presentation.find((p) => p.claimKey === k)?.instruction).toMatch(/\(review fix\)$/);
+      for (const p of c.presentation) expect(p.instruction).toBe(content.sequences.flatMap((sq) => sq.presentation).find((x) => x.claimKey === p.claimKey)!.instruction);
     }
   });
 
-  it('fails the gate when uncertain material stays without its presentation, keeping the draft and identifying no opportunities', async () => {
+  it('fails the gate when a myth stays told as fact, keeping the draft and identifying no opportunities', async () => {
     const s = setup();
     const { projectId } = await mined(s);
     await selectTitles(projectId, UNCERTAIN);
-    s.ai.architectOptions = { omitPresentation: true, secondsPerSequence: 150 };
+    s.ai.architectOptions = { allDocumented: true, secondsPerSequence: 150 };
     const job = await run(s, projectId, 'STORY_ARCHITECTURE');
 
     expect(job).toMatchObject({ status: 'FAILED', attempts: 1 });
-    expect(job.error).toMatch(/Story architecture quality gate failed: Uncertain history keeps its status \(5: Sequence \d: uses C\d{3} \((PROBABLE|DISPUTED|MYTH)\) without saying how the narration must present it/);
+    expect(job.error).toMatch(/Story architecture quality gate failed: Every beat is labelled and grounded \(1: Sequence \d: beat \d\.\d is presented as documented fact but rests on C010 \(MYTH\)/);
+    expect(job.error).toMatch(/Uncertain history keeps its status \(1: Sequence \d: beat \d\.\d uses a MYTH claim outside an UNCERTAIN beat/);
     expect(job.error).not.toMatch(/Figures and dates/);
     expect(job.checkpoint).not.toBeNull();
     expect(await statusOf(projectId)).toBe('FAILED');

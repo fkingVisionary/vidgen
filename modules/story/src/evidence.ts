@@ -9,7 +9,7 @@ import {
   type StoryEvidenceClaim,
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
-import { WordIndex, extractFigures, figureEvidence, figureSupport, normalize, type FigureEvidence, type StatedFigure } from './text.ts';
+import { WordIndex, extractFigures, figureEvidence, figureSupport, fullYearRanges, normalize, type FigureEvidence, type StatedFigure } from './text.ts';
 
 export interface EvidenceCitation {
   sourceId: string;
@@ -64,6 +64,9 @@ export function quotesInOrder(claim: Pick<EvidenceClaim, 'verdict' | 'citations'
   return [...first, ...quotes.filter((x) => !first.includes(x))];
 }
 
+/** The figures of a piece of evidence; a range of years gives both in full, and as it was written (KI-996). */
+const evidenceFigures = (text: string): string[] => [...extractFigures(text), ...extractFigures(fullYearRanges(text))];
+
 /**
  * An approved research dossier as the story stage uses it: the only material
  * stories may be built from. Answers "what does the evidence behind these
@@ -113,13 +116,13 @@ export class EvidenceBase {
       const quotes = claim.citations.filter((x) => x.quoteVerified && x.quote).map((x) => x.quote!);
       const text = [claim.statement, claim.popularVersion, claim.notes, ...quotes, ...(sectionText.get(claim.key) ?? [])].filter(Boolean).join('\n');
       this.texts.set(claim.key, text);
-      const figs = new Set(extractFigures(text));
+      const figs = new Set(evidenceFigures(text));
       this.figures.set(claim.key, figs);
       for (const f of figs) this.allFigures.add(f);
       this.stated.set(claim.key, figureEvidence(text));
     }
     const unlinked = [input.summary ?? '', JSON.stringify(input.content)].join('\n');
-    for (const f of extractFigures(unlinked)) this.allFigures.add(f);
+    for (const f of evidenceFigures(unlinked)) this.allFigures.add(f);
   }
 
   static async load(db: Database, dossierId: string): Promise<EvidenceBase> {
@@ -187,7 +190,7 @@ export class EvidenceBase {
       for (const [k, stated] of base.stated) union.stated.set(key(prefix, k), stated);
       for (const f of base.allFigures) union.allFigures.add(f);
     }
-    union.dossierIndex = new WordIndex([...parts.flatMap(({ base }) => [base.summary ?? '', JSON.stringify(base.content)]), ...union.texts.values()].join('\n'));
+    union.whole = [...parts.flatMap(({ base }) => [base.summary ?? '', JSON.stringify(base.content)]), ...union.texts.values()].join('\n');
     return union;
   }
 
@@ -229,11 +232,18 @@ export class EvidenceBase {
     return keys.map((k) => this.texts.get(k) ?? '').join('\n');
   }
 
+  private whole: string | null = null;
   private dossierIndex: WordIndex | null = null;
 
-  /** Every word the dossier uses (claims, quotes, sections, summary): names and places it knows. */
+  /** Everything the dossier says (claims, quotes, sections, summary), as one text. */
+  dossierText(): string {
+    this.whole ??= [this.summary ?? '', JSON.stringify(this.content), ...this.texts.values()].join('\n');
+    return this.whole;
+  }
+
+  /** Every word the dossier uses: names and places it knows. */
   dossierWords(): WordIndex {
-    this.dossierIndex ??= new WordIndex([this.summary ?? '', JSON.stringify(this.content), ...this.texts.values()].join('\n'));
+    this.dossierIndex ??= new WordIndex(this.dossierText());
     return this.dossierIndex;
   }
 
@@ -317,12 +327,16 @@ export class EvidenceBase {
       .join('\n');
   }
 
-  /** One line per claim (key, verdict, statement): for claims offered as background only. */
+  /**
+   * One line per claim (key, verdict, statement): for claims offered as background only. An interpretation is marked:
+   * it is what somebody concluded, not what happened (KI-996).
+   */
   renderClaimList(keys: readonly string[]): string {
     return keys
       .flatMap((k) => {
         const c = this.claims.get(k);
-        return c ? [`${c.key} [${c.verdict}] ${c.statement}`] : [];
+        const type = c?.claimType === 'INTERPRETATION' ? ` · ${c.claimType}` : '';
+        return c ? [`${c.key} [${c.verdict}${type}] ${c.statement}`] : [];
       })
       .join('\n');
   }

@@ -1,7 +1,6 @@
 import {
   FICTIONAL_CAST_KINDS,
   FICTIONAL_CAST_LIMITS,
-  HEDGE_PATTERN,
   PRESENTATION_FOR_VERDICT,
   RECONSTRUCTION_BUDGET,
   historicalConfidenceOf,
@@ -27,6 +26,7 @@ import {
   type StoryType,
 } from '@docengine/core';
 import type { EvidenceBase } from './evidence.ts';
+import { presentationFor, repairRefs } from './repair.ts';
 import { MAX_AUTO_LINKS, checkFigures, checkPerson, orderedKeys, strongestFirst } from './rules.ts';
 import type { ArchitectOutput, ArchitectSequence } from './schemas.ts';
 import {
@@ -40,10 +40,17 @@ import {
   normalize,
   quoteFoundIn,
   quotedPassages,
+  rawWords,
+  smallWords,
   subjectVerbObject,
+  unknownNamesInTitle,
   unknownProperNouns,
   wordTokens,
   extractFigures,
+  isTimeWord,
+  openShortForms,
+  TITLE_SMALL_WORDS,
+  type KnownWords,
 } from './text.ts';
 
 /** A story candidate the editor selected for the documentary. */
@@ -99,17 +106,15 @@ export const FINDING_KINDS = [
   'NO_SOURCES', // no retrieved source behind a sequence's story evidence, or behind a context claim
   // Information classes and presentation
   'BEAT_WITHOUT_EVIDENCE', // a documented, reconstructed or uncertain beat that cites no claim
-  'DOCUMENTED_NOT_ESTABLISHED', // a beat presented as documented fact rests on claims that are not ESTABLISHED
+  'DOCUMENTED_NOT_ESTABLISHED', // a beat presented as documented fact rests on claims that are not ESTABLISHED, and cannot be relabelled
   'MYTH_NOT_INVESTIGATED', // a MYTH claim outside an UNCERTAIN beat
-  'MISSING_PRESENTATION', // a claim that is not ESTABLISHED without its presentation instruction
-  'WRONG_PRESENTATION', // a presentation instruction of the wrong kind for the claim's verdict
-  'WEAK_HEDGE', // a PROBABLE claim's instruction does not word the hedge
+  'MISSING_PRESENTATION', // a figure taken from a claim that is not ESTABLISHED, and nothing says so
   // People and fiction
   'UNGROUNDED_PERSON', // a real person not in the selected units or their evidence
   'PERSON_OUTSIDE_SELECTION', // a person the dossier knows only outside the selected units
   'CAST_WITHOUT_EVIDENCE', // a real group or role the selected units do not ground
   'UNDECLARED_CHARACTER', // a beat or line of speech uses a cast id that does not exist
-  'UNKNOWN_NAME', // a name or place the evidence and the cast do not know
+  'UNKNOWN_NAME', // a name or place the evidence and the cast do not know, in what a viewer hears
   'FICTION_NAME_COLLISION', // a fictional character named like someone in the dossier
   'COMPOSITE_WITHOUT_BASIS', // a fictional composite without the claims or the reason that justify it
   'FICTION_IN_DOCUMENTED_BEAT', // a fictional character in a beat presented as documented fact
@@ -120,7 +125,6 @@ export const FINDING_KINDS = [
   'UNVERIFIED_QUOTATION', // words in quotation marks that are neither verified nor a planned invented line
   // Figures, setting, visuals
   'UNSUPPORTED_FIGURE', // a figure (years included) not in the selected units' evidence
-  'SETTING_NOT_IN_EVIDENCE', // a place or time of day presented as documented without evidence
   'VISUAL_DETAIL_WITHOUT_EVIDENCE', // a historical detail that must appear, without its claims
   // Editor and structure
   'HIGH_PRIORITY_UNUSED', // the editor's HIGH-priority unit left out
@@ -139,6 +143,7 @@ export const FINDING_KINDS = [
   'EXPOSITION_HEAVY', // a sequence dominated by orientation beats
   'BEAT_TOO_LONG', // a beat written as narration rather than described
   'ORDER_CHANGED_WITHOUT_REASON', // the editor's order changed without a note
+  'UNKNOWN_NAME_UNSPOKEN', // the same in a heading, a setting or a note for the pictures, where a capital often names nobody
   'FICTION_DEVICE_FORBIDDEN', // an invented person, beat or line in a channel that uses none (forbiddenDevices)
 ] as const;
 export type FindingKind = (typeof FINDING_KINDS)[number];
@@ -199,15 +204,9 @@ export function sequenceTexts(s: StorySequenceV2): string[] {
   return [...storyTexts(s), ...s.presentation.map((p) => p.instruction)];
 }
 
-/**
- * The telling itself — everything a viewer would see or hear — where a person,
- * place or event could be brought in. Presentation instructions are left out:
- * they may attribute a dispute to historians.
- */
-export function storyTexts(s: StorySequenceV2): string[] {
+/** What the narration is written from: everything a viewer would hear of a sequence. */
+function heardTexts(s: StorySequenceV2): string[] {
   return [
-    s.title,
-    s.purpose,
     s.openingHook,
     s.question,
     s.conflict,
@@ -217,9 +216,17 @@ export function storyTexts(s: StorySequenceV2): string[] {
     s.endingBeat,
     s.transition,
     ...s.beats.flatMap((b) => [b.description, ...b.speech.map((x) => x.text)]),
-    s.setting.location.value,
-    s.setting.date.value,
-    s.setting.timeOfDay.value,
+    ...s.continuity.carriesIn,
+    ...s.continuity.carriesOut,
+    ...s.continuity.opens.map((o) => o.question),
+    ...s.contextClaims.map((c) => c.purpose),
+  ];
+}
+
+/** Notes nobody hears, for the planner and the pictures. */
+function pictureTexts(s: StorySequenceV2): string[] {
+  return [
+    s.purpose,
     s.visual.environment,
     ...s.visual.keyObjects,
     ...s.visual.physicalActions,
@@ -227,12 +234,129 @@ export function storyTexts(s: StorySequenceV2): string[] {
     s.visual.visualMetaphor,
     ...s.visual.mustShow.map((m) => m.detail),
     ...s.visual.shotIdeas,
-    ...s.continuity.carriesIn,
-    ...s.continuity.carriesOut,
-    ...s.continuity.opens.map((o) => o.question),
-    ...s.contextClaims.map((c) => c.purpose),
   ];
 }
+
+/**
+ * The telling itself — everything a viewer would see or hear — where a person,
+ * place or event could be brought in. Presentation instructions are left out:
+ * they may attribute a dispute to historians.
+ */
+export function storyTexts(s: StorySequenceV2): string[] {
+  return [s.title, ...heardTexts(s), s.setting.location.value, s.setting.date.value, s.setting.timeOfDay.value, ...pictureTexts(s)];
+}
+
+/** First words of a place that say only where, and state nothing ("Various", "Outside the bank"). */
+const PLACE_POSITIONS = new Set(
+  (
+    'various several multiple unknown unspecified somewhere nowhere elsewhere indoors outdoors inside outside ' +
+    'interior exterior aboard above below beneath under behind beside between beyond among near off around along ' +
+    'across through over past within halfway just'
+  ).split(' '),
+);
+
+/**
+ * First words of a place that name no place ("Tavern room", "Open sea", "Guard's van"). The list need not be complete:
+ * a word it lacks costs a needless warning. A word that is mostly a name stays off it, or that place would be missed.
+ * No ending is read as an adjective's either: "Foggy quay" looks like "Sydney harbour".
+ */
+const PLACE_WORDS = new Set(
+  (
+    'abandoned airport alley apartment archive attic back backstage bakery balcony bank bar barn basement beach ' +
+    'bedroom brewery bridge bright broken building busy cabin cafe cafeteria camp canal canteen captain car ' +
+    'carriage cash castle cathedral cellar cemetery central chamber chapel church cinema city clerk cliff clinic ' +
+    'closed coast cobbled cold control corridor cosy cottage counter country countryside court courthouse ' +
+    'courtroom courtyard cramped crime crossroads crowded customs dance dark deck depot desert deserted different ' +
+    'dimly dining dirty district disused dock dusty embassy empty engine entrance factory farm ferry field flat ' +
+    'foggy forest freight front frozen gallery garage garden gate government gravel ground guard hall hallway ' +
+    'harbor harbour headquarters hidden high highway hill hospital hot hotel house huge hut icy inn interrogation ' +
+    'island jail jeweler jeweller jewellery jewelry judge junction keeper kiosk kitchen laboratory ladder lake ' +
+    'lane large laundry library lift little living loading lobby local long low lower luggage luxury main ' +
+    'makeshift manager market mayor meeting messy misty modern moonlit motorway mountain muddy museum narrow new ' +
+    'newspaper newsroom noisy office old open opposite owner packed palace park parking parliament pavement pier ' +
+    'plain plane platform police port press print printing prison private pub public quay quiet railway rainy ' +
+    'reception remote rented restaurant river road roof rooftop rooftops room ruined rural rusty same scene sea ' +
+    'sealed security servants shabby shed ship shop shopping shore showroom shuttered side site skylight small ' +
+    'smoky snowy square staff stage staircase stairwell station storage store storeroom street strongroom studio ' +
+    'suburb suburban sunlit sunny supermarket tall tavern theater theatre three ticket tidy timber tiny toilet top ' +
+    'tower town train tram truck tunnel two underground unfinished university unmarked upper vacant van vault ' +
+    'village waiting walled warehouse warm wet wide winding window windowless windy wooden workshop yard'
+  ).split(' '),
+);
+
+/**
+ * A place, for unknownProperNouns: each of its phrases is read as standing inside a sentence, so that its first word
+ * counts as a name as well ("Lisbon harbour", "The van. Lisbon"), but for the words in `ordinary`, which only start
+ * the phrase (KI-996: "Inside a cabin" failed a plan as an invented place), and for two that are plain by their form:
+ * "Rain-soaked street" and "Night train" ("Spring Street" is a name).
+ */
+function placePhrases(place: string, ordinary: { has(word: string): boolean }): string {
+  const phrases = openShortForms(place).split(/[:;,()–—\n]|\s-\s|[.!?…](?=\s|$)/).map((p) => p.trim());
+  const isPlain = (phrase: string) => {
+    const [first = '', second = ''] = rawWords(phrase);
+    const word = wordTokens(first)[0] ?? '';
+    if (ordinary.has(word) || /^\p{Lu}\p{Ll}+-\p{Ll}+$/u.test(first)) return true;
+    return isTimeWord(word) && !/^\p{Lu}/u.test(second);
+  };
+  return phrases.filter(Boolean).map((p) => (isPlain(p) ? p : `near ${p}`)).join('\n');
+}
+
+/** Forms of address: "Mr. Harker's office" is as good as the evidence's "Harker". */
+const ADDRESSES = new Set(['mr', 'mrs', 'ms', 'miss']);
+
+/**
+ * The words with a capital in a place that this evidence does not have, wherever they stand (KI-996): whatever would
+ * excuse one, the place is not documented by that name. Only what says where, a small word or a form of address is no
+ * part of it. Each part of a double name counts.
+ */
+function undocumentedNames(place: string, evidence: { has(word: string): boolean }): string[] {
+  const parts = rawWords(place).flatMap((w) => w.split(/[-‐]/)).filter((w) => /^\p{Lu}\p{L}/u.test(w));
+  const isNone = (word: string) => PLACE_POSITIONS.has(word) || TITLE_SMALL_WORDS.has(word) || ADDRESSES.has(word);
+  return [...new Set(parts)].filter((w) => {
+    const word = wordTokens(w)[0];
+    return word !== undefined && !isNone(word) && !evidence.has(word);
+  });
+}
+
+/**
+ * Names the evidence does not know: `heard` by a viewer, or only written where nobody hears them, in the title, the
+ * setting and the notes for the pictures. A capital there often names nobody ("Dawn", "Close-up: Hands"), so what
+ * follows a colon or a dash starts a phrase too.
+ */
+function unknownNames(s: StorySequenceV2, known: KnownWords): { heard: string[]; unspoken: string[] } {
+  const heard = heardTexts(s);
+  const { location, date, timeOfDay } = s.setting;
+  const small = smallWords([...heard, ...pictureTexts(s)].join('\n'));
+  const ordinary = { has: (word: string) => PLACE_POSITIONS.has(word) || PLACE_WORDS.has(word) || small.has(word) };
+  const pictures = pictureTexts(s).map((t) => t.replace(/:\s|\s[–—-]\s/g, '\n'));
+  const notes = [placePhrases(location.value, ordinary), ...pictures];
+  // In a date or a time of day "Dawn" is no person.
+  const when = { has: (word: string) => isTimeWord(word) || known.has(word) };
+  const { names: inTitle, doubtful } = unknownNamesInTitle(s.title, [...heard, ...notes], known);
+  // "Fakerson opened the door": first in its sentence a capital says nothing, but the title may know it for a name.
+  // Where the title does not either ("A Perfect Silence", "Silence falls over the inn"), it stays a warning.
+  const heardWords = new Set(rawWords(heard.join('\n')));
+  const spoken = new Set([...unknownProperNouns(heard.join('\n'), known), ...inTitle.filter((name) => heardWords.has(name))]);
+  const written = new Set([
+    ...inTitle,
+    ...doubtful,
+    ...unknownProperNouns(notes.join('\n'), known),
+    ...unknownProperNouns(`${date.value}\n${timeOfDay.value}`, when),
+  ]);
+  return { heard: [...spoken], unspoken: [...written].filter((name) => !spoken.has(name)) };
+}
+
+/** The names of one sequence passed on to the pictures: a plan with more has another trouble. */
+const MAX_AVOIDED_NAMES = 6;
+/**
+ * Carried in a sequence's mustAvoid, so the storyboard writer and the owner see it. The place or the person itself is
+ * wrong, not only its name on a sign, so the line says what to show instead. It stands beside ordinary words as well
+ * ("Staircase"), which only look like names, so it says "if": it must not keep the picture from an ordinary staircase.
+ */
+const AVOIDED =
+  '(if that is the name of a place or a person: the evidence does not give it, so show an unnamed one instead)';
+const avoidName = (name: string) => `"${name}" ${AVOIDED}`;
+const isAvoidedName = (line: string) => line.startsWith('"') && line.endsWith(`" ${AVOIDED}`);
 
 /** The selected units' own claims: the only story evidence an architecture may use (dossier order). */
 export function coreClaimsOf(units: readonly SelectedUnit[], evidence: EvidenceBase): string[] {
@@ -272,8 +396,31 @@ export function peopleMentioned(texts: readonly string[], people: readonly { nam
   return people.filter((p) => p.words.some((w) => words.has(w))).map((p) => p.name);
 }
 
-/** Words for a time of day: a documented time of day must be in the evidence. */
-const TIME_WORDS = ['morning', 'afternoon', 'evening', 'night', 'dawn', 'dusk', 'noon', 'midday', 'midnight', 'sunrise', 'sunset', 'nightfall', 'daybreak', 'twilight'];
+/** Words that place a date in its year, its month or its season: one the evidence does not say is a reconstruction. */
+const DATE_WORDS = ['spring', 'summer', 'autumn', 'fall', 'winter', 'early', 'mid', 'late'];
+
+/** Words for a time of day: one the evidence does not give is a reconstruction. */
+const TIME_WORDS = (
+  'early late morning afternoon evening night dawn dusk noon midday midnight sunrise sunset nightfall daybreak ' +
+  'twilight daylight daytime nighttime lunchtime golden rush'
+).split(' ');
+/** Words of a time of day that do not say which. */
+const TIME_FILLERS = new Set(
+  'the and about around just shortly soon before after between during from until hour hours time day clock'.split(' '),
+);
+
+/**
+ * The words of a date or a time of day that the evidence (`stated`) does not say: those of `telling`, or, asked for the
+ * `whole`, all of them when it says none.
+ */
+function unsaidTimes(value: string, telling: readonly string[], stated: ReadonlySet<string>, whole: boolean): string[] {
+  const isUnsaid = (word: string) => !stated.has(word) && !stated.has(`${word}s`);
+  const words = wordTokens(value);
+  const unsaid = telling.filter((w) => words.includes(w) && isUnsaid(w));
+  if (unsaid.length || !whole) return unsaid;
+  const others = words.filter((w) => /^[a-z]{3,}$/.test(w) && !TIME_FILLERS.has(w));
+  return others.every(isUnsaid) ? others : [];
+}
 
 /** A cast member as the rules see it: who is fictional, and the words that identify them in a text. */
 interface CastInfo {
@@ -285,9 +432,12 @@ interface CastInfo {
 
 function castTokens(m: StoryCastMember): string[] {
   if (m.kind === 'POV_PROXY') return ['you', 'your'];
-  const t = nameTokens(m.name);
+  const t = identifyingTokens(m.name);
   return t.length ? [t.at(-1)!] : [];
 }
+
+/** Two-letter names ("Li Bo") are too common as words to say who acts in a sentence. */
+const identifyingTokens = (name: string) => nameTokens(name).filter((t) => t.length >= 3);
 
 /** Fuzzy match of two continuity items ("the signed contract" ≈ "a contract"). */
 function sameItem(a: string, b: string): boolean {
@@ -316,12 +466,13 @@ function sameItem(a: string, b: string): boolean {
  *   appear (beats, speech, setting, visuals);
  * - continuity: the central question is answered, threads are tracked.
  *
- * Whatever breaks a rule becomes a finding for the reviewers to fix and the
- * gate to judge. Sources, historical status and confidence, reconstruction
+ * A slip with one right answer is mended and noted (KI-996, repair.ts);
+ * whatever else breaks a rule becomes a finding for the reviewers to fix and
+ * the gate to judge. Sources, historical status and confidence, reconstruction
  * shares and beat ids are derived here, never taken from the model.
  */
-export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, units: readonly SelectedUnit[]): BuiltArchitecture {
-  const notes: string[] = [];
+export function buildArchitecture(written: ArchitectOutput, evidence: EvidenceBase, units: readonly SelectedUnit[]): BuiltArchitecture {
+  const { plan: raw, notes } = repairRefs(written, evidence, units);
   const findings: ArchitectureFinding[] = [];
   const unitByKey = new Map(units.map((u) => [u.key, u]));
   const coreClaims = coreClaimsOf(units, evidence);
@@ -392,11 +543,14 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
     global('TOO_MANY_FICTIONAL', `${povs} POV and ${composites} fictional composites (one POV and up to two composites before a warning)`);
   }
   const realPeople = cast.filter((m) => m.kind === 'REAL_PERSON');
-  const realTokens = [...new Set([...realPeople.flatMap(castTokens), ...units.flatMap((u) => u.characters.filter((c) => c.kind === 'NAMED_PERSON').flatMap((c) => nameTokens(c.name).slice(-1)))])];
+  const realTokens = [...new Set([...realPeople.flatMap(castTokens), ...units.flatMap((u) => u.characters.filter((c) => c.kind === 'NAMED_PERSON').flatMap((c) => identifyingTokens(c.name).slice(-1)))])];
   const fictionalTokens = [...new Set(cast.filter((m) => FICTIONAL_CAST_KINDS.includes(m.kind)).flatMap(castTokens))];
   // Names a text may use: the dossier's words and the declared cast.
   const castWords = new Set(cast.flatMap((m) => wordTokens(m.name)));
-  const knownWords = { has: (w: string) => castWords.has(w) || evidence.dossierWords().has(w) };
+  const knownWords = {
+    has: (w: string) => castWords.has(w) || evidence.dossierWords().has(w),
+    names: (w: string) => castWords.has(w) || evidence.dossierWords().names(w),
+  };
 
   // ── Framing: the logline, thesis and cast descriptions bring in no new names or figures either ──
   const framing = [raw.logline, raw.centralQuestion, raw.centralHumanStakes, raw.thesis, raw.narrativeSpine, raw.resolution, raw.orderNote, raw.povStrategy.description, ...cast.flatMap((m) => [m.description, m.justification])]
@@ -447,12 +601,8 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
 
     // Story evidence: what the sequence declares, plus what its beats cite; then what the rules link.
     const keys = new Set<string>();
+    /** The figure a claim was linked for, when the plan does not cite that claim itself. */
     const linkedFor = new Map<string, string>();
-    const addLinked = (k: string, what: string) => {
-      if (keys.has(k)) return;
-      keys.add(k);
-      linkedFor.set(k, what);
-    };
     for (const k of s.claimKeys.map((x) => x.trim())) {
       if (!known(k, 'its story evidence')) continue;
       if (isContext.has(k) && !isCore.has(k)) continue;
@@ -508,12 +658,20 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
 
       // Information class.
       const verdicts = claimKeys.map((k) => evidence.claim(k)!.verdict);
+      const fictionalHere = present.filter((cid) => castById.get(cid)!.fictional);
+      let basis = b.basis;
       if (b.basis !== 'FICTION' && claimKeys.length === 0) finding('BEAT_WITHOUT_EVIDENCE', `${at} is ${b.basis} but cites no claim`);
       if (b.basis === 'DOCUMENTED' && verdicts.some((v) => v !== 'ESTABLISHED')) {
-        finding('DOCUMENTED_NOT_ESTABLISHED', `${at} is presented as documented fact but rests on ${claimKeys.filter((k, x) => verdicts[x] !== 'ESTABLISHED').map((k) => `${k} (${evidence.claim(k)!.verdict})`).join(', ')}: label it UNCERTAIN with its presentation`);
+        const doubted = claimKeys.filter((k, x) => verdicts[x] !== 'ESTABLISHED').map((k) => `${k} (${evidence.claim(k)!.verdict})`).join(', ');
+        // KI-996: the verdict settles the label. Not where a label cannot mend the beat: a myth told as fact, invention.
+        if (verdicts.includes('MYTH') || fictionalHere.length || speech.some((x) => x.kind === 'INVENTED')) {
+          finding('DOCUMENTED_NOT_ESTABLISHED', `${at} is presented as documented fact but rests on ${doubted}: label it UNCERTAIN with its presentation`);
+        } else {
+          basis = 'UNCERTAIN';
+          notes.push(`Sequence ${number}: ${at} is now UNCERTAIN, not DOCUMENTED: it rests on ${doubted}`);
+        }
       }
       if (b.basis !== 'UNCERTAIN' && verdicts.includes('MYTH')) finding('MYTH_NOT_INVESTIGATED', `${at} uses a MYTH claim outside an UNCERTAIN beat; myths are told as investigations`);
-      const fictionalHere = present.filter((cid) => castById.get(cid)!.fictional);
       if (b.basis === 'DOCUMENTED' && fictionalHere.length) {
         finding('FICTION_IN_DOCUMENTED_BEAT', `${at} is presented as documented fact but involves ${fictionalHere.map((cid) => castById.get(cid)!.member.name).join(', ')}; fictional characters never take part in a documented action`);
       }
@@ -527,8 +685,8 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
         finding('POSSIBLE_REAL_INTERIORITY', `${at} may give a real person thoughts or feelings no source records ("${description}")`);
       }
       if (wordTokens(description).length > 60) finding('BEAT_TOO_LONG', `${at} reads like narration (${wordTokens(description).length} words); describe what happens instead`);
-      allBases.push(b.basis);
-      return { id, function: b.function, basis: b.basis, description, claimKeys, castIds: present, speech };
+      allBases.push(basis);
+      return { id, function: b.function, basis, description, claimKeys, castIds: present, speech };
     });
 
     // Real cast present: one claim grounds each (none if the sequence already cites one of theirs).
@@ -538,7 +696,7 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
       const theirs = info.member.claimKeys.filter((k) => isCore.has(k));
       if (theirs.some((k) => keys.has(k))) continue;
       for (const k of strongestFirst(evidence, theirs).slice(0, MAX_AUTO_LINKS)) {
-        addLinked(k, `the cast member ${info.member.name}`);
+        keys.add(k);
         notes.push(`Sequence ${number}: linked ${k} (evidence for ${info.member.name})`);
       }
     }
@@ -557,7 +715,7 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
       mustShow: s.visual.mustShow
         .map((m) => ({ detail: clean(m.detail), claimKeys: orderedKeys(m.claimKeys.map((k) => k.trim()).filter((k) => known(k, 'a visual detail')), evidence) }))
         .filter((m) => m.detail),
-      mustAvoid: s.visual.mustAvoid.map(clean).filter(Boolean),
+      mustAvoid: s.visual.mustAvoid.map(clean).filter((x) => x && !isAvoidedName(x)),
       shotIdeas: s.visual.shotIdeas.map(clean).filter(Boolean),
     };
     for (const m of visual.mustShow) {
@@ -602,22 +760,30 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
     };
 
     // Figures and dates, wherever they appear, come from the selected units' evidence; a figure found in
-    // another selected unit's claim links that claim. Context claims add none.
+    // another selected unit's claim links that claim. Context claims add none. A shot idea counts in camera terms
+    // ("35mm", "180-degree"), which no evidence states (KI-996).
     const instructions = s.presentation.map((p) => clean(p.instruction));
-    const figures = checkFigures([...storyTexts(draft), ...instructions], [...keys].filter((k) => isCore.has(k)), evidence, { linkFrom: coreClaims, strictYears: true });
+    const counted = storyTexts({ ...draft, visual: { ...visual, shotIdeas: [] } });
+    const figures = checkFigures([...counted, ...instructions], [...keys].filter((k) => isCore.has(k)), evidence, { linkFrom: coreClaims, strictYears: true });
     for (const f of figures.unsupported) finding('UNSUPPORTED_FIGURE', `uses the figure ${f}, which is not in the selected units' evidence`);
     for (const link of figures.links) {
       notes.push(`Sequence ${number}: linked ${link.claimKeys.join(', ')} (source of the figure ${link.figure})`);
-      for (const k of link.claimKeys) addLinked(k, `the figure ${link.figure}`);
+      for (const k of link.claimKeys) {
+        if (!keys.has(k)) linkedFor.set(k, `the figure ${link.figure}`);
+        keys.add(k);
+      }
     }
     const telling = storyTexts(draft);
     for (const name of peopleMentioned(telling, outsiders)) {
       finding('PERSON_OUTSIDE_SELECTION', `mentions ${name}, who appears in the dossier but not in the selected units' evidence`);
     }
-    // Setting values are noun phrases: a capitalised first word there is a place or a name, not the start of a sentence.
-    const settingPhrases = [setting.location.value, setting.date.value, setting.timeOfDay.value].filter(Boolean).map((v) => `at ${v}`);
-    for (const name of unknownProperNouns([...telling, ...settingPhrases].join('\n'), knownWords)) {
+    const unknown = unknownNames(draft, knownWords);
+    for (const name of unknown.heard) {
       finding('UNKNOWN_NAME', `names "${name}", which is neither in the evidence nor a declared cast member (an invented person or place?)`);
+    }
+    for (const name of unknown.unspoken) {
+      finding('UNKNOWN_NAME_UNSPOKEN', `writes "${name}" in a heading, the setting or a note for the pictures, and the evidence does not know it: if it is a name, take it out`);
+      if (visual.mustAvoid.filter(isAvoidedName).length < MAX_AVOIDED_NAMES) visual.mustAvoid.push(avoidName(name));
     }
 
     const claimKeys = orderedKeys(keys, evidence);
@@ -630,14 +796,29 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
     const evidenceText = evidence.textFor(allKeys);
     const evidenceWords = new WordIndex(evidenceText);
 
-    // Setting presented as documented must be in this sequence's evidence.
+    // A setting presented as documented must be in this sequence's evidence; one that is not is a reconstruction (KI-996).
+    // That goes for ordinary places as well: a "Tavern room" no claim speaks of is imagined, as "Lisbon harbour" is.
     if (setting.location.basis === 'DOCUMENTED') {
-      const places = [...setting.location.value.matchAll(/\p{Lu}[\p{L}'’-]+/gu)].map((m) => m[0]).filter((w) => wordTokens(w)[0] && !evidenceWords.has(wordTokens(w)[0]!));
-      if (places.length) finding('SETTING_NOT_IN_EVIDENCE', `the location "${setting.location.value}" is presented as documented, but ${places.join(', ')} is not in this sequence's evidence: mark it RECONSTRUCTION or cite the claim`);
+      const places = undocumentedNames(setting.location.value, evidenceWords);
+      if (places.length) {
+        setting.location.basis = 'RECONSTRUCTION';
+        notes.push(`Sequence ${number}: the location "${setting.location.value}" is now RECONSTRUCTION, not DOCUMENTED: ${places.join(', ')} is not in its evidence`);
+      }
     }
-    if (setting.timeOfDay.basis === 'DOCUMENTED') {
-      const times = TIME_WORDS.filter((t) => wordTokens(setting.timeOfDay.value).includes(t) && !evidenceWords.has(t));
-      if (times.length) finding('SETTING_NOT_IN_EVIDENCE', `the time of day "${setting.timeOfDay.value}" is presented as documented, but the evidence does not give it: mark it RECONSTRUCTION`);
+    // Compared word for word: one letter's difference makes "nearly" of "early", and "right" of "night".
+    const stated = new Set(wordTokens(evidenceText));
+    // No list of times of day is complete ("Rush hour", "Before breakfast"), so one the evidence has no word of is none
+    // of its own either; a date has its figures, which are checked above.
+    const { date, timeOfDay } = setting;
+    const times = [
+      { field: date, what: 'date', unsaid: unsaidTimes(date.value, DATE_WORDS, stated, false) },
+      { field: timeOfDay, what: 'time of day', unsaid: unsaidTimes(timeOfDay.value, TIME_WORDS, stated, true) },
+    ];
+    for (const { field, what, unsaid } of times) {
+      if (field.basis !== 'DOCUMENTED' || unsaid.length === 0) continue;
+      field.basis = 'RECONSTRUCTION';
+      const why = `its evidence does not say "${unsaid.join(', ')}"`;
+      notes.push(`Sequence ${number}: the ${what} "${field.value}" is now RECONSTRUCTION, not DOCUMENTED: ${why}`);
     }
 
     // Quotation marks: a verified quotation from this sequence's evidence, or a planned invented line.
@@ -647,7 +828,8 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
       if (!verified && !invented) finding('UNVERIFIED_QUOTATION', `"${q}" is in quotation marks but is neither a verified quotation from the evidence nor a planned invented line`);
     }
 
-    // Presentation: every claim that is not ESTABLISHED, with the instruction its verdict requires.
+    // Presentation: every claim that is not ESTABLISHED, with the instruction its verdict requires. What the plan leaves
+    // out is filled in (KI-996), but for a figure whose claim it does not cite: there it states the uncertain as certain.
     const given = new Map<string, ClaimPresentation>();
     for (const p of s.presentation) {
       const key = p.claimKey.trim();
@@ -661,16 +843,13 @@ export function buildArchitecture(raw: ArchitectOutput, evidence: EvidenceBase, 
       const required = PRESENTATION_FOR_VERDICT[verdict];
       const p = given.get(k);
       const why = linkedFor.get(k);
-      const linked = why ? ` (the evidence rules linked it for ${why}: add the instruction, or drop ${why})` : '';
-      if (!p || !p.instruction) {
-        finding('MISSING_PRESENTATION', `uses ${k} (${verdict}) without saying how the narration must present it (${required})${linked}`);
+      if (why && !p?.instruction) {
+        finding('MISSING_PRESENTATION', `uses ${k} (${verdict}) without saying how the narration must present it (${required}) (the evidence rules linked it for ${why}: add the instruction, or drop ${why})`);
         continue;
       }
-      if (p.presentation !== required) finding('WRONG_PRESENTATION', `presents ${k} (${verdict}) as ${p.presentation}; a ${verdict} claim needs ${required}`);
-      else if (required === 'HEDGE' && !HEDGE_PATTERN.test(p.instruction)) {
-        finding('WEAK_HEDGE', `the instruction for ${k} (PROBABLE) must word the hedge, e.g. "records suggest…", "contemporary accounts indicate…" (it says: "${p.instruction}")`);
-      }
-      presentation.push(p);
+      const told = presentationFor(k, required, p);
+      if (told.mended) notes.push(`Sequence ${number}: the presentation of ${k} (${verdict}) ${told.mended}`);
+      presentation.push(told.presentation);
     }
 
     const sourceIds = evidence.sourcesFor(claimKeys);

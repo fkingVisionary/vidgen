@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_STORY_CONFIG, scaleStoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
 import { applyAssessments, byRank, isDuplicate, legacyStoryFields, mythApplicable, normalizeMined, normalizeSelection, scoresFrom, type DraftCandidate, type PackCandidate } from './mining.ts';
 import { computeMiningReport } from './quality.ts';
 import type { CriticAssessment, MinedCandidate, SelectionOutput } from './schemas.ts';
 import { FAKE_INVALID, FAKE_VALID, fakeEvidenceInput } from './testing.ts';
+import { renderCandidateForCritic } from './util.ts';
 
 const evidence = new EvidenceBase(fakeEvidenceInput());
 const normalizeAll = () => normalizeMined([...FAKE_VALID, ...FAKE_INVALID], evidence, { firstRef: 1, known: [], rejected: [] });
@@ -83,6 +85,31 @@ describe('evidence rules for mined candidates', () => {
     expect(byTitle.get('The Semper Augustus price')!.historicalConfidence).toBeLessThan(byTitle.get("The innkeeper's orphans")!.historicalConfidence);
   });
 
+  it('KI-996: keeps a story whose wish nobody recorded, with a note; one without its conflict or payoff still goes', () => {
+    const { kept, removed } = normalizeMined([{ ...FAKE_VALID[0]!, desire: ' ' }], evidence, { firstRef: 1, known: [], rejected: [] });
+    expect(removed).toEqual([]);
+    expect(kept[0]!.desire).toBe('');
+    expect(kept[0]!.notes).toContain('What they wanted is not recorded: the telling must not say.');
+    expect(renderCandidateForCritic(kept[0]!, evidence)).toContain('wants: (not recorded)');
+    expect(normalizeMined([{ ...FAKE_VALID[0]!, desire: '', turningPoint: '' }], evidence, { firstRef: 1, known: [], rejected: [] }).removed[0]!.reason).toBe('not a complete story: no turning point');
+  });
+
+  it('KI-996: a rank before a real name is no other person; an invented one with a rank is', () => {
+    const orphans = FAKE_VALID.find((c) => c.title === "The innkeeper's orphans")!;
+    const as = (name: string) => normalizeMined([{ ...orphans, hook: `${name} dies, and his bulbs go to auction.`, characters: orphans.characters.map((c) => (c.name === 'Jan Testbroek' ? { ...c, name } : c)) }], evidence, { firstRef: 1, known: [], rejected: [] });
+    for (const name of ['Colonel Jan Testbroek', 'Professor Testbroek', 'Detective Jan Testbroek', 'President Jan Testbroek']) expect(as(name).removed, name).toEqual([]);
+    for (const name of ['Colonel Jan Fakerson', 'Miss Fakerson']) expect(as(name).removed[0]!.reason, name).toBe(`names a person who is not in the dossier: ${name}`);
+  });
+
+  it('KI-996: reads a claim key by its letter and number, and a figure however it is written', () => {
+    const base = FAKE_VALID[1]!; // The tavern colleges: C002, C017
+    const { kept, removed, notes } = normalizeMined([{ ...base, claimKeys: ['c2', 'C17'], hook: 'A 17th-century market in promises, in the winter of 1636-37.' }], evidence, { firstRef: 1, known: [], rejected: [] });
+    expect({ removed, notes }).toEqual({ removed: [], notes: [] });
+    expect(kept[0]!.claimKeys).toEqual(['C002', 'C017']);
+    const wrong = normalizeMined([{ ...base, hook: 'A market of the 1680s, with 77 taverns.' }], evidence, { firstRef: 1, known: [], rejected: [] });
+    expect(wrong.removed[0]!.reason).toBe('uses figures that are not in the dossier: 77, 1680');
+  });
+
   it('drops a named character who is not in the dossier when the story does not depend on them', () => {
     const c = { ...FAKE_VALID[0]!, characters: [...FAKE_VALID[0]!.characters, { name: 'Pieter Onbekend', kind: 'NAMED_PERSON' as const, role: 'a witness', claimKeys: [] }] };
     const { kept, notes } = normalizeMined([c], evidence, { firstRef: 1, known: [], rejected: [] });
@@ -136,6 +163,30 @@ describe('critic assessments', () => {
   });
 });
 
+describe('answers that name a part their own way (KI-996)', () => {
+  const drafts = normalizeAll().kept.slice(0, 4);
+
+  it("the critic's M4, m04 and M04 — title are M04; a verdict that names no part goes to none", () => {
+    const refs = [drafts[0]!.ref.replace('M0', 'M'), drafts[1]!.ref.toLowerCase(), `${drafts[2]!.ref} — ${drafts[2]!.title}`, 'M77'];
+    const { scored, removed, unassessed } = applyAssessments(drafts, refs.map((ref, i) => assessment(ref, i === 1 ? { support: 'UNSUPPORTED', problems: ['test'] } : {})));
+    expect(scored.map((s) => s.ref)).toEqual([drafts[0]!.ref, drafts[2]!.ref]);
+    expect(removed.map((r) => r.title)).toEqual([drafts[1]!.title]);
+    expect(unassessed.map((d) => d.ref)).toEqual([drafts[3]!.ref]);
+  });
+
+  it("the chooser's S3 and a title are the parts it means, and an unreadable choice is said to be one", () => {
+    const pool = pack(normalizeAll().kept.slice(0, 12));
+    const choose = (...keys: string[]) => normalizeSelection({ ...PROPOSAL, selected: keys.map((candidateKey) => ({ candidateKey, reason: 'why' })), alternates: ['s11'] }, pool, { min: 2, max: 5 });
+    const read = choose('S3', pool[4]!.title, 's07');
+    expect(read).toMatchObject({ keys: ['S03', 'S05', 'S07'], alternates: ['S11'], notes: [], unread: { unknown: [], of: 3 } });
+    const lost = choose('the third one', 'S77', 'S03');
+    expect(lost).toMatchObject({ keys: ['S03', 'S01'], unread: { unknown: ['the third one', 'S77'], of: 3 } });
+    const checkOf = (s: typeof read) => computeMiningReport({ candidates: pool, evidence, selectionKeys: s.keys, removed: [], normalizations: s.notes, unreadChoices: s.unread, limits: { candidates: { fail: 3, min: 7, max: 14 }, selection: { min: 2, max: 5 } } }).checks.find((c) => c.id === 'choice_read');
+    expect(checkOf(read)).toBeUndefined();
+    expect(checkOf(lost)).toMatchObject({ status: 'WARN', detail: expect.stringContaining('The choice could not be read: 2 of 3 chosen parts') });
+  });
+});
+
 describe('selection proposal', () => {
   const pool = pack(normalizeAll().kept.slice(0, 12));
 
@@ -184,6 +235,15 @@ describe('mining quality gate', () => {
     const failed = report.checks.filter((x) => x.status === 'FAIL').map((x) => x.id);
     expect(failed).toEqual(['candidate_count', 'traceable_sources', 'grounded_people', 'supported_figures', 'historical_status', 'no_duplicates', 'scores_complete', 'selection_proposal']);
     expect(report.passed).toBe(false);
+  });
+
+  it('KI-996: a short film can be told from four parts, never from two', () => {
+    const { limits } = scaleStoryConfig(DEFAULT_STORY_CONFIG, { min: 4, max: 7 });
+    const count = (n: number) => {
+      const candidates = pack(normalizeAll().kept.slice(0, n));
+      return computeMiningReport({ candidates, evidence, selectionKeys: ['S01', 'S02'], removed: [], normalizations: [], limits }).checks.find((c) => c.id === 'candidate_count')!.status;
+    };
+    expect([7, 4, 3, 2].map(count)).toEqual(['PASS', 'WARN', 'WARN', 'FAIL']);
   });
 
   it('fails a myth told without its investigation', () => {

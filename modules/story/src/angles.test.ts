@@ -47,6 +47,14 @@ describe('alternative angles', () => {
     ]);
   });
 
+  it('KI-996: a title in Title Case is a title, of the angle and of a movement; an invented person is still refused', () => {
+    const [a] = proposed() as [Angle];
+    const titled = (title: string, movement: string, what = a.movements[0]!.what): Angle => ({ ...a, title, movements: a.movements.map((m, i) => (i === 0 ? { ...m, title: movement, what } : m)) });
+    expect(run([titled('Two Blinking Boxes', 'Thirty Seconds to Spare')]).removed).toEqual([]);
+    expect(run([titled('The Fakerson Affair', 'A Door Opens', 'The door opens for Fakerson.')]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+    expect(run([titled('Two Blinking Boxes', 'Fakerson Robs the Inn')]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+  });
+
   it('drops an approach that is the same film in other words, and keeps at most the number asked for', () => {
     const [a, b, c] = proposed() as [Angle, Angle, Angle];
     const twin: Angle = { ...a, title: 'The investigation, retold (test)', logline: 'Another wording of the same investigation (test).' };
@@ -75,6 +83,17 @@ describe('alternative angles', () => {
       'An invented name (test): names Willem, Fakerson, which the evidence does not know (fictional devices are described, not named)',
       'A made-up quotation (test): puts "I have bought the wind itself" in quotation marks, but it is not a verified quotation of the units\' evidence',
     ]);
+  });
+
+  it('KI-996: a title whose capital may name nobody is kept with a warning; one the angle uses as a name is removed', () => {
+    const [a, b] = proposed() as [Angle, Angle];
+    const titled = (title: string, logline = a.logline) => run([{ ...a, title, logline }, b]);
+    for (const [title, word] of [['Murder in Lisbon', 'Lisbon'], ['Missing Pieces', 'Pieces']] as const) {
+      expect(titled(title).removed, title).toEqual([]);
+      expect(titled(title).angles[0]!.warnings, title).toContain(`writes ${word} in a title: if it is a name, the evidence does not know it`);
+    }
+    expect(titled('The Verdict').angles[0]!.warnings.filter((w) => w.startsWith('writes'))).toEqual([]);
+    expect(titled('Meeting Fakerson', 'The buyers meet Fakerson in the tavern (test).').removed[0]!.reason).toMatch(/^names Fakerson,/);
   });
 
   it('may use a unit the editor approved but did not select, flags HIGH-priority units left out, and labels the opening honestly', () => {

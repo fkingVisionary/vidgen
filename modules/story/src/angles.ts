@@ -9,7 +9,7 @@ import { coreClaimsOf, outsidePeople, peopleMentioned, type SelectedUnit } from 
 import type { EvidenceBase } from './evidence.ts';
 import { SECOND_PERSON, checkFigures, orderedKeys } from './rules.ts';
 import type { AnglesOutput } from './schemas.ts';
-import { quoteFoundIn, quotedPassages, titleSimilarity, unknownProperNouns } from './text.ts';
+import { quoteFoundIn, quotedPassages, titleSimilarity, unknownNamesInTitle, unknownProperNouns } from './text.ts';
 
 export interface BuiltAngles {
   angles: StoryAngle[];
@@ -91,7 +91,7 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
   const byKey = new Map(units.map((u) => [u.key, u]));
   const poolClaims = coreClaimsOf(units, evidence);
   const outsiders = outsidePeople(evidence, poolClaims);
-  const known = { has: (w: string) => evidence.dossierWords().has(w) };
+  const known = evidence.dossierWords();
   const kept: StoryAngle[] = [];
 
   raw.angles.forEach((r, i) => {
@@ -144,7 +144,9 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
     }
 
     // No new facts: figures and years from the units' evidence, no outside or unknown people, no unverified quotations.
-    const texts = [title, r.logline, r.centralQuestion, r.emotionalCentre, r.humanAnchor, opening, r.povStrategy.description, r.resolution, r.differs, ...movements.flatMap((m) => [m.title, m.what]), ...r.strengths, ...r.risks, ...r.unusedUnits.map((u) => u.reason)].map(clean);
+    const titles = [title, ...movements.map((m) => m.title)].map(clean);
+    const told = [r.logline, r.centralQuestion, r.emotionalCentre, r.humanAnchor, opening, r.povStrategy.description, r.resolution, r.differs, ...movements.map((m) => m.what), ...r.strengths, ...r.risks, ...r.unusedUnits.map((u) => u.reason)].map(clean);
+    const texts = [...titles, ...told];
     const figures = checkFigures(texts, claimKeys, evidence, { linkFrom: poolClaims, strictYears: true });
     if (figures.unsupported.length) {
       remove(`uses figures that are not in the story units' evidence: ${figures.unsupported.join(', ')}`);
@@ -155,7 +157,8 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
       remove(`names ${outside.join(', ')}, who is not in the story units' evidence`);
       return;
     }
-    const names = unknownProperNouns(texts.join('\n'), known);
+    const inTitles = titles.map((t) => unknownNamesInTitle(t, told, known));
+    const names = [...new Set([...inTitles.flatMap((t) => t.names), ...unknownProperNouns(told.join('\n'), known)])];
     if (names.length) {
       remove(`names ${names.join(', ')}, which the evidence does not know (fictional devices are described, not named)`);
       return;
@@ -170,6 +173,10 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
     const reasons = new Map(r.unusedUnits.map((u) => [u.unitKey.trim(), clean(u.reason)]));
     const unusedUnits = units.filter((u) => !u.reserve && !unitKeys.includes(u.key)).map((u) => ({ unitKey: u.key, reason: reasons.get(u.key) || NO_REASON }));
     const warnings = units.filter((u) => !u.reserve && u.priority === 'HIGH' && !unitKeys.includes(u.key)).map((u) => `leaves out ${u.key} "${u.title}", which the editor marked HIGH priority`);
+    const doubtful = [...new Set(inTitles.flatMap((t) => t.doubtful))];
+    if (doubtful.length) {
+      warnings.push(`writes ${doubtful.join(', ')} in a title: if it is a name, the evidence does not know it`);
+    }
     const reserveUsed = used.filter((u) => u.reserve).map((u) => u.key);
     if (reserveUsed.length) angleNotes.push(`uses ${reserveUsed.join(', ')}, approved by the editor but not selected`);
 

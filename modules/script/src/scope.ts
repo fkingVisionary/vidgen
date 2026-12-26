@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PRESENTATION_INSTRUCTION,
   FICTIONAL_CAST_KINDS,
   PRESENTATION_FOR_VERDICT,
   scriptStyleProfile,
@@ -13,7 +14,7 @@ import {
   type StoryCastMember,
   type StorySequenceV2,
 } from '@docengine/core';
-import { nameTokens, outsidePeople, wordTokens, type EvidenceBase } from '@docengine/story/shared';
+import { nameTokens, outsidePeople, titleWords, wordTokens, type EvidenceBase } from '@docengine/story/shared';
 
 /**
  * What a script may tell: the approved architecture and the evidence it
@@ -35,8 +36,8 @@ export interface ScriptScope {
   presentation: ReadonlyMap<string, { verdict: ClaimVerdict; presentation: Presentation; instruction: string }>;
   /** Dossier people the architecture does not cite: never named in the script. */
   outsiders: { name: string; words: string[] }[];
-  /** Words the evidence and the declared cast know (for unknown names). */
-  known: { has(word: string): boolean };
+  /** Words the evidence and the declared cast know (for unknown names), and which of them are written as names. */
+  known: { has(word: string): boolean; names?(word: string): boolean };
   /** The channel's script style (DOCUMENTARY when the project has no channel): its relaxed warnings are not raised. */
   style: ScriptStyleProfile;
   /** The channel's fiction devices (its profile's narrative.fictionDevices; 'allowed' without a channel). */
@@ -55,23 +56,15 @@ export interface CastInfo {
 /**
  * The words that identify a cast member in narration: any word of their name
  * (writers use first names as often as surnames), or "you"/"your" for the
- * viewer's POV. Groups and roles ("the florists") are identified by their last word.
+ * viewer's POV. Groups and roles ("the florists") are identified by their last word. A person's rank or office counts
+ * too: it is no part of their name, but "the judge believes none of it" still gives Judge Proefman a thought (KI-996).
  */
 export function castTokens(m: StoryCastMember): string[] {
   if (m.kind === 'POV_PROXY') return ['you', 'your'];
   const t = nameTokens(m.name).filter((w) => w.length >= 3);
   if (m.kind === 'REAL_GROUP' || m.kind === 'REAL_ROLE') return t.length ? [t.at(-1)!] : [];
-  return t;
+  return [...titleWords(m.name), ...t];
 }
-
-/** Default wording instruction per presentation, when the architecture gave none for a claim. */
-const DEFAULT_INSTRUCTION: Record<Presentation, string> = {
-  STATE: 'State it.',
-  HEDGE: 'Word it as probable: "records suggest", "it appears", "probably".',
-  PRESENT_AS_DISPUTED: 'Say that it is disputed and by whom, if known.',
-  PRESENT_AS_UNCONFIRMED: 'Say that it cannot be confirmed.',
-  INVESTIGATE_AS_MYTH: 'Tell it as the popular story, then test it against the record.',
-};
 
 export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile; fictionDevices?: FictionDevicePolicy; episodeStory?: boolean }): ScriptScope {
   const { architecture: a, evidence } = args;
@@ -101,7 +94,7 @@ export function buildScope(args: { architectureId: string; architectureVersion: 
     if (verdict === 'ESTABLISHED') continue;
     const given = instructions.get(key);
     const kind = PRESENTATION_FOR_VERDICT[verdict];
-    presentation.set(key, { verdict, presentation: kind, instruction: given && given.presentation === kind ? given.instruction : DEFAULT_INSTRUCTION[kind] });
+    presentation.set(key, { verdict, presentation: kind, instruction: given && given.presentation === kind ? given.instruction : DEFAULT_PRESENTATION_INSTRUCTION[kind] });
   }
   const cast = new Map<string, CastInfo>(a.cast.map((m) => [m.id, { member: m, fictional: FICTIONAL_CAST_KINDS.includes(m.kind), tokens: castTokens(m) }]));
   const castWords = new Set(a.cast.flatMap((m) => wordTokens(m.name)));
@@ -117,7 +110,10 @@ export function buildScope(args: { architectureId: string; architectureVersion: 
     cast,
     presentation,
     outsiders: outsidePeople(evidence, claims),
-    known: { has: (w: string) => castWords.has(w) || dossierWords.has(w) },
+    known: {
+      has: (w: string) => castWords.has(w) || dossierWords.has(w),
+      names: (w: string) => castWords.has(w) || dossierWords.names(w),
+    },
   };
 }
 

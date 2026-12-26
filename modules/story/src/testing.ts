@@ -303,9 +303,9 @@ export interface FakeUnit {
 }
 
 export interface FakeArchitectOptions {
-  /** Leave out the presentation entries for claims that are not ESTABLISHED. */
+  /** Leave out the presentation entries for claims that are not ESTABLISHED (the rules fill them in). */
   omitPresentation?: boolean;
-  /** Label every claim's beat DOCUMENTED, whatever its verdict (a rule violation for claims that are not ESTABLISHED). */
+  /** Label every claim's beat DOCUMENTED, whatever its verdict: the rules relabel it, but for a myth told as fact. */
   allDocumented?: boolean;
   secondsPerSequence?: number;
   /** Add this person (not in the evidence) to the cast and to every sequence. */
@@ -917,11 +917,11 @@ export class FakeStoryAI implements AIProvider {
       if (beat) beat.basis = 'UNCERTAIN';
     }
     if (mislabelled.length) issues.push({ severity: 'CRITICAL', description: 'Uncertain material presented as documented fact.', sequenceNumbers: mislabelled.map((m) => Number(m[1])), claimKeys: [], fixedInRevision: true });
-    // Presentation entries: added, or corrected to what the verdict requires.
-    const presentation = [...user.matchAll(/^- Sequence (\d+): (?:uses (C\d+) \((\w+)\) without saying how|presents (C\d+) \((\w+)\) as|the instruction for (C\d+) \((\w+)\))/gm)];
+    // Presentation entries: added with what the verdict requires.
+    const presentation = [...user.matchAll(/^- Sequence (\d+): uses (C\d+) \((\w+)\) without saying how/gm)];
     for (const m of presentation) {
-      const key = (m[2] ?? m[4] ?? m[6])!;
-      const verdict = (m[3] ?? m[5] ?? m[7]) as ClaimVerdict;
+      const key = m[2]!;
+      const verdict = m[3] as ClaimVerdict;
       const s = seq(m[1]!);
       const required = PRESENTATION_FOR_VERDICT[verdict];
       s.presentation = [...s.presentation.filter((p) => p.claimKey !== key), { claimKey: key, presentation: required, instruction: `${FAKE_INSTRUCTIONS[required]} (review fix)` }];

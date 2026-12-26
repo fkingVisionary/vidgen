@@ -192,19 +192,19 @@ describe('a failed check has a way on (the AI is a scripted MOCK)', () => {
       const titles = ['The Semper Augustus price', 'The ruin that never happened', 'Proefman in court', 'The tavern colleges', 'Striped tulips'];
       await db.storyCandidate.updateMany({ where: { packId: pack.id }, data: { selected: false } });
       await db.storyCandidate.updateMany({ where: { packId: pack.id, title: { in: titles } }, data: { selected: true } });
-      ai.architectOptions = { omitPresentation: true, secondsPerSequence: 150 };
+      ai.architectOptions = { allDocumented: true, secondsPerSequence: 150 };
       await post(app, `/api/projects/${id}/story/architecture`, {});
       await c.runner.drain();
       const { p, job, fix } = await offered(app, id, 'STORY_ARCHITECTURE');
       expect(p).toMatchObject({ status: 'FAILED', failedFromStatus: 'STORY_ARCHITECTING' });
       if (fix.main !== 'CORRECT') throw new Error(`offered ${fix.main}: ${job.error}`);
-      expect(fix).toMatchObject({ baseVersion: 1, findings: [expect.stringMatching(/^Uncertain history keeps its status: 5: /)] });
+      expect(fix).toMatchObject({ baseVersion: 1, findings: [expect.stringMatching(/^Every beat is labelled and grounded: 1: /), expect.stringMatching(/^Uncertain history keeps its status: 1: /)] });
 
       await post(app, `/api/projects/${id}/story/architecture/revise`, { baseVersion: fix.baseVersion, brief: fix.brief.text, aspects: [] });
       await c.runner.drain();
       // The architect corrects that draft, told what failed: it does not build another from nothing.
       expect(ai.calls).toMatchObject({ 'story.architect': 1, 'story.revise': 1 });
-      expect(ai.prompts['story.revise']![0]).toContain('Uncertain history keeps its status: 5: ');
+      expect(ai.prompts['story.revise']![0]).toContain('Uncertain history keeps its status: 1: ');
       expect(await projectOf(app, id)).toMatchObject({ status: 'STORY_REVIEW', failedFromStatus: null });
       expect(await db.storyArchitecture.findMany({ where: { projectId: id }, orderBy: { version: 'asc' }, select: { version: true, status: true, qualityPassed: true } })).toEqual([
         { version: 1, status: expect.any(String), qualityPassed: false },

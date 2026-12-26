@@ -134,6 +134,15 @@ describe('the script rules', () => {
     expect(kinds(stranger)).toContain('UNKNOWN_NAME');
   });
 
+  it('KI-996: a stranger with a rank is found, also one whose surname the evidence has only as a word', () => {
+    const at = (text: string) =>
+      kinds(withBlock(3, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['3.3'], claimKeys: ['C012'] }));
+    // The evidence speaks of merchants, and of nobody called Merchant.
+    for (const text of ['Then Sergeant Merchant spread the story.', 'Then Mr. Fakerson spread the story.']) {
+      expect(at(text), text).toContain('UNKNOWN_NAME');
+    }
+  });
+
   it('keeps the information class of the beats, and keeps framing free of facts', () => {
     const promoted = withBlock(1, 1, { text: 'Florists trade around the tables of a crowded room.', infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys: ['C002'] });
     expect(kinds(promoted)).toContain('CLASS_MISMATCH');
@@ -378,6 +387,26 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
     expect(at('Testbroek wrote that Testbroek feared the worst.')).not.toContain('INVENTED_INTERIORITY');
     // Speaking to the viewer is not inventing anyone's thoughts.
     expect(at('You might think the buyers were mad. They were not.')).not.toContain('INVENTED_INTERIORITY');
+  });
+
+  it('KI-996: a rank is no part of a name, and still says whose thought it is: "the judge" is Judge Proefman', () => {
+    const cast = new Map([...forbidden.cast].filter(([, c]) => !c.fictional));
+    const person = [...cast.values()].find((c) => c.member.kind === 'REAL_PERSON')!;
+    const named = (name: string) => {
+      const member = { ...person.member, id: 'R7', name, claimKeys: ['C008'] };
+      return { ...forbidden, cast: new Map([...cast, ['R7', { member, fictional: false, tokens: castTokens(member) }]]) };
+    };
+    const at = (text: string, name: string) => found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'] }), named(name)).map((f) => f.kind);
+    const lies = [
+      ['The judge believes none of it.', 'Judge Cornelis Proefman'],
+      ['The detective hopes nobody asks.', 'Detective Inspector Cornelis Proefman'],
+      ['The colonel fears the worst.', 'Colonel Proefman'],
+      ['Proefman believes none of it.', 'Judge Cornelis Proefman'],
+    ] as const;
+    for (const [text, name] of lies) expect(at(text, name), text).toEqual(expect.arrayContaining(['INVENTED_INTERIORITY', 'PERSON_WITHOUT_EVIDENCE']));
+    // Nobody is called by "Miss" alone, and a person without the rank is not the judge.
+    expect(at('They miss the last boat.', 'Miss Proefman')).not.toContain('PERSON_WITHOUT_EVIDENCE');
+    expect(at('The judge believes none of it.', 'Cornelis Proefman')).not.toContain('INVENTED_INTERIORITY');
   });
 
   it('forbidden: the channel’s own ways of putting a thought on the record, or saying nobody knows it, do not block; a body’s state is not a thought', () => {

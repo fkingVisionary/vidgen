@@ -23,7 +23,7 @@ import {
 import type { EvidenceBase } from './evidence.ts';
 import { SECOND_PERSON, checkFigures, checkPerson, orderedKeys } from './rules.ts';
 import type { CriticAssessment, MinedCandidate, SelectionOutput, SupportVerdict } from './schemas.ts';
-import { jaccard, mentionsName, titleSimilarity } from './text.ts';
+import { jaccard, matchRef, mentionsName, titleSimilarity } from './text.ts';
 
 /** A mined candidate that passed the evidence rules (not yet scored). */
 export interface DraftCandidate {
@@ -103,11 +103,11 @@ export function isDuplicate(a: { title: string; claimKeys: readonly string[] }, 
   return claims >= 0.7 || (claims >= 0.5 && title >= 0.4) || title >= 0.85;
 }
 
-const NARRATIVE_FIELDS = ['title', 'hook', 'desire', 'conflict', 'stakes', 'turningPoint', 'payoff', 'viewerQuestion'] as const;
+/** What a story cannot do without. What somebody wanted is not on the list: most records do not say (KI-996). */
+const NARRATIVE_FIELDS = ['title', 'hook', 'conflict', 'stakes', 'turningPoint', 'payoff', 'viewerQuestion'] as const;
 const LABEL: Record<(typeof NARRATIVE_FIELDS)[number], string> = {
   title: 'title',
   hook: 'hook',
-  desire: 'desire',
   conflict: 'conflict',
   stakes: 'stakes',
   turningPoint: 'turning point',
@@ -169,7 +169,16 @@ export function normalizeMined(
   const removed: RemovedCandidate[] = [];
   const notes: string[] = [];
 
-  raw.forEach((m, i) => {
+  const claims = [...evidence.claims.keys()].map((ref) => ({ ref }));
+  const asWritten = (keys: readonly string[]) => keys.map((k) => matchRef(k, claims) ?? k);
+  raw.forEach((written, i) => {
+    // "C12" and "c012" are C012 (KI-996): the evidence is looked up by what the model meant.
+    const m: MinedCandidate = {
+      ...written,
+      claimKeys: asWritten(written.claimKeys),
+      characters: written.characters.map((c) => ({ ...c, claimKeys: asWritten(c.claimKeys) })),
+      mythThread: written.mythThread && { ...written.mythThread, claimKeys: asWritten(written.mythThread.claimKeys) },
+    };
     const ref = `M${String(opts.firstRef + i).padStart(2, '0')}`;
     const title = clean(m.title) || `(untitled ${ref})`;
     const remove = (reason: string, keys: string[] = []) => removed.push({ title, storyType: m.storyType, reason, claimKeys: keys });
@@ -283,7 +292,7 @@ export function normalizeMined(
       ref,
       ...draft,
       claimKeys,
-      notes: clean(m.notes) ? [clean(m.notes)] : [],
+      notes: [clean(m.notes), draft.desire ? '' : 'What they wanted is not recorded: the telling must not say.'].filter(Boolean),
       historicalStatus: historicalStatusOf(verdicts),
       historicalConfidence: historicalConfidenceOf(evidence.storyClaims(claimKeys)),
       sourceIds,
@@ -359,8 +368,12 @@ export function applyAssessments(
   drafts: readonly DraftCandidate[],
   assessments: readonly CriticAssessment[],
 ): { scored: ScoredCandidate[]; removed: RemovedCandidate[]; unassessed: DraftCandidate[] } {
+  const refs = drafts.map((d) => ({ ref: d.ref, title: d.title }));
   const byRef = new Map<string, CriticAssessment>();
-  for (const a of assessments) if (!byRef.has(a.candidateId.trim())) byRef.set(a.candidateId.trim(), a);
+  for (const a of assessments) {
+    const ref = matchRef(a.candidateId, refs);
+    if (ref !== null && !byRef.has(ref)) byRef.set(ref, a);
+  }
   const scored: ScoredCandidate[] = [];
   const removed: RemovedCandidate[] = [];
   const unassessed: DraftCandidate[] = [];
@@ -406,6 +419,8 @@ export interface SelectionResult {
   narrativeMode: NarrativeMode | null;
   povStrategy: PovChoice | null;
   notes: string[];
+  /** Chosen candidates that could not be read, and how many were chosen (KI-996). */
+  unread: { unknown: string[]; of: number };
 }
 
 /**
@@ -420,13 +435,16 @@ export function normalizeSelection(
   limits: { min: number; max: number } = STORY_LIMITS.selection,
 ): SelectionResult {
   const byKey = new Map(pool.map((c) => [c.key, c]));
+  const known = pool.map((c) => ({ ref: c.key, title: c.title }));
+  const unknown: string[] = [];
   const notes: string[] = [];
   const reasons = new Map<string, string>();
   const keys: string[] = [];
   for (const s of raw.selected) {
-    const key = s.candidateKey.trim();
+    const key = matchRef(s.candidateKey, known) ?? s.candidateKey.trim();
     const c = byKey.get(key);
     if (!c) {
+      unknown.push(key);
       notes.push(`Selection: unknown candidate ${key} ignored`);
       continue;
     }
@@ -453,7 +471,7 @@ export function normalizeSelection(
     }
     if (fill.length) notes.push(`Selection: added ${fill.map((c) => c.key).join(', ')} to reach the minimum of ${limits.min}`);
   }
-  const alternates = [...new Set(raw.alternates.map((a) => a.trim()))].filter((k) => byKey.has(k) && !keys.includes(k) && byKey.get(k)!.status !== 'REJECTED');
+  const alternates = [...new Set(raw.alternates.map((a) => matchRef(a, known) ?? a.trim()))].filter((k) => byKey.has(k) && !keys.includes(k) && byKey.get(k)!.status !== 'REJECTED');
   return {
     keys,
     reasons,
@@ -464,6 +482,7 @@ export function normalizeSelection(
     narrativeMode: raw.narrativeMode ?? null,
     povStrategy: raw.povStrategy ? { type: raw.povStrategy.type, description: clean(raw.povStrategy.description) } : null,
     notes,
+    unread: { unknown, of: raw.selected.length },
   };
 }
 

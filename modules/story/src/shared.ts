@@ -23,6 +23,7 @@ export {
   sentences,
   statedFigures,
   subjectVerbObject,
+  titleWords,
   unknownProperNouns,
   wordTokens,
 } from './text.ts';
