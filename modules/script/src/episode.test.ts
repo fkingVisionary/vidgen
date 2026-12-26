@@ -88,8 +88,14 @@ describe('word budgets', () => {
     const words12 = { min: 12, max: 37, target: 25 };
     const long = section('T1', 3, [framing(words(50))]);
     expect(checkWordBudget(long, words12, 35)?.detail).toMatch(/cut it to about 35 words$/);
-    // A version saved before the length was handed on: the budget's target, as it was.
     expect(checkWordBudget(long, words12)?.detail).toMatch(/cut it to about 25 words$/);
+    // The gate reads it from the version, so its send-back asks for the same length; saved without it: the target.
+    const part = { seq: 3, key: 'T1', words: words12, ahead: [] };
+    const meta: EpisodeScriptMeta = { episodeId: 'e', orderVersion: 1, parts: [part], stories: [], ownWords: [] };
+    const atGate = (m: EpisodeScriptMeta) => framePrechecks(m, [long]).map((f) => f.detail);
+    const about = (n: number) => [expect.stringMatching(new RegExp(`cut it to about ${n} words$`))];
+    expect(atGate({ ...meta, parts: [{ ...part, aim: 35 }] })).toEqual(about(35));
+    expect(atGate(meta)).toEqual(about(25));
   });
 
   it('a miss of up to 15% of the bound is a warning; more is a problem', () => {
@@ -375,6 +381,12 @@ describe('the frame checks', () => {
       ['nineteen twelve-year-olds', [19]],
       ['2 and a half years', [2]],
       ['39 million and 2 billion', [39_000_000, 2_000_000_000]],
+      // Two figures of a range are two numbers, and each is read as it stands.
+      ['between 100 and 500 million', [100, 500_000_000]],
+      ['between a hundred and five hundred million', [100, 500_000_000]],
+      ['between a hundred and twenty and a hundred and fifty thousand', [120, 150_000]],
+      ['a hundred and five million', [105_000_000]],
+      ['one or two million', [2_000_000]],
     ];
     for (const [text, values] of table) expect(spokenNumbers(text).map((n) => n.value), text).toEqual(values);
     // As written, and where: a number is told back in the words of the line.
@@ -385,8 +397,14 @@ describe('the frame checks', () => {
   it('KI-999: a sum, a year or a span of years is sourced however the claim writes it, and a wrong one is still caught', () => {
     const said = (claims: string[], text: string) => {
       const keys = claims.map((_, i) => `C${String(i + 1).padStart(3, '0')}`);
-      return checkSourcing(section('T1', 3, [doc(text, keys)]), dossierOf(claims)).map((f) => [f.severity, /: ("[^("]*"(?:, "[^("]*")*) (?:is|are) in no claim/.exec(f.detail)?.[1]]);
+      const what = (detail: string) =>
+        /: ("[^("]*"(?:, "[^("]*")*) (?:is|are) in no claim/.exec(detail)?.[1] ??
+        /: ("[^"]*") years lie between two years its claims give: check /.exec(detail)?.[1]?.concat(' order');
+      const part = section('T1', 3, [doc(text, keys)]);
+      return checkSourcing(part, dossierOf(claims)).map((f) => [f.severity, what(f.detail)]);
     };
+    const ranged = ['The loss was put at between 100 and 500 million euros.'];
+    const sorry = ['The museum was robbed in 1994.', 'The museum said sorry in 2006.'];
     const sound: [string[], string][] = [
       [['The haul was 39 million kronor.'], 'Thirty-nine million kronor were gone.'],
       [['The haul was 39 million kronor.'], 'All 39 million kronor were gone.'],
@@ -399,7 +417,18 @@ describe('the frame checks', () => {
       [['It closed in 1902.'], 'It closed in nineteen oh two.'],
       [['It was stolen in 1911.', 'It was stolen again in 2009.'], 'The thefts were ninety-eight years apart.'],
       [['It was stolen in 1922.', 'It was found in 1994.'], 'Seventy-two years lie between them.'],
-      [['It was stolen in May 1922.', 'It was found in 1994.'], 'It was found 72 years later.'],
+      // A range says its scale once, for both of its figures.
+      [ranged, 'The loss was at least 100 million euros.'],
+      [ranged, 'The loss was at least a hundred million euros.'],
+      [ranged, 'Between a hundred and five hundred million euros, gone.'],
+      [['The loss was €100 million to €500 million.'], 'Between a hundred and five hundred million euros, gone.'],
+      [['The damage was estimated at 20 to 30 million euros.'], 'It cost 20 million euros or more.'],
+      [['The damage was estimated at 20 to 30 million euros.'], 'It cost twenty million euros or more.'],
+      [['The damage was estimated at $20 million to $30 million.'], 'It cost 20 to 30 million dollars.'],
+      [['The damage was estimated at 20–30 million euros.'], 'It cost at least 20 million.'],
+      [['It cost one or two million euros.'], 'It cost at least a million euros.'],
+      [['Two to three hundred thousand people came.'], 'At least two hundred thousand people came.'],
+      [['The loss was put at 96 to 500 million euros.'], 'They took nearly a hundred million euros.'],
     ];
     for (const [claims, text] of sound) expect(said(claims, text), text).toEqual([]);
 
@@ -414,6 +443,12 @@ describe('the frame checks', () => {
       [['They took 41 million kronor.'], 'They took nearly forty million kronor.', 'PROBLEM', 'forty million'],
       [['The vault held 39 men.'], 'The vault held forty men.', 'PROBLEM', 'forty'],
       [['It was stolen in 1911.'], 'They took two thousand coins.', 'PROBLEM', 'two thousand'],
+      // The scale of a range is its own, not a bigger one, and nothing between its ends is a figure it gives.
+      [ranged, 'The loss was at least 100 billion euros.', 'PROBLEM', '100 billion'],
+      [ranged, 'The loss was at least a hundred thousand euros.', 'PROBLEM', 'a hundred thousand'],
+      [['The damage was estimated at 20 to 30 million euros.'], 'It cost 25 million euros.', 'PROBLEM', '25 million'],
+      [['The club grew from 900 to 2 million.'], 'It began with 900 million members.', 'PROBLEM', '900 million'],
+      [['They took 20 paintings and 30 million euros.'], 'They took 20 million euros.', 'PROBLEM', '20 million'],
       // A year or a span that no cited claim gives: in digits refused, in words reported for the fact checker to read.
       [['It opened in 1983.'], 'It opened in 1893.', 'PROBLEM', '1893'],
       [['It opened in 1983.'], 'It opened in eighteen ninety-three.', 'WARNING', 'eighteen ninety-three'],
@@ -422,9 +457,16 @@ describe('the frame checks', () => {
       // Two years do not say which came first, nor how long anything else took.
       [['The museum was robbed in 1994.', 'The museum said sorry in 2006.'], 'The museum said sorry twelve years before the theft.', 'PROBLEM', 'twelve'],
       [['The museum was robbed in 1994.', 'The museum said sorry in 2006.'], 'They got twelve years in prison.', 'PROBLEM', 'twelve'],
+      // Said the other way round it is the same lie: the right number of years, reported for its order, in digits too.
+      [sorry, 'The museum was robbed twelve years after it said sorry.', 'WARNING', 'twelve" order'],
+      [sorry, 'He walked free twelve years later.', 'WARNING', 'twelve" order'],
+      [['It was stolen in May 1922.', 'It was found in 1994.'], 'It was found 72 years later.', 'WARNING', '72" order'],
       [['It was dated to the 1620s.', 'It was stolen in 1720.'], 'It was stolen a hundred years later.', 'WARNING', 'a hundred'],
     ];
-    for (const [claims, text, severity, number] of wrong) expect(said(claims, text), text).toEqual([[severity, `"${number}"`]]);
+    for (const [claims, text, severity, number] of wrong) {
+      const what = number.endsWith('order') ? `"${number}` : `"${number}"`;
+      expect(said(claims, text), text).toEqual([[severity, what]]);
+    }
   });
 
   it('KI-999: "a hundred years apart" is a figure of speech in a framing line; counting the thieves is not', () => {
@@ -649,7 +691,9 @@ describe('hello, the tagline and goodbye (KI-999)', () => {
     const ok: [string, FrameCheckSection][] = [
       ['as it is written', intro('Hello, and welcome to Say What?', 'That Actually Happened.')],
       ['over two sentences', intro('Good evening. That. Actually happened.')],
-      ['with a word or two inside it', intro('Hi, I am your host.', 'And that, I promise you, actually happened.')],
+      ['over three', intro('Good evening. That. Actually. Happened.')],
+      ['with an aside inside it', intro('Hi, I am your host.', 'And that, I promise you, actually happened.')],
+      ['with a longer one', intro('Hi, I am your host.', 'That - believe it or not - actually happened.')],
       ['a goodbye in the last two blocks', end('One last thought.', 'Goodbye, and good night.', 'That actually happened.')],
     ];
     for (const [name, s] of ok) expect(found(s), name).toEqual([]);
@@ -661,6 +705,15 @@ describe('hello, the tagline and goodbye (KI-999)', () => {
     expect(found(end('Goodbye and good night.', 'But one more thing.', 'They kept the ring.', tagline))).toEqual([['WARNING', 5, '5.1']]);
     // Its words, but not said together: that is not the tagline.
     expect(found(intro('Hello. That was a day when nobody actually knew what had happened.'))).toEqual([['PROBLEM', 2, null]]);
+    // Nor are they inside a sentence that says the opposite.
+    for (const line of [
+      'Hello. Four thefts so strange that nobody believes they actually happened.',
+      'Hello, these are stories that nobody thinks actually happened.',
+      'Hello. You will tell me that none of it actually happened.',
+      'Hello. You may not believe that. But it actually happened.',
+    ]) {
+      expect(found(intro(line)), line).toEqual([['PROBLEM', 2, null]]);
+    }
     // The other parts are asked for none of it.
     expect(found(section('T1', 3, [framing('Goodbye, then.')]))).toEqual([]);
   });
@@ -743,6 +796,80 @@ describe('slips of form in the paid answers, read by code (KI-999)', () => {
     left(answerBlock('The robbers went to Stockholm.', ['S1:C001']), rules({ payoff: new Set(['S1:C002', 'S1:C003']) }), 'COLD_OPEN');
     // A figure is not mended: a number in the wrong story is a wrong number.
     left(answerBlock('The robbers took 41 paintings.', ['S1:C001']));
+  });
+
+  describe('a claim cited for a name excuses nothing else', () => {
+    const base = dossierOf([
+      'The robbers took 3 paintings from the wall.',
+      'The museum in Stockholm employed 41 guards.',
+      'Police in Stockholm had been told the plan.',
+      'Anna Holm was convicted.',
+      'On 22 December 2000 the museum in Uppsala was closed.',
+      'The boat was sold by Vincent van Berg, a retired captain.',
+      'The guard Lena Dahl met Karl Lund in Malmö.',
+    ]);
+    const guards = EvidenceBase.union([{ prefix: 'S1', base }]);
+    /** Without the third claim there is one claim that names Stockholm, and it gives the guards. */
+    const with_ = (left: string[] = []) => {
+      const resolvable = new Set([...guards.claims.keys()].filter((k) => !left.includes(k)));
+      return rules({ evidence: guards, resolvable });
+    };
+    const checked = (text: string, left?: string[]) => {
+      const r = with_(left);
+      const { keys, mends } = mend(answerBlock(text, ['S1:C001']), r);
+      const what = (detail: string) => /block 2\.1: (.*?) (?:is|are) in no claim/.exec(detail)?.[1];
+      const part = section('T1', 2, [doc(text, keys)]);
+      const found = checkSourcing(part, guards).map((f) => [f.severity, what(f.detail)]);
+      return { keys, told: mends.length, found };
+    };
+
+    it.each([
+      // True, and only the name is missing: it is cited, and nothing is left to repair.
+      ['In Stockholm, the robbers took three paintings.', 'S1:C002'],
+      ['For Anna Holm it ended in court.', 'S1:C004'],
+      ['The boat came from Vincent van Berg.', 'S1:C006'],
+      ['The boat came from Captain Berg.', 'S1:C006'],
+      ["Uppsala's museum was next.", 'S1:C005'],
+    ])('cited: %s', (text, key) => {
+      expect(checked(text)).toEqual({ keys: ['S1:C001', key], told: 1, found: [] });
+    });
+
+    it.each([
+      // The claim that names the place would source the wrong number, year or date as well.
+      ['In Stockholm, the robbers took forty-one paintings.', '"forty-one"', 'the name "Stockholm"'],
+      ['In Stockholm, the robbers took 41 paintings.', '"41"', 'the name "Stockholm"'],
+      ['In Uppsala, in 2000, the robbers took 22 paintings.', '"2000", "22"', 'the name "Uppsala"'],
+      ['On 22 December the robbers came to Uppsala.', '"22 December"', 'the name "Uppsala"'],
+      // Half a name is nobody's: no Lars Holm, no Bo Holm, no Lena Lund, though one claim holds both of her words.
+      ['Lars Holm took three paintings.', 'the name "Holm"'],
+      ['Bo Holm took three paintings.', 'the name "Holm"'],
+      ['Lena Lund took three paintings.', 'the names "Lena", "Lund"'],
+    ])('left to the repair: %s', (text, ...problems) => {
+      const found = problems.map((x) => ['PROBLEM', x]);
+      expect(checked(text, ['S1:C003'])).toEqual({ keys: ['S1:C001'], told: 0, found });
+    });
+
+    it('takes another claim that gives the name and no number, so the number is still found wrong', () => {
+      const { keys, found } = checked('In Stockholm, the robbers took forty-one paintings.');
+      expect(keys).toEqual(['S1:C001', 'S1:C003']);
+      expect(found).toEqual([['PROBLEM', '"forty-one"']]);
+    });
+
+    it('does not let a claim cited for one name excuse half of another', () => {
+      // S1:C007 gives Malmö, and would have excused "Lund" of a man it does not name.
+      const { keys, found } = checked('In Malmö, Lars Lund took three paintings.');
+      expect(keys).toEqual(['S1:C001']);
+      expect(found).toEqual([['PROBLEM', 'the names "Malmö", "Lars", "Lund"']]);
+    });
+
+    it('nor a quotation the block does not cite', () => {
+      // S1:C004 of the tulips holds the auction notice's words, and the name of the town.
+      const tulips: FrameRules = { ...rules(), evidence: union, resolvable: new Set(['S1:C002', 'S1:C004']) };
+      const quote = union.verifiedQuotes('S1:C004')[0]!;
+      const cites = (text: string) => mend(answerBlock(text, ['S1:C002']), tulips).keys;
+      expect(cites('It was the end for Jan Testbroek.')).toEqual(['S1:C002', 'S1:C004']);
+      expect(cites(`It was the end for Jan Testbroek: "${quote}"`)).toEqual(['S1:C002']);
+    });
   });
 
   it("a weaker claim is never slipped under a plain sentence: it is cited only where the words already say the doubt", () => {

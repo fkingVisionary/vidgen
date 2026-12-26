@@ -275,6 +275,102 @@ describe('a story names its sources once, and then tells itself (KI-999)', () =>
     expect(line(text)).toEqual({ load, who });
   });
 
+  /** A story of one sentence after another, one block each, the last one in the block that answers. */
+  const retold = (lines: readonly string[], answer = 'The boxes were empty.') => {
+    const draft = told();
+    const first = draft.sections[1]!.blocks[0]!;
+    const plain = (text: string) => ({ ...first, text, centralQuestion: null, claimKeys: ['H3'] });
+    draft.sections[0]!.blocks = lines.map(plain);
+    draft.sections[1]!.blocks = [plain('Nobody in the depot sleeps that night.')];
+    draft.sections[2]!.blocks = [{ ...plain(answer), centralQuestion: 'ANSWERED' }];
+    draft.sections.forEach((x) => x.blocks.forEach((b, i) => Object.assign(b, { key: `${x.sequence}.${i + 1}` })));
+    return of(craft(heist, draft).findings, 'ATTRIBUTION_LOAD').map((f) => [f.ref, f.detail.split(':')[0]]);
+  };
+  const apart = (line: string) => [line, 'The gang waits. The rain does not stop.'];
+
+  it('hears a source that is named by role, the way a writer told to drop the name will write it', () => {
+    const line = 'The reporter writes that a man left the boxes. The newspaper says that nobody saw him.';
+    const eight = Array.from({ length: 8 }, () => line);
+    const found = retold(eight, 'The reporter writes that the boxes were empty.');
+    const blocks = '1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 3.1';
+    expect(found[0]).toEqual(['1.3', `The story names its sources 17 times (${blocks})`]);
+    expect(found.slice(1, 3)).toEqual([
+      ['1.1', 'Block 1.1 names a source (the newspaper) within three sentences of another (the reporter, 1.1)'],
+      ['1.2', 'Block 1.2 names a source (the reporter) within three sentences of another (the newspaper, 1.1)'],
+    ]);
+    expect(found.slice(-2)).toEqual([
+      ['1.1', 'The story names a source (the reporter) in its first two sentences'],
+      ['3.1', 'Block 3.1 answers the question and names a source in it'],
+    ]);
+  });
+
+  it.each([
+    ['The reporter at the Morning Post later wrote that nobody saw him.', 5],
+    ["In the reporter's account, nobody saw him.", 5],
+    ['Nobody saw him, the reporter writes.', 5],
+    ['The police say that nobody saw him.', 5],
+    ['Witnesses would later say that nobody saw him.', 5],
+    ['The records show that nobody saw him.', 5],
+    // What a reporter, or the police, do in the story is the story.
+    ['The reporter wrote a letter.', 0],
+    ['The reporter says nothing.', 0],
+    ['The police report that night is one line long.', 0],
+    ['The police believed that it was an inside job.', 0],
+    ["The reporter's camera is still running.", 0],
+    // Words of doubt that a claim's verdict asks for name nobody.
+    ['The records suggest that nobody saw him.', 0],
+    ['Some historians say that nobody saw him, and others disagree.', 0],
+  ])('counts five sentences like "%s" as %i sources', (text, n) => {
+    const lines = ['It rains.', 'It is dark.', ...Array.from({ length: 5 }, () => apart(text)).flat()];
+    const count = retold(lines).flatMap(([, d]) => /names its sources (\d+) times/.exec(d!)?.[1] ?? []);
+    expect(count).toEqual(n ? [String(n)] : []);
+  });
+
+  it('what the police or a court say may be the story itself: no finding for one of them, early or at the end', () => {
+    const ending = 'The court finds them guilty, and says that it was a masterpiece.';
+    expect(retold(['The police say that nobody can get in.', 'They are wrong.'], ending)).toEqual([]);
+  });
+
+  it('does not count the sentence that says who a source is as a first naming too many', () => {
+    const lines = (...xs: string[]) => retold(['It rains.', 'It is dark.', ...xs]).map(([ref]) => ref);
+    const guard = 'A guard named Tom Hale wrote it all down. Hale says that the boxes were red.';
+    const reporter = 'A reporter at the Post writes that the gang had practised.';
+    expect(lines(guard)).toEqual([]);
+    expect(lines(`${reporter} The reporter says that nobody believed her.`)).toEqual([]);
+    // A third is one too many, and a bare name introduces nobody.
+    expect(lines(`${guard} Hale writes that nobody came.`)).toEqual(['1.3']);
+    const twice = 'Hale writes that the boxes were red. Hale says that nobody came.';
+    expect(retold(['It rains.', 'It is dark.', twice])).toEqual([
+      ['1.3', 'Block 1.3 names a source (Hale) within three sentences of the last time (Hale, 1.3)'],
+    ]);
+  });
+
+  it('never tells a writer to drop the source of an accusation', () => {
+    const line = 'According to the prosecutor, Marta planned it.';
+    const draft = told();
+    draft.sections[0]!.blocks[0]!.text = `${line} It rains. The guards sleep.`;
+    draft.sections[0]!.blocks[2]!.text = `${line} It rains. ${line}`;
+    draft.sections[1]!.blocks[0]!.text = `It rains. The guards sleep. ${line}`;
+    draft.sections[2]!.blocks[0]!.text = line;
+    const answered = of(craft(heist, draft).findings, 'ATTRIBUTION_LOAD');
+    draft.sections[2]!.blocks[0]!.centralQuestion = null;
+    const last = of(craft(heist, draft).findings, 'ATTRIBUTION_LOAD');
+    const details = [...answered, ...last].map((f) => f.detail);
+    const kinds = [
+      /names its sources \d times/,
+      /within three sentences/,
+      /first two sentences/,
+      /answers the question/,
+      /The last line/,
+    ];
+    const kept = /an accusation against a real person keeps its source|a real person is accused of something/;
+    for (const kind of kinds) {
+      const found = details.filter((d) => kind.test(d));
+      expect(found.length, String(kind)).toBeGreaterThan(0);
+      for (const d of found) expect(d).toMatch(kept);
+    }
+  });
+
   it('says nothing about a long film, whose writer is not told so', () => {
     const fs = craft({ ...heist, episodeStory: false }, footnoted()).findings;
     expect([...of(fs, 'ATTRIBUTION_LOAD'), ...of(fs, 'SOURCE_UNINTRODUCED')]).toEqual([]);

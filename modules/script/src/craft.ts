@@ -664,12 +664,57 @@ const ACCOUNT_NOUNS = new Set(
 /** Words that say what kind of source it is ("a reporter who…", "the newspaper"). */
 const SOURCE_ROLE =
   /\b(reporters?|journalists?|historians?|writers?|authors?|biographers?|correspondents?|columnists?|scholars?|researchers?|professors?|newspapers?|tabloids?|magazines?|broadcasters?|radio|television|agency|agencies)\b/i;
+/**
+ * KI-999: a source said by what it is and not by name ("the reporter writes that…", "in the reporter's account"): a
+ * writer who is told that a name alone says nothing will write it so. A verb counts only with "that" after it, or
+ * where the line ends on it ("…, the reporter writes"): "the reporter wrote a letter" is a thing done in the story.
+ * Believed and thought are left out: they are how a claim that is somebody's view must be told (prompts.ts,
+ * SOMEBODYS_VIEW).
+ */
+const TELLERS =
+  'reporters? journalists? historians? writers? authors? biographers? correspondents? columnists? scholars? ' +
+  'researchers? professors? newspapers? papers? tabloids? magazines? articles? books? broadcasters?';
+/**
+ * Those who act in such a story themselves, and its records: what they say is as often an event of the story, so they
+ * count towards the total and in no other finding.
+ */
+const IN_THE_STORY =
+  'police detectives? investigators? officers? courts? judges? prosecutors? prosecution lawyers? witness(?:es)? ' +
+  'spokes(?:man|woman|person) records? files? documents? reports? indictment verdict';
+const roleOf = (words: string) => `(?:${words.split(' ').join('|')})`;
+const TELLER = new RegExp(`^${roleOf(TELLERS)}$`, 'i');
+const REPORTING =
+  '(?:(?:say|write|report|note|claim|argue|conclude|state|record|recall|observe|insist|estimate|describe|explain' +
+  '|allege|show|suggest)(?:s|d|ed)?|said|wrote|written)';
+const saidByRole = (words: string) => {
+  const lead = '(?:the|an?|one|two|some|other|many|most|several|his|her|its|their)';
+  const who = `((?:${lead}\\s+(?:[\\p{L}-]+\\s+)?)?${roleOf(words)})`;
+  const place = '(?:\\s+(?:at|for|in|of|from)(?:\\s+the)?(?:\\s+[\\p{L}-]+){1,2}?)?';
+  const verb = `(?:\\s+(?:later|now|also|still|once|even|then|has|have|had|will|would|\\p{L}+ly)){0,2}\\s+${REPORTING}`;
+  // "…report that night" is a night, not a report.
+  const what = '\\s+that(?!\\s+(?:night|day|morning|evening|week|month|year|time|letter|note|story)\\b)(?!\\p{L})';
+  return [
+    new RegExp(`(?<!\\p{L})${who}${place}${verb}${what}`, 'iu'),
+    new RegExp(`[,—–]\\s*${who}${verb}\\s*[.!?…]*$`, 'iu'),
+    new RegExp(`(?<!\\p{L})${who}['’]s?\\s+(?:own\\s+)?${roleOf([...ACCOUNT_NOUNS].join(' '))}(?!\\p{L})`, 'iu'),
+  ];
+};
+const SAID_BY_TELLER = saidByRole(TELLERS);
+const SAID_IN_STORY = saidByRole(IN_THE_STORY);
+/** Who a sentence says it from by role ("the reporter"), or null. A phrase that is itself a word of doubt is nobody. */
+const roleNamed = (sentence: string, patterns: readonly RegExp[]): string | null => {
+  const said = patterns.map((p) => p.exec(sentence)).find((m) => m && !isHedgePhrase(m[0]));
+  return said ? said[1]!.toLowerCase() : null;
+};
+
 /** Plain words of doubt, counted each on its own: one said again and again wears out as a source's name does. */
 const PLAIN_HEDGES = /\b(probably|most likely|reportedly|apparently|allegedly|supposedly|perhaps|maybe|it seems|it appears|records suggest|by (?:one|some|most|several) accounts?)\b/gi;
 
 /** How often a story of 4 to 8 minutes may name its sources, and say one word of doubt, before the ear notices. */
 export const SOURCES_MAX = 4;
 export const HEDGE_MAX = 5;
+/** What no finding on sources may cost: the prompt's own exception (prompts.ts, TOLD_NOT_FOOTNOTED). */
+const ACCUSED = 'an accusation against a real person keeps its source';
 
 /**
  * Is a person or a source described where they are named: a role before the name ("the founder X"), or one after it
@@ -701,11 +746,13 @@ function namedAsSource(m: NameMention): boolean {
 /**
  * KI-999: the narrator tells the story instead of naming who told it. In a story of a few minutes a source's name is a
  * footnote read aloud: the first story made said "according to" seventeen times in eight minutes, its second sentence
- * and its last among them. One finding for each fault, on the block it is in: sources named too often, or twice within three
- * sentences (never where the accounts disagree: there each is told as whose it is); one named in the first two
- * sentences, in the block that answers the question or in the last line; one plain word of doubt said over and over;
- * and a source named before the viewer was told who that is. All are warnings: a hedge is still asked for wherever a
- * claim's verdict asks for it (rules.ts), and a real person accused of something keeps the source of the accusation.
+ * and its last among them. One finding for each fault, on the block it is in: sources named too often, or twice within
+ * three sentences (never where the accounts disagree: there each is told as whose it is; nor where the first of the two
+ * is the sentence that introduces that source); one named in the first two sentences, in the block that answers the
+ * question or in the last line; one plain word of doubt said over and over; and a source named before the viewer was
+ * told who that is. All are warnings: a hedge is still asked for wherever a claim's verdict asks for it (rules.ts).
+ * A real person accused of something keeps the source of the accusation. Code cannot tell an accusation from any other
+ * line, so the findings say so to whoever mends them.
  *
  * Only a story of an anthology episode, whose writer is told the same (prompts.ts, episodeStoryRules): a long film has
  * room for its sources.
@@ -722,26 +769,56 @@ function attributionLoad(draft: ScriptDraft, scope: ScriptScope, out: ScriptFind
     return sentences(b.text).map((text, i) => ({ b, text, mentions: here.filter((m) => m.sentence === i) }));
   });
 
-  /** The source a sentence names (null: none), as it is said. */
-  const sourceIn = (s: (typeof told)[number]): string | null => {
+  /** The source a sentence names (null: none), as it is said. `acts`: one that is as much a part of the story. */
+  const sourceIn = (s: (typeof told)[number]): { source: string; acts?: true } | null => {
     const said = [...s.text.matchAll(ACCORDING_TO)].map((m) => m[1]!.trim()).find((x) => !NOT_A_SOURCE.test(x));
-    if (said) return said.split(/\s+/).slice(0, 4).join(' ');
+    if (said) return { source: said.split(/\s+/).slice(0, 4).join(' ') };
     const isSource = (m: NameMention) => own(m) && m.words.some((w) => sources.has(w));
-    return s.mentions.find((m) => isSource(m) && (cited(m) || namedAsSource(m)))?.form ?? null;
+    // The role first: in "the reporter at the Post writes that…" it is the reporter who writes, not the Post.
+    const source =
+      roleNamed(s.text, SAID_BY_TELLER) ?? s.mentions.find((m) => isSource(m) && (cited(m) || namedAsSource(m)))?.form;
+    if (source) return { source };
+    const inStory = roleNamed(s.text, SAID_IN_STORY);
+    return inStory ? { source: inStory, acts: true } : null;
   };
-  const named = told.flatMap((s, at) => {
-    const source = sourceIn(s);
-    return source === null ? [] : [{ at, ref: s.b.key, block: s.b, source }];
+  const all = told.flatMap((s, at) => {
+    const found = sourceIn(s);
+    if (!found) return [];
+    // What tells one source from another: the words of its name, or its role.
+    const words = wordTokens(found.source).filter((w) => sources.has(w) || TELLER.test(w)).map(stem);
+    return [{ at, ref: s.b.key, block: s.b, words, ...found }];
   });
+  const named = all.filter((n) => !n.acts);
+  // Where each name is first said, and whether the viewer is told there who that is.
+  const met = new Set<string>();
+  const firsts = told.flatMap((s, at) =>
+    s.mentions.flatMap((m) => {
+      const first = !m.words.some((w) => met.has(w));
+      m.words.forEach((w) => met.add(w));
+      if (!first) return [];
+      // "security chief Ada Brennan", "historian Ada Brennan": a plain word right before the name says what they are.
+      const before = m.tokens[m.start - 1] ?? '';
+      const plain = [FUNCTION_WORDS, ATTRIBUTION_VERBS].some((words) => words.has(before)) || before === 'according';
+      const titled = /^\p{L}/u.test(before) && !plain;
+      const lead = at > 0 && told[at - 1]!.b === s.b ? `${told[at - 1]!.text} ` : '';
+      const described = titled || describedAt(s.text, m.words) || SOURCE_ROLE.test(`${lead}${s.text}`);
+      return [{ at, ref: s.b.key, m, described }];
+    }),
+  );
+  /** The sentence that introduces a source: its name with who that is, or "a reporter". */
+  const introduces = (n: (typeof all)[number]) =>
+    /^(?:an?|one)\s/i.test(n.source) ||
+    firsts.some((f) => f.at === n.at && f.described && f.m.words.some((w) => n.words.includes(stem(w))));
+
   const load = (ref: string, fault: string, instead: string) =>
     out.push({ kind: 'ATTRIBUTION_LOAD', ref, detail: `${fault}: ${instead}` });
   const blocks = (refs: readonly string[]) => [...new Set(refs)].join(', ');
 
-  if (named.length > SOURCES_MAX) {
+  if (all.length > SOURCES_MAX) {
     load(
-      named[SOURCES_MAX]!.ref,
-      `The story names its sources ${named.length} times (${blocks(named.map((n) => n.ref))})`,
-      'say once, early, who it comes from, then let one plain word carry the doubt',
+      all[SOURCES_MAX]!.ref,
+      `The story names its sources ${all.length} times (${blocks(all.map((n) => n.ref))})`,
+      `say once, early, who it comes from, then let one plain word carry the doubt (${ACCUSED})`,
     );
   }
   const disagree = (b: DraftBlock) =>
@@ -750,10 +827,13 @@ function attributionLoad(draft: ScriptDraft, scope: ScriptScope, out: ScriptFind
   named.forEach((n, i) => {
     const before = named[i - 1];
     if (!before || n.at - before.at > 2 || crowded.has(n.ref) || disagree(n.block) || disagree(before.block)) return;
+    const same = n.words.some((w) => before.words.includes(w));
+    if (same && introduces(before)) return;
     crowded.add(n.ref);
+    const earlier = `${same ? 'the last time' : 'another'} (${before.source}, ${before.ref})`;
     load(
       n.ref,
-      `Block ${n.ref} names a source (${n.source}) within three sentences of another (${before.source}, ${before.ref})`,
+      `Block ${n.ref} names a source (${n.source}) within three sentences of ${earlier}`,
       'name one only where two accounts disagree or a real person is accused of something',
     );
   });
@@ -762,20 +842,21 @@ function attributionLoad(draft: ScriptDraft, scope: ScriptScope, out: ScriptFind
     load(
       early.ref,
       `The story names a source (${early.source}) in its first two sentences`,
-      'open on what happens, and say who tells it a little later',
+      `open on what happens, and say who tells it a little later (${ACCUSED})`,
     );
   }
   for (const ref of new Set(named.filter((n) => n.block.centralQuestion === 'ANSWERED').map((n) => n.ref))) {
     load(
       ref,
       `Block ${ref} answers the question and names a source in it`,
-      'tell who says so before the answer, and land the answer without a name (one plain word of doubt may stay)',
+      'tell who says so before the answer, and land the answer without a name ' +
+        `(one plain word of doubt may stay; ${ACCUSED})`,
     );
   }
   const last = named.find((n) => n.at === told.length - 1);
   if (last && last.block.centralQuestion !== 'ANSWERED') {
     const fault = `The last line of the story names a source (${last.source})`;
-    load(last.ref, fault, 'end on what happened, in a short sentence');
+    load(last.ref, fault, `end on what happened, in a short sentence (${ACCUSED})`);
   }
 
   const doubts = new Map<string, string[]>();
@@ -791,23 +872,12 @@ function attributionLoad(draft: ScriptDraft, scope: ScriptScope, out: ScriptFind
     load(refs[HEDGE_MAX]!, fault, 'vary the word of doubt, or tell what is not sure once and move on');
   }
 
-  const met = new Set<string>();
-  for (const [at, s] of told.entries()) {
-    for (const m of s.mentions) {
-      const first = own(m) && m.words.some((w) => sources.has(w)) && !m.words.some((w) => met.has(w));
-      m.words.forEach((w) => met.add(w));
-      if (!first) continue;
-      // "security chief Ada Brennan", "historian Ada Brennan": a plain word right before the name says what they are.
-      const before = m.tokens[m.start - 1] ?? '';
-      const plain = [FUNCTION_WORDS, ATTRIBUTION_VERBS].some((words) => words.has(before)) || before === 'according';
-      const titled = /^\p{L}/u.test(before) && !plain;
-      const lead = at > 0 && told[at - 1]!.b === s.b ? `${told[at - 1]!.text} ` : '';
-      if (titled || describedAt(s.text, m.words) || SOURCE_ROLE.test(`${lead}${s.text}`)) continue;
-      const detail =
-        `${m.form} is named in ${s.b.key} as a source without saying who that is: ` +
-        '"a reporter who spent months with them" tells the viewer more than a name';
-      out.push({ kind: 'SOURCE_UNINTRODUCED', ref: s.b.key, detail });
-    }
+  for (const f of firsts) {
+    if (f.described || !own(f.m) || !f.m.words.some((w) => sources.has(w))) continue;
+    const detail =
+      `${f.m.form} is named in ${f.ref} as a source without saying who that is: ` +
+      '"a reporter who spent months with them" tells the viewer more than a name';
+    out.push({ kind: 'SOURCE_UNINTRODUCED', ref: f.ref, detail });
   }
 }
 

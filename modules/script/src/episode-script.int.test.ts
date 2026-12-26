@@ -153,11 +153,11 @@ describe('episode script writer (mock AI, real database)', () => {
       episodeId: frame.episodeId,
       orderVersion: 1,
       parts: [
-        { seq: 1, key: 'COLD_OPEN', words: { min: 75, max: 150, target: 113 }, ahead: ['S1', 'S2', 'S3'] },
-        { seq: 2, key: 'INTRO', words: { min: 50, max: 100, target: 75 }, ahead: ['S1', 'S2', 'S3'] },
-        { seq: 3, key: 'T1', words: { min: 12, max: 37, target: 25 }, ahead: ['S2', 'S3'] },
-        { seq: 4, key: 'T2', words: { min: 12, max: 37, target: 25 }, ahead: ['S3'] },
-        { seq: 5, key: 'CONCLUSION', words: { min: 112, max: 225, target: 169 }, ahead: [] },
+        { seq: 1, key: 'COLD_OPEN', words: { min: 75, max: 150, target: 113 }, aim: 113, ahead: ['S1', 'S2', 'S3'] },
+        { seq: 2, key: 'INTRO', words: { min: 50, max: 100, target: 75 }, aim: 75, ahead: ['S1', 'S2', 'S3'] },
+        { seq: 3, key: 'T1', words: { min: 12, max: 37, target: 25 }, aim: 25, ahead: ['S2', 'S3'] },
+        { seq: 4, key: 'T2', words: { min: 12, max: 37, target: 25 }, aim: 25, ahead: ['S3'] },
+        { seq: 5, key: 'CONCLUSION', words: { min: 112, max: 225, target: 169 }, aim: 169, ahead: [] },
       ],
       stories: frame.stories.map((x) => ({ key: x.key, projectId: x.projectId, scriptId: x.scriptId, scriptVersion: 1, voiceAssemblyId: x.voiceAssemblyId, cited: ['C001', 'C002', 'C003', 'C004', 'C005'], payoff: ['C005'], openers: ['C001', 'C002'] })),
       // The presenter's own words: the channel's and the presenter's names, the tagline, the theme, the logline, the titles.
@@ -320,8 +320,8 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(cold!.blocks.map((b) => [b.text, b.infoClass, b.claimKeys])).toEqual([[title, 'FRAMING', []]]);
     expect(intro!.blocks.map((b) => b.text).join(' ')).not.toContain('Veldmoor');
     expect(v1.meta.parts.slice(0, 2)).toEqual([
-      { seq: 1, key: 'COLD_OPEN', words: { min: 7, max: 12, target: 10 }, ahead: ['S1', 'S2', 'S3'] },
-      { seq: 2, key: 'INTRO', words: { min: 37, max: 62, target: 50 }, ahead: ['S1', 'S2', 'S3'] },
+      { seq: 1, key: 'COLD_OPEN', words: { min: 7, max: 12, target: 10 }, aim: 10, ahead: ['S1', 'S2', 'S3'] },
+      { seq: 2, key: 'INTRO', words: { min: 37, max: 62, target: 50 }, aim: 50, ahead: ['S1', 'S2', 'S3'] },
     ]);
     expect(v1.meta.opening).toMatchObject({ style: 'TITLE_FLASH', title });
     expect(QualityReport.parse(v1.row.qualityReport).checks.find((c) => c.id === 'episode.opening')).toMatchObject({ status: 'PASS' });
@@ -783,6 +783,8 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(prompt).toContain('S1 5:01, S2 5:01 estimated');
     expect(prompt).toContain('The stories ran long: aim for the low end of every budget.');
     expect(prompt).toContain('1. COLD_OPEN — Cold open: 75–150 words, aim for about 94 (30–60 s)');
+    // KI-999: the length asked for is kept with the version, so the gate's own check asks for no other.
+    expect(v1.meta.parts[0]).toMatchObject({ key: 'COLD_OPEN', words: { target: 113 }, aim: 94 });
   });
 
   it('refuses a frame job without its running order, a stale running order, and a film job that names one', async () => {

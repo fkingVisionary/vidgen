@@ -176,7 +176,7 @@ export interface FrameEvidence {
 export interface FrameRules {
   /**
    * The running order's parts in playback order, with their budgets and the stories that play after each. `aim`: the
-   * number of words the writer is asked for (KI-999); absent (a saved version): the budget's target.
+   * number of words the writer is asked for (KI-999); absent (a version saved before it was kept): the budget's target.
    */
   parts: readonly { seq: number; key: string; words: WordBudget; aim?: number; ahead: readonly string[] }[];
   /** The claims the frame may cite (prefixed): those the stories' approved scripts cite. */
@@ -315,44 +315,85 @@ export function checkFramingFigures(s: FrameCheckSection, ownWords: readonly str
  * FRAMING_FIGURE findings, not repeated here.
  *
  * KI-999: a sum may be rounded as the stories round theirs ("nearly forty million" for 39.6 million), and "ninety-eight
- * years apart" is sourced by two cited years exactly that far apart. A year or a span of years said in words that no
- * cited claim gives is a WARNING: the fact checker reads it beside the claims, and the words alone cost no repair.
+ * years apart" is sourced by two cited years exactly that far apart ("twelve years later" by them too, with a WARNING:
+ * two years do not say which event came first). A year or a span of years said in words that no cited claim gives is a
+ * WARNING: the fact checker reads it beside the claims, and the words alone cost no repair.
  */
 export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = [], storyCount?: number): FrameFinding[] {
   const own = ownTextOf(ownWords, storyCount);
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
     const cited = evidence.textFor(b.claimKeys);
-    const numbers = new Set(spokenNumbers(cited).map((n) => n.value));
-    const dates = new Set(calendarDates(cited).flatMap((d) => d.keys));
+    const figures = citedFigures(cited);
     const known = new Set([...own.tokens, ...wordTokens(cited)]);
     const out: FrameFinding[] = [];
     for (const sentence of sentences(b.text)) {
       const where_ = `("${clip(sentence, 90)}")`;
       if (b.infoClass !== 'FRAMING') {
-        const said = calendarDates(sentence);
-        const undated = withoutDates(sentence, said);
-        const unmatched = spokenNumbers(undated).filter((n) => {
-          if (numbers.has(n.value) || own.numbers.has(n.value) || roundedFrom(n, undated, cited)) return false;
-          return !(isYearGap(n, undated) && yearsApart(cited).has(n.value));
-        });
-        // A year or a span of years in words is reported, not refused; in digits it is refused, as any other figure is.
-        const inWords = (n: SpokenNumber) => !/\d/.test(n.text) && (n.year === true || isYearGap(n, undated));
-        const otherDates = said.filter((d) => !d.keys.every((k) => dates.has(k)));
-        const loose = unique([...otherDates, ...unmatched.filter((n) => !inWords(n))].map((x) => x.text));
-        const years = unique(unmatched.filter(inWords).map((n) => n.text));
-        const unsourced = (severity: FrameFinding['severity'], xs: readonly string[]) => {
-          const detail = `${quoted(xs)} ${xs.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`;
-          return finding('UNSOURCED', severity, s, ref, `${where(s)}, block ${ref}: ${detail}`, xs.length);
+        const loose = looseFigures(sentence, figures, own.numbers);
+        const report = (severity: FrameFinding['severity'], xs: readonly string[], what: string) => {
+          if (!xs.length) return;
+          const detail = `${where(s)}, block ${ref}: ${quoted(xs)} ${what} ${where_}`;
+          out.push(finding('UNSOURCED', severity, s, ref, detail, xs.length));
         };
-        if (loose.length) out.push(unsourced('PROBLEM', loose));
-        if (years.length) out.push(unsourced('WARNING', years));
+        const inNone = (xs: readonly string[]) => `${xs.length > 1 ? 'are' : 'is'} in no claim the block cites`;
+        report('PROBLEM', loose.figures, inNone(loose.figures));
+        report('WARNING', loose.years, inNone(loose.years));
+        // Two years are that far apart; whether they are the years of these events, and in this order, is to be read.
+        const order =
+          'years lie between two years its claims give: check in the claims what happened, and what came first';
+        report('WARNING', loose.order, order);
       }
       const unknown = unknownNames(sentence, known, evidence);
       if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, unknown.length));
     }
     return out;
   });
+}
+
+/** What the claims a block cites give in figures: their text, its numbers and dates, the years between its years. */
+interface CitedFigures {
+  text: string;
+  numbers: ReadonlySet<number>;
+  dates: ReadonlySet<string>;
+  gaps: ReadonlySet<number>;
+}
+
+const citedFigures = (text: string): CitedFigures => ({
+  text,
+  numbers: new Set([...spokenNumbers(text).map((n) => n.value), ...rangeStarts(text).map((r) => r.sum)]),
+  dates: new Set(calendarDates(text).flatMap((d) => d.keys)),
+  gaps: yearsApart(text),
+});
+
+/**
+ * What a sentence says in figures that its cited claims do not give. `years`: a year or a span of years in words, which
+ * is reported and not refused (in digits it is refused, as any other figure is). `order`: a span two cited years give,
+ * said so that one event comes after the other.
+ */
+interface LooseFigures {
+  figures: string[];
+  years: string[];
+  order: string[];
+}
+
+function looseFigures(sentence: string, cited: CitedFigures, own: ReadonlySet<number>): LooseFigures {
+  const said = calendarDates(sentence);
+  const undated = withoutDates(sentence, said);
+  const sums = new Map(rangeStarts(undated).map((r) => [r.at, r.sum]));
+  const figures = said.filter((d) => !d.keys.every((k) => cited.dates.has(k))).map((d) => d.text);
+  const years: string[] = [];
+  const order: string[] = [];
+  for (const n of spokenNumbers(undated)) {
+    const values = [n.value, sums.get(n.at) ?? n.value];
+    if (values.some((v) => cited.numbers.has(v)) || own.has(n.value) || roundedFrom(n, undated, cited.text)) continue;
+    const gap = yearGap(n, undated);
+    if (gap && cited.gaps.has(n.value)) {
+      if (gap === 'ORDER') order.push(n.text);
+    } else if (!/\d/.test(n.text) && (gap || n.year)) years.push(n.text);
+    else figures.push(n.text);
+  }
+  return { figures: unique(figures), years: unique(years), order: unique(order) };
 }
 
 /** The proper names of a sentence that none of these known words hold. */
@@ -531,12 +572,14 @@ const TENS_WORDS = anyOf(Object.keys(TENS));
 const BIG_SCALE = anyOf(Object.keys(SCALES));
 const ANY_SCALE = anyOf(['hundred', ...Object.keys(SCALES)]);
 
+const SCALE_AFTER =
+  `(?:[^\\S\\n]+${ANY_SCALE}(?![\\p{L}\\p{N}]|[-‐]\\p{L})|[-‐]${ANY_SCALE}(?![\\p{L}\\p{N}]))+`;
+
 /**
  * The scale words straight after a figure in digits, with "and a half" before them: "39 million", "40-million-dollar".
  */
 const DIGIT_SCALE = new RegExp(
-  `^([^\\S\\n]+and\\s+a\\s+half(?=\\s))?` +
-    `((?:[^\\S\\n]+${ANY_SCALE}(?![\\p{L}\\p{N}]|[-‐]\\p{L})|[-‐]${ANY_SCALE}(?![\\p{L}\\p{N}]))+)`,
+  `^([^\\S\\n]+and\\s+a\\s+half(?=\\s))?(${SCALE_AFTER})`,
   'iu',
 );
 const scaleOf = (words: string) =>
@@ -560,6 +603,42 @@ const YEAR_WORDS = new RegExp(
     '(?![\\p{L}\\p{N}‐-])',
   'giu',
 );
+const HUNDREDS = `(?:an?|${ONE_TO_NINE})\\s+hundred(?:\\s+and\\s+${COUNT_WORDS})?`;
+const RANGE_FIGURE = `(?:\\d+(?:[.,]\\d+)*|${HUNDREDS}|${COUNT_WORDS})`;
+/** "20 to 30 million", "between a hundred and five hundred million": two figures and one scale word for both. */
+const RANGE = new RegExp(
+  `(?<![\\p{L}\\p{N}.,‐-])(between\\s+)?([$£€]?)(${RANGE_FIGURE})(?:\\s*[-‐–—]\\s*|\\s+(to|or|and)\\s+)` +
+    `[$£€]?(${RANGE_FIGURE})(${SCALE_AFTER})`,
+  'giu',
+);
+
+/** The first figure of a range that says its scale word once: as written, where, and the sum it stands for. */
+interface RangeStart {
+  text: string;
+  at: number;
+  sum: number;
+}
+
+/**
+ * KI-999: the sums that ranges begin with. "The loss was between 100 and 500 million" gives a hundred million as well
+ * as five hundred, so the true "at least a hundred million euros" is no unsourced figure. Only where the first figure
+ * is the smaller one: "from 900 to 2 million" says nine hundred.
+ */
+function rangeStarts(text: string): RangeStart[] {
+  // A lone "one" is no number to spokenNumbers; here it is one million, or one hundred.
+  const valueOf = (figure: string) => spokenNumbers(figure)[0]?.value ?? 1;
+  return [...text.matchAll(RANGE)].flatMap((m) => {
+    const [between = '', currency = '', first = '', joint, second = '', scale = ''] = m.slice(1);
+    if (joint?.toLowerCase() === 'and' && !between) return [];
+    const [low, high] = [valueOf(first), valueOf(second)];
+    // "two to three hundred thousand" begins at two hundred thousand, "a hundred to five hundred million" at a hundred.
+    const from = (/hundred/i.test(second) ? [low * 100, low] : [low]).find((v) => v < high);
+    if (from === undefined) return [];
+    const sum = Math.round(from * scaleOf(scale) * 1000) / 1000;
+    return [{ text: first, at: m.index + between.length + currency.length, sum }];
+  });
+}
+
 /** The value of "forty", "forty-one" or "seven" ("a": one). */
 const countOf = (words: string) =>
   words
@@ -592,6 +671,10 @@ export function spokenNumbers(source: string): SpokenNumber[] {
     out.push({ text: said, at, value: Math.round(value * 1000) / 1000, ...(year ? { year } : {}) });
     text = `${text.slice(0, at)}${' '.repeat(said.length)}${text.slice(at + said.length)}`;
   };
+  // The first figure of a range in words, on its own: "between a hundred and five hundred million" is not one number.
+  for (const r of rangeStarts(source)) {
+    if (!/\d/.test(r.text) && r.text.toLowerCase() !== 'one') take(r.at, r.text, spokenNumbers(r.text)[0]!.value);
+  }
   for (const m of source.matchAll(DIGITS)) {
     const raw = m[0];
     const value = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
@@ -674,7 +757,8 @@ function roundedFrom(n: SpokenNumber, sentence: string, cited: string): boolean 
   const evidence = figureEvidence(cited.replace(CITED_YEARS, ' '));
   const [over, under] = [NOT_BELOW, NOT_ABOVE].map((words) => words.test(before));
   const trueSide = (v: number) => (!over || v >= n.value) && (!under || v <= n.value);
-  return figureSupport(figure, { ...evidence, values: new Set([...evidence.values].filter(trueSide)) }) >= 2;
+  const values = [...evidence.values, ...rangeStarts(cited).map((r) => r.sum)].filter(trueSide);
+  return figureSupport(figure, { ...evidence, values: new Set(values) }) >= 2;
 }
 
 /** The years a claim's words give in digits; not a decade ("the 1620s") or part of a longer figure. */
@@ -689,18 +773,20 @@ function yearsApart(cited: string): Set<number> {
 }
 
 /**
- * Whether a number is said as the years between two events (KI-999): "ninety-eight years apart", "seventy-two years lie
- * between them", "separated by ten years", "twelve years later". Never "twelve years before" or "ago": the two years
- * alone do not say which came first, so that way round stays refused unless a claim says it.
+ * How a number is said as the years between two events (KI-999). APART: "ninety-eight years apart", "seventy-two years
+ * lie between them", "separated by ten years", which hold whichever came first. ORDER: "twelve years later", "twelve
+ * years after the theft", which also say what came first; the two years alone do not say that, so the line is reported.
+ * Null: anything else, "twelve years before" and "ago" among them, which stay refused unless a claim says them.
  */
-function isYearGap(n: SpokenNumber, sentence: string): boolean {
+function yearGap(n: SpokenNumber, sentence: string): 'APART' | 'ORDER' | null {
   const after = /^[\s-]years?(?![\p{L}])(.*)$/isu.exec(sentence.slice(n.at + n.text.length))?.[1];
-  if (after === undefined) return false;
-  if (/^\s+(?:later|after(?:wards?)?)(?!\p{L})/iu.test(after)) return true;
+  if (after === undefined) return null;
+  if (/^\s+(?:later|after(?:wards?)?)(?!\p{L})/iu.test(after)) return 'ORDER';
   const apart = /^(?:\s+(?!before|earlier|ago)[\p{L}'’]+){0,2}\s+(?:apart|between|separat(?:e|es|ed|ing))(?!\p{L})/iu;
-  if (apart.test(after)) return true;
-  if (/^\s+(?:before|earlier|ago)(?!\p{L})/iu.test(after)) return false;
-  return /(?:separated by|between them(?:\s+(?:is|are|lie|lies))?)[\s,:]+$/iu.test(sentence.slice(0, n.at));
+  if (apart.test(after)) return 'APART';
+  if (/^\s+(?:before|earlier|ago)(?!\p{L})/iu.test(after)) return null;
+  const before = /(?:separated by|between them(?:\s+(?:is|are|lie|lies))?)[\s,:]+$/iu;
+  return before.test(sentence.slice(0, n.at)) ? 'APART' : null;
 }
 
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -999,9 +1085,7 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
       const mythOutside = verdict === 'MYTH' && b.infoClass !== 'UNCERTAIN';
       if (mythOutside || !rule.pattern.test(b.text)) out.push(finding('WORDING', 'PROBLEM', s, ref, `${at}: ${k} ${rule.what}${mythOutside ? ` (and a myth is told in an UNCERTAIN block, not ${b.infoClass})` : ''}`));
     }
-    const verified = b.claimKeys.flatMap((k) => evidence.verifiedQuotes(k));
-    for (const q of quotedPassages(b.text)) {
-      if (verified.some((v) => quoteFoundIn(q, v)) || ownWords.some((w) => quoteFoundIn(q, w))) continue;
+    for (const q of looseQuotes(b.text, b.claimKeys, evidence, ownWords)) {
       out.push(finding('QUOTE', 'PROBLEM', s, ref, `${at}: "${clip(q, 90)}" is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks`));
     }
     for (const invented of inventedInteriorities(b.text, subjectsOf(b.text, names).filter((w) => !host.has(w)))) {
@@ -1009,6 +1093,17 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
     }
     return out;
   });
+}
+
+/** What a text puts in quotation marks that is neither a verified quotation of these claims nor the presenter's. */
+function looseQuotes(
+  text: string,
+  keys: readonly string[],
+  evidence: FrameEvidence,
+  ownWords: readonly string[],
+): string[] {
+  const allowed = [...keys.flatMap((k) => evidence.verifiedQuotes(k)), ...ownWords];
+  return quotedPassages(text).filter((q) => !allowed.some((x) => quoteFoundIn(q, x)));
 }
 
 /** The people (and places) a block names, as the interiority rule reads its subjects: capitalised words inside a sentence, and a known name opening one. */
@@ -1028,17 +1123,34 @@ function subjectsOf(text: string, names: ReadonlySet<string>): string[] {
 
 const GREETING = /(?<!\p{L})(?:hello|hi|hey|welcome|greetings|good (?:morning|afternoon|evening|day))(?!\p{L})/iu;
 const GOODBYE = /(?<!\p{L})(?:good ?bye|good ?night|farewell|see you|until next time)(?!\p{L})/iu;
-/** Words that may come between two words of the tagline: "That, I promise you, actually happened." */
-const TAGLINE_GAP = 3;
+/** The words an aside inside the tagline may have: "That, believe it or not, actually happened." */
+const TAGLINE_ASIDE = 5;
+/** What sets an aside off from the words around it, or ends a sentence. */
+const SET_OFF = /[,;:.!?…()—–]|\s-\s/u;
 
-/** Whether a part says the tagline: its words in order, close together, over one sentence or two. */
+/**
+ * Whether a part says the tagline: its words in order and side by side, over one sentence or more ("That. Actually
+ * happened."). Other words stand between two of them only as an aside, set off on both sides: a tagline of everyday
+ * words is otherwise found in the opposite ("stories that nobody thinks actually happened").
+ */
 function saysTagline(text: string, tagline: string): boolean {
-  const said = wordTokens(text);
-  const asked = wordTokens(tagline);
-  const from = (at: number, next: number): boolean =>
+  const wordsOf = (x: string) =>
+    [...x.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({
+      word: wordTokens(m[0]).join(''),
+      at: m.index,
+      end: m.index + m[0].length,
+    }));
+  const said = wordsOf(text);
+  const asked = wordsOf(tagline).map((w) => w.word);
+  /** Nothing between word i and word j but an aside. */
+  const joined = (i: number, j: number) =>
+    j === i + 1 || [i, j - 1].every((k) => SET_OFF.test(text.slice(said[k]!.end, said[k + 1]!.at)));
+  const from = (i: number, next: number): boolean =>
     next === asked.length ||
-    said.slice(at, at + TAGLINE_GAP + 1).some((w, i) => w === asked[next] && from(at + i + 1, next + 1));
-  return said.some((w, i) => w === asked[0] && from(i + 1, 1));
+    said
+      .slice(i + 1, i + TAGLINE_ASIDE + 2)
+      .some((w, k) => w.word === asked[next] && joined(i, i + 1 + k) && from(i + 1 + k, next + 1));
+  return said.some((w, i) => w.word === asked[0] && from(i, 1));
 }
 
 /**
@@ -1359,7 +1471,13 @@ function openingChecks(s: FrameCheckSection, key: string, rules: Pick<FrameRules
 /** The claim sets a version's `content.episode` records, prefixed as the frame's blocks cite them. */
 export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
   return {
-    parts: meta.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
+    parts: meta.parts.map((p) => ({
+      seq: p.seq,
+      key: p.key,
+      words: p.words,
+      ...(p.aim === undefined ? {} : { aim: p.aim }),
+      ahead: p.ahead,
+    })),
     resolvable: new Set(meta.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
     payoff: new Set(meta.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
     openers: new Set(meta.stories.flatMap((s) => (s.openers ?? []).map((k) => `${s.key}:${k}`))),
@@ -1385,7 +1503,7 @@ export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly Frame
   const out: FrameFinding[] = [];
   for (const part of rules.parts) {
     const s = sections.find((x) => x.seq === part.seq) ?? { seq: part.seq, key: part.key, blocks: [] };
-    const words = rules.opening && part.key === 'COLD_OPEN' ? null : checkWordBudget(s, part.words);
+    const words = rules.opening && part.key === 'COLD_OPEN' ? null : checkWordBudget(s, part.words, part.aim);
     if (words?.severity === 'PROBLEM') out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead, bridges.has(part.key) ? rules.openers : undefined), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...openingChecks(s, part.key, rules));
   }
@@ -1995,10 +2113,42 @@ export function withBlockRefs(fact: EpisodeFactCheckOutput): EpisodeFactCheckOut
   return { ...fact, issues, edits: fact.edits.map(at), removals: fact.removals.map(at) };
 }
 
+/** Lower-case words inside one name: "Vincent van Gogh", "the Queen of Norway". */
+const NAME_JOINT = anyOf(['of(?: the)?', ...'van von de der den del della la le du di da al bin'.split(' ')]);
+/** A name as a text writes it: capitalised words side by side. */
+const NAME_RUN = new RegExp(
+  `(?<![\\p{L}\\p{N}'’-])\\p{Lu}[\\p{L}\\p{N}'’-]*` +
+    `(?:[^\\S\\n]+(?:${NAME_JOINT}[^\\S\\n]+){0,2}\\p{Lu}[\\p{L}\\p{N}'’-]*)*`,
+  'gu',
+);
+/** The capitalised words of each name in a text ("Stockholm's Lars Holm" is two names). */
+const nameRuns = (text: string): string[][] =>
+  [...text.matchAll(NAME_RUN)]
+    .flatMap((m) => m[0].split(/(?<=['’]s|s['’])\s+/u))
+    .map((run) => rawWords(run).filter((w) => /^\p{Lu}/u.test(w)));
+
+/** Words a line opens on that are no part of the name after them ("In Stockholm", "For Holm"), beside PLAIN_OPENERS. */
+const BEFORE_A_NAME = new Set(
+  'a i in on at by to of up as if so he we it my no is do an or for into onto near towards half almost like'.split(' '),
+);
+
+/** Whether a capitalised word is part of the name it stands in: not a month, a pronoun or an opening "When". */
+function inName(word: string, next: string | undefined, opens: boolean, names: ReadonlySet<string>): boolean {
+  const lower = wordTokens(word)[0] ?? '';
+  if (!lower || BEFORE_A_NAME.has(lower)) return false;
+  // "Hope Holm": a common word that is a person's name too is hers.
+  if (opens && !NAMES_TOO.has(lower) && namesNobody(word, next, names)) return false;
+  return lower.length < 3 || unknownProperNouns(`and ${word}`, { has: () => false }).length > 0;
+}
+
 /**
  * The claims to cite for the names a block says and its own claims do not hold: a neighbour's claim in the story the
  * block already cites. Only when no other story holds the name, the claim's verdict fits the block as it is worded,
  * and it is no payoff still to come. The fact checker then reads the block beside it, as beside any claim it cites.
+ *
+ * The claim is there for the name and excuses nothing else: it is not added when a figure, a date, a year or a
+ * quotation of the block would be sourced by it too (the claim that names Stockholm gives forty-one guards, not the
+ * forty-one paintings of the line), nor when it holds only a part of the name ("Lars Holm" by a claim on Anna Holm).
  */
 function claimsForNames(
   b: Pick<EpisodeScriptBlock, 'text' | 'infoClass'>,
@@ -2008,22 +2158,61 @@ function claimsForNames(
 ): { name: string; key: string }[] {
   const { evidence } = rules;
   if (!evidence || b.infoClass === 'FRAMING' || !keys.length) return [];
-  const capitals = (key: string) =>
-    new Set(rawWords(evidence.textFor([key])).filter((w) => /^\p{Lu}/u.test(w)).flatMap((w) => wordTokens(w)));
+  const own = ownTextOf(rules.ownWords ?? [], rules.storyCount);
+  const said = sentences(b.text);
+  const tokensOf = (ws: readonly string[]) => ws.flatMap((w) => wordTokens(w));
+  const capitals = (key: string) => new Set(nameRuns(evidence.textFor([key])).flatMap(tokensOf));
   const fits = (key: string) => {
     const verdict = evidence.claim(key)?.verdict;
     if (!verdict || (rules.payoff.has(key) && ahead.includes(storyOfKey(key)))) return false;
     if (verdict === 'ESTABLISHED') return true;
     return b.infoClass === 'UNCERTAIN' && WORDING[verdict]?.pattern.test(b.text) === true;
   };
+  // What the block says that these claims do not give, its names apart.
+  const lacks = (cites: readonly string[]) => {
+    const figures = citedFigures(evidence.textFor(cites));
+    const quotes = looseQuotes(b.text, cites, evidence, rules.ownWords ?? []);
+    return JSON.stringify([said.map((x) => looseFigures(x, figures, own.numbers)), quotes]);
+  };
+  const known = new Set([...own.tokens, ...wordTokens(evidence.textFor(keys))]);
+  const names = unique(said.flatMap((x) => unknownNames(x, known, evidence)));
+  const inNames = openingNames(evidence);
+  /** Each whole name of the block a word stands in. */
+  const wholes = new Map(
+    names.map((name) => {
+      const runs = said.flatMap((x) => {
+        const first = rawWords(x)[0];
+        return nameRuns(x).flatMap((run, r) => {
+          const parts = run.filter((w, i) => inName(w, run[i + 1], r === 0 && i === 0 && w === first, inNames));
+          return run.includes(name) ? [tokensOf(parts)] : [];
+        });
+      });
+      return [name, runs] as const;
+    }),
+  );
+  /** Whether a claim gives a name whole: its words in one name of the claim, or plain words of it ("the captain"). */
+  const gives = (key: string, name: string): boolean => {
+    const text = evidence.textFor([key]);
+    const plain = new Set(tokensOf(rawWords(text).filter((w) => /^\p{Ll}/u.test(w))));
+    const runs = nameRuns(text).map((run) => new Set(tokensOf(run)));
+    const holds = (whole: readonly string[]) =>
+      runs.some((run) => whole.some((w) => run.has(w)) && whole.every((w) => run.has(w) || plain.has(w)));
+    const said = wholes.get(name)!.filter((whole) => whole.length > 0);
+    return (said.length ? said : [wordTokens(name)]).every(holds);
+  };
   const out: { name: string; key: string }[] = [];
-  const known = new Set([...(rules.ownWords ?? []), evidence.textFor(keys)].flatMap((w) => wordTokens(w)));
-  for (const name of unique(sentences(b.text).flatMap((x) => unknownNames(x, known, evidence)))) {
-    const holds = (key: string) => wordTokens(name).every((w) => capitals(key).has(w));
-    if (out.some((x) => holds(x.key))) continue;
-    const holding = [...rules.resolvable].filter(holds).sort();
+  const given = (name: string) => out.some((x) => gives(x.key, name));
+  for (const name of names) {
+    if (given(name)) continue;
+    const holding = [...rules.resolvable].filter((key) => wordTokens(name).every((w) => capitals(key).has(w))).sort();
     const [story, ...others] = unique(holding.map(storyOfKey));
-    const key = !others.length && keys.some((k) => storyOfKey(k) === story) ? holding.find(fits) : undefined;
+    if (others.length || !keys.some((k) => storyOfKey(k) === story)) continue;
+    const cites = [...keys, ...out.map((x) => x.key)];
+    const key = holding.find((k) => {
+      const words = new Set(wordTokens(evidence.textFor([k])));
+      const excused = names.filter((n) => words.has(wordTokens(n)[0]!) && !given(n));
+      return fits(k) && excused.every((n) => gives(k, n)) && lacks([...cites, k]) === lacks(cites);
+    });
     if (key) out.push({ name, key });
   }
   return out;
@@ -2582,7 +2771,7 @@ class FrameRun {
     const record: EpisodeScriptMeta = {
       episodeId: c.episode.id,
       orderVersion: c.episode.orderVersion,
-      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
+      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, aim: p.aim, ahead: p.ahead })),
       stories: c.stories.map((s) => ({ key: s.key, projectId: s.projectId, scriptId: s.scriptId, scriptVersion: s.scriptVersion, voiceAssemblyId: s.voiceAssemblyId, cited: s.cited, payoff: s.payoff, openers: openersOf(s) })),
       ownWords,
       unchecked,

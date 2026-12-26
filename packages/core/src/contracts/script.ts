@@ -254,14 +254,16 @@ export const EpisodeScriptMeta = z.object({
   episodeId: z.string(),
   orderVersion: z.number().int().min(1),
   /**
-   * The parts in playback order: section number, segment key, the word budget the part was written to, and the stories
-   * that play after it (whose payoff claims it never cites).
+   * The parts in playback order: section number, segment key, the word budget the part was written to, the number of
+   * words its writer was asked for (KI-999, so a rewrite is not sent after another one; absent: saved before it was
+   * kept), and the stories that play after it (whose payoff claims it never cites).
    */
   parts: z.array(
     z.object({
       seq: z.number().int().min(1),
       key: SegmentKey,
       words: z.object({ min: z.number().int().min(0), max: z.number().int().min(0), target: z.number().int().min(0) }),
+      aim: z.number().int().min(0).optional(),
       ahead: z.array(SegmentKey),
     }),
   ),
