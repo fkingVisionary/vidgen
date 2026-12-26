@@ -440,6 +440,8 @@ const PAST_HEDGES = [
   'later recalled',
   'some say(?! in\\b)',
   'as far as anyone (?:knows|can tell)',
+  // The usual word for what somebody is said to have done, and a doubt of a story in any tense.
+  'allegedly',
 ];
 
 /** Wording that reflects a PROBABLE claim's status ("records suggest", "contemporary accounts indicated", …). */

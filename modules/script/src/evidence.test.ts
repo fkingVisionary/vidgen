@@ -1,9 +1,10 @@
-import type { ClaimVerdict, RuntimeTarget } from '@docengine/core';
+import { REVIEW_LEFT_OPEN, type ClaimVerdict, type RuntimeTarget } from '@docengine/core';
 import type { EvidenceBase } from '@docengine/story/shared';
+import { withWords } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { claimLinksLost, doubtTold, evidenceInvariants } from './evidence.ts';
 import { checkScript, SCRIPT_BLOCKING, type ScriptFinding } from './rules.ts';
-import { castTokens, namedIn } from './scope.ts';
+import { buildScope, castTokens, namedIn } from './scope.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
 
 /**
@@ -273,5 +274,62 @@ describe('a year or a sum of another fact (KI-997)', () => {
     ['The museum paid a reward of 20,000 pounds for a painting insured for 50,000.', ['T3', 'T4']],
   ])('is not: %s', (text, cited) => {
     expect(notes(text, cited)).toEqual([]);
+  });
+});
+
+describe('what the reviewer called wrong is no proof of it (KI-995)', () => {
+  const heist = syntheticScope({
+    question: 'Who took the gold?',
+    claims: [
+      { key: 'C001', statement: 'On the night of 15 May 1855 gold worth £12,000 was taken from the night train.' },
+      { key: 'C002', statement: 'Edwin Moss sold the gold in small lots.' },
+      { key: 'C003', statement: 'In 1857 a jury found Edwin Moss guilty.' },
+    ],
+    cast: [{ id: 'R1', name: 'Edwin Moss', kind: 'REAL_PERSON', description: 'A thief.', claimKeys: ['C002'] }],
+    sequences: [{ title: 'One', beats: [{ id: '1.1', basis: 'DOCUMENTED', claimKeys: ['C001', 'C002', 'C003'], castIds: ['R1'] }] }],
+  });
+  const found = (text: string, claimKeys: string[], words: Parameters<typeof withWords>[1]) => {
+    const { architectureId, architectureVersion, architecture } = heist;
+    const evidence = withWords(heist.evidence, words);
+    const args = { architectureId, architectureVersion, architecture, evidence };
+    const scope = buildScope({ ...args, fictionDevices: 'forbidden' });
+    const draft = syntheticDraft(scope, [[{ text, infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys }]]);
+    return checkScript(draft, scope, { target: TARGET }).map((f) => f.kind);
+  };
+  const open = (question: string, claimKeys: string[]) => [
+    { question, whyUnresolved: REVIEW_LEFT_OPEN, whatWouldResolveIt: '', claimKeys },
+  ];
+
+  const remark = 'One page wrongly gives 1857 and 1862 as the year of the theft and £21,000 as its worth';
+  it.each([
+    ['its reason in the notes', { notes: { C001: `Reviewer: ${remark}; the quotation has 1855 and £12,000` } }],
+    ['a remark nobody settled', { open: open(`${remark}.`, ['C001']) }],
+  ])('%s: a wrong sum and a wrong year stop, and the year of another fact is noted', (_where, words) => {
+    const lines: [string, string][] = [
+      ['The gold on the night train is worth £21,000.', 'UNSUPPORTED_FIGURE'],
+      ['In 1862 the gold is taken from the night train.', 'UNSUPPORTED_FIGURE'],
+      ['In 1857 the gold is taken from the night train.', 'FIGURE_OF_OTHER_FACT'],
+    ];
+    for (const [line, kind] of lines) expect(found(line, ['C001'], words), line).toContain(kind);
+    const right = 'In 1855 the gold is taken from the night train. It is worth £12,000.';
+    expect(found(right, ['C001'], words)).toEqual(found(right, ['C001'], {}));
+  });
+
+  it('a wrong place and sum that only the summary has stop, though the open remark names them', () => {
+    const doubt = 'The summary says Moss sold the gold to a collector in Geneva for 3 million euros. No source says so.';
+    const summary = 'Edwin Moss sells the gold to a collector in Geneva for 3 million euros.';
+    const line = 'Moss sold it to a collector in Geneva for 3 million euros.';
+    for (const words of [{ open: open(doubt, ['C002']) }, { open: open(doubt, ['C002']), summary }]) {
+      expect(found(line, ['C002'], words)).toEqual(expect.arrayContaining(['UNKNOWN_NAME', 'UNSUPPORTED_FIGURE']));
+    }
+  });
+
+  it('a note that a feeling is not recorded does not record it', () => {
+    expect(found('Moss is furious.', ['C002'], { notes: { C002: 'No source records that Moss was furious.' } })).toContain(
+      'FEELING_UNRECORDED',
+    );
+    expect(found('Moss is furious.', ['C002'], { notes: { C002: 'The letters show that Moss was furious.' } })).not.toContain(
+      'FEELING_UNRECORDED',
+    );
   });
 });

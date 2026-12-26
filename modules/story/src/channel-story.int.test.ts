@@ -160,6 +160,11 @@ describe("story mining and the project's channel", () => {
       for (const prompt of s.ai.prompts[task]!) expect(prompt, task).toMatch(/# What was approved\n[^\n]*\n- Hook: A bulb costs more than a house\.\n- Be careful: the prices were never paid\./);
     }
 
+    // The planner and both reviewers know what to do with foreign speech (KI-996).
+    for (const task of ['story.architect', 'story.storyEditor', 'story.review']) {
+      for (const prompt of s.ai.prompts[task]!) expect(prompt, task).toMatch(/said in another language .* never as a RECORDED_QUOTE/);
+    }
+
     // The angles are explored under the same policy.
     await run(s, projectId, 'STORY_ANGLES');
     expect(s.ai.systems['story.angles']![0]!.endsWith(NO_FICTION_IN_THE_STORY)).toBe(true);

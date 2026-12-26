@@ -278,6 +278,7 @@ describe('Story Engine 2.0 scoring', () => {
       'He later recalled a crowd of thousands',
       'Some say he fled',
       'As far as anyone knows, he fled',
+      "The bank had allegedly been getting letters, threatening to blow up the manager's house",
     ]) {
       expect(HEDGE_PATTERN.test(ok), ok).toBe(true);
     }
@@ -299,6 +300,7 @@ describe('Story Engine 2.0 scoring', () => {
       'He had some say in it',
       'He said so on both accounts',
       'They said it was hot',
+      'The clerk made an allegation',
     ]) {
       expect(HEDGE_PATTERN.test(bad), bad).toBe(false);
     }

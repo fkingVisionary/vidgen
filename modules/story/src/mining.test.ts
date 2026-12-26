@@ -106,8 +106,20 @@ describe('evidence rules for mined candidates', () => {
     const { kept, removed, notes } = normalizeMined([{ ...base, claimKeys: ['c2', 'C17'], hook: 'A 17th-century market in promises, in the winter of 1636-37.' }], evidence, { firstRef: 1, known: [], rejected: [] });
     expect({ removed, notes }).toEqual({ removed: [], notes: [] });
     expect(kept[0]!.claimKeys).toEqual(['C002', 'C017']);
+    const together = normalizeMined([{ ...base, claimKeys: ['claims C002 and C017'] }], evidence, { firstRef: 1, known: [], rejected: [] });
+    expect([together.kept[0]?.claimKeys, together.notes]).toEqual([['C002', 'C017'], []]);
     const wrong = normalizeMined([{ ...base, hook: 'A market of the 1680s, with 77 taverns.' }], evidence, { firstRef: 1, known: [], rejected: [] });
     expect(wrong.removed[0]!.reason).toBe('uses figures that are not in the dossier: 77, 1680');
+  });
+
+  it('KI-996: a hook may round the sum of its claim, and a wrong sum is named whole in the reason', () => {
+    const base = FAKE_VALID.find((c) => c.claimKeys.includes('C003'))!; // 90,000 guilders at Alkmaar
+    const mined = (hook: string) => normalizeMined([{ ...base, hook }], evidence, { firstRef: 1, known: [], rejected: [] });
+    for (const hook of ['Bulbs for nearly 100,000 guilders change hands.', 'A sale of almost 100 thousand guilders.']) {
+      expect(mined(hook).removed, hook).toEqual([]);
+    }
+    const wrong = mined('Bulbs for 700 thousand guilders change hands.').removed;
+    expect(wrong[0]!.reason).toBe('uses figures that are not in the dossier: 700 thousand');
   });
 
   it('drops a named character who is not in the dossier when the story does not depend on them', () => {

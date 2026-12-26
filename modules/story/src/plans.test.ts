@@ -1,10 +1,10 @@
-import { runtimeTarget, type ClaimVerdict, type Presentation } from '@docengine/core';
+import { REVIEW_LEFT_OPEN, runtimeTarget, type ClaimVerdict, type Presentation } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { buildArchitecture, toArchitectOutput, type FindingKind, type SelectedUnit } from './architecture.ts';
 import { EvidenceBase } from './evidence.ts';
 import { computeArchitectureReport } from './quality.ts';
 import { ArchitectOutput, type ArchitectSequence } from './schemas.ts';
-import { fakeEvidenceInput } from './testing.ts';
+import { fakeEvidenceInput, withWords } from './testing.ts';
 
 /**
  * KI-996: whole plans through the whole gate. Three true-crime shapes the channel tells, written as a good planner
@@ -441,5 +441,74 @@ describe('a setting the record does not give is not documented (KI-996)', () => 
 
   it.each(['Night', 'The dead of night', 'At night'])('%j is in the record', (value) => {
     expect(settle('timeOfDay', value).basis).toBe('DOCUMENTED');
+  });
+});
+
+describe('what the reviewer called wrong is no proof of it (KI-995)', () => {
+  const remark = (question: string, claimKeys: string[], whyUnresolved = REVIEW_LEFT_OPEN) => ({
+    question,
+    whyUnresolved,
+    whatWouldResolveIt: 'A person who looks at the sources',
+    claimKeys,
+  });
+  /** A wrong sum, a wrong year and a wrong place, each named by a reviewer or by the research as not known. */
+  const words = {
+    'the reason in a claim\'s notes': withWords(gold.evidence, {
+      notes: {
+        C001: 'Reviewer: One page wrongly gives 1862 as the year and 300 pounds as the weight, taken at Fakerton; the quotation has 1855.',
+      },
+    }),
+    'a remark nobody settled': withWords(gold.evidence, {
+      open: [remark('The summary says that 300 pounds of gold left Fakerton in 1862. No source says so.', ['C001'])],
+    }),
+    'the same remark, and the summary it is about': withWords(gold.evidence, {
+      summary: 'In 1862 five men take 300 pounds of gold from a night train at Fakerton.',
+      open: [remark('The summary says that 300 pounds of gold left Fakerton in 1862. No source says so.', [])],
+    }),
+    'an open question of the research': withWords(gold.evidence, {
+      open: [remark('Did 300 pounds of gold leave Fakerton in 1862?', ['C001'], 'The records are lost')],
+    }),
+    'a note that says what is not known': withWords(gold.evidence, {
+      notes: { C001: 'No source says that 300 pounds left Fakerton in 1862.' },
+    }),
+  };
+  const lies: [string, FindingKind, (o: ArchitectOutput) => void][] = [
+    ['sum', 'UNSUPPORTED_FIGURE', says(2, 1, 'Three boxes with 300 pounds of gold go into the van.')],
+    ['year', 'UNSUPPORTED_FIGURE', (o) => (o.sequences[1]!.setting.date = documented('15 May 1862'))],
+    ['place', 'UNKNOWN_NAME', says(2, 3, 'They take the gold and leave the train at Fakerton.')],
+  ];
+
+  it.each(Object.entries(words))('%s: the plan with the wrong sum, year or place is refused', (_where, evidence) => {
+    for (const [what, kind, change] of lies) {
+      const o = gold.plan();
+      change(o);
+      const { built, report } = gate({ ...gold, evidence }, o);
+      expect(built.findings.map((f) => f.kind), what).toContain(kind);
+      expect(report.passed, what).toBe(false);
+    }
+    // The honest plan has nothing to answer for.
+    expect(gate({ ...gold, evidence }, gold.plan()).open).toEqual([]);
+  });
+});
+
+describe('a plan may round the sum of a claim (KI-996)', () => {
+  const evidence = withWords(gold.evidence, { notes: { C001: 'The boxes weighed 224 pounds and were worth 294,307,500 francs.' } });
+  const logged = (words: string) => {
+    const o = gold.plan();
+    o.logline = `Five men drive away with ${words}, and nobody notices until the gold is lead.`;
+    const { built } = gate({ ...gold, evidence }, o);
+    return built.findings.map((f) => `${f.kind}: ${/"([^"]*)"|figures? ([^,;]*)/.exec(f.detail)?.[0] ?? f.detail}`);
+  };
+
+  it('in the logline, as the approved hook says it', () => {
+    for (const words of ['300 million francs', 'almost 300 million francs', 'more than 220 pounds of gold']) {
+      expect(logged(words), words).toEqual([]);
+    }
+  });
+
+  it('never to a wrong sum or the wrong side of it', () => {
+    for (const words of ['more than 300 million francs', '400 million francs', 'nearly 220 pounds of gold']) {
+      expect(logged(words).join(), words).toContain('UNSUPPORTED_FIGURE');
+    }
   });
 });

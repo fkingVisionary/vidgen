@@ -1,8 +1,8 @@
-import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, QualityReport, Rubric, ScriptVisual, spokenWordCount, type ClaimVerdict, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
+import { DEFAULT_DELIVERY, REVIEW_LEFT_OPEN, readClaimKeys, PRESENTER_EXPRESSIONS, PRESENTER_POSES, QualityReport, Rubric, ScriptVisual, spokenWordCount, type ClaimVerdict, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { ProviderError, type ReasoningEffort } from '@docengine/providers';
 import { EvidenceBase } from '@docengine/story/shared';
-import { fakeEvidenceInput } from '@docengine/story/testing';
+import { fakeEvidenceInput, withWords } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { allBlocks, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import { EPISODE_SCRIPT_RUBRIC } from './episode-rubric.ts';
@@ -37,7 +37,6 @@ import {
   onceMoreWhenCutOff,
   payoffBlockKeys,
   readBlockRef,
-  readClaimKeys,
   readPartKey,
   refuseFrameInput,
   runEpisodeScript,
@@ -581,6 +580,7 @@ describe('the frame checks', () => {
       ['Nobody can prove that Vinter did it. The portrait was burned in a stove.', STOVE, WORDING.UNVERIFIED],
       ['Maybe he was tired. The alarm was switched off from inside.', ALARM, WORDING.PROBABLE],
       ['Newspapers reported a theft. The alarm was switched off from inside.', ALARM, WORDING.PROBABLE],
+      ['The guard was allegedly asleep. The alarm was switched off from inside.', ALARM, WORDING.PROBABLE],
       ['Nobody can agree on a name. The museum paid 50,000 pounds.', REWARD, WORDING.DISPUTED],
       ['Nobody can prove that Vinter did it. The thieves left a rose in each frame.', ROSE, WORDING.MYTH],
     ])('refused, and told why: %s', (text, key, rule) => {
@@ -596,6 +596,7 @@ describe('the frame checks', () => {
     });
 
     it.each([
+      ['The alarm was allegedly switched off from inside.', [ALARM]],
       // One sentence with its doubt in it, however few words of the claim it has.
       ['They say it went up a chimney, and nobody can prove it.', [STOVE]],
       ['Legend has it that one of them kept somebody warm.', [STOVE]],
@@ -1535,5 +1536,28 @@ describe("A1's contract (contracts/episode.ts)", () => {
     const exported = { runEpisodeScript, EPISODE_SCRIPT_RUBRIC } satisfies Pick<EpisodeMediaContract<StageContext>, 'runEpisodeScript' | 'EPISODE_SCRIPT_RUBRIC'>;
     expect(typeof exported.runEpisodeScript).toBe('function');
     expect(exported.EPISODE_SCRIPT_RUBRIC.gate).toBe('SCRIPT');
+  });
+});
+
+describe('what the reviewer called wrong is no proof of it in the presenter’s parts (KI-995)', () => {
+  const gold = dossierOf(['On the night of 15 May 1855 gold worth £12,000 left London on the night train.']);
+  const remark = 'One page wrongly gives 1857 as the year, £21,000 as its worth and Fakerton as the place';
+  const open = [
+    { question: `${remark}.`, whyUnresolved: REVIEW_LEFT_OPEN, whatWouldResolveIt: '', claimKeys: ['C001'] },
+  ];
+  const found = (text: string, words: Parameters<typeof withWords>[1]) => {
+    const story = EvidenceBase.union([{ prefix: 'S1', base: withWords(gold, words) }]);
+    return checkSourcing(section('CONCLUSION', 5, [doc(text, ['S1:C001'])]), story).map((f) => `${f.kind} ${f.severity}`);
+  };
+
+  it.each([
+    ['its reason in the notes', { notes: { C001: `Reviewer: ${remark}; the quotation has 1855 and £12,000` } }],
+    ['a remark nobody settled', { open }],
+    ['the summary it is about', { open, summary: 'In 1857 gold worth £21,000 was taken at Fakerton.' }],
+  ])('%s: the wrong sum, year and place are each a problem', (_where, words) => {
+    for (const line of ['The gold was worth £21,000.', 'It left in 1857.', 'The gold left Fakerton.']) {
+      expect(found(line, words), line).toEqual(['UNSOURCED PROBLEM']);
+    }
+    expect(found('It left London in 1855, worth £12,000.', words)).toEqual([]);
   });
 });

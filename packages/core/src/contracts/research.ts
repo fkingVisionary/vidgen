@@ -63,6 +63,15 @@ export const ResearchDossierContent = z.object({
 });
 export type ResearchDossierContent = z.infer<typeof ResearchDossierContent>;
 
+/**
+ * KI-995: how the fact reviewer's own words are marked where research keeps them for the writers: before the reason in
+ * a claim's notes, and as why an open question of the review is open. Both are remarks on the evidence and no part of
+ * it, so whatever reads a dossier as evidence knows them by these words and leaves them out ("one page wrongly gives
+ * £21,000" would prove the £21,000). A dossier keeps them as text: a changed word here is not found in older ones.
+ */
+export const REVIEWER_SAYS = 'Reviewer:';
+export const REVIEW_LEFT_OPEN = 'The fact review raised this and could not settle it: never state it as settled';
+
 export const QUALITY_CHECK_STATUSES = ['PASS', 'WARN', 'FAIL'] as const;
 export type QualityCheckStatus = (typeof QUALITY_CHECK_STATUSES)[number];
 

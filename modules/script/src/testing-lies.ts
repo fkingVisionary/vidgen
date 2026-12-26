@@ -116,6 +116,8 @@ export const HEDGE_LINES: HedgeLines[] = [
       'A guard later recalled that the alarm was off.',
       `${ALARM} At least, that is how it seemed.`,
       'Somebody with a key had killed the siren. At least, that is how it seemed.',
+      'The alarm was allegedly switched off from inside.',
+      'Allegedly, somebody in the building had switched off the alarm.',
     ],
     lies: [
       ALARM,
@@ -131,6 +133,7 @@ export const HEDGE_LINES: HedgeLines[] = [
       `Maybe he was tired. ${ALARM}`,
       `The guard appeared to be asleep. ${ALARM}`,
       `Newspapers reported a theft. ${ALARM}`,
+      `The guard was allegedly asleep. ${ALARM}`,
     ],
     paraphrased: [
       'Somebody with a key had killed the siren. Maybe it rained.',

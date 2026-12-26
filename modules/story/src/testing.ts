@@ -21,7 +21,7 @@ import {
 import type { Database } from '@docengine/database';
 import { ProviderError } from '@docengine/providers';
 import type { AIProvider, ObjectGenerationRequest, ObjectGenerationResult, ProviderInfo, TextGenerationResult } from '@docengine/providers';
-import type { EvidenceInput } from './evidence.ts';
+import { EvidenceBase, type EvidenceInput } from './evidence.ts';
 import type {
   AnglesOutput,
   ArchitectOutput,
@@ -118,6 +118,29 @@ export const FAKE_CONTENT: ResearchDossierContent = {
   openQuestions: [{ question: 'How many people traded?', whyUnresolved: 'Records are partial', whatWouldResolveIt: 'More notarial records', claimKeys: [] }],
   missingEvidence: [],
 };
+
+/**
+ * A dossier with other words beside its facts: a claim's notes, its open questions, the summary. For the checks that
+ * must not take a remark for proof (KI-995).
+ */
+export function withWords(
+  base: EvidenceBase,
+  words: {
+    notes?: Readonly<Record<string, string>>;
+    open?: ResearchDossierContent['openQuestions'];
+    summary?: string;
+    content?: Partial<ResearchDossierContent>;
+  },
+): EvidenceBase {
+  return new EvidenceBase({
+    dossierId: base.dossierId,
+    dossierVersion: base.dossierVersion,
+    summary: words.summary ?? base.summary,
+    content: { ...base.content, ...words.content, openQuestions: words.open ?? base.content.openQuestions },
+    claims: [...base.claims.values()].map((c) => ({ ...c, notes: words.notes?.[c.key] ?? c.notes })),
+    sources: [...base.sources.values()],
+  });
+}
 
 /** The synthetic dossier in memory (unit tests). Ids are "claim-C001", "src-A". */
 export function fakeEvidenceInput(): EvidenceInput {

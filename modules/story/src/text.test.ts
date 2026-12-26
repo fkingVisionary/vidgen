@@ -193,7 +193,7 @@ describe('figures as narration says them (KI-925)', () => {
     expect(support('forty-two men', '43 men were aboard')).toBe(0);
   });
 
-  it('keeps a rounded figure: to its last stated digit, to the nearest or downwards', () => {
+  it('keeps a rounded figure: to its last stated digit, to the nearest, or downwards after "more than"', () => {
     expect(support('nearly forty million', 'a ransom of 39 million kronor')).toBe(2);
     expect(support('more than forty million', 'a ransom of 47 million kronor')).toBe(2);
     expect(support('forty million', 'a ransom of 51 million kronor')).toBe(0);
@@ -201,6 +201,41 @@ describe('figures as narration says them (KI-925)', () => {
     expect(support('nearly two hundred ships', '187 ships')).toBe(2);
     expect(support('about ten ships', '9 ships')).toBe(2);
     expect(support('40 million', 'a ransom of 39.5 million kronor')).toBe(2);
+  });
+
+  it.each([
+    // The true figure is over what "more than" says and under what "nearly" says, in words and in digits alike.
+    ['more than 200 pounds', '224 pounds', 2],
+    ['more than two hundred pounds', '224 pounds', 2],
+    ['no less than £200', '£224', 2],
+    ['nearly 800,000 posters', '780,000 pictures', 2],
+    ['nearly eight hundred thousand posters', '780,000 pictures', 2],
+    ['no more than 800,000 posters', '780,000 pictures', 2],
+    ['about 40 men', '39 men', 2],
+    ['about 40 million', '41.5 million', 2],
+    ['about a hundred ships', '88 ships', 2],
+    ['more than 2,000 coins', '2240 coins', 2],
+    // The wrong side, or too far off.
+    ['more than 200 pounds', '187 pounds', 0],
+    ['more than two hundred pounds', '187 pounds', 0],
+    ['no less than £200', '£187', 0],
+    ['nearly 800,000 posters', '810,000 pictures', 0],
+    ['nearly eight hundred thousand posters', '810,000 pictures', 0],
+    ['no more than 200 pounds', '224 pounds', 0],
+    ['nearly 800,000 posters', '720,000 pictures', 0],
+    ['about 40 million', '47 million', 0],
+    ['40 million', '47 million', 0],
+    ['nearly 100,000 names', '60,000 names', 0],
+    ['more than 200 pounds', '324 pounds', 0],
+    // Not said to be rounded; and a year is no sum.
+    ['800,000 posters', '780,000 pictures', 0],
+    ['200 pounds', '224 pounds', 0],
+    ['forty men', '39 men', 0],
+    ['nearly 2,000 coins', 'It was stolen in 1911.', 0],
+    ['nearly two thousand coins', 'In 1911 thieves took it.', 0],
+    ['around 1850', 'In 1847 it opened.', 0],
+  ])('%s, of "%s": support %i (KI-997)', (script, evidence, level) => {
+    expect(support(script, evidence)).toBe(level);
   });
 
   it('accepts the bare number where the evidence gives no scale word it can read, and only there', () => {

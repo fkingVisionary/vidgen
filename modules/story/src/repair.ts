@@ -2,6 +2,7 @@ import {
   DEFAULT_PRESENTATION_INSTRUCTION,
   HEDGE_PATTERN,
   PRESENTATIONS,
+  readClaimKeys,
   type ClaimPresentation,
   type Presentation,
 } from '@docengine/core';
@@ -32,7 +33,15 @@ export function repairRefs(
     notes.add(`Read the ${what} "${given.trim()}" as ${ref}`);
     return ref;
   };
-  const claim = reader('claim', [...evidence.claims.keys()].map((ref) => ({ ref })));
+  // Claims are read by the one rule of the script and the presenter, which knows several keys in one string.
+  const claims = (given: readonly string[]) =>
+    given.flatMap((k) => {
+      const keys = readClaimKeys([k], evidence.claims);
+      if (keys.length && keys.join() !== k.trim()) notes.add(`Read the claim "${k.trim()}" as ${keys.join(', ')}`);
+      return keys;
+    });
+  /** The claim of a field that holds one key: a list of them stays as written, and is refused. */
+  const claim = (given: string) => (readClaimKeys([given], evidence.claims).length === 1 ? claims([given])[0]! : given);
   const unit = reader('story unit', units.map((u) => ({ ref: u.key, title: u.title })));
   const cast = reader('cast id', plan.cast.map((m) => ({ ref: m.id.trim(), title: m.name })));
   const opened = plan.sequences.flatMap((s) => s.continuity.opens.map((o) => o.id.trim()));
@@ -40,21 +49,21 @@ export function repairRefs(
   return {
     plan: {
       ...plan,
-      cast: plan.cast.map((m) => ({ ...m, claimKeys: m.claimKeys.map(claim) })),
+      cast: plan.cast.map((m) => ({ ...m, claimKeys: claims(m.claimKeys) })),
       sequences: plan.sequences.map((s) => ({
         ...s,
         candidateKeys: s.candidateKeys.map(unit),
         beats: s.beats.map((b) => ({
           ...b,
-          claimKeys: b.claimKeys.map(claim),
+          claimKeys: claims(b.claimKeys),
           castIds: b.castIds.map(cast),
           speech: b.speech.map((x) => ({ ...x, speakerId: cast(x.speakerId), claimKey: x.claimKey && claim(x.claimKey) })),
         })),
-        visual: { ...s.visual, mustShow: s.visual.mustShow.map((m) => ({ ...m, claimKeys: m.claimKeys.map(claim) })) },
+        visual: { ...s.visual, mustShow: s.visual.mustShow.map((m) => ({ ...m, claimKeys: claims(m.claimKeys) })) },
         continuity: { ...s.continuity, resolves: s.continuity.resolves.map(question) },
-        claimKeys: s.claimKeys.map(claim),
-        contextClaims: s.contextClaims.map((c) => ({ ...c, claimKey: claim(c.claimKey) })),
-        presentation: s.presentation.map((p) => ({ ...p, claimKey: claim(p.claimKey) })),
+        claimKeys: claims(s.claimKeys),
+        contextClaims: s.contextClaims.flatMap((c) => claims([c.claimKey]).map((claimKey) => ({ ...c, claimKey }))),
+        presentation: s.presentation.flatMap((p) => claims([p.claimKey]).map((claimKey) => ({ ...p, claimKey }))),
       })),
       unusedCandidates: plan.unusedCandidates.map((u) => ({ ...u, candidateKey: unit(u.candidateKey) })),
     },

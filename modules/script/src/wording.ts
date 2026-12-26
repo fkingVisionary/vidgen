@@ -101,7 +101,7 @@ export const PROBABILITY_PATTERN = eitherApostrophe(
  * as "the sources disagree" is the same doubt, not a lost one.
  */
 export const COUNTED_ELSEWHERE: Readonly<Record<string, RegExp>> = {
-  hedge: /^\w+ said to\b/i,
+  hedge: /^(?:\w+ said to\b|allegedly$)/i,
   unverified: eitherApostrophe(
     new RegExp(
       `^(?:${NOBODY}(?: really)? (?:knows|knew|can say)|we(?:'ll| will| may) never know|${LATER_TALES}|` +

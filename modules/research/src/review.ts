@@ -1,4 +1,4 @@
-import type { CoherenceIssue } from '@docengine/core';
+import { REVIEWER_SAYS, REVIEW_LEFT_OPEN, type CoherenceIssue } from '@docengine/core';
 import { idsIn, type DossierDraft, type DraftClaim } from './draft.ts';
 import { oneLine } from './prompts.ts';
 import type { ReviewOutput } from './schemas.ts';
@@ -149,7 +149,7 @@ function applyFix(
  */
 function withReason(c: DraftClaim, rationale: string): string {
   const why = oneLine(rationale, REASON_MAX);
-  if (why) return [c.notes, `Reviewer: ${why}`].filter(Boolean).join(' ');
+  if (why) return [c.notes, `${REVIEWER_SAYS} ${why}`].filter(Boolean).join(' ');
   if (c.notes || c.verdict !== 'DISPUTED') return c.notes;
   return c.citations.some((x) => x.stance === 'CONTRADICTS') ? '' : 'Marked as disputed in review';
 }
@@ -177,7 +177,7 @@ export function openRemarks(
     )
     .map((i) => ({
       question: i.description,
-      whyUnresolved: 'The fact review raised this and could not settle it: never state it as settled',
+      whyUnresolved: REVIEW_LEFT_OPEN,
       whatWouldResolveIt: 'A person who looks at the sources, or a source that settles it',
       claimKeys: i.claimKeys.filter((k) => keys.has(k)),
     }));

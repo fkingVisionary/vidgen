@@ -55,16 +55,27 @@ describe('small slips of a writer that has the facts right (KI-997)', () => {
     ['[C007]', '[2.2]'],
     ['Claim C007', 'beat 2.2'],
     ['"C007",', 'Beat 2.2.'],
+    ['C7', '2.2'],
+    ['C0007', '2.2'],
+    ['C007 (ESTABLISHED)', '2.2'],
+    ['C007 ESTABLISHED', '2.2'],
   ])('reads %s and %s as the ids they mean, without a note', (claim, beat) => {
     const b = read({ claimKeys: [claim], beatIds: [beat] });
     expect([b.claimKeys, b.beatIds, b.notes]).toEqual([['C007'], ['2.2'], []]);
   });
 
+  it('reads several claims in one string, in a detail to show too', () => {
+    const visual = block('').visual;
+    const mustShow = [{ detail: 'the contracts', claimKeys: ['claims C7 and C010'] }];
+    const b = read({ claimKeys: ['C007, C010'], beatIds: ['2.2'], visual: { ...visual, mustShow } });
+    expect([b.claimKeys, b.visual.mustShow[0]!.claimKeys, b.notes]).toEqual([['C007', 'C010'], ['C007', 'C010'], []]);
+  });
+
   it('never guesses an id: one that is nobody’s is dropped and noted as it was written', () => {
-    const b = read({ claimKeys: ['C7', 'C0070', 'C007'], beatIds: ['2', '2.20', '2.2'] });
+    const b = read({ claimKeys: ['C007-C010', 'C0070', 'C007'], beatIds: ['2', '2.20', '2.2'] });
     expect([b.claimKeys, b.beatIds]).toEqual([['C007'], ['2.2']]);
     expect(b.notes).toEqual([
-      'Block 2.1: C7, C0070 not in the approved dossier; dropped',
+      'Block 2.1: C007-C010, C0070 not in the approved dossier; dropped',
       'Block 2.1: beat 2 is not in the architecture; dropped',
       'Block 2.1: beat 2.20 is not in the architecture; dropped',
     ]);

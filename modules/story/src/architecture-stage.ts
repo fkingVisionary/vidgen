@@ -449,6 +449,7 @@ class ArchitectureRun {
       evidence.renderClaims(claimKeys, { quotes: 3, quoteChars: 360 }),
       '',
       'Write titles and settings in sentence case, with a capital only for a real name ("Two blinking boxes", "An open sea at dawn"): a name there is checked against the evidence like any other.',
+      SPEECH_IN_TRANSLATION,
     ];
     if (background.length) {
       parts.push(
@@ -602,6 +603,8 @@ class ArchitectureRun {
       `Story evidence allowed (the units' claims): ${core.join(', ')}`,
       '',
       `Automated findings (fix every one the evidence allows):\n${built.findings.map((f) => `- ${describeFinding(f)}`).join('\n') || '- none'}`,
+      '',
+      SPEECH_IN_TRANSLATION,
       '',
       '# Architecture (beat ids are for reference; your revision follows the architecture schema, without ids)',
       JSON.stringify(toArchitectOutput(c), null, 1),
@@ -814,6 +817,13 @@ class ArchitectureRun {
     if (model && !this.models.includes(model)) this.models.push(model);
   }
 }
+
+/**
+ * For the planner and for both reviewers (KI-996). A story from foreign sources tempts a planner to put its own
+ * translation in quotation marks, which the rules refuse: only a quotation as the source has it is a quotation.
+ */
+const SPEECH_IN_TRANSLATION =
+  'What a person said in another language goes into the description of the beat as reported speech, without quotation marks (she warns them that the river has frozen), and never as a RECORDED_QUOTE in translation: a translation is nobody\'s exact words.';
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
