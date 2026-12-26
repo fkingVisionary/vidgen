@@ -2225,8 +2225,9 @@ const AT_THEM = 0.08;
  * (someone in the shot, their watch, the camera, the sky) says it is none of these: a guard drawn pointing at the
  * robber turned his back on him for the helicopter the words named. Among others a look that names nothing may be at
  * one of them, so nobody turns their back on the group for it. A thing in someone's hands, riding on a shape, in a
- * thought bubble or in the air does not stand. Nobody drawn on a seat (`seated`) has one: they turn round no more in
- * the place (facedBy), and would sit with their back to whoever talks to them in its next shots.
+ * thought bubble or in the air does not stand. Nobody with a drawing in the shot that nothing turns (`stays`) has one:
+ * drawn on a seat they turn round no more in the place (facedBy), and would sit with their back to whoever talks to them
+ * in its next shots; and in a drawing that looks a way nobody knows (build.ts, facingKnown) the turn is a guess.
  *
  * Among others, someone who looks at it only later in the shot faces the group until then: faced to it from the first
  * frame, a man drawn pointing in the last 0.6 s of a shot of 4 s stood with his back to the officer beside him all
@@ -2235,7 +2236,7 @@ const AT_THEM = 0.08;
 export function facingThings(
   p: Pick<RenderStageParams, 'actors' | 'props' | 'shapes'>,
   about?: ReadonlySet<string>,
-  seated?: (sprite: string) => boolean,
+  stays?: (sprite: string) => boolean,
 ): Map<string, Toward> {
   const out = new Map<string, Toward>();
   const endOf = (x: RenderStageParams['props'][number]) => x.keys[x.keys.length - 1]!;
@@ -2247,7 +2248,7 @@ export function facingThings(
   });
   if (!standing.length) return out;
   for (const a of p.actors) {
-    if (a.talk.length || a.poses.some((x) => seated?.(x.sprite))) continue;
+    if (a.talk.length || a.poses.some((x) => stays?.(x.sprite))) continue;
     const looks = a.poses.flatMap((x) => turnedTo(x.sprite) ?? []);
     // Each look is at a thing standing here that it names, or names nothing.
     if (!looks.length || !looks.every((l) => l.open || standing.some((x) => l.names(x.sprite)))) continue;

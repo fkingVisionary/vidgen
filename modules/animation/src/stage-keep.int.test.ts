@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { AnimationRenderReport, SCOPE_END } from '@docengine/core';
+import { AnimationRenderReport, SCOPE_END, type RenderStageParams } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers, type StageHandler } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders, type ImageProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderSet } from '@docengine/providers';
@@ -9,6 +9,7 @@ import { seedFakeDossier } from '@docengine/story/testing';
 import { FakeStoryboardAI, acmeCatalog, cutPointsIn, fakeBeats } from '@docengine/storyboard/testing';
 import { StoryboardService, createStoryboardStage, storyboardGate } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
+import { facingAt } from '@docengine/render';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
@@ -74,6 +75,8 @@ class StageAI extends FakeStoryboardAI {
   nobodyAfterRead = 0;
   /** What the cast review finds fault with, by its item's key without the story's tag ("police-car"). */
   faults: Record<string, string> = {};
+  /** Set: after the first shot the judge points, just past the middle of the frame, the car on her right (KI-982). */
+  pointsAtCar = false;
   /** Set: the asset QA refuses every new picture of a thing. */
   badThings = false;
 
@@ -133,7 +136,7 @@ class StageAI extends FakeStoryboardAI {
         const w = (i: number) => shot.words[Math.min(shot.words.length - 1, i)]!;
         const person = (id: string, character: string, x: number, poses: string[] = []) => ({ id, character, subjectKey: null, x, height: 0.6, flip: false, enter: { at: w(0), from: 'none' as const }, exit: null, poses: poses.map((pose) => ({ at: w(3), pose })), talk: [], hops: [], sizeGag: false });
         if (shot.key === this.order[0]) return { shotKey: shot.key, set: 'office', colour: '#f2d9a6', actors: [person('judge', 'the-judge', 0.3, ['point']), person('clerk', 'court-clerk', 0.75)], props: [], pops: [], shapes: [], camera: [] };
-        return { shotKey: shot.key, set: 'street', colour: '#cfe3f2', actors: [person('judge', 'the-judge', 0.3)], props: [{ id: 'car', prop: 'police-car', height: 0.3, keys: [{ at: w(0), x: 0.72, y: 0.9, rotation: 0 }], arc: 0, landing: 'none' as const, placement: 'rests' as const }], pops: [], shapes: [], camera: [] };
+        return { shotKey: shot.key, set: 'street', colour: '#cfe3f2', actors: [this.pointsAtCar ? person('judge', 'the-judge', 0.55, ['point']) : person('judge', 'the-judge', 0.3)], props: [{ id: 'car', prop: 'police-car', height: 0.3, keys: [{ at: w(0), x: this.pointsAtCar ? 0.85 : 0.72, y: 0.9, rotation: 0 }], arc: 0, landing: 'none' as const, placement: 'rests' as const }], pops: [], shapes: [], camera: [] };
       }),
       newCast: {
         characters: opening ? [{ key: 'court-clerk', name: 'A court clerk', subjectKey: null, basis: 'GENERIC', description: 'a young man, a generic court clerk', costume: 'a grey waistcoat over a white shirt, dark trousers', features: 'curly red hair and freckles', role: 'a court clerk', genericFigure: null }] : [],
@@ -292,6 +295,13 @@ async function tamper(s: Setup, story: Story, change: (file: KeptStaging) => voi
 /** What a kept record is, apart from which render staged it. */
 const recordsOf = (file: KeptStaging) => Object.values(file.shots).map((r) => ({ key: r.key, scene: r.scene, uses: r.uses, poses: r.poses, shown: r.shown }));
 const NO_FILE = 'the story has no kept staging yet: all staged';
+/** Where the judge and the car stand in a shot's scene at its end, and whether she is mirrored there (facingAt). */
+const judgeAndCar = (r: Awaited<ReturnType<typeof rendered>>, shotKey: string) => {
+  const { actors, props } = r.spec.scenes.find((x) => x.id === shotKey)!.params as RenderStageParams;
+  const judge = actors.find((x) => x.poses.some((pose) => pose.sprite.includes('the-judge')))!;
+  const car = props.find((x) => x.sprite.includes('police-car'))!;
+  return { carOnHerRight: car.keys.at(-1)!.x > judge.x, mirrored: facingAt(judge, 60_000) };
+};
 /** Saved steps as two renders can be held against each other: each render files its own pictures (their ids). */
 const likeFor = (steps: Record<string, unknown>) => JSON.parse(JSON.stringify(steps).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'id')) as Record<string, unknown>;
 
@@ -775,9 +785,12 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     // The first shot goes through every round: the director sends it back, and the staging check does twice.
     s.ai.lowAll = true;
     s.ai.nobodyAfterRead = 2;
+    s.ai.pointsAtCar = true;
     const a = await rendered(s, story, s.reviewed, { fixes: { '*': [OWNER_ON_TWO] } });
     const [one, two] = a.staged.map((x) => x.shotKey) as [string, string];
     expect([one, two]).toEqual(['SH001', 'SH002']);
+    // Its drawings are asked for looking right: with no record of it, whoever points at the car is turned to it.
+    expect(judgeAndCar(a, two)).toEqual({ carOnHerRight: true, mirrored: false });
     expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [one], [one], [one]]);
     const [first, ...later] = a.asked.map((x) => x.user) as [string, ...string[]];
     expect(first).toContain(`- ${two}: ${OWNER_ON_TWO}`);
@@ -796,6 +809,7 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     const story = await approvedStory(s);
     s.ai.lowAll = true;
     s.ai.nobodyAfterRead = 2;
+    s.ai.pointsAtCar = true;
     const a = await rendered(s, story, s.reviewed, { fixes: { '*': [OWNER_ON_TWO] } });
     const [one, two] = a.staged.map((x) => x.shotKey) as [string, string];
     expect(a.saved!.promptVersion).not.toMatch(/new-story|heard/);
@@ -814,5 +828,19 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     expect(s.ai.looked[0]!.user).not.toContain('heard: "');
     // The director's read of its second shot is kept under the version it always had.
     expect((await keptOf(s, story)).shots[two]!.director!.version).toBe('direct-review-2');
+
+    // Which way her drawing looks nobody knows: she is faced as she always was, not turned to the car she points at.
+    expect(judgeAndCar(a, two)).toEqual({ carOnHerRight: true, mirrored: true });
+    // Once its check has recorded it, she is turned to it, in a staging kept from before.
+    const point = await db.castPose.findFirstOrThrow({
+      where: { poseKey: 'point', character: { key: 'the-judge' } },
+      select: { id: true, qa: true },
+    });
+    const recorded = { ...(point.qa as Record<string, unknown>), faces: 'right' } as Prisma.InputJsonValue;
+    await db.castPose.update({ where: { id: point.id }, data: { qa: recorded } });
+    s.ai.lowAll = false;
+    const b = await rendered(s, story, s.on);
+    expect(b.asked).toEqual([]);
+    expect(judgeAndCar(b, two)).toEqual({ carOnHerRight: true, mirrored: false });
   });
 });

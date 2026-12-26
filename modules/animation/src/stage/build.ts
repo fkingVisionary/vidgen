@@ -29,7 +29,7 @@ import { topsOf } from './prop-tops.ts';
 import { largeApart, largeClear, type LargeProps } from './scale.ts';
 import { copiesApart } from './copies.ts';
 import { seatedThrough, withSeats } from './seated.ts';
-import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, restedWhereBuilt, restingBefore, stillThere, thingItself, type Away, type LeftObject } from './prop-cuts.ts';
+import { SAME_SPOT, holdsStanding, objectsBefore, objectsKept, objectsLeft, restedWhereBuilt, restingBefore, stillThere, thingItself, turnedTo, type Away, type LeftObject } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, picturesIn } from './rules.ts';
 import { PEOPLE_MIN_SHARE, presentShare } from './staging.ts';
 import { lightsKept } from './light.ts';
@@ -207,6 +207,14 @@ export function buildScenes(a: {
    * (seated.ts); one who mostly stands there stands throughout. Absent: as before.
    */
   seated?: (sprite: string) => boolean;
+  /**
+   * Whether it is known which way a pose sprite looks as the stage draws it (KI-982: its check recorded it, heading.ts
+   * facingKnown). With `places`, someone who looks at a thing or points to it is turned to it (KI-983) only in drawings
+   * of which it is. The turn takes each to look right: story 1's man tapping at his phones is drawn looking left, with
+   * no record of it, and was turned away from them. Absent: it is known of every drawing (a new story's are asked for
+   * looking right).
+   */
+  facingKnown?: (sprite: string) => boolean;
   /** The plan's rooms and vehicles (CUT-2): vehicles only where they fit, people where they last stood in a place. Absent: as before. */
   places?: PlacesOf;
   /** The channel's narrator on screen: his height (the profile's), his scale and bleed when it has them (SW-031), and the frame's width over its height (default 16:9). */
@@ -690,6 +698,9 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
   const rejoined = new Map<number, { params: RenderStageParams; note: string }>();
   // Where a pose's head is drawn from its actor's spot: a place remembers its people by their heads (KI-735).
   const headAt = a.poseHead ? headPlaceOf(a.poseHead) : undefined;
+  // Whom nothing they look at turns (KI-983, facingThings): someone on a seat, or looking a way nobody knows.
+  const unturned = (sprite: string): boolean =>
+    !!a.seated?.(sprite) || (!!a.facingKnown && !a.facingKnown(sprite) && turnedTo(sprite) !== null);
   // Whether a drawing shows its person seated or low (KI-796: a stand-in holds the person the same way), by its words:
   // a drawing's size does not say (one off the model is drawn at no size that tells, and a standing one with a large
   // head measures small).
@@ -1325,7 +1336,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     // ...and anyone kept back from a danger faces it (THREAT-1, KI-835).
     // Someone looking at a thing, or pointing to it, faces it (KI-983), where the last build of the story found it to
     // lie in the end, if it built this shot (`told`); a danger beside them wins.
-    const things = a.places ? (told.get(x.id) ?? facingThings(strode.params, a.about?.get(x.id), a.seated)) : new Map<string, Toward>();
+    const things = a.places ? (told.get(x.id) ?? facingThings(strode.params, a.about?.get(x.id), unturned)) : new Map<string, Toward>();
     const dangersAt = facingDanger(strode.params, dangerHere);
     const faceWith = (toward: Map<string, Toward>) => faceTheAction(strode.params, sceneMs, hold, a.seated, toward);
     const turning = a.places ? faceWith(new Map([...things, ...dangersAt])) : null;
@@ -2347,7 +2358,7 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
   for (const x of final) {
     const did = facedAt.get(x.id);
     if (!did) continue;
-    const end = facedInTheEnd(x.params as RenderStageParams, x.endMs - x.startMs, did, a.about?.get(x.id), a.seated);
+    const end = facedInTheEnd(x.params as RenderStageParams, x.endMs - x.startMs, did, a.about?.get(x.id), unturned);
     const notes = reports.find((r) => r.id === x.id)?.notes;
     if (end.right.length) notes?.push(`${end.right.length} person(s) face the thing they look at or point to, not the group's middle (KI-983)`);
     if (end.back.length) notes?.push(`${end.back.length} person(s) have their back to the thing they look at or point to (KI-983)`);

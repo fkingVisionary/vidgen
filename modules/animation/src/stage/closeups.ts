@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, type NarratorBox, type RenderStageParams, type StageMotion, type StageProp, type StagePropKey, type StageShape } from '@docengine/core';
-import { cameraAt, propAt, propMirroredAt, rotationAt, type CameraPose, type PropState } from '@docengine/render';
+import { SHRINK_OUT_MS, cameraAt, propAt, propMirroredAt, rotationAt, type CameraPose, type PropState } from '@docengine/render';
 import { ARRIVE_POP, GROW_MS, inView } from './arrivals.ts';
 import { aboardIn, cabinOf, stowedAt } from './aboard.ts';
 import { propBox } from './captions.ts';
@@ -33,11 +33,12 @@ import type { StageWord } from './types.ts';
  *   where a round one is not), and the circle and its line are in the picture with a margin, clear of the narrator's
  *   corner, the captions, the people where the stage draws them, the pops, the other props and the shapes, at every
  *   moment from when they come on to the shot's end; where the camera's move leaves no room before the end (it takes
- *   the thing into the captions), the close-up closes at the last moment it has, its drawing shrinking away first,
- *   so long as it was seen CLOSE_SEEN_MS. The circle is tried up and to one side of the thing first, then round it,
- *   nearest first; the shot must be as good as before in all else the scene builder keeps (`ok`). Each shot's report
- *   says what was ringed (and until when, where it closes early), and each thing left, and why; the continuity check
- *   counts a named thing too small to read with no close-up (SMALL).
+ *   the thing into the captions), the close-up closes by the last moment it has, so long as it was seen CLOSE_SEEN_MS:
+ *   the circle shrinks away with the drawing in it and the line going into it, and the ring with them, all gone by then
+ *   (KI-983). The circle is tried up and to one side of the thing first, then round it, nearest first; the shot must be
+ *   as good as before in all else the scene builder keeps (`ok`). Each shot's report says what was ringed (and until
+ *   when, where it closes early), and each thing left, and why; the continuity check counts a named thing too small to
+ *   read with no close-up (SMALL).
  * - A prop is in the way by what its picture draws, not its rectangle (CLOSE-2, KI-847): a large thing's picture is
  *   mostly empty round it (story 1's abandoned helicopter drew a rotor and a tail boom across a rectangle half the
  *   frame tall, and its GPS by the bench had no place left for a circle: above it was that rectangle, beside it the
@@ -75,8 +76,6 @@ const RING_ROUND = 1.6;
 const RING_TIGHT = 1.35;
 const RING_TIGHT_LEAST = 0.04;
 const RING_STEPS = 6;
-/** Where the close-up has room only for a while (the camera moves it into the captions), it closes then, its drawing shrinking away over this long. */
-const CLOSE_OUT_MS = 200;
 /** The line is checked from this far off the ring (the thing is inside it), in pieces no longer than this, as seen. */
 const LINE_OFF = 0.008;
 const LINE_PIECE = 0.03;
@@ -483,10 +482,15 @@ function withCloseUp(
   const overZ = graded ? CAST_LAYER_Z + 1 : shapesZ;
   const insideZ = Math.min(100, (graded ? top : shapesZ) + 1);
   const D = c.D / c.z;
-  const until = c.untilMs !== undefined ? { untilMs: c.untilMs } : {};
-  const ring: StageShape = { id: ids.ring, kind: 'ellipse', x: round4(c.st.x), y: round4(c.st.y), w: round4(c.W / c.z / FRAME_ASPECT), h: round4(c.H / c.z), stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.ring), atMs: c.ringAt, ...until, rotationKeys: [], zIndex: overZ };
-  const line: StageShape = { id: ids.line, kind: 'line', x: round4(c.mid.x), y: round4(c.mid.y), w: round4(c.gap / c.z / FRAME_ASPECT), h: 0, stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.line), atMs: c.circleAt, ...until, rotationKeys: [{ atMs: 0, rotation: c.angle, ease: 'snap' }], zIndex: overZ };
-  const circle: StageShape = { id: ids.circle, kind: 'ellipse', x: round4(c.at.x), y: round4(c.at.y), w: round4(D / FRAME_ASPECT), h: round4(D), fill: o.look.fill, stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.circle), atMs: c.circleAt, ...until, rotationKeys: [], zIndex: shapesZ };
+  // Where it has room only for a while it is all gone by the last moment it has: its time is over as long before as the
+  // stage takes to shrink a shape away (KI-983). The drawing inside goes with its circle, as a thought bubble's does.
+  // Made to shrink on its own first, it left the white circle standing empty for several frames.
+  const ends = c.untilMs !== undefined ? { untilMs: c.untilMs - SHRINK_OUT_MS } : {};
+  const ring: StageShape = { id: ids.ring, kind: 'ellipse', x: round4(c.st.x), y: round4(c.st.y), w: round4(c.W / c.z / FRAME_ASPECT), h: round4(c.H / c.z), stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.ring), atMs: c.ringAt, ...ends, rotationKeys: [], zIndex: overZ };
+  // The line goes into its circle: shrinking about its own middle it was a loose dash between the ring and the circle.
+  const into = c.untilMs !== undefined ? { shrinksTo: { x: round4(c.at.x), y: round4(c.at.y) } } : {};
+  const line: StageShape = { id: ids.line, kind: 'line', x: round4(c.mid.x), y: round4(c.mid.y), w: round4(c.gap / c.z / FRAME_ASPECT), h: 0, stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.line), atMs: c.circleAt, ...ends, ...into, rotationKeys: [{ atMs: 0, rotation: c.angle, ease: 'snap' }], zIndex: overZ };
+  const circle: StageShape = { id: ids.circle, kind: 'ellipse', x: round4(c.at.x), y: round4(c.at.y), w: round4(D / FRAME_ASPECT), h: round4(D), fill: o.look.fill, stroke: o.look.ring, strokeWidth: c.stroke(SEEN_STROKE.circle), atMs: c.circleAt, ...ends, rotationKeys: [], zIndex: shapesZ };
   // The thing's own drawing, riding the circle (shown while it is), growing in as the circle springs open.
   const at = { x: round4(c.at.x), y: round4(c.at.y), ...(c.st.rotation ? { rotation: c.st.rotation } : {}) };
   const keys: StagePropKey[] = [
@@ -500,17 +504,14 @@ function withCloseUp(
           { atMs: c.circleAt + PEAK_MS, ...at, scale: 1 + ARRIVE_POP },
           { atMs: c.circleAt + GROW_MS, ...at },
         ]),
-    // Closing where it has room only for a while: the drawing shrinks away, then the circle, line and ring go.
-    ...(c.untilMs !== undefined
-      ? [
-          { atMs: c.untilMs - CLOSE_OUT_MS, ...at },
-          { atMs: c.untilMs, ...at, scale: 0 },
-        ]
-      : []),
   ];
   const inside: StageProp = { id: ids.inside, sprite: c.thing.sprite, height: Math.max(0.02, round4(c.insideTall / c.z)), keys, arc: 0, zIndex: insideZ, attachTo: ids.circle, ...(propMirroredAt(c.thing, c.circleAt) ? { flip: true } : {}) };
   return { ...p, shapes: [...p.shapes, ring, ...(c.gap > 0 ? [line] : []), circle], props: [...p.props, inside] };
 }
+
+/** When a close-up that closes early is all gone, by its ring; undefined where it lasts to the shot's end. */
+const goneAt = (ring: StageShape | undefined): number | undefined =>
+  ring?.untilMs === undefined ? undefined : ring.untilMs + SHRINK_OUT_MS;
 
 /** What closeUps reads of a scene: the render spec's scenes in their order. */
 export interface CloseUpScene {
@@ -619,7 +620,7 @@ export function closeUps(scenes: readonly CloseUpScene[], o: CloseUpOptions): { 
           p = good;
           moved.set(i, p);
           done = thing.sprite;
-          const ends = next.shapes[staged.shapes.length]?.untilMs;
+          const ends = goneAt(next.shapes[staged.shapes.length]);
           shown.set(x.n, `named ("${first.said ?? first.word}" at ${first.ms} ms), ringed on it from ${ringAt} ms and shown in a close-up circle from ${ringAt + CIRCLE_AFTER_MS} ms${ends !== undefined ? ` to ${ends} ms (no room after)` : ''}`);
         }
         for (const x of aboard) said.push(`${what(x)}: not drawn beside it${shown.has(x.n) ? `; ${shown.get(x.n)}` : ''} (KI-848)`);
@@ -661,7 +662,7 @@ export function closeUps(scenes: readonly CloseUpScene[], o: CloseUpOptions): { 
         }
         moved.set(i, good);
         done = sprite;
-        const ends = next.shapes[p.shapes.length]?.untilMs;
+        const ends = goneAt(next.shapes[p.shapes.length]);
         said.push(`${what}: ringed from ${ringAt} ms, and shown in a close-up circle from ${ringAt + CIRCLE_AFTER_MS} ms${ends !== undefined ? ` to ${ends} ms (no room after)` : ''} (KI-846)`);
         break;
       }

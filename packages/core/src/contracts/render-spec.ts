@@ -552,6 +552,8 @@ export const StageShape = z.object({
   /** Appears at atMs (a springy pop when after 0); after untilMs it shrinks away over 120 ms (KI-983). */
   atMs: Ms,
   untilMs: Ms.optional(),
+  /** Where it shrinks away to after untilMs (a close-up's line: its circle's middle); absent: its own centre. */
+  shrinksTo: z.object({ x: OffFrame, y: OffFrame }).optional(),
   rotationKeys: z.array(StageRotationKey).max(L.maxKeys),
   zIndex: Z,
 });

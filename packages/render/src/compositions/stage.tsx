@@ -20,6 +20,7 @@ import {
   propMirroredAt,
   ridesShownAt,
   rotationAt,
+  shrunkToward,
   STAGE_SPRINGS,
   stageMotionOf,
   swayKeyOf,
@@ -135,11 +136,15 @@ const Shape: FC<{ shape: StageShape }> = ({ shape }) => {
   const appear = shape.atMs > 0 ? spring({ frame: frame - msToFrame(shape.atMs, fps), fps, config: STAGE_SPRINGS[stageMotionOf(style)].appear }) : 1;
   const cx = shape.x * width;
   const cy = shape.y * height;
+  // It shrinks into its own middle, or into the point it is given: a close-up's line stays on its circle to the last.
+  const to = shape.shrinksTo ?? shape;
+  const x = shrunkToward(cx, to.x * width, closing);
+  const y = shrunkToward(cy, to.y * height, closing);
   const rot = rotationAt(shape.rotationKeys, ms);
   const sw = (shape.strokeWidth ?? 6) * u;
   return (
     <svg width={width} height={height} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', zIndex: shape.zIndex, filter: shadow(u, false) }}>
-      <g transform={`translate(${cx} ${cy}) rotate(${+rot.toFixed(3)}) scale(${+(appear * closing).toFixed(5)}) translate(${-cx} ${-cy})`}>
+      <g transform={`translate(${x} ${y}) rotate(${+rot.toFixed(3)}) scale(${+(appear * closing).toFixed(5)}) translate(${-cx} ${-cy})`}>
         <ShapeBody shape={shape} cx={cx} cy={cy} w={shape.w * width} h={shape.h * height} sw={sw} frameW={width} frameH={height} />
       </g>
     </svg>
@@ -231,8 +236,8 @@ const Prop: FC<{ prop: StageProp; shapes: readonly StageShape[]; filter?: string
     rotation += r;
     // It shrinks away with its shape, toward the shape's middle (KI-983).
     closing = closingAt(host, ms);
-    x = host.x * width + (x - host.x * width) * closing;
-    y = host.y * height + (y - host.y * height) * closing;
+    x = shrunkToward(x, host.x * width, closing);
+    y = shrunkToward(y, host.y * height, closing);
   }
   const drawn = st.scale * closing;
   return (

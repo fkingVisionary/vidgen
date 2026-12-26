@@ -35,6 +35,7 @@ import {
   exitSpring,
   facingAt,
   SHRINK_OUT_MS,
+  shrunkToward,
   STAGE_MOTION,
   STAGE_SPRINGS,
   stageMotionOf,
@@ -638,6 +639,12 @@ describe('what rides on a shape (KI-806)', () => {
     const frames = [100, 101, 102, 103, 104].map((f) => closingAt({ atMs: 0, untilMs: 100_000 / 30 }, (f * 1000) / 30));
     expect(frames.map((x) => +x.toFixed(2))).toEqual([1, 0.72, 0.44, 0.17, 0]);
     expect(closingAt({ atMs: 1000 }, 1e6)).toBe(1);
+  });
+
+  it('goes toward the point it shrinks to, all the way by its last frame; whole, it is where it was', () => {
+    expect([1, 0.5, 0].map((closing) => shrunkToward(300, 500, closing))).toEqual([300, 400, 500]);
+    // Its own middle: it does not move at all.
+    expect([1, 0.72, 0.17, 0].map((closing) => shrunkToward(301.7, 301.7, closing))).toEqual([301.7, 301.7, 301.7, 301.7]);
   });
 
   it('is drawn only while its shape shows, shrinking away with it; riding on nothing, always', () => {

@@ -444,7 +444,7 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
     faceTheAction(p, MS, o.held ?? new Set(), o.seated, new Map([...facingThings(p, o.about), ...(o.danger ?? [])])).params.actors.map((a) => facingAt(a, MS));
   const without = (p: RenderStageParams) => faceTheAction(p, MS, new Set()).params.actors.map((a) => facingAt(a, MS));
 
-  it("story 1's man tapping at two phones on his right turned his back on them: alone, he faced the middle of the frame", () => {
+  it('a man drawn tapping, two phones on his right: alone, he faced the middle of the frame, with his back to them', () => {
     const p = scene(BASE, [actor('a1', 'technician', 0.52, 'tapping')], [prop('p1', PHONE, 0.75, 0.1), prop('p2', PHONE, 0.81, 0.1)]);
     expect(without(p)).toEqual([true]);
     expect([...facingThings(p)]).toEqual([['a1', 0.75]]);
@@ -674,6 +674,58 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
     const built = build([scene(BASE, [actor('a1', 'technician', 0.52, 'tapping')], phones)]);
     expect(facingAt((built.final[0]!.params as RenderStageParams).actors[0]!, MS)).toBe(false);
     expect(built.reports[0]!.notes).toEqual(expect.arrayContaining([NOTE]));
+  });
+
+  /** Which way the man of a shot faces, from its first frame to its last, and whether a note tells of the thing. */
+  const turning = (built: ReturnType<typeof build>, i = 0) => {
+    const man = (built.final[i]!.params as RenderStageParams).actors.find((a) => a.id === 'a1')!;
+    const told = built.reports[i]!.notes.some((n) => n === NOTE || n === AT_THEIR_BACK);
+    return { ways: [0, MS].map((ms) => (facingAt(man, ms) ? 'mirrored' : 'as drawn')), told };
+  };
+  const known = (...poses: string[]) => ({ facingKnown: (sprite: string) => poses.some((pose) => sprite.endsWith(`/${pose}.png`)) });
+  const MIRRORED = { ways: ['mirrored', 'mirrored'], told: false };
+
+  it("story 1's man is drawn looking left, and nothing says so: he is left as he was, looking at his phones on his right", () => {
+    // SH044: his drawing (tapping-domino) looks left, with no record of it. The group's rule mirrors him, past the
+    // middle of the frame, and so he looks right, at the phones. Turned to them as if drawn looking right, he stood the
+    // whole shot with his back to them.
+    const phones = [prop('p1', PHONE, 0.75, 0.1), prop('p2', PHONE, 0.81, 0.1)];
+    const shot = (...poses: string[]) => {
+      const drawn = poses.map((pose, k) => ({ atMs: k * 1500, sprite: `cast/characters/technician/${pose}.png` }));
+      return [scene(BASE, [{ ...actor('a1', 'technician', 0.52), poses: drawn }], phones)];
+    };
+    expect(turning(build(shot('tapping'), undefined, known()))).toEqual(MIRRORED);
+    // Its check recorded the way it looks (it is mirrored to look right as it is fetched, KI-982), or the story is a
+    // new one: he is turned to them.
+    const turned = { ways: ['as drawn', 'as drawn'], told: true };
+    expect(turning(build(shot('tapping'), undefined, known('tapping')))).toEqual(turned);
+    expect(turning(build(shot('tapping')))).toEqual(turned);
+    // Every drawing he looks at something in has to be known: one that is not would show his back.
+    expect(turning(build(shot('tapping', 'pointing'), undefined, known('tapping')))).toEqual(MIRRORED);
+    expect(turning(build(shot('tapping', 'pointing'), undefined, known('tapping', 'pointing')))).toEqual(turned);
+    // One he looks at nothing in is asked nothing of.
+    expect(turning(build(shot('base', 'pointing'), undefined, known('pointing')))).toEqual(turned);
+  });
+
+  it('nor beside others, seated, or once the captions have moved the thing; what else turns people still does', () => {
+    const officer = actor('a2', 'officer', 0.35);
+    const points = (o: Partial<StageActor> = {}) => ({ ...actor('a1', 'technician', 0.6, 'pointing-at-domino'), ...o });
+    const [unknown, knows] = [known(), known('pointing-at-domino')];
+    const beside = [scene(BASE, [points(), officer], [prop('p1', DOMINO, 0.85, 0.1)])];
+    expect(turning(build(beside, undefined, unknown))).toEqual(MIRRORED);
+    expect(turning(build(beside, undefined, knows))).toEqual({ ways: ['as drawn', 'as drawn'], told: true });
+    // The captions put it on his other side after everyone was faced: no second look turns him, and no note says he
+    // has his back to it, which nobody knows.
+    const moved = [scene(BASE, [points(), officer], [prop('p1', DOMINO, 0.5, 0.1)])];
+    expect(turning(build(moved, undefined, { ...ON_SCREEN, ...unknown }))).toEqual(MIRRORED);
+    expect(turning(build(moved, undefined, { ...ON_SCREEN, ...knows })).ways).toEqual(['as drawn', 'as drawn']);
+    // Seated, he stays as he sits though his drawing is known.
+    expect(turning(build(beside, (sprite) => sprite.includes('pointing'), knows))).toEqual(MIRRORED);
+    // He faces the officer on his other side, and turns the way he walks off, whatever is known of his drawing.
+    const right = [scene(BASE, [points({ x: 0.3 }), { ...officer, x: 0.6 }], [prop('p1', DOMINO, 0.12, 0.1)])];
+    expect(turning(build(right, undefined, unknown))).toEqual({ ways: ['as drawn', 'as drawn'], told: false });
+    const leaves = [scene(BASE, [points({ exit: { atMs: 2500, to: 'right' } }), officer], [prop('p1', DOMINO, 0.85, 0.1)])];
+    expect(turning(build(leaves, undefined, unknown)).ways).toEqual(['mirrored', 'as drawn']);
   });
 
   it('the note is only for someone the thing turned another way than they faced already', () => {

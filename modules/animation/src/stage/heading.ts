@@ -20,7 +20,8 @@ import { movingAs } from './walking.ts';
 // KI-982: a drawing that points, looks or hands something over is drawn either way too, and the stage turns it as if it
 // faced right: of story 1's 107 scenes, 14 used one that faces left (in its fourth render), pointing or looking away
 // from what it was about. No measure of its outline says which way it faces, but the check of the drawing may have
-// recorded it (`faces`): one recorded facing left is mirrored as well. A drawing with no such record is left as it was.
+// recorded it (`faces`): one recorded facing left is mirrored as well. A drawing with no such record is left as it was,
+// and, but in a new story, whose drawings are asked for facing right, nobody is turned to a thing in it (facingKnown).
 
 /** A word of a pose's key that names going backwards: its figure faces away from the way it goes. */
 const BACKWARDS = /^(?:backward|backwards|reverse|reversing)$/;
@@ -80,6 +81,27 @@ export function facesOf(qa: unknown): Faces | null {
 }
 
 /**
+ * KI-982: keeps the way a pose's record says its person faces, by the drawing's path. Drawn again with no such record,
+ * it is no longer known.
+ */
+export function noteFaces(into: Map<string, Faces>, path: string, qa: unknown): void {
+  const faces = facesOf(qa);
+  if (faces) into.set(path, faces);
+  else into.delete(path);
+}
+
+/** Whether a drawing's name says its person goes backwards. */
+const goesBackwards = (path: string): boolean =>
+  (/([^/]+)\.png$/.exec(path)?.[1] ?? '').split('-').some((w) => BACKWARDS.test(w));
+
+/**
+ * KI-982: whether the stage knows which way a pose looks as it draws it (`faces`: its record, facesOf). One recorded
+ * facing left is mirrored to face right (headedRight), but for one going backwards, which is left as it is drawn.
+ */
+export const facingKnown = (path: string, faces: Faces | null | undefined): boolean =>
+  !!faces && !(faces === 'left' && goesBackwards(path));
+
+/**
  * A drawing as the stage draws it (KI-858): a person's drawing on the move (movingAs 'walk') drawn heading left,
  * mirrored to head right; null for any other (one heading right or neither way, one not on the move or going
  * backwards, a freeze mid-step, a prop or a set), drawn as it is. `faces` (KI-982, facesOf): a pose recorded facing
@@ -90,7 +112,7 @@ export async function headedRight(
   bytes: Uint8Array,
   faces: Faces | null = null,
 ): Promise<Uint8Array | null> {
-  if ((/([^/]+)\.png$/.exec(path)?.[1] ?? '').split('-').some((w) => BACKWARDS.test(w))) return null;
+  if (goesBackwards(path)) return null;
   const recorded = faces === 'left' && needOfPath(path)?.kind === 'pose';
   if (movingAs(path) !== 'walk') return recorded ? mirrored(bytes) : null;
   const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });

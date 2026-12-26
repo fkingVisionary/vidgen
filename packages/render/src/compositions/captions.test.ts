@@ -303,8 +303,6 @@ describe('captions of a look: cut where the whole stretch reads best (KI-988)', 
     // The hold is 200 ms: the blanks were 10 ms (no frame or one), 180 (5), 390 (12) and 700 (21).
     for (const ms of [210, 380, 590]) expect(over(ms), String(ms)).toMatchObject({ held: true });
     expect(over(900)).toEqual({ held: false, blankFrames: 21, endMs: 750 });
-    // Not over a scene cut: there the caption goes with its scene (it is cut 100 ms after the last word).
-    expect(over(380, [650])).toMatchObject({ held: false, endMs: 650 });
     // Without a look nothing changes: the hold runs out.
     const plain = buildCaptionCues(words('They left. He stayed.', { 1: 330 }), 'bold');
     expect(plain[0]!.endMs).toBe(750);
@@ -312,6 +310,37 @@ describe('captions of a look: cut where the whole stretch reads best (KI-988)', 
     for (let ms = 200; ms <= 900; ms += 7) {
       const { held, blankFrames } = over(ms);
       expect(held || blankFrames > 12, `${ms} ms: ${blankFrames} frames`).toBe(true);
+    }
+  });
+
+  it('holds it over a scene cut in such a blank too, and shows no word of the next scene before it is said', () => {
+    /** "They left." is heard out at 550 ms, its hold is over at 750, and the scene cuts at `cut`. */
+    const over = (ms: number, cut: number) => {
+      const w = words('They left. He stayed.', { 1: ms - 50 });
+      const cues = inLook(w, [cut]);
+      expect(texts(cues)).toEqual(['They left.', 'He stayed.']);
+      expect(cues[1]!.startMs).toBe(w[2]!.startMs);
+      return { endMs: cues[0]!.endMs, nextMs: cues[1]!.startMs };
+    };
+    // The caption went at the cut 100 ms after the last word, and the next came 9 frames on: a blink.
+    expect(over(380, 650)).toEqual({ endMs: 930, nextMs: 930 });
+    // The scene cuts once the hold is over, or at the very word: 6 frames and 9.
+    expect(over(380, 800)).toEqual({ endMs: 930, nextMs: 930 });
+    expect(over(280, 550)).toEqual({ endMs: 830, nextMs: 830 });
+    // A longer blank is a pause, and there the caption still goes with its scene, or by its hold before the cut.
+    expect(over(900, 650)).toEqual({ endMs: 650, nextMs: 1450 });
+    expect(over(900, 1200)).toEqual({ endMs: 750, nextMs: 1450 });
+    // Without a look it goes at the cut, as it always did.
+    expect(buildCaptionCues(words('They left. He stayed.', { 1: 330 }), 'bold', [650])[0]!.endMs).toBe(650);
+    // Nothing comes after it: it goes with its scene too.
+    expect(inLook(words('They left.'), [650])[0]!.endMs).toBe(650);
+    // Wherever the scene cuts and however long the blank, one of 12 frames or fewer is never left.
+    for (let ms = 60; ms <= 900; ms += 20) {
+      for (let cut = 550; cut <= 550 + ms; cut += 30) {
+        const { endMs, nextMs } = over(ms, cut);
+        const blank = frameOf(nextMs) - frameOf(endMs);
+        expect(blank === 0 || blank > 12, `${ms} ms, cut at ${cut}: ${blank} frames`).toBe(true);
+      }
     }
   });
 
@@ -356,6 +385,13 @@ describe('captions of a look: cut where the whole stretch reads best (KI-988)', 
       const blink = (n: number) => n >= 1 && n <= 12;
       expect(blanks(cues).filter(blink)).toEqual([]);
       expect(blanks(buildCaptionCues(STORY_ONE_WORDS, 'bold')).filter(blink)).toHaveLength(83);
+      // Drawn with its scenes, each cutting where a sentence has been heard out (a scene is one or more of them).
+      const ends = sentenceEndMarks(STORY_ONE_WORDS.map((w) => w.text));
+      const cuts = STORY_ONE_WORDS.flatMap((w, i) => (ends[i] ? [w.endMs + 1] : []));
+      const drawn = inLook(STORY_ONE_WORDS, cuts);
+      expect(blanks(drawn).filter(blink)).toEqual([]);
+      expect(texts(drawn)).toEqual(texts(cues));
+      expect(drawn.map((c) => c.startMs)).toEqual(cues.map((c) => c.startMs));
     });
 
     it('is drawn at the look\'s size at least as often as it was, and never much smaller', () => {
