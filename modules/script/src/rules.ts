@@ -311,7 +311,7 @@ const HEARERS =
 const OF_ONESELF = new RegExp(
   '(?:^| )(?:(?:said|wrote|admitted|confessed|recalled|testified)' +
     '(?: (?:in|at|to|under|during)(?: (?:the|a|an|his|her))?(?: (?!(?:the|a|an)\\b)\\w+){1,2})?' +
-    `|told(?: (?:the|a|an))?(?: (?!(?:the|a|an|and|or)\\b)\\w+){0,2} (?:${HEARERS}))$`,
+    `|told(?: (?:the|a|an))?(?: (?!(?:the|a|an|and|or)\\b)\\w+){0,2} (?:${HEARERS})(?: (?:in|on|at)(?: \\w+){1,2})?)$`,
 );
 /** Thoughts as nouns, which take "'s": "Vinter's fear of prison". */
 const THOUGHT_NOUNS = setOf('fear fears belief suspicion suspicions hope hopes regret regrets worry worries despair');
@@ -389,8 +389,9 @@ function isSubject(before: readonly string[], answers: boolean): boolean {
       if (goesOn(rest)) return false;
       break;
     }
+    // "Letters show that"; not "failed to show that".
     if (opensThat(before, from - 1))
-      return /^(?:show|record|fact$)/.test(rest.at(-1) ?? '') && !rest.some((x) => DENIES.has(x));
+      return /^(?:show|record|fact$)/.test(rest.at(-1) ?? '') && !rest.some((x) => x === 'to' || DENIES.has(x));
     if (w === 'or' && !OR_SO.has(before[from] ?? '')) return false;
     if (w !== 'and') continue;
     if (rest.at(-1) === ',') break;
@@ -433,6 +434,9 @@ const OPENS_CLAUSE = setOf(
 );
 /** What opens a clause that leads to another: "when Vinter panicked, the guards fled". */
 const LEADS_ON = setOf('when as because while since although though after once');
+/** "…, or so Lund said", "…, or at least the police said"; not "prison, or worse". */
+const OR_SO_SAID = setOf('so at rather not');
+const A_LABEL = /^(?:rumou?r|theory|gossip|claim|story|version|allegation|suspicion|verdict)s?$/;
 const A_HEARER = new RegExp(`^(?:${HEARERS})$`);
 /** At the end of a part of the sentence, like the verbs of OTHERS_SAY: "the court ruled", "one theory:". */
 const TELLS_IT = setOf(
@@ -458,10 +462,14 @@ function saidByOthers(said: readonly string[], at: number): boolean {
     const first = words[0] ?? '';
     const last = words.at(-1) ?? '';
     if (n === here) return false;
-    if (LEFT_OPEN.has(first) || LEFT_OPEN.has(last)) return true;
+    if (LEFT_OPEN.has(first) || LEFT_OPEN.has(last) || (first === 'or' && OR_SO_SAID.has(words[1] ?? ''))) return true;
     // "The others doubted, but Poisson believed him": two clauses, side by side.
     if (n < here && ['and', 'but', 'so', 'yet'].includes(parts[n + 1]![0] ?? '')) return false;
+    // "To the detectives, Vinter feared prison."
+    if (n < here && /^to(?: the| a)?(?! (?:end|last)$) \w+$/.test(words.join(' '))) return true;
     if (OPENS_CLAUSE.has(first)) return false;
+    // "Rumour: Vinter feared prison", "somebody told Lund: Vinter feared prison".
+    if (n < here && (words.includes('told') || (words.length === 1 && A_LABEL.test(first)))) return true;
     // "Vinter feared prison, said Lund."
     if (/^(?:said|says|claimed|claims)$/.test(first) && words.length > 1 && !DENIES.has(words[1]!)) return true;
     if (A_HEARER.test(last) && words.includes('told')) return bySomebody(words.slice(0, words.indexOf('told')));
@@ -497,7 +505,9 @@ function thoughtOfTheirs(said: readonly string[], at: number, own: ReadonlySet<s
     // "Poisson, a scrap dealer, believed him"; never "police, who questioned Vinter, believed him", nor "Vinter, the
     // court ruled, feared prison".
     const open = said.lastIndexOf(',', i - 1);
-    if (open < 0 || !DETERMINERS.has(said[open + 1]!) || verbal(said[i - 1]!)) return null;
+    const aside = said[open + 1]!;
+    // "Vinter, who had hidden them, panicked" is his too: whatever that clause ends in, it is about him.
+    if (open < 0 || !(aside === 'who' || (DETERMINERS.has(aside) && !verbal(said[i - 1]!)))) return null;
     i = open - 1;
   }
   if (!own.has(said[i] ?? '')) return null;
