@@ -9,9 +9,11 @@ import { clearOfCornerX } from './narrator.ts';
 import { SilentCalls, isPassing } from './service-wait.ts';
 import { lightOfTint } from '../cast/prompts.ts';
 import { propAt } from '@docengine/render';
+import { wordsOver } from './plan.ts';
+import { toldAsNew } from './prompts.ts';
 import { flies } from './rules.ts';
 import { untagged } from './story-keys.ts';
-import { needOfPath, type ShotInput, type UnseenPerson } from './types.ts';
+import { needOfPath, type ShotInput, type StageWord, type UnseenPerson } from './types.ts';
 
 /**
  * The look judge (Revision 2, Q5): after the silent render, two frames per
@@ -44,6 +46,22 @@ export const LOOK_PROMPT_VERSION = 'animation-look-judge-1.11-2026-12-11';
  */
 export const SPOKEN_CORNER_LABEL = '- THE CORNER LABEL: the small "Illustration" tag in the top-left corner of a drawn document is this channel\'s honesty label. It is REQUIRED: never ask to remove, move, shrink or restyle it, never call it a watermark, and never mark a scene down for it. A legend, a reconstruction or an invented figure carries no tag on this channel (the narration says what it is): never ask for one.\n';
 export const SPOKEN_LOOK_SUFFIX = 'spoken-1';
+
+/**
+ * KI-982 (LOOK-4), a new story: the judge scores whether a scene tells the narration's moment, and was never told what
+ * is heard over it; a long description pushed the must-shows past the cut of its brief too. It is given both first,
+ * and how to weigh them. A new story's render records HEARD_LOOK_SUFFIX in its version; every other judge's prompt and
+ * version are as they were. Its scores are not to be held against those of story 1's renders.
+ */
+export const HEARD_LOOK_RULE =
+  'Judge onBrief first against what is heard and what must be shown, then the description. A thing meant to come ' +
+  'later than these two frames is not a fault.';
+export const HEARD_LOOK_SUFFIX = 'heard-1';
+/** The version a judge's call is filed under (toldAsNew: a new story of a channel with staging rules). */
+export const lookPromptVersion = (guide: Pick<ChannelStyleGuideContent, 'profile'>, newStory: boolean): string =>
+  toldAsNew(guide, newStory) ? `${LOOK_PROMPT_VERSION}+${HEARD_LOOK_SUFFIX}` : LOOK_PROMPT_VERSION;
+/** The most of each must-show, of the words heard and of the description that the judge reads, in characters. */
+export const LOOK_TEXT = { must: 160, heard: 300, brief: 400 } as const;
 
 /**
  * PILOT-FIX-5a: the scale line of the cut-out cartoon without a guide. Story 1's third render drew its getaway car and
@@ -146,6 +164,26 @@ export interface LookScene {
   light?: string | null;
   /** The cast pictures on screen in each of the two frames, left to right, as "kind key" (sceneCast; absent or null: not said). */
   cast?: [string[], string[]] | null;
+  /** What must be shown, and the words heard over the shot (heardAndShown, KI-982); absent: not said. */
+  must?: string[];
+  heard?: string;
+}
+
+/**
+ * KI-982: what a new story's judge is told of a scene besides its description: its shot's must-shows and the words
+ * heard over it. Nothing for any other story, a channel without staging rules or a scene of no shot. An empty part is
+ * left out.
+ */
+export function heardAndShown(
+  guide: Pick<ChannelStyleGuideContent, 'profile'>,
+  shot: ShotInput | undefined,
+  words: readonly StageWord[],
+  newStory: boolean,
+): Pick<LookScene, 'must' | 'heard'> {
+  if (!shot || !toldAsNew(guide, newStory)) return {};
+  const must = shot.spec.mustShow.map((m) => m.detail.trim()).filter(Boolean);
+  const heard = wordsOver(words, shot).map((w) => w.written ?? w.text).join(' ').trim();
+  return { ...(must.length ? { must } : {}), ...(heard ? { heard } : {}) };
 }
 
 /**
@@ -271,9 +309,9 @@ export function narratorLookLine(narrator: Pick<ChannelNarrator, 'height' | 'sca
  * guide version's profile) are what the frames are judged against, so a
  * channel drawn in dramatic light and cel shading is never marked down for
  * its own look, and a channel without a guide in every scene is never asked
- * for one.
+ * for one. `newStory` (KI-982): with HEARD_LOOK_RULE, where the channel has staging rules (toldAsNew).
  */
-export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: boolean): string {
+export function lookSystemPrompt(guide: ChannelStyleGuideContent, anchored: boolean, newStory = false): string {
   const rules = guide.rules.filter((r) => r.area === 'visual' || r.area === 'pacing').map((r) => `- ${r.text}`).join('\n');
   const v = visualPolicy(guide.profile);
   const flat = flatLook(v);
@@ -313,7 +351,7 @@ Score each scene 0–10 (10 = broadcast-ready, 6 = acceptable, below 6 = must be
 - styleMatch: ${style}
 - legibility: you can tell what is going on at a glance; figures read clearly against the set (not dark on dark); ${staging && !staging.pops ? 'no words float on the picture.' : 'text pops are readable.'}
 - composition: figures on one floor, sensible and consistent sizes, not overlapping, facing the action; nothing cut off; not empty.
-- onBrief: the scene tells the narration's moment as ${flat ? 'a' : 'an'} ${cartoon}. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the ${flat ? 'cartoon' : 'stage'} TRANSLATES it, and that is correct, never a fault: ${translates}
+- onBrief: the scene tells the narration's moment as ${flat ? 'a' : 'an'} ${cartoon}. The brief is written in film language (macro, close-up, over-the-shoulder, hands, a page of text, an empty street, "no people"); the ${flat ? 'cartoon' : 'stage'} TRANSLATES it, and that is correct, never a fault: ${translates}${toldAsNew(guide, newStory) ? ` ${HEARD_LOOK_RULE}` : ''}
 - physics: nothing is wrong with the world: every object is held in a character's hand (drawn into the pose), standing on a surface (table, counter, floor) or visibly flying; NOTHING FLOATS in the air (${cutOutExamples(v) ? 'a pipe, paper, chalk or jug' : 'a cup, paper, tool or lamp'} hanging beside someone is a 3 at most); objects have plausible sizes next to a person; no part of a building (a window, a door) loose in the scene; no text cut off at the frame edge and no label printed twice. One floating object makes this below 6.
 ${ownDevices}${narrator}${defects}${mode === 'words' ? '' : `- NO WORDS ON THE PICTURE is this channel's rule (the captions carry the narration${mode === 'marks' ? '; only "!" or "?" marks' : ''}): never ask for a tag, label, lower third, caption card or dashed box, and never mark a scene down for not having one. The small corner label (an invented character, an illustration) is the only text and is correct.\n`}${sets}
 issues: short concrete fixes a choreographer can act on in a ${flat ? 'cartoon' : 'staged scene'} (positions, spacing, a missing reaction, a cut-off figure or pop, an unreadable prop) ${examples}.`;
@@ -360,9 +398,18 @@ export function unseenLookLine(unseen: readonly Pick<UnseenPerson, 'name' | 'why
   return `NEVER SHOWN in this video (real people whose faces were never published): ${unseen.map((u) => `${u.name} (${u.why})`).join('; ')}. A figure viewers would take for one of them (in their seat, in the dock, at the controls, doing what the story says they did) is a defect: 4 at most on onBrief, written starting with 'WHO:' and naming the figure to take out.`;
 }
 
+/** What a scene should tell: its must-shows and the words heard where they are given (KI-982), then its brief. */
+function sceneSays(s: Pick<LookScene, 'brief' | 'must' | 'heard'>): string {
+  return [
+    ...(s.must?.length ? [`must show: ${s.must.map((m) => m.slice(0, LOOK_TEXT.must)).join('; ')}`] : []),
+    ...(s.heard ? [`heard: "${s.heard.slice(0, LOOK_TEXT.heard)}"`] : []),
+    s.brief.slice(0, LOOK_TEXT.brief),
+  ].join(' | ');
+}
+
 export function lookPrompt(scenes: readonly LookScene[], unseen: readonly Pick<UnseenPerson, 'name' | 'why'>[] = []): string {
   const never = unseenLookLine(unseen);
-  return ['SCENES (two frames each, in this order):', ...scenes.map((s) => `- ${s.id}${s.shotKey ? ` (shot ${s.shotKey})` : ''}: ${s.brief.slice(0, 400)}${s.light ? ` | time of day: ${s.light} (a colour grade over the scene)` : ''}${castLine(s.cast)}`), ...(never ? [never] : []), 'Score every scene by its id.'].join('\n');
+  return ['SCENES (two frames each, in this order):', ...scenes.map((s) => `- ${s.id}${s.shotKey ? ` (shot ${s.shotKey})` : ''}: ${sceneSays(s)}${s.light ? ` | time of day: ${s.light} (a colour grade over the scene)` : ''}${castLine(s.cast)}`), ...(never ? [never] : []), 'Score every scene by its id.'].join('\n');
 }
 
 /** The images of one batch: the anchor (if any), then each scene's two frames, labelled. */

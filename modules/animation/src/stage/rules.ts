@@ -56,8 +56,24 @@ export function overlapOf(a: Pick<StageActor, 'x' | 'height'>, b: Pick<StageActo
 
 export type RuledActor = StageActor & { sizeGag?: boolean };
 
-/** The actors of a scene with the staging rules applied (what changed is noted). */
-export function applyStagingRules(input: readonly RuledActor[], notes: string[]): StageActor[] {
+/**
+ * The way the stage faces people standing at these x (true: mirrored, facing left): toward the middle of the group;
+ * someone alone, toward the frame's. One rule for the staging and for what the director is told of it (KI-982): he was
+ * told the choreographer's own `flip`, which is overwritten here, and could send a scene back for a facing nobody
+ * would see.
+ */
+export function facesLeft(xs: readonly number[]): boolean[] {
+  const centre = xs.length > 1 ? xs.reduce((n, x) => n + x, 0) / xs.length : 0.5;
+  return xs.map((x) => x > centre + 0.01);
+}
+
+/**
+ * Where the staging rules stand the people of a scene, before they are faced (what changed is noted): at most
+ * MAX_ACTORS, their heights, one floor line, on and off at a side, spread out where they were crowded, all inside the
+ * frame. Shared with what the director is told of a scene (KI-982): people who are crowded are spread first and faced
+ * after, so a way to face read off the places the answer gave them was wrong for some of them.
+ */
+export function stoodByRules(input: readonly RuledActor[], notes: string[]): RuledActor[] {
   let actors = input.map((a) => ({ ...a }));
   if (actors.length > MAX_ACTORS) {
     notes.push(`${actors.length} actors: only the first ${MAX_ACTORS} are staged (a crowded frame reads as noise)`);
@@ -114,11 +130,16 @@ export function applyStagingRules(input: readonly RuledActor[], notes: string[])
     const x = round3(clamp(a.x, hw + 0.05, 1 - hw - 0.05));
     if (x !== a.x) a.x = x;
   }
+  return actors;
+}
+
+/** The actors of a scene with the staging rules applied (what changed is noted). */
+export function applyStagingRules(input: readonly RuledActor[], notes: string[]): StageActor[] {
+  const actors = stoodByRules(input, notes);
   // Faces toward the action: the group's centre (alone: the frame's centre).
-  const centre = actors.length > 1 ? actors.reduce((n, a) => n + a.x, 0) / actors.length : 0.5;
-  for (const a of actors) {
-    const flip = a.x > centre + 0.01;
-    if (flip) a.flip = true;
+  const left = facesLeft(actors.map((a) => a.x));
+  for (const [i, a] of actors.entries()) {
+    if (left[i]) a.flip = true;
     else delete a.flip;
   }
   return actors.map(({ sizeGag: _gag, ...a }) => a);

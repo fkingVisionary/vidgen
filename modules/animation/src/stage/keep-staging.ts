@@ -6,7 +6,7 @@ import { sfxOf } from '../sfx/prompt.ts';
 import { stagingRules } from '../visual-policy.ts';
 import { keptBytes } from './keep.ts';
 import { PAIR, unseenOf } from './plan.ts';
-import { choreographyPrompt, choreographySystemPrompt, shotBrief } from './prompts.ts';
+import { choreographyPrompt, choreographySystemPrompt, shotBrief, toldAsNew } from './prompts.ts';
 import { NewPoseOutput } from './schemas.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import { popFreeSchema } from './staging.ts';
@@ -321,13 +321,15 @@ export function stagingTold(a: {
   model: string;
   effort: string;
   maxTokens: number;
+  /** A new story (KI-982): its choreographer is told more, so its scenes are kept under those words. Absent: no. */
+  newStory?: boolean;
 }): { basis: StagingBasis; ids: Map<string, string>; sound: boolean; popsOff: boolean } {
   const popsOff = popFreeSchema(a.guide) !== null;
   const sound = sfxOf(a.guide.profile) !== null;
-  const frame = choreographyPrompt({ title: a.title, section: 'S', shots: [], words: [], subjects: [], cast: { characters: [], props: [], sets: [] }, guide: a.guide, plan: { ...BASIS_PLAN, period: a.plan.period } });
+  const frame = choreographyPrompt({ title: a.title, section: 'S', shots: [], words: [], subjects: [], cast: { characters: [], props: [], sets: [] }, guide: a.guide, plan: { ...BASIS_PLAN, period: a.plan.period }, ...(a.newStory ? { newStory: true } : {}) });
   const basis = stagingBasis({
     versions: a.versions.join('+'),
-    system: basisPart(choreographySystemPrompt(a.guide)),
+    system: basisPart(choreographySystemPrompt(a.guide, a.newStory)),
     frame: basisPart(frame),
     title: a.title,
     period: a.plan.period,
@@ -341,7 +343,10 @@ export function stagingTold(a: {
   const subjects = new Map(a.subjects.map((s) => [s.key, s]));
   const people = stagingRules(a.guide.profile)?.people ?? false;
   const unseen = unseenOf(a.plan).subjects;
-  const ids = new Map(a.shots.map((s) => [s.key, shotKeyOf(shotBrief(s, a.words, subjects, people, unseen), a.plan.sets.filter((x) => x.shots.includes(s.key)).map((x) => x.key))] as const));
+  // As choreographyPrompt words it: a channel without staging rules tells a new story what it tells any other.
+  const told = toldAsNew(a.guide, a.newStory);
+  const setsOf = (key: string) => a.plan.sets.filter((x) => x.shots.includes(key)).map((x) => x.key);
+  const ids = new Map(a.shots.map((s) => [s.key, shotKeyOf(shotBrief(s, a.words, subjects, people, unseen, told), setsOf(s.key))] as const));
   return { basis, ids, sound, popsOff };
 }
 

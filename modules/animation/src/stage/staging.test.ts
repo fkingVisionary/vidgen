@@ -10,7 +10,7 @@ import { derivedCastPlan } from './direction.ts';
 import { spritesOf, withPoseBases } from './motion.ts';
 import { checkNewCast, choreographed, extraPeopleOf, planScenes } from './plan.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, STILL_BROKEN_NOTE, againFixes, brokenMore, groundedSurfaces, peopleShare, popFreeSchema, rulesBroken, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEmptyPops, type CheckedScene } from './staging.ts';
+import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, STILL_BROKEN_NOTE, againFixes, brokenMore, groundedSurfaces, peopleShare, placesGone, popFreeSchema, rulesBroken, stagedNow, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEarlierNotes, withEmptyPops, type CheckedScene } from './staging.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
 import type { CastIndex } from './types.ts';
 
@@ -323,6 +323,85 @@ describe("the fixture's own plan obeys the people rule (SW-031)", () => {
     const problems = stagingProblems({ rules: ALL, scenes: planned.scenes, shots: f.shots, answered });
     expect(problems.filter((p) => p.check === 'people').map((p) => p.shotKey)).toEqual(['SH002', 'SH003']);
     expect(problems.filter((p) => p.check === 'no-pops').map((p) => p.shotKey)).toEqual(['SH002', 'SH003']);
+  });
+});
+
+describe('KI-982 (LOOK-2): what a later round is told and shown of a new story', () => {
+  it('a shot keeps the notes it was staged by before, after the reasons it comes back for', () => {
+    const fixes = new Map([
+      ['SH001', ['PEOPLE: nobody']],
+      ['SH002', ['CAST: no such person']],
+      ['SH003', ['PEOPLE: nobody']],
+    ]);
+    const earlier = new Map([['SH001', ['closer', 'the bell']], ['SH002', []], ['SH009', ['x']]]);
+    expect([...withEarlierNotes(fixes, earlier)]).toEqual([
+      ['SH001', ['PEOPLE: nobody', 'ALREADY ASKED OF THIS SHOT, still to be kept: closer; the bell']],
+      ['SH002', ['CAST: no such person']],
+      ['SH003', ['PEOPLE: nobody']],
+    ]);
+    // A note that is the reason itself is not said twice.
+    expect(
+      withEarlierNotes(new Map([['SH001', ['closer']]]), earlier).get('SH001')
+    ).toEqual(['closer', 'ALREADY ASKED OF THIS SHOT, still to be kept: the bell']);
+    // The second round's lead stays first, and the notes are still there.
+    const again = withEarlierNotes(
+      againFixes([{ check: 'people', shotKey: 'SH001', sceneId: 'SH001', reason: 'nobody' }], new Set(['SH001'])),
+      earlier,
+    ).get('SH001')!;
+    expect(again[0]).toBe(STILL_BROKEN_NOTE);
+    expect(again.at(-1)).toContain('closer; the bell');
+  });
+
+  it('a shot is shown what it was answered with, but no place the plan no longer has, nor one simply staged', () => {
+    const said = (key: string, set: string | null) => ({
+      ...SAY_WHAT_FIXTURE.direction!.scenes[0]!,
+      shotKey: key,
+      set,
+    });
+    const planned = (
+      shotKey: string,
+      background: string | null,
+      source: 'choreography' | 'fallback' = 'choreography',
+    ) => ({ shotKey, source, params: { set: { colour: '#ffffff', background } } });
+    const answered = new Map([
+      ['SH001', said('SH001', 'street')],
+      ['SH002', said('SH002', 'yard-with-van')],
+      ['SH003', said('SH003', 'quay')],
+      ['SH004', said('SH004', 'street')],
+      ['SH005', said('SH005', null)],
+    ]);
+    const all = {
+      shots: ['SH001', 'SH002', 'SH003', 'SH004', 'SH005', 'SH006'],
+      answered,
+      sets: new Set(['street', 'yard']),
+      planned: [
+        planned('SH001', 'cast/sets/street.png'),
+        planned('SH002', 'cast/sets/yard.png'),
+        planned('SH003', 'cast/sets/quay.png'),
+        planned('SH004', 'cast/sets/street.png', 'fallback'),
+        planned('SH005', null),
+      ],
+    };
+    const now = stagedNow(all);
+    expect([...now].map(([k, s]) => [k, s.set])).toEqual([
+      ['SH001', 'street'],
+      ['SH002', 'yard'],
+      ['SH003', null],
+      ['SH005', null],
+    ]);
+    expect(now.get('SH001')).toBe(answered.get('SH001'));
+    // Before anything is planned (the director's round): the answers as they are.
+    expect([...stagedNow({ shots: all.shots, answered, sets: all.sets })].map(([k, s]) => [k, s.set])).toEqual([
+      ['SH001', 'street'],
+      ['SH002', null],
+      ['SH003', null],
+      ['SH004', 'street'],
+      ['SH005', null],
+    ]);
+    // A shot whose place is gone is known, to be told so; one that never had a place, or keeps it, is not one of them.
+    expect([...placesGone(answered, now)]).toEqual(['SH003']);
+    expect([...placesGone(answered, answered)]).toEqual([]);
+    expect([...placesGone(new Map(), now)]).toEqual([]);
   });
 });
 

@@ -74,6 +74,15 @@ export interface StoryKeys {
   guarded: boolean;
 }
 
+/**
+ * KI-982: joins the version of a new story's saved progress and of its kept staging (never story 1's, a sample's or a
+ * render's with the key guard off: theirs are what they were). It stands for every word only a new story's models are
+ * told: the choreographer's (prompts.ts), the director's (direct-review.ts) and the art director's (direction.ts).
+ * Raise it when one of them changes: the steps saved under the old words are asked again, and so is a kept staging.
+ * Once story 2 has rendered, not again before the pilot is finished: its scenes would all be staged and paid for anew.
+ */
+export const NEW_STORY_SUFFIX = 'new-story-1';
+
 /** The channel's cast library as the choreographer is told it (and as code checks references against). */
 export interface CastIndex {
   characters: { key: string; name: string; description: string; basis: CastBasis; nameLabel: boolean; poses: string[] }[];

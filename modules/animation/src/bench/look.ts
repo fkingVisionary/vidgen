@@ -15,10 +15,10 @@ import { HISTORY_ECONOMICS_ANCHOR_FILES } from '../channel/seed.ts';
 import { createChannel, getEffectiveGuide, setGuideContent, setStyleAnchors } from '../channel/service.ts';
 import { buildScenes } from '../stage/build.ts';
 import { basePathOf, measurePoses } from '../stage/pose-scale.ts';
-import { headedRight } from '../stage/heading.ts';
+import { facesOf, headedRight, type Faces } from '../stage/heading.ts';
 import { contactSheet, derivedCastPlan, type SheetItem } from '../stage/direction.ts';
 import { castIndex } from '../stage/inputs.ts';
-import { LOOK_PROMPT_VERSION, LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, judgesCast, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookCastDefect, type LookScene } from '../stage/look.ts';
+import { LOOK_TASK, batches, castDefectNote, castDefectsOf, gradedLight, heardAndShown, judgesCast, lookImages, lookJudgeSchema, lookPrompt, lookPromptVersion, lookSystemPrompt, lookThresholdOf, sampleFrames, sceneCast, scoreOf, type LookCastDefect, type LookScene } from '../stage/look.ts';
 import { ANCHOR_SET_PATH, spritesOf } from '../stage/motion.ts';
 import { NeverBlankError, unshowableShots, type RejectedSet } from '../stage/never-blank.ts';
 import { MAX_PROP_HEIGHT, planScenes } from '../stage/plan.ts';
@@ -246,14 +246,14 @@ export class LookBenchCapError extends Error {
 export function lookBenchJudgeEstimate(a: { providers: Pick<ProviderSet, 'ai'>; profile?: LookBenchProfile; qaModel?: string; content?: ChannelStyleGuideContent }): { usd: number | null; calls: number } {
   const bench = LOOK_BENCH[a.profile ?? 'history-economics'];
   const content = a.content ?? ChannelStyleGuideContent.parse(NewChannelGuideContent.parse(bench.guide()));
-  const scenes: LookScene[] = bench.fixture.shots.map((s) => ({ id: s.key, shotKey: s.key, startMs: s.startMs, endMs: s.endMs, brief: s.spec.description }));
+  const scenes: LookScene[] = bench.fixture.shots.map((s) => ({ id: s.key, shotKey: s.key, startMs: s.startMs, endMs: s.endMs, brief: s.spec.description, ...heardAndShown(content, s, bench.fixture.words, true) }));
   const all = batches(scenes);
   let usd = 0;
   // Where the judge is told the cast on screen, each scene's line is longer by that list (allowed for: 300 characters a scene).
   const castChars = judgesCast(content) ? 300 : 0;
   for (const batch of all) {
     const prompt = lookPrompt(batch).length + castChars * batch.length;
-    const each = [true, false].map((anchored) => qaUsd(a.providers.ai.info, a.qaModel, qaCallTokens(2 * batch.length + (anchored ? 1 : 0), lookSystemPrompt(content, anchored).length + prompt)));
+    const each = [true, false].map((anchored) => qaUsd(a.providers.ai.info, a.qaModel, qaCallTokens(2 * batch.length + (anchored ? 1 : 0), lookSystemPrompt(content, anchored, true).length + prompt)));
     if (each.some((x) => x === null)) return { usd: null, calls: all.length };
     usd += Math.max(...(each as number[]));
   }
@@ -391,6 +391,8 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
         let asset: string | null = null;
         let status = 'MISSING';
         let qa: unknown = null;
+        // The way a pose's check says the person faces (KI-982).
+        let faces: Faces | null = null;
         if (need.kind === 'set') {
           // Where the anchors are style only, a set an earlier run left rejected is painted again, told why (bounded);
           // still rejected, its shot fails below. On any other channel ensureSetAgain is ensureSet.
@@ -414,7 +416,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
           const id = characters.get(character);
           // The pose as its scene asked for it (what the person is doing), painted from the character's base drawing.
           const asked = n?.kind === 'pose' && n.description ? { description: n.description } : {};
-          if (id) ({ asset, status } = await lib.ensurePose(id, pose, asked).then((r) => ({ asset: told(r).item.spriteAssetId, status: r.item.status })));
+          if (id) ({ asset, status, faces } = await lib.ensurePose(id, pose, asked).then((r) => ({ asset: told(r).item.spriteAssetId, status: r.item.status, faces: facesOf(r.item.qa) })));
         }
         const entry: LookBenchResult['cast'][number] = { kind: need.kind, key: need.key, status };
         // A vision check that failed (a provider error) leaves its picture DRAFT, unchecked: say so.
@@ -433,7 +435,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
           const bytes = await bytesOf(asset);
           if (!providers.image.info.mock && (await db.mediaAsset.findUnique({ where: { id: asset }, select: { isMock: true } }))?.isMock) mockPictures.add(path);
           // A drawing on the move heads the way the stage walks it (KI-858).
-          files.set(path, (await headedRight(path, bytes)) ?? bytes);
+          files.set(path, (await headedRight(path, bytes, faces)) ?? bytes);
           sheet.push({ kind: need.kind, key: need.key, bytes });
           entry.file = `public/${path}`;
         } else if (asset) {
@@ -606,11 +608,11 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
   signal?.throwIfAborted();
   await timed('render', () => renderVideo(assembled.spec, { outFile: video, publicDir: join(o.outDir, 'public'), ...(o.concurrency ? { concurrency: o.concurrency } : {}), ...(o.browserExecutable ? { browserExecutable: o.browserExecutable } : {}), ...(signal ? { signal } : {}) }));
 
-  // The look judge.
+  // The look judge, asked as a new story's render asks it (KI-982).
   const threshold = lookThresholdOf(guide.content, o.threshold);
   const scenes: LookScene[] = assembled.spec.scenes
     .filter((s) => s.id !== 'title')
-    .map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: fixture.shots.find((x) => x.key === s.shotKey)?.spec.description ?? '', light: gradedLight(s, fixture.shots.find((x) => x.key === s.shotKey)), cast: sceneCast(guide.content, s) }));
+    .map((s) => ({ id: s.id, shotKey: s.shotKey ?? null, startMs: s.startMs, endMs: s.endMs, brief: fixture.shots.find((x) => x.key === s.shotKey)?.spec.description ?? '', light: gradedLight(s, fixture.shots.find((x) => x.key === s.shotKey)), cast: sceneCast(guide.content, s), ...heardAndShown(guide.content, fixture.shots.find((x) => x.key === s.shotKey), fixture.words, true) }));
   const frames = await timed('frames', () => sampleFrames(video, scenes, join(o.outDir, 'frames'), signal));
   const scores: LookSceneScore[] = [];
   const castDefects: (LookCastDefect & { marked: boolean })[] = [];
@@ -622,7 +624,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
     await timed('judge', async () => {
       const anchorId = guide.content.visualStyle.anchors.character;
       const anchor = anchorId ? await forVision(await bytesOf(anchorId)) : null;
-      const system = lookSystemPrompt(guide.content, !!anchor);
+      const system = lookSystemPrompt(guide.content, !!anchor, true);
       for (const batch of batches(scenes)) {
         signal?.throwIfAborted();
         const ids = batch.map((b) => b.id).join(', ');
@@ -650,7 +652,7 @@ async function benchRun(o: LookBenchOptions, live: Live): Promise<LookBenchResul
                 ...(o.qaModel ? { model: o.qaModel } : {}),
                 ...(signal ? { signal } : {}),
               }),
-            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION }, summarize: (x) => x.object },
+            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: lookPromptVersion(guide.content, true) }, summarize: (x) => x.object },
           );
           judged = true;
           for (const s of batch) {

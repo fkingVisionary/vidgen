@@ -9,6 +9,7 @@ import { seedFakeDossier } from '@docengine/story/testing';
 import { FakeStoryboardAI, acmeCatalog, cutPointsIn, fakeBeats } from '@docengine/storyboard/testing';
 import { StoryboardService, createStoryboardStage, storyboardGate } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { seedSayWhat } from './channel/say-what-seed.ts';
@@ -18,6 +19,9 @@ import { createAnimationRenderStage } from './stage/job.ts';
 import { HELD_ENTRY, keptStagingKey, keptStagingOfRenderKey, loadKeptStaging, saveKeptStaging, type KeepStagingMode, type KeptStaging } from './stage/keep-staging.ts';
 import type { ChoreographyOutput, SceneOutput } from './stage/schemas.ts';
 import { AnimationService } from './stage/service.ts';
+import { StorySoundStaging, storySoundKey } from './sfx/preview.ts';
+import { directReviewVersion } from './stage/direct-review.ts';
+import { CARRY_ON_RULE, POSE_REQUEST_RULE, STRESS_RULE } from './stage/prompts.ts';
 import { storyTag, tagged, untagged } from './stage/story-keys.ts';
 
 /**
@@ -36,6 +40,9 @@ const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync
 const CHOREOGRAPH = 'animation.choreograph';
 const DIRECT_REVIEW = 'animation.direct-review';
 const DIRECTOR_NOTE = 'have the judge turn to the car on the word that names it';
+const OWNER_NOTE = 'the judge must stand by the window';
+/** The owner's words as a render gets them: for every scene ("*"), though these name one shot. */
+const OWNER_ON_TWO = 'The owner watched this story and asked: In SH002 the judge must stand by the window';
 
 /**
  * The storyboard's planning calls, and the animation calls scripted. The choreographer stages every shot it is asked
@@ -55,6 +62,15 @@ class StageAI extends FakeStoryboardAI {
   /** The director scores every scene 8, or (`lowAll`) every scene of a read 5 with a note; the shots of each of its reads. */
   lowAll = false;
   reads: string[][] = [];
+  /** What the director and the look judge were told, call by call (KI-982). */
+  directed: { system: string; user: string }[] = [];
+  looked: { system: string; user: string }[] = [];
+  /** How many of its next answers for a shot stage nobody in it (they break the channel's people rule). */
+  nobody: Record<string, number> = {};
+  /** How many of its next answers stage the story's first shot in a place the story does not have. */
+  elsewhere = 0;
+  /** Set: once the director has read a staging, as many answers for his first shot stage nobody (nobody). */
+  nobodyAfterRead = 0;
   /** What the cast review finds fault with, by its item's key without the story's tag ("police-car"). */
   faults: Record<string, string> = {};
   /** Set: the asset QA refuses every new picture of a thing. */
@@ -94,18 +110,23 @@ class StageAI extends FakeStoryboardAI {
     if (req.task === 'animation.set-surfaces') return answer({ floorY: 0.95, surfaces: [] });
     if (req.task === 'animation.look-judge') {
       await this.peek?.();
+      this.looked.push({ system: req.system ?? '', user });
       const ids = [...user.matchAll(/^- (SH\d+)/gm)].map((m) => m[1]!);
       return answer({ scenes: ids.map((id) => ({ id, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) });
     }
     if (req.task === 'animation.direct-review') {
       const keys = [...user.matchAll(/^## (SH\d+) \(/gm)].map((m) => m[1]!);
       this.reads.push(keys);
+      if (this.nobodyAfterRead) this.nobody = { [keys[0]!]: this.nobodyAfterRead };
+      this.directed.push({ system: req.system ?? '', user });
       return answer({ scenes: keys.map((shotKey) => (this.lowAll ? { shotKey, score: 5, issues: [DIRECTOR_NOTE] } : { shotKey, score: 8, issues: [] })) });
     }
     const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
     this.asked.push({ system: req.system ?? '', user, shots: shots.map((s) => s.key) });
     const staged = shots.filter((s) => !this.silent.has(s.key));
     const opening = staged.some((s) => s.key === this.order[0]);
+    const alone = new Set(staged.filter((s) => (this.nobody[s.key] ?? 0) > 0).map((s) => s.key));
+    for (const key of alone) this.nobody[key]! -= 1;
     const out: ChoreographyOutput = {
       scenes: staged.map((shot) => {
         const w = (i: number) => shot.words[Math.min(shot.words.length - 1, i)]!;
@@ -120,6 +141,11 @@ class StageAI extends FakeStoryboardAI {
         sets: [],
       },
     };
+    out.scenes = out.scenes.map((scene) => (alone.has(scene.shotKey) ? { ...scene, actors: [] } : scene));
+    if (opening && this.elsewhere > 0) {
+      this.elsewhere -= 1;
+      out.scenes = out.scenes.map((x) => (x.shotKey === this.order[0] ? { ...x, set: 'old-yard' } : x));
+    }
     if ((req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops')) return answer({ ...out, scenes: out.scenes.map(({ pops: _pops, ...scene }) => scene) });
     return answer(out);
   }
@@ -152,7 +178,7 @@ function pricedImages(usd: number): { image: ImageProvider; prompts: string[] } 
   return { image, prompts };
 }
 
-function setup() {
+function setup(keyGuard: 'on' | 'off' = 'on') {
   const priced = pricedImages(0.001);
   const ai = new StageAI();
   ai.beats = twoBeats;
@@ -160,9 +186,9 @@ function setup() {
   const catalog = acmeCatalog();
   const projects = new ProjectService({ db, gateHooks: { VOICE: voiceGate(), STORYBOARD: storyboardGate({ catalog }) } });
   const voice = new VoiceService({ db, projects, providers, config: { confirmCharacters: 3000, maxCharacters: 40_000 } });
-  /** A runner whose render stage has the switch as given (absent: the stage's own default). KEYGUARD-1 is on. */
+  /** A runner whose render stage has the switch as given (absent: the stage's own default). KEYGUARD-1 is on unless a test turns it off. */
   const runner = (keepStaging?: KeepStagingMode, directReview = false) => {
-    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, keyGuard: 'on', directReview, ...(keepStaging ? { keepStaging } : {}), narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
+    const render: StageHandler = createAnimationRenderStage({ width: 640, height: 360, concurrency: 2, keyGuard, directReview, ...(keepStaging ? { keepStaging } : {}), narrationAudio: (id) => voice.assemblyAudio(id), ...(browserExecutable ? { browserExecutable } : {}) });
     return new JobRunner({
       db,
       queue: new PostgresJobQueue(db),
@@ -182,7 +208,7 @@ function setup() {
     });
   };
   const storyboards = new StoryboardService({ db, projects, catalog, realStage: true, planningCeilingUsd: 5, toJobView: (j) => j });
-  const animation = new AnimationService({ db, projects, providers, ceilingUsd: 3, realStage: true, keyGuard: 'on' });
+  const animation = new AnimationService({ db, projects, providers, ceilingUsd: 3, realStage: true, keyGuard });
   return { ai, priced, providers, projects, voice, storyboards, animation, off: runner('off'), report: runner('report'), on: runner('on'), unset: runner(), reviewed: runner('on', true) };
 }
 type Setup = ReturnType<typeof setup>;
@@ -367,6 +393,11 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     s.ai.silent.clear();
     expect(sent.asked.map((a) => a.shots)).toEqual([[two]]);
     expect(sent.asked[0]!.user).toContain('the judge should look at the car');
+    // KI-982: a new story's shot sent back is told why, and shown the scene kept of it that the note is about.
+    expect(sent.asked[0]!.user).toContain(
+      'RE-STAGING: these shots of the last video were sent back with the notes below.\nUnder a shot\'s notes is the staging'
+    );
+    expect(sent.asked[0]!.user).toContain(`- ${two}: the judge should look at the car\n  staged now: {"set":"`);
     expect(sent.asked[0]!.user).not.toContain(`SHOT ${one}`);
     expect(sent.report.stagingKept).toEqual({ mode: 'on', of: 2, kept: 2, from: on.id, why: [], fresh: [{ shotKey: two, why: 'sent back with a note' }], notes: [`${two}: the note could not be staged; its earlier staging kept`], written: 2, notWritten: [], saved: true });
     expect(sent.kept[0]).toBe("Kept staging: 1 of 2 shot(s) taken from the story's kept staging with no model call; staged again: 1 sent back with a note");
@@ -544,7 +575,8 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
   it("DIRECTOR'S READ (F10): a kept scene comes with the director's read of it and is not read again; the report holds that read as kept and says the one under the bar; a scene staged again after its read is kept with no read, and read, alone, by the next render", { timeout: 900_000 }, async () => {
     const s = setup();
     const story = await approvedStory(s);
-    const version = 'direct-review-2';
+    // KI-982: a new story's reads are of its own words, and are kept and held under their version.
+    const version = directReviewVersion(true);
 
     // 1. The story's first render: the director reads both scenes and scores both under its bar; it sends back the one
     // its share allows (the first of two equally low), and the choreographer stages that one again with its note. The
@@ -592,5 +624,194 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     expect(s.ai.reads).toEqual([[one]]);
     expect(c.report.director).toEqual({ bar: 7, scores: [{ shotKey: one, score: 8, issues: [] }, { shotKey: two, score: 5, issues: [DIRECTOR_NOTE], kept: true }], sentBack: [], restaged: [], notes: [under] });
     expect(c.report.stagingKept).toMatchObject({ mode: 'on', of: 2, kept: 1, from: b.id, fresh: [{ shotKey: one, why: 'what the choreographer is told of it changed' }] });
+  });
+
+  it("KI-982: a new story's calls say what a shot is for and why it is staged again; its sound is kept", { timeout: 1_200_000 }, async () => {
+    const s = setup();
+    const story = await approvedStory(s);
+    const own = (key: string) => tagged(storyTag(story.projectId), key);
+
+    // 1. The director sends the first shot back; staged by his note it has nobody in it, twice: once in his round and
+    // once in the staging check's first.
+    s.ai.lowAll = true;
+    s.ai.nobodyAfterRead = 2;
+    const a = await rendered(s, story, s.reviewed);
+    s.ai.lowAll = false;
+    const [one, two] = a.staged.map((x) => x.shotKey) as [string, string];
+    expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [one], [one], [one]]);
+    const [first, director, rule, again] = a.asked.map((x) => x.user) as [string, string, string, string];
+    const rules = [STRESS_RULE, CARRY_ON_RULE, POSE_REQUEST_RULE];
+    for (const { system } of a.asked) for (const words of rules) expect(system.split(words).length - 1).toBe(1);
+    expect(first).not.toContain('RE-STAGING');
+
+    // The director's round: his reason, his note, and the staging he read.
+    expect(director).toContain(
+      'RE-STAGING: the director read these shots as staged, before anything was drawn, and sends them back',
+    );
+    expect(director).toContain('Change only what the notes need and keep everything else as it is');
+    const place = `staged now: {"set":"${own('office')}","colour":"#f2d9a6"`;
+    expect(director).toContain(`- ${one}: ${DIRECTOR_NOTE}\n  ${place},"actors":[{"id":"judge","character":"${own('the-judge')}"`);
+    // The staging check's first round: the rule, the staging that broke it (nobody in it), and his note is still asked.
+    expect(rule).toContain(
+      'RE-STAGING: as staged, and before anything is rendered, these shots break a rule of the stage',
+    );
+    expect(rule).toContain('Code moves people a little for spacing');
+    expect(rule).toMatch(new RegExp(`- ${one}: .*PEOPLE: nobody is on screen.*; ALREADY ASKED OF THIS SHOT`));
+    expect(rule).toContain(`still to be kept: ${DIRECTOR_NOTE}\n  ${place}`);
+    expect(/staged now: (.*)/.exec(rule)![1]).not.toContain('"actors"');
+    // Its second: not to be repeated, nothing said of keeping the rest, and the note is there yet.
+    expect(again).toContain('RE-STAGING: this staging broke the rule, do not repeat it.');
+    expect(again).not.toContain('keep everything else');
+    expect(again).toContain(`ALREADY ASKED OF THIS SHOT, still to be kept: ${DIRECTOR_NOTE}`);
+    expect(again).toContain('PEOPLE: nobody is on screen');
+    // Each round shows and names its own shots alone, and none says the video was judged.
+    for (const user of [director, rule, again]) {
+      expect(user).not.toContain(`- ${two}: `);
+      expect(user).not.toContain('judged below the bar');
+      expect(user.split('staged now: ').length - 1).toBe(1);
+    }
+    expect(a.report.director).toMatchObject({ sentBack: [one], restaged: [one] });
+
+    // What the director and the look judge were told.
+    expect(s.ai.directed).toHaveLength(1);
+    expect(s.ai.directed[0]!.user).toContain("\nThe story's people: The judge; A court clerk\n");
+    expect(s.ai.directed[0]!.user).toContain("\nThe story's things: Police car\nThe story's places: Office; Street\n");
+    expect(s.ai.directed[0]!.system).toContain('Ask for a different place, not a turn.');
+    expect(s.ai.looked[0]!.system).toContain('Judge onBrief first against what is heard and what must be shown');
+    expect(s.ai.looked[0]!.user).toMatch(new RegExp(`^- ${one} \\(shot ${one}\\): (must show: .* \\| )?heard: "`, 'm'));
+    // Its saved progress is under its own words.
+    expect(a.saved!.promptVersion).toMatch(/\+new-story-1\+heard-1$/);
+
+    // 2. Its sound: what the mix planned it from is beside the render, whole, and names the narration it is timed to.
+    const board = await db.storyboard.findUniqueOrThrow({ where: { id: story.storyboardId } });
+    const soundOf = async (id: string) => StorySoundStaging.parse(
+      JSON.parse(Buffer.from(await s.providers.storage.get(storySoundKey(story.projectId, id))).toString('utf8'))
+    );
+    const kept = await soundOf(a.id);
+    expect(kept).toMatchObject({
+      projectId: story.projectId,
+      renderId: a.id,
+      storyboardId: story.storyboardId,
+      storyboardVersion: story.version,
+      voiceAssemblyId: board.voiceAssemblyId,
+      mock: true,
+    });
+    expect(kept.scenes.filter((x) => x.shotKey).map((x) => x.shotKey)).toEqual([one, two]);
+    expect(kept.words.length).toBeGreaterThan(10);
+    expect(kept.scenes.at(-1)!.endMs).toBeLessThanOrEqual(kept.durationMs);
+
+    // 3. The owner sends the first shot back, and the director marks its new staging down again. One pose is by now
+    // recorded as drawn facing left (as its check would record it); the shot is first staged in a place the story does
+    // not have. And a sound record that cannot be stored: the render is finished all the same (rendered() holds it to
+    // be), and says so.
+    const point = await db.castPose.findFirstOrThrow({
+      where: { poseKey: 'point', character: { key: own('the-judge') } },
+      select: { id: true, qa: true },
+    });
+    const recorded = { ...(point.qa as Record<string, unknown>), faces: 'left' } as Prisma.InputJsonValue;
+    await db.castPose.update({ where: { id: point.id }, data: { qa: recorded } });
+    const put = s.providers.storage.put.bind(s.providers.storage);
+    s.providers.storage.put = async (key, ...rest) => {
+      if (key.includes('/sound/')) throw new Error('refused (test)');
+      return put(key, ...rest);
+    };
+    s.ai.nobodyAfterRead = 0;
+    s.ai.lowAll = true;
+    s.ai.elsewhere = 1;
+    const b = await rendered(s, story, s.reviewed, { fixes: { [one]: [OWNER_NOTE] } });
+    s.ai.lowAll = false;
+    s.providers.storage.put = put;
+    expect(b.progress).toContain(
+      "The record of this story's sound could not be stored; the video is not changed by it"
+    );
+    expect(a.progress.join()).not.toContain('could not be stored');
+    expect(await stored(s, storySoundKey(story.projectId, b.id))).toBe(false);
+
+    // What the owner asked for is in every round: the first staging, the director's reading of it, and his own round,
+    // which would have been told his note alone.
+    expect(b.asked.map((x) => x.shots)).toEqual([[one], [one]]);
+    expect(b.asked[0]!.user).toContain(`- ${one}: ${OWNER_NOTE}\n  ${place}`);
+    expect(s.ai.directed).toHaveLength(2);
+    expect(s.ai.directed[0]!.user).not.toContain('Sent back with');
+    expect(s.ai.directed[1]!.user).toContain(`\nSent back with this asked of this scene: ${OWNER_NOTE}\nStaging:`);
+    expect(b.asked[1]!.user).toContain(
+      `- ${one}: ${DIRECTOR_NOTE}; ALREADY ASKED OF THIS SHOT, still to be kept: ${OWNER_NOTE}\n  staged now: `,
+    );
+    // The staging he read is shown without the place nobody has, and the choreographer is told to take another.
+    expect(/staged now: (.*)/.exec(b.asked[1]!.user)![1]).not.toContain('"set"');
+    expect(b.asked[1]!.user).toContain(']}\n  its set is left out of that: it cannot be used now. Choose a set of the');
+    for (const { user } of [...a.asked, b.asked[0]!]) expect(user).not.toContain('its set is left out');
+
+    // 4. The pose recorded facing left is mirrored for the video, and the report lists the mirrored drawing: the cold
+    // open and the still under a transition are drawn again from the files it lists.
+    const mirrored = /1 drawing\(s\) made facing or heading left, mirrored .*the-judge[^/]*\/point/;
+    expect(b.progress.join('\n')).toMatch(mirrored);
+    expect(a.progress.join('\n')).not.toContain('made facing or heading left');
+    const path = `cast/characters/${own('the-judge')}/point.png`;
+    const listed = (r: typeof a) => r.report.publicFiles!.find((f) => f.path === path)!.storageKey;
+    expect(listed(a)).not.toContain('/headed/');
+    expect(listed(b)).toContain('/headed/');
+    const pixels = async (key: string, flopped: boolean) => {
+      const drawing = sharp(await s.providers.storage.get(key)).ensureAlpha();
+      return (flopped ? drawing.flop() : drawing).raw().toBuffer();
+    };
+    const [asDrawn, wanted, inReport] = [
+      await pixels(listed(a), false),
+      await pixels(listed(a), true),
+      await pixels(listed(b), false),
+    ];
+    expect(asDrawn.equals(wanted)).toBe(false);
+    expect(inReport.equals(wanted)).toBe(true);
+    // Every other drawing both renders used is listed as the library holds it.
+    const files = (r: typeof a) => new Map(r.report.publicFiles!.map((f) => [f.path, f.storageKey] as const));
+    const [inA, inB] = [files(a), files(b)];
+    for (const [file, key] of inA) if (file !== path && inB.has(file)) expect(inB.get(file)).toBe(key);
+  });
+
+  it("KI-982: the owner's words on one shot of a new story are asked of that shot alone, in every round", { timeout: 900_000 }, async () => {
+    const s = setup();
+    const story = await approvedStory(s);
+    // The first shot goes through every round: the director sends it back, and the staging check does twice.
+    s.ai.lowAll = true;
+    s.ai.nobodyAfterRead = 2;
+    const a = await rendered(s, story, s.reviewed, { fixes: { '*': [OWNER_ON_TWO] } });
+    const [one, two] = a.staged.map((x) => x.shotKey) as [string, string];
+    expect([one, two]).toEqual(['SH001', 'SH002']);
+    expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [one], [one], [one]]);
+    const [first, ...later] = a.asked.map((x) => x.user) as [string, ...string[]];
+    expect(first).toContain(`- ${two}: ${OWNER_ON_TWO}`);
+    expect(first.split(OWNER_ON_TWO).length - 1).toBe(1);
+    for (const user of later) expect(user).not.toContain('The owner watched');
+    expect(later[1]).toContain(`ALREADY ASKED OF THIS SHOT, still to be kept: ${DIRECTOR_NOTE}`);
+    // The director reads it at its own scene, and nothing is said to be asked of every scene.
+    const read = s.ai.directed[0]!.user;
+    expect(read.split('Sent back with').length - 1).toBe(1);
+    const itsScene = read.slice(read.indexOf(`## ${two} `));
+    expect(itsScene).toContain(`\nSent back with this asked of this scene: ${OWNER_ON_TWO}\n`);
+  });
+
+  it('KI-982: a story that is no new one (the key guard off) is told what it always was, in every round', { timeout: 900_000 }, async () => {
+    const s = setup('off');
+    const story = await approvedStory(s);
+    s.ai.lowAll = true;
+    s.ai.nobodyAfterRead = 2;
+    const a = await rendered(s, story, s.reviewed, { fixes: { '*': [OWNER_ON_TWO] } });
+    const [one, two] = a.staged.map((x) => x.shotKey) as [string, string];
+    expect(a.saved!.promptVersion).not.toMatch(/new-story|heard/);
+    expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [one], [one], [one]]);
+    const OLD_HEAD = 'RE-STAGING: these shots were rendered and judged below the bar. Stage them again and FIX:';
+    const NEW_WORDS = /staged now|ALREADY ASKED|camera asked|stressed: |said: /;
+    for (const { system, user } of a.asked) {
+      for (const words of [STRESS_RULE, CARRY_ON_RULE, POSE_REQUEST_RULE]) expect(system).not.toContain(words);
+      expect(user).not.toMatch(NEW_WORDS);
+    }
+    for (const { user } of a.asked) expect(user).toContain(OLD_HEAD);
+    // Its first staging has a note for every scene at every shot, whatever shot it names; no later round has it.
+    for (const key of [one, two]) expect(a.asked[0]!.user).toContain(`- ${key}: ${OWNER_ON_TWO}`);
+    for (const { user } of a.asked.slice(1)) expect(user).not.toContain('The owner watched');
+    expect(s.ai.directed[0]!.user).not.toMatch(/The story's |Purpose: |Mood: |Sent back with/);
+    expect(s.ai.looked[0]!.user).not.toContain('heard: "');
+    // The director's read of its second shot is kept under the version it always had.
+    expect((await keptOf(s, story)).shots[two]!.director!.version).toBe('direct-review-2');
   });
 });

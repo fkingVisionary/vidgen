@@ -12,7 +12,7 @@ import { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { LargeProps } from './scale.ts';
 import { propIssues, type SetSurfaces, type Surface } from './surfaces.ts';
 import { STAGED_ADULT } from './set-scale.ts';
-import type { CastPlan, ExtraPeople, ShotInput } from './types.ts';
+import { needOfPath, type CastPlan, type ExtraPeople, type ShotInput } from './types.ts';
 
 /**
  * The channel's staging rules (SW-031; the owner on the first sample: "mostly
@@ -371,6 +371,68 @@ export function againFixes(problems: readonly StagingProblem[], before: Readonly
   const fixes = stagingFixes(problems);
   for (const [k, f] of fixes) if (before.has(k)) fixes.set(k, [STILL_BROKEN_NOTE, ...f]);
   return fixes;
+}
+
+/** KI-982: how a later round's fixes name the notes a shot was staged by before it. */
+export const EARLIER_NOTES = 'ALREADY ASKED OF THIS SHOT, still to be kept';
+
+/**
+ * KI-982 (LOOK-2), a new story: a later round's fixes with the notes each shot was staged by before it (`earlier`: the
+ * ones the story was sent back with, and the director's), after the reasons it comes back for. The rule rounds told a
+ * shot its broken rule alone: one the director had just had improved could lose what he asked for; and his own round
+ * told it his notes alone, so it could lose what the owner had asked for.
+ */
+export function withEarlierNotes(
+  fixes: ReadonlyMap<string, readonly string[]>,
+  earlier: ReadonlyMap<string, readonly string[]>,
+): Map<string, string[]> {
+  return new Map(
+    [...fixes].map(([key, reasons]) => {
+      const notes = (earlier.get(key) ?? []).filter((n) => !reasons.includes(n));
+      return [key, [...reasons, ...(notes.length ? [`${EARLIER_NOTES}: ${notes.join('; ')}`] : [])]] as const;
+    }),
+  );
+}
+
+/**
+ * KI-982 (LOOK-2), a new story: the staging each of these shots has now, as it was answered, for the round that stages
+ * them again (choreographyPrompt's `again`). `planned`: the scenes as planned, where there are some. A shot shown
+ * simply staged is left out: what it was answered with is not what it has. A place the round's plan no longer lists
+ * (`sets`: a place the answer named by its other picture's key, or one that could not be drawn) is named as the plan
+ * has it, or not at all, so nothing is shown that the choreographer may not use.
+ */
+export function stagedNow(a: {
+  shots: readonly string[];
+  answered: ReadonlyMap<string, SceneOutput>;
+  sets: ReadonlySet<string>;
+  planned?: readonly Pick<PlannedScene, 'shotKey' | 'source' | 'params'>[];
+}): Map<string, SceneOutput> {
+  const out = new Map<string, SceneOutput>();
+  for (const key of a.shots) {
+    const scene = a.answered.get(key);
+    const plan = a.planned?.find((x) => x.shotKey === key);
+    if (!scene || (a.planned && plan?.source !== 'choreography')) continue;
+    if (!scene.set || a.sets.has(scene.set)) {
+      out.set(key, scene);
+      continue;
+    }
+    const background = (plan?.params as Partial<RenderStageParams> | undefined)?.set?.background;
+    const now = background ? needOfPath(background)?.key : undefined;
+    out.set(key, { ...scene, set: now && a.sets.has(now) ? now : null });
+  }
+  return out;
+}
+
+/**
+ * KI-982: the shots stagedNow shows without the place they were answered with. Each is told so (choreographyPrompt's
+ * `again.placeless`): one told only to keep everything else would answer with no place too, and a shot that lost the
+ * place it asked for keeps the staging it had (lostItsSet), so the call would have been paid for nothing.
+ */
+export function placesGone(
+  answered: ReadonlyMap<string, Pick<SceneOutput, 'set'>>,
+  now: ReadonlyMap<string, Pick<SceneOutput, 'set'>>,
+): Set<string> {
+  return new Set([...now].filter(([key, scene]) => !scene.set && answered.get(key)?.set).map(([key]) => key));
 }
 
 /**

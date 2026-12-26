@@ -8,19 +8,27 @@ import {
   DIRECT_REVIEW_SHOTS_PER_CALL,
   DirectReviewOutput,
   DirectReviewSaved,
+  NEW_STORY_CHARS,
+  dangersOf,
   directReviewCalls,
+  directReviewCast,
   directReviewOutputTokens,
   directReviewPrompt,
   directReviewSteps,
   directReviewSystemPrompt,
+  directReviewVersion,
   namesOf,
   redirectStep,
   reviewRuns,
   reviewStep,
+  seenThere,
   stagingText,
   toRedirect,
   withRedirected,
 } from './direct-review.ts';
+import { facingDanger } from './danger.ts';
+import { faceTheAction } from './places.ts';
+import { applyStagingRules } from './rules.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { CastPlan, ShotInput, StageWord } from './types.ts';
 
@@ -120,6 +128,415 @@ describe("the director's view of a scene (stagingText, directReviewPrompt)", () 
     const got = namesOf(plan, [null, extra]);
     expect(Object.fromEntries(got)).toEqual({ judge: 'Judge Maria Lopez', gavel: 'gavel', courtroom: 'Crown court', usher: 'the usher', papers: 'a stack of papers' });
     expect(namesOf(null, []).size).toBe(0);
+  });
+});
+
+describe('KI-982: what the director of a new story is told besides', () => {
+  const plan = {
+    characters: [
+      { key: 'judge', name: 'Judge Maria Lopez', subjectKey: 'CS01' },
+      { key: 'clerk', name: 'the court clerk', subjectKey: null },
+      { key: 'clerk-2', name: 'the court clerk', subjectKey: null },
+      // Drawings the art director gave people who are never shown: one named with them, one by the subject alone.
+      { key: 'pilot', name: 'a masked pilot', subjectKey: null },
+      { key: 'boss', name: 'the boss', subjectKey: 'CS09' },
+    ],
+    props: [{ key: 'gavel', name: 'a gavel' }],
+    sets: [{ key: 'courtroom', name: 'Crown court' }, { key: 'street', name: 'the street' }],
+    unseen: [
+      { subjectKey: 'CS08', name: 'Goran Bojovic', why: 'a private person', characters: ['pilot'] },
+      { subjectKey: 'CS09', name: 'the man who planned it', why: 'never named', characters: [] },
+    ],
+  } as unknown as CastPlan;
+
+  it('the story by name in three lists, and who is never shown apart: in no other list', () => {
+    expect(directReviewCast(plan)).toEqual({
+      people: ['Judge Maria Lopez', 'the court clerk'],
+      things: ['a gavel'],
+      places: ['Crown court', 'the street'],
+      neverShown: ['Goran Bojovic', 'the man who planned it'],
+    });
+    // Someone the first staging asks for is one of them: his scene is read with them in it.
+    const asked = { scenes: [], newCast: { characters: [{ key: 'porter', name: 'a porter' }] } };
+    const people = directReviewCast(plan, [asked as unknown as ChoreographyOutput, null]).people;
+    expect(people).toEqual(['Judge Maria Lopez', 'the court clerk', 'a porter']);
+  });
+
+  it('someone never shown whom the first staging asks for all the same is in no other list either', () => {
+    // By the key of the drawing the plan has of them, for their subject, or under their name alone.
+    const asked = {
+      scenes: [],
+      newCast: {
+        characters: [
+          { key: 'pilot', name: 'the pilot again', subjectKey: null },
+          { key: 'planner', name: 'a planner', subjectKey: 'CS09' },
+          { key: 'goran', name: 'goran bojovic ', subjectKey: null },
+          { key: 'porter', name: 'a porter', subjectKey: null },
+        ],
+      },
+    } as unknown as ChoreographyOutput;
+    const lists = directReviewCast(plan, [asked]);
+    expect(lists.people).toEqual(['Judge Maria Lopez', 'the court clerk', 'a porter']);
+    expect(lists.neverShown).toEqual(['Goran Bojovic', 'the man who planned it']);
+  });
+
+  const told = {
+    ...shot('SH001'),
+    spec: { purpose: 'Reveal the decoys', mood: 'Quiet, sombre' },
+  } as unknown as ShotInput;
+  const ask = (o: Partial<Parameters<typeof directReviewPrompt>[0]> = {}) =>
+    directReviewPrompt({
+      title: 'T',
+      shots: [{ shot: told, brief: 'B', scene: scene('SH001') }],
+      words,
+      names,
+      total: 1,
+      newStory: true,
+      cast: directReviewCast(plan),
+      ...o,
+    });
+
+  it('each list is said once, before the scenes; an empty one leaves no label', () => {
+    expect(ask().split('\n').slice(0, 7)).toEqual([
+      'Story: T',
+      "1 scene(s) of the story's 1, in order.",
+      "The story's people: Judge Maria Lopez; the court clerk",
+      "The story's things: a gavel",
+      "The story's places: Crown court; the street",
+      'Never shown in this video: Goran Bojovic; the man who planned it',
+      '',
+    ]);
+    const none = ask({ cast: { people: ['Judge Maria Lopez'], things: [], places: [], neverShown: [] } });
+    expect(none).toContain("The story's people: Judge Maria Lopez\n\n## SH001");
+    expect(none).not.toMatch(/things:|places:|Never shown/);
+  });
+
+  it("a scene's purpose and mood stand beside its brief; an empty part leaves no label", () => {
+    const line = (spec: object) => {
+      const moved = { ...told, spec } as unknown as ShotInput;
+      return ask({ shots: [{ shot: moved, brief: 'B', scene: scene('SH001') }] });
+    };
+    expect(ask()).toContain('Brief: B\nPurpose: Reveal the decoys | Mood: Quiet, sombre\nStaging:');
+    expect(
+      line({ purpose: 'Reveal the decoys', mood: ' ' })
+    ).toContain('Brief: B\nPurpose: Reveal the decoys\nStaging:');
+    expect(line({ purpose: '', mood: 'Quiet' })).toContain('Brief: B\nMood: Quiet\nStaging:');
+    expect(line({ purpose: '', mood: '' })).toContain('Brief: B\nStaging:');
+    // A shot with no spec to read (as every older test here has) is no fault.
+    expect(
+      directReviewPrompt({
+        title: 'T',
+        shots: [{ shot: shot('SH001'), brief: 'B', scene: scene('SH001') }],
+        words,
+        names,
+        total: 1,
+        newStory: true,
+      })
+    ).toContain('Brief: B\nStaging:');
+  });
+
+  it('what the story was sent back for is said to him: once where every scene has it, else at its scene', () => {
+    const read = (key: string, asked?: string[]) => {
+      return { shot: { ...told, key }, brief: 'B', scene: scene(key), ...(asked ? { asked } : {}) };
+    };
+    const all = 'Sent back with this asked of every scene: ';
+    const one = 'Sent back with this asked of this scene: ';
+    const run = ask({
+      shots: [
+        read('SH001', ['the judge holds the gavel', 'slower']),
+        read('SH002', ['slower']),
+        read('SH003', ['slower']),
+      ],
+    });
+    expect(run).toContain(`it\n${all}slower\n\n## SH001`);
+    expect(run).toContain(`Mood: Quiet, sombre\n${one}the judge holds the gavel\nStaging:`);
+    expect(run.split('Sent back with').length - 1).toBe(2);
+    // A run of one scene, and one where a scene has none.
+    expect(ask({ shots: [read('SH001', ['slower'])] })).toContain(`${one}slower\nStaging:`);
+    const some = ask({ shots: [read('SH001', ['slower']), read('SH002')] });
+    expect(some).toContain(`${one}slower\nStaging:`);
+    expect(some).not.toContain(all);
+    // Nothing asked leaves no label; and no other story is told of it.
+    expect(ask({ shots: [read('SH001', [])] })).not.toContain('Sent back with');
+    const other = { title: 'T', shots: [read('SH001', ['slower'])], words, names, total: 1 };
+    expect(directReviewPrompt(other)).not.toContain('slower');
+  });
+
+  it('no way is said for someone the stage may turn to a danger or a thing on their other side', () => {
+    const one = scene('SH001').actors[1]!;
+    const person = (id: string, x: number, o: Partial<SceneOutput['actors'][number]> = {}) => ({
+      ...one,
+      id,
+      x,
+      exit: null,
+      enter: { at: 'w0', from: 'none' as const },
+      ...o,
+    });
+    const thing = (x: number, o: Partial<SceneOutput['props'][number]> = {}) => ({
+      ...scene('SH001').props[0]!,
+      prop: 'bomb',
+      keys: [{ at: 'w0', x, y: 0.9, rotation: 0 }],
+      ...o,
+    });
+    const looking = { poses: [{ at: 'w1', pose: 'pointing-at-screen' }] };
+    const talking = { ...looking, talk: [{ from: 'w1', to: 'w4' }] };
+    const dangers = new Set(['bomb']);
+    const rows: [string, SceneOutput['actors'], SceneOutput['props'], (string | null)[]][] = [
+      ['a watcher at 0.3 with a danger at 0.1', [person('w', 0.3)], [thing(0.1, { danger: true })], [null]],
+      ['the same, known by its name', [person('w', 0.3)], [thing(0.1)], [null]],
+      ['the same, not known of in this scene', [person('w', 0.3)], [thing(0.1, { danger: false })], ['right']],
+      ['a danger where they face anyway', [person('w', 0.3)], [thing(0.7)], ['right']],
+      ['a danger that left the picture', [person('w', 0.3)], [thing(-0.2)], ['right']],
+      ['two, one either side of it', [person('a', 0.2), person('b', 0.6)], [thing(0.4)], ['right', 'left']],
+      ['two, both to the left of it', [person('a', 0.2), person('b', 0.4)], [thing(0.8)], ['right', null]],
+      ['pointing at a thing behind them', [person('w', 0.7, looking)], [thing(0.9, { prop: 'tv' })], [null]],
+      ['speaking as they do', [person('w', 0.7, talking)], [thing(0.9, { prop: 'tv' })], ['left']],
+      ['a thing behind them, and no such pose', [person('w', 0.7)], [thing(0.9, { prop: 'tv' })], ['left']],
+    ];
+    for (const [name, actors, props, want] of rows) {
+      const ctx = { shot: shot('SH001'), words, names, newStory: true, dangers };
+      const said = stagingText(scene('SH001', { actors, props }), ctx).split('\n').filter((l) => l.startsWith('- the'));
+      expect(said.map((l) => /, facing (left|right);/.exec(l)?.[1] ?? null), name).toEqual(want);
+      // A way not said leaves no gap in the line.
+      expect(said.every((l) => /tall(?:, facing (?:left|right))?; there from 'the' \(0\.0 s\)/.test(l))).toBe(true);
+    }
+    // The first row as the stage builds it: he is turned to the danger, away from the middle.
+    const built = {
+      actors: [
+        {
+          id: 'w',
+          x: 0.3,
+          poses: [{ atMs: 0, sprite: 'cast/characters/w/base.png' }],
+          enter: { atMs: 0, from: 'here' },
+        },
+      ],
+      props: [{ sprite: 'cast/props/bomb.png', keys: [{ atMs: 0, x: 0.1, y: 0.9 }] }],
+    } as unknown as Parameters<typeof faceTheAction>[0];
+    const toward = facingDanger(built, { keys: ['bomb'], watchers: ['w'], moved: 0, wary: 0, shifted: 0 });
+    expect(faceTheAction(built, 4_000, new Set(), undefined, toward).params.actors[0]!.flip).toBe(true);
+    expect(faceTheAction(built, 4_000, new Set()).params.actors[0]!.flip ?? false).toBe(false);
+  });
+
+  it('a danger is one a scene marks, or one named or described as one, whoever asked for it', () => {
+    const props = [
+      { key: 'box', name: 'a box', description: 'a plain cardboard box' },
+      { key: 'parcel', name: 'a parcel', description: 'a parcel taken for a bomb' },
+      { key: 'gavel', name: 'a gavel' },
+    ];
+    const marked = scene('SH001', { props: [{ ...scene('SH001').props[0]!, prop: 'box', danger: true }] });
+    const stick = { key: 'stick', name: 'a stick of dynamite', description: 'red' };
+    const answers = [answer([marked], { props: [stick] }), null];
+    expect([...dangersOf({ props } as unknown as CastPlan, answers)]).toEqual(['box', 'parcel', 'stick']);
+    expect(dangersOf({ props: props.slice(2) } as unknown as CastPlan).size).toBe(0);
+  });
+
+  it('each person faces the way the stage turns them, whatever the answer said', () => {
+    const one = scene('SH001').actors[1]!;
+    const person = (id: string, x: number, o: Partial<SceneOutput['actors'][number]> = {}) => ({
+      ...one,
+      id,
+      x,
+      flip: false,
+      exit: null,
+      enter: { at: 'w0', from: 'none' as const },
+      ...o,
+    });
+    const rows: [string, SceneOutput['actors'], ('left' | 'right')[]][] = [
+      ['a clerk at 0.8 the answer faced right', [person('judge', 0.5), person('clerk', 0.8)], ['right', 'left']],
+      ['one alone at 0.4', [person('clerk', 0.4, { flip: true })], ['right']],
+      ['one alone in the middle', [person('clerk', 0.5, { flip: true })], ['right']],
+      ['one alone at 0.7', [person('clerk', 0.7)], ['left']],
+      ['three of them', [person('a', 0.2), person('b', 0.5), person('c', 0.8)], ['right', 'right', 'left']],
+      // Crowded: spread out first and faced after, so the middle one no longer stands right of the middle.
+      ['two of three crowded', [person('a', 0.3), person('b', 0.5), person('c', 0.55)], ['right', 'right', 'left']],
+      ['the same, further left', [person('a', 0.2), person('b', 0.5), person('c', 0.6)], ['right', 'right', 'left']],
+      ['two crowded on the right', [person('a', 0.4), person('b', 0.6), person('c', 0.65)], ['right', 'right', 'left']],
+    ];
+    for (const [name, actors, want] of rows) {
+      const text = stagingText(scene('SH001', { actors }), { shot: shot('SH001'), words, names, newStory: true });
+      expect([...text.matchAll(/facing (left|right)/g)].map((m) => m[1]), name).toEqual(want);
+      // And that is the way the build stands them as the scene opens (or as they come on).
+      const ruled = applyStagingRules(
+        actors.map(
+          (a) => ({
+            id: a.id,
+            x: a.x,
+            y: 0.95,
+            height: 0.6,
+            poses: [{ atMs: 0, sprite: `cast/characters/${a.id}/base.png` }],
+            enter: {
+              atMs: a.enter.from === 'none' ? 0 : 800,
+              from: a.enter.from === 'none' ? ('here' as const) : a.enter.from,
+            },
+            hops: [],
+            talk: [],
+            zIndex: 10,
+          })
+        ),
+        [],
+      );
+      const stage = {
+        set: { colour: '#dddddd' },
+        actors: ruled,
+        props: [],
+        pops: [],
+        shapes: [],
+        camera: { keys: [] },
+        effects: [],
+      } as unknown as Parameters<typeof faceTheAction>[0];
+      const built = faceTheAction(stage, 4_000, new Set()).params.actors;
+      expect(built.map((a) => (a.flip ? 'left' : 'right')), name).toEqual(want);
+    }
+    // No other story is told of it: the answer's own turn stands in its text.
+    expect(
+      stagingText(
+        scene('SH001', { actors: [person('clerk', 0.4, { flip: true })] }),
+        { shot: shot('SH001'), words, names },
+      )
+    ).toContain('facing left');
+  });
+
+  it('no way is said for someone the stage may face another way: there before, or alone and walking on', () => {
+    const one = scene('SH001').actors[1]!;
+    const person = (character: string, x: number, o: Partial<SceneOutput['actors'][number]> = {}) => ({
+      ...one,
+      id: character,
+      character,
+      x,
+      exit: null,
+      enter: { at: 'w0', from: 'none' as const },
+      ...o,
+    });
+    const leaves = { exit: { at: 'w8', to: 'right' as const } };
+    const walksOn = { enter: { at: 'w2', from: 'left' as const } };
+    const sits = { poses: [{ at: 'w1', pose: 'seated-at-desk' }] };
+    const court = (key: string, actors: SceneOutput['actors'], set: string | null = 'courtroom') =>
+      scene(key, { set, actors, props: [] });
+    const two = [person('judge', 0.3), person('clerk', 0.7)];
+    // Each row: the scenes before, the scene read, and the way he is told each of its people will face.
+    const rows: [string, SceneOutput[], SceneOutput, (string | null)[]][] = [
+      ['alone, and new to the story', [], court('SH002', [person('judge', 0.7)]), ['left']],
+      // The build may bring them on by the other side, or have them there from the cut.
+      ['alone, walking on', [], court('SH002', [person('judge', 0.7, walksOn)]), [null]],
+      [
+        'two, one of them walking on',
+        [],
+        court('SH002', [person('judge', 0.7, walksOn), person('clerk', 0.3)]),
+        ['left', 'right'],
+      ],
+      ['alone, there yet from the scene before', [court('SH001', two)], court('SH002', [person('judge', 0.3)]), [null]],
+      ['the same, staged to walk on', [court('SH001', two)], court('SH002', [person('judge', 0.3, walksOn)]), [null]],
+      [
+        'the same, after a scene of another place without them',
+        [court('SH001', two), court('SH003', [person('usher', 0.5)], 'street')],
+        court('SH002', [person('judge', 0.3)]),
+        [null],
+      ],
+      [
+        'alone, sent off by the scene just before: they stay, for this one opens on them (KI-795)',
+        [court('SH001', [person('judge', 0.7, leaves)])],
+        court('SH002', [person('judge', 0.7)]),
+        [null],
+      ],
+      [
+        'alone, back in a place they left',
+        [court('SH001', [person('judge', 0.7, leaves)]), court('SH003', [], 'street')],
+        court('SH002', [person('judge', 0.7)]),
+        ['left'],
+      ],
+      [
+        'the same, on the other side: they are stood where they stood',
+        [court('SH001', [person('judge', 0.7, leaves)]), court('SH003', [], 'street')],
+        court('SH002', [person('judge', 0.3)]),
+        [null],
+      ],
+      [
+        'alone, last seen in another place',
+        [court('SH001', two, 'street')],
+        court('SH002', [person('judge', 0.7)]),
+        ['left'],
+      ],
+      ['two, where they were', [court('SH001', two)], court('SH002', two), ['right', 'left']],
+      [
+        'two, changed over',
+        [court('SH001', two)],
+        court('SH002', [person('judge', 0.8), person('clerk', 0.2)]),
+        [null, null],
+      ],
+      [
+        'one of the two seated all through',
+        [court('SH001', two)],
+        court('SH002', [person('judge', 0.3, sits), person('clerk', 0.7)]),
+        [null, 'left'],
+      ],
+      [
+        'a scene with no place borrows the one before',
+        [court('SH001', two)],
+        court('SH002', [person('judge', 0.3)], null),
+        [null],
+      ],
+    ];
+    for (const [name, before, read, want] of rows) {
+      const seen = seenThere([...before, read]);
+      const request = { title: 'T', words, names, total: 1, newStory: true, seen };
+      const said = directReviewPrompt({ ...request, shots: [{ shot: shot('SH002'), brief: 'B', scene: read }] });
+      const people = said.split('\n').filter((l) => /^- .* of the picture tall/.test(l));
+      expect(people.map((l) => /, facing (left|right);/.exec(l)?.[1] ?? null), name).toEqual(want);
+    }
+    // Another picture of a place is that place.
+    const placeOf = (set: string) => set.replace(/-after$/, '');
+    const after = [court('SH001', two), court('SH002', [person('judge', 0.3)], 'courtroom-after')];
+    expect(seenThere(after).get('SH002')!.size).toBe(0);
+    expect([...seenThere(after, placeOf).get('SH002')!]).toEqual([['judge', { x: 0.3, still: true }]]);
+
+    // As the stage builds it: alone at 0.7 they face left; there yet from the scene before, the way they faced.
+    const lone = {
+      actors: [
+        {
+          id: 'judge',
+          x: 0.7,
+          poses: [{ atMs: 0, sprite: 'cast/characters/judge/base.png' }],
+          enter: { atMs: 0, from: 'here' },
+        },
+      ],
+      props: [],
+    } as unknown as Parameters<typeof faceTheAction>[0];
+    expect(faceTheAction(lone, 4_000, new Set()).params.actors[0]!.flip).toBe(true);
+    expect(faceTheAction(lone, 4_000, new Set(['judge'])).params.actors[0]!.flip ?? false).toBe(false);
+  });
+
+  it('his brief says each new thing once, and no other story is told it; the bar is as it was', () => {
+    const system = directReviewSystemPrompt(true);
+    const added = [
+      'is right: never mark it down for that',
+      'You may ask for one more ordinary person',
+      'never for a new thing or place',
+      'Ask for a different place, not a turn.',
+      'may be turned to that instead. The staging says how each will face, where that can be told beforehand.',
+      'never mark a scene down for it, and never ask for the opposite',
+      'through several beats; a reveal or a turn staged like any other shot.',
+      'Read the scenes in order. Where three or more in a row show the same people in the same place',
+    ];
+    for (const words_ of added) {
+      expect(system.split(words_).length - 1, words_).toBe(1);
+      expect(directReviewSystemPrompt()).not.toContain(words_);
+    }
+    // The bar, and who decides the score, are as they were.
+    expect(system).toContain('only a scene you score under 7 is staged again');
+    expect(system).toMatch(/For each scene under 7, give up to three notes/);
+  });
+
+  it("a new story's reads are kept under their own version and priced with what they are told besides", () => {
+    expect([
+      directReviewVersion(),
+      directReviewVersion(false),
+      directReviewVersion(true),
+    ]).toEqual(['direct-review-2', 'direct-review-2', 'direct-review-2+new-story-1']);
+    const [first] = directReviewCalls(20, 5, true).reads;
+    const once = directReviewSystemPrompt(true).length + NEW_STORY_CHARS.perRead;
+    const chars = once + 15 * (DIRECT_REVIEW_CHARS_PER_SCENE + NEW_STORY_CHARS.perScene);
+    expect(first).toEqual({ chars, outputTokens: directReviewOutputTokens(15) });
+    expect(directReviewCalls(20, 5, true).sentBackCalls).toBe(directReviewCalls(20, 5).sentBackCalls);
   });
 });
 
