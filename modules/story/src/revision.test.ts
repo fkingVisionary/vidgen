@@ -93,7 +93,7 @@ describe('a revision of an architecture', () => {
     });
     const revised = buildArchitecture(ArchitectOutput.parse(raw), evidence, selection);
     expect(revised.notes).toContain('Sequence 1: S09 is not a selected unit; ignored');
-    expect(revised.findings.map((f) => f.kind).sort()).toEqual(['BEAT_OUTSIDE_SELECTION', 'CORE_OUTSIDE_SELECTION', 'MISSING_PRESENTATION', 'UNSUPPORTED_FIGURE']);
+    expect(revised.findings.map((f) => f.kind).sort()).toEqual(['BEAT_OUTSIDE_SELECTION', 'CORE_OUTSIDE_SELECTION', 'UNSUPPORTED_FIGURE']);
   });
 
   it('reports what the editor named that did not measurably change', () => {

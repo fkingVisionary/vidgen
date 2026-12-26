@@ -28,13 +28,16 @@ export function countBy<T>(items: readonly T[], key: (t: T) => string): Record<s
   return out;
 }
 
+/** What a prompt says where the evidence does not say what somebody wanted: an empty place invites an invention. */
+export const NOT_RECORDED = '(not recorded)';
+
 /** A candidate followed by the evidence of the claims it cites, for the critic. */
 export function renderCandidateForCritic(d: DraftCandidate, evidence: EvidenceBase): string {
   const lines = [
     `### ${d.ref} — ${d.title} [${d.storyType}]`,
     `hook: ${d.hook}`,
     `characters: ${d.characters.map((c) => `${c.name} (${c.kind}): ${c.role}`).join('; ')}`,
-    `protagonist: ${d.humanStakes.protagonist || '(none recorded)'} | wants: ${d.desire} | could gain: ${d.humanStakes.couldGain} | could lose: ${d.humanStakes.couldLose}`,
+    `protagonist: ${d.humanStakes.protagonist || '(none recorded)'} | wants: ${d.desire || NOT_RECORDED} | could gain: ${d.humanStakes.couldGain} | could lose: ${d.humanStakes.couldLose}`,
     `immediate problem: ${d.humanStakes.immediateProblem}`,
     `setting: ${d.setting} | period: ${d.timePeriod} | on screen: ${d.storyDesign.visualEnvironment}`,
     `conflict: ${d.conflict}`,

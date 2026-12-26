@@ -9,7 +9,7 @@ import { coreClaimsOf, outsidePeople, peopleMentioned, type SelectedUnit } from 
 import type { EvidenceBase } from './evidence.ts';
 import { SECOND_PERSON, checkFigures, orderedKeys } from './rules.ts';
 import type { AnglesOutput } from './schemas.ts';
-import { quoteFoundIn, quotedPassages, titleSimilarity, unknownProperNouns } from './text.ts';
+import { quoteFoundIn, quotedPassages, titleSimilarity, unknownNamesInTitle, unknownProperNouns } from './text.ts';
 
 export interface BuiltAngles {
   angles: StoryAngle[];
@@ -144,7 +144,9 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
     }
 
     // No new facts: figures and years from the units' evidence, no outside or unknown people, no unverified quotations.
-    const texts = [title, r.logline, r.centralQuestion, r.emotionalCentre, r.humanAnchor, opening, r.povStrategy.description, r.resolution, r.differs, ...movements.flatMap((m) => [m.title, m.what]), ...r.strengths, ...r.risks, ...r.unusedUnits.map((u) => u.reason)].map(clean);
+    const titles = [title, ...movements.map((m) => m.title)].map(clean);
+    const told = [r.logline, r.centralQuestion, r.emotionalCentre, r.humanAnchor, opening, r.povStrategy.description, r.resolution, r.differs, ...movements.map((m) => m.what), ...r.strengths, ...r.risks, ...r.unusedUnits.map((u) => u.reason)].map(clean);
+    const texts = [...titles, ...told];
     const figures = checkFigures(texts, claimKeys, evidence, { linkFrom: poolClaims, strictYears: true });
     if (figures.unsupported.length) {
       remove(`uses figures that are not in the story units' evidence: ${figures.unsupported.join(', ')}`);
@@ -155,7 +157,7 @@ export function buildAngles(raw: AnglesOutput, units: readonly SelectedUnit[], e
       remove(`names ${outside.join(', ')}, who is not in the story units' evidence`);
       return;
     }
-    const names = unknownProperNouns(texts.join('\n'), known);
+    const names = [...new Set([...titles.flatMap((t) => unknownNamesInTitle(t, told, known)), ...unknownProperNouns(told.join('\n'), known)])];
     if (names.length) {
       remove(`names ${names.join(', ')}, which the evidence does not know (fictional devices are described, not named)`);
       return;

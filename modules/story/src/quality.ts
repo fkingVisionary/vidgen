@@ -45,6 +45,8 @@ export function computeMiningReport(args: {
   selectionKeys: readonly string[];
   removed: readonly RemovedCandidate[];
   normalizations: readonly string[];
+  /** Chosen parts whose keys could not be read (normalizeSelection). */
+  unreadChoices?: { unknown: readonly string[]; of: number };
   limits?: StoryLimits;
   now?: Date;
 }): QualityReport {
@@ -154,6 +156,12 @@ export function computeMiningReport(args: {
     check('selection_proposal', 'Proposed selection', sel.length >= min && sel.length <= max && sel.length === args.selectionKeys.length ? 'PASS' : 'FAIL', `${plural(sel.length, 'unit')} proposed (expected ${min}–${max})`, sel.length, min),
   );
 
+  // KI-996: with most of its keys unreadable the choice is the ranking's, not the chooser's, and nobody was told.
+  const unread = args.unreadChoices;
+  if (unread && unread.unknown.length * 2 > unread.of) {
+    checks.push(check('choice_read', 'The choice of parts could be read', 'WARN', `The choice could not be read: ${unread.unknown.length} of ${unread.of} chosen parts are not in the pack (${unread.unknown.join(', ')}); the best ranked ones stand in`));
+  }
+
   checks.push(
     check(
       'removed_by_rules',
@@ -201,6 +209,8 @@ export function computeArchitectureReport(args: {
   storyEditor?: StoryEditorVerdict | { unavailable: string } | null;
   /** The channel's policy: where fiction devices are forbidden, the report says whether any is left (a warning). */
   fictionDevices?: FictionDevicePolicy;
+  /** A short film that is one story, told from its whole dossier: the report lists the key facts it leaves out (KI-996). */
+  oneStory?: boolean;
   now?: Date;
 }): QualityReport {
   const { content, evidence } = args;
@@ -242,6 +252,12 @@ export function computeArchitectureReport(args: {
   checks.push(listCheck('selected_units', 'Built from the selected units', [...foreign, ...of('NO_UNIT')], 'Every sequence tells selected story units, and only those'));
   checks.push(listCheck('core_evidence', 'Story evidence is the selected units\' own claims', of('CORE_OUTSIDE_SELECTION', 'BEAT_OUTSIDE_SELECTION', 'NO_EVIDENCE'), 'Every sequence and beat rests only on claims of the selected units (background only orients)'));
 
+  if (args.oneStory) {
+    const told = new Set(seqs.flatMap((s) => [...s.claimKeys, ...s.contextClaims.map((c) => c.claimKey)]));
+    const untold = [...evidence.claims.values()].filter((c) => c.importance === 'KEY' && c.verdict !== 'MYTH' && c.verdict !== 'UNVERIFIED' && !told.has(c.key));
+    checks.push(listCheck('key_facts', 'Key facts not told', untold.map((c) => `${c.key} ${c.statement}`), 'Every key fact of the dossier is in a sequence', 'WARN'));
+  }
+
   const heavy = seqs.filter((s) => s.contextClaims.length > s.claimKeys.length).map((s) => `Sequence ${s.number}: ${s.contextClaims.length} context claims against ${s.claimKeys.length} story claims`);
   const badContext = of('CONTEXT_WITHOUT_PURPOSE');
   checks.push(
@@ -260,8 +276,9 @@ export function computeArchitectureReport(args: {
   });
   checks.push(listCheck('traceable_sources', 'Sources trace to the claims used', [...of('NO_SOURCES'), ...untraceable], 'Every sequence lists the retrieved sources behind its story evidence and its context claims'));
 
-  checks.push(listCheck('presentation', 'Uncertain history keeps its status', of('MISSING_PRESENTATION', 'WRONG_PRESENTATION', 'WEAK_HEDGE', 'MYTH_NOT_INVESTIGATED'), 'Every probable claim is hedged, every disputed one told as a dispute, every unverified one as unconfirmed, every myth as an investigation'));
+  checks.push(listCheck('presentation', 'Uncertain history keeps its status', of('MISSING_PRESENTATION', 'MYTH_NOT_INVESTIGATED'), 'Every probable claim is hedged, every disputed one told as a dispute, every unverified one as unconfirmed, every myth as an investigation'));
   checks.push(listCheck('fiction_labelled', 'Fictional devices are declared', of('UNDECLARED_CHARACTER', 'UNKNOWN_NAME', 'FICTION_NAME_COLLISION', 'COMPOSITE_WITHOUT_BASIS'), 'Every character is declared in the cast; fictional ones are justified and named unlike anyone in the record; no unknown names or places'));
+  checks.push(listCheck('unspoken_names', 'Names in headings, settings and picture notes', of('UNKNOWN_NAME_UNSPOKEN'), 'Every name in a heading, a setting or a note for the pictures is known to the evidence', 'WARN'));
   checks.push(listCheck('fiction_limits', 'Fictional devices are few', of('TOO_MANY_FICTIONAL'), 'At most one POV and two composites', 'WARN'));
   if (args.fictionDevices === 'forbidden') checks.push(listCheck('fiction_policy', 'The channel uses no fiction devices', of('FICTION_DEVICE_FORBIDDEN'), 'Nobody in the story is invented, and nobody is given an invented line', 'WARN'));
   checks.push(listCheck('fiction_boundary', 'Fiction stays out of the record', of('FICTION_IN_DOCUMENTED_BEAT', 'FICTION_REAL_INTERACTION', 'INVENTED_SPEECH_REAL_PERSON'), 'Fictional characters never act in documented events or interact with real people; real people get no invented words'));
@@ -269,7 +286,7 @@ export function computeArchitectureReport(args: {
   checks.push(listCheck('quotations', 'Quotations are verified', of('FICTIONAL_RECORDED_QUOTE', 'UNVERIFIED_QUOTE', 'UNVERIFIED_QUOTATION'), 'Every recorded quotation is verified in the evidence; invented lines belong to fictional characters only'));
   checks.push(listCheck('grounded_people', 'No invented or outside people', of('UNGROUNDED_PERSON', 'CAST_WITHOUT_EVIDENCE', 'PERSON_OUTSIDE_SELECTION'), 'Every real person, group and role is in the selected units or their evidence'));
   checks.push(listCheck('supported_figures', 'Figures and dates come from the evidence', of('UNSUPPORTED_FIGURE'), 'Every figure and date — in beats, speech, setting and visuals — is in the selected units\' evidence'));
-  checks.push(listCheck('setting_and_visuals', 'Setting and visual details are honest', of('SETTING_NOT_IN_EVIDENCE', 'VISUAL_DETAIL_WITHOUT_EVIDENCE'), 'Documented places and times are in the evidence; historical details that must appear cite their claims'));
+  checks.push(listCheck('setting_and_visuals', 'Setting and visual details are honest', of('VISUAL_DETAIL_WITHOUT_EVIDENCE'), 'Documented places and times are in the evidence; historical details that must appear cite their claims'));
 
   checks.push(listCheck('central_question_answered', 'The central question is answered', of('CENTRAL_QUESTION_UNANSWERED'), 'A sequence resolves the central question (Q0)'));
   checks.push(listCheck('continuity', 'One continuous story', of('CONTINUITY_BREAK', 'UNRESOLVED_THREAD', 'UNKNOWN_THREAD', 'CHRONOLOGY_UNMARKED', 'MISSING_TRANSITION'), 'Objects, questions and time carry from sequence to sequence; every sequence hands on to the next', 'WARN'));

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PRESENTATION_INSTRUCTION,
   FICTIONAL_CAST_KINDS,
   PRESENTATION_FOR_VERDICT,
   scriptStyleProfile,
@@ -64,15 +65,6 @@ export function castTokens(m: StoryCastMember): string[] {
   return t;
 }
 
-/** Default wording instruction per presentation, when the architecture gave none for a claim. */
-const DEFAULT_INSTRUCTION: Record<Presentation, string> = {
-  STATE: 'State it.',
-  HEDGE: 'Word it as probable: "records suggest", "it appears", "probably".',
-  PRESENT_AS_DISPUTED: 'Say that it is disputed and by whom, if known.',
-  PRESENT_AS_UNCONFIRMED: 'Say that it cannot be confirmed.',
-  INVESTIGATE_AS_MYTH: 'Tell it as the popular story, then test it against the record.',
-};
-
 export function buildScope(args: { architectureId: string; architectureVersion: number; architecture: StoryArchitectureContentV2; evidence: EvidenceBase; style?: ScriptStyleProfile; fictionDevices?: FictionDevicePolicy; episodeStory?: boolean }): ScriptScope {
   const { architecture: a, evidence } = args;
   const cited = new Set<string>();
@@ -101,7 +93,7 @@ export function buildScope(args: { architectureId: string; architectureVersion: 
     if (verdict === 'ESTABLISHED') continue;
     const given = instructions.get(key);
     const kind = PRESENTATION_FOR_VERDICT[verdict];
-    presentation.set(key, { verdict, presentation: kind, instruction: given && given.presentation === kind ? given.instruction : DEFAULT_INSTRUCTION[kind] });
+    presentation.set(key, { verdict, presentation: kind, instruction: given && given.presentation === kind ? given.instruction : DEFAULT_PRESENTATION_INSTRUCTION[kind] });
   }
   const cast = new Map<string, CastInfo>(a.cast.map((m) => [m.id, { member: m, fictional: FICTIONAL_CAST_KINDS.includes(m.kind), tokens: castTokens(m) }]));
   const castWords = new Set(a.cast.flatMap((m) => wordTokens(m.name)));

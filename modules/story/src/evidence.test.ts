@@ -65,6 +65,18 @@ describe('EvidenceBase.union', () => {
   });
 });
 
+it('marks an interpretation in the list the reviewers read, and no other type of claim (KI-996)', () => {
+  const base = fakeEvidenceInput();
+  const evidence = new EvidenceBase({
+    ...base,
+    claims: [
+      { ...base.claims[0]!, claimType: 'INTERPRETATION', statement: 'The trade was a game.' },
+      { ...base.claims[1]!, claimType: 'EVENT', statement: 'The trade stopped.' },
+    ],
+  });
+  expect(evidence.renderClaimList([...evidence.claims.keys()])).toBe('C001 [ESTABLISHED · INTERPRETATION] The trade was a game.\nC002 [ESTABLISHED] The trade stopped.');
+});
+
 describe('the quotes a prompt shows of a claim (KI-971)', () => {
   type Quote = EvidenceClaim['citations'][number];
   const quote = (q: string, stance: Quote['stance'], quoteVerified = true): Quote => ({

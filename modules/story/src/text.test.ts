@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { WordIndex, extractFigures, figureEvidence, figureSupport, isYear, mentionsName, nameGrounded, nameTokens, normalize, statedFigures, titleSimilarity, withinOneEdit } from './text.ts';
+import {
+  WordIndex,
+  extractFigures,
+  figureEvidence,
+  figureSupport,
+  fullYearRanges,
+  isYear,
+  matchRef,
+  mentionsName,
+  nameGrounded,
+  nameTokens,
+  normalize,
+  statedFigures,
+  statesPeriod,
+  titleSimilarity,
+  unknownNamesInTitle,
+  unknownProperNouns,
+  withinOneEdit,
+  yearPeriods,
+} from './text.ts';
 
 describe('figures', () => {
   it('normalizes thousands separators, ordinals and decades', () => {
@@ -195,6 +214,41 @@ describe('names', () => {
     expect(nameGrounded('', index)).toBe(false);
   });
 
+  it('KI-996: a rank or office before a name is no part of it, and a surname that is a rank stays', () => {
+    const record = new WordIndex('James Buchanan sent Winfield Scott. George Pickett landed. Martin Luther King spoke, and John Major listened.');
+    for (const name of ['President James Buchanan', 'Colonel Winfield Scott', 'Professor Winfield Scott', 'Miss Buchanan', 'Detective Inspector George Pickett', 'Martin Luther King', 'John Major']) {
+      expect(nameGrounded(name, record), name).toBe(true);
+    }
+    // An invented surname is invented under any rank, and another King or Major is not the one on record.
+    for (const name of ['Colonel Dawson', 'President James Dawson', 'Officer Winfield Dawson', 'Stephen King', 'Robert Major', 'Major Dawson', 'Queen']) {
+      expect(nameGrounded(name, record), name).toBe(false);
+    }
+    expect(nameTokens('General van der Berg')).toEqual(['berg']);
+    expect(nameTokens('King Street')).toEqual(['king', 'street']);
+    expect(nameTokens('Prince of Wales')).toEqual(['prince', 'wales']);
+    expect(nameTokens('Detective')).toEqual(['detective']);
+  });
+
+  it('KI-996: a name of two-letter words is found where it is written as a name, and nowhere else', () => {
+    const grounded = (name: string, text: string) => nameGrounded(name, new WordIndex(text));
+    expect(nameTokens('Li Bo')).toEqual(['li', 'bo']);
+    expect(nameTokens('General Wu')).toEqual(['wu']);
+    expect(grounded('Li Bo', 'The mayor, Li Bo, carried the letter.')).toBe(true);
+    expect(grounded('LI BO', 'Witness: LI BO.')).toBe(true);
+    expect(grounded('General Wu', 'Wu waited at the general store.')).toBe(true);
+    for (const text of ['A li is a measure, and bo is a tree.', 'Li met Chen. Bo stayed.', 'Alibo carried it.', 'Bo Li carried it.']) expect(grounded('Li Bo', text), text).toBe(false);
+    expect(grounded('General Wu', 'He ran a general store.')).toBe(false);
+    // An everyday word at the start of a sentence is no name.
+    expect(grounded('Dr. No', 'No one came. No, they said.')).toBe(false);
+    expect(grounded('Dr. No', 'They sent for Dr. No at once.')).toBe(true);
+    expect(mentionsName('Then Li Bo walks in.', 'Li Bo')).toBe(true);
+    expect(mentionsName('So he is in it.', 'Li Bo')).toBe(false);
+    // Longer names, and names that are initials, as before.
+    expect(nameTokens('J. P. Morgan')).toEqual(['morgan']);
+    expect(nameTokens('J. P.')).toEqual([]);
+    expect(nameTokens('Li Bo Chang')).toEqual(['chang']);
+  });
+
   it('measures single edits', () => {
     expect(withinOneEdit('winkel', 'winckel')).toBe(true);
     expect(withinOneEdit('winkel', 'wankel')).toBe(true);
@@ -205,6 +259,98 @@ describe('names', () => {
   it('finds a person mentioned by surname', () => {
     expect(mentionsName('Mackay told the story in 1841.', 'Charles Mackay')).toBe(true);
     expect(mentionsName('The buyers refused to pay.', 'Charles Mackay')).toBe(false);
+  });
+});
+
+describe('capitals that name nobody (KI-996)', () => {
+  const known = new WordIndex('The clerk Harker kept the keys of the bank in a box.');
+
+  it.each(['In Autumn 1859 they dig.', 'They dig in the Summer of 1859.', 'It is Late July.', 'By Mid-August it is over.', 'At Dawn they dig.', 'They dig until Winter 1860.', 'That Winter nobody digs.', 'It is Early Morning.'])('%j says when, and names nobody', (text) => {
+    expect(unknownProperNouns(text, known)).toEqual([]);
+  });
+
+  it.each([
+    ['Then Dawn opens the door.', ['Dawn']],
+    ['They meet Dawn at the quay.', ['Dawn']],
+    ['He smiles at Dawn.', ['Dawn']],
+    ['In the morning Autumn waits.', ['Autumn']],
+    ['Orders come from General Early.', ['General', 'Early']],
+    ['In Winter Dawson waits.', ['Dawson']],
+    ['They sail to Friday Harbor.', ['Harbor']],
+  ])('%j still names somebody or somewhere', (text, names) => {
+    expect(unknownProperNouns(text, known)).toEqual(names);
+  });
+
+  it('a title in Title Case names somebody only where the story, or the title itself, makes it a name', () => {
+    const names = (title: string, ...others: string[]) => unknownNamesInTitle(title, others, known);
+    for (const title of ['A Very Small War', 'The Longest Sunday in the Navy', 'Hymns and Whisky: The Friendly Front', 'Two Blinking Boxes', 'Thirty Seconds to Spare', "They Didn't Blow the Skylight", 'Two Out of Six', 'The Skylight', 'Harker Takes the Keys']) {
+      expect(names(title, 'The clerk waits at the bank.'), title).toEqual([]);
+    }
+    expect(names('Willem Fakerson Arrives', 'The door opens, and Fakerson steps in.')).toEqual(['Fakerson']);
+    expect(names('The Fakerson Affair', 'The clerk meets Fakerson.')).toEqual(['Fakerson']);
+    // First in its sentence, where a capital says nothing: it does something alone, as no thing does.
+    expect(names('The Fakerson Affair', 'The door is open. Fakerson opens the safe.')).toEqual(['Fakerson']);
+    for (const other of ['Boxes blink on the desk.', 'Boxes across the floor.', 'The box opens.', 'Boxes. Then silence.']) expect(names('Two Blinking Boxes', other), other).toEqual([]);
+    expect(names('Hymns and Whisky', 'Whisky flows. They share the whisky.')).toEqual([]);
+    expect(names('Fakerson Robs the Bank', 'The clerk waits.')).toEqual(['Fakerson']);
+    expect(names('A Clerk Called Burgess', 'The clerk waits.')).toEqual(['Burgess']);
+    // An ordinary word before a verb, which the story knows as one.
+    expect(names('The Guard Takes a Bribe', 'The guard looks away.')).toEqual([]);
+  });
+
+  it('a title in sentence case is read as any text is', () => {
+    for (const title of ['The keys of Dawson', 'The Dawson bet', 'A day at Vauxhall with Dawson', 'How Dawson ran', 'Harker and the box']) {
+      expect(unknownNamesInTitle(title, [], known), title).toEqual(unknownProperNouns(title, known));
+    }
+    expect(unknownNamesInTitle('The Dawson bet', [], known)).toEqual(['Dawson']);
+  });
+});
+
+describe('years written short, decades and centuries (KI-996)', () => {
+  it('reads the second year of a range in full, and leaves other pairs of numbers alone', () => {
+    expect(fullYearRanges('1860-72, 1859–60 and 1859/60')).toBe('1860-1872, 1859–1860 and 1859/1860');
+    for (const text of ['2010-12-05', '1860-1872', '1899-05', '1860-72%', 'lot 12-14', '1,860-72']) expect(fullYearRanges(text), text).toBe(text);
+  });
+
+  it('takes decades and centuries out of the numbers of a text', () => {
+    expect(yearPeriods('In the 1850s, a 19th-century town of 400.')).toEqual({
+      periods: [{ figure: '1850', from: 1850, to: 1859 }, { figure: '19', from: 1800, to: 1899 }],
+      rest: 'In the  , a  -century town of 400.',
+    });
+    expect(yearPeriods('the 1800s').periods).toEqual([{ figure: '1800', from: 1800, to: 1899 }]);
+    expect(yearPeriods('the 19th of May 1855, 1855 and 50s').periods).toEqual([]);
+  });
+
+  it('a period is stated by a year in it, a decade of it or its own name, and by nothing else', () => {
+    const states = (evidence: string, text: string) => statesPeriod(evidence, yearPeriods(text).periods[0]!);
+    for (const [evidence, text] of [['On 15 May 1855', 'the 1850s'], ['1849-55', 'the 1850s'], ['1855', '19th-century'], ['in the 1850s', '19th-century'], ['a nineteenth-century clerk', 'the 19th century']] as const) {
+      expect(states(evidence, text), `${evidence} / ${text}`).toBe(true);
+    }
+    for (const [evidence, text] of [['1861', 'the 1850s'], ['1,855 sheep', 'the 1850s'], ['a 19th-century clerk', 'the 1850s'], ['1905', '19th-century'], ['19 men', '19th-century']] as const) {
+      expect(states(evidence, text), `${evidence} / ${text}`).toBe(false);
+    }
+  });
+});
+
+describe('references a model writes its own way (KI-996)', () => {
+  const claims = ['C001', 'C012', 'C014', 'C120'].map((ref) => ({ ref }));
+  const parts = [{ ref: 'S03', title: 'The tavern colleges' }, { ref: 'S04', title: 'The empty case' }, { ref: 'S05', title: 'The empty case' }];
+
+  it.each([['C012', 'C012'], [' C012 ', 'C012'], ['C12', 'C012'], ['c012', 'C012'], ['c0012', 'C012'], ['C012 (PROBABLE)', 'C012']])('reads %j as %s', (given, ref) => {
+    expect(matchRef(given, claims)).toBe(ref);
+  });
+
+  it.each(['C099', 'C013', 'S012', '12', '', 'C012, C014', 'C12-C14', 'the claim about the keys'])('guesses nothing for %j', (given) => {
+    expect(matchRef(given, claims)).toBeNull();
+  });
+
+  it('reads a title that only one of them has', () => {
+    expect(matchRef('the Tavern Colleges', parts)).toBe('S03');
+    expect(matchRef('S4', parts)).toBe('S04');
+    expect(matchRef('S03 — The tavern colleges', parts)).toBe('S03');
+    expect(matchRef('The empty case', parts)).toBeNull();
+    // Two that differ only in what is ignored: nothing is guessed.
+    expect(matchRef('C1', [{ ref: 'C01' }, { ref: 'C001' }])).toBeNull();
   });
 });
 

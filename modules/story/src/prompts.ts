@@ -1,7 +1,7 @@
 import { CONTENT_LIMITS, FICTIONAL_CAST_LIMITS, HISTORY_ECONOMICS_PROFILE, NARRATIVE_MODES, STORY_LIMITS, type FictionDevicePolicy, type RuntimeTarget } from '@docengine/core';
 
 /** Bump when a prompt changes meaningfully (recorded in pack/architecture stats; invalidates saved progress). */
-export const PROMPT_VERSION = 'story-2.1-2026-10-04.1';
+export const PROMPT_VERSION = 'story-2.2-2026-12-26.1';
 
 /**
  * What a channel that forbids fiction devices adds to PROMPT_VERSION: its prompts carry NO_FICTION_IN_THE_STORY. Bump
@@ -164,6 +164,33 @@ FIELDS:
 - notes: caveats the telling must respect; empty if none.`;
 }
 
+/** For a short film, where the candidates are found and where they are chosen (KI-996). */
+export const PARTS_OF_ONE_STORY =
+  'They are the parts of ONE story, and a few of them are joined into one short film: together they must cover how it began, the turning point and how it ended.';
+
+/** The most a prompt repeats of what was approved: it is a reminder of the point, not a source. */
+const APPROVED_CHARS = 800;
+
+/**
+ * What the owner approved this story for, for the steps that find, judge and plan it (KI-996): the hook, the angle and
+ * the cautions of its pitch, which only the research was told. It is no evidence: names and figures in it are checked
+ * against the dossier like any other. Nothing for a project that is no story of an episode.
+ */
+export function approvedLines(project: { kind: string; description: string | null; metadata: unknown }): string[] {
+  if (project.kind !== 'EPISODE_STORY') return [];
+  const brief = (project.metadata as { researchBrief?: unknown } | null)?.researchBrief;
+  const notes = Array.isArray(brief) ? brief.filter((x): x is string => typeof x === 'string') : [];
+  const lines = [...(project.description?.trim() ? [`Hook: ${project.description.trim()}`] : []), ...notes.map((n) => n.trim()).filter(Boolean)];
+  if (lines.length === 0) return [];
+  const text = lines.map((l) => `- ${l.replace(/\s+/g, ' ')}`).join('\n');
+  return [
+    '',
+    '# What was approved',
+    'What this story is for, and what to be careful about. It is not evidence: cite nothing from it, and where the dossier contradicts it the dossier wins.',
+    text.length > APPROVED_CHARS ? `${text.slice(0, APPROVED_CHARS).replace(/\s+\S*$/, '')} …` : text,
+  ];
+}
+
 export interface MiningPromptInput {
   title: string;
   topic: string;
@@ -173,6 +200,10 @@ export interface MiningPromptInput {
   /** Candidates already in the pack (carried over or found earlier in this run). */
   keep: { label: string; title: string; hook: string }[];
   rejected: { title: string; hook: string; editorNotes: string | null }[];
+  /** A short film: its candidates are parts of one story, and a dossier may hold fewer than asked for (KI-996). */
+  oneStory?: boolean;
+  /** What the owner approved (approvedLines). */
+  approved?: readonly string[];
   /** Removed from an earlier attempt in this run, with the reason. */
   removed: { title: string; reason: string }[];
   dossierVersion: number;
@@ -187,7 +218,10 @@ export function miningUserPrompt(p: MiningPromptInput): string {
     `Topic: ${p.topic}`,
     `Target runtime: ${minutes(p.target.minSec)}–${minutes(p.target.maxSec)} minutes`,
     '',
-    `Propose ${p.count} story candidates from research dossier v${p.dossierVersion} below, as varied as the material allows.`,
+    p.oneStory
+      ? `Propose up to ${p.count} story candidates from research dossier v${p.dossierVersion} below, as varied as the material allows; fewer if the dossier holds no more. ${PARTS_OF_ONE_STORY}`
+      : `Propose ${p.count} story candidates from research dossier v${p.dossierVersion} below, as varied as the material allows.`,
+    ...(p.approved ?? []),
   ];
   if (p.editorNotes) parts.push('', `The editor's brief for this pass (follow it):\n${p.editorNotes}`);
   if (p.keep.length) parts.push('', `Already in the pack — do not propose these again or close variants:\n${p.keep.map((k) => `- ${k.label}: ${k.title} — ${k.hook}`).join('\n')}`);

@@ -27,10 +27,69 @@ export function wordTokens(s: string): string[] {
 
 const NAME_PARTICLES = new Set(['van', 'de', 'der', 'den', 'von', 'la', 'le', 'du', 'di', 'da', 'het', 'ten', 'ter', 'of', 'the', 'and', 'jr', 'sr', 'st']);
 const NAME_TITLES = new Set(['sir', 'lord', 'lady', 'mr', 'mrs', 'dr', 'captain', 'mayor', 'burgomaster', 'widow', 'master']);
+/**
+ * Ranks and offices (KI-996). Many are surnames too, so each is a title only at the start of a name and only before
+ * another word of it: "Colonel Winfield Scott" is Winfield Scott, "Martin Luther King" and "John Major" stay whole.
+ */
+const LEADING_TITLES = new Set(
+  (
+    'general colonel major lieutenant sergeant admiral commander president governor senator king queen emperor ' +
+    'kaiser prince princess judge professor doctor miss ms detective inspector officer agent father sister saint'
+  ).split(' '),
+);
+/** Particles that may stand between a title and a surname ("General van der Berg"); "Prince of Wales" stays whole. */
+const SURNAME_PARTICLES = new Set(['van', 'de', 'der', 'den', 'von', 'la', 'le', 'du', 'di', 'da', 'het', 'ten', 'ter']);
+/** What ends the name of a place, where a rank is a word of the name ("King Street", "Queen Victoria Hospital"). */
+const PLACE_ENDS = new Set(
+  (
+    'street road lane avenue square place park bridge palace castle house hall hotel station hospital harbour harbor ' +
+    'island college school club'
+  ).split(' '),
+);
 
-/** Tokens that identify a person: no particles, titles or initials. */
+/** A name without the ranks and offices before it. */
+function withoutLeadingTitles(name: string): string {
+  const words = name.trim().split(/\s+/);
+  const word = (i: number) => wordTokens(words[i] ?? '')[0] ?? '';
+  if (PLACE_ENDS.has(word(words.length - 1))) return name;
+  const isTitle = (i: number) => LEADING_TITLES.has(normalize(words[i]!).replace(/\.$/, ''));
+  const isName = (i: number) => /^\p{Lu}/u.test(words[i]!) || SURNAME_PARTICLES.has(word(i));
+  let from = 0;
+  while (from < words.length - 1 && isTitle(from) && isName(from + 1)) from++;
+  return words.slice(from).join(' ');
+}
+
+/**
+ * Tokens that identify a person: no particles, titles or initials. A name that has nothing else ("Li Bo", "General Wu")
+ * keeps its two-letter words (KI-996): without them such a person was never in the evidence. Two-letter tokens come
+ * from there only, and nameGrounded and mentionsName look for them as a name is written, not as loose words.
+ */
 export function nameTokens(name: string): string[] {
-  return wordTokens(name).filter((t) => t.length >= 3 && !NAME_PARTICLES.has(t) && !NAME_TITLES.has(t) && !/^\d+$/.test(t));
+  const bare = withoutLeadingTitles(name);
+  const identifies = (t: string) => t.length >= 3 && !NAME_PARTICLES.has(t) && !NAME_TITLES.has(t) && !/^\d+$/.test(t);
+  const tokens = wordTokens(bare).filter(identifies);
+  if (tokens.length > 0) return tokens;
+  const written = bare.split(/\s+/).filter((w) => /^\p{Lu}\p{L}/u.test(w) && !w.endsWith('.')).flatMap(wordTokens);
+  const short = written.filter((t) => !NAME_TITLES.has(t) && !['of', 'the', 'and'].includes(t));
+  return short.some((t) => t.length === 2 && !NAME_PARTICLES.has(t)) ? short : [];
+}
+
+/** Tokens of a name that is short words only. */
+const isShortName = (tokens: readonly string[]) => tokens.some((t) => t.length < 3);
+
+/** Everyday two-letter words: one alone, with its capital, starts a sentence ("No one came") and names nobody. */
+const SHORT_WORDS = new Set('am an as at be by do go he if in is it me my no of oh ok on or so to up us we'.split(' '));
+
+/**
+ * Do these words stand next to each other in the text, each with a capital ("Li Bo", "LI BO")? A name that is one
+ * everyday word ("Dr. No") counts only inside a sentence, where nothing but a name has the capital.
+ */
+function writtenAsName(text: string, tokens: readonly string[]): boolean {
+  const plain = text.normalize('NFKD').replace(/\p{M}/gu, '');
+  const everyday = tokens.length === 1 && SHORT_WORDS.has(tokens[0]!);
+  const before = everyday ? '(?<=(?:[\\p{L}\\p{N},;]|(?:Mrs?|Ms|Dr)\\.) )' : '(?<![\\p{L}\\p{N}])';
+  const words = tokens.map((t) => `(?:${t[0]!.toUpperCase()}${t.slice(1)}|${t.toUpperCase()})`).join('[\\s-]+');
+  return new RegExp(`${before}${words}(?![\\p{L}\\p{N}])`, 'u').test(plain);
 }
 
 /** True when a and b differ by at most one inserted, deleted or substituted letter. */
@@ -60,7 +119,7 @@ export class WordIndex {
   /** Longer words, for tolerant matching of early-modern spelling variants. */
   private readonly long: string[];
 
-  constructor(text: string) {
+  constructor(private readonly text: string) {
     this.words = new Set(wordTokens(text));
     this.long = [...this.words].filter((w) => w.length >= 5);
   }
@@ -68,6 +127,11 @@ export class WordIndex {
   has(word: string): boolean {
     if (this.words.has(word)) return true;
     return word.length >= 5 && this.long.some((w) => withinOneEdit(w, word));
+  }
+
+  /** A name of short words, as it is written (KI-996). */
+  hasName(tokens: readonly string[]): boolean {
+    return tokens.every((t) => this.words.has(t)) && writtenAsName(this.text, tokens);
   }
 }
 
@@ -79,6 +143,7 @@ export class WordIndex {
  */
 export function nameGrounded(name: string, index: WordIndex): boolean {
   const tokens = nameTokens(name);
+  if (isShortName(tokens)) return index.hasName(tokens);
   return tokens.length > 0 && tokens.every((t) => index.has(t));
 }
 
@@ -86,6 +151,7 @@ export function nameGrounded(name: string, index: WordIndex): boolean {
 export function mentionsName(text: string, name: string): boolean {
   const words = new Set(wordTokens(text));
   const tokens = nameTokens(name);
+  if (isShortName(tokens)) return writtenAsName(text, tokens);
   const surname = tokens.at(-1);
   return surname !== undefined && words.has(surname);
 }
@@ -115,6 +181,58 @@ export function extractFigures(text: string): string[] {
 export function isYear(figure: string): boolean {
   const n = Number(figure);
   return Number.isInteger(n) && n >= 1000 && n <= 2100;
+}
+
+/** A range of years with its second one written short ("1860-72", "1859–60"); not a date ("2010-12-05"). */
+const SHORT_YEAR_RANGE = /(?<![\d.,-])(1\d|20)(\d\d)(\s?[-–—/]\s?)(\d\d)(?![\d%]|[-–—/.,]\d)/g;
+
+/** A text with both years of its ranges in full ("1860-72" → "1860-1872"): the 72 is a year, not a number (KI-996). */
+export function fullYearRanges(text: string): string {
+  return text.replace(SHORT_YEAR_RANGE, (all, century: string, from: string, dash: string, to: string) =>
+    Number(to) > Number(from) ? `${century}${from}${dash}${century}${to}` : all,
+  );
+}
+
+/** A decade or a century: how extractFigures reads it, and its years. */
+export interface YearPeriod {
+  figure: string;
+  from: number;
+  to: number;
+}
+
+/** "the 1850s", "the 1850's", "the 19th century", "19th-century". */
+const YEAR_PERIOD = /(?<!\d)(1\d|20)(\d)0['’]?s(?!\p{L})|(?<!\d)(1\d|2[01])(?:st|nd|rd|th)(?=[\s-]+centur(?:y|ies))/giu;
+
+/**
+ * The decades and centuries a text writes in digits, and the text without them (KI-996): each names some years and
+ * counts nothing. "The 1800s" is read as the century.
+ */
+export function yearPeriods(text: string): { periods: YearPeriod[]; rest: string } {
+  const periods: YearPeriod[] = [];
+  const rest = text.replace(YEAR_PERIOD, (_all, hundreds?: string, ten?: string, nth?: string) => {
+    const from = nth !== undefined ? (Number(nth) - 1) * 100 : Number(`${hundreds}${ten}0`);
+    periods.push({ figure: nth ?? String(from), from, to: from + (ten === '0' || nth !== undefined ? 99 : 9) });
+    return ' ';
+  });
+  return { periods, rest };
+}
+
+/** A year as evidence writes it: "1855", never the sum "1,200". */
+const YEAR = /(?<![\d.,])(?:1\d|20)\d\d(?![\d,.]*\d)/g;
+/** The tenth to the twenty-first century in words. */
+const CENTURY_WORDS = (
+  'tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth ' +
+  'twenty-first'
+).split(' ');
+
+/** Does this evidence state a decade or century: by a year in it, or by naming it or a decade of it (KI-996)? */
+export function statesPeriod(evidence: string, p: YearPeriod): boolean {
+  const text = fullYearRanges(evidence);
+  const within = (from: number, to: number) => from >= p.from && to <= p.to;
+  if ([...text.matchAll(YEAR)].some((m) => within(Number(m[0]), Number(m[0])))) return true;
+  if (yearPeriods(text).periods.some((q) => within(q.from, q.to))) return true;
+  const inWords = CENTURY_WORDS[Number(p.figure) - 10];
+  return inWords !== undefined && new RegExp(`\\b${inWords}[\\s-]+centur`, 'i').test(text);
 }
 
 // ── Figures as narration says them (KI-925) ──────────────────────────────────
@@ -392,6 +510,36 @@ export function figureSupport(f: StatedFigure, evidence: FigureEvidence): 0 | 1 
   return f.multiplier !== null && !evidence.scaled.has(f.multiplier) && evidence.plain.has(f.multiplier) ? 1 : 0;
 }
 
+// ── References ───────────────────────────────────────────────────────────────
+
+/** The number of a reference ("C012", "c12", "M04 — The title"), as its letter and its digits; null when it is none. */
+function refNumber(ref: string): string | null {
+  const m = /^([A-Z])0*(\d+)\b(?!.*\b[A-Z]\d)/.exec(ref.trim().toUpperCase());
+  return m ? `${m[1]}${m[2]}` : null;
+}
+
+/**
+ * KI-996: the known reference a model meant by `given`: itself, else the only one with the same letter and number
+ * whatever its zeros and case ("C12", "c012" and "C012 (PROBABLE)" are C012), else the only one of that exact title or
+ * name. Null when none or several fit, or when it names more than one ("C012, C014"): nothing is guessed.
+ */
+export function matchRef(given: string, known: readonly { ref: string; title?: string }[]): string | null {
+  const asked = given.trim();
+  if (!asked) return null;
+  if (known.some((k) => k.ref === asked)) return asked;
+  const only = (found: readonly { ref: string }[]) => {
+    const refs = [...new Set(found.map((k) => k.ref))];
+    return refs.length === 1 ? refs[0]! : null;
+  };
+  const number = refNumber(asked);
+  const title = normalize(asked);
+  return (
+    only(known.filter((k) => normalize(k.ref) === title)) ??
+    (number ? only(known.filter((k) => refNumber(k.ref) === number)) : null) ??
+    only(known.filter((k) => k.title !== undefined && normalize(k.title) === title))
+  );
+}
+
 // ── Similarity ───────────────────────────────────────────────────────────────
 
 export function jaccard<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): number {
@@ -420,14 +568,19 @@ export function sentences(text: string): string[] {
 }
 
 /** Words of a sentence as written (case kept, possessive "'s" dropped). */
-function rawWords(sentence: string): string[] {
+export function rawWords(sentence: string): string[] {
   return [...sentence.matchAll(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu)].map((m) => m[0].replace(/['’]s$/u, ''));
 }
 
-/** Capitalised words that are not names: calendar, address, pronouns and film terms. */
-const NOT_NAMES = new Set([
+const CALENDAR = [
   ...['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'],
   ...['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'],
+];
+
+/** Capitalised words that are not names: calendar, address, pronouns and film terms. */
+const NOT_NAMES = new Set([
+  ...CALENDAR,
+  'mid', // "Mid-August 1859"
   ...['christmas', 'easter', 'lent', 'advent', 'pentecost', 'god', 'lord', 'christ', 'mass'],
   ...['i', 'you', 'your', 'yours', 'he', 'she', 'it', 'we', 'they', 'his', 'her', 'its', 'our', 'their', 'one', 'someone', 'somebody', 'everyone', 'everybody', 'anyone', 'nobody', 'no-one', 'each', 'all', 'both', 'many', 'most', 'few', 'some', 'others'],
   ...['the', 'a', 'an', 'this', 'that', 'these', 'those', 'in', 'on', 'at', 'of', 'and', 'or', 'but', 'from', 'to', 'with'],
@@ -441,6 +594,27 @@ const PERSON_VERBS = new Set(
 
 /** Words before a capitalised word that make it a person ("with Anna", "his friend Jan"). */
 const PERSON_CUES = new Set('with named called friend companion neighbour neighbor wife husband son daughter brother sister cousin uncle aunt father mother apprentice servant clerk merchant trader widow master'.split(' '));
+
+/** Seasons and times of day, often written with a capital (KI-996). Some are people's names too: Dawn, Early, Winter. */
+const TIME_NAMES = new Set(
+  (
+    'spring summer autumn fall winter early late today tonight tomorrow yesterday present dawn daybreak sunrise morning ' +
+    'noon midday afternoon evening dusk sunset twilight nightfall night midnight daytime nighttime daylight'
+  ).split(' '),
+);
+export const isTimeWord = (word: string): boolean => TIME_NAMES.has(word);
+/** What stands before a time, and what does so only where a sentence opens with it ("At Dawn they dig", "smiles at Dawn"). */
+const TIME_CUES = new Set('in the that this early late next last every one during'.split(' '));
+const OPENING_TIME_CUES = new Set('at by before after until since from'.split(' '));
+
+/** Does this capitalised word say when, as in "in Autumn 1859" and "Late July"? "Then Dawn opens the door" names Dawn. */
+function saysWhen(words: readonly string[], i: number): boolean {
+  const word = (at: number) => wordTokens(words[at] ?? '')[0] ?? '';
+  const next = word(i + 1);
+  if (!TIME_NAMES.has(word(i)) || PERSON_VERBS.has(next)) return false;
+  if (TIME_CUES.has(word(i - 1)) || (i === 1 && OPENING_TIME_CUES.has(word(0)))) return true;
+  return isYear(next) || TIME_NAMES.has(next) || CALENDAR.includes(next);
+}
 
 /**
  * Proper nouns in a text that the evidence does not know. A capitalised word
@@ -458,6 +632,7 @@ export function unknownProperNouns(text: string, known: { has(word: string): boo
       const lower = wordTokens(w)[0];
       // A capital followed by digits is a reference (claim C014, unit S03, question Q2, cast F1), not a name.
       if (!lower || lower.length < 3 || NOT_NAMES.has(lower) || /^\d/.test(lower) || /^\p{Lu}\d+$/u.test(w) || known.has(lower)) return;
+      if (saysWhen(words, i)) return;
       const next = words[i + 1]?.toLowerCase();
       const prev = words[i - 1]?.toLowerCase();
       const personLike = (next !== undefined && PERSON_VERBS.has(next)) || (prev !== undefined && PERSON_CUES.has(prev));
@@ -466,6 +641,60 @@ export function unknownProperNouns(text: string, known: { has(word: string): boo
     });
   }
   return [...out];
+}
+
+/** Words that make the next one a name in any title ("A Clerk Called Burgess"). */
+const NAMING_CUES = new Set(['named', 'called']);
+
+/** Words Title Case leaves in small letters. */
+const TITLE_SMALL_WORDS = new Set('a an the and or but nor of in on at to for from by with as into onto over than via vs'.split(' '));
+
+/** Is it in Title Case ("Two Blinking Boxes")? Its words after the first have a capital, all but the small ones. */
+function isTitleCase(words: readonly string[]): boolean {
+  const isCapital = (w: string) => /^\p{Lu}/u.test(w);
+  const rest = words.slice(1).filter((w) => isCapital(w) || !TITLE_SMALL_WORDS.has(w));
+  const capitals = rest.filter(isCapital).length;
+  return capitals > 0 && (rest.length - capitals) * 3 <= capitals;
+}
+
+/** Words in -s after a noun that are no verb ("Boxes across the floor"). */
+const NOT_VERBS = new Set('as this its his us across always perhaps sometimes besides towards afterwards less plus thus'.split(' '));
+
+/**
+ * First words of sentences that do something alone ("Fakerson opens the door"): a thing would have an article ("The
+ * box opens"), and several things a verb without -s.
+ */
+function lonelySubjects(text: string): string[] {
+  return sentences(text).flatMap((s) => {
+    const [first, second] = rawWords(s);
+    return first && /^\p{Lu}/u.test(first) && second && /^\p{Ll}+s$/u.test(second) && !NOT_VERBS.has(second) ? [first] : [];
+  });
+}
+
+/**
+ * Proper nouns in a title that the evidence does not know (KI-996). In Title Case a capital says nothing: a word
+ * counts only where the other texts write it as an unknown name too, or where it acts like a person, in the title
+ * ("Fakerson Robs the Bank") or in another text ("Fakerson opens the door"), and no other text has it as an ordinary
+ * word. Any other title is read like any other text.
+ */
+export function unknownNamesInTitle(
+  title: string,
+  otherTexts: readonly string[],
+  known: { has(word: string): boolean },
+): string[] {
+  const found = unknownProperNouns(title, known);
+  const words = rawWords(title);
+  if (found.length === 0 || !isTitleCase(words)) return found;
+  const others = otherTexts.join('\n');
+  const named = new Set(unknownProperNouns(others, known));
+  const ordinary = new Set(rawWords(others).filter((w) => /^\p{Ll}/u.test(w)));
+  const acting = new Set(lonelySubjects(others));
+  const isPerson = (w: string) => {
+    const i = words.indexOf(w);
+    const acts = acting.has(w) || PERSON_VERBS.has(words[i + 1]?.toLowerCase() ?? '');
+    return (acts && !ordinary.has(w.toLowerCase())) || NAMING_CUES.has(words[i - 1]?.toLowerCase() ?? '');
+  };
+  return found.filter((w) => named.has(w) || isPerson(w));
 }
 
 /** Interaction verbs (base and third-person forms): speaking to, touching, trading with. */

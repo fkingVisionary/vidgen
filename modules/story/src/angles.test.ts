@@ -47,6 +47,14 @@ describe('alternative angles', () => {
     ]);
   });
 
+  it('KI-996: a title in Title Case is a title, of the angle and of a movement; an invented person is still refused', () => {
+    const [a] = proposed() as [Angle];
+    const titled = (title: string, movement: string, what = a.movements[0]!.what): Angle => ({ ...a, title, movements: a.movements.map((m, i) => (i === 0 ? { ...m, title: movement, what } : m)) });
+    expect(run([titled('Two Blinking Boxes', 'Thirty Seconds to Spare')]).removed).toEqual([]);
+    expect(run([titled('The Fakerson Affair', 'A Door Opens', 'The door opens for Fakerson.')]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+    expect(run([titled('Two Blinking Boxes', 'Fakerson Robs the Inn')]).removed[0]!.reason).toMatch(/^names Fakerson,/);
+  });
+
   it('drops an approach that is the same film in other words, and keeps at most the number asked for', () => {
     const [a, b, c] = proposed() as [Angle, Angle, Angle];
     const twin: Angle = { ...a, title: 'The investigation, retold (test)', logline: 'Another wording of the same investigation (test).' };

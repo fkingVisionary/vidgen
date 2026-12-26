@@ -1,5 +1,5 @@
 import { scriptStyleProfile, withScriptStyle, type FictionDevicePolicy, type ScriptStyleProfile } from '@docengine/core';
-import { projectStoryChannel } from './style.ts';
+import { projectStoryChannel, sizingMinutes } from './style.ts';
 import {
   AnyStoryArchitectureContent,
   CANDIDATE_PRIORITIES,
@@ -35,12 +35,13 @@ import { ProviderError, outOfCredit } from '@docengine/providers';
 import { z } from 'zod';
 import { blockingCount, buildArchitecture, coreClaimsOf, describeFinding, forbiddenDevices, toArchitectOutput, totalDurationSec, type BuiltArchitecture, type SelectedUnit } from './architecture.ts';
 import { StepCheckpoint } from './checkpoint.ts';
-import { DEFAULT_STORY_CONFIG, type StoryConfig } from './config.ts';
+import { DEFAULT_STORY_CONFIG, isShortFilm, type StoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
 import { diffArchitectures, unaddressedAspects } from './diff.ts';
 import { buildOpportunities, type BuiltOpportunity, type RemovedOpportunity } from './opportunities.ts';
 import {
   DEFAULT_STORY_FRAMING,
+  approvedLines,
   architectRevisionSystemPrompt,
   architectSystemPrompt,
   opportunitiesSystemPrompt,
@@ -52,7 +53,7 @@ import {
 import { computeArchitectureReport, fmtMinutes, type StoryEditorVerdict } from './quality.ts';
 import { orderedKeys } from './rules.ts';
 import { ArchitectOutput, ArchitectRevisionOutput, ArchitectureReviewOutput, OpportunityOutput, StoryEditorOutput } from './schemas.ts';
-import { CostCeiling } from './util.ts';
+import { CostCeiling, NOT_RECORDED } from './util.ts';
 
 /**
  * STORY_ARCHITECTURE stage (Story Engine 2.0). Turns the editor's selection
@@ -140,12 +141,15 @@ class ArchitectureRun {
   private framing = DEFAULT_STORY_FRAMING;
   /** Its profile's narrative.fictionDevices: where they are forbidden its prompts, and its prompt version, say so. */
   private fictionDevices: FictionDevicePolicy = 'allowed';
+  /** A short film (isShortFilm): its report lists the key facts of the dossier it does not tell. */
+  private oneStory = false;
 
   async run(): Promise<Record<string, unknown>> {
     const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
     this.style = channel.style;
     this.framing = channel.framing;
     this.fictionDevices = channel.fictionDevices;
+    this.oneStory = isShortFilm(sizingMinutes(channel.minutes, this.ctx.project));
     this.steps = new StepCheckpoint(this.ctx, STEPS, storyPromptVersion(channel.fictionDevices));
     const started = Date.now();
     const { ctx } = this;
@@ -261,6 +265,7 @@ class ArchitectureRun {
       target,
       storyEditor: storyVerdict,
       fictionDevices: this.fictionDevices,
+      oneStory: this.oneStory,
     });
 
     // How this version came about; for a revision, what actually changed (computed on the final version).
@@ -442,6 +447,8 @@ class ArchitectureRun {
       `# Story evidence: the units' claims (${claimKeys.length})`,
       'Only these claims may be story evidence: beats, cast, names, places, figures and dates. Verified quotations appear in quotation marks under each claim.',
       evidence.renderClaims(claimKeys, { quotes: 3, quoteChars: 360 }),
+      '',
+      'Write titles and settings in sentence case, with a capital only for a real name ("Two blinking boxes", "An open sea at dawn"): a name there is checked against the evidence like any other.',
     ];
     if (background.length) {
       parts.push(
@@ -482,7 +489,7 @@ class ArchitectureRun {
       `Target runtime: about ${fmtMinutes(target.targetSec)} (acceptable ${fmtMinutes(target.minSec)}–${fmtMinutes(target.maxSec)})`,
     ];
     if (editorNotes) parts.push('', `The editor's instructions for this version (follow them):\n${editorNotes}`);
-    parts.push(...this.preferenceLines(preferences));
+    parts.push(...approvedLines(ctx.project), ...this.preferenceLines(preferences));
     if (angle) {
       parts.push('', `# The editor chose this angle (${angle.origin.key} of exploration ${angle.origin.explorationVersion}): build the architecture on it`, renderAngle(angle.angle), 'Follow its central question, mode, POV, opening and movements unless the evidence rules make that impossible; say what you changed and why in orderNote.');
     }
@@ -532,7 +539,7 @@ class ArchitectureRun {
       revision.brief,
     ];
     if (revision.aspects.length) parts.push('', `What is not working, on the editor's checklist: ${revision.aspects.map((a) => REVISION_ASPECT_LABELS[a]).join(', ')}`);
-    parts.push(...this.preferenceLines(preferences));
+    parts.push(...approvedLines(ctx.project), ...this.preferenceLines(preferences));
     if (angle) parts.push('', `# Revise toward this explored angle (${angle.origin.key} of exploration ${angle.origin.explorationVersion}), which the editor chose`, renderAngle(angle.angle));
     parts.push('', `# Architecture v${base.version} (${base.status}) — the version to revise (it is kept unchanged; yours becomes a new version)`);
     if (isArchitectureV2(content)) parts.push(JSON.stringify(toArchitectOutput(content), null, 1));
@@ -588,6 +595,7 @@ class ArchitectureRun {
       `Documentary: ${this.ctx.project.title} — ${this.ctx.project.topic}`,
       `Target runtime: ${fmtMinutes(target.minSec)}–${fmtMinutes(target.maxSec)}; current estimate ${fmtMinutes(totalDurationSec(c))}`,
       `Reconstruction: ${c.reconstruction.level} (${Math.round(c.reconstruction.shares.RECONSTRUCTION * 100)}% reconstruction, ${Math.round(c.reconstruction.shares.FICTION * 100)}% fiction of ${c.reconstruction.beats} beats)`,
+      ...approvedLines(this.ctx.project),
       ...(brief ? ['', `This is a revision. The editor's brief for it:\n${brief}`] : []),
       '',
       `Story units: ${units.map((u) => `${u.key} [${u.reserve ? 'approved, not selected' : u.priority}] ${u.title}`).join('; ')}`,
@@ -962,9 +970,9 @@ export function renderUnit(u: SelectedUnit): string {
     `characters: ${u.characters.map((c) => `${c.name} (${c.kind}): ${c.role}`).join('; ')}`,
   ];
   if (u.humanStakes) {
-    lines.push(`human stakes: ${u.humanStakes.protagonist || '(no protagonist recorded)'} — wants: ${u.desire}; could gain: ${u.humanStakes.couldGain || '—'}; could lose: ${u.humanStakes.couldLose || '—'}; problem: ${u.humanStakes.immediateProblem || '—'}`);
+    lines.push(`human stakes: ${u.humanStakes.protagonist || '(no protagonist recorded)'} — wants: ${u.desire || NOT_RECORDED}; could gain: ${u.humanStakes.couldGain || '—'}; could lose: ${u.humanStakes.couldLose || '—'}; problem: ${u.humanStakes.immediateProblem || '—'}`);
   } else {
-    lines.push(`desire: ${u.desire}`);
+    lines.push(`desire: ${u.desire || NOT_RECORDED}`);
   }
   lines.push(`setting: ${u.setting} | period: ${u.timePeriod}${u.storyDesign ? ` | on screen: ${u.storyDesign.visualEnvironment}` : ''}`, `conflict: ${u.conflict}`, `stakes: ${u.stakes}`, `escalation: ${u.escalation}`, `turning point: ${u.turningPoint}`);
   if (u.storyDesign) lines.push(`reveal: ${u.storyDesign.reveal}`, `cold open idea [${u.storyDesign.coldOpen.basis}]: ${u.storyDesign.coldOpen.text}`);

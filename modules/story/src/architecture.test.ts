@@ -1,4 +1,4 @@
-import { runtimeTarget } from '@docengine/core';
+import { DEFAULT_PRESENTATION_INSTRUCTION, runtimeTarget, type Presentation } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { BLOCKING_FINDINGS, blockingCount, buildArchitecture, forbiddenDevices, toArchitectOutput, type BuiltArchitecture, type FindingKind, type SelectedUnit } from './architecture.ts';
 import { EvidenceBase } from './evidence.ts';
@@ -118,19 +118,17 @@ describe('Story Engine 2.0 architecture: information classes', () => {
     expect(statusOf(report(built), 'information_classes')).toBe('FAIL');
   });
 
-  it('documented fact rests on ESTABLISHED claims only: a probable, disputed or mythical claim is never presented as fact', () => {
+  it('documented fact rests on ESTABLISHED claims only: any other beat is relabelled UNCERTAIN, a myth is refused', () => {
     const built = build(draft(undefined, { allDocumented: true }));
-    expect(details(built, 'DOCUMENTED_NOT_ESTABLISHED')).toEqual([
-      '5: beat 5.2 is presented as documented fact but rests on C006 (PROBABLE): label it UNCERTAIN with its presentation',
-      '5: beat 5.4 is presented as documented fact but rests on C006 (PROBABLE): label it UNCERTAIN with its presentation',
-      '6: beat 6.2 is presented as documented fact but rests on C008 (PROBABLE): label it UNCERTAIN with its presentation',
-      '6: beat 6.3 is presented as documented fact but rests on C018 (PROBABLE): label it UNCERTAIN with its presentation',
-      '6: beat 6.4 is presented as documented fact but rests on C008 (PROBABLE): label it UNCERTAIN with its presentation',
-      '7: beat 7.2 is presented as documented fact but rests on C009 (DISPUTED): label it UNCERTAIN with its presentation',
-      '7: beat 7.3 is presented as documented fact but rests on C009 (DISPUTED): label it UNCERTAIN with its presentation',
-      '7: beat 7.4 is presented as documented fact but rests on C009 (DISPUTED): label it UNCERTAIN with its presentation',
-      '8: beat 8.2 is presented as documented fact but rests on C010 (MYTH): label it UNCERTAIN with its presentation',
+    // KI-996: the verdict settles the label, so the plan is not refused for it.
+    expect(built.content.sequences.slice(4, 7).map((s) => s.beats.map((b) => b.basis).join(' '))).toEqual([
+      'RECONSTRUCTION UNCERTAIN DOCUMENTED UNCERTAIN',
+      'RECONSTRUCTION UNCERTAIN UNCERTAIN UNCERTAIN',
+      'RECONSTRUCTION UNCERTAIN UNCERTAIN UNCERTAIN',
     ]);
+    expect(built.notes).toContain('Sequence 5: beat 5.2 is now UNCERTAIN, not DOCUMENTED: it rests on C006 (PROBABLE)');
+    // A myth told as fact is not mended by another label.
+    expect(details(built, 'DOCUMENTED_NOT_ESTABLISHED')).toEqual(['8: beat 8.2 is presented as documented fact but rests on C010 (MYTH): label it UNCERTAIN with its presentation']);
     expect(details(built, 'MYTH_NOT_INVESTIGATED')).toEqual(['8: beat 8.2 uses a MYTH claim outside an UNCERTAIN beat; myths are told as investigations']);
     const r = report(built);
     expect(r.passed).toBe(false);
@@ -306,37 +304,40 @@ describe('Story Engine 2.0 architecture: speech and quotations', () => {
 });
 
 describe('Story Engine 2.0 architecture: uncertain history keeps its status', () => {
-  it('requires a presentation entry for every claim that is not ESTABLISHED', () => {
+  it('gives every claim that is not ESTABLISHED the presentation its verdict requires where the plan gives none', () => {
     const built = build(draft(undefined, { omitPresentation: true }));
-    expect(details(built, 'MISSING_PRESENTATION')).toEqual([
-      '5: uses C006 (PROBABLE) without saying how the narration must present it (HEDGE)',
-      '6: uses C008 (PROBABLE) without saying how the narration must present it (HEDGE)',
-      '6: uses C018 (PROBABLE) without saying how the narration must present it (HEDGE)',
-      '7: uses C009 (DISPUTED) without saying how the narration must present it (PRESENT_AS_DISPUTED)',
-      '8: uses C010 (MYTH) without saying how the narration must present it (INVESTIGATE_AS_MYTH)',
+    expect(built.findings).toEqual([]);
+    expect(built.content.sequences.flatMap((s) => s.presentation)).toEqual([
+      { claimKey: 'C006', presentation: 'HEDGE', instruction: DEFAULT_PRESENTATION_INSTRUCTION.HEDGE },
+      { claimKey: 'C008', presentation: 'HEDGE', instruction: DEFAULT_PRESENTATION_INSTRUCTION.HEDGE },
+      { claimKey: 'C018', presentation: 'HEDGE', instruction: DEFAULT_PRESENTATION_INSTRUCTION.HEDGE },
+      { claimKey: 'C009', presentation: 'PRESENT_AS_DISPUTED', instruction: DEFAULT_PRESENTATION_INSTRUCTION.PRESENT_AS_DISPUTED },
+      { claimKey: 'C010', presentation: 'INVESTIGATE_AS_MYTH', instruction: DEFAULT_PRESENTATION_INSTRUCTION.INVESTIGATE_AS_MYTH },
     ]);
-    expect(statusOf(report(built), 'presentation')).toBe('FAIL');
+    expect(built.notes).toContain('Sequence 7: the presentation of C009 (DISPUTED) has no instruction: the standard one for PRESENT_AS_DISPUTED is used');
+    expect(statusOf(report(built), 'presentation')).toBe('PASS');
   });
 
-  it('requires the presentation the verdict sets: a disputed claim told as a dispute, a myth as an investigation', () => {
-    const built = build(
-      draft((o) => {
-        seq(o, 7).presentation = [{ claimKey: 'C009', presentation: 'HEDGE', instruction: 'Records suggest it was offered.' }];
-        seq(o, 8).presentation = [{ claimKey: 'C010', presentation: 'PRESENT_AS_DISPUTED', instruction: 'Some say so.' }];
-      }),
-    );
-    expect(details(built, 'WRONG_PRESENTATION')).toEqual([
-      '7: presents C009 (DISPUTED) as HEDGE; a DISPUTED claim needs PRESENT_AS_DISPUTED',
-      '8: presents C010 (MYTH) as PRESENT_AS_DISPUTED; a MYTH claim needs INVESTIGATE_AS_MYTH',
-    ]);
+  it('sets the presentation by the verdict; words for a less careful telling go with their label', () => {
+    const told = (n: number, claimKey: string, presentation: Presentation, instruction: string) =>
+      build(draft((o) => (seq(o, n).presentation = [{ claimKey, presentation, instruction }]))).content.sequences[n - 1]!.presentation[0];
+    const { PRESENT_AS_DISPUTED: disputed, INVESTIGATE_AS_MYTH: myth, HEDGE: hedge } = DEFAULT_PRESENTATION_INSTRUCTION;
+    expect(told(7, 'C009', 'STATE', 'State it plainly.')).toEqual({ claimKey: 'C009', presentation: 'PRESENT_AS_DISPUTED', instruction: disputed });
+    expect(told(7, 'C009', 'HEDGE', 'Records suggest it was offered.')).toEqual({ claimKey: 'C009', presentation: 'PRESENT_AS_DISPUTED', instruction: disputed });
+    expect(told(8, 'C010', 'PRESENT_AS_DISPUTED', 'Some say so.')).toEqual({ claimKey: 'C010', presentation: 'INVESTIGATE_AS_MYTH', instruction: myth });
+    // More careful than its verdict asks: the words stay, after the standard ones.
+    expect(told(5, 'C006', 'PRESENT_AS_UNCONFIRMED', 'Nobody can confirm it.')).toEqual({ claimKey: 'C006', presentation: 'HEDGE', instruction: `${hedge} Nobody can confirm it.` });
   });
 
-  it('a PROBABLE claim is hedged in words ("records suggest", "contemporary accounts indicate")', () => {
-    const withInstruction = (instruction: string) => build(draft((o) => (seq(o, 5).presentation = [{ claimKey: 'C006', presentation: 'HEDGE', instruction }])));
-    expect(withInstruction('Contemporary accounts indicate that many refused to pay.').findings).toEqual([]);
-    expect(withInstruction('Records suggest many buyers refused.').findings).toEqual([]);
-    for (const weak of ['State that many buyers refused to pay.', 'This claim is probable.']) {
-      expect(details(withInstruction(weak), 'WEAK_HEDGE')).toEqual([`5: the instruction for C006 (PROBABLE) must word the hedge, e.g. "records suggest…", "contemporary accounts indicate…" (it says: "${weak}")`]);
+  it('a PROBABLE claim is hedged in words: an instruction that names no doubt gets the standard hedge first', () => {
+    const told = (instruction: string) => build(draft((o) => (seq(o, 5).presentation = [{ claimKey: 'C006', presentation: 'HEDGE', instruction }])));
+    for (const good of ['Contemporary accounts indicate that many refused to pay.', 'Records suggest many buyers refused.']) {
+      expect(told(good).content.sequences[4]!.presentation[0]!.instruction).toBe(good);
+    }
+    for (const weak of ['State that many buyers refused to pay.', 'By most accounts he is the author.']) {
+      const built = told(weak);
+      expect(built.findings).toEqual([]);
+      expect(built.content.sequences[4]!.presentation[0]!.instruction).toBe(`${DEFAULT_PRESENTATION_INSTRUCTION.HEDGE} ${weak}`);
     }
   });
 
@@ -485,13 +486,133 @@ describe('Story Engine 2.0 architecture: no invented names, places, figures or d
         seq(o, 4).visual.mustShow.push({ detail: 'a ledger of debts', claimKeys: [] });
       }),
     );
-    expect(details(built, 'SETTING_NOT_IN_EVIDENCE')).toEqual([
-      '2: the location "Amsterdam" is presented as documented, but Amsterdam is not in this sequence\'s evidence: mark it RECONSTRUCTION or cite the claim',
-      '3: the time of day "midnight" is presented as documented, but the evidence does not give it: mark it RECONSTRUCTION',
+    // KI-996: a place or time its evidence does not give is a reconstruction, and says so.
+    expect(built.content.sequences.slice(0, 3).map((s) => `${s.setting.location.basis} ${s.setting.timeOfDay.basis}`)).toEqual([
+      'DOCUMENTED RECONSTRUCTION',
+      'RECONSTRUCTION RECONSTRUCTION',
+      'RECONSTRUCTION RECONSTRUCTION',
     ]);
-    expect(details(built, 'UNKNOWN_NAME')).toEqual(['2: names "Amsterdam", which is neither in the evidence nor a declared cast member (an invented person or place?)']);
+    expect(built.notes).toEqual(expect.arrayContaining([
+      'Sequence 2: the location "Amsterdam" is now RECONSTRUCTION, not DOCUMENTED: Amsterdam is not in its evidence',
+      'Sequence 3: the time of day "midnight" is now RECONSTRUCTION, not DOCUMENTED: its evidence does not give it',
+    ]));
+    expect(details(built, 'UNKNOWN_NAME')).toEqual([]);
+    expect(details(built, 'UNKNOWN_NAME_UNSPOKEN')).toEqual(['2: writes "Amsterdam" in a heading, the setting or a note for the pictures, and the evidence does not know it: if it is a name, take it out']);
     expect(details(built, 'VISUAL_DETAIL_WITHOUT_EVIDENCE')).toEqual(['4: the detail "a ledger of debts" must appear on screen but cites no claim of this sequence']);
     expect(statusOf(report(built), 'setting_and_visuals')).toBe('FAIL');
+  });
+});
+
+describe('a good plan is not refused for how it is written (KI-996)', () => {
+  const unspoken = (b: BuiltArchitecture) => details(b, 'UNKNOWN_NAME_UNSPOKEN').map((d) => /^\d+: writes "([^"]*)"/.exec(d)?.[1]);
+  const avoided = (b: BuiltArchitecture, n: number) => b.content.sequences[n - 1]!.visual.mustAvoid.filter((x) => x.startsWith('the name "'));
+
+  it.each(['Dawn', 'Dusk', 'Evening', 'Afternoon', 'Golden hour', 'Daytime', 'Unspecified', 'Broad daylight', 'Late afternoon', 'Broad Daylight', 'Dawn, then broad daylight'])('the time of day %j names nobody', (value) => {
+    for (const basis of ['RECONSTRUCTION', 'DOCUMENTED'] as const) expect(build(draft((o) => (seq(o, 1).setting.timeOfDay = { value, basis }))).findings).toEqual([]);
+  });
+
+  it.each(['Late July 1637', 'Autumn 1637', 'Summer 1637', 'Mid-August 1637', 'Early 1637', 'Winter of 1636-37', 'Present day', 'Today', 'The 1630s', '17th century'])('the date %j names nobody', (value) => {
+    expect(build(draft((o) => (seq(o, 1).setting.date = { value, basis: 'RECONSTRUCTION' }))).findings).toEqual([]);
+  });
+
+  it.each(['Inside a cabin', 'Open sea', 'Deck of the ship', 'Various', 'Haarlem', 'Tavern room', 'Outside the town hall, Alkmaar'])('the place %j is no invented one', (value) => {
+    expect(build(draft((o) => (seq(o, 1).setting.location = { value, basis: 'RECONSTRUCTION' }))).findings).toEqual([]);
+  });
+
+  it.each(['A Very Small War', 'The Longest Sunday in the Navy', 'Hymns and Whisky: The Friendly Front', 'Two Blinking Boxes', 'Thirty Seconds to Spare', "They Didn't Blow the Skylight"])('the title %j names nobody', (title) => {
+    expect(build(draft((o) => (seq(o, 1).title = title))).findings).toEqual([]);
+  });
+
+  it('a shot idea may count in camera terms and start its picture with a capital; a figure in a prop is still checked', () => {
+    const shots = ['Close-up: Hands sealing a letter', 'Wide shot – Boats at rest', '35mm lens, 180-degree turn, 24 fps'];
+    expect(build(draft((o) => seq(o, 1).visual.shotIdeas.push(...shots))).findings).toEqual([]);
+    expect(details(build(draft((o) => seq(o, 1).visual.keyObjects.push('a purse of 777 guilders'))), 'UNSUPPORTED_FIGURE')).toEqual(["1: uses the figure 777, which is not in the selected units' evidence"]);
+  });
+
+  it('an unknown name blocks where a viewer would hear it; in a heading, a setting or a picture note it warns, and the pictures leave it out', () => {
+    const heard: [string, (o: ArchitectOutput) => void][] = [
+      ['a beat', (o) => (beat(o, 1, 2).description = 'The traders sail to Friday Harbor (test).')],
+      ['the hook', (o) => (seq(o, 1).openingHook = 'Nobody in Friday Harbor saw it coming.')],
+      ['the reveal', (o) => (seq(o, 1).reveal = 'It was sold in Friday Harbor.')],
+      ['a question', (o) => (seq(o, 1).continuity.opens = [{ id: 'Q7', question: 'Who came from Friday Harbor?' }])],
+    ];
+    for (const [where, change] of heard) {
+      const built = build(draft(change));
+      expect(details(built, 'UNKNOWN_NAME'), where).toEqual(['1: names "Harbor", which is neither in the evidence nor a declared cast member (an invented person or place?)']);
+      expect(blockingCount(built.findings), where).toBeGreaterThan(0);
+    }
+    const shown: [string, (o: ArchitectOutput) => void][] = [
+      ['the place', (o) => (seq(o, 1).setting.location = { value: 'Friday Harbor', basis: 'RECONSTRUCTION' })],
+      ['the title', (o) => (seq(o, 1).title = 'A night in Friday Harbor')],
+      ['the picture', (o) => (seq(o, 1).visual.environment = 'The quay of Friday Harbor.')],
+      ['a prop', (o) => seq(o, 1).visual.keyObjects.push('a sign for Friday Harbor')],
+    ];
+    for (const [where, change] of shown) {
+      const built = build(draft(change));
+      expect(unspoken(built), where).toEqual(['Harbor']);
+      expect(blockingCount(built.findings), where).toBe(0);
+      expect(avoided(built, 1), where).toEqual(['the name "Harbor" written on a sign or a caption (the evidence does not give it)']);
+      expect(statusOf(report(built), 'unspoken_names'), where).toBe('WARN');
+      expect(report(built).passed, where).toBe(true);
+    }
+  });
+
+  it('the line for the pictures is written anew each time: once, and gone with the name', () => {
+    const first = build(draft((o) => (seq(o, 1).title = 'A night in Friday Harbor')));
+    const again = ArchitectOutput.parse(toArchitectOutput(first.content));
+    expect(build(again).content).toEqual(first.content);
+    seq(again, 1).title = 'A night in the tavern';
+    expect(avoided(build(again), 1)).toEqual([]);
+  });
+
+  it('an invented person in a Title Case heading is found by what the story, or the heading, does with the name', () => {
+    const titled = (title: string, description?: string) => build(draft((o) => { seq(o, 1).title = title; if (description) beat(o, 1, 2).description = description; }));
+    expect(details(titled('Willem Fakerson Arrives', 'Fakerson opens the door (test).'), 'UNKNOWN_NAME')).toHaveLength(1);
+    expect(details(titled('Willem Fakerson Arrives', 'The door opens for Fakerson (test).'), 'UNKNOWN_NAME')).toHaveLength(1);
+    expect(unspoken(titled('Fakerson Robs the Inn'))).toEqual(['Fakerson']);
+    // A name on the record is no finding, whatever the case.
+    expect(titled('Jan Testbroek Dies').findings).toEqual([]);
+  });
+
+  it('reads a reference by its letter and number, or by a name only one has, and notes it', () => {
+    const built = build(
+      draft((o) => {
+        const id = castId(o, 'Jan Testbroek');
+        const s = seq(o, 3);
+        s.candidateKeys = ['s3'];
+        s.claimKeys = ['C3', 'c004'];
+        for (const b of s.beats) {
+          b.claimKeys = b.claimKeys.map((k) => k.replace('C00', 'C'));
+          b.castIds = b.castIds.map((c) => (c === id ? 'Jan Testbroek' : c.toLowerCase()));
+        }
+        seq(o, 7).presentation = seq(o, 7).presentation.map((p) => ({ ...p, claimKey: 'C9 (DISPUTED)' }));
+        for (const x of o.sequences) x.continuity.resolves = x.continuity.resolves.map((q) => q.toLowerCase());
+      }),
+    );
+    expect(built.findings).toEqual([]);
+    const { notes: _notes, ...clean } = build(draft());
+    expect(built.content).toEqual(clean.content);
+    expect(built.notes).toEqual(expect.arrayContaining(['Read the claim "C3" as C003', 'Read the story unit "s3" as S03', 'Read the claim "C9 (DISPUTED)" as C009', 'Read the question "q0" as Q0']));
+    expect(built.notes.some((n) => /^Read the cast id "Jan Testbroek" as R\d+$/.test(n))).toBe(true);
+  });
+
+  it('a reference that fits nothing is still refused', () => {
+    const built = build(draft((o) => { beat(o, 1, 2).claimKeys.push('C99', 'C001-C003'); beat(o, 1, 2).castIds.push('R77'); }));
+    expect(details(built, 'UNKNOWN_CLAIM')).toHaveLength(2);
+    expect(kinds(built)).toContain('UNDECLARED_CHARACTER');
+  });
+
+  it("a short film's report lists the key facts its plan does not tell, as a warning; other films' reports have no such line", () => {
+    const three = units.slice(0, 3);
+    const built = build(draft(undefined, {}, three), three);
+    const told = new Set(built.content.sequences.flatMap((s) => s.claimKeys));
+    const check = report(built, { oneStory: true }, three).checks.find((c) => c.id === 'key_facts')!;
+    expect(check).toMatchObject({ status: 'WARN', label: 'Key facts not told' });
+    const untold = [...evidence.claims.values()].filter((c) => c.importance === 'KEY' && !told.has(c.key));
+    expect(untold.length).toBeGreaterThan(0);
+    // Not what nobody established: a myth or an unverified claim may be left out without a word.
+    for (const c of untold) expect(check.detail.includes(c.key), c.key).toBe(c.verdict !== 'MYTH' && c.verdict !== 'UNVERIFIED');
+    expect(statusOf(report(built, {}, three), 'key_facts')).toBeUndefined();
   });
 });
 

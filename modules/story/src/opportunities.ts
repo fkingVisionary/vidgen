@@ -15,7 +15,7 @@ import { coreClaimsOf, outsidePeople, peopleMentioned, type SelectedUnit } from 
 import type { EvidenceBase } from './evidence.ts';
 import { checkFigures, orderedKeys } from './rules.ts';
 import type { OpportunityOutput } from './schemas.ts';
-import { quoteFoundIn, quotedPassages, titleSimilarity, unknownProperNouns, wordTokens } from './text.ts';
+import { quoteFoundIn, quotedPassages, titleSimilarity, unknownNamesInTitle, unknownProperNouns, wordTokens } from './text.ts';
 
 /** A content opportunity that passed the rules, ready to store. */
 export interface BuiltOpportunity {
@@ -121,7 +121,8 @@ export function buildOpportunities(
     }
 
     const opportunityNotes: string[] = [];
-    const texts = [title, hook, centralQuestion, o.standalonePremise, o.angle, o.escalation, o.payoff, o.suggestedEnding, o.visualConcept, o.contextNote, o.whyItWorks].map(clean);
+    const told = [hook, centralQuestion, o.standalonePremise, o.angle, o.escalation, o.payoff, o.suggestedEnding, o.visualConcept, o.contextNote, o.whyItWorks].map(clean);
+    const texts = [title, ...told];
 
     // No new facts.
     const figures = checkFigures(texts, [...claims], evidence, { linkFrom: [...allowed], strictYears: true });
@@ -138,7 +139,7 @@ export function buildOpportunities(
       remove(`names ${outsidePeopleNamed.join(', ')}, who is not in the selected units' evidence`);
       continue;
     }
-    const unknownNames = unknownProperNouns(texts.join('\n'), known);
+    const unknownNames = [...new Set([...unknownNamesInTitle(title, told, known), ...unknownProperNouns(told.join('\n'), known)])];
     if (unknownNames.length) {
       remove(`names ${unknownNames.join(', ')}, which neither the evidence nor the declared cast knows`);
       continue;

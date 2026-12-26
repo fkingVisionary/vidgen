@@ -399,6 +399,15 @@ export const PRESENTATION_FOR_VERDICT: Readonly<Record<ClaimVerdict, Presentatio
   MYTH: 'INVESTIGATE_AS_MYTH',
 };
 
+/** The wording instruction for a claim whose plan gives none, by the presentation its verdict requires. */
+export const DEFAULT_PRESENTATION_INSTRUCTION: Readonly<Record<Presentation, string>> = {
+  STATE: 'State it.',
+  HEDGE: 'Word it as probable: "records suggest", "it appears", "probably".',
+  PRESENT_AS_DISPUTED: 'Say that it is disputed and by whom, if known.',
+  PRESENT_AS_UNCONFIRMED: 'Say that it cannot be confirmed.',
+  INVESTIGATE_AS_MYTH: 'Tell it as the popular story, then test it against the record.',
+};
+
 /** Verdicts whose claims need a presentation instruction (Engine 2 adds PROBABLE to the caveat verdicts). */
 export const PRESENTATION_VERDICTS: readonly ClaimVerdict[] = ['PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYTH'];
 

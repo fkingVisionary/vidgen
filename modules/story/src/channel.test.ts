@@ -8,6 +8,7 @@ import {
   NO_FICTION_IN_THE_STORY,
   PROMPT_VERSION,
   anglesSystemPrompt,
+  approvedLines,
   architectRevisionSystemPrompt,
   architectSystemPrompt,
   criticSystemPrompt,
@@ -39,7 +40,7 @@ describe('the story configuration for the production\'s minutes', () => {
 
   it('a 4–7 minute story: a smaller pack and selection, as many candidates mined as it needs, costs and efforts kept', () => {
     const cfg = scaleStoryConfig(DEFAULT_STORY_CONFIG, { min: 4, max: 7 });
-    expect(cfg.limits).toEqual({ candidates: { fail: 5, min: 7, max: 14 }, selection: { min: 2, max: 5 } });
+    expect(cfg.limits).toEqual({ candidates: { fail: 3, min: 7, max: 14 }, selection: { min: 2, max: 5 } });
     // The pack's minimum and the top-up headroom.
     expect(cfg.mineCount).toBe(11);
     expect(cfg.mineCount).toBeGreaterThanOrEqual(cfg.limits.candidates.min);
@@ -127,6 +128,29 @@ describe("the story prompts name the channel's kind of film", () => {
     expect(selectionSystemPrompt(target)).toContain('select between 5 and 10 primary units');
     expect(selectionSystemPrompt(target, { min: 2, max: 5 })).toContain('select between 2 and 5 primary units');
     expect(selectionSystemPrompt(target, STORY_LIMITS.selection)).toBe(selectionSystemPrompt(target));
+  });
+});
+
+describe('what the owner approved reaches the planner (KI-996)', () => {
+  const story = { kind: 'EPISODE_STORY', description: 'A bridge is gone by lunch.', metadata: { researchBrief: ['Be careful: two of the men are alive.', ' ', 7] } };
+
+  it("a story of an episode: its hook and the pitch's cautions, marked as no evidence", () => {
+    expect(approvedLines(story)).toEqual([
+      '',
+      '# What was approved',
+      expect.stringMatching(/It is not evidence: cite nothing from it/),
+      '- Hook: A bridge is gone by lunch.\n- Be careful: two of the men are alive.',
+    ]);
+  });
+
+  it('any other project, and a story without them: nothing', () => {
+    for (const p of [{ ...story, kind: 'STANDARD' }, { ...story, description: null, metadata: null }, { ...story, description: ' ', metadata: { researchBrief: 'x' } }]) expect(approvedLines(p)).toEqual([]);
+  });
+
+  it('a long one is cut at a word', () => {
+    const text = approvedLines({ ...story, metadata: { researchBrief: ['caution '.repeat(300)] } }).at(-1)!;
+    expect(text.length).toBeLessThanOrEqual(802);
+    expect(text).toMatch(/caution …$/);
   });
 });
 

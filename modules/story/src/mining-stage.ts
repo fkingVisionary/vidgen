@@ -20,7 +20,7 @@ import { Prisma } from '@docengine/database';
 import { NonRetryableError, type StageContext, type StageHandler } from '@docengine/pipeline';
 import { z } from 'zod';
 import { StepCheckpoint } from './checkpoint.ts';
-import { DEFAULT_STORY_CONFIG, scaleStoryConfig, type StoryConfig } from './config.ts';
+import { DEFAULT_STORY_CONFIG, isShortFilm, scaleStoryConfig, type StoryConfig } from './config.ts';
 import { EvidenceBase } from './evidence.ts';
 import {
   applyAssessments,
@@ -36,7 +36,17 @@ import {
   type RemovedCandidate,
   type ScoredCandidate,
 } from './mining.ts';
-import { DEFAULT_STORY_FRAMING, criticSystemPrompt, miningSystemPrompt, miningUserPrompt, selectionSystemPrompt, storyPromptVersion, withStoryFictionPolicy } from './prompts.ts';
+import {
+  DEFAULT_STORY_FRAMING,
+  PARTS_OF_ONE_STORY,
+  approvedLines,
+  criticSystemPrompt,
+  miningSystemPrompt,
+  miningUserPrompt,
+  selectionSystemPrompt,
+  storyPromptVersion,
+  withStoryFictionPolicy,
+} from './prompts.ts';
 import { computeMiningReport } from './quality.ts';
 import { CriticOutput, MiningOutput, SelectionOutput } from './schemas.ts';
 import { CostCeiling, countBy, renderCandidateForCritic } from './util.ts';
@@ -116,6 +126,8 @@ class MiningRun {
   /** Its profile's narrative.fictionDevices: where they are forbidden its prompts, and its prompt version, say so. */
   private fictionDevices: FictionDevicePolicy = 'allowed';
   private minutes = { min: 0, max: 0 };
+  /** A short film: its candidates are the parts of one story (isShortFilm). */
+  private oneStory = false;
 
   async run(): Promise<Record<string, unknown>> {
     const channel = await projectStoryChannel(this.ctx.db, this.ctx.project.id);
@@ -127,6 +139,7 @@ class MiningRun {
     const minutes = sizingMinutes(channel.minutes, this.ctx.project);
     this.minutes = { ...minutes };
     this.cfg = scaleStoryConfig(this.cfg, minutes);
+    this.oneStory = isShortFilm(minutes);
     const started = Date.now();
     const { ctx, cfg } = this;
     const parsedInput = StoryJobInput.safeParse(ctx.job.input ?? {});
@@ -234,7 +247,7 @@ class MiningRun {
     }
 
     // 6. Gate and save.
-    const report = computeMiningReport({ candidates: pool, evidence, selectionKeys: selection.keys, removed, normalizations: [...notes, ...selection.notes], limits: cfg.limits });
+    const report = computeMiningReport({ candidates: pool, evidence, selectionKeys: selection.keys, removed, normalizations: [...notes, ...selection.notes], unreadChoices: selection.unread, limits: cfg.limits });
     this.stats.candidates = pool.length;
     this.stats.selected = selection.keys.length;
     this.stats.resumedSteps = [...this.steps.reused];
@@ -316,6 +329,8 @@ class MiningRun {
                 target,
                 count,
                 editorNotes,
+                oneStory: this.oneStory,
+                approved: approvedLines(ctx.project),
                 keep: keep.map((k, i) => ({ label: k.key || `K${i + 1}`, title: k.title, hook: k.hook })),
                 rejected: prior?.rejected ?? [],
                 removed: removed.map((r) => ({ title: r.title, reason: r.reason })),
@@ -372,11 +387,11 @@ class MiningRun {
           task: 'story.critic',
           schema: CriticOutput,
           schemaName: 'StoryAssessments',
-          system: criticSystemPrompt(this.framing),
+          system: withScriptStyle(criticSystemPrompt(this.framing), this.style, 'story'),
           messages: [
             {
               role: 'user',
-              content: `Documentary: ${ctx.project.title} — ${ctx.project.topic}\n\nAssess each of these ${drafts.length} story candidates. Each is followed by the evidence of the claims it cites.\n\n${drafts.map((d) => renderCandidateForCritic(d, evidence)).join('\n\n')}`,
+              content: `Documentary: ${ctx.project.title} — ${ctx.project.topic}\n${approvedLines(ctx.project).map((l) => `${l}\n`).join('')}\nAssess each of these ${drafts.length} story candidates. Each is followed by the evidence of the claims it cites.\n\n${drafts.map((d) => renderCandidateForCritic(d, evidence)).join('\n\n')}`,
             },
           ],
           effort: cfg.effort.critic,
@@ -409,7 +424,15 @@ class MiningRun {
           messages: [
             {
               role: 'user',
-              content: `Documentary: ${ctx.project.title} — ${ctx.project.topic}${editorNotes ? `\n\nThe editor's brief: ${editorNotes}` : ''}\n\nRanked story candidates:\n${lines.join('\n')}`,
+              content: [
+                `Documentary: ${ctx.project.title} — ${ctx.project.topic}`,
+                ...approvedLines(ctx.project),
+                ...(editorNotes ? ['', `The editor's brief: ${editorNotes}`] : []),
+                '',
+                ...(this.oneStory ? [PARTS_OF_ONE_STORY, ''] : []),
+                'Ranked story candidates:',
+                ...lines,
+              ].join('\n'),
             },
           ],
           effort: cfg.effort.select,
