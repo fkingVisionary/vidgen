@@ -25,6 +25,7 @@ import {
   VISUAL_REALISMS,
   VISUAL_TREATMENTS,
 } from '@docengine/core';
+import { mayMend } from '@docengine/providers';
 import { z } from 'zod';
 
 /**
@@ -164,3 +165,16 @@ export type ShotsOutput = z.infer<typeof ShotsOutput>;
 /** S6 `storyboard.repair`: replacement shots for the beats with repairable blocking findings. */
 export const RepairOutput = z.object({ beats: z.array(z.object({ beatKey: Ref, shots: z.array(ShotOutput).min(1).max(L.shotsPerBeat) }).strict()).max(L.beatsPerSection) }).strict();
 export type RepairOutput = z.infer<typeof RepairOutput>;
+
+/**
+ * KI-998: the lists inside a beat, a shot or a subject that may be cut to their maximum, where a ninth remark cost the
+ * whole answer. Never beats, shots or subjects, nor the people of a shot or a beat, nor the figures of a chart: a cut
+ * there takes a picture, a person or a figure away. Such an answer is asked for again (askStep). No key of these
+ * answers is optional: one written wrong is still missed, and only a key nobody asked for is left out.
+ */
+const INNER_LISTS = [
+  'archBeatIds', 'claimKeys', 'claims', 'continuityNotes', 'designDetails', 'informationCommunicated', 'interactions',
+  'mustAvoid', 'mustShow', 'notes', 'objects', 'overlays', 'rules', 'specifics', 'visualIdentity.palette',
+  'visualIdentity.props',
+];
+for (const answer of [BeatsOutput, ShotsOutput, RepairOutput]) mayMend(answer, { cut: INNER_LISTS, loose: true });

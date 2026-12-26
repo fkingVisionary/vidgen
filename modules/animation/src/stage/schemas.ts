@@ -1,4 +1,5 @@
 import { CAST_BASES, STAGE_CAMERA_EASES, STAGE_SHAPE_KINDS, STAGE_SIDES } from '@docengine/core';
+import type { Mending } from '@docengine/providers';
 import { z } from 'zod';
 
 /**
@@ -165,3 +166,17 @@ export const ChoreographyOutput = z
   })
   .strict();
 export type ChoreographyOutput = z.infer<typeof ChoreographyOutput>;
+
+/**
+ * KI-998: what may be mended in a choreographer's answer, where one slip cost a section's whole staging. The lists of
+ * what happens in a scene are cut to their maximum. Never the scenes, the people and objects in them, those the answer
+ * adds to the cast, nor the path of an object, whose last key is where it lands: such an answer is asked for again. A
+ * floor, a danger or a sound under a key written wrong is left out, and read as not given.
+ */
+export const CHOREOGRAPHY_MENDING: Mending = {
+  cut: [
+    'actors.hops', 'actors.poses', 'actors.talk', 'newCast.poses', 'scenes.camera', 'scenes.pops', 'scenes.shapes',
+    'sound.effects',
+  ],
+  loose: true,
+};

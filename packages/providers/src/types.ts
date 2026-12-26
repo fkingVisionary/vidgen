@@ -118,6 +118,43 @@ export class ProviderError extends Error {
 export const isOutputCutOff = (err: unknown): boolean => err instanceof ProviderError && /output truncated at max_tokens/.test(err.message);
 
 /**
+ * Whether the AI answered, and its answer is not what its schema asks for.
+ * KI-904: an answer that is not JSON at all ("<task>: output was not valid JSON", "<task>: structured output was not
+ * valid JSON") is a mismatch too, asked again with the error: unmatched, it used up one of the render's attempts.
+ *
+ * Only the AI's own answers read so (KI-969). A reply cut off on its way ("HTTP 200 response was not valid JSON", from
+ * the drawing service) is no answer at all, and is waited for as any other failure that passes: taken for a mismatch,
+ * one such reply left a story's only person out of its video, asked for once.
+ */
+export const isSchemaMismatch = (err: ProviderError): boolean =>
+  err.status === undefined &&
+  /output did not match|did not match the schema|output was not valid json/i.test(err.message);
+
+/** The note an ask made again carries when the answer before it did not match its schema. */
+export const answerAgain = (message: string): string =>
+  `YOUR PREVIOUS ANSWER WAS REJECTED by validation: ${message.slice(0, 1500)}. ` +
+  'Answer the same question again, with every field exactly as the schema defines it.';
+
+/**
+ * KI-998: a call to the AI, made once more where its answer did not match its schema and could not be mended, told
+ * what was wrong with it (`correction`, to add to the question): asked again blind, the job's next try paid for the
+ * same question and could get the same slip. `before` runs ahead of the second call: the job's cost ceiling and its
+ * line in the log belong there. Any other failure, and that of the second answer, is the caller's as it was.
+ */
+export async function askedAgain<T>(
+  ask: (correction: string | null) => Promise<T>,
+  before: (message: string) => Promise<unknown>,
+): Promise<T> {
+  try {
+    return await ask(null);
+  } catch (err) {
+    if (!(err instanceof ProviderError) || !isSchemaMismatch(err)) throw err;
+    await before(err.message);
+    return ask(answerAgain(err.message));
+  }
+}
+
+/**
  * Whether a provider failure means the account has no credit left, or (the AI provider) has reached a spending limit:
  * its status 402, which each provider sets for every answer that says so, whatever HTTP status it came with. Nothing
  * more can be bought until someone adds credit or raises the limit, so a job stops and says so rather than going on

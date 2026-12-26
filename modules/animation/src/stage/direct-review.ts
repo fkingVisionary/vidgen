@@ -1,3 +1,4 @@
+import { mayMend } from '@docengine/providers';
 import { z } from 'zod';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { CastPlan, ShotInput, StageWord } from './types.ts';
@@ -84,6 +85,8 @@ export const DirectReviewOutput = z
   })
   .strict();
 export type DirectReviewOutput = z.infer<typeof DirectReviewOutput>;
+/** KI-998: a fourth note on a scene is cut, where it cost the notes on all fifteen. Never the scenes. */
+mayMend(DirectReviewOutput, { cut: ['scenes.issues'] });
 export type DirectScore = DirectReviewOutput['scenes'][number];
 /** One read as the render saves it: the scores, or why it was not made. */
 export const DirectReviewSaved = z.object({ scores: z.array(DirectReviewOutput.shape.scenes.element), note: z.string().nullable() });

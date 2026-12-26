@@ -2,7 +2,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { estimateCost } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ProviderError, outOfCredit } from '../types.ts';
+import { mayMend } from '../mend.ts';
+import { ProviderError, isSchemaMismatch, outOfCredit } from '../types.ts';
 import { ANTHROPIC_RATES, AnthropicAIProvider, type AnthropicClientLike } from './anthropic.ts';
 
 type Msg = Anthropic.Beta.Messages.BetaMessage;
@@ -252,12 +253,89 @@ describe('AnthropicAIProvider', () => {
     expect(clipped.length).toBeLessThanOrEqual(40);
     expect(clipped).toBe('A wide shot of the courthouse steps at…');
     expect(r.object.shots[0]!.composition).toBe('short');
-    expect(r.meta.costNote).toMatch(/1 over-long text field\(s\) clipped to their limits$/);
+    expect(r.meta.costNote).toMatch(/1 over-long text field\(s\) clipped to their limits \(shots\.1\.composition\)$/);
 
     // Any other issue still fails the call (and length clipping does not hide it).
     const mixed = JSON.stringify({ shots: [{ key: 7, composition: long }], note: 'fine' });
     const bad = new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(message({ text: mixed })).client });
     await expect(bad.generateObject({ task: 't', schemaName: 'S', schema, messages: [] })).rejects.toThrow(/did not match S \(shots\.0\.key: /);
+  });
+
+  // KI-998: a schema the service will not hold the answer to. The first call is refused for it, the second is answered.
+  const mending = (text: string, schema: z.ZodType, taskName = 'storyboard.shots') => {
+    const refusal = 'The compiled grammar is too large, which would cause performance issues.';
+    const error = { type: 'error', error: { type: 'invalid_request_error', message: refusal } };
+    const replies: (Msg | Error)[] = [new Anthropic.BadRequestError(400, error, `400 ${refusal}`, new Headers()), message({ text })];
+    const client: AnthropicClientLike = {
+      beta: {
+        messages: {
+          stream() {
+            const next = replies.shift()!;
+            return { finalMessage: async () => (next instanceof Error ? Promise.reject(next) : next) };
+          },
+        },
+      },
+    };
+    const ai = new AnthropicAIProvider({ model: 'claude-opus-5-5', client });
+    return ai.generateObject({ task: taskName, schemaName: 'S', schema, messages: [] });
+  };
+  const Claims = z.object({ claims: z.array(z.object({ text: z.string(), kind: z.enum(['FACT', 'IN_DISPUTE']) })), note: z.string() });
+
+  it.each<[name: string, text: string, claims: { text: string; kind: string }[], note: RegExp]>([
+    [
+      'a quote not escaped',
+      '{"claims":[{"text":"The sign read "closed" that day","kind":"FACT"},{"text":"b","kind":"FACT"}],"note":"n"}',
+      [{ text: 'The sign read "closed" that day', kind: 'FACT' }, { text: 'b', kind: 'FACT' }],
+      /JSON repaired at 2 place\(s\): 2 quote\(s\) not escaped, first fault at character 36 of 107, near: .{60}$/,
+    ],
+    [
+      'a comma after the last claim',
+      '{"claims":[{"text":"a","kind":"FACT"},],"note":"n"}',
+      [{ text: 'a', kind: 'FACT' }],
+      /JSON repaired at 1 place\(s\): 1 comma\(s\) too many, first fault at character 39 of 51, near: /,
+    ],
+    [
+      'a line break in a claim, and a word of the list written another way',
+      'Here it is:\n```json\n{"claims":[{"text":"a\nb","kind":"In dispute"}],"note":"n"}\n```',
+      [{ text: 'a\nb', kind: 'IN_DISPUTE' }],
+      /JSON repaired at 1 place\(s\): 1 raw line break\(s\) .*; 1 word\(s\) matched to their list \(claims\.0\.kind: "In dispute" as IN_DISPUTE\)$/,
+    ],
+  ])('KI-998: mends %s in a paid answer, and its cost note says what and where', async (_name, text, claims, note) => {
+    const r = await mending(text, Claims);
+    expect(r.object).toEqual({ claims, note: 'n' });
+    expect(r.meta.costNote).toMatch(/JSON schema given as instructions/);
+    expect(r.meta.costNote).toMatch(note);
+  });
+
+  it('KI-998: an answer that cannot be mended is refused in the words its callers know, with the place, and billed', async () => {
+    const cut = `{"claims":[{"text":"${'a'.repeat(300)}","kind":"FACT"},{"text":"b","ki`;
+    const err = (await mending(cut, Claims).catch((e: unknown) => e)) as ProviderError;
+    expect(err.message).toMatch(/^\[anthropic\] storyboard\.shots: output was not valid JSON \(at character 336 of 336, near: a+","kind":"FACT"\}\)$/);
+    expect(err).toMatchObject({ retryable: true, meta: { usage: expect.arrayContaining([{ unit: 'OUTPUT_TOKENS', quantity: 500 }]) } });
+    expect(isSchemaMismatch(err)).toBe(true);
+    // JSON put right, and still not what was asked for: the error says both.
+    const wrong = '{"claims":[{"text":"The "one" there","kind":"RUMOUR"}],"note":"n"}';
+    await expect(mending(wrong, Claims)).rejects.toThrow(/output did not match S \(claims\.0\.kind: .*\); JSON repaired at 2 place\(s\)/);
+  });
+
+  it('KI-998: a list too long is cut only where its module says so, and a claim is never lost', async () => {
+    const Script = z.object({ claims: z.array(z.string()).max(2), notes: z.array(z.string()).max(2) });
+    const reply = (over: object) => JSON.stringify({ claims: ['a', 'b'], notes: ['n'], ...over });
+    const Marked = mayMend(Script.clone(), { cut: ['notes'] });
+    const r = await mending(reply({ notes: ['n', 'm', 'o'] }), Marked);
+    expect(r).toMatchObject({ object: { claims: ['a', 'b'], notes: ['n', 'm'] }, meta: { costNote: expect.stringMatching(/; 1 list\(s\) cut to their maximum \(notes: 3 to 2\)$/) } });
+    await expect(mending(reply({ claims: ['a', 'b', 'c'] }), Marked)).rejects.toThrow(/did not match S \(claims: /);
+    await expect(mending(reply({ notes: ['n', 'm', 'o'] }), Script)).rejects.toThrow(/did not match S \(notes: /);
+  });
+
+  it('KI-998: characters the database cannot store are put right in an object and in plain text', async () => {
+    const text = '{"claims":[{"text":"V\\u0000e4stberga \\ud83d","kind":"FACT"}],"note":"n"}';
+    const r = await mending(text, Claims);
+    expect(r.object).toEqual({ claims: [{ text: 'V\u00e4stberga \ufffd', kind: 'FACT' }], note: 'n' });
+    expect(r.meta.costNote).toMatch(/; 2 character\(s\) the database cannot store put right$/);
+    const plain = (text: string) => new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(message({ text })).client }).generateText({ task: 't', messages: [] });
+    expect(await plain('V\u0000e4st')).toMatchObject({ text: 'V\u00e4st', meta: { costNote: expect.stringMatching(/; 1 character\(s\) the database/) } });
+    expect((await plain('V\u00e4st')).meta.costNote).not.toMatch(/character/);
   });
 
   it('keeps billed usage on errors when output is invalid JSON or fails the schema', async () => {

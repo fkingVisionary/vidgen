@@ -370,6 +370,13 @@ export class RunwareImageProvider implements ImageProvider {
     }
     let image = sniffImage(bytes);
     if (!image) throw billed('The downloaded file is not a PNG or JPEG image', true);
+    // KI-998: decoded once in full. A damaged picture can have a good header, and then ended the render's try at its
+    // key-out; refused here, it is asked for again like any other picture that cannot be used (KI-969).
+    try {
+      await sharp(bytes).raw().toBuffer();
+    } catch (err) {
+      throw billed('The downloaded picture is damaged', true, err);
+    }
     if (image.width !== req.width || image.height !== req.height) {
       // A model that does not promise the exact size may answer the same shape a few pixels off: resized, and said so.
       if (row?.exactSize !== false || !sameShape(image, req)) throw billed(`The image is ${image.width}×${image.height}, not the requested ${req.width}×${req.height}`, false);

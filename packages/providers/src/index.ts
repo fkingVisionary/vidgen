@@ -1,6 +1,7 @@
 export { withOrderGuard, OrderSpendError, type OrderSpendRequest, type OrderGuard } from './order-guard.ts';
 export * from './types.ts';
 export * from './ai.ts';
+export { mayMend, mendAnswer, type Mending } from './mend.ts';
 export * from './research.ts';
 export * from './voice.ts';
 export * from './voice-settings.ts';

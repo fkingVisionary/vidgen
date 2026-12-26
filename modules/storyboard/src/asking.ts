@@ -1,6 +1,6 @@
 import { type ScriptStyleProfile, type StoryboardInputs, type StoryboardQaFinding } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
-import { isOutputCutOff } from '@docengine/providers';
+import { askedAgain, isOutputCutOff } from '@docengine/providers';
 import type { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { halfSteps, stepKind, type StoryboardConfig } from './config.ts';
@@ -70,6 +70,10 @@ export interface Question<T> {
  * One model call through the ledger, checkpointed with the model that served it; the call, or its reuse, reported as
  * progress. An answer cut off at the output limit is checkpointed as cut off, and CUT_OFF is what the call gives, now
  * and to every retry of the job.
+ *
+ * KI-998: an answer that does not match its schema is asked for once more at once, told what was wrong with it, behind
+ * the job's cost ceiling. The job's next try asked the same question blind, for the same price, and could get the same
+ * slip. Twice wrong fails the try, as one wrong answer did.
  */
 export async function askStep<T>(a: Asking, step: string, q: Question<T>, content: string, what: string = step): Promise<T | typeof CUT_OFF> {
   const { ctx, cfg } = a;
@@ -78,8 +82,8 @@ export async function askStep<T>(a: Asking, step: string, q: Question<T>, conten
   const saved = await a.steps.step<{ output: T; model: string } | { cutOff: true }>(step, z.union([Called(q.schema), CutOffMark]), async () => {
     called = true;
     await ctx.progress(`Planning ${what} (a model call)`, { step });
-    try {
-      const r = await ctx.callProvider(
+    const ask = (correction: string | null) =>
+      ctx.callProvider(
         'ai',
         'generateObject',
         () =>
@@ -89,14 +93,23 @@ export async function askStep<T>(a: Asking, step: string, q: Question<T>, conten
             schemaName: q.schemaName,
             system: sentPrompt(q.system, a.style, a.people),
             ...(q.cache ? { cacheSystemPrompt: true } : {}),
-            messages: [{ role: 'user', content }],
+            messages: [{ role: 'user', content: correction ? `${content}\n\n${correction}` : content }],
             effort: cfg.effort[kind],
             maxTokens: cfg.maxTokens[kind],
             ...(cfg.models[kind] ? { model: cfg.models[kind] } : {}),
             signal: ctx.signal,
           }),
-        { request: { task: q.task, step, promptVersion: a.promptVersion }, summarize: (x) => q.summarize(x.object) },
+        {
+          request: { task: q.task, step, promptVersion: a.promptVersion, ...(correction ? { attempt: 2 } : {}) },
+          summarize: (x) => q.summarize(x.object),
+        },
       );
+    try {
+      const r = await askedAgain(ask, async (why) => {
+        await a.check();
+        const again = 'the answer did not have the form asked for, so it is asked for once more, told what was wrong';
+        await ctx.progress(`Planning ${what}: ${again} (a model call)`, { step, again: true, why: why.slice(0, 500) });
+      });
       return { output: r.object, model: r.meta.model ?? 'the provider default' };
     } catch (err) {
       // The ledger has the call, failed and billed. Saved as cut off, it is the one call no retry makes again.

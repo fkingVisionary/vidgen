@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LOOK_THRESHOLD_RANGE, RenderStageParams, honestyLabelsOf, narratorZone, type ChannelNarrator, type ChannelStyleGuideContent, type LookSceneScore } from '@docengine/core';
-import type { ChatImage, ProviderError } from '@docengine/providers';
+import { mayMend, type ChatImage, type ProviderError } from '@docengine/providers';
 import { z } from 'zod';
 import { cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, guideInEveryScene, lookWords, onScreenTextOf, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type StagingRules } from '../visual-policy.ts';
 import { clearOfCornerX } from './narrator.ts';
@@ -124,6 +124,11 @@ export const LookJudgeOutputWithCast = z
     scenes: z.array(z.object({ ...SCENE_ANSWER, castDefects: z.array(CastDefect).max(6).optional() }).strict()).max(LOOK_BATCH_SCENES),
   })
   .strict();
+
+/** KI-998: the remarks on a scene may be cut to their maximum. Never the scenes: no cut knows which to leave out. */
+for (const answer of [LookJudgeOutput, LookJudgeOutputWithCast]) {
+  mayMend(answer, { cut: ['scenes.issues', 'scenes.castDefects'] });
+}
 
 /** One scene's answer, with the cast defects where they are asked for. */
 export type LookJudgeAnswer = LookJudgeOutput['scenes'][number] & { castDefects?: { item: string; defect: string }[] };
