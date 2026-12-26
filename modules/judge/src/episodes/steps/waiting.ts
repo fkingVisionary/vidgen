@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { storyLaneOf } from '@docengine/core';
-import type { Prisma } from '@docengine/database';
+import { WHOLE_BOARD, type Prisma } from '@docengine/database';
 import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler, HoldSpec } from '../director-ctx.ts';
 
 /**
@@ -138,7 +138,7 @@ export async function loadOwnerWaits(ctx: DirectorCtx, snap: EpisodeSnapshot): P
   if (!boards.length) return ownerWaitsOf(snap);
   const rows = await ctx.db.animationRender.findMany({
     // KI-927: of a whole-script storyboard, as the lane reads it: a preview's render is not the story's.
-    where: { projectId: { in: boards }, storyboard: { scope: 'FULL' } },
+    where: { projectId: { in: boards }, storyboard: WHOLE_BOARD },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { projectId: true, status: true, storyboard: { select: { status: true } } },
   });

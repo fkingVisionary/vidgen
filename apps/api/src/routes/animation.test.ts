@@ -1,6 +1,7 @@
 import { ConflictError } from '@docengine/pipeline';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
+import { meets } from '../../../../test/fixtures/where.ts';
 import type { AppContainer } from '../container.ts';
 import { animationRoutes } from './animation.ts';
 
@@ -19,6 +20,10 @@ interface Board {
   scope: 'FULL' | 'PARTIAL';
   status: string;
   version: number;
+  /** What a preview was timed by, and the approved storyboards of its project (KI-992). */
+  voiceRun?: { kind: string };
+  voiceAssembly?: { complete: boolean };
+  project?: { kind: string; storyboards: { scope: string; status: string }[] };
 }
 
 let open: FastifyInstance[] = [];
@@ -35,7 +40,7 @@ async function start(boards: Board[]) {
     db: {
       project: { findUnique: async () => ({ id: PROJECT, slug: 'the-robbers', channelGuideId: null, format: null, channel: null }) },
       storyboard: {
-        findFirst: async (a: { where: Partial<Board> }) => boards.filter((b) => Object.entries(a.where).every(([k, v]) => b[k as keyof Board] === v)).sort((x, y) => y.version - x.version)[0] ?? null,
+        findFirst: async (a: { where: Record<string, unknown> }) => boards.filter((b) => meets(b, a.where)).sort((x, y) => y.version - x.version)[0] ?? null,
       },
     },
     animation: {
@@ -62,6 +67,13 @@ describe('GET /api/projects/:id/animation/estimate', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ storyboardId: FULL, totalUsd: 4 });
     expect(s.estimated).toEqual([FULL]);
+  });
+
+  it("estimates a story's preview planned on its whole recording by default (KI-992), a film's never", async () => {
+    const whole = (kind: string): Board => ({ ...board(PREVIEW, 'PARTIAL', 2), voiceRun: { kind: 'FULL' }, voiceAssembly: { complete: true }, project: { kind, storyboards: [] } });
+    const s = await start([whole('EPISODE_STORY')]);
+    expect((await s.estimate()).json()).toMatchObject({ storyboardId: PREVIEW });
+    expect((await (await start([whole('FILM')])).estimate()).statusCode).toBe(409);
   });
 
   it('estimates a preview when it is named', async () => {

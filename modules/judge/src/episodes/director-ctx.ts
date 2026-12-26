@@ -17,7 +17,7 @@ import {
   type JudgeGate,
   type ProjectStatus,
 } from '@docengine/core';
-import type { Database, Job, Judgement, Prisma, Tx } from '@docengine/database';
+import { atTheirBoard, type Database, type Job, type Judgement, type Prisma, type Tx } from '@docengine/database';
 import { EVENT, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { AnimationService } from '@docengine/animation';
 import type { EscalationCode } from '../autopilot.ts';
@@ -316,7 +316,9 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   const frameJobs = await db.job.findMany({ where: { projectId: e.frameProjectId }, select: { id: true, type: true, status: true, input: true, error: true, result: true, createdAt: true, completedAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   const candidates = await db.episodeCandidate.findMany({ where: { episodeId }, orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }] });
   candidates.sort((a, b) => a.rank - b.rank || keyNumber(a.candidateKey) - keyNumber(b.candidateKey));
-  const projects = await db.project.findMany({ where: { episodeId, kind: 'EPISODE_STORY' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, status: true, failedFromStatus: true, archivedAt: true, phaseSeq: true, autopilotLeaseUntil: true, statusChangedAt: true } });
+  const stored = await db.project.findMany({ where: { episodeId, kind: 'EPISODE_STORY' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, title: true, status: true, failedFromStatus: true, archivedAt: true, phaseSeq: true, autopilotLeaseUntil: true, statusChangedAt: true } });
+  // KI-992: a story whose whole storyboard was approved as a preview stands at its approved storyboard, not before it.
+  const projects = await atTheirBoard(db, stored);
   const ids = projects.map((p) => p.id);
   const jobs = ids.length ? await db.job.findMany({ where: { projectId: { in: ids } }, select: { id: true, projectId: true, type: true, status: true, error: true, completedAt: true, createdAt: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];
   const judgements = ids.length ? await db.judgement.findMany({ where: { projectId: { in: ids }, gate: 'COMMISSION', advisory: false }, select: { id: true, projectId: true, createdAt: true, artifactVersion: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) : [];

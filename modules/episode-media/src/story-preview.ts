@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { getEffectiveGuide, projectGuide } from '@docengine/animation';
 import { CAPTION_LOOK_CUE_STYLE, type CaptionLook } from '@docengine/core';
-import type { Database, Prisma } from '@docengine/database';
+import { WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
 import { NotFoundError } from '@docengine/pipeline';
 import { buildAssetKey, fileStorage, type StorageProvider } from '@docengine/providers';
 import { CAPTION_BURN_VERSION, burnCaptions, episodeCues, probeVideo, TARGET_STREAM } from '@docengine/render';
@@ -69,7 +69,7 @@ async function resolvePreview(db: Database, a: StoryPreviewSource): Promise<Reso
   if (!a.storyProjectId && !a.renderId) throw new NotFoundError('Finished story render', 'neither a story project nor a render was named');
   const render = await db.animationRender.findFirst({
     // KI-927: a story named without a render is its whole render, as the episode shows it; a render named is that one.
-    where: { status: 'SUCCEEDED', assetId: { not: null }, ...(a.storyProjectId ? { projectId: a.storyProjectId } : {}), ...(a.renderId ? { id: a.renderId } : { storyboard: { scope: 'FULL' } }) },
+    where: { status: 'SUCCEEDED', assetId: { not: null }, ...(a.storyProjectId ? { projectId: a.storyProjectId } : {}), ...(a.renderId ? { id: a.renderId } : { storyboard: WHOLE_BOARD }) },
     orderBy: { createdAt: 'desc' },
     select: { id: true, assetId: true, projectId: true },
   });

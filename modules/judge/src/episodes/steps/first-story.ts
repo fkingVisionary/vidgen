@@ -1,4 +1,5 @@
 import { statusIndex } from '@docengine/core';
+import { APPROVED_WHOLE_BOARD, WHOLE_BOARD } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import { budgetCheck, renderMaxCostUsd, stepEstimateUsd } from '../../budget.ts';
 import { episodeBudget } from '../budget.ts';
@@ -101,13 +102,13 @@ export async function loadFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, li
   const revised = await db.projectEvent.findFirst({ where: { projectId, type: EVENT.SCRIPT_REVISION_REQUESTED }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } });
   const newest = await db.animationRender.findFirst({
     // KI-927: of the whole story's storyboard: a preview's render is not the one the owner asked for.
-    where: { projectId, storyboard: { scope: 'FULL' } },
+    where: { projectId, storyboard: WHOLE_BOARD },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { createdAt: true, status: true, job: { select: { status: true } } },
   });
   const done = await db.animationRender.findFirst({
     // KI-927: of the whole story's storyboard, as PRODUCING reads it: a render of an approved preview is not watched.
-    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL', status: 'APPROVED' } },
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: APPROVED_WHOLE_BOARD },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, storyboardId: true, voiceAssemblyId: true, storyboard: { select: { version: true } } },
   });

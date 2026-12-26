@@ -1,5 +1,5 @@
 import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, PRESENTER_SET_KEYS, TransitionError, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
-import type { Database, Prisma } from '@docengine/database';
+import { APPROVED_WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError } from '@docengine/pipeline';
 import { budgetCheck, spentUsd, stepEstimateUsd } from '../../budget.ts';
 import { EpisodeBudgetUnreadableError, frameCapUsd } from '../budget.ts';
@@ -628,7 +628,7 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
   const ids = open.map((s) => s.storyProjectId!);
   const renders = await db.animationRender.findMany({
     // KI-927: of the whole story's storyboard, as its Autopilot renders it: a render of an approved preview is not it.
-    where: { projectId: { in: ids }, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL', status: 'APPROVED' } },
+    where: { projectId: { in: ids }, status: 'SUCCEEDED', assetId: { not: null }, storyboard: APPROVED_WHOLE_BOARD },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, projectId: true, assetId: true, voiceAssemblyId: true, report: true, createdAt: true, asset: { select: { durationMs: true } } },
   });

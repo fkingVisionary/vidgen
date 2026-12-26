@@ -65,18 +65,23 @@ export async function narrated(db: Database, projectId: string, ms: number, prof
   return assembly.id;
 }
 
-/** A finished member render of the story: storyboard approved, render SUCCEEDED with its MP4 (no Judge yet). */
-export async function rendered(db: Database, projectId: string, o: { durationMs?: number } = {}): Promise<{ renderId: string; assetId: string; storyboardId: string }> {
+/**
+ * A finished member render of the story: storyboard approved, render SUCCEEDED with its MP4 (no Judge yet). `asPreview`:
+ * its storyboard planned and approved as a preview on the whole recording, as the pilot's story 1 was (KI-992): it is
+ * stored PARTIAL, and its project stays where its narration left it (VOICE_COMPLETE).
+ */
+export async function rendered(db: Database, projectId: string, o: { durationMs?: number; asPreview?: boolean } = {}): Promise<{ renderId: string; assetId: string; storyboardId: string }> {
   const durationMs = o.durationMs ?? 300_000;
   const script = await db.script.findFirstOrThrow({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' } });
   const assembly = await db.voiceAssembly.findFirst({ where: { scriptId: script.id, status: 'APPROVED' }, orderBy: { createdAt: 'desc' } });
   const version = (await db.storyboard.count({ where: { projectId } })) + 1;
   await db.storyboard.updateMany({ where: { projectId, status: 'APPROVED' }, data: { status: 'SUPERSEDED' } });
-  const board = await db.storyboard.create({ data: { projectId, scriptId: script.id, version, status: 'APPROVED', voiceAssemblyId: assembly?.id ?? null, shotCount: 1 } });
+  const timed = { voiceAssemblyId: assembly?.id ?? null, ...(o.asPreview ? { scope: 'PARTIAL' as const, voiceRunId: assembly?.runId ?? null } : {}) };
+  const board = await db.storyboard.create({ data: { projectId, scriptId: script.id, version, status: 'APPROVED', ...timed, shotCount: 1 } });
   const assetId = randomUUID();
   await db.mediaAsset.create({ data: { id: assetId, projectId, kind: 'VIDEO_CLIP', storageKey: `test/${projectId}/${assetId}.mp4`, mimeType: 'video/mp4', durationMs, provider: 'animation-render', isMock: true } });
   const render = await db.animationRender.create({ data: { projectId, storyboardId: board.id, storyboardVersion: version, voiceAssemblyId: assembly?.id ?? null, status: 'SUCCEEDED', report: json({ variant: 'EPISODE_MEMBER', narrationOffsetMs: 400, durationMs }), assetId, maxCostUsd: 0, checksPassed: true, finishedAt: new Date() } });
-  await db.project.update({ where: { id: projectId }, data: { status: 'STORYBOARD_APPROVED', statusChangedAt: new Date() } });
+  if (!o.asPreview) await db.project.update({ where: { id: projectId }, data: { status: 'STORYBOARD_APPROVED', statusChangedAt: new Date() } });
   return { renderId: render.id, assetId, storyboardId: board.id };
 }
 

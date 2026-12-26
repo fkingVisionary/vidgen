@@ -46,7 +46,7 @@ import {
 } from '@docengine/animation';
 import { adoptLatestGuide, isBrandRegistryAsset, projectGuideStatus } from '@docengine/channel';
 import { projectCaps, withRenderCap, type ProjectCaps } from '@docengine/judge';
-import type { MusicTrack, ReviewNote } from '@docengine/database';
+import { APPROVED_WHOLE_BOARD, type MusicTrack, type ReviewNote } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -184,7 +184,7 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     const project = await requireProject(req.params);
     const q = EstimateQuery.parse(req.query ?? {});
     // KI-927: the default is the whole film's version, the one the Autopilot renders; a preview only when named.
-    const storyboardId = q.storyboardId ?? (await c.db.storyboard.findFirst({ where: { projectId: project.id, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } }))?.id;
+    const storyboardId = q.storyboardId ?? (await c.db.storyboard.findFirst({ where: { projectId: project.id, ...APPROVED_WHOLE_BOARD }, orderBy: { version: 'desc' }, select: { id: true } }))?.id;
     if (!storyboardId) throw new ConflictError('The project has no approved storyboard version to render');
     // The channel's cap per render, when lower than the platform's, is the ceiling the form offers and the one a render is held to.
     return withRenderCap(await c.animation.estimate(project.id, storyboardId, q.v), await capsOf(project.id));

@@ -27,7 +27,7 @@ import {
   type ProjectStatus,
 } from '@docengine/core';
 import type { AnimationService } from '@docengine/animation';
-import type { Channel, Database, Judgement, Prisma, Project } from '@docengine/database';
+import { APPROVED_WHOLE_BOARD, atTheirBoard, type Channel, type Database, type Judgement, type Prisma, type Project } from '@docengine/database';
 import { DomainError, EVENT, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
 import type { StoryboardService } from '@docengine/storyboard';
 import { ACCOUNT_BLOCK, FREE_PLAN_BLOCK, familyCurrent, type VoiceService } from '@docengine/voice';
@@ -443,7 +443,10 @@ interface EpisodeCtx {
 }
 
 interface Ctx {
+  /** The project, at the status it really stands at (atTheirBoard, KI-992: a story whose storyboard was a preview). */
   project: Project;
+  /** Its status as stored: what a change of it is told by. */
+  stored: ProjectStatus;
   channel: Channel | null;
   level: AutonomyLevel;
   nativeOrder: 'running' | 'held' | null;
@@ -824,8 +827,10 @@ export class Autopilot {
     });
     if (!project) return null;
     const { channel, episode, episodeCandidate, ...rest } = project;
+    const [standing] = rest.kind === 'EPISODE_STORY' ? await atTheirBoard(this.deps.db, [rest]) : [rest];
     return {
-      project: rest,
+      project: standing ?? rest,
+      stored: rest.status,
       channel,
       nativeOrder: await this.nativeOrder(rest, channel),
       // A paused or archived channel never acts on its own, whatever level its row holds.
@@ -1027,7 +1032,7 @@ export class Autopilot {
         // The project moved under this look (a person's rewind or decision between the read and the start): the step it
         // tried no longer applies, and nothing is wrong to tell the owner about. The move itself decides what comes next.
         const now = await db.project.findUnique({ where: { id: project.id }, select: { status: true } });
-        if (now && now.status !== project.status) {
+        if (now && now.status !== ctx.stored) {
           this.logger.debug({ projectId: project.id, read: project.status, now: now.status }, 'the project moved while the autopilot started its next step: nothing to escalate');
           return false;
         }
@@ -1349,7 +1354,7 @@ export class Autopilot {
   private async startRender(ctx: Ctx): Promise<false> {
     const { db, animation } = this.deps;
     const { project } = ctx;
-    const approved = await db.storyboard.findFirst({ where: { projectId: project.id, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
+    const approved = await db.storyboard.findFirst({ where: { projectId: project.id, ...APPROVED_WHOLE_BOARD }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
     if (!approved) return false;
     const renders = await db.animationRender.findMany({ where: { storyboardId: approved.id }, orderBy: { createdAt: 'desc' }, include: { job: { select: { status: true, error: true, attempts: true, input: true } } } });
     let again: { id: string; fixes: Record<string, string[]> | null } | null = null;

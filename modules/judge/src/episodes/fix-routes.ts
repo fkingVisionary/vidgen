@@ -1,5 +1,5 @@
 import { EPISODE_LOOPS, statusIndex, type EpisodeSegmentRole, type JobStatus, type JudgeFix } from '@docengine/core';
-import type { Database, Prisma, Tx } from '@docengine/database';
+import { APPROVED_WHOLE_BOARD, type Database, type Prisma, type Tx } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import { z } from 'zod';
 import { projectCaps, renderMaxCostUsd, spentUsd } from '../budget.ts';
@@ -698,7 +698,7 @@ async function renderStoryAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, fix: Ro
   const fixes = ctx.deps.fixes!;
   const projectId = route.projectId!;
   const story = `Story ${route.segments.join(', ')}`;
-  const storyboard = await db.storyboard.findFirst({ where: { projectId, scope: 'FULL', status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
+  const storyboard = await db.storyboard.findFirst({ where: { projectId, ...APPROVED_WHOLE_BOARD }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
   if (!storyboard) throw new ConflictError(`${story} has no approved storyboard to render again`);
   const key = `fix-render:${fix.data.cutId}:${projectId}`;
   const budgetKey = `fix-render-budget:${fix.data.cutId}:${projectId}`;

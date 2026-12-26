@@ -1,5 +1,5 @@
 import { statusIndex, type ProjectStatus } from '@docengine/core';
-import type { Database, Prisma } from '@docengine/database';
+import { APPROVED_WHOLE_BOARD, WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
 import type { AutopilotEscalationSnap, CandidateSnap, EpisodeSnapshot } from '../director-ctx.ts';
 
@@ -63,7 +63,7 @@ export async function finishedWork(db: Database | Prisma.TransactionClient, ids:
     distinct: ['projectId'],
   });
   const rendered = await db.animationRender.findMany({
-    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL' } },
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: WHOLE_BOARD },
     select: { projectId: true },
     distinct: ['projectId'],
   });
@@ -132,7 +132,7 @@ export async function keepableEvent(
   escalated: Pick<AutopilotEscalationSnap, 'eventId' | 'gate' | 'judgementId'> | null,
 ): Promise<string | null> {
   const render = await db.animationRender.findFirst({
-    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL', status: 'APPROVED' } },
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: APPROVED_WHOLE_BOARD },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true },
   });

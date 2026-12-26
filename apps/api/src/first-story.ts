@@ -14,7 +14,7 @@ import {
   type JudgeScore,
   type Rubric,
 } from '@docengine/core';
-import type { Database, Prisma } from '@docengine/database';
+import { APPROVED_WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
 import { captionBurnKey, findStoryCaptionPreview, storyCaptionPreviewAsset } from '@docengine/episode-media';
 import { episodeBudget, spentUsd as ledgerSpentUsd } from '@docengine/judge';
 import { ConflictError, NotFoundError } from '@docengine/pipeline';
@@ -164,7 +164,7 @@ export interface FirstStoryPlayback {
 export async function firstStoryPlayback(db: Database, projectId: string): Promise<FirstStoryPlayback | null> {
   const render = await db.animationRender.findFirst({
     // KI-927: the whole story's render, the one the stop is about (as the Director's own read of it).
-    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: { scope: 'FULL', status: 'APPROVED' } },
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: APPROVED_WHOLE_BOARD },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, assetId: true, voiceAssemblyId: true, report: true, asset: { select: { durationMs: true, isMock: true } } },
   });

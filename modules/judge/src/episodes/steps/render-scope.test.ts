@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Database } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
 import { candidateSnap, memberSnap, snapshotOf } from '../../../../../test/fixtures/episode-director.ts';
+import { meets } from '../../../../../test/fixtures/where.ts';
 import type { DirectorCtx, EpisodeSnapshot } from '../director-ctx.ts';
 import type { ProductionView } from '../production-facts.ts';
 import { loadFirstStory } from './first-story.ts';
@@ -11,6 +12,9 @@ import { segmentMarks } from './producing.ts';
  * KI-927: a story's render is a render of its whole storyboard. A project can also hold an approved preview (a
  * storyboard of part of it) with a finished render of its own, newer than the story's: that one never stands as the
  * story's segment, nor as the render its owner watches at Stop 2.
+ *
+ * KI-992: but a preview planned on the complete recording of the whole script is the whole story, as the pilot's story 1
+ * was made: its render is the story's, unless an approved storyboard of the project's own planning step exists.
  */
 
 const P1 = '00000000-0000-7000-8000-0000000000a1';
@@ -28,7 +32,16 @@ interface RenderRow {
   report: unknown;
   createdAt: Date;
   asset: { durationMs: number };
-  storyboard: { scope: 'FULL' | 'PARTIAL'; status: string; version: number };
+  storyboard: BoardRow;
+}
+
+interface BoardRow {
+  scope: 'FULL' | 'PARTIAL';
+  status: string;
+  version: number;
+  voiceRun?: { kind: string };
+  voiceAssembly?: { complete: boolean };
+  project?: { kind: string; storyboards: { scope: string; status: string }[] };
 }
 
 const render = (id: string, scope: 'FULL' | 'PARTIAL', min: number, o: Partial<RenderRow> = {}): RenderRow => ({
@@ -51,11 +64,7 @@ const render = (id: string, scope: 'FULL' | 'PARTIAL', min: number, o: Partial<R
  * render here has a non-advisory ANIMATION pass that its Autopilot gave the episode.
  */
 function dbOf(renders: RenderRow[]): Database {
-  const meets = (r: RenderRow, where: { projectId?: string | { in: string[] }; status?: string; storyboard?: Partial<RenderRow['storyboard']> }) =>
-    (where.projectId === undefined || (typeof where.projectId === 'string' ? r.projectId === where.projectId : where.projectId.in.includes(r.projectId))) &&
-    (where.status === undefined || r.status === where.status) &&
-    Object.entries(where.storyboard ?? {}).every(([k, v]) => r.storyboard[k as keyof RenderRow['storyboard']] === v);
-  const found = (a: { where: Parameters<typeof meets>[1] }) => renders.filter((r) => meets(r, a.where)).sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime());
+  const found = (a: { where: Record<string, unknown> }) => renders.filter((r) => meets(r, a.where)).sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime());
   const judgements = (a: { where: { artifactId?: string | { in: string[] } } }) => {
     const ids = typeof a.where.artifactId === 'string' ? [a.where.artifactId] : (a.where.artifactId?.in ?? []);
     return renders.filter((r) => ids.includes(r.id)).map((r) => ({ id: `pass-${r.id}`, artifactId: r.id, verdict: 'PASS', advisory: false }));
@@ -106,5 +115,36 @@ describe('KI-927: a render of an approved preview storyboard is not the story’
     expect(both?.renderedAt).toEqual(at(0));
     const previewOnly = await loadFirstStory(ctx([render('preview', 'PARTIAL', 30)]), snap, snap.candidates);
     expect(previewOnly).toMatchObject({ render: null, renderedAt: null });
+  });
+});
+
+describe('KI-992: a preview planned on the whole recording is the whole story', () => {
+  /** An approved preview of the story, timed by its recording, beside the project's other storyboards. */
+  const preview = (o: Partial<BoardRow> = {}): Partial<RenderRow> => ({
+    storyboard: { scope: 'PARTIAL', status: 'APPROVED', version: 3, voiceRun: { kind: 'FULL' }, voiceAssembly: { complete: true }, project: { kind: 'EPISODE_STORY', storyboards: [{ scope: 'PARTIAL', status: 'APPROVED' }] }, ...o },
+  });
+  const read = async (rows: RenderRow[]) => {
+    const { snap, view } = producing();
+    const db = dbOf(rows);
+    const marks = await segmentMarks(db, snap, view);
+    const stop = await loadFirstStory({ db, nudgeMembers: () => undefined } as unknown as DirectorCtx, snap, snap.candidates);
+    return { segment: marks[0]?.renderId ?? null, watched: stop?.render?.id ?? null };
+  };
+
+  it('gives its render to the segment and to Stop 2', async () => {
+    expect(await read([render('whole', 'PARTIAL', 30, preview())])).toEqual({ segment: 'whole', watched: 'whole' });
+  });
+
+  it('never one of some lines, of a recording with parts missing, or of a film', async () => {
+    const none = { segment: null, watched: null };
+    expect(await read([render('lines', 'PARTIAL', 30, preview({ voiceRun: { kind: 'AUDITION' } }))])).toEqual(none);
+    expect(await read([render('gaps', 'PARTIAL', 30, preview({ voiceAssembly: { complete: false } }))])).toEqual(none);
+    expect(await read([render('film', 'PARTIAL', 30, preview({ project: { kind: 'FILM', storyboards: [] } }))])).toEqual(none);
+  });
+
+  it('nor once a storyboard of the planning step is approved, whose render is the story’s', async () => {
+    const beside = preview({ project: { kind: 'EPISODE_STORY', storyboards: [{ scope: 'FULL', status: 'APPROVED' }] } });
+    expect(await read([render('full', 'FULL', 0), render('whole', 'PARTIAL', 30, beside)])).toEqual({ segment: 'full', watched: 'full' });
+    expect(await read([render('whole', 'PARTIAL', 30, beside)])).toEqual({ segment: null, watched: null });
   });
 });

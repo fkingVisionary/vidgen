@@ -12,7 +12,7 @@ import {
   type UnitDurationView,
   type UnitDurations,
 } from '@docengine/core';
-import { Prisma } from '@docengine/database';
+import { Prisma, wholeBoardSql } from '@docengine/database';
 import type { ProgressDb } from './loader.ts';
 
 /**
@@ -76,7 +76,7 @@ export async function measureDurations(db: ProgressDb, now: Date = new Date()): 
        WHERE j.status = 'SUCCEEDED' AND NOT j.is_mock AND j.started_at IS NOT NULL
          AND j.completed_at > ${now}::timestamptz - make_interval(days => ${DURATION_WINDOW_DAYS}::int)
          AND j.completed_at - j.started_at > make_interval(secs => ${DURATION_MIN_RUN_SECONDS}::int)
-         AND (j.type <> 'ANIMATION_RENDER' OR EXISTS (SELECT 1 FROM animation_renders r JOIN storyboards s ON s.id = r.storyboard_id WHERE r.job_id = j.id AND s.scope = 'FULL'))
+         AND (j.type <> 'ANIMATION_RENDER' OR EXISTS (SELECT 1 FROM animation_renders r JOIN storyboards s ON s.id = r.storyboard_id WHERE r.job_id = j.id AND ${wholeBoardSql('s')}))
          AND (j.type <> 'VOICE' OR EXISTS (SELECT 1 FROM voice_runs v WHERE v.project_id = j.project_id AND v.kind = 'FULL' AND jsonb_exists(j.input -> 'runIds', v.id::text)))
          AND NOT (${partial})
       UNION ALL
