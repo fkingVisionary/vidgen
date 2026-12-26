@@ -30,7 +30,7 @@ import { readNamed, type NamedState } from './named.ts';
 import { EpisodePitchResult } from './pitch.ts';
 import { EPISODE_EVENTS } from './service.ts';
 import { recordEpisodeStatus } from './status-events.ts';
-import { atItsRender, finishedWork, keepableEvent } from './steps/made.ts';
+import { atItsRender, finishedWork, keepableEvent, renderFacts } from './steps/made.ts';
 
 /**
  * What the EpisodeDirector's handlers decide on and act through (docs/design/ANTHOLOGY_EPISODES.md §1.8, §1.9): a
@@ -139,6 +139,13 @@ export interface MemberSnap {
    * storyboard is planned or reviewed again).
    */
   keepable?: string | null;
+  /**
+   * KI-984, read where there is such a render, and for story 1 (made first): when the story was last asked to be
+   * rendered and whether that came to nothing; and the drawings the finished render was made without, in a sentence
+   * (steps/made.ts renderFacts).
+   */
+  lastRender?: { at: Date; failed: boolean } | null;
+  missing?: string | null;
   /** It has a finished narration or a finished render (KI-968, steps/made.ts), wherever its project stands now. */
   made?: boolean;
   /**
@@ -382,9 +389,12 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
   }
   const made = await finishedWork(db, ids);
   const keepableOf = new Map<string, string | null>();
+  const factsOf = new Map<string, Awaited<ReturnType<typeof renderFacts>>>();
   for (const p of projects) {
     if (p.archivedAt || !atItsRender(p.status)) continue;
-    keepableOf.set(p.id, await keepableEvent(db, p.id, escalatedOf.get(p.id) ?? null));
+    const keepable = await keepableEvent(db, p.id, escalatedOf.get(p.id) ?? null);
+    keepableOf.set(p.id, keepable);
+    if (keepable || p.id === e.firstStoryProjectId) factsOf.set(p.id, await renderFacts(db, p.id));
   }
   const frameEscalated = frame && !frame.archivedAt ? (await standing(e.frameProjectId, frame.statusChangedAt)).escalated : null;
   /**
@@ -477,6 +487,8 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
         escalated: escalatedOf.get(p.id) ?? null,
         advised: advisedOf.get(p.id) ?? null,
         keepable: keepableOf.get(p.id) ?? null,
+        lastRender: factsOf.get(p.id)?.last ?? null,
+        missing: factsOf.get(p.id)?.missing ?? null,
         made: made.has(p.id),
         researchApprovedBy: researchApprovedByOf(p.id),
       };
@@ -522,9 +534,10 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
  * and it waits there (PILOT-DRY, steps/common.ts memberEscalationHold); at L0, the frame's script waits for the owner's
  * approval, its lines for voicing, or its narration for approval (L0-FRAME, KI-640, steps/frame-l0.ts); the frame's
  * script was rejected and is written again only when the owner asks, or its failed step could not be tried again from
- * the episode (KI-937, steps/producing.ts).
+ * the episode (KI-937, steps/producing.ts); the new video its owner meant for the episode was not made, and the earlier
+ * one is offered back (KI-984, steps/producing.ts).
  */
-export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share', 'first-script', 'first-watch', 'first-refused', 'frame-script', 'frame-voice', 'frame-voice-review', 'frame-script-rejected', 'frame-retry-refused'] as const;
+export const DIRECTOR_HOLD_CODES = ['named-missing', 'weak-pitch', 'runtime-window', 'no-other-order', 'stalled', 'member-escalated', 'names', 'render-escalated', 'story-over-share', 'first-script', 'first-watch', 'first-refused', 'earlier-video', 'frame-script', 'frame-voice', 'frame-voice-review', 'frame-script-rejected', 'frame-retry-refused'] as const;
 export type DirectorHoldCode = (typeof DIRECTOR_HOLD_CODES)[number];
 
 export interface HoldSpec {

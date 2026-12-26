@@ -14,6 +14,7 @@ import type {
   MusicSource,
   MusicTone,
   ProjectDetailView,
+  RenderAgainRequest,
   StoryboardSummaryView,
 } from '@docengine/core';
 import { ANIMATION_RENDER_STATUSES, GUIDE_RULE_AREAS, INFORMATION_CHECKS, ImportTrackInput as ImportTrackSchema, MUSIC_TONES } from '@docengine/core';
@@ -59,6 +60,13 @@ export function renderState(p: Pick<ProjectDetailView, 'jobs'>): 'RUNNING' | 'FA
   if (jobs.some((j) => j.status === 'SUCCEEDED')) return 'DONE';
   return jobs.length ? 'FAILED' : 'NONE';
 }
+
+/**
+ * Whether a failed render is offered a Retry (KI-984, PAGES-3), by the error it left: not one whose job could not read
+ * what it was asked (modules/animation stage/job.ts), which would stop the same way every time.
+ */
+export const renderRetry = (error: string | null | undefined): boolean =>
+  !/^(?:[A-Za-z]*Error: )?The render job's input cannot be read/.test(error ?? '');
 
 /** The Animation pill's note: "rendering…", "render failed", "rendered" or "ready to render". */
 export function animationNote(p: Pick<ProjectDetailView, 'jobs' | 'storyboard'>): string | null {
@@ -147,6 +155,15 @@ export const renderCeiling = (e: Pick<AnimationEstimateView, 'ceilingUsd'>) => e
 
 /** The paid button's words. */
 export const renderLabel = (e: Pick<AnimationEstimateView, 'ceilingUsd'>) => `Render the animated video (paid, at most ${usd(renderCeiling(e))})`;
+
+/**
+ * What the render request sends beside the estimate (KI-984): the owner's words with the video they are about, where
+ * they wrote any, and that the episode is to use the new video, where they ticked it.
+ */
+export function againRequest(a: { words: string; watchedRenderId: string | null; useInEpisode: boolean }): Pick<RenderAgainRequest, 'words' | 'watchedRenderId' | 'useInEpisode'> {
+  const words = a.words.trim();
+  return { ...(words && a.watchedRenderId ? { words, watchedRenderId: a.watchedRenderId } : {}), ...(a.useInEpisode ? { useInEpisode: true } : {}) };
+}
 
 /** What the render request sends for this estimate. */
 export function renderRequest(e: Pick<AnimationEstimateView, 'storyboardId' | 'version' | 'ceilingUsd'>) {

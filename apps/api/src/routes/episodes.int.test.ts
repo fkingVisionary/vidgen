@@ -317,6 +317,7 @@ describe('the episode routes', () => {
         atGate1: false,
         // KI-910: a hold about one story's render links to that story; this one is about the pitch.
         storyHref: null,
+        storyProjectId: null,
       });
       expect(page.journey.now).toMatchObject({ tone: 'YOU' });
       // The pitch was paid for by the scripted writer: the spend is the episode's.

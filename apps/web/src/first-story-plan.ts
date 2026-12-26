@@ -1,5 +1,15 @@
-import { wholeEpisodeBudgetUsd, type EpisodeBudgetView, type EpisodeFirstStoryView, type EpisodeOpenHoldView, type FirstStoryStage } from '@docengine/core';
+import {
+  aimWords,
+  wholeEpisodeBudgetUsd,
+  type EpisodeBudgetView,
+  type EpisodeFirstStoryView,
+  type EpisodeOpenHoldView,
+  type FirstStoryStage,
+  type RenderAgainView,
+  type WatchedScene,
+} from '@docengine/core';
 import { BUDGET_WORDS, dollars } from './episode-plan.ts';
+import { formatLength, withLocal } from './format.ts';
 
 /**
  * "Make one story first" (PILOT-SAFE-1, SW-040) on the phone: every word the option and its two stops show, and the
@@ -241,6 +251,63 @@ export function makeRestNote(o: {
 
 /** What the owner's words must be before they are sent (null: fine). */
 export const changeProblem = (text: string): string | null => (text.trim().length < 3 ? FIRST_STORY_WORDS.tooShort : null);
+
+// ── "Fix this" on a finished video (KI-984) ──────────────────────────────────
+
+/**
+ * What the form says before "Send": what the video again costs, and which scenes the note is about. The same on a
+ * story's hold, at the stop of the story made first and on the Animation page.
+ */
+export const FIX_WORDS = {
+  label: 'What should change?',
+  placeholder: 'e.g. At 3:12 the guard covers the map. In scene 18 the van is too small',
+  pricing: 'Working out what it costs…',
+  cost: 'This makes the video again: about {usd}, at most {limit}, and it takes some hours.',
+  costOnly: 'This makes the video again: about {usd}, and it takes some hours.',
+  /** Its price or its limit cannot be read: that it is paid for is said all the same. */
+  unpriced: 'This is a paid step: it makes the video again, and it takes some hours. What it costs cannot be read just now.',
+  short: 'That is {short} more than this story has left: you are asked to allow it next, and nothing starts before you do.',
+  blocked: 'The video cannot be made again now. {why}.',
+  ask: 'Send it now?',
+  next: 'The story is animated again with your words, and the Judge checks it.',
+  every: 'Every scene is looked at again with your words. To point at one, write its time or its number: “at 3:12”, “scene 18”.',
+  some: 'Your note is about {scenes}. The whole video is made again, so other scenes can change a little too.',
+  unknown: 'This video has no {what}.',
+} as const;
+
+/** "about A$45" beside each amount, as every price is said. */
+const amount = (usd: number) => withLocal(dollars(usd), usd);
+
+/**
+ * What a "Fix this" costs, as said before it is sent (null: it could not be read). `ask`: the one question "Send" asks
+ * with it; `off`: it cannot be made again now, so there is nothing to send (`blocked` is said as it is given: plain).
+ */
+export function fixCost(v: Pick<RenderAgainView, 'aboutUsd' | 'limitUsd' | 'shortUsd' | 'blocked'> | null): { line: string; ask: string; off: boolean } {
+  const w = FIX_WORDS;
+  if (v?.blocked) return { line: fill(w.blocked, { why: v.blocked.replace(/\.$/, '') }), ask: '', off: true };
+  const about = v?.aboutUsd ?? null;
+  const limit = v?.limitUsd ?? null;
+  const cost = about === null ? w.unpriced : fill(limit === null ? w.costOnly : w.cost, { usd: amount(about), limit: limit === null ? '' : amount(limit) });
+  const line = [cost, v && v.shortUsd > 0 ? fill(w.short, { short: amount(v.shortUsd) }) : null].filter(Boolean).join(' ');
+  return { line, ask: `${line} ${w.ask}`, off: false };
+}
+
+/** How many scenes the line under the box names. */
+const SCENES_SAID = 4;
+const listed = (all: readonly string[]) => (all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : (all[0] ?? ''));
+
+/**
+ * Which scenes a note is about, as said under the box before it is sent (PAGES-4): by the same reading the render is
+ * told it with (core aimWords). Null: nothing is written yet, or the video's scenes cannot be read.
+ */
+export function fixPlan(note: string, scenes: readonly WatchedScene[] | null | undefined): string | null {
+  if (!note.trim() || !scenes?.length) return null;
+  const { scenes: about, unknown } = aimWords(note, scenes);
+  const named = about.slice(0, SCENES_SAID).map((s) => `scene ${s.n} (${formatLength(s.startMs)} to ${formatLength(s.endMs)})`);
+  const more = about.length - named.length;
+  const said = about.length ? fill(FIX_WORDS.some, { scenes: listed(more > 0 ? [...named, `${more} more`] : named) }) : FIX_WORDS.every;
+  return [unknown.length ? fill(FIX_WORDS.unknown, { what: listed(unknown) }) : null, said].filter(Boolean).join(' ');
+}
 
 /** KI-968: what the box of a stop's change starts with: the owner's last words, when nothing came of them. */
 export const changeStart = (choices: EpisodeFirstStoryView['choices']): string =>

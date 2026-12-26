@@ -1,6 +1,6 @@
 import { AnimationRenderJobInput } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { FIX_LINE_CHARS, FIX_LINES, fixLines } from './fix-routes.ts';
+import { FIX_LINE_CHARS, FIX_LINES, fixLines, grantRiseUsd } from './fix-routes.ts';
 
 /**
  * KI-968: the owner's words on a render, and the Judge's notes, as the fix lines the render job reads. A note over 460
@@ -74,5 +74,19 @@ describe('a note as the fix lines of a render (KI-968)', () => {
     expect(lines[0]).toMatch(/In SH018 and sh019/);
     for (const line of lines.slice(1)) expect(line.startsWith(`${PREFIX}(about SH018, SH019) `)).toBe(true);
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(FIX_LINE_CHARS);
+  });
+});
+
+describe('what a grant to a story adds to what the episode has set aside (KI-984)', () => {
+  const member = (over: { capUsd: number; spentUsd: number; finished?: boolean; grantsUsd?: number }) => ({ projectId: 's', role: 'STORY', archived: false, finished: false, grantsUsd: 0, ...over });
+  const rise = (m: ReturnType<typeof member>, grantUsd: number) => grantRiseUsd({ storyCapUsd: 16, members: [m] } as never, 's', grantUsd);
+
+  it.each([
+    ['under its share: all of the grant', { capUsd: 16, spentUsd: 14 }, 3, 3],
+    ['at its share: all of the grant', { capUsd: 16, spentUsd: 16 }, 6, 6],
+    ['US$63 over its share: the render, not what books the rest', { capUsd: 16, spentUsd: 79 }, 69, 6],
+    ['a grant that only covers what is spent: nothing', { capUsd: 16, spentUsd: 79 }, 63, 0],
+  ])('%s', (_, m, grantUsd, adds) => {
+    expect(rise(member(m), grantUsd)).toBeCloseTo(adds, 6);
   });
 });

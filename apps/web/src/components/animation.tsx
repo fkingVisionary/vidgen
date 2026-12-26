@@ -1,10 +1,11 @@
-import { ANIMATION_RENDER_LIST_LIMIT, LOOK_BROKEN_MAX, lookTiers, startedWords, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type ProjectDetailView } from '@docengine/core';
+import { ANIMATION_RENDER_LIST_LIMIT, LOOK_BROKEN_MAX, RENDER_WORDS_MAX, lookTiers, missingByReason, startedWords, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type EpisodeUseView, type ProjectDetailView, type WatchedScene } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api } from '../api.ts';
 import {
   RENDER_STATUS_WORDS,
+  againRequest,
   castItemText,
   askedSaid,
   castReviewSaid,
@@ -27,13 +28,15 @@ import {
   renderLine,
   renderProgressEvent,
   renderRequest,
+  renderRetry,
   scenesText,
   sourcesText,
   speedText,
   type ReportRead,
   type VersionChoice,
 } from '../animation-plan.ts';
-import { judgeAsk, judgePractice, requesterWords } from '../ask-plan.ts';
+import { judgeAsk, judgePractice, requesterWords, retryAsk } from '../ask-plan.ts';
+import { FIX_WORDS, fixPlan } from '../first-story-plan.ts';
 import { formatDate, formatLength, withLocal } from '../format.ts';
 import { fixTargetWords, sceneName, verdictWords } from '../judge-plan.ts';
 import { pickable } from '../lifecycle-plan.ts';
@@ -53,7 +56,7 @@ import { input, pill, primary, secondary } from './ui.ts';
  */
 
 /** The queries a render request makes stale. */
-const KEYS = ['project', 'projects', 'renders', 'animation-estimate'];
+const KEYS = ['project', 'projects', 'renders', 'animation-estimate', 'render-again'];
 
 const STATUS_TONE: Record<AnimationRenderView['status'], string> = { QUEUED: 'bg-stone-100 text-stone-700', RUNNING: 'bg-sky-100 text-sky-800', SUCCEEDED: 'bg-emerald-100 text-emerald-800', FAILED: 'bg-red-100 text-red-800' };
 
@@ -119,16 +122,28 @@ export function ChannelLine({ project: p, channel }: { project: ProjectDetailVie
  * confirmation that belongs to exactly this request and this estimate (a
  * new version or a new estimate asks again), then the paid button. Refused
  * with the server's reason where a render cannot start now.
+ *
+ * KI-984: once the project has a finished video (`watching`: the one open on the page, null: another is), what should
+ * be different can be said in words, which are the render's fixes. And of a story whose video its episode already has,
+ * the form says so, and offers to have the new one used instead: a render of it was paid for, and changed nothing.
  */
-export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }: { project: ProjectDetailView; choices: VersionChoice[]; chosen: VersionChoice | null; onChoose: (id: string) => void; onStarted: (renderId: string) => void }) {
+export function RenderForm({ project: p, choices, chosen, watching = null, onChoose, onStarted }: { project: ProjectDetailView; choices: VersionChoice[]; chosen: VersionChoice | null; watching?: string | null; onChoose: (id: string) => void; onStarted: (renderId: string) => void }) {
   const estimate = useQuery({ queryKey: ['animation-estimate', p.slug, chosen?.id ?? null], queryFn: () => api.animationEstimate(p.slug, chosen!.id), enabled: !!chosen, retry: false });
   const [confirmed, setConfirmed] = useState<string | null>(null);
+  const again = useQuery({ queryKey: ['render-again', p.slug, watching], queryFn: () => api.renderAgain(p.slug, watching ?? undefined), enabled: !!chosen, retry: 1 });
+  const watched = again.data?.watched ?? null;
+  const inEpisode = again.data?.episode ?? null;
+  const [words, setWords] = useState('');
+  const [useInEpisode, setUseInEpisode] = useState(false);
   const queryClient = useQueryClient();
   const send = useMutation({
-    mutationFn: (e: AnimationEstimateView) => api.startRender(p.id, renderRequest(e)),
+    mutationFn: (e: AnimationEstimateView) =>
+      api.startRender(p.id, { ...renderRequest(e), ...againRequest({ words, watchedRenderId: watched?.renderId ?? null, useInEpisode: useInEpisode && !!inEpisode?.canUse }) }),
     onSuccess: (r) => {
       setConfirmed(null);
-      for (const key of KEYS) void queryClient.invalidateQueries({ queryKey: [key] });
+      setWords('');
+      setUseInEpisode(false);
+      for (const key of [...KEYS, 'review-notes', 'episode']) void queryClient.invalidateQueries({ queryKey: [key] });
       onStarted(r.render.id);
     },
   });
@@ -234,6 +249,8 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
                 </>
               ) : (
                 <>
+                  {watched && <RenderWords words={words} onWords={setWords} scenes={watched.storyboardId === e.storyboardId ? watched.scenes : []} />}
+                  {inEpisode && <EpisodeUse use={inEpisode} on={useInEpisode} onChange={setUseInEpisode} />}
                   {/* KI-911: the whole line is the tap target (44 px at least), not the small box alone. */}
                   <label className="flex min-h-11 cursor-pointer items-start gap-2 py-1.5">
                     <input type="checkbox" className="mt-1 h-4 w-4 shrink-0" checked={confirmed === key} onChange={(ev) => setConfirmed(ev.target.checked ? key : null)} data-render-confirm />
@@ -253,6 +270,57 @@ export function RenderForm({ project: p, choices, chosen, onChoose, onStarted }:
         The render turns the approved storyboard into a cut-out cartoon: the model choreographs each section from the shots, the channel’s cast library supplies characters, poses, props and sets (only what it lacks is generated), the music is placed as a score and kept under the voice, and automatic checks run before you watch it.
       </p>
     </section>
+  );
+}
+
+/** What should be different in the video this time, in the owner's words (KI-984; left empty: the storyboard as it is). */
+export function RenderWords({ words, onWords, scenes }: { words: string; onWords: (words: string) => void; scenes: readonly WatchedScene[] }) {
+  const id = useId();
+  const plan = fixPlan(words, scenes);
+  return (
+    <div className="space-y-1" data-render-words>
+      <label htmlFor={id} className="block font-medium text-stone-900">
+        What should change from the finished video? (optional)
+      </label>
+      <textarea id={id} value={words} onChange={(ev) => onWords(ev.target.value)} rows={3} maxLength={RENDER_WORDS_MAX} placeholder={FIX_WORDS.placeholder} className={`${input} text-base`} />
+      {plan && (
+        <p className="text-stone-700 tabular-nums" data-fix-plan>
+          {plan}
+        </p>
+      )}
+      <p className="text-xs text-stone-500">Your words are given to this render, and kept as a review note on that video.</p>
+    </div>
+  );
+}
+
+/** DIRECTOR-4: the episode has a video of this story already: said before another is paid for, with the way to use it. */
+export function EpisodeUse({ use, on, onChange }: { use: EpisodeUseView; on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950" data-episode-use={use.canUse ? 'offered' : 'refused'}>
+      <p className="font-medium">The episode already uses the earlier video of this story.</p>
+      {use.canUse ? (
+        <>
+          <label className="flex min-h-11 cursor-pointer items-start gap-2 py-1.5">
+            <input type="checkbox" className="mt-1 h-4 w-4 shrink-0" checked={on} onChange={(ev) => onChange(ev.target.checked)} data-use-in-episode />
+            <span>Use the new one in the episode</span>
+          </label>
+          <p className="text-xs">
+            {on
+              ? 'The episode waits for the new video and asks you about it. If it is not made, you are offered the earlier one again.'
+              : 'Leave it off, and the new video is made and paid for, but the episode keeps the earlier one.'}
+          </p>
+        </>
+      ) : (
+        <p>
+          A new one does not change the episode. {use.why}{' '}
+          {use.href && (
+            <Link to={use.href} className="inline-flex min-h-11 items-center font-medium underline">
+              Open the episode
+            </Link>
+          )}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -386,6 +454,22 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
           'None: every cartoon scene was staged as choreographed.'
         )}
       </Row>
+      {/* PHONE-5: what the video is without stands above the long list of what was drawn, not folded in under it. */}
+      {r.missingCast.length > 0 && (
+        <Row label="Left out">
+          <p className="font-medium text-amber-900">
+            {r.missingCast.length === 1 ? '1 drawing could not be made, so the video is without it.' : `${r.missingCast.length} drawings could not be made, so the video is without them.`}
+          </p>
+          <ul className="mt-1 list-disc space-y-1 pl-5" data-left-out>
+            {missingByReason(r.missingCast).map((g) => (
+              <li key={g.why} className="break-words">
+                {g.items.map((c) => castItemText(c)).join(', ')}
+                <span className="block text-xs text-stone-500">{g.why}</span>
+              </li>
+            ))}
+          </ul>
+        </Row>
+      )}
       <Row label="New cast created">
         {r.newCast.length ? (
           <ul className="list-disc space-y-0.5 pl-5">
@@ -395,11 +479,6 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
           </ul>
         ) : (
           'None: the channel’s library had everything.'
-        )}
-        {r.missingCast.length > 0 && (
-          <span className="mt-1 block text-xs text-amber-900">
-            Left out (could not be made): {r.missingCast.map((c) => `${castItemText(c)} — ${c.reason}`).join('; ')}.
-          </span>
         )}
       </Row>
       <Row label="Music" ok={r.music.narrationOnly ? false : null} info>
@@ -511,9 +590,10 @@ function Report({ report: r }: { report: AnimationRenderReport }) {
 /**
  * A render: the video, the report, and its review notes. `reportRead`: the report is read apart from the list the
  * render comes from, and until it is here the page says that it is loading (or why it could not be), not that the
- * render has none.
+ * render has none. `busy`: another render of the project waits or runs, so a failed one is not tried again beside it.
  */
-export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' } }: { render: AnimationRenderView; channel: AnimationEstimateView['channel'] | undefined; reportRead?: ReportRead }) {
+export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' }, busy = false }: { render: AnimationRenderView; channel: AnimationEstimateView['channel'] | undefined; reportRead?: ReportRead; busy?: boolean }) {
+  const retries = renderRetry(r.error);
   return (
     <section className="space-y-4 rounded-lg border border-stone-200 bg-white p-4" data-render={r.id}>
       <div className="flex flex-wrap items-center gap-2">
@@ -529,10 +609,11 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
       </p>
       {r.status === 'FAILED' && r.error && (
         <p className="rounded-md bg-red-50 p-3 text-sm break-words text-red-800" data-render-error>
-          {/* The stored reason says what happened, what is kept and what to do first; where Retry is, is said here, once. */}
-          The render failed: {plainReason(r.error).replace(/\.$/, '')}. Retry is on its failed job in the project&apos;s Jobs list, and reuses the planning and drawings already paid for, unless the studio was updated since: then the planning is paid again. Rendering it again with the form above reuses the drawings, but pays for the planning again.
+          {/* The stored reason says what happened, what is kept and what to do first; what Retry does is said here, once. */}
+          The render failed: {plainReason(r.error).replace(/\.$/, '')}. {!retries ? NO_RETRY_SAID : r.jobId ? `${RETRY_SAID} ${AGAIN_SAID}` : AGAIN_SAID}
         </p>
       )}
+      {r.status === 'FAILED' && retries && r.jobId && <RenderRetry projectId={r.projectId} jobId={r.jobId} busy={busy} />}
       {/* A film has no caption file (any captions it has are drawn into the picture), so no caption track. */}
       {r.videoUrl && <VideoPlayer src={r.videoUrl} className="aspect-video w-full max-w-3xl rounded-md bg-black" data-render-video />}
       {r.report ? (
@@ -549,6 +630,44 @@ export function RenderDetail({ render: r, channel, reportRead = { state: 'READ' 
       {r.status === 'SUCCEEDED' && <RenderJudge render={r} />}
       <RenderNotes render={r} channel={channel} />
     </section>
+  );
+}
+
+const RETRY_SAID = '“Retry” goes on from the planning and drawings already paid for, unless the studio was updated since: then the planning is paid again.';
+const AGAIN_SAID = 'Rendering it again with the form above reuses the drawings, but pays for the planning again.';
+/** One that could not read what it was asked: every try of it would stop the same way. */
+const NO_RETRY_SAID = 'Trying it again would stop the same way. Render it again with the form above: that reuses the drawings, and pays for the planning again.';
+
+/**
+ * KI-984 (PAGES-3): the Retry of a failed render where its failure is read. It stood in the project's Jobs list only,
+ * and the one button here started a new render, which pays for the planning again. It can spend money, so it asks once,
+ * with the question and the price Home's card for the same job shows (as the Jobs list does).
+ */
+function RenderRetry({ projectId, jobId, busy }: { projectId: string; jobId: string; busy: boolean }) {
+  const queryClient = useQueryClient();
+  const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox });
+  const retry = useMutation({
+    mutationFn: () => api.retryJob(jobId),
+    onSettled: () => {
+      for (const key of [...KEYS, 'inbox', 'episode']) void queryClient.invalidateQueries({ queryKey: [key] });
+    },
+  });
+  const ask = retryAsk(jobId, inbox.data?.cards);
+  // Once it was sent the page shows the render waiting to start; until that is read, it is not offered twice.
+  const off = busy || retry.isPending || retry.isSuccess;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-render-retry={projectId}>
+      <AskFirst question={ask.question} onYes={() => retry.mutate()} off={off}>
+        {(askFirst) => (
+          <button type="button" className={primary} disabled={off} onClick={askFirst} data-retry-job={jobId}>
+            {retry.isPending || retry.isSuccess ? 'Trying it again…' : 'Retry'}
+          </button>
+        )}
+      </AskFirst>
+      {ask.price && <span className="text-sm text-stone-600 tabular-nums">{ask.price}</span>}
+      {busy && <span className="text-sm text-stone-600">A render is already waiting or running: wait for it to finish.</span>}
+      {retry.error && <p className="w-full text-sm break-words text-red-700">{plainReason(retry.error.message)}</p>}
+    </div>
   );
 }
 

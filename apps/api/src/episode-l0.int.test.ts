@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
 import {
+  AnimationRenderJobInput,
   DECISION_KEYS,
   DEFAULT_DELIVERY,
   EPISODE_ESCALATED,
@@ -18,6 +19,7 @@ import {
   type EpisodePageView,
   type InboxView,
   type PitchCandidate,
+  type RenderAgainView,
 } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { EPISODE_PITCH_TASK } from '@docengine/judge';
@@ -26,7 +28,7 @@ import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders, type AIProvider, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo, type ProviderSet, type TextGenerationResult } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { researched, scriptApproved } from '../../../test/fixtures/episode-director.ts';
 import { cancelQueued, frameRenderSettled, frameScriptWritten, narrated, rendered, storiesOf, voiceProfile, withinCap } from '../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../test/helpers.ts';
@@ -394,9 +396,9 @@ describe('an episode at L0 (L0-EP): the Director follows the owner, who makes ev
     expect(await look()).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
     expect((await frameHoldsCleared(frame)).at(-1)).toBe("frame-voice (director): the presenter's lines moved on since its lines waited to be voiced (VOICE running on it)");
     const held2 = await lastEscalation(frame);
-    expect(held2).toMatchObject({ kind: 'config', code: 'render-escalated', key: `member-escalated:${p2}:${r3.eventId}`, choices: [{ action: 'ACCEPT' }, { action: 'CONTINUE' }] });
+    expect(held2).toMatchObject({ kind: 'config', code: 'render-escalated', key: `member-escalated:${p2}:${r3.eventId}`, choices: [{ action: 'ACCEPT' }, { action: 'CHANGE' }, { action: 'CONTINUE' }] });
     page = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
-    expect(page.openHold).toMatchObject({ code: 'render-escalated', sentence: expect.stringMatching(/is rendered, and the Judge would pass it\. Watch it, then keep it as the story in the episode, or re-plan it/) });
+    expect(page.openHold).toMatchObject({ code: 'render-escalated', sentence: expect.stringMatching(/is rendered, and the Judge would pass it\. Watch it, then keep it as the story in the episode, say what to fix and have it made again, or re-plan it/) });
     // Their narration recorded on the frame's page meanwhile; K2's render kept as it is: the narration waits for the
     // owner's approval, at the voice page's gate (the presenter's lines come before a story's render).
     const narration = await recorded(frame, profile, 160_000);
@@ -672,7 +674,7 @@ describe('KI-658: at L0 a story whose step failed waits for its owner to try it 
     await db.animationRender.update({ where: { id: render.renderId }, data: { status: 'FAILED', error: 'ffmpeg exited with code 1 (test)' } });
     v = await page();
     expect(lane(v)).toMatchObject({ state: 'FAILED', doing: 'Failed: try its animation again' });
-    expect(steps(v)).toEqual([[`“${title}”: try its animation again`, `Rendering “${title}” stopped with an error. ${EPISODE_PROGRESS_WORDS.you.retryRender}`, `/projects/${p1}#jobs`, 'Open its jobs']]);
+    expect(steps(v)).toEqual([[`“${title}”: try its animation again`, `Rendering “${title}” stopped with an error. ${EPISODE_PROGRESS_WORDS.you.retryRender}`, `/projects/${p1}/animation#open-render`, 'Open the animation']]);
     for (const n of v.progress.needsYou) expect(`${n.title} ${n.detail ?? ''}`).not.toMatch(/ffmpeg|FAILED|VOICE_GENERATING|ANIMATION_RENDER/);
   });
 });
@@ -804,9 +806,9 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     await s.c.autopilot.advance(ep.p1, 'ANIMATION_RENDER failed');
     await quiet(s.c);
     await watched(2, OWNER_HOLD_WORDS.firstWatchFailed, 'Move the map to the side (test).');
-    // Beside the question, the way that keeps what the failed render had paid for: its Retry, among the story's jobs.
+    // Beside the question, the way that keeps what the failed render had paid for: its Retry, on that render (KI-984).
     const needs = async () => (await ep.page()).progress.needsYou.map((n) => [n.kind, n.href, n.action]);
-    const retry = ['STEP', `/projects/${ep.p1}#jobs`, EPISODE_PROGRESS_WORDS.needs.retryRenderAction];
+    const retry = ['STEP', `/projects/${ep.p1}/animation#open-render`, EPISODE_PROGRESS_WORDS.needs.stepAction.animation];
     expect(await needs()).toEqual([['HOLD', null, EPISODE_PROGRESS_WORDS.needs.answerAction], retry]);
 
     // Asked for again: tried again, refused again. Going on from that brings the finished one back, not the refusal.
@@ -889,6 +891,7 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     let v = await ep.page();
     expect(v.openHold!.choices.map((c) => [c.label, c.confirm ?? null])).toEqual([
       [expect.stringMatching(/^Keep “.+” as it is$/), null],
+      ['Fix this', null],
       ['I will re-plan it on its storyboard page', OWNER_HOLD_WORDS.replanConfirm],
     ]);
     const lane = (x: EpisodePageView) => x.progress.stories.find((l) => l.projectId === ep.p2)!;
@@ -936,7 +939,7 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     v = await ep.page();
     expect(lane(v)).toMatchObject({ state: 'YOU', doing: EPISODE_PROGRESS_WORDS.held });
     const kept = expect.stringContaining(EPISODE_PROGRESS_WORDS.you.retryRender);
-    expect(step(v)).toMatchObject([{ title: `“${lane(v).title}”: try its animation again`, detail: kept, href: `/projects/${ep.p2}#jobs` }]);
+    expect(step(v)).toMatchObject([{ title: `“${lane(v).title}”: try its animation again`, detail: kept, href: `/projects/${ep.p2}/animation#open-render` }]);
     await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'ACCEPT' });
     await ep.look();
     expect(await db.episodeSegment.findFirstOrThrow({ where: { episodeId: ep.id, orderVersion: 1, storyProjectId: ep.p2 } })).toMatchObject({ status: 'RENDERED', animationRenderId: r.renderId });
@@ -944,5 +947,118 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     await fiveMinutesPass(ep.frame);
     await ep.look();
     expect(await heldUnder(ep.frame, key)).toBe(3);
+  });
+});
+
+/**
+ * KI-984: "Fix this" over the API, as the phone uses it, on stories 2 to 4 of an episode at L0. The renderer is a MOCK
+ * here and refuses every render, so this container's is told to take the request (its job is written, and nothing
+ * runs it) at a MOCK estimate: nothing is drawn or paid.
+ */
+describe('KI-984: a finished story is made again as its owner says, from the episode and from its Animation page', () => {
+  async function kept(slug: string) {
+    const s = await start();
+    const ep = await pilotOrdering(s, slug);
+    s.studio.judgements.EPISODE = [{ score: 9 }];
+    for (let i = 0; i < 4 && (await episodeOf(ep.id)).status !== 'NARRATING'; i++) await ep.look();
+    await cancelQueued(db, ep.id);
+    for (const p of [ep.p2, ep.p3]) await narrated(db, p, 300_000, ep.profile);
+    expect(await ep.look()).toMatchObject({ status: 'PRODUCING' });
+    const r = await renderedAndAdvised(s, ep.p2, { verdict: 'SEND_BACK', summary: 'The map covers the narrator (test).', score: 4 });
+    const scenes = { list: [{ shotKey: 'SH001', startMs: 0, endMs: 60_000 }, { shotKey: 'SH002', startMs: 60_000, endMs: 300_000 }] };
+    await db.animationRender.update({ where: { id: r.renderId }, data: { report: { durationMs: 300_000, narrationOffsetMs: 400, scenes } } });
+    expect(await ep.look()).toMatchObject({ outcome: 'HELD' });
+    const { animation } = s.c;
+    Object.assign((animation as unknown as { deps: { realStage: boolean } }).deps, { realStage: true });
+    vi.spyOn(animation, 'estimate').mockImplementation(async (_ref, storyboardId, version) => ({ storyboardId, version: version ?? 1, blocked: null, totalUsd: 1.5 }) as never);
+    const again = (render?: string) => s.call<RenderAgainView>('GET', `/api/projects/${ep.p2}/animation/again${render ? `?render=${render}` : ''}`);
+    const jobs = () => db.job.findMany({ where: { projectId: ep.p2, type: 'ANIMATION_RENDER' }, orderBy: { createdAt: 'asc' } });
+    const segment = () => db.episodeSegment.findFirstOrThrow({ where: { episodeId: ep.id, orderVersion: 1, storyProjectId: ep.p2 } });
+    const fails = async (jobId: string) => {
+      const error = 'the render stopped (test)';
+      await db.job.update({ where: { id: jobId }, data: { status: 'FAILED', error, completedAt: new Date() } });
+      await db.animationRender.updateMany({ where: { jobId }, data: { status: 'FAILED', error } });
+      await s.c.autopilot.advance(ep.p2, 'ANIMATION_RENDER failed');
+      await quiet(s.c);
+    };
+    // The owner's words, as kept on the finished video they are about.
+    const notes = async () => (await db.reviewNote.findMany({ where: { projectId: ep.p2, targetKind: 'render', targetRef: r.renderId } })).map((n) => n.text);
+    return { s, ep, r, again, jobs, segment, fails, notes };
+  }
+
+  it('says the price first, takes the words, asks for one render; a failed one can be retried where it failed, never beside another', async () => {
+    const { s, ep, r, again, jobs, segment, fails, notes } = await kept('say-what-l0-fix');
+    const { openHold } = await ep.page();
+    expect(openHold).toMatchObject({ code: 'render-escalated', storyProjectId: ep.p2, storyHref: `/projects/${ep.p2}/animation` });
+    expect(openHold!.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CHANGE', 'CONTINUE']);
+    // Read before it is sent: the price, the most it may spend, the scenes of the video, and nothing started by reading.
+    const read = await again();
+    expect(read).toMatchObject({ projectId: ep.p2, aboutUsd: 1.5, shortUsd: 0, blocked: null, episode: null, watched: { renderId: r.renderId, scenes: [{ key: 'SH001' }, { key: 'SH002' }] } });
+    expect(read.limitUsd).toBeGreaterThanOrEqual(1.5);
+    expect(await jobs()).toHaveLength(0);
+
+    const words = 'At 1:10 the map covers the narrator (test).';
+    await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CHANGE', note: words });
+    await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CHANGE', note: words }, 409);
+    await ep.look();
+    await ep.look();
+    const [job, ...others] = await jobs();
+    expect(others).toEqual([]);
+    const input = AnimationRenderJobInput.parse(job!.input);
+    expect(input.fixes!['*']!.join(' ')).toContain('At 1:10 (SH002) the map covers the narrator (test).');
+    expect(input.maxCostUsd).toBeLessThanOrEqual(read.limitUsd!);
+    expect(await notes()).toEqual([words]);
+
+    // It fails: the finished video is offered again, and the failed one's Retry is on the Animation page.
+    await fails(job!.id);
+    expect(await ep.look()).toMatchObject({ outcome: 'HELD' });
+    const back = (await ep.page()).openHold!;
+    expect(back.sentence).toMatch(/did not finish\. The finished video is still here to keep\./);
+    expect(back.choices.find((c) => c.action === 'CHANGE')?.note).toBe(words);
+    // One render at a time: with its Retry queued, a second Retry of it, the form's new render and an older one's Retry are refused.
+    const { phaseSeq } = await db.project.findUniqueOrThrow({ where: { id: ep.p2 } });
+    const olderInput = { ...input, renderId: r.renderId };
+    const older = await db.job.create({ data: { projectId: ep.p2, type: 'ANIMATION_RENDER', status: 'FAILED', phaseSeq, error: 'boom (test)', input: olderInput } });
+    await s.call('POST', `/api/jobs/${job!.id}/retry`, undefined, 202);
+    const before = (await jobs()).length;
+    for (const id of [job!.id, older.id]) expect(await s.call<{ message: string }>('POST', `/api/jobs/${id}/retry`, undefined, 409)).toMatchObject({ message: expect.stringMatching(/already queued.*wait for it to finish/) });
+    await s.call('POST', `/api/projects/${ep.p2}/animation/renders`, { storyboardId: r.storyboardId, version: 1, confirm: true, maxCostUsd: 2 }, 409);
+    expect(await jobs()).toHaveLength(before);
+    // While it is tried again the question goes away by itself.
+    await ep.look();
+    expect((await episodeOf(ep.id)).holdReason).toBeNull();
+    expect(await segment()).toMatchObject({ status: 'PLANNED' });
+  });
+
+  it('a story the episode has a video of: the words are said, the choice is offered, and only the tap takes the new one', async () => {
+    const { s, ep, r, again, jobs, segment, fails, notes } = await kept('say-what-l0-use-new');
+    await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'ACCEPT' });
+    await ep.look();
+    expect(await segment()).toMatchObject({ status: 'RENDERED', animationRenderId: r.renderId });
+    expect((await again(r.renderId)).episode).toEqual({ episodeId: ep.id, canUse: true, why: null, href: null });
+
+    const form = { storyboardId: r.storyboardId, version: 1, confirm: true, maxCostUsd: 2 };
+    const renders = `/api/projects/${ep.p2}/animation/renders`;
+    await s.call('POST', renders, form, 202);
+    expect(await segment()).toMatchObject({ status: 'RENDERED', animationRenderId: r.renderId });
+    expect(AnimationRenderJobInput.parse((await jobs())[0]!.input).fixes).toBeUndefined();
+    await fails((await jobs())[0]!.id);
+
+    const words = 'In scene 1 the van is too small (test).';
+    await s.call('POST', renders, { ...form, words, watchedRenderId: r.renderId, useInEpisode: true }, 202);
+    expect(await segment()).toMatchObject({ status: 'PLANNED' });
+    expect(AnimationRenderJobInput.parse((await jobs()).at(-1)!.input).fixes!['*']!.join(' ')).toContain('In scene 1 (SH001) the van is too small (test).');
+    expect(await notes()).toEqual([words]);
+
+    // Past production: refused in words that say where to go, with nothing started, and nothing kept of the request.
+    await fails((await jobs()).at(-1)!.id);
+    await db.episodeSegment.updateMany({ where: { episodeId: ep.id, orderVersion: 1, storyProjectId: ep.p2 }, data: { status: 'RENDERED' } });
+    await db.episode.update({ where: { id: ep.id }, data: { status: 'AWAITING_APPROVAL', holdReason: null, heldAt: null } });
+    expect((await again()).episode).toMatchObject({ canUse: false, href: `/episodes/${ep.id}`, why: expect.stringContaining('send the episode back') });
+    const count = (await jobs()).length;
+    const refused = await s.call<{ message: string }>('POST', renders, { ...form, words, useInEpisode: true }, 409);
+    expect(refused.message).toMatch(/send the episode back there.+Nothing was started/);
+    expect(await jobs()).toHaveLength(count);
+    expect(await notes()).toEqual([words]);
   });
 });

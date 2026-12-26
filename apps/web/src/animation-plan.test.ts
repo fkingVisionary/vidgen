@@ -41,7 +41,7 @@ import {
   EMPTY_UPLOAD,
 } from './animation-plan.ts';
 import { NO_FULL_PRICE, askedSaid, personChoices, triedWords, castReviewSaid, lastStepWords, mockText, renderProgressEvent, noFullPrice } from './animation-plan.ts';
-import { linkedOutside, linkedRender, openRender, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
+import { againRequest, linkedOutside, linkedRender, openRender, renderRetry, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
 
 const job = (status: JobView['status']) => ({ id: `job-${status}`, type: 'ANIMATION_RENDER', status }) as JobView;
 const board = (over: Partial<ProjectStoryboardView> = {}) => ({ id: 'sb-1', version: 1, status: 'IN_REVIEW', scope: 'PARTIAL', approved: null, ...over }) as ProjectStoryboardView;
@@ -589,5 +589,18 @@ describe('what the page says of the cast review (KI-963)', () => {
   it('names what was flagged and what came of it', () => {
     const flagged = [{ kind: 'character' as const, key: 'the-mayor', issue: 'two left hands', regenerated: true, fixed: true }, { kind: 'prop' as const, key: 'cart', issue: 'three wheels', regenerated: true, fixed: false }];
     expect(castReviewSaid({ ...fine, flagged, leftOut: 2 })).toBe('2 drawings flagged on the contact sheet: character the-mayor — two left hands (redrawn); prop cart — three wheels (kept). 2 more drawings were looked at by their own check only.');
+  });
+});
+
+describe('a failed render, and a render again with words (KI-984)', () => {
+  it('Retry is offered, but not where the job could not read what it was asked: every try would stop the same way', () => {
+    for (const error of [null, undefined, '', 'ffmpeg exited with code 1', 'The image provider has no credit left, so this render stopped.']) expect(renderRetry(error)).toBe(true);
+    for (const error of ["The render job's input cannot be read: fixes.*.0: Too big", "NonRetryableError: The render job's input cannot be read: x"]) expect(renderRetry(error)).toBe(false);
+  });
+
+  it('sends the words with the video they are about, and the episode’s use only where it was ticked', () => {
+    expect(againRequest({ words: '  ', watchedRenderId: 'r1', useInEpisode: false })).toEqual({});
+    expect(againRequest({ words: ' At 3:12 the map is covered ', watchedRenderId: 'r1', useInEpisode: true })).toEqual({ words: 'At 3:12 the map is covered', watchedRenderId: 'r1', useInEpisode: true });
+    expect(againRequest({ words: 'x', watchedRenderId: null, useInEpisode: false })).toEqual({});
   });
 });
