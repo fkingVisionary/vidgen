@@ -13,6 +13,9 @@ import {
   composeThumbnail,
   creditsLeftOut,
   creditsLeftOutNote,
+  creditsNotFoundNote,
+  creditsNoteOf,
+  descriptionSources,
   episodeChapters,
   episodeNames,
   episodePackagePrompt,
@@ -24,6 +27,7 @@ import {
   notesWithCredits,
   optionsOf,
   payoffCheck,
+  presenterTrackIds,
   proposeSchedule,
   sameTitle,
   SOURCE_TITLE_MAX,
@@ -32,6 +36,7 @@ import {
   spokenTitleOf,
   thumbLines,
   youtubeChapters,
+  type CitedSource,
   type EpisodeClaim,
   type EpisodeEvidence,
   type EpisodeOption,
@@ -171,6 +176,62 @@ const evidence: EpisodeEvidence = {
 const rules = { maxWords: 4, layouts: ['subject-dominant', 'mascot-reaction', 'character-side'] };
 const title = (text: string, claimKeys: string[]): EpisodeOption => ({ kind: 'title', text, claimKeys });
 const verdicts = (options: EpisodeOption[]) => payoffCheck(options, evidence, rules).map((o) => [o.text, o.paysOff]);
+
+describe('the sources a description names (KI-989)', () => {
+  type Page = CitedSource & { title: string };
+  type Cited = [stance: string, verdict: string, quoteVerified?: boolean];
+  const page = (title: string, sourceType: CitedSource['sourceType'], reliability: CitedSource['reliability'], ...citations: Cited[]): Page => ({
+    title,
+    sourceType,
+    reliability,
+    citations: citations.map(([stance, verdict, quoteVerified = true]) => ({ stance, quoteVerified, claim: { verdict } })),
+  });
+  const named = (rows: Page[], n = 5) => descriptionSources(rows, n).map((s) => s.title);
+  const GOOD: Cited = ['SUPPORTS', 'ESTABLISHED'];
+
+  it('puts the stronger kinds of source first, then the more reliable, and an unreliable one last, never away', () => {
+    const rows = [
+      page('a blog', 'GENERAL_WEB', 'MEDIUM', GOOD),
+      page('a letter that is doubted', 'PRIMARY', 'LOW', GOOD),
+      page('an encyclopedia', 'GENERAL_REFERENCE', 'HIGH', GOOD),
+      page('a newspaper', 'REPUTABLE_SECONDARY', null, GOOD),
+      page('a newspaper of note', 'REPUTABLE_SECONDARY', 'HIGH', GOOD),
+      page('an archive', 'ARCHIVE', 'MEDIUM', ['SUPPORTS', 'DISPUTED']),
+      page('a museum', 'PRIMARY', 'MEDIUM', ['SUPPORTS', 'PROBABLE']),
+    ];
+    // The archive and the museum are alike, so the research's order stands between them.
+    expect(named(rows, 8)).toEqual(['an archive', 'a museum', 'a newspaper of note', 'a newspaper', 'an encyclopedia', 'a blog', 'a letter that is doubted']);
+    expect(named(rows, 3)).toEqual(['an archive', 'a museum', 'a newspaper of note']);
+    expect(rows[0]!.title).toBe('a blog');
+  });
+
+  it('leaves out a page cited only for a myth, against a claim, for context, or without a checked quote, where others are better', () => {
+    const rows = [
+      page('repeats the myth', 'ACADEMIC', 'HIGH', ['SUPPORTS', 'MYTH']),
+      page('says otherwise', 'ACADEMIC', 'HIGH', ['CONTRADICTS', 'ESTABLISHED']),
+      page('sets the scene', 'ACADEMIC', 'HIGH', ['CONTEXT', 'ESTABLISHED']),
+      page('its quote was not found', 'ACADEMIC', 'HIGH', ['SUPPORTS', 'ESTABLISHED', false]),
+      page('good', 'GENERAL_WEB', null, GOOD),
+      // One good citation is enough, whatever else the page is cited for.
+      page('good among others', 'GENERAL_REFERENCE', null, ['SUPPORTS', 'MYTH'], ['SUPPORTS', 'ESTABLISHED', false], GOOD),
+    ];
+    expect(named(rows)).toEqual(['good among others', 'good']);
+  });
+
+  it('fills up where fewer than two are that good: supporting pages first, any other only up to two', () => {
+    const myth = page('repeats the myth', 'ACADEMIC', 'HIGH', ['SUPPORTS', 'MYTH']);
+    const scene = page('sets the scene', 'GENERAL_WEB', 'HIGH', ['CONTEXT', 'ESTABLISHED']);
+    const unchecked = page('its quote was not found', 'GENERAL_WEB', 'LOW', ['SUPPORTS', 'ESTABLISHED', false]);
+    const alsoUnchecked = page('nor was this one’s', 'BOOK', null, ['SUPPORTS', 'PROBABLE', false]);
+    const good = page('good', 'GENERAL_WEB', 'LOW', GOOD);
+    expect(named([myth, scene, unchecked, alsoUnchecked, good])).toEqual(['good', 'nor was this one’s', 'its quote was not found']);
+    expect(named([myth, scene, good])).toEqual(['good', 'repeats the myth']);
+    expect(named([scene, myth, scene])).toEqual(['repeats the myth', 'sets the scene']);
+    expect(named([good])).toEqual(['good']);
+    expect(named([])).toEqual([]);
+    expect(named([good, unchecked], 1)).toEqual(['good']);
+  });
+});
 
 describe("an episode's pays-off check", () => {
   it('drops a title citing a claim the video never says, and keeps one the video says', () => {
@@ -634,6 +695,24 @@ describe("an episode's chapters and description", () => {
     const kept = many.slice(0, many.length - left);
     expect(creditsLeftOut({ music: kept, fiction: ['Thijs'] }, disclosure)).toBe(0);
     expect(creditsLeftOut({ music: [...kept, many[kept.length]!], fiction: ['Thijs'] }, disclosure)).toBe(1);
+  });
+
+  it('says in the same place that a track’s credit could not be looked up (KI-989)', () => {
+    const one = 'The credit of some of the music could not be looked up: one track is no longer in the music library. Check what the music’s licence asks for before you publish.';
+    expect(creditsNotFoundNote(1)).toBe(one);
+    expect(notesWithCredits(['A note.', creditsNotFoundNote(2)], { music: [], fiction: [], notFound: 1 }, disclosure)).toEqual([one, 'A note.']);
+    // Of an earlier package: not said again of a description that names every credit.
+    expect(notesWithCredits(['A note.', one], { music: ['Song by Artist'], fiction: [], notFound: 0 }, disclosure)).toEqual(['A note.']);
+    // Gate 2's page shows the credits notes alone, both where there are two.
+    expect(creditsNoteOf(['A note.'])).toBeNull();
+    expect(creditsNoteOf([creditsLeftOutNote(2), one, 'A note.'])).toBe(`${creditsLeftOutNote(2)} ${one}`);
+  });
+
+  it('reads which tracks play in the presenter’s parts from their files, each once (KI-989)', () => {
+    const part = (...ids: string[]) => ({ role: 'segment', report: { music: { cues: ids.map((trackId) => ({ trackId, startMs: 0, endMs: 4000, role: 'sting', tone: 'WONDER' })) } } });
+    expect(presenterTrackIds([part('a', 'b'), part(), part('b', 'c')])).toEqual(['a', 'b', 'c']);
+    // The title flash has sounds and no music; a part that is not made yet has no file; an old file has no report.
+    expect(presenterTrackIds([{ report: { music: null } }, { report: {} }, {}, null, undefined, 'x', { report: { music: { cues: [{ startMs: 0 }] } } }])).toEqual([]);
   });
 
   it('offers titles as the platform takes them', () => {

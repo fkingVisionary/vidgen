@@ -12,6 +12,9 @@ const STORED: [string, Parameters<typeof said>[0]][] = [
   ['The upload went through after its publication was failed (refused): the platform holds the video as abc123 (https://example.test/watch?v=abc123)', 'unsaved'],
   ['the sign-in no longer works ({"error":"invalid_grant","error_description":"Token has been expired or revoked."}): reconnect the channel', 'signIn'],
   ['the channel is not connected to its publishing account any more: connect it on the channel page, then approve the episode again', 'signIn'],
+  // KI-989: the studio's own key was refused. The platform client says it as it says every 401.
+  ['the sign-in no longer works ({"error":"invalid_client","error_description":"Unauthorized"}): reconnect the channel', 'studioKey'],
+  ['the sign-in no longer works ({"error":"unauthorized_client"}): reconnect the channel', 'studioKey'],
   ['the channel is now connected to another account ("The new account") than the one this episode was approved for ("Say What?"): approve the episode again to publish it there', 'otherAccount'],
   ['Publishing is not set up on this server', 'notSetUp'],
   // KI-919: the stored sign-in can no longer be decrypted.
@@ -30,6 +33,8 @@ const STORED: [string, Parameters<typeof said>[0]][] = [
   ['the account\'s upload limit for now ({"error":{"errors":[{"reason":"uploadLimitExceeded"}]}})', 'limit'],
   ['the platform refused it: 403 {"error":{"code":403,"errors":[{"reason":"forbidden","message":"Forbidden"}]}}', 'refused'],
   ['the platform answered 503 (<html>Service Unavailable</html>)', 'busy'],
+  // KI-989: no answer at all, twelve times (it read "Something went wrong while it was uploading").
+  ['YouTube could not be reached (fetch failed)', 'busy'],
   ['Withdrawn before it was uploaded: the owner stopped the episode', 'withdrawn'],
   ["the master's stored file is not the file Gate 2 approved (its checksum differs): nothing is sent: an episode is uploaded only as its cut approved at Gate 2", 'mismatch'],
   ['cut v1 has no Gate 2 approval: an episode is uploaded only as its cut approved at Gate 2', 'mismatch'],
@@ -127,6 +132,8 @@ describe('an upload that waits, in plain words (review)', () => {
     // A storage error that happens to name a limit is no word from YouTube.
     ['SlowDown: the bucket reached its API quota for today', 'other', 'The upload did not go through yet: it is tried again by itself in about 2 hours'],
     ['The server restarted while the video was still being fetched, before anything was sent to YouTube. The upload starts again by itself.', 'interrupted', 'The upload was interrupted and starts again by itself'],
+    // KI-989: a stop part of the way (the Publisher's STOPPED_WHILE_SENDING). It is no fetch that was interrupted.
+    ['The server restarted while the video was being sent, before YouTube had all of it, so YouTube holds no video. The upload is tried again by itself.', 'stoppedSending', 'The upload was interrupted: the video is sent again by itself'],
     ['The saved YouTube sign-in could not be read, so nothing was sent. The upload waits, and goes on by itself once the sign-in can be read again. If it stays like this, connect YouTube again on the channel page.', 'signIn', 'The saved YouTube sign-in could not be read: the upload waits'],
     // As the Publisher says it now: the wait has an end.
     ['The saved YouTube sign-in could not be read, so nothing was sent. The upload waits, and goes on by itself as soon as the sign-in can be read again. Connecting YouTube again on the channel page puts it right too. If the sign-in still cannot be read after about an hour, the upload stops and has to be approved again.', 'signIn', 'The saved YouTube sign-in could not be read: the upload waits'],

@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { packagingBudget } from './budget.ts';
 import type { Packager } from './packaging.ts';
 import { fitThumbnail } from './thumbnails/fit.ts';
-import { PublishError, READ_SCOPE, STATISTICS_SCOPE, UPLOAD_SCOPE, YouTubeClient, readState, seal, signState, unseal, uploadTextProblem, type UploadDetails } from './youtube.ts';
+import { PublishError, READ_SCOPE, STATISTICS_SCOPE, UPLOAD_SCOPE, YouTubeClient, readState, seal, signInEnded, signState, studioRefused, unseal, uploadTextProblem, type UploadDetails } from './youtube.ts';
 
 /**
  * The Publisher (STUDIO_PLAN §2–§3, Gate 2): each channel connects its
@@ -162,8 +162,9 @@ export type UploadWait = z.infer<typeof UploadWaitRecord>['wait'];
 export const STOPPED_BEFORE_SENDING = 'The server restarted before anything was sent to YouTube. The upload starts again by itself.';
 /**
  * What a publication says while its interrupted fetch starts again (KI-110), and when it was the last of its tries.
- * Review: the second said "several times in a row", which is only what happened when every try was interrupted; the
- * tries are counted whatever stopped each (a limit, a busy platform), so it says what is true of them all.
+ * Review: the second said "several times in a row", which is only what happened when every try was interrupted. The
+ * tries it counts are the interrupted ones and those that failed on this side (the storage, the database): since
+ * KI-990 a wait for a limit or for a busy platform is counted apart (triesUsed). So it says what is true of them all.
  */
 export const INTERRUPTED_BEFORE_SENDING = 'The server restarted while the video was still being fetched, before anything was sent to YouTube. The upload starts again by itself.';
 export const INTERRUPTED_TOO_OFTEN = 'The upload was tried several times without getting through. At the last try the server restarted while the video was still being fetched, and nothing was sent to YouTube. Approve it again to try once more.';
@@ -514,8 +515,10 @@ export class Publisher {
    * `checkedAt` then stays when the platform last answered. It throws only when there is nothing to look at: no such
    * channel, no publishing on this server, or a channel that is not connected.
    *
-   * A sign-in that Google refuses is marked as the upload would mark it: the owner is asked to connect again now, not
-   * after the approval. One this server cannot decrypt is left alone (KI-919: the key may come back).
+   * A sign-in that Google says has ended is marked as the upload would mark it: the owner is asked to connect again now,
+   * not after the approval. One this server cannot decrypt is left alone (KI-919: the key may come back). So is one of
+   * which Google refused the studio and not the sign-in (KI-989: a changed client secret): a mere look at a page would
+   * have broken the channel's connection for good, and connecting again would not have mended it.
    */
   async refreshConnection(channelRef: string): Promise<ConnectionCheck> {
     const yt = this.yt();
@@ -545,7 +548,7 @@ export class Publisher {
     try {
       const refreshToken = unseal(key, conn.refreshTokenEnc);
       const access = await yt.accessToken(refreshToken, signal).catch(async (err: unknown) => {
-        if (err instanceof PublishError && err.kind === 'AUTH') await db.channelConnection.updateMany({ where: same, data: { status: 'ERROR', lastError: err.message.slice(0, 2000) } });
+        if (signInEnded(err)) await db.channelConnection.updateMany({ where: same, data: { status: 'ERROR', lastError: err.message.slice(0, 2000) } });
         throw err;
       });
       const me = await yt.myChannel(access, signal);
@@ -1182,7 +1185,9 @@ export class Publisher {
     const written = next
       ? await this.leaveWaiting(p, mine, 'video', next, message)
       : (await db.publication.updateMany({ where: mine, data: { status: 'FAILED', notBefore: null, error: message.slice(0, 2000) } })).count > 0;
-    if (kind === 'AUTH') await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: why.slice(0, 2000) } });
+    // KI-989: a refusal of the studio itself (its client secret) fails this upload, and leaves the channel connected:
+    // its sign-in is not at fault, and works again once the server's setting is put right.
+    if (kind === 'AUTH' && !studioRefused(err)) await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: why.slice(0, 2000) } });
     this.logger.warn({ publicationId: p.id, kind, attempts: mine.attempts, err: why, written, waitMs: next?.waitMs ?? null }, !written ? 'an upload failed after its publication was taken from it: nothing is written' : next ? 'publication waits' : 'publication failed');
   }
 
@@ -1320,7 +1325,7 @@ export class Publisher {
   /**
    * An upload, from its claim to its end: an episode's (§10.6) and, the same way, a film's (KI-922: a film's whole
    * file was held in memory, a lost answer sent it again, and nothing released one left UPLOADING). The video is
-   * streamed from storage to a temporary file; then, before the first request to the platform, everything is looked at
+   * streamed from storage to a temporary file; then, before anything of the video is sent, everything is looked at
    * again (sendVideo); then the file goes to the platform in the resumable session's one PUT, never held in memory,
    * with the title, the description, the tags, the privacy and the time as Gate 2 approved them and the rest of the
    * metadata from the channel's profile.
@@ -1424,11 +1429,11 @@ export class Publisher {
 
   /**
    * The video's way to the platform. It is downloaded to a temporary file first, which can take long; then, before
-   * the first request to the platform, everything is looked at again: the publication is still this run's claim (else
+   * anything of the video is sent, everything is looked at again: the publication is still this run's claim (else
    * null: nothing is sent), Gate 2's guard holds as it did at the claim, the file downloaded is the file approved (an
    * episode's master, by its size and checksum), and the channel's account is the one connected now and, for an
-   * episode, the one approved for. Any failure: no request is made. From the first request on the upload cannot be
-   * recalled; that moment is recorded first (markSending, KI-110).
+   * episode, the one approved for. Any failure: nothing is sent. From the first request that can carry the video on the
+   * upload cannot be recalled; that moment is recorded first (markSending, KI-110).
    *
    * KI-990: the platform is asked for a token before the file is fetched (`account`), so a sign-in that lapsed and a
    * platform that is down are found at once, not after a file of several GB. A stop of the server ends everything up to

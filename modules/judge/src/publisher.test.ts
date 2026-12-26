@@ -1502,12 +1502,20 @@ describe('how often an upload is tried (KI-990)', () => {
       expect(refused.row().error).toMatch(/^the sign-in no longer works/);
       expect(refused.tables.channelConnection.rows[0]!.status).toBe('ERROR');
 
+      // KI-989: the studio's own key was refused. The upload ends for a person; the channel stays connected, so the
+      // next approval works once the server's setting is right.
+      const studioKey = studio({ kind });
+      studioKey.platform.tokenAnswers = [() => new Response('{"error":"invalid_client"}', { status: 401 })];
+      await studioKey.tick();
+      expect(studioKey.row(), kind).toMatchObject({ status: 'FAILED', attempts: 1, externalVideoId: null });
+      expect(studioKey.tables.channelConnection.rows[0], kind).toMatchObject({ status: 'CONNECTED', lastError: null });
+
       const down = studio({ kind });
       down.platform.tokenAnswers = [() => { throw new TypeError('fetch failed (test)'); }];
       await down.tick();
       expect(down.row(), kind).toMatchObject({ status: 'WAITING', attempts: 1, error: 'YouTube could not be reached (fetch failed (test))' });
       expect(down.tables.channelConnection.rows[0]!.status).toBe('CONNECTED');
-      for (const s of [refused, down]) {
+      for (const s of [refused, studioKey, down]) {
         expect(s.streamed, kind).toEqual([]);
         expect(s.platform.kinds()).toEqual(['token']);
         expect(s.platform.received).toEqual([]);
@@ -1622,6 +1630,10 @@ describe('looking at a connected account again (KI-990)', () => {
       ['the platform is down', (s) => (s.platform.tokenAnswers = [() => new Response('busy', { status: 503 })])],
       ['no network', (s) => (s.platform.channelAnswers = [() => { throw new TypeError('fetch failed (test)'); }])],
       ['the account does not say', (s) => (s.platform.channelAnswers = [account(undefined)])],
+      // KI-989: Google refuses the studio (its secret was changed, its client deleted), not this channel's sign-in.
+      ['the studio’s own key is refused', (s) => (s.platform.tokenAnswers = [() => new Response('{"error":"invalid_client","error_description":"Unauthorized"}', { status: 401 })])],
+      ['the studio is not the one the sign-in was given to', (s) => (s.platform.tokenAnswers = [() => new Response('{"error":"unauthorized_client"}', { status: 401 })])],
+      ['a refusal that names no reason', (s) => (s.platform.tokenAnswers = [() => new Response('Unauthorized', { status: 401 })])],
       ['another account answers', (s) => (s.platform.channelAnswers = [account('disallowed', 'UC-other')])],
       ['the sign-in cannot be decrypted here', (s) => (s.conn().refreshTokenEnc = seal(randomBytes(32), 'refresh-token'))],
     ];

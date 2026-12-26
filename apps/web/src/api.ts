@@ -653,6 +653,8 @@ export const episodesApi = {
       throw err;
     }
   },
+  /** Watch and approve: YouTube asked again whether the channel's account can take the video (KI-989). It only looks. */
+  checkAccount: (id: string) => request<import('@docengine/core').EpisodeAccountCheckView>('POST', `/api/episodes/${encodeURIComponent(id)}/final/account`, {}),
 };
 
 /** The channel's topic ideas (TOPICS-1). Readiness carries the stored ones; this makes a fresh set now. */

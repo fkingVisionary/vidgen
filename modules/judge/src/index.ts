@@ -524,7 +524,16 @@ export {
 export type { PublishErrorKind, UploadDetails, UploadFile, UploadRequest } from './youtube.ts';
 // B6: what Gate 2 approved for an episode's publication (the upload sends exactly that), and the bound after which an
 // upload with no sign of life counts as interrupted.
-export { ApprovedEpisodePublication, CHECK_FOR_A_COPY, EPISODE_PUBLICATION_APPROVED, UPLOAD_STALE_MS, approvedEpisodePublication } from './publisher.ts';
+export {
+  ApprovedEpisodePublication,
+  CHECK_FOR_A_COPY,
+  CONNECTION_CHECK_MIN_MS,
+  EPISODE_PUBLICATION_APPROVED,
+  PUBLICATION_UPLOAD_STEP,
+  UPLOAD_STALE_MS,
+  approvedEpisodePublication,
+  type ConnectionCheck,
+} from './publisher.ts';
 // PITCH-1: how many stories the owner picks from, and "Suggest more" while the pitch waits for Gate 1. An episode read
 // shows the ask being answered with ownerTopUps (or pendingTopUp alone).
 export { askHeldKey, ownerTopUps, pendingTopUp, readOwnerAsks, type OwnerAsk } from './episodes/steps/pitching.ts';
@@ -580,6 +589,7 @@ export {
   type QaBlocking,
   type RoutedFix,
 } from './episodes/fix-routes.ts';
+export { UNKNOWN_REMAKE, loadStepRuns, packageRemake, presenterRemake, storyRemake, type StepRun } from './episodes/remake.ts';
 export { FINAL_ARTIFACT_KIND, FINAL_TARGET_RULE, TOO_LARGE_PREFIX, buildFinalDigest, finalArtifact, tooLargeSummary, type FinalDigest } from './episodes/final-artifact.ts';
 export { ASSEMBLER_VERSION, MAX_ASSEMBLE_JOBS, cutFailedHold, loadFinish, manifestHashOf, manifestOf, type CutState, type FinishState, type Manifest, type SegmentState } from './episodes/steps/assembling.ts';
 export { EPISODE_PACKAGING_ESTIMATE_USD, type QaAction, type QaExtra } from './episodes/steps/qa.ts';

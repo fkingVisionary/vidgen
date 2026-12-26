@@ -1,5 +1,23 @@
-import { CONFIRM_NO_COPY, EPISODE_FINAL_WORDS, UPLOAD_FAILURE_WORDS, type EpisodeApproveInput, type EpisodeFinalPublicationView, type EpisodeFinalView, type EpisodeOutView, type EpisodePrivacy, type EpisodeRejectInput, type EpisodeSendBackPlace, type EpisodeSummaryView } from '@docengine/core';
-import { plainRefusal } from './episode-plan.ts';
+import {
+  CONFIRM_NO_COPY,
+  EPISODE_FINAL_WORDS,
+  EPISODE_PRESENTER_PLACES,
+  UPLOAD_FAILURE_WORDS,
+  type EpisodeAccountCheckView,
+  type EpisodeApproveInput,
+  type EpisodeFinalPackageView,
+  type EpisodeFinalPublicationView,
+  type EpisodeFinalView,
+  type EpisodeOutView,
+  type EpisodePrivacy,
+  type EpisodeRejectInput,
+  type EpisodeRemakeFigure,
+  type EpisodeSendBackPlace,
+  type EpisodeSummaryView,
+} from '@docengine/core';
+import { dollars, plainRefusal } from './episode-plan.ts';
+import { withLocal } from './format.ts';
+import { spanWords } from './making-plan.ts';
 
 /**
  * The pure half of Watch and approve (05) and Making's Out tab (08): what the card sends at Gate 2, the "Not this one"
@@ -20,6 +38,25 @@ export const WATCH_WORDS = {
   noDate: 'At once, when the upload ends',
   connectFirst: EPISODE_FINAL_WORDS.cannot.notConnected,
   connect: 'Connect YouTube',
+  // KI-989: the account asked again, for one that could not take long videos when it was last read.
+  verify: 'Confirm it on YouTube',
+  verifyHref: 'https://www.youtube.com/verify',
+  checkAgain: 'Check again',
+  checking: 'Asking YouTube…',
+  // KI-989: what goes out with the video, and was never shown.
+  goesOut: 'The description, tags and music credits',
+  goesOutNote: 'This is what goes out with the video. If something in it is wrong, tap “Not this one”, then “The title or thumbnail”, and say what.',
+  description: 'Description',
+  tags: 'Tags',
+  noTags: 'It goes out with no tags.',
+  credits: 'Music credits',
+  creditsNote: 'They stand in the description, under “Music”.',
+  noCredits: 'The description credits no music.',
+  // A thumbnail, large.
+  lookCloser: (style: string) => `Look at the thumbnail “${style}” larger`,
+  useThis: 'Use this one',
+  thisOne: 'This is the one picked',
+  close: 'Close',
   // The confirm sheet.
   confirmTitle: 'Upload this episode?',
   confirmChannel: 'Channel',
@@ -42,6 +79,14 @@ export const WATCH_WORDS = {
   line: 'Anything to add? (optional)',
   linePlaceholder: 'e.g. The rats story drags in the middle',
   sendBack: 'Send it back to be fixed',
+  // KI-989: what it costs, and the second tap.
+  confirmSendBack: 'Send it back to be fixed?',
+  confirmStop: 'Stop this episode?',
+  yesSendBack: 'Yes, send it back',
+  yesStop: 'Yes, stop it',
+  againCost: 'Making it again',
+  nothingUntilConfirm: 'Nothing is spent until you confirm.',
+  thenChecked: 'The episode is then put together and checked again, which takes a little more. If the work needs more than the budget allows, the studio asks you first.',
   stopIt: 'Stop this episode',
   stopWarning: 'This stops the episode for good: nothing of it goes out, and its stories are not used again.',
   pickPlace: 'Tap where it is wrong.',
@@ -69,7 +114,8 @@ export const WATCH_WORDS = {
   out: 'Out',
   costReport: 'Cost report',
   nextEpisode: (channel: string) => `Next ${channel} episode`,
-  nextEpisodeNote: 'Your saved stories are waiting in New video',
+  // KI-989: it said "Your saved stories are waiting in New video", and that sheet lists no saved stories.
+  nextEpisodeNote: 'Pick a topic, or let the studio suggest stories',
   newEpisode: 'New',
 } as const;
 
@@ -86,9 +132,11 @@ export function chapterTime(ms: number): string {
 export function whenWords(iso: string, o: { timeZone?: string } = {}): string {
   const d = new Date(iso);
   const day = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', ...(o.timeZone ? { timeZone: o.timeZone } : {}) });
-  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', ...(o.timeZone ? { timeZone: o.timeZone } : {}) }).toLowerCase();
-  return `${day}, ${time} your time`;
+  return `${day}, ${clockWords(iso, o)} your time`;
 }
+/** "2:35 pm" (in the phone's own zone). */
+export const clockWords = (iso: string, o: { timeZone?: string } = {}): string =>
+  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', ...(o.timeZone ? { timeZone: o.timeZone } : {}) }).toLowerCase();
 
 /** "Tue 8 Dec" (in the phone's own zone). */
 export const dayWords = (iso: string, o: { timeZone?: string } = {}) => new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', ...(o.timeZone ? { timeZone: o.timeZone } : {}) });
@@ -191,6 +239,113 @@ export function rejectRequest(v: EpisodeFinalView, picked: readonly string[], ki
   };
 }
 
+// ── What sending it back costs (KI-989) ──────────────────────────────────────
+
+/** A figure in words: "about $24.10 (about A$35) and 3 h 10 min of work, as last time". What is not known is said, never guessed. */
+export function figureWords(f: EpisodeRemakeFigure): string {
+  if (f.usd === null && f.minutes === null) return 'what it costs and how long it takes is not known yet';
+  const lead = f.basis === 'USUAL' ? 'usually about ' : 'about ';
+  const cost = f.usd === null ? 'the cost is not known yet' : `${lead}${withLocal(dollars(f.usd), f.usd)}`;
+  const time = f.minutes === null ? 'how long it takes is not known yet' : `${f.usd === null ? lead : ''}${spanWords(Math.max(1, f.minutes) * 60)} of work`;
+  return `${cost} and ${time}${f.basis === 'RECORDED' ? ', as last time' : ''}`;
+}
+
+const UNKNOWN: EpisodeRemakeFigure = { basis: 'UNKNOWN', usd: null, minutes: null };
+/** One line of the sheet: what is made again, and what that costs and takes. */
+export interface AgainLine {
+  label: string;
+  text: string;
+}
+
+/**
+ * What making the picked places again costs and takes, a line each, and their sum where there are several. The
+ * presenter's places are one piece of work, however many are picked, so they share a line and are counted once. Until
+ * the owner said whether it is what is said or shown, both are given, so the choice is made knowing what each costs.
+ */
+export function againLines(v: Pick<EpisodeFinalView, 'sendBack'>, picked: readonly string[], kind: 'words' | 'visual' | null): AgainLine[] {
+  const places = v.sendBack.places.filter((p) => picked.includes(p.key) && p.key !== 'EPISODE');
+  const presenter = places.filter((p) => EPISODE_PRESENTER_PLACES.includes(p.key));
+  const groups = places.filter((p) => !presenter.includes(p) || p === presenter[0]).map((p) => ({ key: p.key, segment: p.segment, label: (p === presenter[0] ? presenter : [p]).map((x) => x.label).join(', ') }));
+  const of = (key: string, k: 'words' | 'visual') => v.sendBack.again[key]?.[k] ?? UNKNOWN;
+  const lines = groups.map((g): AgainLine => {
+    if (!g.segment) return { label: g.label, text: figureWords(of(g.key, 'words')) };
+    if (kind) return { label: g.label, text: figureWords(of(g.key, kind)) };
+    return { label: g.label, text: v.sendBack.kinds.map((k) => `${k.label}: ${figureWords(of(g.key, k.kind))}`).join('. ') };
+  });
+  if (groups.length < 2 || !kind) return lines;
+  const figures = groups.map((g) => of(g.key, kind));
+  const sum = (known: (number | null)[]) => ({ whole: known.every((n) => n !== null), n: known.reduce<number>((a, b) => a + (b ?? 0), 0) });
+  const money = sum(figures.map((f) => f.usd));
+  const time = sum(figures.map((f) => f.minutes));
+  // A part that is not known makes the sum a least, never less than it says.
+  const about = (whole: boolean) => (whole ? 'about ' : 'at least ');
+  const cost = money.n > 0 ? `${about(money.whole)}${withLocal(dollars(money.n), money.n)}` : null;
+  const work = time.n > 0 ? `${cost && money.whole === time.whole ? '' : about(time.whole)}${spanWords(time.n * 60)} of work` : null;
+  const text = [cost, work].filter(Boolean).join(' and ');
+  return text ? [...lines, { label: 'Together', text }] : lines;
+}
+
+/** "Not this one" in two steps (KI-989): the first tap asks, the second sends. `openedAt`: when it began to ask. */
+export type SendBackStep = { at: 'PICK' } | { at: 'CONFIRM'; openedAt: number };
+/** The second tap counts only after this long: the button lies where the first one was, and a double tap is one tap. */
+export const CONFIRM_SETTLE_MS = 600;
+export function sendBackTap(step: SendBackStep, o: { ready: boolean; busy: boolean; now: number }): { step: SendBackStep; send: boolean } {
+  if (!o.ready || o.busy) return { step, send: false };
+  if (step.at === 'PICK') return { step: { at: 'CONFIRM', openedAt: o.now }, send: false };
+  return { step, send: o.now - step.openedAt >= CONFIRM_SETTLE_MS };
+}
+
+// ── What goes out with the video, and what to check before it is public (KI-989) ──
+
+/** The music credits of a description: the lines under its "Music" heading, as composeEpisodeDescription writes them. */
+export function musicCredits(description: string): string[] {
+  const block = description.split(/\n{2,}/).find((b) => /^Music\n- /.test(b));
+  return block ? block.split('\n').slice(1).map((l) => l.replace(/^- /, '')) : [];
+}
+
+/**
+ * "Before you make it public": on the page where the owner approves, while it uploads, and beside the video once it is
+ * out, which is where the pilot's owner is told to change it to Public. The music's licence is on it every time: the
+ * studio cannot settle that, and it was written only in the library's own notes.
+ */
+export function beforePublic(v: { package: Pick<EpisodeFinalPackageView, 'description' | 'thumbnails' | 'creditsNote'> | null; publication: Pick<EpisodeFinalPublicationView, 'status' | 'privacy' | 'publishAt'> | null }, stage: 'WATCH' | 'AFTER', now: number): { title: string; items: string[] } {
+  const p = v.publication;
+  const isPublic = stage === 'AFTER' && p?.status === 'PUBLISHED' && p.privacy === 'public' && !(p.publishAt && Date.parse(p.publishAt) > now);
+  const credits = v.package ? musicCredits(v.package.description).length : 0;
+  // Without a package there is no description on the page: nothing is said of one.
+  const music = !v.package
+    ? 'The music: make sure its licence allows a video that earns money.'
+    : credits
+      ? `The music: make sure its licence allows a video that earns money. The description credits ${credits === 1 ? 'one piece' : `${credits} pieces`}.`
+      : 'The music: the description credits none. If there is music in the video, make sure its licence allows a video that earns money, and add its credit.';
+  return {
+    title: isPublic ? 'It is public: check these now' : 'Before you make it public',
+    items:
+      stage === 'WATCH'
+        ? [music, ...(v.package ? ['The description and the tags: open them above and read them once.'] : []), ...(v.package?.thumbnails.length ? ['The thumbnail: tap it to see it large.'] : [])]
+        : [music, ...(v.package?.creditsNote ? [v.package.creditsNote] : []), 'Copyright: open the video in YouTube Studio and see that nobody claims its music.'],
+  };
+}
+
+// ── The YouTube account, asked again (KI-989) ────────────────────────────────
+
+/** Whether the account is worth asking about as the page opens: there is one, and the video waits for the owner. */
+export const asksAccount = (v: Pick<EpisodeFinalView, 'account' | 'cut'>): boolean => v.account.configured && v.account.connected && !!v.cut && !v.cut.stale;
+
+/** Whether the page offers "Check again": the one thing in the way is what YouTube said of long videos. */
+export const offersCheck = (v: Pick<EpisodeFinalView, 'cannotApprove'>): boolean => v.cannotApprove === EPISODE_FINAL_WORDS.cannot.longUploads;
+
+/**
+ * What the page says of a look at the account. The owner's own tap always gets an answer. The look the page makes by
+ * itself is silent when all is well, or when this person may not ask (a refusal is not theirs to read about), and says
+ * so when YouTube could not be asked or no longer accepts the sign-in.
+ */
+export function accountSaid(by: 'OWNER' | 'PAGE', r: { check: EpisodeAccountCheckView } | { error: { message: string; status?: number } }): string | null {
+  if ('check' in r) return by === 'OWNER' || !r.check.answered || r.check.signInEnded ? r.check.sentence : null;
+  if (by === 'OWNER') return finalRefusal(r.error.message);
+  return r.error.status === 401 || r.error.status === 403 ? null : EPISODE_FINAL_WORDS.account.notAsked;
+}
+
 /**
  * A failed upload's headline and the line under it. The view's own sentence where it gives one: a failed upload that
  * holds a video says the video went up ("The upload did not go through" is false of it), and the line under it then
@@ -203,10 +358,21 @@ export function failedWords(p: Pick<EpisodeFinalPublicationView, 'sentence'>): {
 
 /**
  * The headline while the episode is approved and not out yet: the view's own sentence where it gives one (a wait says
- * what it waits for and when it is tried again, in the words every other page uses), else the page's own.
+ * what it waits for and when it is tried again, in the words every other page uses), else the page's own. An
+ * interrupted upload (KI-989) is said with the time of the next look on the phone's own clock, which the server does
+ * not know; one that is due already, with none.
  */
-export const uploadingTitleOf = (p: Pick<EpisodeFinalPublicationView, 'status' | 'sentence'> | null | undefined): string =>
-  p?.sentence?.trim() || (p?.status === 'WAITING' ? WATCH_WORDS.waitingTitle : WATCH_WORDS.uploadingTitle);
+export function uploadingTitleOf(
+  p: (Pick<EpisodeFinalPublicationView, 'status' | 'sentence'> & Partial<Pick<EpisodeFinalPublicationView, 'looksAgainAt' | 'url'>>) | null | undefined,
+  o: { now?: number; timeZone?: string } = {},
+): string {
+  if (p?.looksAgainAt) {
+    const w = EPISODE_FINAL_WORDS.uploading;
+    const ahead = Date.parse(p.looksAgainAt) > (o.now ?? Date.now());
+    return (p.url ? w.interruptedOut : w.interrupted).replace('{when}', ahead ? ` at about ${clockWords(p.looksAgainAt, o)}` : '');
+  }
+  return p?.sentence?.trim() || (p?.status === 'WAITING' ? WATCH_WORDS.waitingTitle : WATCH_WORDS.uploadingTitle);
+}
 
 /** What the episode's page shows: watching and deciding, the upload going on, or what went out. */
 export type FinalMode = 'WATCH' | 'UPLOADING' | 'OUT' | null;
