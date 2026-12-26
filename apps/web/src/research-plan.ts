@@ -1,4 +1,4 @@
-import type { DossierSummaryView, IdeaRisk } from '@docengine/core';
+import type { DossierSummaryView, DossierView, IdeaRisk } from '@docengine/core';
 import { plainReason } from './animation-plan.ts';
 
 /**
@@ -59,3 +59,111 @@ export const decisionRefused = (message: string): string =>
     ? 'Nothing was decided: the version you looked at is no longer the one waiting for a decision. ' +
       'Look at the research again, then decide.'
     : plainReason(message);
+
+/** A question the research leaves to the person who decides on it, and the facts it is about (as many as help). */
+export interface LeftToYou {
+  text: string;
+  about: string[];
+}
+
+/** The most facts named under one question. */
+const FACTS_NAMED = 3;
+
+/**
+ * KI-995: what the automatic check of the facts could not settle, critical first: the owner reads it before Approve,
+ * not on the last tab. A remark about a claim that is not critical is on its tab; one about no claim (the summary, a
+ * date list) is here too, because no fix can reach it. A check that did not run is said as that.
+ */
+export function openRemarks(d: Pick<DossierView, 'qualityReport' | 'claims'>): LeftToYou[] {
+  const open = (d.qualityReport?.coherenceIssues ?? []).filter((i) => !i.resolution.startsWith('Applied'));
+  const critical = open.filter((i) => i.severity === 'CRITICAL');
+  const loose = open.filter((i) => i.severity === 'MAJOR' && i.claimKeys.length === 0);
+  return [...critical, ...loose].map((i) => ({
+    text: i.description.startsWith('Automated coherence review unavailable')
+      ? 'The automatic check that compares these facts with each other did not run. Read them with more care.'
+      : i.description,
+    about: d.claims
+      .filter((c) => i.claimKeys.includes(c.key))
+      .slice(0, FACTS_NAMED)
+      .map((c) => `${c.key}: ${c.statement}`),
+  }));
+}
+
+/** Words of a name that say nothing of who it is: other people's names have them too. */
+const TITLES = new Set(
+  ('the and von van der den sir lord lady king queen prince princess captain colonel general judge doctor inspector ' +
+    'detective officer police mister mrs miss mayor').split(' '),
+);
+const LETTER = "[\\p{L}\\p{N}'’-]";
+/** What was done to a person who was only suspected. "tried to" is something they did themselves. */
+const ACCUSED =
+  '(?:suspected|accused|arrested|charged(?! (?:[$£€]|\\d|for\\b))|indicted|prosecuted|tried(?! to\\b)|on trial|' +
+  '(?:an?|the) (?:\\w+ )?suspect)';
+/** How a case ended for a person, or that it never came to one. */
+const ENDED = new RegExp(
+  [
+    'acquitt|exonerat|convict|(?<!not )guilty|sentenced|pardon|overturn|quash|jailed|imprison|apolog|unsolved',
+    'found not guilty|not guilty verdict|died (?:before|awaiting|in (?:custody|prison|jail))',
+    '(?:was|were|been) (?:cleared|released|freed|discharged|executed|hanged)|cleared (?:of|him|her|them)',
+    '(?:charges?|case) (?:[\\w]+ ){0,4}(?:dropped|dismissed|collapsed)|dropped (?:the |all )?(?:charges?|case)',
+    '(?:on|his|her|their|of) appeal|appeal court|statute of limitations|no charges',
+    '(?:never|not) (?:charged|tried|prosecuted)',
+  ].join('|'),
+  'i',
+);
+/** That it ended for everyone in the story. */
+const NOBODY = /\b(?:no one|nobody) (?:was|has|had) (?:ever )?(?:been )?(?:charged|tried|convicted|caught)\b/i;
+
+/** What a person's facts call them by: each word of the name that no other key person has. */
+function calledBy(name: string, others: readonly string[]): string[] {
+  const words = (n: string) => (n.match(/[\p{L}'’-]{3,}/gu) ?? []).filter((w) => !TITLES.has(w.toLowerCase()));
+  const shared = new Set(others.flatMap(words));
+  const own = words(name).filter((w) => !shared.has(w));
+  return own.length ? own : words(name).length ? [name] : [];
+}
+
+/**
+ * KI-995: the people the research shows as suspected, accused, arrested or tried, with no fact that says how it ended
+ * for them. A video that leaves a real person there may leave a cleared one under suspicion. A note for the person who
+ * decides, read off the words: it may ask about a person whose ending is told in other words, and it blocks nothing.
+ */
+export function unfinishedCases(d: Pick<DossierView, 'content' | 'claims'>): string[] {
+  const facts = d.claims.filter((c) => c.verdict !== 'MYTH');
+  if (facts.some((c) => NOBODY.test(c.statement))) return [];
+  const figures = d.content.keyFigures ?? [];
+  const plain = (name: string) => name.replace(/\(.*?\)|["“”].*?["“”]/g, ' ').replace(/\s+/g, ' ').trim();
+  const people = figures.map((k) => plain(k.name));
+  return people.filter((name, i) => {
+    const called = calledBy(name, people.filter((_, x) => x !== i));
+    if (!called.length) return false;
+    const names = called.map((w) => w.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&'));
+    const who = `(?<!${LETTER})(?:${names.join('|')})(?!${LETTER})`;
+    const surname = `(?: \\p{Lu}${LETTER}*){0,2}`;
+    const between = `(?:, [^,.;]{1,60},| and \\p{Lu}${LETTER}*${surname})?`;
+    const gap = `(?:(?!(?:by|that|after|when|and|with|for|in|on|at|to|as)\\b)${LETTER}+ ){0,3}`;
+    const accused = new RegExp(
+      [
+        `${who}${surname}${between} (?:was|were|is|had been|has been) (?:\\w+ ){0,2}?${ACCUSED}`,
+        `${who}${surname} (?:went on|stood|faced) trial`,
+        `(?:suspected|accused|arrested|indicted|prosecuted|tried) ${gap}${who}`,
+        `charged ${gap}${who}${surname} (?:with|over)\\b`,
+        `(?:(?:arrest|trial|prosecution|indictment) of|case against|suspects?,?) ${gap}${who}`,
+      ].join('|'),
+      'u',
+    );
+    if (!facts.some((c) => accused.test(c.statement))) return false;
+    // The person's own facts are theirs also where a sentence says "he" and no name.
+    const theirs = figures[i]!.claimKeys;
+    const about = facts.filter((c) => theirs.includes(c.key) || new RegExp(who, 'u').test(c.statement));
+    return !about.some((c) => ENDED.test(c.statement));
+  });
+}
+
+/** Everything the research leaves to the person who decides on it, for above the approve buttons (none: nothing). */
+export const leftToYou = (d: Pick<DossierView, 'qualityReport' | 'claims' | 'content'>): LeftToYou[] => [
+  ...openRemarks(d),
+  ...unfinishedCases(d).map((name) => ({
+    text: `The research does not say how the case against ${name} ended.`,
+    about: [],
+  })),
+];

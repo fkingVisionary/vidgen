@@ -19,6 +19,8 @@ import { belowFloor, runtimeFloorSec } from './runtime.ts';
  * | one that decided nothing, then a person approved the research | commission:<judgementId>             | RESEARCH / ACCEPTED       |
  * | a FAILED RESEARCH job with a research quality failure         | research-failed:<jobId>              | RESEARCH / REJECTED       |
  * | an approved architecture or script under the format's floor  | runtime:<projectId>:<stage>:<version>| STORY or SCRIPT / REJECTED|
+ *
+ * At L0 a research quality failure writes no row: the owner is asked, and their REPLACE is the row (KI-995).
  */
 
 /** One ledger row as the Director inserts it. */
@@ -163,6 +165,13 @@ export function researchFailureOf(member: Pick<MemberSnap, 'status' | 'failedFro
   return kind ? { jobId: job.id, kind, message: (job.error ?? '').slice(0, 2000) } : null;
 }
 
+/**
+ * KI-995: whether the owner decides what comes of a story whose research fell short: at L0 they decide everything
+ * (SW-190), so the Director asks them instead of taking the story out and researching another one at its price.
+ */
+export const ownerDecidesShortfall = (snap: Pick<EpisodeSnapshot, 'episode'>): boolean =>
+  snap.episode.channel.autonomyLevel === 'L0';
+
 /** The `research-failed:` row of a research quality failure (§3.2): REJECTED, resolvable, not escalated. */
 export function researchFailedRow(snap: EpisodeSnapshot, candidate: CandidateSnap | null, member: Pick<MemberSnap, 'projectId'>, f: { jobId: string; kind: ResearchFailureKind; message: string }): LedgerRow {
   return {
@@ -235,8 +244,9 @@ const COMMISSIONED: Readonly<Record<CommissioningOutcome, EpisodeCandidateStatus
 
 /**
  * What one story's durable facts say (§1.9), pure: the ledger rows not written yet, the candidate's status, and
- * whether to archive the project. A research quality failure or a runtime under the floor rejects the story; else the
- * newest decisive commission decides — ACCEPTED once its research approval is recorded, RESERVE and REJECTED at once,
+ * whether to archive the project. A research quality failure (above L0: ownerDecidesShortfall) or a runtime under the
+ * floor rejects the story; else the newest decisive commission decides — ACCEPTED once its research approval is
+ * recorded, RESERVE and REJECTED at once,
  * MORE_RESEARCH leaves it researching. A newest commission that decided nothing (escalated to a person) leaves it
  * researching until a person approves its research on the story's project: then it is ACCEPTED, decided by that
  * person. Only a candidate that is RESEARCHING moves on a commission, and only an
@@ -257,10 +267,13 @@ export function reconcileMember(snap: EpisodeSnapshot, member: MemberSnap): Memb
   const failure = researchFailureOf(member);
   const runtime = candidate?.status === 'ACCEPTED' ? runtimeFailureOf(snap, member) : null;
   if (failure) {
-    const row = researchFailedRow(snap, candidate, member, failure);
-    if (!written.has(row.decisionKey)) rows.push(row);
-    if (candidate?.status === 'RESEARCHING') to = 'REJECTED';
-    why = `research failed (${failure.kind})`;
+    // At L0 nothing is decided here, whatever the episode's status: COMMISSIONING asks the owner (KI-995).
+    if (!ownerDecidesShortfall(snap)) {
+      const row = researchFailedRow(snap, candidate, member, failure);
+      if (!written.has(row.decisionKey)) rows.push(row);
+      if (candidate?.status === 'RESEARCHING') to = 'REJECTED';
+      why = `research failed (${failure.kind})`;
+    }
   } else if (runtime) {
     const row = runtimeRow(snap, candidate, member, runtime);
     if (!written.has(row.decisionKey)) rows.push(row);

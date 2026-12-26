@@ -1,7 +1,18 @@
 import { NonRetryableError, isRetryable } from '@docengine/pipeline';
 import { ProviderError } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
-import { CostCeilingError, RESEARCH_FAILURE_KINDS, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError, providerFailure, researchFailureKind, type ResearchFailureKind } from './failure.ts';
+import { DEFAULT_RESEARCH_CONFIG } from './config.ts';
+import {
+  CostCeilingError,
+  RESEARCH_FAILURE_KINDS,
+  RESEARCH_FAILURE_MESSAGES,
+  ResearchInsufficientError,
+  providerFailure,
+  researchFailureKind,
+  shortfallWords,
+  type ResearchFailureKind,
+} from './failure.ts';
+import { computeQualityReport } from './quality.ts';
 
 /**
  * The research stage's quality failures, typed (§3.2): each throw site's error carries its kind, fails the job as it
@@ -54,6 +65,57 @@ describe('research quality failures', () => {
     expect(researchFailureKind('NonRetryableError: Research budget exhausted by a person')).toBeNull();
     expect(researchFailureKind(null)).toBeNull();
     expect(researchFailureKind('')).toBeNull();
+  });
+});
+
+describe("why research fell short, in the owner's words (KI-995)", () => {
+  const gate = (...failed: string[]) =>
+    stored(new ResearchInsufficientError('QUALITY_GATE', RESEARCH_FAILURE_MESSAGES.QUALITY_GATE(failed, 2)));
+  const OTHER = 'one of its checks did not pass';
+
+  it('says each failure without a code, a claim number or a word of the studio', () => {
+    for (const kind of RESEARCH_FAILURE_KINDS) {
+      const said = shortfallWords(stored(SITES[kind]()));
+      expect(said.length).toBeGreaterThan(0);
+      for (const s of said) expect(s).not.toMatch(/[A-Z]{3,}|C\d{3}|dossier|claim|gate|undefined/);
+    }
+    expect(shortfallWords(stored(SITES.TOO_FEW_DOCUMENTS()))).toEqual(['only 3 of its sources could be opened']);
+  });
+
+  it('knows every check the quality gate can fail', () => {
+    const facts = { timeline: [], keyFigures: [], priceEvidence: [], myths: [] };
+    const empty = { ...facts, interpretations: [], openQuestions: [] };
+    const none = { text: '', claimKeys: [] };
+    const content = { ...empty, bubbleAssessment: none, narrativeHistory: none, summary: '', questions: [] };
+    const { checks } = computeQualityReport({
+      draft: { claims: [], content } as unknown as Parameters<typeof computeQualityReport>[0]['draft'],
+      sources: new Map(),
+      thresholds: DEFAULT_RESEARCH_CONFIG.gate,
+      normalizations: [],
+      coherenceIssues: [],
+      duplicatesDetected: 0,
+    });
+    // The one check that never fails (a warning at most).
+    const canFail = checks.filter((c) => c.id !== 'popular_version_recorded');
+    expect(canFail.length).toBeGreaterThan(14);
+    for (const c of canFail) expect(shortfallWords(gate(`${c.label} (${c.detail})`)), c.label).not.toEqual([OTHER]);
+    const [claims, sources, records] = canFail;
+    expect(shortfallWords(gate(...[claims, sources, records].map((c) => `${c!.label} (${c!.detail})`)))).toEqual([
+      'it found 0 facts (0 of them important), and it needs 25 (8 important)',
+      'it rests on 0 sources, and it needs 12',
+      '0 of its sources are records, books or studies, and it needs 4',
+    ]);
+  });
+
+  it('says three reasons at most, and how many more there are', () => {
+    const merged = 'Duplicate sources detected and merged (x)';
+    const failed = ['Source diversity (x)', 'Unverified claims flagged (x)', merged];
+    expect(shortfallWords(gate(...failed))).toHaveLength(3);
+    const two = ['Dossier internally coherent (x)', 'Conflicting evidence is flagged (x)'];
+    const more = shortfallWords(gate(...failed, ...two));
+    expect(more).toHaveLength(4);
+    expect(more.at(-1)).toBe('2 more of its checks did not pass');
+    expect(shortfallWords(gate('A check of another day (x)'))).toEqual([OTHER]);
   });
 });
 

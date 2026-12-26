@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { actorOf } from '../auth.ts';
 import { VISUAL_GENERATION_HELD, nudgeAfterDecision, visualGenerationHeld, type AppContainer } from '../container.ts';
 import { loadResearchView } from '../research-views.ts';
+import { StoryTitleInput, changeStoryTitle } from '../story-title.ts';
 import { architecturePreflight } from '../story-views.ts';
 import { findProject, listProjects, loadProjectDetail, toJobView } from '../views.ts';
 
@@ -97,6 +98,14 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
     const view = await loadResearchView(c.db, project.id, version);
     if (!view) throw new NotFoundError('Research dossier version', String(version));
     return view;
+  });
+
+  /** KI-995: another title for an episode's story ({ title }); 409 once the presenter's parts that show it are made. */
+  app.patch('/api/projects/:id/title', async (req) => {
+    const project = await requireProject(req.params);
+    const { title } = StoryTitleInput.parse(req.body ?? {});
+    await changeStoryTitle(c.db, project.id, title, actorOf(req));
+    return detail(project.id);
   });
 
   /** Move the project back to an earlier status (e.g. re-open the script). */

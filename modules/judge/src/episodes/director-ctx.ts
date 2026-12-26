@@ -218,7 +218,7 @@ export interface EpisodeSnapshot {
   episode: {
     id: string;
     channelId: string;
-    channel: { name: string; status: string };
+    channel: { name: string; status: string; autonomyLevel?: string };
     guideVersion: number;
     status: EpisodeStatus;
     theme: string;
@@ -307,7 +307,7 @@ export async function approvedByPeople(db: Db, projectIds: readonly string[]): P
 
 /** The episode as it is stored now (null: it does not exist). One query at a time. */
 export async function loadSnapshot(db: Database, episodeId: string, now: Date = new Date()): Promise<EpisodeSnapshot | null> {
-  const e = await db.episode.findUnique({ where: { id: episodeId }, include: { channel: { select: { name: true, status: true } }, channelGuide: { select: { version: true } } } });
+  const e = await db.episode.findUnique({ where: { id: episodeId }, include: { channel: { select: { name: true, status: true, autonomyLevel: true } }, channelGuide: { select: { version: true } } } });
   if (!e) return null;
   const settings = EpisodeSettings.safeParse(e.settings);
   const created = await db.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: EPISODE_EVENTS.CREATED }, orderBy: { createdAt: 'asc' }, select: { data: true } });
@@ -412,7 +412,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     episode: {
       id: e.id,
       channelId: e.channelId,
-      channel: { name: e.channel.name, status: e.channel.status },
+      channel: { name: e.channel.name, status: e.channel.status, autonomyLevel: e.channel.autonomyLevel },
       guideVersion: e.channelGuide.version,
       status: e.status,
       theme: e.theme,

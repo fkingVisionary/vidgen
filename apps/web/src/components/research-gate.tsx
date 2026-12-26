@@ -1,12 +1,35 @@
-import type { IdeaRisk, ResearchView } from '@docengine/core';
+import type { DossierView, IdeaRisk, ResearchView } from '@docengine/core';
 import type { ReactNode } from 'react';
-import { riskLines } from '../research-plan.ts';
+import { leftToYou, riskLines } from '../research-plan.ts';
 import { AskFirst } from './ask-first.tsx';
 
 /**
  * What both pages that decide on research (its own page and the project page) show at that gate (KI-971): what the pitch
- * warned of, and a Reject that asks once first.
+ * warned of, what the research itself leaves to them (KI-995), and a Reject that asks once first.
  */
+
+/** KI-995: what this version of the research leaves to the person who decides, first above the approve buttons. */
+export function LeftToYou({ dossier }: { dossier: DossierView | null }) {
+  const left = dossier ? leftToYou(dossier) : [];
+  if (left.length === 0) return null;
+  return (
+    <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" data-left-to-you>
+      <p className="font-medium">The research could not settle these. Look at them before you decide</p>
+      <ul className="mt-1 list-disc space-y-1 pl-5">
+        {left.map((x) => (
+          <li key={x.text} className="break-words">
+            {x.text}
+            {x.about.map((fact) => (
+              <span key={fact} className="block text-xs">
+                {fact}
+              </span>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** The pitch's warnings about the story, for above the approve buttons; nothing where there are none. */
 export function StoryWarnings({ risks }: { risks: readonly IdeaRisk[] | undefined }) {
@@ -30,11 +53,18 @@ export function StoryWarnings({ risks }: { risks: readonly IdeaRisk[] | undefine
 }
 
 /**
- * The warnings where the page reads them apart from what it decides on (the project page). While that read is out, and
+ * Both where the page reads them apart from what it decides on (the project page). While that read is out, and
  * where it failed, a line says so: nothing at all would read as "the pitch warned of nothing".
  */
 export function StoryWarningsRead({ read }: { read: { data: ResearchView | undefined; isError: boolean } }) {
-  if (read.data) return <StoryWarnings risks={read.data.storyRisks} />;
+  if (read.data) {
+    return (
+      <>
+        <LeftToYou dossier={read.data.dossier} />
+        <StoryWarnings risks={read.data.storyRisks} />
+      </>
+    );
+  }
   return read.isError ? (
     <p className="mt-3 text-sm font-medium text-red-800" data-story-risks-failed>
       The warnings about this story could not be loaded, if there are any. Open the research before you decide.

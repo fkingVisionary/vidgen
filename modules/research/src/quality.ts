@@ -16,6 +16,12 @@ export function computeQualityReport(args: {
   coherenceIssues: CoherenceIssue[];
   /** Duplicate sources detected (by URL or content) during retrieval. */
   duplicatesDetected: number;
+  /**
+   * KI-995: a person decides on this research whatever it says (a project in no channel, or in one at L0). What the
+   * reviewer left "for the human" is then a question to that person, not a failure: a failed dossier never reaches
+   * them. Where the Judge decides (L1 and above) it still fails.
+   */
+  personReviews?: boolean;
   now?: Date;
 }): QualityReport {
   const { draft, sources, thresholds: t } = args;
@@ -75,9 +81,12 @@ export function computeQualityReport(args: {
     return type !== undefined && SOURCE_TIER[type] <= 2;
   };
   const conflicted = claims.filter((c) => c.citations.some((x) => x.stance === 'SUPPORTS') && c.citations.some((x) => x.stance === 'CONTRADICTS' && strong(x.sourceId)));
-  const conflictedUnflagged = conflicted.filter((c) => !['DISPUTED', 'MYTH'].includes(c.verdict) && !(c.verdict === 'PROBABLE' && c.notes.length > 0));
+  // KI-995: UNVERIFIED says less than DISPUTED does, and the later steps treat it as "cannot be confirmed": flagged for
+  // checking, it is flagged. Refusing it threw a finished research away for the most careful verdict there is.
+  const conflictedUnverified = conflicted.filter((c) => c.verdict === 'UNVERIFIED' && c.needsVerification);
+  const conflictedUnflagged = conflicted.filter((c) => !['DISPUTED', 'MYTH'].includes(c.verdict) && !(c.verdict === 'PROBABLE' && c.notes.length > 0) && !conflictedUnverified.includes(c));
   add('disputes_flagged', 'Conflicting evidence is flagged', conflictedUnflagged.length === 0,
-    conflictedUnflagged.length ? `Strong counter-evidence not marked DISPUTED/MYTH: ${conflictedUnflagged.map((c) => c.key).join(', ')}` : `${conflicted.length} claim(s) with strong conflicting evidence, all flagged`, conflictedUnflagged.length, 0);
+    conflictedUnflagged.length ? `Strong counter-evidence not marked DISPUTED/MYTH: ${conflictedUnflagged.map((c) => c.key).join(', ')}` : `${conflicted.length} claim(s) with strong conflicting evidence, all flagged${conflictedUnverified.length ? ` (${conflictedUnverified.length} as UNVERIFIED)` : ''}`, conflictedUnflagged.length, 0);
   const disputedUnflagged = claims.filter((c) => c.verdict === 'DISPUTED' && (!c.needsVerification || c.notes.length === 0));
   add('disputed_explained', 'Disputed claims flagged and explained', disputedUnflagged.length === 0,
     disputedUnflagged.length ? `Missing flag/explanation: ${disputedUnflagged.map((c) => c.key).join(', ')}` : `${claims.filter((c) => c.verdict === 'DISPUTED').length} disputed claim(s), all flagged with notes`, disputedUnflagged.length, 0);
@@ -109,8 +118,10 @@ export function computeQualityReport(args: {
   const mythTimeline = c.timeline.filter((e) => e.claimKeys.every((k) => claims.find((x) => x.key === k)?.verdict === 'MYTH'));
   const unresolved = args.coherenceIssues.filter((i) => i.severity === 'CRITICAL' && !i.resolution.startsWith('Applied'));
   const majors = args.coherenceIssues.filter((i) => i.severity === 'MAJOR' && !i.resolution.startsWith('Applied'));
-  const coherent = dangling.length === 0 && mythTimeline.length === 0 && unresolved.length === 0;
-  add('internally_coherent', 'Dossier internally coherent', coherent ? (majors.length ? 'warn' : true) : false,
+  const refused = args.personReviews ? 0 : unresolved.length;
+  const coherent = dangling.length === 0 && mythTimeline.length === 0 && refused === 0;
+  const open = unresolved.length + majors.length > 0;
+  add('internally_coherent', 'Dossier internally coherent', coherent ? (open ? 'warn' : true) : false,
     [
       dangling.length ? `${dangling.length} dangling claim reference(s)` : null,
       mythTimeline.length ? `${mythTimeline.length} timeline event(s) rest only on MYTH claims` : null,

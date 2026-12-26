@@ -97,3 +97,64 @@ export function providerFailure(err: ProviderError): Error {
   const limit = status !== null && PLAN_LIMIT.includes(status);
   return new NonRetryableError(`The research provider refused the request${limit ? ': its plan limit or credit is used up' : ''} (${err.message})`, { cause: err });
 }
+
+/** A figure of a check's detail, as the gate wrote it. */
+const n = (text: string, re: RegExp): string => re.exec(text)?.[1] ?? 'too few';
+
+/**
+ * KI-995: what fell short, for the owner of an episode whose channel leaves every decision to them: the failed checks
+ * of the quality gate by their label (quality.ts), each as an end of "The research of … fell short: …". Read back from
+ * the message the run failed with, so the figures are the ones it was refused for.
+ */
+const SHORT_OF: readonly (readonly [label: string, words: (detail: string) => string])[] = [
+  [
+    'Enough claims',
+    (d) =>
+      `it found ${n(d, /^(\d+) claims/)} facts (${n(d, /\((\d+) key\)/)} of them important), ` +
+      `and it needs ${n(d, /need ≥ (\d+)/)} (${n(d, /≥ (\d+) key/)} important)`,
+  ],
+  ['Minimum source count', (d) => `it rests on ${n(d, /^(\d+)/)} sources, and it needs ${n(d, /≥ (\d+)/)}`],
+  [
+    'Primary / scholarly / book / archive sources',
+    (d) => `${n(d, /^(\d+)/)} of its sources are records, books or studies, and it needs ${n(d, /≥ (\d+)/)}`,
+  ],
+  ['Source diversity', () => 'its sources are too much alike'],
+  ['Not built on general-web pages', () => 'too much of it comes from ordinary web pages'],
+  ['Every claim (other than UNVERIFIED) has citations', () => 'some of its facts name no source'],
+  ['No key claim rests on a search snippet', () => 'an important fact has no checked quotation behind it'],
+  ['All citation quotes verified in retrieved text', () => 'some quotations could not be found in their sources'],
+  ['Conflicting evidence is flagged', () => 'sources disagree on a fact, and it does not say so'],
+  ['Disputed claims flagged and explained', () => 'a disputed fact has no explanation'],
+  ['Unverified claims flagged', () => 'an unproven fact is not marked as one'],
+  [
+    'Myths state the popular version and the counter-evidence',
+    () => 'a popular myth is listed without the evidence against it',
+  ],
+  ['Cited source URLs valid and retrieved', () => 'some of its sources could not be opened'],
+  ['Duplicate sources detected and merged', () => 'the same source is counted twice'],
+  ['Dossier internally coherent', () => 'parts of it contradict each other'],
+  ['Every research question answered by claims', () => 'too many of its questions have no answer'],
+];
+
+/** The most reasons said of one research that fell short: the first ones say enough to choose by. */
+const MOST_REASONS = 3;
+
+/** Why a research quality failure's stored error says the research fell short, in the owner's words (never empty). */
+export function shortfallWords(jobError: string): string[] {
+  const kind = researchFailureKind(jobError);
+  if (kind === 'THIN_PLAN') return ['too few questions could be written for it'];
+  if (kind === 'NO_SOURCES') return ['no usable source was found'];
+  if (kind === 'TOO_FEW_DOCUMENTS') return [`only ${n(jobError, /Only (\d+) source/)} of its sources could be opened`];
+  if (kind === 'NO_EVIDENCE') return ['none of its sources gave a quotation that could be checked'];
+  if (kind === 'COST_CEILING') {
+    const most = /ceiling of (\$\d+(?:\.\d+)?)/.exec(jobError)?.[1];
+    return [`it reached the most one research may cost${most ? ` (${most})` : ''} before it was done`];
+  }
+  const said = SHORT_OF.flatMap(([label, words]) => {
+    const at = jobError.indexOf(`${label} (`);
+    return at < 0 ? [] : [words(jobError.slice(at + label.length + 2))];
+  });
+  if (!said.length) return ['one of its checks did not pass'];
+  if (said.length <= MOST_REASONS) return said;
+  return [...said.slice(0, MOST_REASONS), `${said.length - MOST_REASONS} more of its checks did not pass`];
+}

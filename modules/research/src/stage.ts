@@ -7,7 +7,6 @@ import {
   ResearchDossierContent,
   cutText,
   type ChannelProfile,
-  type CoherenceIssue,
   type MinuteRange,
   type SourceType,
 } from '@docengine/core';
@@ -41,6 +40,7 @@ import {
 } from './prompts.ts';
 import { emptyCheckpoint, readCheckpoint, type PlanQuestion, type ResearchCheckpoint, type SavedCandidate, type SavedRetrieved } from './checkpoint.ts';
 import { computeQualityReport } from './quality.ts';
+import { applyReview, openRemarks, quoteQuestions, reviewUnavailable } from './review.ts';
 import { GeneralSynthesisOutput, NO_ECONOMICS, PlanOutput, ReadOutput, ReviewOutput, SynthesisOutput, TriageOutput } from './schemas.ts';
 import { SAME_WORK_THRESHOLD, openAccessLookup, sameWorkScore, titleTokens, type OpenAccessLookup } from './open-access.ts';
 import { cleanJson, cleanText, normalizeForMatch, relevantExcerpt, sha256, textSimilarity, topicKeywords, unfenced, verifyQuote } from './text.ts';
@@ -75,7 +75,9 @@ export function createResearchStage(overrides: Partial<ResearchConfig> = {}, wai
     run: async (ctx) => {
       const channel = await resolveChannelConfig(ctx.db, ctx.project.id);
       const minutes = sizingMinutes(channel.minutes, ctx.project);
-      return new ResearchRun(ctx, scaleResearchConfig(cfg, minutes), channel.profile, minutes, waits).run();
+      // KI-995: a project in no channel, or in one at L0, has a person decide on its research whatever it says.
+      const personReviews = !channel.channel || channel.channel.autonomyLevel === 'L0';
+      return new ResearchRun(ctx, scaleResearchConfig(cfg, minutes), channel.profile, minutes, waits, personReviews).run();
     },
   };
 }
@@ -264,6 +266,7 @@ class ResearchRun {
     profile: ChannelProfile,
     minutes: MinuteRange,
     private readonly waits: AskAgainWaits,
+    private readonly personReviews: boolean,
   ) {
     const meta = (ctx.project.metadata ?? {}) as { researchBrief?: unknown; editorialBrief?: unknown };
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
@@ -297,7 +300,10 @@ class ResearchRun {
     );
     const { draft, notes } = buildDraft(synthesis, evidence, plan);
     notes.push(...normalizeDraft(draft, sources));
-    const issues = this.applyReview(draft, (await this.restoreReview()) ?? (await this.requestReview(draft, sources, evidence)));
+    const review = (await this.restoreReview()) ?? (await this.requestReview(draft, sources, evidence));
+    const answered = !('unavailable' in review);
+    const issues = answered ? applyReview(draft, review, this.personReviews) : [reviewUnavailable(review.unavailable)];
+    if (answered) draft.content.openQuestions.unshift(...openRemarks(draft, issues));
     notes.push(...normalizeDraft(draft, sources)); // re-apply the rules after automatic review fixes
 
     const report = computeQualityReport({
@@ -307,6 +313,7 @@ class ResearchRun {
       normalizations: notes,
       coherenceIssues: issues,
       duplicatesDetected: this.stats.duplicates,
+      personReviews: this.personReviews,
     });
     this.stats.durationMs = Date.now() - started;
     const dossier = await this.persist(draft, report);
@@ -1203,6 +1210,7 @@ class ResearchRun {
                 sources: sourcesTable,
                 evidence: evidenceText,
                 asked: this.requests,
+                short: this.cp.short,
               }),
             },
           ],
@@ -1233,6 +1241,9 @@ class ResearchRun {
       .join('\n');
     const sections = JSON.stringify({ timeline: draft.content.timeline, myths: draft.content.myths, ...(this.framing.lens === 'economic-history' ? { priceEvidence: draft.content.priceEvidence } : {}) }, null, 0);
 
+    const asked = quoteQuestions(draft.claims);
+    const questions = asked.length ? `\n\nCheck these claims by name:\n${asked.join('\n')}` : '';
+
     let output: ReviewOutput;
     try {
       const r = await this.ctx.callProvider(
@@ -1244,7 +1255,7 @@ class ResearchRun {
             schema: ReviewOutput,
             schemaName: 'CoherenceReview',
             system: reviewSystemPrompt(),
-            messages: [{ role: 'user', content: `Claims:\n${claimsText}\n\nSections:\n${sections}\n\nSummary:\n${draft.summary}` }],
+            messages: [{ role: 'user', content: `Claims:\n${claimsText}\n\nSections:\n${sections}\n\nSummary:\n${draft.summary}${questions}` }],
             effort: this.cfg.effort.review,
             maxTokens: 32_000,
             signal: this.ctx.signal,
@@ -1260,34 +1271,6 @@ class ResearchRun {
     }
     await this.save('review', output);
     return output;
-  }
-
-  /** Apply the review's constrained fixes to the draft; every issue is reported with what was done. */
-  private applyReview(draft: DossierDraft, output: ReviewOutput | { unavailable: string }): CoherenceIssue[] {
-    if ('unavailable' in output) {
-      return [{ severity: 'MAJOR', description: `Automated coherence review unavailable: ${output.unavailable}`, claimKeys: [], resolution: 'Left for human review' }];
-    }
-    return output.issues.map((issue) => {
-      const targets = draft.claims.filter((c) => issue.claimKeys.includes(c.key));
-      const f = issue.fix;
-      let resolution = 'Left for human review';
-      if (targets.length > 0) {
-        if (f.action === 'SET_VERDICT' && f.verdict) {
-          for (const t of targets) t.verdict = f.verdict;
-          resolution = `Applied: verdict → ${f.verdict} (${f.rationale})`;
-        } else if (f.action === 'SET_CONFIDENCE' && f.confidence) {
-          for (const t of targets) t.confidence = f.confidence;
-          resolution = `Applied: confidence → ${f.confidence} (${f.rationale})`;
-        } else if (f.action === 'SET_NEEDS_VERIFICATION') {
-          for (const t of targets) t.needsVerification = true;
-          resolution = `Applied: flagged for verification (${f.rationale})`;
-        } else if (f.action === 'REMOVE_CLAIM') {
-          draft.claims = draft.claims.filter((c) => !targets.includes(c));
-          resolution = `Applied: removed ${targets.map((t) => t.key).join(', ')} (${f.rationale})`;
-        }
-      }
-      return { severity: issue.severity, description: issue.description, claimKeys: issue.claimKeys, resolution };
-    });
   }
 
   // ── 8. Persist ─────────────────────────────────────────────────────────────

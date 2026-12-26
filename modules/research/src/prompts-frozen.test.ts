@@ -6,7 +6,9 @@ import { planSystemPrompt, planUserPrompt, readSystemPrompt, researchFramingOf, 
 /**
  * The research prompts of History & Economics (and of every project in no
  * channel), frozen as they were before channel profiles reached research:
- * a profile change must leave them byte for byte as they are.
+ * a profile change must leave them byte for byte as they are. KI-995 changed
+ * them on purpose, for every channel: how a case ended for a real person, and
+ * which claims a fix of the review is for.
  */
 const focus = HISTORY_ECONOMICS_PROFILE.editorial.researchFocusAreas;
 const cfg = DEFAULT_RESEARCH_CONFIG;

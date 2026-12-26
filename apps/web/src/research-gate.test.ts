@@ -1,4 +1,4 @@
-import type { ApprovalDecision, ApprovalGate, ProjectDetailView, ResearchView } from '@docengine/core';
+import type { ApprovalDecision, ApprovalGate, DossierView, ProjectDetailView, ResearchView } from '@docengine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -62,12 +62,35 @@ const waitingAt = (gate: ApprovalGate, version = 1, status = 'IN_REVIEW') =>
     },
   }) as unknown as ProjectDetailView;
 
-const read = (storyRisks: ResearchView['storyRisks']): [readonly unknown[], unknown][] => [
-  [['research', 'the-rats', undefined], { versions: [], dossier: null, storyRisks }],
+const read = (
+  storyRisks: ResearchView['storyRisks'],
+  dossier: Partial<DossierView> | null = null,
+): [readonly unknown[], unknown][] => [
+  [['research', 'the-rats', undefined], { versions: [], dossier, storyRisks }],
 ];
 
+/** What the check of the facts left to the person who decides (KI-995). */
+const LEFT = {
+  claims: [],
+  content: { questions: [] } as unknown as DossierView['content'],
+  qualityReport: {
+    passed: true,
+    generatedAt: '',
+    checks: [],
+    normalizations: [],
+    coherenceIssues: [
+      {
+        severity: 'CRITICAL',
+        description: 'The summary names a sum no fact has',
+        claimKeys: [],
+        resolution: 'For you to decide',
+      },
+    ],
+  },
+} satisfies Partial<DossierView>;
+
 /** The research page of that project with its first version in review (drawn without a route: its address is ''). */
-const researchPage = () => {
+const researchPage = (more: Partial<DossierView> = {}, titleClosed?: string | null) => {
   const project = waitingAt('RESEARCH');
   const dossier = {
     ...project.research!,
@@ -78,10 +101,11 @@ const researchPage = () => {
     claims: [],
     sources: [],
     cost: { totalUsd: 4.2, calls: 3, includesEstimates: false },
+    ...more,
   };
   return drawn(createElement(ResearchPage), [
     [['project', ''], project],
-    [['research', '', undefined], { versions: [], dossier, storyRisks: [RISK] }],
+    [['research', '', undefined], { versions: [], dossier, storyRisks: [RISK], titleClosed }],
   ]);
 };
 
@@ -121,6 +145,30 @@ describe('the research gate, on both pages that decide on it (KI-971)', () => {
     expect(html).toContain(RISK.detail);
     expect(html.indexOf('data-story-risks')).toBeLessThan(html.indexOf('Approve research'));
     expect(html).toMatch(/<button[^>]*data-reject-research[^>]*>Reject → research again</);
+  });
+
+  it('shows on both pages what the research could not settle, first and above the approve button (KI-995)', () => {
+    const own = researchPage(LEFT);
+    const project = drawn(createElement(NextActions, { project: waitingAt('RESEARCH') }), read([RISK], LEFT));
+    for (const [html, approve] of [[own, 'Approve research'], [project, 'Approve →']] as const) {
+      expect(html).toContain('The summary names a sum no fact has');
+      expect(html.indexOf('data-left-to-you')).toBeLessThan(html.indexOf('data-story-risks'));
+      expect(html.indexOf('data-story-risks')).toBeLessThan(html.indexOf(approve));
+    }
+    expect(researchPage()).not.toContain('data-left-to-you');
+  });
+
+  it("shows a story's title with a way to change it, above the decision, while it can be changed", async () => {
+    const html = researchPage({}, null);
+    expect(html).toContain('This title appears on screen and as a chapter');
+    expect(html.indexOf('Change the title')).toBeLessThan(html.indexOf('Approve research'));
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    await requests[0]!('One Box Was Lighter' as never);
+    const [path, sent] = fetch.mock.calls.find(([, x]) => x?.method === 'PATCH')!;
+    expect(path).toBe('/api/projects/p-1/title');
+    expect(sent!.body).toBe('{"title":"One Box Was Lighter"}');
+    for (const closed of [undefined, "The presenter's parts are made already"])
+      expect(researchPage({}, closed)).not.toContain('data-story-title');
   });
 
   it('asks before Reject at the research gate alone: another gate has no question that one could stay open under', () => {

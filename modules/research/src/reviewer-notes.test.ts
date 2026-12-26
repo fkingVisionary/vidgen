@@ -1,6 +1,14 @@
 import { ApprovalInput } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
-import { planUserPrompt, reviewerBlock, reviewerNotes, synthesisUserPrompt, triageUserPrompt } from './prompts.ts';
+import {
+  planUserPrompt,
+  readUserPrompt,
+  reviewerBlock,
+  reviewerNotes,
+  shortBlock,
+  synthesisUserPrompt,
+  triageUserPrompt,
+} from './prompts.ts';
 
 /** KI-971: what a person writes when deciding on research reaches the next research of the project, as a request. */
 describe("the reviewer's notes in the research prompts (KI-971)", () => {
@@ -70,5 +78,26 @@ describe("the reviewer's notes in the research prompts (KI-971)", () => {
       expect(without).not.toContain('reviewer');
     }
     expect(planUserPrompt({ ...plan, asked: [] })).toBe(planUserPrompt(plan));
+  });
+});
+
+/** KI-995: a line of a request that only some requests carry: every other one is byte for byte what it was. */
+describe('lines only some research requests carry (KI-995)', () => {
+  it('the writer of a write-up made again is told what fell short, and that a claim still needs its evidence', () => {
+    const p = { title: 'T', topic: 'TOPIC', questions: 'QUESTIONS', sources: 'SOURCES', evidence: 'EVIDENCE' };
+    const short = ['it rests on 4 sources, and it needs 5', 'a disputed fact has no explanation'];
+    const block = shortBlock(short);
+    expect(block).toContain(`An earlier write-up of this evidence fell short: ${short.join('; ')}.`);
+    expect(block).toContain('never claim what it does not');
+    expect(synthesisUserPrompt({ ...p, short }).replace(block, '')).toBe(synthesisUserPrompt(p));
+    expect(synthesisUserPrompt({ ...p, short: [] })).toBe(synthesisUserPrompt(p));
+  });
+
+  it('the reader of a page written without spaces is asked for longer quotes', () => {
+    const page = (text: string) =>
+      readUserPrompt({ key: 'S1', url: 'URL', title: 'T', domain: 'D', hint: 'BOOK', text, truncated: false });
+    const line = 'let each quote run to at least two whole sentences';
+    expect(page('車体の下から白煙が上がった。')).toContain(line);
+    expect(page('White smoke rose from under the car.')).not.toContain(line);
   });
 });

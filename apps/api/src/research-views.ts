@@ -11,6 +11,7 @@ import {
 import type { Database } from '@docengine/database';
 import { sumUsd } from '@docengine/core';
 import { z } from 'zod';
+import { storyTitleClosed } from './story-title.ts';
 
 const StoryRisks = z.array(IdeaRisk);
 
@@ -33,12 +34,13 @@ export async function loadResearchView(db: Database, projectId: string, version?
   if (version !== undefined && !chosen) return null;
   if (!chosen) return { versions, dossier: null };
 
-  const [claims, sources, cost, story] = await Promise.all([
+  const [claims, sources, cost, story, titleClosed] = await Promise.all([
     db.researchClaim.findMany({ where: { dossierId: chosen.id }, orderBy: { sortOrder: 'asc' }, include: { citations: true } }),
     db.source.findMany({ where: { projectId }, orderBy: { createdAt: 'asc' } }),
     jobCost(db, chosen.jobId),
     // KI-971: the pitch's own warnings about the story, shown above the approve buttons; until now no page showed them.
     db.episodeCandidate.findUnique({ where: { projectId }, select: { risks: true } }),
+    storyTitleClosed(db, projectId),
   ]);
   const risks = StoryRisks.safeParse(story?.risks);
 
@@ -74,7 +76,7 @@ export async function loadResearchView(db: Database, projectId: string, version?
     })),
     cost,
   };
-  return { versions, dossier, ...(story ? { storyRisks: risks.success ? risks.data : [] } : {}) };
+  return { versions, dossier, ...(story ? { storyRisks: risks.success ? risks.data : [], titleClosed } : {}) };
 }
 
 type ClaimRow = Awaited<ReturnType<Database['researchClaim']['findMany']>>[number] & {

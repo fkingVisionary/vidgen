@@ -291,8 +291,8 @@ export class FakeResearchAI implements AIProvider {
       case 'research.review':
         return {
           issues: [
-            { severity: 'CRITICAL', description: 'C007 relies on a satirical pamphlet', claimKeys: ['C007'], fix: { action: 'SET_NEEDS_VERIFICATION', verdict: null, confidence: null, rationale: 'satire' } },
-            { severity: 'MINOR', description: 'Wording of C008', claimKeys: ['C008'], fix: { action: 'NONE', verdict: null, confidence: null, rationale: 'style' } },
+            { severity: 'CRITICAL', description: 'C007 relies on a satirical pamphlet', claimKeys: ['C007'], fix: { action: 'SET_NEEDS_VERIFICATION', appliesTo: ['C007'], verdict: null, confidence: null, rationale: 'satire' } },
+            { severity: 'MINOR', description: 'Wording of C008', claimKeys: ['C008'], fix: { action: 'NONE', appliesTo: null, verdict: null, confidence: null, rationale: 'style' } },
           ],
         } satisfies ReviewOutput;
       default:
