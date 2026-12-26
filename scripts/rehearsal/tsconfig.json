@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": ["node"]
+  },
+  "include": ["."],
+  "exclude": ["journey.ts", "owner-steps.ts", "owner-steps.test.ts"]
+}

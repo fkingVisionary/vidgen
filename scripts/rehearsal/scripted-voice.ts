@@ -1,5 +1,17 @@
 import { USAGE_UNITS } from '../../packages/core/src/index.ts';
-import { MockVoiceProvider, encodeWav, type NarrationRequest, type NarrationResult, type ProviderInfo, type WordTiming } from '../../packages/providers/src/index.ts';
+import {
+  MockVoiceProvider,
+  ProviderError,
+  encodeWav,
+  type CallMeta,
+  type NarrationRequest,
+  type NarrationResult,
+  type ProviderInfo,
+  type SoundEffectRequest,
+  type SoundEffectResult,
+  type WordTiming,
+} from '../../packages/providers/src/index.ts';
+import { RehearsalMemory } from './faults.ts';
 
 /**
  * The rehearsal's scripted voice (PILOT-DRY): the app's MOCK voice in every respect (its timings at 150 words a minute,
@@ -10,15 +22,42 @@ import { MockVoiceProvider, encodeWav, type NarrationRequest, type NarrationResu
  * approval"), so with the MOCK voice every story of the episode stops at its storyboard, and nothing after it (the
  * renders, the frame, the cut, QA, Gate 2) can be rehearsed. The signal (a voiced tone with harmonics on each word, silence
  * between) lets the render's own audio reports measure a narration: its presence, its loudness, the effects under it.
- * Nothing is synthesised from the text and nothing leaves the machine; it costs nothing. A rehearsal device, never
- * wired into the app.
+ * Nothing is synthesised from the text and nothing leaves the machine. It is priced as a voice service would be
+ * (KI-985): the price shown before a recording and what the ledger holds after it can only be compared when neither is
+ * zero. Nobody is paid. A rehearsal device, never wired into the app.
  */
 export const SCRIPTED_VOICE = 'scripted-voice';
 
+/** US$0.10 for 1,000 characters, and US$0.002 for a second of a sound effect. */
+const USD_PER_CHARACTER = 0.0001;
+const USD_PER_SOUND_SECOND = 0.002;
+/** Per unit; a unit the voice never reports is priced at nothing. */
+const PRICES: Partial<Record<(typeof USAGE_UNITS)[number], number>> = {
+  CHARACTERS: USD_PER_CHARACTER,
+  AUDIO_SECONDS: USD_PER_SOUND_SECOND,
+};
+
+/** The MOCK voice reports that a call cost nothing, which the ledger would believe before any price of ours. */
+function priced({ actualCostUsd: _free, ...meta }: CallMeta): CallMeta {
+  return { ...meta, provider: SCRIPTED_VOICE, mock: false };
+}
+
 export class ScriptedVoice extends MockVoiceProvider {
-  override readonly info: ProviderInfo = { kind: 'VOICE', name: SCRIPTED_VOICE, mock: false, rates: USAGE_UNITS.map((unit) => ({ provider: SCRIPTED_VOICE, unit, usdPerUnit: 0 })) };
+  override readonly info: ProviderInfo = {
+    kind: 'VOICE',
+    name: SCRIPTED_VOICE,
+    mock: false,
+    rates: USAGE_UNITS.map((unit) => ({ provider: SCRIPTED_VOICE, unit, usdPerUnit: PRICES[unit] ?? 0 })),
+  };
+
+  constructor(private readonly memory = new RehearsalMemory()) {
+    super();
+  }
 
   override async generateNarration(req: NarrationRequest): Promise<NarrationResult> {
+    if (this.memory.faultStands('voice-down')) {
+      throw new ProviderError(SCRIPTED_VOICE, 'the service does not answer (rehearsal)', true, { status: 503 });
+    }
     const r = await super.generateNarration({ ...req, withTimestamps: true });
     const audio = speechLike(r.alignment ?? [], r.durationMs);
     return {
@@ -27,8 +66,17 @@ export class ScriptedVoice extends MockVoiceProvider {
       alignment: req.withTimestamps ? r.alignment : null,
       characters: req.withTimestamps ? r.characters : null,
       requestId: r.requestId?.replace(/^mock-/, 'scripted-'),
-      meta: { ...r.meta, provider: SCRIPTED_VOICE, mock: false, costNote: 'rehearsal: scripted voice, nothing paid' },
+      meta: { ...priced(r.meta), costNote: 'rehearsal: scripted voice, nobody is paid' },
     };
+  }
+
+  override async soundEffect(req: SoundEffectRequest): Promise<SoundEffectResult> {
+    const r = await super.soundEffect(req);
+    return { ...r, meta: priced(r.meta) };
+  }
+
+  override soundEffectUsd(seconds: number): number {
+    return seconds * USD_PER_SOUND_SECOND;
   }
 }
 

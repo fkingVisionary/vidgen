@@ -25,7 +25,7 @@
     "start": "node apps/api/dist/server.js",
     "start:worker": "node apps/api/dist/worker.js",
     "release": "sh scripts/release.sh",
-    "typecheck": "tsc -p tsconfig.json && pnpm -r --parallel typecheck",
+    "typecheck": "tsc -p tsconfig.json && tsc -p scripts/rehearsal/tsconfig.json && tsc -p scripts/rehearsal/tsconfig.pages.json && pnpm -r --parallel typecheck",
     "test": "vitest run --project unit",
     "test:int": "vitest run --project integration",
     "test:all": "vitest run",
