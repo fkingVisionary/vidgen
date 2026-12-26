@@ -1,4 +1,5 @@
 import { CommissionOutput, CommissioningProfile, HISTORY_ECONOMICS_PROFILE, JUDGE_GATES, JUDGE_VERDICTS, JudgeOutput, MODEL_VERDICTS, Rubric, historyEconomicsGuide, type StoryboardQaFinding, type VoiceQaFinding } from '@docengine/core';
+import { mendAnswer } from '@docengine/providers';
 import { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC } from '@docengine/script';
 import { describe, expect, it } from 'vitest';
 import { beatsOf, briefOf, chunksOf, effectiveLevel, sectionsOf } from './autopilot.ts';
@@ -662,5 +663,23 @@ describe('a further research round is budget-checked (KI-61)', () => {
 
   it('allows one more research round per candidate, as the episode loops bound it', () => {
     expect([0, 1].map((n) => sendBackAllowed('COMMISSION', n))).toEqual([true, false]);
+  });
+});
+
+describe("a slip in the Judge's answer (KI-998)", () => {
+  const answer = (o: Partial<JudgeOutput>) => ({ verdict: 'SEND_BACK', summary: 's', scores: [{ criterion: 'c', score: 6, reason: 'r' }], fixes: [], risks: [], ...o });
+  const fixes = Array.from({ length: 13 }, (_, i) => ({ instruction: `Change ${i + 1}`, target: null }));
+  const risks = Array.from({ length: 11 }, (_, i) => ({ flag: 'SENSITIVE_TOPIC', severity: i < 10 ? 'LOW' : 'HIGH', detail: `Risk ${i + 1}` })) as JudgeOutput['risks'];
+
+  it('a thirteenth fix is left out, and said so', () => {
+    const { parsed, notes } = mendAnswer(JudgeOutput, answer({ fixes }));
+    expect(parsed.data!.fixes).toEqual(fixes.slice(0, 12));
+    expect(notes).toEqual(['1 list(s) cut to their maximum (fixes: 13 to 12)']);
+  });
+
+  it('an eleventh risk is not: it may be the one that stops the work; nor is a mark off the scale read as the best', () => {
+    expect(mendAnswer(JudgeOutput, answer({ risks: risks.slice(1) })).parsed.success).toBe(true);
+    expect(mendAnswer(JudgeOutput, answer({ risks })).parsed.success).toBe(false);
+    expect(mendAnswer(JudgeOutput, answer({ scores: [{ criterion: 'c', score: 11, reason: 'r' }] })).parsed.success).toBe(false);
   });
 });

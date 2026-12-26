@@ -377,6 +377,20 @@ describe('RunwareImageProvider errors', () => {
     }
   });
 
+  it('KI-998: a picture that arrives damaged is refused, billed and worth asking for again; a whole one comes as it was', async () => {
+    const png = await mockPainting('cdn', 1, req.width, req.height);
+    const changed = Uint8Array.from(png);
+    changed[Math.floor(png.byteLength / 2)]! ^= 0xff;
+    for (const damaged of [png.subarray(0, Math.floor(png.byteLength * 0.6)), changed]) {
+      const f = fake(undefined, { cdn: () => new Response(Buffer.from(damaged), { status: 200, headers: { 'content-type': 'image/png' } }) });
+      const err = await f.provider().generate(req).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ProviderError);
+      expect(err).toMatchObject({ retryable: true, message: expect.stringMatching(/The downloaded picture is damaged/), meta: { usage: [{ unit: 'IMAGES', quantity: 1 }] } });
+    }
+    const good = fake(undefined, { cdn: () => new Response(Buffer.from(png), { status: 200, headers: { 'content-type': 'image/png' } }) });
+    expect(Buffer.from((await good.provider().generate(req)).bytes).equals(Buffer.from(png))).toBe(true);
+  });
+
   it('check() calls nothing and reports the configuration only', async () => {
     const f = fake();
     expect(await f.provider().check()).toEqual({ ok: true, detail: 'configured (not called): model runware:400@4, priced, key set' });

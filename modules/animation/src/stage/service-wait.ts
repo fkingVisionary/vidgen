@@ -1,4 +1,7 @@
-import { ProviderError, noSuchObject } from '@docengine/providers';
+import { ProviderError, isSchemaMismatch, noSuchObject } from '@docengine/providers';
+
+/** Beside the providers since KI-998: the storyboard's planning asks again in the same way. */
+export { answerAgain, isSchemaMismatch } from '@docengine/providers';
 
 /**
  * KI-969: a render waits out a service that is not answering.
@@ -59,19 +62,6 @@ export function pauseFor(failures: number, waitedMs: number, limitMs = SERVICE_W
   if (left <= 0) return null;
   return Math.min(left, SERVICE_PAUSES_MS[Math.min(Math.max(1, failures), SERVICE_PAUSES_MS.length) - 1]!);
 }
-
-/**
- * Whether the AI answered, and its answer is not what its schema asks for.
- * KI-904: an answer that is not JSON at all ("<task>: output was not valid JSON", "<task>: structured output was not
- * valid JSON") is a mismatch too, asked again with the error: unmatched, it used up one of the render's attempts.
- *
- * Only the AI's own answers read so (KI-969). A reply cut off on its way ("HTTP 200 response was not valid JSON", from
- * the drawing service) is no answer at all, and is waited for as any other failure that passes: taken for a mismatch,
- * one such reply left a story's only person out of its video, asked for once.
- */
-export const isSchemaMismatch = (err: ProviderError) =>
-  err.status === undefined &&
-  /output did not match|did not match the schema|output was not valid json/i.test(err.message);
 
 /**
  * Whether a failure is the service's and passes: no answer, a rate limit, a 5xx. An answer that does not match its
@@ -149,11 +139,6 @@ export function mayBeCharged(err: ProviderError): boolean {
   }
   return true;
 }
-
-/** The note an ask made again carries when the answer before it did not match its schema. */
-export const answerAgain = (message: string): string =>
-  `YOUR PREVIOUS ANSWER WAS REJECTED by validation: ${message.slice(0, 1500)}. ` +
-  'Answer the same question again, with every field exactly as the schema defines it.';
 
 /** "30 seconds", "1 minute", "12 minutes". */
 export function pauseWords(ms: number): string {

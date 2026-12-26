@@ -1,4 +1,5 @@
 import { ANIMATION_STAGING_CHECKS, type AnimationCheck, type AnimationStagingCheck, type ChannelStyleGuideContent, type NarratorBox, type RenderStageParams, type StageActor } from '@docengine/core';
+import { mayMend } from '@docengine/providers';
 import { z } from 'zod';
 import { SceneWithSoundOutput, sfxOf } from '../sfx/prompt.ts';
 import { apartReason, peopleOver } from './apart.ts';
@@ -8,7 +9,7 @@ import { flies, flightSpans } from './flight.ts';
 import { UNDER_FLOOR, floorUnder, restsInPicture, surfacesAt } from './floors.ts';
 import type { SpriteAspect } from './motion.ts';
 import { addsPeople, castKeysFor, choreographed, genericExtrasOf, type PlanGuide, type PlannedScene, type UnknownActor } from './plan.ts';
-import { ChoreographyOutput, SceneOutput } from './schemas.ts';
+import { CHOREOGRAPHY_MENDING, ChoreographyOutput, SceneOutput } from './schemas.ts';
 import type { LargeProps } from './scale.ts';
 import { propIssues, type SetSurfaces, type Surface } from './surfaces.ts';
 import { STAGED_ADULT } from './set-scale.ts';
@@ -104,6 +105,7 @@ export function surfacesFor(surfaces: ReadonlyMap<string, SetSurfaces | null>, r
 const NewCast = ChoreographyOutput.shape.newCast;
 const WithoutPops = z.object({ scenes: z.array(SceneOutput.omit({ pops: true })).max(60), newCast: NewCast }).strict();
 const WithSoundWithoutPops = z.object({ scenes: z.array(SceneWithSoundOutput.omit({ pops: true })).max(60), newCast: NewCast }).strict();
+for (const answer of [WithoutPops, WithSoundWithoutPops]) mayMend(answer, CHOREOGRAPHY_MENDING);
 
 /**
  * The schema a guide's choreographer answers in when its pops are off: the one it would get (with each scene's sound

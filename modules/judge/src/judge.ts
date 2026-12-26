@@ -3,7 +3,7 @@ import { libraryCaller } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig, type ResolvedGuide } from '@docengine/channel';
 import type { Database, Judgement, Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, assertProjectOpen, silentLogger, type Logger } from '@docengine/pipeline';
-import type { ProviderSet } from '@docengine/providers';
+import { mayMend, type ProviderSet } from '@docengine/providers';
 import { commissioningSource, loadGateArtifact, type ArtifactDeps, type GateArtifact } from './artifacts.ts';
 import { STEP_ESTIMATES_USD, VIDEO_CAP_NAMES, budgetCheck, capsFor, spentUsd } from './budget.ts';
 import { commissionRecord, commissionRecordOf, shownMean, type CommissionRecord } from './commissioning.ts';
@@ -70,6 +70,9 @@ export class JudgeUnavailableError extends Error {
 }
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+
+/** KI-998: a fix too many is cut, where it held the episode with a question. Never a risk: a high one stops work. */
+mayMend(JudgeOutput, { cut: ['fixes'] });
 
 /**
  * What the bound left out of the digest the Judge's model reads (KI-899), as its judgement's records keep it: `digest`

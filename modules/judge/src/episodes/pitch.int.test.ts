@@ -563,6 +563,19 @@ describe('EPISODE_PITCH', () => {
     expect(new Set(s.search.queries.map((q) => q.query)).size).toBe(18);
   });
 
+  it('KI-998: a ninth story is left out of the answer, and the pitch is not paid for again', async () => {
+    const s = setup();
+    await channel();
+    const ep = await s.episodes.pitch('say-what', 'owner');
+    const pitch = experimentsPitch();
+    s.ai.queue({ ...pitch, candidates: [...pitch.candidates, story('The Ninth Story', 'A ninth event, 1901', '1900s', 'France', 'WONDER', 9)] });
+    const { job, result } = await runPitch(s, ep);
+    expect(job).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    expect(s.ai.requests).toHaveLength(1);
+    expect(result!.candidates).toHaveLength(pitch.candidates.length);
+    expect(result!.candidates.map((c) => c.title)).not.toContain('The Ninth Story');
+  });
+
   it("the writer's scores must be on the profile's criteria: an answer that is not is retried, then the job fails and nothing is written", async () => {
     const s = setup();
     await channel();

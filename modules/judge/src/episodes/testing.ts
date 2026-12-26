@@ -1,6 +1,7 @@
 import type { PitchCandidate, PitchOutput, StoryTone } from '@docengine/core';
 import {
   ProviderError,
+  mendAnswer,
   type AIProvider,
   type FetchResponse,
   type ObjectGenerationRequest,
@@ -129,7 +130,8 @@ export class FakePitchAI implements AIProvider {
     const next = this.answers.shift();
     if (next === undefined) throw new ProviderError('fake-pitch-ai', 'no scripted pitch left (test)', false);
     const raw = typeof next === 'function' ? (next as (r: ObjectGenerationRequest<unknown>) => unknown)(req as ObjectGenerationRequest<unknown>) : next;
-    const parsed = req.schema.safeParse(raw);
+    // Mended as the provider mends a real answer (KI-998), so that what the pitch asks with is what is tested.
+    const { parsed } = mendAnswer(req.schema, raw);
     // As a provider's structured output that does not match: billed, and retryable.
     if (!parsed.success) throw new ProviderError('fake-pitch-ai', `the answer does not match ${req.schemaName}: ${parsed.error.message.slice(0, 500)}`, true);
     return { object: parsed.data, meta: { provider: 'fake-pitch-ai', model: 'fake-model', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: Math.ceil(prompt.length / 4) }, { unit: 'OUTPUT_TOKENS', quantity: 3_000 }] } };

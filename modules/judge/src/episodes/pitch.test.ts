@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { EpisodePitchInput, EraPolicy, HISTORY_ECONOMICS_PROFILE, pitchOutputFor, type ChannelProfile } from '@docengine/core';
 import { SAY_WHAT_PROFILE } from '@docengine/channel';
+import { mendAnswer } from '@docengine/providers';
 import { ChannelProfile as ChannelProfileSchema } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { criterionKeysIn } from '../testing.ts';
@@ -24,6 +25,7 @@ import {
   namedOutcomes,
   namedSummary,
   noteBlock,
+  pitchAnswerFor,
   pitchHistory,
   pitchPrompt,
   pitchPromptVersion,
@@ -70,6 +72,20 @@ describe('the pitch schema', () => {
     expect(topUp.safeParse({ candidates: stories.slice(0, 1) }).success).toBe(true);
     expect(topUp.safeParse({ candidates: [] }).success).toBe(false);
     expect(topUp.safeParse({ theme: 'Another theme', candidates: stories.slice(0, 2) }).success).toBe(false);
+  });
+});
+
+describe('a pitch with a story too many (KI-998)', () => {
+  const { candidates, ...pitch } = experimentsPitch();
+  const nine = [...candidates, pitchStory({ title: 'The Ninth Story', subjectKey: 'A ninth event, 1901' })];
+
+  it('keeps the first ones the writer gave; never one the owner named, which may be the last', () => {
+    const { parsed, notes } = mendAnswer(pitchAnswerFor(SAY_WHAT_CRITERIA, 'INITIAL'), { ...pitch, candidates: nine });
+    expect((parsed.data as { candidates: unknown[] }).candidates).toEqual(candidates);
+    expect(notes).toEqual(['1 list(s) cut to their maximum (candidates: 9 to 8)']);
+    const named = nine.map((c, i) => ({ ...c, named: i === 8 ? 1 : null }));
+    expect(mendAnswer(pitchAnswerFor(SAY_WHAT_CRITERIA, 'INITIAL', 1), { ...pitch, candidates: named.slice(1) }).parsed.success).toBe(true);
+    expect(mendAnswer(pitchAnswerFor(SAY_WHAT_CRITERIA, 'INITIAL', 1), { ...pitch, candidates: named }).parsed.success).toBe(false);
   });
 });
 

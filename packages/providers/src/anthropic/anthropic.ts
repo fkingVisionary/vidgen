@@ -14,8 +14,9 @@ import type {
   TextGenerationRequest,
   TextGenerationResult,
 } from '../ai.ts';
+import { jsonFault, mendAnswer, repairJson, repairNote, storable, storableText, type SlipAt } from '../mend.ts';
 import { guardGeneration, orderManaged, OrderSpendError, refuseBatch, type OrderSpendRequest } from '../order-guard.ts';
-import { ProviderError, type CallMeta, type ProviderInfo } from '../types.ts';
+import { ProviderError, answerAgain, type CallMeta, type ProviderInfo } from '../types.ts';
 
 /**
  * Anthropic Claude via the official SDK.
@@ -107,7 +108,7 @@ type MessageParams = Record<string, unknown> & { max_tokens: number };
 
 export class AnthropicAIProvider implements AIProvider {
   readonly info: ProviderInfo = { kind: 'AI', name: 'anthropic', mock: false, rates: ANTHROPIC_RATES };
-  private readonly batchService?: AIBatchService;
+  private readonly batchService?: AnthropicBatchService;
 
   get batch(): AIBatchService | undefined {
     return orderManaged(this) ? undefined : this.batchService;
@@ -145,7 +146,10 @@ export class AnthropicAIProvider implements AIProvider {
     const request = { ...req, model: req.model ?? this.opts.model };
     return guardGeneration(this, () => this.quote(request), async () => {
       const msg = await this.run(request, undefined);
-      return { text: textOf(msg), stopReason: 'end' as const, meta: this.meta(msg) };
+      const { text, places } = storableText(textOf(msg));
+      const meta = this.meta(msg);
+      if (places.length) meta.costNote = `${meta.costNote}; ${charactersNote(places)}`;
+      return { text, stopReason: 'end' as const, meta };
     });
   }
 
@@ -168,7 +172,11 @@ export class AnthropicAIProvider implements AIProvider {
       maxCostMicros: Math.ceil(units * Math.max(input, read, write) + outputUnits * output) };
   }
 
-  private async object<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+  private async object<T>(asked: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    // KI-998: what the batch service's answer to this very request had wrong is told here, on the first direct call. It
+    // was asked blind, at the full price, and only a second direct call was told what was wrong with the first.
+    const wrong = this.batchService?.wrongWith(asked) ?? null;
+    const req = wrong === null ? asked : { ...asked, messages: withNote(asked.messages, answerAgain(wrong)) };
     // JSON Schema derived from the zod schema (the SDK adapts it to what structured outputs support).
     const { schema } = betaZodOutputFormat(req.schema);
     const key = schemaKey(schema);
@@ -190,6 +198,10 @@ export class AnthropicAIProvider implements AIProvider {
     msg ??= await this.run(withSchemaInstructions(req, schema), undefined);
     const meta = this.meta(msg);
     if (!constrained) meta.costNote = `${meta.costNote}; ${INSTRUCTIONS_NOTE}`;
+    if (wrong !== null) {
+      this.batchService!.told(asked);
+      meta.costNote = `${meta.costNote}; asked again, told what was wrong with the batch service's answer`;
+    }
     return { object: structuredObject(req, msg, meta, constrained), meta };
   }
 
@@ -258,6 +270,12 @@ export class AnthropicAIProvider implements AIProvider {
  */
 class AnthropicBatchService implements AIBatchService {
   readonly priceFactor = BATCH_PRICE_FACTOR;
+  /**
+   * KI-998: the request each custom id was sent for, and what was wrong with an answer that did not match its schema,
+   * by request, until it is asked for again. Kept by this process only: after a restart it is asked again blind.
+   */
+  private readonly sent = new Map<string, string>();
+  private readonly wrong = new Map<string, string>();
 
   constructor(
     private readonly batches: AnthropicBatchesLike,
@@ -281,6 +299,7 @@ class AnthropicBatchService implements AIBatchService {
       requests: requests.map(({ customId, request }) => {
         // A schema the API refused to compile goes in the instructions, as a direct call's second try sends it.
         const { schema } = betaZodOutputFormat(request.schema);
+        this.sent.set(customId, this.requestKey(request));
         const params = this.tooComplex.has(schemaKey(schema)) ? this.paramsOf(withSchemaInstructions(request, schema), undefined) : this.paramsOf(request, { type: 'json_schema', schema });
         return { custom_id: customId, params };
       }),
@@ -316,7 +335,7 @@ class AnthropicBatchService implements AIBatchService {
       // Results come back in any order; the custom id says whose each one is.
       for await (const line of await this.batches.results(batchId, undefined, signal ? { signal } : undefined)) {
         const req = expected.get(line.custom_id);
-        if (req) answers.set(line.custom_id, this.answer(req, line.result));
+        if (req) answers.set(line.custom_id, this.answer(req, line.result, line.custom_id));
       }
     } catch (err) {
       throw toProviderError('batch', err);
@@ -324,7 +343,26 @@ class AnthropicBatchService implements AIBatchService {
     return answers;
   }
 
-  private answer(req: AIBatchExpectation, result: Anthropic.Beta.Messages.BetaMessageBatchResult): AIBatchAnswer {
+  /** What was wrong with the answer to this request, where it did not match its schema and was not asked for since. */
+  wrongWith(req: TextGenerationRequest): string | null {
+    return this.wrong.size ? (this.wrong.get(this.requestKey(req)) ?? null) : null;
+  }
+
+  /** The request was asked again, told what was wrong: from here on its caller has the newer answer to go by. */
+  told(req: TextGenerationRequest): void {
+    this.wrong.delete(this.requestKey(req));
+  }
+
+  /** A request's identity, however its schema is given and whoever asks it. */
+  private requestKey(req: TextGenerationRequest): string {
+    return jsonKey(this.paramsOf(req, undefined));
+  }
+
+  private answer(
+    req: AIBatchExpectation,
+    result: Anthropic.Beta.Messages.BetaMessageBatchResult,
+    customId: string,
+  ): AIBatchAnswer {
     switch (result.type) {
       case 'succeeded': {
         const msg = result.message;
@@ -351,7 +389,10 @@ class AnthropicBatchService implements AIBatchService {
               // the first error says why
             }
           }
-          return { answered: false, reason: err instanceof Error ? err.message : String(err), meta };
+          const reason = err instanceof Error ? err.message : String(err);
+          const request = this.sent.get(customId);
+          if (request) this.wrong.set(request, reason);
+          return { answered: false, reason, meta };
         }
       }
       case 'errored': {
@@ -400,32 +441,64 @@ function stopFailure(task: string, msg: Anthropic.Beta.Messages.BetaMessage, max
  * The object in a structured reply, validated against the request's schema; a ProviderError carrying the billed
  * `meta` otherwise. Shared by `generateObject` and the batch service, so a batch answer passes exactly when the same
  * reply to a direct call would.
+ *
+ * KI-998: a small slip in it is mended first (mend.ts), and the note on the call's ledger row says what and where. An
+ * answer that cannot be mended is refused as before, in the words its callers know it by (isSchemaMismatch).
  */
 function structuredObject<T>(req: AIBatchExpectation<T>, msg: Anthropic.Beta.Messages.BetaMessage, meta: CallMeta, constrained: boolean): T {
   const text = constrained ? textOf(msg) : jsonPart(textOf(msg));
+  const refused = (why: string) => new ProviderError('anthropic', `${req.task}: ${why}`, true, { meta });
+  const notes: string[] = [];
   let json: unknown;
   try {
     json = JSON.parse(text);
-  } catch {
-    throw new ProviderError('anthropic', `${req.task}: ${constrained ? 'structured output' : 'output'} was not valid JSON`, true, { meta });
+  } catch (err) {
+    const fault = jsonFault(text, err);
+    const repaired = repairedJson(text);
+    if (!repaired) throw refused(`${constrained ? 'structured output' : 'output'} was not valid JSON (${fault})`);
+    json = repaired.json;
+    const { slips } = repaired;
+    notes.push(`JSON repaired at ${slips.length} place(s): ${slipWords(slips)}, first fault ${fault}`);
   }
-  let parsed = req.schema.safeParse(json);
-  if (!parsed.success) {
-    // Structured outputs do not enforce string maxLength, so a sentence over a field's limit would
-    // otherwise fail (and re-bill) the whole call (KI-597). Clip those strings and validate again.
-    const clipped = clipOverlongStrings(json, parsed.error.issues);
-    if (clipped.count > 0) {
-      const again = req.schema.safeParse(clipped.json);
-      if (again.success) meta.costNote = `${meta.costNote}; ${clipped.count} over-long text field(s) clipped to their limits`;
-      parsed = again;
-    }
-  }
+  const clean = storable(json);
+  if (clean.places.length) notes.push(charactersNote(clean.places));
+  const { parsed, notes: mended } = mendAnswer(req.schema, clean.json);
   if (!parsed.success) {
     const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
-    throw new ProviderError('anthropic', `${req.task}: output did not match ${req.schemaName} (${issues})`, true, { meta });
+    throw refused([`output did not match ${req.schemaName} (${issues})`, ...notes].join('; '));
   }
+  notes.push(...mended);
+  if (notes.length) meta.costNote = `${meta.costNote}; ${notes.join('; ')}`;
   return parsed.data;
 }
+
+/** The JSON of a text that was not JSON, its slips put right; null where that is not all that is wrong with it. */
+function repairedJson(text: string): { json: unknown; slips: SlipAt[] } | null {
+  const repaired = repairJson(text);
+  if (!repaired) return null;
+  try {
+    return { json: JSON.parse(repaired.text), slips: repaired.slips };
+  } catch {
+    return null;
+  }
+}
+
+const SLIP_WORDS: Readonly<Record<SlipAt['kind'], string>> = {
+  quote: 'quote(s) not escaped',
+  comma: 'comma(s) too many',
+  control: 'raw line break(s) or control character(s)',
+};
+
+/** What was put right in a text that was not JSON: "2 quote(s) not escaped, 1 comma(s) too many". */
+const slipWords = (slips: readonly SlipAt[]): string =>
+  (Object.keys(SLIP_WORDS) as SlipAt['kind'][])
+    .map((kind) => [slips.filter((s) => s.kind === kind).length, SLIP_WORDS[kind]] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, words]) => `${n} ${words}`)
+    .join(', ');
+
+const charactersNote = (places: readonly string[]): string =>
+  repairNote('character(s) the database cannot store put right', places);
 
 /**
  * A chat message as the Messages API takes it: plain text, or (with images) image blocks, each after its label, then
@@ -451,10 +524,15 @@ function isSchemaTooComplex(err: unknown): boolean {
 
 const INSTRUCTIONS_NOTE = 'JSON schema given as instructions (too complex for constrained decoding)';
 
+const jsonKey = (json: Record<string, unknown>): string =>
+  createHash('sha256').update(JSON.stringify(json)).digest('base64url');
+
 /** A JSON Schema's identity, to remember that the API refused to compile it. */
-function schemaKey(schema: Record<string, unknown>): string {
-  return createHash('sha256').update(JSON.stringify(schema)).digest('base64url');
-}
+const schemaKey = jsonKey;
+
+/** The messages with a note at the end of the last one. */
+const withNote = (messages: readonly ChatMessage[], note: string): ChatMessage[] =>
+  messages.map((m, i) => (i === messages.length - 1 ? { ...m, content: `${m.content}\n\n${note}` } : m));
 
 /** The identity of a zod schema's JSON Schema; null for one structured outputs cannot take ("any JSON"). */
 function zodSchemaKey(schema: ObjectGenerationRequest<unknown>['schema']): string | null {
@@ -478,45 +556,6 @@ function jsonPart(text: string): string {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   return start >= 0 && end > start ? text.slice(start, end + 1) : text;
-}
-
-interface LengthIssue {
-  code: string;
-  origin?: string;
-  maximum?: number | bigint;
-  inclusive?: boolean;
-  path: PropertyKey[];
-}
-
-/**
- * A copy of `json` with every string the validator found over its maximum length cut to fit, at a
- * word break where one is near, ending in "…". Other issues are left for the validator to report.
- */
-export function clipOverlongStrings(json: unknown, issues: readonly LengthIssue[]): { json: unknown; count: number } {
-  const targets = issues.filter((i) => i.code === 'too_big' && i.origin === 'string' && typeof i.maximum === 'number' && i.path.length > 0);
-  if (targets.length === 0) return { json, count: 0 };
-  const copy: unknown = structuredClone(json);
-  let count = 0;
-  for (const issue of targets) {
-    const limit = (issue.maximum as number) - (issue.inclusive === false ? 1 : 0);
-    let parent: unknown = copy;
-    for (const key of issue.path.slice(0, -1)) parent = parent !== null && typeof parent === 'object' ? (parent as Record<PropertyKey, unknown>)[key] : undefined;
-    const last = issue.path[issue.path.length - 1]!;
-    if (parent === null || typeof parent !== 'object') continue;
-    const value = (parent as Record<PropertyKey, unknown>)[last];
-    if (typeof value !== 'string' || value.length <= limit || limit < 1) continue;
-    (parent as Record<PropertyKey, unknown>)[last] = clipText(value, limit);
-    count++;
-  }
-  return { json: copy, count };
-}
-
-function clipText(text: string, limit: number): string {
-  let cut = text.slice(0, limit - 1);
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); // never split a surrogate pair
-  const space = cut.search(/\s\S*$/);
-  if (space > limit * 0.6) cut = cut.slice(0, space);
-  return `${cut.replace(/[\s,;:–—-]+$/, '')}…`;
 }
 
 function textOf(msg: Anthropic.Beta.Messages.BetaMessage): string {

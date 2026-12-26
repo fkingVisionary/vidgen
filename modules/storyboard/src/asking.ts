@@ -1,6 +1,6 @@
 import { type ScriptStyleProfile, type StoryboardInputs, type StoryboardQaFinding } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
-import { isOutputCutOff } from '@docengine/providers';
+import { ProviderError, askedAgain, isOutputCutOff, isSchemaMismatch } from '@docengine/providers';
 import type { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { halfSteps, stepKind, type StoryboardConfig } from './config.ts';
@@ -70,16 +70,29 @@ export interface Question<T> {
  * One model call through the ledger, checkpointed with the model that served it; the call, or its reuse, reported as
  * progress. An answer cut off at the output limit is checkpointed as cut off, and CUT_OFF is what the call gives, now
  * and to every retry of the job.
+ *
+ * KI-998: an answer that does not match its schema is asked for once more at once, told what was wrong with it, behind
+ * the job's cost ceiling. The job's next try asked the same question blind, for the same price, and could get the same
+ * slip. Twice wrong fails the try, as one wrong answer did; what was wrong is left beside the saved steps, so the next
+ * try, or a Retry of the job, says it with its first call, and makes no second one.
  */
 export async function askStep<T>(a: Asking, step: string, q: Question<T>, content: string, what: string = step): Promise<T | typeof CUT_OFF> {
   const { ctx, cfg } = a;
   const kind = stepKind(step);
+  // What was wrong with the last answer to this step, for the next call. No work done: the job gets no try back for it.
+  const slip = `mismatch.${step}`;
+  const lastSlip = () => a.steps.left(slip, z.string());
+  const remember = (why: string | null) => a.steps.leave(slip, why, { done: false });
   let called = false;
   const saved = await a.steps.step<{ output: T; model: string } | { cutOff: true }>(step, z.union([Called(q.schema), CutOffMark]), async () => {
     called = true;
-    await ctx.progress(`Planning ${what} (a model call)`, { step });
-    try {
-      const r = await ctx.callProvider(
+    const known = lastSlip();
+    const again = 'the answer did not have the form asked for, so it is asked for once more, told what was wrong';
+    const last = 'the answer of the last attempt did not have the form asked for; asked again, told what was wrong';
+    const asks = known === null ? `Planning ${what} (a model call)` : `Planning ${what}: ${last} (a model call)`;
+    await ctx.progress(asks, { step, ...(known === null ? {} : { again: true }) });
+    const ask = (correction: string | null) =>
+      ctx.callProvider(
         'ai',
         'generateObject',
         () =>
@@ -89,21 +102,34 @@ export async function askStep<T>(a: Asking, step: string, q: Question<T>, conten
             schemaName: q.schemaName,
             system: sentPrompt(q.system, a.style, a.people),
             ...(q.cache ? { cacheSystemPrompt: true } : {}),
-            messages: [{ role: 'user', content }],
+            messages: [{ role: 'user', content: correction ? `${content}\n\n${correction}` : content }],
             effort: cfg.effort[kind],
             maxTokens: cfg.maxTokens[kind],
             ...(cfg.models[kind] ? { model: cfg.models[kind] } : {}),
             signal: ctx.signal,
           }),
-        { request: { task: q.task, step, promptVersion: a.promptVersion }, summarize: (x) => q.summarize(x.object) },
+        {
+          request: { task: q.task, step, promptVersion: a.promptVersion, ...(correction ? { attempt: 2 } : {}) },
+          summarize: (x) => q.summarize(x.object),
+        },
       );
+    try {
+      const before = async (why: string) => {
+        await remember(why);
+        await a.check();
+        await ctx.progress(`Planning ${what}: ${again} (a model call)`, { step, again: true, why: why.slice(0, 500) });
+      };
+      const r = await askedAgain(ask, before, known);
       return { output: r.object, model: r.meta.model ?? 'the provider default' };
     } catch (err) {
+      if (err instanceof ProviderError && isSchemaMismatch(err)) await remember(err.message);
       // The ledger has the call, failed and billed. Saved as cut off, it is the one call no retry makes again.
       if (!isOutputCutOff(err)) throw err;
       return { cutOff: true as const };
     }
   });
+  // After the answer is saved: it is paid for, and what was wrong with the one before it is settled.
+  if (lastSlip() !== null) await remember(null);
   if ('cutOff' in saved) {
     await ctx.progress(called ? `Planning ${what}: the answer was cut off at its length limit` : `Planning ${what}: the answer of an earlier attempt was cut off at its length limit, so the same call is not made again (no model call)`, { step, cutOff: true, ...(called ? {} : { reused: true }) });
     return CUT_OFF;

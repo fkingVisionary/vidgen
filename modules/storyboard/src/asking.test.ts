@@ -47,6 +47,31 @@ class LimitedAI extends FakeStoryboardAI {
   }
 }
 
+/**
+ * A scripted planner whose next answers to a kind of call do not match what was asked for, as the provider says it, and
+ * what each call was told after its brief about the answer before it (KI-998).
+ */
+class SlippingAI extends LimitedAI {
+  slips: Partial<Record<Kind, number>> = {};
+  /** What the calls of a kind fail with. */
+  failure = (task: string) => new ProviderError('acme', `${task}: output did not match S (shots.3.shotType: Invalid option)`, true, { meta: { provider: 'acme', model: 'fake-model', mock: false, usage: [{ unit: 'OUTPUT_TOKENS', quantity: 100 }] } });
+  told: { kind: Kind; again: string | null }[] = [];
+
+  override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
+    const kind = req.task.split('.')[1] as Kind;
+    const [, again = null] = req.messages.at(-1)!.content.split('\n\nYOUR PREVIOUS ANSWER');
+    this.told.push({ kind, again });
+    const left = this.slips[kind] ?? 0;
+    if (left <= 0) return super.generateObject(req);
+    this.slips[kind] = left - 1;
+    throw this.failure(req.task);
+  }
+
+  asksOf(kind: Kind) {
+    return this.told.filter((x) => x.kind === kind).map((x) => x.again);
+  }
+}
+
 /** What every call costs in these tests, answered or cut off. */
 const CALL_USD = 1;
 
@@ -80,6 +105,10 @@ function job(ai: FakeStoryboardAI, checkpoint: unknown = null) {
         },
       },
       $queryRaw: async () => [{ spent: String(state.spentUsd) }],
+      // What a try leaves for the next one that is no work done (StepCheckpoint.leave).
+      $executeRaw: async (_sql: TemplateStringsArray, checkpoint: string) => {
+        state.checkpoint = JSON.parse(checkpoint);
+      },
     },
   } as unknown as StageContext;
   return { ctx, state, progress };
@@ -117,7 +146,7 @@ async function attempt(ai: FakeStoryboardAI, facts: StoryboardFacts, o: { checkp
     (draft) => ({ draft, error: null }),
     (error: unknown) => ({ draft: null, error: error as Error }),
   );
-  return { ...result, asking, notes, progress: j.progress, checkpoint: () => j.state.checkpoint as { steps: Record<string, unknown> }, spentUsd: () => j.state.spentUsd };
+  return { ...result, asking, notes, progress: j.progress, checkpoint: () => j.state.checkpoint as { steps: Record<string, unknown>; left?: Record<string, unknown> }, spentUsd: () => j.state.spentUsd };
 }
 
 /** The film of these tests: three sections, the first of several blocks. */
@@ -368,5 +397,81 @@ describe('a planning answer cut off at the output limit', () => {
     await askRepair(asking, facts, { title: 'Corvel (test)', system: 'Repair (test).', beats, draft, findings: [], partition: [], lost, owner: { ownerNotes: ['Bigger crowds (test).'] }, what: 'a repair (test)', notes: [] });
     const told = ai.prompts['storyboard.repair']!.map((x) => [/The lost moment of VB01/.test(x), /The lost moment of VB03/.test(x), x.includes('- Bigger crowds (test).')]);
     expect(told.slice(-2)).toEqual([[true, false, true], [false, true, true]]);
+  });
+});
+
+describe('a planning answer that does not match what was asked for (KI-998)', () => {
+  it('is asked for once more at once, told what was wrong, and the storyboard is the one a right answer gives', async () => {
+    const facts = film();
+    const whole = await attempt(new LimitedAI(), facts);
+    const ai = new SlippingAI();
+    ai.slips = { beats: 1, shots: 1 };
+    const run = await attempt(ai, facts);
+    expect(run.error).toBeNull();
+    expect(run.draft).toEqual(whole.draft);
+    expect(ai.asksOf('beats')).toEqual([null, expect.stringContaining('storyboard.beats: output did not match S (shots.3.shotType: Invalid option)')]);
+    // The first section's shots, asked twice; every other section once, and told nothing of it.
+    const sections = sequencesOf(facts).length;
+    expect(ai.asksOf('shots')).toEqual([null, expect.stringContaining('shots.3.shotType'), ...Array.from({ length: sections - 1 }, () => null)]);
+    expect(run.spentUsd()).toBe(whole.spentUsd() + 2);
+    expect(run.progress.filter((x) => /asked for once more/.test(x))).toHaveLength(2);
+    // Saved as any other answer: a retry asks for nothing.
+    const later = new SlippingAI();
+    expect((await attempt(later, facts, { checkpoint: run.checkpoint() })).draft).toEqual(whole.draft);
+    expect(later.told).toEqual([]);
+  });
+
+  it('fails the try, as before, when the second answer is wrong too: nothing is saved for that call', async () => {
+    const ai = new SlippingAI();
+    ai.slips = { shots: 2 };
+    const run = await attempt(ai, film());
+    expect(run.error).toMatchObject({ retryable: true, message: expect.stringMatching(/output did not match S/) });
+    expect(ai.asksOf('shots')).toHaveLength(2);
+    expect(Object.keys(run.checkpoint().steps)).toEqual(['beats']);
+  });
+
+  it('tells the job\'s next try what was wrong, with its first call and its only one: a slip that stays costs four calls, not six', async () => {
+    const facts = film();
+    const whole = await attempt(new LimitedAI(), facts);
+    const ai = new SlippingAI();
+    ai.slips = { shots: 4 };
+    const calls: number[] = [];
+    let saved: unknown;
+    let run!: Awaited<ReturnType<typeof attempt>>;
+    for (let n = 1; n <= 3; n++) {
+      run = await attempt(ai, facts, { checkpoint: saved });
+      expect(run.error).toMatchObject({ retryable: true, message: expect.stringMatching(/output did not match S/) });
+      calls.push(ai.asksOf('shots').length);
+      saved = structuredClone(run.checkpoint());
+    }
+    expect(calls).toEqual([2, 3, 4]);
+    expect(ai.asksOf('shots')).toEqual([null, ...Array.from({ length: 3 }, () => expect.stringContaining('shots.3.shotType'))]);
+    expect(run.progress).toContainEqual(expect.stringMatching(/^Planning the shots of section 1 .*: the answer of the last attempt did not have the form asked for; asked again, told what was wrong \(a model call\)$/));
+    // A Retry of the job carries it on too. Answered, nothing of it is left, and the other sections are told nothing.
+    const later = new SlippingAI();
+    const retry = await attempt(later, facts, { checkpoint: saved });
+    expect(retry.draft).toEqual(whole.draft);
+    const others = sequencesOf(facts).length - 1;
+    expect(later.asksOf('shots')).toEqual([expect.stringContaining('shots.3.shotType'), ...Array.from({ length: others }, () => null)]);
+    expect(retry.checkpoint().left).toEqual({ 'mismatch.shots.1': null });
+  });
+
+  it('stays inside the job\'s ceiling: no second ask where it is reached, and a Retry with more to spend is told', async () => {
+    const ai = new SlippingAI();
+    ai.slips = { beats: 1 };
+    const run = await attempt(ai, film(), { maxUsd: CALL_USD / 2 });
+    expect(run.error).toBeInstanceOf(CostCeilingError);
+    expect(ai.asksOf('beats')).toHaveLength(1);
+    const retry = await attempt(ai, film(), { checkpoint: run.checkpoint() });
+    expect(retry.error).toBeNull();
+    expect(ai.asksOf('beats')).toEqual([null, expect.stringContaining('shots.3.shotType')]);
+  });
+
+  it('leaves a service that does not answer to the job\'s own retry', async () => {
+    const ai = new SlippingAI();
+    ai.slips = { beats: 1 };
+    ai.failure = (task) => new ProviderError('acme', `${task}: HTTP 529 overloaded`, true, { status: 529 });
+    expect((await attempt(ai, film())).error).toMatchObject({ retryable: true, status: 529 });
+    expect(ai.asksOf('beats')).toEqual([null]);
   });
 });

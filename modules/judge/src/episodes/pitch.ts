@@ -24,6 +24,7 @@ import {
 import { resolveChannelConfig } from '@docengine/channel';
 import type { Episode, EpisodeCandidate, Prisma } from '@docengine/database';
 import { NonRetryableError, writeAgain, type StageContext, type StageHandler } from '@docengine/pipeline';
+import { mayMend } from '@docengine/providers';
 import { EXCLUDED_DOMAINS, domainOf, matchesDomain, preferredDomains } from '@docengine/research';
 import { z } from 'zod';
 import { channelFramingBlock } from '../framing.ts';
@@ -238,6 +239,15 @@ export const EpisodePitchResult = z.object({
 export type EpisodePitchResult = z.infer<typeof EpisodePitchResult>;
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
+
+/**
+ * What a call of the pitch answers in (pitchOutputFor). KI-998: a story too many is left out of the answer, not paid
+ * for again; not where the owner named a story, which could be the last one of the list.
+ */
+export function pitchAnswerFor(criteria: readonly string[], kind: 'INITIAL' | 'TOP_UP', named = 0, count?: number) {
+  const schema = pitchOutputFor(criteria, kind, named, count);
+  return named > 0 ? schema : mayMend(schema, { cut: ['candidates'] });
+}
 
 /** The pitch writer's instructions for a channel: its framing, the episode's shape, the criteria and the hard failures. */
 export function pitchSystemPrompt(profile: Pick<ChannelProfile, 'identity' | 'editorial'>, commissioning: Pick<CommissioningProfile, 'criteria' | 'hardFailures' | 'era'>, format: Pick<ChannelFormat, 'stories'>): string {
@@ -928,7 +938,7 @@ class PitchRun {
 
   /** The model's answer for call `n` of this job: from the checkpoint when an earlier attempt paid for it, else one call. */
   private async call<T extends PitchOutput | PitchTopUpOutput>(n: number, kind: 'INITIAL' | 'TOP_UP', criteria: readonly { key: string }[], system: string, content: string, named = 0, count?: number): Promise<T> {
-    const schema = pitchOutputFor(criteria.map((c) => c.key), kind, named, count) as unknown as z.ZodType<T>;
+    const schema = pitchAnswerFor(criteria.map((c) => c.key), kind, named, count) as unknown as z.ZodType<T>;
     const saved = this.cp.outputs[n];
     if (saved && saved.kind === kind) {
       const parsed = schema.safeParse(saved.object);

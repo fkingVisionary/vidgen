@@ -2,7 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { anyAnswerExpected, type AIBatchAnswer, type AIBatchExpectation, type ObjectGenerationRequest } from '../ai.ts';
-import { ProviderError } from '../types.ts';
+import { ProviderError, answerAgain } from '../types.ts';
 import { AnthropicAIProvider, type AnthropicBatchesLike, type AnthropicClientLike } from './anthropic.ts';
 
 /**
@@ -194,7 +194,7 @@ describe('AnthropicAIProvider: the batch service', () => {
         priceFactor: 0.5,
       },
     });
-    expect(answers.get('long')).toMatchObject({ answered: true, object: { verdict: 'no' }, meta: { costNote: expect.stringMatching(/1 over-long text field\(s\) clipped to their limits$/), priceFactor: 0.5 } });
+    expect(answers.get('long')).toMatchObject({ answered: true, object: { verdict: 'no' }, meta: { costNote: expect.stringMatching(/1 over-long text field\(s\) clipped to their limits \(reason\)$/), priceFactor: 0.5 } });
     expect(answers.get('errored')).toEqual({ answered: false, reason: '[anthropic] test.judge: errored in the batch (overloaded_error: busy)' });
     expect(answers.get('cancelled')).toEqual({ answered: false, reason: '[anthropic] test.judge: cancelled in the batch before it was answered' });
     expect(answers.get('expired')).toEqual({ answered: false, reason: '[anthropic] test.judge: expired in the batch before it was answered' });
@@ -296,7 +296,67 @@ describe('AnthropicAIProvider: a schema the service will not enforce (KI-686)', 
     const lines: Line[] = [succeeded('fenced', reply('```json\n{"verdict":"yes","reason":"kept"}\n```')), succeeded('words', reply('Sure! Here it is'))];
     const answers = await new AnthropicAIProvider({ model: MODEL, client: fakeClient(lines).client }).batch!.results('msgbatch_test_1', expected(['fenced', 'words']));
     expect(answers.get('fenced')).toMatchObject({ answered: true, object: { verdict: 'yes', reason: 'kept' }, meta: { costNote: expect.stringMatching(/JSON schema given as instructions/) } });
-    expect(answers.get('words')).toMatchObject({ answered: false, reason: '[anthropic] test.judge: structured output was not valid JSON' });
+    expect(answers.get('words')).toMatchObject({ answered: false, reason: '[anthropic] test.judge: structured output was not valid JSON (at character 1 of 16, near: Sure! Here it is)' });
+  });
+
+  it('KI-998: mends an answer of the batch service as it mends the same reply to a direct call, at half the price', async () => {
+    const replies = {
+      quote: '{"verdict":"yes","reason":"the "ledger" agrees"}',
+      word: '{"verdict":"Yes","reason":"it agrees"}',
+      zero: '{"verdict":"no","reason":"V\\u0000e4stberga"}',
+      lost: '{"verdict":"yes","reason":"the le',
+    };
+    const ids = Object.keys(replies);
+    const ask = async (lines: Line[], direct?: string) => {
+      const f = fakeClient(lines);
+      const answered: (Msg | Error)[] = [tooLarge, reply('{"verdict":"yes","reason":"first"}'), ...(direct === undefined ? [] : [reply(direct)])];
+      f.client.beta.messages.stream = () => {
+        const next = answered.shift()!;
+        return { finalMessage: async () => (next instanceof Error ? Promise.reject(next) : next) };
+      };
+      const ai = new AnthropicAIProvider({ model: MODEL, client: f.client });
+      await ai.generateObject(request(0));
+      return ai;
+    };
+    const ai = await ask(Object.entries(replies).map(([id, text]) => succeeded(id, reply(text))));
+    await ai.batch!.submit(ids.map((customId, n) => ({ customId, request: request(n + 1) })));
+    const answers = await ai.batch!.results('msgbatch_test_1', expected(ids));
+    expect(ids.map((id) => { const a = answers.get(id) as AIBatchAnswer; return a.answered ? a.object : null; })).toEqual([
+      { verdict: 'yes', reason: 'the "ledger" agrees' }, { verdict: 'yes', reason: 'it agrees' }, { verdict: 'no', reason: 'V\u00e4stberga' }, null,
+    ]);
+    for (const [id, text] of Object.entries(replies)) {
+      const outcome = await (await ask([], text)).generateObject(request(0)).then((r) => r.meta.costNote, (e: ProviderError) => e.message);
+      const answer = answers.get(id) as AIBatchAnswer;
+      expect(answer.answered ? answer.meta.costNote : answer.reason, id).toBe(outcome);
+      expect(answer.meta?.priceFactor).toBe(0.5);
+    }
+  });
+
+  it('KI-998: a direct call for what the batch answered wrong is told what was wrong, once, and only for that request', async () => {
+    const f = fakeClient([succeeded('wrong', reply('{"verdict":"maybe","reason":"unsure"}')), succeeded('good', reply('{"verdict":"no","reason":"kept"}'))]);
+    const answered: (Msg | Error)[] = [new Anthropic.APIConnectionError({ message: 'socket hang up' }), ...['yes', 'yes', 'yes'].map((verdict) => reply(JSON.stringify({ verdict, reason: 'fine' })))];
+    f.client.beta.messages.stream = (params) => {
+      f.streamed.push(params as Record<string, unknown>);
+      const next = answered.shift()!;
+      return { finalMessage: async () => (next instanceof Error ? Promise.reject(next) : next) };
+    };
+    const ai = new AnthropicAIProvider({ model: MODEL, client: f.client });
+    await ai.batch!.submit([{ customId: 'wrong', request: request(1) }, { customId: 'good', request: request(2) }]);
+    const answers = await ai.batch!.results('msgbatch_test_1', expected(['wrong', 'good']));
+    const miss = answers.get('wrong') as { reason: string };
+    expect(miss.reason).toMatch(/did not match Verdict \(verdict: /);
+
+    // A call that got no answer has used nothing up: the next one is still told.
+    await expect(ai.generateObject(request(1))).rejects.toMatchObject({ retryable: true });
+    const told = await ai.generateObject(request(1));
+    expect(told.meta.costNote).toMatch(/; asked again, told what was wrong with the batch service's answer$/);
+    const other = await ai.generateObject(request(2));
+    const later = await ai.generateObject(request(1));
+    for (const r of [other, later]) expect(r.meta.costNote).not.toMatch(/asked again/);
+    const plain = [1, 2].map((n) => request(n).messages[0]!.content);
+    expect(f.streamed.map((p) => (p.messages as { content: string }[])[0]!.content)).toEqual([
+      `${plain[0]}\n\n${answerAgain(miss.reason)}`, `${plain[0]}\n\n${answerAgain(miss.reason)}`, plain[1], plain[0],
+    ]);
   });
 
   it('settles a stopped job\'s batch from any JSON in a reply, however it was asked, and never asks to send it again', async () => {
