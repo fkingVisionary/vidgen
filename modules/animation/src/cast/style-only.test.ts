@@ -15,6 +15,7 @@ import {
   MASK_PLAIN,
   NEAR_VIEW,
   STICK_BUILD,
+  ON_THEIR_TABLE,
   TURNED_RIGHT,
   afterSetPrompt,
   characterPrompt,
@@ -24,6 +25,7 @@ import {
   poseWords,
   propPrompt,
   setPrompt,
+  tableDrawnWith,
   withoutLightPhrases,
 } from './prompts.ts';
 import {
@@ -331,6 +333,21 @@ describe("a new story's pose begins with what the person does, and says the way 
     'giving a thumbs up',
   ])('%s: no way beside the person, so none is said and nothing is changed', (asked) => {
     expect(poseWords(asked)).toBe(asked);
+  });
+
+  it('KI-983: what lies on the table they use is drawn on it, and the check is told that it is theirs', () => {
+    const c = { genericFigure: null, description: 'a clerk', costume: 'a dark grey suit' };
+    const writing = 'seated at his kitchen table, writing a letter';
+    const { prompt } = posePrompt(style, person, writing, forNew);
+    expect(prompt).toContain(`the table they use is drawn whole in front of them; this is the only thing drawn besides the person; ${ON_THEIR_TABLE})`);
+    expect(poseBrief(c, writing, true, forNew)).toBe(
+      `a clerk; costume: a dark grey suit; pose: ${writing} (the table they use, and what these words put on it, are part of the pose)`,
+    );
+    // An older story's pose, and one with no table, are asked for and checked as before.
+    expect(posePrompt(style, person, writing).prompt).not.toContain(ON_THEIR_TABLE);
+    expect(poseBrief(c, writing, true)).toBe(`a clerk; costume: a dark grey suit; pose: ${writing}`);
+    expect(posePrompt(style, person, 'sitting upright, hands on knees', forNew).prompt).not.toContain(ON_THEIR_TABLE);
+    expect(['stamping on the desk', 'sitting on a chair', 'arms folded', writing].map(tableDrawnWith)).toEqual(['desk', null, null, 'table']);
   });
 
   it('is checked against the very words it is painted from; an older story’s against its own', () => {

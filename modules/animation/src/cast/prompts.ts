@@ -174,6 +174,14 @@ export function sitsOnASeat(words: string): boolean {
   const own = words.replace(THING_SITS, '');
   return SITS.test(own) && !ON_THE_FLOOR.test(own) && !AT_THE_CONTROLS.test(own) && !sceneThings(own).some((m) => !PLACE_THING.test(m[0]));
 }
+/** The table, the desk or the counter a pose is drawn with (furnitureOf), by its noun, or null. */
+export const tableDrawnWith = (doing: string): string | null =>
+  /\bthe ([a-z]+) they use is drawn whole in front of them\b/.exec(furnitureOf(doing) ?? '')?.[1] ?? null;
+/**
+ * What lies on the table a new story's pose is drawn with (KI-983): the letter he writes is in that drawing, for no
+ * other drawing can be laid on a table inside it. The painter was told that the table is all there is besides him.
+ */
+export const ON_THEIR_TABLE = 'on it lie the things the words of the pose put there, touching it, and nothing else';
 /** The channels whose people are drawn with ALONE_AND_BLANK: anchors that are style only (Say What?). */
 const aloneAndBlank = (s: PromptStyle): boolean => anchorIsStyleOnly(policyOf(s));
 
@@ -671,8 +679,9 @@ export function posePrompt(style: ChannelStylePack | PromptStyle, c: { basis: Ca
   const who = newStory
     ? `${doing}${held}. This is what the character of the first reference image does now, in place of how they stand there: the same character, ${same}, ${style2}`
     : `the same character as the first reference image, ${same}, ${style2}, now ${withoutLighting(doing)}${held}`;
+  const onIt = newStory && tableDrawnWith(doing) ? `; ${ON_THEIR_TABLE}` : '';
   return {
-    prompt: `${who}, one single person${alone ? ` (${ALONE_AND_BLANK})` : ''}${furniture ? ` (${furniture})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
+    prompt: `${who}, one single person${alone ? ` (${ALONE_AND_BLANK})` : ''}${furniture ? ` (${furniture}${onIt})` : ''}, full body, ${spriteFraming(policyOf(s))}`,
     negativePrompt: negative(s.pack, SPRITE_AVOID, spriteLightAvoid(policyOf(s)), SINGLE_AVOID, stick ? [...STICK_AVOID, 'floating object', 'object hanging in the air'] : [], c.basis === 'REAL_LABELLED' ? REAL_AVOID : []),
   };
 }

@@ -3,7 +3,8 @@ import { actorXAt, cameraAt, facingAt, poseIndexAt, propAt, type CameraPose } fr
 import { actorHalfWidth, poseShift, type SpriteAspect } from './motion.ts';
 import { isKept } from './prop-cuts.ts';
 import { FLOOR_Y, FRAME_ASPECT, flies, halfWidth, isInsertCard } from './rules.ts';
-import type { SetSurfaces } from './surfaces.ts';
+import { restacked, type SetSurfaces } from './surfaces.ts';
+import { topsOf } from './prop-tops.ts';
 
 /**
  * Nothing that must be seen under the burned captions (KI-739).
@@ -253,7 +254,14 @@ function clearSpot(prop: StageProp, others: readonly StageProp[], p: RenderStage
   if (!keys.every((k) => k.x > 0 && k.x < 1 && (k.scale ?? 1) === scale) || landing.y <= 0 || landing.y >= 1 || (!level && !drop)) return null;
   const xs = keys.map((k) => k.x);
   if (!resting && Math.max(...xs) - Math.min(...xs) > C.maxSlide) return null;
-  const lines = linesOf(o.surfaces);
+  // The top of the furniture it lies on is a line of its own (KI-983), and of no other thing's: nothing is lifted onto
+  // a prop it was not staged over, nor set on its own top. What lies on it goes where it goes (clearCaptionBand).
+  const scene = { props: [prop, ...others], shapes: p.shapes };
+  const lying = topsOf(scene, o.surfaces?.tops).filter((t) => t.since <= first.atMs);
+  const mine = lying.filter((t) => t.of !== prop.id && lineUnder([{ ...t, on: t.label }], prop, landing));
+  const ends = (x: StageProp) => x.keys.at(-1)!;
+  const mineLie = (x: StageProp) => !!lineUnder(lying.filter((t) => t.of === prop.id).map((t) => ({ ...t, on: t.label })), x, ends(x));
+  const lines = [...linesOf(o.surfaces), ...mine.map((t) => ({ on: `the ${t.label}`, y: t.y, x0: t.x0, x1: t.x1 }))];
   const own = lineUnder(lines, prop, landing);
   const bottom = landing.y + hh;
   // Where the people stand, at their widest pose (a resting prop stands behind them); the other props where they rest.
@@ -261,8 +269,9 @@ function clearSpot(prop: StageProp, others: readonly StageProp[], p: RenderStage
   // spot clear of it is left: render 4's robbers' helicopter, carried onto the roof, filled the floor right of the band.
   const people = p.actors.map((a) => widestFigure(a, o.aspect));
   const boxesOf = (xs: readonly StageProp[]) => xs.filter((x) => x.attachTo === undefined && !x.piece).flatMap((x) => x.keys.map((k) => propBox(x, k, o.aspect)));
-  const theirs = boxesOf(others.filter((x) => !isKept(x)));
-  const kept = boxesOf(others.filter(isKept));
+  const inTheWay = others.filter((x) => !mine.some((t) => t.of === x.id) && !mineLie(x));
+  const theirs = boxesOf(inTheWay.filter((x) => !isKept(x)));
+  const kept = boxesOf(inTheWay.filter(isKept));
   // A resting prop may go to any line (along its own or onto a table top); a slide or a drop only along its own.
   const candidates: { line: Line; x: number; cost: number }[] = [];
   const along = resting && level ? lines : own ? [own] : [];
@@ -344,8 +353,9 @@ export function clearCaptionBand(p: RenderStageParams, sceneMs: number, band: Na
     notes.push(`prop ${prop.id} moved out from under the captions ${spot.along ? `along ${spot.on}` : `onto ${spot.on}`}, x ${from.x} to ${to.x} (it was under them for ${Math.round(hit.share * 100)}% of its time, KI-739)`);
   }
   if (!notes.length) return { params: p, moved: 0, notes: [], left: before };
-  const params = { ...p, props };
-  return { params, moved: notes.length, notes, left: captionHits(params, sceneMs, band, o) };
+  const together = restacked(p, { ...p, props }, o.surfaces ?? null);
+  const params = together.params;
+  return { params, moved: notes.length, notes: [...notes, ...together.notes], left: captionHits(params, sceneMs, band, o) };
 }
 
 const f2 = (v: number) => v.toFixed(2);

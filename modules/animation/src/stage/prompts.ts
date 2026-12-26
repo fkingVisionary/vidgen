@@ -148,6 +148,19 @@ export const STRESS_RULE =
   'the stressed word, and someone already on stage reacts with a pose they already have. Keep the camera calmer in ' +
   'the other shots.';
 
+/**
+ * KI-983, a new story: where a small thing lies, as the art director (BIG_THINGS_RULE), the painter of poses
+ * (ON_THEIR_TABLE) and the builder (prop-tops.ts) have it. "Give only a sensible x" is not enough where the furniture
+ * is a prop: by its y the builder tells a thing on the table from one on the floor before it. And a man writing at a
+ * table is one drawing with it: a letter staged beside him lay on the floor, and a table beside him was a second one.
+ */
+export const TABLES_RULE =
+  '- WHAT LIES ON A TABLE: a small thing rests on a table, a desk, a counter, a safe, a chest, a display case, a bed, ' +
+  "a crate or a barrel, painted in the set or standing there as a prop. Give it that one's x and a y at the height of " +
+  'its top, well above the floor line: code lays it on top. One whose y is at the floor line lies on the floor. A ' +
+  'person who sits or works at a table is drawn together with that table: say in their pose what lies on it, and ' +
+  'stage neither a table prop beside them nor a second copy of what is on it.';
+
 /** Whom a character of the cast list plays (KI-793): its subject, then the others it also plays. */
 function playsNote(c: Pick<CastPlanCharacter, 'subjectKey' | 'alsoPlays'>): string {
   const also = (c.alsoPlays ?? []).filter((k) => k !== c.subjectKey);
@@ -401,7 +414,8 @@ ${CHART_STAGING_RULE}` : ''}
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
 - Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move${s.pops ? ', a pop' : ''} or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").${newStory ? `
 ${STRESS_RULE}
-${CARRY_ON_RULE}` : ''}
+${CARRY_ON_RULE}
+${TABLES_RULE}` : ''}
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
 
 THE CAST

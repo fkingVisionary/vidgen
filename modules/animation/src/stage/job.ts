@@ -38,7 +38,7 @@ import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVid
 import { StepCheckpoint } from '@docengine/story/shared';
 import { z } from 'zod';
 import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
-import { sitsOnASeat } from '../cast/prompts.ts';
+import { sitsOnASeat, tableDrawnWith } from '../cast/prompts.ts';
 import { RECHECK_VERSION, checksFigures, faultClass, forVision } from '../cast/qa.ts';
 import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, keptAsOther, markedDefects, qaCallTokens, qaUsd, rejectionReasons, unjudgedWithoutReference, type Ensured, type RecheckResult } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
@@ -133,6 +133,8 @@ import { facesOf, headedRight, keepHeaded, type Faces } from './heading.ts';
 import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placeRootOf, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
+import { flatTopsOf, type FlatTops } from './prop-tops.ts';
+import { FLOOR_Y } from './rules.ts';
 import { MAX_LARGE_PROP_HEIGHT, SCALE_PROMPT_SUFFIX, drawnAsOf, largeKindOf, largePropNote, largeSprites } from './scale.ts';
 import { sentencesOver } from './aboard.ts';
 import { heardOver, type DrawnFill } from './closeups.ts';
@@ -712,6 +714,7 @@ class RenderRun {
       outputs = this.after ? (now?.outputs ?? answers).map((o) => inAfterSets(o, this.after!)) : (now?.outputs ?? answers);
       this.twins = now?.keys ?? new Map();
       this.largeProps = largeSprites(castPlan);
+      this.flatTops = this.newStory ? flatTopsOf(castPlan) : new Set();
       // Each large prop's drawing and the kind its words make it: what a shot's words name is held whole (FRAME-1, KI-837).
       this.largeKinds = new Map(castPlan.props.flatMap((p) => { const kind = p.large ? largeKindOf(p.name, p.description)?.kind : undefined; return kind ? [[spritePath.prop(p.key), kind] as const] : []; }));
       const places = placesWith(castPlan, now?.cleared ?? null, scaled ? inputs.cast : null);
@@ -1115,10 +1118,12 @@ class RenderRun {
         if (always || sets || again || flown) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
         if (again) await posesSaid(again);
       };
-      if ((await measure()) && (this.poseScale.size || this.poseHead.size || this.poseOff.size)) {
-        built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
-        await posesSaid();
-      }
+      const measured = (await measure()) && (this.poseScale.size || this.poseHead.size || this.poseOff.size);
+      // The tops of the story's furniture are read from its drawings once their files are here (KI-983): a bed's level
+      // part, which its picture's shape does not say.
+      const topsRead = [...this.flatTops].some((sprite) => this.propFills.get(sprite)?.fill);
+      if (measured || topsRead) built = this.build(built.planned, cast.available, maxHold, inputs, cast.aspects);
+      if (measured) await posesSaid();
 
       // The narration on the video's clock, fetched and metered once: his mouth, then the mix (it is reused there).
       if (narrator) {
@@ -1561,6 +1566,10 @@ class RenderRun {
   private anchors: LoadedAnchors = { character: null, set: null, problems: [] };
   /** The cast plan's vehicles and other large objects, by sprite (PILOT-FIX-5a: the cut-out cartoon without a guide; empty elsewhere). */
   private largeProps: ReadonlySet<string> = new Set();
+  /** The plan's props with a flat top, by sprite (KI-983, prop-tops.ts): what a new story stages over one is on it. */
+  private flatTops: ReadonlySet<string> = new Set();
+  /** The poses drawn with a table, and which it is (CastState.tables): that table is no prop beside them. */
+  private posed: ReadonlyMap<string, string> = new Map();
   /** Each large prop's drawing and its kind (largeKindOf): the camera holds whole the ones a shot's words name (FRAME-1, KI-837). */
   private largeKinds: ReadonlyMap<string, string> = new Map();
   /** The plan's rooms and vehicles (CUT-2). */
@@ -2035,14 +2044,24 @@ class RenderRun {
 
   /**
    * The sets' surfaces as this render stages on them: as the channel grounds its props (SW-031), each set's with the
-   * pieces cut from the picture it has (KI-787): its people may stand behind those (spacing.ts), drawn under them.
+   * pieces cut from the picture it has (KI-787): its people may stand behind those (spacing.ts), drawn under them. In a
+   * new story each has the tops of the story's own tables and other furniture beside its own (KI-983), a set whose
+   * picture could not be read too: by their drawings' shapes, and, once their files are here, by what those draw.
    */
-  private stagedSurfaces(rules: ReturnType<typeof stagingRules>): Map<string, SetSurfaces | null> {
+  private stagedSurfaces(rules: ReturnType<typeof stagingRules>, aspects?: ReadonlyMap<string, number>): Map<string, SetSurfaces | null> {
     const out = new Map(surfacesFor(this.surfaces, rules));
     for (const [path, s] of out) {
       const p = this.pieces.get(path);
       if (s && p?.got?.pieces.length && p.from === this.castFiles.get(path)) out.set(path, { ...s, pieces: p.got.pieces });
     }
+    if (!this.flatTops.size) return out;
+    const tops: FlatTops = {
+      sprites: this.flatTops,
+      ...(aspects ? { aspect: (path: string) => aspects.get(path) ?? null } : {}),
+      fill: (sprite) => this.propFills.get(sprite)?.fill ?? undefined,
+      posed: this.posed,
+    };
+    for (const [path, s] of out) out.set(path, { ...(s ?? { floorY: FLOOR_Y, surfaces: [] }), tops });
     return out;
   }
 
@@ -2164,7 +2183,7 @@ class RenderRun {
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
     // Props rest on every surface a set was read for, or (SW-031: props grounded) only on its floor and table tops; its
     // people may stand behind the pieces cut from it (KI-787).
-    const surfaces = this.stagedSurfaces(stagingRules(inputs.guide.content.profile));
+    const surfaces = this.stagedSurfaces(stagingRules(inputs.guide.content.profile), aspects);
     const poseScale = this.poseScale.size ? (path: string) => this.poseScale.get(path) : undefined;
     const poseHead = this.poseHead.size ? (path: string) => this.poseHead.get(path) : undefined;
     // A pose drawn as its person's base drawing reads calm beside a danger, whatever its name (DANGER-2, KI-850).
@@ -3559,7 +3578,7 @@ class RenderRun {
     // The captions rule (KI-739) where the channel's look burns captions, the drawings measured by their own shapes.
     const band = captionsBandOf(inputs.guide.content);
     const aspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
-    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: this.stagedSurfaces(rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}), flights: built.flights?.tallies });
+    return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: this.stagedSurfaces(rules, aspects), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}), flights: built.flights?.tallies });
   }
 
   /**
@@ -3741,8 +3760,9 @@ class RenderRun {
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState, only?: Pick<ReadonlySet<string>, 'has'>): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set(), unanswered: new Set() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set(), tables: new Map(), unanswered: new Set() };
     this.seated = state.seated;
+    this.posed = state.tables;
     // KEYGUARD-1 (KI-895), the last stop: a picture is looked up, drawn, re-checked and repainted under the story's own
     // key and no other. Every place that makes a key makes it the story's own, so nothing is moved here; a key that got
     // here another way is filed under the story's own (never under the key as asked, which may be another story's
@@ -4017,6 +4037,9 @@ class RenderRun {
           // Drawn sitting on a seat (its words say so): the stage keeps its person seated in it through a visit (SYS-1g).
           if (sitsOnASeat(item.description)) state.seated.add(path);
           else state.seated.delete(path);
+          const table = tableDrawnWith(item.description);
+          if (table) state.tables.set(path, table);
+          else state.tables.delete(path);
         }
       } else {
         const found = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
@@ -5264,6 +5287,8 @@ interface CastState {
   recheck?: NonNullable<AnimationRenderReport['castRecheck']>;
   /** Public-dir paths of the poses drawn sitting on a seat (sitsOnASeat of their words, SYS-1g). */
   seated: Set<string>;
+  /** Public-dir path → the table, desk or counter a pose is drawn with (tableDrawnWith of its words, KI-983). */
+  tables: Map<string, string>;
   /** The people ("kind:key") this render checked again already: never checked twice in one render. */
   rechecked: Set<string>;
   /** KI-969: public-dir paths of the items whose check was asked for and gave no usable answer. */
