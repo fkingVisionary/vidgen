@@ -79,6 +79,28 @@ describe("a render's drawings: attempts and what they were redrawn for (COST-3)"
     expect(s.data).toMatchObject({ checkedPictures: 4, drawingAttempts: 11, redrawnFor: { 'drawing defect': 2, 'not alone': 1, 'off brief': 1 } });
   });
 
+  it('names a thing kept though it may be another thing, and none that was put right (KI-980)', () => {
+    const reasons = ['plainly another kind of thing than the one asked for'];
+    const wrong = { kind: 'prop' as const, status: 'APPROVED' as const, attempts: 2, reasons };
+    const r = report([{ name: 'duration', ok: true }], false);
+    r.castQa = [
+      { ...wrong, key: 'helicopter' },
+      { ...wrong, key: 'caltrop', wrongThing: true },
+      // Its redraw failed for something else, and the one before it stays.
+      { ...wrong, key: 'caltrop', status: 'REJECTED', reasons: ['unwanted text in the image'] },
+      { ...wrong, key: 'safe', wrongThing: true },
+      // Drawn again by the cast review in the same render, and right this time.
+      { ...wrong, key: 'safe' },
+    ];
+    const s = summaryOf(r, { renderId: 'r1', version: 3 });
+    expect(s.line).toContain('; kept though it may be another thing: caltrop; music');
+    expect(s.data).toMatchObject({ keptAsOther: ['caltrop'] });
+    r.castQa = [{ ...wrong, key: 'helicopter' }];
+    const right = summaryOf(r, { renderId: 'r1', version: 3 });
+    expect(right.line).not.toContain('another thing');
+    expect(right.data).not.toHaveProperty('keptAsOther');
+  });
+
   it('says nothing of drawings for a render that checked none', () => {
     const s = summaryOf(report([{ name: 'duration', ok: true }], false), { renderId: 'r1', version: 3 });
     expect(s.line).not.toMatch(/drawing attempt/);

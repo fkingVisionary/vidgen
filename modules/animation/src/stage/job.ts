@@ -39,7 +39,7 @@ import { z } from 'zod';
 import { MODERN_ANCHORS_SUFFIX, loadAnchors, storyAnchors, type LoadedAnchors } from '../cast/anchors.ts';
 import { sitsOnASeat } from '../cast/prompts.ts';
 import { RECHECK_VERSION, checksFigures, faultClass, forVision } from '../cast/qa.ts';
-import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, markedDefects, qaCallTokens, qaUsd, rejectionReasons, unjudgedWithoutReference, type Ensured, type RecheckResult } from '../cast/service.ts';
+import { CastBudgetError, CastLibrary, CastPresenterError, CastRejectedError, CastUnpricedError, keptAsOther, markedDefects, qaCallTokens, qaUsd, rejectionReasons, unjudgedWithoutReference, type Ensured, type RecheckResult } from '../cast/service.ts';
 import { musicLevelsOf, planMusicCues } from '../music/cues.ts';
 import { AUDIO_EXT, narrationArgs, runFfmpeg } from './audio.ts';
 import { anchorIsStyleOnly, cartoonWithoutGuide, stagesCharts, stagesMaps, stagingRules, visualPolicy } from '../visual-policy.ts';
@@ -5294,7 +5294,7 @@ function scenesShowing(scenes: readonly { id: string; template: string; params: 
 /** A painted item's QA as the render report shows it: its reasons once each (the first `max`), and whether an attempt was painted without the style reference. */
 function castQaOf(kind: CastQaReport['kind'], key: string, qa: CastQaRecord, max?: number): CastQaReport {
   const reasons = [...new Set(qa.attempts.flatMap((a) => a.reasons))];
-  return { kind, key, status: qa.status, attempts: qa.attempts.length, reasons: max === undefined ? reasons : reasons.slice(0, max), ...(qa.attempts.some((a) => a.withoutStyleReference) ? { withoutStyleReference: true } : {}) };
+  return { kind, key, status: qa.status, attempts: qa.attempts.length, reasons: max === undefined ? reasons : reasons.slice(0, max), ...(qa.attempts.some((a) => a.withoutStyleReference) ? { withoutStyleReference: true } : {}), ...(keptAsOther(qa) ? { wrongThing: true } : {}) };
 }
 
 /** Records a library picture's shape (its stored size: a sprite's is its figure's own box). */
@@ -5473,6 +5473,7 @@ export function summaryOf(r: AnimationRenderReport, input: Pick<AnimationRenderJ
  * What the render's checked pictures cost in attempts, and what they were drawn again for (COST-3): render 4 made 1.65
  * paid attempts per picture it kept, and nothing on the record said which fault drove the redraws. Each picture counts
  * once per kind of fault (faultClass) among its failed attempts' reasons; a picture that passed first time has none.
+ * A thing kept though it may be another one is named (KI-980): "wrong thing 1" alone is also said of one put right.
  */
 function redrawsOf(qa: readonly CastQaReport[]): { line: string; data: Record<string, unknown> } {
   if (!qa.length) return { line: '', data: {} };
@@ -5480,5 +5481,12 @@ function redrawsOf(qa: readonly CastQaReport[]): { line: string; data: Record<st
   const redrawnFor = countBy(qa.flatMap((q) => [...new Set(q.reasons.map(faultClass))]));
   const causes = Object.entries(redrawnFor).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const line = `; ${attempts} drawing attempt(s) for ${qa.length} checked picture(s)${causes.length ? ` (redrawn for: ${causes.map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}`;
-  return { line, data: { checkedPictures: qa.length, drawingAttempts: attempts, redrawnFor } };
+  // The last picture kept of each: one drawn again in the same render and put right is not named, one whose new picture
+  // failed is.
+  const last = new Map(qa.filter((q) => q.status !== 'REJECTED').map((q) => [`${q.kind}:${q.key}`, q]));
+  const other = [...last.values()].filter((q) => q.wrongThing).map((q) => q.key);
+  return {
+    line: other.length ? `${line}; kept though it may be another thing: ${other.join(', ')}` : line,
+    data: { checkedPictures: qa.length, drawingAttempts: attempts, redrawnFor, ...(other.length ? { keptAsOther: other } : {}) },
+  };
 }

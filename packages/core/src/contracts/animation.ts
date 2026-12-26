@@ -118,6 +118,8 @@ export const CastQaReport = z.object({
   attempts: z.number().int().min(0),
   reasons: z.array(z.string()),
   withoutStyleReference: z.boolean().optional(),
+  /** A thing kept though its check says it may be another thing than the one asked for (KI-980). Absent: it is not. */
+  wrongThing: z.boolean().optional(),
 });
 export type CastQaReport = z.infer<typeof CastQaReport>;
 

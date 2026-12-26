@@ -1253,13 +1253,13 @@ describe('the animated render (scripted AI, MOCK images, storage and voice, real
     s.ai.rejectQuay = true;
     expect(await run()).toMatch(/: its set quay-at-dusk failed the asset QA after 3 attempt\(s\), each told what the one before was rejected for \(has people in it; two porters stand on the quay\)$/);
     expect(quay()).toHaveLength(4);
-    for (const p of quay().slice(2)) expect(p).toContain('The previous attempt was rejected because: has people in it; two porters stand on the quay. Avoid that this time');
+    for (const p of quay().slice(2)) expect(p).toContain('. This time: draw the place empty: only its own architecture, furniture and things');
     expect(await db.castSet.findFirstOrThrow({ where: { key: 'quay-at-dusk' } })).toMatchObject({ status: 'REJECTED' });
 
     // 3. The next render gives the rejected quay one more bounded round, told the stored reasons.
     expect(await run()).toMatch(/its set quay-at-dusk failed the asset QA after 3 attempt\(s\)/);
     expect(quay()).toHaveLength(7);
-    expect(quay()[4]).toContain('. Fix: has people in it; two porters stand on the quay');
+    expect(quay()[4]).toContain('. Fix: draw the place empty: only its own architecture, furniture and things');
 
     // 4. An approved character and object that a look judge marked with a drawing defect are drawn again by the next
     // render that uses them, through the library: once, told the defect.
