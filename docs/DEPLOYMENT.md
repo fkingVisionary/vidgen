@@ -960,6 +960,29 @@ See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts,
   project is the owner's decision (availability and price depend on the plan);
   proposed to them: a daily backup, and one taken by hand before the next
   deploy.
+- **Putting a backup back** (never needed so far; found by a trial on a copy).
+  A studio that starts on an old database begins at once with the work that
+  was waiting or running when the backup was made: it knows nothing of the
+  drawings, takes, approvals and spending since. So, in this order:
+  1. Take a new backup of the database as it is now, however broken.
+  2. Set `WORKER_ENABLED=false` on the app and let it deploy. No job, no
+     schedule and no upload starts by itself then. Stop any separate worker
+     service too.
+  3. Put the backup back, best into a new Postgres service beside the old one
+     (Railway: the volume's *Backups*), and point `DATABASE_URL` at it. The
+     app's next deploy applies the migrations the backup does not have yet.
+  4. Look before anything runs. Jobs that stand as `QUEUED` or `RUNNING` start
+     when the worker does: set those that must not run again to `CANCELLED`.
+     Compare the money spent with the providers' own pages: the caps count
+     only what this database knows. Compare the publications with the channel
+     on YouTube: a video that went up after the backup was made stands here
+     as not sent, and would be sent again. Cancel its publication first.
+  5. Set `WORKER_ENABLED=true`, and watch the first job.
+
+  Drawings and takes made after the backup are still in the bucket, but the
+  old database does not know them, so they are made and paid for again. A
+  render that was running in the backup may not pass on *Retry*, because its
+  files were cleared when it finished: start a new one.
 - **Sign-in across deploys** (KI-946): no new
   variable. A browser that has signed in holds a pass (the `studio_known`
   cookie, 30 days) that keeps it out of the wrong-password limit. The pass is
