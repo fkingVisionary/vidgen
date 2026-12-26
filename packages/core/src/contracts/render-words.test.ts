@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AnimationRenderJobInput } from './animation.ts';
-import { FIX_LINES, FIX_LINE_CHARS, OWNER_WATCHED, RENDER_WORDS_MAX, RenderAgainRequest, aimWords, fixLines, missingByReason, missingDrawings, missingSaidIn, missingSentence, ownerFixes, renderMoney, watchedScenes } from './render-words.ts';
+import { FIX_LINES, FIX_LINE_CHARS, OWNER_WATCHED, RENDER_WORDS_MAX, RenderAgainRequest, aimWords, fixLines, missingByReason, missingDrawings, missingSaidIn, missingSentence, ownerFixes, renderMoney, renderNeedUsd, watchedScenes } from './render-words.ts';
 
 /**
  * KI-984: the owner's words on a finished video, in every form that sends them: the whole note in lines the render job
@@ -133,21 +133,37 @@ describe('what a render again asks for (PATH-M2, DIRECTOR-3)', () => {
   it.each<[string, { totalUsd: number | null; ceilingUsd: number; left: number }, { remainingUsd: number; grantUsd: number; riseUsd: number }]>([
     ['under its share: nothing is asked', { totalUsd: 6, ceilingUsd: 25, left: 8 }, { remainingUsd: 8, grantUsd: 0, riseUsd: 0 }],
     ['exactly its share', { totalUsd: 6, ceilingUsd: 25, left: 6 }, { remainingUsd: 6, grantUsd: 0, riseUsd: 0 }],
-    ['partly over: only what is missing', { totalUsd: 6, ceilingUsd: 25, left: 1.5 }, { remainingUsd: 1.5, grantUsd: 4.5, riseUsd: 4.5 }],
-    ['used up', { totalUsd: 6, ceilingUsd: 25, left: 0 }, { remainingUsd: 0, grantUsd: 6, riseUsd: 6 }],
-    // Story 1: US$79 of a US$16 share. The share has to rise by 69 for a render of 6, and 6 more is set aside.
-    ['far over: the render is asked for, not the book-keeping', { totalUsd: 6, ceilingUsd: 25, left: -63 }, { remainingUsd: 0, grantUsd: 69, riseUsd: 6 }],
+    // What is asked for is what the render needs (12 for an estimate of 6), not its estimate alone.
+    ['partly over: only what is missing', { totalUsd: 6, ceilingUsd: 25, left: 1.5 }, { remainingUsd: 1.5, grantUsd: 10.5, riseUsd: 10.5 }],
+    ['used up', { totalUsd: 6, ceilingUsd: 25, left: 0 }, { remainingUsd: 0, grantUsd: 12, riseUsd: 12 }],
+    // Story 1: US$79 of a US$16 share. The share has to rise by 75 for a render of up to 12, and 12 more is set aside.
+    ['far over: the render is asked for, not the book-keeping', { totalUsd: 6, ceilingUsd: 25, left: -63 }, { remainingUsd: 0, grantUsd: 75, riseUsd: 12 }],
+    ['never more than one render may cost', { totalUsd: 14, ceilingUsd: 25, left: 0 }, { remainingUsd: 0, grantUsd: 25, riseUsd: 25 }],
     ['over the most one render may cost: a larger share does not help', { totalUsd: 26, ceilingUsd: 25, left: 1 }, { remainingUsd: 1, grantUsd: 0, riseUsd: 0 }],
     ['not priced', { totalUsd: null, ceilingUsd: 25, left: -3 }, { remainingUsd: 0, grantUsd: 0, riseUsd: 0 }],
   ])('%s', (_, given, asked) => {
     expect(renderMoney(given)).toEqual(asked);
   });
 
+  it('asked for by its owner, its share has to cover the drawings that need another try too', () => {
+    const f = { totalUsd: 6, ceilingUsd: 25, left: 8 };
+    expect(renderMoney({ ...f, whole: true })).toEqual({ remainingUsd: 8, grantUsd: 4, riseUsd: 4 });
+    expect(renderMoney({ ...f, left: 12, whole: true })).toMatchObject({ grantUsd: 0 });
+    expect(renderMoney({ ...f, totalUsd: 26, whole: true })).toMatchObject({ grantUsd: 0 });
+  });
+
+  it('a render needs up to twice its estimate, at least US$2 over it, and never more than one may cost', () => {
+    const need = (totalUsd: number) => renderNeedUsd(totalUsd, 25);
+    expect([0, 0.4, 6, 12.12, 20, 25].map(need)).toEqual([0, 2.4, 12, 24.24, 25, 25]);
+    // Story 1's fourth render: estimated at 12.12, and it came to 23.80.
+    expect(need(12.12)).toBeGreaterThan(23.8);
+  });
+
   it('the raised share fits the render, whatever was overspent', () => {
     for (const left of [-120.37, -63, -0.01, 0, 0.005, 3.333]) {
       const m = renderMoney({ totalUsd: 6.123, ceilingUsd: 25, left });
-      expect(left + m.grantUsd).toBeGreaterThanOrEqual(6.123 - 1e-9);
-      expect(m.riseUsd).toBeLessThanOrEqual(6.123 + 0.01);
+      expect(left + m.grantUsd).toBeGreaterThanOrEqual(12.246 - 1e-9);
+      expect(m.riseUsd).toBeLessThanOrEqual(12.246 + 0.02);
     }
   });
 });

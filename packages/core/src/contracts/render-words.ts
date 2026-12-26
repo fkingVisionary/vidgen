@@ -294,13 +294,23 @@ export interface RenderAgainView {
 /** A shortfall in whole cents rounded up, from micro-dollars (0.7999999 is 0.80, never 0.81). */
 export const centsUp = (x: number) => Math.max(0, Math.ceil(Math.round(x * 1e6) / 1e4) / 100);
 
+/**
+ * The most a render of this price is asked for. Its estimate counts each drawing once, and those that fail their check
+ * are drawn again: story 1's fourth render was estimated at US$12.12 and came to US$23.80. Given its estimate alone, a
+ * render leaves those drawings out, and the video its owner asked to have fixed comes back worse. So: twice the
+ * estimate, at least US$2 over it, and never more than one render may cost.
+ */
+export function renderNeedUsd(totalUsd: number, ceilingUsd: number): number {
+  return totalUsd <= 0 ? 0 : Math.max(totalUsd, Math.min(ceilingUsd, centsUp(Math.max(totalUsd * 2, totalUsd + 2))));
+}
+
 /** What a story has for a render, and what it is short of (KI-984). */
 export interface RenderMoney {
   /** What is left of its share (never under 0): what the render may use as it stands. */
   remainingUsd: number;
-  /** What its share must rise by for the render to fit: more than the render costs, where the share is overspent. */
+  /** What its share must rise by for the render to fit: more than the render needs, where the share is overspent. */
   grantUsd: number;
-  /** What that adds to what the episode has set aside: never more than the render costs. This is what is asked. */
+  /** What that adds to what the episode has set aside: never more than the render needs. This is what is asked. */
   riseUsd: number;
 }
 
@@ -308,11 +318,15 @@ export interface RenderMoney {
  * The room in a story's share for a render of `totalUsd` (PATH-M2, DIRECTOR-3). `left` is its share less what it has
  * spent, below 0 where it spent more. Read as 0 there, the shortfall was too small: each "yes" to it was followed by
  * the same question again. A render over the most one render may cost is not helped by a larger share.
+ *
+ * Where something is asked for, it is what the render needs (renderNeedUsd), not its estimate alone. `whole`: that is
+ * asked for as well where what is left covers the estimate but not the drawings that need another try.
  */
-export function renderMoney(f: { totalUsd: number | null; ceilingUsd: number; left: number }): RenderMoney {
+export function renderMoney(f: { totalUsd: number | null; ceilingUsd: number; left: number; whole?: boolean }): RenderMoney {
   const remainingUsd = Math.max(0, f.left);
-  const short = f.totalUsd !== null && f.totalUsd <= f.ceilingUsd && f.totalUsd > remainingUsd;
-  const grantUsd = short ? centsUp(f.totalUsd! - f.left) : 0;
+  const need = f.totalUsd !== null && f.totalUsd <= f.ceilingUsd ? renderNeedUsd(f.totalUsd, f.ceilingUsd) : 0;
+  const short = need > 0 && (f.whole ? need : f.totalUsd!) > remainingUsd;
+  const grantUsd = short ? centsUp(need - f.left) : 0;
   return { remainingUsd, grantUsd, riseUsd: riseUsd(f.left, grantUsd) };
 }
 

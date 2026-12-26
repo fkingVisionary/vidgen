@@ -1120,7 +1120,7 @@ export class EpisodeService {
     const project = await db.project.findUnique({ where: { id: projectId }, select: { episodeId: true } });
     const storyboard = await db.storyboard.findFirst({ where: { projectId, ...APPROVED_WHOLE_BOARD }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
     if (!project?.episodeId || !storyboard) return null;
-    const room = await renderRoom(db, { deps: { fixes, videoCeilingUsd }, episodeId: project.episodeId }, projectId, storyboard);
+    const room = await renderRoom(db, { deps: { fixes, videoCeilingUsd }, episodeId: project.episodeId }, projectId, storyboard, { whole: true });
     const over = room.totalUsd !== null && room.totalUsd > room.ceilingUsd;
     const tooDear = over ? `The render is over the most one render may cost ($${room.ceilingUsd.toFixed(2)})` : null;
     const needs = room.episodeNeedsUsd === null ? null : Math.ceil(Math.round(room.episodeNeedsUsd * 100) / 100);

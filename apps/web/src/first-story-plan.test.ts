@@ -397,7 +397,7 @@ describe('the story made first, called by its title (KI-911)', () => {
     expect(naming(W.watch.title, undefined)).toBe('Watch the first story');
     expect(naming(W.watch.lead, rat)).toMatch(/^“The Great Hanoi Rat Hunt” as it will be in the episode: /);
     expect(naming(W.watch.lead, null)).toMatch(/^The first story as it will be in the episode: /);
-    expect(naming(W.watch.fixNote, rat)).toBe('“The Great Hanoi Rat Hunt” is animated again with your words, the Judge checks it, and it comes back here for you to watch.');
+    expect(naming(W.watch.fixNote, rat)).toBe('“The Great Hanoi Rat Hunt” is animated again with your words, the Judge checks it, and it comes back here for you to watch. The new video then takes the place of this one.');
     // What could not be loaded is named the same way, also once the rest has started.
     expect(naming(W.failed, rat, { why: 'The server answered with an error (502).' })).toBe('Could not load “The Great Hanoi Rat Hunt”: The server answered with an error (502).');
     expect(naming(W.failed, null, { why: 'No signal.' })).toBe('Could not load the first story: No signal.');
@@ -423,6 +423,10 @@ describe('"Fix this" on a finished video says its price first (KI-984)', () => {
     expect(fixCost(view({ limitUsd: null })).line).not.toMatch(/at most|\{/);
   });
 
+  it('wherever it is sent from, it says that the new video takes the place of this one', () => {
+    for (const next of [FIX_WORDS.next, W.watch.fixNote]) expect(next).toMatch(/new video\b.* takes the place of this one\.$/);
+  });
+
   it('a price that cannot be read is said to be a paid step, and is still asked', () => {
     for (const none of [null, view({ aboutUsd: null })]) {
       const c = fixCost(none);
@@ -434,7 +438,7 @@ describe('"Fix this" on a finished video says its price first (KI-984)', () => {
   });
 
   it('more than the story has left is said, with what follows; a video that cannot be made again now cannot be sent', () => {
-    expect(fixCost(view({ shortUsd: 6 })).line).toMatch(/That is \$6\b.* more than this story has left: you are asked to allow it next, and nothing starts before you do\.$/);
+    expect(fixCost(view({ shortUsd: 6 })).line).toMatch(/pictures that have to be drawn again\. It is \$6\b.* more than this story has left: you are asked to allow that next, and nothing starts before you do\.$/);
     expect(fixCost(view({ blocked: 'A render of this story is already running.' }))).toEqual({ line: 'The video cannot be made again now. A render of this story is already running.', ask: '', off: true });
   });
 });

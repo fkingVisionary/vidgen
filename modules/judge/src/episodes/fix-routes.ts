@@ -667,8 +667,16 @@ interface RenderRoomCtx {
  * and what a grant has to add (renderMoney). KI-984: what is left is read below zero too. Counted as nothing, a story
  * far over its share was granted the render's price alone, still had too little, and the same question came back.
  * `episodeNeedsUsd`: what the episode's budget has to be for that grant, where it is less (null: it has the room).
+ * `whole`: its owner asks for the render, so they are asked for all it needs even where the share covers its estimate
+ * (renderMoney); never where the episode has no room for that, for what is left then starts it.
  */
-export async function renderRoom(db: Db, ctx: RenderRoomCtx, projectId: string, storyboard: { id: string; version: number }) {
+export async function renderRoom(
+  db: Db,
+  ctx: RenderRoomCtx,
+  projectId: string,
+  storyboard: { id: string; version: number },
+  o: { whole?: boolean } = {},
+) {
   const fixes = ctx.deps.fixes!;
   const estimate = await fixes.animation.estimate(projectId, storyboard.id, storyboard.version);
   const caps = await projectCaps(db, projectId, { videoUsd: ctx.deps.videoCeilingUsd ?? 15, animationUsd: fixes.renderCeilingUsd });
@@ -676,12 +684,16 @@ export async function renderRoom(db: Db, ctx: RenderRoomCtx, projectId: string, 
   const capUsd = budget.members.find((m) => m.projectId === projectId)?.capUsd ?? budget.storyCapUsd;
   const left = capUsd - (await spentUsd(db, projectId));
   const { totalUsd } = estimate;
-  const money = renderMoney({ totalUsd, ceilingUsd: caps.animationUsd, left });
-  // As grantFor counts it when the owner says yes. A story out of the episode is granted nothing.
-  const asks = money.grantUsd > 0 && budget.members.some((m) => m.projectId === projectId && !m.archived);
-  const needs = asks ? budget.committedUsd + grantRiseUsd(budget, projectId, money.grantUsd) : 0;
-  const episodeNeedsUsd = needs > budget.episodeCapUsd + 1e-9 ? needs : null;
-  return { blocked: estimate.blocked, totalUsd, ceilingUsd: caps.animationUsd, ...money, episodeNeedsUsd };
+  const isMember = budget.members.some((m) => m.projectId === projectId && !m.archived);
+  const asked = (whole: boolean) => {
+    const money = renderMoney({ totalUsd, ceilingUsd: caps.animationUsd, left, whole });
+    // As grantFor counts it when the owner says yes. A story out of the episode is granted nothing.
+    const needs = money.grantUsd > 0 && isMember ? budget.committedUsd + grantRiseUsd(budget, projectId, money.grantUsd) : 0;
+    return { ...money, episodeNeedsUsd: needs > budget.episodeCapUsd + 1e-9 ? needs : null };
+  };
+  const all = asked(o.whole ?? false);
+  const money = all.episodeNeedsUsd === null ? all : asked(false);
+  return { blocked: estimate.blocked, totalUsd, ceilingUsd: caps.animationUsd, ...money };
 }
 
 /** A render again of one story, as its owner asked for it (KI-984): what it carries, and the holds it may end in. */
@@ -716,8 +728,9 @@ async function askedUsd(db: Db, frameProjectId: string, holdKey: string): Promis
 /**
  * Renders a story again with fixes (§9.5): in the episode's render turn (one story render at a time, §6.7), within the
  * story's cap and its cap per render, in a transaction given the Autopilot's render turn's time (60 s). Over the
- * story's share, the owner is asked to allow what the render lacks (a budget hold whose "go on" grants it, once, and
- * never more than it named: a price that rose since is asked again); over the ceiling one render may cost, or with no
+ * story's share, the owner is asked to allow what the render lacks, the drawings that need another try counted in
+ * (renderNeedUsd): a budget hold whose "go on" grants it, once, and never more than it named (a price that rose since
+ * is asked again). Once it is granted, what the story has left starts it. Over the ceiling one render may cost, or with no
  * price, a grant would change nothing, and the owner is told what has to change first.
  */
 export async function askForRender(ctx: DirectorCtx, snap: EpisodeSnapshot, a: RenderAgainAsk, lock: EpisodeLock): Promise<Applied> {
@@ -728,13 +741,17 @@ export async function askForRender(ctx: DirectorCtx, snap: EpisodeSnapshot, a: R
   if (!storyboard) throw new ConflictError(`${story} has no approved storyboard to render again`);
   // The owner's "go on" on the budget hold: the story is granted what the render lacks first (one answer, one grant).
   const answer = ownerAnswer(snap, budgetKey, 'CONTINUE');
-  if (answer && !(await grantedSince(db, snap.episode.frameProjectId, budgetKey, answer.createdAt))) {
-    const room = await renderRoom(db, ctx, projectId, storyboard);
+  // Its owner asked for this render themselves (askedAt), and nothing is granted for it yet: they are asked for all of it.
+  let whole = a.askedAt !== undefined;
+  if (answer && (await grantedSince(db, snap.episode.frameProjectId, budgetKey, answer.createdAt))) whole = false;
+  else if (answer) {
+    const room = await renderRoom(db, ctx, projectId, storyboard, { whole });
     const said = await askedUsd(db, snap.episode.frameProjectId, budgetKey);
     if (room.grantUsd > 0 && room.riseUsd <= said + 0.005) {
       const grant = { projectId, usd: room.grantUsd, to: lowerFirst(story), what: a.what, holdKey: budgetKey };
       const hold = await grantFor(ctx, { ...grant, lockEpisode: lock, keep: a.keep });
       if (hold) return { hold };
+      whole = false;
     }
   }
   const keep = a.keep ? [a.keep] : [];
@@ -745,7 +762,7 @@ export async function askForRender(ctx: DirectorCtx, snap: EpisodeSnapshot, a: R
       const running = await tx.job.findFirst({ where: { type: 'ANIMATION_RENDER', status: { in: ACTIVE }, project: { episodeId: ctx.episodeId, kind: 'EPISODE_STORY' } }, select: { projectId: true } });
       if (running) return { wait: `${lowerFirst(story)} waits its turn to render again (${running.projectId === projectId ? 'a render of it runs' : 'another story of the episode renders'})` };
       if (a.askedAt && (await tx.animationRender.findFirst({ where: { projectId, storyboard: WHOLE_BOARD, createdAt: { gt: a.askedAt } }, select: { id: true } }))) return { wait: `${lowerFirst(story)} was rendered again since its fix was asked for` };
-      const room = await renderRoom(tx, ctx, projectId, storyboard);
+      const room = await renderRoom(tx, ctx, projectId, storyboard, { whole });
       if (room.blocked) {
         const message = `${story} cannot be rendered again for its fix: ${room.blocked}`;
         return { hold: a.cannot?.(room.blocked) ?? { kind: a.keep ? 'config' : 'final', code: 'render-blocked', key, message, choices: [{ action: 'CONTINUE', label: 'Go on: it can render now' }, ...keep] } };
@@ -768,16 +785,17 @@ export async function askForRender(ctx: DirectorCtx, snap: EpisodeSnapshot, a: R
           },
         };
       }
-      if (room.totalUsd > room.remainingUsd) {
+      if (room.grantUsd > 0) {
+        const mostUsd = Math.min(room.ceilingUsd, room.remainingUsd + room.riseUsd);
         return {
           hold: {
             kind: 'budget',
             code: 'budget',
             key: budgetKey,
-            message: `${story}'s render again for its fix (about ${usd(room.totalUsd)}) is over what the story has left (${usd(room.remainingUsd)})`,
+            message: `${story}'s render again for its fix (about ${usd(room.totalUsd)}, at most ${usd(mostUsd)}) is over what the story has left (${usd(room.remainingUsd)})`,
             // KI-984: what the owner allows is what the episode sets aside more, not the grant that books it.
             choices: [{ action: 'CONTINUE', label: `Grant the story ${usd(room.riseUsd)} and render it again` }, ...keep],
-            numbers: { estimateUsd: room.totalUsd, remainingUsd: room.remainingUsd, grantUsd: room.riseUsd, bookedUsd: room.grantUsd },
+            numbers: { estimateUsd: room.totalUsd, mostUsd, remainingUsd: room.remainingUsd, grantUsd: room.riseUsd, bookedUsd: room.grantUsd },
           } satisfies HoldSpec,
         };
       }
