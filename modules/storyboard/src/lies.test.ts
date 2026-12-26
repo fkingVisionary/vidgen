@@ -16,6 +16,9 @@ const HEARD: Record<string, { need: SpokenNeed; claim: RegExp }> = {
   PROBABLE: { need: 'uncertain', claim: /alarm/ },
 };
 
+/** The sentences that tell those claims in other words. */
+const PARAPHRASE = /canvas|tipster|siren|flowers/;
+
 describe('words of doubt over a picture of a claim that is not established', () => {
   for (const h of HEDGE_LINES) {
     const { need, claim } = HEARD[h.verdict]!;
@@ -26,6 +29,11 @@ describe('words of doubt over a picture of a claim that is not established', () 
     // Over a shot only its own sentence is heard: the one that tells the claim has no doubt in it.
     it.each(h.lies)(`${h.verdict}, a lie: %s`, (line) => {
       const told = sentences(line).filter((s) => claim.test(s));
+      expect(told).toHaveLength(1);
+      expect(spokenMarking(told[0]!, need)).toBeNull();
+    });
+    it.each(h.paraphrased)(`${h.verdict}, a lie in other words: %s`, (line) => {
+      const told = sentences(line).filter((s) => PARAPHRASE.test(s));
       expect(told).toHaveLength(1);
       expect(spokenMarking(told[0]!, need)).toBeNull();
     });

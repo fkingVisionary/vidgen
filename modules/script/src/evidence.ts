@@ -1,3 +1,4 @@
+import type { ClaimVerdict } from '@docengine/core';
 import { extractFigures, isYear, sentences, wordTokens, type EvidenceBase } from '@docengine/story/shared';
 import { moneyMentions, unitFor } from '@docengine/writing';
 import { contentWords, topicWords } from './craft.ts';
@@ -49,6 +50,8 @@ const SAYS_NOTHING = new Set(
   (
     'true truth fact facts sure certain story stories tale tales course honest honestly anyone anybody someone ' +
     'record records source sources evidence proof account accounts version versions detail details ' +
+    // "The records don't say so either way", "nobody can prove a word of it".
+    'way either word ' +
     // The sum two accounts give; and the halves of "didn't", "doesn't".
     'sum figure figures number numbers amount don doesn didn isn wasn'
   ).split(' '),
@@ -68,19 +71,23 @@ const matter = (text: string): string[] => [
  * count wherever they stand. Those added since are everyday words in a story of an unsolved case: "Nobody can prove
  * that Vinter did it. The portrait was burned in a stove." doubts who did it, and tells the stove as fact. So a
  * sentence with one of them counts when
- * - it speaks of the claim: it shares a word or a figure that no other cited claim has, or doubts in the claim's own
- *   words (a claim that a flock "seemed to have a leader");
+ * - it is all the block says ("Legend has it that the girl went up in smoke.");
+ * - or it tells the claim: it shares two of the words or figures that no other cited claim has, or doubts in the claim's
+ *   own words (a claim that a flock "seemed to have a leader"). One shared word is enough where no other sentence tells
+ *   the claim, or where the sentence says nothing beside the claim's words and the doubt: "Nobody can prove that the
+ *   portrait was insured." doubts another thing;
  * - or it says nothing but the doubt ("Nobody knows for sure.", "We only have his word for it.") and the claim stands
- *   before it, or, where it opens the block, after it;
- * - or no sentence tells the claim in words like its own: words cannot show then which one the doubt is about.
- * A doubt in other words than the claim's ("nobody can prove the painting ever left the house") is not seen as one: it
- * stops, as it did before those phrases counted.
+ *   before it, or, where it opens the block, after it.
+ * Where no sentence tells the claim in words like its own, such a bare doubt counts wherever it stands, and a doubt of
+ * other words does not: "The kid drank cyanide. Nobody can prove that the taxi driver helped." tells the claim that a
+ * boy died of poison as fact. So a doubt in other words than the claim's ("nobody can prove the painting ever left the
+ * house") is not seen as one: it stops, as it did before those phrases counted.
  */
 export function doubtTold(
   text: string,
   key: string,
   claimKeys: readonly string[],
-  evidence: Pick<EvidenceBase, 'claim'>,
+  evidence: { claim(key: string): { verdict: ClaimVerdict; statement: string } | undefined },
 ): boolean {
   const claim = evidence.claim(key);
   const words = claim ? DOUBTS[claim.verdict] : undefined;
@@ -90,14 +97,16 @@ export function doubtTold(
   const own = matter(claim.statement).filter((w) => !others.has(w));
   const said = sentences(text).map((s) => ({ s, shared: matter(s).filter((w) => own.includes(w)).length }));
   const tells = (x: { shared: number }) => x.shared >= Math.max(1, Math.min(2, Math.ceil(own.length / 2)));
-  return said.some(({ s, shared }, i) => {
-    const doubt = words.all.exec(s);
+  const told = said.some(tells);
+  return said.some((x, i) => {
+    const doubt = words.all.exec(x.s);
     if (!doubt) return false;
-    if (shared > 0 || !said.some(tells)) return true;
-    if (claim.statement.toLowerCase().includes(doubt[0].toLowerCase())) return true;
+    if (said.length === 1 || tells(x) || claim.statement.toLowerCase().includes(doubt[0].toLowerCase())) return true;
     // "…, and he had been drinking" only adds to the doubt; "for it" and "of any of that" are no content words.
-    const besides = `${s.slice(0, doubt.index)} ${s.slice(doubt.index + doubt[0].length).split(/[,;:()—–]/)[0]}`;
-    return matter(besides).length === 0 && (i === 0 || said.slice(0, i).some(tells));
+    const after = x.s.slice(doubt.index + doubt[0].length).split(/[,;:()—–]/)[0];
+    const besides = matter(`${x.s.slice(0, doubt.index)} ${after}`);
+    if (x.shared > 0) return !said.some(tells) || besides.every((w) => own.includes(w));
+    return besides.length === 0 && (i === 0 || !told || said.slice(0, i).some(tells));
   });
 }
 
