@@ -1,4 +1,5 @@
 import {
+  OWNER_HOLD_WORDS,
   checkFindings,
   stepPrice,
   titleSection,
@@ -40,12 +41,20 @@ interface Finding {
   where: string;
   /** The sections to write again for it; null: it is about the whole script, or that cannot be told. */
   sections: number[] | null;
+  /** It holds more than one finding, and which words are whose cannot be told: its end speaks for the last one only. */
+  several: boolean;
 }
 
 /** The checks only a fact check settles, whatever the words are: nobody has checked the version, or a part of it. */
 const NEVER_CHECKED: readonly string[] = ['fact_checked', 'episode.fact-checked'];
-/** How a critical fact issue whose words were changed since ends (modules/script rules.ts, FACT_RECHECK_REQUIRED). */
-const RECHECK = /; run a fact check of this version before approval$/;
+/**
+ * How a critical fact issue whose words were changed since ends, by the check it is in: a story's (modules/script
+ * rules.ts, FACT_RECHECK_REQUIRED), and the presenter's, which names the version it was found in (carry.ts there).
+ */
+const RECHECK: Readonly<Record<string, RegExp>> = {
+  fact_check: /; run a fact check of this version before approval$/,
+  'episode.fact-check': / \(open: found in v\d+; the narration changed and has not been fact-checked since\)$/,
+};
 /** Where a finding begins in a check's text: "Block 3.2: …", "Section 3 (T1), …", a fact issue's "3.1: …". */
 const NEXT = /; (?=Block \d+\.\d+|Section \d+ \(|\d+\.\d+: )/;
 /** The section a finding begins by naming. */
@@ -80,28 +89,27 @@ function listed(c: QualityCheck): string[] | null {
 /** What a failed check found, one by one where that can be told. `known`: the script's own sections. */
 function findingsOf(c: QualityCheck, known: readonly number[]): Finding[] {
   const at = (ns: readonly number[]) => (ns.length && ns.every((n) => known.includes(n)) ? unique(ns) : null);
+  const one = (said: string, n: number | null): Finding =>
+    ({ check: c, said, where: '', sections: n === null ? null : at([n]), several: false });
   // A story's script says what failed it: the warnings in the same check's text are left alone.
   const saved = checkFindings(c);
-  if (saved) {
-    const toWrite = (n: number | null) => (n === null ? null : at([n]));
-    return saved.map((f) => ({ check: c, said: f.detail, where: '', sections: toWrite(f.section) }));
-  }
+  if (saved) return saved.map((f) => one(f.detail, f.section));
   const stored = storedSections(c);
-  const whole = (said: string): Finding =>
-    ({ check: c, said, where: stored.length ? ` (${list(stored)})` : '', sections: at(stored) });
+  const whole = (said: string, several = false): Finding =>
+    ({ check: c, said, where: stored.length ? ` (${list(stored)})` : '', sections: at(stored), several });
   const found = (listed(c) ?? []).flatMap((said): Finding[] => {
     const m = SECTION.exec(said);
     if (!m) return [whole(said)];
     const n = Number(m[1] ?? m[2] ?? m[3]);
     // The sections a check names are those of what fails it: what it found elsewhere is a remark.
-    return stored.length && !stored.includes(n) ? [] : [{ check: c, said, where: '', sections: at([n]) }];
+    return stored.length && !stored.includes(n) ? [] : [one(said, n)];
   });
-  return found.length ? found : [whole(c.detail)];
+  return found.length ? found : [whole(c.detail, (c.metric ?? 1) > 1)];
 }
 
 /** Nobody checked the facts, or its words were changed since: a fact check settles it, and no writing does. */
 const factCheckSettles = (f: Finding): boolean =>
-  NEVER_CHECKED.includes(f.check.id) || (f.check.id === 'fact_check' && RECHECK.test(f.said));
+  NEVER_CHECKED.includes(f.check.id) || (!f.several && !!RECHECK[f.check.id]?.test(f.said));
 
 const lineOf = (fs: readonly Finding[]): string =>
   `${fs[0]!.check.label}${fs.find((f) => f.where)?.where ?? ''}: ${fs.map((f) => f.said).join('; ')}`;
@@ -136,18 +144,36 @@ function briefOf(
   return some && { brief: some, byFinding: true, sent };
 }
 
-/** The fix for the shown version's failed checks; null when none failed, or when what would settle them is refused. */
-export function scriptFix(
-  s: Pick<ScriptVersionView, 'version' | 'qualityReport' | 'sections' | 'content'>,
-  can: Pick<ScriptEditorialActions, 'revise' | 'factCheck'>,
-): ScriptFix | null {
+/** The parts of a script version its fix is made of. */
+type Checked = Pick<ScriptVersionView, 'version' | 'qualityReport' | 'sections' | 'content'>;
+
+/** What the failed checks of a version found, and the section that is the episode's title (null: there is none). */
+function foundIn(s: Omit<Checked, 'version'>): { all: Finding[]; found: Finding[]; title: number | null } {
   const failed = (s.qualityReport?.checks ?? []).filter((c) => c.status === 'FAIL');
-  if (!failed.length) return null;
+  if (!failed.length) return { all: [], found: [], title: null };
   const known = s.sections.flatMap((x) => (x.sequenceNumber === null ? [] : [x.sequenceNumber]));
   const title = titleSection(s.content);
+  const all = failed.flatMap((c) => findingsOf(c, known));
   // No writer changes the title, and a fact check leaves a fault in words that stay: what was found of it is not sent.
   const ofTitle = (f: Finding) => !factCheckSettles(f) && !!f.sections && f.sections.every((n) => n === title);
-  const found = failed.flatMap((c) => findingsOf(c, known)).filter((f) => !ofTitle(f));
+  return { all, found: all.filter((f) => !ofTitle(f)), title };
+}
+
+/**
+ * All that the checks found is in the episode's title: nothing on the presenter's own page settles it, so it has no
+ * button and the page says what does (TITLE_FAULT).
+ */
+export function onlyTitleFault(s: Omit<Checked, 'version'>): boolean {
+  const { all, found } = foundIn(s);
+  return all.length > 0 && !found.length;
+}
+
+/** The fix for the shown version's failed checks; null when none failed, or when what would settle them is refused. */
+export function scriptFix(
+  s: Checked,
+  can: Pick<ScriptEditorialActions, 'revise' | 'factCheck'>,
+): ScriptFix | null {
+  const { found, title } = foundIn(s);
   if (!found.length) return null;
   const toWrite = found.filter((f) => !factCheckSettles(f));
   if (!toWrite.length) return can.factCheck.allowed ? { does: 'FACT_CHECK' } : null;
@@ -188,6 +214,15 @@ export const sectionAsk = (section: number, v: Pick<ScriptView, 'scripts'>): str
 
 /** Said in place of the button on the presenter's first section where it is the episode's title. */
 export const TITLE_LINE = 'This is the episode’s title, read word for word: it is not written again on its own.';
+
+/**
+ * Said in the approval box where the title is all the checks found something in. New lines are written from nothing:
+ * they carry no finding of these over, as every version made from these would (modules/script carry.ts).
+ */
+export const TITLE_FAULT =
+  'What the checks found is in the episode’s title, which is read word for word, so no button here can fix it. ' +
+  `Reject these lines, then tap “${OWNER_HOLD_WORDS.choice.writeAgain}” on the episode’s page: ` +
+  'all of them are written and checked anew.';
 
 export interface ScriptFixWords {
   button: string;

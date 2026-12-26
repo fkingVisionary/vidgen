@@ -698,7 +698,8 @@ export function ReviewChangesSection({ changes }: { changes: ScriptReviewChange[
 
 // ── Pronunciation and the voice plan ─────────────────────────────────────────
 
-export function VoiceTab({ projectId, script: s }: { projectId: string; script: ScriptVersionView }) {
+/** `film`: only a film's narration is auditioned; a story of an episode and the presenter's lines are not (KI-975). */
+export function VoiceTab({ projectId, script: s, film }: { projectId: string; script: ScriptVersionView; film: boolean }) {
   const p = s.content?.pronunciations ?? [];
   return (
     <div className="space-y-4">
@@ -743,7 +744,7 @@ export function VoiceTab({ projectId, script: s }: { projectId: string; script: 
           <Link to={`/projects/${projectId}/voice`} className="underline">
             Voice page
           </Link>{' '}
-          once a version is approved: in small chunks of natural speech, auditioned first, each take reviewed on its own. The pronunciation notes above start its pronunciation review list; nothing here is sent to a voice.
+          once a version is approved: in small chunks of natural speech, {film ? 'auditioned first, ' : ''}each take reviewed on its own. The pronunciation notes above start its pronunciation review list; nothing here is sent to a voice.
         </p>
       </Section>
     </div>

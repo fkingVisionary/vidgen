@@ -3,7 +3,6 @@ import {
   QualityReport,
   ScriptContent,
   StoryArchitectureContentV2,
-  runtimeTarget,
   scriptTiming,
   versionTarget,
   type ArtifactCostView,
@@ -311,7 +310,7 @@ export async function loadScriptEditorial(db: Database, projectId: string, versi
   const { draft, content } = loaded;
   const scope = row.storyId ? await scopeFor(db, row.storyId).catch(() => null) : null;
   const blocks = narrationBlocks(draft);
-  const findings = scope ? checkScript(draft, scope, { target: runtimeTarget(project), factIssues: factIssuesOf(content) }) : [];
+  const findings = scope ? checkScript(draft, scope, { target: versionTarget(project, row.stats), factIssues: factIssuesOf(content) }) : [];
   const kinds: Record<string, number> = {};
   for (const f of findings) kinds[f.kind] = (kinds[f.kind] ?? 0) + 1;
   const diagnostics = diagnose({ blocks, findings: kinds, money: scope ? moneyUses(draft, scope) : [], names: scope ? scriptNames(draft, scope) : [] }).diagnostics;

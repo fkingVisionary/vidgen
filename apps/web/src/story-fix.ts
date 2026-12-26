@@ -1,4 +1,10 @@
-import { stepPrice, type QualityReport, type StoryView } from '@docengine/core';
+import {
+  ReviseArchitectureInput,
+  stepPrice,
+  type QualityReport,
+  type StoryArchitectureView,
+  type StoryView,
+} from '@docengine/core';
 
 /**
  * What a failed story step offers first (KI-974). A failed job's Retry reads its saved answers again: right when the
@@ -50,42 +56,80 @@ export type StoryFix =
    * `askedUnread`: another version of the stories is open on the page, so what was asked for is not in the brief.
    */
   | { main: 'MINE_AGAIN'; findings: string[]; brief: Brief; askedUnread: boolean }
-  /** The structure failed its check: its saved draft is corrected, told what failed. */
-  | { main: 'CORRECT'; findings: string[]; brief: Brief; baseVersion: number };
+  /**
+   * The structure failed its check: its saved draft is corrected, told what failed, what was asked for in words and
+   * what was chosen for it (`preferences`). `askedUnread`: another version is open, so neither of those is known.
+   */
+  | {
+      main: 'CORRECT';
+      findings: string[];
+      brief: Brief;
+      baseVersion: number;
+      preferences: ArchitecturePreferences | undefined;
+      askedUnread: boolean;
+    };
+
+export type ArchitecturePreferences = NonNullable<ReviseArchitectureInput['preferences']>;
+
+/**
+ * What a person chose for a version of the structure (narrative mode, point of view, central question), as its record
+ * keeps it; undefined when nothing was. A request that leaves it out builds the next version as if nothing had been
+ * chosen: only the draft's own text would still show it, and nothing says there that it was asked for (KI-974).
+ */
+export function chosenFor(
+  a: Pick<StoryArchitectureView, 'stats'> | null | undefined,
+): ArchitecturePreferences | undefined {
+  const read = ReviseArchitectureInput.shape.preferences.safeParse(a?.stats?.preferences ?? undefined);
+  return read.data && Object.keys(read.data).length ? read.data : undefined;
+}
 
 export const MINE_LEAD =
   'The stories found last time failed these checks. Look again, so that every one of them passes:';
 export const CORRECT_LEAD =
   'This version failed the checks below. Correct each one, and change nothing else than they need:';
-const ASKED = 'What was asked for last time still holds: ';
-/** The lines wholeBrief adds under its lead: a check by its label, or how many were left out. */
-const LISTED = /^(?:- .+?(?:: | \()|\(\d+ more findings? left out here for room\.\)$)/;
+/** Begins the owner's own part of the note, always its last: what is typed at the end of the box is theirs. */
+export const ASKED = 'Also asked for:';
+/** The lines wholeBrief adds under its lead: a check by its label, and how many were left out. */
+const LISTED = /^- .+?(?:: | \()/;
+const LEFT_OUT = /^\(\d+ more findings? left out here for room\.\)$/;
 
 /**
  * What a person asked for in the note of the step that failed: the note without what this page wrote into it after an
- * earlier failure, so a second failure does not carry the first one's checks along.
+ * earlier failure, so a second failure does not carry the first one's checks along. All that follows ASKED is theirs,
+ * and so is a line above it that is not one of the checks: `labels` are the names a check line begins with (a report
+ * lists every check it made, passed or not); without them any line like one is taken for a check.
  */
-export function askedIn(note: string | null | undefined): string {
-  const lines = (note ?? '').split('\n');
+export function askedIn(note: string | null | undefined, labels: readonly string[] = []): string {
+  const text = (note ?? '').trim();
+  const lines = text.split('\n');
   const at = lines.findIndex((l) => l === MINE_LEAD || l === CORRECT_LEAD);
-  if (at >= 0) {
-    let end = at + 1;
-    while (end < lines.length && LISTED.test(lines[end]!)) end++;
-    lines.splice(at, end - at);
-  }
-  const text = lines.join('\n').trim();
-  return text.startsWith(ASKED) ? text.slice(ASKED.length).trim() : text;
+  if (at < 0) return text;
+  const isCheck = (l: string) =>
+    labels.length ? labels.some((x) => l.startsWith(`- ${x}: `) || l.startsWith(`- ${x} (`)) : LISTED.test(l);
+  const own = lines.findIndex((l, i) => i > at && l.startsWith(ASKED));
+  const end = own < 0 ? lines.length : own;
+  const above = lines.slice(at + 1, end).filter((l) => !isCheck(l) && !LEFT_OUT.test(l));
+  const theirs = own < 0 ? [] : [lines[own]!.slice(ASKED.length).trimStart(), ...lines.slice(own + 1)];
+  return [lines.slice(0, at), above, theirs].map((part) => part.join('\n').trim()).filter(Boolean).join('\n');
 }
 
 /**
- * The brief for new answers: first what was asked for the last time, whole, then as many failed checks as fit. A new
- * search starts from nothing, so what is not said here is forgotten, and the owner would pay for the wrong stories.
+ * The brief for new answers: as many failed checks as fit, each one line, then what was asked for the last time, whole.
+ * A new search starts from nothing, so what is not said here is forgotten, and the owner would pay for the wrong
+ * stories. `open`: the owner can add to it, so it ends in their part even where nothing was asked for yet.
  */
-function againBrief(lead: string, findings: readonly string[], asked: string): Brief | null {
-  const brief = wholeBrief(asked ? `${ASKED}${asked}\n\n${lead}` : lead, findings);
-  if (brief || !asked) return brief;
+function againBrief(lead: string, findings: readonly string[], asked: string, open: boolean): Brief | null {
+  const end = asked ? `\n\n${ASKED} ${asked}` : open ? `\n\n${ASKED} ` : '';
+  const brief = wholeBrief(lead, findings.map((f) => f.replace(/\s+/g, ' ')), BRIEF_CHARS - end.length);
+  if (brief) return { ...brief, text: brief.text + end };
   // Their own words fill the note: they go alone, and the page says that no check is in it.
-  return findings.length ? { text: asked.slice(0, BRIEF_CHARS), sent: [], left: findings.length } : null;
+  return asked && findings.length ? { text: asked.slice(0, BRIEF_CHARS), sent: [], left: findings.length } : null;
+}
+
+/** The note as it is sent: without the owner's part where nothing was written in it. */
+export function noteToSend(note: string): string {
+  const text = note.trim();
+  return text === ASKED || text.endsWith(`\n${ASKED}`) ? text.slice(0, -ASKED.length).trim() : text;
 }
 
 /**
@@ -112,13 +156,15 @@ export function storyFix(
   const ofReport = failedChecks(own?.qualityReport);
   const findings = ofReport.length ? ofReport : [list].filter(Boolean);
 
-  const brief = againBrief(mining ? MINE_LEAD : CORRECT_LEAD, findings, askedIn(own?.notes));
+  const asked = askedIn(own?.notes, own?.qualityReport?.checks.map((c) => c.label));
+  const brief = againBrief(mining ? MINE_LEAD : CORRECT_LEAD, findings, asked, mining);
   if (!brief) return { main: 'RETRY' };
   if (mining) return { main: 'MINE_AGAIN', findings, brief, askedUnread: !own };
   // Only a draft of the current stories can be corrected, as the server has it: else what is offered is what works.
   const ofPack = v.architectures[0]?.packVersion === v.packs[0]?.version;
   if (!draft || !ofPack || !v.editorial.revise.allowed) return { main: 'RETRY' };
-  return { main: 'CORRECT', findings, brief, baseVersion: draft.version };
+  const preferences = own ? chosenFor(v.architecture) : undefined;
+  return { main: 'CORRECT', findings, brief, baseVersion: draft.version, preferences, askedUnread: !own };
 }
 
 export const STORY_FIX_WORDS = {
@@ -158,8 +204,15 @@ export const STORY_FIX_WORDS = {
       `The other ${b.left} ${b.left === 1 ? 'is' : 'are'} left for the next check.`
     );
   },
-  /** Said by the note where what was asked for the last time could not be read. */
-  askedUnread:
-    'Another version of the stories is open on this page, so anything you asked for in the last search is not in the ' +
-    'note. Open the newest version above to have it filled in, or write it here again.',
+  /** Said by the note: where in it the owner's own words go, so that a second failure keeps them too. */
+  addToNote: `To ask for something more, write it at the end of the note, after “${ASKED}”.`,
+  /** Said where what was asked for the last time could not be read. */
+  askedUnread: {
+    MINE_AGAIN:
+      'Another version of the stories is open on this page, so anything you asked for in the last search is not in ' +
+      'the note. Open the newest version above to have it filled in, or write it here again.',
+    CORRECT:
+      'Another version of the structure is open on this page, so anything you asked for or chose for the last one is ' +
+      'not sent along. Open the newest version above first to have it sent.',
+  },
 } as const;

@@ -9,10 +9,11 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
-import { SectionCard } from './components/script.tsx';
+import { SectionCard, VoiceTab } from './components/script.tsx';
 import { ScriptActions } from './pages/ScriptPage.tsx';
-import { TITLE_LINE, approvalGoes, recordedAgain, scriptFix, scriptFixWords, sectionAsk } from './script-fix.ts';
+import { TITLE_FAULT, TITLE_LINE, approvalGoes, onlyTitleFault, recordedAgain, scriptFix, scriptFixWords, sectionAsk } from './script-fix.ts';
 import { BRIEF_CHARS } from './story-fix.ts';
 
 /** What the script page offers when the checks stop the approval (KI-974): the fix, or the fact check that is due. */
@@ -36,6 +37,9 @@ const script = (...checks: QualityCheck[]): ScriptVersionView =>
 
 const RECHECK = 'Block 2.1: the year is not in the claims — the words changed since; run a fact check of this version before approval';
 const OPEN = 'Block 2.1: the year is not in the claims — it is not fixed: change the narration';
+/** The presenter's check says both in its own way (modules/script frameReport, carry.ts). */
+const FRAME_RECHECK = '3.1: the year is not in the claims (open: found in v1; the narration changed and has not been fact-checked since)';
+const FRAME_OPEN = '3.1: the year is not in the claims (open: found in v1; the words it was found in are still spoken)';
 
 describe('which fix a failed script gets', () => {
   it.each([
@@ -43,6 +47,8 @@ describe('which fix a failed script gets', () => {
     ['the words of every critical issue were changed since', [fail('fact_check', `${RECHECK}; ${RECHECK}`, 2)]],
     ['both of these', [fail('fact_check', RECHECK), fail('fact_checked', 'Not fact-checked', 0)]],
     ['a part of the presenter’s lines never checked', [fail('episode.fact-checked', 'Not fact-checked: section 2 unchecked')]],
+    ['the presenter’s words of a critical issue were changed since', [fail('episode.fact-check', FRAME_RECHECK, 1, [3])]],
+    ['two of the presenter’s, and nobody checked them', [fail('episode.fact-check', `${FRAME_RECHECK}; ${FRAME_RECHECK.replace('3.1', '4.2')}`, 2, [3, 4]), fail('episode.fact-checked', 'Not fact-checked: sections 3, 4 unchecked')]],
   ])('only a fact check is due: %s', (_, checks) => {
     expect(scriptFix(script(...checks), can)).toEqual({ does: 'FACT_CHECK' });
     expect(scriptFix(script(...checks), { revise: yes, factCheck: no })).toBeNull();
@@ -51,6 +57,14 @@ describe('which fix a failed script gets', () => {
   it('a fact still spoken as it was found needs writing: a fact check alone would find it again', () => {
     const fix = scriptFix(script(fail('fact_check', `${RECHECK}; ${OPEN}`, 2)), can);
     expect(fix).toMatchObject({ does: 'REVISE', sections: [2], factChecks: 0 });
+    expect(scriptFix(script(fail('episode.fact-check', FRAME_OPEN, 1, [3])), can)).toMatchObject({ does: 'REVISE', sections: [3] });
+  });
+
+  it.each<[string, QualityCheck]>([
+    ['the presenter’s', fail('episode.fact-check', [FRAME_OPEN, FRAME_RECHECK].map((x) => x.replace('3.1', 'S3')).join('; '), 2)],
+    ['a story’s', fail('fact_check', 'the ending; as told; is in no claim; the year is not — the words changed since; run a fact check of this version before approval', 2)],
+  ])('findings that cannot be told apart are all written again, however the last one ends: %s', (_, check) => {
+    expect(scriptFix(script(check), can)).toMatchObject({ does: 'REVISE' });
   });
 
   it('every failed check once in the brief, whole, and a fact check that is due left out of it', () => {
@@ -196,6 +210,12 @@ describe('the presenter’s first section, where it is the episode’s title', (
     // Nobody checked its facts: the fact check reads every section.
     expect(scriptFix(titled(fail('episode.fact-checked', 'Not fact-checked', 1, [1])), can)).toEqual({ does: 'FACT_CHECK' });
   });
+
+  it('a fault in nothing else has no button, and that is told apart from a script with nothing to fix', () => {
+    const [ofTitle, ofIntro] = [fail('a', 'Section 1 (COLD_OPEN): x', 1, [1]), fail('b', 'Section 2 (INTRO): y', 1, [2])];
+    expect(onlyTitleFault(titled(ofTitle))).toBe(true);
+    for (const s of [titled(ofTitle, ofIntro), titled(ofIntro), titled(), script(ofTitle)]) expect(onlyTitleFault(s)).toBe(false);
+  });
 });
 
 describe('what is asked before the tap', () => {
@@ -272,6 +292,32 @@ describe('the approval box as the page draws it', () => {
     expect(out).toContain('Fix what the checks found (about US$2)');
     expect(out).toContain('The presenter’s lines are all written again from your brief');
     expect(out).not.toMatch(/Human Narration Pass|Refine the narration|Write a fresh draft|Generate Script Draft|Let pauses and slower delivery/);
+  });
+
+  it('the presenter’s only fault is in the title: the box says what works, by the name of the button on the episode’s page', () => {
+    const frame = { kind: 'EPISODE_FRAME', editorial: { ...editorial, generate: no, refine: no, narrate: no, edit: no } };
+    const s = script(fail('episode.fact-check', '1.1: the figure is not in the claims (open)', 1, [1]));
+    const content = { episode: { opening: { style: 'TITLE_FLASH' }, parts: [{ seq: 1, key: 'COLD_OPEN' }] } };
+    const out = html({ ...s, content } as unknown as ScriptVersionView, frame);
+    expect(out).not.toContain('Fix what the checks found');
+    expect(out).toContain(TITLE_FAULT);
+    expect(TITLE_FAULT).toContain(`tap “${OWNER_HOLD_WORDS.choice.writeAgain}” on the episode’s page`);
+    expect(OWNER_HOLD_WORDS.frameScriptFix).toContain('or do what the page says if that button is not there');
+    // An episode that opens another way has its button for the same fault, and not the sentence.
+    expect(html(s, frame)).toContain('Fix what the checks found');
+    expect(html(s, frame)).not.toContain(TITLE_FAULT);
+  });
+});
+
+describe('what the script page says of the narration to come', () => {
+  const tab = (film: boolean) => {
+    const props = { projectId: 'p1', script: { content: null } as ScriptVersionView, film };
+    return renderToStaticMarkup(createElement(MemoryRouter, null, createElement(VoiceTab, props)));
+  };
+
+  it('only a film’s is auditioned first (KI-975)', () => {
+    expect(tab(true)).toContain('in small chunks of natural speech, auditioned first, each take reviewed on its own.');
+    expect(tab(false)).toContain('in small chunks of natural speech, each take reviewed on its own.');
   });
 });
 

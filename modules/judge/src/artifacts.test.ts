@@ -1,7 +1,7 @@
 import { STORY_LIMITS } from '@docengine/core';
 import type { Database } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
-import { loadGateArtifact, type ArtifactDeps } from './artifacts.ts';
+import { framePartLines, loadGateArtifact, type ArtifactDeps } from './artifacts.ts';
 
 /**
  * The artifact the Judge reads at a gate, from rows as the database returns
@@ -121,5 +121,28 @@ describe('the fact check the Judge reads of a script', () => {
     expect(await factCheckSection(null)).toBe('null');
     const unreadable = { verdict: 'v', issues: 'unreadable' };
     expect(await factCheckSection({ factCheck: unreadable, carriedFactIssues: [carried] })).toBe(JSON.stringify(unreadable));
+  });
+});
+
+describe("the parts of an episode's frame as the Judge reads them (KI-979)", () => {
+  const story = (key: string, payoff: string[], openers?: string[]) =>
+    ({ key, projectId: key, scriptId: key, scriptVersion: 1, voiceAssemblyId: null, cited: [], payoff, ...(openers ? { openers } : {}) });
+  const part = (seq: number, key: string, ahead: string[]) => ({ seq, key, words: { min: 8, max: 20, target: 14 }, ahead });
+  const parts = [part(1, 'COLD_OPEN', ['S1', 'S2', 'S3']), part(2, 'INTRO', ['S1', 'S2', 'S3']), part(3, 'T1', ['S2', 'S3']), part(4, 'T2', ['S3']), part(5, 'CONCLUSION', [])];
+
+  it('a link may name what the next story opens on, a payoff or not, as its writer is told; no other part may', () => {
+    const stories = [story('S1', ['C001'], ['C001']), story('S2', ['C004', 'C009'], ['C002', 'C009']), story('S3', ['C007'], ['C003'])];
+    expect(framePartLines({ parts, stories, subscribeAsk: { key: 'T1' } } as Parameters<typeof framePartLines>[0])).toEqual([
+      '- 1. COLD_OPEN: 8–20 words (about 14); before S1, S2, S3, whose payoffs it must not give away',
+      '- 2. INTRO: 8–20 words (about 14); before S1, S2, S3, whose payoffs it must not give away',
+      "- 3. T1: 8–20 words (about 14); before S2, S3, whose payoffs it must not give away (but S2:C009, which S2 opens on, may be cited here); it opens with the episode's one short ask to subscribe, which the channel asks for",
+      '- 4. T2: 8–20 words (about 14); before S3, whose payoffs it must not give away',
+      '- 5. CONCLUSION: 8–20 words (about 14)',
+    ]);
+  });
+
+  it('a frame saved before the openings were kept has no exception', () => {
+    const lines = framePartLines({ parts, stories: [story('S1', ['C001']), story('S2', ['C009']), story('S3', ['C007'])] } as unknown as Parameters<typeof framePartLines>[0]);
+    expect(lines.join('\n')).not.toContain('may be cited here');
   });
 });

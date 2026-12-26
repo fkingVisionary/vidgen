@@ -1,4 +1,4 @@
-import { SCRIPT_ORIGIN_LABELS, SCRIPT_SCORES, SCRIPT_SCORE_LABELS, STATUS_LABELS, fmtClock, personRejection, stepAsk, titleSection, type ApprovalDecision, type ProjectDetailView, type ScriptVersionView, type ScriptView } from '@docengine/core';
+import { OWNER_HOLD_WORDS, SCRIPT_ORIGIN_LABELS, SCRIPT_SCORES, SCRIPT_SCORE_LABELS, STATUS_LABELS, fmtClock, personRejection, stepAsk, titleSection, type ApprovalDecision, type ProjectDetailView, type ScriptVersionView, type ScriptView } from '@docengine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
@@ -11,7 +11,7 @@ import { AssessmentList, HeldNote, JudgmentsSection, MeasurementsSection, Review
 import { EditorialTab } from '../components/editorial.tsx';
 import { AboutLocal } from '../components/progress.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
-import { approvalGoes, recordedAgain, scriptFix, scriptFixWords, type ScriptFix } from '../script-fix.ts';
+import { TITLE_FAULT, approvalGoes, onlyTitleFault, recordedAgain, scriptFix, scriptFixWords, type ScriptFix } from '../script-fix.ts';
 
 type Tab = 'script' | 'editorial' | 'quality' | 'voice' | 'versions' | 'runs';
 
@@ -110,7 +110,7 @@ export function ScriptPage() {
           {tab === 'script' && <ScriptTab project={p} view={v} />}
           {tab === 'editorial' && <EditorialTab projectId={p.id} version={s.version} />}
           {tab === 'quality' && <QualityTab view={v} />}
-          {tab === 'voice' && <VoiceTab projectId={p.id} script={s} />}
+          {tab === 'voice' && <VoiceTab projectId={p.id} script={s} film={p.kind === 'FILM'} />}
           {tab === 'versions' && <VersionsTab projectId={p.id} view={v} onVersion={showVersion} />}
           {tab === 'runs' && <RunsTab view={v} />}
         </>
@@ -193,11 +193,12 @@ export function revisionText(
 /**
  * The script's owner turned its newest version down, and nothing runs (KI-972): what became of that, first on the page,
  * and what to press. The rejection starts nothing by itself, and both ways on were folded: on a phone the page read as
- * if it had done nothing. Null: no such version, something runs, or the Autopilot goes on by itself.
+ * if it had done nothing. Null: no such version, something runs, or the Autopilot goes on by itself. `frame`: the
+ * presenter's lines, whose page writes no fresh draft: their episode's page has new ones written (KI-974).
  */
 export function turnedDownText(
   v: Pick<ScriptView, 'script' | 'scripts'>,
-  o: { status: string; running: boolean; autopilot?: string | undefined },
+  o: { status: string; running: boolean; autopilot?: string | undefined; frame?: boolean },
 ): { title: string; said: string | null; next: string } | null {
   const s = v.script;
   if (!s || o.running || o.status !== 'SCRIPT_DRAFT' || o.autopilot === 'WORKING') return null;
@@ -208,7 +209,8 @@ export function turnedDownText(
   const whole = s.origin === 'DRAFT' || s.origin === 'REVISION';
   const usd = whole ? (s.cost?.totalUsd ?? 0) : 0;
   const written = `Writing v${s.version} cost ${withLocal(formatUsd(usd), usd)}; a revision takes about as much.`;
-  const revise = `Have it revised below${said ? ', with your words' : ''}, or write a fresh draft.`;
+  const anew = o.frame ? `tap “${OWNER_HOLD_WORDS.choice.writeAgain}” on the episode’s page for new lines` : 'write a fresh draft';
+  const revise = `Have it revised below${said ? ', with your words' : ''}, or ${anew}.`;
   return {
     title: said ? `You turned v${s.version} down` : `Script v${s.version} was turned down`,
     said,
@@ -226,7 +228,8 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   const brief = revisionText(s, typed);
   // The script stage reads the newest version's rejection itself; an older one's words are only in the box.
   const newestTurnedDown = !!said && s?.version === v.scripts[0]?.version;
-  const turnedDown = turnedDownText(v, { status: p.status, running, autopilot: p.autopilot?.state });
+  const frame = p.kind === 'EPISODE_FRAME';
+  const turnedDown = turnedDownText(v, { status: p.status, running, autopilot: p.autopilot?.state, frame });
   // Off by default: the performance pass stays within the runtime maximum unless the user says otherwise.
   const [overMax, setOverMax] = useState(false);
   const over = overMax ? { allowPerformanceOverMax: true } : {};
@@ -276,7 +279,6 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
   const failed = p.status === 'FAILED' && p.failedFromStatus === 'SCRIPT_DRAFT';
   const failedJob = p.jobs.find((j) => j.type === 'SCRIPT' && j.status === 'FAILED');
   const underReview = v.scripts.find((x) => x.status === 'IN_REVIEW');
-  const frame = p.kind === 'EPISODE_FRAME';
   // KI-974: what stops the approval gets a button that solves it; the other tools then wait in a closed fold.
   const atGate = s && !running && p.status === 'SCRIPT_REVIEW' && s.version === underReview?.version;
   const fix = atGate ? scriptFix(s, v.editorial) : null;
@@ -352,6 +354,7 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
               {fixWords.note && <p className="mt-1 text-xs text-violet-900">{fixWords.note}</p>}
             </div>
           )}
+          {atGate && onlyTitleFault(s) && <p className="mt-2 text-sm text-violet-900">{TITLE_FAULT}</p>}
           <textarea value={gateNotes} onChange={(e) => setGateNotes(e.target.value)} rows={2} placeholder="Notes — what works, what to change" className="mt-2 w-full rounded-md border border-violet-200 bg-white px-2 py-1.5 text-sm" />
           <div className="mt-2 flex flex-wrap gap-2">
             <button disabled={decide.isPending || !v.editorial.approve.allowed} onClick={() => decide.mutate('APPROVED')} title={v.editorial.approve.reason ?? undefined} className={`${button} bg-emerald-700 text-white hover:bg-emerald-600`}>
@@ -391,9 +394,13 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
             version; v{s.version} is kept. A critical issue stands while the words it was found in are still spoken: change the block's narration first, then fact-check it.
             {p.status === 'VOICE_COMPLETE' && " This frame's narration is complete: the fact check rewinds the frame to the script phase, and the new version is narrated again once it is approved."}
           </p>
-          <button disabled={factCheck.isPending} onClick={() => factCheck.mutate(undefined)} className={`${button} mt-2 bg-amber-700 text-white hover:bg-amber-600`}>
-            Run the fact check
-          </button>
+          <AskFirst question={stepAsk('Run the fact check', 'FACT_CHECK') + approvalGoes(v)} off={factCheck.isPending} onYes={() => factCheck.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={factCheck.isPending} onClick={ask} className={`${button} mt-2 bg-amber-700 text-white hover:bg-amber-600`}>
+                Run the fact check
+              </button>
+            )}
+          </AskFirst>
         </details>
       )}
 
@@ -411,9 +418,14 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
           </label>
           <textarea id="narration-instructions" value={voiceNotes} onChange={(e) => setVoiceNotes(e.target.value)} rows={2} placeholder="e.g. keep the companion's scenes spare" className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
           {overMaxToggle('over-max-narrate', s)}
-          <button disabled={narrate.isPending} onClick={() => narrate.mutate(undefined)} className={`${button} mt-1 bg-emerald-700 text-white hover:bg-emerald-600`}>
-            Run the narration pass
-          </button>
+          {/* KI-974: a script job without all of its steps. The studio reckons it as a whole one, so that is what is said. */}
+          <AskFirst question={stepAsk('Run the narration pass', 'SCRIPT') + approvalGoes(v)} off={narrate.isPending} onYes={() => narrate.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={narrate.isPending} onClick={ask} className={`${button} mt-1 bg-emerald-700 text-white hover:bg-emerald-600`}>
+                Run the narration pass
+              </button>
+            )}
+          </AskFirst>
         </details>
       )}
 
@@ -430,9 +442,13 @@ export function ScriptActions({ project: p, view: v, running, onQueued }: { proj
           </label>
           <textarea id="director-instructions" value={direction} onChange={(e) => setDirection(e.target.value)} rows={3} placeholder="e.g. drier humour in the opening; let the court scene breathe; keep the companion out of section 5" className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm" />
           {overMaxToggle('over-max-refine', s)}
-          <button disabled={refine.isPending} onClick={() => refine.mutate(undefined)} className={`${button} mt-1 bg-violet-700 text-white hover:bg-violet-600`}>
-            Refine the narration
-          </button>
+          <AskFirst question={stepAsk('Refine the narration', 'SCRIPT') + approvalGoes(v)} off={refine.isPending} onYes={() => refine.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={refine.isPending} onClick={ask} className={`${button} mt-1 bg-violet-700 text-white hover:bg-violet-600`}>
+                Refine the narration
+              </button>
+            )}
+          </AskFirst>
         </details>
       )}
 
