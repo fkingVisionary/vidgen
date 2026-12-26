@@ -1139,7 +1139,9 @@ describe('KI-1008: the owner chooses the next story, one at a time', () => {
     expect(page.openHold!.sentence).toBe('Watch “The Great Hanoi Rat Hunt”, the first story, finished. The other stories start when you say so.');
     // Both ways on are priced: the research of them both, and of the one picked alone.
     const [on] = page.openHold!.choices;
-    expect(on).toMatchObject({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 9, next: { aboutUsd: 4.5, laterUsd: 0.15 } });
+    expect(on).toMatchObject({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 9 });
+    // At L0 its other steps wait for the owner: nothing says that they follow by themselves.
+    expect(on!.next).toEqual({ aboutUsd: 4.5, laterUsd: 0.15 });
     // KI-1008: the money set aside is named, so what is free adds up with what is spent.
     const { budget } = page.progress;
     const aside = budget.members.reduce((sum, m) => sum + (m.asideUsd ?? 0), 0);

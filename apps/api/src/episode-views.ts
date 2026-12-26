@@ -375,7 +375,10 @@ interface EventRow {
 export const HOLD_ESTIMATES = { researchUsd: STEP_ESTIMATES_USD.RESEARCH, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
 
 /** The figures an open hold's words say that only the episode's own facts give (ownerHold's estimates beyond HOLD_ESTIMATES). */
-export type HoldMoney = Pick<HoldChoiceEstimates, 'expectedTotalUsd' | 'restStories' | 'restLaterUsd' | 'nextLaterUsd'>;
+export type HoldMoney = Pick<
+  HoldChoiceEstimates,
+  'expectedTotalUsd' | 'restStories' | 'restLaterUsd' | 'nextLaterUsd' | 'nextRunsOn'
+>;
 
 /**
  * About what the studio runs by itself, with no tap, after "Make the rest" starts `stories` more stories, where only
@@ -1172,11 +1175,14 @@ function holdMoneyOf(e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeO
   if (hold?.kind === 'first-watch') {
     const restStories = storiesToStart(e.storiesTarget, l.candidates.get(e.id) ?? [], l.kept.get(e.frameProjectId) ?? []);
     const channel = l.channels.get(e.channelId) ?? null;
-    const ownerStarts = !!channel && channel.status === 'ACTIVE' && (!l.autopilot || effectiveLevel(channel.autonomyLevel) === 'L0');
+    const active = !!channel && channel.status === 'ACTIVE';
+    const ownerStarts = active && (!l.autopilot || effectiveLevel(channel.autonomyLevel) === 'L0');
     // KI-1008: one story asked for next is looked at by the Judge once it is rendered, and is then watched; only after
     // the last one does the episode go on to its own last steps.
     const nextLaterUsd = !ownerStarts ? null : restStories > 1 ? STEP_ESTIMATES_USD.JUDGE : restLaterUsdOf(restStories);
-    return { restStories, nextLaterUsd, ...(ownerStarts ? { restLaterUsd: restLaterUsdOf(restStories) } : {}) };
+    if (ownerStarts) return { restStories, nextLaterUsd, restLaterUsd: restLaterUsdOf(restStories) };
+    // Where the studio takes a story's steps itself, the tap for one story starts them all, and its question says so.
+    return { restStories, nextLaterUsd, ...(active ? { nextRunsOn: true } : {}) };
   }
   return null;
 }

@@ -555,6 +555,9 @@ describe('ownerHold: every hold in the owner words', () => {
     const next = (nextLaterUsd: number | null) => ownerHold(input, { ...COSTS, restStories: 3, restLaterUsd: 3.9, nextLaterUsd }).choices[0]!.next;
     expect(next(0.35)).toEqual({ aboutUsd: 4.5, laterUsd: 0.35 });
     expect(next(null)).toEqual({ aboutUsd: 4.5 });
+    // Where the studio takes its other steps itself too, that is said instead of a price for them.
+    const itself = { ...COSTS, restStories: 3, nextLaterUsd: null, nextRunsOn: true };
+    expect(ownerHold(input, itself).choices[0]!.next).toEqual({ aboutUsd: 4.5, runsOn: true });
     expect(ownerHold(input, { ...COSTS, restStories: 0, nextLaterUsd: 0.35 }).choices[0]!.next).toBeUndefined();
     expect(ownerHold(input, { ...COSTS, restStories: 3, nextLaterUsd: 0.35 }).choices[1]!.next).toBeUndefined();
     // "Looks good" (the first stop) starts no research.

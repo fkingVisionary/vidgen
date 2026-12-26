@@ -44,8 +44,9 @@ import { scriptsMissingHold } from './runtime-actions.ts';
  * names a story still suggested). The answer keeps the story watched (`keptStory`), empties first_story_project_id and
  * opens one more slot: COMMISSIONING starts the story asked for, alone, and it is made as story 1 was, then watched at
  * Stop 2 like it. Its script has no stop of its own: Stop 1 is story 1's alone, and the story goes on once its script is
- * approved (by its owner on its page at L0). Asking for the last story is "Make the rest": nothing is left to choose, so
- * the episode goes on as any other. Which stories were kept is read from the answers, never stored twice.
+ * approved (by its owner on its page at L0; above L0 its Autopilot voices it, told by the Director: applyPassed).
+ * Asking for the last story is "Make the rest": nothing is left to choose, so the episode goes on as any other. Which
+ * stories were kept is read from the answers, never stored twice.
  */
 
 export const FIRST_SCRIPT = 'first-script';
@@ -513,6 +514,10 @@ async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
  * recorded as "Looks good" records it (first_story_project_id), under the episode's lock and only while the option
  * waits, nothing is held, and the story passed is still the one the decision saw (none; or a story that is out since,
  * whose replacement was never let through). KI-1008: so does a story asked for next, once its script is approved.
+ *
+ * The story's Autopilot is then told, as "Looks good" tells it. It looks before the Director does when the script's job
+ * settles, and waits, for the story is not let through yet. Nothing else would have it look again: above L0 the story
+ * would stand at its approved script for good, while the page asks for nothing. At L0 the look starts no step.
  */
 async function applyPassed(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<FirstStoryAction, { kind: 'FIRST_PASSED' }>): Promise<Applied> {
   const done = await ctx.db.$transaction(async (tx) => {
@@ -524,6 +529,7 @@ async function applyPassed(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<F
   });
   if (!done) return { wait: 'the episode changed meanwhile' };
   ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId, scriptVersion: a.scriptVersion }, 'the story made on its own goes on past its approved script');
+  ctx.nudgeMembers([a.projectId], 'the story made on its own is let through');
   return 'did';
 }
 

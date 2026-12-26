@@ -105,6 +105,9 @@ export const FIRST_STORY_WORDS = {
     last: 'It is the last story: once it is made, the episode is put together.',
     /** Where only the owner starts a story's paid steps. */
     steps: 'Its other steps cost more, and wait for you to start them.',
+    /** Where the studio starts them itself: the tap is for them all, up to the share its own steps are held to. */
+    runsOn: 'Its other steps cost more, and then follow by themselves, up to this story’s share of {share} in all.',
+    runsOnUnpriced: 'Its other steps cost more, and then follow by themselves.',
     judge: 'The Judge then looks at its finished video by itself: about {usd}.',
     /** The room for this one story: never said as if it were enough for the whole episode. */
     room: 'The episode’s budget is {cap}, with {free}.',
@@ -337,16 +340,24 @@ export function makeNextMoney(budget: RestBudget | null | undefined, shareUsd: n
   return { capUsd, leftUsd, short, needUsd: short ? wholeEpisodeBudgetUsd(null, capUsd - leftUsd + shareUsd) : null };
 }
 
-/** What asking for one story next starts (its research), and about what then runs by itself for it: as the open hold prices it. */
-export function makeNextPrices(hold: Pick<EpisodeOpenHoldView, 'kind' | 'choices'> | null | undefined): { startsUsd: number | null; laterUsd: number | null } {
+/**
+ * What asking for one story next starts (its research), and about what then runs by itself for it: as the open hold
+ * prices it. `runsOn`: all its other steps do, for the studio starts them itself (else its owner does).
+ */
+export function makeNextPrices(hold: Pick<EpisodeOpenHoldView, 'kind' | 'choices'> | null | undefined): {
+  startsUsd: number | null;
+  laterUsd: number | null;
+  runsOn: boolean;
+} {
   const next = hold?.kind === 'first-watch' ? hold.choices.find((c) => c.action === 'CONTINUE')?.next : undefined;
-  return { startsUsd: next?.aboutUsd ?? null, laterUsd: next?.laterUsd ?? null };
+  return { startsUsd: next?.aboutUsd ?? null, laterUsd: next?.laterUsd ?? null, runsOn: next?.runsOn ?? false };
 }
 
 /**
  * The note under 'Make “…” next', and its question's: what the tap starts and what it does not, what waits for the owner
- * after it, what the story just watched cost, and the room for this one story alone, with what to do first where it is
- * not enough. A part whose number cannot be read is left out. `last`: no story is left after it.
+ * after it, or what follows with no other tap (`runsOn`), what the story just watched cost, and the room for this one
+ * story alone, with what to do first where it is not enough. A part whose number cannot be read is left out. `last`: no
+ * story is left after it.
  */
 export function makeNextNote(o: {
   title: string;
@@ -357,6 +368,7 @@ export function makeNextNote(o: {
   canRaise?: boolean;
   startsUsd?: number | null;
   laterUsd?: number | null;
+  runsOn?: boolean;
 }): string {
   const w = FIRST_STORY_WORDS.next;
   const watch = FIRST_STORY_WORDS.watch;
@@ -367,6 +379,7 @@ export function makeNextNote(o: {
   const later = inCents(o.laterUsd ?? 0) > 0 ? money(o.laterUsd!) : null;
   return [
     inCents(o.startsUsd ?? 0) > 0 ? said(w.starts, { usd: money(o.startsUsd!) }) : said(w.startsUnpriced),
+    !o.runsOn ? null : share === null ? w.runsOnUnpriced : fill(w.runsOn, share),
     o.last ? w.last : w.alone,
     later === null ? null : w.steps,
     later === null ? null : o.last ? fill(watch.makeRestLater, { usd: later, pictures: money(PRESENTER_PICTURES_UP_TO_USD) }) : fill(w.judge, { usd: later }),

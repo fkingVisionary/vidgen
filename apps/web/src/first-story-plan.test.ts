@@ -328,13 +328,29 @@ describe('"Which story next?" (KI-1008)', () => {
     expect(makeNextNote({ ...next, budget: null, laterUsd: null })).toBe('Starts the research of “Kellogg–Briand” straight away: about $4.50. No other story starts: you watch this one finished first. “The Heist” cost $79.');
   });
 
+  it('where the studio takes a story’s steps itself, the tap is said to be for them all, up to its share', () => {
+    const itself = { ...next, laterUsd: null, runsOn: true };
+    expect(makeNextNote({ ...itself, budget: pilot(120) })).toBe(
+      'Starts the research of “Kellogg–Briand” straight away: about $4.50. Its other steps cost more, and then follow by themselves, up to this story’s share of $16 in all. No other story starts: you watch this one finished first. “The Heist” cost $79. The episode’s budget is $120, with $35 free: $5.40 is set aside for the presenter’s parts and $0.60 for story 1. That is enough to set aside this story’s share, $16. The stories after it are not counted in that.',
+    );
+    const said = (o: Partial<Parameters<typeof makeNextNote>[0]>) => makeNextNote({ ...itself, budget: null, ...o });
+    expect(said({ shareUsd: null })).toContain('and then follow by themselves. No other story starts');
+    expect(said({ last: true })).toContain('share of $16 in all. It is the last story: once it is made');
+    // Never both: a step waits for the owner, or follows by itself.
+    expect(said({})).not.toContain('wait for you');
+    expect(makeNextNote({ ...next, budget: null })).not.toContain('by themselves');
+  });
+
   it('reads its price from the open hold of that stop, and from no other', () => {
     const choices = [{ action: 'CONTINUE' as const, label: 'Make the rest', aboutUsd: 13.5, laterUsd: 3.9, next: { aboutUsd: 4.5, laterUsd: 0.3 } }];
-    expect(makeNextPrices({ kind: 'first-watch', choices })).toEqual({ startsUsd: 4.5, laterUsd: 0.3 });
-    expect(makeNextPrices({ kind: 'first-watch', choices: [{ ...choices[0]!, next: { aboutUsd: 4.5 } }] })).toEqual({ startsUsd: 4.5, laterUsd: null });
-    expect(makeNextPrices({ kind: 'first-watch', choices: [{ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5 }] })).toEqual({ startsUsd: null, laterUsd: null });
-    expect(makeNextPrices({ kind: 'budget', choices })).toEqual({ startsUsd: null, laterUsd: null });
-    expect(makeNextPrices(null)).toEqual({ startsUsd: null, laterUsd: null });
+    expect(makeNextPrices({ kind: 'first-watch', choices })).toEqual({ startsUsd: 4.5, laterUsd: 0.3, runsOn: false });
+    const alone = { ...choices[0]!, next: { aboutUsd: 4.5, runsOn: true as const } };
+    const itself = { kind: 'first-watch' as const, choices: [alone] };
+    expect(makeNextPrices(itself)).toEqual({ startsUsd: 4.5, laterUsd: null, runsOn: true });
+    const none = { startsUsd: null, laterUsd: null, runsOn: false };
+    expect(makeNextPrices({ kind: 'first-watch', choices: [{ ...choices[0]!, next: undefined }] })).toEqual(none);
+    expect(makeNextPrices({ kind: 'budget', choices })).toEqual(none);
+    expect(makeNextPrices(null)).toEqual(none);
   });
 
   it('the quieter button says in a line what it starts; a title is quoted whole on the main one', () => {

@@ -6,7 +6,7 @@ import { episodeCard, type AttentionEpisode } from '../attention.ts';
 import { memberHold } from '../autopilot.ts';
 import type { DirectorCtx, EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
-import { askedNext, decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchBudgetKey, firstWatchKey, firstWatchRefusedKey, keptOf, loadFirstStory, ownerScriptBrief, storiesTargetNow, storyBeingMade, type FirstStoryLoad } from './steps/first-story.ts';
+import { applyFirstStory, askedNext, decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchBudgetKey, firstWatchKey, firstWatchRefusedKey, keptOf, loadFirstStory, ownerScriptBrief, storiesTargetNow, storyBeingMade, type FirstStoryLoad } from './steps/first-story.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**
@@ -196,6 +196,37 @@ describe('one story at a time: the story its owner asked for next (KI-1008)', ()
     // "Fix this" on it: the same fix as story 1's, on this story.
     const fix = { ...story('STORYBOARD_APPROVED', { go: P3 }), resumes: [...resumes, answer('CHANGE', firstWatchKey(P3, RENDER_PASS), 'Move the map', '2026-12-04T11:55:00.000Z')] };
     expect(decideScripting(fix, x({ render, renderedAt: at('2026-12-04T11:50:00.000Z') }))).toMatchObject({ kind: 'act', action: { kind: 'FIRST_RENDER_AGAIN', projectId: P3, candidateKey: 'K3', words: 'Move the map' } });
+  });
+
+  it('let through, it is told so, for nothing else wakes it; never where the episode changed meanwhile', async () => {
+    const rows: Row[] = [['K1', P1], ['K3', P3, 'ACCEPTED', { status: 'SCRIPT_APPROVED' }], ['K2', null]];
+    const s = atATime(rows, { resumes: [kept(P1, 'K3')] });
+    const through = async (row: { firstStoryProjectId?: string; holdReason?: string }) => {
+      const did: string[] = [];
+      const episode = {
+        findUnique: async () => ({ frameProjectId: 'frame' }),
+        findUniqueOrThrow: async () => ({ ...s.episode, holdReason: null, ...row }),
+        update: async (q: { data: { firstStoryProjectId: string } }) => {
+          did.push(`let through ${q.data.firstStoryProjectId}`);
+        },
+      };
+      const db = {
+        $transaction: async (go: (tx: unknown) => Promise<boolean>) => {
+          const done = await go({ $queryRaw: async () => [], episode });
+          if (done) did.push('committed');
+          return done;
+        },
+      };
+      const nudgeMembers = (ids: readonly string[]) => void did.push(`woke ${ids.join()}`);
+      const ctx = { db, logger: { info: () => {} }, nudgeMembers };
+      const passed = { kind: 'FIRST_PASSED', projectId: P3, candidateKey: 'K3', scriptVersion: 1 } as const;
+      return [await applyFirstStory(ctx as unknown as DirectorCtx, s, passed), did];
+    };
+    expect(await through({})).toEqual(['did', [`let through ${P3}`, 'committed', `woke ${P3}`]]);
+    // Another story was let through, or the episode is held: nobody is woken.
+    const nothing = [{ wait: 'the episode changed meanwhile' }, []];
+    expect(await through({ firstStoryProjectId: P2 })).toEqual(nothing);
+    expect(await through({ holdReason: 'budget: short' })).toEqual(nothing);
   });
 
   it('with the last story asked for, the episode goes on as any other: no stop after it', () => {
