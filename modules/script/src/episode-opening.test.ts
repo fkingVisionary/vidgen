@@ -114,6 +114,14 @@ describe("the stories' specifics (storySpecifics)", () => {
     expect(storySpecifics('S9', ['Say What? viewers met Professor Quill in Hanoi.'], OWN).names).toEqual(['hanoi']);
   });
 
+  it('a plain word is no name by itself, whatever name it stands in; a name of such words alone is kept whole (KI-979)', () => {
+    const texts = ['Out in New South Wales they fought the Great Emu War.', 'Many had served in the First World War, and some called it the Great War.', 'Nobody told Emu Joy, or the Bank.'];
+    expect(storySpecifics('S1', texts).names).toEqual(['emu', 'first world war', 'great war', 'joy', 'south', 'wales']);
+    // The episode's own theme is the presenter's, whole or in part.
+    expect(storySpecifics('S1', texts, ['The Great War']).names).not.toContain('great war');
+    expect(storySpecifics('S1', texts, ['Great failures']).names).toContain('great war');
+  });
+
   it('reads calendar dates as keys', () => {
     expect(storySpecifics('S1', ['The bounty ended on 3 May 1902, and nobody missed it.']).dates).toEqual(['3 may', 'may 1902']);
   });
@@ -138,6 +146,24 @@ describe("the intro's spoiler check (checkIntroSpoilers)", () => {
       `Section 2 (INTRO), block 2.2: the intro says "Hanoi" (S1), "Diocletian" (S2): it gives the theme and the promise only, never a story's people, places, dates or figures (say what the stories share, not what is in them)`,
     );
     expect(said(intro('Tonight we visit Augsburg.'))[0]!.detail).toContain('"Augsburg" (S3)');
+  });
+
+  it.each<[string, string[]]>([
+    ['Great to have you back.', []],
+    ['New here? Pull up a chair.', []],
+    ['First, a warning.', []],
+    ['Hello! War, money and birds.', []],
+    ['The Great Emu War.', ['"Emu" (S1)']],
+    ['We start in New South Wales.', ['"South" (S1)', '"Wales" (S1)']],
+    ['It began after the First World War.', ['"First World War" (S1, S2)']],
+    ['Some call it the Great War.', ['"Great War" (S2)']],
+  ])('an everyday word that stands in a story’s name is free, the name is not: %s', (line, says) => {
+    const specifics = [
+      storySpecifics('S1', ['Out in New South Wales they fought the Great Emu War.', 'Many had served in the First World War.']),
+      storySpecifics('S2', ['It was the First World War, which they called the Great War.']),
+    ];
+    const found = checkIntroSpoilers(intro(line), specifics, 3);
+    expect(found.map((f) => f.detail.match(/the intro says (.*?): it gives/)![1]!.split(/, (?=")/))).toEqual(says.length ? [says] : []);
   });
 
   it("catches a story's date or key figure, a calendar date and an era, but not the number of stories", () => {

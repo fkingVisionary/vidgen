@@ -359,6 +359,22 @@ async function script(db: Database, projectId: string): Promise<GateArtifact | n
 const frameSections = (frame: LoadedFrame): FrameCheckSection[] => frame.draft.sections.map((x) => ({ seq: x.sequence, key: x.key, blocks: x.blocks }));
 
 /**
+ * The frame's parts as the Judge reads them: each with its word budget and what it must not give away. A link may name
+ * what the story straight after it opens on, a payoff or not: its writer is told so and its check allows it (KI-979,
+ * checkSpoilers), so the Judge is told too, and does not send back what was asked for.
+ */
+export function framePartLines(meta: Pick<LoadedFrame['meta'], 'parts' | 'stories' | 'subscribeAsk'>): string[] {
+  return meta.parts.map((p) => {
+    const next = p.ahead.length < meta.stories.length ? meta.stories.find((x) => x.key === p.ahead[0]) : undefined;
+    const free = (next?.openers ?? []).filter((k) => next!.payoff.includes(k)).map((k) => `${next!.key}:${k}`);
+    const but = free.length ? ` (but ${free.join(', ')}, which ${next!.key} opens on, may be cited here)` : '';
+    const before = p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away${but}` : '';
+    const ask = p.key === meta.subscribeAsk?.key ? "; it opens with the episode's one short ask to subscribe, which the channel asks for" : '';
+    return `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${before}${ask}`;
+  });
+}
+
+/**
  * What the Judge reads of an episode's frame script (EPISODE_SCRIPT_RUBRIC's artifact): the cold open, the
  * introduction, each transition (between which stories) and the conclusion as numbered sections, each block with the
  * story claims it cites, those claims with their verdicts, the parts' word budgets, the quality gate and the fact check.
@@ -377,8 +393,7 @@ async function frameDigest(
     .map((c) => ({ key: cited.get(c.id)!, line: `- ${cited.get(c.id)} [${c.verdict} · ${c.confidence}] ${excerpt(c.statement, 300)}` }))
     .sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }))
     .map((x) => x.line);
-  const ask = frame.meta.subscribeAsk?.key;
-  const parts = frame.meta.parts.map((p) => `- ${p.seq}. ${p.key}: ${p.words.min}–${p.words.max} words (about ${p.words.target})${p.ahead.length ? `; before ${p.ahead.join(', ')}, whose payoffs it must not give away` : ''}${p.key === ask ? "; it opens with the episode's one short ask to subscribe, which the channel asks for" : ''}`);
+  const parts = framePartLines(frame.meta);
   const payoffs = frame.meta.stories.map((x) => `- ${x.key}: ${x.payoff.length ? x.payoff.map((k) => `${x.key}:${k}`).join(', ') : 'none'}`);
   const stories = frame.meta.stories.map((x) => x.key);
   return bounded([

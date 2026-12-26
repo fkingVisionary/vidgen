@@ -49,7 +49,7 @@ import { NO_PREFERENCES, PreferenceFields, RevisePanel, VersionHistory, VersionR
 import { AngleEditor, CandidateStory, DualScores, WhyCompelling } from '../components/story-v2.tsx';
 import { AboutLocal } from '../components/progress.tsx';
 import { formatDate, formatUsd } from '../format.ts';
-import { BRIEF_CHARS, STORY_FIX_WORDS, storyFix } from '../story-fix.ts';
+import { BRIEF_CHARS, STORY_FIX_WORDS, noteToSend, storyFix, type ArchitecturePreferences } from '../story-fix.ts';
 
 type Tab = 'candidates' | 'selection' | 'angles' | 'architecture' | 'opportunities' | 'quality' | 'runs';
 
@@ -219,7 +219,7 @@ export function StoryActions({
   const [archNotes, setArchNotes] = useState('');
   const [prefs, setPrefs] = useState<PreferenceState>(NO_PREFERENCES);
   const [gateNotes, setGateNotes] = useState('');
-  const mine = useStoryRequest(() => api.mineStory(p.id, brief.trim() || undefined), () => setBrief(null));
+  const mine = useStoryRequest(() => api.mineStory(p.id, noteToSend(brief) || undefined), () => setBrief(null));
   const build = useStoryRequest(
     () => {
       const preferences = preferencesInput(prefs);
@@ -233,7 +233,11 @@ export function StoryActions({
   const decide = useStoryRequest((decision: ApprovalDecision) => api.approve(p.id, { gate: 'STORY', decision, notes: gateNotes.trim() || undefined }), () => setGateNotes(''));
   const retry = useStoryRequest((jobId: string) => api.retryJob(jobId));
   const back = useStoryRequest(() => api.rewind(p.id, { to: 'STORY_SELECTION', reason: 'Back to the selection after a failed story architecture run' }));
-  const correct = useStoryRequest((a: { baseVersion: number; brief: string }) => api.reviseArchitecture(p.id, { ...a, aspects: [] }), onArchitectureQueued);
+  const correct = useStoryRequest(
+    ({ preferences, ...a }: { baseVersion: number; brief: string; preferences: ArchitecturePreferences | undefined }) =>
+      api.reviseArchitecture(p.id, { ...a, aspects: [], ...(preferences ? { preferences } : {}) }),
+    onArchitectureQueued,
+  );
   const error = mine.error ?? build.error ?? decide.error ?? retry.error ?? back.error ?? correct.error;
   const progress = p.events.find((e) => e.type === 'JOB_PROGRESS');
   const failedStory = p.status === 'FAILED' && p.failedFromStatus?.startsWith('STORY');
@@ -264,7 +268,8 @@ export function StoryActions({
       </p>
       <textarea value={brief} onChange={(e) => setBrief(e.target.value)} rows={mineAgain ? 6 : 2} maxLength={BRIEF_CHARS} aria-label="Brief for the mining pass" placeholder="Brief for the pass (optional) — e.g. find more stories about the courts and the contracts" className="mt-2 w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
       {mineAgain && STORY_FIX_WORDS.left(fix.brief) && <p className="text-xs text-stone-600">{STORY_FIX_WORDS.left(fix.brief)}</p>}
-      {mineAgain && fix.askedUnread && <p className="text-xs text-amber-800">{STORY_FIX_WORDS.askedUnread}</p>}
+      {mineAgain && fix.brief.sent.length > 0 && <p className="text-xs text-stone-600">{STORY_FIX_WORDS.addToNote}</p>}
+      {mineAgain && fix.askedUnread && <p className="text-xs text-amber-800">{STORY_FIX_WORDS.askedUnread.MINE_AGAIN}</p>}
       <AskFirst question={mineAgain ? STORY_FIX_WORDS.mineAsk : stepAsk('Run another mining pass', 'STORY_MINING')} off={busy} onYes={() => mine.mutate(undefined)}>
         {(ask) => (
           <button disabled={busy} onClick={ask} className={`${button} mt-1 ${mineAgain ? 'bg-sky-700 hover:bg-sky-600' : 'bg-stone-800'} text-white`}>
@@ -385,9 +390,10 @@ export function StoryActions({
           {/* The first button for stories that failed their check is in the mining box, with the note it sends. */}
           {mineAgain && <div className="mt-2 rounded-md bg-white p-3 text-stone-900 ring-1 ring-red-200">{remine}</div>}
           {fix.main === 'CORRECT' && STORY_FIX_WORDS.left(fix.brief) && <p className="mt-1 text-xs">{STORY_FIX_WORDS.left(fix.brief)}</p>}
+          {fix.main === 'CORRECT' && fix.askedUnread && <p className="mt-1 text-xs">{STORY_FIX_WORDS.askedUnread.CORRECT}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
             {fix.main === 'CORRECT' && (
-              <AskFirst question={STORY_FIX_WORDS.correctAsk(fix.baseVersion)} off={busy} onYes={() => correct.mutate({ baseVersion: fix.baseVersion, brief: fix.brief.text })}>
+              <AskFirst question={STORY_FIX_WORDS.correctAsk(fix.baseVersion)} off={busy} onYes={() => correct.mutate({ baseVersion: fix.baseVersion, brief: fix.brief.text, preferences: fix.preferences })}>
                 {(ask) => (
                   <button disabled={busy} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
                     {STORY_FIX_WORDS.correct}

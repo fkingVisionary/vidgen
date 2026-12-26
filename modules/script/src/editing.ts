@@ -5,8 +5,8 @@ import {
   ReviewScriptSectionInput,
   StoryArchitectureContentV2,
   UpdateScriptBlockInput,
-  runtimeTarget,
   scriptTiming,
+  versionTarget,
   type ScriptContent,
 } from '@docengine/core';
 import type { Database, Prisma, Project, Tx } from '@docengine/database';
@@ -85,7 +85,9 @@ async function editable(tx: Tx, scriptId: string): Promise<{ project: Project; s
 async function gateOf(tx: Tx, scriptId: string, project: Project, scope: ScriptScope, note: string) {
   const row = await tx.script.findUniqueOrThrow({ where: { id: scriptId }, include: SCRIPT_INCLUDE });
   const { draft, content } = toDraft(row);
-  const target = runtimeTarget(project);
+  // The length the job that made it was held to (KI-972): a script cut to fit its episode passed that check, and against
+  // the project's own range it was refused at approval as too short, with every version made from it.
+  const target = versionTarget(project, row.stats);
   // The same comparison the job made: the version it came from (its refrains must survive) and the lines kept on purpose.
   const baseId = content?.provenance.baseId ?? null;
   const previous = baseId && baseId !== scriptId ? ((await loadById(tx, baseId))?.draft ?? null) : null;
@@ -256,7 +258,8 @@ export class ScriptEditing {
         },
       };
       const languageVersionId = loaded.row.scenes[0]?.narrations[0]?.languageVersionId ?? (await tx.languageVersion.findFirstOrThrow({ where: { projectId, isMaster: true }, select: { id: true } })).id;
-      const target = runtimeTarget(project);
+      // A copy of a cut version is held to that length too: its record, with the length, is copied below.
+      const target = versionTarget(project, loaded.row.stats);
       const findings = checkScript(loaded.draft, scope, { target, factIssues: factIssuesOf(content) });
       const report = computeScriptReport({ findings, timing: scriptTiming(allBlocks(loaded.draft), target), content, notes: [`Restored from v${input.version} (no model calls)`], draft: loaded.draft });
       const saved = await saveVersion(tx, {

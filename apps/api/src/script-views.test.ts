@@ -1,6 +1,7 @@
-import { scriptTiming, type ProjectStatus, type ScriptEditorialActions, type ScriptVersionView } from '@docengine/core';
-import { computeScriptReport, type ScriptFinding } from '@docengine/script';
+import { scriptTiming, type ProjectStatus, type ScriptEditorialActions, type ScriptIssue, type ScriptVersionView } from '@docengine/core';
+import { computeScriptReport, frameReport, type ScriptFinding } from '@docengine/script';
 import { describe, expect, it } from 'vitest';
+import { carryFactIssues, type CarryArgs } from '../../../modules/script/src/carry.ts';
 import { scriptFix } from '../../web/src/script-fix.ts';
 import { editorialActions, savedReport } from './script-views.ts';
 
@@ -127,5 +128,29 @@ describe('one bad line has its own section written again, whatever else is remar
   it('a fault of the whole telling still has the whole script written', () => {
     expect(fixOf([wrong, { kind: 'CENTRAL_QUESTION_ABANDONED', ref: '2.1', detail: 'The central question is answered in block 2.1, not at the end of the film' }]).sections).toEqual([]);
     expect(fixOf([{ kind: 'SEQUENCE_MISSING', ref: 'S3', detail: 'Sequence 3 "The court" has no narration' }]).sections).toEqual([3]);
+  });
+});
+
+/** From what a version carries of an older one's fact issue, as the engine words it, to the button of the page. */
+describe('a critical fact issue of the presenter’s lines, in the version after the one it was found in', () => {
+  const issue = { kind: 'CLAIM_MISMATCH', severity: 'CRITICAL', ref: '3.1', note: 'the year is in no claim', resolution: 'open', checkedText: 'It was 1720.' } as unknown as ScriptIssue;
+  const draft = (text: string) => ({ sections: [{ sequence: 3, blocks: [{ key: '3.1', text, editedAt: null }] }] }) as unknown as CarryArgs['draft'];
+  const fixOf = (text: string) => {
+    const carried = carryFactIssues({ base: { version: 1, draft: draft('It was 1720.'), issues: [issue] }, draft: draft(text), keyMaps: [], reviewed: new Set(), rewritten: new Set([3]), found: [] });
+    expect(carried).toHaveLength(1);
+    // The fact checker could not answer: the section written again was read by nobody.
+    const report = savedReport(JSON.parse(JSON.stringify(frameReport([], { factCheck: null, carried, unavailable: 'overloaded', unchecked: [3], stories: [] }))));
+    if (!report.success) throw new Error('unreadable');
+    const shown = { version: 2, qualityReport: report.data, sections: [1, 2, 3].map((n) => ({ sequenceNumber: n })), content: null } as unknown as ScriptVersionView;
+    const yes = { allowed: true, reason: null };
+    return scriptFix(shown, { revise: yes, factCheck: yes });
+  };
+
+  it('its words were written again: only the fact check is due, not the same section once more', () => {
+    expect(fixOf('It was in 1721.')).toEqual({ does: 'FACT_CHECK' });
+  });
+
+  it('its words are still spoken: they are written again', () => {
+    expect(fixOf('It was 1720.')).toMatchObject({ does: 'REVISE', sections: [3], factCheckDue: true });
   });
 });

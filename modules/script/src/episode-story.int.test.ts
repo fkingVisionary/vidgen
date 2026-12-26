@@ -1,4 +1,4 @@
-import { QualityReport, historyEconomicsGuide, runtimeTarget, type JobType } from '@docengine/core';
+import { QualityReport, historyEconomicsGuide, runtimeFit, runtimeTarget, type JobType } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { JobRunner, PostgresJobQueue, ProjectService, createMockStageHandlers } from '@docengine/pipeline';
 import { ALL_MOCK, createProviders, type ProviderSet } from '@docengine/providers';
@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { PROMPT_VERSION, episodeStoryRules, scriptPromptVersion } from './prompts.ts';
 import type { WriterOutput } from './schemas.ts';
+import { ScriptEditing, recheckForApproval } from './editing.ts';
 import { createScriptStage } from './stage.ts';
 import { loadVersion } from './store.ts';
 import { FakeScriptAI } from './testing.ts';
@@ -211,6 +212,36 @@ describe('a story made after another of its episode (KI-972; fake AI, real datab
     const v4 = await revised({ baseVersion: 3, brief: 'The ending is flat: give the listener the last sale (test).' });
     expect(v4.row.targetDurationSec).toBe(180);
     expect(v4.row.stats).not.toHaveProperty('askedMaxSec');
+  });
+
+  it('a cut script is still measured against its cut when a person edits it, restores it or approves it, also where the minutes they set are all longer', async () => {
+    const s = setup();
+    const projectId = await approvedArchitecture(s, 'EPISODE_STORY');
+    await scripted(s, projectId);
+    await s.projects.reviseScript(projectId, { baseVersion: 1, brief: 'Cut this script to 140 seconds or less (test).', maxSec: 140 }, 'editor');
+    await s.runner.drain();
+    const v2 = (await loadVersion(db, projectId, 2))!;
+    expect(v2.row.qualityPassed).toBe(true);
+    // The least a person's minutes may be for this script to count as far too short for them.
+    const min = Math.ceil(v2.row.estimatedDurationSec! / 48) + 1;
+    const project = await db.project.update({ where: { id: projectId }, data: { targetMinutesMin: min, targetMinutesMax: min + 2, targetMinutesExplicit: true } });
+    expect(runtimeFit(v2.row.estimatedDurationSec!, runtimeTarget(project))).toBe('OFF');
+
+    const editing = new ScriptEditing(db);
+    const runtime = async (v: number) => QualityReport.parse((await loadVersion(db, projectId, v))!.row.qualityReport).checks.find((c) => c.id === 'runtime')!;
+    const block = await db.scriptBlock.findFirstOrThrow({ where: { scriptId: v2.row.id } });
+    await editing.editBlock(block.id, { delivery: { pace: 'NORMAL' } }, 'editor');
+    // The page names the length it was cut to, not the minutes of the project.
+    expect(await runtime(2)).toMatchObject({ status: expect.stringMatching(/PASS|WARN/), detail: expect.stringContaining('(2:20–2:20)') });
+
+    await editing.restore(projectId, { version: 1 }, 'editor');
+    // Version 1 was never cut: it answers to the minutes set.
+    expect((await runtime(3)).detail).toContain(`(${min}:00–${min + 2}:00)`);
+    const back = await editing.restore(projectId, { version: 2 }, 'editor');
+    expect((await runtime(back.version)).detail).toContain('(2:20–2:20)');
+
+    await new ProjectService({ db, scriptRecheck: recheckForApproval }).recordApproval(projectId, { gate: 'SCRIPT', decision: 'APPROVED' }, 'editor');
+    expect(await db.script.findFirstOrThrow({ where: { projectId, version: back.version } })).toMatchObject({ status: 'APPROVED', qualityPassed: true });
   });
 });
 

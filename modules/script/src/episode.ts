@@ -359,7 +359,10 @@ export function episodeTitleOf(theme: string): string {
 /** What one story's script names, which the INTRO of a title-flash episode never says. */
 export interface StorySpecifics {
   story: string;
-  /** Its people and places: words its script writes with a capital inside a sentence and never in lower case (lower-case tokens). */
+  /**
+   * Its people and places: words its script writes with a capital inside a sentence and never in lower case (lower-case
+   * tokens), and names made only of words that name nobody alone, whole ("first world war"; KI-979).
+   */
   names: string[];
   /** Its figures (every number of 10 and more it says, years among them). */
   figures: number[];
@@ -371,27 +374,47 @@ export interface StorySpecifics {
 const NOT_SPECIFIC = new Set(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'christmas', 'easter', 'god', 'lord', 'christ', 'the', 'and', 'you', 'your', 'his', 'her', 'its', 'our', 'their', 'one', 'this', 'that']);
 
 /**
+ * A word every greeting may need ("Great to have you back.", "New here?", "First, a warning."; KI-979): no name by
+ * itself, however a story's script writes it ("the Great Emu War", "New South Wales").
+ */
+const plainWord = (w: string): boolean => PLAIN_OPENERS.has(w) || (COMMON_SUBJECTS.has(w) && !NAMES_TOO.has(w));
+
+/**
  * A story's specifics from its approved script's blocks (SW-033): the names (people, places, ships, institutions:
  * words written with a capital inside a sentence and never in lower case), every number of 10 and more (figures and
  * years) and every calendar date. The presenter's own words (`own`: the channel's name and tagline, the presenter's
- * names, the episode's theme and title) are never a story's, so they are left out.
+ * names, the episode's theme and title) are never a story's, so they are left out. So is a plain word, but a name made
+ * of nothing else ("the First World War") is kept whole.
  */
 export function storySpecifics(story: string, texts: readonly string[], own: readonly string[] = []): StorySpecifics {
   const ownTokens = new Set(own.flatMap((w) => wordTokens(w)));
   const ownNumbers = new Set(own.flatMap((w) => spokenNumbers(w).map((n) => n.value)));
   const capital = new Set<string>();
   const lower = new Set<string>();
+  const whole = new Set<string>();
   for (const text of texts) {
     for (const sentence of sentences(text)) {
+      let run: string[] = [];
+      const endRun = () => {
+        if (run.length > 1 && run.every(plainWord) && !run.every((w) => ownTokens.has(w))) whole.add(run.join(' '));
+        run = [];
+      };
       rawWords(sentence).forEach((w, i) => {
         const token = wordTokens(w)[0];
         if (!token) return;
-        if (!/^\p{Lu}/u.test(w)) lower.add(token);
-        else if (i > 0) capital.add(token);
+        if (!/^\p{Lu}/u.test(w)) {
+          lower.add(token);
+          endRun();
+        } else if (i > 0) {
+          capital.add(token);
+          run.push(token);
+        }
       });
+      endRun();
     }
   }
-  const names = [...capital].filter((w) => w.length >= 3 && !lower.has(w) && !/^\d/.test(w) && !isNumberWord(w) && !MONTH_NAMES.includes(w) && !NOT_SPECIFIC.has(w) && !ownTokens.has(w)).sort();
+  const tokens = [...capital].filter((w) => w.length >= 3 && !lower.has(w) && !/^\d/.test(w) && !isNumberWord(w) && !MONTH_NAMES.includes(w) && !NOT_SPECIFIC.has(w) && !plainWord(w) && !ownTokens.has(w));
+  const names = [...tokens, ...whole].sort();
   const all = texts.join('\n');
   const figures = unique(spokenNumbers(all).map((n) => n.value)).filter((v) => v >= 10 && !ownNumbers.has(v)).sort((a, b) => a - b);
   const dates = unique(calendarDates(all).flatMap((d) => d.keys)).sort();
@@ -427,11 +450,14 @@ export function checkIntroSpoilers(s: FrameCheckSection, specifics: readonly Sto
     };
     for (const k of b.claimKeys) add(k, [storyOfKey(k)].filter(Boolean));
     const text = withoutIdioms(b.text);
-    for (const w of rawWords(text)) {
-      const token = wordTokens(w)[0];
-      if (!token || !/^\p{Lu}/u.test(w)) continue;
-      const of = specifics.filter((x) => x.names.includes(token)).map((x) => x.story);
-      if (of.length) add(w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''), of);
+    const words = rawWords(text);
+    const capitals = words.map((w) => (/^\p{Lu}/u.test(w) ? (wordTokens(w)[0] ?? '') : ''));
+    for (const at of words.keys()) {
+      const begins = (name: string) => name.split(' ').every((token, k) => token === capitals[at + k]);
+      for (const name of unique(specifics.flatMap((x) => x.names.filter(begins)))) {
+        const saidAs = words.slice(at, at + name.split(' ').length).join(' ');
+        add(saidAs.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''), specifics.filter((x) => x.names.includes(name)).map((x) => x.story));
+      }
     }
     const dates = calendarDates(text);
     for (const d of dates) add(d.text, specifics.filter((x) => d.keys.some((k) => x.dates.includes(k))).map((x) => x.story));
@@ -1617,7 +1643,7 @@ export function renderFrameContext(c: EpisodeFrameContext, only: ReadonlySet<num
   }
   if (c.flash) {
     out.push('', "# What the INTRO never says (each story's names, figures and dates, from its script): the theme and the promise only");
-    const named = (w: string) => `${w[0]!.toUpperCase()}${w.slice(1)}`;
+    const named = (name: string) => name.split(' ').map((w) => `${w[0]!.toUpperCase()}${w.slice(1)}`).join(' ');
     for (const x of c.flash.specifics) out.push(`${x.story}: ${[...x.names.map(named), ...x.figures.map(String), ...x.dates].join(', ') || '(nothing named)'}`);
   }
   out.push('', '# The stories, in playback order');

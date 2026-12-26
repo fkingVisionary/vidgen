@@ -21,6 +21,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { api } from '../api.ts';
 import { formatDate } from '../format.ts';
+import { chosenFor, type ArchitecturePreferences } from '../story-fix.ts';
 import { AskFirst } from './ask-first.tsx';
 import { Section } from './evidence.tsx';
 
@@ -71,10 +72,19 @@ export function preferencesInput(s: PreferenceState) {
   return Object.keys(out).length ? out : undefined;
 }
 
-export function PreferenceFields({ value: s, onChange, summary }: { value: PreferenceState; onChange: (s: PreferenceState) => void; summary: string }) {
+/** The fields as they stand for what was chosen for a version, so that a revision of it keeps them (KI-974). */
+export function preferenceState(chosen: ArchitecturePreferences | undefined): PreferenceState {
+  if (!chosen) return NO_PREFERENCES;
+  const { narrativeMode, povStrategy, centralQuestion } = chosen;
+  return { mode: narrativeMode ?? '', pov: povStrategy?.type ?? '', povText: povStrategy?.description ?? '', question: centralQuestion ?? '' };
+}
+
+/** `from`: the version whose choices the fields begin with, which is said and shown open. */
+export function PreferenceFields({ value: s, onChange, summary, from = null }: { value: PreferenceState; onChange: (s: PreferenceState) => void; summary: string; from?: number | null }) {
   return (
-    <details className="mt-1 text-sm">
+    <details className="mt-1 text-sm" open={from !== null}>
       <summary className="cursor-pointer text-stone-600">{summary}</summary>
+      {from !== null && <p className="mt-1 text-xs text-stone-600">These were chosen for v{from}, and are asked for again. Change or empty the ones that should not hold any more.</p>}
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <select value={s.mode} onChange={(e) => onChange({ ...s, mode: e.target.value as NarrativeMode | '' })} className="min-w-0 rounded-md border border-stone-300 px-2 py-1 text-sm" aria-label="Preferred narrative mode">
           <option value="">Narrative mode: the architect's choice</option>
@@ -118,7 +128,8 @@ export function reviseBlocked(view: StoryView, a: StoryArchitectureView): string
 export function RevisePanel({ project: p, view: v, architecture: a, onQueued }: { project: ProjectDetailView; view: StoryView; architecture: StoryArchitectureView; onQueued?: () => void }) {
   const [aspects, setAspects] = useState<RevisionAspect[]>([]);
   const [brief, setBrief] = useState('');
-  const [prefs, setPrefs] = useState<PreferenceState>(NO_PREFERENCES);
+  const chosen = chosenFor(a);
+  const [prefs, setPrefs] = useState<PreferenceState>(() => preferenceState(chosen));
   const [angle, setAngle] = useState('');
   const revise = useStoryRequest(
     () => {
@@ -135,7 +146,7 @@ export function RevisePanel({ project: p, view: v, architecture: a, onQueued }: 
     () => {
       setAspects([]);
       setBrief('');
-      setPrefs(NO_PREFERENCES);
+      setPrefs(preferenceState(chosen));
       setAngle('');
       onQueued?.();
     },
@@ -185,7 +196,7 @@ export function RevisePanel({ project: p, view: v, architecture: a, onQueued }: 
                 className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-sm"
               />
             </div>
-            <PreferenceFields value={prefs} onChange={setPrefs} summary="Preferences for the revision (optional): narrative mode, POV, central question" />
+            <PreferenceFields value={prefs} onChange={setPrefs} summary="Preferences for the revision (optional): narrative mode, POV, central question" from={chosen ? a.version : null} />
             {angles.length > 0 && (
               <label className="flex flex-col gap-1 text-sm sm:flex-row sm:items-center">
                 <span className="text-stone-600">Toward an explored angle (optional)</span>

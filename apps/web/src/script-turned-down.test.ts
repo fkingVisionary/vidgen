@@ -103,6 +103,13 @@ describe('the first line of the page of a script that was turned down (KI-972)',
     expect(text(script({ cost: { totalUsd: 0 } }))!.next).toMatch(/fresh draft\.$/);
   });
 
+  it('sends the presenter’s owner to the episode’s page for new lines: their own page writes no fresh draft (KI-974)', () => {
+    const view = { script: script(), scripts: [{ version: 3 }] } as unknown as ScriptView;
+    const { next } = turnedDownText(view, { status: 'SCRIPT_DRAFT', running: false, frame: true })!;
+    expect(next).toContain('Have it revised below, with your words, or tap “Write them again” on the episode’s page for new lines.');
+    expect(next).not.toContain('fresh draft');
+  });
+
   it.each(['SECTIONS', 'REFINE', 'NARRATE', 'FACT_CHECK', 'RESTORE'])('names no price by a version that was not written whole (%s)', (origin) => {
     expect(text(script({ origin, cost: { totalUsd: 0.12 } }))!.next).toMatch(/or write a fresh draft\.$/);
   });

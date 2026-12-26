@@ -39,6 +39,9 @@ describe('script styles', () => {
       SCRIPT: ['talks-to-one-viewer', 'evidence-language', 'payoff-lands', 'retention'],
       STORYBOARD: ['shows-the-evidence', 'payoff-shot'],
     });
+    // KI-977: what such a stage is told to draw for a record counts as showing it, not a page of writing alone.
+    const [, , evidence] = p.judgeCriteria.STORYBOARD!.find(([id]) => id === 'shows-the-evidence')!;
+    expect(evidence).toMatch(/the thing itself .*, a person holding it or reading it out, or its own graphic\?$/);
   });
 
   it('a guide without a style reads as DOCUMENTARY; every style is a valid guide value', () => {

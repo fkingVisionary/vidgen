@@ -1,6 +1,7 @@
 import {
   NARRATIVE_MODE_LABELS,
   POV_STRATEGY_LABELS,
+  stepAsk,
   type ProjectDetailView,
   type StoryAngle,
   type StoryExplorationView,
@@ -9,6 +10,7 @@ import {
 import { useMemo, useState } from 'react';
 import { api } from '../api.ts';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
+import { AskFirst } from './ask-first.tsx';
 import { HistoricalBadge } from './badges.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section, type SourceLike } from './evidence.tsx';
 import { useStoryRequest } from './revision.tsx';
@@ -116,9 +118,14 @@ function ExploreForm({ project: p, view: v, running, onQueued }: { project: Proj
             )}
           </div>
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Brief for the exploration (optional) — e.g. one angle should follow the buyers, another the courts" className="w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
-          <button disabled={explore.isPending || running} onClick={() => explore.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
-            Explore Alternative Angles
-          </button>
+          {/* KI-974: the studio has no usual cost for this step, so none is named. */}
+          <AskFirst question="Explore Alternative Angles? It can spend money: cost unknown (no price yet)." off={explore.isPending || running} onYes={() => explore.mutate(undefined)}>
+            {(ask) => (
+              <button disabled={explore.isPending || running} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+                Explore Alternative Angles
+              </button>
+            )}
+          </AskFirst>
         </>
       )}
       {explore.error && <p className="text-sm text-red-700">{explore.error.message}</p>}
@@ -418,6 +425,8 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
   );
   const blocked = fresh ? (v.editorial.angles.allowed ? null : v.editorial.angles.reason) : v.editorial.revise.reason;
   const short = !fresh && brief.trim().length < 10;
+  const off = develop.isPending || short || (!fresh && baseVersion === null);
+  const label = fresh ? 'Build an architecture on this angle' : `Revise v${baseVersion} toward ${a.key}`;
   if (!open) {
     return (
       <div className="border-t border-stone-100 pt-3">
@@ -449,9 +458,13 @@ function DevelopAngle({ project: p, view: v, exploration: e, angle: a, onQueued 
       )}
       <textarea value={brief} onChange={(x) => setBrief(x.target.value)} rows={3} aria-label={fresh ? 'Instructions for the architect' : 'Editorial brief'} className="w-full rounded-md border border-stone-300 px-2 py-1.5 text-sm" />
       <div className="flex flex-wrap gap-2">
-        <button disabled={develop.isPending || short || (!fresh && baseVersion === null)} onClick={() => develop.mutate(undefined)} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
-          {fresh ? 'Build an architecture on this angle' : `Revise v${baseVersion} toward ${a.key}`}
-        </button>
+        <AskFirst question={stepAsk(label, 'STORY_ARCHITECTURE')} off={off} onYes={() => develop.mutate(undefined)}>
+          {(ask) => (
+            <button disabled={off} onClick={ask} className={`${button} bg-sky-700 text-white hover:bg-sky-600`}>
+              {label}
+            </button>
+          )}
+        </AskFirst>
         <button onClick={() => setOpen(false)} className={`${button} bg-white text-stone-700 ring-1 ring-stone-300 hover:bg-stone-50`}>
           Cancel
         </button>
