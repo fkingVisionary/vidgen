@@ -1,235 +1,627 @@
 /**
- * The owner's journey over HTTP, as the dashboard drives it (PILOT-DRY), against a running rehearsal server
- * (server.ts). Every request is one the web app sends (apps/web/src/api.ts); nothing is written to the database.
+ * The owner's way through the pilot as it is (KI-985): one episode of FOUR stories, one story first, every step a tap
+ * (Manual), against a running rehearsal server (server.ts). It asks what the web app asks, taps what the pages offer,
+ * and stops with a plain reason where an owner could not go on: a hold that offers no choice, a hold that comes back
+ * after it was answered, a button that is off, or nothing that moves. It never approves the finished video, so nothing
+ * is published.
  *
- *   start:   health (every slot MOCK but a scripted AI), New video's readiness (the topic ideas), the channel set to L1
- *            as its page does, the readiness again (the warning gone), "Find stories" with the topic and the three
- *            named stories, then the episode's page until it is PITCHED; Start (Gate 1) with the owner's picks.
- *   watch:   the episode's page every few seconds, until it waits at Gate 2, holds for the owner, or stalls.
+ * On the way one story's outline, one script and the presenter's lines each fail their check once, the model is
+ * overloaded once, the voice service is down while stories 2 to 4 are recorded, and the Judge asks to drop a story that
+ * is already made. Each is answered by what the page offers for it.
  *
- * Each change of what the owner sees (the status, the "now" sentence, the hold's card, the stop on the rail, a lane,
- * the cost against the cap, a Needs-you card) is one line of JSON in $REHEARSAL_DIR/journey.jsonl, with the time.
+ *   BASE=http://127.0.0.1:3471 REHEARSAL_DIR=… pnpm exec tsx scripts/rehearsal/journey.ts all|report|<part>
  *
- *   BASE=http://127.0.0.1:3471 REHEARSAL_DIR=… pnpm exec tsx scripts/rehearsal/journey.ts start|watch [episodeId]
+ * `all` plays the parts not played yet, in order; a part's name plays up to the end of that part. Every tap, stop and
+ * find is saved as it happens ($REHEARSAL_DIR/journey.json), so a run that was ended goes on where it was. `report`
+ * (and the end of `all`) writes report.txt: the stops, what was found, the taps, the prices against the ledger, and the
+ * checks; it ends with an error when one of them does not hold. scripts/rehearsal/run.sh starts the server around it.
  */
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type {
+  EpisodeFinalView,
+  EpisodeFirstStoryView,
+  EpisodeNeedView,
+  EpisodePageView,
+  HealthView,
+  InboxView,
+  OwnerHoldChoice,
+} from '../../packages/core/src/index.ts';
+import { choiceCost, SHEET_WORDS } from '../../apps/web/src/episode-plan.ts';
+import {
+  changeProblem,
+  FIRST_STORY_WORDS,
+  makeRestNote,
+  makeRestPrices,
+  naming,
+} from '../../apps/web/src/first-story-plan.ts';
+import { FIX_READ, FIX_THIS, REHEARSAL_FAULTS, RehearsalMemory, type RehearsalFault } from './faults.ts';
+import { ProjectPages, type FaultAt } from './owner-steps.ts';
+import {
+  BASE,
+  dollarsIn,
+  down,
+  OPENED,
+  Phone,
+  Refused,
+  sleep,
+  Stuck,
+  type MoneyAt,
+  type Tap,
+  type TapFor,
+} from './phone.ts';
 
-const BASE = process.env.BASE ?? 'http://127.0.0.1:3471';
-const DIR = process.env.REHEARSAL_DIR ?? '.';
-const LOG = resolve(DIR, 'journey.jsonl');
 const CHANNEL = 'say-what';
 const TOPIC = 'Money that stopped working';
 const NAMED = ['Hanoi rat bounty, 1902', 'Diocletian’s price edict, 301 AD', 'Kipper- und Wipperzeit, 1620s'];
-const t0 = Date.now();
+const STORIES = 4;
 
-async function call<T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; json: T }> {
-  const res = await fetch(`${BASE}${path}`, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const text = await res.text();
-  let json: any = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {
-    json = { raw: text.slice(0, 500) };
-  }
-  return { status: res.status, json };
+const phone = new Phone();
+const m = phone.memory;
+
+/** What the rehearsal's own reading of the ledger answers (server.ts). */
+interface Ledger {
+  usd: number;
+  unpriced: number;
+  projects: { id: string; title: string; kind: string; status: string; usd: number }[];
+  jobs: { id: string; projectId: string; type: string; status: string; attempts: number; usd: number }[];
+  publications: number;
+}
+interface Moving {
+  file: string | null;
+  event: { createdAt: string; message: string } | null;
+  call: { startedAt: string; completedAt: string | null } | null;
+  job: { updatedAt: string } | null;
+  running: { type: string; status: string }[];
+}
+const ledgerOf = (id: string) => phone.get<Ledger>(`/api/rehearsal/ledger?episodeId=${id}`);
+const episodeOf = (id: string) => phone.get<EpisodePageView>(`/api/episodes/${id}`);
+const cents = (usd: number) => Math.round(usd * 100);
+
+// ── The parts ────────────────────────────────────────────────────────────────
+
+interface Part {
+  name: string;
+  /** The most it may take. Other work runs beside a rehearsal, so it is generous: what stands still is found sooner. */
+  minutes: number;
+  /** What is set to go wrong during it. */
+  faults?: readonly RehearsalFault[];
+  done: (e: EpisodePageView) => boolean;
 }
 
-function log(kind: string, data: Record<string, unknown>): void {
-  const line = { at: new Date().toISOString(), t: Math.round((Date.now() - t0) / 1000), kind, ...data };
-  appendFileSync(LOG, `${JSON.stringify(line)}\n`);
-  console.log(JSON.stringify(line).slice(0, 1200));
-}
+const madeStories = (e: EpisodePageView) => e.progress.stories.filter((s) => s.state === 'DONE').length;
+const beyond = (e: EpisodePageView, ...statuses: string[]) => !['PITCHING', 'PITCHED', ...statuses].includes(e.status);
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** What the owner sees of the episode, reduced to what changes. */
-function seen(e: any) {
-  const j = e.journey ?? {};
-  const p = e.progress ?? {};
-  return {
-    status: e.status,
-    // What the phone's page shows first (EpisodePage's Following reads the progress model): the now sentence, what
-    // needs the owner, and each story's step and what it is doing.
-    page: p.now ? `${p.now.sentence}${p.now.more ? ` · ${p.now.more}` : ''}` : null,
-    pageNeeds: (p.needsYou ?? []).map((n: any) => `${n.title}: ${n.detail ?? ''}`),
-    pageStories: (p.stories ?? []).map((x: any) => `${x.n} ${x.step}: ${x.doing} (${x.state})`),
-    pageFrame: p.frame ? `${p.frame.doing ?? p.frame.state ?? ''}` : null,
-    now: j.now?.sentence ?? null,
-    more: j.now?.more ?? null,
-    stop: j.stop ?? null,
-    stops: (j.stops ?? []).map((s: any) => `${s.stop}:${s.state}${s.percent ? `:${s.percent}` : ''}`).join(' '),
-    lanes: (j.lanes ?? []).map((l: any) => `${l.title ?? l.key}=${l.state ?? ''}${l.sentence ? `(${l.sentence})` : ''}`),
-    hold: e.openHold ? { kind: e.openHold.kind, code: e.openHold.code, sentence: e.openHold.sentence, choices: (e.openHold.choices ?? []).map((c: any) => `${c.action}${c.aboutUsd != null ? ` ~$${c.aboutUsd}` : ''}: ${c.label}`) } : null,
-    waiting: e.waiting ?? null,
-    cost: e.cost ? `$${e.cost.spentUsd} of $${e.cost.capUsd} (committed ${e.cost.committedUsd ?? '-'}, expected ${e.cost.expectedTotalUsd ?? '-'})${e.cost.over ? ' OVER' : ''}` : null,
-    cuts: (e.cuts ?? []).map((c: any) => `v${c.version}:${c.status}`),
-  };
-}
-
-async function inboxCards(): Promise<string[]> {
-  const r = await call('GET', '/api/inbox');
-  return (r.json?.cards ?? []).filter((c: any) => c.production?.kind === 'EPISODE' || c.episode).map((c: any) => `${c.kind}: ${c.label ?? ''} — ${c.sentence ?? ''}${c.detail ? ` (${c.detail})` : ''}`);
-}
+const PARTS: readonly Part[] = [
+  { name: 'start', minutes: 30, done: (e) => beyond(e) },
+  { name: 'story-1', minutes: 150, done: (e) => e.openHold?.kind === 'first-watch' },
+  // The change is asked for in it: it ends when "Make the rest" is tapped.
+  { name: 'fix-and-make-the-rest', minutes: 150, done: (e) => e.firstStory?.stage === 'REST' },
+  // The running order is made as the last script is approved, so what the Judge says of it is set before that.
+  { name: 'scripts', minutes: 120, faults: ['judge-drop'], done: (e) => beyond(e, 'COMMISSIONING', 'SCRIPTING') },
+  {
+    name: 'running-order',
+    minutes: 60,
+    faults: ['presenter-check'],
+    done: (e) => beyond(e, 'COMMISSIONING', 'SCRIPTING', 'ORDERING'),
+  },
+  { name: 'stories-2-to-4', minutes: 230, done: (e) => madeStories(e) === STORIES },
+  { name: 'presenter-and-assembly', minutes: 230, done: (e) => e.status === 'AWAITING_APPROVAL' && !e.openHold },
+];
 
 /**
- * The ideas' era spread as the owner reads the dropdown: each label's years (a year, a decade "2010s", a century "17th
- * century", BC/AD), modern from 1976 on (ERA-1's 50 years); a label with no year is "unlabelled". A rough reading for
- * the report; the app's own check is eraSpread (modules/judge).
+ * What is set to go wrong as a story comes to a step, by the number it was picked with. The stories are made side by
+ * side, so another one may reach the service first and meet it instead.
  */
-function spreadOf(topics: string[], eras: Record<string, string>) {
-  const yearOf = (label: string): number | null => {
-    const l = label.toLowerCase();
-    const c = /(\d{1,2})(?:st|nd|rd|th) century(\s*bc)?/.exec(l);
-    if (c) return (Number(c[1]) - 1) * 100 + 50 * (c[2] ? -1 : 1);
-    const y = /(\d{1,4})s?\s*(bc|bce)?/.exec(l);
-    if (y) return Number(y[1]) * (y[2] ? -1 : 1);
-    if (/present|today|now/.test(l)) return 2026;
-    return null;
-  };
-  let modern = 0;
-  let historic = 0;
-  const unlabelled: string[] = [];
-  for (const t of topics) {
-    const e = eras[t];
-    const y = e ? yearOf(e) : null;
-    if (y === null) unlabelled.push(t);
-    else if (y >= 1976) modern++;
-    else historic++;
+const STORY_FAULTS: Record<number, ReturnType<typeof faultsAt>> = {
+  2: faultsAt({ STORY_ARCHITECTURE: 'story-check', VISUAL_PLAN: 'model-busy' }),
+  3: faultsAt({ SCRIPT: 'script-check' }),
+  4: faultsAt({ VOICE: 'voice-down' }),
+};
+function faultsAt(of: Partial<Record<Parameters<FaultAt>[0], RehearsalFault>>): FaultAt {
+  return (step) => of[step] ?? null;
+}
+
+// ── One look at the episode's page ───────────────────────────────────────────
+
+/** What the page says, kept where it changed. */
+function look(e: EpisodePageView): void {
+  const p = e.progress;
+  phone.said('episode: now', `${p.now.sentence}${p.now.more ? ` ${p.now.more}` : ''}`);
+  phone.said('episode: needs you', p.needsYou.map((n) => `${n.title}: ${n.detail ?? ''} [${n.action}]`).join(' | '));
+  for (const s of p.stories) {
+    if (s.projectId && !m.stories[s.projectId]) m.stories[s.projectId] = s.n;
+    const was = s.projectId && m.stories[s.projectId];
+    const who = was && was !== s.n ? `story ${was}, now number ${s.n}` : `story ${s.n}`;
+    phone.said(`episode: ${who}`, `${s.step ?? 'done'}: ${s.doing}${s.needsYou ? ` (${s.needsYou})` : ''}`);
   }
-  return { topics: topics.length, labelled: topics.length - unlabelled.length, modern, historic, unlabelled };
+  if (p.frame) phone.said('episode: presenter', p.frame.steps.map((s) => `${s.label}: ${s.state}`).join(', '));
+  if (p.channelNote) phone.said('episode: channel note', p.channelNote.sentence);
 }
 
-/** The "Why?" row after a decision (LEARN-0): the owner taps chips, as WhyRow sends them. */
-async function why(ref: { id: string; ask: boolean; kind: string } | null | undefined, tags: string[], reason?: string): Promise<void> {
-  log('why-row', { ref });
-  if (!ref) return;
-  const r = await call('PATCH', `/api/decisions/${ref.id}/reason`, { tags, ...(reason ? { reason } : {}) });
-  log('why-answered', { status: r.status, body: r.json });
+const storyOf = (e: EpisodePageView, projectId: string | undefined): TapFor => {
+  if (projectId === e.frameProjectId) return 'presenter';
+  const n = projectId && m.stories[projectId];
+  return n ? `story ${n}` : 'episode';
+};
+
+/** The page of a story, or of the presenter's lines, with what is to go wrong on it. */
+function pagesOf(e: EpisodePageView, projectId: string): ProjectPages {
+  const who = storyOf(e, projectId);
+  return new ProjectPages(phone, who, projectId, STORY_FAULTS[Number(who.replace('story ', ''))]);
 }
 
-async function decisions(episodeId: string): Promise<void> {
-  const r = await call('GET', `/api/decisions?episodeId=${episodeId}`);
-  const all = await call('GET', '/api/decisions');
-  const rows = (r.json?.decisions ?? r.json?.items ?? r.json ?? []) as any[];
-  log('decisions', { status: r.status, filtered: Array.isArray(rows) ? rows.length : null, body: Array.isArray(rows) ? rows.map((d: any) => ({ id: d.id, kind: d.kind, stage: d.stage, episodeId: d.episodeId, agreement: d.agreement, reasonTags: d.reasonTags, reasonText: d.reasonText ?? d.reason, reasonAsked: d.reasonAsked, sourceKey: d.sourceKey, mock: d.mock })) : r.json, allStatus: all.status, allCount: Array.isArray(all.json?.decisions ?? all.json?.items ?? all.json) ? (all.json?.decisions ?? all.json?.items ?? all.json).length : all.json });
-}
-
-async function start(): Promise<string> {
-  writeFileSync(LOG, '');
-  const health = await call('GET', '/api/health');
-  const notMock = (health.json.providers ?? []).filter((p: any) => !p.mock).map((p: any) => `${p.kind}:${p.name}`);
-  log('health', { mockMode: health.json.mockMode, notMock, realStages: health.json.realStages, episodes: health.json.episodes });
-  const scripted = new Set(['AI:fake-ai', 'VOICE:scripted-voice', 'STORAGE:rehearsal-disk']);
-  if (notMock.some((p: string) => !scripted.has(p))) throw new Error(`A provider other than the rehearsal's scripted ones is not MOCK: ${notMock.join(', ')}`);
-
-  let r = await call('GET', `/api/channels/${CHANNEL}/episodes/readiness`);
-  for (let i = 0; i < 20 && r.json?.topicIdeas?.making; i++) {
-    await sleep(1500);
-    r = await call('GET', `/api/channels/${CHANNEL}/episodes/readiness`);
+/** Does the one thing the page asks for now. False: it asks for nothing that can be done yet. */
+async function act(e: EpisodePageView): Promise<boolean> {
+  const hold = e.openHold;
+  if (hold && !hold.atGate1 && hold.choices.length && (await answer(e, hold))) return true;
+  if (e.status === 'PITCHED' && !e.topUps?.pending) return start(e);
+  for (const need of e.progress.needsYou) {
+    if (need.projectId && (await step(e, need))) return true;
   }
-  log('readiness', { ready: r.json.ready, refusal: r.json.refusal, autonomy: r.json.autonomy, counts: r.json.counts, connection: r.json.connection, topicIdeas: r.json.topicIdeas });
-
-  // "Fresh ideas" (ERA-1): the sheet's button makes a new set now; each topic shows its era beside it.
-  const fresh = await call('POST', `/api/channels/${CHANNEL}/topic-ideas`, {});
-  log('fresh-ideas', { status: fresh.status, body: fresh.json, spread: spreadOf(fresh.json?.topics ?? [], fresh.json?.eras ?? {}) });
-  r = await call('GET', `/api/channels/${CHANNEL}/episodes/readiness`);
-  log('readiness-ideas', { topicIdeas: r.json.topicIdeas, spread: spreadOf(r.json.topicIdeas?.topics ?? [], r.json.topicIdeas?.eras ?? {}) });
-
-  const l1 = await call('PUT', `/api/channels/${CHANNEL}/autonomy`, { level: 'L1' });
-  log('autonomy', { status: l1.status, body: l1.json });
-  r = await call('GET', `/api/channels/${CHANNEL}/episodes/readiness`);
-  log('readiness', { ready: r.json.ready, autonomy: r.json.autonomy, three: r.json.counts?.find((c: any) => c.stories === 3) });
-
-  const pitched = await call('POST', `/api/channels/${CHANNEL}/episodes/pitch`, { stories: 3, suggest: 6, topic: TOPIC, named: NAMED });
-  log('find-stories', { status: pitched.status, body: pitched.json });
-  if (pitched.status !== 201) throw new Error('Find stories was refused');
-  return pitched.json.id as string;
+  if (hold && !hold.atGate1 && !hold.choices.length && !e.progress.needsYou.some((n) => n.projectId)) {
+    phone.stop({
+      for: 'episode',
+      code: hold.code ?? hold.kind ?? 'hold',
+      said: hold.sentence,
+      details: hold.details,
+      offered: [],
+      chosen: null,
+      since: hold.at,
+    });
+    throw new Stuck(`The episode is on hold and offers no choice: ${hold.sentence}`);
+  }
+  return false;
 }
 
-/** Watches the episode's page until `until` says so, it holds, or nothing has changed for `stallMs`. */
-async function watch(id: string, until: (e: any) => boolean, o: { stallMs?: number; everyMs?: number; stopOnHold?: boolean } = {}): Promise<any> {
-  const stallMs = o.stallMs ?? 20 * 60_000;
-  let last = '';
-  let lastCards = '';
-  let lastHold = '';
-  let changed = Date.now();
-  let away = 0;
+/** When a card of the episode's page was first found with nothing to do behind it, by what it says. */
+const nothingBehind = new Map<string, number>();
+
+/**
+ * Pages an owner cannot go on with. The others are gone on with first, so that one run finds all there is to find; the
+ * run ends with the first of these once nothing else is left to do (play()).
+ */
+const stuckAt = new Map<string, Stuck | Refused>();
+
+async function step(e: EpisodePageView, need: EpisodeNeedView): Promise<boolean> {
+  if (stuckAt.has(need.projectId!)) return false;
+  const done = await pagesOf(e, need.projectId!)
+    .next()
+    .catch((err: unknown) => {
+      if (!(err instanceof Stuck || err instanceof Refused)) throw err;
+      stuckAt.set(need.projectId!, err);
+      phone.log('stuck-at', { who: storyOf(e, need.projectId!), why: err.message });
+      return null;
+    });
+  if (!done) return false;
+  const key = `${need.projectId} ${need.title} ${need.detail}`;
+  if (done.tapped) {
+    nothingBehind.delete(key);
+    return true;
+  }
+  // The page was read a moment before the story's: only what stays so is a card that leads nowhere.
+  const since = nothingBehind.get(key) ?? Date.now();
+  nothingBehind.set(key, since);
+  if (Date.now() - since > 60_000) {
+    phone.find({
+      where: `episode page, card "${need.title}" [${need.action}]`,
+      said: `${need.detail ?? ''} (its page: ${done.why})`,
+      better: 'The card should lead to something to do, or not be there.',
+    });
+  }
+  return false;
+}
+
+/** Gate 1: the picks, "Make one story first" left on, Start. */
+async function start(e: EpisodePageView): Promise<boolean> {
+  const page = `/episodes/${e.id}`;
+  const pinned = e.picks.filter((p) => p.pinned);
+  const picked = e.picks.filter((p) => !p.pinned && p.status === 'PITCHED').slice(0, STORIES - pinned.length);
+  phone.said(
+    'episode: the stories to pick',
+    e.picks.map((p) => `${p.title} (${p.year}, ${p.place})${p.pinned ? ' asked for' : ''}`).join(' | '),
+  );
+  if (pinned.length + picked.length !== STORIES) {
+    throw new Stuck(
+      `Start needs ${STORIES} stories, and the page has ${pinned.length} asked for and ${picked.length} to pick`,
+    );
+  }
+  if (!e.oneStoryFirstDefault) {
+    throw new Stuck('"Make one story first" is not on by itself for a channel’s first episode');
+  }
+  for (const p of picked) phone.tap({ for: 'episode', page, tapped: `Pick “${p.title}”` });
+  phone.tap({ for: 'episode', page, tapped: SHEET_WORDS.start });
+  const first = picked.map((p) => p.key);
+  const decision = { decision: 'APPROVE', ...(first.length ? { first } : {}), oneStoryFirst: true };
+  await phone.send('POST', `/api/episodes/${e.id}/decision`, decision);
+  return true;
+}
+
+// ── The holds ────────────────────────────────────────────────────────────────
+
+/** Which of a hold's choices is taken: the first of these it offers. What is made is kept, nothing is thrown away. */
+const TAKEN = [
+  'ACCEPT',
+  'PROCEED',
+  'GRANT',
+  'CONTINUE',
+  'KEEP_LOOKING',
+  'SWAP',
+  'REOPEN',
+  'REPLACE',
+  'DROP',
+  'REPITCH',
+] as const;
+
+async function answer(e: EpisodePageView, hold: NonNullable<EpisodePageView['openHold']>): Promise<boolean> {
+  const code = hold.code ?? hold.kind ?? 'hold';
+  // The page may be read once more before the answer has cleared the hold: the same hold, not another.
+  if (m.stops.some((s) => s.code === code && s.since === hold.at)) return false;
+  const watch = hold.kind === 'first-watch';
+  const before = phone.stopsOfThisRun().filter((s) => s.since !== undefined);
+  const again = before.filter((s) => s.code === code && s.said === hold.sentence).length;
+  if (again > (watch ? m.fixAsked : 0)) {
+    throw new Stuck(`The same hold came back after it was answered: ${hold.sentence}`);
+  }
+  const who = storyOf(e, e.progress.needsYou.find((n) => n.kind === 'HOLD')?.projectId);
+  const offered = hold.choices.map((c) => `${c.label}${costOf(c)}`);
+  const taken =
+    watch && m.fixAsked === 0
+      ? hold.choices.find((c) => c.action === 'CHANGE')
+      : TAKEN.map((a) => hold.choices.find((c) => c.action === a)).find(Boolean);
+  phone.stop({
+    for: who,
+    code,
+    said: hold.sentence,
+    details: hold.details,
+    offered,
+    chosen: taken?.label ?? null,
+    since: hold.at,
+  });
+  if (!taken) throw new Stuck(`The hold offers nothing to go on with: ${hold.sentence}`);
+  for (const c of hold.choices) {
+    phone.said(`hold ${code}: ${c.action}`, `${c.label}${costOf(c)}${c.confirm ? ` / ${c.confirm}` : ''}`);
+  }
+  if (hold.kind === 'first-watch' || hold.kind === 'first-script') return firstStory(e, taken);
+
+  const page = `/episodes/${e.id}`;
+  const asks = choiceCost(taken.aboutUsd) || taken.confirm;
+  const tap = { for: who, page, tapped: taken.label, ...(costOf(taken) ? { price: costOf(taken).trim() } : {}) };
+  if (asks) phone.tapAsked({ ...tap, asked: taken.confirm ?? `${taken.label}?${costOf(taken)}` });
+  else phone.tap(tap);
+  await phone.send('POST', `/api/episodes/${e.id}/resume`, {
+    action: taken.action,
+    ...(taken.named === undefined ? {} : { named: taken.named }),
+    ...(taken.candidateKey === undefined ? {} : { candidateKey: taken.candidateKey }),
+  });
+  return true;
+}
+
+const costOf = (c: OwnerHoldChoice): string => {
+  const cost = choiceCost(c.aboutUsd);
+  return cost ? ` (${cost})` : '';
+};
+
+/** The two stops of "Make one story first", in the section that holds them: read, watched, changed, gone on with. */
+async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<boolean> {
+  const W = FIRST_STORY_WORDS;
+  const page = `/episodes/${e.id}`;
+  const v = await phone.get<EpisodeFirstStoryView>(`/api/episodes/${e.id}/first-story`);
+  if (v.judge) phone.said('story 1: the Judge', `${v.judge.verdict}: ${v.judge.summary} ${v.judge.notes.join(' ')}`);
+  if (v.stop === 'WATCH' && !v.video) throw new Stuck('Story 1 waits to be watched, and there is no video to play');
+  if (v.video) await playable(v.video.url, 'story 1');
+  const approved = m.taps.find((t) => t.for === 'story 1' && t.tapped === 'Approve Entire Script');
+  if (v.stop === 'READ' && approved) {
+    phone.find({
+      where: 'episode page: the script of story 1',
+      said: e.openHold?.sentence ?? naming(W.read.title, v.story?.title),
+      better: 'Its script was approved on its own page before: the owner is asked once, not twice.',
+    });
+  }
+  if (taken.action === 'CHANGE') {
+    const problem = changeProblem(FIX_THIS);
+    if (problem) throw new Stuck(`"${W.watch.fix}" does not take the note: ${problem}`);
+    if (!costOf(taken)) {
+      phone.find({
+        where: `episode page: "${W.watch.fix}", before "${W.send}"`,
+        said: naming(W.watch.fixNote, v.story?.title),
+        better: 'What the new video can cost, and one question before it is paid for, as "Make the rest" has.',
+      });
+    }
+    phone.tap({ for: 'story 1', page, tapped: W.watch.fix });
+    phone.tap({ for: 'story 1', page, tapped: `${W.send} (${FIX_THIS.length} characters)` });
+    await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CHANGE', note: FIX_THIS });
+    m.fixAsked += 1;
+    phone.save();
+    return true;
+  }
+  const budget = e.progress.budget;
+  const note =
+    v.stop === 'WATCH'
+      ? makeRestNote({
+          stories: v.rest.stories,
+          title: v.story?.title,
+          firstCostUsd: v.rest.spentUsd,
+          budget,
+          canRaise: true,
+          ...makeRestPrices(e.openHold),
+        })
+      : naming(W.read.looksGoodNote, v.story?.title);
+  phone.said('story 1: before going on', note);
+  const usd = dollarsIn(note);
+  const words =
+    v.stop === 'WATCH'
+      ? { tapped: W.watch.makeRest, asked: W.watch.makeRestAsk }
+      : { tapped: W.read.looksGood, asked: naming(W.read.looksGoodAsk, v.story?.title) };
+  phone.tapAsked({
+    for: v.stop === 'WATCH' ? 'episode' : 'story 1',
+    page,
+    ...words,
+    price: note,
+    ...(usd ? { usd } : {}),
+  });
+  await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CONTINUE' });
+  return true;
+}
+
+/** A video plays: the phone's player asks for its first bytes. */
+async function playable(url: string, what: string): Promise<void> {
+  const res = await fetch(`${BASE}${url}`, { headers: { range: 'bytes=0-1023' } });
+  const bytes = Buffer.from(await res.arrayBuffer());
+  const type = res.headers.get('content-type') ?? '';
+  const mp4 = bytes.subarray(4, 8).toString('latin1') === 'ftyp';
+  phone.log('video', { what, status: res.status, type, range: res.headers.get('content-range'), mp4 });
+  if (res.status !== 206 || !type.startsWith('video/') || !mp4) {
+    phone.find({
+      where: `${what}: its video`,
+      said: `${res.status} ${type}`,
+      better: 'A video the phone can play (ranged MP4).',
+    });
+  }
+}
+
+// ── Playing a part ───────────────────────────────────────────────────────────
+
+/** Nothing runs and nothing new has happened for this long: the episode has stopped, whatever its page says. */
+const STILL_MS = 6 * 60_000;
+/** The same while a job runs: no call, no event, no word from the job itself and no file that grows. */
+const STILL_RUNNING_MS = 25 * 60_000;
+
+async function movedAgoMs(): Promise<{ ms: number; running: number; last: string }> {
+  const x = await phone.get<Moving>('/api/rehearsal/moving');
+  const times = [x.file, x.event?.createdAt, x.call?.startedAt, x.call?.completedAt, x.job?.updatedAt];
+  const last = Math.max(0, ...times.filter((t) => !!t).map((t) => Date.parse(t!)));
+  return { ms: Date.now() - last, running: x.running.length, last: x.event?.message ?? 'nothing yet' };
+}
+
+async function play(part: Part, id: string): Promise<void> {
+  phone.part = part.name;
+  const end = Date.now() + part.minutes * 60_000;
+  let tapped = Date.now();
+  for (const f of part.faults ?? []) phone.arm(f);
   for (;;) {
-    // A server restart (rehearsed): the page cannot be reached for a while, as the phone finds it; the watch goes on.
-    const r = await call('GET', `/api/episodes/${id}`).catch((err: unknown) => ({ status: 0, json: { error: String(err) } }));
-    if (r.status === 0) {
-      if (!away) log('unreachable', { error: r.json.error });
-      away ||= Date.now();
-      await sleep(2000);
+    const e = await episodeOf(id);
+    look(e);
+    if (part.done(e)) break;
+    if (['DENIED', 'REJECTED', 'CANCELLED'].includes(e.status)) {
+      throw new Stuck(`The episode has ended: ${e.progress.now.sentence}`);
+    }
+    if (await act(e)) {
+      tapped = Date.now();
       continue;
     }
-    if (away) {
-      log('reachable-again', { afterMs: Date.now() - away });
-      away = 0;
+    if (Date.now() > end) {
+      throw new Stuck(
+        `"${part.name}" is not done after ${part.minutes} minutes. The page says: ${e.progress.now.sentence}`,
+      );
     }
-    if (r.status !== 200) {
-      log('episode-read-failed', { status: r.status, body: r.json });
-      await sleep(5000);
-      continue;
+    const moved = await movedAgoMs();
+    if (stuckAt.size && !moved.running) throw [...stuckAt.values()][0]!;
+    const still = Math.min(moved.ms, Date.now() - tapped);
+    if (still > (moved.running ? STILL_RUNNING_MS : STILL_MS)) {
+      // The last look: a step on a story's own page that the episode's page does not name.
+      if (!(await hiddenStep(e))) {
+        throw new Stuck(
+          `Nothing has moved for ${Math.round(still / 60_000)} minutes (last: ${moved.last}). ` +
+            `The page says: ${e.progress.now.sentence}`,
+        );
+      }
+      tapped = Date.now();
     }
-    const s = seen(r.json);
-    const key = JSON.stringify(s);
-    if (key !== last) {
-      log('episode', s);
-      last = key;
-      changed = Date.now();
-    }
-    const cards = await inboxCards().catch(() => JSON.parse(lastCards || '[]') as string[]);
-    if (JSON.stringify(cards) !== lastCards) {
-      log('needs-you', { cards });
-      lastCards = JSON.stringify(cards);
-    }
-    if (until(r.json)) return r.json;
-    if (r.json.openHold && JSON.stringify(r.json.openHold) !== lastHold) {
-      lastHold = JSON.stringify(r.json.openHold);
-      log('held', { hold: r.json.openHold });
-      if (o.stopOnHold !== false) return r.json;
-    }
-    if (!r.json.openHold) lastHold = '';
-    if (Date.now() - changed > stallMs) {
-      log('stalled', { forMs: Date.now() - changed });
-      return r.json;
-    }
-    await sleep(o.everyMs ?? 4000);
+    await sleep(2_500);
   }
+  await money(id);
+  m.doneParts.push(part.name);
+  phone.log('part-done', { taps: m.taps.length, stops: m.stops.length });
+  phone.save();
+}
+
+async function hiddenStep(e: EpisodePageView): Promise<boolean> {
+  const ids = [...e.progress.stories.map((s) => s.projectId), e.frameProjectId].filter((x): x is string => !!x);
+  for (const id of ids) {
+    if (!(await pagesOf(e, id).next()).tapped) continue;
+    const t = m.taps.at(-1)!;
+    phone.find({
+      where: `episode page, ${storyOf(e, id)}`,
+      said: `Nothing asks for the owner, while its own page waits for "${t.tapped}" (${t.page})`,
+      better: 'The episode’s page says that it waits, with a link to the step.',
+    });
+    return true;
+  }
+  return false;
+}
+
+/** What the pages say was spent, against the ledger: read while nothing is spent, between two equal readings of it. */
+async function money(id: string): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    const before = await ledgerOf(id);
+    const e = await episodeOf(id);
+    const after = await ledgerOf(id);
+    if (before.usd !== after.usd) {
+      await sleep(3_000);
+      continue;
+    }
+    const inLedger = (projectId: string | null) => after.projects.find((p) => p.id === projectId)?.usd ?? 0;
+    const stories = e.progress.stories
+      .map((s) => ({ n: m.stories[s.projectId ?? ''] ?? s.n, shownUsd: s.spentUsd, ledgerUsd: inLedger(s.projectId) }))
+      .sort((a, b) => a.n - b.n);
+    m.money.push({ part: phone.part, shownUsd: e.cost.spentUsd, ledgerUsd: after.usd, stories });
+    phone.log('money', { shown: e.cost.spentUsd, ledger: after.usd, stories });
+    if (cents(e.cost.spentUsd) !== cents(after.usd)) {
+      phone.find({
+        where: 'episode page: spent',
+        said: `$${e.cost.spentUsd}`,
+        better: `The ledger holds $${after.usd}`,
+      });
+    }
+    for (const s of stories) {
+      if (s.shownUsd === null || cents(s.shownUsd) === cents(s.ledgerUsd)) continue;
+      phone.find({
+        where: `episode page: spent on story ${s.n}`,
+        said: `$${s.shownUsd}`,
+        better: `The ledger holds $${s.ledgerUsd}`,
+      });
+    }
+    const cards = (await phone.get<InboxView>('/api/inbox')).cards;
+    const of = (c: (typeof cards)[number]) => (c.production ? `${c.label} (${c.production.title})` : c.label);
+    phone.said('home', cards.map((c) => `${of(c)}: ${c.sentence}${c.detail ? ` (${c.detail})` : ''}`).join(' | '));
+    return;
+  }
+  phone.log('money-not-read', { why: 'something is always being paid for' });
+}
+
+/** The channel set to Manual, then "Find stories" with the topic and the three stories the owner has in mind. */
+async function pitch(): Promise<string> {
+  phone.part = 'start';
+  const health = await phone.get<HealthView>('/api/health');
+  const real = health.providers.filter((p) => !p.mock).map((p) => `${p.kind}:${p.name}`);
+  const pretend = ['AI:fake-ai', 'VOICE:scripted-voice', 'IMAGE:scripted-images', 'STORAGE:rehearsal-disk'];
+  const other = real.filter((p) => !pretend.includes(p));
+  if (other.length) throw new Error(`Not a rehearsal server: ${other.join(', ')}`);
+  phone.log('server', { pretend: real, mock: health.providers.filter((p) => p.mock).map((p) => p.kind) });
+  await phone.send('PUT', `/api/channels/${CHANNEL}/autonomy`, { level: 'L0' });
+  phone.tap({ for: 'episode', page: '/new-video', tapped: SHEET_WORDS.findStories });
+  const body = { stories: STORIES, suggest: 6, topic: TOPIC, named: NAMED };
+  return (await phone.send<{ id: string }>('POST', `/api/channels/${CHANNEL}/episodes/pitch`, body)).id;
+}
+
+// ── The report ───────────────────────────────────────────────────────────────
+
+const sumOf = (ns: readonly number[]) => ns.reduce((a, b) => a + b, 0);
+const usd = (n: number) => `$${n.toFixed(2)}`;
+
+/** Each priced tap with the job it started, against what the ledger holds of that job. */
+function prices(taps: readonly Tap[], ledger: Ledger): { line: string; over: boolean }[] {
+  return taps.flatMap((t) => {
+    const job = t.jobId && ledger.jobs.find((j) => j.id === t.jobId);
+    if (!job || !t.usd) return [];
+    const said = t.usd.from === t.usd.to ? usd(t.usd.to) : `${usd(t.usd.from)} to ${usd(t.usd.to)}`;
+    return [
+      {
+        line: `${t.for}: ${t.price ?? t.asked} → said ${said}, the ledger has ${usd(job.usd)} (${job.type})`,
+        over: cents(job.usd) > cents(t.usd.to),
+      },
+    ];
+  });
+}
+
+async function report(id: string): Promise<boolean> {
+  const e = await episodeOf(id);
+  const final = await phone.get<EpisodeFinalView>(`/api/episodes/${id}/final`);
+  const ledger = await ledgerOf(id);
+  const last = m.money.at(-1);
+  const priced = prices(m.taps, ledger);
+  const people: TapFor[] = ['episode', 'story 1', 'story 2', 'story 3', 'story 4', 'presenter'];
+  const holds = m.stops.filter((s) => s.since !== undefined);
+  const twice = holds.filter((s, i) => holds.some((x, k) => k < i && x.code === s.code && x.said === s.said));
+  const finished = e.cuts.filter((c) => c.videoUrl);
+  if (final.cut?.videoUrl) await playable(final.cut.videoUrl, 'the finished video');
+  const checks: [string, boolean][] = [
+    ['it waits for the last approval', e.status === 'AWAITING_APPROVAL' && !e.openHold],
+    [
+      'four stories are in it',
+      madeStories(e) === STORIES && e.segments.filter((s) => s.storyProjectId).length === STORIES,
+    ],
+    ['there is one finished video', finished.length === 1 && !!final.cut?.videoUrl],
+    [
+      'no hold came twice (but the watching, once for each change asked for)',
+      twice.length <= m.fixAsked && twice.every((s) => s.code === 'first-watch'),
+    ],
+    ['every hold offered a choice', holds.every((s) => s.offered.length > 0)],
+    [
+      'what the pages say was spent is what the ledger holds',
+      !!last &&
+        cents(last.shownUsd) === cents(last.ledgerUsd) &&
+        last.stories.every((s) => cents(s.shownUsd ?? 0) === cents(s.ledgerUsd)),
+    ],
+    ['no step cost more than its page said', priced.every((p) => !p.over)],
+    ['every priced call has a price in the ledger', ledger.unpriced === 0],
+    ['the whole of "Fix this" reached the people who draw', new RehearsalMemory().count(FIX_READ) > 0],
+    ['everything that was to go wrong did', REHEARSAL_FAULTS.every((f) => m.armed.includes(f) && !down(f))],
+    ['nothing was sent to a publisher', ledger.publications === 0 && final.publication === null],
+  ];
+  const mayApprove = final.canApprove ? 'it can be approved' : `it cannot be approved: ${final.cannotApprove}`;
+  const fromTaps = sumOf(ledger.jobs.filter((j) => m.taps.some((t) => t.jobId === j.id)).map((j) => j.usd));
+  const spentOf = (x: MoneyAt) => x.stories.map((s) => `${s.n}: ${usd(s.shownUsd ?? 0)} and ${usd(s.ledgerUsd)}`);
+  const lines = [
+    `The rehearsal of a four-story episode (KI-985): ${e.theme}. Every service was a stand-in.`,
+    '',
+    'CHECKS',
+    ...checks.map(([what, ok]) => `  ${ok ? 'yes' : 'NO '}  ${what}`),
+    `  The page of the finished video: ${mayApprove}. It was not.`,
+    '',
+    'TAPS',
+    ...people.map((w) => {
+      const own = m.taps.filter((t) => t.for === w);
+      return `  ${w}: ${own.length} (${own.filter((t) => t.tapped === OPENED).length} of them to open a page)`;
+    }),
+    `  in all: ${m.taps.length}`,
+    '',
+    'STOPS',
+    ...m.stops.flatMap((s) => [
+      `  [${s.part}] ${s.for} · ${s.code}: ${s.said}`,
+      `      offered: ${s.offered.join(' / ') || 'nothing'}`,
+      `      taken: ${s.chosen ?? 'nothing'}`,
+      ...(s.details ? [`      details: ${s.details.slice(0, 400)}`] : []),
+    ]),
+    '',
+    'PRICES SAID BEFORE A TAP, AND WHAT IT CAME TO (the stand-ins’ prices are made up: only the sums can be compared)',
+    ...priced.map((p) => `  ${p.over ? 'OVER ' : ''}${p.line}`),
+    '',
+    'SPENT, AS THE PAGE SAYS AND AS THE LEDGER HOLDS',
+    ...m.money.map(
+      (x) => `  after ${x.part}: ${usd(x.shownUsd)} and ${usd(x.ledgerUsd)}; the stories ${spentOf(x).join(', ')}`,
+    ),
+    `  the jobs of the taps come to ${usd(fromTaps)} of ${usd(ledger.usd)}; the rest ran by itself`,
+    '',
+    'FOUND ON THE WAY',
+    ...(m.finds.length
+      ? m.finds.map((f) => `  [${f.part}] ${f.where}\n      said: ${f.said}\n      better: ${f.better}`)
+      : ['  nothing']),
+  ];
+  const text = `${lines.join('\n')}\n`;
+  writeFileSync(resolve(process.env.REHEARSAL_DIR ?? '.', 'report.txt'), text);
+  console.log(text);
+  return checks.every(([, ok]) => ok);
 }
 
 async function main(): Promise<void> {
-  const [cmd, arg] = process.argv.slice(2);
-  if (cmd === 'start') {
-    const id = await start();
-    const e = await watch(id, (x) => x.status === 'PITCHED' && !x.openHold, { stallMs: 5 * 60_000 });
-    if (e.status !== 'PITCHED' || e.openHold) return;
-    log('pick', { candidates: (e.candidates ?? []).map((c: any) => `${c.candidateKey} ${c.title} named=${c.named ?? '-'} ${c.status}`), picks: e.picks, named: e.named });
-    const decided = await call('POST', `/api/episodes/${id}/decision`, { decision: 'APPROVE' });
-    log('start-gate1', { status: decided.status, body: decided.json });
-    // The Gate 1 "Why?" row, answered once (LEARN-0), then the record as GET /api/decisions shows it.
-    await why(decided.json?.ownerDecision, ['makes-me-curious', 'fresh-story']);
-    await decisions(id);
-    console.log(`EPISODE ${id}`);
-    return;
+  const [want = ''] = process.argv.slice(2);
+  const names = PARTS.map((p) => p.name);
+  const upTo = want === 'all' ? names.length - 1 : names.indexOf(want);
+  if (upTo < 0 && want !== 'report') throw new Error(`usage: journey.ts all | report | ${names.join(' | ')}`);
+  if (upTo >= 0) {
+    m.episodeId ??= await pitch();
+    phone.save();
+    for (const part of PARTS.slice(0, upTo + 1)) if (!m.doneParts.includes(part.name)) await play(part, m.episodeId);
   }
-  if (cmd === 'watch') {
-    if (!arg) throw new Error('watch needs the episode id');
-    // THROUGH_HOLDS=1: a hold is logged and the watch goes on (the owner answers it from elsewhere).
-    await watch(arg, (x) => x.status === 'AWAITING_APPROVAL' || x.status === 'PUBLISHED' || x.status === 'CANCELLED', { stallMs: Number(process.env.STALL_MS ?? 25 * 60_000), stopOnHold: process.env.THROUGH_HOLDS !== '1' });
-    return;
-  }
-  if (cmd === 'decisions') {
-    if (!arg) throw new Error('decisions needs the episode id');
-    await decisions(arg);
-    return;
-  }
-  throw new Error('usage: journey.ts start | watch <episodeId> | decisions <episodeId>');
+  if (!m.episodeId) throw new Error('No episode was started yet');
+  if (want === 'all' || want === 'report') process.exitCode = (await report(m.episodeId)) ? 0 : 1;
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.stack : err);
-  process.exit(1);
+main().catch((err: unknown) => {
+  const stopped = err instanceof Stuck || err instanceof Refused;
+  phone.log(stopped ? 'stuck' : 'error', { why: err instanceof Error ? err.message : String(err) });
+  if (!stopped) console.error(err);
+  process.exitCode = 1;
 });

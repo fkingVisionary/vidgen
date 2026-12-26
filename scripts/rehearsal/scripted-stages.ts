@@ -1,12 +1,28 @@
 import type { Prisma } from '../../packages/database/src/index.ts';
 import type { StageHandler } from '../../packages/pipeline/src/index.ts';
 import { FAKE_CLAIMS, FAKE_CONTENT, FAKE_SOURCES } from '../../modules/story/src/testing.ts';
-import type { AppContainer } from '../../apps/api/src/container.ts';
-import type { ScriptedAI } from './scripted-ai.ts';
+import { createAnimationRenderStage } from '../../modules/animation/src/index.ts';
+import { freeDiskBytes } from '../../modules/episode-media/src/assemble.ts';
+import {
+  createEpisodeAssembleStage,
+  createEpisodeFrameRenderStage,
+  createEpisodeQaStage,
+} from '../../modules/episode-media/src/index.ts';
+import { frameCapUsd } from '../../modules/judge/src/index.ts';
+import {
+  ALL_MOCK,
+  createProviders,
+  type ImageProvider,
+  type ImageRequest,
+  type ImageResult,
+} from '../../packages/providers/src/index.ts';
+import { TARGET_STREAM } from '../../packages/render/src/index.ts';
+import { frameRenderOptions, type AppContainer } from '../../apps/api/src/container.ts';
+import type { Env } from '../../apps/api/src/env.ts';
 
 /**
  * The stages the rehearsal runs on scripted content (PILOT-DRY), installed in the running server's job runner in place
- * of the app's handlers. Only RESEARCH: with the research provider MOCK the app's RESEARCH stage is the MOCK
+ * of the app's handlers. RESEARCH: with the research provider MOCK the app's RESEARCH stage is the MOCK
  * placeholder, which leaves no dossier, so an episode's story cannot reach its COMMISSION gate; and the real research
  * stage needs a real search and a model that reads real pages. The scripted stage leaves what the real one leaves: a
  * dossier IN_REVIEW for the job, its sources and its verified claims (the story tests' Tulip dossier, which the
@@ -62,9 +78,89 @@ export const scriptedResearch: StageHandler = {
   },
 };
 
+/** The rehearsal's picture: big enough for every check of the media, small enough to draw four stories in minutes. */
+const SMALL = { width: 640, height: 360 };
+
+/**
+ * The free disk as the assembly is to read it. It asks for all that a full-size video of the length may take (7.6 GB
+ * for 25 minutes), and the small one was put together in about 0.6 GB: a fifth of what is asked for is plenty.
+ */
+async function roomForSmall(dir: string): Promise<number | null> {
+  const free = await freeDiskBytes(dir);
+  return free === null ? null : free * 5;
+}
+
+/**
+ * KI-985: the app's own media stages, wired as apps/api/src/container.ts wires them, at a small picture size. A story
+ * of five minutes at full size takes this machine longer than its three other stories may wait, and the rehearsal is
+ * about the owner's path through the episode, not about the pixels.
+ */
+function smallMediaStages(c: AppContainer, env: Env): Partial<Record<string, StageHandler>> {
+  const narrationAudio = (assemblyId: string) => c.voice.assemblyAudio(assemblyId);
+  const frameCap = (ctx: { project: { episodeId: string | null } }) => frameCapUsd(c.db, ctx.project.episodeId!);
+  const target = { ...TARGET_STREAM.video, ...SMALL };
+  return {
+    ANIMATION_RENDER: createAnimationRenderStage({
+      narrationAudio,
+      priceModel: env.AI_MODEL,
+      ...frameRenderOptions(env),
+      ...(env.ANIMATION_GAP_READER_MODEL ? { gapReaderModel: env.ANIMATION_GAP_READER_MODEL } : {}),
+      keyGuard: env.ANIMATION_KEY_GUARD,
+      keepStaging: env.ANIMATION_KEEP_STAGING,
+      lookThreshold: env.ANIMATION_LOOK_THRESHOLD,
+      lookRestage: env.ANIMATION_LOOK_RESTAGE === 'on',
+      directReview: env.ANIMATION_DIRECTOR_REVIEW === 'on',
+      sfxReuseAcrossVideos: env.SFX_REUSE_ACROSS_VIDEOS,
+      ...SMALL,
+    }),
+    EPISODE_FRAME_RENDER: createEpisodeFrameRenderStage({
+      narrationAudio,
+      frameCapUsd: frameCap,
+      ...frameRenderOptions(env),
+      ...SMALL,
+    }),
+    EPISODE_ASSEMBLE: createEpisodeAssembleStage({ target, freeBytes: roomForSmall }),
+    EPISODE_QA: createEpisodeQaStage({ qaModel: env.QA_MODEL!, frameCapUsd: frameCap, target }),
+  };
+}
+
+/**
+ * The app's MOCK pictures, charged as a picture service charges (KI-985): with free pictures the price before a render
+ * and the ledger after it left out the largest part of a story's cost.
+ */
+export const SCRIPTED_IMAGES = 'scripted-images';
+const USD_PER_PICTURE = 0.02;
+
+export class ScriptedImages implements ImageProvider {
+  private readonly inner = createProviders(ALL_MOCK).image;
+  readonly info: ImageProvider['info'] = {
+    kind: 'IMAGE',
+    name: SCRIPTED_IMAGES,
+    mock: false,
+    rates: [{ provider: SCRIPTED_IMAGES, unit: 'IMAGES', usdPerUnit: USD_PER_PICTURE }],
+  };
+  readonly defaults = { model: 'scripted' };
+
+  estimateCostUsd() {
+    return { usd: USD_PER_PICTURE, source: 'the rehearsal price' };
+  }
+
+  check() {
+    return this.inner.check();
+  }
+
+  async generate(req: ImageRequest): Promise<ImageResult> {
+    const r = await this.inner.generate(req);
+    const usage = [{ unit: 'IMAGES' as const, quantity: 1 }];
+    const meta = { ...r.meta, provider: SCRIPTED_IMAGES, mock: false, usage, actualCostUsd: USD_PER_PICTURE };
+    return { ...r, costUsd: USD_PER_PICTURE, meta };
+  }
+}
+
 /** Puts the scripted stages in the runner's handler table (the runner reads it per job). */
-export function installScriptedStages(c: AppContainer, _ai: ScriptedAI): void {
+export function installScriptedStages(c: AppContainer, env: Env): void {
   const handlers = (c.runner as unknown as { o: { handlers: Record<string, StageHandler> } }).o.handlers;
-  handlers.RESEARCH = scriptedResearch;
-  c.logger.warn({ scripted: ['RESEARCH'] }, 'rehearsal: scripted stages installed');
+  const media = smallMediaStages(c, env);
+  Object.assign(handlers, { RESEARCH: scriptedResearch }, media);
+  c.logger.warn({ scripted: ['RESEARCH'], small: Object.keys(media) }, 'rehearsal: scripted stages installed');
 }

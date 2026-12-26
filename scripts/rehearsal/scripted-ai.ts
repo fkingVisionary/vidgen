@@ -1,12 +1,15 @@
 import type { PitchCandidate, StoryTone } from '../../packages/core/src/index.ts';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { ProviderError } from '../../packages/providers/src/index.ts';
 import { COSTUME_DRAW_TASK, COSTUME_JUDGE_TASK, EPISODE_PACKAGE_TASK, EPISODE_PITCH_TASK, TOPIC_IDEAS_ERA_TASK, TOPIC_IDEAS_TASK, judgeTask } from '../../modules/judge/src/index.ts';
 import { THUMBNAIL_LAYOUTS } from '../../packages/core/src/index.ts';
 import { FakePitchAI, pitchStory, themedPitch } from '../../modules/judge/src/episodes/testing.ts';
 import { FakeStudioAI } from '../../modules/judge/src/testing.ts';
+import { fakeShot } from '../../modules/storyboard/src/testing.ts';
 import type { AIProvider, ObjectGenerationRequest, ObjectGenerationResult } from '../../packages/providers/src/index.ts';
 import type { WriterOutput } from '../../modules/script/src/schemas.ts';
+import { FIX_READ, FIX_THIS, RehearsalMemory } from './faults.ts';
 
 /**
  * The pilot rehearsal's scripted model (PILOT-DRY). The app's MOCK AI never invents structured content (it answers only
@@ -25,8 +28,12 @@ import type { WriterOutput } from '../../modules/script/src/schemas.ts';
  * - the episode's frame review (QA): no finding;
  * - the episode's Packager: five titles and three thumbnails, each citing an ESTABLISHED claim of its story.
  *
- * Not MOCK (so the real stages are wired), priced at FakeStudioAI's token rates. Nothing leaves the process.
+ * Not MOCK (so the real stages are wired), priced per token in two tiers (KI-985), so that every price a page shows can
+ * be held against the ledger. Nothing leaves the process.
  */
+
+/** The small vision model of the picture checks, as a deployment names one (ANIMATION_QA_MODEL). */
+export const VISION_MODEL = 'fake-vision';
 
 /** The owner's three named stories, as the pitch writer gives them (the e2e's PILOT), with the rest of its pitch. */
 const PILOT: Parameters<typeof pitchStory>[0][] = [
@@ -46,7 +53,15 @@ export function pilotPitch(theme: string) {
 }
 
 const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
-const meta = (user: string, out = 1_500) => ({ provider: 'fake-ai', model: 'fake-model', mock: false, usage: [{ unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) }, { unit: 'OUTPUT_TOKENS' as const, quantity: out }] });
+const meta = (user: string, out = 1_500, model = 'fake-model') => ({
+  provider: 'fake-ai',
+  model,
+  mock: false,
+  usage: [
+    { unit: 'INPUT_TOKENS' as const, quantity: Math.round(user.length / 4) },
+    { unit: 'OUTPUT_TOKENS' as const, quantity: out },
+  ],
+});
 
 /** A claim as the episode writer's and the Packager's prompts list it. */
 interface ListedClaim {
@@ -67,6 +82,12 @@ const FRAMING = [
   'So what do these stories have in common? People looked at a rule that could not work, and decided to live with it anyway.',
   'That is all from me for today. Remember that the strangest stories are usually the true ones, because that actually happened.',
 ];
+
+/** FRAMING[2] in other words, for the rewrite after the fact checker's note: a note stands while its words are spoken. */
+const WELCOME_AGAIN = 'Welcome to Say What, the channel for the stories nobody believes until they have checked the record.';
+
+/** The episode's one ask to subscribe: a framing line of its own, at most 16 words. */
+const SUBSCRIBE = 'If stories like this one make your day, subscribe, and let us look at the next.';
 
 const DELIVERY = { pace: 'NORMAL', energy: 'MEDIUM', emotion: 'CURIOUS', emphasis: [], pauseBefore: { length: 'NONE', reason: null }, pauseAfter: { length: 'NONE', reason: null } };
 
@@ -127,7 +148,7 @@ const STORY_PADDING = [
   'Behind every closed shutter, somebody was still trading, only more quietly.',
 ];
 
-/** About five and a half minutes of narration at the studio's speaking rate (the anthology's story target). */
+/** About five and a half minutes of narration at the studio's speaking rate (a story under 3:36 is refused). */
 const STORY_WORDS = 800;
 
 /**
@@ -166,12 +187,30 @@ export function padStory(out: WriterOutput, task: string, named = false): Writer
   };
 }
 
+/** The beats a shots call is asked for, as its prompt lists them: `- VB01 "title" 1.1:0 → 1.1:end: plan as …`. */
+const beatsToPlan = (prompt: string): { key: string; from: string; to: string }[] =>
+  [...prompt.matchAll(/^- (VB\d+) ".*?" (\S+) → (\S+): plan as /gm)].map((m) => ({
+    key: m[1]!,
+    from: m[2]!,
+    to: m[3]!,
+  }));
+
 export class ScriptedAI extends FakeStudioAI {
   readonly pitch = new FakePitchAI();
   /** Every task asked, in order (the rehearsal reports what ran on scripted answers). */
   readonly asked: string[] = [];
-  private cast = 0;
-  private storiesWritten = 0;
+  /** The staging model's price for a call that names no model, a small vision model's for the picture checks. */
+  override readonly info: AIProvider['info'] = {
+    kind: 'AI',
+    name: 'fake-ai',
+    mock: false,
+    rates: [
+      { provider: 'fake-ai', unit: 'INPUT_TOKENS', usdPerUnit: 3e-6 },
+      { provider: 'fake-ai', unit: 'OUTPUT_TOKENS', usdPerUnit: 1.5e-5 },
+      { provider: 'fake-ai', model: VISION_MODEL, unit: 'INPUT_TOKENS', usdPerUnit: 1e-7 },
+      { provider: 'fake-ai', model: VISION_MODEL, unit: 'OUTPUT_TOKENS', usdPerUnit: 5e-7 },
+    ],
+  };
 
   /** Shots a render's choreographer was asked about already (render number:shot key): the re-staging call answers them again. */
   private readonly staged = new Set<string>();
@@ -182,19 +221,37 @@ export class ScriptedAI extends FakeStudioAI {
     console.warn(JSON.stringify({ rehearsal: 'scripted-variant', at: new Date().toISOString(), what }));
   }
 
-  constructor(private readonly mock: AIProvider) {
+  constructor(
+    private readonly mock: AIProvider,
+    readonly memory = new RehearsalMemory(),
+  ) {
     super();
-    // A story of about five and a half minutes (the anthology's story target; the episode's window for three stories is
-    // 15 to 21.5 minutes with the frame): five sequences of 66 s, and its script brought to that length.
+    // A story of about five and a half minutes: five sequences of 66 s, and its script brought to that length.
     this.architectOptions = { secondsPerSequence: 66 };
+    // One shot a beat. The fake itself knows only the beats of its newest answer, and a story of this length is planned
+    // a section at a time: every section's beats first, then every section's shots.
+    this.shots = (prompt) => ({
+      shots: beatsToPlan(prompt).map((b) => fakeShot(b.key, { from: b.from, to: b.to })),
+      beats: [],
+    });
+    this.factChecker = () => {
+      const open = this.memory.fault('script-check');
+      if (open) this.note('script: the fact checker leaves one critical note open');
+      return factCheckAnswer(open ? '1.2' : null);
+    };
     this.writerTransform = (out, task) => {
-      const named = task !== 'script.rewrite' && this.storiesWritten++ === 0;
+      // The fake writer's rewrite of a section leaves out that its first block asks the script's question, and the page
+      // would have the owner pay for a second rewrite to put that right.
+      const asks = task === 'script.rewrite' && !out.centralQuestion.posedIn && out.sections[0]?.sequence === 1;
+      if (asks) out = { ...out, centralQuestion: { ...out.centralQuestion, posedIn: '1.1' } };
+      const named = task !== 'script.rewrite' && this.memory.next('stories written') === 1;
       if (named) this.note(`script: the first story written says "${NAMED_LINE}" (two names for the pronunciation pass)`);
       return padStory(out, task, named);
     };
     // The pilot's one uncertain name: the first name the pronunciation pass is asked about is left for the owner (60%).
-    this.pronunciations = [
+    this.pronunciations = this.memory.count('names asked') ? [] : [
       (names: string[]) => {
+        this.memory.next('names asked');
         this.note(`pronunciation: "${names[0]}" answered at 0.6 (left for the owner); ${names.length - 1} other name(s) at 0.95`);
         return { terms: names.map((term, i) => ({ term, method: 'DEFAULT' as const, confidence: i === 0 ? 0.6 : 0.95, note: i === 0 ? 'Not sure how the narrator should say it (rehearsal).' : 'An ordinary name of the language (rehearsal).' })) };
       },
@@ -225,13 +282,18 @@ export class ScriptedAI extends FakeStudioAI {
   private async answerOf<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     this.asked.push(req.task);
     const user = req.messages.map((m) => m.content).join('\n');
-    const answer = (object: unknown, out = 1_500): ObjectGenerationResult<T> => ({ object: req.schema.parse(object), meta: meta(user, out) });
+    if (user.includes(FIX_THIS.slice(-60))) this.memory.next(FIX_READ);
+    const answer = (object: unknown, out = 1_500): ObjectGenerationResult<T> => ({
+      object: req.schema.parse(object),
+      meta: meta(user, out, req.model),
+    });
     // The topic ideas, with or without the channel's era policy (ERA-1 asks a channel with one under its own task).
     if (req.task === TOPIC_IDEAS_TASK || req.task === TOPIC_IDEAS_ERA_TASK) return this.mock.generateObject(req);
     if (req.task === EPISODE_PITCH_TASK) {
       // The theme is the owner's topic (code keeps the writer's wording only when it carries the topic's words).
       if (!this.pitch.answers.length) this.pitch.queue(pilotPitch('Money that stopped working'));
-      return this.pitch.generateObject(req);
+      const r = await this.pitch.generateObject(req);
+      return { ...r, meta: meta(user, 3_000, req.model) };
     }
     if (req.task === EPISODE_PACKAGE_TASK) {
       // Kept for the report: what the Packager was asked (the rehearsal's scripted answer reads its story and claim lines).
@@ -251,10 +313,35 @@ export class ScriptedAI extends FakeStudioAI {
       return answer({ candidates: (labels.length ? labels : ['A']).map((label) => ({ label, scores: { onModel: 8, readsAtPhoneSize: 8, fitsTheme: 8, craft: 8, faceClear: 8 }, clean: true, notes: ['Scripted judgement (rehearsal).'] })) }, 300);
     }
     if (req.task === 'qa.episode.frames') return answer({ findings: [] }, 200);
+    if (req.task === 'story.architect') {
+      const failing = this.memory.fault('story-check');
+      if (failing) this.note('story: the outline has a person nobody wrote about (its check fails)');
+      this.architectOptions = { secondsPerSequence: 66, ...(failing ? { inventPerson: 'Hendrik Fakename' } : {}) };
+    }
+    if (req.task.startsWith('storyboard.') && this.memory.fault('model-busy')) {
+      this.note(`${req.task}: the model answers that it is overloaded (once)`);
+      throw new ProviderError('fake-ai', 'overloaded (rehearsal)', true, { status: 529 });
+    }
     if (req.task === 'script.episode' || req.task === 'script.episode.repair') return answer(frameWriter(user), 2_000);
-    if (req.task === 'script.episode.factCheck') return answer({ verdict: 'Every fact is a story claim, cited and worded as its verdict allows (rehearsal).', issues: [], edits: [], removals: [], insertions: [] }, 300);
+    if (req.task === 'script.episode.factCheck') {
+      const open = this.memory.fault('presenter-check');
+      if (open) this.note("presenter's lines: the fact checker leaves one critical note open");
+      // Not the first section: it is the episode's title, which no writer changes.
+      return answer(factCheckAnswer(open ? '2.1' : null), 300);
+    }
     if (req.task.startsWith('animation.')) return answer(this.animation(req.task, user, req.system ?? ''), 2_000);
     if (req.task === judgeTask('ANIMATION')) this.renderEscalation();
+    if (req.task === judgeTask('EPISODE') && this.memory.fault('judge-drop')) {
+      // The digest names the stories already made, so that none of them is asked to go (KI-968): this answer does it.
+      const made = /Already made and paid for: (\w+)/.exec(user)?.[1] ?? 'S1';
+      this.note(`judge: the running order is sent back, and ${made}, a story already made, is to be dropped`);
+      (this.judgements.EPISODE ??= []).unshift({
+        verdict: 'SEND_BACK',
+        score: 5,
+        summary: 'One story does not fit the theme as the others do (rehearsal).',
+        fixes: [{ target: `story:${made}`, instruction: 'Take this story out of the episode (rehearsal).' }],
+      });
+    }
     return super.generateObject(req);
   }
 
@@ -275,10 +362,28 @@ export class ScriptedAI extends FakeStudioAI {
     (this.judgements.ANIMATION ??= []).unshift({ verdict: 'ESCALATE', summary, score: 5 });
   }
 
+  /** Scenes the director sent back once: read again, they are good. */
+  private readonly directed = new Set<string>();
+
+  /** The director's read of the staging (stage/direct-review.ts): the first scene goes back once, the rest is good. */
+  private directReview(user: string): unknown {
+    const n = this.memory.count('casts');
+    const keys = [...user.matchAll(/^## (\S+) \(/gm)].map((m) => m[1]!);
+    return {
+      scenes: keys.map((shotKey, i) => {
+        const id = `${n}:${shotKey}`;
+        const back = i === 0 && !this.directed.has(`${n}:`) && !this.directed.has(id);
+        if (back) this.directed.add(id).add(`${n}:`);
+        const issues = back ? ['The townsman only stands there: let him point (rehearsal).'] : [];
+        return { shotKey, score: back ? 5 : 8, issues };
+      }),
+    };
+  }
+
   /** The sample test's scripted animation answers (apps/api/src/sample.int.test.ts), with keys of their own per render. */
   private animation(task: string, user: string, system: string): unknown {
     if (task === 'animation.art-direction') {
-      const n = ++this.cast;
+      const n = this.memory.next('casts');
       const shots = [...user.matchAll(/^- (SH\d+):/gm)].map((m) => m[1]!);
       return {
         period: 'The story’s own time and place',
@@ -288,18 +393,51 @@ export class ScriptedAI extends FakeStudioAI {
         ],
         props: [{ key: `coin-purse-${n}`, name: 'A purse of coins', description: 'a small leather purse full of coins', reuse: false, sizeVsPerson: 0.12 }],
         sets: [{ key: `market-${n}`, name: 'Market square', description: 'a busy market square with stalls', reuse: false, shots: shots.length ? shots : ['SH001'] }],
+        unseen: [],
         notes: [],
       };
     }
-    if (task === 'animation.cast-qa') return { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, resemblesPresenter: false, rightPlace: true, matchesProportions: true, drawingDefects: [], issues: [] };
+    if (task === 'animation.cast-qa') {
+      return {
+        singleFigure: true,
+        fullBody: true,
+        plainWhiteBackground: true,
+        matchesStyleAnchor: true,
+        periodAppropriate: true,
+        noText: true,
+        keyoutClean: true,
+        resemblesPresenter: false,
+        rightPlace: true,
+        matchesProportions: true,
+        drawingDefects: [],
+        offBrief: [],
+        parts: ONE_PERSON,
+        otherThings: [],
+        objectDefects: [],
+        issues: [],
+      };
+    }
+    if (task === 'animation.cast-recheck') return recheckAnswer(user);
+    if (task === 'animation.gap-reader') return gapAnswer(user);
+    if (task === 'animation.direct-review') return this.directReview(user);
     if (task === 'animation.cast-review') return { consistent: true, distinguishable: true, periodAppropriate: true, flagged: [], notes: [] };
     if (task === 'animation.set-surfaces') return { floorY: 0.92, surfaces: [{ label: 'a market stall table', y: 0.66, x0: 0.6, x1: 0.8 }] };
     if (task === 'animation.look-judge') return { scenes: [...user.matchAll(/^- (SH\d+)/gm)].map((m) => ({ id: m[1]!, styleMatch: 8, legibility: 8, composition: 8, onBrief: 8, physics: 8, issues: [] })) };
     if (task !== 'animation.choreograph') throw new Error(`ScriptedAI: no scripted answer for ${task}`);
-    const n = this.cast;
+    const n = this.memory.count('casts');
     const sound = system.includes('THE SOUND\n');
     const popsOff = system.includes('NO WORDS ON THE PICTURE: the answer has no pops');
-    const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({ key: m[1]!, words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]) }));
+    const shots = [...user.matchAll(/^SHOT (SH\d+)[^\n]*\n([\s\S]*?)(?=^SHOT |(?![\s\S]))/gm)].map((m) => ({
+      key: m[1]!,
+      words: [...m[2]!.matchAll(/\bw\d+\b/g)].map((w) => w[0]),
+      heard: heardIn(m[2]!),
+    }));
+    const coins = ({ heard, words: all }: (typeof shots)[number]) => ({
+      cue: cueAt(heard, 1),
+      what: 'coins clinking in a purse',
+      at: heard[1]?.id ?? all[Math.min(all.length - 1, 1)]!,
+      length: 'short' as const,
+    });
     // The staging rehearsals (PILOT-DRY step 4): on the second story render, the first shot is first answered with nobody
     // on stage (the staging check sends it back once, and the re-staging answer has its people); on the third, the first
     // shot's people come on only after 70% of it, in every answer (the check still fails after the re-staging).
@@ -328,12 +466,76 @@ export class ScriptedAI extends FakeStudioAI {
           ...(popsOff ? {} : { pops: [] }),
           shapes: [],
           camera: i % 3 === 0 ? [{ at: w(0), zoom: 1, x: 0.5, y: 0.5, ease: 'smooth' }, { at: w(5), zoom: 1.08, x: 0.5, y: 0.5, ease: 'smooth' }] : [],
-          ...(sound ? { sound: { ambience: 'a busy market square, murmuring crowd', effects: i % 2 === 0 ? [{ cue: 'the purse of coins changes hands', what: 'coins clinking in a purse', at: w(1), length: 'short' as const }] : [] } } : {}),
+          ...(sound
+            ? { sound: { ambience: 'a busy market square, murmuring crowd', effects: i % 2 ? [] : [coins(shot)] } }
+            : {}),
         };
       }),
       newCast: { characters: [], poses: [{ character: `townsman-${n}`, pose: 'point', description: null }], props: [], sets: [] },
     };
   }
+}
+
+/** One person as the picture check counts them. */
+const ONE_PERSON = { heads: 1, arms: 2, hands: 2, legs: 2, eyes: 2 };
+
+/** The words a shot is heard over, with their ids, as the choreographer's prompt lists them. */
+const heardIn = (shot: string): { id: string; text: string }[] =>
+  [...(/words heard \(id text\): ([^\n]*)/.exec(shot)?.[1] ?? '').matchAll(/\b(w\d+) (\S+)/g)].map((w) => ({
+    id: w[1]!,
+    text: w[2]!,
+  }));
+
+/** The heard words around the i-th, as an effect quotes the words it sits on. */
+const cueAt = (heard: readonly { text: string }[], i: number): string =>
+  heard.slice(Math.max(0, i - 2), i + 2).map((h) => h.text).join(' ') || 'the purse of coins';
+
+/** The re-check of drawings approved before (cast/qa.ts): every drawing the prompt names is one whole person. */
+export function recheckAnswer(prompt: string) {
+  const named = /^Images: (.*)$/m.exec(prompt)?.[1] ?? '';
+  const drawings = [...named.matchAll(/DRAWING ([A-Z])\b/g)].map((m) => m[1]!);
+  return {
+    drawings: drawings.map((drawing) => ({
+      drawing,
+      otherThings: [],
+      parts: ONE_PERSON,
+      drawingDefects: [],
+      carries: [],
+      // Only a drawing the look judge complained about is asked whether that is in the drawing itself: it is not.
+      seen: prompt.includes(`CLAIM for DRAWING ${drawing}:`) ? false : null,
+    })),
+  };
+}
+
+/** The gap reader (stage/gap-reader.ts): every white area it is asked about is a part of the drawing. */
+export function gapAnswer(prompt: string) {
+  const colours = /coloured areas of this picture: ([A-Z, ]+)\./.exec(prompt)?.[1]?.split(',') ?? [];
+  return { areas: colours.map((c) => ({ colour: c.trim(), what: 'white cloth (rehearsal)', verdict: 'THING' })) };
+}
+
+/** What the fact checker's one critical note says. */
+const UNSOURCED = 'No source says this (rehearsal).';
+
+/** A fact check with nothing to say, or with one critical note on the block `open` that it does not put right. */
+export function factCheckAnswer(open: string | null) {
+  return {
+    verdict: open
+      ? 'One line says more than its evidence does (rehearsal).'
+      : 'Every fact is worded as its evidence allows (rehearsal).',
+    issues: open
+      ? [
+          {
+            ref: open,
+            severity: 'CRITICAL' as const,
+            kind: 'UNSUPPORTED_STATEMENT' as const,
+            note: UNSOURCED,
+          },
+        ]
+      : [],
+    edits: [],
+    removals: [],
+    insertions: [],
+  };
 }
 
 /** The claims a prompt lists under a heading line, until the next heading: "S1:C001 [ESTABLISHED · HIGH] …". */
@@ -369,6 +571,9 @@ export function frameWriter(prompt: string) {
   });
   const established = (cs: ListedClaim[]) => cs.filter((c) => c.verdict === 'ESTABLISHED');
   const block = (text: string, claimKeys: string[] = [], infoClass = claimKeys.length ? 'DOCUMENTED' : 'FRAMING', expression = 'neutral', pose = 'presenting') => ({ text, infoClass, claimKeys, delivery: DELIVERY, presenter: { expression, pose }, visualIntent: '' });
+  // The part that asks the viewer to subscribe, where the channel has the presenter do so (SW-055).
+  const asks = /^(?:WRITE |keep  )?\d+\. (T\d+) — .*; it opens with the ask to subscribe/m.exec(prompt)?.[1];
+  const welcome = prompt.includes(UNSOURCED) ? WELCOME_AGAIN : FRAMING[2]!;
   let f = 0;
   const fill = (blocks: ReturnType<typeof block>[], aim: number, max: number) => {
     const count = () => blocks.reduce((n, b) => n + words(b.text), 0);
@@ -384,7 +589,7 @@ export function frameWriter(prompt: string) {
       const teases = stories.flatMap((s) => established(s.tease).slice(0, 1)).map((c) => block(c.statement, [c.key], 'DOCUMENTED', 'thinking', 'investigating'));
       return { key: p.key, blocks: fill([block(FRAMING[0]!, [], 'FRAMING', 'thinking', 'reading_question'), ...teases, block(FRAMING[1]!, [], 'FRAMING', 'excited', 'presenting')], p.aim, p.max) };
     }
-    if (p.key === 'INTRO') return { key: p.key, blocks: fill([block(FRAMING[2]!, [], 'FRAMING', 'excited', 'presenting'), block(FRAMING[3]!), block(FRAMING[4]!, [], 'FRAMING', 'excited', 'shrug_laugh')], p.aim, p.max) };
+    if (p.key === 'INTRO') return { key: p.key, blocks: fill([block(welcome, [], 'FRAMING', 'excited', 'presenting'), block(FRAMING[3]!), block(FRAMING[4]!, [], 'FRAMING', 'excited', 'shrug_laugh')], p.aim, p.max) };
     if (p.key === 'CONCLUSION') {
       const landings = stories.flatMap((s) => established(s.payoff).slice(0, 1)).map((c) => block(c.statement, [c.key], 'DOCUMENTED', 'shocked', 'shocked'));
       return { key: p.key, blocks: fill([block(FRAMING[7]!, [], 'FRAMING', 'thinking', 'front'), ...landings, block(FRAMING[8]!, [], 'FRAMING', 'excited', 'presenting')], p.aim, p.max) };
@@ -392,7 +597,12 @@ export function frameWriter(prompt: string) {
     const n = Number(p.key.slice(1));
     const next = stories[n];
     const hook = next ? established(next.tease).slice(1, 2).concat(established(next.tease).slice(0, 1)).slice(0, 1) : [];
-    return { key: p.key, blocks: fill([block(FRAMING[5]!, [], 'FRAMING', 'thinking', 'front'), ...hook.map((c) => block(c.statement, [c.key], 'DOCUMENTED', 'investigating', 'presenting'))], p.aim, p.max) };
+    const ask = p.key === asks ? [block(SUBSCRIBE)] : [];
+    const turn = hook.map((c) => block(c.statement, [c.key], 'DOCUMENTED', 'investigating', 'presenting'));
+    // The line about the story just told, where the part has room for it beside what it has to say.
+    const room = p.max - words([...ask, ...turn].map((b) => b.text).join(' '));
+    const own = words(FRAMING[5]!) <= room ? [block(FRAMING[5]!, [], 'FRAMING', 'thinking', 'front')] : [];
+    return { key: p.key, blocks: fill([...ask, ...own, ...turn], p.aim, p.max) };
   });
   return { parts: out };
 }
@@ -454,8 +664,8 @@ export function episodePackage(prompt: string, system = '') {
   });
   return {
     titles,
-    lead: 'Three times money stopped meaning what everyone thought it meant, and the people who noticed first (rehearsal).',
-    summary: 'A bounty, an edict and a clipped coin: three true stories of money that stopped working (rehearsal).',
+    lead: 'Money that stopped meaning what everyone thought it meant, and the people who noticed first (rehearsal).',
+    summary: 'A bounty, an edict and a clipped coin: true stories of money that stopped working (rehearsal).',
     thumbnails,
     tags: ['money', 'strange history', 'say what'],
     notes: ['Scripted package for the pilot rehearsal.'],
