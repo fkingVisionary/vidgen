@@ -28,8 +28,8 @@ describe('owner sentences of the storyboard', () => {
 
   it('counts the blocking findings and says the first five', () => {
     const f = (n: number) => ({ kind: 'TREATMENT_MISSING' as const, ref: `SH00${n}`, detail: `SH00${n} has no treatment` });
-    expect(blockingWords([f(1)])).toBe('1 blocking finding: shot 1, treatment missing: has no treatment');
-    expect(blockingWords([1, 2, 3, 4, 5, 6].map(f))).toBe(`6 blocking findings: ${[1, 2, 3, 4, 5].map((n) => `shot ${n}, treatment missing: has no treatment`).join('; ')}; …`);
+    expect(blockingWords([f(1)])).toBe('1 thing to put right first: shot 1, treatment missing: has no treatment');
+    expect(blockingWords([1, 2, 3, 4, 5, 6].map(f))).toBe(`6 things to put right first: ${[1, 2, 3, 4, 5].map((n) => `shot ${n}, treatment missing: has no treatment`).join('; ')}; …`);
     expect(blockingWords([1, 2, 3, 4, 5, 6].map(f))).not.toMatch(CODE);
   });
 

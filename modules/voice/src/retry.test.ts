@@ -7,6 +7,7 @@ import { newRunConfig, type ProfileRow } from './config.ts';
 import type { VoiceScript } from './script.ts';
 import { ACCOUNT_REFUSAL, PROVIDER_REFUSAL, createVoiceStage, creditStop, storeAudio } from './stage.ts';
 import { sha256 } from './text.ts';
+import { voiceRetries } from './views.ts';
 
 /**
  * A run, a regeneration or a comparison the voice account stops for want of credits, and its retry (KI-913, KI-914):
@@ -60,6 +61,9 @@ class MeteredVoice extends MockVoiceProvider {
 }
 
 type Row = Record<string, any>;
+/** A row as the database gives it back: with `select`, the columns asked for and no other. */
+const columns = (row: Row, select?: Row): Row =>
+  select ? Object.fromEntries(Object.keys(select).map((key) => [key, row[key]])) : row;
 const matches = (row: Row, where: Row = {}): boolean =>
   Object.entries(where).every(([key, want]) => {
     if (want && typeof want === 'object' && 'in' in want) return (want.in as unknown[]).includes(row[key]);
@@ -132,13 +136,15 @@ function memory(voice: MockVoiceProvider, variants: readonly (string | null)[] =
       findUniqueOrThrow: async ({ where }: { where: Row }) => ({ ...runs.find((r) => r.id === where.id)!, chunks: chunks.filter((c) => c.runId === where.id).map(withCurrent) }),
     },
     voiceChunk: {
-      findMany: async ({ where, include }: { where: Row; include?: Row }) => chunks.filter((c) => matches(c, where)).map((c) => (include?.current ? withCurrent(c) : c)),
+      findMany: async ({ where, include, select }: { where: Row; include?: Row; select?: Row }) =>
+        chunks.filter((c) => matches(c, where)).map((c) => columns(include?.current ? withCurrent(c) : c, select)),
       findUnique: async ({ where }: { where: Row }) => withCurrent(chunks.find((c) => c.id === where.id)!),
       findUniqueOrThrow: async ({ where }: { where: Row }) => withCurrent(chunks.find((c) => c.id === where.id)!),
       update: update(chunks),
     },
     voiceGeneration: {
-      findMany: async ({ where }: { where: Row }) => takes.filter((t) => matches(t, where)).map((t) => ({ ...t, profile })),
+      findMany: async ({ where, select }: { where: Row; select?: Row }) =>
+        takes.filter((t) => matches(t, where)).map((t) => columns({ ...t, profile }, select)),
       findFirst: async ({ where }: { where: Row }) => newestFirst(takes.filter((t) => matches(t, where)))[0] ?? null,
       findUnique: async ({ where }: { where: Row }) => takes.find((t) => t.id === where.id) ?? null,
       findFirstOrThrow: async ({ where }: { where: Row }) => newestFirst(takes.filter((t) => matches(t, where)))[0]!,
@@ -625,5 +631,140 @@ describe('storing paid audio again (KI-970)', () => {
     // The storage has asked again for three minutes by itself: not nine.
     expect(await writes(away, 180_000)).toBe(1);
     expect(await writes(new ProviderError('s3', 'PUT a.mp3: HTTP 403', false, { status: 403 }), 100)).toBe(1);
+  });
+});
+
+describe('what a Retry costs, said before it is pressed (KI-993)', () => {
+  /** A price that makes one sentence of the script cost a few cents, so that rounding shows. */
+  const USD_PER_CHARACTER = 0.00123;
+  const priced = (voice: MeteredVoice, over: Partial<typeof voice.info> = {}): MeteredVoice => {
+    const rate = { provider: 'mock', unit: 'CHARACTERS' as const, usdPerUnit: USD_PER_CHARACTER, source: 'test rate' };
+    const rates = [rate];
+    return Object.create(voice, { info: { value: { ...voice.info, mock: false, rates, ...over } } }) as MeteredVoice;
+  };
+  type Studio = ReturnType<typeof studio>;
+  const allOf = (s: Studio): unknown => ({ runIds: s.runs.map((r) => r.id) });
+  const project = (s: Studio, status = 'FAILED') => ({ id: s.run.projectId, status: status as never });
+  const withJobs = (s: Studio, jobs: { id: string; input: unknown }[]) =>
+    ({ ...s.db, job: { findMany: async () => jobs } }) as never;
+  const asks = (s: Studio, input = allOf(s), status = 'FAILED', voice = priced(s.voice)) =>
+    voiceRetries(
+      { db: withJobs(s, [{ id: 'job-stopped', input }]), providers: { voice } },
+      project(s, status),
+    );
+  /** The figure said before the Retry, and what the Retry then really bought, at the same price. */
+  const retried = async (s: Studio, input?: Record<string, unknown>) => {
+    const [said] = await asks(s, input);
+    const before = s.voice.bought.length;
+    s.voice.credits = Infinity;
+    s.voice.downAfter = Infinity;
+    await s.job(input);
+    const sent = s.voice.bought.slice(before);
+    return { said: said!, parts: sent.length, cost: sent.reduce((n, text) => n + text.length, 0) * USD_PER_CHARACTER };
+  };
+
+  it('is what the Retry buys, rounded up to a cent, whatever stopped the recording', async () => {
+    const cases: [string, number, () => Promise<{ s: Studio; input?: Record<string, unknown> }>][] = [
+      ['out of credits after two of five', 3, async () => {
+        const s = studio(new MeteredVoice(), 1);
+        s.voice.credits = 2;
+        await s.job();
+        return { s };
+      }],
+      ['the service away after one', 4, async () => {
+        const s = studio(new MeteredVoice(), 1);
+        s.voice.downAfter = 1;
+        await s.job();
+        return { s };
+      }],
+      ['a part refused for its own text, which is not asked for again', 1, async () => {
+        const s = studio(new MeteredVoice(), 1);
+        s.voice.rejects.add(SENTENCES[1]!);
+        s.voice.credits = 3;
+        await s.job();
+        return { s };
+      }],
+      ['a part caught in the middle of its request', 5, async () => {
+        const s = studio(new MeteredVoice(), 1);
+        s.takesOf(1)[0]!.status = 'GENERATING';
+        return { s };
+      }],
+      ['one chosen part of a finished recording, refused', 1, async () => {
+        const s = studio(new MeteredVoice(), 1);
+        await s.job();
+        const input = { runIds: [s.run.id], generationIds: [s.retake(2).id] };
+        s.voice.credits = 0;
+        await s.job(input);
+        return { s, input };
+      }],
+      ['a comparison stopped in its first run', 9, async () => {
+        const s = studio(new MeteredVoice(), 1, ['A', 'B']);
+        s.voice.credits = 1;
+        await s.job();
+        return { s };
+      }],
+      ['nothing left to ask for', 0, async () => {
+        const s = studio(new MeteredVoice(), 1);
+        await s.job();
+        return { s };
+      }],
+    ];
+    for (const [why, parts, stopped] of cases) {
+      const { s, input } = await stopped();
+      const r = await retried(s, input);
+      expect(r.said, why).toMatchObject({ jobId: 'job-stopped', parts, mock: false });
+      expect(r.parts, why).toBe(parts);
+      expect(r.said.aboutUsd, why).toBeGreaterThanOrEqual(r.cost - 1e-9);
+      expect(r.said.aboutUsd - r.cost, why).toBeLessThan(0.01);
+    }
+  });
+
+  it('says no figure where none is sure, and nothing for a MOCK voice', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    s.voice.credits = 2;
+    await s.job();
+    // A MOCK voice records for nothing.
+    const free = { jobId: 'job-stopped', parts: 3, aboutUsd: 0, mock: true };
+    expect(await asks(s, undefined, 'FAILED', s.voice)).toEqual([free]);
+    // No price for the voice; a job with nothing to go by; a run that is gone; another voice provider now.
+    expect(await asks(s, undefined, 'FAILED', priced(s.voice, { rates: [] }))).toEqual([]);
+    expect(await asks(s, null)).toEqual([]);
+    expect(await asks(s, { runIds: ['run-gone'] })).toEqual([]);
+    expect(await asks(s, undefined, 'FAILED', priced(s.voice, { name: 'another' }))).toEqual([]);
+    // Past its narration nothing is tried again; the script it was made from is no longer the approved one.
+    expect(await asks(s, undefined, 'VOICE_COMPLETE')).toEqual([]);
+    s.run.scriptId = 'script-0';
+    expect(await asks(s)).toEqual([]);
+  });
+
+  it('reads only what the figure needs: never the timings of a take that is not asked for again', async () => {
+    const s = studio(new MeteredVoice(), 1);
+    s.voice.credits = 2;
+    await s.job();
+    const heavy = ['alignment', 'prepared', 'canonicalText', 'performanceText', 'qa'];
+    const spies = [vi.spyOn(s.db.voiceChunk, 'findMany'), vi.spyOn(s.db.voiceGeneration, 'findMany')];
+    expect((await asks(s))[0]).toMatchObject({ parts: 3 });
+    const asked = spies.flatMap((spy) => spy.mock.calls.map((call) => call[0] as { where: Row; select?: Row }));
+    // The open takes come as the stage itself reads them: they have no sound yet.
+    const whole = asked.filter((q) => !q.select);
+    expect(whole.map((q) => q.where.status)).toEqual([{ in: ['PENDING', 'GENERATING'] }]);
+    for (const { select } of asked) expect(heavy.concat('current').filter((x) => select?.[x])).toEqual([]);
+  });
+
+  it('leaves out and logs a figure that cannot be worked out: the page and the other jobs do not fail for it', async () => {
+    const s = studio(new MeteredVoice(), 1, ['A', 'B']);
+    s.voice.credits = 0;
+    await s.job();
+    // The second run's own chunk cannot be read as text any more.
+    s.chunks.find((c) => c.runId === s.runs[1]!.id)!.sourceText = null;
+    const jobs = s.runs.map((r) => ({ id: `job-of-${r.id}`, input: { runIds: [r.id] } }));
+    const warned: unknown[][] = [];
+    const logger = { warn: (...said: unknown[]) => void warned.push(said) };
+    const deps = { db: withJobs(s, jobs), providers: { voice: priced(s.voice) }, logger: logger as never };
+    expect((await voiceRetries(deps, project(s))).map((r) => r.jobId)).toEqual(['job-of-run-1']);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]![0]).toMatchObject({ projectId: s.run.projectId, jobId: 'job-of-run-2' });
+    // With nobody to tell, the page is all the same.
+    expect(await voiceRetries({ ...deps, logger: undefined }, project(s))).toHaveLength(1);
   });
 });

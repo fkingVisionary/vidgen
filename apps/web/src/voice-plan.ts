@@ -7,9 +7,12 @@ import {
   PRONUNCIATION_METHOD_LABELS,
   SCRIPT_TIMING,
   SENTENCE_ABBREVIATIONS,
+  SUGGESTIONS_FAILED,
   VOICE_PROFILE_ORIGIN_LABELS,
   VoiceConfigOverrides,
   VoiceTakeOverride,
+  isUndecidedName,
+  pronunciationSaying,
   wordsForSeconds,
   type ChunkingSettings,
   type ConfigProvenance,
@@ -24,9 +27,14 @@ import {
   type VoiceCostView,
   type VoicePlanView,
   type VoiceProductionView,
+  type VoicePronunciationView,
   type ApproveAllTakesView,
+  type ApprovePronunciationsInput,
+  type ApprovedNamesView,
   type NarrationKeptBy,
   type OldReadingsView,
+  type SuggestedNamesView,
+  type UpdatePronunciationInput,
   type VoiceProfileRef,
   type VoiceProfileView,
   type VoiceQaFinding,
@@ -38,7 +46,7 @@ import {
   type VoiceTakeConfigView,
   type VoiceView,
 } from '@docengine/core';
-import { formatUsd, withLocal } from './format.ts';
+import { aboutLocal, formatUsd, withLocal } from './format.ts';
 
 /**
  * The Voice page's arithmetic, kept out of the components: chunk sizes in
@@ -824,3 +832,149 @@ export function recordCard(kind: ProjectKind, plan: VoicePlanView | null, said: 
   const warning = /^The voice account\b/.test(plan.estimate.costNote) ? plan.estimate.costNote : null;
   return { label, facts, question: blocked ? null : question, blocked, names, warning };
 }
+
+// ── How names are said (KI-993) ──────────────────────────────────────────────
+
+/** One tap that decides several names, each as the page shows it. */
+export interface NamesAtOnce {
+  /** "Use all 3 suggestions": it says how many. */
+  label: string;
+  /** What is sent: exactly the names shown. */
+  names: ApprovePronunciationsInput['names'];
+  /** What each will be: "Alkmaar", "Say it as it is written". */
+  says: { term: string; saying: string }[];
+}
+
+/** What stands on top of the names: the suggestions to ask for, and what one tap can decide. */
+export interface NamesHelp {
+  /** The button that asks for suggestions, with its price; null: every open name has one, or they are on their way. */
+  ask: { label: string; note: string } | null;
+  /** That they are on their way, that the last tap failed, or which names got none. */
+  status: string | null;
+  /** Every suggestion shown, when more than one name has one. */
+  useAll: NamesAtOnce | null;
+  /** The names with no suggestion. */
+  asWritten: NamesAtOnce | null;
+}
+
+/** “A”, “B” and “C”; from five names on the first three and how many more. */
+function namesInWords(terms: readonly string[]): string {
+  const shown = (terms.length > 4 ? terms.slice(0, 3) : terms).map((t) => `“${t}”`);
+  const more = terms.length - shown.length;
+  if (more > 0) return `${shown.join(', ')} and ${more} more`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}` : (shown[0] ?? '');
+}
+
+/**
+ * KI-993: at Manual nothing had ever suggested how a name is said, so every name was typed or chosen by hand. The
+ * price is the server's own (the constant its budget check uses), written on the button, and nothing is asked for
+ * before the tap. The two taps for several names only ever touch names nobody has decided or begun to, and that a
+ * recording waits for: a name the voice profile says already keeps the profile's way of saying it.
+ */
+export function namesHelp(v: Pick<VoiceView, 'pronunciations' | 'names'>): NamesHelp {
+  const open = v.pronunciations.filter(isUndecidedName);
+  const suggested = open.flatMap((x) => (x.proposal ? [{ id: x.id, term: x.term, ...x.proposal }] : []));
+  const rest = open.filter((x) => !x.proposal);
+  const written = { method: 'DEFAULT' as const, pronunciation: null };
+  const other = rest.length === 1 ? 'Say the other one as written' : `Say the other ${rest.length} as written`;
+  return {
+    ask: askForNames(v.names, open.length),
+    status: namesStatus(v.names),
+    useAll:
+      suggested.length > 1
+        ? {
+            label: `Use all ${suggested.length} suggestions`,
+            names: suggested.map(({ id, method, pronunciation }) => ({ id, method, pronunciation })),
+            says: suggested.map(({ term, saying }) => ({ term, saying })),
+          }
+        : null,
+    // A single name has its own Save.
+    asWritten:
+      open.length > 1 && rest.length
+        ? {
+            label: suggested.length ? other : `Say all ${rest.length} of them as written`,
+            names: rest.map((x) => ({ id: x.id, ...written })),
+            says: rest.map((x) => ({ term: x.term, saying: pronunciationSaying(written) })),
+          }
+        : null,
+  };
+}
+
+function askForNames(n: VoiceView['names'], open: number): NamesHelp['ask'] {
+  if (!n?.asks || n.onItsWay) return null;
+  const { asks, without } = n;
+  const others = without === 1 ? 'the other one' : `the other ${without}`;
+  const all = open === 1 ? 'it' : 'them';
+  const which = asks < without ? `${asks} of them` : without < open ? others : all;
+  const about = [`about $${n.estimateUsd.toFixed(2)}`, aboutLocal(n.estimateUsd)].filter(Boolean).join(', ');
+  const price = n.mock ? 'practice: it costs nothing' : about;
+  const sure = 'The names it is sure of are decided at once; each of the others gets a suggestion for you to decide.';
+  const only = 'You get a suggestion beside each name. Nothing is decided until you tap.';
+  return { label: `Suggest how to say ${which} (${price})`, note: n.approves ? sure : only };
+}
+
+function namesStatus(n: VoiceView['names']): string | null {
+  if (!n) return null;
+  if (n.onItsWay) return 'Suggestions are on their way. They show here by themselves, usually within a minute.';
+  if (n.failed) return SUGGESTIONS_FAILED;
+  if (!n.unanswered.length) return null;
+  const it = n.unanswered.length === 1 ? 'it' : 'them';
+  return `No suggestion came back for ${namesInWords(n.unanswered)}: decide ${it} yourself below.`;
+}
+
+/** A tap for suggestions that failed: the server's own sentence, or, where no answer came, what is so all the same. */
+export function suggestError(e: Error): string {
+  const answered = typeof (e as { status?: unknown }).status === 'number' && !/^HTTP \d+$/.test(e.message);
+  if (answered) return e.message;
+  return (
+    'The answer did not reach this page. If the names were asked about, their suggestions show here by themselves: ' +
+    'wait a few minutes before you ask again. You can also decide each name yourself below.'
+  );
+}
+
+const namesAre = (n: number) => `${n} ${n === 1 ? 'name is' : 'names are'}`;
+
+/** What a tap for suggestions did where the page does not show it: the names decided at once (level L1 and up). */
+export const suggestedText = (r: SuggestedNamesView): string | null =>
+  r.approved.length ? `${namesAre(r.approved.length)} decided: ${namesInWords(r.approved)}.` : null;
+
+/** What a tap that decides several names did: how many, and those somebody decided another way meanwhile. */
+export function approvedText(r: ApprovedNamesView): string {
+  if (!r.changed.length) return `${namesAre(r.approved)} decided.`;
+  const done = r.approved ? `${namesAre(r.approved)} decided.` : 'Your tap decided nothing:';
+  const one = 'was decided meanwhile and is left as it is';
+  const more = 'were decided meanwhile and are left as they are';
+  return `${done} ${namesInWords(r.changed)} ${r.changed.length === 1 ? one : more}.`;
+}
+
+/** Beside a name that is open and no recording waits for: why, and what deciding it all the same would do. */
+export function notNeededText(x: Pick<VoicePronunciationView, 'notNeeded'>): string | null {
+  if (!x.notNeeded) return null;
+  const { ruleSays } = x.notNeeded;
+  if (!ruleSays) return 'No approved script says this name now, so no recording waits for it.';
+  const rule = `The voice profile already says how: ${ruleSays}.`;
+  return `${rule} There is nothing to decide; what you save here takes its place in this project.`;
+}
+
+/**
+ * One name's plain way to decide it: the voice's own reading while the box is empty, else what is written in it. `says`
+ * is what Save would have the voice say, `input` what it sends; null: nothing to save.
+ * A name said by sound letters (IPA or Arpabet, under "More ways to say it") keeps them while the box is empty.
+ */
+export function plainSaying(
+  x: Pick<VoicePronunciationView, 'method' | 'pronunciation' | 'status'>,
+  text: string,
+): { says: string; input: UpdatePronunciationInput | null } {
+  const alias = text.trim();
+  const letters = x.method === 'IPA' || x.method === 'CMU';
+  const kept = letters ? { method: x.method, pronunciation: x.pronunciation } : null;
+  const plain = alias ? { method: 'ALIAS' as const, pronunciation: alias } : null;
+  const next = plain ?? kept ?? { method: 'DEFAULT' as const, pronunciation: null };
+  const same = next.method === x.method && next.pronunciation === (x.pronunciation || null);
+  const input = same && x.status === 'APPROVED' ? null : { ...next, status: 'APPROVED' as const };
+  return { says: pronunciationSaying(next), input };
+}
+
+/** What the box starts with: the respelling the name has now. */
+export const plainStart = (x: Pick<VoicePronunciationView, 'method' | 'pronunciation'>): string =>
+  x.method === 'ALIAS' ? (x.pronunciation ?? '') : '';

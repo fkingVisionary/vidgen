@@ -1,4 +1,4 @@
-import { STORYBOARD_LIMITS, type StoryboardQaFinding, type StoryboardVersionView } from '@docengine/core';
+import { STORYBOARD_LIMITS, beatsWords, type StoryboardQaFinding, type StoryboardVersionView } from '@docengine/core';
 
 /** What the one-tap fix re-plans: the beats the blocking findings fall in, with the findings as the planner's instructions. */
 export interface BlockingFix {
@@ -90,25 +90,50 @@ export function blockingFix(v: Pick<StoryboardVersionView, 'qa' | 'shots' | 'bea
   return { beatKeys, findings, total, unplaced: blocking.length - placed, instructions };
 }
 
-/** The one-tap fix in the page's words. The number on the button is the number of findings the request names. */
+/**
+ * The one-tap fix in the page's words. The number on the button is the number of findings the request names. A finding
+ * that stops an approval is a "thing to put right first" here too, as in the list it stands over (KI-993).
+ */
 export interface FixWords {
   title: string;
   button: string;
-  /** What the tick confirms the paid job is for, after the beats it names ("to fix 9 of the 20 blocking findings now; the rest after"). */
+  /** What is re-planned, in the sentence that confirms it is paid for too: "beat 1", "beats 1 and 3". */
+  beats: string;
+  /**
+   * What the tick confirms the paid job is for, after the beats it names ("to fix 9 of the 20 things to put right now;
+   * the rest after").
+   */
   confirm: string;
   /** Said when some findings wait: how many, and how they are fixed. Null when every one is sent. */
   rest: string | null;
+  /** Said when some of what stops the approval is in no beat: the re-plan does not reach it. Null when all of it is. */
+  elsewhere: string | null;
 }
 
-export function fixWords(fix: Pick<BlockingFix, 'findings' | 'total'>): FixWords {
+export function fixWords(fix: Pick<BlockingFix, 'findings' | 'total' | 'beatKeys' | 'unplaced'>): FixWords {
   const n = fix.findings.length;
   const left = fix.total - n;
-  const all = n === 1 ? 'the blocking finding' : `the ${n} blocking findings`;
-  if (left <= 0) return { title: `Fix ${all} in one go`, button: `Fix ${n === 1 ? 'it' : `these ${n}`}`, confirm: `to fix ${all}`, rest: null };
+  const all = n === 1 ? 'the one thing to put right first' : `the ${n} things to put right first`;
+  const beats = beatsWords(fix.beatKeys);
+  const one = fix.unplaced === 1;
+  const others = one ? '1 other thing to put right is' : `${fix.unplaced} other things to put right are`;
+  const elsewhere = fix.unplaced > 0 ? `${others} not in a beat, so this does not reach ${one ? 'it' : 'them'}.` : null;
+  if (left <= 0) {
+    return {
+      title: n === 1 ? `Fix ${all}` : `Fix ${all}, in one go`,
+      button: `Fix ${n === 1 ? 'it' : `these ${n}`}`,
+      beats,
+      confirm: `to fix ${all}`,
+      rest: null,
+      elsewhere,
+    };
+  }
   return {
-    title: `Fix ${n} of the ${fix.total} blocking findings now`,
+    title: `Fix ${n} of the ${fix.total} things to put right now`,
     button: `Fix ${n} of these ${fix.total} now; the rest after`,
-    confirm: `to fix ${n} of the ${fix.total} blocking findings now; the rest after`,
+    beats,
+    confirm: `to fix ${n} of the ${fix.total} things to put right now; the rest after`,
     rest: `One request has room for ${n} of the ${fix.total}. The other ${left} ${left === 1 ? 'waits' : 'wait'}: fix ${left === 1 ? 'it' : 'them'} the same way once the new version is saved (a second paid job).`,
+    elsewhere,
   };
 }

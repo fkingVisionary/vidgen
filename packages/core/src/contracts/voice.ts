@@ -843,6 +843,30 @@ export const UpdatePronunciationInput = z
   .refine((v) => v.method === 'DEFAULT' || !!v.pronunciation, { message: 'an alias or phonemes are needed unless the voice reads it as it is', path: ['pronunciation'] });
 export type UpdatePronunciationInput = z.infer<typeof UpdatePronunciationInput>;
 
+/**
+ * KI-993: several names approved with one tap ("Use all the suggestions", "Say all of them as written"), each exactly
+ * as the page showed it: a suggestion that changed since is not approved unseen, and a name decided since is left as it
+ * is.
+ */
+export const ApprovePronunciationsInput = z.object({
+  names: z
+    .array(
+      z
+        .object({
+          id: z.uuid(),
+          method: z.enum(PRONUNCIATION_METHODS),
+          pronunciation: z.string().trim().max(200).nullable(),
+        })
+        .refine((v) => v.method === 'DEFAULT' || !!v.pronunciation, {
+          message: 'an alias or phonemes are needed unless the voice reads it as it is',
+          path: ['pronunciation'],
+        }),
+    )
+    .min(1)
+    .max(500),
+});
+export type ApprovePronunciationsInput = z.infer<typeof ApprovePronunciationsInput>;
+
 // ── Saved profiles and a project's choice ────────────────────────────────────
 
 /** A saved profile's name: unique among profiles, ignoring case. */

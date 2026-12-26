@@ -29,6 +29,8 @@ import type {
   UpdateScriptBlockInput,
   VoiceRenderPlan,
   ApproveAllTakesView,
+  ApprovedNamesView,
+  ApprovePronunciationsInput,
   CreateVoiceProfileFamilyInput,
   CreateVoiceRunInput,
   DecideVoiceGenerationInput,
@@ -38,6 +40,7 @@ import type {
   RegenerateVoiceInput,
   SaveRunAsProfileInput,
   UpdatePronunciationInput,
+  SuggestedNamesView,
   UpdateVoiceProfileFamilyInput,
   VoiceConfigOverrides,
   VoiceExperimentInput,
@@ -370,6 +373,12 @@ export const api = {
   approveAllTakes: (runId: string) => request<ApproveAllTakesView>('POST', `/api/voice/runs/${runId}/approve-all`),
   decideTake: (generationId: string, input: DecideVoiceGenerationInput) => request<{ runId: string }>('POST', `/api/voice/generations/${generationId}/decision`, input),
   updatePronunciation: (id: string, input: UpdatePronunciationInput) => request<{ ok: true }>('PATCH', `/api/voice/pronunciations/${id}`, input),
+  /** Ask how the names nobody has decided are said (one small paid call, KI-993). */
+  suggestNames: (id: string) =>
+    request<SuggestedNamesView>('POST', `/api/projects/${encodeURIComponent(id)}/voice/pronunciations/suggest`),
+  /** Approve several names at once, each as the page shows it (KI-993). */
+  approveNames: (id: string, input: ApprovePronunciationsInput) =>
+    request<ApprovedNamesView>('POST', `/api/projects/${encodeURIComponent(id)}/voice/pronunciations/approve`, input),
   /** The voices the configured provider offers (for a profile's voice). */
   voices: () => request<VoiceOption[]>('GET', '/api/voice/voices'),
   /** The saved voice profile library (global), with the configured provider's settings for forms; archived profiles too when asked. */

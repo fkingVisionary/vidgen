@@ -367,10 +367,57 @@ export interface VoicePronunciationView {
   /** The term that replaced it ("Thijs"), when the detector no longer finds this one (an entry never decided; it no longer blocks narration). */
   withdrawn: string | null;
   /**
+   * KI-993: open, though no recording of the approved script waits for it. `ruleSays`: how the voice profile's own rule
+   * says it already ("Say it like “HAR-lem”"); null: no approved script says the name now. Null or absent: it is
+   * decided, or a recording waits for it.
+   */
+  notNeeded?: { ruleSays: string | null } | null;
+  /**
    * What the pronunciation pass proposed for a name it left for the owner (an episode's story or frame), while the
-   * name is not approved; null or absent: the pass proposed nothing usable for it (KI-370).
+   * name is not approved; null or absent: the pass proposed nothing usable for it (KI-370). Where another part of the
+   * episode says the name already, that way of saying it comes first (KI-993).
    */
   proposal?: PronunciationProposalView | null;
+}
+
+/**
+ * KI-993: what a tap for suggestions would do for the names nobody has decided (`isUndecidedName`). Null or absent:
+ * none is open, or narration cannot be made here.
+ */
+export interface VoiceNamesView {
+  /** The names with no suggestion yet. 0: there is nothing to ask for. */
+  without: number;
+  /** Of those, how many one tap asks about (one call takes a batch). */
+  asks: number;
+  /** About what one tap costs; 0 with a practice AI. */
+  estimateUsd: number;
+  /** A practice AI answers: it costs nothing. */
+  mock: boolean;
+  /** From level L1 up the names it is sure of are decided at once; else it only suggests. */
+  approves: boolean;
+  /** Asked already, here or on another page, and not answered yet. */
+  onItsWay: boolean;
+  /** The last tap got no answer (SUGGESTIONS_FAILED). */
+  failed: boolean;
+  /** The names that were asked about and got nothing that can be used. */
+  unanswered: string[];
+}
+
+/** What a tap for suggestions did. */
+export interface SuggestedNamesView {
+  /** Asked by another tap already: its answer shows on the page when it comes. */
+  onItsWay: boolean;
+  /** The names that have a suggestion now and wait for the owner. */
+  suggested: string[];
+  /** The names decided at once (level L1 and up). */
+  approved: string[];
+}
+
+/** What a tap that approves several names did. */
+export interface ApprovedNamesView {
+  approved: number;
+  /** The names somebody decided another way since the page was read: left as they are. */
+  changed: string[];
 }
 
 /**
@@ -422,6 +469,8 @@ export interface VoiceView {
   runs: VoiceRunSummaryView[];
   run: VoiceRunView | null;
   pronunciations: VoicePronunciationView[];
+  /** KI-993: suggestions for the names still to decide. */
+  names?: VoiceNamesView | null;
   /** Null: every take says the names as the list does. */
   oldReadings: OldReadingsView | null;
   editorial: {
@@ -484,6 +533,21 @@ export interface NarrationRunView {
   oldNames?: number;
 }
 
+/** KI-993: about what trying one stopped recording again costs, where the voice stage's own rule can tell. */
+export interface VoiceRetryView {
+  /** The stopped job (VOICE, failed or cancelled). */
+  jobId: string;
+  /** The parts a Retry records: only those the job had not recorded yet. 0: none is left to ask for. */
+  parts: number;
+  /**
+   * What those parts cost at the voice's price for them, rounded up to a cent. Not a limit: a name respelled longer
+   * before the Retry, or a server restart in the middle of a part, adds to it.
+   */
+  aboutUsd: number;
+  /** A MOCK voice records them: it costs nothing. */
+  mock: boolean;
+}
+
 /** A project's narration in brief, for its next step. */
 export interface NarrationSummaryView {
   /** Voice runs made (of any script version). */
@@ -492,6 +556,8 @@ export interface NarrationSummaryView {
   chosen: (NarrationRunView & { reason: ChosenRunReason }) | null;
   /** The newest full run of the approved script: the narration the VOICE gate approves. */
   full: NarrationRunView | null;
+  /** KI-993: its stopped recordings a Retry can still take up, with what each costs (absent: none, or not known). */
+  retries?: VoiceRetryView[];
 }
 
 /**

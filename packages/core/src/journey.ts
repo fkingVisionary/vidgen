@@ -1,6 +1,7 @@
 import type { EpisodeStatus, JobType, ProjectStatus } from './enums.ts';
 import type { EpisodeNamedStoryView, EpisodeOpenHoldView, EpisodeOwnerTopUps, EpisodePickView, EpisodeView } from './contracts/episode.ts';
 import { holdKindOf } from './contracts/episode.ts';
+import { quoted } from './episode-hold.ts';
 import type { EpisodePublicationStatus, EpisodeWaitingView } from './episode-final.ts';
 import type { EpisodeProgressSummaryView, EpisodeProgressView } from './episode-progress.ts';
 import { statusIndex } from './pipeline.ts';
@@ -97,14 +98,16 @@ export interface JourneyLane {
 
 export interface JourneyNow {
   tone: JourneyTone;
-  /** What is happening, plainly: "Animating", "Writing story 2 of 3", "Waiting for you: approve the script". */
+  /** What is happening, plainly: "Animating", "Writing 2 of 3 stories", "Waiting for you: approve the script". */
   text: string;
   /** Machine work left, as an estimate ("about 1 h 40 min left"); null when nothing honest can be said. */
   left: string | null;
-  /** The one line: the text, then what is left ("Writing story 2 of 3 · about 10 min left"). */
+  /** The one line: the text, then what is left ("Writing “Rome's prices” · about 10 min left"). */
   sentence: string;
   /** A second line for the video's page ("About 1 h 40 min left. Nothing needs you."), or null. */
   more: string | null;
+  /** KI-993: the text is a service's trouble that holds up every story the episode waits for (sharedTrouble). */
+  trouble?: true;
 }
 
 export interface Journey {
@@ -330,8 +333,10 @@ export const JOURNEY_WORDS = {
     CANCELLED: 'Cancelled',
     HELD: 'Waiting for you: it is on hold',
     /** "Make one story first" (PILOT-SAFE-1, SW-040): its two stops. */
-    HELD_FIRST_SCRIPT: 'Waiting for you: read story 1’s script',
-    HELD_FIRST_WATCH: 'Waiting for you: watch story 1',
+    HELD_FIRST_SCRIPT: 'Waiting for you: read the script of {story}',
+    HELD_FIRST_WATCH: 'Waiting for you: watch {story}',
+    /** {story} while the first story has no title yet. */
+    FIRST: 'the first story',
     /** L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page. */
     HELD_FRAME: 'Waiting for you: the presenter’s lines',
     NEXT: 'Getting the next step ready',
@@ -346,7 +351,7 @@ export const JOURNEY_WORDS = {
   },
   /** The second line under QUEUED. */
   queuedMore: 'Nothing has picked it up yet.',
-  /** What the stories at one step are doing ("Writing story 2 of 3"). */
+  /** What the stories at one step are doing ("Writing “Rome's prices”", "Writing 2 of 3 stories"). */
   storiesDoing: { STORIES: 'Picking', RESEARCH: 'Researching', WRITING: 'Writing', VOICE: 'Voicing', PICTURES: 'Animating', FINISH: 'Finishing', OUT: 'Sending out' } satisfies Record<JourneyStop, string>,
   storiesYou: '{Stories} {waits} for you',
   storiesFailed: '{Stories} failed',
@@ -395,7 +400,24 @@ export function storiesWords(ns: readonly number[], total: number, of = true): s
   return of ? `${which} of ${total}` : which;
 }
 
-/** "Story 2 waits", "Stories 2 and 3 wait": the verb agrees with the stories. */
+/**
+ * KI-993: the same, for a sentence the owner reads. One story is said by its title, as its own line says it: "story 2"
+ * named nothing the owner knows it by, and its number changes with the running order. More than one is a count ("2 of
+ * 4 stories": two or three titles do not fit a phone's line, and the lanes under it say which). A story with no title
+ * keeps its number.
+ */
+export function storiesNamed(
+  ns: readonly number[],
+  total: number,
+  titleOf: (n: number) => string | null | undefined,
+): string {
+  if ((total === 1 && ns.length === 1) || (ns.length === total && total > 1)) return storiesWords(ns, total);
+  if (ns.length > 1) return `${ns.length} of ${total} stories`;
+  const title = titleOf(ns[0] ?? 0)?.trim();
+  return title ? quoted(title) : storiesWords(ns, total, false);
+}
+
+/** "“Rome's prices” waits", "2 of 3 stories wait": the verb agrees with the stories. */
 const agrees = (ns: readonly number[], singular: string, plural: string): string => (ns.length === 1 ? singular : plural);
 
 // ── A film ───────────────────────────────────────────────────────────────────
@@ -537,6 +559,11 @@ export interface EpisodeJourneyStory {
   queued?: boolean;
   /** Something about the story waits for the owner (a decision only they can make). */
   waitsForYou?: boolean;
+  /**
+   * KI-993: its queued job waits for a service that is down (null or absent: none does): what the story's own line says
+   * of it (serviceAwayWords), and when it is tried again (ms).
+   */
+  away?: { words: string; at: number } | null;
 }
 
 /** What is actually moving on an episode, as its read model finds it (V3). */
@@ -587,7 +614,9 @@ export function episodeOutSentence(p: { status: string; privacy: string; publish
 
 /** What an episode's journey reads: the merged episode contracts, and each story's own row. */
 export interface EpisodeJourneyInput {
-  episode: Pick<EpisodeView, 'status' | 'storiesTarget' | 'pilot' | 'hold' | 'candidates' | 'segments'>;
+  /** `firstStory`: the story made first (its title is said at its two stops; the others wait for it). */
+  episode: Pick<EpisodeView, 'status' | 'storiesTarget' | 'pilot' | 'hold' | 'candidates' | 'segments'> &
+    Partial<Pick<EpisodeView, 'firstStory'>>;
   stories: readonly EpisodeJourneyStory[];
   /** Machine work left as the progress model estimates it; absent or null: nothing is said about time. */
   left?: ProductionProgress['timing']['left'];
@@ -661,7 +690,7 @@ function storyLane(n: number, c: EpisodeJourneyInput['episode']['candidates'][nu
       // The Director moves an episode's stories: a story at a gate is the Judge's, at a milestone it waits its turn.
       // A failed story tried again (its job queued or running) is not said to have failed.
       const retried = failed && (story.working === true || story.queued === true);
-      const state: JourneyState = failed && !retried ? 'FAILED' : story.waitsForYou ? 'YOU' : story.working ? 'NOW' : retried ? 'WAITING' : gate ? 'NOW' : 'WAITING';
+      const state: JourneyState = failed && !retried ? 'FAILED' : story.waitsForYou ? 'YOU' : story.working ? 'NOW' : retried || story.away ? 'WAITING' : gate ? 'NOW' : 'WAITING';
       set(stop, state);
     }
   }
@@ -669,6 +698,23 @@ function storyLane(n: number, c: EpisodeJourneyInput['episode']['candidates'][nu
   const state: JourneyState = open ? open.state : 'DONE';
   const title = c ? c.title : fill(JOURNEY_WORDS.lane.EMPTY, { n });
   return { n, projectId: story?.projectId ?? c?.projectId ?? null, title, era: c?.era ? c.era : null, cells, state, word: laneWord(state, at), at };
+}
+
+/**
+ * KI-993: the one trouble that holds up every story the episode waits for, in the words those stories' own lines say
+ * it in, or null. Every one must be held up by it: a story that is being worked on, waits for the owner or has failed
+ * is what the episode waits for then, and two different troubles have no one sentence. The stories' next tries may be
+ * minutes apart: the soonest is said.
+ */
+export function sharedTrouble(
+  awaited: readonly (Pick<EpisodeJourneyStory, 'away' | 'working'> | null)[],
+): string | null {
+  const away = awaited.flatMap((s) => (s?.away && !s.working ? [s.away] : []));
+  if (away.length === 0 || away.length < awaited.length) return null;
+  // What is wrong is the words' first sentence; the rest says when it is tried again.
+  const wrong = (words: string) => words.split('. ')[0];
+  if (new Set(away.map((a) => wrong(a.words))).size > 1) return null;
+  return away.reduce((soonest, a) => (a.at < soonest.at ? a : soonest)).words;
 }
 
 /**
@@ -707,6 +753,8 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
   const ai = STEP_INDEX(at);
   const cellAt = (l: JourneyLane, stop: JourneyStop) => l.cells.find((x) => x.step === stop) ?? null;
   const numbers = (state: JourneyState) => lanes.filter((l) => cellAt(l, at)?.state === state).map((l) => l.n);
+  // A slot no story fills has no title of its own: it keeps its number.
+  const named = (ns: readonly number[]) => storiesNamed(ns, total, (n) => (picked[n - 1] ? lanes[n - 1]?.title : null));
 
   // The now.
   const w = JOURNEY_WORDS;
@@ -717,30 +765,39 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
   let tone: JourneyTone;
   let text: string;
   let more: string | null = null;
+  let trouble = false;
   if (ended) {
     tone = 'ENDED';
     text = w.episode[e.status as 'DENIED' | 'REJECTED' | 'CANCELLED'];
   } else if (held) {
     tone = 'YOU';
     const kind = holdKindOf(e.hold!.reason);
-    text = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? w.episode.HELD_FIRST_WATCH : kind === 'frame' ? w.episode.HELD_FRAME : w.episode.HELD;
+    const first = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? w.episode.HELD_FIRST_WATCH : null;
+    text = first ? fill(first, { story: e.firstStory?.title ? quoted(e.firstStory.title) : w.episode.FIRST }) : kind === 'frame' ? w.episode.HELD_FRAME : w.episode.HELD;
     more = kind === 'frame' ? w.more.heldFrame : w.more.held;
   } else if (LANE_STATUSES.has(e.status)) {
     const working = numbers('NOW');
     const you = numbers('YOU');
     const failed = numbers('FAILED');
-    const goesOn = (ns: number[]) => (ns.length ? fill(w.more.goesOn, { Stories: upper(storiesWords(ns, total, false)), goes: agrees(ns, 'goes', 'go') }) : null);
+    const goesOn = (ns: number[]) => (ns.length ? fill(w.more.goesOn, { Stories: upper(named(ns)), goes: agrees(ns, 'goes', 'go') }) : null);
+    // KI-993: the stories the episode waits for, all held up by one service: that is where it is. They are the ones not
+    // through this step; with "Make one story first" it is that story alone, whatever its step, until the rest start.
+    const first = e.firstStory && e.firstStory.stage !== 'REST' ? e.firstStory.projectId : null;
+    const awaited = first ? [first] : lanes.filter((l) => cellAt(l, at)?.state !== 'DONE').map((l) => l.projectId);
+    const down = sharedTrouble(awaited.map((id) => (id ? (storyOf.get(id) ?? null) : null)));
     if (you.length) {
       tone = 'YOU';
-      text = fill(w.storiesYou, { Stories: upper(storiesWords(you, total, false)), waits: agrees(you, 'waits', 'wait') });
+      text = fill(w.storiesYou, { Stories: upper(named(you)), waits: agrees(you, 'waits', 'wait') });
       more = goesOn(working);
     } else if (failed.length) {
       tone = 'FAILED';
-      text = fill(w.storiesFailed, { Stories: upper(storiesWords(failed, total, false)) });
+      text = fill(w.storiesFailed, { Stories: upper(named(failed)) });
       more = goesOn(working) ?? w.more.failed;
+    } else if (down) {
+      [tone, text, trouble] = ['WAITING', down, true];
     } else if (working.length) {
       tone = 'NOW';
-      text = `${w.storiesDoing[at]} ${storiesWords(working, total)}`;
+      text = `${w.storiesDoing[at]} ${named(working)}`;
     } else {
       [tone, text] = moving(act, w.episode.NEXT);
     }
@@ -770,7 +827,8 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
   const left = tone === 'NOW' ? aboutLeft(input.left) : null;
   if (tone === 'NOW') more = left ? fill(w.more.leftNothingNeedsYou, { Left: upper(left) }) : w.more.nothingNeedsYou;
   else if (tone === 'WAITING' && text === w.episode.QUEUED) more = w.queuedMore;
-  const now: JourneyNow = { tone, text, left, sentence: left ? `${text} · ${left}` : text, more };
+  const sentence = left ? `${text} · ${left}` : text;
+  const now: JourneyNow = { tone, text, left, sentence, more, ...(trouble ? { trouble: true as const } : {}) };
 
   // The stops.
   const current: JourneyState = tone === 'ENDED' ? 'WAITING' : tone;

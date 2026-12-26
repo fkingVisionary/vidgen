@@ -32,6 +32,7 @@ import {
   type VoiceScope,
   type VoiceSettingDescriptor,
   type VoiceView,
+  type UpdatePronunciationInput,
 } from '@docengine/core';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -53,6 +54,7 @@ import {
   NO_CONTEXT,
   approveAllText,
   approveStops,
+  approvedText,
   contextLabel,
   costText,
   costWords,
@@ -60,8 +62,12 @@ import {
   experimentRuns,
   finalNote,
   isEmptyOverrides,
+  namesHelp,
+  notNeededText,
   outsideNatural,
   overrideProblems,
+  plainSaying,
+  plainStart,
   plansEstimate,
   noOwnVoiceLabel,
   noPhonemesText,
@@ -81,10 +87,13 @@ import {
   sameOverrides,
   sizeLabel,
   splitFindings,
+  suggestError,
+  suggestedText,
   takesEstimate,
   versionEffective,
   voiceOpens,
   type EditedOverrides,
+  type NamesAtOnce,
 } from '../voice-plan.ts';
 
 type Tab = 'run' | 'generate' | 'pronunciation' | 'profile';
@@ -115,7 +124,7 @@ export function VoicePage() {
   const opened = useRef<{ id: string; run: number | undefined } | null>(null);
   if (project.data && opened.current?.id !== id) opened.current = { id, run: project.data.narration.chosen?.number };
   const shown = runNumber ?? (opened.current?.id === id ? opened.current.run : undefined);
-  const voice = useQuery({ queryKey: ['voice', id, shown], queryFn: () => api.voice(id, shown), enabled: runNumber !== undefined || project.isSuccess, refetchInterval: running ? 2_000 : false });
+  const voice = useQuery({ queryKey: ['voice', id, shown], queryFn: () => api.voice(id, shown), enabled: runNumber !== undefined || project.isSuccess, refetchInterval: (q) => (running ? 2_000 : q.state.data?.names?.onItsWay ? 3_000 : false) });
   // A link opens the tab it names: Audition & generate, or the names to decide (an episode's names hold, KI-370).
   const linkedTab = params.get('tab') === 'generate' ? 'generate' : params.get('tab') === 'pronunciation' ? 'pronunciation' : null;
   const [tab, setTab] = useState<Tab>(linkedTab ?? 'run');
@@ -149,7 +158,7 @@ export function VoicePage() {
     setParams(next);
     setTab('run');
   };
-  const pending = v.pronunciations.filter((x) => x.status !== 'APPROVED' && !x.withdrawn).length;
+  const pending = v.pronunciations.filter((x) => x.status !== 'APPROVED' && !x.withdrawn && !x.notNeeded).length;
   const chosen = chosenRun(v.runs, v.production.profile?.origin, v.project.id)?.run.number ?? null;
   // KI-975: a link that asks for the whole recording opens with the one card that records it, while that is next.
   const linked = params.get('scope') === 'full' ? ('FULL' as const) : undefined;
@@ -230,7 +239,7 @@ export function VoicePage() {
         {tab === 'generate' && (
           <GenerateTab key={linked ?? 'any'} view={v} projectId={p.id} onQueued={showRun} opens={opens} />
         )}
-        {tab === 'pronunciation' && <PronunciationTab view={v} items={v.pronunciations} />}
+        {tab === 'pronunciation' && <PronunciationTab view={v} projectId={p.id} items={v.pronunciations} />}
         {tab === 'profile' && <ProductionTab view={v} projectId={p.id} />}
       </div>
     </div>
@@ -1227,6 +1236,8 @@ export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCar
   });
   const card = recordCard(p.kind, plan.isError ? null : (plan.data ?? null), v.pronunciations);
   const aside = recordAside(p);
+  const { useAll } = namesHelp(v);
+  const [decided, setDecided] = useState<string | null>(null);
   const record = useVoiceRequest(async () => {
     const { run } = await api.createVoiceRun(p.id, recordRequest(plan.data!));
     onQueued(run);
@@ -1282,10 +1293,22 @@ export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCar
       ) : card.blocked ? (
         <div className="space-y-2">
           <p className="text-sm break-words text-red-800">{card.blocked}</p>
+          {card.names.length > 0 && useAll && (
+            <ul className="space-y-0.5 text-sm text-stone-800" data-suggested-names>
+              {useAll.says.map((s) => (
+                <li key={s.term} className="break-words">
+                  <span className="font-medium">{s.term}</span>: {s.saying}
+                </li>
+              ))}
+            </ul>
+          )}
           {card.names.length > 0 ? (
-            <button type="button" onClick={onNames} className={main}>
-              Decide the names ↓
-            </button>
+            <div className="flex flex-wrap items-start gap-2">
+              <button type="button" onClick={onNames} className={main}>
+                Decide the names ↓
+              </button>
+              {useAll && <DecideAtOnce projectId={p.id} of={useAll} onDone={setDecided} />}
+            </div>
           ) : (
             again('Check again')
           )}
@@ -1304,6 +1327,11 @@ export function RecordCard({ project: p, view: v, onQueued, onNames }: RecordCar
             </button>
           )}
         </AskFirst>
+      )}
+      {decided && (
+        <p className="text-sm break-words text-stone-700" role="status">
+          {decided}
+        </p>
       )}
       {record.error && (
         <div className="space-y-2">
@@ -1526,14 +1554,23 @@ function PlanView({ plan, settings, folded }: PlanViewProps) {
   );
 }
 
-function PronunciationTab({ view: v, items }: { view: VoiceView; items: VoicePronunciationView[] }) {
+interface PronunciationTabProps {
+  view: VoiceView;
+  projectId: string;
+  items: VoicePronunciationView[];
+}
+
+function PronunciationTab({ view: v, projectId, items }: PronunciationTabProps) {
   if (!items.length) return <p className="text-sm text-stone-500">No term in the narration planned so far needs a pronunciation decision (the list fills in as runs are planned).</p>;
   const withdrawn = items.filter((x) => x.withdrawn);
   return (
     <div className="space-y-2">
       <p className="text-xs text-stone-500">
-        Names, places, foreign words and abbreviations in the narration. Nothing is assumed right: approve the voice's own reading, give an alias (spoken instead of the written term), or phonemes for the voice's pronunciation dictionary. The script keeps its spelling. The whole narration is generated only once every term is decided.
+        Names, places, foreign words and abbreviations in the narration. Say for each one that the voice may read it as it
+        is written, or write how it sounds. The script keeps its spelling. The whole narration is recorded only once no
+        name says “{PRONUNCIATION_STATUS_LABELS.PENDING}” or “{PRONUNCIATION_STATUS_LABELS.FLAGGED}”.
       </p>
+      <NamesHelpCard view={v} projectId={projectId} />
       {items
         .filter((x) => !x.withdrawn)
         .map((x) => (
@@ -1556,26 +1593,163 @@ function PronunciationTab({ view: v, items }: { view: VoiceView; items: VoicePro
   );
 }
 
+/** One tap that decides several names (KI-993): it says how many, and what it did is said where it stood. */
+function DecideAtOnce(o: { projectId: string; of: NamesAtOnce; onDone: (did: string) => void }) {
+  const { projectId, of, onDone } = o;
+  const decide = useVoiceRequest(
+    () => api.approveNames(projectId, { names: of.names }),
+    (done) => onDone(approvedText(done)),
+  );
+  return (
+    <div>
+      <button
+        type="button"
+        disabled={decide.isPending}
+        onClick={() => decide.mutate(undefined)}
+        className={`${secondary} min-h-11`}
+        data-decide-names={of.names.length}
+      >
+        {decide.isPending ? 'Saving…' : of.label}
+      </button>
+      {decide.error && <p className="mt-1 text-xs break-words text-red-700">{decide.error.message}</p>}
+    </div>
+  );
+}
+
+/**
+ * KI-993: on top of the names, while some are open: the one tap that asks how they are said, with its price on it, and
+ * the taps that decide several at once. Every name can always be decided by hand below, whatever happens here.
+ */
+function NamesHelpCard({ view: v, projectId }: { view: VoiceView; projectId: string }) {
+  const help = namesHelp(v);
+  const [did, setDid] = useState<string | null>(null);
+  const suggest = useVoiceRequest(
+    () => api.suggestNames(projectId),
+    (r) => setDid(suggestedText(r)),
+  );
+  // Said only while there is still something to ask for: what became of this page's own request does not matter once
+  // the names are asked about elsewhere, or decided.
+  const failed = suggest.error && help.ask ? suggestError(suggest.error) : null;
+  const says = failed ?? help.status;
+  if (!help.ask && !says && !help.useAll && !help.asWritten && !did) return null;
+  return (
+    <div className="space-y-2 rounded-lg border border-sky-200 bg-sky-50 p-3" data-names-help>
+      {(help.ask || suggest.isPending) && (
+        <div className="space-y-1">
+          <button
+            type="button"
+            disabled={suggest.isPending}
+            onClick={() => {
+              setDid(null);
+              suggest.mutate(undefined);
+            }}
+            className={`${button} min-h-11 w-full bg-sky-700 text-white hover:bg-sky-600 sm:w-auto`}
+            data-suggest-names
+          >
+            {suggest.isPending || !help.ask ? 'Asking…' : help.ask.label}
+          </button>
+          {help.ask && <p className="text-xs text-stone-600">{help.ask.note}</p>}
+        </div>
+      )}
+      {(says || did) && (
+        <p
+          className={`text-sm break-words ${failed || v.names?.failed ? 'text-amber-900' : 'text-stone-800'}`}
+          role="status"
+        >
+          {[did, says].filter(Boolean).join(' ')}
+        </p>
+      )}
+      {(help.useAll || help.asWritten) && (
+        <div className="flex flex-wrap items-start gap-2">
+          {help.useAll && <DecideAtOnce projectId={projectId} of={help.useAll} onDone={setDid} />}
+          {help.asWritten && <DecideAtOnce projectId={projectId} of={help.asWritten} onDone={setDid} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A name shows the plain way first (KI-993): the voice's own reading, or how it sounds in the owner's own letters, and
+ * Save. The sound alphabets, and a name heard wrong, are one tap further (MoreWays).
+ */
 function PronunciationRow({ view: v, item: x }: { view: VoiceView; item: VoicePronunciationView }) {
-  const [method, setMethod] = useState<PronunciationMethod>(x.method);
-  const [value, setValue] = useState(x.pronunciation ?? '');
-  const [status, setStatus] = useState<PronunciationStatus>(x.status);
-  const save = useVoiceRequest(() => api.updatePronunciation(x.id, { method, pronunciation: method === 'DEFAULT' ? null : value, status }));
-  const dirty = method !== x.method || (x.pronunciation ?? '') !== value || status !== x.status;
+  const [text, setText] = useState(plainStart(x));
+  const save = useVoiceRequest((input: UpdatePronunciationInput) => api.updatePronunciation(x.id, input));
+  const plain = plainSaying(x, text);
   const proposal = x.status !== 'APPROVED' ? (x.proposal ?? null) : null;
-  // Phone first: every control of a row is at least 44 px tall to tap.
-  const field = 'min-h-11 rounded-md border border-stone-300 px-2 py-1 text-sm';
+  const notNeeded = notNeededText(x);
+  const tones: Record<PronunciationStatus, string> = {
+    APPROVED: 'bg-emerald-100 text-emerald-800',
+    FLAGGED: 'bg-red-100 text-red-800',
+    PENDING: 'bg-amber-100 text-amber-900',
+  };
   return (
     <div className="rounded-lg border border-stone-200 bg-white p-3" data-pronunciation={x.term}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium break-words text-stone-900">{x.term}</span>
         <span className="text-xs text-stone-500">{PRONUNCIATION_TERM_KIND_LABELS[x.kind]}</span>
-        <span className={`${pill} ${x.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : x.status === 'FLAGGED' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'}`}>{PRONUNCIATION_STATUS_LABELS[x.status]}</span>
+        <span className={`${pill} ${notNeeded ? 'bg-stone-100 text-stone-700' : tones[x.status]}`}>
+          {notNeeded ? 'Not needed now' : PRONUNCIATION_STATUS_LABELS[x.status]}
+        </span>
       </div>
       {x.hint && <p className="mt-1 text-xs text-stone-500">{x.hint}</p>}
+      {notNeeded && (
+        <p className="mt-1 text-sm break-words text-stone-700" data-not-needed>
+          {notNeeded}
+        </p>
+      )}
       {proposal && <ProposalCard term={x.term} id={x.id} proposal={proposal} />}
       {proposal && <p className="mt-3 text-xs font-medium text-stone-600">{PRONUNCIATION_PROPOSAL_WORDS.own}</p>}
-      <div className={`${proposal ? 'mt-1' : 'mt-2'} flex flex-wrap items-center gap-2`}>
+      <p className={`${proposal ? 'mt-1' : 'mt-2'} text-sm break-words text-stone-700`} data-plain-saying>
+        <span className="text-stone-500">{plain.input ? 'Save decides:' : 'Decided:'}</span> {plain.says}
+      </p>
+      <form
+        className="mt-1 flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (plain.input && !save.isPending) save.mutate(plain.input);
+        }}
+      >
+        <label className="flex min-w-0 flex-1 items-center gap-2 text-sm text-stone-700">
+          <span className="whitespace-nowrap">Say it like</span>
+          <input
+            value={text}
+            maxLength={200}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="HAR-lem"
+            className={`w-full min-w-0 flex-1 ${NAME_FIELD}`}
+            aria-label={`Say ${x.term} like`}
+          />
+        </label>
+        <button type="submit" disabled={!plain.input || save.isPending} className={`${secondary} min-h-11`}>
+          {save.isPending ? 'Saving…' : 'Save'}
+        </button>
+      </form>
+      {save.error && <p className="mt-1 text-xs text-red-700">{save.error.message}</p>}
+      <MoreWays item={x} />
+      <OldReadings view={v} term={x.term} />
+    </div>
+  );
+}
+
+// Phone first: every control of a name is at least 44 px tall to tap.
+const NAME_FIELD = 'min-h-11 rounded-md border border-stone-300 px-2 py-1 text-sm';
+
+/** Everything a name can be given: a respelling, IPA or Arpabet, and whether it is decided or was heard wrong. */
+function MoreWays({ item: x }: { item: VoicePronunciationView }) {
+  const [method, setMethod] = useState<PronunciationMethod>(x.method);
+  const [value, setValue] = useState(x.pronunciation ?? '');
+  const [status, setStatus] = useState<PronunciationStatus>(x.status);
+  const pronunciation = method === 'DEFAULT' ? null : value;
+  const save = useVoiceRequest(() => api.updatePronunciation(x.id, { method, pronunciation, status }));
+  const dirty = method !== x.method || (x.pronunciation ?? '') !== value || status !== x.status;
+  const field = NAME_FIELD;
+  // Open where the name is said by sound letters already, which the plain box cannot show.
+  return (
+    <details open={x.method === 'IPA' || x.method === 'CMU'} data-more-ways>
+      <summary className={FOLD}>More ways to say it</summary>
+      <div className="flex flex-wrap items-center gap-2">
         <select value={method} onChange={(e) => setMethod(e.target.value as PronunciationMethod)} className={`max-w-full min-w-0 ${field}`} aria-label={`How ${x.term} is said`}>
           {PRONUNCIATION_METHODS.map((m) => (
             <option key={m} value={m}>
@@ -1598,8 +1772,7 @@ function PronunciationRow({ view: v, item: x }: { view: VoiceView; item: VoicePr
         </button>
       </div>
       {save.error && <p className="mt-1 text-xs text-red-700">{save.error.message}</p>}
-      <OldReadings view={v} term={x.term} />
-    </div>
+    </details>
   );
 }
 

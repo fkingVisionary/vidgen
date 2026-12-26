@@ -123,6 +123,11 @@ type ChunkWithTakes = VoiceChunk & { current: VoiceGeneration | null };
 type RunRow = VoiceRun & { profile: ProfileRow };
 /** A take to generate, with what it is made with (stored on it, or its run's for a take made before saved profiles). */
 type Take = VoiceGeneration & { chunk: ChunkWithTakes; run: RunRow; made: VoiceTakeConfig };
+/** As much of a take as what it sends depends on (preparedTake). */
+type TakeSent = Pick<VoiceGeneration, 'directions' | 'textHash' | 'generation'> & {
+  chunk: Pick<VoiceChunk, 'sourceText' | 'spans' | 'performance'>;
+  made: VoiceTakeConfig;
+};
 
 interface Tally {
   generated: number;
@@ -362,7 +367,11 @@ async function generateRun(ctx: StageContext, run: RunRow, script: VoiceScript, 
  * The chunks of the takes a regeneration was asked for, each with the earliest generation asked for: those takes and
  * every later take of the same chunk (one that replaced an interrupted or a refused one) are the job's.
  */
-async function askedFor(ctx: StageContext, runId: string, only: readonly string[]): Promise<Map<string, number>> {
+async function askedFor(
+  ctx: Pick<StageContext, 'db'>,
+  runId: string,
+  only: readonly string[],
+): Promise<Map<string, number>> {
   const chosen = await ctx.db.voiceGeneration.findMany({ where: { runId, id: { in: [...only] } }, select: { chunkId: true, generation: true } });
   const floor = new Map<string, number>();
   for (const g of chosen) floor.set(g.chunkId, Math.min(floor.get(g.chunkId) ?? g.generation, g.generation));
@@ -375,7 +384,7 @@ async function askedFor(ctx: StageContext, runId: string, only: readonly string[
  * interruption or a refusal (a later generation of the same chunk). A take still
  * GENERATING was caught mid-request by an attempt that did not finish.
  */
-async function openTakes(ctx: StageContext, runId: string, asked: ReadonlyMap<string, number> | null): Promise<(VoiceGeneration & { profile: ProfileRow })[]> {
+async function openTakes(ctx: Pick<StageContext, 'db'>, runId: string, asked: ReadonlyMap<string, number> | null): Promise<(VoiceGeneration & { profile: ProfileRow })[]> {
   const open = await ctx.db.voiceGeneration.findMany({
     where: { runId, status: { in: ['PENDING', 'GENERATING'] }, ...(asked ? { chunkId: { in: [...asked.keys()] } } : {}) },
     orderBy: [{ createdAt: 'asc' }],
@@ -445,17 +454,131 @@ async function reopenRefused(ctx: StageContext, runId: string, asked: ReadonlyMa
   const chunkIds = asked ? [...asked.keys()] : (await ctx.db.voiceChunk.findMany({ where: { runId, currentGenerationId: null }, select: { id: true } })).map((c) => c.id);
   for (const chunkId of chunkIds) {
     await ctx.db.$transaction(async (tx) => {
-      const takes = (await tx.voiceGeneration.findMany({ where: { chunkId } })).filter((g) => g.generation >= (asked?.get(chunkId) ?? 0)).sort((a, b) => a.generation - b.generation);
-      // The newest take of each variant (null: the chunk's own take): an A/B's variants are each asked for.
-      const newest = new Map<string | null, VoiceGeneration>();
-      for (const g of takes) newest.set(g.variant, g);
-      const open = new Set(takes.filter((g) => g.status === 'PENDING' || g.status === 'GENERATING').map((g) => g.variant));
-      for (const g of [...newest.values()].sort((a, b) => a.generation - b.generation)) {
-        if (!asked && g.variant !== null) continue;
-        if (refusedUnmade(g) && !open.has(g.variant)) await nextTake(tx, g);
-      }
+      const takes = await tx.voiceGeneration.findMany({ where: { chunkId } });
+      for (const g of refusedToReopen(takes, asked?.get(chunkId) ?? null)) await nextTake(tx, g);
     });
   }
+}
+
+/**
+ * Of one chunk's takes, the refused ones a retry asks for again (reopenRefused). `from`: the earliest generation a
+ * regeneration was asked for (null: the job is a run's or a comparison's).
+ */
+function refusedToReopen<T extends Pick<VoiceGeneration, 'generation' | 'variant' | 'status' | 'error'>>(
+  all: readonly T[],
+  from: number | null,
+): T[] {
+  const takes = all.filter((g) => g.generation >= (from ?? 0)).sort((a, b) => a.generation - b.generation);
+  // The newest take of each variant (null: the chunk's own take): an A/B's variants are each asked for.
+  const newest = new Map<string | null, T>();
+  for (const g of takes) newest.set(g.variant, g);
+  const open = new Set(takes.filter((g) => g.status === 'PENDING' || g.status === 'GENERATING').map((g) => g.variant));
+  return [...newest.values()]
+    .sort((a, b) => a.generation - b.generation)
+    .filter((g) => (from !== null || g.variant === null) && refusedUnmade(g) && !open.has(g.variant));
+}
+
+/**
+ * What takesOfRetry reads of a take to tell whether it is asked for again, and of one that is. Every take of a run
+ * passes the first, on every read of the project's page: never its word timings or what was prepared for it.
+ */
+const TAKE_STANDING = { id: true, chunkId: true, generation: true, variant: true, status: true, error: true } as const;
+const TAKE_MADE_WITH = {
+  chunkId: true,
+  generation: true,
+  textHash: true,
+  directions: true,
+  config: true,
+  strategy: true,
+  profile: { include: { family: true } },
+} as const;
+const CHUNK_SAID = { id: true, currentGenerationId: true, sourceText: true, spans: true, performance: true } as const;
+
+/**
+ * KI-993: what a Retry of a stopped job would ask the voice for, read and never written: the takes generateRun would
+ * find (the open ones, and the refused ones reopenRefused gives a next take), each with its model and the characters
+ * it sends, prepared as generateTake prepares it. Null: the stage would refuse the job, or a row it needs is gone.
+ */
+export async function takesOfRetry(
+  ctx: { db: StageContext['db']; providers: Pick<StageContext['providers'], 'voice'> },
+  projectId: string,
+  jobInput: unknown,
+): Promise<{ model: string; characters: number }[] | null> {
+  const { db } = ctx;
+  const { voice } = ctx.providers;
+  const input = VoiceJobInput.safeParse(jobInput);
+  if (!input.success) return null;
+  const { runIds, generationIds: only } = input.data;
+  const include = { profile: { include: { family: true } } };
+  const runs = await db.voiceRun.findMany({ where: { id: { in: runIds }, projectId }, include });
+  const approved = await approvedScript(db, projectId);
+  if (!approved || runs.length !== runIds.length || runs.some((run) => run.scriptId !== approved.id)) return null;
+  const script = await loadScriptForVoice(db, approved.id);
+  if (!script) return null;
+  const sent: { model: string; characters: number }[] = [];
+  for (const run of runs) {
+    const asked = only ? await askedFor(ctx, run.id, only) : null;
+    const chunks = await db.voiceChunk.findMany({ where: { runId: run.id }, select: CHUNK_SAID });
+    const takes = await db.voiceGeneration.findMany({ where: { runId: run.id }, select: TAKE_STANDING });
+    const refused = chunks
+      .filter((c) => (asked ? asked.has(c.id) : c.currentGenerationId === null))
+      .flatMap((c) => refusedToReopen(takes.filter((g) => g.chunkId === c.id), asked?.get(c.id) ?? null))
+      .map((g) => g.id);
+    const again = refused.length
+      ? await db.voiceGeneration.findMany({ where: { id: { in: refused } }, select: TAKE_MADE_WITH })
+      : [];
+    const config = runConfig(run, voice);
+    const words = await lexicon(db, projectId, config.effective.language);
+    for (const g of [...(await openTakes(ctx, run.id, asked)), ...again]) {
+      const chunk = chunks.find((c) => c.id === g.chunkId);
+      const made = takeConfig(g, config);
+      if (!chunk || made.effective.provider !== voice.info.name) return null;
+      // The neighbouring text is sent beside it, and is not what is said (or paid for).
+      const beside = { previousText: null, nextText: null };
+      const { rendered } = preparedTake({ ...g, chunk, made }, script, words, voice, beside);
+      sent.push({ model: made.effective.model, characters: rendered.text.length });
+    }
+  }
+  return sent;
+}
+
+/**
+ * What a take sends: its chunk as its configuration says it, with the project's approved pronunciations (then the
+ * profile's own rules for terms the project has not decided).
+ */
+function preparedTake(
+  take: TakeSent,
+  script: VoiceScript,
+  words: Awaited<ReturnType<typeof lexicon>>,
+  voice: StageContext['providers']['voice'],
+  context: { previousText: string | null; nextText: string | null },
+): ReturnType<typeof prepareTake> {
+  const { chunk, made } = take;
+  const { effective } = made;
+  const rules = rulesFor(chunk.sourceText, words, effective.pronunciation.rules);
+  const directions = z.array(DirectorMark).catch([]).parse(take.directions ?? []);
+  const blocks = [...script.blocks.values()].map(
+    (b): [string, TakeBlock] => [b.key, { delivery: b.delivery, infoClass: b.infoClass }],
+  );
+  return prepareTake({
+    chunk: {
+      text: chunk.sourceText,
+      sentences: chunkSentences(chunk),
+      performance: readPerformance(chunk.performance),
+    },
+    blocks: new Map(blocks),
+    strategy: effective.strategy,
+    ...(directions.length ? { director: directions } : {}),
+    numberStyle: effective.numberStyle,
+    aliases: rules.aliases,
+    phonemes: rules.phonemes,
+    provider: voice,
+    model: effective.model,
+    settings: effective.providerSettings,
+    rules: effective.performanceRules,
+    context,
+    seed: seedFor(take.textHash, take.generation),
+  });
 }
 
 /** Errors no other take would get past, by the provider's HTTP status (never by its wording). */
@@ -476,32 +599,13 @@ async function generateTake(
   const { run, chunk, made } = take;
   const { effective } = made;
   const { context } = effective;
-  const sentences = chunkSentences(chunk);
-  const blocks = new Map<string, TakeBlock>([...script.blocks.values()].map((b) => [b.key, { delivery: b.delivery, infoClass: b.infoClass }]));
-  // The project's approved pronunciations, then the profile's own rules for terms the project has not decided.
-  const rules = rulesFor(chunk.sourceText, words, effective.pronunciation.rules);
   const prev = chunks.find((c) => c.chunkIndex === chunk.chunkIndex - 1 && c.sectionKey === chunk.sectionKey);
   const nextChunk = chunks.find((c) => c.chunkIndex === chunk.chunkIndex + 1 && c.sectionKey === chunk.sectionKey);
   // Neighbouring narration is heard as it is spoken (figures and approved aliases in words), like the chunk itself.
   const spoken = (text: string) => toSpoken(text.replace(/\n/g, ' '), { style: effective.numberStyle, aliases: rulesFor(text, words, effective.pronunciation.rules).aliases }).text;
   const previousText = prev ? tailSentences(spoken(prev.sourceText), context.previousChars) : null;
   const nextText = nextChunk ? headSentences(spoken(nextChunk.sourceText), context.nextChars) : null;
-  const directions = z.array(DirectorMark).catch([]).parse(take.directions ?? []);
-  const prepared = prepareTake({
-    chunk: { text: chunk.sourceText, sentences, performance: readPerformance(chunk.performance) },
-    blocks,
-    strategy: effective.strategy,
-    ...(directions.length ? { director: directions } : {}),
-    numberStyle: effective.numberStyle,
-    aliases: rules.aliases,
-    phonemes: rules.phonemes,
-    provider: voice,
-    model: effective.model,
-    settings: effective.providerSettings,
-    rules: effective.performanceRules,
-    context: { previousText, nextText },
-    seed: seedFor(take.textHash, take.generation),
-  });
+  const prepared = preparedTake(take, script, words, voice, { previousText, nextText });
   const characters = prepared.rendered.text.length;
   const performanceTextHash = sha256(prepared.rendered.text);
   await ctx.db.voiceGeneration.update({
@@ -655,7 +759,7 @@ async function generateTake(
     alignment = alignTake({
       canonical: chunk.sourceText,
       forms: prepared.prepared.spokenForms,
-      canonicalSentences: sentences,
+      canonicalSentences: chunkSentences(chunk),
       spokenSentences: prepared.spokenSentences,
       rendered: prepared.rendered,
       characters: result.characters,

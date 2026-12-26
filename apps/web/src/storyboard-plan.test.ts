@@ -686,8 +686,8 @@ describe('decisions and versions', () => {
     expect(approvalNeeds({ scope: 'PARTIAL', qa: qa('WARNING'), shots: [shot({ review: 'APPROVED' })], narration: narration('TAKES_APPROVED'), narrationLane: lane(3) })).toEqual([]);
     expect(
       approvalNeeds({ scope: 'PARTIAL', qa: qa('BLOCKING', 'BLOCKING', 'WARNING'), shots: [shot({ key: 'SH002', review: 'REJECTED' }), shot({ key: 'SH004', review: 'REJECTED' })], narration: narration('UNREVIEWED'), narrationLane: lane(1) }),
-    ).toEqual(['2 blocking findings to resolve (see QA)', 'SH002, SH004 are rejected: edit them, or clear the decision', 'approve the takes it is timed on first (1/3 approved, on the Voice page)']);
-    expect(approvalNeeds({ scope: 'PARTIAL', qa: qa('BLOCKING'), shots: [shot({ review: 'REJECTED' })], narration: narration('GATE_APPROVED'), narrationLane: lane(3) })).toEqual(['1 blocking finding to resolve (see QA)', 'SH001 is rejected: edit it, or clear the decision']);
+    ).toEqual(['2 things to put right first (listed under “Checks”)', 'shots 2 and 4 are rejected: edit them, or clear the decision', 'approve the takes it is timed on first (1/3 approved, on the Voice page)']);
+    expect(approvalNeeds({ scope: 'PARTIAL', qa: qa('BLOCKING'), shots: [shot({ review: 'REJECTED' })], narration: narration('GATE_APPROVED'), narrationLane: lane(3) })).toEqual(['1 thing to put right first (listed under “Checks”)', 'shot 1 is rejected: edit it, or clear the decision']);
   });
 
   it('pass a whole-script version at the gate only on the narration the VOICE gate approved, approved takes or not', () => {

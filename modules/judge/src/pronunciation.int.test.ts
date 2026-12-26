@@ -9,14 +9,20 @@ import {
   EPISODE_PRONUNCIATIONS_NEEDED,
   EpisodePronunciationPassFailedData,
   EpisodePronunciationsNeededData,
+  PRONUNCIATION_ASKED_EVENT,
   PRONUNCIATION_BATCH,
+  PRONUNCIATION_CALL_MS,
+  PRONUNCIATION_CLAIM_MS,
   PRONUNCIATION_PASS_EVENT,
   PRONUNCIATION_RETRY_MS,
   PRONUNCIATION_TASK,
   PronunciationPass,
   PronunciationPassData,
   pendingPronunciations,
+  pronunciationProposals,
+  pronunciationSuggestions,
   recordPronunciationCard,
+  suggestsOnly,
 } from './pronunciation.ts';
 import { FakeStudioAI, namesAsked } from './testing.ts';
 
@@ -416,5 +422,256 @@ describe('the pronunciation pass (scripted model, real database)', () => {
     expect(await s.pass.resolve(film.id)).toMatchObject({ called: true, failed: { attempt: 1 } });
     expect(await db.projectEvent.count({ where: { type: EPISODE_PRONUNCIATION_PASS_FAILED } })).toBe(0);
     await expect(s.pass.resolve('00000000-0000-7000-8000-000000000000')).rejects.toThrow(/not found/i);
+  });
+});
+
+describe("the owner's tap for suggestions (KI-993; scripted model, real database)", () => {
+  const sure = (term: string, pronunciation: string | null = null) => ({
+    term,
+    method: pronunciation ? ('ALIAS' as const) : ('DEFAULT' as const),
+    ...(pronunciation ? { pronunciation } : {}),
+    confidence: 0.97,
+    note: 'Known (test).',
+  });
+  const level = (channelId: string, autonomyLevel: 'L0' | 'L1') =>
+    db.channel.update({ where: { id: channelId }, data: { autonomyLevel } });
+  type Setup = ReturnType<typeof setup>;
+  const tap = (s: Setup, projectId: string, terms: string[], capUsd = 15) =>
+    s.pass.suggest(projectId, { language: 'en', terms, capUsd, autopilot: true });
+  const asked = (projectId: string) => eventsOf(projectId, PRONUNCIATION_ASKED_EVENT);
+  const older = (projectId: string, ms: number) =>
+    db.projectEvent.updateMany({
+      where: { projectId, type: { in: [PRONUNCIATION_PASS_EVENT, PRONUNCIATION_ASKED_EVENT] } },
+      data: { createdAt: new Date(Date.now() - ms) },
+    });
+  /** An episode of two stories whose first has these names to decide, at the level given. */
+  async function story(terms: readonly string[], at: 'L0' | 'L1' = 'L0') {
+    const s = setup();
+    const ep = await seedEpisodeFrame(db, { stories: 2 });
+    await level(ep.channel.channelId, at);
+    const id = ep.stories[0]!.projectId;
+    await detect(id, terms.map((t) => [t, 'PLACE'] as const));
+    return { s, ep, id };
+  }
+
+  it('at L0 suggests how to say each name and approves none, however sure it is: no card on the episode', async () => {
+    const { s, ep, id } = await story(['Veldmoor', 'Anselm Brask', 'Saltrock']);
+    // Another story of the episode says Saltrock already: its way is suggested, and not asked about.
+    const other = ep.stories[1]!.projectId;
+    await detect(other, [['Saltrock', 'PLACE']]);
+    const letters = { method: 'CMU', pronunciation: 'S AO1 L T R AA2 K' } as const;
+    await s.voice.updatePronunciation((await rowsOf(other)).Saltrock!.id, { ...letters, status: 'APPROVED' }, 'owner');
+    s.ai.pronunciations.push({ terms: [sure('Veldmoor', 'VELD-moor'), unsure('Anselm Brask')] });
+
+    const terms = ['Anselm Brask', 'Saltrock', 'Veldmoor'];
+    const r = await tap(s, id, terms);
+    expect(calls(s.ai)).toBe(1);
+    expect(namesAsked(s.ai.pronouncePrompts[0]!)).toEqual(['Anselm Brask', 'Veldmoor']);
+    const left = ['Anselm Brask', 'Veldmoor'];
+    expect(r).toEqual({ ...plain, approved: [], left, called: true, card: null });
+    for (const row of Object.values(await rowsOf(id))) {
+      expect(row).toMatchObject({ status: 'PENDING', method: 'DEFAULT', pronunciation: null, updatedBy: null });
+    }
+    expect(await eventsOf(id, 'VOICE_PRONUNCIATION_UPDATED')).toEqual([]);
+    // Each suggestion stands beside its name on the voice page.
+    const page = await pronunciationSuggestions(db, id, 'en', terms);
+    expect(Object.fromEntries(page.proposals)).toMatchObject({
+      Veldmoor: { method: 'ALIAS', pronunciation: 'VELD-moor', confidence: 0.97 },
+      'Anselm Brask': { method: 'DEFAULT', pronunciation: null, confidence: 0.6 },
+      Saltrock: { ...letters, note: `As “${ep.stories[1]!.story.title}” says it.` },
+    });
+    expect(page).toMatchObject({ wanted: [], unanswered: [], onItsWay: false, failed: false });
+    // The episode is neither held nor given a card for names that were only suggested.
+    expect(await cards(ep.frameProjectId)).toEqual([]);
+    expect(await pendingPronunciations(db, ep.episodeId)).toEqual([]);
+    expect(await recordPronunciationCard(db, ep.episodeId)).toBeNull();
+
+    // A second tap, or one sent again because its answer was lost, finds the suggestions and asks for nothing.
+    expect(await tap(s, id, terms)).toMatchObject({ called: false, left });
+    expect(calls(s.ai)).toBe(1);
+  });
+
+  it("offers the way the episode already says a name at once, the owner's own first, and asks nothing", async () => {
+    const { s, ep, id: storyId } = await story(['Veldmoor', 'Saltrock']);
+    const both = ['Saltrock', 'Veldmoor'];
+    const shown = (projectId: string) => pronunciationSuggestions(db, projectId, 'en', both);
+    expect(await shown(storyId)).toMatchObject({ proposals: new Map(), wanted: both });
+    // Decided on the story's own voice page; the presenter's lines name the same places, in a project of their own.
+    const rows = await rowsOf(storyId);
+    const said = { method: 'ALIAS', pronunciation: 'FELT-more', status: 'APPROVED' } as const;
+    await s.voice.updatePronunciation(rows.Veldmoor!.id, said, 'owner');
+    await s.voice.updatePronunciation(rows.Saltrock!.id, { method: 'DEFAULT', status: 'APPROVED' }, 'owner');
+    const frame = ep.frameProjectId;
+    await detect(frame, both.map((t) => [t, 'PLACE'] as const));
+    const { proposals, wanted } = await shown(frame);
+    const note = 'As “The Clock That Ran Backwards” says it.';
+    expect(Object.fromEntries(proposals)).toEqual({
+      Saltrock: { method: 'DEFAULT', pronunciation: null, confidence: 1, note },
+      Veldmoor: { method: 'ALIAS', pronunciation: 'FELT-more', confidence: 1, note },
+    });
+    expect(wanted).toEqual([]);
+    expect(await tap(s, frame, both)).toMatchObject({ called: false, approved: [], left: [] });
+    expect(calls(s.ai)).toBe(0);
+    expect(await passes(frame)).toEqual([]);
+    const open = { status: 'PENDING', updatedBy: null };
+    for (const row of Object.values(await rowsOf(frame))) expect(row).toMatchObject(open);
+    // Another story, once the presenter's lines say it another way: the newest of the owner's own decisions.
+    const last = { method: 'ALIAS', pronunciation: 'VELT-moor', status: 'APPROVED' } as const;
+    await s.voice.updatePronunciation((await rowsOf(frame)).Veldmoor!.id, last, 'owner');
+    const third = (await shown(ep.stories[1]!.projectId)).proposals.get('Veldmoor');
+    expect(third).toMatchObject({ pronunciation: 'VELT-moor', note: 'As the presenter’s lines say it.' });
+    // A film is no part of any episode, and another language decides nothing for this one.
+    const film = await s.projects.createProject(tulipInput, 'test');
+    expect((await shown(film.id)).proposals.size).toBe(0);
+    expect((await pronunciationSuggestions(db, frame, 'nl', both)).proposals.size).toBe(0);
+  });
+
+  it('at L1 approves what it is sure of and puts the rest on the card, as the Autopilot has it', async () => {
+    const { s, ep, id } = await story(['Veldmoor', 'Anselm Brask'], 'L1');
+    s.ai.pronunciations.push({ terms: [sure('Veldmoor', 'VELD-moor'), unsure('Anselm Brask')] });
+    const r = await tap(s, id, ['Anselm Brask', 'Veldmoor']);
+    const card = { names: 1, written: true };
+    expect(r).toMatchObject({ approved: ['Veldmoor'], left: ['Anselm Brask'], called: true, card });
+    const approved = { status: 'APPROVED', pronunciation: 'VELD-moor', updatedBy: 'judge' };
+    expect((await rowsOf(id)).Veldmoor).toMatchObject(approved);
+    expect((await pendingPronunciations(db, ep.episodeId)).map((n) => n.term)).toEqual(['Anselm Brask']);
+  });
+
+  it('only suggests wherever nothing is decided without the owner', async () => {
+    const { ep, id } = await story(['Veldmoor']);
+    const { channelId } = ep.channel;
+    expect(await suggestsOnly(db, id, true)).toBe(true);
+    await level(channelId, 'L1');
+    expect(await suggestsOnly(db, id, true)).toBe(false);
+    expect(await suggestsOnly(db, id, false)).toBe(true); // the Autopilot is switched off
+    await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED' } });
+    expect(await suggestsOnly(db, id, true)).toBe(true);
+    const film = await setup().projects.createProject(tulipInput, 'test'); // a film in no channel
+    expect(await suggestsOnly(db, film.id, true)).toBe(true);
+  });
+
+  it('makes one call for two taps at once, for a second page, and while the Autopilot asks', async () => {
+    const { s, id } = await story(['Veldmoor', 'Anselm Brask']);
+    const terms = ['Anselm Brask', 'Veldmoor'];
+    const both = await Promise.all([tap(s, id, terms), tap(s, id, terms), tap(s, id, terms)]);
+    expect(calls(s.ai)).toBe(1);
+    expect(both.filter((r) => r.called)).toHaveLength(1);
+    expect(await asked(id)).toHaveLength(1);
+    expect(await db.providerCall.count({ where: { projectId: id } })).toBe(1);
+
+    // While a call is out: another page is told so, the page shows it, and the Autopilot asks for nothing either.
+    await detect(id, [['Saltrock', 'PLACE']]);
+    const seen: unknown[] = [];
+    s.ai.whilePronouncing = async () => {
+      seen.push(await tap(s, id, ['Saltrock']), await s.pass.resolve(id, { language: 'en', terms: ['Saltrock'] }));
+      seen.push((await pronunciationSuggestions(db, id, 'en', ['Saltrock'])).onItsWay);
+    };
+    expect(await tap(s, id, ['Saltrock'])).toMatchObject({ called: true, left: ['Saltrock'] });
+    const waits = expect.objectContaining({ called: false, onItsWay: true, approved: [], left: [], card: null });
+    expect(seen).toEqual([waits, waits, true]);
+    expect(calls(s.ai)).toBe(2);
+    expect((await pronunciationSuggestions(db, id, 'en', ['Saltrock'])).onItsWay).toBe(false);
+  });
+
+  it('a call whose server stopped holds its names until no call can still be out, then they can be asked', async () => {
+    const { s, id } = await story(['Veldmoor']);
+    const data = { language: 'en', asked: ['Veldmoor'] };
+    const claim = { projectId: id, type: PRONUNCIATION_ASKED_EVENT, message: 'Asking (test)', data };
+    await db.projectEvent.create({ data: claim });
+    expect(await tap(s, id, ['Veldmoor'])).toMatchObject({ called: false, onItsWay: true });
+    await older(id, PRONUNCIATION_CLAIM_MS - 60_000);
+    expect(PRONUNCIATION_CLAIM_MS - 60_000).toBeGreaterThanOrEqual(PRONUNCIATION_CALL_MS);
+    expect(await tap(s, id, ['Veldmoor'])).toMatchObject({ called: false, onItsWay: true });
+    await older(id, PRONUNCIATION_CLAIM_MS + 1000);
+    expect(await tap(s, id, ['Veldmoor'])).toMatchObject({ called: true, left: ['Veldmoor'] });
+  });
+
+  it('a name that got no answer is not bought again by the same tap sent twice, and can be asked later', async () => {
+    const { s, id } = await story(['Veldmoor', 'Anselm Brask']);
+    const terms = ['Anselm Brask', 'Veldmoor'];
+    s.ai.pronunciations.push({ terms: [sure('Veldmoor'), { ...sure('Anselm Brask', ' '), method: 'IPA' }] });
+    await tap(s, id, terms);
+    const none = { wanted: [], unanswered: ['Anselm Brask'] };
+    expect(await pronunciationSuggestions(db, id, 'en', terms)).toMatchObject(none);
+    expect(await tap(s, id, terms)).toMatchObject({ called: false });
+    expect(calls(s.ai)).toBe(1);
+    await older(id, PRONUNCIATION_RETRY_MS + 1000);
+    expect((await pronunciationSuggestions(db, id, 'en', terms)).wanted).toEqual(['Anselm Brask']);
+    expect(await tap(s, id, terms)).toMatchObject({ called: true });
+    expect(namesAsked(s.ai.pronouncePrompts[1]!)).toEqual(['Anselm Brask']);
+    expect(await pronunciationSuggestions(db, id, 'en', terms)).toMatchObject({ wanted: [], unanswered: [] });
+  });
+
+  it('a call that failed changes nothing: the owner may tap again at once, the Autopilot has its tries', async () => {
+    const { s, ep, id } = await story(['Veldmoor']);
+    s.ai.pronounceDown = true;
+    const failed = { called: true, approved: [], left: [], card: null, failed: { retryAt: null } };
+    expect(await tap(s, id, ['Veldmoor'])).toMatchObject(failed);
+    const page = () => pronunciationSuggestions(db, id, 'en', ['Veldmoor']);
+    expect(await page()).toMatchObject({ wanted: ['Veldmoor'], failed: true, onItsWay: false });
+    expect(await eventsOf(ep.frameProjectId, EPISODE_PRONUNCIATION_PASS_FAILED)).toEqual([]);
+    expect((await rowsOf(id)).Veldmoor).toMatchObject({ status: 'PENDING', updatedBy: null });
+    s.ai.pronounceDown = true;
+    await tap(s, id, ['Veldmoor']);
+    expect(calls(s.ai)).toBe(2);
+    // The Autopilot's first try is still its first, and it does not wait for the owner's.
+    s.ai.pronounceDown = true;
+    expect(await s.pass.resolve(id)).toMatchObject({ called: true, failed: { attempt: 1, retryAt: expect.any(Date) } });
+    // Two tries of its own that failed leave the name to the owner, who can still ask. By then the page no longer says
+    // that a tap has just failed.
+    expect((await page()).failed).toBe(true);
+    await older(id, PRONUNCIATION_RETRY_MS + 1000);
+    expect((await page()).failed).toBe(false);
+    s.ai.pronounceDown = true;
+    expect(await s.pass.resolve(id)).toMatchObject({ failed: { attempt: 2, retryAt: null }, left: ['Veldmoor'] });
+    expect(await tap(s, id, ['Veldmoor'])).toMatchObject({ called: true, failed: null, left: ['Veldmoor'] });
+    expect((await pronunciationProposals(db, id, 'en')).get('Veldmoor')).toMatchObject({ method: 'DEFAULT' });
+    // It was on the episode's card before the tap, and stays on it until it is decided.
+    expect((await pendingPronunciations(db, ep.episodeId)).map((n) => n.term)).toEqual(['Veldmoor']);
+  });
+
+  it('asks for nothing where the budget has no room, and says what is left and what is still possible', async () => {
+    const { s, ep, id } = await story(['Veldmoor']);
+    const call = { kind: 'AI', provider: 'test', operation: 'generateObject', status: 'SUCCEEDED' } as const;
+    const spend = (projectId: string, actualCostUsd: number) =>
+      db.providerCall.create({ data: { ...call, projectId, actualCostUsd } });
+    const { storyCapUsd } = await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } });
+    await spend(id, Number(storyCapUsd) - 0.04);
+    await expect(tap(s, id, ['Veldmoor'])).rejects.toThrow(
+      '“The Clock That Ran Backwards” has $0.04 left of its budget, and suggestions cost about $0.05: ' +
+        'none was asked for. You can still decide each name yourself.',
+    );
+    // A film keeps the cap per video; the last cents of it can be spent.
+    const film = await s.projects.createProject(tulipInput, 'test');
+    await detect(film.id, [['Viceroy', 'TERM']]);
+    await spend(film.id, 1.95);
+    await expect(tap(s, film.id, ['Viceroy'], 1.99)).rejects.toThrow(/has \$0\.04 left of its budget/);
+    expect(calls(s.ai)).toBe(0);
+    for (const projectId of [id, film.id]) expect([await asked(projectId), await passes(projectId)]).toEqual([[], []]);
+    expect(await tap(s, film.id, ['Viceroy'], 2)).toMatchObject({ called: true, left: ['Viceroy'] });
+    // Nothing is paid for on a held project.
+    await db.channel.update({ where: { id: ep.channel.channelId }, data: { status: 'PAUSED' } });
+    await expect(tap(s, id, ['Veldmoor'])).rejects.toThrow(/is paused: resume it/);
+    expect(calls(s.ai)).toBe(1);
+  });
+
+  it('a suggestion bought at L0 is not bought again once the Autopilot narrates: it goes on the card', async () => {
+    const { s, ep, id } = await story(['Veldmoor', 'Anselm Brask']);
+    s.ai.pronunciations.push({ terms: [sure('Veldmoor', 'VELD-moor')] }); // nothing for the other
+    await tap(s, id, ['Anselm Brask', 'Veldmoor']);
+    await level(ep.channel.channelId, 'L1');
+    const card = { names: 2, written: true };
+    const left = ['Anselm Brask', 'Veldmoor'];
+    expect(await s.pass.resolve(id)).toMatchObject({ approved: [], left, called: false, card });
+    expect(calls(s.ai)).toBe(1);
+    const waiting = await pendingPronunciations(db, ep.episodeId);
+    expect(waiting.map((n) => [n.term, n.reason, n.suggestion?.pronunciation ?? null])).toEqual([
+      ['Anselm Brask', 'the pass did not answer it', null],
+      ['Veldmoor', 'a suggestion for it waits for you', 'VELD-moor'],
+    ]);
+    // Once: the next look records nothing more.
+    const before = await passes(id);
+    await s.pass.resolve(id);
+    expect(await passes(id)).toHaveLength(before.length);
   });
 });

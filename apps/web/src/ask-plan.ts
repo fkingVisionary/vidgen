@@ -4,6 +4,7 @@ import {
   type ChannelAutonomyView,
   type EpisodeCost,
   type EpisodeStatus,
+  type VoiceRetryView,
 } from '@docengine/core';
 import { cardOffer } from './attention-plan.ts';
 import { dollars } from './episode-plan.ts';
@@ -30,6 +31,16 @@ export const ASK_WORDS = {
   publishAt: (when: string) => `Approve this video and schedule it on YouTube? It goes up as Private and turns Public on ${when}.`,
   /** A failed job run again: what it already paid for is kept and used, but for what RETRY_KEEPS says. */
   retry: 'Try this again? It can spend money. Work already paid for is reused, unless the studio was updated since.',
+  /** KI-993: a stopped recording run again, by what is still to be made of it (retryAsk). */
+  retryVoice: (parts: number, price: string) =>
+    `Try this again? It records the ${parts === 1 ? '1 part' : `${parts} parts`} still to be made, ` +
+    `for about ${price}. Parts already recorded are kept and not paid for again.`,
+  /** The same with every part made, or given up for a reason of its own: nothing is bought. */
+  retryVoiceNothing: 'Try this again? No part is left to record, so it costs nothing.',
+  /** The same on a practice run. */
+  retryVoicePractice: 'Try this again? This is a practice run, so it costs nothing.',
+  /** The price line under the button of a stopped recording. */
+  retryVoicePrice: (price: string) => `About ${price}`,
   /** One paid look by the Judge. */
   judge: 'Ask the Judge? It costs about $0.15.',
   /** The same look where the page cannot tell whether it is paid for here: the most it can cost. */
@@ -77,12 +88,29 @@ export const judgeAsk = (practice: boolean | null | undefined): string => (pract
 export const autopilotAsk = (practice: boolean): string => (practice ? ASK_WORDS.autopilotPractice : ASK_WORDS.autopilot);
 
 /**
- * The question before a failed job is run again from the story's own page, and the price line under its button: the
- * ones Home's card for the same job asks with (what it may spend, an estimate and from where, and what the video has
- * spent of its cap), taken from the queue's card that makes this very call. With no such card (the queue is not read,
- * or its card only links because the retry would pass the cap) no figure is made up: only that it can spend money.
+ * The question before a failed job is run again from the story's own page, and the price line under its button.
+ *
+ * KI-993: a stopped recording is asked about with what the parts still to be made cost, where the server can tell
+ * (`recordings`: NarrationSummaryView.retries). Home's card for the same job names the usual cost of the whole step,
+ * which a long recording can pass and one with a part left never comes near.
+ *
+ * Any other job is asked about as Home's card for it does (what it may spend, an estimate and from where, and what the
+ * video has spent of its cap), taken from the queue's card that makes this very call. With no such card (the queue is
+ * not read, or its card only links because the retry would pass the cap) no figure is made up: only that it can spend
+ * money.
  */
-export function retryAsk(jobId: string, cards: readonly Parameters<typeof cardOffer>[0][] | null | undefined): { question: string; price: string | null } {
+export function retryAsk(
+  jobId: string,
+  cards: readonly Parameters<typeof cardOffer>[0][] | null | undefined,
+  recordings?: readonly VoiceRetryView[],
+): { question: string; price: string | null } {
+  const recording = recordings?.find((r) => r.jobId === jobId);
+  if (recording?.mock) return { question: ASK_WORDS.retryVoicePractice, price: null };
+  if (recording?.parts === 0) return { question: ASK_WORDS.retryVoiceNothing, price: null };
+  if (recording) {
+    const price = withLocal(dollars(recording.aboutUsd), recording.aboutUsd);
+    return { question: ASK_WORDS.retryVoice(recording.parts, price), price: ASK_WORDS.retryVoicePrice(price) };
+  }
   const post = `/api/jobs/${jobId}/retry`; // the call api.retryJob makes, and the one a card's Retry carries
   for (const card of cards ?? []) {
     const offer = cardOffer(card);

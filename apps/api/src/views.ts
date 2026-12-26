@@ -18,6 +18,7 @@ import { filmArchiveBlockers, type ProjectService } from '@docengine/pipeline';
 import type { ProviderSet } from '@docengine/providers';
 import type { StoryboardService } from '@docengine/storyboard';
 import { loadNarrationSummary } from '@docengine/voice';
+import type { Logger } from 'pino';
 import { JOB_FIRST_RENDER, JOB_STARTED_AGAIN, episodeTitle } from './episode-views.ts';
 import { loadScriptSummary } from './script-views.ts';
 import { loadStorySummary } from './story-views.ts';
@@ -208,6 +209,7 @@ export async function loadProjectDetail(
   autopilot: Pick<Autopilot, 'state'>,
   idOrSlug: string,
   episodes = false,
+  logger?: Pick<Logger, 'warn'>,
 ): Promise<ProjectDetailView | null> {
   const project = await findProject(db, idOrSlug);
   if (!project) return null;
@@ -224,7 +226,7 @@ export async function loadProjectDetail(
     loadStorySummary(db, project.id),
     loadScriptSummary(db, project),
     storyboards.summary(project.id),
-    loadNarrationSummary({ db, providers }, project),
+    loadNarrationSummary({ db, providers, logger }, project),
     autopilot.state(project.id),
     project.channelId ? db.channel.findUnique({ where: { id: project.channelId }, select: SUMMARY_CHANNEL }) : null,
     project.kind === 'FILM' && !project.archivedAt ? filmArchiveBlockers(db, project.id) : [],

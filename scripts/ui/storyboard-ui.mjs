@@ -233,8 +233,8 @@ async function tabs(width) {
     await tapTargetsIn(page, 'main', `${tag} continuity`);
     await page.screenshot({ path: `${OUT}/${width}-continuity.png`, fullPage: true });
 
-    await openTab(page, 'QA');
-    check(/^Now: \d+ blocking, \d+ to check/.test(await text(page.locator('[data-qa-live] h3'))) && (await page.locator('[data-rhythm] dt').count()) >= 10 && (await page.locator('[data-normalization]').count()) === 1, `${tag}: live findings, the rhythm and the normalization list`);
+    await openTab(page, 'Checks');
+    check(/^Now: (nothing|\d+ things?) to put right first, \d+ to look at/.test(await text(page.locator('[data-qa-live] h3'))) && (await page.locator('[data-rhythm] dt').count()) >= 10 && (await page.locator('[data-normalization]').count()) === 1, `${tag}: live findings, the rhythm and the normalization list`);
     await overflow(page, `${tag} qa`);
     await tapTargetsIn(page, 'main', `${tag} qa`);
     await page.screenshot({ path: `${OUT}/${width}-qa.png`, fullPage: true });

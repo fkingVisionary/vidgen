@@ -5,8 +5,11 @@
  * it did not answer.
  */
 
-/** How the pass proposes a name is said: the voice's own reading, a respelling spoken instead, or IPA. */
-export const PROPOSAL_METHODS = ['DEFAULT', 'ALIAS', 'IPA'] as const;
+/**
+ * How a name is proposed to be said: the voice's own reading, a respelling spoken instead, or IPA; and Arpabet, which
+ * the pass never answers itself, where another part of the episode says the name that way (KI-993).
+ */
+export const PROPOSAL_METHODS = ['DEFAULT', 'ALIAS', 'IPA', 'CMU'] as const;
 export type ProposalMethod = (typeof PROPOSAL_METHODS)[number];
 
 /** The pass's proposal for one name, as stored. */
@@ -36,6 +39,7 @@ export const PRONUNCIATION_PROPOSAL_WORDS = {
     DEFAULT: 'Say it as it is written',
     ALIAS: 'Say it like “{text}”',
     IPA: 'Say it as these sound letters show: {text}',
+    CMU: 'Say it as these sound letters show: {text}',
   } satisfies Record<ProposalMethod, string>,
   /** From the surest down: the first whose floor the confidence reaches. */
   sureness: [
@@ -45,6 +49,28 @@ export const PRONUNCIATION_PROPOSAL_WORDS = {
     { floor: 0, words: 'Only a guess' },
   ],
 } as const;
+
+/** What a tap for suggestions that got none says (KI-993): the server's answer, and the page when opened again. */
+export const SUGGESTIONS_FAILED =
+  'The suggestions could not be made just now, and nothing was decided. ' +
+  'Try again in a minute, or decide each name yourself below.';
+
+/** A name as far as it says whether it is open: the voice page's own row, or less. */
+export interface OpenName {
+  status: string;
+  updatedBy: string | null;
+  withdrawn?: string | null;
+  notNeeded?: object | null;
+}
+
+/**
+ * A name nobody has decided or begun to (KI-993), which a recording waits for: the ones a tap for suggestions asks
+ * about, and the only ones a tap for several names at once decides. A name that a person flagged, or saved and left
+ * open, is theirs. One that no recording waits for costs money to ask about for nothing, and approved as it is written
+ * it would take the place of the voice profile's own rule.
+ */
+export const isUndecidedName = (x: OpenName): boolean =>
+  x.status === 'PENDING' && x.updatedBy === null && !x.withdrawn && !x.notNeeded;
 
 /** How sure the pass was, in plain words (a confidence that is not a number reads as a guess). */
 export function pronunciationSureness(confidence: number): string {

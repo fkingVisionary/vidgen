@@ -20,7 +20,8 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   };
   const detail = async (id: string) => {
     const episodes = c.env.EPISODES_ENABLED;
-    const d = await loadProjectDetail(c.db, c.projects, c.storyboards, c.providers, c.autopilot, id, episodes);
+    const { db, projects, storyboards, providers, autopilot, logger } = c;
+    const d = await loadProjectDetail(db, projects, storyboards, providers, autopilot, id, episodes, logger);
     if (!d) throw new NotFoundError('Project', id);
     return d;
   };

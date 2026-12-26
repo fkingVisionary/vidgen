@@ -636,7 +636,7 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
   const again = p.jobs.some((j) => j.status === 'FAILED' || j.status === 'CANCELLED');
   const inbox = useQuery({ queryKey: ['inbox'], queryFn: api.inbox, enabled: again });
   const way = (j: ProjectDetailView['jobs'][number]) =>
-    (j.status === 'FAILED' || j.status === 'CANCELLED') && <JobRetry jobId={j.id} held={generationHeld(realStages, j.type)} busy={retry.isPending} cards={inbox.data?.cards} onRetry={() => retry.mutate(j.id)} />;
+    (j.status === 'FAILED' || j.status === 'CANCELLED') && <JobRetry jobId={j.id} held={generationHeld(realStages, j.type)} busy={retry.isPending} cards={inbox.data?.cards} recordings={p.narration.retries} onRetry={() => retry.mutate(j.id)} />;
   return (
     <Card title="Jobs" id={ANCHORS.jobs}>
       {p.jobs.length === 0 ? (
@@ -694,9 +694,10 @@ function JobsTable({ project: p }: { project: ProjectDetailView }) {
 /**
  * A failed job's way on: Retry, or why it is held. KI-911: a retry can spend money, so it is asked once before it is
  * sent, with the question and the price Home's card for the same job shows (retryAsk); with no card for it, only that
- * it can spend money. The button is a full finger tall.
+ * it can spend money. KI-993: a stopped recording names what its parts still to be made cost (`recordings`). The
+ * button is a full finger tall.
  */
-function JobRetry({ jobId, held, busy, cards, onRetry }: { jobId: string; held: boolean; busy: boolean; cards: Parameters<typeof retryAsk>[1]; onRetry: () => void }) {
+function JobRetry({ jobId, held, busy, cards, recordings, onRetry }: { jobId: string; held: boolean; busy: boolean; cards: Parameters<typeof retryAsk>[1]; recordings: Parameters<typeof retryAsk>[2]; onRetry: () => void }) {
   if (held) {
     return (
       <span className="text-xs text-stone-500" data-retry-held title="This step is not used: the animated video is made on the Animation page, once the storyboard is approved.">
@@ -704,7 +705,7 @@ function JobRetry({ jobId, held, busy, cards, onRetry }: { jobId: string; held: 
       </span>
     );
   }
-  const ask = retryAsk(jobId, cards);
+  const ask = retryAsk(jobId, cards, recordings);
   return (
     <AskFirst question={ask.question} onYes={onRetry} off={busy}>
       {(askFirst) => (

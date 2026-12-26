@@ -90,6 +90,46 @@ describe('the question before a paid tap (KI-911)', () => {
     expect(retryAsk('job-7', [{ subject, actions: [{ ...retry, priceUsd: 0 }] }])).toEqual({ question: confirm, price: null });
   });
 
+  it('asks before a stopped recording is tried again with what is still to be made, and what it costs (KI-993)', () => {
+    const subject = { type: 'PRODUCTION' as const, id: 'p1', title: 'Tulip Mania', href: '/projects/tulip-mania' };
+    const confirm = 'Retry: Recording the voice. It may spend about $2.00, an estimate from this step’s usual cost.';
+    const [href, post] = ['/projects/tulip-mania/voice', '/api/jobs/job-7/retry'];
+    const retry = { key: 'RETRY' as const, label: 'Try again', href, post, priceUsd: 2, confirm, note: null };
+    const card = { subject, actions: [retry] };
+    type Recording = NonNullable<Parameters<typeof retryAsk>[2]>[number];
+    const said = (over: Partial<Recording> = {}, cards = [card]) =>
+      retryAsk('job-7', cards, [
+        { jobId: 'job-1', parts: 9, aboutUsd: 9, mock: false },
+        { jobId: 'job-7', parts: 3, aboutUsd: 0.46, mock: false, ...over },
+      ]);
+    const three = {
+      question:
+        'Try this again? It records the 3 parts still to be made, for about $0.46. ' +
+        'Parts already recorded are kept and not paid for again.',
+      price: 'About $0.46',
+    };
+    expect(said()).toEqual(three);
+    // An episode's story has no card on Home: the figure is the same.
+    expect(said({}, [])).toEqual(three);
+    const one = said({ parts: 1, aboutUsd: 0.1 }).question;
+    expect(one).toContain('the 1 part still to be made, for about $0.10.');
+    // Nothing to buy, or a practice run: no figure at all.
+    expect(said({ parts: 0, aboutUsd: 0 })).toEqual({
+      question: 'Try this again? No part is left to record, so it costs nothing.',
+      price: null,
+    });
+    expect(said({ mock: true, aboutUsd: 0 })).toEqual({
+      question: 'Try this again? This is a practice run, so it costs nothing.',
+      price: null,
+    });
+    // Not known for this job: what is said today, from the card or without one.
+    expect(retryAsk('job-7', [card], [])).toEqual({ question: confirm, price: 'May spend about $2.00 (an estimate)' });
+    expect(retryAsk('job-7', [], undefined)).toEqual({ question: ASK_WORDS.retry, price: null });
+    setDisplayCurrency({ currency: 'AUD', rate: 1.5 });
+    expect(said().price).toBe('About $0.46 (about A$0.69)');
+    setDisplayCurrency(null);
+  });
+
   it('asks before a film is packaged: what is made, that it can spend money, and that packaging again replaces what is shown', () => {
     expect(ASK_WORDS.packageFirst).toBe('Package this video? Titles, a description and thumbnails are made for it. It can spend money.');
     expect(ASK_WORDS.packageAgain).toBe('Package this video again? New titles, a new description and new thumbnails are made, and they replace the ones shown here. It can spend money.');
