@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { compareDrafts, diffBlocks, evidenceChanges, wordDiff } from './compare.ts';
-import { allBlocks, applyPerformance, mergePronunciations, sectionsFromWriter } from './draft.ts';
+import {
+  allBlocks,
+  applyPerformance,
+  cleanRef,
+  mergePronunciations,
+  normalizeBlock,
+  parseRef,
+  sectionsFromWriter,
+} from './draft.ts';
 import type { WriterBlock } from './schemas.ts';
 import { fixtureDraft, fixtureScope } from './testing.ts';
 
@@ -32,6 +40,95 @@ describe('a draft from the writer', () => {
       'Block 2.1: beat 9.9 is not in the architecture; dropped',
       'The central question is answered in 5.5, which is not a block of the script; ignored',
     ]);
+  });
+});
+
+describe('small slips of a writer that has the facts right (KI-997)', () => {
+  const read = (extra: Partial<WriterBlock>, text = 'In April 1637 the courts sent the contracts back.') => {
+    const notes: string[] = [];
+    const b = normalizeBlock(block(text, extra), scope, notes, 'Block 2.1');
+    return { ...b, notes };
+  };
+
+  it.each([
+    ['c007', '2.2'],
+    ['[C007]', '[2.2]'],
+    ['Claim C007', 'beat 2.2'],
+    ['"C007",', 'Beat 2.2.'],
+  ])('reads %s and %s as the ids they mean, without a note', (claim, beat) => {
+    const b = read({ claimKeys: [claim], beatIds: [beat] });
+    expect([b.claimKeys, b.beatIds, b.notes]).toEqual([['C007'], ['2.2'], []]);
+  });
+
+  it('never guesses an id: one that is nobody’s is dropped and noted as it was written', () => {
+    const b = read({ claimKeys: ['C7', 'C0070', 'C007'], beatIds: ['2', '2.20', '2.2'] });
+    expect([b.claimKeys, b.beatIds]).toEqual([['C007'], ['2.2']]);
+    expect(b.notes).toEqual([
+      'Block 2.1: C7, C0070 not in the approved dossier; dropped',
+      'Block 2.1: beat 2 is not in the architecture; dropped',
+      'Block 2.1: beat 2.20 is not in the architecture; dropped',
+    ]);
+  });
+
+  it.each([
+    ['NARRATOR', null, 'Block 2.1: the speaker "NARRATOR" is the narrator'],
+    ['none', null, 'Block 2.1: the speaker "none" is the narrator'],
+    ['', null, null],
+    ['R1', 'R1', null],
+    ['Cornelis Proefman', 'R1', 'Block 2.1: the speaker "Cornelis Proefman" is R1'],
+    ['Testbroek', 'R2', 'Block 2.1: the speaker "Testbroek" is R2'],
+    // Nobody of the cast, or a name with a word more than theirs: left for the rules, which refuse it.
+    ['Jan Mulder', 'Jan Mulder', null],
+    ['Charles Mackay', 'Charles Mackay', null],
+  ])('reads the speaker %j as %j', (speakerId, id, note) => {
+    const b = read({ speakerId, speechKind: 'RECORDED_QUOTE' });
+    expect([b.speakerId, b.speechKind]).toEqual([id, id ? 'RECORDED_QUOTE' : null]);
+    expect(b.notes).toEqual(note ? [note] : []);
+  });
+
+  it('leaves a speaker two people could be', () => {
+    const cast = new Map(scope.cast);
+    cast.set('R3', {
+      member: { ...cast.get('R2')!.member, id: 'R3', name: 'Jan Mulder' },
+      fictional: false,
+      tokens: ['jan', 'mulder'],
+    });
+    const b = normalizeBlock(block('He refused.', { speakerId: 'Jan' }), { ...scope, cast }, [], 'Block 2.1');
+    expect(b.speakerId).toBe('Jan');
+  });
+
+  it.each([
+    // Told as documented on beats that are all uncertain: uncertain, and so held to the words of its claims' verdicts.
+    ['DOCUMENTED', ['3.1'], ['C010'], 'UNCERTAIN'],
+    ['DOCUMENTED', ['3.1', '2.1'], ['C010', 'C008'], 'UNCERTAIN'],
+    // A framing line that cites the claims of its beats states facts: it has their class.
+    ['FRAMING', ['2.2'], ['C007'], 'DOCUMENTED'],
+    ['FRAMING', ['3.1'], ['C010'], 'UNCERTAIN'],
+    ['FRAMING', ['2.2', '3.1'], ['C007', 'C010'], 'UNCERTAIN'],
+    // Anything else is as it was: the rules judge it.
+    ['DOCUMENTED', ['2.2', '3.1'], ['C007', 'C010'], 'DOCUMENTED'],
+    ['DOCUMENTED', ['1.1'], ['C002'], 'DOCUMENTED'],
+    ['DOCUMENTED', [], ['C007'], 'DOCUMENTED'],
+    ['UNCERTAIN', ['2.2'], ['C007'], 'UNCERTAIN'],
+    ['RECONSTRUCTION', ['2.2'], ['C007'], 'RECONSTRUCTION'],
+    ['FICTION', ['2.2'], ['C007'], 'FICTION'],
+    ['FRAMING', ['2.2'], [], 'FRAMING'],
+    ['FRAMING', ['1.3'], ['C007'], 'FRAMING'],
+  ] as const)('%s on beats %j citing %j is %s', (infoClass, beatIds, claimKeys, is) => {
+    const b = read({ infoClass, beatIds: [...beatIds], claimKeys: [...claimKeys] }, 'So what happened then?');
+    expect(b.infoClass).toBe(is);
+    expect(b.notes).toEqual(
+      infoClass === is ? [] : [`Block 2.1: ${infoClass} on ${beatIds.join(', ')}; told as ${is}`],
+    );
+  });
+
+  it('reads a block reference as the request prints it, and never another block', () => {
+    for (const ref of ['2.5', '[2.5]', 'Block 2.5', 'S2.5', '2.5.', '(2.5)', 'Block [2.5]']) {
+      expect([cleanRef(ref), parseRef(ref)], ref).toEqual(['2.5', { sequence: 2, index: 4 }]);
+    }
+    for (const ref of ['2', 'S2', '2.5.1', '2.5 and 2.6', '2-5', 'after 2.5', ''])
+      expect(parseRef(ref), ref).toBeNull();
+    expect(parseRef('2.55')).toEqual({ sequence: 2, index: 54 });
   });
 });
 

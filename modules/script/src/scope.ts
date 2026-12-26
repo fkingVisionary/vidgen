@@ -50,18 +50,48 @@ export interface CastInfo {
   fictional: boolean;
   /** Words that identify them in a text ("you"/"your" for the viewer's POV). */
   tokens: string[];
+  /** KI-997: the ranks before their name ("Major Meredith": "major"), which name them only as "the major". */
+  ranks?: string[];
 }
+
+/** Ranks and titles that are everyday words or numbers of things as well ("a major problem", "the body count"). */
+const RANKS = new Set(
+  (
+    'major colonel general lieutenant sergeant corporal admiral commander inspector judge count countess baron ' +
+    'king queen prince princess president minister senator governor professor doctor reverend'
+  ).split(' '),
+);
+/** The ranks of a name's words: those before another word of the name ("Major Meredith", never "John Major"). */
+const ranksOf = (words: readonly string[]) =>
+  words.filter((w, i) => RANKS.has(w) && words.slice(i + 1).some((x) => !RANKS.has(x)));
+const longWords = (m: StoryCastMember) => nameTokens(m.name).filter((w) => w.length >= 3);
 
 /**
  * The words that identify a cast member in narration: any word of their name
  * (writers use first names as often as surnames), or "you"/"your" for the
- * viewer's POV. Groups and roles ("the florists") are identified by their last word.
+ * viewer's POV. Groups and roles ("the florists") are identified by their last word. A rank before the name is not one
+ * of them: "the wheat had a major problem" is not about Major Meredith (KI-997).
  */
 export function castTokens(m: StoryCastMember): string[] {
   if (m.kind === 'POV_PROXY') return ['you', 'your'];
-  const t = nameTokens(m.name).filter((w) => w.length >= 3);
+  const t = longWords(m);
   if (m.kind === 'REAL_GROUP' || m.kind === 'REAL_ROLE') return t.length ? [t.at(-1)!] : [];
-  return t;
+  const ranks = ranksOf(t);
+  return t.filter((w) => !ranks.includes(w));
+}
+
+/**
+ * KI-997: is this person named in the text? By a word of their name, where the text writes it with a capital ("one
+ * green field left" is not about Mr Green), or by their rank as one says it of a person ("the major").
+ */
+export function namedIn(text: string, c: CastInfo): boolean {
+  const capitals = (s: string) => new Set(wordTokens((s.match(/\p{Lu}[\p{L}\p{N}]*/gu) ?? []).join(' ')));
+  const [said, words, name] = [capitals(text), new Set(wordTokens(text)), capitals(c.member.name)];
+  // A name its owner writes without a capital is any such word.
+  return (
+    c.tokens.some((t) => said.has(t) || (!name.has(t) && words.has(t))) ||
+    (c.ranks ?? []).some((r) => new RegExp(`\\bthe ${r}\\b`, 'i').test(text))
+  );
 }
 
 /** Default wording instruction per presentation, when the architecture gave none for a claim. */
@@ -103,7 +133,17 @@ export function buildScope(args: { architectureId: string; architectureVersion: 
     const kind = PRESENTATION_FOR_VERDICT[verdict];
     presentation.set(key, { verdict, presentation: kind, instruction: given && given.presentation === kind ? given.instruction : DEFAULT_INSTRUCTION[kind] });
   }
-  const cast = new Map<string, CastInfo>(a.cast.map((m) => [m.id, { member: m, fictional: FICTIONAL_CAST_KINDS.includes(m.kind), tokens: castTokens(m) }]));
+  const cast = new Map<string, CastInfo>(
+    a.cast.map((m) => [
+      m.id,
+      {
+        member: m,
+        fictional: FICTIONAL_CAST_KINDS.includes(m.kind),
+        tokens: castTokens(m),
+        ranks: m.kind === 'REAL_PERSON' ? ranksOf(longWords(m)) : [],
+      },
+    ]),
+  );
   const castWords = new Set(a.cast.flatMap((m) => wordTokens(m.name)));
   const dossierWords = evidence.dossierWords();
   return {

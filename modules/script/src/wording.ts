@@ -9,22 +9,95 @@ import { wordTokens } from '@docengine/story/shared';
  * Generic English, no subject.
  */
 
+/**
+ * KI-997: a pattern as narration is typed: a phone keyboard and a model write a curly apostrophe as often as a straight
+ * one, and "the accounts don’t agree" says it no less. `more`: further phrases it finds, each on its own words.
+ */
+export const eitherApostrophe = (p: RegExp, more: readonly string[] = []): RegExp =>
+  new RegExp([p.source, ...more.map((m) => `\\b(?:${m})\\b`)].join('|').replace(/'/g, "['‘’]"), p.flags);
+
+/*
+ * KI-997: the ways of saying a doubt that the writer is told to use ("nobody knows", "legend has it", "the records
+ * don't say so") and the rules refused. The phrase itself carries the condition, so that a doubt about something else
+ * is not taken for a doubt about the claim: "nobody knows", "nobody knows for sure" and "nobody knows whether it
+ * happened" are one; "nobody knows who signed the cheque" and "nobody knew what it was worth" are not.
+ */
+const NOBODY = '(?:nobody|no one)';
+const NOT_WHO = '(?! (?:who|what|why|how|where|when|which)\\b)';
+const FOR_SURE = `for (?:sure|certain)\\b${NOT_WHO}`;
+const AND_NO_MORE = `(?= (?:if|whether|the truth)\\b| ${FOR_SURE}|\\s*(?:[.,;:!?…—–"”-]|$))`;
+const NOBODY_KNOWS =
+  `${NOBODY}(?: really)? (?:knows|can say)${AND_NO_MORE}|${NOBODY}(?: really)? knew(?= (?:if|whether)\\b| ${FOR_SURE})`;
+const NEVER_KNOW = `we(?:'ll| will| may) never know${AND_NO_MORE}`;
+const NOBODY_PROVES =
+  `(?:${NOBODY} (?:can|could|has ever been able to) prove|${NOBODY} (?:has )?ever proved)\\b${NOT_WHO}`;
+const RECORDS_SILENT = "records (?:don't|do not|didn't|did not) say";
+const NO_PROOF =
+  "there(?:'s| is) (?:no proof|only one (?:source|account|witness))|" +
+  'no other (?:source|record|account|witness) (?:confirms|backs)';
+/** "Or so he said", "we only have one man's word for it". */
+const HIS_WORD =
+  "or so (?:he|she|they) (?:said|says?|claimed)|" +
+  "we(?: only have| have only|'ve only got) (?:his|her|their|(?:\\w+ ){0,2}\\w+(?:'s|s')) word";
+const LATER_TALES = 'later (?:tales|stories|accounts|writers) (?:say|said|claim|claimed|added)';
+const LEGEND_HAS_IT = 'legend has it|the story goes';
+const SHAKY = '(?:numbers|figures|evidence) (?:are|is) shaky';
+
 /** Words that say a claim is disputed (including the natural ways a narrator says so: "the accounts don't agree"). */
-export const DISPUTED_PATTERN =
-  /\b(disput\w*|debat\w*|contest\w*|disagree\w*|controvers\w*|not everyone agrees|(?:nobody|no one|no two \w+) agrees?|unclear|uncertain|some (?:historians|scholars|accounts|sources|writers) (?:say|argue|claim|believe|think|doubt|suggest)|others? (?:argue|say|claim|doubt|suggest)|historians (?:argue|differ|debate|question|doubt|disagree)|(?:accounts|sources|versions|records|witnesses|details|numbers|stories|historians) (?:differ|conflict|clash|contradict each other)|(?:don't|do not|doesn't|does not|didn't|did not|never) (?:quite )?agree|(?:it's|it is|that's|that is) not clear|hard to say|depends on (?:who|whom) you (?:ask|believe|read)|still argued over|we (?:can't|cannot|don't|do not) know|no one (?:knows|can say))\b/i;
+export const DISPUTED_PATTERN = eitherApostrophe(
+  /\b(disput\w*|debat\w*|contest\w*|disagree\w*|controvers\w*|not everyone agrees|(?:nobody|no one|no two \w+) agrees?|unclear|uncertain|some (?:historians|scholars|accounts|sources|writers) (?:say|argue|claim|believe|think|doubt|suggest)|others? (?:argue|say|claim|doubt|suggest)|historians (?:argue|differ|debate|question|doubt|disagree)|(?:accounts|sources|versions|records|witnesses|details|numbers|stories|historians) (?:differ|conflict|clash|contradict each other)|(?:don't|do not|doesn't|does not|didn't|did not|never) (?:quite )?agree|(?:it's|it is|that's|that is) not clear|hard to say|depends on (?:who|whom) you (?:ask|believe|read)|still argued over|we (?:can't|cannot|don't|do not) know|no one (?:knows|can say))\b/i,
+  [
+    NOBODY_KNOWS,
+    NEVER_KNOW,
+    SHAKY,
+    "the numbers don't match",
+    `${NOBODY} can agree`,
+    'depending on who you (?:ask|believe)',
+  ],
+);
 /** Words that say a claim cannot be confirmed (including "there's no way to check", "a single source", "we need to be careful"). */
-export const UNVERIFIED_PATTERN =
-  /\b(unconfirmed|unverified|unproven|cannot be (?:confirmed|verified|checked)|can't be (?:confirmed|verified|checked)|could not be (?:confirmed|verified|checked)|no (?:surviving )?(?:record|source|document|witness) (?:confirms|proves|shows|backs)|nothing (?:else )?(?:confirms|proves|backs (?:it|this|that) up)|(?:there's|there is|we have) no way (?:to (?:check|confirm|know|verify)|of (?:knowing|checking))|(?:we|no one|nobody) (?:can't|cannot|could not|couldn't|can) (?:confirm|check|verify) (?:it|this|that)|(?:can't|cannot) be sure|(?:a|one|the) (?:single|only|lone) (?:source|account|record|witness)|(?:we|you) (?:should|need to|have to) be careful|reportedly|allegedly|(?:is|was|are|were) said to|supposedly|if (?:the|this|that) (?:story|account|report) is true|we (?:can't|cannot|don't|do not) know|we have no way of knowing)\b/i;
+export const UNVERIFIED_PATTERN = eitherApostrophe(
+  /\b(unconfirmed|unverified|unproven|cannot be (?:confirmed|verified|checked)|can't be (?:confirmed|verified|checked)|could not be (?:confirmed|verified|checked)|no (?:surviving )?(?:record|source|document|witness) (?:confirms|proves|shows|backs)|nothing (?:else )?(?:confirms|proves|backs (?:it|this|that) up)|(?:there's|there is|we have) no way (?:to (?:check|confirm|know|verify)|of (?:knowing|checking))|(?:we|no one|nobody) (?:can't|cannot|could not|couldn't|can) (?:confirm|check|verify) (?:it|this|that)|(?:can't|cannot) be sure|(?:a|one|the) (?:single|only|lone) (?:source|account|record|witness)|(?:we|you) (?:should|need to|have to) be careful|reportedly|allegedly|(?:is|was|are|were) said to|supposedly|if (?:the|this|that) (?:story|account|report) is true|we (?:can't|cannot|don't|do not) know|we have no way of knowing)\b/i,
+  [
+    ...[NOBODY_KNOWS, NEVER_KNOW, NOBODY_PROVES, RECORDS_SILENT, NO_PROOF, HIS_WORD, LATER_TALES, LEGEND_HAS_IT, SHAKY],
+    ...['the accounts differ', '(?:is|was|are|were) supposed to have'],
+  ],
+);
 /** Words that frame a claim as the popular story or legend (including "the famous version", "you may have heard", "as it's usually told"). */
-export const MYTH_PATTERN =
-  /\b(myths?|legends?|legendary|the story goes|(?:so|as) the story goes|it is (?:often|commonly|widely|still|usually) (?:said|claimed|told|repeated|believed)|(?:often|commonly|widely|endlessly|usually|always|generally) (?:told|repeated|claimed|said)|(?:popular|famous|familiar|usual|classic|standard|traditional|well-known) (?:account|story|version|telling|memory|belief|image|picture|tale)|the version (?:everyone|most people|people|you) (?:knows?|remembers?|tells?|heard)|you (?:may|might) (?:have heard|know|remember)|you've (?:probably )?heard|people (?:still )?(?:say|tell|repeat|believe)|folklore|tall tales?|supposedly|according to (?:the )?(?:legend|popular|story)|the tale|retold|the familiar story)\b/i;
+export const MYTH_PATTERN = eitherApostrophe(
+  /\b(myths?|legends?|legendary|the story goes|(?:so|as) the story goes|it is (?:often|commonly|widely|still|usually) (?:said|claimed|told|repeated|believed)|(?:often|commonly|widely|endlessly|usually|always|generally) (?:told|repeated|claimed|said)|(?:popular|famous|familiar|usual|classic|standard|traditional|well-known) (?:account|story|version|telling|memory|belief|image|picture|tale)|the version (?:everyone|most people|people|you) (?:knows?|remembers?|tells?|heard)|you (?:may|might) (?:have heard|know|remember)|you've (?:probably )?heard|people (?:still )?(?:say|tell|repeat|believe)|folklore|tall tales?|supposedly|according to (?:the )?(?:legend|popular|story)|the tale|retold|the familiar story)\b/i,
+  [
+    ...[LATER_TALES, NOBODY_PROVES, `${RECORDS_SILENT} so`, 'people (?:love|like) to (?:say|tell|repeat)'],
+    '(?:it|that|that part|none of (?:it|that)) never happened(?! (?:again|before)\\b)',
+    "(?:it|that|that part|none of (?:it|that)) (?:isn't|is not|wasn't|was not) true",
+  ],
+);
 
 /**
  * Words that present something as probably true. They belong to PROBABLE
  * claims: used for a myth, an unverified or disputed claim, a reconstruction
  * or a framing line, they upgrade its truth status.
  */
-export const PROBABILITY_PATTERN = /\b(probably|most likely|more likely than not|in all likelihood|(?:is|was|are|were|seems?|it's) likely|presumably|what (?:probably|likely|really|actually) happened|the likely (?:truth|answer|story|explanation))\b/i;
+export const PROBABILITY_PATTERN = eitherApostrophe(
+  /\b(probably|most likely|more likely than not|in all likelihood|(?:is|was|are|were|seems?|it's) likely|presumably|what (?:probably|likely|really|actually) happened|the likely (?:truth|answer|story|explanation))\b/i,
+);
+
+/**
+ * KI-997: a doubt two verdicts' rules accept is still said once. Counting the hedges of a text (the narration pass may
+ * drop none), a phrase a rule borrowed from another family counts in that other family only: "the accounts differ" put
+ * as "the sources disagree" is the same doubt, not a lost one.
+ */
+export const COUNTED_ELSEWHERE: Readonly<Record<string, RegExp>> = {
+  hedge: /^\w+ said to\b/i,
+  unverified: eitherApostrophe(
+    new RegExp(
+      `^(?:${NOBODY}(?: really)? (?:knows|knew|can say)|we(?:'ll| will| may) never know|${LATER_TALES}|` +
+        `${LEGEND_HAS_IT}|${SHAKY}|the accounts differ)$`,
+      'i',
+    ),
+  ),
+  legend: eitherApostrophe(new RegExp(`^(?:${NOBODY_PROVES}|${RECORDS_SILENT} so)$`, 'i')),
+};
 
 /** Tokens of uncertainty, disagreement and legend: a phrase containing one is a hedge, never a callback. */
 const HEDGE_TOKENS = new Set(
@@ -53,6 +126,8 @@ const IRREGULAR: Record<string, string> = Object.fromEntries(
 export function stem(word: string): string {
   const w = word.toLowerCase();
   if (IRREGULAR[w]) return IRREGULAR[w]!;
+  // KI-997: a plural of four letters is one too ("guns" is "gun"), but not every word that ends in s ("news", "less").
+  if (w.length === 4 && /[^aeious]s$/.test(w) && w !== 'news' && w !== 'lens') return w.slice(0, -1);
   for (const end of ['ings', 'ing', 'ied', 'ies', 'ed', 'es', 's']) {
     if (w.length - end.length >= 4 && w.endsWith(end)) return end === 'ied' || end === 'ies' ? `${w.slice(0, -end.length)}y` : w.slice(0, -end.length);
   }

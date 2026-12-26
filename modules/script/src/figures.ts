@@ -1,5 +1,5 @@
-import { checkFigures } from '@docengine/story/shared';
-import { moneyContexts } from '@docengine/writing';
+import { checkFigures, isYear } from '@docengine/story/shared';
+import { currenciesOf, moneyContexts, moneyMentions } from '@docengine/writing';
 import type { ScriptScope } from './scope.ts';
 
 const comparisonsByScope = new WeakMap<ScriptScope, RegExp[]>();
@@ -27,6 +27,8 @@ export interface BlockFigures extends ReturnType<typeof checkFigures> {
    * claim states. As often the writer's own arithmetic, a conversion or a turn of phrase as a mistake: a warning.
    */
   unstated: string[];
+  /** KI-997: whens and bare numbers in words that stand only in a claim that is not ESTABLISHED, uncited: a warning. */
+  weak: { figure: string; claimKey: string }[];
 }
 
 /** The scale words whose loss or change is the mistake KI-925 is for ("thirty-nine billion" for 39 million). */
@@ -38,14 +40,59 @@ const SCALE_WORD = /\b(?:thousand|million|billion|trillion)\b/;
  */
 export const bareNumberWords = (figure: string): boolean => !/\d/.test(figure) && !SCALE_WORD.test(figure);
 
+const MONTHS = '(?:January|February|March|April|May|June|July|August|September|October|November|December)';
+/** The day of a calendar date ("14 February", "February 14th", "the 14th of February"). */
+const DAY_OF_MONTH = new RegExp(
+  `(?<=\\b${MONTHS}\\s+)\\d{1,2}(?:st|nd|rd|th)?\\b|\\b\\d{1,2}(?:st|nd|rd|th)?(?=\\s+(?:of\\s+)?${MONTHS}\\b)`,
+  'gi',
+);
+
+/**
+ * KI-997: does this figure only say when, or is it a bare number in words, and never a sum of money? Such a figure is
+ * shared with a claim by chance ("Paris, 1925" and a doubtful newspaper article of 1925): it says nothing the claim
+ * says. A sum, a count in digits or a figure with a scale word is what a claim is about.
+ */
+function saysWhenOrCount(figure: string, text: string, sums: ReadonlySet<string>): boolean {
+  if (sums.has(figure)) return false;
+  if (bareNumberWords(figure)) return true;
+  if (!/^\d+$/.test(figure)) return false;
+  // "1,200" is no year: it is written with its comma, and is still in the text without the years and the days.
+  const rest = text
+    .replace(DAY_OF_MONTH, ' ')
+    .replace(/(?<![\d,.])\d{4}(?![\d]|[,.]\d)/g, (y) => (isYear(y) ? ' ' : y));
+  return !new RegExp(`(?<!\\d)${figure}(?!\\d)`).test(rest.replace(/(\d)[,.](?=\d{3}\b)/g, '$1'));
+}
+
 /**
  * KI-925: a block's figures against the evidence, read as narration says them: in words too, and each with its scale
  * word, so "thirty-nine billion" is not the evidence's "39 million". One reading for the draft's claim links, an
  * editor's change and the rules. A figure no claim states is `unsupported` (blocking) when it is in digits, as it
  * always was, or carries a scale word in words or digits; a bare number in words is `unstated` (a warning).
+ *
+ * KI-997: `links` names the claim to cite for a figure. Only a figure a claim is about brings a claim that is not
+ * ESTABLISHED (a disputed sum told as fact must not pass); a year, a day or a bare number in words that only such a
+ * claim states is `weak`. It was linked too, which failed a true block for resting on a claim nobody had cited, and
+ * linked again each time a reviewer took it out.
  */
 export function blockFigures(text: string, claimKeys: readonly string[], scope: ScriptScope): BlockFigures {
   const told = moneyComparisons(scope).reduce((t, p) => t.replace(p, ' '), text);
   const { unsupported, links } = checkFigures([told], claimKeys, scope.evidence, { linkFrom: scope.claims, strictYears: true, spoken: true });
-  return { unsupported: unsupported.filter((f) => !bareNumberWords(f)), links, unstated: unsupported.filter(bareNumberWords) };
+  const money = links.length ? moneyMentions(told, currenciesOf(scope.evidence)) : [];
+  const sums = new Set(money.flatMap((m) => [m.amountText.toLowerCase(), String(m.amount)]));
+  const firm = (keys: readonly string[]) => keys.some((k) => scope.evidence.claim(k)?.verdict === 'ESTABLISHED');
+  const chance = (l: (typeof links)[number]) => !firm(l.claimKeys) && saysWhenOrCount(l.figure, told, sums);
+  return {
+    unsupported: unsupported.filter((f) => !bareNumberWords(f)),
+    links: links.filter((l) => !chance(l)),
+    unstated: unsupported.filter(bareNumberWords),
+    weak: links
+      .filter(chance)
+      .flatMap((l) => l.claimKeys.slice(0, 1).map((claimKey) => ({ figure: l.figure, claimKey }))),
+  };
+}
+
+/** The figures of a text that this claim stands behind: no other of the cited claims states them, nor a firmer one. */
+export function figuresResting(text: string, claimKeys: readonly string[], key: string, scope: ScriptScope): string[] {
+  const without = blockFigures(text, claimKeys.filter((k) => k !== key), scope);
+  return without.links.filter((l) => l.claimKeys.includes(key)).map((l) => l.figure);
 }

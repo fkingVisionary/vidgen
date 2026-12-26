@@ -35,7 +35,7 @@ import type { ScriptFinding, ScriptFindingKind } from './rules.ts';
 import type { NarrationOutput, ScriptPatch } from './schemas.ts';
 import type { ScriptScope } from './scope.ts';
 import type { LoadedScript } from './store.ts';
-import { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN } from './wording.ts';
+import { COUNTED_ELSEWHERE, DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN } from './wording.ts';
 
 /**
  * The Human Narration Pass (Writing Engine 2), the script's side: what the
@@ -147,7 +147,7 @@ const FAMILIES = Object.entries({ hedge: HEDGE_PATTERN, disputed: DISPUTED_PATTE
 export function uncertaintyOf(text: string): Map<string, number> {
   const out = new Map<string, number>();
   for (const [family, p] of FAMILIES) {
-    const n = text.match(p)?.length ?? 0;
+    const n = (text.match(p) ?? []).filter((words) => !COUNTED_ELSEWHERE[family]?.test(words)).length;
     if (n) out.set(family, n);
   }
   return out;

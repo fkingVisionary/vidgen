@@ -1,6 +1,7 @@
 import type { RuntimeTarget } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { allBlocks } from './draft.ts';
+import { checkScript, isBlocking } from './rules.ts';
 import { issueResolution, reviewPatch, reviewSummary } from './review.ts';
 import type { ScriptPatch, WriterBlock } from './schemas.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
@@ -221,6 +222,147 @@ describe('granular review (history with a fictional companion)', () => {
       'Mira, an invented dock worker, watches the smoke from the quay.',
       'The harbourmaster, Elias Brandt, probably ordered the warehouses opened.',
       'The quay is crowded. Smoke hangs over the water.',
+    ]);
+  });
+});
+
+// ── KI-997: a good change is not refused for a fault that is not its own ─────
+
+const expedition = syntheticScope({
+  question: 'How do soldiers lose to birds?',
+  claims: [
+    { key: 'V1', statement: 'Captain Ruth Vale led two soldiers and one gun to the valley in 1911.' },
+    { key: 'V2', statement: 'On the second day Vale hid near a dam and waited for the birds.' },
+    { key: 'V3', statement: 'Vale reported 986 birds killed with 9,860 rounds.' },
+    { key: 'V4', statement: 'Vale said that the birds had outrun her soldiers.', verdict: 'UNVERIFIED' },
+    { key: 'V5', statement: 'The farmers paid for the food and the rounds.' },
+  ],
+  cast: [
+    {
+      id: 'R1',
+      name: 'Captain Ruth Vale',
+      kind: 'REAL_PERSON',
+      description: 'An officer.',
+      claimKeys: ['V1', 'V2', 'V3', 'V5'],
+    },
+  ],
+  sequences: [
+    { title: 'The valley', beats: [{ id: '1.1', basis: 'DOCUMENTED', claimKeys: ['V1', 'V5'], castIds: ['R1'] }] },
+    { title: 'The dam', beats: [{ id: '2.1', basis: 'DOCUMENTED', claimKeys: ['V2'], castIds: ['R1'] }] },
+    {
+      title: 'The report',
+      beats: [
+        { id: '3.1', basis: 'DOCUMENTED', claimKeys: ['V3'], castIds: ['R1'] },
+        { id: '3.2', basis: 'UNCERTAIN', claimKeys: ['V4'], castIds: ['R1'] },
+      ],
+    },
+  ],
+});
+const DAM = 'Vale hid her soldiers near the dam.';
+/** "Soldiers" stands in three blocks, so it is a word of the topic, and 2.1 says nothing of its own with it. */
+const birds = () =>
+  syntheticDraft(expedition, [
+    [
+      { text: 'How do soldiers lose to birds?', infoClass: 'FRAMING', extra: { centralQuestion: 'POSED' } },
+      { text: 'The farmers paid for the food.', infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys: ['V5'] },
+    ],
+    [{ text: DAM, infoClass: 'DOCUMENTED', beatIds: ['2.1'], claimKeys: ['V2'] }],
+    [
+      {
+        text: 'Vale reported 986 soldiers killed, with 9,860 rounds.',
+        infoClass: 'DOCUMENTED',
+        beatIds: ['3.1'],
+        claimKeys: ['V3'],
+        extra: { centralQuestion: 'ANSWERED' },
+      },
+    ],
+  ]);
+
+describe('a good change beside a fault that is not its own (KI-997)', () => {
+  const ctx = { scope: expedition, target: TARGET, allowed: ALL, base: null };
+  const review = (draft: ReturnType<typeof birds>, patch: Partial<ScriptPatch>) =>
+    reviewPatch(draft, { edits: [], removals: [], insertions: [], ...patch }, 'FACT_CHECKER', ctx);
+  const stops = (draft: ReturnType<typeof birds>) =>
+    checkScript(draft, expedition, { target: TARGET })
+      .filter(isBlocking)
+      .map((f) => `${f.kind} ${f.ref}`);
+
+  it('keeps a true correction that turns up a fault in a block it does not touch, and notes it', () => {
+    expect(stops(birds())).toEqual([]);
+    const right = 'Vale reported 986 birds killed, with 9,860 rounds.';
+    const r = review(birds(), { edits: [edit('3.1', right, 'Birds, not soldiers.')] });
+    expect(r.changes[0]).toMatchObject({
+      status: 'ACCEPTED',
+      rejectionReason: null,
+      rulesImpacted: ['adds ASSERTION_UNCITED in block 2.1, which it does not change'],
+    });
+    expect(allBlocks(r.draft).find((b) => b.key === '3.1')!.text).toBe(right);
+    // Nothing is waved through: the version itself still stops on it.
+    expect(stops(r.draft)).toEqual(['ASSERTION_UNCITED 2.1']);
+    // Nor does it hide a later change's own fault in that block, or throw out a good one beside it.
+    const both = review(birds(), {
+      edits: [
+        edit('3.1', right, 'Birds, not soldiers.'),
+        edit('1.2', 'The farmers paid for all the food.', 'Fuller.'),
+        edit('2.1', `${DAM} Vale feared nobody in 1950.`, 'Bolder.'),
+      ],
+    });
+    expect(both.changes.map((c) => c.status)).toEqual(['ACCEPTED', 'ACCEPTED', 'REJECTED']);
+    expect(both.changes[2]!.rejectionReason).toContain('1950');
+  });
+
+  it('refuses a line that only reads better for a fault it turns up anywhere', () => {
+    const livelier = edit('3.1', 'Vale reported 986 birds killed, with 9,860 rounds.', 'Livelier.');
+    const r = reviewPatch(birds(), { edits: [livelier], removals: [], insertions: [] }, 'SCRIPT_EDITOR', ctx);
+    expect(r.changes[0]).toMatchObject({ status: 'REJECTED', rulesImpacted: ['ASSERTION_UNCITED'] });
+  });
+
+  it('keeps a sentence put better, with the fault its block had; refuses the same fault with another claim', () => {
+    const faulty = birds();
+    const text = 'Vale hid near the dam. The birds outrun Vale.';
+    Object.assign(allBlocks(faulty).find((b) => b.key === '2.1')!, { text, generatedText: text });
+    expect(stops(faulty)).toContain('ASSERTION_UNCITED 2.1');
+    const r = review(faulty, {
+      edits: [edit('2.1', 'Near the dam, Vale hid. And the birds outrun Vale.', 'A dry close.')],
+    });
+    expect(r.changes[0]).toMatchObject({ status: 'ACCEPTED' });
+    // The same rule in the same block, about a claim it did not touch on before.
+    const more = review(faulty, { edits: [edit('2.1', `${text} Vale took the food and the farmers.`, 'More.')] });
+    expect(more.changes[0]).toMatchObject({ status: 'REJECTED', rulesImpacted: ['ASSERTION_UNCITED'] });
+  });
+
+  it('refuses a change that drops the claim its own block needs', () => {
+    const r = review(birds(), {
+      edits: [edit('3.1', 'Vale reported 986 birds killed, with 9,860 rounds.', 'Tidier.', { claimKeys: [] })],
+    });
+    // Its figures bring the claim back; without them nothing does.
+    expect(r.changes[0]!.status).toBe('ACCEPTED');
+    const bare = review(birds(), {
+      edits: [edit('3.1', 'Vale reported the birds killed.', 'Shorter.', { claimKeys: ['V5'] })],
+    });
+    expect(bare.changes[0]).toMatchObject({ status: 'REJECTED' });
+  });
+
+  it('reads a block reference in the forms a model gives it back, and no other', () => {
+    const fix = 'Vale reported 986 birds killed, with 9,860 rounds.';
+    for (const ref of ['3.1', ' 3.1 ', '[3.1]', 'Block 3.1', 'S3.1', '3.1.', '"3.1"', 'block [3.1]']) {
+      const r = review(birds(), { edits: [edit(ref, fix, 'Birds.')] });
+      expect(r.changes[0], ref).toMatchObject({ status: 'ACCEPTED', ref: '3.1', savedRef: '3.1' });
+      expect(issueResolution(ref, r), ref).toEqual({ ref: '3.1', resolution: 'fixed by its own change (F1)' });
+    }
+    for (const ref of ['3.11', '3', 'S3', '3.1 and 1.2', 'the third block']) {
+      const r = review(birds(), { edits: [edit(ref, fix, 'Birds.')] });
+      expect(r.changes[0], ref).toMatchObject({ status: 'SKIPPED' });
+      expect(issueResolution(ref, r), ref).toEqual({ ref, resolution: 'open: left for the editor' });
+    }
+    const block = framing('And the farmers?');
+    const r = review(birds(), {
+      removals: [{ ref: '[1.2]', reason: 'Dull.' }],
+      insertions: [{ after: 'Block 2.1', reason: 'A turn.', block }],
+    });
+    expect(r.changes.map((c) => `${c.type} ${c.ref} ${c.status}`)).toEqual([
+      'REMOVE 1.2 ACCEPTED',
+      'INSERT 2.1 ACCEPTED',
     ]);
   });
 });

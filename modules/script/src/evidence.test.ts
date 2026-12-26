@@ -2,6 +2,7 @@ import type { RuntimeTarget } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { claimLinksLost, evidenceInvariants } from './evidence.ts';
 import { checkScript, SCRIPT_BLOCKING, type ScriptFinding } from './rules.ts';
+import { castTokens, namedIn } from './scope.ts';
 import { syntheticDraft, syntheticScope } from './testing.ts';
 
 /**
@@ -154,5 +155,79 @@ describe('claim links kept (business)', () => {
     const after = before();
     after.sections[1]!.blocks[0]!.text = 'In five years, from 1998 to 2003, Corra Bakeries opened forty shops.';
     expect(claimLinksLost(after, before(), business)).toEqual([]);
+  });
+});
+
+// ── KI-997: who is named, and which fact a year or a sum belongs to ─────────
+
+describe('who a sentence names (KI-997)', () => {
+  const person = (name: string) => {
+    const scope = syntheticScope({
+      question: 'Who?',
+      claims: [{ key: 'P1', statement: `${name} was there.` }],
+      cast: [{ id: 'R1', name, kind: 'REAL_PERSON', description: 'Somebody.', claimKeys: ['P1'] }],
+      sequences: [{ title: 'One', beats: [{ id: '1.1', basis: 'DOCUMENTED', claimKeys: ['P1'], castIds: ['R1'] }] }],
+    });
+    return scope.cast.get('R1')!;
+  };
+
+  it.each([
+    ['Major G. P. W. Meredith', ['meredith'], 'Meredith asked for more.', true],
+    ['Major G. P. W. Meredith', ['meredith'], 'The major asked for more.', true],
+    ['Major G. P. W. Meredith', ['meredith'], 'By now the wheat had a major problem.', false],
+    ['General Aldo Ferrant', ['aldo', 'ferrant'], 'In general, the men obeyed.', false],
+    // A rank's word that is the name itself stays a name.
+    ['John Major', ['john', 'major'], 'Major lost the vote.', true],
+    ['Rosa Green', ['rosa', 'green'], 'They had one green field left.', false],
+    ['Rosa Green', ['rosa', 'green'], 'Then Green left.', true],
+    ['Rosa Green', ['rosa', 'green'], 'ROSA GREEN left.', true],
+    // A name its owner writes small is found as it is written.
+    ['bell hooks', ['bell', 'hooks'], 'Then hooks left.', true],
+  ])('%s, known by %j: %s', (name, tokens, text, named) => {
+    const c = person(name);
+    expect(castTokens(c.member)).toEqual(tokens);
+    expect(namedIn(text, c)).toBe(named);
+  });
+});
+
+describe('a year or a sum of another fact (KI-997)', () => {
+  const theft = syntheticScope({
+    question: 'Who took the painting?',
+    claims: [
+      { key: 'T1', statement: 'In 1994 the dealer was tried for the theft and acquitted by the jury.' },
+      { key: 'T2', statement: 'In 1995 the painting was found in a locker at the station.' },
+      { key: 'T3', statement: 'The museum paid a reward of 20,000 pounds to the finder.' },
+      { key: 'T4', statement: 'The painting was insured for 50,000 pounds.' },
+    ],
+    sequences: [{ title: 'One', beats: [{ id: '1.1', basis: 'DOCUMENTED', claimKeys: ['T1', 'T2', 'T3', 'T4'] }] }],
+  });
+  const notes = (text: string, claimKeys: string[]) =>
+    kinds(
+      checkScript(syntheticDraft(theft, [[{ text, infoClass: 'DOCUMENTED', beatIds: ['1.1'], claimKeys }]]), theft, {
+        target: TARGET,
+      }),
+      'FIGURE_OF_OTHER_FACT',
+    );
+
+  it.each([
+    ['In 1995 the dealer was tried for the theft.', ['T1'], 'T1 says 1994'],
+    ['In 1995 the dealer was tried for the theft.', ['T1', 'T2'], 'T1 says 1994'],
+    ['The museum paid a reward of 50,000 pounds.', ['T3'], 'T3 says 20,000 pounds'],
+  ])('is noted: %s', (text, cited, clash) => {
+    const fs = notes(text, cited);
+    expect(fs).toHaveLength(1);
+    expect(fs[0]!.detail).toContain(clash);
+    expect(SCRIPT_BLOCKING).not.toContain(fs[0]!.kind);
+  });
+
+  it.each([
+    ['In 1994 the dealer was tried for the theft.', ['T1', 'T2']],
+    ['In 1995 the painting turned up at the station.', ['T1', 'T2']],
+    // Two facts in one sentence, each with its own figure, or with one that is the other's.
+    ['The dealer was tried for the theft in 1994, and in 1995 the painting was found.', ['T1', 'T2']],
+    ['By 1995 the trial was over.', ['T1', 'T2']],
+    ['The museum paid a reward of 20,000 pounds for a painting insured for 50,000.', ['T3', 'T4']],
+  ])('is not: %s', (text, cited) => {
+    expect(notes(text, cited)).toEqual([]);
   });
 });

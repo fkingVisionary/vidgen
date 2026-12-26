@@ -94,3 +94,68 @@ describe('a number said in words that no claim states (KI-925)', () => {
     expect(both.detail.indexOf('4321')).toBeLessThan(both.detail.indexOf('eleven'));
   });
 });
+
+describe('words changed by hand after the fact check (KI-997)', () => {
+  const checked = { verdict: 'Sound (test).', issues: [] };
+  const report = (
+    change: (d: ReturnType<typeof fixtureDraft>) => void,
+    factCheck: ScriptContent['factCheck'] = checked,
+  ) => {
+    const d = fixtureDraft();
+    change(d);
+    return computeScriptReport({
+      findings: [],
+      timing: scriptTiming(allBlocks(d), target),
+      content: { editor: null, factCheck },
+      notes: [],
+      draft: d,
+    });
+  };
+  const line = (r: ReturnType<typeof report>, id = 'fact_checked') => r.checks.find((c) => c.id === id)!;
+  const reword = (d: ReturnType<typeof fixtureDraft>, key: string, text?: string) => {
+    const b = allBlocks(d).find((x) => x.key === key)!;
+    Object.assign(b, { text: text ?? `${b.text} So there.`, editedAt: '2026-01-02T10:00:00.000Z', editedBy: 'editor' });
+  };
+
+  it('are named as read by the automatic checks only, and stop nothing', () => {
+    const one = report((d) => reword(d, '2.1'));
+    expect(line(one)).toMatchObject({
+      status: 'WARN',
+      detail:
+        'The words of block 2.1 were changed after the fact check: only the automatic checks have read the new ones',
+    });
+    expect(one.passed).toBe(true);
+    const two = report((d) => ['2.1', '3.1'].forEach((k) => reword(d, k)));
+    expect(line(two).detail).toMatch(/^The words of blocks 2\.1, 3\.1 were changed after the fact check/);
+  });
+
+  it('are not a change of the delivery or the picture notes, nor words put back as they were', () => {
+    const same = report((d) => reword(d, '2.1', allBlocks(d).find((b) => b.key === '2.1')!.text));
+    expect(line(same)).toMatchObject({ status: 'PASS', detail: 'Reviewed' });
+    expect(line(report(() => {}))).toMatchObject({ status: 'PASS', detail: 'Reviewed' });
+  });
+
+  it('do not make a version that was never fact-checked look better', () => {
+    expect(line(report((d) => reword(d, '2.1'), null))).toMatchObject({ status: 'FAIL' });
+  });
+
+  it('a critical issue the fact checker gave no block is said beside the critical issues, and stops nothing', () => {
+    const issue = {
+      ref: null,
+      severity: 'CRITICAL' as const,
+      kind: 'WRONG_NAME',
+      note: 'It says soldiers; the claim says birds (test).',
+      resolution: 'recorded',
+    };
+    const r = report(() => {}, { verdict: 'One thing (test).', issues: [issue] });
+    expect(line(r, 'fact_check')).toMatchObject({
+      status: 'WARN',
+      metric: 1,
+      detail:
+        'The fact checker found something serious and named no block for it: "It says soldiers; the claim says birds (test)."',
+    });
+    expect(r.passed).toBe(true);
+    const minor = report(() => {}, { verdict: 'One thing (test).', issues: [{ ...issue, severity: 'MINOR' }] });
+    expect(line(minor, 'fact_check')).toMatchObject({ status: 'PASS', detail: 'No findings' });
+  });
+});

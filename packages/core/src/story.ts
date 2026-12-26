@@ -402,9 +402,39 @@ export const PRESENTATION_FOR_VERDICT: Readonly<Record<ClaimVerdict, Presentatio
 /** Verdicts whose claims need a presentation instruction (Engine 2 adds PROBABLE to the caveat verdicts). */
 export const PRESENTATION_VERDICTS: readonly ClaimVerdict[] = ['PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYTH'];
 
-/** Wording that reflects a PROBABLE claim's status ("records suggest", "contemporary accounts indicate", …). */
-export const HEDGE_PATTERN =
-  /\b(records? (?:suggests?|indicates?|imply|implies)|(?:contemporary |surviving )?accounts? (?:suggests?|indicates?|imply|implies|say)|evidence (?:suggests?|indicates?|points)|(?:most )?likely|probably|apparently|appears? to|seems? to|it (?:seems|appears)|reportedly|it is (?:thought|believed|likely)|according to|historians (?:think|believe|suggest)|suggests?|indicates?|may have|might have|perhaps)\b/i;
+/** Hedges in the present tense, and the words that are a hedge in any tense. */
+const PRESENT_HEDGES =
+  /records? (?:suggests?|indicates?|imply|implies)|(?:contemporary |surviving )?accounts? (?:suggests?|indicates?|imply|implies|say)|evidence (?:suggests?|indicates?|points)|(?:most )?likely|probably|apparently|appears? to|seems? to|it (?:seems|appears)|reportedly|it is (?:thought|believed|likely)|according to|historians (?:think|believe|suggest)|suggests?|indicates?|may have|might have|perhaps/;
+
+/**
+ * KI-997: the same hedges in the past tense, in which most of these stories are told, and the plain ones a writer uses
+ * ("by one account"). The phrase itself carries the condition: "suggested", "indicated", "implied" and "pointed to" are
+ * a doubt only when a source does it ("the letters suggested"), never when a person does ("he suggested a bribe", "she
+ * pointed to the tower"); "reported" is one only of a newspaper, or in "was reported to have".
+ */
+const PAST_HEDGES = [
+  '(?:evidence|records?|papers?|documents?|letters?|accounts?|reports?|signs|clues|newspapers?|historians|everything|' +
+    'it)(?: (?:all|both|also|strongly|only|clearly|later))? (?:suggested|indicated|implied|pointed to)',
+  '(?:experts|witnesses) (?:suggested|indicated|implied) that',
+  '(?:seemed|appeared) to(?! (?:the|a|an|him|her|them|me|us|you|his|their)\\b)',
+  'it seemed(?! to (?:him|her|them|me|us|you)\\b)',
+  'it appeared(?! (?:in|on|at|from|under|behind|before|again)\\b)',
+  'historians (?:thought|believed)',
+  'maybe',
+  'by (?:one|some|most|several) accounts?',
+  'one account (?:says|said|has)',
+  "it(?: is said(?! to\\b)|['‘’]s said)",
+  '(?:is|are) said to',
+  '(?:was|were) said to (?:be|have)',
+  '(?:was|were) reported (?:that|to (?:be|have))',
+  'newspapers? reported',
+  'later recalled',
+  'some say(?! in\\b)',
+  'as far as anyone (?:knows|can tell)',
+];
+
+/** Wording that reflects a PROBABLE claim's status ("records suggest", "contemporary accounts indicated", …). */
+export const HEDGE_PATTERN = new RegExp(`\\b(?:${PRESENT_HEDGES.source}|${PAST_HEDGES.join('|')})\\b`, 'i');
 
 // ---------------------------------------------------------------------------
 // Story Engine 2.0: reconstruction budget, fiction limits, duration

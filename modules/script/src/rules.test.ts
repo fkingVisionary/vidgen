@@ -93,7 +93,14 @@ describe('the script rules', () => {
     it('fails a myth stated as established fact', () => {
       const asFact = withBlock(3, 0, { text: 'The trade ruined a nation.', infoClass: 'UNCERTAIN', beatIds: ['3.1'], claimKeys: ['C010'] });
       expect(kinds(asFact)).toContain('MYTH_AS_FACT');
-      const documented = withBlock(3, 0, { text: 'The legend says the trade ruined a nation.', infoClass: 'DOCUMENTED', beatIds: ['3.1'], claimKeys: ['C010'] });
+      // By an editor's change of the class: a writer's is put right as it comes in (draft.test.ts, KI-997).
+      const legend = {
+        text: 'The legend says the trade ruined a nation.',
+        infoClass: 'DOCUMENTED' as const,
+        beatIds: ['3.1'],
+        claimKeys: ['C010'],
+      };
+      const documented = withBlock(3, 0, legend, { infoClass: 'DOCUMENTED' });
       expect(kinds(documented)).toEqual(expect.arrayContaining(['MYTH_AS_FACT', 'DOCUMENTED_NOT_ESTABLISHED', 'CLASS_MISMATCH']));
     });
 

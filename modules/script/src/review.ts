@@ -1,5 +1,14 @@
 import type { RuntimeTarget, ScriptIssue, ScriptReviewChange, ScriptReviewer } from '@docengine/core';
-import { allBlocks, derive, normalizeBlock, parseRef, renumber, type DraftBlock, type ScriptDraft } from './draft.ts';
+import {
+  allBlocks,
+  cleanRef,
+  derive,
+  normalizeBlock,
+  parseRef,
+  renumber,
+  type DraftBlock,
+  type ScriptDraft,
+} from './draft.ts';
 import { claimLinksLost } from './evidence.ts';
 import { checkScript, isBlocking, type ScriptFinding, type ScriptFindingKind } from './rules.ts';
 import type { ScriptPatch, WriterBlock } from './schemas.ts';
@@ -11,7 +20,11 @@ import type { ScriptScope } from './scope.ts';
  * (with the changes kept so far), the rules run, and it is kept only if it
  * adds no blocking finding — no weaker evidence, class, claim link, fiction
  * or real-person boundary, quotation, uncertainty wording, architecture,
- * sequence or central question. A change that cannot apply (its block is
+ * sequence or central question. A fault its block already had, in better
+ * words, is not a new one; one that a correction of the fact checker turns
+ * up in a block it did not touch is noted on its record, and the version's
+ * own gate still finds it (KI-997).
+ * A change that cannot apply (its block is
  * gone, outside the sections the run may change, or it changes nothing) is
  * skipped. One bad change never costs the good ones. The record of every
  * change — what, where, why, what became of it, which rule decided — is
@@ -89,9 +102,29 @@ export function proposals(patch: ScriptPatch, reviewer: ScriptReviewer): Propose
   let n = 0;
   const id = () => `${PREFIX[reviewer]}${++n}`;
   return [
-    ...patch.edits.map((e) => ({ id: id(), reviewer, type: 'EDIT' as const, ref: e.ref.trim(), reason: e.reason.trim(), edit: { text: e.text, infoClass: e.infoClass, claimKeys: e.claimKeys, beatIds: e.beatIds } })),
-    ...patch.removals.map((r) => ({ id: id(), reviewer, type: 'REMOVE' as const, ref: r.ref.trim(), reason: r.reason.trim() })),
-    ...patch.insertions.map((i) => ({ id: id(), reviewer, type: 'INSERT' as const, ref: i.after.trim(), reason: i.reason.trim(), block: i.block })),
+    ...patch.edits.map((e) => ({
+      id: id(),
+      reviewer,
+      type: 'EDIT' as const,
+      ref: cleanRef(e.ref),
+      reason: e.reason.trim(),
+      edit: { text: e.text, infoClass: e.infoClass, claimKeys: e.claimKeys, beatIds: e.beatIds },
+    })),
+    ...patch.removals.map((r) => ({
+      id: id(),
+      reviewer,
+      type: 'REMOVE' as const,
+      ref: cleanRef(r.ref),
+      reason: r.reason.trim(),
+    })),
+    ...patch.insertions.map((i) => ({
+      id: id(),
+      reviewer,
+      type: 'INSERT' as const,
+      ref: cleanRef(i.after),
+      reason: i.reason.trim(),
+      block: i.block,
+    })),
   ];
 }
 
@@ -200,23 +233,38 @@ function applyChange(work: ScriptDraft, c: ProposedChange, shown: ReadonlyMap<st
 }
 
 interface Judged {
-  blocking: Map<string, ScriptFinding>;
+  blocking: Map<string, { finding: ScriptFinding; uid: Uid | null }>;
   all: Map<string, ScriptFinding>;
 }
 
+/** Rules on the whole telling that name a block all the same: a change answers for them wherever they turn up. */
+const WHOLE_SCRIPT: readonly ScriptFindingKind[] = [
+  'CENTRAL_QUESTION_ABANDONED',
+  'CLAIM_LINK_LOST',
+  'OPEN_CRITICAL_FACT_ISSUE',
+  'FACT_RECHECK_REQUIRED',
+];
+
 /**
  * The findings of a draft keyed by what they are about: blocking findings by
- * rule, block identity and wording (block numbers aside, which change when
- * blocks move); warnings by rule and place.
+ * rule, block identity and what they name (its claims, people and figures:
+ * `about`; without it the wording, block numbers aside, which change when
+ * blocks move); warnings by rule and place. KI-997: the wording quotes the
+ * sentence, so a sentence that was only put better had a "new" fault, and the
+ * good edit was thrown away.
  */
 function judge(draft: ScriptDraft, ctx: ReviewContext): Judged {
   const uids = new Map(allBlocks(draft).map((b) => [b.key, uidOf(b)]));
-  const blocking = new Map<string, ScriptFinding>();
+  const blocking: Judged['blocking'] = new Map();
   const all = new Map<string, ScriptFinding>();
   for (const f of checkScript(draft, ctx.scope, { target: ctx.target, previous: ctx.base, kept: ctx.kept })) {
     const where = f.ref === null ? 'script' : (uids.get(f.ref) ?? f.ref);
     const block = f.ref !== null && uids.has(f.ref);
-    if (isBlocking(f)) blocking.set(`${f.kind}|${where}|${block ? f.detail.replace(/\b\d+\.\d+\b/g, '#') : ''}`, f);
+    if (isBlocking(f)) {
+      const uid = block && !WHOLE_SCRIPT.includes(f.kind) ? where : null;
+      const about = f.about?.length === 0 ? [''] : (f.about ?? [block ? f.detail.replace(/\b\d+\.\d+\b/g, '#') : '']);
+      for (const x of about) blocking.set(`${f.kind}|${where}|${x}`, { finding: f, uid });
+    }
     all.set(`${f.kind}|${where}`, f);
   }
   return { blocking, all };
@@ -242,6 +290,8 @@ export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: Sc
   let work = initial;
   let current = judge(work, ctx);
   const start = current;
+  // Faults that turned up in blocks the kept changes did not touch: noted, and no reason to throw those changes out.
+  const elsewhere = new Set<string>();
 
   for (const c of proposals(patch, reviewer)) {
     const local: string[] = [];
@@ -264,15 +314,36 @@ export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: Sc
       guarded = g;
     }
     const after = judge(tried.draft, ctx);
+    const added = [...after.blocking].filter(([k]) => !current.blocking.has(k));
+    // KI-997: some rules read the whole script (which words are its topic), so taking a word out of one block can turn
+    // up a fault in another. It was the fact checker's true correction, refused for a block it never touched. A line
+    // that only reads better is not worth a new fault anywhere, so for the other reviewers it still counts.
+    const remarks = reviewer === 'FACT_CHECKER' ? added.filter(([, x]) => x.uid !== null && x.uid !== tried.uid) : [];
     // New blocking findings, claim links this change itself dropped, and the reviewer's own invariants.
-    const introduced = [...[...after.blocking].filter(([k]) => !current.blocking.has(k)).map(([, f]) => f), ...claimLinksLost(tried.draft, work, ctx.scope), ...guarded];
+    const introduced = [
+      ...unique(added.filter((x) => !remarks.includes(x)).map(([, x]) => x.finding)),
+      ...claimLinksLost(tried.draft, work, ctx.scope),
+      ...guarded,
+    ];
     if (introduced.length) {
       changes.push({ ...record, status: 'REJECTED', rulesImpacted: unique(introduced.map((f) => f.kind)), rejectionReason: rejection(introduced) });
       continue;
     }
     const resolved = [...current.all].filter(([k]) => !after.all.has(k)).map(([, f]) => `resolves ${f.kind}`);
-    const added = [...after.all].filter(([k]) => !current.all.has(k)).map(([, f]) => `adds ${f.kind}${isBlocking(f) ? '' : ' (warning)'}`);
-    changes.push({ ...record, status: 'ACCEPTED', rulesImpacted: unique([...resolved, ...added]), rejectionReason: null });
+    const noted = remarks.map(([k, x]) => {
+      elsewhere.add(k);
+      return `adds ${x.finding.kind} in block ${x.finding.ref}, which it does not change`;
+    });
+    const places = new Set(remarks.map(([, x]) => `${x.finding.kind}|${x.uid}`));
+    const adds = [...after.all]
+      .filter(([k]) => !current.all.has(k) && !places.has(k))
+      .map(([, f]) => `adds ${f.kind}${isBlocking(f) ? '' : ' (warning)'}`);
+    changes.push({
+      ...record,
+      status: 'ACCEPTED',
+      rulesImpacted: unique([...resolved, ...adds, ...noted]),
+      rejectionReason: null,
+    });
     saved.set(c.id, c.type === 'REMOVE' ? null : tried.uid);
     work = tried.draft;
     current = after;
@@ -280,7 +351,10 @@ export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: Sc
   }
 
   // Final validation: the kept changes together add no blocking finding and lose no claim link.
-  const broken = [...[...current.blocking].filter(([k]) => !start.blocking.has(k)).map(([, f]) => f), ...claimLinksLost(work, initial, ctx.scope)];
+  const left = [...current.blocking]
+    .filter(([k]) => !start.blocking.has(k) && !elsewhere.has(k))
+    .map(([, x]) => x.finding);
+  const broken = [...unique(left), ...claimLinksLost(work, initial, ctx.scope)];
   if (broken.length && changes.some((c) => c.status === 'ACCEPTED')) {
     for (const c of changes) if (c.status === 'ACCEPTED') Object.assign(c, { status: 'REJECTED', rulesImpacted: unique(broken.map((f) => f.kind)), rejectionReason: `Final validation: the kept changes together — ${rejection(broken)}` });
     work = initial;
@@ -299,8 +373,9 @@ export function reviewPatch(draft: ScriptDraft, patch: ScriptPatch, reviewer: Sc
 }
 
 /** Where a reviewer's issue stands after its changes were judged. */
-export function issueResolution(ref: string | null, outcome: ReviewOutcome): Pick<ScriptIssue, 'ref' | 'resolution'> {
-  if (!ref) return { ref: null, resolution: 'recorded' };
+export function issueResolution(named: string | null, outcome: ReviewOutcome): Pick<ScriptIssue, 'ref' | 'resolution'> {
+  if (!named) return { ref: null, resolution: 'recorded' };
+  const ref = cleanRef(named);
   const now = outcome.keyMap.has(ref) ? outcome.keyMap.get(ref)! : ref;
   const mine = outcome.changes.filter((c) => c.ref === ref && c.type !== 'INSERT');
   const kept = mine.find((c) => c.status === 'ACCEPTED');

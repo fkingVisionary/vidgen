@@ -12,7 +12,7 @@ import {
 import { SECOND_PERSON, orderedKeys, wordTokens } from '@docengine/story/shared';
 import { blockFigures } from './figures.ts';
 import type { PerformanceOutput, WriterBlock, WriterOutput } from './schemas.ts';
-import { fictionalCast, type ScriptScope } from './scope.ts';
+import { beatClasses, fictionalCast, type ScriptScope } from './scope.ts';
 
 /**
  * A script version in memory: sections (one per architecture sequence) of
@@ -103,23 +103,70 @@ export function derive(b: DraftBlock, scope: ScriptScope): DraftBlock {
 }
 
 /**
- * A block as the writer (or a reviewer) wrote it, normalized: unknown claim
- * keys and beat ids dropped (noted), a figure found in another claim of the
- * architecture links that claim (traceability), visual details keep only
- * claims of the architecture.
+ * KI-997: an id as a model may write it ("[C004]", "c004", "beat 1.1"), as the one the evidence or the architecture
+ * has. An id that is none of theirs in any of these forms stays as it came, and is dropped and noted as before.
+ */
+function knownId(raw: string, known: (id: string) => boolean): string {
+  const id = raw.trim();
+  const bare = id.replace(/^[\s[("']*(?:(?:beat|claim)\s+)?|[\s\])"'.,;:]+$/gi, '');
+  return [id, bare, bare.toUpperCase()].find(known) ?? id;
+}
+
+/**
+ * KI-997: who speaks, as a cast id. "NARRATOR" and "none" are the narrator (nobody of the cast), and a name that fits
+ * one cast member only is that one. A reviewer's change has no field for the speaker, so a slip here cost a rewrite.
+ */
+function speakerOf(raw: string | null | undefined, scope: ScriptScope): string | null {
+  const id = raw?.trim();
+  if (!id) return null;
+  if (scope.cast.has(id)) return id;
+  if (/^(?:the )?(?:narrator|none|null|nobody)$/i.test(id)) return null;
+  const words = wordTokens(id);
+  const named = [...scope.cast.values()].filter(
+    (c) => words.length > 0 && words.every((w) => wordTokens(c.member.name).includes(w)),
+  );
+  return named.length === 1 ? named[0]!.member.id : id;
+}
+
+/**
+ * KI-997: the class a block must have for the beats it tells. Only ever the stricter one: told as documented on beats
+ * that are all uncertain, it is uncertain (and must be worded so); a framing line that cites the claims of its beats
+ * states facts, so it has their class and answers to its rules. Anything else stays, and the rules judge it.
+ */
+function classFor(
+  b: Pick<DraftBlock, 'infoClass' | 'beatIds' | 'claimKeys'>,
+  scope: ScriptScope,
+): DraftBlock['infoClass'] {
+  const classes = beatClasses(scope, b.beatIds);
+  const plain = classes.size > 0 && [...classes].every((c) => c === 'DOCUMENTED' || c === 'UNCERTAIN');
+  if (b.infoClass === 'DOCUMENTED' && plain && !classes.has('DOCUMENTED')) return 'UNCERTAIN';
+  if (b.infoClass === 'FRAMING' && plain && b.claimKeys.length > 0)
+    return classes.has('UNCERTAIN') ? 'UNCERTAIN' : 'DOCUMENTED';
+  return b.infoClass;
+}
+
+/**
+ * A block as the writer (or a reviewer) wrote it, normalized: ids put in the
+ * form the evidence has them, unknown claim keys and beat ids dropped (noted),
+ * a figure found in another claim of the architecture links that claim
+ * (traceability: figures.ts says when), visual details keep only claims of the
+ * architecture.
  */
 export function normalizeBlock(raw: WriterBlock, scope: ScriptScope, notes: string[], at: string): DraftBlock {
   const text = clean(raw.text);
-  const claimKeys = orderedKeys(raw.claimKeys.map((k) => k.trim()), scope.evidence);
-  const unknownClaims = raw.claimKeys.filter((k) => !scope.evidence.has(k.trim()));
+  const claimId = (k: string) => knownId(k, (id) => scope.evidence.has(id));
+  const claimKeys = orderedKeys(raw.claimKeys.map(claimId), scope.evidence);
+  const unknownClaims = raw.claimKeys.filter((k) => !scope.evidence.has(claimId(k)));
   if (unknownClaims.length) notes.push(`${at}: ${unknownClaims.join(', ')} not in the approved dossier; dropped`);
-  const beatIds = [...new Set(raw.beatIds.map((b) => b.trim()))].filter((id) => {
+  const beatIds = [...new Set(raw.beatIds.map((b) => knownId(b, (id) => scope.beats.has(id))))].filter((id) => {
     if (scope.beats.has(id)) return true;
     notes.push(`${at}: beat ${id} is not in the architecture; dropped`);
     return false;
   });
+  const infoClass = classFor({ infoClass: raw.infoClass, beatIds, claimKeys }, scope);
+  if (infoClass !== raw.infoClass) notes.push(`${at}: ${raw.infoClass} on ${beatIds.join(', ')}; told as ${infoClass}`);
   // A figure the text uses that another architecture claim has: link that claim (the rules judge the rest).
-  if (raw.infoClass !== 'FRAMING' && raw.infoClass !== 'FICTION') {
+  if (infoClass !== 'FRAMING' && infoClass !== 'FICTION') {
     const figures = blockFigures(text, claimKeys, scope);
     for (const l of figures.links) {
       for (const k of l.claimKeys) if (!claimKeys.includes(k)) claimKeys.push(k);
@@ -127,14 +174,16 @@ export function normalizeBlock(raw: WriterBlock, scope: ScriptScope, notes: stri
     }
   }
   const mustShow = raw.visual.mustShow
-    .map((m) => ({ detail: clean(m.detail), claimKeys: m.claimKeys.filter((k) => scope.claimSet.has(k.trim())).map((k) => k.trim()) }))
+    .map((m) => ({ detail: clean(m.detail), claimKeys: m.claimKeys.map(claimId).filter((k) => scope.claimSet.has(k)) }))
     .filter((m) => m.detail);
-  const speakerId = raw.speakerId && raw.speakerId.trim() ? raw.speakerId.trim() : null;
+  const speakerId = speakerOf(raw.speakerId, scope);
+  if (speakerId !== (raw.speakerId?.trim() || null))
+    notes.push(`${at}: the speaker "${raw.speakerId}" is ${speakerId ?? 'the narrator'}`);
   const block: DraftBlock = {
     key: '',
     text,
     generatedText: text,
-    infoClass: raw.infoClass,
+    infoClass,
     beatIds,
     claimKeys: orderedKeys(claimKeys, scope.evidence),
     speakerId,
@@ -157,9 +206,19 @@ export function renumber(section: DraftSection): DraftSection {
   return { ...section, blocks: section.blocks.map((b, i) => ({ ...b, key: `${section.sequence}.${i + 1}` })) };
 }
 
+/**
+ * KI-997: a block reference as a model may give it back, as the key it means: the requests print a block as "[2.5]",
+ * and "[2.5]", "Block 2.5", "S2.5" or "2.5." lost a reviewer's right correction. Anything else stays as it came, and
+ * names no block.
+ */
+export function cleanRef(ref: string): string {
+  const m = /^[\s[("'“‘]*(?:(?:block|section|scene|s)[\s.:#[(]*)?(\d+\.\d+)[\s\])"'”’.,;:]*$/i.exec(ref);
+  return m ? m[1]! : ref.trim();
+}
+
 /** A block reference ("3.4") as section and index (0-based), or null. */
 export function parseRef(ref: string): { sequence: number; index: number } | null {
-  const m = /^\s*(\d+)\.(\d+)\s*$/.exec(ref);
+  const m = /^(\d+)\.(\d+)$/.exec(cleanRef(ref));
   return m ? { sequence: Number(m[1]), index: Number(m[2]) - 1 } : null;
 }
 
