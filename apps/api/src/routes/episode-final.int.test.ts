@@ -345,7 +345,10 @@ describe('Watch and approve (V5)', () => {
       let error = 'invalid_client';
       const s = await start({}, { google: (url) => (url === TOKEN ? Response.json({ error, error_description: 'test' }, { status: error === 'invalid_client' ? 401 : 400 }) : null) });
       const { g } = await unverified(s);
-      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toMatchObject({ answered: false, signInEnded: false });
+      // Review: it is said, and said again to the tap that comes within the minute ("could not be asked", each time).
+      const refused = { answered: false, signInEnded: false, sentence: EPISODE_FINAL_WORDS.account.studioKey };
+      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toEqual(refused);
+      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toEqual(refused);
       expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ account: { connected: true } });
       // Another episode page a minute later is another look: a new process has no memory of the last one.
       error = 'invalid_grant';
@@ -403,11 +406,11 @@ describe('Watch and approve (V5)', () => {
     const storyId = segment.storyProjectId!;
     /** A finished job of a real run (written by hand: nothing is made or paid), `minutes` long, with what its calls cost. */
     let at = Date.now() - 86_400_000;
-    const job = async (projectId: string, type: 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER' | 'EPISODE_FRAME_RENDER', minutes: number, calls: Partial<Prisma.ProviderCallUncheckedCreateInput>[], o: { input?: Prisma.InputJsonValue; isMock?: boolean; status?: 'SUCCEEDED' | 'FAILED' } = {}) => {
+    const job = async (projectId: string, type: 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER' | 'EPISODE_FRAME_RENDER', minutes: number, calls: Partial<Prisma.ProviderCallUncheckedCreateInput>[], o: { input?: Prisma.InputJsonValue; isMock?: boolean; status?: 'SUCCEEDED' | 'FAILED'; attempts?: number } = {}) => {
       const startedAt = new Date(at);
       at += minutes * 60_000 + 1_000;
-      const j = await db.job.create({ data: { projectId, type, status: o.status ?? 'SUCCEEDED', phaseSeq: at % 1_000_000, input: o.input ?? {}, isMock: o.isMock ?? false, startedAt, completedAt: new Date(startedAt.getTime() + minutes * 60_000) } });
-      for (const call of calls) await db.providerCall.create({ data: { projectId, jobId: j.id, kind: 'AI', provider: 'test', operation: 'test', status: 'SUCCEEDED', ...call } });
+      const j = await db.job.create({ data: { projectId, type, status: o.status ?? 'SUCCEEDED', phaseSeq: at % 1_000_000, input: o.input ?? {}, attempts: o.attempts ?? 1, isMock: o.isMock ?? false, startedAt, completedAt: new Date(startedAt.getTime() + minutes * 60_000) } });
+      for (const call of calls) await db.providerCall.create({ data: { projectId, jobId: j.id, kind: 'AI', provider: 'test', operation: 'test', status: 'SUCCEEDED', startedAt, ...call } });
       return j;
     };
     // The story's own script, whole narration and whole storyboard, as its work left them (the seeded one has no board).
@@ -416,7 +419,7 @@ describe('Watch and approve (V5)', () => {
     const profile = await db.voiceProfile.findFirstOrThrow();
     const narration = await db.voiceRun.create({ data: { projectId: storyId, languageVersionId: lv.id, scriptId: script.id, profileId: profile.id, number: 80, kind: 'FULL', scope: { kind: 'FULL' }, strategy: 'RESTRAINED', settings: {} } });
     const board = await db.storyboard.create({ data: { projectId: storyId, scriptId: script.id, version: 80, status: 'APPROVED', scope: 'FULL' } });
-    const render = async (j: { id: string }, storyboardId = board.id) => db.animationRender.create({ data: { projectId: storyId, storyboardId, storyboardVersion: 1, status: 'SUCCEEDED', maxCostUsd: 30, jobId: j.id } });
+    const render = async (j: { id: string }, storyboardId = board.id, o: { id?: string; report?: Prisma.InputJsonValue } = {}) => db.animationRender.create({ data: { ...o, projectId: storyId, storyboardId, storyboardVersion: 1, status: 'SUCCEEDED', maxCostUsd: 30, jobId: j.id } });
 
     // Nothing recorded: the stories at the studio's typical figures, the presenter's parts not known.
     const before = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
@@ -431,11 +434,11 @@ describe('Watch and approve (V5)', () => {
     await job(storyId, 'VISUAL_PLAN', 20, [{ actualCostUsd: 3 }]);
     await render(await job(storyId, 'ANIMATION_RENDER', 200, [{ actualCostUsd: 24 }]));
     await render(await job(storyId, 'ANIMATION_RENDER', 55, [{ actualCostUsd: 6 }]));
-    // None of these is a record: some sections written again, a stand-in's run, a failed one, one nobody could price, a preview.
+    // None of these is a record: some sections written again, a stand-in's run, one that only failed, one nobody could price, a preview.
     await job(storyId, 'SCRIPT', 2, [{ actualCostUsd: 0.1 }], { input: { revise: { sections: ['2'] } } });
     await job(storyId, 'VISUAL_PLAN', 1, [{ actualCostUsd: 0 }], { isMock: true });
-    await job(storyId, 'VISUAL_PLAN', 1, [{ actualCostUsd: 0.2 }], { status: 'FAILED' });
     await job(storyId, 'VISUAL_PLAN', 1, [{ costBasis: 'UNPRICED' }]);
+    await job(storyId, 'VISUAL_PLAN', 1, [{ actualCostUsd: 0.2 }], { status: 'FAILED' });
     const preview = await db.storyboard.create({ data: { projectId: storyId, scriptId: script.id, version: 90, status: 'DRAFT', scope: 'PARTIAL' } });
     await render(await job(storyId, 'ANIMATION_RENDER', 3, [{ actualCostUsd: 0.5 }]), preview.id);
     // The presenter's parts: drawn again once, never written again.
@@ -454,6 +457,25 @@ describe('Watch and approve (V5)', () => {
       ['VOICE', 1.5],
       ['SCRIPT', 1.5],
     ]);
+
+    // Review: a render that failed after $20 and whose retry finished it for $1.50 cost $21.50. A retry is a job of its
+    // own, and takes the render's row over from the failed one.
+    const renderId = randomUUID();
+    await job(storyId, 'ANIMATION_RENDER', 150, [{ actualCostUsd: 20 }], { status: 'FAILED', input: { renderId } });
+    await render(await job(storyId, 'ANIMATION_RENDER', 6, [{ actualCostUsd: 1.5 }], { input: { renderId } }), board.id, { id: renderId });
+    const again = async () => (await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).sendBack.again;
+    expect((await again()).S1!.visual).toEqual({ basis: 'RECORDED', usd: 21.5, minutes: 156 });
+    // One that a deploy stopped after an hour: it is on its first try again, and only its last stretch was timed.
+    const deployed = await job(storyId, 'ANIMATION_RENDER', 10, [{ actualCostUsd: 9 }]);
+    await render(deployed);
+    await db.providerCall.updateMany({ where: { jobId: deployed.id }, data: { startedAt: new Date(deployed.startedAt!.getTime() - 3_600_000) } });
+    const typical = before.sendBack.again.S1!.visual.minutes;
+    expect((await again()).S1!.visual).toEqual({ basis: 'RECORDED', usd: 9, minutes: typical, usualMinutes: true });
+    // One that took scenes over from the render before (KI-896), and the presenter's parts that were sent back: parts.
+    await render(await job(storyId, 'ANIMATION_RENDER', 4, [{ actualCostUsd: 0.6 }]), board.id, { report: { stagingKept: { mode: 'on', of: 100, kept: 97 } } });
+    await job(frameId, 'EPISODE_FRAME_RENDER', 3, [{ actualCostUsd: 0.1 }], { input: { fixes: { INTRO: ['slower'] } } });
+    expect((await again()).S1!.visual.usd).toBe(9);
+    expect((await again()).OPENING!.visual).toEqual({ basis: 'RECORDED', usd: 1.2, minutes: 25 });
 
     // The figures cannot be read: the page opens all the same, and every one of them is not known.
     const warned: string[] = [];

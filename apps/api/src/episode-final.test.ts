@@ -1,5 +1,5 @@
 import { EPISODE_FINAL_WORDS, THUMBNAIL_FAILURE_WORDS, UPLOAD_FAILURE_WORDS, fileSizeWords } from '@docengine/core';
-import { UPLOAD_STALE_MS } from '@docengine/judge';
+import { UPLOAD_STALE_MS, type ConnectionCheck } from '@docengine/judge';
 import { describe, expect, it } from 'vitest';
 import { UPLOAD_QUIET_MS, accountCheckView, answerWithin, approvedWords, captionsUrlOf, publicationView, type UploadFacts } from './episode-final.ts';
 
@@ -205,6 +205,16 @@ describe('what came of asking YouTube about the account again (KI-989)', () => {
     // A look that failed keeps the time of the last answer; one that did not come back in time gives none.
     expect(accountCheckView(at(3 * 86_400), page(), NOW)).toEqual({ answered: false, signInEnded: false, sentence: words.notAsked });
     expect(accountCheckView(null, page(), NOW)).toEqual({ answered: false, signInEnded: false, sentence: words.notAsked });
+    // Review: why it found nothing is said, also of an answer that is only just too old to be asked for again.
+    const unread = (why: ConnectionCheck['unread'], secondsAgo = 3 * 86_400) => accountCheckView({ ...at(secondsAgo), unread: why }, page(), NOW);
+    expect(unread('NO_ANSWER')).toEqual({ answered: false, signInEnded: false, sentence: words.notAsked });
+    expect(unread('STUDIO_KEY')).toEqual({ answered: false, signInEnded: false, sentence: words.studioKey });
+    expect(unread('KEY_CHANGED')).toEqual({ answered: false, signInEnded: false, sentence: words.keyChanged });
+    expect(unread('NOT_STATED')).toEqual({ answered: false, signInEnded: false, sentence: words.notStated });
+    expect(unread('STUDIO_KEY', 30).sentence).toBe(words.studioKey);
+    expect(words.studioKey).toMatch(/connecting the channel again does not help/);
+    expect(words.keyChanged).toMatch(/Connect the channel again/);
+    expect(words.notStated).not.toMatch(/could not be asked/);
     // The look itself found that Google no longer takes the sign-in.
     expect(accountCheckView(at(3 * 86_400), page({ connected: false }), NOW)).toEqual({ answered: true, signInEnded: true, sentence: words.signInEnded });
     // Never connected: nothing was looked at, so no sign-in is said to have ended.

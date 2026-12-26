@@ -1,10 +1,10 @@
 import { CONFIRM_NO_COPY, EPISODE_FINAL_WORDS, UPLOAD_FAILURE_WORDS, type EpisodeFinalView, type EpisodeRemakeFigure } from '@docengine/core';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver, type QueryObserverOptions } from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it } from 'vitest';
-import { Uploading, WatchApprove, WentOut } from './components/episode/WatchApprove.tsx';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NotThisOneSheet, SendBackButton, Uploading, WatchApprove, WentOut } from './components/episode/WatchApprove.tsx';
 import {
   CONFIRM_SETTLE_MS,
   WATCH_WORDS,
@@ -164,23 +164,25 @@ describe('what sending it back costs, and its second tap (KI-989)', () => {
   });
 
   it('a figure recorded, a usual one and one not known are each said to be that', () => {
-    expect(figureWords(recorded(24.1, 190))).toBe('about $24.10 and 3 h 10 min of work, as last time');
+    expect(figureWords(recorded(24.1, 190))).toBe('about $24.10 and 3 h 10 min of work, as before');
     expect(figureWords(usual(15, 90))).toBe('usually about $15 and 1 h 30 min of work');
     expect(figureWords(unknown)).toBe('what it costs and how long it takes is not known yet');
     // Half known: the other half is said to be missing, never left out or guessed.
     expect(figureWords({ basis: 'USUAL', usd: null, minutes: 90 })).toBe('the cost is not known yet and usually about 1 h 30 min of work');
-    expect(figureWords({ basis: 'RECORDED', usd: 3, minutes: null })).toBe('about $3 and how long it takes is not known yet, as last time');
+    expect(figureWords({ basis: 'RECORDED', usd: 3, minutes: null })).toBe('about $3, as before, and how long it takes is not known yet');
+    // Review: interrupted work has its money on record and not its time: the typical time is said to be typical.
+    expect(figureWords({ basis: 'RECORDED', usd: 21.5, minutes: 90, usualMinutes: true })).toBe('about $21.50, as before, and usually about 1 h 30 min of work');
     // A few seconds are a minute, never "0 s".
-    expect(figureWords(recorded(0.2, 0))).toBe('about $0.20 and 1 min of work, as last time');
+    expect(figureWords(recorded(0.2, 0))).toBe('about $0.20 and 1 min of work, as before');
   });
 
   it("each picked place has its line, with both answers' figures until the owner said which it is", () => {
     expect(againLines(v, [], null)).toEqual([]);
     expect(againLines(v, ['PACKAGE'], null)).toEqual([{ label: 'The title or thumbnail', text: 'usually about $0.75 and 5 min of work' }]);
     expect(againLines(v, ['S1'], null)).toEqual([
-      { label: 'The Hanoi rat bounty', text: "What's said: about $30.50 and 4 h 30 min of work, as last time. What's shown: about $24.10 and 3 h 10 min of work, as last time" },
+      { label: 'The Hanoi rat bounty', text: "What's said: about $30.50 and 4 h 30 min of work, as before. What's shown: about $24.10 and 3 h 10 min of work, as before" },
     ]);
-    expect(againLines(v, ['S1'], 'visual')).toEqual([{ label: 'The Hanoi rat bounty', text: 'about $24.10 and 3 h 10 min of work, as last time' }]);
+    expect(againLines(v, ['S1'], 'visual')).toEqual([{ label: 'The Hanoi rat bounty', text: 'about $24.10 and 3 h 10 min of work, as before' }]);
     // Stopping it makes nothing.
     expect(againLines(v, ['EPISODE'], null)).toEqual([]);
     // A figure the server did not send is not known.
@@ -190,9 +192,9 @@ describe('what sending it back costs, and its second tap (KI-989)', () => {
   it("several places: their sum, the presenter's parts counted once, and a part that is not known said as a least", () => {
     expect(againLines(v, ['S1', 'S2'], 'visual').at(-1)).toEqual({ label: 'Together', text: 'about $39.25 and 4 h 40 min of work' });
     // The opening, the links and the ending are one piece of work.
-    expect(againLines(v, ['OPENING', 'LINKS', 'ENDING'], 'visual')).toEqual([{ label: 'The opening, The links between stories, The ending', text: 'about $1.20 and 25 min of work, as last time' }]);
+    expect(againLines(v, ['OPENING', 'LINKS', 'ENDING'], 'visual')).toEqual([{ label: 'The opening, The links between stories, The ending', text: 'about $1.20 and 25 min of work, as before' }]);
     expect(againLines(v, ['OPENING', 'S2', 'ENDING'], 'visual')).toEqual([
-      { label: 'The opening, The ending', text: 'about $1.20 and 25 min of work, as last time' },
+      { label: 'The opening, The ending', text: 'about $1.20 and 25 min of work, as before' },
       { label: "Diocletian's price edict", text: 'usually about $15.15 and 1 h 30 min of work' },
       { label: 'Together', text: 'about $16.35 and 1 h 55 min of work' },
     ]);
@@ -357,6 +359,83 @@ describe('the page itself, as the server would draw it (KI-989)', () => {
     expect(out).toContain('Before you make it public');
     expect(out).toContain('make sure its licence allows a video that earns money');
     expect(out).toContain('see that nobody claims its music');
+  });
+});
+
+describe('what the page does by itself, and at a tap (KI-989, review)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** The page drawn once with a client of its own, and the requests that go out. A test draws no effects: it opens the page's queries itself. */
+  const opened = (v: EpisodeFinalView, answer: () => Response) => {
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/api/display') return Response.json({ currency: null });
+      sent.push(`${init?.method ?? 'GET'} ${url}`);
+      return answer();
+    });
+    const client = new QueryClient();
+    client.setQueryData(['episode-final', v.episodeId], v);
+    renderToStaticMarkup(createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, createElement(WatchApprove, { v }))));
+    const query = client.getQueryCache().find({ queryKey: ['episode-account', v.episodeId] });
+    return { sent, client, open: () => new QueryObserver(client, query!.options as QueryObserverOptions).subscribe(() => undefined), query };
+  };
+  const said = { answered: true, signInEnded: false, sentence: 'test' };
+
+  it('asks YouTube once as it opens, and then reads itself again', async () => {
+    const p = opened(view(), () => Response.json(said));
+    // Drawing it asks nothing; opening it does.
+    expect(p.sent).toEqual([]);
+    const close = p.open();
+    await vi.waitFor(() => expect(p.query!.state.data).toEqual(said));
+    expect(p.sent).toEqual(['POST /api/episodes/e/final/account']);
+    expect(p.client.getQueryState(['episode-final', 'e'])!.isInvalidated).toBe(true);
+    close();
+    // Opened again later: asked again.
+    const later = p.open();
+    await vi.waitFor(() => expect(p.query!.state.fetchStatus).toBe('idle'));
+    expect(p.sent).toHaveLength(2);
+    later();
+  });
+
+  it('asks nothing where there is no account to ask of, and once only when the request fails', async () => {
+    const none = opened(view({ account: { ...view().account, connected: false } }), () => Response.json(said));
+    const close = none.open();
+    await Promise.resolve();
+    expect([none.sent, none.query!.state.fetchStatus]).toEqual([[], 'idle']);
+    close();
+    const down = opened(view(), () => Response.json({ message: 'test' }, { status: 503 }));
+    const shut = down.open();
+    await vi.waitFor(() => expect(down.query!.state.status).toBe('error'));
+    expect(down.sent).toHaveLength(1);
+    shut();
+  });
+
+  it('"Not this one": the sheet draws the button that asks first; one tap sends nothing, the second one sends once', () => {
+    const client = new QueryClient();
+    const sheet = renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(NotThisOneSheet, { v: view(), onClose: () => undefined })));
+    expect(sheet).toMatch(/<button[^>]* disabled=""[^>]* data-send-back="PICK">Send it back to be fixed<\/button>/);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let step: SendBackStep = { at: 'PICK' };
+    let sent = 0;
+    const busy = { current: false };
+    /** The button as it stands now, tapped. */
+    const tap = (o: { ready?: boolean } = {}) => {
+      const button = SendBackButton({ step, stop: false, ready: o.ready ?? true, sending: false, busy, onStep: (s) => (step = s), onSend: () => sent++ });
+      (button.props as { onClick: () => void }).onClick();
+      return [(step as SendBackStep).at, sent];
+    };
+    expect(tap({ ready: false })).toEqual(['PICK', 0]);
+    expect(tap()).toEqual(['CONFIRM', 0]);
+    // The second half of a double tap.
+    expect(tap()).toEqual(['CONFIRM', 0]);
+    vi.setSystemTime(Date.now() + CONFIRM_SETTLE_MS);
+    expect(tap()).toEqual(['CONFIRM', 1]);
+    // On its way: more taps send nothing more.
+    vi.setSystemTime(Date.now() + 5_000);
+    expect(tap()).toEqual(['CONFIRM', 1]);
   });
 });
 

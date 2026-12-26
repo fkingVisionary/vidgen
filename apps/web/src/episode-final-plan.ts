@@ -241,13 +241,19 @@ export function rejectRequest(v: EpisodeFinalView, picked: readonly string[], ki
 
 // ── What sending it back costs (KI-989) ──────────────────────────────────────
 
-/** A figure in words: "about $24.10 (about A$35) and 3 h 10 min of work, as last time". What is not known is said, never guessed. */
+/**
+ * A figure in words: "about $24.10 (about A$35) and 3 h 10 min of work, as before". What is not known is said, never
+ * guessed, and a typical time beside money on record is said to be typical. "Before", not "last time": the story's
+ * dearest render, which stands for a new storyboard's, need not be its last.
+ */
 export function figureWords(f: EpisodeRemakeFigure): string {
   if (f.usd === null && f.minutes === null) return 'what it costs and how long it takes is not known yet';
   const lead = f.basis === 'USUAL' ? 'usually about ' : 'about ';
   const cost = f.usd === null ? 'the cost is not known yet' : `${lead}${withLocal(dollars(f.usd), f.usd)}`;
-  const time = f.minutes === null ? 'how long it takes is not known yet' : `${f.usd === null ? lead : ''}${spanWords(Math.max(1, f.minutes) * 60)} of work`;
-  return `${cost} and ${time}${f.basis === 'RECORDED' ? ', as last time' : ''}`;
+  const work = f.minutes === null ? null : `${spanWords(Math.max(1, f.minutes) * 60)} of work`;
+  if (f.basis === 'RECORDED' && (work === null || f.usualMinutes)) return `${cost}, as before, and ${work === null ? 'how long it takes is not known yet' : `usually about ${work}`}`;
+  const time = work === null ? 'how long it takes is not known yet' : `${f.usd === null ? lead : ''}${work}`;
+  return `${cost} and ${time}${f.basis === 'RECORDED' ? ', as before' : ''}`;
 }
 
 const UNKNOWN: EpisodeRemakeFigure = { basis: 'UNKNOWN', usd: null, minutes: null };

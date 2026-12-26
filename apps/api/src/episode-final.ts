@@ -166,10 +166,17 @@ function uploadingSentence(o: { videoOut: boolean; looksAgainAt: Date | null; up
   return o.upload?.step === 'fetching' ? w.fetching : EPISODE_FINAL_WORDS.publication.UPLOADING;
 }
 
+/** Why a look left what is stored, in the owner's words: only for some of them has YouTube not been reached. */
+const UNREAD_WORDS = { STUDIO_KEY: 'studioKey', KEY_CHANGED: 'keyChanged', NOT_STATED: 'notStated', NO_ANSWER: 'notAsked' } as const satisfies Record<
+  NonNullable<ConnectionCheck['unread']>,
+  keyof typeof EPISODE_FINAL_WORDS.account
+>;
+
 /**
  * What came of asking YouTube about the account again (KI-989). `check` is null when it did not answer in time or there
- * was nothing to ask of; a look that failed keeps the time of the last answer, so an old one was not answered now.
- * `askedAt`: when it was asked. `v` is the page as read after the look: a sign-in that ended is only seen there.
+ * was nothing to ask of; a look that failed says why, and keeps the time of the last answer, so an old one was not
+ * answered now. `askedAt`: when it was asked. `v` is the page as read after the look: a sign-in that ended is only seen
+ * there.
  */
 export function accountCheckView(
   check: ConnectionCheck | null,
@@ -180,8 +187,8 @@ export function accountCheckView(
   // Only a connected account is looked at, so one that is not connected after the look has just been refused.
   if (check && !v.account.connected) return { answered: true, signInEnded: true, sentence: w.signInEnded };
   // It is asked at most once a minute, so an answer from the minute before counts as one now.
-  const answered = check !== null && askedAt.getTime() - check.checkedAt.getTime() < CONNECTION_CHECK_MIN_MS;
-  if (!answered) return { answered, signInEnded: false, sentence: w.notAsked };
+  const answered = check !== null && !check.unread && askedAt.getTime() - check.checkedAt.getTime() < CONNECTION_CHECK_MIN_MS;
+  if (!answered) return { answered, signInEnded: false, sentence: check?.unread ? w[UNREAD_WORDS[check.unread]] : w.notAsked };
   return { answered, signInEnded: false, sentence: isLong(v.cut?.durationMs ?? null) && !v.account.longUploads ? w.notYet : w.ready };
 }
 

@@ -1,4 +1,4 @@
-import { EPISODE_FINAL_WORDS, whyChipsFor, type EpisodeFinalView, type EpisodePrivacy, type WhyChipKey } from '@docengine/core';
+import { EPISODE_FINAL_WORDS, whyChipsFor, type EpisodeAccountCheckView, type EpisodeFinalView, type EpisodePrivacy, type WhyChipKey } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -461,12 +461,47 @@ function ConfirmSheet({ v, choice, onClose }: { v: EpisodeFinalView; choice: Fin
 }
 
 /**
+ * The button that sends it back, tapped twice (sendBackTap): the first tap only asks. It holds no state of its own, so
+ * that a test taps the very button the sheet draws (review: a button that sent at the first tap would have passed).
+ */
+export function SendBackButton({ step, stop, ready, sending, busy, onStep, onSend }: {
+  step: SendBackStep;
+  stop: boolean;
+  /** Everything is said that a rejection needs. */
+  ready: boolean;
+  sending: boolean;
+  /** Set as it sends, before the page is drawn again: two taps in one moment send once. */
+  busy: { current: boolean };
+  onStep: (step: SendBackStep) => void;
+  onSend: () => void;
+}) {
+  const words = step.at === 'CONFIRM' ? (stop ? WATCH_WORDS.yesStop : WATCH_WORDS.yesSendBack) : stop ? WATCH_WORDS.stopIt : WATCH_WORDS.sendBack;
+  return (
+    <button
+      type="button"
+      className={`flex min-h-12 flex-[2] items-center justify-center rounded-lg px-4 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600 ${stop ? 'bg-red-700 hover:bg-red-800' : 'bg-stone-900 hover:bg-stone-700'}`}
+      disabled={!ready || sending}
+      onClick={() => {
+        const tap = sendBackTap(step, { ready, busy: busy.current, now: Date.now() });
+        onStep(tap.step);
+        if (!tap.send) return;
+        busy.current = true;
+        onSend();
+      }}
+      data-send-back={step.at}
+    >
+      {sending ? WATCH_WORDS.uploading : words}
+    </button>
+  );
+}
+
+/**
  * "Not this one": where it is wrong (decideFinal's places as buttons), what is said or shown, one optional line, and
  * what making that again costs and takes. KI-989: the first tap asks, with the figures and that nothing is spent until
  * then, and only the second one sends it (sendBackTap). One tap could start a story's script, voice, storyboard and
  * render again, with no price named.
  */
-function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => void }) {
+export function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => void }) {
   const refresh = useRefresh(v.episodeId);
   const [picked, setPicked] = useState<string[]>([]);
   const [kind, setKind] = useState<'words' | 'visual' | null>(null);
@@ -515,21 +550,7 @@ function NotThisOneSheet({ v, onClose }: { v: EpisodeFinalView; onClose: () => v
             </p>
           )}
           <div className={`flex gap-2 ${!req.input && req.problem ? 'mt-2' : 'mt-4'}`}>
-            <button
-              type="button"
-              className={`flex min-h-12 flex-[2] items-center justify-center rounded-lg px-4 text-base font-semibold text-white disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600 ${stop ? 'bg-red-700 hover:bg-red-800' : 'bg-stone-900 hover:bg-stone-700'}`}
-              disabled={!req.input || reject.isPending}
-              onClick={() => {
-                const tap = sendBackTap(step, { ready: req.input !== null, busy: busy.current, now: Date.now() });
-                setStep(tap.step);
-                if (!tap.send) return;
-                busy.current = true;
-                reject.mutate();
-              }}
-              data-send-back={step.at}
-            >
-              {reject.isPending ? WATCH_WORDS.uploading : confirming ? (stop ? WATCH_WORDS.yesStop : WATCH_WORDS.yesSendBack) : stop ? WATCH_WORDS.stopIt : WATCH_WORDS.sendBack}
-            </button>
+            <SendBackButton step={step} stop={stop} ready={req.input !== null} sending={reject.isPending} busy={busy} onStep={setStep} onSend={() => reject.mutate()} />
             <button type="button" className={`${plain} flex-1`} disabled={reject.isPending} onClick={() => (confirming ? setStep({ at: 'PICK' }) : onClose())}>
               {WATCH_WORDS.back}
             </button>
@@ -613,30 +634,25 @@ function Again({ lines }: { lines: readonly AgainLine[] }) {
 }
 
 /**
- * KI-989: the YouTube account asked again, once by the page as it opens (the page does not wait for it) and at a tap on
- * "Check again". Whatever came of it, the page is then read again: a sign-in that ended, and an account that may take
- * long videos now, both show in it. `said`: what to tell of the look (accountSaid), or null.
+ * KI-989: the YouTube account asked again, by the page each time it is opened (the page does not wait for it) and at a
+ * tap on "Check again". Once it is answered the page is read again: a sign-in that ended, and an account that may take
+ * long videos now, both show in it. `said`: what to tell of the newest look (accountSaid), or null.
+ *
+ * Review: the page's own look is a query, not an effect: a page drawn by a test shows whether it is asked for.
  */
 function useAccountCheck(v: EpisodeFinalView) {
   const refresh = useRefresh(v.episodeId);
-  const [said, setSaid] = useState<string | null>(null);
-  const look = useMutation({
-    mutationFn: (_by: 'OWNER' | 'PAGE') => episodesApi.checkAccount(v.episodeId),
-    onSuccess: (check, by) => {
-      setSaid(accountSaid(by, { check }));
-      refresh();
-    },
-    onError: (err: Error, by) => setSaid(accountSaid(by, { error: { message: err.message, status: err instanceof ApiError ? err.status : undefined } })),
-  });
-  const asked = useRef(false);
-  const ask = asksAccount(v);
-  const { mutate } = look;
-  useEffect(() => {
-    if (!ask || asked.current) return;
-    asked.current = true;
-    mutate('PAGE');
-  }, [ask, mutate]);
-  return { said, pending: look.isPending, checking: look.isPending && look.variables === 'OWNER', again: () => mutate('OWNER') };
+  const look = async () => {
+    const check = await episodesApi.checkAccount(v.episodeId);
+    refresh();
+    return check;
+  };
+  // One request an opening: nothing else asks again by itself.
+  const opening = useQuery({ queryKey: ['episode-account', v.episodeId], queryFn: look, enabled: asksAccount(v), retry: false, staleTime: Infinity, refetchOnMount: 'always', refetchOnWindowFocus: false, refetchOnReconnect: false });
+  const own = useMutation({ mutationFn: look });
+  const told = (by: 'OWNER' | 'PAGE', r: { data: EpisodeAccountCheckView | undefined; error: Error | null }) =>
+    r.error ? accountSaid(by, { error: { message: r.error.message, status: r.error instanceof ApiError ? r.error.status : undefined } }) : r.data ? accountSaid(by, { check: r.data }) : null;
+  return { said: own.data || own.error ? told('OWNER', own) : told('PAGE', opening), pending: opening.isFetching || own.isPending, checking: own.isPending, again: () => own.mutate() };
 }
 
 /** The page at Gate 2. */

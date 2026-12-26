@@ -151,7 +151,7 @@ export interface EpisodeFinalPublicationView {
 
 /** POST /api/episodes/:id/final/account: YouTube asked again whether the account can take the video (KI-989). */
 export interface EpisodeAccountCheckView {
-  /** YouTube answered now, or within the last minute (it is asked at most once a minute). */
+  /** YouTube said now whether it can, or within the last minute (it is asked at most once a minute). */
   answered: boolean;
   /** The channel's sign-in has ended: it has to be connected again. */
   signInEnded: boolean;
@@ -161,13 +161,15 @@ export interface EpisodeAccountCheckView {
 
 /**
  * What making one place of the video again costs and takes (KI-989). RECORDED: what the same work cost this story (or
- * the presenter's parts) last time. USUAL: the studio's typical figures. A figure that is not known is null, never a
- * guess; UNKNOWN: neither is.
+ * the presenter's parts) before, its failed tries included. USUAL: the studio's typical figures. A figure that is not
+ * known is null, never a guess; UNKNOWN: neither is.
  */
 export interface EpisodeRemakeFigure {
   basis: 'RECORDED' | 'USUAL' | 'UNKNOWN';
   usd: number | null;
   minutes: number | null;
+  /** The money is on record and the time is not (the work was interrupted): the minutes are the typical ones. */
+  usualMinutes?: true;
 }
 /** By what is wrong there. The title and thumbnail have no such question: both say the same. */
 export type EpisodeRemakeFigures = Record<'words' | 'visual', EpisodeRemakeFigure>;
@@ -321,6 +323,9 @@ export const EPISODE_FINAL_WORDS = {
     notYet: 'YouTube still says that your account cannot take videos over 15 minutes. If you have just confirmed it, wait a minute and press “Check again”.',
     signInEnded: 'YouTube no longer accepts the channel’s sign-in. Connect it again.',
     notAsked: 'YouTube could not be asked just now. What you see here is from the last time it answered.',
+    notStated: 'YouTube answered, but did not say whether your account can take long videos. What you see here is what was known before.',
+    studioKey: 'Google did not accept the studio’s own key, so YouTube could not be asked, and an upload would not go through now. This is a setting of the studio, not of your channel, and connecting the channel again does not help.',
+    keyChanged: 'The studio’s key was changed since this channel was connected, so YouTube could not be asked, and an upload would not go through now. Connect the channel again on its page.',
   },
   /** The thumbnail of a video that is out (KI-931). */
   thumbnail: {
@@ -368,7 +373,10 @@ export const UPLOAD_FAILURE_WORDS = {
     { key: 'unsaved', match: /the platform holds (?:it|the video) as/i, words: 'The video did go up to your channel, though its upload is marked as failed here. Look at the channel: keep that video, or remove it before you approve the episode again.' },
     { key: 'otherAccount', match: /connected to another account/i, words: 'The channel is now connected to a different account from the one you approved it for, so nothing was sent.' },
     // KI-989: Google refused the studio (its client secret was changed), not the channel: connecting again mends nothing.
-    { key: 'studioKey', match: /\b(?:invalid|unauthorized|deleted|disabled)_client\b/i, words: 'Google did not accept the studio’s own key, so nothing was sent. This is a setting of the studio, not of your channel, and connecting the channel again does not help. Once the setting is put right, approve it again.' },
+    { key: 'studioKey', match: /\b(?:invalid|deleted|disabled)_client\b/i, words: 'Google did not accept the studio’s own key, so nothing was sent. This is a setting of the studio, not of your channel, and connecting the channel again does not help. Once the setting is put right, approve it again.' },
+    // Review: here the key is accepted, and the channel's sign-in was given to another one. Only a new connection mends
+    // that, and the owner was told that it does not help.
+    { key: 'keyChanged', match: /\bunauthorized_client\b/i, words: 'The studio’s key was changed since this channel was connected, so nothing was sent. Connect the channel again on its page, then approve it again.' },
     // Review: "not connected" alone also read a socket's error ("write ENOTCONN: socket is not connected") as the
     // sign-in's. The rule names what the Publisher and the platform client say of a sign-in, old wordings included.
     { key: 'signIn', match: /sign-in no longer works|the channel is not connected|refresh token|reconnect the channel|saved YouTube sign-in can no longer be read/i, words: 'The channel’s sign-in to the platform stopped working. Connect it again on the channel’s page.' },
@@ -523,6 +531,9 @@ export const THUMBNAIL_FAILURE_WORDS = {
     // The second wording is the Publisher's note of today; the first is the one it left before (old records hold it).
     { key: 'unreadable', match: noted('The YouTube connection can no longer be read|the saved YouTube sign-in could not be read'), words: 'The saved YouTube sign-in could not be read when the thumbnail was to be set. Set the thumbnail in YouTube Studio.' },
     { key: 'otherAccount', match: noted('the channel is now connected to another account'), words: 'The channel was connected to a different YouTube account before the thumbnail was set. Set the thumbnail in YouTube Studio, in the account the video went up to.' },
+    // KI-989 (review): before the sign-in's rule, whose words sent the owner to connect again for a key of the studio's.
+    { key: 'studioKey', match: noted('the sign-in no longer works \\([\\s\\S]*?\\b(?:invalid|deleted|disabled)_client\\b'), words: 'Google did not accept this studio’s own key when the thumbnail was to be set, and connecting the channel again does not help. Set the thumbnail in YouTube Studio.' },
+    { key: 'keyChanged', match: noted('the sign-in no longer works \\([\\s\\S]*?\\bunauthorized_client\\b'), words: 'This studio’s key was changed since the channel was connected, so the thumbnail was not set. Set it in YouTube Studio, and connect the channel again on its page.' },
     { key: 'signIn', match: noted('the sign-in no longer works|the channel is not connected to its publishing account any more'), words: 'The channel’s sign-in to YouTube stopped working before the thumbnail was set. Set the thumbnail in YouTube Studio, and connect the channel again on its page.' },
     { key: 'picture', match: noted('the platform refused it: (?:400|413|415)\\b'), words: 'YouTube did not accept the thumbnail picture. Set one in YouTube Studio.' },
   ],

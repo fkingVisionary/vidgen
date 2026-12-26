@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { packagingBudget } from './budget.ts';
 import type { Packager } from './packaging.ts';
 import { fitThumbnail } from './thumbnails/fit.ts';
-import { PublishError, READ_SCOPE, STATISTICS_SCOPE, UPLOAD_SCOPE, YouTubeClient, readState, seal, signInEnded, signState, studioRefused, unseal, uploadTextProblem, type UploadDetails } from './youtube.ts';
+import { PublishError, READ_SCOPE, STATISTICS_SCOPE, UPLOAD_SCOPE, YouTubeClient, readState, seal, signInEnded, signState, studioChanged, studioRefused, unseal, uploadTextProblem, type UploadDetails } from './youtube.ts';
 
 /**
  * The Publisher (STUDIO_PLAN §2–§3, Gate 2): each channel connects its
@@ -382,6 +382,20 @@ export interface ConnectionCheck {
   longUploads: boolean | null;
   /** When the platform last answered. Unchanged after a look that failed, or one that came too soon after another. */
   checkedAt: Date;
+  /**
+   * Why the last look left what is stored (KI-989, review: every one read "YouTube could not be asked", also where
+   * Google had refused the studio's key, and where YouTube had answered). Absent when it found the answer.
+   * STUDIO_KEY: Google does not take the studio's own key. KEY_CHANGED: the sign-in was given to another key.
+   * NOT_STATED: it answered, and not whether this channel's account may upload long videos. NO_ANSWER: anything else.
+   */
+  unread?: 'STUDIO_KEY' | 'KEY_CHANGED' | 'NOT_STATED' | 'NO_ANSWER';
+}
+
+/** One look at a channel's account: when it began, its answer while it is on its way, and what it came to. */
+interface AccountLook {
+  at: number;
+  under: Promise<ConnectionCheck> | null;
+  unread?: ConnectionCheck['unread'];
 }
 
 /** The least time between two looks at one account (KI-990): a page read again and again asks the platform once a minute. */
@@ -451,7 +465,7 @@ export class Publisher {
   /** Aborted by stop() (KI-990), for good: a stopped Publisher starts nothing any more. */
   private readonly halt = new AbortController();
   /** The last look at each channel's account by this process, and the one under way (KI-990). */
-  private readonly looks = new Map<string, { at: number; under: Promise<ConnectionCheck> | null }>();
+  private readonly looks = new Map<string, AccountLook>();
 
   constructor(private readonly deps: PublisherDeps) {
     this.logger = deps.logger ?? silentLogger;
@@ -512,8 +526,9 @@ export class Publisher {
    * KI-990: reads the channel's account again (whether it may upload over 15 minutes), so that an account verified by
    * phone after it was connected is seen without connecting it again. At most once a minute for one channel; looks asked
    * for at the same time share one answer. A look that fails, or whose answer does not say, keeps what is stored, and
-   * `checkedAt` then stays when the platform last answered. It throws only when there is nothing to look at: no such
-   * channel, no publishing on this server, or a channel that is not connected.
+   * `checkedAt` then stays when the platform last answered; `unread` says why, also to one that asks again within the
+   * minute. It throws only when there is nothing to look at: no such channel, no publishing on this server, or a
+   * channel that is not connected.
    *
    * A sign-in that Google says has ended is marked as the upload would mark it: the owner is asked to connect again now,
    * not after the approval. One this server cannot decrypt is left alone (KI-919: the key may come back). So is one of
@@ -528,10 +543,18 @@ export class Publisher {
     const stored: ConnectionCheck = { longUploads: longUploadsAllowed(conn.longUploads), checkedAt: conn.checkedAt ?? conn.connectedAt };
     const last = this.looks.get(channel.id);
     if (last?.under) return last.under;
-    if (Date.now() - Math.max(last?.at ?? 0, stored.checkedAt.getTime()) < CONNECTION_CHECK_MIN_MS) return stored;
-    const look = { at: Date.now(), under: null as Promise<ConnectionCheck> | null };
+    if (Date.now() - Math.max(last?.at ?? 0, stored.checkedAt.getTime()) < CONNECTION_CHECK_MIN_MS) {
+      // Why the last look found nothing holds until the platform has answered again (another process, a new connection).
+      return last?.unread && last.at > stored.checkedAt.getTime() ? { ...stored, unread: last.unread } : stored;
+    }
+    const look: AccountLook = { at: Date.now(), under: null };
     this.looks.set(channel.id, look);
-    look.under = this.lookAtAccount(yt, conn, stored).finally(() => void (look.under = null));
+    look.under = this.lookAtAccount(yt, conn, stored)
+      .then((found) => {
+        look.unread = found.unread;
+        return found;
+      })
+      .finally(() => void (look.under = null));
     return look.under;
   }
 
@@ -540,9 +563,9 @@ export class Publisher {
     const { db, key } = this.deps;
     const signal = AbortSignal.any([AbortSignal.timeout(CONNECTION_CHECK_TIMEOUT_MS), this.halt.signal]);
     const same = { channelId: conn.channelId, status: 'CONNECTED', refreshTokenEnc: conn.refreshTokenEnc };
-    const kept = (why: string): ConnectionCheck => {
-      this.logger.warn({ channelId: conn.channelId, why }, "the channel's publishing account could not be read again: what is stored stays");
-      return stored;
+    const kept = (unread: NonNullable<ConnectionCheck['unread']>, why: string): ConnectionCheck => {
+      this.logger.warn({ channelId: conn.channelId, unread, why }, "the channel's publishing account could not be read again: what is stored stays");
+      return { ...stored, unread };
     };
     const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
     try {
@@ -552,14 +575,14 @@ export class Publisher {
         throw err;
       });
       const me = await yt.myChannel(access, signal);
-      if (me.id !== conn.externalChannelId) return kept('the sign-in answers for another channel than the one connected');
+      if (me.id !== conn.externalChannelId) return kept('NOT_STATED', 'the sign-in answers for another channel than the one connected');
       const longUploads = longUploadsAllowed(me.longUploads);
-      if (longUploads === null) return kept('the platform did not say whether the account may upload long videos');
+      if (longUploads === null) return kept('NOT_STATED', 'the platform did not say whether the account may upload long videos');
       const checkedAt = new Date();
       const saved = await db.channelConnection.updateMany({ where: same, data: { longUploads: me.longUploads, checkedAt } });
       return saved.count ? { longUploads, checkedAt } : stored;
     } catch (err) {
-      return kept(reason(err));
+      return kept(studioChanged(err) ? 'KEY_CHANGED' : studioRefused(err) ? 'STUDIO_KEY' : 'NO_ANSWER', reason(err));
     }
   }
 
@@ -1186,7 +1209,7 @@ export class Publisher {
       ? await this.leaveWaiting(p, mine, 'video', next, message)
       : (await db.publication.updateMany({ where: mine, data: { status: 'FAILED', notBefore: null, error: message.slice(0, 2000) } })).count > 0;
     // KI-989: a refusal of the studio itself (its client secret) fails this upload, and leaves the channel connected:
-    // its sign-in is not at fault, and works again once the server's setting is put right.
+    // its sign-in has not ended, and works again once the same client is put right (studioRefused).
     if (kind === 'AUTH' && !studioRefused(err)) await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: why.slice(0, 2000) } });
     this.logger.warn({ publicationId: p.id, kind, attempts: mine.attempts, err: why, written, waitMs: next?.waitMs ?? null }, !written ? 'an upload failed after its publication was taken from it: nothing is written' : next ? 'publication waits' : 'publication failed');
   }
