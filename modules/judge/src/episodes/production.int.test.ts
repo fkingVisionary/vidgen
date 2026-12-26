@@ -1248,9 +1248,9 @@ describe('"Fix this" on a finished story (KI-984)', () => {
     expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
     const hold = await s.held();
     const change = (await events(s.ep.frameProjectId, 'EPISODE_RESUMED')).at(-1)!;
-    expect(hold).toMatchObject({ kind: 'budget', key: expect.stringMatching(new RegExp(`^story-render-budget:${s.story}:.+:${change.id}$`)), numbers: { estimateUsd: 6, remainingUsd: 0, grantUsd: 6 } });
+    expect(hold).toMatchObject({ kind: 'budget', key: expect.stringMatching(new RegExp(`^story-render-budget:${s.story}:.+:${change.id}$`)), numbers: { estimateUsd: 6, mostUsd: 10, remainingUsd: 0, grantUsd: 10 } });
     expect(hold.choices.map((c) => [c.action, c.label])).toEqual([
-      ['CONTINUE', 'Grant the story $6.00 and render it again'],
+      ['CONTINUE', 'Grant the story $10.00 and render it again'],
       ['ACCEPT', expect.stringMatching(/^Keep K\d's render as it is$/)],
     ]);
     // Nothing is granted or started by looking.
@@ -1261,17 +1261,18 @@ describe('"Fix this" on a finished story (KI-984)', () => {
     await advance(s.d, s.ep.episodeId);
     const grants = await s.grants();
     expect(grants).toHaveLength(1);
-    // The books: its share (16) has to pass what is spent (79) by the render (6); the episode commits 6 more.
-    expect(grants[0]!.usd).toBeCloseTo(69, 6);
-    expect((await episodeBudget(db, s.ep.episodeId)).committedUsd - before).toBeCloseTo(6, 6);
+    // The books: its share (16) has to pass what is spent (79) by what the render needs (10, the most one may cost
+    // here, for an estimate of 6); the episode commits 10 more. The render may spend all of it, not its estimate alone.
+    expect(grants[0]!.usd).toBeCloseTo(73, 6);
+    expect((await episodeBudget(db, s.ep.episodeId)).committedUsd - before).toBeCloseTo(10, 6);
     expect(await s.jobs()).toHaveLength(1);
-    expect(AnimationRenderJobInput.parse((await s.jobs())[0]!.input).maxCostUsd).toBeLessThanOrEqual(6.01);
+    expect(AnimationRenderJobInput.parse((await s.jobs())[0]!.input).maxCostUsd).toBeCloseTo(10, 6);
     for (let i = 0; i < 2; i++) await advance(s.d, s.ep.episodeId);
     expect([(await s.grants()).length, (await s.jobs()).length]).toEqual([1, 1]);
   });
 
   it('a yes to one price is not a yes to a higher one, nor to the next change; "Keep it" there keeps the finished video and spends nothing', async () => {
-    const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 200 });
+    const s = await finished({ totalUsd: 3 }, { storyCapUsd: 16, episodeCapUsd: 200 });
     await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 20 });
     await advance(s.d, s.ep.episodeId);
     await s.resume({ action: 'CHANGE', note: 'Move the map to the side.' });
@@ -1281,7 +1282,7 @@ describe('"Fix this" on a finished story (KI-984)', () => {
     await s.resume({ action: 'CONTINUE' });
     s.money.totalUsd = 9;
     expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
-    expect((await s.held()).numbers).toMatchObject({ grantUsd: 9 });
+    expect((await s.held()).numbers).toMatchObject({ estimateUsd: 9, grantUsd: 10 });
     expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
 
     await s.resume({ action: 'ACCEPT' });
@@ -1301,7 +1302,7 @@ describe('"Fix this" on a finished story (KI-984)', () => {
     await s.resume({ action: 'CONTINUE' });
     expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
     const hold = await s.held();
-    expect(hold).toMatchObject({ kind: 'budget', key: expect.stringMatching(/:episode$/), message: expect.stringContaining('$6.00') });
+    expect(hold).toMatchObject({ kind: 'budget', key: expect.stringMatching(/:episode$/), message: expect.stringContaining('$10.00') });
     expect(hold.choices.map((c) => c.action)).toEqual(['CONTINUE', 'ACCEPT']);
     // Going on with nothing raised finds no more room: asked again, and still nothing is granted.
     await s.resume({ action: 'CONTINUE' });
@@ -1320,11 +1321,34 @@ describe('"Fix this" on a finished story (KI-984)', () => {
     expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 0, blocked: null });
     await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 50 });
     const { committedUsd } = await episodeBudget(db, s.ep.episodeId);
-    const needs = Math.ceil(Math.round((committedUsd + 6) * 100) / 100);
-    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 6, blocked: expect.stringContaining(`It has to be at least $${needs} first`) });
-    // With that budget it can be sent, and asks for the render's price alone.
+    const needs = Math.ceil(Math.round((committedUsd + 10) * 100) / 100);
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 10, limitUsd: 10, blocked: expect.stringContaining(`It has to be at least $${needs} first`) });
+    // With that budget it can be sent, and asks for what the render needs alone.
     await db.episode.update({ where: { id: s.ep.episodeId }, data: { episodeCapUsd: needs } });
-    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 6, blocked: null });
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 10, limitUsd: 10, blocked: null });
+  });
+
+  it('a share that covers the estimate and not the drawings that need another try is asked for the rest, unless the episode has no room for that', async () => {
+    const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 200 });
+    const room = () => s.ep.episodes.renderAgainRoom(s.story, { animation: s.animation, renderCeilingUsd: 10 });
+    const spent = (await episodeBudget(db, s.ep.episodeId)).members.find((m) => m.projectId === s.story)!.spentUsd;
+    await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 16 - spent - 7 });
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 3, limitUsd: 10, blocked: null });
+    // No room for the 3 more: what is left starts it, and the form says what it may spend then.
+    const { committedUsd } = await episodeBudget(db, s.ep.episodeId);
+    await db.episode.update({ where: { id: s.ep.episodeId }, data: { episodeCapUsd: committedUsd + 1 } });
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 0, limitUsd: 7, blocked: null });
+    await db.episode.update({ where: { id: s.ep.episodeId }, data: { episodeCapUsd: 200 } });
+
+    // Asked for on the episode's page: one question for the 3, one yes, and the render has the whole 10.
+    await advance(s.d, s.ep.episodeId);
+    await s.resume({ action: 'CHANGE', note: 'Move the map to the side.' });
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect((await s.held()).numbers).toMatchObject({ estimateUsd: 6, mostUsd: 10, remainingUsd: 7, grantUsd: 3 });
+    await s.resume({ action: 'CONTINUE' });
+    await advance(s.d, s.ep.episodeId);
+    expect((await s.jobs()).map((j) => AnimationRenderJobInput.parse(j.input).maxCostUsd)).toEqual([10]);
+    expect(await s.grants()).toHaveLength(1);
   });
 
   it('a render that cannot be asked for now is said once, with the finished video to keep; "try again" asks for it once it can be', async () => {

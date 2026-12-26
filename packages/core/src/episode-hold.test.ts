@@ -931,7 +931,14 @@ describe('ownerHold: a finished story and what to fix on it, in the owner’s ow
     const gone = over('6.00', '0.00', '6.00');
     expect(gone.sentence).toMatch(/costs about \$6, and that story’s share of the budget is used up\. “Go on” allows \$6 more/);
     expect(gone.choices[0]).toEqual({ action: 'CONTINUE', label: 'Go on: allow $6 more for this step', aboutUsd: 6 });
-    for (const h of [part, gone]) clean(h);
+    // The same with the most it may come to: that is what is asked for, beside the estimate.
+    const partMost = over('6.00, at most $12.00', '1.50', '10.50');
+    expect(partMost.sentence).toMatch(/costs about \$6\. With the pictures that have to be drawn again it can come to \$12, which is \$10\.50 more than is left of that story’s share of the budget\./);
+    expect(partMost.choices[0]).toEqual({ action: 'CONTINUE', label: 'Go on: allow $10.50 more for this step', aboutUsd: 6 });
+    const goneMost = over('6.00, at most $12.00', '0.00', '12.00');
+    expect(goneMost.sentence).toMatch(/costs about \$6, or up to \$12 with the pictures that have to be drawn again, and that story’s share of the budget is used up\. “Go on” allows \$12 more/);
+    expect(goneMost.choices[0]).toEqual({ action: 'CONTINUE', label: 'Go on: allow $12 more for this step', aboutUsd: 6 });
+    for (const h of [part, gone, partMost, goneMost]) clean(h);
   });
 
   it('a render again that cannot be asked for now: why, a way to try again, and the finished video to keep', () => {

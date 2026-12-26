@@ -153,6 +153,9 @@ export const OWNER_HOLD_WORDS = {
    * for a render of US$6), which is book-keeping: what the owner is asked for is the step.
    */
   stepShortGone: '{Step} costs about {cost}, and {pot} is used up.',
+  /** The same two where the step is allowed more than its estimate, for the pictures that fail their check (renderNeedUsd). */
+  stepShortMost: '{Step} costs about {cost}. With the pictures that have to be drawn again it can come to {most}, which is {grant} more than is left of {pot}.',
+  stepShortMostGone: '{Step} costs about {cost}, or up to {most} with the pictures that have to be drawn again, and {pot} is used up.',
   /** KI-984: a render again that cannot be priced: no larger budget changes that. */
   renderUnpriced: '{Step} cannot be priced just now, so it is not started.',
   stepAllow: '“Go on” allows {grant} more for this one step, out of the episode’s budget, and starts it.',
@@ -504,12 +507,18 @@ const GRANT_STEPS: readonly { match: RegExp; step: (m: RegExpExecArray, S: typeo
   { match: /^QA could not make the vision review of cut v\d+ in full/, step: (_, S) => S.qa, shared: true },
   { match: /^Packaging the episode /, step: (_, S) => S.package, exact: true, shared: true },
   { match: /^The Judge's final review of cut v\d+ does not fit the frame's budget/, step: (_, S) => S.finalJudge, priced: true, shared: true },
-  { match: /'s render again for its fix \(about \$[\d.]+\) is over what the story has left/, step: (_, S) => S.renderForFix, exact: true },
+  { match: /'s render again for its fix \(about \$[\d.]+(?:, at most \$[\d.]+)?\) is over what the story has left/, step: (_, S) => S.renderForFix, exact: true },
 ];
 
 /** What a step is said to cost in the Director's message: "(about $2.00)", or a ceiling's "up to $0.50" (null: neither). */
 const costSaid = (raw: string): number | null => {
-  const n = Number((/\(about \$(\d+(?:\.\d+)?)\)/.exec(raw) ?? /\bup to \$(\d+(?:\.\d+)?)/.exec(raw))?.[1]);
+  const n = Number((/\(about \$(\d+(?:\.\d+)?)(?:, at most \$\d+(?:\.\d+)?)?\)/.exec(raw) ?? /\bup to \$(\d+(?:\.\d+)?)/.exec(raw))?.[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+
+/** The most it may come to, where the message says that beside its estimate: "(about $6.00, at most $12.00)" (null: it does not). */
+const mostSaid = (raw: string): number | null => {
+  const n = Number(/\(about \$\d+(?:\.\d+)?, at most \$(\d+(?:\.\d+)?)\)/.exec(raw)?.[1]);
   return Number.isFinite(n) && n > 0 ? n : null;
 };
 
@@ -707,10 +716,12 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         const pot = grant[1] === 'story' ? W.pots.story : rule?.r.shared ? W.pots.frameShared : W.pots.frame;
         // What the step costs is said only where the message is known to say it of this step.
         const cost = rule && (rule.r.exact || rule.r.upTo || rule.r.priced) ? costSaid(raw) : null;
+        const most = cost === null ? null : mostSaid(raw);
+        const full = most ?? cost;
         // KI-984: a share spent past its end is short by more than the step costs: only the step is asked for.
-        const gone = !!rule?.r.exact && cost !== null && usd >= cost;
-        const vars = { Step: step, pot, grant: money(gone ? cost : usd), cost: cost === null ? '' : money(cost) };
-        const short = cost === null ? W.stepShort : gone ? W.stepShortGone : rule?.r.upTo ? (rule.r.left ? W.stepShortUpTo : W.stepShortUsedUp) : rule?.r.exact ? W.stepShortBy : W.stepShortCost;
+        const gone = !!rule?.r.exact && full !== null && usd >= full;
+        const vars = { Step: step, pot, grant: money(gone ? full : usd), cost: cost === null ? '' : money(cost), most: most === null ? '' : money(most) };
+        const short = cost === null ? W.stepShort : most !== null ? (gone ? W.stepShortMostGone : W.stepShortMost) : gone ? W.stepShortGone : rule?.r.upTo ? (rule.r.left ? W.stepShortUpTo : W.stepShortUsedUp) : rule?.r.exact ? W.stepShortBy : W.stepShortCost;
         sentence = `${fill(short, vars)} ${fill(W.stepAllow, vars)}`;
         choices = input.choices.map((c) => (c.action === 'CONTINUE' && GRANT_LABEL.test(c.label) ? choice(c, fill(C.allowMore, vars), cost ?? usd) : generic(c)));
         break;

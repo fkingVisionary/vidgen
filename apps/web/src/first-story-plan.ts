@@ -87,7 +87,7 @@ export const FIRST_STORY_WORDS = {
     fix: 'Fix this',
     fixLabel: 'What should change?',
     fixPlaceholder: 'e.g. The narrator covers the map in the middle',
-    fixNote: '{Story} is animated again with your words, the Judge checks it, and it comes back here for you to watch.',
+    fixNote: '{Story} is animated again with your words, the Judge checks it, and it comes back here for you to watch. The new video then takes the place of this one.',
     noCaptions: 'No captions for this one.',
   },
   /** KI-1008: the same stop where one story can be asked for next, with "Make the rest" as the second, quieter answer. */
@@ -412,7 +412,8 @@ export const FIX_WORDS = {
   costOnly: 'This makes the video again: about {usd}, and it takes some hours.',
   /** Its price or its limit cannot be read: that it is paid for is said all the same. */
   unpriced: 'This is a paid step: it makes the video again, and it takes some hours. What it costs cannot be read just now.',
-  short: 'That is {short} more than this story has left: you are asked to allow it next, and nothing starts before you do.',
+  /** The limit is above the estimate for the pictures that fail their check: "that" would be read as the estimate. */
+  short: 'The most it may come to counts the pictures that have to be drawn again. It is {short} more than this story has left: you are asked to allow that next, and nothing starts before you do.',
   blocked: 'The video cannot be made again now. {why}.',
   ask: 'Send it now?',
   next: 'The story is animated again with your words, and the Judge checks it. Once the new video is finished, it takes the place of this one.',

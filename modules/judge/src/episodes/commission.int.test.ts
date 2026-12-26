@@ -245,16 +245,23 @@ describe('the story its owner asked for next, made on its own (KI-1008)', () => 
     expect(await started(ep.episodeId)).toEqual(['K1']);
   });
 
-  it('its research fails: one story takes its place, as any replaced story is, and no second one starts beside it', async () => {
+  it('its research falls short: the owner is asked (KI-995), and told to replace it, one story takes its place and no second one starts beside it', async () => {
     const { ep, heldAt } = await storyOneWatched();
     await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE', candidateKey: 'K3', heldAt }, 'owner');
     await lookThrice(ep.episodeId);
     await researchFailed(db, await storyOf(db, ep.episodeId, 'K3'), 'NonRetryableError: Discovery found no usable sources');
     await lookThrice(ep.episodeId);
+    expect(await started(ep.episodeId)).toEqual(['K1', 'K3']);
+    const asked = (await escalations(ep.frameProjectId)).at(-1)!;
+    expect(asked).toMatchObject({ kind: 'research', code: 'job-failed' });
+    expect(asked.choices.map((c) => c.action)).toEqual(['CONTINUE', 'REPLACE']);
+    await ep.episodes.resume(ep.episodeId, { action: 'REPLACE', candidateKey: 'K3' }, 'owner');
+    await lookThrice(ep.episodeId);
     const now = await started(ep.episodeId);
     expect(now).toHaveLength(2);
     expect(now[0]).toBe('K1');
-    expect(now).not.toContain('K3');
+    // The one the choice named, and not the one that fell short.
+    expect(asked.choices[1]!.label).toMatch(new RegExp(`^Tell ${now[1]} ".+" instead of K3 `));
     expect(await rowOf(ep.episodeId)).toMatchObject({ status: 'COMMISSIONING', holdReason: null, replacementsUsed: 1, restStartedAt: null });
     // Accepted, it goes on to its script, and the two places after it stay closed.
     await written(await storyOf(db, ep.episodeId, now[1]!));
@@ -352,6 +359,8 @@ describe('the story its owner asked for next, made on its own (KI-1008)', () => 
     await db.episode.update({ where: { id: ep.episodeId }, data: { replacementsUsed: 9, repitchesUsed: 9 } });
     await researchFailed(db, await storyOf(db, ep.episodeId, 'K4'), 'NonRetryableError: Discovery found no usable sources');
     await lookThrice(ep.episodeId);
+    await ep.episodes.resume(ep.episodeId, { action: 'REPLACE', candidateKey: 'K4' }, 'owner');
+    await lookThrice(ep.episodeId);
     const held = (await escalations(ep.frameProjectId)).at(-1)!;
     expect(held).toMatchObject({ code: 'rounds-exhausted', numbers: { live: 3, target: 5 } });
     expect(held.choices.map((c) => c.action)).toContain('PROCEED');
@@ -359,8 +368,8 @@ describe('the story its owner asked for next, made on its own (KI-1008)', () => 
     await ep.episodes.resume(ep.episodeId, { action: 'PROCEED' }, 'owner');
     expect(await rowOf(ep.episodeId)).toMatchObject({ storiesTarget: 3, restStartedAt: expect.any(Date) });
     await lookThrice(ep.episodeId);
-    // Its three stories are written, so it goes on to their order.
-    expect(await rowOf(ep.episodeId)).toMatchObject({ status: 'ORDERING', holdReason: null });
+    // Its three stories are written, so it goes on to their order (which this Director, without a Judge, cannot give).
+    expect(await rowOf(ep.episodeId)).toMatchObject({ status: 'ORDERING' });
     expect(await started(ep.episodeId)).toEqual(['K1', 'K2', 'K3']);
     expect(await storyOf(db, ep.episodeId, 'K1')).toBe(k1);
   });
