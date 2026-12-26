@@ -6,6 +6,7 @@ import {
   VoiceScope,
   chosenRun,
   estimateCost,
+  pronunciationSaying,
   resolveEnqueue,
   runTakes,
   usdToMicros,
@@ -14,6 +15,7 @@ import {
   type NarrationRunView,
   type NarrationSummaryView,
   type OldReadingsView,
+  type PronunciationConfig,
   type VoiceAssemblyVersionView,
   type VoiceAssemblyView,
   type VoiceChunkView,
@@ -33,13 +35,14 @@ import {
   type VoiceView,
 } from '@docengine/core';
 import type { Database, Project, VoiceGeneration, VoiceProfile, VoiceProfileFamily } from '@docengine/database';
+import type { StageContext } from '@docengine/pipeline';
 import type { ProviderSet, VoiceProvider } from '@docengine/providers';
 import { resolveChannelConfig } from '@docengine/channel';
 import { z } from 'zod';
 import { newRunConfig, runConfig, takeConfig, type ProfileRow } from './config.ts';
 import { LEDGER, sumReported, takeCost, type LedgerRow, type TakeCost } from './cost.ts';
 import { profileViews, resolveProduction, type Production } from './profiles.ts';
-import { withdrawnTerms, type LexiconEntry } from './pronunciation.ts';
+import { notNeededIn, withdrawnTerms, type LexiconEntry } from './pronunciation.ts';
 import { namesWithoutPhonemes, readAlignment, readPerformance, readQa, readSpans, staleChunk, takeStatus, takesWithOldReadings } from './runs.ts';
 import { liveRunQa, runNames } from './service.ts';
 import { approvedScript, loadScriptForVoice } from './script.ts';
@@ -276,6 +279,8 @@ async function runView(db: Database, r: RunRow, approved: { id: string; version:
 export interface ProfileViewDeps {
   db: Database;
   providers: Pick<ProviderSet, 'voice'>;
+  /** Told of a figure that could not be worked out, where the view goes on without it (KI-993). */
+  logger?: Pick<StageContext['logger'], 'warn'> | undefined;
 }
 
 /** Families as the library shows them: their current version, how many versions, who uses them, and their runs (a few queries for all of them). */
@@ -445,9 +450,10 @@ const RETRIES_PRICED = 3;
 /**
  * KI-993: what trying each stopped recording again costs, while the project stands where a recording may be tried
  * again. The figure is the voice's price for exactly the parts the job would ask for (takesOfRetry: the stage's own
- * rule, on the names' readings as they are now), rounded up to a cent, so it is never below what the parts cost. One
- * thing can add to it, as to every price of a recording: a server restart in the middle of a request, after which that
- * part is asked for again. A job the stage would refuse, or a voice with no price, has no figure.
+ * rule), rounded up to a cent. It says "about", as two things can add to it: a server restart in the middle of a
+ * request, after which that part is asked for again, and a longer respelling of a name saved before the Retry. A job
+ * the stage would refuse, or a voice with no price, has no figure; nor has one whose price could not be worked out, as
+ * this is read with the whole of the project's page, which must not fail for want of a figure.
  */
 export async function voiceRetries(
   deps: ProfileViewDeps,
@@ -464,14 +470,19 @@ export async function voiceRetries(
   });
   const priced: VoiceRetryView[] = [];
   for (const job of stopped) {
-    const takes = await takesOfRetry(deps, project.id, job.input);
+    const takes = await takesOfRetry(deps, project.id, job.input).catch((err: unknown) => {
+      const said = err instanceof Error ? err.message : String(err);
+      const about = { projectId: project.id, jobId: job.id, err: said };
+      deps.logger?.warn(about, 'what trying a stopped recording again costs could not be worked out');
+      return null;
+    });
     if (!takes) continue;
     const costs = takes.map((t) =>
       estimateCost(info.name, t.model, [{ unit: 'CHARACTERS', quantity: t.characters }], info.rates),
     );
     if (!info.mock && costs.some((c) => c.unpriced.length)) continue;
     const micros = info.mock ? 0 : costs.reduce((n, c) => n + usdToMicros(c.costUsd), 0);
-    priced.push({ jobId: job.id, parts: takes.length, atMostUsd: Math.ceil(micros / 10_000) / 100, mock: info.mock });
+    priced.push({ jobId: job.id, parts: takes.length, aboutUsd: Math.ceil(micros / 10_000) / 100, mock: info.mock });
   }
   return priced;
 }
@@ -529,6 +540,11 @@ export function approveWaits(run: Parameters<typeof runTakes>[0]): string | null
   return `Listen first: ${approved} of ${total} takes ${approved === 1 ? 'is' : 'are'} approved`;
 }
 
+/** Of an entry no recording waits for, the profile's rule as the page says it; null: a recording may wait for it. */
+function ruleSaysOf(rule: PronunciationConfig['rules'][number] | null | undefined): { ruleSays: string | null } | null {
+  return rule === undefined ? null : { ruleSays: rule && pronunciationSaying(rule) };
+}
+
 export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNumber: number | undefined): Promise<VoiceView> {
   const { db, providers } = deps;
   const voice = providers.voice;
@@ -543,13 +559,18 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
   const selected = shown ? await loadRun(db, { id: shown.id }) : null;
   const pronunciations = await db.voicePronunciation.findMany({ where: { projectId: project.id, language: project.masterLanguage }, orderBy: [{ status: 'asc' }, { term: 'asc' }] });
   // Entries the term detector has replaced in the approved script's text ("Meet Thijs" → Thijs): no longer to decide.
+  // And those no recording of that script waits for (KI-993), read as a plan of the whole script reads them: with no
+  // approved script, all of them.
   const approvedScriptText = approved ? await loadScriptForVoice(db, approved.id) : null;
-  const withdrawn = approvedScriptText
-    ? withdrawnTerms(
-        [...approvedScriptText.blocks.values()].map((b) => b.text).join('\n'),
-        pronunciations.map((p) => ({ term: p.term, source: p.source as LexiconEntry['source'], status: p.status, edited: p.updatedBy !== null })),
-      )
-    : new Map<string, string>();
+  const text = [...(approvedScriptText?.blocks.values() ?? [])].map((b) => b.text).join('\n');
+  const entries = pronunciations.map((p) => ({
+    term: p.term,
+    source: p.source as LexiconEntry['source'],
+    status: p.status,
+    edited: p.updatedBy !== null,
+  }));
+  const withdrawn = withdrawnTerms(text, entries);
+  const notNeeded = notNeededIn(text, entries, production.effective?.pronunciation.rules);
   const activeJob = await db.job.findFirst({ where: { projectId: project.id, type: 'VOICE', status: { in: ['QUEUED', 'RUNNING'] } }, orderBy: { createdAt: 'desc' } });
   const status = project.status === 'FAILED' ? project.failedFromStatus : project.status;
   const voiceStatuses = ['SCRIPT_APPROVED', 'VOICE_GENERATING', 'VOICE_REVIEW', 'VOICE_COMPLETE'];
@@ -599,6 +620,7 @@ export async function loadVoiceView(deps: VoiceViewDeps, project: Project, runNu
       updatedBy: p.updatedBy,
       updatedAt: p.updatedAt.toISOString(),
       withdrawn: withdrawn.get(p.term) ?? null,
+      notNeeded: ruleSaysOf(notNeeded.get(p.term)),
     })),
     oldReadings: named && pronunciations.length ? await oldReadings(db, voice, named.id, selected, approved) : null,
     editorial: { generate, approve },

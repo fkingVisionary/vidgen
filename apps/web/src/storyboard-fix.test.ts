@@ -1,5 +1,9 @@
 import { STORYBOARD_LIMITS, type StoryboardQaFinding, type StoryboardVersionView } from '@docengine/core';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { FixBlockingFindings, ReplanBeats } from './components/storyboard-shots.tsx';
 import { blockingFix, fixWords, type BlockingFix } from './storyboard-fix.ts';
 
 /**
@@ -95,16 +99,33 @@ describe('what the one-tap fix says is what it sends (NS-7)', () => {
     expect(fix.beatKeys.length).toBeLessThanOrEqual(STORYBOARD_LIMITS.beatsPerSection);
     if (count <= 9) {
       expect(fix.findings).toHaveLength(count);
-      expect(words).toEqual({ title: count === 1 ? 'Fix the blocking finding in one go' : `Fix the ${count} blocking findings in one go`, button: count === 1 ? 'Fix it' : `Fix these ${count}`, confirm: count === 1 ? 'to fix the blocking finding' : `to fix the ${count} blocking findings`, rest: null });
+      expect(words).toMatchObject(
+        count === 1
+          ? {
+              title: 'Fix the one thing to put right first',
+              button: 'Fix it',
+              beats: 'beat 1',
+              confirm: 'to fix the one thing to put right first',
+            }
+          : {
+              title: `Fix the ${count} things to put right first, in one go`,
+              button: `Fix these ${count}`,
+              beats: 'beats 1, 2, 3, 4 and 5',
+              confirm: `to fix the ${count} things to put right first`,
+            },
+      );
+      expect(words).toMatchObject({ rest: null, elsewhere: null });
     } else {
       // Not all fit: as many as fit (no fewer than the nine the note used to hold), and the words say how many wait.
       const n = fix.findings.length;
       expect(n).toBeGreaterThanOrEqual(9);
       expect(n).toBeLessThan(count);
       expect(words).toEqual({
-        title: `Fix ${n} of the ${count} blocking findings now`,
+        title: `Fix ${n} of the ${count} things to put right now`,
         button: `Fix ${n} of these ${count} now; the rest after`,
-        confirm: `to fix ${n} of the ${count} blocking findings now; the rest after`,
+        beats: expect.stringMatching(/^beats 1, 2, .* and \d+$/),
+        confirm: `to fix ${n} of the ${count} things to put right now; the rest after`,
+        elsewhere: null,
         rest: `One request has room for ${n} of the ${count}. The other ${count - n} wait: fix them the same way once the new version is saved (a second paid job).`,
       });
     }
@@ -156,5 +177,56 @@ describe('what the one-tap fix says is what it sends (NS-7)', () => {
     expect(fix.findings).toHaveLength(2);
     expect(fix.total).toBe(2);
     expect(fixWords(fix).button).toBe('Fix these 2');
+  });
+});
+
+describe('the box names no key and no “blocking finding”, as the list it stands over (KI-993)', () => {
+  const draw = (node: ReturnType<typeof createElement>) =>
+    renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, node))
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ');
+  const replan = { allowed: true, reason: null };
+  const drawn = (live: StoryboardQaFinding[]) => ({
+    ...version(live),
+    id: 'sb1',
+    version: 3,
+    actions: { regenerateBeats: replan },
+  }) as unknown as StoryboardVersionView;
+
+  it.each([
+    [
+      [finding('SH001'), finding('SH002'), finding('SH003'), finding('SH004'), finding(null)],
+      [
+        'Fix the 4 things to put right first, in one go',
+        'Re-plans beats 1, 2 and 4 — the beats they are in',
+        '1 other thing to put right is not in a beat, so this does not reach it.',
+        'I confirm a paid planning job for beats 1, 2 and 4, to fix the 4 things to put right first: model calls only,',
+        'Fix these 4',
+      ],
+    ],
+    [
+      [finding('VB03'), finding(null), finding('CS07')],
+      [
+        'Fix the one thing to put right first',
+        'Re-plans beat 3 — the beat they are in',
+        '2 other things to put right are not in a beat, so this does not reach them.',
+        'I confirm a paid planning job for beat 3, to fix the one thing to put right first: model calls only,',
+        'Fix it',
+      ],
+    ],
+  ])('%#: says what it fixes, where and what it asks to be paid', (live, said) => {
+    const text = draw(createElement(FixBlockingFindings, { version: drawn(live), replan }));
+    for (const x of said) expect(text).toContain(x);
+    expect(text).not.toMatch(/VB\d|SH\d|blocking/i);
+  });
+
+  it('and so does the re-plan of chosen beats', () => {
+    const v = { ...drawn([]), beats: [{ key: 'VB01', content: { title: 'The bulb' }, startMs: 0, endMs: 4000 }] };
+    const chosen = createElement(ReplanBeats, { version: v as never, preset: ['VB01'], compact: true });
+    const text = draw(chosen);
+    for (const x of ['Re-plan beat 1…', 'beat 1', 'a paid planning job for beat 1: model calls only,']) {
+      expect(text).toContain(x);
+    }
+    expect(text).not.toMatch(/VB\d/);
   });
 });

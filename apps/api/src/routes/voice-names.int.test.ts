@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { createChannel } from '@docengine/animation';
 import { SAY_WHAT_PROFILE, sayWhatGuide } from '@docengine/channel';
-import { SUGGESTIONS_FAILED, type ApprovedNamesView, type SuggestedNamesView, type VoiceView } from '@docengine/core';
+import {
+  DEFAULT_DELIVERY,
+  SUGGESTIONS_FAILED,
+  spokenWordCount,
+  type ApprovedNamesView,
+  type SuggestedNamesView,
+  type VoicePlanView,
+  type VoiceView,
+} from '@docengine/core';
 import { PRONUNCIATION_ESTIMATE_USD, PRONUNCIATION_TASK } from '@docengine/judge';
 import { FakeStudioAI } from '@docengine/judge/testing';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
@@ -37,8 +45,38 @@ const ENV = {
   WEB_DIST_DIR: '/nonexistent',
 };
 
-/** The app with a scripted model (`mock`: the MOCK one), and a film in a channel at `level` with names to decide. */
-async function start(terms: string[], o: { level?: 'L0' | 'L1'; env?: Record<string, string>; mock?: boolean } = {}) {
+interface Start {
+  level?: 'L0' | 'L1';
+  env?: Record<string, string>;
+  mock?: boolean;
+  /** The names the approved script says (default: every one). */
+  says?: string[];
+}
+
+/** An approved script of one block that says these names. */
+async function scripted(projectId: string, names: string[]) {
+  const text = `The road went by ${names.join(', then by ')}, and nobody looked back.`;
+  const words = { wordCount: spokenWordCount(text), estimatedDurationSec: 20 };
+  const lv = { projectId, language: 'en' };
+  const { id: languageVersionId } = await db.languageVersion.upsert({
+    where: { projectId_language: lv },
+    create: lv,
+    update: {},
+  });
+  const { id: scriptId } = await db.script.create({ data: { projectId, version: 1, status: 'APPROVED' } });
+  const scene = { scriptId, sceneKey: 'seq-1', sortOrder: 0, sequenceNumber: 1, title: 'The road (test)' };
+  const { id: sceneId } = await db.scene.create({ data: { ...scene, targetDurationSec: 20 } });
+  const { id: narrationId } = await db.sceneNarration.create({ data: { sceneId, languageVersionId, text, ...words } });
+  const visual = { intent: 'NONE', mustShow: [], mustAvoid: [], priority: 'NORMAL', fictional: false, note: '' };
+  const block = { scriptId, narrationId, blockKey: '1.1', sortOrder: 0, text, generatedText: text, ...words };
+  await db.scriptBlock.create({ data: { ...block, infoClass: 'DOCUMENTED', delivery: DEFAULT_DELIVERY, visual } });
+}
+
+/**
+ * The app with a scripted model (`mock`: the MOCK one), and a film in a channel at `level` with names to decide, which
+ * its approved script says.
+ */
+async function start(terms: string[], o: Start = {}) {
   const ai = new FakeStudioAI();
   if (o.mock) Object.assign(ai, { info: { ...ai.info, mock: true } });
   const env = parseEnv({ ...ENV, ...o.env });
@@ -50,6 +88,7 @@ async function start(terms: string[], o: { level?: 'L0' | 'L1'; env?: Record<str
   const channel = await db.channel.update({ where: { slug: 'say-what' }, data: { autonomyLevel: o.level ?? 'L0' } });
   const film = await c.projects.createProject({ title: 'Tulips (test)', topic: 'Tulip mania' }, 'test');
   await db.project.update({ where: { id: film.id }, data: { channelId: channel.id } });
+  await scripted(film.id, o.says ?? terms);
   const detected = { projectId: film.id, language: 'en', kind: 'PLACE', source: 'DETECTED' };
   await db.voicePronunciation.createMany({ data: terms.map((term) => ({ ...detected, term })) });
   const url = `/api/projects/${film.id}/voice`;
@@ -125,7 +164,9 @@ describe('suggestions for how names are said (KI-993)', () => {
     expect((await s.voice()).names).toBeUndefined();
     const none = await s.post('suggest');
     expect(none.statusCode).toBe(409);
-    expect(none.json<{ message: string }>().message).toBe('Every name is decided: there is nothing to suggest');
+    expect(none.json<{ message: string }>().message).toBe(
+      'No recording waits for a name here: there is nothing to suggest',
+    );
   });
 
   it('where the budget has no room nothing is asked for, and the answer says how to go on', async () => {
@@ -148,6 +189,49 @@ describe('suggestions for how names are said (KI-993)', () => {
     const done = (await s.post('suggest')).json<SuggestedNamesView>();
     expect(done).toEqual({ onItsWay: false, suggested: ['Haarlem'], approved: ['Alkmaar'] });
     expect(await s.row('Alkmaar')).toMatchObject({ status: 'APPROVED', updatedBy: 'judge' });
+  });
+
+  it('asks only about the names a recording waits for: none the voice profile says, nor one of an old script', async () => {
+    const s = await start(['Alkmaar', 'Haarlem', 'Leiden'], { says: ['Alkmaar', 'Haarlem'] });
+    const rule = { term: 'Haarlem', method: 'ALIAS' as const, pronunciation: 'HAR-lem' };
+    const fields = { pronunciation: { rules: [rule] } };
+    const { familyId } = await s.c.voice.createProfileFamily({ name: 'Narrator (test)', fields }, 'owner');
+    await s.c.voice.setSelection(s.film.id, { familyId, revision: 0 }, 'owner');
+    const waitsFor = async () => {
+      const payload = { scope: { kind: 'FULL' }, options: {} };
+      const res = await s.app.inject({ method: 'POST', url: `/api/projects/${s.film.id}/voice/plan`, payload });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json<VoicePlanView>().unresolvedPronunciations;
+    };
+    // The page counts what the recording itself waits for.
+    expect(await waitsFor()).toEqual(['Alkmaar']);
+    const before = await s.voice();
+    expect(before.names).toMatchObject({ without: 1, asks: 1 });
+    const why = (v: VoiceView) => Object.fromEntries(v.pronunciations.map((p) => [p.term, p.notNeeded]));
+    expect(why(before)).toEqual({
+      Alkmaar: null,
+      Haarlem: { ruleSays: 'Say it like “HAR-lem”' },
+      Leiden: { ruleSays: null },
+    });
+
+    s.ai.pronunciations.push({ terms: [answer('Alkmaar', null)] });
+    const done = (await s.post('suggest')).json<SuggestedNamesView>();
+    expect(done).toEqual({ onItsWay: false, suggested: ['Alkmaar'], approved: [] });
+    expect((await s.voice()).pronunciations.filter((p) => p.proposal).map((p) => p.term)).toEqual(['Alkmaar']);
+    const { id } = await s.row('Alkmaar');
+    await s.post('approve', { names: [{ id, method: 'DEFAULT', pronunciation: null }] });
+    expect(await waitsFor()).toEqual([]);
+
+    // Two names are still open, and nothing is offered or paid for: no recording waits for them.
+    expect((await s.voice()).names).toBeUndefined();
+    expect((await s.post('suggest')).statusCode).toBe(409);
+    expect(s.calls()).toBe(1);
+    // With no approved script no recording waits for any, and none is asked about.
+    await db.script.updateMany({ where: { projectId: s.film.id }, data: { status: 'SUPERSEDED' } });
+    await db.voicePronunciation.updateMany({ where: { id }, data: { status: 'PENDING', updatedBy: null } });
+    expect(why(await s.voice())).toMatchObject({ Alkmaar: { ruleSays: null } });
+    expect((await s.post('suggest')).statusCode).toBe(409);
+    expect(s.calls()).toBe(1);
   });
 
   it('with a practice model there is no script to narrate: nothing is offered, and nothing is asked for', async () => {

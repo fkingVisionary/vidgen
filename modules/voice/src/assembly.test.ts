@@ -2,7 +2,7 @@ import { DEFAULT_DELIVERY, type NarrationAlignment, type ScriptVisual } from '@d
 import { audioMetadata, joinClips } from '@docengine/providers';
 import { describe, expect, it } from 'vitest';
 import { BETWEEN_TAKES_MS, assemble, clipDrift, formatClock, parseClock, pauseBetween, whatIsSaidAt, type AssemblyBlock, type AssemblyChunk } from './assembly.ts';
-import { detectTerms, proposeEntries, rulesFor, unresolvedIn, withdrawnTerms } from './pronunciation.ts';
+import { detectTerms, notNeededIn, proposeEntries, rulesFor, unresolvedIn, withdrawnTerms } from './pronunciation.ts';
 import { lexicon } from './runs.ts';
 import { wordSpans } from './text.ts';
 
@@ -246,6 +246,41 @@ describe('pronunciation review list', () => {
     // Heard wrong stays to decide, rule or not; a "Meet Thijs" an editor has saved is the editor's.
     expect(unresolvedIn(text, [{ term: 'Thijs', status: 'FLAGGED', source: 'DETECTED', edited: true }], profile)).toEqual(['Thijs']);
     expect(unresolvedIn(text, [{ term: 'Meet Thijs', status: 'PENDING', source: 'DETECTED', edited: true }])).toEqual(['Meet Thijs']);
+  });
+
+  it('not needed: open, and no recording of the text waits for it (KI-993)', () => {
+    const text = [CHUNK_4, CHUNK_6].join('\n');
+    const entry = (term: string, over: object = {}) => ({
+      term,
+      status: 'PENDING' as const,
+      source: 'DETECTED' as const,
+      edited: false,
+      ...over,
+    });
+    const rule = { term: 'Thijs', method: 'ALIAS' as const, pronunciation: 'Tice' };
+    const leiden = { term: 'Leiden', method: 'ALIAS' as const, pronunciation: 'LY-den' };
+    const flagged = { status: 'FLAGGED' as const, edited: true };
+    for (const [why, e, expected] of [
+      ['the text says it and nothing says how', entry('Gaergoedt'), undefined],
+      ["the profile's rule says it", entry('Thijs'), rule],
+      ["saved and left open, the profile's rule still says it", entry('Thijs', { edited: true }), rule],
+      ['heard wrong is to decide, rule or not', entry('Thijs', flagged), undefined],
+      ['an earlier version said it', entry('Alkmaar'), null],
+      ['heard wrong in an earlier version', entry('Alkmaar', flagged), null],
+      ['a rule for a name the text does not say', entry('Leiden'), null],
+      ['replaced by the detector: it says so itself', entry('Meet Thijs'), undefined],
+      ['decided', entry('Alkmaar', { status: 'APPROVED' as const }), undefined],
+    ] as const) {
+      const found = notNeededIn(text, [e], [rule, leiden]);
+      expect(found.get(e.term), why).toEqual(expected);
+      // One of the two says it, never both: what blocks a recording is never called not needed.
+      expect(found.has(e.term) && unresolvedIn(text, [e], [rule, leiden]).length > 0, why).toBe(false);
+    }
+    // No approved script: no recording waits for any of them.
+    expect([...notNeededIn('', [entry('Thijs'), entry('Gaergoedt')], [rule])]).toEqual([
+      ['Thijs', null],
+      ['Gaergoedt', null],
+    ]);
   });
 
   it('reads an entry as edited once an editor has saved it, so the detector no longer withdraws it', async () => {

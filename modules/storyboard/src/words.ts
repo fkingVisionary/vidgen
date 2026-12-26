@@ -1,4 +1,11 @@
-import { STATUS_LABELS, findingWords, plainKeys, type ProjectStatus, type StoryboardQaFinding } from '@docengine/core';
+import {
+  STATUS_LABELS,
+  findingWords,
+  plainKeys,
+  putRightFirst,
+  type ProjectStatus,
+  type StoryboardQaFinding,
+} from '@docengine/core';
 
 /**
  * Sentences of the storyboard that its owner reads on a phone (NS-11): why a request is refused, why a button is off.
@@ -9,9 +16,10 @@ import { STATUS_LABELS, findingWords, plainKeys, type ProjectStatus, type Storyb
 /** One copy with the web app, which says the same findings on the Storyboard page (KI-993). */
 export { findingWords, plainKeys };
 
-/** The blocking findings of a version in one clause: how many, and the first five in words. */
+/** The blocking findings of a version in one clause: counted as the page does (KI-993), the first five in words. */
 export function blockingWords(blocking: readonly Pick<StoryboardQaFinding, 'kind' | 'ref' | 'detail'>[]): string {
-  return `${blocking.length} blocking finding${blocking.length === 1 ? '' : 's'}: ${blocking.slice(0, 5).map(findingWords).join('; ')}${blocking.length > 5 ? '; …' : ''}`;
+  const first = blocking.slice(0, 5).map(findingWords).join('; ');
+  return `${putRightFirst(blocking.length)}: ${first}${blocking.length > 5 ? '; …' : ''}`;
 }
 
 /** A project status by the name the pages give it ("Storyboard review"). */

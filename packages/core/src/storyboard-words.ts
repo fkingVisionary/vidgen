@@ -45,6 +45,34 @@ const ONE_WORD_CODES: ReadonlySet<string> = new Set(
 const WORD_AT = String.raw`(?:⟨start⟩|⟨end⟩|\d+\.\d+:(?:\d+|end))`;
 const WORDS_NAMED = new RegExp(String.raw`\bWords ${WORD_AT}[–-]${WORD_AT} \("(.*?)"\)`, 'g');
 const WORDS_POINTED = new RegExp(String.raw` \(${WORD_AT}(?:[–-]${WORD_AT})?\)`, 'g');
+const CUT_POINT = new RegExp(String.raw`\bthe cut point ${WORD_AT}`, 'g');
+const SILENCE_AT = new RegExp(String.raw`\b([Ii]ts silence) ${WORD_AT}`, 'g');
+
+/** "a", "a and b", "a, b and c". */
+const listed = (xs: readonly string[]): string =>
+  xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : (xs[0] ?? '');
+
+/** Claims of the evidence, as a check names them: "C003", "claim C003, C005". */
+const CLAIMS = /\b(?:claim )?C\d+(?:, C\d+)*\b/g;
+function claimsWords(found: string): string {
+  const numbers = [...found.matchAll(/C0*(\d+)/g)].map((m) => m[1]!);
+  return `${numbers.length === 1 ? 'claim' : 'claims'} ${listed(numbers)}`;
+}
+
+/**
+ * Parts of the script, as a check names them after a quotation ("… over 1.2, 1.3"), or in "the documented narration of
+ * 1.2" and "the fictional device in 1.2". They keep the number the Script page gives them: "parts 1.2 and 1.3". Only in
+ * these turns of phrase, as another figure with a point ("under 1.5 s") is no part of a script.
+ */
+const PART = String.raw`\d+\.\d+`;
+const PARTS = new RegExp(
+  String.raw`(^ over |\bnarration of |\bfictional device in )(${PART}(?:, ${PART})*)(?=[;,]| is heard| on screen|$)`,
+  'g',
+);
+const partsWords = (_: string, before: string, keys: string): string => {
+  const parts = keys.split(', ');
+  return `${before}${parts.length === 1 ? 'part' : 'parts'} ${listed(parts)}`;
+};
 
 /** How a claim must be told, as the check says it: "it must be presented as PRESENT_AS_DISPUTED". */
 const TOLD_AS: Record<Presentation, string> = {
@@ -58,23 +86,29 @@ const PRESENTED_AS = new RegExp(String.raw`\bpresented as (${PRESENTATIONS.join(
 
 const oneWord = (w: string) => (ONE_WORD_CODES.has(w) ? w.toLowerCase() : w);
 
-/** Codes of one word, outside a quotation: what is quoted is the script's or a picture's own text. */
+const unquotedInWords = (text: string): string =>
+  text.replace(CLAIMS, claimsWords).replace(PARTS, partsWords).replace(/\b[A-Z]{3,}\b/g, oneWord);
+
+/** Claims, parts of the script and codes of one word, outside a quotation: what is quoted is another's own text. */
 const plainCodes = (text: string): string =>
   text
     .split(/("[^"]*")/)
-    .map((part, i) => (i % 2 ? part : part.replace(/\b[A-Z]{3,}\b/g, oneWord)))
+    .map((piece, i) => (i % 2 ? piece : unquotedInWords(piece)))
     .join('');
 
 /**
  * A key or a code inside a sentence, in words: "SH012" → "shot 12", "SH001–SH004" → "shots 1 to 4", "VB03" (or "beat
- * VB03") → "beat 3", "CS02" → "subject 2", "COMPETING_VERSIONS" → "competing versions". Where the words of the
- * narration are quoted, their place in the script ("1.3:4–1.3:9") is left out; on its own it told a reader nothing.
+ * VB03") → "beat 3", "CS02" → "subject 2", "C003, C005" → "claims 3 and 5", "over 1.2, 1.3" → "over parts 1.2 and
+ * 1.3", "COMPETING_VERSIONS" → "competing versions". Where the words of the narration are quoted, their place in the
+ * script ("1.3:4–1.3:9") is left out; on its own it told a reader nothing.
  */
 export const plainKeys = (text: string): string =>
   plainCodes(
     text
       .replace(WORDS_NAMED, 'The words "$1"')
       .replace(WORDS_POINTED, '')
+      .replace(CUT_POINT, 'a cut point of it')
+      .replace(SILENCE_AT, '$1')
       .replace(PRESENTED_AS, (_, as: Presentation) => `presented as ${TOLD_AS[as]}`)
       .replace(/\b(?:shots )?SH0*(\d+)[–-]SH0*(\d+)\b/g, 'shots $1 to $2')
       .replace(/\b(?:shot )?SH0*(\d+)\b/g, 'shot $1')
@@ -124,12 +158,16 @@ export function findingSaid(f: Finding): { where: string | null; what: string } 
 export const findingShot = (f: Pick<StoryboardQaFinding, 'ref'>): string | null =>
   f.ref && /^SH\d+$/.test(f.ref) ? f.ref : null;
 
-/** Several shots by number, as one reads them out: "shot 2", "shots 2 and 4", "shots 2, 4 and 7". */
-export function shotsWords(keys: readonly string[]): string {
-  const numbers = keys.map((k) => plainKeys(k).replace(/^shot /, ''));
-  if (numbers.length === 1) return `shot ${numbers[0]}`;
-  return `shots ${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`;
+function numbered(noun: 'shot' | 'beat', keys: readonly string[]): string {
+  const numbers = keys.map((k) => plainKeys(k).replace(`${noun} `, ''));
+  return `${numbers.length === 1 ? noun : `${noun}s`} ${listed(numbers)}`;
 }
+
+/** Several shots by number, as one reads them out: "shot 2", "shots 2 and 4", "shots 2, 4 and 7". */
+export const shotsWords = (keys: readonly string[]): string => numbered('shot', keys);
+
+/** The same for beats: "beat 1", "beats 1 and 3". */
+export const beatsWords = (keys: readonly string[]): string => numbered('beat', keys);
 
 /** The findings that stop an approval, counted for the owner: "5 things to put right first" (none: "nothing …"). */
 export const putRightFirst = (n: number): string =>

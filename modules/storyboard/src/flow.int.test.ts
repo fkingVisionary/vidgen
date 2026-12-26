@@ -193,7 +193,7 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
     const s = setup();
     const { projectId, runId, storyboardId } = await preview(s);
     const decide = (id: string, expectedVersion: number) => s.storyboards.decide(id, { decision: 'APPROVED', expectedVersion }, 'reviewer');
-    await expect(decide(storyboardId, 1)).rejects.toThrow(/cannot be approved yet: \d+ blocking findings?: .*timed against mock narration: .*takes 0\/\d+ approved/);
+    await expect(decide(storyboardId, 1)).rejects.toThrow(/cannot be approved yet: \d+ things? to put right first: .*timed against mock narration: .*takes 0\/\d+ approved/);
     await realTakes(runId);
     await expect(decide(storyboardId, 1)).rejects.toThrow(/the narration it is timed against is not approved \(takes 0\/\d+ approved\)/);
     expect(await db.storyboardDecision.count({ where: { storyboardId, shotId: null } })).toBe(0);
@@ -539,7 +539,7 @@ describe('storyboard versions and decisions (scripted model, MOCK voice, real da
     expect(await summary()).toMatchObject({ status: 'APPROVED', stale: true });
     // An edit made now cannot be approved while the shot shows the disputed claim as it was.
     const v2 = await s.storyboards.edit(v1.id, { expectedVersion: 1, ops: [{ op: 'updateBeat', beatKey: depicted!.beatKey, patch: { title: 'Retitled (test).' } }] }, 'editor');
-    await expect(s.storyboards.decide(v2.storyboardId, { decision: 'APPROVED', expectedVersion: 2 }, 'reviewer')).rejects.toThrow(/cannot be approved yet: \d+ blocking finding/);
+    await expect(s.storyboards.decide(v2.storyboardId, { decision: 'APPROVED', expectedVersion: 2 }, 'reviewer')).rejects.toThrow(/cannot be approved yet: \d+ things? to put right first/);
     await db.researchClaim.update({ where: { id: claim.id }, data: { verdict: 'ESTABLISHED' } });
     expect((await live()).filter((f) => f.kind === 'STALE_VERDICT')).toEqual([]);
     // v2 was planned while the claim was disputed: its own snapshot is what is stale now.

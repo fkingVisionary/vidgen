@@ -174,16 +174,16 @@ export async function voiceRoutes(app: FastifyInstance, c: AppContainer): Promis
   });
 
   /**
-   * KI-993: ask how the names nobody has decided are said (one small paid call, only on this tap; a second tap while it
-   * is out, or after its answer was lost, makes none). At L0 it only suggests. A call that failed changed nothing: 503,
-   * in words that say how to go on.
+   * KI-993: ask how the names nobody has decided, and a recording waits for, are said (one small paid call, only on
+   * this tap). A second tap while it is out makes none, nor one after its answer came and did not reach the page. At L0
+   * it only suggests. A call that failed changed nothing: 503, in words that say how to go on.
    */
   app.post('/api/projects/:id/voice/pronunciations/suggest', async (req): Promise<SuggestedNamesView> => {
     const project = await requireProject(req.params);
     requireReal();
     const { pronunciations } = await loadVoiceView(viewing, project, undefined);
     const open = pronunciations.filter(isUndecidedName).map((p) => p.term);
-    if (!open.length) throw new ConflictError('Every name is decided: there is nothing to suggest');
+    if (!open.length) throw new ConflictError('No recording waits for a name here: there is nothing to suggest');
     const r = await c.pronunciations.suggest(project.id, {
       language: project.masterLanguage,
       terms: open,

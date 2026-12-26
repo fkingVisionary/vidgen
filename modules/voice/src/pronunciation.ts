@@ -200,3 +200,19 @@ export function unresolvedIn(text: string, entries: readonly Pick<LexiconEntry, 
   const covered = new Set(profileRules.map((r) => r.term));
   return entries.filter((e) => e.status !== 'APPROVED' && !withdrawn.has(e.term) && !(e.status === 'PENDING' && covered.has(e.term)) && present(text, e.term)).map((e) => e.term);
 }
+
+/**
+ * Entries still open that no recording of this text waits for, and why (KI-993): the profile's rule that says them
+ * already, or null where the text does not say them (an earlier version did; entries are never removed). Those the
+ * detector withdrew say so themselves. To approve one that a rule covers would put the project's reading in its place.
+ */
+export function notNeededIn(
+  text: string,
+  entries: readonly Pick<LexiconEntry, 'term' | 'status' | 'source' | 'edited'>[],
+  profileRules: readonly ProfileRule[] = [],
+): Map<string, ProfileRule | null> {
+  const needed = new Set([...unresolvedIn(text, entries, profileRules), ...withdrawnTerms(text, entries).keys()]);
+  const rest = entries.filter((e) => e.status !== 'APPROVED' && !needed.has(e.term));
+  const ruleFor = (term: string) => (present(text, term) ? profileRules.find((r) => r.term === term) : undefined);
+  return new Map(rest.map((e) => [e.term, ruleFor(e.term) ?? null]));
+}

@@ -20,8 +20,8 @@ import { EpisodeBudgetUnreadableError, episodeBudget } from './episodes/budget.t
  *
  * What it records, durably:
  * - on the member project, one PRONUNCIATION_PASS event per batch asked (or per failed try): the names asked,
- *   approved and left. A name is asked about once: a name a pass left is never paid for again, whatever the script
- *   becomes;
+ *   approved and left. The Autopilot asks about a name once: a name a pass left it never pays for again, whatever the
+ *   script becomes (only the owner's own tap may, below);
  * - on the episode's frame project, one EPISODE_PRONUNCIATIONS_NEEDED event per episode and set of names left
  *   (its key is the set's hash): the owner card "N names need your pronunciation", listing every member project.
  *   The inbox reads the live list with pendingPronunciations(): a name the owner has decided leaves it.
@@ -31,8 +31,10 @@ import { EpisodeBudgetUnreadableError, episodeBudget } from './episodes/budget.t
  * KI-993: the owner can ask for it with a tap on the voice page (PronunciationPass.suggest), for any project. Where the
  * owner decides everything (level L0) nothing had ever run the pass, so no name had a suggestion. There a tap only
  * suggests: every answer is written beside its name, as a name the pass left always was, and none is approved, however
- * sure it is. From L1 up a tap runs the pass by the same rules as the Autopilot does. And a name that another member of
- * the episode says already has that as its suggestion before any tap (pronunciationSuggestions).
+ * sure it is. From L1 up a tap decides by the same rules as the Autopilot does. A tap may ask, and pay, again about a
+ * name that got no usable suggestion: PRONUNCIATION_RETRY_MS after a call that answered, at once after one that failed.
+ * And a name that another member of the episode says already has that as its suggestion before any tap
+ * (pronunciationSuggestions).
  */
 
 /** The task name of the pass's call (the ledger's request.task). */
@@ -55,8 +57,9 @@ const MAX_TOKENS = 4000;
 /** A call still out after this long is ended, and counts as failed: an answer this short takes seconds. */
 export const PRONUNCIATION_CALL_MS = 300_000;
 /**
- * How long PRONUNCIATION_ASKED_EVENT holds its project without an answer: longer than any call lasts, so the same names
- * are never bought twice. Only a server that stopped in the middle of a call leaves one that runs out.
+ * How long PRONUNCIATION_ASKED_EVENT holds its project without an answer: longer than any call lasts, so no second call
+ * is made while one is out. Only a server that stopped in the middle of a call leaves one that runs out: its answer is
+ * lost, and the names may then be asked about, and paid for, again.
  */
 export const PRONUNCIATION_CLAIM_MS = PRONUNCIATION_CALL_MS + 60_000;
 
@@ -576,10 +579,10 @@ export async function recordPronunciationCard(db: Database, episodeId: string): 
 }
 
 /**
- * Runs the pass on one project (§6.6): at most one model call. Names already approved, and names an earlier pass
- * left, are never asked about again. Returns what it approved and what is left; the episode's owner card is brought
- * up to date when names are left. With `byHand` and `suggestOnly` it is the owner's own tap (KI-993; the options say
- * how it differs).
+ * Runs the pass on one project (§6.6): at most one model call. Names already approved are never asked about again, nor,
+ * by the Autopilot, names an earlier pass left. Returns what it approved and what is left; the episode's owner card is
+ * brought up to date when names are left. With `byHand` and `suggestOnly` it is the owner's own tap (KI-993; the
+ * options say how it differs).
  */
 export async function resolvePronunciations(deps: PronunciationDeps, projectId: string, opts: PronunciationPassOptions = {}): Promise<PronunciationPassResult> {
   const { db } = deps;
@@ -792,7 +795,7 @@ const suggestionOf = (a: PronunciationDecision['approve'][number]): Pronunciatio
 
 /**
  * The right to make the project's next call (KI-993): one at a time, so that two taps, two open pages, and a tap while
- * the Autopilot asks never buy the same names twice. Under the project's own lock everything is read again: a call that
+ * the Autopilot asks make one call, not two. Under the project's own lock everything is read again: a call that
  * is out (OUT) is waited for, and names answered or decided since are not asked about (SETTLED: none is left). Then the
  * PRONUNCIATION_ASKED_EVENT is written, before anything is paid; the pass's record names it (`askId`) and so ends it.
  */

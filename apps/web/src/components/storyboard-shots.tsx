@@ -41,6 +41,7 @@ import {
   VISUAL_ASSET_TYPE_LABELS,
   VISUAL_TREATMENTS,
   VISUAL_TREATMENT_LABELS,
+  beatsWords,
   type BeatImportance,
   type DetailBasis,
   type EditorialAction,
@@ -226,7 +227,7 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
               <label key={b.key} className="flex min-h-6 items-start gap-2 text-xs">
                 <input type="checkbox" className="mt-0.5" checked={keys.includes(b.key)} onChange={(e) => setKeys((k) => (e.target.checked ? [...k, b.key] : k.filter((x) => x !== b.key)))} />
                 <span className="min-w-0 break-words">
-                  {b.key} {b.content.title} ({rangeText(b.startMs, b.endMs)})
+                  {beatsWords([b.key])}: {b.content.title} ({rangeText(b.startMs, b.endMs)})
                 </span>
               </label>
             ))}
@@ -240,12 +241,12 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
       <label className="flex items-start gap-2 text-xs">
         <input type="checkbox" className="mt-0.5" checked={confirmed === request} onChange={(e) => setConfirmed(e.target.checked ? request : null)} />
         <span>
-          I confirm a paid planning job for {keys.length ? keys.join(', ') : 'the beats chosen'}: model calls only,{' '}
-          {cost}. Nothing is generated; a new version is saved and this one is kept.{again ? ` ${again}` : ''}
+          I confirm a paid planning job for {keys.length ? beatsWords(keys) : 'the beats chosen'}: model calls
+          only, {cost}. Nothing is generated; a new version is saved and this one is kept.{again ? ` ${again}` : ''}
         </span>
       </label>
       <button type="button" disabled={!keys.length || confirmed !== request || send.isPending} onClick={() => send.mutate(undefined)} className={primary}>
-        Re-plan {keys.length === 1 ? keys[0] : `${keys.length} beats`}
+        Re-plan {keys.length === 1 ? beatsWords(keys) : `${keys.length} beats`}
       </button>
       {send.error && <p className="text-xs text-red-700">{send.error.message}</p>}
       {send.isSuccess && <p className="text-xs text-sky-800">Queued: the page updates when the new version is saved.</p>}
@@ -253,7 +254,7 @@ export function ReplanBeats({ version: v, preset = [], compact = false }: { vers
   );
   return compact ? (
     <details className="mt-1">
-      <summary className={summary}>Re-plan {preset.join(', ')}…</summary>
+      <summary className={summary}>Re-plan {beatsWords(preset)}…</summary>
       {body}
     </details>
   ) : (
@@ -286,9 +287,9 @@ export function FixBlockingFindings({ version: v, replan, job = null }: { versio
     <div className="space-y-2 rounded-md border border-sky-200 bg-sky-50 p-3 text-sm" data-fix-blocking>
       <p className="font-medium text-sky-900">{words.title}</p>
       <p className="text-xs text-sky-900">
-        Re-plans {fix.beatKeys.length === 1 ? `beat ${fix.beatKeys[0]}` : `beats ${fix.beatKeys.join(', ')}`} — the {fix.beatKeys.length === 1 ? 'beat they are' : 'beats they are'} in — and tells the planner each finding. Everything else is copied unchanged; a new version is saved and this one is kept.
+        Re-plans {words.beats} — the {fix.beatKeys.length === 1 ? 'beat they are' : 'beats they are'} in — and tells the planner each finding. Everything else is copied unchanged; a new version is saved and this one is kept.
         {words.rest ? ` ${words.rest}` : ''}
-        {fix.unplaced > 0 ? ` ${fix.unplaced} other blocking ${fix.unplaced === 1 ? 'finding is' : 'findings are'} not in a beat, so this does not reach ${fix.unplaced === 1 ? 'it' : 'them'}.` : ''}
+        {words.elsewhere ? ` ${words.elsewhere}` : ''}
       </p>
       {!replan.allowed ? (
         <p className="text-xs text-stone-600">{replan.reason}</p>
@@ -297,7 +298,7 @@ export function FixBlockingFindings({ version: v, replan, job = null }: { versio
           <label className="flex items-start gap-2 text-xs">
             <input type="checkbox" className="mt-0.5" checked={confirmed === request} onChange={(e) => setConfirmed(e.target.checked ? request : null)} />
             <span>
-              I confirm a paid planning job for {fix.beatKeys.join(', ')}, {words.confirm}: model calls only, {cost}.
+              I confirm a paid planning job for {words.beats}, {words.confirm}: model calls only, {cost}.
               Nothing is generated.{again ? ` ${again}` : ''}
             </span>
           </label>

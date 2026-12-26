@@ -123,6 +123,11 @@ type ChunkWithTakes = VoiceChunk & { current: VoiceGeneration | null };
 type RunRow = VoiceRun & { profile: ProfileRow };
 /** A take to generate, with what it is made with (stored on it, or its run's for a take made before saved profiles). */
 type Take = VoiceGeneration & { chunk: ChunkWithTakes; run: RunRow; made: VoiceTakeConfig };
+/** As much of a take as what it sends depends on (preparedTake). */
+type TakeSent = Pick<VoiceGeneration, 'directions' | 'textHash' | 'generation'> & {
+  chunk: Pick<VoiceChunk, 'sourceText' | 'spans' | 'performance'>;
+  made: VoiceTakeConfig;
+};
 
 interface Tally {
   generated: number;
@@ -474,6 +479,22 @@ function refusedToReopen<T extends Pick<VoiceGeneration, 'generation' | 'variant
 }
 
 /**
+ * What takesOfRetry reads of a take to tell whether it is asked for again, and of one that is. Every take of a run
+ * passes the first, on every read of the project's page: never its word timings or what was prepared for it.
+ */
+const TAKE_STANDING = { id: true, chunkId: true, generation: true, variant: true, status: true, error: true } as const;
+const TAKE_MADE_WITH = {
+  chunkId: true,
+  generation: true,
+  textHash: true,
+  directions: true,
+  config: true,
+  strategy: true,
+  profile: { include: { family: true } },
+} as const;
+const CHUNK_SAID = { id: true, currentGenerationId: true, sourceText: true, spans: true, performance: true } as const;
+
+/**
  * KI-993: what a Retry of a stopped job would ask the voice for, read and never written: the takes generateRun would
  * find (the open ones, and the refused ones reopenRefused gives a next take), each with its model and the characters
  * it sends, prepared as generateTake prepares it. Null: the stage would refuse the job, or a row it needs is gone.
@@ -491,17 +512,21 @@ export async function takesOfRetry(
   const include = { profile: { include: { family: true } } };
   const runs = await db.voiceRun.findMany({ where: { id: { in: runIds }, projectId }, include });
   const approved = await approvedScript(db, projectId);
-  if (runs.length !== runIds.length || runs.some((run) => run.scriptId !== approved?.id)) return null;
+  if (!approved || runs.length !== runIds.length || runs.some((run) => run.scriptId !== approved.id)) return null;
+  const script = await loadScriptForVoice(db, approved.id);
+  if (!script) return null;
   const sent: { model: string; characters: number }[] = [];
   for (const run of runs) {
-    const script = await loadScriptForVoice(db, run.scriptId);
-    if (!script) return null;
     const asked = only ? await askedFor(ctx, run.id, only) : null;
-    const chunks = await db.voiceChunk.findMany({ where: { runId: run.id }, include: { current: true } });
-    const takes = await db.voiceGeneration.findMany({ where: { runId: run.id }, include });
-    const again = chunks
+    const chunks = await db.voiceChunk.findMany({ where: { runId: run.id }, select: CHUNK_SAID });
+    const takes = await db.voiceGeneration.findMany({ where: { runId: run.id }, select: TAKE_STANDING });
+    const refused = chunks
       .filter((c) => (asked ? asked.has(c.id) : c.currentGenerationId === null))
-      .flatMap((c) => refusedToReopen(takes.filter((g) => g.chunkId === c.id), asked?.get(c.id) ?? null));
+      .flatMap((c) => refusedToReopen(takes.filter((g) => g.chunkId === c.id), asked?.get(c.id) ?? null))
+      .map((g) => g.id);
+    const again = refused.length
+      ? await db.voiceGeneration.findMany({ where: { id: { in: refused } }, select: TAKE_MADE_WITH })
+      : [];
     const config = runConfig(run, voice);
     const words = await lexicon(db, projectId, config.effective.language);
     for (const g of [...(await openTakes(ctx, run.id, asked)), ...again]) {
@@ -510,7 +535,7 @@ export async function takesOfRetry(
       if (!chunk || made.effective.provider !== voice.info.name) return null;
       // The neighbouring text is sent beside it, and is not what is said (or paid for).
       const beside = { previousText: null, nextText: null };
-      const { rendered } = preparedTake({ ...g, chunk, run, made }, script, words, voice, beside);
+      const { rendered } = preparedTake({ ...g, chunk, made }, script, words, voice, beside);
       sent.push({ model: made.effective.model, characters: rendered.text.length });
     }
   }
@@ -522,7 +547,7 @@ export async function takesOfRetry(
  * profile's own rules for terms the project has not decided).
  */
 function preparedTake(
-  take: Take,
+  take: TakeSent,
   script: VoiceScript,
   words: Awaited<ReturnType<typeof lexicon>>,
   voice: StageContext['providers']['voice'],

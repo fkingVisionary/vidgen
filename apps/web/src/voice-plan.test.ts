@@ -60,6 +60,7 @@ import {
   profileLabel,
   pruneOverrides,
   namesHelp,
+  notNeededText,
   plainSaying,
   plainStart,
   recordCard,
@@ -691,6 +692,9 @@ describe('how names are said: suggestions, and several names at once (KI-993)', 
         nameRow('Delft', ['ALIAS', 'delft'], { status: 'FLAGGED', updatedBy: 'owner' }),
         nameRow('Leiden', ['ALIAS', 'LY-den'], { updatedBy: 'owner' }),
         nameRow('Meet Thijs', ['ALIAS', 'tice'], { withdrawn: 'Thijs' }),
+        // And one no recording waits for: the voice profile's rule says it, or the script no longer does.
+        nameRow('Gouda', ['ALIAS', 'GOW-da'], { notNeeded: { ruleSays: 'Say it like “HOW-da”' } }),
+        nameRow('Texel', ['ALIAS', 'TES-sel'], { notNeeded: { ruleSays: null } }),
       ],
       names: askable(1),
     });
@@ -717,18 +721,37 @@ describe('how names are said: suggestions, and several names at once (KI-993)', 
     expect(written([A, B, C])).toMatchObject({ label: 'Say all 3 of them as written' });
     expect(written([ALKMAAR, B, C])).toMatchObject({ label: 'Say the other 2 as written' });
     expect(written([ALKMAAR, B, C])!.names.map((n) => n.id)).toEqual(['id-Haarlem', 'id-Thijs']);
+    // "As written" for a name the voice profile says already would switch the profile's rule off (KI-993).
+    const ruled = nameRow('Haarlem', null, { notNeeded: { ruleSays: 'Say it like “HAR-lem”' } });
+    const gone = nameRow('Leiden', null, { notNeeded: { ruleSays: null } });
+    expect(written([A, ruled, C, gone])!.names.map((n) => n.id)).toEqual(['id-Alkmaar', 'id-Thijs']);
+    expect(written([A, ruled, gone])).toBeNull();
     // One name has its own Save, and names that all have a suggestion have theirs.
     expect(written([A])).toBeNull();
     expect(written([ALKMAAR, HAARLEM])).toBeNull();
   });
 
+  it('says of an open name that no recording waits for it, why, and what deciding it would do', () => {
+    expect(notNeededText({ notNeeded: { ruleSays: 'Say it like “HAR-lem”' } })).toBe(
+      'The voice profile already says how: Say it like “HAR-lem”. ' +
+        'There is nothing to decide; what you save here takes its place in this project.',
+    );
+    expect(notNeededText({ notNeeded: { ruleSays: null } })).toBe(
+      'No approved script says this name now, so no recording waits for it.',
+    );
+    for (const x of [{ notNeeded: null }, {}]) expect(notNeededText(x)).toBeNull();
+  });
+
   it('says how many a tap decided, and leaves no doubt about a name that changed meanwhile', () => {
     expect(approvedText({ approved: 3, changed: [] })).toBe('3 names are decided.');
     expect(approvedText({ approved: 1, changed: ['Haarlem'] })).toBe(
-      '1 name is decided. “Haarlem” was changed meanwhile and is left as it is.',
+      '1 name is decided. “Haarlem” was decided meanwhile and is left as it is.',
     );
     expect(approvedText({ approved: 0, changed: ['A', 'B'] })).toBe(
-      'Nothing was changed. “A” and “B” were changed meanwhile and are left as they are.',
+      'Your tap decided nothing: “A” and “B” were decided meanwhile and are left as they are.',
+    );
+    expect(approvedText({ approved: 0, changed: ['A'] })).toBe(
+      'Your tap decided nothing: “A” was decided meanwhile and is left as it is.',
     );
     expect(suggestedText({ onItsWay: false, suggested: ['A'], approved: [] })).toBeNull();
     expect(suggestedText({ onItsWay: false, suggested: [], approved: ['A', 'B'] })).toBe(
@@ -739,7 +762,10 @@ describe('how names are said: suggestions, and several names at once (KI-993)', 
   it("a tap that failed says the server's sentence, or what is so when no answer came", () => {
     expect(suggestError(new ApiError(503, SUGGESTIONS_FAILED, null))).toBe(SUGGESTIONS_FAILED);
     for (const lost of [new TypeError('Failed to fetch'), new ApiError(504, 'HTTP 504', null)]) {
-      expect(suggestError(lost)).toMatch(/^The answer did not reach this page\. .* nothing is paid for twice\. /);
+      const said = suggestError(lost);
+      expect(said).toMatch(/^The answer did not reach this page\. .* wait a few minutes before you ask again\. /);
+      // A server that stopped in the middle of the call has lost its answer: asking again is then paid again.
+      expect(said).not.toMatch(/twice|paid/);
     }
   });
 
@@ -1284,6 +1310,30 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     // A name said by sound letters shows them, and its box for them is open.
     expect(haarlem).toContain('Say it as these sound letters show: ˈhaːrlɛm');
     expect(haarlem).toMatch(/<details open=""/);
+  });
+
+  it('the names: one no recording waits for is not to check, says why, and can still be decided (KI-993)', () => {
+    const rows = [
+      nameRow('Alkmaar'),
+      nameRow('Haarlem', null, { notNeeded: { ruleSays: 'Say it like “HAR-lem”' } }),
+      nameRow('Leiden', null, { notNeeded: { ruleSays: null } }),
+    ];
+    const names = askable(1);
+    const { html } = page('EPISODE_STORY', '?tab=pronunciation', { view: { pronunciations: rows, names } });
+    expect(html).toContain('Pronunciation (1 to check)');
+    expect(html).toContain('>Suggest how to say it (about $0.05)</button>');
+    expect(html).not.toContain('data-decide-names');
+    const [alkmaar, haarlem, leiden] = html.split('data-pronunciation="').slice(1) as [string, string, string];
+    expect(alkmaar).toContain('>To check</span>');
+    expect(alkmaar).not.toContain('data-not-needed');
+    for (const [row, why] of [
+      [haarlem, 'The voice profile already says how: Say it like “HAR-lem”.'],
+      [leiden, 'No approved script says this name now'],
+    ] as const) {
+      expect(row).toContain('Not needed now</span>');
+      expect(row).toContain(why);
+      expect(row).toContain('>Save</button>');
+    }
   });
 
   it('the record card: the suggestions beside "Decide the names", taken with one tap that counts them (KI-993)', () => {

@@ -367,6 +367,12 @@ export interface VoicePronunciationView {
   /** The term that replaced it ("Thijs"), when the detector no longer finds this one (an entry never decided; it no longer blocks narration). */
   withdrawn: string | null;
   /**
+   * KI-993: open, though no recording of the approved script waits for it. `ruleSays`: how the voice profile's own rule
+   * says it already ("Say it like “HAR-lem”"); null: no approved script says the name now. Null or absent: it is
+   * decided, or a recording waits for it.
+   */
+  notNeeded?: { ruleSays: string | null } | null;
+  /**
    * What the pronunciation pass proposed for a name it left for the owner (an episode's story or frame), while the
    * name is not approved; null or absent: the pass proposed nothing usable for it (KI-370). Where another part of the
    * episode says the name already, that way of saying it comes first (KI-993).
@@ -527,14 +533,17 @@ export interface NarrationRunView {
   oldNames?: number;
 }
 
-/** KI-993: what trying one stopped recording again costs, where it is known for sure. */
+/** KI-993: about what trying one stopped recording again costs, where the voice stage's own rule can tell. */
 export interface VoiceRetryView {
   /** The stopped job (VOICE, failed or cancelled). */
   jobId: string;
   /** The parts a Retry records: only those the job had not recorded yet. 0: none is left to ask for. */
   parts: number;
-  /** What those parts cost at the voice's price for them, rounded up to a cent: the Retry buys nothing more. */
-  atMostUsd: number;
+  /**
+   * What those parts cost at the voice's price for them, rounded up to a cent. Not a limit: a name respelled longer
+   * before the Retry, or a server restart in the middle of a part, adds to it.
+   */
+  aboutUsd: number;
   /** A MOCK voice records them: it costs nothing. */
   mock: boolean;
 }

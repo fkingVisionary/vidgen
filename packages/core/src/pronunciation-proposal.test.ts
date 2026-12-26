@@ -56,7 +56,7 @@ describe("the pronunciation pass's proposal on the voice page (KI-370)", () => {
 });
 
 describe('several names at once (KI-993)', () => {
-  it('leaves to a person what they decided, flagged or saved, and leaves out a name the script no longer says', () => {
+  it('leaves to a person what they decided, flagged or saved, and leaves out a name no recording waits for', () => {
     const name = { status: 'PENDING', updatedBy: null, withdrawn: null };
     for (const [why, over, open] of [
       ['nobody has touched it', {}, true],
@@ -66,6 +66,9 @@ describe('several names at once (KI-993)', () => {
       ['heard wrong', { status: 'FLAGGED', updatedBy: 'owner' }, false],
       ['saved, not decided', { updatedBy: 'owner' }, false],
       ['part of a longer name now', { withdrawn: 'Jan van Goyen' }, false],
+      ['a recording waits for it', { notNeeded: null }, true],
+      ["the voice profile's rule says it", { notNeeded: { ruleSays: 'Say it like “HAR-lem”' } }, false],
+      ['no approved script says it', { notNeeded: { ruleSays: null } }, false],
     ] as const) {
       expect(isUndecidedName({ ...name, ...over }), why).toBe(open);
     }

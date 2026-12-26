@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { STORYBOARD_FINDING_KINDS, type StoryboardFindingKind } from './contracts/storyboard.ts';
-import { findingSaid, findingShot, findingWords, plainKeys, putRightFirst, shotsWords } from './storyboard-words.ts';
+import {
+  beatsWords,
+  findingSaid,
+  findingShot,
+  findingWords,
+  plainKeys,
+  putRightFirst,
+  shotsWords,
+} from './storyboard-words.ts';
 
 /**
  * KI-993: what a storyboard's checks found, as the server refuses with it and as the Storyboard page lists it. The
@@ -15,7 +23,9 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
   ],
   TIMING_MISSING: [
     { ref: 'VB03', detail: 'VB03 has no times: it has no shots' },
-    { ref: 'SH003', detail: 'SH003: the narration of block 1.4 is not in the assembly' },
+    { ref: 'SH003', detail: 'SH003: the cut point 1.3:4 is not in the narration' },
+    { ref: 'SH003', detail: 'SH003: its narration ends (1.3:0) before it starts (1.4:end)' },
+    { ref: 'SH003', detail: 'SH003: its silence 1.2:5 lies inside the words of SH001' },
   ],
   SHOT_OVERLAP: [{ ref: 'SH010', detail: 'SH010 starts at 1200 ms, before SH009 ends (1500 ms)' }],
   TIMELINE_GAP: [{ ref: 'SH010', detail: 'Nothing is on screen from 900 to 1200 ms (after SH009)' }],
@@ -29,7 +39,8 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
     { ref: 'SH017', detail: 'SH017 covers beat VB01, whose plan could not be made valid: edit or regenerate the beat' },
   ],
   EVIDENCE_MISSING: [
-    { ref: 'SH010', detail: 'SH010: none of C3, C5 has a retrieved source with a verified quote' },
+    { ref: 'SH010', detail: 'SH010: none of C003, C005 has a retrieved source with a verified quote' },
+    { ref: 'SH010', detail: 'SH010 depicts C003, C005, C012, with no retrieved source with a verified quote' },
     { ref: 'SH010', detail: 'SH010: a PORTRAIT asserts a record, data or a likeness, but the shot rests on no claim (FRAMING)' },
   ],
   CLAIM_INVALID: [
@@ -37,6 +48,7 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
       ref: 'SH010',
       detail: 'SH010: C4 (PERIOD_BASIS) is not a claim of the narration it covers; a documented shot depicts C5, which is DISPUTED',
     },
+    { ref: 'SH010', detail: 'SH010: 1637 in "sold in 1637" is not in C004, C005; the place "Hoorn" is not in C004' },
   ],
   UNCERTAIN_AS_FACT: [
     { ref: 'SH010', detail: 'SH010: it depicts C5 (MYTH, INVESTIGATE_AS_MYTH) with NARRATOR_LED: use STYLISED_UNREAL, ABSENCE' },
@@ -51,7 +63,10 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
   FICTION_REAL_INTERACTION: [
     { ref: 'SH010', detail: 'SH010: CS01 trades with CS02 — fictional characters only observe real people' },
   ],
-  FICTION_WITH_FACTS: [{ ref: 'SH010', detail: 'SH010: a fictional device is never shown as ARCHIVAL_IMAGE' }],
+  FICTION_WITH_FACTS: [
+    { ref: 'SH010', detail: 'SH010: a fictional device is never shown as ARCHIVAL_IMAGE' },
+    { ref: 'SH010', detail: 'SH010 is a fictional device but depicts C003, shows source C005: fiction carries only context' },
+  ],
   INVENTED_CHARACTER: [
     {
       ref: 'CS01',
@@ -67,6 +82,10 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
   ],
   FICTION_LABEL_MISSING: [
     { ref: 'SH010', detail: 'The script labels the fictional device in 1.2 on screen, and no shot over it carries the label' },
+    {
+      ref: 'SH010',
+      detail: 'The script introduces the fictional device in 1.2, and the channel marks it in words (no label is drawn), but no narration over a shot of it says it is imagined or made up ("picture this")',
+    },
   ],
   DEVICE_UNREALIZED: [{ ref: 'SH004', detail: 'SH004 declares COMPETING_VERSIONS, but shows one account' }],
   CONTINUITY_INVALID: [{ ref: 'CS03', detail: 'CS03: Pieter is REAL_PERSON, not FICTIONAL_COMPOSITE' }],
@@ -109,6 +128,7 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
   ],
   VISUAL_IMPLICATION: [
     { ref: 'SH010', detail: 'SH010 puts uncertain claims on screen: check the wording follows PRESENT_AS_UNCONFIRMED' },
+    { ref: 'SH010', detail: 'SH010 depicts C004, a low-confidence claim' },
   ],
   ANACHRONISM_RISK: [
     {
@@ -118,6 +138,7 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
   ],
   MUST_SHOW_DROPPED: [
     { ref: 'VB03', detail: 'The script asks to show "a bulb in a glass" over 1.2, 1.3; no shot over those words names it' },
+    { ref: 'VB03', detail: 'The sequence asks to show "a card "1637"" over 2.1; the shots over those words leave out "card"' },
   ],
   WRITTEN_DEVICE: [
     { ref: 'SH010', detail: 'SH010 plans written words ("name card"): the stage draws no writing, so show the thing itself' },
@@ -130,6 +151,8 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
   UNALIGNED_TAKE: [{ ref: null, detail: 'Clip 4 has no word timings: only its edges can be cuts' }],
   MODEL_REFERENCE_DROPPED: [
     { ref: 'SH010', detail: 'SH010: dropped claim C99 — it is not in the approved evidence' },
+    { ref: 'SH010', detail: 'SH010: dropped claim C099 (DEPICTS) — it is not a claim of the narration the shot covers' },
+    { ref: 'CS02', detail: 'CS02: dropped claim C098, C099 of "a red hat" — not in the approved evidence' },
     { ref: 'VB03', detail: 'shot 2 (VB03): dropped subject CS09 — the version has no such subject' },
   ],
   STALE_PROFILE: [
@@ -139,10 +162,23 @@ const FOUND: Record<StoryboardFindingKind, readonly { ref: string | null; detail
   SCOPE_PARTIAL: [{ ref: null, detail: 'A preview of 9 of 26 script blocks (the narrated ones)' }],
 };
 
-/** What the owner never reads: a key, a place in the narration as code points at it, a code in capitals. */
-const CODE = /\b(?:SH|VB|CS)\d|⟨|\b\d+\.\d+:(?:\d|end)|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\b[A-Z]{3,}\b/;
-/** A quotation is the script's or the picture's own text, capitals and all. */
-const unquoted = (s: string) => s.replace(/"[^"]*"/g, '""');
+/**
+ * What the owner never reads: a key (of a shot, a beat, a subject, a claim), a place in the narration as code points at
+ * it, a part of the script by its bare number (a length in seconds, a share and a price are none), a code in capitals.
+ */
+const CODE = new RegExp(
+  [
+    String.raw`\b(?:SH|VB|CS|C)\d`,
+    '⟨',
+    String.raw`\b\d+\.\d+:(?:\d|end)`,
+    String.raw`(?<![$\d.])\d+\.\d+(?![\d.]|%| s\b)`,
+    String.raw`\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b`,
+    String.raw`\b[A-Z]{3,}\b`,
+  ].join('|'),
+);
+/** A quotation is the script's or the picture's own text, capitals and all; "parts 1.2 and 1.3" says what they are. */
+const unquoted = (s: string) =>
+  s.replace(/"[^"]*"/g, '""').replace(/\bparts? \d+\.\d+(?:, \d+\.\d+)*(?: and \d+\.\d+)?/g, 'a part');
 
 describe('what a storyboard’s checks found, in words (KI-993)', () => {
   it('every kind of finding, in a refusal and on the page, with no code left', () => {
@@ -179,7 +215,7 @@ describe('what a storyboard’s checks found, in words (KI-993)', () => {
       ],
       [
         said('STALE_VERDICT'),
-        'Shot 10: A claim verdict changed. C5 is now disputed (was established): it must be presented as disputed.',
+        'Shot 10: A claim verdict changed. Claim 5 is now disputed (was established): it must be presented as disputed.',
       ],
       [
         said('RAPID_CUTS'),
@@ -187,7 +223,21 @@ describe('what a storyboard’s checks found, in words (KI-993)', () => {
       ],
       [said('MID_SENTENCE_CUT'), 'Shot 10: Cut inside a sentence. It cuts inside a sentence without a change of concept or information, or a reveal.'],
       [said('ENVIRONMENT_REPEATED'), 'Subject 4: Same environment again and again. The environment (subject 4) is the picture in 5 beats in a row.'],
-      [said('MODEL_REFERENCE_DROPPED'), 'Shot 10: Model output corrected. Dropped claim C99 — it is not in the approved evidence.'],
+      [said('MODEL_REFERENCE_DROPPED'), 'Shot 10: Model output corrected. Dropped claim 99 — it is not in the approved evidence.'],
+      [
+        said('EVIDENCE_MISSING', 1),
+        'Shot 10: Factual visual without traceable evidence. It depicts claims 3, 5 and 12, with no retrieved source with a verified quote.',
+      ],
+      [
+        said('FICTION_IN_DOCUMENTED'),
+        'Shot 10: Fictional character in a documented event. It shows Jan the baker while the documented narration of parts 1.2 and 1.3 is heard.',
+      ],
+      [
+        said('MUST_SHOW_DROPPED'),
+        'Beat 3: Must-show detail dropped. The script asks to show "a bulb in a glass" over parts 1.2 and 1.3; no shot over those words names it.',
+      ],
+      [said('TIMING_MISSING', 1), 'Shot 3: Timing missing. A cut point of it is not in the narration.'],
+      [said('TIMING_MISSING', 3), 'Shot 3: Timing missing. Its silence lies inside the words of shot 1.'],
       [said('MOCK_NARRATION'), 'Timed against mock narration. 2 of 6 takes are mock audio or mock timings: never acceptable for approval.'],
     ];
     for (const [is, wanted] of cases) expect(is).toBe(wanted);
@@ -199,6 +249,10 @@ describe('what a storyboard’s checks found, in words (KI-993)', () => {
     );
     expect(plainKeys('the USA and the VOC in 1637; claim H2')).toBe('the USA and the VOC in 1637; claim H2');
     expect(plainKeys('from ⟨start⟩ (⟨start⟩–1.1:4), at 1:30')).toBe('from ⟨start⟩, at 1:30');
+    expect(plainKeys('a card that says "C4 and 1.2" rests on C004')).toBe('a card that says "C4 and 1.2" rests on claim 4');
+    // A figure with a point is no part of the script.
+    const figures = 'shows 1.5, 2.5, not in its claims; 3 shots under 1.5 s, over 4.0 s';
+    expect(plainKeys(figures)).toBe(figures);
   });
 
   it('counts what stops an approval, and names several shots', () => {
@@ -212,5 +266,6 @@ describe('what a storyboard’s checks found, in words (KI-993)', () => {
       'shots 2 and 4',
       'shots 2, 4 and 17',
     ]);
+    expect([['VB01'], ['VB01', 'VB03']].map(beatsWords)).toEqual(['beat 1', 'beats 1 and 3']);
   });
 });

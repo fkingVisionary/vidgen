@@ -99,26 +99,26 @@ describe('the question before a paid tap (KI-911)', () => {
     type Recording = NonNullable<Parameters<typeof retryAsk>[2]>[number];
     const said = (over: Partial<Recording> = {}, cards = [card]) =>
       retryAsk('job-7', cards, [
-        { jobId: 'job-1', parts: 9, atMostUsd: 9, mock: false },
-        { jobId: 'job-7', parts: 3, atMostUsd: 0.46, mock: false, ...over },
+        { jobId: 'job-1', parts: 9, aboutUsd: 9, mock: false },
+        { jobId: 'job-7', parts: 3, aboutUsd: 0.46, mock: false, ...over },
       ]);
     const three = {
       question:
-        'Try this again? It records the 3 parts still to be made, for at most about $0.46. ' +
+        'Try this again? It records the 3 parts still to be made, for about $0.46. ' +
         'Parts already recorded are kept and not paid for again.',
-      price: 'At most about $0.46',
+      price: 'About $0.46',
     };
     expect(said()).toEqual(three);
     // An episode's story has no card on Home: the figure is the same.
     expect(said({}, [])).toEqual(three);
-    const one = said({ parts: 1, atMostUsd: 0.1 }).question;
-    expect(one).toContain('the 1 part still to be made, for at most about $0.10.');
+    const one = said({ parts: 1, aboutUsd: 0.1 }).question;
+    expect(one).toContain('the 1 part still to be made, for about $0.10.');
     // Nothing to buy, or a practice run: no figure at all.
-    expect(said({ parts: 0, atMostUsd: 0 })).toEqual({
+    expect(said({ parts: 0, aboutUsd: 0 })).toEqual({
       question: 'Try this again? No part is left to record, so it costs nothing.',
       price: null,
     });
-    expect(said({ mock: true, atMostUsd: 0 })).toEqual({
+    expect(said({ mock: true, aboutUsd: 0 })).toEqual({
       question: 'Try this again? This is a practice run, so it costs nothing.',
       price: null,
     });
@@ -126,7 +126,7 @@ describe('the question before a paid tap (KI-911)', () => {
     expect(retryAsk('job-7', [card], [])).toEqual({ question: confirm, price: 'May spend about $2.00 (an estimate)' });
     expect(retryAsk('job-7', [], undefined)).toEqual({ question: ASK_WORDS.retry, price: null });
     setDisplayCurrency({ currency: 'AUD', rate: 1.5 });
-    expect(said().price).toBe('At most about $0.46 (about A$0.69)');
+    expect(said().price).toBe('About $0.46 (about A$0.69)');
     setDisplayCurrency(null);
   });
 

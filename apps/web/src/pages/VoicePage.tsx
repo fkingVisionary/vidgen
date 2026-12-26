@@ -63,6 +63,7 @@ import {
   finalNote,
   isEmptyOverrides,
   namesHelp,
+  notNeededText,
   outsideNatural,
   overrideProblems,
   plainSaying,
@@ -157,7 +158,7 @@ export function VoicePage() {
     setParams(next);
     setTab('run');
   };
-  const pending = v.pronunciations.filter((x) => x.status !== 'APPROVED' && !x.withdrawn).length;
+  const pending = v.pronunciations.filter((x) => x.status !== 'APPROVED' && !x.withdrawn && !x.notNeeded).length;
   const chosen = chosenRun(v.runs, v.production.profile?.origin, v.project.id)?.run.number ?? null;
   // KI-975: a link that asks for the whole recording opens with the one card that records it, while that is next.
   const linked = params.get('scope') === 'full' ? ('FULL' as const) : undefined;
@@ -1565,7 +1566,9 @@ function PronunciationTab({ view: v, projectId, items }: PronunciationTabProps) 
   return (
     <div className="space-y-2">
       <p className="text-xs text-stone-500">
-        Names, places, foreign words and abbreviations in the narration. Say for each one that the voice may read it as it is written, or write how it sounds. The script keeps its spelling. The whole narration is recorded only once every name is decided.
+        Names, places, foreign words and abbreviations in the narration. Say for each one that the voice may read it as it
+        is written, or write how it sounds. The script keeps its spelling. The whole narration is recorded only once no
+        name says “{PRONUNCIATION_STATUS_LABELS.PENDING}” or “{PRONUNCIATION_STATUS_LABELS.FLAGGED}”.
       </p>
       <NamesHelpCard view={v} projectId={projectId} />
       {items
@@ -1675,14 +1678,27 @@ function PronunciationRow({ view: v, item: x }: { view: VoiceView; item: VoicePr
   const save = useVoiceRequest((input: UpdatePronunciationInput) => api.updatePronunciation(x.id, input));
   const plain = plainSaying(x, text);
   const proposal = x.status !== 'APPROVED' ? (x.proposal ?? null) : null;
+  const notNeeded = notNeededText(x);
+  const tones: Record<PronunciationStatus, string> = {
+    APPROVED: 'bg-emerald-100 text-emerald-800',
+    FLAGGED: 'bg-red-100 text-red-800',
+    PENDING: 'bg-amber-100 text-amber-900',
+  };
   return (
     <div className="rounded-lg border border-stone-200 bg-white p-3" data-pronunciation={x.term}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium break-words text-stone-900">{x.term}</span>
         <span className="text-xs text-stone-500">{PRONUNCIATION_TERM_KIND_LABELS[x.kind]}</span>
-        <span className={`${pill} ${x.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : x.status === 'FLAGGED' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'}`}>{PRONUNCIATION_STATUS_LABELS[x.status]}</span>
+        <span className={`${pill} ${notNeeded ? 'bg-stone-100 text-stone-700' : tones[x.status]}`}>
+          {notNeeded ? 'Not needed now' : PRONUNCIATION_STATUS_LABELS[x.status]}
+        </span>
       </div>
       {x.hint && <p className="mt-1 text-xs text-stone-500">{x.hint}</p>}
+      {notNeeded && (
+        <p className="mt-1 text-sm break-words text-stone-700" data-not-needed>
+          {notNeeded}
+        </p>
+      )}
       {proposal && <ProposalCard term={x.term} id={x.id} proposal={proposal} />}
       {proposal && <p className="mt-3 text-xs font-medium text-stone-600">{PRONUNCIATION_PROPOSAL_WORDS.own}</p>}
       <p className={`${proposal ? 'mt-1' : 'mt-2'} text-sm break-words text-stone-700`} data-plain-saying>

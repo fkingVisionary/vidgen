@@ -868,7 +868,8 @@ function namesInWords(terms: readonly string[]): string {
 /**
  * KI-993: at Manual nothing had ever suggested how a name is said, so every name was typed or chosen by hand. The
  * price is the server's own (the constant its budget check uses), written on the button, and nothing is asked for
- * before the tap. The two taps for several names only ever touch names nobody has decided or begun to.
+ * before the tap. The two taps for several names only ever touch names nobody has decided or begun to, and that a
+ * recording waits for: a name the voice profile says already keeps the profile's way of saying it.
  */
 export function namesHelp(v: Pick<VoiceView, 'pronunciations' | 'names'>): NamesHelp {
   const open = v.pronunciations.filter(isUndecidedName);
@@ -926,8 +927,8 @@ export function suggestError(e: Error): string {
   const answered = typeof (e as { status?: unknown }).status === 'number' && !/^HTTP \d+$/.test(e.message);
   if (answered) return e.message;
   return (
-    'The answer did not reach this page. If the names were asked about, their suggestions show here by themselves, ' +
-    'and nothing is paid for twice. You can also decide each name yourself below.'
+    'The answer did not reach this page. If the names were asked about, their suggestions show here by themselves: ' +
+    'wait a few minutes before you ask again. You can also decide each name yourself below.'
   );
 }
 
@@ -939,11 +940,20 @@ export const suggestedText = (r: SuggestedNamesView): string | null =>
 
 /** What a tap that decides several names did: how many, and those somebody decided another way meanwhile. */
 export function approvedText(r: ApprovedNamesView): string {
-  const done = r.approved ? `${namesAre(r.approved)} decided.` : 'Nothing was changed.';
-  if (!r.changed.length) return done;
-  const one = 'was changed meanwhile and is left as it is';
-  const more = 'were changed meanwhile and are left as they are';
+  if (!r.changed.length) return `${namesAre(r.approved)} decided.`;
+  const done = r.approved ? `${namesAre(r.approved)} decided.` : 'Your tap decided nothing:';
+  const one = 'was decided meanwhile and is left as it is';
+  const more = 'were decided meanwhile and are left as they are';
   return `${done} ${namesInWords(r.changed)} ${r.changed.length === 1 ? one : more}.`;
+}
+
+/** Beside a name that is open and no recording waits for: why, and what deciding it all the same would do. */
+export function notNeededText(x: Pick<VoicePronunciationView, 'notNeeded'>): string | null {
+  if (!x.notNeeded) return null;
+  const { ruleSays } = x.notNeeded;
+  if (!ruleSays) return 'No approved script says this name now, so no recording waits for it.';
+  const rule = `The voice profile already says how: ${ruleSays}.`;
+  return `${rule} There is nothing to decide; what you save here takes its place in this project.`;
 }
 
 /**
