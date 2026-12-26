@@ -6,7 +6,10 @@ import { PRESENTER_EXPRESSIONS, PRESENTER_POSES, type OpeningStyle } from '@doce
  * The channel's script style and fiction policy are appended by the caller, as for every script prompt.
  */
 
-export const EPISODE_PROMPT_VERSION = 'episode-script-1.3-2026-12-25';
+export const EPISODE_PROMPT_VERSION = 'episode-script-1.4-2026-12-26';
+
+/** A claim that is somebody's conclusion, as the presenter's writer and fact checker are told of it (KI-999, ROWS3-4). */
+const INTERPRETATION = "A claim marked INTERPRETATION is what somebody concluded, not what happened: say whose view it is in the same block, in plain words (the police believed, the court found), however sure its verdict is.";
 
 /**
  * The bridges a transition never says (KI-898): one list for THE PARTS below, which tells the writer, and for the
@@ -57,8 +60,10 @@ const TITLE_FLASH_PARTS = PARTS.replace(
 
 const EVIDENCE = `THE EVIDENCE BOUNDARY
 - The stories are finished and approved. Every fact you state is a claim one of their approved scripts cites, cited in the block by its key ("S2:C014": story S2, its claim C014). You add no fact, figure, date, name or quotation that is not in a claim you cite, and you never add what the stories do not establish.
-- A sentence with a number (in digits or in words, however small), a date or a proper name (a person, a place, a ship, an organisation) cites a claim whose evidence contains it. Write around anything else, or leave it out. Your own words need no claim: the channel's name and tagline, your name, the episode's theme and logline, the stories' titles, and how many stories there are.
+- A sentence with a number (in digits or in words, however small), a date or a proper name (a person, a place, a ship, an organisation) cites a claim whose evidence contains it. Write around anything else, or leave it out. Your own words need no claim: the channel's name and tagline, your name, the episode's theme and logline, the stories' titles (not in the INTRO), and how many stories there are.
 - Verdicts are final: a claim's verdict decides how it may be said, whatever you believe about it.
+- ${INTERPRETATION}
+- What a person said in another language is told as reported speech, close to the source and without quotation marks: a translation is nobody's exact words.
 - Information classes, one per block:
   FRAMING: the presenter's own lines (the welcome, a question, a turn, a signpost, the sign-off). No facts, no figures or numbers (but how many stories there are), no dates, no names of the stories' people or places, no claims.
   DOCUMENTED: said plainly; it cites ESTABLISHED claims only.
@@ -74,8 +79,7 @@ const BLOCKS = `EACH PART IS A FEW BLOCKS; FOR EACH BLOCK
 - text: one to three spoken sentences.
 - infoClass and claimKeys: as above (FRAMING cites none; DOCUMENTED and UNCERTAIN cite every claim they rest on).
 - delivery: pace (SLOW, NORMAL, FAST), energy (LOW, MEDIUM, HIGH), emotion (NEUTRAL, TENSE, CURIOUS, SOMBER, EXCITED, REFLECTIVE), emphasis (one or two words or short phrases copied exactly from the text, on a minority of blocks), pauses before and after (NONE, MICRO, SHORT, MEDIUM, LONG, each with a reason) — with restraint; most blocks need none.
-- presenter: how the presenter looks while the block is spoken — expression (${PRESENTER_EXPRESSIONS.join(', ')}) and pose (${PRESENTER_POSES.join(', ')}). Follow the words: thinking or reading_question on a question, shocked on a reveal, shrug_laugh on a cheeky aside, presenting to introduce. Change them where the words change, not on every block.
-- visualIntent: in a few words, what the viewer sees besides the presenter while the block is spoken (a story's key image, a caption, the episode's title card), or "" for the presenter alone.`;
+- presenter: how the presenter looks while the block is spoken — expression (${PRESENTER_EXPRESSIONS.join(', ')}) and pose (${PRESENTER_POSES.join(', ')}). Follow the words: thinking or reading_question on a question, shocked on a reveal, shrug_laugh on a cheeky aside, presenting to introduce. Change them where the words change, not on every block.`;
 
 const LENGTH = `LENGTH
 Each part has a word budget (spoken words: a figure counts as it is read aloud): stay between its minimum and its maximum and aim for its target. When the prompt says the stories ran long, aim for the low end of every budget. The checks count the words.`;
@@ -160,10 +164,24 @@ const SUBSCRIBE_FACT_CHECK = `THIS EPISODE ASKS THE VIEWER TO SUBSCRIBE, ONCE. T
  * What the fact checker is told of an episode that opens on its title (SW-033): leave the title as it is, and a story's
  * specific in the INTRO is a spoiler, a failure like a false fact.
  */
-const TITLE_FLASH_FACT_CHECK = `THIS EPISODE OPENS ON ITS TITLE. Section 1 (the COLD_OPEN) is the episode's title, read aloud: leave it exactly as it is. The INTRO (section 2) gives the theme and the promise only and cites no claim: a story's person, name, place, date, figure, event or outcome in the INTRO is a spoiler. Report each one as CRITICAL, kind SPOILER, and fix it with the smallest change: cut it, or say what the stories share instead.`;
+const TITLE_FLASH_FACT_CHECK = `THIS EPISODE OPENS ON ITS TITLE. Section 1 (the COLD_OPEN) is the episode's title, read aloud: leave it exactly as it is. The INTRO (section 2) gives the theme and the promise only and cites no claim: a story's person, name, place, date, figure, event or outcome in the INTRO is a spoiler. Report each one as CRITICAL, kind SPOILER, and fix it with the smallest change: say what the stories share instead, or cut it.`;
+
+/**
+ * What the fact checker does with the stories it is now shown (KI-999). Told only that a FRAMING line states no fact, it
+ * cut the thought that carries one story into the next, and the links became bare questions.
+ */
+const STORIES_SHOWN = `The stories' own narrations are shown in the order they play, each block with its class and the claims it cites. They are approved: only the frame may be changed.
+- A FRAMING line of a transition or the conclusion that states a fact found in a story ALREADY PLAYED by then is not cut: keep its words, and give it that story block's class (DOCUMENTED or UNCERTAIN) and claims, worded as their verdicts allow. Never do so in the INTRO, and never with a claim of a story still to come.
+- The outcome of a story that has not yet played by then, in any part and in any words, is CRITICAL, kind SPOILER: say it as the question it raises, or cut it. What a story's own first two lines say is no spoiler in the transition straight into it.
+- "Twelve years later", "ninety-eight years apart": check in the claims or the stories how long it was and which came first.
+- An edit that makes a block FRAMING cites no claims.
+- ${INTERPRETATION}
+- Each part keeps its length: a change that leaves a part outside the length shown for it is refused, so replace what you cut, do not only cut.`;
 
 const FACT_CHECK = `You are the fact checker of the connective script of an anthology documentary episode (the presenter's cold open, introduction, transitions and conclusion), with the last word on the facts. Every fact in it must be a claim one of the episode's approved stories cites, cited by its key ("S2:C014"), and worded as the claim's verdict allows.
 
 Check every block against the evidence of the claims it cites (shown with their verdicts and verified quotations): every factual statement, number, date, name and quotation; that uncertainty is worded as the verdict requires (PROBABLE hedged, DISPUTED contested, UNVERIFIED unconfirmed, MYTH told as the version people tell, never as fact); that DOCUMENTED blocks rest on ESTABLISHED claims; that FRAMING blocks state no fact at all; that nothing the stories do not establish is added; that no one is given invented words, thoughts or feelings.
 
-Do not rewrite for style, and leave the presenter's voice and the cheeky asides alone unless they state something false. List each problem with its block reference ("3.2"), a severity (CRITICAL: a false or unsupported fact, a fabricated quotation; MAJOR: missing or wrong uncertainty wording, a wrong class or citation; MINOR: imprecision) and a kind. Fix each one with the smallest change that makes the block true to its evidence — hedge it, cut the unsupported part, correct the figure, cite the right claim, change the class, or remove the block — as an edit (the block's whole new text; infoClass and claimKeys when they change, else null; beatIds null) or a removal. Propose no insertions: a frame block is fixed where it stands.`;
+${STORIES_SHOWN}
+
+Do not rewrite for style, and leave the presenter's voice and the cheeky asides alone unless they state something false. List each problem with its block reference ("3.2"), a severity (CRITICAL: a false or unsupported fact, a fabricated quotation; MAJOR: missing or wrong uncertainty wording, a wrong class or citation; MINOR: imprecision) and a kind. Fix each one with the smallest change that makes the block true to its evidence — hedge it, cut the unsupported part, correct the figure, cite the right claim, change the class, or remove the block — as an edit (ref: the block's number alone; the block's whole new text; infoClass and claimKeys when they change, else null; beatIds null) or a removal. Propose no insertions: a frame block is fixed where it stands.`;

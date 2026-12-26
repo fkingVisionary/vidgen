@@ -145,6 +145,142 @@ describe('low-value exposition (science)', () => {
   });
 });
 
+// ── A story and its sources: a robbery told from a reporter's book (KI-999) ──
+
+const heist = {
+  ...syntheticScope({
+    question: 'How did they get past the police?',
+    claims: [
+      { key: 'H1', statement: 'Two boxes with red lights stood at the hangar door.', importance: 'KEY', verdict: 'PROBABLE' },
+      { key: 'H2', statement: 'The police had been warned a month before.', importance: 'KEY', verdict: 'PROBABLE' },
+      { key: 'H3', statement: 'The gang flew a stolen helicopter to the roof of the depot.', importance: 'KEY' },
+      { key: 'H4', statement: 'The warning named the day.', verdict: 'DISPUTED' },
+      { key: 'H5', statement: 'The boxes were empty.', importance: 'KEY', verdict: 'PROBABLE' },
+      { key: 'H6', statement: 'The pilot ordered a coffee on the way.', verdict: 'UNVERIFIED' },
+    ],
+    cast: [{ id: 'R1', name: 'Marta Vell', kind: 'REAL_PERSON', description: 'The pilot.', claimKeys: ['H3', 'H6'] }],
+    sequences: [
+      { title: 'The door', beats: [{ id: '1.1', basis: 'UNCERTAIN', claimKeys: ['H1', 'H2'] }] },
+      { title: 'The roof', beats: [{ id: '2.1', basis: 'DOCUMENTED', claimKeys: ['H3'], castIds: ['R1'] }, { id: '2.2', basis: 'UNCERTAIN', claimKeys: ['H4', 'H6'] }] },
+      { title: 'The boxes', beats: [{ id: '3.1', basis: 'UNCERTAIN', function: 'REVEAL', claimKeys: ['H5'] }] },
+    ],
+  }),
+  episodeStory: true,
+};
+const POSED = { text: 'How did they get past the police?', infoClass: 'FRAMING' as const, extra: { centralQuestion: 'POSED' as const } };
+const probable = (text: string, key: string, beat: string, extra = {}) => ({ text, infoClass: 'UNCERTAIN' as const, beatIds: [beat], claimKeys: [key], extra });
+
+/** Told as the first story was: every sentence with its footnote. */
+const footnoted = () =>
+  syntheticDraft(heist, [
+    [
+      probable("This is how you ground the police. According to Orlan's account, a man leaves two boxes with red lights at a hangar door.", 'H1', '1.1'),
+      POSED,
+      probable('According to the Morning Post, the police had been warned a month before. According to Orlan, nobody read the warning.', 'H2', '1.1'),
+    ],
+    [
+      { text: 'Marta Vell, the pilot, sets a stolen helicopter down on the roof of the depot.', infoClass: 'DOCUMENTED', beatIds: ['2.1'], claimKeys: ['H3'] },
+      probable("The accounts don't agree about the warning. According to the Morning Post, it named the day. According to Orlan, it named nothing.", 'H4', '2.2'),
+    ],
+    [probable("And the boxes were empty. What kept the police on the ground was, according to Orlan's account, probably a pair of toolboxes.", 'H5', '3.1', { centralQuestion: 'ANSWERED' })],
+  ]);
+
+/** The same story told: one source, introduced for what she did, and plain words of doubt. */
+const told = () =>
+  syntheticDraft(heist, [
+    [
+      probable('This is how you ground the police. A man probably leaves two boxes with red lights at a hangar door.', 'H1', '1.1'),
+      POSED,
+      probable('Ina Orlan, a reporter who spent months with the gang, writes that the police had been warned a month before. It seems nobody read the warning.', 'H2', '1.1'),
+    ],
+    [
+      { text: 'Marta Vell, the pilot, sets a stolen helicopter down on the roof of the depot.', infoClass: 'DOCUMENTED', beatIds: ['2.1'], claimKeys: ['H3'] },
+      probable("The accounts don't agree about the warning. According to the Morning Post, it named the day. Orlan says it named nothing.", 'H4', '2.2'),
+      probable('Then, reportedly, Marta stops for a coffee.', 'H6', '2.2'),
+    ],
+    [probable('What kept the police on the ground was probably a pair of toolboxes. Empty ones.', 'H5', '3.1', { centralQuestion: 'ANSWERED' })],
+  ]);
+
+describe('a story names its sources once, and then tells itself (KI-999)', () => {
+  it('flags each place a source is named too often, too early or in the answer, on its own block', () => {
+    const fs = craft(heist, footnoted()).findings;
+    expect(of(fs, 'ATTRIBUTION_LOAD').map((f) => [f.ref, f.detail.split(':')[0]])).toEqual([
+      ['2.2', 'The story names its sources 6 times (1.1, 1.3, 2.2, 3.1)'],
+      ['1.3', "Block 1.3 names a source (the Morning Post) within three sentences of another (Orlan's account, 1.1)"],
+      ['1.1', "The story names a source (Orlan's account) in its first two sentences"],
+      ['3.1', 'Block 3.1 answers the question and names a source in it'],
+    ]);
+    expect(of(fs, 'SOURCE_UNINTRODUCED').map((f) => f.ref)).toEqual(['1.1']);
+    expect(of(fs, 'SOURCE_UNINTRODUCED')[0]!.detail).toMatch(/^Orlan is named in 1\.1 as a source without saying who that is/);
+  });
+
+  it('raises nothing for the same story with one source, introduced, and plain words of doubt', () => {
+    const fs = checkScript(told(), heist, { target: ONE_MINUTE });
+    expect(of(fs, 'ATTRIBUTION_LOAD')).toEqual([]);
+    expect(of(fs, 'SOURCE_UNINTRODUCED')).toEqual([]);
+    expect(fs.filter((f) => ['PROBABLE_UNHEDGED', 'DISPUTED_AS_FACT', 'UNVERIFIED_AS_FACT'].includes(f.kind))).toEqual([]);
+  });
+
+  it('are warnings: the hedge a claim needs still blocks when the source goes and no plain word takes its place', () => {
+    const draft = told();
+    draft.sections[2]!.blocks[0]!.text = 'What kept the police on the ground was a pair of toolboxes. Empty ones.';
+    const fs = checkScript(draft, heist, { target: ONE_MINUTE });
+    expect(refs(fs, 'PROBABLE_UNHEDGED')).toEqual(['3.1']);
+    expect(of(fs, 'PROBABLE_UNHEDGED').every(isBlocking)).toBe(true);
+    const named = checkScript(footnoted(), heist, { target: ONE_MINUTE }).filter((f) => f.kind === 'ATTRIBUTION_LOAD' || f.kind === 'SOURCE_UNINTRODUCED');
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.some(isBlocking)).toBe(false);
+  });
+
+  it('flags a source in the last line even where the answer came earlier', () => {
+    const draft = told();
+    draft.sections[2]!.blocks[0]!.centralQuestion = null;
+    draft.sections[1]!.blocks[0]!.centralQuestion = 'ANSWERED';
+    draft.sections[2]!.blocks[0]!.text = 'The boxes were empty. Two toolboxes, according to Orlan.';
+    const fs = craft(heist, draft).findings;
+    expect(of(fs, 'ATTRIBUTION_LOAD').map((f) => [f.ref, f.detail.split(':')[0]])).toEqual([['3.1', 'The last line of the story names a source (Orlan)']]);
+  });
+
+  it('flags one word of doubt said again and again, once it is past five', () => {
+    const doubts = (n: number) => {
+      const draft = told();
+      draft.sections[0]!.blocks[2]!.text = `Ina Orlan, a reporter, writes that the police had been warned. ${Array.from({ length: n }, (_, i) => `Reportedly, desk ${i + 1} never read it.`).join(' ')}`;
+      return of(craft(heist, draft).findings, 'ATTRIBUTION_LOAD').map((f) => [f.ref, f.detail.split(':')[0]]);
+    };
+    expect(doubts(4)).toEqual([]);
+    expect(doubts(5)).toEqual([['2.3', '"reportedly" is said 6 times (1.3, 2.3)']]);
+  });
+
+  const line = (text: string) => {
+    const draft = told();
+    draft.sections[0]!.blocks[2]!.text = text;
+    const fs = craft(heist, draft).findings;
+    return { load: of(fs, 'ATTRIBUTION_LOAD').length, who: refs(fs, 'SOURCE_UNINTRODUCED') };
+  };
+  it.each([
+    // What people of the story say and write is the story: no source.
+    ['Marta wrote a letter to the bank. Marta says nothing about it.', 0, []],
+    ['Halvorsen wrote a cheque. Brandt said no. Halvorsen said yes.', 0, []],
+    ['Everything goes according to plan. The guards sleep, according to the schedule.', 0, []],
+    // A source, described in any of the ways people describe one.
+    ['Security chief Ada Brennan writes that the police had been warned.', 0, []],
+    ['The newspaper kept digging. Expresso reported that the police had been warned.', 0, []],
+    ['Brennan, who guarded the depot, writes that the police had been warned.', 0, []],
+    // A source, as a bare name.
+    ['The police had been warned, Brennan writes. Brennan notes that nobody read it.', 1, ['1.3']],
+    ['The police had been warned, according to Brennan.', 0, ['1.3']],
+    // Police of a town are nobody's name.
+    ['The police had been warned, according to Dover detectives.', 0, []],
+  ] as const)('%s', (text, load, who) => {
+    expect(line(text)).toEqual({ load, who });
+  });
+
+  it('says nothing about a long film, whose writer is not told so', () => {
+    const fs = craft({ ...heist, episodeStory: false }, footnoted()).findings;
+    expect([...of(fs, 'ATTRIBUTION_LOAD'), ...of(fs, 'SOURCE_UNINTRODUCED')]).toEqual([]);
+  });
+});
+
 // ── Military: a siege that runs long at the end ──────────────────────────────
 
 const military = syntheticScope({

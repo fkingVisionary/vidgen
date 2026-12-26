@@ -6,7 +6,7 @@ import { createStoryArchitectureStage, createStoryMiningStage } from '@docengine
 import { seedFakeDossier } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
-import { PROMPT_VERSION, episodeStoryRules, scriptPromptVersion } from './prompts.ts';
+import { PROMPT_VERSION, STORY_FACT_CHECK, episodeStoryRules, scriptPromptVersion } from './prompts.ts';
 import type { WriterOutput } from './schemas.ts';
 import { ScriptEditing, recheckForApproval } from './editing.ts';
 import { createScriptStage } from './stage.ts';
@@ -81,10 +81,10 @@ async function scripted(s: Setup, projectId: string) {
 
 const PARAGRAPH = episodeStoryRules(MINUTES);
 const WRITING = ['script.plan', 'script.write', 'script.edit'];
-const CHECKING = ['script.factCheck', 'script.perform'];
+const CHECKING = [['script.factCheck', true], ['script.perform', false]] as const;
 
 describe("an anthology story's script (fake AI, real database)", () => {
-  it('tells the planner, the writer and the script editor that the script is one self-contained story; the fact checker and the performance pass are not told', async () => {
+  it('tells the planner, the writer and the script editor that the script is one self-contained story; the fact checker gets its own few lines (KI-999), the performance pass none', async () => {
     const s = setup();
     const v1 = await scripted(s, await approvedArchitecture(s, 'EPISODE_STORY'));
     expect(v1.row.qualityPassed).toBe(true);
@@ -92,13 +92,17 @@ describe("an anthology story's script (fake AI, real database)", () => {
       expect(s.ai.systems[task]?.length, task).toBeGreaterThan(0);
       for (const system of s.ai.systems[task]!) expect(system, task).toContain(PARAGRAPH);
     }
-    for (const task of CHECKING) {
+    for (const [task, told] of CHECKING) {
       expect(s.ai.systems[task]?.length, task).toBeGreaterThan(0);
-      for (const system of s.ai.systems[task]!) expect(system, task).not.toContain('ANTHOLOGY EPISODE');
+      for (const system of s.ai.systems[task]!) {
+        expect(system, task).not.toContain(PARAGRAPH);
+        expect(system.includes(STORY_FACT_CHECK), task).toBe(told);
+        expect(system.includes('ANTHOLOGY EPISODE'), task).toBe(told);
+      }
     }
     // Its record says it was written with the story's prompts, not a film's.
-    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2+story-3');
-    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-3');
+    expect((v1.row.stats as { promptVersion?: string }).promptVersion).toBe('script-2.0-2026-10-05.2+story-4');
+    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-4');
   });
 
   it('a single film is told nothing of it, and may say what a story may not', async () => {
@@ -162,7 +166,7 @@ describe('a story made after another of its episode (KI-972; fake AI, real datab
     }
     // What was said about the finished video goes to no writer; what the checkers read has none of it.
     for (const prompt of Object.keys(s.ai.prompts).filter((t) => t.startsWith('script.')).flatMap(mine)) expect(prompt).not.toContain('His arms look stiff');
-    for (const task of CHECKING) for (const prompt of mine(task)) expect(prompt, task).not.toMatch(/# What the owner said|# The episode's other stories/);
+    for (const [task] of CHECKING) for (const prompt of mine(task)) expect(prompt, task).not.toMatch(/# What the owner said|# The episode's other stories/);
 
     // The last step that can add length is told the aim too, not the four minutes behind it.
     expect(mine('script.perform')[0]).toContain('Runtime budget: the acceptable range is 2:00–3:00;');

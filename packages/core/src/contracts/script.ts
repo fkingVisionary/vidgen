@@ -312,6 +312,12 @@ export const EpisodeScriptMeta = z.object({
    * checked (every version written before it).
    */
   subscribeAsk: z.object({ key: SegmentKey }).optional(),
+  /**
+   * The channel's tagline as the presenter says it in the introduction and the sign-off (KI-999), so that check runs
+   * again from the version alone. Absent: the channel has none, or the version was saved before it was kept; nothing
+   * is checked.
+   */
+  tagline: z.string().optional(),
 });
 export type EpisodeScriptMeta = z.infer<typeof EpisodeScriptMeta>;
 

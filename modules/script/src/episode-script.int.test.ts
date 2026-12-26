@@ -111,7 +111,7 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(v1.row).toMatchObject({ status: 'IN_REVIEW', qualityPassed: true, storyId: null, jobId: job.id, notes: 'Keep the intro short (test).' });
     const report = QualityReport.parse(v1.row.qualityReport);
     expect(report.checks.filter((c) => c.status !== 'PASS')).toEqual([]);
-    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.wording', 'episode.quotes', 'episode.interiority', 'episode.house-voice', 'episode.echo', 'episode.fact-check', 'episode.fact-checked', 'episode.narration']);
+    expect(report.checks.map((c) => c.id)).toEqual(['episode.parts', 'episode.words', 'episode.claim-keys', 'episode.spoilers', 'episode.framing-figures', 'episode.sourcing', 'episode.citations', 'episode.wording', 'episode.quotes', 'episode.interiority', 'episode.house-voice', 'episode.echo', 'episode.host-lines', 'episode.fact-check', 'episode.fact-checked', 'episode.narration']);
 
     // One scene per part, numbered 1..N in playback order and keyed by the part; one narration (the frame's master language); blocks "<seq>.<n>".
     const scenes = await db.scene.findMany({ where: { scriptId: v1.row.id }, orderBy: { sortOrder: 'asc' }, include: { narrations: { include: { blocks: { orderBy: { sortOrder: 'asc' } } } } } });
@@ -172,6 +172,8 @@ describe('episode script writer (mock AI, real database)', () => {
         ...frame.stories.map((x) => x.story.title),
       ],
       unchecked: [],
+      // KI-999: kept, so the gate can look for it in the introduction and the sign-off again.
+      tagline: 'That Actually Happened.',
     });
     expect(content.provenance).toMatchObject({ origin: 'DRAFT', baseVersion: null, sections: [1, 2, 3, 4, 5], brief: 'Keep the intro short (test).', requestedBy: 'editor', guide: { id: frame.channel.guideId, version: 1 } });
     expect(content.factCheck).toEqual({ verdict: cleanFrameFactCheck().verdict, issues: [] });
@@ -186,9 +188,23 @@ describe('episode script writer (mock AI, real database)', () => {
     expect(prompt).toContain('Other claims its script cites');
     expect(prompt).toContain('Its own opening line (DOCUMENTED): "The keeper had gone, the island was empty, and the light kept turning."');
     expect(prompt).toContain("# The director's brief (answer it; it never overrides the evidence)\nKeep the intro short (test).");
-    // KI-979: and each story's whole narration, once, to call back to; the checker's call is not given it.
+    // KI-979: and each story's whole narration, once, to call back to.
     expect(prompt.split('Its whole narration, for callbacks only, never retell it').length - 1).toBe(3);
-    expect(s.ai.prompts(EPISODE_SCRIPT_TASKS.factCheck)[0]).not.toContain('Its whole narration');
+    // KI-999: the checker reads the same narrations, every block once with its class and claims, and each part's length.
+    const checking = s.ai.prompts(EPISODE_SCRIPT_TASKS.factCheck)[0]!;
+    expect(checking).toContain('- 3. T1: 12 to 37 words');
+    expect(checking).toContain('a change that leaves a part outside it is refused: replace what you cut, do not only cut');
+    expect(checking).toContain('only the frame may be changed');
+    const told = checking.slice(checking.indexOf('# The stories in playback order'), checking.indexOf('# Evidence:'));
+    expect([...told.matchAll(/^## (S\d) — /gm)].map((m) => m[1])).toEqual(['S1', 'S2', 'S3']);
+    expect(told).toContain('(already heard in T2, CONCLUSION; still to come before that)');
+    for (const story of frame.stories) {
+      const own = told.split(/^## /m).find((x) => x.startsWith(`${story.key} — `))!;
+      const saved = await db.scriptBlock.findMany({ where: { scriptId: story.scriptId } });
+      expect(saved.length).toBeGreaterThan(3);
+      for (const b of saved) expect([own.split(b.text).length - 1, own.includes(`[${b.blockKey} ${b.infoClass}`)], `${story.key} ${b.blockKey}`).toEqual([1, true]);
+      expect(own).toContain(`${story.key}:C005`);
+    }
 
     // The channel's style (a story's narration: no greeting, end on a turn) comes first; the parts' own jobs after it.
     const system = (task: string) => s.ai.requests.find((r) => r.task === task)!.system ?? '';
@@ -210,6 +226,41 @@ describe('episode script writer (mock AI, real database)', () => {
       expect(v1.row.stats, `${stories} stories`).toMatchObject({ repaired: false, problemsLeft: 0 });
       expect(s.ai.requests.map((r) => r.task)).toEqual([EPISODE_SCRIPT_TASKS.write, EPISODE_SCRIPT_TASKS.factCheck]);
     }
+  });
+
+  it('KI-999: slips of form cost no repair, and a spoiler the fact checker finds under its own name is kept and mended', async () => {
+    const frame = await seedEpisodeFrame(db, { stories: 2 });
+    const written = frameWriterOutput(frame.stories);
+    const good = structuredClone(written);
+    // The part's title for its key, claim keys in brackets, in small letters and two in one string.
+    for (const p of written.parts) {
+      if (p.key === 'INTRO') p.key = 'Intro';
+      if (p.key === 'T1') p.key = 'T1 (S1 → S2)';
+      for (const b of p.blocks) if (b.claimKeys.length) b.claimKeys = [`[${b.claimKeys.join(', ').toLowerCase()}]`];
+    }
+    // And a fact check that says SPOILER, as its prompt orders, and points at "block 2.2".
+    const line = good.parts[1]!.blocks[1]!.text;
+    const softer = line.replace('things that refused to behave', 'things that would not behave');
+    expect(softer).not.toBe(line);
+    const fact = {
+      ...cleanFrameFactCheck('One line of the introduction gives too much away (test).'),
+      issues: [{ ref: 'block 2.2', severity: 'CRITICAL', kind: 'SPOILER', note: 'It says what the stories share too plainly (test).' }],
+      edits: [{ ref: 'block 2.2', reason: 'Say it another way (test).', text: softer, infoClass: null, claimKeys: null, beatIds: null }],
+    };
+    const s = setup({ [FRAME_TASKS.write]: written, [FRAME_TASKS.factCheck]: fact });
+    const job = await runJob(s, frame);
+    expect(job.status, job.error ?? '').toBe('SUCCEEDED');
+    expect(s.ai.requests.map((r) => r.task)).toEqual([EPISODE_SCRIPT_TASKS.write, EPISODE_SCRIPT_TASKS.factCheck]);
+    const v1 = (await loadFrameVersion(db, frame.frameProjectId, 1))!;
+    expect(v1.row).toMatchObject({ qualityPassed: true, stats: { repaired: false, problemsLeft: 0 } });
+    expect(v1.draft.sections.map((x) => x.blocks.map((b) => [...b.claimKeys].sort()))).toEqual(good.parts.map((p) => p.blocks.map((b) => [...b.claimKeys].sort())));
+    expect(v1.draft.sections[1]!.blocks[1]!.text).toBe(softer);
+    expect(ScriptContent.parse(v1.row.content).factCheck!.issues).toEqual([{ ref: '2.2', severity: 'CRITICAL', kind: 'SPOILER', note: 'It says what the stories share too plainly (test).', resolution: 'fixed by its own change (F1)' }]);
+    // What code read is told with the report.
+    const mends = QualityReport.parse(v1.row.qualityReport).normalizations;
+    expect(mends.slice(0, 1)).toEqual([expect.stringMatching(/^Block 1\.\d: "\[s1:c\d+.*\]" is read as S1:C\d+/)]);
+    expect(mends).toContain('The part "Intro" is read as INTRO');
+    expect(mends).toContain('The part "T1 (S1 → S2)" is read as T1');
   });
 
   it('never lets a part spoil the payoff of a story still to come: a draft that does gets one repair, told the problem by section', async () => {

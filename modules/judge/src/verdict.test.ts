@@ -646,7 +646,7 @@ describe('no failed check of a render is left unsaid (KI-908)', () => {
 
 describe('a frame report check the pre-checks found again is listed once (KI-979)', () => {
   const problem = (kind: FrameFinding['kind'], section: number, part: string, detail: string): FrameFinding => ({ kind, severity: 'PROBLEM', section, part, ref: `${section}.1`, detail: `Section ${section} (${part}), block ${section}.1: ${detail}` });
-  const extra = { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, stories: [], titleFlash: true, subscribeAsk: true };
+  const extra = { factCheck: { verdict: 'fine (test)', issues: [] }, carried: [], unavailable: null, stories: [], titleFlash: true, subscribeAsk: true, tagline: true };
   /** The gate's pre-check of a frame whose report failed on `findings`, which the pre-checks found again. */
   const again = (findings: FrameFinding[]) => {
     const report = frameReport(findings, extra);
@@ -669,5 +669,9 @@ describe('a frame report check the pre-checks found again is listed once (KI-979
     const ask = problem('SUBSCRIBE', 3, 'T1', 'asks twice (test)');
     expect(again([spoiled]).fixes).toEqual([{ instruction: "Section 2 (INTRO): block 2.1: names Hanoi, which is S1's (test)", target: '2' }]);
     expect(again([title, spoiled, ask]).fixes.map((x) => x.target)).toEqual(['1', '2', '3']);
+    // KI-999: a missing tagline too, so that the parts it is missing from are the ones to write again.
+    const hello = problem('HOST_LINES', 2, 'INTRO', "does not say the channel's tagline (test)");
+    const goodbye = problem('HOST_LINES', 7, 'CONCLUSION', "does not say the channel's tagline (test)");
+    expect(again([hello, goodbye]).fixes.map((x) => x.target)).toEqual(['2', '7']);
   });
 });

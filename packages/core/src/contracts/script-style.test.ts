@@ -29,6 +29,9 @@ describe('script styles', () => {
     }
     const script = withScriptStyle('SYSTEM', 'CURIOSITY_DOCUMENTARY', 'script');
     for (const phrase of ['conversational, intelligent, curious', 'occasionally cheeky', 'Evidence-led', '"the records show…"', '"historians disagree about why…"', '"nobody knows what happened next"', 'RETENTION IS THE JOB', 'never pad']) expect(script).toContain(phrase);
+    // KI-999: how we know is said once; the narration, and the Judge who reads it, ask for no source in every sentence.
+    expect(script).toContain('the narration says how we know once');
+    expect(script).toContain('Never footnote a sentence');
     for (const stage of ['story', 'script', 'storyboard'] as const) expect(withScriptStyle('SYSTEM', 'CURIOSITY_DOCUMENTARY', stage)).toMatch(/never changes: the evidence boundary/);
     expect(withScriptStyle('SYSTEM', 'CURIOSITY_DOCUMENTARY', 'judge')).toBe('SYSTEM');
     const p = SCRIPT_STYLE_PROFILES.CURIOSITY_DOCUMENTARY;
