@@ -1,4 +1,5 @@
 import { AnimationRenderJobInput, OWNER_HOLD_WORDS, ownerHold } from '@docengine/core';
+import { WHOLE_BOARD } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
 import { candidateSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
 import { episodeCard, type AttentionEpisode } from '../attention.ts';
@@ -219,8 +220,8 @@ describe('"Fix this" that comes to nothing (KI-968)', () => {
         projectEvent: { findFirst: none },
         channel: { findUnique: async () => ({ autonomyLevel: o.level ?? 'L0' }) },
         animationRender: {
-          findFirst: async (q: { where: { status?: string; storyboard: { scope: string } } }) => {
-            expect(q.where.storyboard.scope).toBe('FULL');
+          findFirst: async (q: { where: { status?: string; storyboard: unknown } }) => {
+            expect(q.where.storyboard).toMatchObject(WHOLE_BOARD);
             return q.where.status || !newest ? null : { createdAt: tried, ...newest };
           },
         },

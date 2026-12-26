@@ -83,7 +83,7 @@ import {
 } from '@docengine/core';
 import { INTERRUPTED_NOTE } from '@docengine/animation';
 import { channelConfigById } from '@docengine/channel';
-import { Prisma, type Database } from '@docengine/database';
+import { atTheirBoard, Prisma, wholeBoardSql, type Database } from '@docengine/database';
 import { cutWatchOf } from '@docengine/episode-media';
 import {
   FRAME_RESERVE_USD,
@@ -592,7 +592,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
   const frameList = Prisma.join(episodes.map((e) => Prisma.sql`${e.frameProjectId}::uuid`));
   const approved = episodes.filter((e) => e.status === 'APPROVED');
-  const [budgets, channels, candidates, segments, members, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs, publications, voiced] = await Promise.all([
+  const [budgets, channels, candidates, segments, stored, jobs, spend, frames, events, mock, topUps, renders, actions, frameJobs, publications, voiced] = await Promise.all([
     // The open episodes' budgets (KI-278: what is committed and expected), a few statements each.
     Promise.all(episodes.filter((e) => isOpen(e.status)).map(async (e) => [e.id, await readBudget(db, e.id)] as const)),
     // The episodes' channels: whether one is paused, and its level (KI-365, KI-366).
@@ -669,7 +669,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
              EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.status = 'APPROVED') AS current_board
         FROM animation_renders r JOIN projects p ON p.id = r.project_id
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
-         AND EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.scope = 'FULL')
+         AND EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND ${wholeBoardSql('s')})
        ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
     // KI-510: with whether its owner went on from its hold: "Render it again" on a failed render (render_again), or, on
@@ -737,6 +737,8 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
       if (d.success) escalation.set(ev.project_id, { at: ev.created_at, data: d.data });
     }
   }
+  // KI-992: a story whose whole storyboard was approved as a preview stands at its approved storyboard.
+  const members = await atTheirBoard(db, stored);
   // The newest card's names that still wait (one more statement, only when a card names any), each since the first card
   // that asked for it (KI-976): a new card is made of every name still open whenever one more is left, and the wait of
   // one story's names does not begin again because another story's are left too.

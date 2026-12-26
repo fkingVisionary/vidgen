@@ -45,7 +45,7 @@ import {
   type TransitionContext,
   type TransitionKind,
 } from '@docengine/core';
-import type { Approval, ContentOpportunity, Database, Job, Prisma, Project, StoryCandidate, Tx } from '@docengine/database';
+import { WHOLE_BOARD, type Approval, type ContentOpportunity, type Database, type Job, type Prisma, type Project, type StoryCandidate, type Tx } from '@docengine/database';
 import { captureFact } from './decisions.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { EVENT } from './events.ts';
@@ -213,7 +213,8 @@ async function refuseStoryPreviewRender(tx: Tx, project: Project, input: unknown
   const { storyboardId } = (input ?? {}) as { storyboardId?: unknown };
   if (typeof storyboardId !== 'string') return;
   const board = await tx.storyboard.findUnique({ where: { id: storyboardId }, select: { scope: true } });
-  if (board?.scope === 'PARTIAL') {
+  // KI-992: one planned on the whole recording, as the pilot's first story's was, is the story's storyboard.
+  if (board?.scope === 'PARTIAL' && !(await tx.storyboard.count({ where: { id: storyboardId, ...WHOLE_BOARD } }))) {
     throw new ConflictError(STORY_PREVIEW_WORDS.render);
   }
 }

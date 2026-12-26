@@ -1,7 +1,7 @@
 import { DURATION_MODEL, EPISODE_LOOPS, EpisodeSettings, LOOK_BROKEN_MAX, PitchProbe, SOURCE_TIER, ScriptIssue, packSelectionLimits, productionMinutes, selectionProblem, type CommissioningProfile, type JudgeGate, type MinuteRange, type StoryboardView, type VoiceQaFinding } from '@docengine/core';
 import { INFORMATION_CHECKS } from '@docengine/animation';
 import { ChannelConfigError, resolveChannelConfig } from '@docengine/channel';
-import type { Database } from '@docengine/database';
+import { WHOLE_BOARD, type Database } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
 import { factIssueFindings, factIssuesOf, framePrechecks, loadFrameById, renderFrameDraft, type FrameCheckSection, type LoadedFrame } from '@docengine/script';
 import { approvedScript } from '@docengine/voice';
@@ -549,7 +549,7 @@ async function finishedRender(db: Database, projectId: string, renderId?: string
   const newest = { orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }] };
   const row = renderId
     ? await db.animationRender.findFirst({ where: { ...finished, id: renderId } })
-    : ((await db.animationRender.findFirst({ where: { ...finished, storyboard: { scope: 'FULL' } }, ...newest })) ?? (await db.animationRender.findFirst({ where: finished, ...newest })));
+    : ((await db.animationRender.findFirst({ where: { ...finished, storyboard: WHOLE_BOARD }, ...newest })) ?? (await db.animationRender.findFirst({ where: finished, ...newest })));
   if (!row) return null;
   const board = { id: row.storyboardId, version: row.storyboardVersion };
   const n = await db.animationRender.count({ where: { storyboardId: board.id, createdAt: { lte: row.createdAt } } });

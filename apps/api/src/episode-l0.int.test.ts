@@ -193,8 +193,8 @@ async function recorded(projectId: string, profile: string, ms: number): Promise
 }
 
 /** A story's render finished, and the Autopilot asked the Judge for its advice on it (at L0 that is all it does). */
-async function renderedAndAdvised(s: Run, projectId: string, judged: { verdict: 'PASS' | 'SEND_BACK' | 'ESCALATE'; summary: string; score: number }) {
-  const r = await rendered(db, projectId);
+async function renderedAndAdvised(s: Run, projectId: string, judged: { verdict: 'PASS' | 'SEND_BACK' | 'ESCALATE'; summary: string; score: number }, o: { asPreview?: boolean } = {}) {
+  const r = await rendered(db, projectId, o);
   s.studio.judgements.ANIMATION = [judged];
   await s.c.autopilot.advance(projectId, 'ANIMATION_RENDER succeeded');
   await quiet(s.c);
@@ -679,9 +679,10 @@ describe('KI-658: at L0 a story whose step failed waits for its owner to try it 
 
 /**
  * KI-968: the pilot at its second stop: story 1 made on its pages at L0 and finished, the Judge's advice on it given,
- * and its owner asked to watch it before the other stories are made (MOCK providers, scripted models).
+ * and its owner asked to watch it before the other stories are made (MOCK providers, scripted models). `asPreview`: as
+ * the real one was made, its storyboard approved as a preview on the whole recording (KI-992).
  */
-async function pilotWatching(s: Run, slug: string) {
+async function pilotWatching(s: Run, slug: string, o: { asPreview?: boolean } = {}) {
   const channel = await createChannel(db, { slug, name: 'Say What?', niche: 'True stories too strange to be made up', guide: sayWhatGuide(SAY_WHAT_PROFILE) }, 'test');
   await db.channel.update({ where: { id: channel.channelId }, data: { autonomyLevel: 'L0', voiceProfileFamilyId: await narratorOf(s) } });
   const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
@@ -708,7 +709,8 @@ async function pilotWatching(s: Run, slug: string) {
   await look();
   const profile = await voiceProfile(db);
   await voiced(p1, profile);
-  const r1 = await renderedAndAdvised(s, p1, { verdict: 'PASS', summary: 'It holds (test).', score: 8 });
+  const r1 = await renderedAndAdvised(s, p1, { verdict: 'PASS', summary: 'It holds (test).', score: 8 }, o);
+  expect((await db.project.findUniqueOrThrow({ where: { id: p1 } })).status).toBe(o.asPreview ? 'VOICE_COMPLETE' : 'STORYBOARD_APPROVED');
   expect(await look()).toMatchObject({ outcome: 'HELD' });
   const page = () => s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
   return { id: ep.id, frame: ep.frameProjectId, look, profile, p1, r1, page };
@@ -718,8 +720,8 @@ async function pilotWatching(s: Run, slug: string) {
  * KI-968: the pilot as it stands: story 1 made and kept at its stops, the other stories' scripts approved, everything
  * done by the owner on the stories' pages. The next look orders the stories.
  */
-async function pilotOrdering(s: Run, slug: string) {
-  const ep = await pilotWatching(s, slug);
+async function pilotOrdering(s: Run, slug: string, o: { asPreview?: boolean } = {}) {
+  const ep = await pilotWatching(s, slug, o);
   const { look } = ep;
   await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CONTINUE' });
   await look();
@@ -745,9 +747,13 @@ const fiveMinutesPass = (frame: string) => db.$executeRaw`UPDATE project_events 
 const heldUnder = async (frame: string, key: string) => (await db.projectEvent.findMany({ where: { projectId: frame, type: EPISODE_ESCALATED } })).filter((e) => EpisodeEscalatedData.parse(e.data).key === key).length;
 
 describe('KI-968: a finished story is never dropped, lost or left without a button', () => {
-  it('story 1 can still be kept after a "Fix this" that came to nothing: refused, or its render failed', async () => {
+  // KI-992: and with story 1 as the pilot's was made, its storyboard approved as a preview on the whole recording.
+  const MADE = [['its storyboard approved at its gate', {}], ['its storyboard approved as a preview', { asPreview: true }]] as const;
+  const slugOf = (slug: string, o: { asPreview?: boolean }) => (o.asPreview ? `${slug}-preview` : slug);
+
+  it.each(MADE)('story 1 can still be kept after a "Fix this" that came to nothing: refused, or its render failed (%s)', async (_, made) => {
     const s = await start();
-    const ep = await pilotWatching(s, 'say-what-l0-fix-failed');
+    const ep = await pilotWatching(s, slugOf('say-what-l0-fix-failed', made), made);
     const key = `first-watch:${ep.p1}:${ep.r1.judgementId}`;
     const refusedKey = `first-watch-refused:${ep.p1}:${ep.r1.storyboardId}`;
     const answer = async (action: 'CONTINUE' | 'CHANGE', note?: string) => {
@@ -825,9 +831,9 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     expect(after.now.sentence).not.toContain('Judge');
   });
 
-  it('reaches PRODUCING with story 1 kept after the Judge asked to drop it from the order; its owner is asked, and it cannot be replaced from the hold', async () => {
+  it.each(MADE)('reaches PRODUCING with story 1 kept after the Judge asked to drop it from the order; its owner is asked, and it cannot be replaced from the hold (%s)', async (_, made) => {
     const s = await start();
-    const ep = await pilotOrdering(s, 'say-what-l0-kept');
+    const ep = await pilotOrdering(s, slugOf('say-what-l0-kept', made), made);
     s.studio.judgements.EPISODE = [{ verdict: 'SEND_BACK', score: 4, summary: 'Story one repeats the opener (test).', fixes: [{ instruction: 'It repeats the opener (test).', target: 'story:K1' }] }];
     for (let i = 0; i < 4 && !(await episodeOf(ep.id)).holdReason; i++) await ep.look();
     const judged = await db.judgement.findFirstOrThrow({ where: { projectId: ep.frame, gate: 'EPISODE' } });
@@ -862,6 +868,10 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     expect(await db.project.findUniqueOrThrow({ where: { id: ep.p1 } })).toMatchObject({ archivedAt: null });
     expect(await db.episodeCandidate.findFirstOrThrow({ where: { episodeId: ep.id, projectId: ep.p1 } })).toMatchObject({ status: 'ACCEPTED' });
     expect(await db.episodeSegment.findFirstOrThrow({ where: { episodeId: ep.id, orderVersion: 1, storyProjectId: ep.p1 } })).toMatchObject({ status: 'RENDERED', animationRenderId: ep.r1.renderId });
+    // In the episode for good: nothing holds it over a story "rewound", and its lane asks nothing of its owner.
+    await ep.look();
+    expect(await heldUnder(ep.frame, `story-rewound:${ep.p1}:${(await db.project.findUniqueOrThrow({ where: { id: ep.p1 } })).phaseSeq}`)).toBe(0);
+    expect((await ep.page()).progress.stories.find((x) => x.projectId === ep.p1)).toMatchObject({ state: 'DONE', needsYou: null });
   });
 
   it('a finished render waits to be kept until it is kept: "I will re-plan it" with nothing changed, and a second render that failed, both bring it back', async () => {
