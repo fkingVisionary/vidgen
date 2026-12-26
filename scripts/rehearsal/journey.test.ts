@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { OWNER_HOLD_WORDS } from '../../packages/core/src/index.ts';
 import type { Memory } from './phone.ts';
 
 /**
@@ -12,7 +13,24 @@ import type { Memory } from './phone.ts';
  * episode at "Watch story 1" with a budget too small for the other stories (KI-985).
  */
 const HELD_AT = '2026-12-26T09:00:00.000Z';
-const SAID = 'Watch “The Rat Hunt”, the first story, finished.';
+const WATCH = {
+  kind: 'first-watch',
+  code: 'first-watch',
+  sentence: 'Watch “The Rat Hunt”, the first story, finished.',
+  choices: [
+    { action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5, laterUsd: 3.9 },
+    { action: 'CHANGE', label: 'Fix this', aboutUsd: null },
+  ],
+};
+/** The hold an owner meets who went on without raising the budget. */
+const TOO_SMALL = {
+  kind: 'escalation',
+  code: 'budget',
+  sentence:
+    'There is not enough left in this episode’s budget to start “The Clipping Years”. It needs to be at least $94 to ' +
+    'start it. To finish the episode, it needs to be about $117 (an estimate of what the whole episode costs).',
+  choices: [{ action: 'CONTINUE', label: OWNER_HOLD_WORDS.choice.raiseCap, aboutUsd: 4.5 }],
+};
 let dir: string;
 let server: Server;
 let child: ChildProcess | null = null;
@@ -22,6 +40,7 @@ let sent: string[];
 let refusals: number;
 let capUsd: number;
 let made: boolean;
+let hold: typeof WATCH | typeof TOO_SMALL;
 
 const episode = () => ({
   id: 'e1',
@@ -30,20 +49,7 @@ const episode = () => ({
   picks: [],
   cost: { spentUsd: 22 },
   firstStory: { stage: made ? 'REST' : 'WATCH' },
-  openHold: made
-    ? null
-    : {
-        kind: 'first-watch',
-        code: 'first-watch',
-        sentence: SAID,
-        details: null,
-        atGate1: false,
-        at: HELD_AT,
-        choices: [
-          { action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5, laterUsd: 3.9 },
-          { action: 'CHANGE', label: 'Fix this', aboutUsd: null },
-        ],
-      },
+  openHold: made ? null : { ...hold, details: null, atGate1: false, at: HELD_AT },
   progress: {
     now: { sentence: 'Waiting for you' },
     needsYou: [],
@@ -94,6 +100,7 @@ beforeEach(async () => {
   refusals = 0;
   capUsd = 88;
   made = false;
+  hold = WATCH;
   server = createServer((req, res) => {
     let text = '';
     req.on('data', (d) => (text += d));
@@ -161,4 +168,12 @@ it('answers a stop again in the next run where the answer did not get through', 
   // The budget is raised once; the stop is one stop, answered now.
   expect(sent).toEqual(['budget 117', 'CONTINUE', 'CONTINUE']);
   expect(second.memory.stops).toMatchObject([{ code: 'first-watch', since: HELD_AT, answered: true }]);
+});
+
+it('raises the budget before "Go on" where a hold asks for a bigger one', SLOW, async () => {
+  hold = TOO_SMALL;
+  const r = await run();
+  expect(r, r.out).toMatchObject({ code: 0 });
+  expect(sent).toEqual(['budget 117', 'CONTINUE']);
+  expect(r.memory.stops).toMatchObject([{ code: 'budget', chosen: hold.choices[0]!.label, answered: true }]);
 });
