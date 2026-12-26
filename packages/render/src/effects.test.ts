@@ -219,6 +219,19 @@ describe('ambience under music that is not even (KI-983)', () => {
     expect(r.report.ok).toBe(true);
   });
 
+  it('where the music rests in the only pause of its cue too: no other music measures that pause', async () => {
+    const steady = await level(lufs(() => -42));
+    const energies = lufs((b) => (b >= 80 && b < 120 ? -80 : -42));
+    const r = await level(energies);
+    expect(musicRests(prefixSums(energies), whole, gaps).rests.length).toBeGreaterThan(0);
+    // No more than a rest is told by under what the same music asks of it without the rest (it was 11 dB more).
+    const [under, asked] = [r, steady].map((x) => x.report.effects[0]!.gapRatioDb!);
+    expect(under! - asked!).toBeLessThan(MUSIC_REST_DB);
+    expect(r.report.bus.belowMusicDb!).toBeGreaterThanOrEqual(0);
+    expect(r.report.bus.restsBelowMusicDb!).toBeLessThan(0);
+    expect(r.report.ok).toBe(true);
+  });
+
   it('without music, or under music well over it: its figures, and nothing said of rests', async () => {
     const none = await levelEffects({ ...base, cues: [bed()], meter: scripted({ bed: -20 }) });
     const loud = await level(lufs(() => -25));

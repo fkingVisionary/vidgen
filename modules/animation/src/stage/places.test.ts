@@ -405,6 +405,7 @@ describe('no one pops up again at a cut (CUT-3)', () => {
 describe('someone looking at a thing or pointing to it faces it (KI-983)', () => {
   const PHONE = 'cast/props/orange-mobile-phone.png';
   const DOMINO = 'cast/props/domino-tile.png';
+  const SCREEN = 'cast/props/computer-screen.png';
   const MS = 4000;
   /** How each person faces at the end of the scene once everyone faces the action: true is to the left (drawings face right). */
   const facing = (p: RenderStageParams, o: { about?: ReadonlySet<string>; danger?: ReadonlyMap<string, number>; held?: ReadonlySet<string>; seated?: (sprite: string) => boolean } = {}) =>
@@ -472,6 +473,32 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
     expect([...facingThings(named, new Set([PHONE]))]).toEqual([['a1', 0.8]]);
   });
 
+  it('someone drawn turned to a person, or to something that is not standing there, is not turned to what is', () => {
+    // The words name the helicopter: the guard pointing at the robber turned his back on him for it.
+    const JET = 'cast/props/police-helicopter.png';
+    const about = new Set([JET]);
+    const two = (pose: string) =>
+      scene(HANGAR, [actor('a1', 'guard', 0.5, pose), actor('a2', 'robber', 0.22)], [prop('p1', JET, 0.8)]);
+    for (const pose of ['pointing-at-robber', 'staring-at-robber', 'looking-at-robber', 'point-with-stick-at-robber']) {
+      expect(facingThings(two(pose), about).size, pose).toBe(0);
+      expect(facing(two(pose), { about }), pose).toEqual([true, false]);
+    }
+    expect(facing(two('pointing'), { about })).toEqual([false, false]);
+    // One look at the robber among looks that name nothing is as much.
+    const both = two('pointing');
+    both.actors[0]!.poses.push({ atMs: 2000, sprite: 'cast/characters/guard/looking-at-robber.png' });
+    expect(facingThings(both, about).size).toBe(0);
+    // Alone beside a box: his watch, the camera, the sky and a side are not the box.
+    const BOX = 'cast/props/cash-box.png';
+    const alone = (pose: string) => scene(BASE, [actor('a1', 'guard', 0.35, pose)], [prop('p1', BOX, 0.15, 0.1)]);
+    const elsewhere = 'looking-at-watch looking-at-camera looking-up-at-sky pointing-up pointing-right facing-camera';
+    for (const pose of elsewhere.split(' ')) {
+      expect(facingThings(alone(pose)).size, pose).toBe(0);
+      expect(facing(alone(pose)), pose).toEqual([false]);
+    }
+    expect(facing(alone('looking-down'))).toEqual([true]);
+  });
+
   it('a danger beside them wins', () => {
     const p = scene(BASE, [actor('a1', 'technician', 0.52, 'pointing')], [prop('p1', PHONE, 0.8, 0.1)]);
     expect(facing(p)).toEqual([false]);
@@ -479,18 +506,59 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
   });
 
   it('someone seated since the shot before does not turn on their chair for it; one standing there turns a moment in', () => {
-    const at = (flip: boolean) => scene(BASE, [{ ...actor('a1', 'technician', 0.52, 'seated-looking-at-screen'), enter: { atMs: 0, from: 'here' }, flip }], [prop('p1', PHONE, 0.8, 0.1)]);
+    const sitter = actor('a1', 'technician', 0.52, 'seated-looking-at-screen');
+    const at = (flip: boolean) =>
+      scene(BASE, [{ ...sitter, enter: { atMs: 0, from: 'here' }, flip }], [prop('p1', SCREEN, 0.8, 0.1)]);
     const turns = (p: RenderStageParams, seated: (sprite: string) => boolean) => faceTheAction(p, MS, new Set(['a1']), seated, facingThings(p)).params.actors[0]!.turns ?? [];
     expect(facingThings(at(true)).size).toBe(1);
     expect(turns(at(true), () => true)).toEqual([]);
     expect(turns(at(true), () => false)).toHaveLength(1);
+    // Drawn on a seat at any time of the shot, they are not turned to it at all.
+    const isSeated = (sprite: string) => sprite.includes('seated');
+    expect(facingThings(at(true), undefined, isSeated).size).toBe(0);
+    const sits = at(true);
+    sits.actors[0]!.poses.unshift({ atMs: 0, sprite: 'cast/characters/technician/looking-at-screen.png' });
+    sits.actors[0]!.poses[1]!.atMs = 2000;
+    expect(facingThings(sits, undefined, isSeated).size).toBe(0);
+    expect(facingThings(sits, undefined, () => false).size).toBe(1);
   });
 
+  const NOTE = "1 person(s) face the thing they look at or point to, not the group's middle (KI-983)";
+  /** Shots of 4 s in one place through the scene builder. */
+  const build = (shots: RenderStageParams[], seated?: (sprite: string) => boolean) => {
+    const plain = { template: 'stage' as const, source: 'choreography' as const, notes: [], needs: [], fallback: null };
+    const planned = shots.map((params, i): PlannedScene => {
+      const id = `SH00${i + 1}`;
+      return { ...plain, id, shotKey: id, startMs: i * MS, endMs: (i + 1) * MS, params, fallbackReasons: [] };
+    });
+    const run = { has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000 };
+    const places = { rooms: new Map(), vehicles: new Map() };
+    return buildScenes({ planned, ...run, motion: 'cartoon', places, ...(seated ? { seated } : {}) });
+  };
+
   it('in the scene builder, with a note', () => {
-    const p = scene(BASE, [actor('a1', 'technician', 0.52, 'tapping')], [prop('p1', PHONE, 0.75, 0.1), prop('p2', PHONE, 0.81, 0.1)]);
-    const planned: PlannedScene = { id: 'SH001', shotKey: 'SH001', startMs: 0, endMs: MS, template: 'stage', params: p, source: 'choreography', notes: [], needs: [], fallback: null, fallbackReasons: [] };
-    const built = buildScenes({ planned: [planned], has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000, motion: 'cartoon', places: { rooms: new Map(), vehicles: new Map() } });
+    const phones = [prop('p1', PHONE, 0.75, 0.1), prop('p2', PHONE, 0.81, 0.1)];
+    const built = build([scene(BASE, [actor('a1', 'technician', 0.52, 'tapping')], phones)]);
     expect(facingAt((built.final[0]!.params as RenderStageParams).actors[0]!, MS)).toBe(false);
-    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining(["1 person(s) face the thing they look at or point to, not the group's middle (KI-983)"]));
+    expect(built.reports[0]!.notes).toEqual(expect.arrayContaining([NOTE]));
+  });
+
+  it('the note is only for someone the thing turned another way than they faced already', () => {
+    const built = build([scene(BASE, [actor('a1', 'technician', 0.3, 'pointing')], [prop('p1', PHONE, 0.8, 0.1)])]);
+    expect(facingAt((built.final[0]!.params as RenderStageParams).actors[0]!, MS)).toBe(false);
+    expect(built.reports[0]!.notes).not.toEqual(expect.arrayContaining([NOTE]));
+  });
+
+  it('someone seated from the first shot of a place faces whom they talk to in it, not the screen', () => {
+    const talks: StageActor['talk'] = [[500, 1500]];
+    const shot = (colleague: Partial<StageActor>, editor: Partial<StageActor>) => {
+      const sitter = { ...actor('a1', 'colleague', 0.55, 'seated-looking-at-screen'), ...colleague };
+      return scene(BASE, [sitter, { ...actor('a2', 'editor', 0.25), ...editor }], [prop('p1', SCREEN, 0.85, 0.1)]);
+    };
+    const shots = [shot({}, {}), shot({ talk: talks }, {}), shot({}, { talk: talks })];
+    const built = build(shots, (sprite) => sprite.includes('seated'));
+    const colleague = built.final.map((x) => (x.params as RenderStageParams).actors.find((a) => a.id === 'a1')!);
+    expect(colleague.map((a) => [facingAt(a, 0), facingAt(a, MS)])).toEqual([[true, true], [true, true], [true, true]]);
+    expect(built.reports[0]!.notes).not.toEqual(expect.arrayContaining([NOTE]));
   });
 });

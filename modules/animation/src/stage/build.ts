@@ -1,5 +1,5 @@
 import { RENDER_LIMITS, RenderStageParams, TRANSITION_MS, narratorZone, stageIssues, type AnimationRenderReport, type NarratorBleed, type NarratorBox, type StageActor, type StageCameraKey, type StageMotion, type StageProp } from '@docengine/core';
-import { STAGE_MOTION, cameraAt, facingAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
+import { STAGE_MOTION, cameraAt, longestStillMs, msToFrame, type CameraPose } from '@docengine/render';
 import { arrivals } from './arrivals.ts';
 import { closeUps, type CloseUpLook, type FillOf, type HeardWord } from './closeups.ts';
 import { clearedOut, dangerAsBuilt, dangerSafe, walksPastDanger, dangerZones, facingDanger, handlerByName, handlersPlanned, keptBackAsBuilt, waryAsBuilt, waryPick, waryStandIns, type SceneDanger, type WaryOpts } from './danger.ts';
@@ -1227,15 +1227,17 @@ function buildPass(a: Parameters<typeof buildScenes>[0], spots: Spots, facesOff:
     // pose, whose head is kept in place (KI-735).
     // ...and anyone kept back from a danger faces it (THREAT-1, KI-835).
     // Someone looking at a thing, or pointing to it, faces it (KI-983); a danger beside them wins.
-    const things = a.places ? facingThings(strode.params, a.about?.get(x.id)) : new Map<string, number>();
+    const things = a.places ? facingThings(strode.params, a.about?.get(x.id), a.seated) : new Map<string, number>();
     const dangersAt = facingDanger(strode.params, dangerHere);
-    const turning = a.places ? faceTheAction(strode.params, sceneMs, hold, a.seated, new Map([...things, ...dangersAt])) : null;
+    const faceWith = (toward: Map<string, number>) => faceTheAction(strode.params, sceneMs, hold, a.seated, toward);
+    const turning = a.places ? faceWith(new Map([...things, ...dangersAt])) : null;
     const turnedRaw = turning ? guarded(strode.params, 'facing the action', turning) : { params: strode.params, notes: [] };
     if (turning && turnedRaw.params === turning.params) f.notes.push(...turning.notes);
-    const toThings = turnedRaw.params.actors.filter((y) => {
-      const thing = dangersAt.has(y.id) ? undefined : things.get(y.id);
-      return thing !== undefined && facingAt(y, y.poses.at(-1)!.atMs) === y.x > thing;
-    });
+    // Only those the thing turns another way than they would face without it: the note counts what the rule did.
+    const byThings = things.size > 0 && turnedRaw.params === turning?.params;
+    const byGroup = byThings ? faceWith(dangersAt).params.actors : null;
+    const faces = (y: StageActor) => `${!!y.flip}:${y.turns ?? []}`;
+    const toThings = byGroup ? turnedRaw.params.actors.filter((y, k) => faces(y) !== faces(byGroup[k]!)) : [];
     if (toThings.length) f.notes.push(`${toThings.length} person(s) face the thing they look at or point to, not the group's middle (KI-983)`);
     // A pose added since (standing up to walk off, a turn) keeps the head in place too...
     const headsKept = a.poseHead ? guarded(turnedRaw.params, 'keeping each head in place at a turn', { params: withHeadsKept(turnedRaw.params, a.poseHead) }).params : turnedRaw.params;

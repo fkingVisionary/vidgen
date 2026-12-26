@@ -2189,14 +2189,18 @@ const AT_THEM = 0.08;
  * the frame's) turned a man alone just past the middle away from the two phones he was drawn tapping, on his other
  * side. Someone has an entry only where nothing is in doubt: no line of theirs in the shot, a drawing of theirs named
  * for it (turnedTo), and the things it can be standing in the picture all to one side of them, none of them at them.
- * The things it can be: those their own drawing names, else those the shot's words are about (`about`: framed.ts
- * thingsAbout), else, for someone alone, everything standing. Among others a look that names nothing may be at one of
- * them, so nobody turns their back on the group for it. A thing in someone's hands, riding on a shape, in a thought
- * bubble or in the air does not stand.
+ * The things it can be: those their own drawings name; where those name nothing, the ones the shot's words are about
+ * (`about`: framed.ts thingsAbout), else, for someone alone, everything standing. A drawing that names something else
+ * (someone in the shot, their watch, the camera, the sky) says it is none of these: a guard drawn pointing at the
+ * robber turned his back on him for the helicopter the words named. Among others a look that names nothing may be at
+ * one of them, so nobody turns their back on the group for it. A thing in someone's hands, riding on a shape, in a
+ * thought bubble or in the air does not stand. Nobody drawn on a seat (`seated`) has one: they turn round no more in
+ * the place (facedBy), and would sit with their back to whoever talks to them in its next shots.
  */
 export function facingThings(
   p: Pick<RenderStageParams, 'actors' | 'props' | 'shapes'>,
   about?: ReadonlySet<string>,
+  seated?: (sprite: string) => boolean,
 ): Map<string, number> {
   const out = new Map<string, number>();
   const endOf = (x: RenderStageParams['props'][number]) => x.keys[x.keys.length - 1]!;
@@ -2208,8 +2212,10 @@ export function facingThings(
   });
   if (!standing.length) return out;
   for (const a of p.actors) {
-    const looks = a.talk.length ? [] : a.poses.flatMap((x) => turnedTo(x.sprite) ?? []);
-    if (!looks.length) continue;
+    if (a.talk.length || a.poses.some((x) => seated?.(x.sprite))) continue;
+    const looks = a.poses.flatMap((x) => turnedTo(x.sprite) ?? []);
+    // Each look is at a thing standing here that it names, or names nothing.
+    if (!looks.length || !looks.every((l) => l.open || standing.some((x) => l.names(x.sprite)))) continue;
     const named = standing.filter((x) => looks.some((l) => l.names(x.sprite)));
     const told = named.length ? named : standing.filter((x) => about?.has(x.sprite));
     const xs = (told.length ? told : p.actors.length === 1 ? standing : []).map((x) => endOf(x).x);

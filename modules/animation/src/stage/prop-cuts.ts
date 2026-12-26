@@ -130,18 +130,41 @@ const TURNED_TO = new Set([
 ]);
 /** After one of those: they look about them, or behind them, not at the thing before them. */
 const ABOUT_THEM = new Set('about around round away back'.split(' '));
+/** After one of those: what follows is in their hands, not what they are turned to ("pointing-with-stick")... */
+const IN_THEIR_HANDS = new Set('with holding carrying gripping clutching'.split(' '));
+/** ...until one of these ("pointing-with-stick-at-map"). */
+const TOWARDS = new Set('at to toward towards'.split(' '));
+/**
+ * After one of those: words that name nothing they are turned to, nor another way than before them ("up", "left" and
+ * "side" do say another way). Any word not here is taken for a name: read as one, a word for how they look ("deflated")
+ * only leaves them facing the group, and a name read as no name turned them away from whom they point at.
+ */
+const NAMES_NOTHING = new Set(
+  'a an the on it this that these those something thing things down out ahead forward forwards'
+    .concat(' quietly closely carefully calmly nervously angrily sadly proudly')
+    .split(' '),
+);
 
 /**
  * Whether a pose's drawing is named for someone turned to a thing (KI-983: "pointing", "tapping-domino", not
- * "looking-around"): what tells whether it names a prop of the scene as that thing ("pointing-at-sacks" and the sacks),
- * or null.
+ * "looking-around"), or null. `names`: whether it names a prop of the scene as that thing ("pointing-at-sacks" and the
+ * sacks); `open`: it names nothing at all ("pointing", "looking-down"), so what it is turned to is anyone's guess.
  */
-export function turnedTo(pose: string): { names: (prop: string) => boolean } | null {
-  const words = nameOf(pose).split(/[^a-z]+/).filter(Boolean);
+export function turnedTo(pose: string): { names: (prop: string) => boolean; open: boolean } | null {
+  const words = nameOf(pose).split(/[^a-z]+/).filter((w) => w.length > 1);
   const at = words.findIndex((w) => TURNED_TO.has(w));
   const after = words.slice(at + 1);
   if (at < 0 || after.some((w) => ABOUT_THEM.has(w))) return null;
-  return { names: (prop) => thingWords(nameOf(prop)).some((t) => after.some((w) => sameThing(w, t))) };
+  let inHand = false;
+  const told = after.filter((w) => {
+    if (IN_THEIR_HANDS.has(w)) inHand = true;
+    else if (TOWARDS.has(w) || TURNED_TO.has(w)) inHand = false;
+    else return !inHand && !NAMES_NOTHING.has(w);
+    return false;
+  });
+  const things = told.filter((w) => w.length > 2);
+  const names = (prop: string) => thingWords(nameOf(prop)).some((t) => things.some((w) => sameThing(w, t)));
+  return { names, open: !told.length };
 }
 
 /**

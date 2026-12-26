@@ -267,7 +267,8 @@ export const musicWindows = (music: readonly { startMs: number; endMs: number; f
  * more than MUSIC_REST_DB under the middle of its own cue (each section plays another track). One quiet bar pushed a
  * bed down under it from its first second to its last (27 dB under its figure in a run on test sounds), where nobody
  * hears it. A cue is set lower under the words than in the voice's pauses, so each kind of window has its own middle:
- * the music under the words is no rest. `musicBus`: prefixSums of its block energies as they are measured.
+ * the music under the words is no rest. A pause's is never under the words': where the music rests in the only pause of
+ * its cue, the middle of the pauses is that rest. `musicBus`: prefixSums of its block energies as they are measured.
  */
 export const musicRests = (
   musicBus: Float64Array,
@@ -284,7 +285,8 @@ export const musicRests = (
   for (const m of music) {
     const own = musicWindows([m]).map((w) => ({ w, level: windowLufs(musicBus, w[0], w[1]), pause: pause(w) }));
     const middle = (inPause: boolean) => median(own.filter((x) => x.pause === inPause).map((x) => x.level)) ?? -Infinity;
-    const [words, pauses] = [middle(false), middle(true)];
+    const words = middle(false);
+    const pauses = Math.max(words, middle(true));
     for (const x of own) if (x.level >= (x.pause ? pauses : words) - MUSIC_REST_DB) loud.add(`${x.w[0]}:${x.w[1]}`);
   }
   const all = musicWindows(music);

@@ -533,7 +533,8 @@ function clearProps(props: readonly StageProp[], corner: NarratorBox, surfaces: 
       const x = round3(corner.x1 + hw + EPS);
       changed = true;
       // On a surface of the set there, else on the floor (a prop never hangs in the air; a large object stays on the floor).
-      const spot = restingPlace(x, prop.height, surfaces ?? null, floorOnly);
+      // As wide as it is drawn (KI-983): a wide thing was put on a table too narrow for it, or over its edge.
+      const spot = restingPlace(x, prop.height, surfaces ?? null, floorOnly, 2 * hw);
       const sitsClear = !floorOnly && !meets(propBox(prop, spot, aspect), corner) && Math.abs(spot.y - k.y) > 0.01;
       const y = sitsClear ? spot.y : floorOnly || k.y >= corner.y0 ? round3((surfaces?.floorY ?? FLOOR_Y) - prop.height / 2) : k.y;
       return { ...k, x: sitsClear ? spot.x : x, y };

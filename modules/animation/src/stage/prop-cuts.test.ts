@@ -496,6 +496,21 @@ describe('a pose named for someone turned to a thing (KI-983)', () => {
     expect(names('pointing-at-tray', SACK)).toBe(false);
     // The tray is in the hand that does not point.
     expect(names('tray-in-hand-pointing', TRAY)).toBe(false);
+    expect(names('pointing-with-tray', TRAY)).toBe(false);
+    expect(names('pointing-with-tray-at-boxes', BOXES)).toBe(true);
+    // A word of two letters is no thing: "in" is not the ink.
+    expect(names('peering-in', 'cast/props/ink-bottle.png')).toBe(false);
+  });
+
+  it('is open only where it names nothing at all: a person, a watch, the sky or a side is a look at that', () => {
+    const open = (pose: string) => turnedTo(sprite('officer', pose))!.open;
+    const nothing = 'pointing tapping pencil-tapping-down looking-down looking-at-it watching-quietly reaching-out '
+      .concat('point-with-report looking-down-holding-phone holding-report-tap');
+    const something = 'pointing-at-robber staring-robber looking-at-watch looking-at-camera facing-camera looking-up '
+      .concat('looking-up-at-sky pointing-right glance-side looking-behind pointing-with-stick-at-robber ')
+      .concat('looking-holding-phone-pointing-at-robber pointing-at-sack');
+    for (const pose of nothing.split(' ')) expect(open(pose), pose).toBe(true);
+    for (const pose of something.split(' ')) expect(open(pose), pose).toBe(false);
   });
 });
 
