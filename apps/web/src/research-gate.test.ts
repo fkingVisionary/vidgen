@@ -90,7 +90,7 @@ const LEFT = {
 } satisfies Partial<DossierView>;
 
 /** The research page of that project with its first version in review (drawn without a route: its address is ''). */
-const researchPage = (more: Partial<DossierView> = {}, titleClosed?: string | null) => {
+const researchPage = (more: Partial<DossierView> = {}, titleClosed?: string | null, titleNotes?: string[]) => {
   const project = waitingAt('RESEARCH');
   const dossier = {
     ...project.research!,
@@ -105,7 +105,7 @@ const researchPage = (more: Partial<DossierView> = {}, titleClosed?: string | nu
   };
   return drawn(createElement(ResearchPage), [
     [['project', ''], project],
-    [['research', '', undefined], { versions: [], dossier, storyRisks: [RISK], titleClosed }],
+    [['research', '', undefined], { versions: [], dossier, storyRisks: [RISK], titleClosed, titleNotes }],
   ]);
 };
 
@@ -169,6 +169,14 @@ describe('the research gate, on both pages that decide on it (KI-971)', () => {
     expect(sent!.body).toBe('{"title":"One Box Was Lighter"}');
     for (const closed of [undefined, "The presenter's parts are made already"])
       expect(researchPage({}, closed)).not.toContain('data-story-title');
+  });
+
+  it('says beside the title what a new one does not reach (KI-995)', () => {
+    const note = 'The presenter says this title in the lines already written.';
+    const html = researchPage({}, null, [note]);
+    expect(html.indexOf(note)).toBeGreaterThan(html.indexOf('Change the title'));
+    expect(html.indexOf(note)).toBeLessThan(html.indexOf('Approve research'));
+    expect(researchPage({}, null, [])).not.toContain('data-title-note');
   });
 
   it('asks before Reject at the research gate alone: another gate has no question that one could stay open under', () => {

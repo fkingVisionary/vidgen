@@ -95,7 +95,8 @@ export async function projectRoutes(app: FastifyInstance, c: AppContainer): Prom
   app.get('/api/projects/:id/research', async (req) => {
     const project = await requireProject(req.params);
     const { version } = z.object({ version: z.coerce.number().int().min(1).optional() }).parse(req.query ?? {});
-    const view = await loadResearchView(c.db, project.id, version);
+    const keepsStaging = c.env.ANIMATION_KEEP_STAGING === 'on';
+    const view = await loadResearchView(c.db, project.id, version, { keepsStaging });
     if (!view) throw new NotFoundError('Research dossier version', String(version));
     return view;
   });

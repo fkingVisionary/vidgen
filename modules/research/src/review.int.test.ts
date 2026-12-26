@@ -39,17 +39,31 @@ const fix = (action: string, o: Record<string, unknown> = {}) => ({
   ...o,
 });
 
-/** Answers the review with these issues as is (an older answer has no `appliesTo`); keeps the writing requests. */
+/** An event of the write-up. */
+type DatedEvent = ResearchDossierContent['timeline'][number];
+
+/**
+ * Answers the review with these issues as is (an older answer has no `appliesTo`); keeps the writing and the review
+ * requests. `events`: more events for the write-up's timeline.
+ */
 class ScriptedReview extends FakeResearchAI {
   readonly written: string[] = [];
+  readonly reviewed: string[] = [];
+  events: DatedEvent[] = [];
 
   constructor(readonly issues: Issue[]) {
     super();
   }
 
   override async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
-    if (req.task === 'research.synthesize') this.written.push(req.messages.map((m) => m.content).join('\n'));
+    const said = req.messages.map((m) => m.content).join('\n');
+    if (req.task === 'research.synthesize') this.written.push(said);
+    if (req.task === 'research.review') this.reviewed.push(said);
     const answer = await super.generateObject(req);
+    if (req.task === 'research.synthesize' && this.events.length) {
+      const o = answer.object as { timeline: DatedEvent[] };
+      return { ...answer, object: { ...o, timeline: [...o.timeline, ...this.events] } as T };
+    }
     return req.task === 'research.review' ? { ...answer, object: { issues: this.issues } as T } : answer;
   }
 }
@@ -138,6 +152,23 @@ describe('what the fact reviewer answers (KI-995; fake providers)', () => {
     for (const key of ['C006', 'C010']) {
       expect(claim(key)).toMatchObject({ verdict: 'ESTABLISHED', needsVerification: true });
     }
+  });
+
+  it('an event that rests on a myth goes, unless the review calls the claim more than that', async () => {
+    const event = { date: '1637', event: 'Everyone is ruined', approximate: false, claimKeys: ['C003'] };
+    const told = async (issues: Issue[]) => {
+      const s = setup(issues);
+      s.ai.events = [event];
+      const { projectId, job } = await research(s);
+      expect(job.status).toBe('SUCCEEDED');
+      // The review is shown the claim, and no event of it to remark on.
+      expect(s.ai.reviewed[0]).toContain('C003 [');
+      expect(s.ai.reviewed[0]).not.toContain(event.event);
+      return (await newest(projectId)).content.timeline.map((e) => e.event);
+    };
+    expect(await told([])).not.toContain(event.event);
+    const more = fix('SET_VERDICT', { verdict: 'DISPUTED', appliesTo: ['C003'] });
+    expect(await told([issue({ claimKeys: ['C003'], fix: more })])).toContain(event.event);
   });
 
   it('what it leaves to a person reaches them: the research stops at its review with the question first', async () => {

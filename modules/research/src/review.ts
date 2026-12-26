@@ -25,46 +25,87 @@ export const reviewUnavailable = (why: string): CoherenceIssue => ({
  * person decides on this research (computeQualityReport), so what is left open is put to them.
  *
  * KI-995: a contradiction names both claims, and its one fix used to change both: the claim the records prove was
- * removed with the wrong one. A fix now changes the claims it names (appliesTo). Where it names none and the issue is
- * about several, only a fix that makes them less certain goes to all; any other marks them to be checked.
+ * removed with the wrong one. A fix now changes the claims it names (appliesTo), and never another one in their place.
+ * Where it names none and the issue is about several, only a fix that makes them less certain goes to all; any other
+ * marks them to be checked.
  */
 export function applyReview(draft: DossierDraft, output: ReviewOutput, personReviews: boolean): CoherenceIssue[] {
   const known = new Set(draft.claims.map((c) => c.key));
   const claimIds = idsIn('claim', known);
+  const read = (keys: readonly string[]) => [...new Set(keys.filter((k) => k.trim()).flatMap(claimIds))];
   return output.issues.map((issue) => {
-    const claimKeys = [...new Set(issue.claimKeys.flatMap(claimIds))];
+    const claimKeys = read(issue.claimKeys);
     const left = { severity: issue.severity, description: issue.description, claimKeys };
-    const claims = draft.claims.filter((c) => claimKeys.includes(c.key));
     const open = issue.severity === 'CRITICAL' && personReviews ? FOR_YOU : LEFT;
-    if (!claims.length) {
-      // An earlier fix of this review removed every claim it is about.
-      const gone = claimKeys.filter((k) => known.has(k));
-      return { ...left, resolution: gone.length ? `Applied: ${gone.join(', ')} was removed already` : open };
+    // The claims of these that an earlier fix of this review removed.
+    const goneOf = (keys: readonly string[]) =>
+      keys.filter((k) => known.has(k) && !draft.claims.some((c) => c.key === k));
+    if (!draft.claims.some((c) => claimKeys.includes(c.key))) {
+      const gone = goneOf(claimKeys);
+      return { ...left, resolution: gone.length ? removedAlready(gone) : open };
     }
-    const only = (issue.fix.appliesTo ?? []).flatMap(claimIds);
-    const chosen = claims.filter((c) => only.includes(c.key));
-    return { ...left, resolution: applyFix(draft, issue.fix, chosen, claims) ?? open };
+    const only = read(issue.fix.appliesTo ?? []);
+    const settled = only.length > 0 && goneOf(only).length === only.length;
+    return { ...left, resolution: applyFix(draft, issue.fix, claimKeys, only, settled) ?? open };
   });
 }
 
+const removedAlready = (keys: readonly string[]) =>
+  `Applied: ${keys.join(', ')} ${keys.length > 1 ? 'were' : 'was'} removed already`;
+
 type Fix = ReviewOutput['issues'][number]['fix'];
 
-/** Applies one fix to the claims it is for; null: there was nothing to apply. */
-function applyFix(draft: DossierDraft, f: Fix, chosen: DraftClaim[], named: DraftClaim[]): string | null {
-  const targets = chosen.length ? chosen : named;
+/** What a fix asks for, in a word (null: nothing that can be applied). */
+function askedOf(f: Fix): string | null {
+  switch (f.action) {
+    case 'SET_VERDICT':
+      return f.verdict && `verdict ${f.verdict}`;
+    case 'SET_CONFIDENCE':
+      return f.confidence && `confidence ${f.confidence}`;
+    case 'SET_NEEDS_VERIFICATION':
+      return 'check';
+    case 'REMOVE_CLAIM':
+      return 'remove';
+    case 'NONE':
+      return null;
+  }
+}
+
+/**
+ * Applies one fix of an issue about `about` to the claims it is for (`only`; empty: it does not say). `settled`: every
+ * claim it is for is removed already. Null: there was nothing to apply.
+ */
+function applyFix(
+  draft: DossierDraft,
+  f: Fix,
+  about: readonly string[],
+  only: readonly string[],
+  settled: boolean,
+): string | null {
+  const asked = askedOf(f);
+  if (!asked) return null;
+  if (settled) return removedAlready(only);
+  const here = (keys: readonly string[]) => draft.claims.filter((c) => keys.includes(c.key));
   const reason = f.rationale.trim() ? ` (${f.rationale.trim()})` : '';
+  const flag = (claims: readonly DraftClaim[], why = '') => {
+    for (const c of claims) c.needsVerification = true;
+    return `Applied: flagged for verification: ${claims.map((c) => c.key).join(', ')}${why}${reason}`;
+  };
+  const named = here(about);
+  const chosen = named.filter((c) => only.includes(c.key));
+  if (only.length && !chosen.length) {
+    // It names claims, and none of them is one of this issue that is still here: never the others in their place.
+    return flag(here([...about, ...only]), `; its fix (${asked}) was for ${only.join(', ')}`);
+  }
+  const newVerdict = f.action === 'SET_VERDICT' && f.verdict !== 'DISPUTED';
+  // By the claims the issue names, not by those still here: with one of two removed, the other is still not said to be
+  // the one the fix is for.
+  if ((f.action === 'REMOVE_CLAIM' || newVerdict) && !chosen.length && about.length > 1) {
+    return flag(named, `; which of them to change was not said (${asked})`);
+  }
+  const targets = chosen.length ? chosen : named;
   const keys = targets.map((t) => t.key).join(', ');
   const whose = targets.length < named.length ? ` of ${keys}` : '';
-  const flag = () => {
-    for (const t of targets) t.needsVerification = true;
-  };
-  const newVerdict = f.action === 'SET_VERDICT' && f.verdict && f.verdict !== 'DISPUTED';
-  const changesFact = f.action === 'REMOVE_CLAIM' || newVerdict;
-  if (changesFact && !chosen.length && named.length > 1) {
-    flag();
-    const wanted = f.action === 'REMOVE_CLAIM' ? 'remove' : `verdict ${f.verdict}`;
-    return `Applied: flagged for verification: ${keys}; which of them to change was not said (${wanted})${reason}`;
-  }
   switch (f.action) {
     case 'SET_VERDICT':
       if (!f.verdict) return null;
@@ -78,7 +119,7 @@ function applyFix(draft: DossierDraft, f: Fix, chosen: DraftClaim[], named: Draf
       for (const t of targets) t.confidence = f.confidence;
       return `Applied: confidence${whose} → ${f.confidence}${reason}`;
     case 'SET_NEEDS_VERIFICATION':
-      flag();
+      for (const t of targets) t.needsVerification = true;
       return `Applied: flagged for verification${whose && `: ${keys}`}${reason}`;
     case 'REMOVE_CLAIM':
       draft.claims = draft.claims.filter((c) => !targets.includes(c));
@@ -127,10 +168,31 @@ const SAYS_DID_IT = /\b(?:convicted|guilty|stole|killed)\b/i;
 /** The same in a quotation, in any of its forms: where one is there, the quotation speaks for the claim. */
 const QUOTE_SAYS_DID_IT = /\b(?:convict|guilt|stole|steal|theft|thie[fv]|kill|murder)/i;
 /** A quotation that says less than that, or the opposite. */
-const QUOTE_SAYS_LESS = /\b(?:not guilty|acquitted|cleared|overturned|suspected|accused|alleged(?:ly)?)\b/i;
+const LESS =
+  'not guilty|acquitted|cleared|overturned|quashed|suspected|on suspicion|accused|alleged(?:ly)?|charged with';
+const QUOTE_SAYS_LESS = new RegExp(`\\b(?:${LESS})\\b`, 'i');
 /** A claim that already says it with care, or says that it was not so. */
-const SAID_WITH_CARE =
-  /\b(?:not|never|nobody|no one|without|wrongly|suspected|accused|alleged(?:ly)?|acquitted|cleared|overturned)\b/i;
+const SAID_WITH_CARE = new RegExp(`\\b(?:not|never|nobody|no one|without|wrongly|${LESS})\\b`, 'i');
+
+const CRIME = '(?:stole|steal|theft|thie[fv]|kill|murder)\\w*';
+/** Where the words about a suspicion or an acquittal end: what comes after may be the verdict. */
+const ITS_OWN = '\\b(?:and|but|who|was|were|found|pleaded|admitted|confessed|before|after|then|later|until)\\b';
+const VERDICT = '(?:convictions?|guilty verdicts?)';
+const UNDONE = '(?:overturned|quashed|set aside)';
+/**
+ * Where a quotation names the crime only to deny or suspect it ("acquitted of the murder", "accused of stealing"), or
+ * names a verdict that was undone. Without these words it speaks for the claim only if it says it somewhere else.
+ */
+const NAMED_ONLY = new RegExp(
+  [
+    `\\b(?:${LESS})\\b(?: that(?: \\w+){1,3} (?:was|were))?(?:(?!${ITS_OWN})[^.,;:]){0,60}?\\b(?:${CRIME}|guilt\\w*)` +
+      `(?:,? (?:and|or)(?: of)?(?: the)? ${CRIME})*`,
+    '\\bnot guilty\\b',
+    `\\b${VERDICT}\\b[^.;]{0,60}?\\b${UNDONE}\\b`,
+    `\\b${UNDONE}\\b[^.;]{0,60}?\\b${VERDICT}\\b`,
+  ].join('|'),
+  'gi',
+);
 
 /**
  * KI-995: what to ask the reviewer about by name: a claim that says a person was convicted, is guilty, stole or killed,
@@ -141,7 +203,7 @@ export function quoteQuestions(claims: readonly DraftClaim[]): string[] {
   return claims.flatMap((c) => {
     if (!SAYS_DID_IT.test(c.statement) || SAID_WITH_CARE.test(c.statement)) return [];
     const quotes = c.citations.filter((x) => x.stance === 'SUPPORTS').map((x) => x.quote);
-    if (quotes.some((q) => QUOTE_SAYS_DID_IT.test(q.replace(/\bnot guilty\b/gi, '')))) return [];
+    if (quotes.some((q) => QUOTE_SAYS_DID_IT.test(q.replace(NAMED_ONLY, ' ')))) return [];
     const less = quotes.map((q) => QUOTE_SAYS_LESS.exec(q)?.[0]).find(Boolean);
     return less ? [`${c.key}: the quotation says "${less.toLowerCase()}"; is the claim right?`] : [];
   });

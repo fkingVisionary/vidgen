@@ -118,6 +118,86 @@ describe('a fix changes the claims it is for (KI-995)', () => {
     }
   });
 
+  // Two issues name the same two claims, and the first removes the wrong one: only the right one is left to be hit.
+  it.each<[string, { claimKeys?: string[]; fix: Partial<Issue['fix']> }[], string[], RegExp]>([
+    [
+      'the same removal twice',
+      [
+        { fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } },
+        { fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } },
+      ],
+      ['C015 ESTABLISHED'],
+      /^Applied: C008 was removed already$/,
+    ],
+    [
+      'another verdict for the removed one',
+      [
+        { fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } },
+        { fix: { action: 'SET_VERDICT', verdict: 'MYTH', appliesTo: ['C008'], rationale: 'C008 is only in a novel' } },
+      ],
+      ['C015 ESTABLISHED'],
+      /^Applied: C008 was removed already$/,
+    ],
+    [
+      'a second removal that does not say which one',
+      [{ fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } }, { fix: { action: 'REMOVE_CLAIM' } }],
+      ['C015 ESTABLISHED to check'],
+      /^Applied: flagged for verification: C015; which of them to change was not said \(remove\)$/,
+    ],
+    [
+      'a fix for a claim the issue does not name',
+      [{ claimKeys: ['C015'], fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } }],
+      ['C008 ESTABLISHED to check', 'C015 ESTABLISHED to check'],
+      /^Applied: flagged for verification: C008, C015; its fix \(remove\) was for C008$/,
+    ],
+    [
+      'a fix for a claim there is not',
+      [{ claimKeys: ['C015'], fix: { action: 'SET_VERDICT', verdict: 'MYTH', appliesTo: ['C099'] } }],
+      ['C008 ESTABLISHED', 'C015 ESTABLISHED to check'],
+      /^Applied: flagged for verification: C015; its fix \(verdict MYTH\) was for C099$/,
+    ],
+    [
+      'an issue about one claim that is here and one that never was',
+      [{ claimKeys: ['C015', 'C404'], fix: { action: 'REMOVE_CLAIM' } }],
+      ['C008 ESTABLISHED', 'C015 ESTABLISHED to check'],
+      /^Applied: flagged for verification: C015; which/,
+    ],
+    // Honest ones, which still do what they say.
+    [
+      'the one that is left, where the second fix names it too',
+      [
+        { fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } },
+        { fix: { action: 'SET_VERDICT', verdict: 'PROBABLE', appliesTo: both } },
+      ],
+      ['C015 PROBABLE'],
+      /^Applied: verdict → PROBABLE$/,
+    ],
+    [
+      'an empty text in the list is no name',
+      [{ claimKeys: ['C008'], fix: { action: 'REMOVE_CLAIM', appliesTo: [''] } }],
+      ['C015 ESTABLISHED'],
+      /^Applied: removed C008$/,
+    ],
+  ])('never lands on another claim in its place: %s', (_name, asked, after, resolution) => {
+    const draft = two();
+    const answered = asked.flatMap((x) => answer({ claimKeys: both, ...x }).issues);
+    const issues = applyReview(draft, { issues: answered }, true);
+    expect(states(draft)).toEqual(after);
+    expect(issues.at(-1)!.resolution).toMatch(resolution);
+    // Nothing of a fix that was not applied is left in the notes of a claim it was not for.
+    const changed = /^Applied: verdict/.test(issues.at(-1)!.resolution);
+    if (!changed) expect(draft.claims.map((c) => c.notes).join('')).toBe('');
+  });
+
+  it('leaves an issue open that asks for nothing, also where the claim it speaks of was removed', () => {
+    const draft = two();
+    const removed = answer({ claimKeys: both, fix: { action: 'REMOVE_CLAIM', appliesTo: ['C008'] } });
+    const none = answer({ claimKeys: both, fix: { action: 'NONE', appliesTo: ['C008'] } });
+    const issues = applyReview(draft, { issues: [...removed.issues, ...none.issues] }, true);
+    expect(issues.at(-1)!.resolution).toBe('For you to decide');
+    expect(states(draft)).toEqual(['C015 ESTABLISHED']);
+  });
+
   it('is settled where an earlier fix removed all it was about', () => {
     const draft = two();
     const remove = answer({ claimKeys: ['C008'], fix: { action: 'REMOVE_CLAIM' } });
@@ -192,7 +272,49 @@ describe('a claim that says more than its quotations do is asked about by name (
       ['The letters were gone by morning', 'She was accused by the director'],
       'accused',
     ],
+    // The crime is named in the quotation all the same: only to deny it, to suspect it or to take it back.
+    [
+      'acquitted of the crime by its name',
+      'He was convicted of the murder',
+      ['The jury acquitted him of the murder'],
+      'acquitted',
+    ],
+    ['acquitted of theft', 'The clerk was convicted of the theft', ['The clerk was acquitted of theft'], 'acquitted'],
+    ['accused of stealing', 'He stole the gold', ['He was accused of stealing the gold'], 'accused'],
+    ['suspected of killing', 'He killed the guard', ['He was suspected of killing the guard'], 'suspected'],
+    ['overturned later', 'He was convicted', ['His conviction was overturned on appeal'], 'overturned'],
+    [
+      'overturned, the other way round',
+      'He was convicted',
+      ['Three judges quashed his conviction for murder'],
+      'quashed',
+    ],
+    ['not guilty of it', 'He was guilty', ['The jury found him not guilty of the murder'], 'not guilty'],
+    ['two crimes', 'He killed the guard', ['She was cleared of theft and murder'], 'cleared'],
+    ['told as alleged', 'He stole the letters', ['Police alleged that he was the thief'], 'alleged'],
+    ['allegedly', 'He stole the letters', ['He allegedly stole them at night'], 'allegedly'],
+    ['only charged', 'He killed the guard', ['He was charged with the murder in May'], 'charged with'],
     // Honest lines, which ask nothing.
+    [
+      'accused of it, then convicted of it',
+      'The clerk was convicted of the theft',
+      ['The clerk accused of the theft was convicted in June'],
+      null,
+    ],
+    ['the accused owned up', 'He stole the gold', ['The accused pleaded guilty to the theft'], null],
+    ['suspected and then found out', 'She stole them', ['She was suspected of the theft, and she stole again'], null],
+    [
+      'convicted, whatever came later',
+      'He was convicted in 1857',
+      ['He was convicted in 1857, but the conviction was quashed'],
+      null,
+    ],
+    [
+      'the claim says itself that he was only charged',
+      'He was charged with having killed the guard',
+      ['He was charged with the murder'],
+      null,
+    ],
     [
       'the quotation says it in another form',
       'She stole the letters',

@@ -5,6 +5,7 @@ import {
   buildDraft,
   idsIn,
   normalizeDraft,
+  restsOnMyths,
   type DossierDraft,
   type DraftCitation,
   type DraftClaim,
@@ -294,6 +295,24 @@ describe('normalizeDraft — no verdict claims more than its citations allow', (
     expect(draft.content.myths).toHaveLength(1);
     expect(notes).toEqual(['timeline: removed an entry that rests only on a myth (it stays under myths)']);
     expect(normalizeDraft(draft, makeSources())).toEqual([]);
+  });
+
+  it('keeps such an event until the review is in: it goes with a myth, and stays with a claim that is none (KI-995)', () => {
+    const after = (verdict: ClaimVerdict) => {
+      const timeline = [{ date: '1637', event: 'Everyone ruined', approximate: false, claimKeys: ['C002'] }];
+      const both = [cite('src2'), cite('src7', 'CONTRADICTS')];
+      const claims = [claim('C002', 'MYTH', both, { popularVersion: 'All were ruined' })];
+      const draft: DossierDraft = { summary: 'summary', claims, content: { ...emptyContent(), timeline } };
+      expect(normalizeDraft(draft, makeSources(), { beforeReview: true })).toEqual([]);
+      expect(draft.content.timeline).toHaveLength(1);
+      expect(draft.content.timeline.filter(restsOnMyths(draft))).toHaveLength(1);
+      draft.claims[0]!.verdict = verdict; // what the review made of it
+      normalizeDraft(draft, makeSources());
+      return draft.content.timeline.map((t) => t.event);
+    };
+    expect(after('MYTH')).toEqual([]);
+    expect(after('PROBABLE')).toEqual(['Everyone ruined']);
+    expect(after('DISPUTED')).toEqual(['Everyone ruined']);
   });
 
   it('is idempotent', () => {

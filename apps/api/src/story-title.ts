@@ -48,6 +48,81 @@ export async function storyTitleClosed(db: Database | Tx, projectId: string): Pr
   return `The presenter's parts are ${state}, and they show this title: it cannot be changed any more`;
 }
 
+/** What STORY_TITLE_CHANGED carries of the title before it. */
+const TitleChange = z.object({ from: z.string() });
+
+/** A text as its words alone, for comparing: " the clock that ran backwards ". */
+const words = (text: string) => ` ${(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ')} `;
+
+/**
+ * The first of these titles that is in these lines, whatever its capitals and marks (null: none). One word alone is no
+ * sign of a title: "Gold" is in many lines.
+ */
+export function titleSaidIn(titles: readonly string[], lines: readonly string[]): string | null {
+  const said = lines.map(words);
+  return titles.find((t) => words(t).trim().includes(' ') && said.some((line) => line.includes(words(t)))) ?? null;
+}
+
+/**
+ * KI-995: what another title does not change, or changes beyond the title, for beside the field: nothing else says it.
+ *   - The presenter may say a story's title in the lines between the stories, and those are written and recorded before
+ *     the parts that close the field are made: the voice would go on saying a title the screen does not show.
+ *   - With `keepsStaging` (ANIMATION_KEEP_STAGING=on) the next video of a story takes the scenes of its last one, but
+ *     only while the choreographer is told the very same things, and the title is one of them (stagingTold).
+ *   - The pitch keeps its own title, for the check that no story is told twice.
+ */
+export async function storyTitleNotes(
+  db: Database,
+  projectId: string,
+  o: { keepsStaging: boolean },
+): Promise<string[]> {
+  const project = await db.project.findUnique({
+    where: { id: projectId },
+    select: { title: true, episodeId: true },
+  });
+  if (!project?.episodeId) return [];
+  const { title, episodeId } = project;
+  const [episode, pitch, changes, videos] = await Promise.all([
+    db.episode.findUnique({ where: { id: episodeId }, select: { frameProjectId: true } }),
+    db.episodeCandidate.findUnique({ where: { projectId }, select: { title: true } }),
+    db.projectEvent.findMany({
+      where: { projectId, type: EVENT.STORY_TITLE_CHANGED },
+      orderBy: { createdAt: 'desc' },
+      select: { data: true },
+    }),
+    o.keepsStaging ? db.animationRender.count({ where: { projectId, status: 'SUCCEEDED' } }) : 0,
+  ]);
+  const script =
+    episode &&
+    (await db.script.findFirst({
+      where: { projectId: episode.frameProjectId },
+      orderBy: { version: 'desc' },
+      select: { status: true, blocks: { select: { text: true } } },
+    }));
+  // Lines that were turned down are written again, and read the title as it is then.
+  const lines = script && script.status !== 'REJECTED' ? script.blocks.map((b) => b.text) : [];
+  const earlier = changes.flatMap((c) => TitleChange.safeParse(c.data).data?.from ?? []);
+  const said = titleSaidIn([title, ...earlier], lines);
+  const notes: string[] = [];
+  if (said === title) {
+    notes.push(
+      'The presenter says this title in the lines already written. A new title here does not change those lines.',
+    );
+  } else if (said) {
+    notes.push(`The presenter still says an earlier title, “${said}”, in the lines already written.`);
+  }
+  if (videos) {
+    notes.push(
+      'This story has a finished video, and that one stays as it is. With another title, its next video is made from ' +
+        'new scenes: that costs more, and scenes you liked may change.',
+    );
+  }
+  if (pitch && pitch.title !== title) {
+    notes.push(`On the episode's page you may still see “${pitch.title}”: that is the title it was pitched with.`);
+  }
+  return notes;
+}
+
 /**
  * Changes a story's title, with who and what in its history. Its address stays, and so does the title of its pitch:
  * the check that no story is told twice reads that one.

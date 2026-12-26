@@ -193,11 +193,26 @@ function disagreement(against: readonly DraftSource[], supported: boolean): stri
 }
 
 /**
+ * KI-995: whether an event rests on nothing but myths. The gate refuses such an event, and no prompt says so: it leaves
+ * the timeline, and the myth itself stays. Only once the review is in: it may call the claim more than a myth, and an
+ * event dropped before it could not come back. Until then the review is not shown it.
+ */
+export function restsOnMyths(draft: Pick<DossierDraft, 'claims'>): (event: { claimKeys: string[] }) => boolean {
+  const myths = new Set(draft.claims.filter((c) => c.verdict === 'MYTH').map((c) => c.key));
+  return (event) => event.claimKeys.every((k) => myths.has(k));
+}
+
+/**
  * Deterministic rules applied after the model (and after automatic review
  * fixes): the model proposes verdicts, these rules make sure no verdict
  * claims more certainty than its citations allow. Every change is reported.
+ * `beforeReview`: the review still follows, so what it may put right is left standing (restsOnMyths).
  */
-export function normalizeDraft(draft: DossierDraft, sources: ReadonlyMap<string, DraftSource>): string[] {
+export function normalizeDraft(
+  draft: DossierDraft,
+  sources: ReadonlyMap<string, DraftSource>,
+  o: { beforeReview?: boolean } = {},
+): string[] {
   const notes: string[] = [];
 
   // 1. Unique claim keys.
@@ -292,13 +307,15 @@ export function normalizeDraft(draft: DossierDraft, sources: ReadonlyMap<string,
         notes.push(`${name}: removed an entry that rests on no claim`);
         return false;
       });
-  // KI-995: the gate refuses an event that rests on nothing but a myth, and no prompt says so; the myth itself stays.
-  const myths = new Set(draft.claims.filter((c) => c.verdict === 'MYTH').map((c) => c.key));
-  content.timeline = requireClaims('timeline', content.timeline).filter((e) => {
-    if (!e.claimKeys.every((k) => myths.has(k))) return true;
-    notes.push('timeline: removed an entry that rests only on a myth (it stays under myths)');
-    return false;
-  });
+  content.timeline = requireClaims('timeline', content.timeline);
+  if (!o.beforeReview) {
+    const myth = restsOnMyths(draft);
+    content.timeline = content.timeline.filter((e) => {
+      if (!myth(e)) return true;
+      notes.push('timeline: removed an entry that rests only on a myth (it stays under myths)');
+      return false;
+    });
+  }
   content.keyFigures = requireClaims('keyFigures', content.keyFigures);
   content.priceEvidence = requireClaims('priceEvidence', content.priceEvidence);
   content.myths = requireClaims('myths', content.myths);

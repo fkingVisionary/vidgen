@@ -87,7 +87,7 @@ export function ResearchPage() {
         </p>
       </div>
 
-      {research.data.titleClosed === null && <StoryTitle project={p} />}
+      {research.data.titleClosed === null && <StoryTitle project={p} notes={research.data.titleNotes ?? []} />}
 
       {p.status === 'RESEARCH_REVIEW' && d.status === 'IN_REVIEW' && (
         <ApprovalPanel
@@ -186,9 +186,10 @@ const TITLE_MAX = 100;
 
 /**
  * KI-995: a story's title comes from its pitch, before any research, and is shown in the video. Here, beside the facts,
- * it can be changed for as long as nothing that shows it is made.
+ * it can be changed for as long as nothing that shows it is made. `notes`: what a new title does not reach, said before
+ * it is changed and after.
  */
-function StoryTitle({ project: p }: { project: ProjectDetailView }) {
+function StoryTitle({ project: p, notes }: { project: ProjectDetailView; notes: readonly string[] }) {
   const [draft, setDraft] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const save = useMutation({
@@ -240,6 +241,11 @@ function StoryTitle({ project: p }: { project: ProjectDetailView }) {
           </div>
         </>
       )}
+      {notes.map((note) => (
+        <p key={note} className="mt-2 text-amber-900" data-title-note>
+          {note}
+        </p>
+      ))}
       {save.isError && <p className="mt-2 text-red-700">{save.error.message}</p>}
     </section>
   );

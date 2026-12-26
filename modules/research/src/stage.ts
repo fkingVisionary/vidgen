@@ -16,7 +16,14 @@ import { CostCeilingError, RESEARCH_FAILURE_MESSAGES, ResearchInsufficientError,
 import { ProviderError, outOfCredit, type ObjectGenerationRequest, type ObjectGenerationResult, type ProviderInfo } from '@docengine/providers';
 import { DEFAULT_RESEARCH_CONFIG, RESEARCH_REFERENCE_MINUTES, scaleResearchConfig, type ResearchConfig } from './config.ts';
 import { EXCLUDED_DOMAINS, isExcludedDomain, preferredDomains, sourceTypeHint } from './domains.ts';
-import { buildDraft, normalizeDraft, type DossierDraft, type DraftSource, type EvidenceRecord } from './draft.ts';
+import {
+  buildDraft,
+  normalizeDraft,
+  restsOnMyths,
+  type DossierDraft,
+  type DraftSource,
+  type EvidenceRecord,
+} from './draft.ts';
 import {
   PROMPT_VERSION,
   eraKeyOf,
@@ -299,7 +306,7 @@ class ResearchRun {
       retrieved.map((r) => [r.sourceId, { id: r.sourceId, key: r.key, url: r.url, domain: r.domain, sourceType: r.sourceType, retrieved: true, duplicateOfId: r.duplicateOfId }]),
     );
     const { draft, notes } = buildDraft(synthesis, evidence, plan);
-    notes.push(...normalizeDraft(draft, sources));
+    notes.push(...normalizeDraft(draft, sources, { beforeReview: true }));
     const review = (await this.restoreReview()) ?? (await this.requestReview(draft, sources, evidence));
     const answered = !('unavailable' in review);
     const issues = answered ? applyReview(draft, review, this.personReviews) : [reviewUnavailable(review.unavailable)];
@@ -1239,7 +1246,9 @@ class ResearchRun {
         return `${c.key} [${c.importance}|${c.verdict}|${c.confidence}] ${c.statement}${c.popularVersion ? ` | popular: ${c.popularVersion}` : ''}${c.notes ? ` | notes: ${c.notes}` : ''}${cites ? ` | ${cites}` : ''}`;
       })
       .join('\n');
-    const sections = JSON.stringify({ timeline: draft.content.timeline, myths: draft.content.myths, ...(this.framing.lens === 'economic-history' ? { priceEvidence: draft.content.priceEvidence } : {}) }, null, 0);
+    const myth = restsOnMyths(draft);
+    const timeline = draft.content.timeline.filter((e) => !myth(e));
+    const sections = JSON.stringify({ timeline, myths: draft.content.myths, ...(this.framing.lens === 'economic-history' ? { priceEvidence: draft.content.priceEvidence } : {}) }, null, 0);
 
     const asked = quoteQuestions(draft.claims);
     const questions = asked.length ? `\n\nCheck these claims by name:\n${asked.join('\n')}` : '';

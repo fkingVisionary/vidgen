@@ -167,6 +167,84 @@ describe('what the check of the facts left to the owner (KI-995)', () => {
     ['a name with marks in it', ["Ann O'Neil-Smith was arrested."], ["Ann O'Neil-Smith"], ["Ann O'Neil-Smith"]],
     ['two people of one name', ['J. Harris was arrested.'], ['J. Harris', 'T. Harris'], ['J. Harris']],
     ['nobody by name', ['A clerk was arrested.'], [], []],
+    // The sentence itself, where no fact says "sentenced" or "convicted".
+    [
+      'transported for life',
+      ['Tom Harris was arrested in 1855.', 'Harris was transported for life.'],
+      ['Tom Harris'],
+      [],
+    ],
+    [
+      'years of transportation, for two by name',
+      ['Tom Harris and Ann Lee were tried.', 'Harris and Lee were each given fourteen years of transportation.'],
+      ['Tom Harris', 'Ann Lee'],
+      [],
+    ],
+    [
+      'years in prison',
+      ['Tom Harris was arrested.', 'Harris got eight years in prison in February 2017.'],
+      ['Tom Harris'],
+      [],
+    ],
+    ['hard labour', ['Tom Harris was tried.', 'Harris did two years’ hard labour.'], ['Tom Harris'], []],
+    // Told of all of them together, with no names.
+    [
+      'all three',
+      ['Tom Harris and Ann Lee were arrested.', 'All three were found guilty in 2017.'],
+      ['Tom Harris', 'Ann Lee'],
+      [],
+    ],
+    [
+      'all three, and what one of them got',
+      ['Tom Harris and Ann Lee were arrested.', 'All three were found guilty, and Harris got the longest term.'],
+      ['Tom Harris', 'Ann Lee'],
+      [],
+    ],
+    ['they', ['Tom Harris was tried.', 'They were acquitted within the hour.'], ['Tom Harris'], []],
+    ['the charges', ['Tom Harris was charged with theft.', 'The charges were dropped.'], ['Tom Harris'], []],
+    // Words of that kind about something else, which still ask.
+    [
+      'both, of two who are named',
+      ['Jo Kay was charged.', 'Tom Harris and Ann Lee were tried, and both were convicted.'],
+      ['Jo Kay', 'Tom Harris', 'Ann Lee'],
+      ['Jo Kay'],
+    ],
+    [
+      'others, and the verdict on one by name',
+      ['Tom Harris was arrested.', 'They were stopped after Ann Lee was acquitted.'],
+      ['Tom Harris', 'Ann Lee'],
+      ['Tom Harris'],
+    ],
+    [
+      'other people set free',
+      ['Tom Harris was arrested.', 'Both guards were released unhurt.', 'They were released at dawn.'],
+      ['Tom Harris'],
+      ['Tom Harris'],
+    ],
+    [
+      'the charges against somebody else',
+      ['Tom Harris was charged with theft.', 'The charges against the porter were dropped.'],
+      ['Tom Harris'],
+      ['Tom Harris'],
+    ],
+    [
+      'what he transported',
+      ['Tom Harris was arrested.', 'Harris transported the gold.'],
+      ['Tom Harris'],
+      ['Tom Harris'],
+    ],
+    [
+      'what he may get',
+      ['Tom Harris was arrested.', 'Harris faces up to ten years in prison.', 'He could be sent to prison.'],
+      ['Tom Harris'],
+      ['Tom Harris'],
+    ],
+    [
+      'years of something else',
+      ['Tom Harris was arrested.', 'Harris was eight years in office.'],
+      ['Tom Harris'],
+      ['Tom Harris'],
+    ],
   ])('%s', (_, facts, people, unfinished) => {
     expect(unfinishedCases(dossier(facts, people))).toEqual(unfinished);
   });
@@ -182,7 +260,7 @@ describe('what the check of the facts left to the owner (KI-995)', () => {
     const d = dossier(['Tom Harris was arrested.'], ['Tom Harris'], [left({})]);
     expect(leftToYou(d).map((x) => x.text)).toEqual([
       'The summary says he was paid; no fact does',
-      'The research does not say how the case against Tom Harris ended.',
+      'No fact was found that says how the case against Tom Harris ended. It may be told in other words.',
     ]);
     d.claims[0]!.verdict = 'MYTH';
     expect(unfinishedCases(d)).toEqual([]);
