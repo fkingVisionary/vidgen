@@ -43,9 +43,10 @@ import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
 import { DEFAULT_SCRIPT_CONFIG, type ScriptConfig } from './config.ts';
 import { allBlocks, parseRef, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
 import { BANNED_BRIDGES, EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt, frameStyleOverride } from './episode-prompts.ts';
+import { doubtTold } from './evidence.ts';
 import { withFictionPolicy, withHonestyLabels } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
-import { WORDING, inventedInteriorities } from './rules.ts';
+import { DOUBT_ELSEWHERE, WORDING, inventedInteriorities } from './rules.ts';
 import { EpisodeFactCheckOutput } from './schemas.ts';
 import { loadById, saveVersion, toDraft } from './store.ts';
 
@@ -165,7 +166,8 @@ export interface FrameEvidence {
   /** Every claim, by its (prefixed) key. */
   readonly claims: ReadonlyMap<string, unknown>;
   textFor(keys: readonly string[]): string;
-  claim(key: string): { verdict: ClaimVerdict } | undefined;
+  /** Its statement says what a doubt has to be about (KI-997). */
+  claim(key: string): { verdict: ClaimVerdict; statement: string } | undefined;
   /** A claim's verified quotations (the words a quotation mark may hold). */
   verifiedQuotes(key: string): string[];
   /** Every word the dossiers use. */
@@ -1075,10 +1077,12 @@ export function checkCitations(s: FrameCheckSection, evidence?: FrameEvidence): 
 /**
  * The words keep to the evidence (SAY_WHAT.md §5), in every block, FRAMING included: each claim that is not ESTABLISHED
  * worded as its verdict requires (the script rules' WORDING: PROBABLE hedged, DISPUTED contested, UNVERIFIED
- * unconfirmed, MYTH told as the story people tell, and only in an UNCERTAIN block); every quotation a verified
- * quotation of a cited claim (or the presenter's own words); and no thought, feeling or motive given to anyone the
- * sources do not record (the script rules' inventedInteriority: the channel invents none). The presenter (`presenter`:
- * their names) speaks for themself: "Professor Quill thinks you will love this one." invents nobody's thought.
+ * unconfirmed, MYTH told as the story people tell, and only in an UNCERTAIN block), and a doubt in everyday words said of
+ * that claim, as in a story (doubtTold, KI-997: "Nobody can prove that Vinter did it." excuses nothing else); every
+ * quotation a verified quotation of a cited claim (or the presenter's own words); and no thought, feeling or motive
+ * given to anyone the sources do not record (the script rules' inventedInteriority: the channel invents none). The
+ * presenter (`presenter`: their names) speaks for themself: "Professor Quill thinks you will love this one." invents
+ * nobody's thought.
  */
 export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = [], presenter: readonly string[] = []): FrameFinding[] {
   const names = evidenceNames(evidence);
@@ -1092,7 +1096,13 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
       const rule = verdict ? WORDING[verdict] : undefined;
       if (!rule) continue;
       const mythOutside = verdict === 'MYTH' && b.infoClass !== 'UNCERTAIN';
-      if (mythOutside || !rule.pattern.test(b.text)) out.push(finding('WORDING', 'PROBLEM', s, ref, `${at}: ${k} ${rule.what}${mythOutside ? ` (and a myth is told in an UNCERTAIN block, not ${b.infoClass})` : ''}`));
+      if (!mythOutside && doubtTold(b.text, k, b.claimKeys, evidence)) continue;
+      const why = mythOutside
+        ? ` (and a myth is told in an UNCERTAIN block, not ${b.infoClass})`
+        : rule.pattern.test(b.text)
+          ? DOUBT_ELSEWHERE
+          : '';
+      out.push(finding('WORDING', 'PROBLEM', s, ref, `${at}: ${k} ${rule.what}${why}`));
     }
     for (const q of looseQuotes(b.text, b.claimKeys, evidence, ownWords)) {
       out.push(finding('QUOTE', 'PROBLEM', s, ref, `${at}: "${clip(q, 90)}" is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks`));
@@ -2171,11 +2181,14 @@ function claimsForNames(
   const said = sentences(b.text);
   const tokensOf = (ws: readonly string[]) => ws.flatMap((w) => wordTokens(w));
   const capitals = (key: string) => new Set(nameRuns(evidence.textFor([key])).flatMap(tokensOf));
-  const fits = (key: string) => {
+  const fits = (key: string, cites: readonly string[]) => {
     const verdict = evidence.claim(key)?.verdict;
     if (!verdict || (rules.payoff.has(key) && ahead.includes(storyOfKey(key)))) return false;
-    if (verdict === 'ESTABLISHED') return true;
-    return b.infoClass === 'UNCERTAIN' && WORDING[verdict]?.pattern.test(b.text) === true;
+    const all = [...cites, key];
+    const told = (k: string, beside: readonly string[]) => doubtTold(b.text, k, beside, evidence);
+    // A word both claims have shows no longer which one a doubt is about: a doubt that is told stays told (KI-997).
+    if (cites.some((k) => told(k, cites) && !told(k, all))) return false;
+    return verdict === 'ESTABLISHED' || (b.infoClass === 'UNCERTAIN' && told(key, all));
   };
   // What the block says that these claims do not give, its names apart.
   const lacks = (cites: readonly string[]) => {
@@ -2220,7 +2233,7 @@ function claimsForNames(
     const key = holding.find((k) => {
       const words = new Set(wordTokens(evidence.textFor([k])));
       const excused = names.filter((n) => words.has(wordTokens(n)[0]!) && !given(n));
-      return fits(k) && excused.every((n) => gives(k, n)) && lacks([...cites, k]) === lacks(cites);
+      return fits(k, cites) && excused.every((n) => gives(k, n)) && lacks([...cites, k]) === lacks(cites);
     });
     if (key) out.push({ name, key });
   }

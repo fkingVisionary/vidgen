@@ -1,3 +1,4 @@
+import type { ClaimVerdict } from '@docengine/core';
 import { extractFigures, isYear, sentences, wordTokens, type EvidenceBase } from '@docengine/story/shared';
 import { moneyMentions, unitFor } from '@docengine/writing';
 import { contentWords, topicWords } from './craft.ts';
@@ -86,7 +87,7 @@ export function doubtTold(
   text: string,
   key: string,
   claimKeys: readonly string[],
-  evidence: Pick<EvidenceBase, 'claim'>,
+  evidence: { claim(key: string): { verdict: ClaimVerdict; statement: string } | undefined },
 ): boolean {
   const claim = evidence.claim(key);
   const words = claim ? DOUBTS[claim.verdict] : undefined;

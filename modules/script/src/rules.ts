@@ -1,4 +1,4 @@
-import { HEDGE_PATTERN, SCRIPT_TIMING, scriptTiming, type ClaimVerdict, type RuntimeTarget, type ScriptBlockClass, type ScriptIssue } from '@docengine/core';
+import { HEDGE_PATTERN, PRESENT_HEDGE_PATTERN, SCRIPT_TIMING, scriptTiming, type ClaimVerdict, type RuntimeTarget, type ScriptBlockClass, type ScriptIssue } from '@docengine/core';
 import {
   INTERACTION_VERBS,
   MENTAL_VERBS,
@@ -20,7 +20,7 @@ import { blockFigures, figuresResting } from './figures.ts';
 import { doubtTold, evidenceInvariants } from './evidence.ts';
 import { craftFindings, humanIn, inEscalation, partOfRefrain, protectedBlocks, renderTrimPlan, trimPlan, type Refrain, type TrimPlan } from './craft.ts';
 import { allBlocks, fictionalMentions, sectionDurationSec, spokenDevices, type DraftBlock, type DraftSection, type ScriptDraft } from './draft.ts';
-import { DISPUTED_PATTERN, DOUBTS, MYTH_PATTERN, UNVERIFIED_PATTERN, eitherApostrophe, stem } from './wording.ts';
+import { DISPUTED_PATTERN, MYTH_PATTERN, UNVERIFIED_PATTERN, eitherApostrophe, stem } from './wording.ts';
 import { beatClasses, realCast, type ScriptScope } from './scope.ts';
 
 /**
@@ -218,8 +218,19 @@ interface Thought {
   next: string | undefined;
 }
 
-/** Does the sentence itself hedge what it says, admit not knowing it, or put it on the record? */
-const vouchedFor = (s: string) => HEDGE_PATTERN.test(s) || NOT_KNOWN.test(s) || ON_RECORD.test(s);
+/**
+ * Does the sentence itself hedge what it says, admit not knowing it, or put it on the record? The hedges KI-997 added
+ * ("maybe", "it seemed", "newspapers reported") are everyday words: they count in the `clause` that says it alone.
+ */
+const vouchedFor = (s: string, clause = s) =>
+  PRESENT_HEDGE_PATTERN.test(s) || HEDGE_PATTERN.test(clause) || NOT_KNOWN.test(s) || ON_RECORD.test(s);
+/** Where a new clause begins: "Maybe he was tired, but Vinter feared prison."; not "it seemed that … and that …". */
+const NEW_CLAUSE = /;|,\s+(?=(?:so|yet)\s)|\s(?=(?:and|but)\s(?!that\b))/i;
+/** The clause of a sentence that has its word number `at` (as wordTokens counts them). */
+function clauseAt(sentence: string, at: number): string {
+  let words = 0;
+  return sentence.split(NEW_CLAUSE).find((clause) => at < (words += wordTokens(clause).length)) ?? sentence;
+}
 
 /**
  * The thoughts, feelings and motives a text gives one of `subjects` (or "he"/"she", once one of them is named in the
@@ -241,10 +252,10 @@ function thoughtsGiven(text: string, subjects: readonly string[]): Thought[][] {
       if (!who || !INNER_VERBS.has(words[i + 1]!)) continue;
       const next = words[i + 2] === 'the' ? words[i + 3] : words[i + 2];
       if (FEELING.has(words[i + 1]!) && next !== undefined && BODILY.has(next)) continue;
-      given.push({ sentence: s, who, verb: words[i + 1]!, next });
+      if (!vouchedFor(s, clauseAt(s, i))) given.push({ sentence: s, who, verb: words[i + 1]!, next });
     }
     if (named && subjects.includes(words.at(-1) ?? '')) named = words.at(-1)!;
-    if (given.length && !vouchedFor(s)) out.push(given);
+    if (given.length) out.push(given);
   }
   return out;
 }
@@ -610,17 +621,17 @@ function feelingsGiven(
 }
 
 /**
- * How each verdict that is not ESTABLISHED must be worded. `pattern`: the words that say it wherever they stand. The
- * episode's frame reads only those. KI-997 added more, everyday ones ("nobody can prove", "maybe"), which count only
- * where they speak of the claim: a story's block is asked that (evidence.ts, doubtTold), the frame is not, so there
- * "Maybe he was tired. The alarm was switched off from inside." must stop as it always did.
+ * How each verdict that is not ESTABLISHED must be worded. The everyday words among them ("nobody can prove", "maybe")
+ * count only where they speak of the claim (evidence.ts, doubtTold; KI-997), in a story as in the presenter's lines.
  */
 export const WORDING: Partial<Record<ClaimVerdict, { pattern: RegExp; kind: ScriptFindingKind; what: string }>> = {
-  PROBABLE: { pattern: DOUBTS.PROBABLE!.anywhere, kind: 'PROBABLE_UNHEDGED', what: 'is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")' },
-  DISPUTED: { pattern: DOUBTS.DISPUTED!.anywhere, kind: 'DISPUTED_AS_FACT', what: 'is DISPUTED but the narration does not say it is disputed' },
-  UNVERIFIED: { pattern: DOUBTS.UNVERIFIED!.anywhere, kind: 'UNVERIFIED_AS_FACT', what: 'is UNVERIFIED but the narration does not say it cannot be confirmed' },
-  MYTH: { pattern: DOUBTS.MYTH!.anywhere, kind: 'MYTH_AS_FACT', what: 'is a MYTH but the narration does not frame it as the popular story or legend' },
+  PROBABLE: { pattern: HEDGE_PATTERN, kind: 'PROBABLE_UNHEDGED', what: 'is PROBABLE but the narration does not hedge it ("records suggest", "probably", "it appears")' },
+  DISPUTED: { pattern: DISPUTED_PATTERN, kind: 'DISPUTED_AS_FACT', what: 'is DISPUTED but the narration does not say it is disputed' },
+  UNVERIFIED: { pattern: UNVERIFIED_PATTERN, kind: 'UNVERIFIED_AS_FACT', what: 'is UNVERIFIED but the narration does not say it cannot be confirmed' },
+  MYTH: { pattern: MYTH_PATTERN, kind: 'MYTH_AS_FACT', what: 'is a MYTH but the narration does not frame it as the popular story or legend' },
 };
+/** KI-997: who reads "nobody can prove" in a block and this finding beside it is told what is wrong with it. */
+export const DOUBT_ELSEWHERE = " (the doubt in it does not seem to be about this: say it in the claim's words)";
 
 /** Actions a fictional device may not perform in documented history (interaction verbs plus transactions and deeds). */
 const ACTION_VERBS = new Set([
@@ -732,9 +743,7 @@ function blockFindings(b: DraftBlock, sectionSeq: number, scope: ScriptScope, ou
   for (const [kind, keys] of byKind) {
     const rule = Object.values(WORDING).find((r) => r!.kind === kind)!;
     const myth = kind === 'MYTH_AS_FACT' && b.infoClass !== 'UNCERTAIN' ? ` (and myth belongs in uncertain narration, not ${b.infoClass})` : '';
-    // KI-997: who reads "nobody can prove" in the block and this finding beside it is told what is wrong with it.
-    const doubts = !myth && DOUBTS[verdict(keys[0]!)!]!.all.test(text);
-    const elsewhere = doubts ? " (the doubt in it does not seem to be about this: say it in the claim's words)" : '';
+    const elsewhere = !myth && rule.pattern.test(text) ? DOUBT_ELSEWHERE : '';
     f(kind, `${keys.join(', ')} ${rule.what}${elsewhere}${myth}${forFigures(keys)}`, keys);
   }
 

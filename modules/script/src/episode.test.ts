@@ -1,4 +1,4 @@
-import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, QualityReport, Rubric, ScriptVisual, spokenWordCount, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
+import { DEFAULT_DELIVERY, PRESENTER_EXPRESSIONS, PRESENTER_POSES, QualityReport, Rubric, ScriptVisual, spokenWordCount, type ClaimVerdict, type EpisodeMediaContract, type EpisodeScriptMeta, type ScriptBlockClass } from '@docengine/core';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { ProviderError, type ReasoningEffort } from '@docengine/providers';
 import { EvidenceBase } from '@docengine/story/shared';
@@ -54,6 +54,7 @@ import {
   type FrameRulesContext,
 } from './episode.ts';
 import { DEFAULT_SCRIPT_CONFIG } from './config.ts';
+import { DOUBT_ELSEWHERE, WORDING } from './rules.ts';
 import type { EpisodeFactCheckOutput, FactCheckOutput } from './schemas.ts';
 import { fixtureDraft } from './testing.ts';
 
@@ -67,11 +68,15 @@ const words = (n: number) => `${Array.from({ length: n }, () => 'word').join(' '
 const union = EvidenceBase.union([{ prefix: 'S1', base: new EvidenceBase(fakeEvidenceInput()) }]);
 
 /** A dossier whose claims are these statements, as a story writes its research (made up for the test). */
-const dossierOf = (statements: readonly string[]) => {
+const dossierOf = (statements: readonly (string | readonly [ClaimVerdict, string])[]) => {
   const base = fakeEvidenceInput();
   return new EvidenceBase({
     ...base,
-    claims: statements.map((statement, i) => ({ ...base.claims[0]!, id: `claim-${i}`, key: `C${String(i + 1).padStart(3, '0')}`, statement, popularVersion: null, notes: null, citations: [] })),
+    claims: statements.map((x, i) => {
+      const [verdict, statement] = typeof x === 'string' ? (['ESTABLISHED', x] as const) : x;
+      const said = { id: `claim-${i}`, key: `C${String(i + 1).padStart(3, '0')}`, verdict, statement };
+      return { ...base.claims[0]!, ...said, popularVersion: null, notes: null, citations: [] };
+    }),
   });
 };
 
@@ -554,6 +559,90 @@ describe('the frame checks', () => {
     expect(hosted(doc('Professor Quill thinks Jan Testbroek feared the worst.', ['S1:C004']))).toEqual(['INTERIORITY']);
   });
 
+  describe("a presenter's doubt is told of the claim it is about (KI-997)", () => {
+    const [STOVE, ALARM, REWARD, ROSE] = ['S1:C001', 'S1:C002', 'S1:C003', 'S2:C001'] as const;
+    const doubts = EvidenceBase.union([
+      {
+        prefix: 'S1',
+        base: dossierOf([
+          ['UNVERIFIED', 'The portrait of a girl was burned in a stove.'],
+          ['PROBABLE', 'The alarm was switched off from inside the building.'],
+          ['DISPUTED', 'A newspaper reported a reward of 50,000 pounds, while the museum said it paid 20,000 pounds.'],
+          'Nobody knows if Poisson believed him.',
+        ]),
+      },
+      { prefix: 'S2', base: dossierOf([['MYTH', 'The thieves left a rose in each empty frame.']]) },
+    ]);
+    const found = (b: FrameCheckBlock) =>
+      checkWording(section('T1', 3, [b]), doubts).map((f) => [f.kind, f.severity, f.detail.replace(/^.*? 3\.1: /, '')]);
+
+    it.each([
+      // Every word of a doubt, and the claim is told as fact beside it.
+      ['Nobody can prove that Vinter did it. The portrait was burned in a stove.', STOVE, WORDING.UNVERIFIED],
+      ['Maybe he was tired. The alarm was switched off from inside.', ALARM, WORDING.PROBABLE],
+      ['Newspapers reported a theft. The alarm was switched off from inside.', ALARM, WORDING.PROBABLE],
+      ['Nobody can agree on a name. The museum paid 50,000 pounds.', REWARD, WORDING.DISPUTED],
+      ['Nobody can prove that Vinter did it. The thieves left a rose in each frame.', ROSE, WORDING.MYTH],
+    ])('refused, and told why: %s', (text, key, rule) => {
+      expect(found(unc(text, [key]))).toEqual([['WORDING', 'PROBLEM', `${key} ${rule!.what}${DOUBT_ELSEWHERE}`]]);
+    });
+
+    it('says nothing of a doubt where there is none, and of a myth outside an UNCERTAIN block says that', () => {
+      const plain = `${STOVE} ${WORDING.UNVERIFIED!.what}`;
+      expect(found(unc('The portrait was burned in a stove.', [STOVE]))).toEqual([['WORDING', 'PROBLEM', plain]]);
+      const outside = `${ROSE} ${WORDING.MYTH!.what} (and a myth is told in an UNCERTAIN block, not FRAMING)`;
+      const legend = { text: 'Later tales added a rose in each frame.', infoClass: 'FRAMING', claimKeys: [ROSE] };
+      expect(found(legend)).toEqual([['WORDING', 'PROBLEM', outside]]);
+    });
+
+    it.each([
+      // One sentence with its doubt in it, however few words of the claim it has.
+      ['They say it went up a chimney, and nobody can prove it.', [STOVE]],
+      ['Legend has it that one of them kept somebody warm.', [STOVE]],
+      ['Maybe the thief had a friend with a key.', [ALARM]],
+      ['It paid for a house or for a hat, depending on who you ask.', [REWARD]],
+      ['Later tales added flowers.', [ROSE]],
+      // The doubt in a sentence of its own.
+      ['The portrait went into a stove. Nobody can prove it.', [STOVE]],
+      ['One night, one stove, one girl who was never seen again. Or so he said.', [STOVE]],
+      ['Somebody switched off the alarm from inside. Maybe.', [ALARM]],
+      ['The museum paid 50,000 pounds, or 20,000. Nobody can agree.', [REWARD]],
+      ['What a night that was. Maybe somebody inside had a hand in it.', [ALARM]],
+      // Two stories in one line, and one doubt for both.
+      ['A portrait in a stove, a rose in a frame: nobody can prove either.', [STOVE, ROSE]],
+      // The words that always counted still count wherever they stand.
+      ['Somebody was careful that night. The alarm was probably switched off from inside.', [ALARM]],
+      ['Reportedly, there was a stove. The portrait was burned in it.', [STOVE]],
+    ])('passes: %s', (text, keys) => {
+      expect(found(unc(text, keys))).toEqual([]);
+    });
+
+    const thoughts = (text: string) => found(doc(text, ['S1:C004'])).map(([kind]) => kind);
+    it.each([
+      // The claim it cites says that nobody knows it, which is no record of it.
+      'Poisson believed him.',
+      'And that is why Poisson believed him.',
+      // A doubt about something else in the same sentence: those of KI-997 are everyday words.
+      'Maybe it was late, but Poisson believed him.',
+      'Newspapers reported a theft, and Poisson believed him.',
+      'It seemed a good offer; Poisson believed him.',
+    ])('a thought no source records is refused: %s', (text) => {
+      expect(thoughts(text)).toEqual(['INTERIORITY']);
+    });
+
+    it.each([
+      'Nobody knows if Poisson believed him.',
+      'Maybe Poisson believed him.',
+      'Maybe, just maybe, Poisson believed him.',
+      'By most accounts Poisson believed him, and that was the end of it.',
+      'The tower was for sale, and it seemed that Poisson believed him.',
+      'It seemed that the tower was for sale and that Poisson believed him.',
+      'Perhaps it was late, but Poisson believed him.',
+    ])('a thought said with its doubt passes: %s', (text) => {
+      expect(thoughts(text)).toEqual([]);
+    });
+  });
+
   it('KI-979: a transition that says a story\'s own line again is a warning, on whichever side of it the line is', () => {
     const around = {
       before: { key: 'S1', first: ['It began with a flower (test).'], last: ['Nobody paid.', 'And the innkeeper left his orphans ninety thousand guilders in bulbs.'] },
@@ -898,6 +987,27 @@ describe('slips of form in the paid answers, read by code (KI-999)', () => {
     expect(mend(answerBlock('Cornelis Proefman met them in a tavern.', ['S1:C002']), tulips).keys).toEqual(['S1:C002']);
     expect(mend(answerBlock('Cornelis Proefman met them in a tavern.', ['S1:C002'], 'UNCERTAIN'), tulips).keys).toEqual(['S1:C002']);
     expect(mend(answerBlock('Cornelis Proefman probably met them in a tavern.', ['S1:C002'], 'UNCERTAIN'), tulips).keys).toEqual(['S1:C002', 'S1:C008']);
+  });
+
+  it('nor under a doubt about something else (KI-997), nor where it takes the words from a doubt already told', () => {
+    const base = dossierOf([
+      ['PROBABLE', 'The museum alarm was switched off.'],
+      ['PROBABLE', 'The robbers slept in Stockholm.'],
+      'The museum in Oslo had one alarm.',
+    ]);
+    const evidence = EvidenceBase.union([{ prefix: 'S1', base }]);
+    const r = rules({ evidence, resolvable: new Set([...evidence.claims.keys()]) });
+    const keys = (text: string) => mend(answerBlock(text, ['S1:C001'], 'UNCERTAIN'), r).keys;
+    const alarm = 'Maybe the museum alarm was switched off.';
+    expect(keys(`${alarm} The robbers slept in Stockholm.`)).toEqual(['S1:C001']);
+    expect(keys(`${alarm} Maybe the robbers slept in Stockholm.`)).toEqual(['S1:C001', 'S1:C002']);
+    // "The museum" shows that the doubt is S1:C001's; S1:C003 has the word too, and beside it nothing would.
+    const wording = (cited: string[]) => {
+      const part = section('T1', 2, [unc('Maybe the museum was asleep. So was Oslo.', cited)]);
+      return checkWording(part, evidence).length;
+    };
+    expect([wording(['S1:C001']), wording(['S1:C001', 'S1:C003'])]).toEqual([0, 1]);
+    expect(keys('Maybe the museum was asleep. So was Oslo.')).toEqual(['S1:C001']);
   });
 
   it("an answer without the picture nobody draws still reads, and one that sends it does too", () => {

@@ -122,36 +122,23 @@ it('says what to do when the doubt is not seen to be about the claim', () => {
   expect(say(STOVE, ['C001']).filter(isBlocking)[0]!.detail).not.toContain('the doubt in it');
 });
 
-describe('the presenter, whose lines are not asked what a doubt is about', () => {
-  // KI-997: the words of doubt added for the stories would let these through, as nothing reads what is doubted.
-  const found = (verdict: ClaimVerdict, text: string) => {
+describe("the presenter's lines, held to the same doubt", () => {
+  for (const { verdict, statement, honest, lies, paraphrased } of HEDGE_LINES) {
     const evidence: FrameEvidence = {
-      ...{ claims: new Map(), textFor: () => '', claim: () => ({ verdict }), verifiedQuotes: () => [] },
-      dossierWords: () => new Set<string>(),
+      ...{ claims: new Map(), textFor: () => statement, claim: () => ({ verdict, statement }) },
+      ...{ verifiedQuotes: () => [], dossierWords: () => new Set<string>() },
     };
-    const block = { text, infoClass: 'UNCERTAIN' as const, claimKeys: ['S1:C001'] };
-    return checkWording({ seq: 1, key: 'T1', blocks: [block] }, evidence).map((f) => `${f.kind} ${f.severity}`);
-  };
-
-  it.each([
-    ['UNVERIFIED', `Nobody can prove that somebody helped. ${STOVE}`],
-    ['UNVERIFIED', `There is only one account of the trial. ${STOVE}`],
-    ['PROBABLE', `Maybe it was late. ${ALARM}`],
-    ['PROBABLE', `Newspapers reported a theft. ${ALARM}`],
-    ['DISPUTED', 'Nobody can agree on a name. The museum paid 50,000 pounds.'],
-    ['MYTH', "The guard did not help. That part isn't true. The thieves left a rose in each frame."],
-  ] as const)('is stopped as before, %s: %s', (verdict, text) => {
-    expect(found(verdict, text)).toEqual(['WORDING PROBLEM']);
-  });
-
-  it.each([
-    ['UNVERIFIED', `${STOVE} There’s no way to check.`],
-    ['PROBABLE', 'The alarm was probably switched off from inside.'],
-    ['DISPUTED', 'It was 50,000 pounds or 20,000, and the accounts don’t agree.'],
-    ['MYTH', 'Legend says that the thieves left a rose in each frame.'],
-  ] as const)('is let through, %s: %s', (verdict, text) => {
-    expect(found(verdict, text)).toEqual([]);
-  });
+    const found = (text: string) => {
+      const block = { text, infoClass: 'UNCERTAIN', claimKeys: ['S1:C001'] };
+      return checkWording({ seq: 1, key: 'T1', blocks: [block] }, evidence).map((f) => `${f.kind} ${f.severity}`);
+    };
+    it.each(bothWays(honest))(`${verdict}, honest: %s`, (line) => {
+      expect(found(line)).toEqual([]);
+    });
+    it.each(bothWays([...lies, ...paraphrased]))(`${verdict}, a lie: %s`, (line) => {
+      expect(found(line)).toEqual(['WORDING PROBLEM']);
+    });
+  }
 });
 
 describe('a doubt told as fact beside an established claim', () => {
