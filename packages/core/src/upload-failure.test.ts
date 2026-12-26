@@ -12,6 +12,11 @@ const STORED: [string, Parameters<typeof said>[0]][] = [
   ['The upload went through after its publication was failed (refused): the platform holds the video as abc123 (https://example.test/watch?v=abc123)', 'unsaved'],
   ['the sign-in no longer works ({"error":"invalid_grant","error_description":"Token has been expired or revoked."}): reconnect the channel', 'signIn'],
   ['the channel is not connected to its publishing account any more: connect it on the channel page, then approve the episode again', 'signIn'],
+  // KI-989: the studio's own key was refused. The platform client says it as it says every 401.
+  ['the sign-in no longer works ({"error":"invalid_client","error_description":"Unauthorized"}): reconnect the channel', 'studioKey'],
+  ['the sign-in no longer works ({"error":"deleted_client","error_description":"The OAuth client was deleted."}): reconnect the channel', 'studioKey'],
+  // Review: the sign-in was given to another key than the studio's of now. Here connecting again is what helps.
+  ['the sign-in no longer works ({"error":"unauthorized_client"}): reconnect the channel', 'keyChanged'],
   ['the channel is now connected to another account ("The new account") than the one this episode was approved for ("Say What?"): approve the episode again to publish it there', 'otherAccount'],
   ['Publishing is not set up on this server', 'notSetUp'],
   // KI-919: the stored sign-in can no longer be decrypted.
@@ -30,6 +35,8 @@ const STORED: [string, Parameters<typeof said>[0]][] = [
   ['the account\'s upload limit for now ({"error":{"errors":[{"reason":"uploadLimitExceeded"}]}})', 'limit'],
   ['the platform refused it: 403 {"error":{"code":403,"errors":[{"reason":"forbidden","message":"Forbidden"}]}}', 'refused'],
   ['the platform answered 503 (<html>Service Unavailable</html>)', 'busy'],
+  // KI-989: no answer at all, twelve times (it read "Something went wrong while it was uploading").
+  ['YouTube could not be reached (fetch failed)', 'busy'],
   ['Withdrawn before it was uploaded: the owner stopped the episode', 'withdrawn'],
   ["the master's stored file is not the file Gate 2 approved (its checksum differs): nothing is sent: an episode is uploaded only as its cut approved at Gate 2", 'mismatch'],
   ['cut v1 has no Gate 2 approval: an episode is uploaded only as its cut approved at Gate 2', 'mismatch'],
@@ -38,6 +45,20 @@ const STORED: [string, Parameters<typeof said>[0]][] = [
 describe("Gate 2's failed upload, in plain words (KI-383)", () => {
   it('says each stored failure as the owner reads it, and where its text is kept', () => {
     for (const [error, key] of STORED) expect(uploadFailureDetails(error), error).toBe(said(key));
+  });
+
+  it('says that connecting the channel again helps where it does, and does not where it does not (KI-989, review)', () => {
+    const refused = (error: string) => [
+      uploadFailureDetails(`the sign-in no longer works ({"error":"${error}"}): reconnect the channel`),
+      thumbnailFailureDetails(`the thumbnail could not be set (the sign-in no longer works ({"error":"${error}"}): reconnect the channel)`),
+    ];
+    for (const error of ['invalid_client', 'disabled_client', 'deleted_client']) for (const out of refused(error)) expect(out, error).toMatch(/connecting the channel again does not help/);
+    for (const error of ['unauthorized_client', 'invalid_grant']) {
+      for (const out of refused(error)) {
+        expect(out, error).toMatch(/[Cc]onnect (?:the channel|it) again on (?:its|the channel’s) page/);
+        expect(out, error).not.toMatch(/does not help/);
+      }
+    }
   });
 
   it('never shows the stored text: no status codes, payloads, ids, links or field names', () => {
@@ -127,6 +148,8 @@ describe('an upload that waits, in plain words (review)', () => {
     // A storage error that happens to name a limit is no word from YouTube.
     ['SlowDown: the bucket reached its API quota for today', 'other', 'The upload did not go through yet: it is tried again by itself in about 2 hours'],
     ['The server restarted while the video was still being fetched, before anything was sent to YouTube. The upload starts again by itself.', 'interrupted', 'The upload was interrupted and starts again by itself'],
+    // KI-989: a stop part of the way (the Publisher's STOPPED_WHILE_SENDING). It is no fetch that was interrupted.
+    ['The server restarted while the video was being sent, before YouTube had all of it, so YouTube holds no video. The upload is tried again by itself.', 'stoppedSending', 'The upload was interrupted: the video is sent again by itself'],
     ['The saved YouTube sign-in could not be read, so nothing was sent. The upload waits, and goes on by itself once the sign-in can be read again. If it stays like this, connect YouTube again on the channel page.', 'signIn', 'The saved YouTube sign-in could not be read: the upload waits'],
     // As the Publisher says it now: the wait has an end.
     ['The saved YouTube sign-in could not be read, so nothing was sent. The upload waits, and goes on by itself as soon as the sign-in can be read again. Connecting YouTube again on the channel page puts it right too. If the sign-in still cannot be read after about an hour, the upload stops and has to be approved again.', 'signIn', 'The saved YouTube sign-in could not be read: the upload waits'],
@@ -180,6 +203,9 @@ describe('a video that went out without its thumbnail, in plain words (KI-931)',
     ['the thumbnail could not be set (the platform refused it: 400 {"error":{"errors":[{"reason":"invalidImage"}]}})', 'picture'],
     ['the thumbnail could not be set (the API quota for today ({"error":{"code":403,"errors":[{"reason":"quotaExceeded"}]}}))', 'limit'],
     ['the thumbnail could not be set (the sign-in no longer works ({"error":"invalid_grant"}): reconnect the channel)', 'signIn'],
+    // KI-989 (review): a refusal of the studio's own key, which the platform client words as it words every 401.
+    ['the thumbnail could not be set (the sign-in no longer works ({"error":"invalid_client","error_description":"Unauthorized"}): reconnect the channel)', 'studioKey'],
+    ['the thumbnail could not be set, even after trying again (the sign-in no longer works ({\n "error": "unauthorized_client"\n}): reconnect the channel)', 'keyChanged'],
     ['the thumbnail could not be set (the channel is not connected to its publishing account any more: connect it on the channel page, then approve the episode again)', 'signIn'],
     ['the thumbnail could not be set (the platform answered 503 (<html>Service Unavailable</html>))', null],
     ['the thumbnail could not be set (fetch failed)', null],

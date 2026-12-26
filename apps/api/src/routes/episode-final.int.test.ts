@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { EPISODE_FINAL_WORDS, EPISODE_STATUS_CHANGED, type EpisodeFinalView, type EpisodePageView, type EpisodesOutView, type EpisodeSummaryView } from '@docengine/core';
-import { EPISODE_DIRECTOR_WAITING, GATE2_REJECTED, STALE_CUT, YouTubeClient, tokenKey } from '@docengine/judge';
+import { EPISODE_FINAL_WORDS, EPISODE_STATUS_CHANGED, SEED_DURATIONS, type EpisodeAccountCheckView, type EpisodeFinalView, type EpisodePageView, type EpisodesOutView, type EpisodeSummaryView } from '@docengine/core';
+import type { Prisma } from '@docengine/database';
+import { EPISODE_DIRECTOR_WAITING, GATE2_REJECTED, PUBLICATION_UPLOAD_STEP, STALE_CUT, YouTubeClient, loadStepRuns, tokenKey } from '@docengine/judge';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
@@ -11,7 +12,8 @@ import { useTestDatabase } from '../../../../test/helpers.ts';
 import { buildApp } from '../app.ts';
 import { createContainer, type AppContainer } from '../container.ts';
 import { parseEnv } from '../env.ts';
-import { PRIVACY_REQUIRED } from './episode-final.ts';
+import { loadEpisodeFinal } from '../episode-final.ts';
+import { ACCOUNT_CHECK_WAIT_MS, PRIVACY_REQUIRED } from './episode-final.ts';
 
 /**
  * Watch and approve's routes (V5, Gate 2) on the production wiring, behind EPISODES_ENABLED: the composite view of a
@@ -37,7 +39,10 @@ afterEach(async () => {
 const PILOT_TITLES = ['The Hanoi rat bounty', "Diocletian's price edict", 'The Kipper- und Wipperzeit'];
 const PACKAGE_TITLES = ['Hanoi paid a bounty for every rat tail', 'The emperor who fixed every price', 'When Germany clipped its own coins'];
 
-async function start(extra: Record<string, string> = {}, o: { noPublishingClient?: boolean } = {}) {
+/** `google`: answers a request to the platform before the scripted one does (null: the scripted one answers it). */
+type Google = (url: string) => Response | Promise<Response> | null;
+
+async function start(extra: Record<string, string> = {}, o: { noPublishingClient?: boolean; google?: Google } = {}) {
   const env = parseEnv({
     DATABASE_URL: process.env.TEST_DATABASE_URL!,
     NODE_ENV: 'test',
@@ -50,7 +55,8 @@ async function start(extra: Record<string, string> = {}, o: { noPublishingClient
   });
   const platform = scriptedPlatform();
   const providers = createProviders(ALL_MOCK);
-  const c = createContainer(env, pino({ level: 'silent' }), { db, providers, ...(o.noPublishingClient ? {} : { youtube: new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch: platform.fetch }) }) });
+  const fetch: typeof globalThis.fetch = async (input, init) => (await o.google?.(String(input))) ?? platform.fetch(input, init);
+  const c = createContainer(env, pino({ level: 'silent' }), { db, providers, ...(o.noPublishingClient ? {} : { youtube: new YouTubeClient({ clientId: 'test-client', clientSecret: 'test-secret', fetch }) }) });
   const app = await buildApp(c);
   open.push({ app, c });
   const get = (url: string) => app.inject({ method: 'GET', url });
@@ -279,6 +285,214 @@ describe('Watch and approve (V5)', () => {
     // "Not this one" still works without a publishing client.
     const back = await s.post(final(g.episodeId), { decision: 'REJECT', cutId: g.cut.id, reason: 'The opening says too little about the rats.', target: ['COLD_OPEN'], kind: 'words' });
     expect(back.statusCode, back.body.slice(0, 400)).toBe(200);
+  });
+
+  describe('the YouTube account, asked again (KI-989)', () => {
+    const CHANNELS = 'https://www.googleapis.com/youtube/v3/channels';
+    const TOKEN = 'https://oauth2.googleapis.com/token';
+    const account = (id: string) => `${final(id)}/account`;
+    /** An episode at Gate 2 whose channel was connected before its account was verified by phone, a day ago. */
+    const unverified = async (s: Awaited<ReturnType<typeof start>>) => {
+      const g = await s.atGate2({ connected: false });
+      const conn = await connectChannel(db, g.frame.channel.channelId, s.key, { longUploads: 'disallowed' });
+      const before = new Date(Date.now() - 86_400_000);
+      await db.channelConnection.update({ where: { id: conn.id }, data: { connectedAt: before, checkedAt: before } });
+      return { g, conn };
+    };
+    const channelOf = (id: string, longUploadsStatus: string) => Response.json({ items: [{ id, snippet: { title: 'Say What?' }, status: { longUploadsStatus } }] });
+
+    it('sees an account verified since it was connected, and Approve opens; asked again at once, YouTube is not', async () => {
+      let mine = '';
+      let looks = 0;
+      const s = await start({}, { google: (url) => (url.startsWith(CHANNELS) ? (looks++, channelOf(mine, 'allowed')) : null) });
+      const { g, conn } = await unverified(s);
+      mine = conn.externalChannelId;
+      expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ canApprove: false, cannotApprove: EPISODE_FINAL_WORDS.cannot.longUploads });
+      // Reading the page asks YouTube nothing: only the look does.
+      expect(looks).toBe(0);
+      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toEqual({ answered: true, signInEnded: false, sentence: EPISODE_FINAL_WORDS.account.ready });
+      expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ canApprove: true, cannotApprove: null, account: { longUploads: true } });
+      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toMatchObject({ answered: true });
+      expect(looks).toBe(1);
+      // Nothing was approved or sent by it.
+      expect(s.platform.sessions).toEqual([]);
+      expect(await db.publication.count({ where: { episodeCutId: g.cut.id } })).toBe(0);
+      expect((await s.post(account(randomUUID()))).statusCode).toBe(404);
+    });
+
+    it('an account that still may not: says so, and Approve stays refused', async () => {
+      let mine = '';
+      const s = await start({}, { google: (url) => (url.startsWith(CHANNELS) ? channelOf(mine, 'eligible') : null) });
+      const { g, conn } = await unverified(s);
+      mine = conn.externalChannelId;
+      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toEqual({ answered: true, signInEnded: false, sentence: EPISODE_FINAL_WORDS.account.notYet });
+      expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ canApprove: false, cannotApprove: EPISODE_FINAL_WORDS.cannot.longUploads });
+    });
+
+    it('YouTube does not answer: the look gives up in time and says so, and the page opens with what is stored', async () => {
+      const s = await start({}, { google: (url) => (url === TOKEN ? new Promise<Response>(() => undefined) : null) });
+      const { g } = await unverified(s);
+      const started = Date.now();
+      const look = s.post(account(g.episodeId));
+      // The page does not wait for the look.
+      expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ canApprove: false, cannotApprove: EPISODE_FINAL_WORDS.cannot.longUploads });
+      expect(Date.now() - started).toBeLessThan(ACCOUNT_CHECK_WAIT_MS);
+      expect(await s.ok<EpisodeAccountCheckView>(await look)).toEqual({ answered: false, signInEnded: false, sentence: EPISODE_FINAL_WORDS.account.notAsked });
+      expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ account: { connected: true, longUploads: false } });
+    });
+
+    it('a sign-in that ended is said now, not after the approval; a refusal of the studio itself breaks nothing', async () => {
+      let error = 'invalid_client';
+      const s = await start({}, { google: (url) => (url === TOKEN ? Response.json({ error, error_description: 'test' }, { status: error === 'invalid_client' ? 401 : 400 }) : null) });
+      const { g } = await unverified(s);
+      // Review: it is said, and said again to the tap that comes within the minute ("could not be asked", each time).
+      const refused = { answered: false, signInEnded: false, sentence: EPISODE_FINAL_WORDS.account.studioKey };
+      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toEqual(refused);
+      expect(await s.ok<EpisodeAccountCheckView>(await s.post(account(g.episodeId)))).toEqual(refused);
+      expect(await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).toMatchObject({ account: { connected: true } });
+      // Another episode page a minute later is another look: a new process has no memory of the last one.
+      error = 'invalid_grant';
+      const later = await start({ TOKEN_ENCRYPTION_KEY: s.env.TOKEN_ENCRYPTION_KEY! }, { google: (url) => (url === TOKEN ? Response.json({ error, error_description: 'Token has been expired or revoked.' }, { status: 400 }) : null) });
+      expect(await later.ok<EpisodeAccountCheckView>(await later.post(account(g.episodeId)))).toEqual({ answered: true, signInEnded: true, sentence: EPISODE_FINAL_WORDS.account.signInEnded });
+      expect(await later.ok<EpisodeFinalView>(await later.get(final(g.episodeId)))).toMatchObject({ canApprove: false, cannotApprove: 'Connect YouTube first', account: { connected: false } });
+    });
+  });
+
+  it('shows the description and the tags as they go out, and no captions over a picture they are burned into (KI-989)', async () => {
+    const s = await start();
+    const g = await s.atGate2();
+    const vtt = await db.mediaAsset.create({ data: { projectId: g.frame.frameProjectId, kind: 'SUBTITLE', storageKey: `test/episode/${randomUUID()}.vtt`, mimeType: 'text/vtt', isMock: true } });
+    await db.episodeCut.update({ where: { id: g.cut.id }, data: { vttAssetId: vtt.id } });
+    const pkg = await db.videoPackage.findUniqueOrThrow({ where: { id: g.packageId } });
+    const v = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
+    expect(v.package).toMatchObject({ description: pkg.description, tags: ['true stories'] });
+    // A cut from before the captions were burned in: the player lays them over it.
+    expect(v.cut!.captionsUrl).toBe(`/api/media/${vtt.id}`);
+    await db.episodeCut.update({ where: { id: g.cut.id }, data: { manifest: { captionBurn: { key: 'burn-1', version: 'test', cues: 10, events: 10, ms: 5, skipRoles: [] } } } });
+    expect((await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).cut!.captionsUrl).toBeNull();
+  });
+
+  it('an upload in progress says the step stored of this try, and once it gave no sign of life, that it was interrupted (KI-989)', async () => {
+    const s = await start();
+    const g = await s.atGate2();
+    await db.episodeCut.update({ where: { id: g.cut.id }, data: { status: 'APPROVED' } });
+    await db.episode.update({ where: { id: g.episodeId }, data: { status: 'APPROVED' } });
+    const size = 1_800_000_000;
+    await db.mediaAsset.update({ where: { id: g.cut.assetId! }, data: { sizeBytes: BigInt(size) } });
+    const projectId = g.frame.frameProjectId;
+    const pub = await db.publication.create({ data: { projectId, channelId: g.frame.channel.channelId, renderId: g.cut.id, episodeCutId: g.cut.id, packageId: g.packageId, title: g.titles[0]!, status: 'UPLOADING', privacy: 'private', attempts: 2, approvedBy: 'owner' } });
+    const step = (attempt: number, at: 'fetching' | 'sending') => db.projectEvent.create({ data: { projectId, type: PUBLICATION_UPLOAD_STEP, message: 'test', data: { upload: { publication: pub.id, attempt, step: at } } } });
+    const said = async () => (await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).publication!;
+    // The step of the try before says nothing of this one.
+    await step(1, 'sending');
+    expect(await said()).toMatchObject({ status: 'UPLOADING', sentence: 'Uploading to YouTube…', looksAgainAt: null });
+    await step(2, 'fetching');
+    expect((await said()).sentence).toBe('Getting the finished video ready to send');
+    await step(2, 'sending');
+    expect((await said()).sentence).toBe('Sending it to YouTube (1.8 GB)');
+    // Its server stopped ten minutes ago.
+    const last = new Date(Date.now() - 10 * 60_000);
+    await db.publication.update({ where: { id: pub.id }, data: { updatedAt: last } });
+    const dead = await said();
+    expect(dead.sentence).toMatch(/^The upload was interrupted\. The studio looks at it again by itself in about (19|20) minutes$/);
+    expect(dead.looksAgainAt).toBe(new Date(last.getTime() + 30 * 60_000).toISOString());
+  });
+
+  it('"Not this one" says what making each part again costs and takes: recorded, usual, or not known (KI-989)', async () => {
+    const s = await start();
+    const g = await s.atGate2();
+    const frameId = g.frame.frameProjectId;
+    const segment = await db.episodeSegment.findFirstOrThrow({ where: { episodeId: g.episodeId, segmentKey: 'S1' } });
+    const storyId = segment.storyProjectId!;
+    /** A finished job of a real run (written by hand: nothing is made or paid), `minutes` long, with what its calls cost. */
+    let at = Date.now() - 86_400_000;
+    const job = async (projectId: string, type: 'SCRIPT' | 'VOICE' | 'VISUAL_PLAN' | 'ANIMATION_RENDER' | 'EPISODE_FRAME_RENDER', minutes: number, calls: Partial<Prisma.ProviderCallUncheckedCreateInput>[], o: { input?: Prisma.InputJsonValue; isMock?: boolean; status?: 'SUCCEEDED' | 'FAILED'; attempts?: number; result?: Prisma.InputJsonValue } = {}) => {
+      const startedAt = new Date(at);
+      at += minutes * 60_000 + 1_000;
+      const j = await db.job.create({ data: { projectId, type, status: o.status ?? 'SUCCEEDED', phaseSeq: at % 1_000_000, input: o.input ?? {}, attempts: o.attempts ?? 1, isMock: o.isMock ?? false, ...(o.result ? { result: o.result } : {}), startedAt, completedAt: new Date(startedAt.getTime() + minutes * 60_000) } });
+      for (const call of calls) await db.providerCall.create({ data: { projectId, jobId: j.id, kind: 'AI', provider: 'test', operation: 'test', status: 'SUCCEEDED', startedAt, ...call } });
+      return j;
+    };
+    // The story's own script, whole narration and whole storyboard, as its work left them (the seeded one has no board).
+    const script = (await db.script.findFirst({ where: { projectId: storyId } })) ?? (await db.script.create({ data: { projectId: storyId, version: 1, status: 'APPROVED' } }));
+    const lv = (await db.languageVersion.findFirst({ where: { projectId: storyId } })) ?? (await db.languageVersion.create({ data: { projectId: storyId, language: 'en' } }));
+    const profile = await db.voiceProfile.findFirstOrThrow();
+    const narration = await db.voiceRun.create({ data: { projectId: storyId, languageVersionId: lv.id, scriptId: script.id, profileId: profile.id, number: 80, kind: 'FULL', scope: { kind: 'FULL' }, strategy: 'RESTRAINED', settings: {} } });
+    const board = await db.storyboard.create({ data: { projectId: storyId, scriptId: script.id, version: 80, status: 'APPROVED', scope: 'FULL' } });
+    const render = async (j: { id: string }, storyboardId = board.id, o: { id?: string; report?: Prisma.InputJsonValue } = {}) => db.animationRender.create({ data: { ...o, projectId: storyId, storyboardId, storyboardVersion: 1, status: 'SUCCEEDED', maxCostUsd: 30, jobId: j.id } });
+
+    // Nothing recorded: the stories at the studio's typical figures, the presenter's parts not known.
+    const before = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
+    expect(Object.keys(before.sendBack.again).sort()).toEqual(['ENDING', 'LINKS', 'OPENING', 'PACKAGE', 'S1', 'S2', 'S3']);
+    expect(before.sendBack.again.S1).toMatchObject({ visual: { basis: 'USUAL', usd: expect.any(Number), minutes: expect.any(Number) }, words: { basis: 'USUAL' } });
+    expect(before.sendBack.again.PACKAGE!.words).toMatchObject({ basis: 'USUAL', usd: 0.75 });
+    for (const key of ['OPENING', 'LINKS', 'ENDING']) expect(before.sendBack.again[key]).toEqual({ words: { basis: 'UNKNOWN', usd: null, minutes: null }, visual: { basis: 'UNKNOWN', usd: null, minutes: null } });
+
+    // Story 1's own work, each step's newest whole run (an estimate stands where the vendor gave no price).
+    await job(storyId, 'SCRIPT', 15, [{ actualCostUsd: 1.2 }, { estimatedCostUsd: 0.3 }]);
+    await job(storyId, 'VOICE', 10, [{ actualCostUsd: 1.5, estimatedCostUsd: 9 }], { input: { runIds: [narration.id] } });
+    await job(storyId, 'VISUAL_PLAN', 20, [{ actualCostUsd: 3 }]);
+    await render(await job(storyId, 'ANIMATION_RENDER', 200, [{ actualCostUsd: 24 }]));
+    await render(await job(storyId, 'ANIMATION_RENDER', 55, [{ actualCostUsd: 6 }]));
+    // None of these is a record: some sections written again, a stand-in's run, one that only failed, one nobody could price, a preview.
+    await job(storyId, 'SCRIPT', 2, [{ actualCostUsd: 0.1 }], { input: { revise: { sections: ['2'] } } });
+    await job(storyId, 'VISUAL_PLAN', 1, [{ actualCostUsd: 0 }], { isMock: true });
+    await job(storyId, 'VISUAL_PLAN', 1, [{ costBasis: 'UNPRICED' }]);
+    await job(storyId, 'VISUAL_PLAN', 1, [{ actualCostUsd: 0.2 }], { status: 'FAILED' });
+    const preview = await db.storyboard.create({ data: { projectId: storyId, scriptId: script.id, version: 90, status: 'DRAFT', scope: 'PARTIAL' } });
+    await render(await job(storyId, 'ANIMATION_RENDER', 3, [{ actualCostUsd: 0.5 }]), preview.id);
+    // The presenter's parts: drawn again once, never written again.
+    await job(frameId, 'EPISODE_FRAME_RENDER', 25, [{ actualCostUsd: 1.2 }]);
+
+    const v = await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)));
+    expect(v.sendBack.again.S1).toEqual({ visual: { basis: 'RECORDED', usd: 6, minutes: 55 }, words: { basis: 'RECORDED', usd: 30, minutes: 245 } });
+    // Another story's record is not this one's.
+    expect(v.sendBack.again.S2).toEqual(before.sendBack.again.S2);
+    expect(v.sendBack.again.OPENING).toEqual({ visual: { basis: 'RECORDED', usd: 1.2, minutes: 25 }, words: { basis: 'UNKNOWN', usd: null, minutes: null } });
+    expect(v.sendBack.again.ENDING).toEqual(v.sendBack.again.OPENING);
+    expect((await loadStepRuns(db, [storyId])).map((r) => [r.type, r.usd])).toEqual([
+      ['ANIMATION_RENDER', 6],
+      ['ANIMATION_RENDER', 24],
+      ['VISUAL_PLAN', 3],
+      ['VOICE', 1.5],
+      ['SCRIPT', 1.5],
+    ]);
+
+    // Review: a render that failed after $20 and whose retry finished it for $1.50 cost $21.50. A retry is a job of its
+    // own, and takes the render's row over from the failed one.
+    const renderId = randomUUID();
+    await job(storyId, 'ANIMATION_RENDER', 150, [{ actualCostUsd: 20 }], { status: 'FAILED', input: { renderId } });
+    await render(await job(storyId, 'ANIMATION_RENDER', 6, [{ actualCostUsd: 1.5 }], { input: { renderId } }), board.id, { id: renderId });
+    const again = async () => (await s.ok<EpisodeFinalView>(await s.get(final(g.episodeId)))).sendBack.again;
+    expect((await again()).S1!.visual).toEqual({ basis: 'RECORDED', usd: 21.5, minutes: 156 });
+    // One that a deploy stopped after an hour: it is on its first try again, and only its last stretch was timed.
+    const deployed = await job(storyId, 'ANIMATION_RENDER', 10, [{ actualCostUsd: 9 }]);
+    await render(deployed);
+    await db.providerCall.updateMany({ where: { jobId: deployed.id }, data: { startedAt: new Date(deployed.startedAt!.getTime() - 3_600_000) } });
+    const typical = before.sendBack.again.S1!.visual.minutes;
+    expect((await again()).S1!.visual).toEqual({ basis: 'RECORDED', usd: 9, minutes: typical, usualMinutes: true });
+    // One that took scenes over from the render before (KI-896), and the presenter's parts that were sent back: parts.
+    await render(await job(storyId, 'ANIMATION_RENDER', 4, [{ actualCostUsd: 0.6 }]), board.id, { report: { stagingKept: { mode: 'on', of: 100, kept: 97 } } });
+    await job(frameId, 'EPISODE_FRAME_RENDER', 3, [{ actualCostUsd: 0.1 }], { input: { fixes: { INTRO: ['slower'] } } });
+    // Asked for again after a story changed, it made one part and left the others as they were: a part too.
+    await job(frameId, 'EPISODE_FRAME_RENDER', 2, [{ actualCostUsd: 0.05 }], { result: { rendered: ['LINK1'], skipped: ['INTRO', 'OUTRO'] } });
+    expect((await again()).S1!.visual.usd).toBe(9);
+    expect((await again()).OPENING!.visual).toEqual({ basis: 'RECORDED', usd: 1.2, minutes: 25 });
+
+    // The figures cannot be read: the page opens all the same, and every one of them is not known.
+    const warned: string[] = [];
+    const broken = await loadEpisodeFinal(
+      { db, packageOf: (id) => s.c.packager.forEpisodeCut(id), connection: (id) => s.c.publisher.connection(id), durations: () => Promise.reject(new Error('the run times could not be read (test)')), warn: (m) => warned.push(m) },
+      g.episodeId,
+    );
+    expect(broken).toMatchObject({ canApprove: true, canSendBack: true });
+    expect(Object.values(broken.sendBack.again).flatMap((f) => [f.words.basis, f.visual.basis]).every((b) => b === 'UNKNOWN')).toBe(true);
+    expect(warned).toHaveLength(1);
+
+    // An episode that cannot be sent back offers no figures (and reads none).
+    await db.episode.update({ where: { id: g.episodeId }, data: { status: 'PRODUCING' } });
+    const closed = await loadEpisodeFinal({ db, packageOf: (id) => s.c.packager.forEpisodeCut(id), connection: (id) => s.c.publisher.connection(id), durations: () => Promise.resolve(SEED_DURATIONS) }, g.episodeId);
+    expect(closed).toMatchObject({ canSendBack: false, sendBack: { again: {} } });
   });
 
   it('"Not this one": refused without a cut (400) or for a cut no longer waiting (409); a good one sends the episode back to production', async () => {

@@ -71,6 +71,23 @@ export function classify(status: number, body: string): PublishError {
   return new PublishError('REJECTED', `the platform refused it: ${status} ${text}`);
 }
 
+/**
+ * Whose fault a refused sign-in is (KI-989). Google answers 401 too when it does not take the studio itself: its secret
+ * was changed (invalid_client), or its client deleted or switched off. That is a setting of this server, and no
+ * channel's sign-in is marked as broken for it: the stored one works again once the same client is put right.
+ */
+export const studioRefused = (err: unknown): boolean =>
+  err instanceof PublishError && err.kind === 'AUTH' && /\b(?:invalid|unauthorized|deleted|disabled)_client\b/i.test(err.message);
+/**
+ * The studio is known, and the stored sign-in was given to another client than the one set now (KI-989, review). It is
+ * kept like the others above, as the setting may be put back; else only connecting the channel again gives a sign-in
+ * that this client may use, so the owner is not told that it does not help.
+ */
+export const studioChanged = (err: unknown): boolean => studioRefused(err) && /\bunauthorized_client\b/i.test((err as PublishError).message);
+/** The channel's own sign-in was refused: it ran out or was taken back, and only connecting again gives a new one (KI-989). */
+export const signInEnded = (err: unknown): err is PublishError =>
+  err instanceof PublishError && err.kind === 'AUTH' && !studioRefused(err) && /invalid_grant|Token has been expired or revoked/i.test(err.message);
+
 const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
 /** No answer came (KI-990): no network, or the platform is down. An error with a kind of its own keeps it (a stop's). */

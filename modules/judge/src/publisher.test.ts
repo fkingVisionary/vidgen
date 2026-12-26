@@ -30,6 +30,7 @@ import {
   nextUploadTry,
   thumbnailFailure,
   thumbnailNote,
+  type ConnectionCheck,
   type UploadWait,
 } from './publisher.ts';
 import { THUMBNAIL_MAX_BYTES } from './thumbnails/fit.ts';
@@ -1502,12 +1503,20 @@ describe('how often an upload is tried (KI-990)', () => {
       expect(refused.row().error).toMatch(/^the sign-in no longer works/);
       expect(refused.tables.channelConnection.rows[0]!.status).toBe('ERROR');
 
+      // KI-989: the studio's own key was refused. The upload ends for a person; the channel stays connected, so the
+      // next approval works once the server's setting is right.
+      const studioKey = studio({ kind });
+      studioKey.platform.tokenAnswers = [() => new Response('{"error":"invalid_client"}', { status: 401 })];
+      await studioKey.tick();
+      expect(studioKey.row(), kind).toMatchObject({ status: 'FAILED', attempts: 1, externalVideoId: null });
+      expect(studioKey.tables.channelConnection.rows[0], kind).toMatchObject({ status: 'CONNECTED', lastError: null });
+
       const down = studio({ kind });
       down.platform.tokenAnswers = [() => { throw new TypeError('fetch failed (test)'); }];
       await down.tick();
       expect(down.row(), kind).toMatchObject({ status: 'WAITING', attempts: 1, error: 'YouTube could not be reached (fetch failed (test))' });
       expect(down.tables.channelConnection.rows[0]!.status).toBe('CONNECTED');
-      for (const s of [refused, down]) {
+      for (const s of [refused, studioKey, down]) {
         expect(s.streamed, kind).toEqual([]);
         expect(s.platform.kinds()).toEqual(['token']);
         expect(s.platform.received).toEqual([]);
@@ -1612,24 +1621,34 @@ describe('looking at a connected account again (KI-990)', () => {
     vi.setSystemTime(Date.now() + CONNECTION_CHECK_MIN_MS);
     s.platform.tokenAnswers = [() => new Response('busy', { status: 503 })];
     const checkedAt = s.conn().checkedAt;
-    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt });
-    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt });
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt, unread: 'NO_ANSWER' });
+    // Asked again at once, it still says why it has nothing newer (KI-989, review: only the first asker was told).
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt, unread: 'NO_ANSWER' });
+    expect(s.platform.requests).toHaveLength(5);
+    // The platform has answered since (another process asked, or the channel was connected anew): that is no longer so.
+    vi.setSystemTime(Date.now() + 1);
+    s.conn().checkedAt = new Date();
+    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt: s.conn().checkedAt });
     expect(s.platform.requests).toHaveLength(5);
   });
 
-  it('keeps what is stored when the look fails or does not say, with the time the platform last answered', async () => {
-    const failures: [string, (s: ReturnType<typeof connected>) => void][] = [
-      ['the platform is down', (s) => (s.platform.tokenAnswers = [() => new Response('busy', { status: 503 })])],
-      ['no network', (s) => (s.platform.channelAnswers = [() => { throw new TypeError('fetch failed (test)'); }])],
-      ['the account does not say', (s) => (s.platform.channelAnswers = [account(undefined)])],
-      ['another account answers', (s) => (s.platform.channelAnswers = [account('disallowed', 'UC-other')])],
-      ['the sign-in cannot be decrypted here', (s) => (s.conn().refreshTokenEnc = seal(randomBytes(32), 'refresh-token'))],
+  it('keeps what is stored when the look fails or does not say, with why and the time the platform last answered', async () => {
+    const failures: [string, ConnectionCheck['unread'], (s: ReturnType<typeof connected>) => void][] = [
+      ['the platform is down', 'NO_ANSWER', (s) => (s.platform.tokenAnswers = [() => new Response('busy', { status: 503 })])],
+      ['no network', 'NO_ANSWER', (s) => (s.platform.channelAnswers = [() => { throw new TypeError('fetch failed (test)'); }])],
+      ['the account does not say', 'NOT_STATED', (s) => (s.platform.channelAnswers = [account(undefined)])],
+      // KI-989: Google refuses the studio (its secret was changed, its client deleted), not this channel's sign-in.
+      ['the studio’s own key is refused', 'STUDIO_KEY', (s) => (s.platform.tokenAnswers = [() => new Response('{"error":"invalid_client","error_description":"Unauthorized"}', { status: 401 })])],
+      ['the studio is not the one the sign-in was given to', 'KEY_CHANGED', (s) => (s.platform.tokenAnswers = [() => new Response('{"error":"unauthorized_client"}', { status: 401 })])],
+      ['a refusal that names no reason', 'NO_ANSWER', (s) => (s.platform.tokenAnswers = [() => new Response('Unauthorized', { status: 401 })])],
+      ['another account answers', 'NOT_STATED', (s) => (s.platform.channelAnswers = [account('disallowed', 'UC-other')])],
+      ['the sign-in cannot be decrypted here', 'NO_ANSWER', (s) => (s.conn().refreshTokenEnc = seal(randomBytes(32), 'refresh-token'))],
     ];
-    for (const [what, arrange] of failures) {
+    for (const [what, unread, arrange] of failures) {
       const s = connected('allowed');
       arrange(s);
       const before = { ...s.conn() };
-      expect(await s.publisher.refreshConnection(CHANNEL), what).toEqual({ longUploads: true, checkedAt: LONG_AGO });
+      expect(await s.publisher.refreshConnection(CHANNEL), what).toEqual({ longUploads: true, checkedAt: LONG_AGO, unread });
       expect(s.conn(), what).toEqual(before);
     }
   });
@@ -1637,7 +1656,7 @@ describe('looking at a connected account again (KI-990)', () => {
   it('marks a sign-in that Google refuses, so that the owner connects again before the approval and not after it', async () => {
     const s = connected('allowed');
     s.platform.tokenAnswers = [() => new Response('{"error":"invalid_grant"}', { status: 400 })];
-    expect(await s.publisher.refreshConnection(CHANNEL)).toEqual({ longUploads: true, checkedAt: LONG_AGO });
+    expect(await s.publisher.refreshConnection(CHANNEL)).toMatchObject({ longUploads: true, checkedAt: LONG_AGO });
     expect(s.conn()).toMatchObject({ status: 'ERROR', longUploads: 'allowed', lastError: expect.stringMatching(/^the sign-in no longer works/) });
     // Nothing to look at any more: said as Gate 2 says it.
     await expect(s.publisher.refreshConnection(CHANNEL)).rejects.toThrow('The channel is not connected to its publishing account: connect it on the channel page first');

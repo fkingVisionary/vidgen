@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { packagingBudget } from './budget.ts';
 import type { Packager } from './packaging.ts';
 import { fitThumbnail } from './thumbnails/fit.ts';
-import { PublishError, READ_SCOPE, STATISTICS_SCOPE, UPLOAD_SCOPE, YouTubeClient, readState, seal, signState, unseal, uploadTextProblem, type UploadDetails } from './youtube.ts';
+import { PublishError, READ_SCOPE, STATISTICS_SCOPE, UPLOAD_SCOPE, YouTubeClient, readState, seal, signInEnded, signState, studioChanged, studioRefused, unseal, uploadTextProblem, type UploadDetails } from './youtube.ts';
 
 /**
  * The Publisher (STUDIO_PLAN §2–§3, Gate 2): each channel connects its
@@ -162,8 +162,9 @@ export type UploadWait = z.infer<typeof UploadWaitRecord>['wait'];
 export const STOPPED_BEFORE_SENDING = 'The server restarted before anything was sent to YouTube. The upload starts again by itself.';
 /**
  * What a publication says while its interrupted fetch starts again (KI-110), and when it was the last of its tries.
- * Review: the second said "several times in a row", which is only what happened when every try was interrupted; the
- * tries are counted whatever stopped each (a limit, a busy platform), so it says what is true of them all.
+ * Review: the second said "several times in a row", which is only what happened when every try was interrupted. The
+ * tries it counts are the interrupted ones and those that failed on this side (the storage, the database): since
+ * KI-990 a wait for a limit or for a busy platform is counted apart (triesUsed). So it says what is true of them all.
  */
 export const INTERRUPTED_BEFORE_SENDING = 'The server restarted while the video was still being fetched, before anything was sent to YouTube. The upload starts again by itself.';
 export const INTERRUPTED_TOO_OFTEN = 'The upload was tried several times without getting through. At the last try the server restarted while the video was still being fetched, and nothing was sent to YouTube. Approve it again to try once more.';
@@ -381,6 +382,20 @@ export interface ConnectionCheck {
   longUploads: boolean | null;
   /** When the platform last answered. Unchanged after a look that failed, or one that came too soon after another. */
   checkedAt: Date;
+  /**
+   * Why the last look left what is stored (KI-989, review: every one read "YouTube could not be asked", also where
+   * Google had refused the studio's key, and where YouTube had answered). Absent when it found the answer.
+   * STUDIO_KEY: Google does not take the studio's own key. KEY_CHANGED: the sign-in was given to another key.
+   * NOT_STATED: it answered, and not whether this channel's account may upload long videos. NO_ANSWER: anything else.
+   */
+  unread?: 'STUDIO_KEY' | 'KEY_CHANGED' | 'NOT_STATED' | 'NO_ANSWER';
+}
+
+/** One look at a channel's account: when it began, its answer while it is on its way, and what it came to. */
+interface AccountLook {
+  at: number;
+  under: Promise<ConnectionCheck> | null;
+  unread?: ConnectionCheck['unread'];
 }
 
 /** The least time between two looks at one account (KI-990): a page read again and again asks the platform once a minute. */
@@ -450,7 +465,7 @@ export class Publisher {
   /** Aborted by stop() (KI-990), for good: a stopped Publisher starts nothing any more. */
   private readonly halt = new AbortController();
   /** The last look at each channel's account by this process, and the one under way (KI-990). */
-  private readonly looks = new Map<string, { at: number; under: Promise<ConnectionCheck> | null }>();
+  private readonly looks = new Map<string, AccountLook>();
 
   constructor(private readonly deps: PublisherDeps) {
     this.logger = deps.logger ?? silentLogger;
@@ -511,11 +526,14 @@ export class Publisher {
    * KI-990: reads the channel's account again (whether it may upload over 15 minutes), so that an account verified by
    * phone after it was connected is seen without connecting it again. At most once a minute for one channel; looks asked
    * for at the same time share one answer. A look that fails, or whose answer does not say, keeps what is stored, and
-   * `checkedAt` then stays when the platform last answered. It throws only when there is nothing to look at: no such
-   * channel, no publishing on this server, or a channel that is not connected.
+   * `checkedAt` then stays when the platform last answered; `unread` says why, also to one that asks again within the
+   * minute. It throws only when there is nothing to look at: no such channel, no publishing on this server, or a
+   * channel that is not connected.
    *
-   * A sign-in that Google refuses is marked as the upload would mark it: the owner is asked to connect again now, not
-   * after the approval. One this server cannot decrypt is left alone (KI-919: the key may come back).
+   * A sign-in that Google says has ended is marked as the upload would mark it: the owner is asked to connect again now,
+   * not after the approval. One this server cannot decrypt is left alone (KI-919: the key may come back). So is one of
+   * which Google refused the studio and not the sign-in (KI-989: a changed client secret): a mere look at a page would
+   * have broken the channel's connection for good, and connecting again would not have mended it.
    */
   async refreshConnection(channelRef: string): Promise<ConnectionCheck> {
     const yt = this.yt();
@@ -525,10 +543,18 @@ export class Publisher {
     const stored: ConnectionCheck = { longUploads: longUploadsAllowed(conn.longUploads), checkedAt: conn.checkedAt ?? conn.connectedAt };
     const last = this.looks.get(channel.id);
     if (last?.under) return last.under;
-    if (Date.now() - Math.max(last?.at ?? 0, stored.checkedAt.getTime()) < CONNECTION_CHECK_MIN_MS) return stored;
-    const look = { at: Date.now(), under: null as Promise<ConnectionCheck> | null };
+    if (Date.now() - Math.max(last?.at ?? 0, stored.checkedAt.getTime()) < CONNECTION_CHECK_MIN_MS) {
+      // Why the last look found nothing holds until the platform has answered again (another process, a new connection).
+      return last?.unread && last.at > stored.checkedAt.getTime() ? { ...stored, unread: last.unread } : stored;
+    }
+    const look: AccountLook = { at: Date.now(), under: null };
     this.looks.set(channel.id, look);
-    look.under = this.lookAtAccount(yt, conn, stored).finally(() => void (look.under = null));
+    look.under = this.lookAtAccount(yt, conn, stored)
+      .then((found) => {
+        look.unread = found.unread;
+        return found;
+      })
+      .finally(() => void (look.under = null));
     return look.under;
   }
 
@@ -537,26 +563,26 @@ export class Publisher {
     const { db, key } = this.deps;
     const signal = AbortSignal.any([AbortSignal.timeout(CONNECTION_CHECK_TIMEOUT_MS), this.halt.signal]);
     const same = { channelId: conn.channelId, status: 'CONNECTED', refreshTokenEnc: conn.refreshTokenEnc };
-    const kept = (why: string): ConnectionCheck => {
-      this.logger.warn({ channelId: conn.channelId, why }, "the channel's publishing account could not be read again: what is stored stays");
-      return stored;
+    const kept = (unread: NonNullable<ConnectionCheck['unread']>, why: string): ConnectionCheck => {
+      this.logger.warn({ channelId: conn.channelId, unread, why }, "the channel's publishing account could not be read again: what is stored stays");
+      return { ...stored, unread };
     };
     const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
     try {
       const refreshToken = unseal(key, conn.refreshTokenEnc);
       const access = await yt.accessToken(refreshToken, signal).catch(async (err: unknown) => {
-        if (err instanceof PublishError && err.kind === 'AUTH') await db.channelConnection.updateMany({ where: same, data: { status: 'ERROR', lastError: err.message.slice(0, 2000) } });
+        if (signInEnded(err)) await db.channelConnection.updateMany({ where: same, data: { status: 'ERROR', lastError: err.message.slice(0, 2000) } });
         throw err;
       });
       const me = await yt.myChannel(access, signal);
-      if (me.id !== conn.externalChannelId) return kept('the sign-in answers for another channel than the one connected');
+      if (me.id !== conn.externalChannelId) return kept('NOT_STATED', 'the sign-in answers for another channel than the one connected');
       const longUploads = longUploadsAllowed(me.longUploads);
-      if (longUploads === null) return kept('the platform did not say whether the account may upload long videos');
+      if (longUploads === null) return kept('NOT_STATED', 'the platform did not say whether the account may upload long videos');
       const checkedAt = new Date();
       const saved = await db.channelConnection.updateMany({ where: same, data: { longUploads: me.longUploads, checkedAt } });
       return saved.count ? { longUploads, checkedAt } : stored;
     } catch (err) {
-      return kept(reason(err));
+      return kept(studioChanged(err) ? 'KEY_CHANGED' : studioRefused(err) ? 'STUDIO_KEY' : 'NO_ANSWER', reason(err));
     }
   }
 
@@ -1182,7 +1208,9 @@ export class Publisher {
     const written = next
       ? await this.leaveWaiting(p, mine, 'video', next, message)
       : (await db.publication.updateMany({ where: mine, data: { status: 'FAILED', notBefore: null, error: message.slice(0, 2000) } })).count > 0;
-    if (kind === 'AUTH') await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: why.slice(0, 2000) } });
+    // KI-989: a refusal of the studio itself (its client secret) fails this upload, and leaves the channel connected:
+    // its sign-in has not ended, and works again once the same client is put right (studioRefused).
+    if (kind === 'AUTH' && !studioRefused(err)) await db.channelConnection.updateMany({ where: { channelId: p.channelId }, data: { status: 'ERROR', lastError: why.slice(0, 2000) } });
     this.logger.warn({ publicationId: p.id, kind, attempts: mine.attempts, err: why, written, waitMs: next?.waitMs ?? null }, !written ? 'an upload failed after its publication was taken from it: nothing is written' : next ? 'publication waits' : 'publication failed');
   }
 
@@ -1320,7 +1348,7 @@ export class Publisher {
   /**
    * An upload, from its claim to its end: an episode's (§10.6) and, the same way, a film's (KI-922: a film's whole
    * file was held in memory, a lost answer sent it again, and nothing released one left UPLOADING). The video is
-   * streamed from storage to a temporary file; then, before the first request to the platform, everything is looked at
+   * streamed from storage to a temporary file; then, before anything of the video is sent, everything is looked at
    * again (sendVideo); then the file goes to the platform in the resumable session's one PUT, never held in memory,
    * with the title, the description, the tags, the privacy and the time as Gate 2 approved them and the rest of the
    * metadata from the channel's profile.
@@ -1424,11 +1452,11 @@ export class Publisher {
 
   /**
    * The video's way to the platform. It is downloaded to a temporary file first, which can take long; then, before
-   * the first request to the platform, everything is looked at again: the publication is still this run's claim (else
+   * anything of the video is sent, everything is looked at again: the publication is still this run's claim (else
    * null: nothing is sent), Gate 2's guard holds as it did at the claim, the file downloaded is the file approved (an
    * episode's master, by its size and checksum), and the channel's account is the one connected now and, for an
-   * episode, the one approved for. Any failure: no request is made. From the first request on the upload cannot be
-   * recalled; that moment is recorded first (markSending, KI-110).
+   * episode, the one approved for. Any failure: nothing is sent. From the first request that can carry the video on the
+   * upload cannot be recalled; that moment is recorded first (markSending, KI-110).
    *
    * KI-990: the platform is asked for a token before the file is fetched (`account`), so a sign-in that lapsed and a
    * platform that is down are found at once, not after a file of several GB. A stop of the server ends everything up to

@@ -10,6 +10,7 @@ import {
   PRESENTER_HEAD_EXPRESSIONS,
   PRESENTER_POSE_FILES,
   COSTUME_KEY,
+  SOURCE_TIER,
   THUMBNAIL_LAYOUTS,
   THUMBNAIL_LAYOUT_WORDS,
   type ChannelBrand,
@@ -21,6 +22,7 @@ import {
   type PayOffCheckView,
   type PresenterHeadExpression,
   type PresenterPoseFile,
+  type SourceType,
   type ThumbnailLayout,
   type VideoPackageView,
 } from '@docengine/core';
@@ -28,7 +30,7 @@ import { libraryCaller, type CallProvider } from '@docengine/animation';
 import { brandRole, channelBrandAssets, configScriptStyle, costumeLibrary, resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, VideoPackage } from '@docengine/database';
 import { ConflictError, NotFoundError, assertProjectOpen, captureFact, silentLogger, type Logger } from '@docengine/pipeline';
-import { buildAssetKey, fileStorage, type ProviderSet } from '@docengine/providers';
+import { buildAssetKey, fileStorage, isOutputCutOff, type ProviderSet, type ReasoningEffort } from '@docengine/providers';
 import sharp, { type OverlayOptions } from 'sharp';
 import { z } from 'zod';
 import { channelFramingBlock } from './framing.ts';
@@ -199,6 +201,48 @@ export function sourceLine(source: { title: string; url: string | null }): strin
   return url ? `${title}: ${url}` : title;
 }
 
+/** What the choice of a description's sources reads of a page (KI-989). */
+export interface CitedSource {
+  sourceType: SourceType;
+  reliability: 'HIGH' | 'MEDIUM' | 'LOW' | null;
+  citations: readonly { stance: string; quoteVerified: boolean; claim: { verdict: string } }[];
+}
+/** What a page is read from the database with, for descriptionSources. */
+const CITED_SOURCE = {
+  title: true,
+  url: true,
+  sourceType: true,
+  reliability: true,
+  citations: { select: { stance: true, quoteVerified: true, claim: { select: { verdict: true } } } },
+} satisfies Prisma.SourceSelect;
+/** The verdicts of a claim that a page can be named for: a myth's page repeats it, and an unverified claim is not told. */
+const NAMED_FOR_VERDICTS: readonly string[] = ['ESTABLISHED', 'PROBABLE', 'DISPUTED'];
+const RELIABILITY_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2 } as const;
+
+/**
+ * The pages a description names, at most `n` of `rows` (which come in the order the research took them up). They are
+ * public links under the channel's name, and the first ones cited were taken as they came: a page cited only because it
+ * repeats a myth could be among them (KI-989).
+ *
+ * Named are the pages with a checked quote that supports a claim the research stands by: the stronger kinds of source
+ * first (SOURCE_TIER), then the more reliable ones, a page read as unreliable behind all others and never left out, the
+ * research's own order where they are alike. Where fewer than two pages are that good, the pages that support such a
+ * claim without a checked quote follow, and only if there still are fewer than two, any other page up to two.
+ */
+export function descriptionSources<T extends CitedSource>(rows: readonly T[], n: number): T[] {
+  const supports = (s: T, checked: boolean) => s.citations.some((c) => c.stance === 'SUPPORTS' && NAMED_FOR_VERDICTS.includes(c.claim.verdict) && (!checked || c.quoteVerified));
+  const reliability = (s: T) => RELIABILITY_ORDER[s.reliability ?? 'MEDIUM'];
+  const low = (s: T) => (s.reliability === 'LOW' ? 1 : 0);
+  // Array.sort is stable: what compares equal stays in the research's order.
+  const best = (xs: readonly T[]) => [...xs].sort((a, b) => low(a) - low(b) || SOURCE_TIER[a.sourceType] - SOURCE_TIER[b.sourceType] || reliability(a) - reliability(b));
+  const checked = rows.filter((s) => supports(s, true));
+  if (checked.length >= 2) return best(checked).slice(0, n);
+  const unchecked = rows.filter((s) => !supports(s, true) && supports(s, false));
+  const named = [...best(checked), ...best(unchecked)];
+  const others = best(rows.filter((s) => !supports(s, false))).slice(0, Math.max(0, 2 - named.length));
+  return [...named, ...others].slice(0, n);
+}
+
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600);
@@ -261,17 +305,20 @@ function descriptionTail(a: { music: readonly string[]; fiction: readonly string
 export const creditsLeftOut = (a: { music: readonly string[]; fiction: readonly string[] }, publishing: Pick<ChannelPublishing, 'disclosureLine'>): number => descriptionTail(a, publishing).leftOut;
 const CREDITS_LEFT_OUT = 'The description had no room for every music credit';
 export const creditsLeftOutNote = (n: number): string => `${CREDITS_LEFT_OUT}: the last ${n === 1 ? 'one was' : `${n} were`} left out. Check what the music’s licence asks for before you publish.`;
-/** The credits note among a package's notes (null: its description names every one), for a page that shows that note alone. */
-export const creditsNoteOf = (notes: readonly string[]): string | null => notes.find((n) => n.startsWith(CREDITS_LEFT_OUT)) ?? null;
+const CREDITS_NOT_FOUND = 'The credit of some of the music could not be looked up';
+/** KI-989: tracks heard in the presenter's parts that the music library no longer has: their credit is never guessed. */
+export const creditsNotFoundNote = (n: number): string => `${CREDITS_NOT_FOUND}: ${n === 1 ? 'one track is' : `${n} tracks are`} no longer in the music library. Check what the music’s licence asks for before you publish.`;
+const isCreditsNote = (n: string) => n.startsWith(CREDITS_LEFT_OUT) || n.startsWith(CREDITS_NOT_FOUND);
+/** The credits notes among a package's notes (null: its description names every one), for a page that shows them alone. */
+export const creditsNoteOf = (notes: readonly string[]): string | null => notes.filter(isCreditsNote).join(' ') || null;
 /**
- * A package's notes, with the note of what its own description leaves out of the music credits. The note comes first,
- * so a list cut to a length keeps it. The same note of an earlier package is dropped: an episode's package takes over
- * the notes of the one before it, and that note was said of another description.
+ * A package's notes, with the notes of what its own description leaves out of the music credits. They come first, so a
+ * list cut to a length keeps them. The same notes of an earlier package are dropped: an episode's package takes over the
+ * notes of the one before it, and those were said of another description. `notFound`: tracks whose credit is not known.
  */
-export function notesWithCredits(notes: readonly string[], a: { music: readonly string[]; fiction: readonly string[] }, publishing: Pick<ChannelPublishing, 'disclosureLine'>): string[] {
-  const others = notes.filter((n) => !n.startsWith(CREDITS_LEFT_OUT));
+export function notesWithCredits(notes: readonly string[], a: { music: readonly string[]; fiction: readonly string[]; notFound?: number }, publishing: Pick<ChannelPublishing, 'disclosureLine'>): string[] {
   const leftOut = creditsLeftOut(a, publishing);
-  return leftOut ? [creditsLeftOutNote(leftOut), ...others] : others;
+  return [...(leftOut ? [creditsLeftOutNote(leftOut)] : []), ...(a.notFound ? [creditsNotFoundNote(a.notFound)] : []), ...notes.filter((n) => !isCreditsNote(n))];
 }
 
 /**
@@ -705,6 +752,13 @@ interface ReportShape {
   music?: { attributions?: string[] };
 }
 
+/** The music of a presenter's part, as its report beside its file records it: the tracks by id, with no credit (KI-989). */
+const PresenterMusic = z.object({ report: z.object({ music: z.object({ cues: z.array(z.object({ trackId: z.string() })) }) }) });
+/** The tracks heard in the presenter's parts, by their files' metadata, each once. A part without music has none. */
+export const presenterTrackIds = (metadata: readonly unknown[]): string[] => [
+  ...new Set(metadata.flatMap((m) => PresenterMusic.safeParse(m).data?.report.music.cues.map((c) => c.trackId) ?? [])),
+];
+
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
 export class Packager {
@@ -909,7 +963,8 @@ export class Packager {
     // Chapters at the sections' real start times, named by the Packager, within YouTube's rules.
     const named = chapters.map((c) => ({ startMs: c.startMs, title: out.chapterTitles.find((t) => t.sectionKey === c.sectionKey)?.title ?? '' })).filter((c) => c.title);
     const yt = youtubeChapters(named, report.durationMs ?? 0);
-    const sources = (await db.source.findMany({ where: { projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 8, select: { title: true, url: true } })).map(sourceLine);
+    const cited = await db.source.findMany({ where: { projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, select: CITED_SOURCE });
+    const sources = descriptionSources(cited, 8).map(sourceLine);
     const fiction = planned.filter((c) => c.basis === 'FICTION').map((c) => c.name);
     const description = composeDescription({ lead: out.lead, summary: out.summary, chapters: yt, sources, music: report.music?.attributions ?? [], fiction }, profile.publishing);
 
@@ -1023,14 +1078,29 @@ export class Packager {
     const costumes = layouts.includes('big-reaction') ? await costumeOffers(db, episode.channelId) : HAND_MADE_OFFERS;
     const recentTitles = (await db.publication.findMany({ where: { channelId: episode.channelId, status: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 12, select: { title: true } })).map((p) => p.title);
     let claimed = false;
+    let cutOff = false;
     // SW-033: an episode that opens on its title, read aloud, is published under it; the Packager's titles are not offered.
     const spoken = material.openingTitle;
     const ask = async (round: number, extra: Pick<EpisodePackagePromptInput, 'fixes' | 'dropped'>) => {
       const input = { theme: episode.theme, logline: episode.logline, channel: episode.channel.name, stories: material.stories, coldOpen: material.coldOpen, recentTitles, ...(spoken ? { title: spoken } : {}), ...extra };
-      if (claimed) return this.askEpisodePackager(call, cut.id, round, profile, costumes, input);
       // This run's first call claims the cut: nothing is paid for a package another run is paying for.
+      const first = !claimed;
       claimed = true;
-      return this.claimAndAsk(cut, frameProjectId, (onStarted) => this.askEpisodePackager(call, cut.id, round, profile, costumes, input, onStarted));
+      const send = (effort: ReasoningEffort) =>
+        first
+          ? this.claimAndAsk(cut, frameProjectId, (onStarted) => this.askEpisodePackager(call, cut.id, round, profile, costumes, input, effort, onStarted))
+          : this.askEpisodePackager(call, cut.id, round, profile, costumes, input, effort);
+      try {
+        return await send('medium');
+      } catch (err) {
+        // KI-989: an answer cut off at its limit is paid for and lost, and the same ask would be cut off again: the
+        // thinking counts against the limit. It is asked once more with less thinking, once in a run. A call that
+        // failed claims nothing, so the second one claims the cut again.
+        if (cutOff || !isOutputCutOff(err)) throw err;
+        cutOff = true;
+        this.logger.warn({ episodeId, cutId, round }, "the Packager's answer was cut off at its limit: it is asked once more, with less thinking");
+        return send('low');
+      }
     };
 
     // The options: an earlier cut's package's, unless the package was sent back or the stories changed since; else the Packager's.
@@ -1189,7 +1259,8 @@ export class Packager {
         await rm(dir, { recursive: true, force: true });
       }
 
-      // Chapters from the cut; sources grouped by story; music credits and the fiction note from the stories' renders.
+      // Chapters from the cut; sources grouped by story; music credits from the stories' renders and the presenter's
+      // parts; the fiction note from the stories' renders.
       const cutChapters = (Array.isArray(cut.chapters) ? cut.chapters : []).flatMap((c) => {
         const parsed = EpisodeChapter.safeParse(c);
         return parsed.success ? [parsed.data] : [];
@@ -1197,11 +1268,13 @@ export class Packager {
       const chapters = episodeChapters(cutChapters, cut.durationMs ?? 0, spoken ? 'TITLE_FLASH' : 'TEASER');
       const sources: { story: string; lines: string[] }[] = [];
       for (const s of material.stories) {
-        const rows = await db.source.findMany({ where: { projectId: s.projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, take: 5, select: { title: true, url: true } });
-        sources.push({ story: s.title, lines: rows.map(sourceLine) });
+        const rows = await db.source.findMany({ where: { projectId: s.projectId, retrievalStatus: 'RETRIEVED', duplicateOfId: null, citations: { some: {} } }, orderBy: { createdAt: 'asc' }, select: CITED_SOURCE });
+        sources.push({ story: s.title, lines: descriptionSources(rows, 5).map(sourceLine) });
       }
       const reports = material.stories.map((s) => (s.report ?? {}) as ReportShape);
-      const music = [...new Set(reports.flatMap((r) => r.music?.attributions ?? []))];
+      // KI-989: a track heard only in the presenter's parts was published without the credit its licence asks for.
+      const presenter = await this.presenterMusic(cut);
+      const music = [...new Set([...reports.flatMap((r) => r.music?.attributions ?? []), ...presenter.credits])];
       const fiction = [...new Set(reports.flatMap((r) => (r.castPlan?.characters ?? []).filter((c) => c.basis === 'FICTION').map((c) => c.name)))];
       const description = composeEpisodeDescription({ lead: basis.lead, summary: basis.summary, chapters, sources, music, fiction }, profile.publishing);
       const scheduleProposal = proposeSchedule({ lastPublishAt: await lastChannelPublishAt(db, episode.channelId) }, new Date());
@@ -1232,7 +1305,7 @@ export class Packager {
           episode: { lead: basis.lead, summary: basis.summary, reusedFrom: basis.reusedFrom, repairCallId, shortfall: short, orderVersion: cut.orderVersion, stories: material.stories.map((s) => ({ key: s.key, projectId: s.projectId })), ...(spoken ? { spokenTitle: spoken } : {}) },
         } as unknown as Prisma.InputJsonValue,
         // Review: credits that could not fit were dropped without a word. The notes say so, of this description only.
-        notes: notesWithCredits(notes, { music, fiction }, profile.publishing).slice(0, 12),
+        notes: notesWithCredits(notes, { music, fiction, notFound: presenter.notFound }, profile.publishing).slice(0, 12),
         scheduleProposal: scheduleProposal as unknown as Prisma.InputJsonValue,
         providerCallId: basis.callId ?? repairCallId,
       };
@@ -1293,7 +1366,7 @@ export class Packager {
   }
 
   /** The Packager's call for an episode (through the ledger). `onStarted` is called once the call's ledger row exists, before the model is asked. */
-  private async askEpisodePackager(call: CallProvider, cutId: string, round: number, profile: ChannelProfile, costumes: readonly CostumeOffer[], input: EpisodePackagePromptInput, onStarted?: () => void): Promise<{ out: EpisodePackageOutput; callId: string | null }> {
+  private async askEpisodePackager(call: CallProvider, cutId: string, round: number, profile: ChannelProfile, costumes: readonly CostumeOffer[], input: EpisodePackagePromptInput, effort: ReasoningEffort, onStarted?: () => void): Promise<{ out: EpisodePackageOutput; callId: string | null }> {
     const { providers } = this.deps;
     let callId: string | null = null;
     const r = await call(
@@ -1307,14 +1380,32 @@ export class Packager {
           schemaName: 'EpisodePackage',
           system: episodePackageSystemPrompt(profile, costumes),
           messages: [{ role: 'user', content: episodePackagePrompt(input) }],
-          effort: 'medium',
+          effort,
           maxTokens: EPISODE_PACKAGE_MAX_TOKENS,
           ...(this.deps.model ? { model: this.deps.model } : {}),
         });
       },
-      { request: { task: EPISODE_PACKAGE_TASK, renderId: cutId, episodeCutId: cutId, round, promptVersion: EPISODE_PACKAGE_PROMPT_VERSION }, summarize: (x) => ({ titles: x.object.titles.length, thumbnails: x.object.thumbnails.length }), onRecorded: (id) => (callId = id) },
+      { request: { task: EPISODE_PACKAGE_TASK, renderId: cutId, episodeCutId: cutId, round, effort, promptVersion: EPISODE_PACKAGE_PROMPT_VERSION }, summarize: (x) => ({ titles: x.object.titles.length, thumbnails: x.object.thumbnails.length }), onRecorded: (id) => (callId = id) },
     );
     return { out: r.object, callId };
+  }
+
+  /**
+   * The credits of the music heard in the presenter's parts of a cut's running order (KI-989). Their reports name the
+   * tracks by id only, so each is looked up in the library. `notFound`: tracks that are not there.
+   */
+  private async presenterMusic(cut: { episodeId: string; orderVersion: number }): Promise<{ credits: string[]; notFound: number }> {
+    const { db } = this.deps;
+    const parts = await db.episodeSegment.findMany({
+      where: { episodeId: cut.episodeId, orderVersion: cut.orderVersion, role: { not: 'STORY' } },
+      orderBy: { position: 'asc' },
+      select: { asset: { select: { metadata: true } } },
+    });
+    const ids = presenterTrackIds(parts.map((p) => p.asset?.metadata));
+    // An id that is no uuid is no track of the library, and would fail the whole read.
+    const known = ids.filter((id) => z.uuid().safeParse(id).success);
+    const tracks = new Map((await db.musicTrack.findMany({ where: { id: { in: known } }, select: { id: true, attribution: true } })).map((t) => [t.id, t.attribution]));
+    return { credits: ids.flatMap((id) => tracks.get(id) ?? []), notFound: ids.filter((id) => !tracks.has(id)).length };
   }
 
   /**
@@ -1498,7 +1589,8 @@ export const EPISODE_PACKAGE_TASK = 'studio.package.episode';
  * stands (approved and awaiting pieces, by key). A profile without big-reaction gets the same prompt as 1.2.
  */
 export const EPISODE_PACKAGE_PROMPT_VERSION = 'studio-package-episode-1.3-2026-12-06';
-const EPISODE_PACKAGE_MAX_TOKENS = 6000;
+/** The answer and the thinking before it (KI-989): the design expects some 5,500 of the two, so 6,000 was tight. */
+const EPISODE_PACKAGE_MAX_TOKENS = 12_000;
 /** The title options an episode's package asks for (§10.1). */
 export const EPISODE_TITLE_OPTIONS = 5;
 /** Fewer titles than this, or no thumbnail, left after the pays-off check: one repair call, then the FINAL pre-check sends the package back (§9.4). */

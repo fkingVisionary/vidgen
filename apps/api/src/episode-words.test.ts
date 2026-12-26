@@ -114,7 +114,7 @@ describe("Watch and approve's pure parts", () => {
         { layout: 'c', url: '/api/media/c', text: 'C', paysOff: false, reason: 'no' },
       ],
     });
-    expect(v).toEqual({ id: 'pk', titles: ['Two', 'One', 'Three'], proposedTitle: 'Two', thumbnails: [{ layout: 'b', url: '/api/media/b', text: 'B' }, { layout: 'a', url: '/api/media/a', text: 'A' }], proposedThumbnail: 'b', description: 'About it', creditsNote: null });
+    expect(v).toEqual({ id: 'pk', titles: ['Two', 'One', 'Three'], proposedTitle: 'Two', thumbnails: [{ layout: 'b', url: '/api/media/b', text: 'B' }, { layout: 'a', url: '/api/media/a', text: 'A' }], proposedThumbnail: 'b', description: 'About it', tags: [], creditsNote: null });
     // Of the package's notes the page shows the one that is the owner's to act on: music credits left out.
     const note = creditsLeftOutNote(2);
     expect(packageView({ ...base, titles: ['One'], chosenTitle: null, defaultTitle: null, thumbnailUrl: null, chosenThumbnail: null, thumbnails: [], notes: ['Thumbnail scene: a map', note] }).creditsNote).toBe(note);

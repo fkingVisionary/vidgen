@@ -1,6 +1,7 @@
-import { EPISODE_FINAL_WORDS, THUMBNAIL_FAILURE_WORDS, UPLOAD_FAILURE_WORDS } from '@docengine/core';
+import { EPISODE_FINAL_WORDS, THUMBNAIL_FAILURE_WORDS, UPLOAD_FAILURE_WORDS, fileSizeWords } from '@docengine/core';
+import { UPLOAD_STALE_MS, type ConnectionCheck } from '@docengine/judge';
 import { describe, expect, it } from 'vitest';
-import { approvedWords, publicationView } from './episode-final.ts';
+import { UPLOAD_QUIET_MS, accountCheckView, answerWithin, approvedWords, captionsUrlOf, publicationView, type UploadFacts } from './episode-final.ts';
 
 type PublicationRow = Parameters<typeof publicationView>[0];
 
@@ -133,6 +134,104 @@ describe("a publication's thumbnail in the owner's view (KI-931)", () => {
     const failed = publicationView(row({ status: 'FAILED', thumbnailSet: false, externalVideoId: null, url: null, uploadedAt: null, error: 'the platform refused it: 400 invalid title' }));
     expect(failed).toMatchObject({ status: 'FAILED', thumbnailSet: false, thumbnailSentence: null, thumbnailNote: null });
     expect(failed.error).toBe(`${UPLOAD_FAILURE_WORDS.rules.find((r) => r.key === 'refused')!.words} ${UPLOAD_FAILURE_WORDS.kept}`);
+  });
+});
+
+describe('an upload in progress, in the owner\'s words (KI-989)', () => {
+  const NOW = new Date('2026-12-01T12:00:00Z');
+  const uploading = (o: { quietMs?: number; upload?: UploadFacts | null; videoOut?: boolean } = {}) =>
+    publicationView(
+      row({ status: 'UPLOADING', thumbnailSet: false, uploadedAt: null, updatedAt: new Date(NOW.getTime() - (o.quietMs ?? 5_000)), ...(o.videoOut ? {} : { externalVideoId: null, url: null }) }),
+      NOW,
+      o.upload ?? null,
+    );
+
+  it('says the step the Publisher stored, with the size of the file while it is sent', () => {
+    expect(uploading({ upload: { step: 'fetching', sizeBytes: 1_800_000_000 } })).toMatchObject({ status: 'UPLOADING', sentence: 'Getting the finished video ready to send', looksAgainAt: null });
+    expect(uploading({ upload: { step: 'sending', sizeBytes: 1_800_000_000 } }).sentence).toBe('Sending it to YouTube (1.8 GB)');
+    expect(uploading({ upload: { step: 'sending', sizeBytes: 640_200_000 } }).sentence).toBe('Sending it to YouTube (640 MB)');
+    // A size that is not on record is left out, never made up.
+    expect(uploading({ upload: { step: 'sending', sizeBytes: null } }).sentence).toBe('Sending it to YouTube');
+    // No step yet, or read by a page that asked for none: only that it is uploading.
+    expect(uploading({ upload: { step: null, sizeBytes: 5 } }).sentence).toBe(EPISODE_FINAL_WORDS.publication.UPLOADING);
+    expect(uploading().sentence).toBe('Uploading to YouTube…');
+    // The video is up, and its thumbnail is on its way: nothing is being sent.
+    expect(uploading({ videoOut: true, upload: { step: 'sending', sizeBytes: 1_800_000_000 } }).sentence).toBe('The video is on YouTube: the last steps of its upload are being finished');
+  });
+
+  it('never calls a fresh upload interrupted: only one that gave no sign of life for three minutes', () => {
+    for (const quietMs of [0, 60_000, 120_000, UPLOAD_QUIET_MS]) expect(uploading({ quietMs, upload: { step: 'sending', sizeBytes: 1 } })).toMatchObject({ sentence: expect.stringMatching(/^Sending it to YouTube/), looksAgainAt: null });
+    const dead = uploading({ quietMs: 5 * 60_000, upload: { step: 'sending', sizeBytes: 1 } });
+    // The Publisher takes it up again half an hour after its last sign of life: 25 minutes from now.
+    expect(dead).toMatchObject({ sentence: 'The upload was interrupted. The studio looks at it again by itself in about 25 minutes', looksAgainAt: new Date(NOW.getTime() - 5 * 60_000 + UPLOAD_STALE_MS).toISOString() });
+    expect(uploading({ quietMs: 5 * 60_000, videoOut: true }).sentence).toBe('The video is on YouTube, but the last steps of its upload were interrupted. The studio looks at it again by itself in about 25 minutes');
+    // Due already: no time is named.
+    expect(uploading({ quietMs: 45 * 60_000 }).sentence).toBe('The upload was interrupted. The studio looks at it again by itself');
+    // Only an upload in progress can be interrupted: an old row of any other status is what it is.
+    for (const status of ['SCHEDULED', 'WAITING', 'PUBLISHED', 'FAILED']) expect(publicationView(row({ status }), NOW).looksAgainAt).toBeNull();
+  });
+
+  it('says a size as a person would', () => {
+    expect([0, null, undefined, 1, 999_000_000, 999_600_000, 4_260_000_000].map(fileSizeWords)).toEqual([null, null, null, '1 MB', '999 MB', '1.0 GB', '4.3 GB']);
+  });
+});
+
+describe('the captions the player lays over the finished episode (KI-989)', () => {
+  const captionBurn = { key: 'burn-1', version: 'v1', cues: 10, events: 10, ms: 100, skipRoles: [] };
+  it('none when they are burned into the picture; the file when they are not', () => {
+    expect(captionsUrlOf({ vttAssetId: 'vtt-1', manifest: {} })).toBe('/api/media/vtt-1');
+    expect(captionsUrlOf({ vttAssetId: 'vtt-1', manifest: null })).toBe('/api/media/vtt-1');
+    expect(captionsUrlOf({ vttAssetId: null, manifest: {} })).toBeNull();
+    expect(captionsUrlOf({ vttAssetId: 'vtt-1', manifest: { captionBurn } })).toBeNull();
+  });
+});
+
+describe('what came of asking YouTube about the account again (KI-989)', () => {
+  const NOW = new Date('2026-12-01T12:00:00Z');
+  const words = EPISODE_FINAL_WORDS.account;
+  const page = (o: { longUploads?: boolean; connected?: boolean; durationMs?: number | null } = {}) => ({
+    account: { configured: true, connected: o.connected ?? true, name: 'Say What?', longUploads: o.longUploads ?? false, connectHref: '/x' },
+    cut: { durationMs: o.durationMs === undefined ? 20 * 60_000 : o.durationMs },
+  });
+  const at = (secondsAgo: number, longUploads: boolean | null = false) => ({ longUploads, checkedAt: new Date(NOW.getTime() - secondsAgo * 1000) });
+
+  it('says what the account can do now, that it was not asked, or that the sign-in ended', () => {
+    expect(accountCheckView(at(1, true), page({ longUploads: true }), NOW)).toEqual({ answered: true, signInEnded: false, sentence: words.ready });
+    expect(accountCheckView(at(1), page(), NOW)).toEqual({ answered: true, signInEnded: false, sentence: words.notYet });
+    // Asked again within the minute: the answer of a moment ago is an answer. A minute on, it is asked anew, so an
+    // older one means that the look failed.
+    expect(accountCheckView(at(61), page(), NOW)).toMatchObject({ answered: false });
+    expect(accountCheckView(at(50), page(), NOW)).toMatchObject({ answered: true });
+    // A look that failed keeps the time of the last answer; one that did not come back in time gives none.
+    expect(accountCheckView(at(3 * 86_400), page(), NOW)).toEqual({ answered: false, signInEnded: false, sentence: words.notAsked });
+    expect(accountCheckView(null, page(), NOW)).toEqual({ answered: false, signInEnded: false, sentence: words.notAsked });
+    // Review: why it found nothing is said, also of an answer that is only just too old to be asked for again.
+    const unread = (why: ConnectionCheck['unread'], secondsAgo = 3 * 86_400) => accountCheckView({ ...at(secondsAgo), unread: why }, page(), NOW);
+    expect(unread('NO_ANSWER')).toEqual({ answered: false, signInEnded: false, sentence: words.notAsked });
+    expect(unread('STUDIO_KEY')).toEqual({ answered: false, signInEnded: false, sentence: words.studioKey });
+    expect(unread('KEY_CHANGED')).toEqual({ answered: false, signInEnded: false, connectAgain: true, sentence: words.keyChanged });
+    expect(unread('NOT_STATED')).toEqual({ answered: false, signInEnded: false, sentence: words.notStated });
+    expect(unread('STUDIO_KEY', 30).sentence).toBe(words.studioKey);
+    expect(words.studioKey).toMatch(/connecting the channel again does not help/);
+    expect(words.keyChanged).toMatch(/Connect the channel again/);
+    expect(words.notStated).not.toMatch(/could not be asked/);
+    // Connected a moment ago, and YouTube did not state it then: it did not say that the account still cannot.
+    expect(accountCheckView({ longUploads: null, checkedAt: at(5).checkedAt }, page(), NOW)).toEqual({ answered: false, signInEnded: false, sentence: words.notStated });
+    // The look itself found that Google no longer takes the sign-in.
+    expect(accountCheckView(at(3 * 86_400), page({ connected: false }), NOW)).toEqual({ answered: true, signInEnded: true, sentence: words.signInEnded });
+    // Never connected: nothing was looked at, so no sign-in is said to have ended.
+    expect(accountCheckView(null, page({ connected: false }), NOW)).toMatchObject({ signInEnded: false, sentence: words.notAsked });
+    // A short video needs no account for long ones; one whose length is not known is counted as long.
+    expect(accountCheckView(at(1), page({ durationMs: 10 * 60_000 }), NOW).sentence).toBe(words.ready);
+    expect(accountCheckView(at(1), page({ durationMs: null }), NOW).sentence).toBe(words.notYet);
+  });
+
+  it('is waited for only so long, and a look that fails is no answer, never an error', async () => {
+    await expect(answerWithin(Promise.resolve(7), 1_000)).resolves.toBe(7);
+    await expect(answerWithin(Promise.reject(new Error('the channel is not connected')), 1_000)).resolves.toBeNull();
+    const started = Date.now();
+    await expect(answerWithin(new Promise(() => undefined), 20)).resolves.toBeNull();
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
 

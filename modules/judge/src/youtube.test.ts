@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PublishError, STOPPED_WHILE_SENDING, UPLOAD_TEXT_REFUSED, YT_DESCRIPTION_LIMIT_BYTES, YT_DESCRIPTION_MAX_BYTES, YT_TAGS_MAX, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, uploadTextProblem, ytCutBytes, ytLine, ytTags, ytText, ytTitle } from './youtube.ts';
+import { PublishError, STOPPED_WHILE_SENDING, UPLOAD_TEXT_REFUSED, YT_DESCRIPTION_LIMIT_BYTES, YT_DESCRIPTION_MAX_BYTES, YT_TAGS_MAX, YouTubeClient, classify, readState, seal, signInEnded, signState, studioChanged, studioRefused, tokenKey, unseal, uploadTextProblem, ytCutBytes, ytLine, ytTags, ytText, ytTitle } from './youtube.ts';
 
 const key = randomBytes(32);
 
@@ -91,6 +91,29 @@ describe('the publishing account', () => {
     for (const [status, body, kind] of cases) expect(classify(status, body).kind, `${status} ${body}`).toBe(kind);
     // What the owner's page reads the sign-in's failure by, with what to do.
     expect(classify(403, google('insufficientPermissions', 'no')).message).toMatch(/reconnect the channel and tick every box Google shows$/);
+  });
+
+  it('tells a sign-in that ended from a refusal of the studio itself (KI-989)', () => {
+    const cases: [number, string, 'ended' | 'studio' | 'neither'][] = [
+      [400, '{"error":"invalid_grant","error_description":"Token has been expired or revoked."}', 'ended'],
+      [400, '{"error":"invalid_grant","error_description":"Bad Request"}', 'ended'],
+      [401, '{"error":"invalid_client","error_description":"Unauthorized"}', 'studio'],
+      [401, '{"error":"deleted_client","error_description":"The OAuth client was deleted."}', 'studio'],
+      [401, '{"error":"unauthorized_client"}', 'studio'],
+      // The sign-in's, though nothing says that it ended: an upload still marks it, a look at the page does not.
+      [401, 'Unauthorized', 'neither'],
+      [403, '{"error":{"errors":[{"reason":"insufficientPermissions"}]}}', 'neither'],
+      // No refusal of a sign-in at all.
+      [503, 'invalid_client', 'neither'],
+    ];
+    for (const [status, body, of] of cases) {
+      const err = classify(status, body);
+      expect([signInEnded(err), studioRefused(err)], `${status} ${body}`).toEqual([of === 'ended', of === 'studio']);
+    }
+    expect([signInEnded(new Error('invalid_grant')), studioRefused(new Error('invalid_client'))]).toEqual([false, false]);
+    // Review: of the studio's refusals, the one that a new connection of the channel mends.
+    expect(cases.filter(([status, body]) => studioChanged(classify(status, body))).map(([, body]) => body)).toEqual(['{"error":"unauthorized_client"}']);
+    expect(studioChanged(new Error('unauthorized_client'))).toBe(false);
   });
 
   it('calls no answer at all the platform out of reach, never a fault of this server (KI-990)', async () => {
