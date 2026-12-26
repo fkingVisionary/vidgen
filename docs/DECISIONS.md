@@ -7233,6 +7233,163 @@ fields are optional.
 -  **Its money.** No budget or cap changed and no new paid check. The writer also reads the stories' narration, a few
   cents. A cut-off answer is asked for once more inside the job's ceiling.
 
+## SW-202: The painter is told what the person does and what the thing is, and only new stories get the new words (KI-980)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-980). Reversible: the code; approved drawings stand.
+
+-  **Only new stories** get the better words in their first requests. New words for an older story would paint again
+  what it had rejected. Second tries are better told for all of them.
+-  **A thing plainly of another kind** is drawn once more, then kept and marked: a shot without its thing is worse. An
+  approved drawing stands against such a picture, except where its owner asked for it again and has not had it.
+-  **The owner's note may change what a thing is,** so the check is told the note, and the second try no longer names
+  the old thing.
+-  **A description decides over a name** (Black Hawk is a helicopter). A make with no plain word keeps its whole name
+  where the description says only looks.
+-  **Which way a pose faces is noted and fails nothing.**
+-  **Considered and not done.** New words for every story. Failing poses that face the wrong way. A second paid check.
+  Near views for maps and far places. Letting an owner's note win for ever (a later redraw could replace a good
+  drawing with a wrong one).
+-  **Its money.** No new kind of paid call. A thing of the wrong kind can cost one more picture and its check, inside
+  the three-picture round and the render's limit.
+
+## SW-203: Code, not one more paid check, sees that a new story's shots have what they promise (KI-981)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-981). Reversible: the code; drawings made by it stand.
+
+-  **Only what the storyboard lists itself** is added, and only when a must-show or the stressed words name it. A thing
+  that its place or its people have in their words already is left to them, unless the shot has it held, carried or
+  stolen.
+-  **A size is a first guess** from a short table by the noun. An unknown thing stays at 0.2 of a person, and a vehicle
+  whose kind cannot be read is not added: a toy car is worse than a note.
+-  **The new sizes are for new stories.** Among the large kinds they would change story 1, whose picture is finished.
+-  **Two things of one kind stay two:** the robber's car is never taken for the bank's.
+-  **A horse and its cart are one thing.** They are one drawing, as tall as the animal, for the painter's check wants
+  exactly one object. Two loose things joined by an "and" are two drawings. Toys, signs and pictures of a pair are not
+  one, and a "Horse" and a "Cart" the storyboard lists apart stay two.
+-  **Considered and not done.** Adding every listed object (too many drawings). Judging a thing by any word of its name
+  (a roof ladder is no roof). Letting the art director's own size stand without a limit.
+-  **Its money.** About US$0.035 for each drawing added, never past 16 things a story, inside the caps as they are.
+
+## SW-204: A scene is staged again with what it had, and only new stories get the new words (KI-982)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-982). Reversible: the code; files it leaves are harmless.
+
+-  **One mark for new stories** covers the new words for the choreographer, the director and the look judge. Raising
+  the versions for everybody would pay for story 1's kept staging again. The mark is not raised between story 2's
+  first render and the end of the pilot, for the same reason.
+-  **Every note stays:** what a scene was sent back with goes through all rounds, the owner's and the director's.
+-  **Nothing is said as certain that the stage may change,** such as which way someone faces beside a danger.
+-  **Considered and not done.** A low score forced for three like scenes (the director names it, and decides). A new
+  pose at a reveal (each is a paid picture). Failing a render whose sound record cannot be stored (a note only).
+-  **Its money.** About 20 to 30 thousand more input tokens a story, an estimate. The price shown before a render
+  allows 1,300 characters for each scene staged again. No budget, bar or number of rounds changed.
+
+## SW-205: Movement and sound are steadied in the renderer, with no new words and no new look (KI-983)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-983). Reversible: the code, while nothing renders.
+
+-  **The sway comes from the person's name and the video's clock,** as a video is drawn in pieces that do not know their
+  neighbours. Blending over the cut would need the neighbour's data.
+-  **"Never above the music" stays,** except where the music itself rests (more than 6 dB under its cue's middle).
+  Without the rule sound covers the music; held everywhere, it made the sound vanish.
+-  **A person turns only when nothing is in doubt:** a wrong turn looks worse than none. A word the rule does not know
+  counts as a name, and nobody seated turns.
+-  **A thing lies on the top its drawing shows,** in new stories: as wide as the table is drawn, at its upper edge. What
+  is staged at the foot of the furniture stays on the floor.
+-  **The presenter blinks only with the lively mouth,** so other channels keep their finished segments. The narrator's
+  size and side are untouched.
+-  **Its money.** No new paid step. Stored pieces of a render are drawn again once.
+
+## SW-206: Every finished story can be sent back in the owner's own words, with the price said first (KI-984)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-984). Reversible: the code. First answer any open question
+whose box already holds the owner's words: older code cannot read it.
+
+-  **The words go to the render** as fixes for every scene, with the scene's key beside each time or scene number.
+  Which scenes are staged again stays as in KI-896.
+-  **The owner is asked for what the render needs:** up to twice its estimate, at least US$2 over it, and never more
+  than one render may cost (`renderNeedUsd`). The estimate counts each drawing once, and those that fail their check
+  are drawn again: story 1's fourth render was estimated at US$12.12 and came to US$23.80. Both figures are said
+  before Send and in the question. The grant that books an overspent share is larger, but it adds only that amount to
+  what the episode has set aside. A yes belongs to one change and one price.
+-  **A finished video is not lost by asking.** Every question a fix can lead to also offers to keep it. Only a
+  finished new video takes its place, and the form says so before Send.
+-  **A new video replaces one in the episode** only on the owner's tap, and only while the episode is made.
+-  **Considered and not done.** A new storyboard from the words (dearer, and it changes more than was asked). Raising
+  a share or the episode's budget by itself (the owner's money). Staging only the scenes named (changes KI-896; a
+  question for the owner after story 2's first report). Taking every new video by itself (it could replace one the
+  owner kept).
+-  **Its money.** No budget, cap or ceiling changed, and no new check.
+
+## SW-207: The rehearsal taps as the owner does and stops at the last approval (KI-985)
+
+Date: 2026-12-26. Status: in the repository; nothing of it runs in the product (KI-985). Reversible: the scripts.
+
+-  **Why a rehearsal:** the parts are tested one by one, and the gaps lie between them. It takes its words, prices and
+  button states from the code the pages use, so a missing price or a button that is off shows up by itself.
+-  **Considered and not done.** A browser on the pages (truer, but slow and fragile on a small machine). More tests of
+  single parts (they do not meet the stops in the owner's order).
+-  **Nothing kept is emptied by mistake:** a finished pass goes only with `REHEARSAL_RESET=1`.
+-  **What cannot be compared is listed,** never left out: a report that claims more than it checked is worse than none.
+-  **Its money.** None: every service is a stand-in, marked as such. About two hours of a small machine a pass, by hand.
+
+## SW-210: Captions are cut where the sentence reads best, and a finished story gets a lighter copy to watch (KI-988)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-988). Reversible: the code; burned pictures are made again at
+the next assembly, and stored copies are still played.
+
+-  **The cheapest way through a sentence,** between the breaks that must be there (its end, a cut, a pause of half a
+  second), at most 34 characters and 8 words. Dearest first: a break inside a number, a date, a time or a name, and
+  a word alone; a caption under 0.7 seconds; ending on a word that leads on; uneven lengths. The two lines are chosen
+  by the same costs.
+-  **The words of a script are read in one place** (`packages/core/src/written-words.ts`), so the picture, the caption
+  files and the page agree.
+-  **The lighter copy** has the settings of a cut's copy and is made at a read of the episode's page, not in the render
+  job: it holds no render up, and none is started while a render or an assembly waits or runs. Assembly, the Judge and
+  publishing use the render itself.
+-  **Considered and not done.** Repairing only the leftover word (it moves the fault to the caption before). A higher
+  cost for a lone word (more lines then end on "the").
+-  **Its money.** None: about 170 MB of storage for story 1's copy (an estimate).
+
+## SW-211: The last page before publishing shows what goes out and what a change costs, and one tap starts nothing (KI-989)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-989). Reversible: the code. In part:
+`EPISODE_PACKAGE_MAX_TOKENS` in `packaging.ts`, `UPLOAD_QUIET_MS` in `apps/api/src/episode-final.ts` and
+`ACCOUNT_CHECK_WAIT_MS` in its route.
+
+-  **YouTube is asked from the open page,** at most once a minute and for at most six seconds, so a slow YouTube never
+  keeps the page closed.
+-  **Only a sign-in that Google says has ended marks a channel as broken.** A refusal of the studio's own key leaves it
+  connected, as it works again once the key is put right. If the key was changed for good, the owner is told to
+  connect again.
+-  **What a change costs** comes from the story's own whole runs with their failed tries, else the usual figures, else
+  "not known yet". What is shown uses the newest render of the whole; what is said the dearest, as a new storyboard
+  keeps no scene. A run of only a part is never counted; for some of the presenter's parts the figure is "at most".
+-  **Considered and not done.** Asking YouTube inside the approval. A counter of bytes. An estimate for the presenter's
+  parts (a guess). Raising the amounts granted for a fix (the owner's decision).
+-  **Its money.** The packaging answer may be 12,000 tokens long (it was 6,000) and is asked once more if it is cut
+  off: about US$0.24 of output a call at most, three calls at worst, near the unchanged estimate of US$0.75.
+
+## SW-212: An upload is sent only when it is certain that YouTube holds no copy (KI-990)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-990). Reversible: the code; the new events are ignored by older
+code. Not to be deployed while an upload runs.
+
+-  **In doubt nothing is sent.** Cut off before all of the file was read means that no video is there: it waits and
+  starts again. All of it read and no answer means doubt, and the owner looks first. The doubt belongs to the episode,
+  not to one cut.
+-  **A connection has the upload and the channel permission, or it is not saved.** The one for statistics is only
+  logged.
+-  **Tries.** 12 for YouTube's own faults, 4 for anything else, as a full disk is not cured by waiting. A limit uses
+  none and ends at its 12th answer.
+-  **Considered and not done.** 12 tries for every fault (hides one that only a person can fix). An endless wait for
+  the quota (each try fetches the whole video again, and the owner cannot approve or send back meanwhile). Working out
+  when Google's day ends (a look every six hours is enough).
+-  **What each wait was for** is an event of a new type, `PUBLICATION_UPLOAD_WAIT`, not a new step of
+  `PUBLICATION_UPLOAD_STEP`: older code reads a step it does not know as doubt, and would fail the upload after a
+  rollback.
+-  **Its money.** None.
+
 ## SW-214: A story's preview counts as its storyboard when it was planned on the whole recording (KI-992)
 
 Date: 2026-12-26. Status: LIVE at `3efc021` since 2026-12-26 01:18 UTC (KI-992). Reversible: the code; no migration.
@@ -7254,3 +7411,119 @@ Date: 2026-12-26. Status: LIVE at `3efc021` since 2026-12-26 01:18 UTC (KI-992).
 -  **Tests use the real shape.** The fixture `rendered` makes a story either way (`asPreview`), and the test of the
   way through the pilot runs with both.
 -  **Its money.** None.
+
+## SW-215: The studio may suggest how names are said, only on a tap that shows its price (KI-993)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-993). Reversible: the code.
+
+-  **It approves nothing at Manual.** From "Two gates" up, with the Autopilot on, the tap follows the Autopilot's own
+  rules, and the page says so first.
+-  **A way of saying a name that the episode already uses is offered free.**
+-  **Only names a recording waits for are asked about** or decided together. The voice profile's own rule stays in force
+  until the owner overrides that name by hand.
+-  **Considered and not done.** Suggesting by itself at Manual (a new cost nobody asked for). Copying the episode's
+  reading without a tap (the owner decides there). An "are you sure?" before five cents (the price is on the button).
+  Hiding the names no recording waits for (they can still be decided by hand).
+-  **Its money.** About US$0.05 a tap: the estimate the budget check already used, not a measured price. Each call is
+  written down before it is made, one at a time for a project and language, so two taps make one call. The price of a
+  Retry says "about", as a restart or a longer respelling can add to it.
+
+## SW-216: Paid research is never thrown away: the owner is asked, the cheaper way first (KI-995)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-995). Reversible: the code; no migration, no setting.
+
+-  **At L0 a research that falls short holds the episode and asks.** The cheaper way comes first (write it up again,
+  about US$0.75), then look for more. Another story can be chosen by name at any time. From L1 up nothing changes there.
+-  **An important remark** that is left to a person, or that only marked its facts, is a question at L0. No later step
+  checks a mark, so it must not count as settled. From L1 up the first still fails the check, and the story's writer is
+  told of both.
+-  **A fix goes only to the facts it names.** Where that is unclear the code marks them and does not guess: removing a
+  proven fact is worse than asking.
+-  **Considered and not done.** Raising the version of the research's instructions (saved work would be paid for again).
+  Letting code change a verdict from the words of a quotation. Failing the check on a mark or on a missing ending.
+  Offering both ways in one question (a hold carries one "go on").
+-  **Known cost of a new title.** A story with a finished video that gets a new title would have its scenes staged again
+  once the kept staging is switched on; the page says so.
+-  **Its money.** No budget, cap or ceiling changes, and no new paid check.
+
+## SW-217: A plan is mended where there is one right answer, and refused only for what would mislead a viewer (KI-996)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-996). Reversible: the code; saved plans read either way.
+
+-  **Labels.** A label becomes the one its claim's verdict requires, never a firmer one. More careful words are kept,
+  and every repair is noted in the plan.
+-  **What still stops a plan:** an unknown claim, a myth told as fact, and an invented name or figure in what is heard.
+-  **What only warns:** an unknown name in a heading, a setting or a picture note, because a capital there often names
+  nobody. It goes on the list of what the pictures must not show.
+-  **A place or a time that the evidence does not give** is told as a reconstruction, not refused.
+-  **Considered and not done.** A second paid check of the plan. Only warnings for all names (inventions would be
+  spoken). Reading every word in -y or -ed as ordinary (it hides "Sydney harbour"); ordinary words are a list, and one
+  that is missing costs a warning.
+-  **Its money.** No new call. The planner's instructions changed, so a planning run that is half done at the deploy
+  would start those steps again: the deploy waits until none runs.
+
+## SW-218: The script check stops a sentence only when it is likely wrong (KI-997)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-997). Reversible: the code.
+
+-  **A false stop costs a paid rewrite and may spoil a good line; a lie that passes costs more.** So what may be right
+  becomes a note, and what is unclear in a doubt or a thought keeps its stop.
+-  **What still stops:** a doubtful claim told as fact; a doubtful sum told as fact, whatever its coin; a thought the
+  evidence does not give to that very person; a doubt that is about something else.
+-  **Planted lies hold the line:** `testing-lies.ts` has for each rule the honest sentences and the lies beside them. A
+  rule is loosened only while each lie is still caught.
+-  **Considered and not done.** Turning the rules into warnings. Adding a missing claim by code (a guess). Keeping any
+  change of a reviewer that turns up a fault elsewhere: only the fact checker's correction of a serious one is kept.
+-  **Its money.** None: no prompt, budget or paid check changed. Fewer false stops mean fewer paid rewrites.
+
+## SW-219: A paid answer is mended in one place, and the same rules judge it afterwards (KI-998)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-998). Reversible: the code; no saved work depends on it.
+
+-  **Always on, for every caller:** slips of JSON that can be read in one way, characters the database refuses, words
+  that differ from their list only in capitals, spaces or hyphens, rounding errors, empty texts.
+-  **By leave of the module that asks (`mayMend`):** cutting a list of remarks, dropping unknown keys, reading "0.42" as
+  a number. Never cut: risks, shots, scenes, people, things. An eleventh risk may be the one that stops the work.
+-  **Considered and not done.** Guessing the nearest word. Taking a score of 11 for 10. Filling in what is missing.
+  Closing an answer that was cut off. Sending a bad batch answer to the batch again (billed without the job's cost
+  check, with another wait).
+-  **Its money.** The storyboard may ask twice in one try, always behind the job's cost limit; no budget or cap changed.
+
+## SW-220: Stories are told, not footnoted, and a slip of form costs no paid answer (KI-999)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-999). Reversible: the code; saved scripts read either way.
+
+-  **A story says once, early, who it comes from.** Then one plain word that fits the claim's verdict carries the
+  doubt. A source is named again only where accounts disagree or a real person is accused. The story's checks for
+  this are warnings and never block.
+-  **For the presenter,** a slip of form with only one reading is mended by code and listed; the rest goes to the one
+  paid repair. A claim added for a name must give the whole name, and excuses no figure, date or quotation.
+-  **Years in words** that no claim gives, and "years later" between two cited years, are warnings. Other loose figures
+  are refused.
+-  **The tagline.** A new presenter script without it in the introduction and the sign-off cannot be approved until it
+  is back. Clearing the tagline in the channel's settings turns this off for scripts written after that.
+-  **Considered and not done.** Blocking a script with too many sources (rewrites for style). Dropping the words of
+  doubt (a doubt must stay). Letting code mend figures (a number in the wrong place is a wrong number). A translation
+  field in the research, and titles on screen from the presenter's writer (both later).
+-  **Its money.** No new call and no higher limit. The presenter's fact check also reads the stories: an estimated
+  US$0.03 to 0.04 more a run.
+
+## SW-229: The owner chooses the next story, and stories are made one after another (KI-1008)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-1008). Reversible: see the last point.
+
+-  **At the stop after a finished story** the main answer makes one named story; "Make all the others now" is the
+  second. The stop of the first story is used again after every story but the last.
+-  **Why.** The owner wants to pick the order, and to put right what they notice before they pay for the next story.
+-  **How it is kept.** In the owner's answer itself (the story kept and the one asked for), so there is no new column.
+  The stored ranks are handed out again so that "story 2" is the same story on every page. The order in which the
+  episode tells its stories does not read them.
+-  **Names, not numbers** (with KI-993). On the episode's page the stop names the story by its title; among other cards
+  it is "the first story", then "story 2".
+-  **Considered and not done.** A second kind of stop (two mechanisms to keep right). A stop to read each script: at
+  this channel's level the owner approves each one on its own page anyway.
+-  **Its money.** No budget, cap or share changed, no new paid check. The room is checked for the one story that starts.
+  At this channel's level nothing starts by itself that did not before. Above it, the story's later steps follow by
+  themselves, and the question says so.
+-  **To undo:** "Make all the others now" at any such stop. The code can be taken out only while no episode is between
+  two stories made one at a time: the older code would count one story too many.

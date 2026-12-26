@@ -123,7 +123,7 @@ mixer sets each effect's level by measurement, as it does the music's:
 | Ambience between speech | 18 dB below the voice | short-term, against the voice's level over all its speech |
 | Spot effect | 20 dB below the voice | momentary (400 ms windows), against the voice's level |
 | All effects together | 20 dB below under speech, 18 dB between | short-term |
-| All effects together, where music plays | never above the music bus | short-term, inside each cue's body (between its fades) |
+| All effects together, where music plays | never above the music bus | short-term, inside each cue's body (between its fades), a rest in the music left out (KI-983) |
 
 - A target is "about": the `sfx-levels` check fails a mix where any measure
   is more than `toleranceDb` (2 dB) short of it; the mixer aims at the

@@ -6622,6 +6622,107 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   `alreadyAccepted` in `modules/judge/src/episodes/runtime.ts` carry one
   "go on" to the later length checks.
 
+### Fixes from the audit of 2026-12-25, waves 3 to 6 (SW-202 to SW-229)
+
+- What the painter is asked for (KI-980, SW-202): `posePrompt`,
+  `propPrompt` and `setPrompt` in `modules/animation/src/cast/prompts.ts`
+  put the action, the thing's own name and a near view first, for new
+  stories. `ownFaceOf` in `own-face.ts` says which things keep a face.
+  `retryPrompt` in `service.ts` words a second try by what to draw;
+  `WRONG_THING_REASON` in `qa.ts` and `keptAsOther` mark a thing that
+  stayed of another kind.
+- What a new story's shots promise (KI-981, SW-203): `checkCastPlan` in
+  `modules/animation/src/stage/direction.ts` adds an object of the
+  storyboard's list that a shot must show and the plan has no drawing of;
+  `notAThing` keeps holes, doors and signs out. `realSizeOf` and
+  `likelySizeOf` in `scale.ts` hold the sizes.
+- What a scene is for (KI-982, SW-204): `shotBrief`, `stressedOver` and
+  `stagingShown` in `modules/animation/src/stage/prompts.ts` tell the
+  choreographer the scene's purpose, its stressed words and the staging it
+  had; `withEarlierNotes` in `staging.ts` keeps every note.
+  `directReviewCast` in `direct-review.ts` gives the director the lists of
+  people, things and places. `headedRight` in `heading.ts` mirrors a pose
+  drawn facing left. `NEW_STORY_SUFFIX` in `types.ts` is the mark of the
+  new words. `saveStorySound` in `sfx/preview.ts` keeps a render's sound
+  plan.
+- Steady people and air (KI-983, SW-205): `actorBodyAt`, `talkAt` and
+  `closingAt` in `packages/render/src/compositions/stage-motion.ts` carry
+  the sway over a cut, let talking grow in and a bubble shrink away;
+  `presenterBlinks` in `presenter.tsx` blinks. `musicRests` and
+  `belowMusic` in `packages/render/src/effects.ts` set each background
+  sound. `faceTheAction` and `facedInTheEnd` in
+  `modules/animation/src/stage/places.ts` turn people to what they look at
+  or point to.
+- A finished story changed in the owner's words (KI-984, SW-206):
+  `aimWords` and `ownerFixes` in
+  `packages/core/src/contracts/render-words.ts` turn a note into fixes,
+  for the scenes whose time or number it names; `renderMoney` there says
+  what the new video can cost. `askForRender` in
+  `modules/judge/src/episodes/fix-routes.ts` starts it within the caps,
+  and `earlierVideoHold` in `steps/producing.ts` offers the earlier video
+  back.
+- A rehearsal of the whole episode (KI-985, SW-207):
+  `scripts/rehearsal/run.sh` starts the real server with stand-ins and
+  `journey.ts` taps as the owner does; `scripted-ai.ts` gives the answers,
+  `faults.ts` what goes wrong, `prices.ts` compares what was said with
+  what was charged. Its notes are at the head of `run.sh`.
+- Captions (KI-988, SW-210): `buildCaptionCues` and `breakCost` in
+  `packages/render/src/compositions/captions.ts` cut a caption where the
+  sentence reads best; `writtenWords` in
+  `packages/core/src/written-words.ts` gives the words as the script
+  writes them, for the picture, the caption file and the page alike.
+  `storyPreviewKey` in `modules/episode-media/src/story-preview.ts` names
+  the lighter copy of a finished story for a phone.
+- The last page before publishing (KI-989, SW-211): `againLines` and
+  `beforePublic` in `apps/web/src/episode-final-plan.ts` say what a change
+  costs and what goes out; `presenterRemake`, `packageRemake` and
+  `storyRemake` in `modules/judge/src/episodes/remake.ts` read those
+  prices from what the same steps cost before.
+- One upload, one video (KI-990, SW-212): `nextUploadTry` in
+  `modules/judge/src/publisher.ts` says whether an upload may be tried
+  again: one that may have arrived is never sent again by itself.
+  `UPLOAD_SCOPE` and `READ_SCOPE` in `youtube.ts` are checked when the
+  channel is connected.
+- Names, checks and prices in plain words (KI-993, SW-215):
+  `pronunciationSuggestions` in `modules/judge/src/pronunciation.ts` asks
+  once for all open names of a recording; `namesHelp` in
+  `apps/web/src/voice-plan.ts` shows them. `findingSaid` and
+  `putRightFirst` in `packages/core/src/storyboard-words.ts` word the
+  storyboard's findings.
+- Research is kept (KI-995, SW-216): `applyReview` and `reviewUnavailable`
+  in `modules/research/src/review.ts` treat the reviewer's remarks as
+  remarks; `savedFor` in
+  `modules/judge/src/episodes/steps/commissioning.ts` keeps the paid
+  answers when it is written up again. `leftToYou` in
+  `apps/web/src/research-plan.ts` lists what the owner still decides.
+- The plan is mended (KI-996, SW-217): `repairRefs` and `presentationFor`
+  in `modules/story/src/repair.ts` put labels and keys right;
+  `unknownProperNouns` and `unknownNamesInTitle` in `text.ts` find names
+  the evidence does not have.
+- The script check (KI-997, SW-218): `doubtTold` in
+  `modules/script/src/evidence.ts` asks whether a doubt is about the claim
+  it stands beside; `DOUBTS` in `wording.ts` lists the words. `castInfo`
+  and `namedIn` in `scope.ts` say who is meant by a name or a rank.
+  `testing-lies.ts` holds the honest sentences and the planted lies of
+  each rule. `wordsMark` in `carry.ts` marks the words the fact check
+  read.
+- Paid answers are mended (KI-998, SW-219): `mendAnswer` in
+  `packages/providers/src/mend.ts` puts slips right that can be read in
+  one way, before the same schema judges the answer; a module allows more
+  with one `mayMend` line. `askedAgain` in `types.ts` asks once more and
+  says what was wrong.
+- Stories told, not footnoted (KI-999, SW-220): `withEpisodeStory` in
+  `modules/script/src/prompts.ts` tells the writer how much sourcing a
+  listener bears, with `SOURCES_MAX` and `HEDGE_MAX` in `craft.ts`.
+  `mendFrameOutput` and `mendsKept` in `episode.ts` put slips of the
+  presenter's writer right and keep a repair only where it is better.
+- Which story next (KI-1008, SW-229): `askedNext`, `storiesTargetNow` and
+  `storyBeingMade` in `modules/judge/src/episodes/steps/first-story.ts`
+  hold the stop after each finished story; `storiesToStart` in
+  `apps/api/src/first-story.ts` lists what can be picked, and `nextChoice`
+  and `makeNextNote` in `apps/web/src/first-story-plan.ts` say it with its
+  price.
+
 ## 20. Decisions
 
 | # | Decision | Why | Alternative |

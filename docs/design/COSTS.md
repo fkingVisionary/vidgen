@@ -109,8 +109,8 @@ the first full render with a new library, US$4 to 6.20 for a later render of the
 | Sound effects | sound | US$0.002 a second | | | | render-scoped (KI-322) | 0.25 | 0.25 |
 | **Render** | | | | | | | **≈ 6.90** | **≈ 3.95** |
 
-**The render's own estimate**, which refuses a render above `ANIMATION_MAX_COST_USD` (US$5 on production) before it
-starts, is more cautious: it prices the vision checks at the **dearest listed model** when `ANIMATION_QA_MODEL` is
+**The render's own estimate**, which refuses a render above `ANIMATION_MAX_COST_USD` (US$5 on production then, US$25
+now) before it starts, is more cautious: it prices the vision checks at the **dearest listed model** when `ANIMATION_QA_MODEL` is
 unset, the look judge at two full rounds and the sounds at their upper bound. Computed with `estimateRender` on
 Say What?'s sample fixture at list prices (no call made):
 
@@ -346,3 +346,24 @@ What brings it down, at the same quality:
   of the same story still pays for its staging and its checks again: its drawings are kept (KEEP-1), its staging is
   only reported for now (KI-896).
 - **A shorter story** costs less in proportion: most of the cost is per scene.
+
+## Part 6: what waves 3 to 6 change (SW-202 to SW-229, 2026-12-26)
+
+- **No budget, cap, ceiling or share changed**, and no new paid check was added. Every figure below is an estimate
+  until story 2 measures it.
+- **A story's first render** (SW-202 to SW-205): the art director and the choreographer read about 20 to 30 thousand
+  tokens more a story (≈ US$0.10). A thing the shots promise and the plan forgot is added at ≈ US$0.035 a drawing,
+  never past 16 things a story. A thing drawn as the wrong kind may be drawn once more, inside the rounds that exist.
+- **"Fix this" on a finished story** (SW-206): the render is asked for up to twice its estimate, at least US$2 over it
+  and never over the US$25 one render may cost, because drawings that fail their check are drawn again (render 4:
+  US$12.12 estimated, US$23.80 spent). What it does not use is not spent. The form and the question say both figures
+  first.
+- **Packaging** (SW-211): its answer may be twice as long and is asked once more when it is cut off; at worst near the
+  US$0.75 it is estimated at.
+- **Suggesting how names are said** (SW-215): about US$0.05 a tap, only on the tap.
+- **Research, plan and script** (SW-216 to SW-219): fewer runs end with paid work thrown away. A research that falls
+  short is asked about, and writing its facts up again from the pages it has read is about US$0.75 instead of a new
+  research at about US$4.50.
+- **The presenter's fact check** (SW-220) also reads the stories: about US$0.03 to 0.04 more a run.
+- **One story at a time** (SW-229): the budget is checked for the one story that starts, about US$4.50 of research
+  first and a US$16 share set aside. A whole new story is still expected at about US$25 to 35 (Part 5).
