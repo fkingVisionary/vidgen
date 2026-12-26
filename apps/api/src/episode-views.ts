@@ -377,7 +377,7 @@ export const HOLD_ESTIMATES = { researchUsd: STEP_ESTIMATES_USD.RESEARCH, pitchU
 /** The figures an open hold's words say that only the episode's own facts give (ownerHold's estimates beyond HOLD_ESTIMATES). */
 export type HoldMoney = Pick<
   HoldChoiceEstimates,
-  'expectedTotalUsd' | 'restStories' | 'restLaterUsd' | 'nextLaterUsd' | 'nextRunsOn'
+  'expectedTotalUsd' | 'restStories' | 'restLaterUsd' | 'nextLaterUsd' | 'nextRunsOn' | 'nextTotalUsd'
 >;
 
 /**
@@ -1197,9 +1197,11 @@ function holdMoneyOf(e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeO
     // KI-1008: one story asked for next is looked at by the Judge once it is rendered, and is then watched; only after
     // the last one does the episode go on to its own last steps.
     const nextLaterUsd = !ownerStarts ? null : restStories > 1 ? STEP_ESTIMATES_USD.JUDGE : restLaterUsdOf(restStories);
-    if (ownerStarts) return { restStories, nextLaterUsd, restLaterUsd: restLaterUsdOf(restStories) };
+    // Its share alone was the only figure of a whole story in that question, and a story usually costs about twice that.
+    const nextTotalUsd = STORY_ESTIMATE_USD;
+    if (ownerStarts) return { restStories, nextLaterUsd, nextTotalUsd, restLaterUsd: restLaterUsdOf(restStories) };
     // Where the studio takes a story's steps itself, the tap for one story starts them all, and its question says so.
-    return { restStories, nextLaterUsd, ...(active ? { nextRunsOn: true } : {}) };
+    return { restStories, nextLaterUsd, nextTotalUsd, ...(active ? { nextRunsOn: true } : {}) };
   }
   return null;
 }
@@ -1239,9 +1241,10 @@ const MEMBER_ESCALATED_KEY = 'member-escalated:';
  * The story (or the frame) a hold of the Director's asks about, by the hold's key: a member's escalation, or (KI-984,
  * `again`) one that a render again its owner asked for came to: it cannot start, it needs more than the story's share,
  * or its new video was not made and the earlier one is offered (modules/judge steps/common.ts: STORY_RENDER,
- * STORY_RENDER_BUDGET, FIRST_WATCH_BUDGET, STORY_EARLIER).
+ * STORY_RENDER_BUDGET, FIRST_WATCH_BUDGET, STORY_EARLIER), or it cannot be asked for from the episode at all
+ * (steps/first-story.ts FIRST_WATCH_REFUSED: "make the change on the story's own page", which needs the way there).
  */
-const HELD_STORY = /^(member-escalated|story-render|story-render-budget|first-watch-budget|story-earlier):([0-9a-f-]{36}):/;
+const HELD_STORY = /^(member-escalated|story-render|story-render-budget|first-watch-budget|first-watch-refused|story-earlier):([0-9a-f-]{36}):/;
 export function heldStoryOf(key: string | null | undefined): { projectId: string; again: boolean } | null {
   const m = HELD_STORY.exec(key ?? '');
   return m ? { projectId: m[2]!, again: m[1] !== 'member-escalated' } : null;

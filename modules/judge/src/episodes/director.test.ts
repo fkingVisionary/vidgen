@@ -12,7 +12,7 @@ import { commissionRow, pendingGuardRows, reconcileMember } from './ledger.ts';
 import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, shortLine, unanswered, type NamedState, type NamedStory } from './named.ts';
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
-import { answeredByFacts, decideCommissioning, liveStories, savedFor } from './steps/commissioning.ts';
+import { answeredByFacts, decideCommissioning, liveStories, namingReplacement, savedFor } from './steps/commissioning.ts';
 import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, overshareGrantUsd, overshareOf, renderAgainAsked, renderAgainUsd, rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { renderTurnWaiting } from './steps/producing.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
@@ -230,6 +230,25 @@ describe('COMMISSIONING', () => {
     after.candidates[2] = { ...after.candidates[2]!, status: 'REJECTED' };
     after.members[2] = { ...s.members[2]!, archived: true };
     expect(decideCommissioning(after)).toMatchObject({ kind: 'act', action: { kind: 'COMMISSION', replacement: true } });
+  });
+
+  it('KI-1008: "Replace" names the story told instead only where stories are made one at a time', () => {
+    const failed = (oneStoryFirst: boolean) => {
+      const s = commissioned(5);
+      // Each story asked for was started once: the one after it is a replacement.
+      Object.assign(s.episode, { oneStoryFirst, firstCommissions: 5 });
+      s.members[2] = memberSnap(3, { status: 'FAILED', failedFromStatus: 'RESEARCHING', activeJobs: [], lastResearchJob: { id: 'job-3', status: 'FAILED', error: 'socket hang up', completedAt: at('2026-12-04T11:00:00.000Z') } });
+      return s;
+    };
+    const replace = (s: EpisodeSnapshot) => (decideCommissioning(s) as { hold: HoldSpec }).hold.choices.find((c) => c.action === 'REPLACE');
+    const one = failed(true);
+    const label = `Tell K7 "${one.candidates[6]!.title}" instead of K3 (about $4.50)`;
+    expect(replace(one)).toEqual({ action: 'REPLACE', label, candidateKey: 'K3' });
+    expect(replace(failed(false))).toEqual({ action: 'REPLACE', label: 'Replace K3', candidateKey: 'K3' });
+    // The same on a hold its Autopilot came to, and nothing else of that hold changes.
+    const stopped: HoldSpec = { kind: 'config', code: 'member-escalated', key: 'k', message: 'm', choices: [{ action: 'CONTINUE', label: 'Go on' }, { action: 'REPLACE', label: 'Replace K3', candidateKey: 'K3' }] };
+    expect(namingReplacement(one, stopped)).toEqual({ ...stopped, choices: [stopped.choices[0], { action: 'REPLACE', label, candidateKey: 'K3' }] });
+    expect(namingReplacement(failed(false), stopped)).toEqual(stopped);
   });
 
   describe('KI-995: at L0 the owner is asked about a research that fell short', () => {

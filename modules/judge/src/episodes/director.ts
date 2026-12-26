@@ -5,7 +5,7 @@ import { ConflictError, silentLogger, type Logger } from '@docengine/pipeline';
 import { EpisodeBudgetUnreadableError } from './budget.ts';
 import { DirectorCtx, type Applied, type Decision, type DirectorDeps, type EpisodeSnapshot, type HoldSpec } from './director-ctx.ts';
 import { pendingGuardRows, writeLedger } from './ledger.ts';
-import { answeredByFacts } from './steps/commissioning.ts';
+import { answeredByFacts, namingReplacement } from './steps/commissioning.ts';
 import { firstScriptAnswered, firstWatchAnswered } from './steps/first-story.ts';
 import { frameStepAnswered } from './steps/frame-l0.ts';
 import { frameFactsAnswered } from './steps/producing.ts';
@@ -314,7 +314,7 @@ export class EpisodeDirector {
         const rewound = isClosed(status) ? null : rewoundStoryHold(snap);
         // A story (or the frame) its Autopilot escalated to a person: the owner is told, whatever the status's handler waits for.
         const escalated = rewound ?? (SURFACES_MEMBER_ESCALATIONS.includes(status) ? (memberEscalationHold(snap) ?? namesHold(snap)) : null);
-        if (escalated) decision = { kind: 'hold', hold: escalated };
+        if (escalated) decision = { kind: 'hold', hold: namingReplacement(snap, escalated) };
         else {
           const extra = handler.load ? await handler.load(ctx, snap) : undefined;
           decision = handler.decide(snap, extra);

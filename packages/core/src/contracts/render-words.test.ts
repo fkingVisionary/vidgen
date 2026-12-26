@@ -77,7 +77,19 @@ describe('which scenes a note is about (PAGES-4)', () => {
     ['In scene 18 the van is late', ['18'], 'In scene 18 (SH018) the van is late'],
     ['Scenes 18, 19 and 20a are too dark', ['18', '19', '20a'], 'Scenes 18, 19 and 20a (SH018, SH019, SH020A) are too dark'],
     ['Scenes 18 to 20 are too dark', ['18', '19'], 'Scenes 18 to 20 (SH018, SH019) are too dark'],
-    ['From 3:06-3:10 nobody moves', ['18'], 'From 3:06 (SH018)-3:10 nobody moves'],
+    // A stretch of time is every scene shown in it, not its first and its last.
+    ['From 3:06-3:10 nobody moves', ['18'], 'From 3:06-3:10 (SH018) nobody moves'],
+    ['From 0:10 to 4:05 the van is missing', ['1', '18', '19', '20a'], 'From 0:10 to 4:05 (SH001, SH018, SH019, SH020A) the van is missing'],
+    ['3:10 - 4:05: too dark', ['18', '19', '20a'], '3:10 - 4:05 (SH018, SH019, SH020A): too dark'],
+    ['Between 3:10 and 4:05 it is too dark', ['18', '19', '20a'], 'Between 3:10 and 4:05 (SH018, SH019, SH020A) it is too dark'],
+    ['Around 3:12 and 4:05 there is a white flicker', ['18', '20a'], 'Around 3:12 (SH018) and 4:05 (SH020A) there is a white flicker'],
+    ['From 4:05 to 0:10 it is wrong', ['1', '20a'], 'From 4:05 to 0:10 (SH020A, SH001) it is wrong'],
+    // The same times as people type them on a phone.
+    ['At 3.12 there is a flicker', ['18'], 'At 3.12 (SH018) there is a flicker'],
+    ['at 3 min 12 the guard faces away', ['18'], 'at 3 min 12 (SH018) the guard faces away'],
+    ['Around 4 minutes and 5 seconds he is gone', ['20a'], 'Around 4 minutes and 5 seconds (SH020A) he is gone'],
+    ['From 3m10s to 4m05s it is too dark', ['18', '19', '20a'], 'From 3m10s to 4m05s (SH018, SH019, SH020A) it is too dark'],
+    ['From 3.10-4.05 it is too dark', ['18', '19', '20a'], 'From 3.10-4.05 (SH018, SH019, SH020A) it is too dark'],
     ['Make scene 19, 2 seconds longer', ['19'], 'Make scene 19 (SH019), 2 seconds longer'],
     ['SH001 is fine', ['1'], 'SH001 is fine'],
     // A number of people or things behind a scene's is not a scene: they lost it, and the render was told of others too.
@@ -106,7 +118,8 @@ describe('which scenes a note is about (PAGES-4)', () => {
     expect(aimWords(note, scenes).words).toBe(words);
   });
 
-  it.each(['The music is too loud everywhere', 'He was shot 3 times', 'It happened at 3:12 am', 'It happened at 3:12 p.m. that day', 'It ran for 1:02:33', 'A 3:12.5 clip'])('names no scene: %s', (note) => {
+  it.each(['The music is too loud everywhere', 'He was shot 3 times', 'It happened at 3:12 am', 'It happened at 3:12 p.m. that day', 'It ran for 1:02:33', 'A 3:12.5 clip', 'It opened at 3.12 pm', 'Make him about 1.50 metres tall',
+    'Version 3.12 was better', 'Slow it down to 1.25 times', 'The sum is about 3.12 million', 'The first 3 minutes are great'])('names no scene: %s', (note) => {
     expect(aimWords(note, scenes)).toEqual({ scenes: [], unknown: [], words: note });
   });
 

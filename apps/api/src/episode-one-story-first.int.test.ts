@@ -35,6 +35,7 @@ import { useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
+import { STORY_ESTIMATE_USD } from './episode-views.ts';
 import { oneStoryFirstDefault } from './first-story.ts';
 
 /**
@@ -596,7 +597,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
 
     // "Watch story 1": here the studio takes a story's steps by itself, and the question about one story says so.
     const goOn = (await pageOf()).openHold!.choices.find((c) => c.action === 'CONTINUE')!;
-    expect(goOn.next).toEqual({ aboutUsd: 4.5, runsOn: true });
+    expect(goOn.next).toEqual({ aboutUsd: 4.5, runsOn: true, totalUsd: STORY_ESTIMATE_USD });
     const section = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
     const { stop, heldAt, next } = section;
     expect(stop).toBe('WATCH');

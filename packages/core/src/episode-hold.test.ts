@@ -26,6 +26,20 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
   });
 
+  it('KI-1008: "Replace" on a story made on its own names the story told instead, and what starting it costs', () => {
+    const titles = { K5: 'The Great Hanoi Rat Hunt', K7: 'Prohibition in Chicago' };
+    const of = (label: string, code: string, message: string) =>
+      ownerHold({ kind: 'config', code, message, choices: [{ action: 'REPLACE', label, candidateKey: 'K5' }], titles }, COSTS).choices[0]!;
+    const stopped = ['member-escalated', 'Story K5 "The Great Hanoi Rat Hunt" waits for you: its Autopilot escalated it (retries-exhausted). boom'] as const;
+    const instead = 'Tell “Prohibition in Chicago” instead of “The Great Hanoi Rat Hunt”';
+    expect(of('Tell K7 "Prohibition in Chicago" instead of K5 (about $4.50)', ...stopped)).toEqual({ action: 'REPLACE', candidateKey: 'K5', label: instead, aboutUsd: 4.5 });
+    // One taken back from reserve is researched already: no price.
+    expect(of('Tell K7 "Prohibition in Chicago" instead of K5', ...stopped)).toMatchObject({ label: instead, aboutUsd: null });
+    expect(of('Replace K5', ...stopped)).toMatchObject({ label: 'Replace “The Great Hanoi Rat Hunt” with another story', aboutUsd: 4.5 });
+    const failed = ['job-failed', 'The research of K5 "The Great Hanoi Rat Hunt" failed after its retries: boom'] as const;
+    expect(of('Tell K7 "Prohibition in Chicago" instead of K5 (about $4.50)', ...failed)).toMatchObject({ label: instead, aboutUsd: 4.5 });
+  });
+
   it('KI-995: a research that fell short: what is missing, what to try at what price, which story is next', () => {
     const fell = 'The research of K5 "The Great Hanoi Rat Hunt" fell short: it rests on 4 sources, and it needs 5';
     const again = 'Write its facts up again from the pages already read (about $0.75)';
@@ -597,6 +611,8 @@ describe('ownerHold: every hold in the owner words', () => {
     const next = (nextLaterUsd: number | null) => ownerHold(input, { ...COSTS, restStories: 3, restLaterUsd: 3.9, nextLaterUsd }).choices[0]!.next;
     expect(next(0.35)).toEqual({ aboutUsd: 4.5, laterUsd: 0.35 });
     expect(next(null)).toEqual({ aboutUsd: 4.5 });
+    // What that story is likely to cost in all, which is neither its first step nor its share.
+    expect(ownerHold(input, { ...COSTS, restStories: 3, nextLaterUsd: null, nextTotalUsd: 31 }).choices[0]!.next).toEqual({ aboutUsd: 4.5, totalUsd: 31 });
     // Where the studio takes its other steps itself too, that is said instead of a price for them.
     const itself = { ...COSTS, restStories: 3, nextLaterUsd: null, nextRunsOn: true };
     expect(ownerHold(input, itself).choices[0]!.next).toEqual({ aboutUsd: 4.5, runsOn: true });

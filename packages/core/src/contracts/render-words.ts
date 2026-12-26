@@ -107,7 +107,19 @@ export function watchedScenes(list: unknown): WatchedScene[] {
 }
 
 /** A time as a player shows it ("3:12"), not a time of day ("9:30 pm") nor a longer figure ("1:02:33"). */
-const TIME = /(?<![\d:.])\d{1,3}:[0-5]\d(?![\d:]|\.\d)(?!\s*(?:[ap]\.?m\b|o['’]?clock\b))/i;
+const TIME = /(?<![\d:.])\d{1,3}:[0-5]\d(?!\d|:\d|\.\d)(?!\s*(?:[ap]\.?m\b|o['’]?clock\b))/i;
+/**
+ * The same time in the other ways it is written ("at 3.20", "around 3 min 20", "3m20s"), only behind a word that leads
+ * to a time or behind the first time of a stretch, and not where it is an amount of something ("to 1.50 metres").
+ */
+const LOOSE_TIME =
+  String.raw`(?<=\b(?:at|around|about|near|from|to|until|till|between|and|after|before)\s+|\d\s*[-–]\s*)\d{1,2}` +
+  String.raw`(?:\.[0-5]\d(?![\d:]|\.\d|\s*(?:[ap]\.?m\b|o['’]?clock\b|%|(?:x|times|m|metres?|meters?|s|secs?|seconds?` +
+  String.raw`|dollars?|euros?|pounds?|million|billion)\b))` +
+  String.raw`|\s?m(?:in(?:ute)?s?)?\.?\s*(?:and\s+)?[0-5]?\d(?!\d)(?:\s?s(?:ec(?:ond)?s?)?\b)?)`;
+const ANY_TIME = `(?:${TIME.source}|${LOOSE_TIME})`;
+/** From one time to another ("3:10 to 3:40", "3:10-3:40", "between 3:10 and 3:40"): every scene shown in it is meant. */
+const STRETCH = String.raw`${ANY_TIME}\s*(?:to|until|till|-|–)\s*${ANY_TIME}|(?<=\bbetween\s+)${ANY_TIME}\s+and\s+${ANY_TIME}`;
 /** A scene's number ("Scene 18: too dark"): not of a time ("scene 3:12") or a length ("scene 18, 2 seconds longer"). */
 const NUMBER = String.raw`\d{1,3}[a-z]?\b(?!:\d|\s*(?:s|secs?|seconds?|mins?|minutes?|times)\b)`;
 /** What stands between two numbers of a list of scenes. */
@@ -117,7 +129,7 @@ const BETWEEN = String.raw`,\s*(?:and|&)|,|and|&|to|-|–`;
  * number after the first that may belong to it: scenesSaid says which do.
  */
 const SCENES = String.raw`\bscenes?\s+${NUMBER}(?:\s*(?:${BETWEEN})\s*${NUMBER})*`;
-const NAMED = new RegExp(`${TIME.source}|${SCENES}|\\bSH\\d+[a-z]?\\b`, 'gi');
+const NAMED = new RegExp(`${STRETCH}|${ANY_TIME}|${SCENES}|\\bSH\\d+[a-z]?\\b`, 'gi');
 const FURTHER = new RegExp(String.raw`(\s*)(${BETWEEN})(\s*)(0*\d{1,3})[a-z]?\b`, 'gi');
 
 /**
@@ -187,12 +199,16 @@ function numbered(text: string, scenes: readonly WatchedScene[]): WatchedScene[]
   return scenes.filter((s) => wanted.has(s.n));
 }
 
-/** The scene shown at a time as the player writes it: "3:12" is anywhere in that second, so its middle is read. */
-function shownAt(time: string, scenes: readonly WatchedScene[]): WatchedScene[] {
-  const [min, sec] = time.split(':').map(Number);
-  const ms = (min! * 60 + sec!) * 1000 + 500;
-  const s = scenes.find((x) => x.startMs <= ms && ms < x.endMs);
-  return s ? [s] : [];
+/**
+ * The scene shown at a time as the player writes it ("3:12" is anywhere in that second, so its middle is read), or each
+ * one shown in a stretch of time. A stretch that runs backwards is read as its two times.
+ */
+function shownAt(said: string, scenes: readonly WatchedScene[]): WatchedScene[] {
+  const times = [...said.matchAll(/(\d+)\D+(\d+)/g)].map((m) => (Number(m[1]) * 60 + Number(m[2])) * 1000 + 500);
+  const at = (ms: number) => scenes.find((x) => x.startMs <= ms && ms < x.endMs);
+  const [from, to] = times;
+  if (from === undefined || to === undefined || to <= from) return times.flatMap((ms) => at(ms) ?? []);
+  return scenes.filter((x) => x.startMs <= to && from < x.endMs);
 }
 
 /** What a note is about (PAGES-4): its scenes, and the note as the render is told it. */

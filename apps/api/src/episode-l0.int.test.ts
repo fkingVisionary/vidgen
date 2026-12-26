@@ -35,6 +35,7 @@ import { useTestDatabase } from '../../../test/helpers.ts';
 import { buildApp } from './app.ts';
 import { createContainer, type AppContainer } from './container.ts';
 import { parseEnv } from './env.ts';
+import { STORY_ESTIMATE_USD } from './episode-views.ts';
 
 /**
  * An episode at L0 end to end (L0-EP, KI-615), on the production wiring and MOCK providers. At L0 the Judge decides
@@ -1141,7 +1142,8 @@ describe('KI-1008: the owner chooses the next story, one at a time', () => {
     const [on] = page.openHold!.choices;
     expect(on).toMatchObject({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 9 });
     // At L0 its other steps wait for the owner: nothing says that they follow by themselves.
-    expect(on!.next).toEqual({ aboutUsd: 4.5, laterUsd: 0.15 });
+    // What the whole story is likely to cost stands beside its first step.
+    expect(on!.next).toEqual({ aboutUsd: 4.5, laterUsd: 0.15, totalUsd: STORY_ESTIMATE_USD });
     // KI-1008: the money set aside is named, so what is free adds up with what is spent.
     const { budget } = page.progress;
     const aside = budget.members.reduce((sum, m) => sum + (m.asideUsd ?? 0), 0);

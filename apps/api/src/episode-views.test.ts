@@ -237,8 +237,8 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
   it('KI-984: a hold that a "Fix this" came to is about that story, as the hold on its finished render is', () => {
     const id = '01900000-0000-7000-8000-00000000000a';
     expect(heldStoryOf(`member-escalated:${id}:ev`)).toEqual({ projectId: id, again: false });
-    for (const key of [`story-render:${id}:ev:ch`, `story-render-budget:${id}:ev:ch`, `first-watch-budget:${id}:ch`, `story-earlier:${id}:ev`]) expect(heldStoryOf(key), key).toEqual({ projectId: id, again: true });
-    for (const key of [null, undefined, '', `fix-render-budget:cut:${id}`, `story-rewound:${id}:3`, `first-watch-refused:${id}:board`, 'member-escalated:K1:ev']) expect(heldStoryOf(key), String(key)).toBeNull();
+    for (const key of [`story-render:${id}:ev:ch`, `story-render-budget:${id}:ev:ch`, `first-watch-budget:${id}:ch`, `first-watch-refused:${id}:board`, `story-earlier:${id}:ev`]) expect(heldStoryOf(key), key).toEqual({ projectId: id, again: true });
+    for (const key of [null, undefined, '', `fix-render-budget:cut:${id}`, `story-rewound:${id}:3`, 'member-escalated:K1:ev']) expect(heldStoryOf(key), String(key)).toBeNull();
   });
 
   it('KI-658: a story whose step failed is listed to try it again, the step named and never its error', () => {

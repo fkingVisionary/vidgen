@@ -323,6 +323,12 @@ describe('"Which story next?" (KI-1008)', () => {
     expect(last).not.toMatch(/No other story starts|stories after it/);
   });
 
+  it('says what a whole story usually costs beside its first step and its share, which are less', () => {
+    const said = makeNextNote({ ...next, budget: pilot(120), totalUsd: 31.27 });
+    expect(said).toContain('by itself: about $0.30. A whole story usually costs about $31, its video included (an estimate). “The Heist” cost $79.');
+    for (const totalUsd of [undefined, null, 0]) expect(makeNextNote({ ...next, budget: pilot(120), totalUsd })).not.toContain('A whole story');
+  });
+
   it('leaves out what it cannot read, and claims nothing of the owner’s steps where the studio takes them', () => {
     expect(makeNextNote({ ...next, budget: null, startsUsd: null, laterUsd: null, watched: { title: null, costUsd: null } })).toBe('Starts the research of “Kellogg–Briand” straight away. No other story starts: you watch this one finished first.');
     expect(makeNextNote({ ...next, budget: null, laterUsd: null })).toBe('Starts the research of “Kellogg–Briand” straight away: about $4.50. No other story starts: you watch this one finished first. “The Heist” cost $79.');
@@ -342,12 +348,12 @@ describe('"Which story next?" (KI-1008)', () => {
   });
 
   it('reads its price from the open hold of that stop, and from no other', () => {
-    const choices = [{ action: 'CONTINUE' as const, label: 'Make the rest', aboutUsd: 13.5, laterUsd: 3.9, next: { aboutUsd: 4.5, laterUsd: 0.3 } }];
-    expect(makeNextPrices({ kind: 'first-watch', choices })).toEqual({ startsUsd: 4.5, laterUsd: 0.3, runsOn: false });
+    const choices = [{ action: 'CONTINUE' as const, label: 'Make the rest', aboutUsd: 13.5, laterUsd: 3.9, next: { aboutUsd: 4.5, laterUsd: 0.3, totalUsd: 31.27 } }];
+    expect(makeNextPrices({ kind: 'first-watch', choices })).toEqual({ startsUsd: 4.5, laterUsd: 0.3, runsOn: false, totalUsd: 31.27 });
     const alone = { ...choices[0]!, next: { aboutUsd: 4.5, runsOn: true as const } };
     const itself = { kind: 'first-watch' as const, choices: [alone] };
-    expect(makeNextPrices(itself)).toEqual({ startsUsd: 4.5, laterUsd: null, runsOn: true });
-    const none = { startsUsd: null, laterUsd: null, runsOn: false };
+    expect(makeNextPrices(itself)).toEqual({ startsUsd: 4.5, laterUsd: null, runsOn: true, totalUsd: null });
+    const none = { startsUsd: null, laterUsd: null, runsOn: false, totalUsd: null };
     expect(makeNextPrices({ kind: 'first-watch', choices: [{ ...choices[0]!, next: undefined }] })).toEqual(none);
     expect(makeNextPrices({ kind: 'budget', choices })).toEqual(none);
     expect(makeNextPrices(null)).toEqual(none);

@@ -44,6 +44,8 @@ export interface HoldChoiceEstimates {
   nextLaterUsd?: number | null;
   /** KI-1008: the studio takes that one story's other steps by itself too (absent: its owner starts them). */
   nextRunsOn?: boolean;
+  /** KI-1008: what that one story is likely to cost in all, every step of it (absent: not said). */
+  nextTotalUsd?: number;
 }
 
 /** A hold as it was set: its escalation's kind, code, message and choices (the hold reason alone when it has none). */
@@ -76,9 +78,9 @@ export interface OwnerHoldChoice {
   /**
    * KI-1008, on "Make the rest": the same two figures where one story is asked for next instead: its own research, and
    * what then runs by itself for it (absent: one story cannot be asked for). `runsOn`: every step after its research
-   * does (absent: its owner starts them).
+   * does (absent: its owner starts them). `totalUsd`: what that story is likely to cost in all.
    */
-  next?: { aboutUsd: number; laterUsd?: number; runsOn?: true };
+  next?: { aboutUsd: number; laterUsd?: number; runsOn?: true; totalUsd?: number };
   /** KI-968: what the page asks once before it sends a choice that is easily tapped too early (absent: nothing). */
   confirm?: string;
   /** KI-968: the words the choice's box starts with: the owner's own, whose change was not made (absent: none). */
@@ -672,8 +674,12 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
   // A choice no code below labels: by what it does.
   const generic = (c: EpisodeHoldChoice): OwnerHoldChoice => {
     switch (c.action) {
-      case 'REPLACE':
+      case 'REPLACE': {
+        // KI-1008: where stories are made one at a time, the Director's label names the story told instead, and its price.
+        const instead = /^Tell /.test(c.label) ? plainDetails(c.label.replace(/ \(about \$[\d.]+\)$/, ''), input.titles) : null;
+        if (instead) return choice(c, instead, priceSaid(c.label));
         return choice(c, fill(C.replace, { story: nameOf(c, input.titles, story) }), research);
+      }
       case 'PROCEED': {
         // KI-937: a PROCEED that is not about the number of stories says what it does: the length it goes on at, the
         // approval it goes to without the picture check, or the video the owner watches unjudged.
@@ -1013,6 +1019,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         aboutUsd: research!,
         ...(estimates?.nextLaterUsd ? { laterUsd: estimates.nextLaterUsd } : {}),
         ...(estimates?.nextRunsOn ? { runsOn: true as const } : {}),
+        ...(estimates?.nextTotalUsd ? { totalUsd: estimates.nextTotalUsd } : {}),
       };
       const one = !script && rest !== null && estimates?.nextLaterUsd !== undefined ? { next: its } : {};
       // KI-968: a change that came to nothing is not typed again: the box of "Fix this" starts with the owner's words.

@@ -194,7 +194,7 @@ export function decideCommissioning(snap: EpisodeSnapshot): Decision<CommissionA
         code: 'job-failed',
         key,
         message: `The research of ${c.key} "${c.title}" failed after its retries: ${failed.error.slice(0, 400)}`,
-        choices: [{ ...CONTINUE, label: 'Retry its research' }, { action: 'REPLACE', label: `Replace ${c.key}`, candidateKey: c.key }],
+        choices: [{ ...CONTINUE, label: 'Retry its research' }, { action: 'REPLACE', label: replaceLabel(snap, c), candidateKey: c.key }],
       },
     };
   }
@@ -280,6 +280,21 @@ function insteadOf(snap: EpisodeSnapshot, c: CandidateSnap): string {
   return `Tell ${pick.candidate.key} "${pick.candidate.title}" instead of ${c.key}${price}`;
 }
 
+/**
+ * "Replace" on a story of an episode made one story at a time (KI-1008): its owner picked that story themselves, and
+ * the tap starts the research of another one at once, so the button names it and its price.
+ */
+const replaceLabel = (snap: EpisodeSnapshot, c: CandidateSnap): string => (snap.episode.oneStoryFirst ? insteadOf(snap, c) : `Replace ${c.key}`);
+
+/** A hold about one story from outside this step (its Autopilot stopped it), with its "Replace" named the same way. */
+export function namingReplacement(snap: EpisodeSnapshot, hold: HoldSpec): HoldSpec {
+  const choices = hold.choices.map((x) => {
+    const c = x.action === 'REPLACE' ? snap.candidates.find((y) => y.key === x.candidateKey) : undefined;
+    return c ? { ...x, label: replaceLabel(snap, c) } : x;
+  });
+  return { ...hold, choices };
+}
+
 const shortKey = (way: ResearchWay, projectId: string, jobId: string) =>
   `${RESEARCH_SHORT}${way}:${projectId}:${jobId}`;
 /** The way a hold of this story's research offered (null: not such a hold, or another story's). */
@@ -306,7 +321,7 @@ function undecidedHold(c: CandidateSnap, m: MemberSnap | null, snap: EpisodeSnap
     message: `The Judge did not decide the commission of ${c.key} "${c.title}"${why}. Approve its research on the story's project to keep it, or replace it`,
     choices: [
       { action: 'CONTINUE', label: `Go on: I decide ${c.key} on its project` },
-      { action: 'REPLACE', label: `Replace ${c.key}`, candidateKey: c.key },
+      { action: 'REPLACE', label: replaceLabel(snap, c), candidateKey: c.key },
     ],
   };
 }

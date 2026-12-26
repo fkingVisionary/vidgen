@@ -109,6 +109,8 @@ export const FIRST_STORY_WORDS = {
     runsOn: 'Its other steps cost more, and then follow by themselves, up to this story’s share of {share} in all.',
     runsOnUnpriced: 'Its other steps cost more, and then follow by themselves.',
     judge: 'The Judge then looks at its finished video by itself: about {usd}.',
+    /** What the one story comes to in all: never its share, which is only what is set aside as it starts. */
+    total: 'A whole story usually costs about {usd}, its video included (an estimate).',
     /** The room for this one story: never said as if it were enough for the whole episode. */
     room: 'The episode’s budget is {cap}, with {free}.',
     covers: 'That is enough to set aside this story’s share, {share}.',
@@ -342,15 +344,17 @@ export function makeNextMoney(budget: RestBudget | null | undefined, shareUsd: n
 
 /**
  * What asking for one story next starts (its research), and about what then runs by itself for it: as the open hold
- * prices it. `runsOn`: all its other steps do, for the studio starts them itself (else its owner does).
+ * prices it. `runsOn`: all its other steps do, for the studio starts them itself (else its owner does). `totalUsd`: what
+ * a whole story usually costs.
  */
 export function makeNextPrices(hold: Pick<EpisodeOpenHoldView, 'kind' | 'choices'> | null | undefined): {
   startsUsd: number | null;
   laterUsd: number | null;
   runsOn: boolean;
+  totalUsd: number | null;
 } {
   const next = hold?.kind === 'first-watch' ? hold.choices.find((c) => c.action === 'CONTINUE')?.next : undefined;
-  return { startsUsd: next?.aboutUsd ?? null, laterUsd: next?.laterUsd ?? null, runsOn: next?.runsOn ?? false };
+  return { startsUsd: next?.aboutUsd ?? null, laterUsd: next?.laterUsd ?? null, runsOn: next?.runsOn ?? false, totalUsd: next?.totalUsd ?? null };
 }
 
 /**
@@ -369,6 +373,7 @@ export function makeNextNote(o: {
   startsUsd?: number | null;
   laterUsd?: number | null;
   runsOn?: boolean;
+  totalUsd?: number | null;
 }): string {
   const w = FIRST_STORY_WORDS.next;
   const watch = FIRST_STORY_WORDS.watch;
@@ -383,6 +388,7 @@ export function makeNextNote(o: {
     o.last ? w.last : w.alone,
     later === null ? null : w.steps,
     later === null ? null : o.last ? fill(watch.makeRestLater, { usd: later, pictures: money(PRESENTER_PICTURES_UP_TO_USD) }) : fill(w.judge, { usd: later }),
+    inCents(o.totalUsd ?? 0) > 0 ? fill(w.total, { usd: roughly(o.totalUsd!) }) : null,
     o.watched.costUsd === null || o.watched.costUsd === undefined ? null : fill(watch.makeRestCost, { story: o.watched.title?.trim() ? `“${o.watched.title.trim()}”` : watch.makeRestFirst, usd: money(o.watched.costUsd) }),
     room === null ? null : fill(w.room, room),
     room === null || share === null ? null : m.short ? fill(o.canRaise === false ? w.shortFixed : w.shortTo, share) : [fill(w.covers, share), o.last ? null : w.after].filter(Boolean).join(' '),
