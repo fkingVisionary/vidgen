@@ -83,8 +83,9 @@ const FRAMING = [
   'That is all from me for today. Remember that the strangest stories are usually the true ones, because that actually happened.',
 ];
 
-/** FRAMING[2] in other words, for the rewrite after the fact checker's note: a note stands while its words are spoken. */
-const WELCOME_AGAIN = 'Welcome to Say What, the channel for the stories nobody believes until they have checked the record.';
+/** FRAMING[2] in other words, for the rewrite after a fact checker's note: it stands while its words are spoken. */
+const WELCOME_AGAIN =
+  'Welcome to Say What, the channel for the stories nobody believes until they have checked the record.';
 
 /** The episode's one ask to subscribe: a framing line of its own, at most 16 words. */
 const SUBSCRIBE = 'If stories like this one make your day, subscribe, and let us look at the next.';
@@ -589,7 +590,11 @@ export function frameWriter(prompt: string) {
       const teases = stories.flatMap((s) => established(s.tease).slice(0, 1)).map((c) => block(c.statement, [c.key], 'DOCUMENTED', 'thinking', 'investigating'));
       return { key: p.key, blocks: fill([block(FRAMING[0]!, [], 'FRAMING', 'thinking', 'reading_question'), ...teases, block(FRAMING[1]!, [], 'FRAMING', 'excited', 'presenting')], p.aim, p.max) };
     }
-    if (p.key === 'INTRO') return { key: p.key, blocks: fill([block(welcome, [], 'FRAMING', 'excited', 'presenting'), block(FRAMING[3]!), block(FRAMING[4]!, [], 'FRAMING', 'excited', 'shrug_laugh')], p.aim, p.max) };
+    if (p.key === 'INTRO') {
+      const hello = block(welcome, [], 'FRAMING', 'excited', 'presenting');
+      const promise = block(FRAMING[4]!, [], 'FRAMING', 'excited', 'shrug_laugh');
+      return { key: p.key, blocks: fill([hello, block(FRAMING[3]!), promise], p.aim, p.max) };
+    }
     if (p.key === 'CONCLUSION') {
       const landings = stories.flatMap((s) => established(s.payoff).slice(0, 1)).map((c) => block(c.statement, [c.key], 'DOCUMENTED', 'shocked', 'shocked'));
       return { key: p.key, blocks: fill([block(FRAMING[7]!, [], 'FRAMING', 'thinking', 'front'), ...landings, block(FRAMING[8]!, [], 'FRAMING', 'excited', 'presenting')], p.aim, p.max) };
