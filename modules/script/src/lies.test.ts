@@ -453,6 +453,8 @@ describe('a thought the evidence records', () => {
     ['Vinter, the dealer charged in 1993, feared prison.', 'Vinter feared prison.'],
     ['Vinter, a retired electrician, feared prison.', 'Vinter feared prison.'],
     ['Vinter, who had hidden the paintings, panicked in May 2010.', 'Vinter panicked.'],
+    ['Poisson, a man who was new to Paris and had no friends there, believed him.', 'Poisson believed him.'],
+    ['Lund and Vinter both feared prison.', 'Vinter feared prison.'],
     ['Vinter feared prison, or worse.', 'Vinter feared prison.'],
     ['To his surprise, Poisson believed him.', 'Poisson believed him.'],
     // His own word, as reports of a trial put it.
