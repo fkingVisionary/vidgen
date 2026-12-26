@@ -7123,7 +7123,8 @@ Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-973).
 
 ## SW-196: After a failed check the first button asks for new answers and is told what failed; after any other failure Retry stays first (KI-974)
 
-Date: 2026-12-26. Status: in code, not yet deployed (KI-974). Reversible: the code, while no script job runs (the prompt version of a story's script goes back too); no migration.
+Date: 2026-12-26. Status: LIVE at `4a7bde1` since 2026-12-26 05:08 UTC (KI-974). Reversible: the code, while no script
+job runs (the prompt version of a story's script goes back too); no migration.
 
 -  **Why.** Retry reads the saved answers again. That is right when a service was down or the money ran out, and
   useless when the answers themselves were refused.
@@ -7143,7 +7144,7 @@ Date: 2026-12-26. Status: in code, not yet deployed (KI-974). Reversible: the co
 
 ## SW-197: A story is recorded whole, from one button that says its price, and only when its episode is ready for it (KI-975)
 
-Date: 2026-12-26. Status: in code, not yet deployed (KI-975). Reversible: the code; no migration.
+Date: 2026-12-26. Status: LIVE at `4a7bde1` since 2026-12-26 05:08 UTC (KI-975). Reversible: the code; no migration.
 
 -  **One way.** A part of an episode is never led to an audition, a preview storyboard or a render of a part. The
   presenter's lines are read, recorded, heard and approved, and then lead back to the episode.
@@ -7159,7 +7160,7 @@ Date: 2026-12-26. Status: in code, not yet deployed (KI-975). Reversible: the co
 
 ## SW-198: One rule for whose turn it is, the one the episode's page uses (KI-976)
 
-Date: 2026-12-26. Status: in code, not yet deployed (KI-976). Reversible: the code; no migration.
+Date: 2026-12-26. Status: LIVE at `4a7bde1` since 2026-12-26 05:08 UTC (KI-976). Reversible: the code; no migration.
 
 -  **Why.** Home, the badge, Operations and the story's pages disagreed because each had a query of its own. They now
   take their items from the loader of the episode's page. The rule is not written again in SQL; what is read is shared
@@ -7175,7 +7176,9 @@ Date: 2026-12-26. Status: in code, not yet deployed (KI-976). Reversible: the co
 
 ## SW-199: On a channel with people in every shot, the planner is told last what its stage can draw; new checks warn and never block (KI-977)
 
-Date: 2026-12-26. Status: in code, not yet deployed (KI-977). Reversible: the code, but the two new warning names (`WRITTEN_DEVICE`, `NO_PERSON_LISTED`) have to stay: a storyboard saved with one cannot be opened by code that does not know it.
+Date: 2026-12-26. Status: LIVE at `4a7bde1` since 2026-12-26 05:08 UTC (KI-977). Reversible: the code, but the two new
+warning names (`WRITTEN_DEVICE`, `NO_PERSON_LISTED`) have to stay: a storyboard saved with one cannot be opened by code
+that does not know it.
 
 -  **Told after everything else,** because the look's notes, the story and the script ask for words on screen, and the
   last instruction is the one that counts.
@@ -7193,7 +7196,8 @@ Date: 2026-12-26. Status: in code, not yet deployed (KI-977). Reversible: the co
 
 ## SW-200: A word never costs a story its people or its things (KI-978)
 
-Date: 2026-12-26. Status: in code, not yet deployed (KI-978). Reversible: the code; a cast already kept for a story stays as it was made.
+Date: 2026-12-26. Status: LIVE at `4a7bde1` since 2026-12-26 05:08 UTC (KI-978). Reversible: the code; a cast already
+kept for a story stays as it was made.
 
 -  **Who is a group** is decided by the storyboard's cast kind and by the noun of the name. A real person is always
   one.
@@ -7213,7 +7217,8 @@ Date: 2026-12-26. Status: in code, not yet deployed (KI-978). Reversible: the co
 
 ## SW-201: The name check lets ordinary words go and stays strict on names, and one "go on" at a length holds (KI-979)
 
-Date: 2026-12-26. Status: in code, not yet deployed (KI-979). Reversible: the code; the new stored fields are optional.
+Date: 2026-12-26. Status: LIVE at `4a7bde1` since 2026-12-26 05:08 UTC (KI-979). Reversible: the code; the new stored
+fields are optional.
 
 -  **Why.** A wrong alarm costs a paid repair and bends a good line. A made-up name in the video is worse, so the
   check still blocks.
