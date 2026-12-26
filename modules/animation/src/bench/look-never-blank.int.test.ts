@@ -132,7 +132,7 @@ describe('never blank in the look bench', () => {
     expect(study).toHaveLength(3);
     expect(await paintedOf('blank-1', `set:${STUDY}`)).toHaveLength(3);
     expect(study[0]).not.toContain('rejected because');
-    for (const p of study.slice(1)) expect(p).toContain(`The previous attempt was rejected because: ${WRONG_PLACE}; ${WHY}. Avoid that this time`);
+    for (const p of study.slice(1)) expect(p).toBe(`${study[0]}. This time: draw the place described and no other, with its own architecture, furniture and layout`);
     // Nothing was rendered: no spec, no video, no frame. What failed is kept for review, never on the stage.
     expect(one.files.some((f) => f === 'silent.mp4' || f === 'spec.json' || f.startsWith('frames/'))).toBe(false);
     expect(one.files).toContain(`rejected/cast/sets/${STUDY}.png`);
@@ -154,7 +154,7 @@ describe('never blank in the look bench', () => {
     expect(two.error).toBeNull();
     expect(images.prompts.slice(before)).toHaveLength(1);
     expect(images.prompts[before]).toMatch(/physician's study/i);
-    expect(images.prompts[before]).toContain(`. Fix: ${WRONG_PLACE}; ${WHY}`);
+    expect(images.prompts[before]).toContain('. Fix: draw the place described and no other, with its own architecture');
     expect(two.r!.cast.every((c) => c.status === 'APPROVED')).toBe(true);
     expect(two.files).toContain(`public/cast/sets/${STUDY}.png`);
   });

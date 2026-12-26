@@ -116,6 +116,11 @@ export {
   type NarrationCharacters,
   type PlannedWindow,
 } from './stage/narrator.ts';
+// A story's own keys, its people on the move, and its drawings cleared of the paper they enclose.
+export { storyTag, tagOf } from './stage/story-keys.ts';
+export { movingAs, walkFor } from './stage/walking.ts';
+export { headedRight } from './stage/heading.ts';
+export { drawingGapsOf } from './stage/paper-gaps.ts';
 export { AnimationService, toRenderView, type AnimationServiceDeps } from './stage/service.ts';
 // The look bench: one channel's look on a fixed fixture, on its own bench channel, under one cap per run.
 export { BENCH_CHANNEL, LOOK_BENCH_PROFILES, LookBenchCapError, SAY_WHAT_BENCH_CHANNEL, lookBenchCapRefusal, lookBenchJudgeEstimate, runLookBench, type BenchAnchor, type LookBenchOptions, type LookBenchProfile, type LookBenchProgress, type LookBenchResult } from './bench/look.ts';

@@ -61,7 +61,7 @@ describe('a person the QA finds in the style anchor’s clothes gets one attempt
     expect(without.prompt).toContain(`The body is built like this: ${STICK_BUILD}`);
     expect(without.prompt).not.toContain('reference image');
     // Never told the round's reasons: they name the anchor's clothes, which the words must not repeat.
-    expect(without.prompt).not.toContain('rejected because');
+    expect(without.prompt).not.toMatch(/rejected because|This time/);
     expect(without.prompt).not.toContain('light blue');
 
     // The same QA, with the anchor shown.
@@ -121,7 +121,9 @@ describe('a person the QA finds in the style anchor’s clothes gets one attempt
     expect(next.requests).toHaveLength(ROUND + 1);
     const seeds = new Set(t.requests.map((r) => r.seed));
     expect(next.requests.filter((r) => seeds.has(r.seed))).toEqual([]);
-    expect(next.requests[0]!.prompt).toContain('rejected because');
+    // As how the person is to be, in the words of the request, never the clothes that were wrong (KI-980).
+    expect(next.requests[0]!.prompt).toContain(`This time: draw the person wearing exactly this and nothing else: ${JUDGE.costume}; with ${JUDGE.features}`);
+    expect(next.requests[0]!.prompt).not.toMatch(/rejected because|light blue/);
 
     // Failed again: they stay out, however often the story is rendered.
     const last = await library({ verdicts: [{}], memory: t, rejectedBefore: new Date(again.item.updatedAt.getTime() + 1) });
@@ -269,7 +271,7 @@ describe('a character in many shots gets one attempt more (Say What?)', () => {
     expect(made.qa!.attempts.map((a) => a.withoutStyleReference ?? false)).toEqual([false, false, false, true, true]);
     expect(t.requests).toHaveLength(ROUND + 2);
     expect(t.requests[ROUND + 1]!.referenceImages).toBeUndefined();
-    expect(t.requests[ROUND + 1]!.prompt).toContain('The previous attempt was rejected because: has text in it. Avoid that this time');
+    expect(t.requests[ROUND + 1]!.prompt).toContain('. This time: draw everything the person wears or holds with a plain, blank surface');
     expect(imageCalls(t.ledger)[ROUND + 1]).toMatchObject({ path: WITHOUT_STYLE_REFERENCE, beyondRound: `one attempt more for a person in ${MANY_SHOTS} shots` });
   });
 
@@ -280,7 +282,7 @@ describe('a character in many shots gets one attempt more (Say What?)', () => {
     expect(made.qa!.attempts).toHaveLength(ROUND + 1);
     expect(made.qa!.attempts.some((a) => a.withoutStyleReference)).toBe(false);
     expect(t.requests[ROUND]!.referenceImages).toHaveLength(1);
-    expect(t.requests[ROUND]!.prompt).toContain('The previous attempt was rejected because: has text in it');
+    expect(t.requests[ROUND]!.prompt).toContain('. This time: draw everything the person wears or holds with a plain, blank surface');
     expect(imageCalls(t.ledger)[ROUND]).toMatchObject({ path: 'with the style reference', beyondRound: `one attempt more for a person in ${MANY_SHOTS + 3} shots` });
 
     const u = await library({ verdicts: [{ noText: false }, { noText: false }, { noText: false }, {}] });

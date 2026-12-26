@@ -8,9 +8,41 @@ import { planScenes } from '../stage/plan.ts';
 import type { CastNeed } from '../stage/types.ts';
 import { visualPolicy } from '../visual-policy.ts';
 import { STYLE_SWATCH_SIZE, styleSwatch } from './anchors.ts';
-import { ALONE_AND_BLANK, EMPTY_HANDED, HELD_IN_HAND, STICK_BUILD, characterPrompt, furnitureOf, posePrompt, propPrompt, setPrompt } from './prompts.ts';
-import { CastQaVision, placeUnanswered, qaSystemPrompt, qaVisionSchema, visionPassed, visionReasons } from './qa.ts';
-import { promptStyleOf } from './service.ts';
+import {
+  ALONE_AND_BLANK,
+  EMPTY_HANDED,
+  HELD_IN_HAND,
+  MASK_PLAIN,
+  NEAR_VIEW,
+  STICK_BUILD,
+  TURNED_RIGHT,
+  afterSetPrompt,
+  characterPrompt,
+  furnitureOf,
+  poseDescription,
+  posePrompt,
+  poseWords,
+  propPrompt,
+  setPrompt,
+  withoutLightPhrases,
+} from './prompts.ts';
+import {
+  CARICATURE_RULE,
+  CastQaVision,
+  WRONG_THING_REASON,
+  faultClass,
+  onlyWrongThing,
+  placeUnanswered,
+  qaPrompt,
+  qaSystemPrompt,
+  qaVisionSchema,
+  retryTold,
+  visionPassed,
+  visionReasons,
+  type QaVerdict,
+  type RetryWords,
+} from './qa.ts';
+import { characterBrief, poseBrief, promptStyleOf, propBrief, retryPrompt } from './service.ts';
 
 /**
  * The anchor gives style, not content (2026-12-07). On a channel whose
@@ -188,5 +220,307 @@ describe("a person's base drawing holds nothing (CUT-2, SW-052)", () => {
     expect(EMPTY_HANDED).toMatch(/^Their hands are empty and they carry nothing/);
     expect(characterPrompt(style, need('character', 'the-town-musician').spec).prompt).toContain(`${ALONE_AND_BLANK}. ${EMPTY_HANDED}.`);
     expect(characterPrompt(promptStyleOf(history, true), need('character', 'the-town-musician').spec).prompt).not.toContain(EMPTY_HANDED);
+  });
+});
+
+// ── A new story's drawings (KI-980) ─────────────────────────────────────────────
+//
+// Only what carries a story's tag is asked for in the new words, and only here: a drawing of a story made before the
+// tags keeps the words above, or each one that story had rejected would be bought again.
+
+const forNew = { newStory: true };
+
+describe("a new story's pose begins with what the person does, and says the way it is turned (KI-980)", () => {
+  const person = { basis: 'GENERIC' as const, costume: 'a dark grey suit', features: 'round glasses' };
+
+  it('the action is the first thing the painter reads; the person, the build and the style are all still there', () => {
+    const now = posePrompt(style, person, 'pointing at a map on the wall', forNew).prompt;
+    expect(now.startsWith(`pointing at a map on the wall, ${TURNED_RIGHT} (${HELD_IN_HAND}). This is what the character`)).toBe(true);
+    for (const kept of [
+      'the same character, same face, same facial hair and hair (round glasses), same clothes (a dark grey suit)',
+      `same proportions (${STICK_BUILD})`,
+      'the second reference image shows ONLY the drawing style',
+      `one single person (${ALONE_AND_BLANK}), full body, ${SPRITE}`,
+    ]) {
+      expect(now).toContain(kept);
+    }
+    expect(posePrompt(style, person, 'pointing at a map on the wall').prompt.startsWith('the same character as the')).toBe(true);
+    // Without the anchor as its reference it begins the same way.
+    const alone = posePrompt(promptStyleOf(sayWhat, false), person, 'pointing at a map on the wall', forNew).prompt;
+    expect(alone.startsWith(`pointing at a map on the wall, ${TURNED_RIGHT}`)).toBe(true);
+    // The seat it sits on and the desk it works at come with it (CUT-2).
+    expect(posePrompt(style, person, 'sitting at a desk, looking at a screen', forNew).prompt).toContain('nobody sits on air');
+  });
+
+  it.each([
+    ['pointing at a map', 'pointing at a map'],
+    ['pointing to the left', 'pointing to the right'],
+    ['pointing left, mouth open', 'pointing right, mouth open'],
+    ["pointing to the viewer's left with one arm", "pointing to the viewer's right with one arm"],
+    ['looking toward the left side of the picture', 'looking toward the right side of the picture'],
+    ['looking to his left, worried', 'looking, worried'],
+    ['looking worried at a phone on the desk', 'looking worried at a phone on the desk'],
+    ['looking down at a body on the floor', 'looking down at a body on the floor'],
+    ['staring into the distance', 'staring into the distance'],
+    ['watching the crowd', 'watching the crowd'],
+    ['handing a letter to someone', 'handing a letter to someone'],
+    ['holding a card out', 'holding a card out'],
+    ['reaching for the door handle with the left hand', 'reaching for the door handle with the left hand'],
+    ['shaking hands with a customer', 'shaking hands with a customer'],
+    ['leaning forward over a counter', 'leaning forward over a counter'],
+    ['leaning on a wall, arms crossed', 'leaning on a wall, arms crossed'],
+    ['pushing a trolley', 'pushing a trolley'],
+    ['body turned to the left', 'body turned to the right'],
+    [poseDescription('point'), poseDescription('point')],
+    [poseDescription('hand-over'), poseDescription('hand-over')],
+  ])('%s: turned to the right', (asked, doing) => {
+    expect(poseWords(asked)).toBe(`${doing}, ${TURNED_RIGHT}`);
+  });
+
+  it('the thing it is about is not named where it is a vehicle, and the pose is turned toward it all the same', () => {
+    expect(poseWords('pointing at the helicopter')).toBe(`pointing, ${TURNED_RIGHT}`);
+    expect(poseWords('standing beside the helicopter')).toBe(poseDescription('neutral'));
+  });
+
+  it.each([
+    ...(['neutral', 'hold', 'talk', 'shocked', 'laugh', 'sad', 'think', 'walk', 'cheer'] as const).map((k) => poseDescription(k)),
+    'looking straight at the viewer',
+    'pointing at the camera',
+    'looking up',
+    'looking up at the sky',
+    'pointing upward',
+    'looking around',
+    'looking left and right',
+    'looking back over the shoulder',
+    'looking at his own hands',
+    'leaning back in laughter',
+    'arms folded, a frown',
+    'running with a bag under the left arm',
+    'raising the left hand',
+    'both hands over his mouth',
+  ])('%s: no way beside the person, so none is said and nothing is changed', (asked) => {
+    expect(poseWords(asked)).toBe(asked);
+  });
+
+  it('is checked against the very words it is painted from; an older story’s against its own', () => {
+    const c = { genericFigure: null, description: 'a clerk at night', costume: 'a dark grey suit' };
+    expect(poseBrief(c, 'pointing to the left', true, forNew)).toBe(
+      `a clerk; costume: a dark grey suit; pose: pointing to the right, ${TURNED_RIGHT}`,
+    );
+    expect(poseBrief(c, 'pointing to the left', true)).toBe('a clerk at night; costume: a dark grey suit; pose: pointing to the left');
+    expect(poseBrief(c, 'pointing to the left', false, forNew)).toBe('a clerk at night; costume: a dark grey suit; pose: pointing to the left');
+  });
+});
+
+describe('only the phrases of light leave the words of a new story (KI-980)', () => {
+  it.each([
+    ['a man in a dark navy suit', 'a man in a dark navy suit'],
+    ['a midnight blue uniform', 'a midnight blue uniform'],
+    ['a singer in a long evening dress', 'a singer in a long evening dress'],
+    ['a night watchman', 'a night watchman'],
+    ['a woman with dark skin and dark hair', 'a woman with dark skin and dark hair'],
+    ['a thief in a dark coat', 'a thief in a dark coat'],
+    ['a man in the dark suit', 'a man in the dark suit'],
+    ['a guard at night', 'a guard'],
+    ['a guard on patrol late at night, tired', 'a guard on patrol, tired'],
+    ['a dancer in the evening light, a red scarf', 'a dancer, a red scarf'],
+    ['a dark-haired man in the dark', 'a dark-haired man'],
+    ['a sailor by moonlight with a lantern', 'a sailor with a lantern'],
+    ['a priest dimly lit by a candle, a black robe', 'a priest, a black robe'],
+    ['a man silhouetted against the window', 'a man'],
+    ['a boy under the night sky holding a kite', 'a boy holding a kite'],
+    ['a farmer, dusk', 'a farmer'],
+    ['a moonlit rider', 'a rider'],
+    ['at night', 'at night'],
+  ])('%s', (asked, kept) => expect(withoutLightPhrases(asked)).toBe(kept));
+
+  it('a dark coat reaches the painter and the check of a new story; an older story is asked for as before', () => {
+    const look = { name: 'x', key: 'x', role: 'clerk', basis: 'FICTION' as const, description: 'a clerk at night', costume: 'a midnight blue coat', features: 'dark hair' };
+    const now = characterPrompt(style, look, forNew).prompt;
+    expect(now).toContain('one single person: a clerk; wearing a midnight blue coat; distinguishing features: dark hair.');
+    expect(characterBrief({ ...look, genericFigure: null }, true, forNew)).toBe('a clerk; costume: a midnight blue coat; features: dark hair');
+    expect(characterPrompt(style, look).prompt).toContain('one single person: a clerk; wearing a blue coat; distinguishing features: hair.');
+    expect(characterBrief({ ...look, genericFigure: null }, true)).toBe('a clerk at night; costume: a midnight blue coat; features: dark hair');
+    // History & Economics is asked in its own words whatever the key.
+    const theirs = promptStyleOf(history, true);
+    expect(characterPrompt(theirs, look, forNew)).toEqual(characterPrompt(theirs, look));
+    expect(posePrompt(theirs, look, 'pointing left', forNew)).toEqual(posePrompt(theirs, look, 'pointing left'));
+    expect(propPrompt(theirs, 'a dark dog', { newStory: true, ownFace: 'animal' })).toEqual(propPrompt(theirs, 'a dark dog'));
+    expect(setPrompt(theirs, 'a hall', forNew)).toEqual(setPrompt(theirs, 'a hall'));
+    expect(afterSetPrompt(theirs, 'a hall', 'its door open', forNew)).toEqual(afterSetPrompt(theirs, 'a hall', 'its door open'));
+  });
+
+  it("a dark balaclava keeps its colour and is asked for as the check wants it: one plain colour, plain holes", () => {
+    const robber = { name: 'x', basis: 'FICTION' as const, description: 'a robber', costume: 'a dark balaclava, a black jumper', features: 'tall' };
+    const now = characterPrompt(style, robber, forNew).prompt;
+    expect(now).toContain(`a dark balaclava, a black jumper (${MASK_PLAIN})`);
+    expect(posePrompt(style, robber, 'running', forNew).prompt).toContain(`a dark balaclava, a black jumper (${MASK_PLAIN})`);
+    expect(CARICATURE_RULE).toContain('is one plain colour, its eye and mouth holes plain openings');
+    expect(MASK_PLAIN).toContain('one plain colour, its eye and mouth holes plain openings');
+    // What it must not look like is never named: the image model draws what it is told of.
+    expect(now).not.toMatch(/lips|blackface|caricature/i);
+    expect(characterPrompt(style, robber).prompt).toContain('wearing a balaclava, a black jumper;');
+  });
+});
+
+describe("a new story's place is seen from near (KI-980)", () => {
+  const office = 'a police office with two desks, a filing cabinet and a door';
+  const words = (p: { prompt: string }) => p.prompt;
+
+  it('a room is asked for from a few steps away at eye level; a WIDE one, and an older story’s, as a wide shot', () => {
+    const old = words(setPrompt(style, office));
+    expect(old).toContain('simple flat background, wide shot, flat even lighting');
+    expect(words(setPrompt(style, office, forNew))).toBe(old.replace('wide shot', NEAR_VIEW));
+    expect(words(setPrompt(style, office, { newStory: true, view: 'WIDE' }))).toBe(old);
+    expect(words(setPrompt(style, office, { newStory: false }))).toBe(old);
+    // A place in the place's words would be drawn into it: the view names nobody.
+    expect(NEAR_VIEW).not.toMatch(/\b(?:person|people|figure|character|man|woman|somebody|someone|nobody|human|adult)s?\b/i);
+  });
+
+  it.each([
+    'a wide stretch of country seen from high above, looking straight down',
+    'the harbour, an aerial view',
+    'the town seen from a distance across the fields',
+  ])('%s: a place asked for from far keeps its wide shot', (far) => {
+    expect(setPrompt(style, far, forNew)).toEqual(setPrompt(style, far));
+  });
+
+  it('light from above is no far view', () => {
+    expect(words(setPrompt(style, 'a cell lit from above', forNew))).toContain(NEAR_VIEW);
+  });
+
+  it("as the story left it, a new story's place names no size of shot: the picture it is painted from has one", () => {
+    const old = words(afterSetPrompt(style, office, 'its door blown open'));
+    const now = words(afterSetPrompt(style, office, 'its door blown open', forNew));
+    expect(old).toContain('wide shot');
+    expect(now).toBe(old.replace('wide shot, ', ''));
+    expect(now).not.toMatch(/\b(?:wide|medium|close|near)\b[^.]*\b(?:shot|view)\b/);
+    expect(words(afterSetPrompt(style, office, 'its door blown open', { newStory: true, view: 'WIDE' }))).toBe(now);
+  });
+});
+
+describe('a new story’s thing is asked for by what it is, and with the face it has (KI-980)', () => {
+  it.each([
+    ['The duffel bag', 'large, dark green canvas with two straps', 'duffel bag: large, dark green canvas with two straps'],
+    ['The abandoned Bell 206 JetRanger', 'white with a blue stripe', 'a helicopter: white with a blue stripe'],
+    ['The JetRanger', 'a small white helicopter', 'a small white helicopter'],
+    ["The pilot's headset", 'two black cups on a band', 'headset: two black cups on a band'],
+    ['The safe on the floor of the bank', 'a grey steel box with a dial', 'safe: a grey steel box with a dial'],
+    ['The boxes', 'a grey box with a red light', 'a grey box with a red light'],
+    ['Box 2', 'a red metal case', 'box: a red metal case'],
+    ['Rex', 'a large dark guard dog', 'a large dark guard dog'],
+    ['Spare batteries', 'one battery, silver', 'one battery, silver'],
+    // A name that would be written on the picture, or names no thing, is left out.
+    ['The ransom letter', 'a folded sheet of cream paper', 'a folded sheet of cream paper'],
+    ['The number plate', 'a white metal strip', 'a white metal strip'],
+    ['The "Wanted" sheet', 'a sheet with a drawn face', 'a sheet with a drawn face'],
+    ['The evidence', 'a crowbar in a clear bag', 'a crowbar in a clear bag'],
+  ])('%s: %s', (name, description, asked) => expect(propBrief(name, description)).toBe(asked));
+
+  it('a thing is drawn as before but for its words; an animal and a statue keep their face, and are told so to the check', () => {
+    const bag = propPrompt(style, 'duffel bag: dark green canvas', forNew).prompt;
+    expect(bag).toContain('The object: duffel bag: dark green canvas. Just the object, it is not a character: no face');
+    const dog = propPrompt(style, 'a large dark guard dog', { newStory: true, ownFace: 'animal' });
+    expect(dog.prompt).toContain('a single animal drawn as a simple 2D cartoon prop');
+    expect(dog.prompt).toContain('The animal: a large dark guard dog. Just the animal itself, whole, with the face and the legs such an animal has. No people, no text');
+    expect(`${dog.prompt} ${dog.negativePrompt}`).not.toMatch(/not a character|no face|no legs|anthropomorphic/);
+    const statue = propPrompt(style, 'a marble statue', { newStory: true, ownFace: 'likeness' });
+    expect(statue.prompt).toContain('a single inanimate object drawn as');
+    expect(`${statue.prompt} ${statue.negativePrompt}`).not.toMatch(/not a character|no face|no hands|anthropomorphic/);
+
+    const ask = { kind: 'prop' as const, description: 'a large dark guard dog', period: null, anchored: true };
+    expect(qaPrompt({ ...ask, ownFace: 'animal' })).toContain('they are expected and never a fault');
+    expect(qaPrompt(ask)).not.toContain('never a fault');
+    expect(qaPrompt({ ...ask, ownFace: null })).toBe(qaPrompt(ask));
+  });
+});
+
+describe('what QA 1.13 also answers (KI-980)', () => {
+  const clean: QaVerdict = {
+    singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true,
+    noText: true, keyoutClean: true, sameCharacter: null, rightPlace: null, matchesProportions: null, drawingDefects: [],
+    offBrief: [], parts: null, otherThings: [], objectDefects: [], resemblesPresenter: false, issues: [],
+  };
+
+  it('an answer without the new fields, and an old record, read as before; the other channel is not asked', () => {
+    const schema = qaVisionSchema(sayWhat.content);
+    expect(schema.safeParse(clean).success).toBe(true);
+    expect(schema.parse({ ...clean, faces: 'left', rightThing: null, standsAsReference: true })).toMatchObject({ faces: 'left', standsAsReference: true });
+    expect(schema.safeParse({ ...clean, faces: 'up' }).success).toBe(false);
+    for (const kind of ['character', 'pose', 'prop', 'set'] as const) {
+      expect(visionPassed({ ...clean, rightPlace: true }, kind)).toBe(true);
+    }
+    expect(qaSystemPrompt(sayWhat.content)).toMatch(/\n- rightThing \(PROPS ONLY[\s\S]*\n- faces \(POSES ONLY[\s\S]*\n- standsAsReference \(POSES ONLY/);
+    expect(qaSystemPrompt(history.content)).not.toMatch(/rightThing|faces \(POSES|standsAsReference/);
+  });
+
+  it('the way a pose faces, and a pose that only stands there, are recorded and fail nothing', () => {
+    for (const faces of ['left', 'right', 'viewer', null] as const) {
+      expect(visionPassed({ ...clean, sameCharacter: true, faces, standsAsReference: true }, 'pose')).toBe(true);
+      expect(visionReasons({ ...clean, sameCharacter: true, faces, standsAsReference: true }, 'pose')).toEqual([]);
+    }
+  });
+
+  it('a prop fails only for plainly another kind of thing; not said is no fault, and no other kind is asked', () => {
+    expect(visionPassed({ ...clean, rightThing: false }, 'prop')).toBe(false);
+    expect(visionReasons({ ...clean, rightThing: false }, 'prop')).toEqual([WRONG_THING_REASON]);
+    expect(faultClass(WRONG_THING_REASON)).toBe('wrong thing');
+    for (const rightThing of [true, null]) expect(visionPassed({ ...clean, rightThing }, 'prop')).toBe(true);
+    expect(visionPassed({ ...clean, rightThing: false }, 'set')).toBe(true);
+    expect(onlyWrongThing({ ...clean, rightThing: false })).toBe(true);
+    expect(onlyWrongThing({ ...clean, rightThing: false, noText: false })).toBe(false);
+    expect(onlyWrongThing(clean)).toBe(false);
+    expect(onlyWrongThing(null)).toBe(false);
+  });
+});
+
+describe('a retry is told how the picture is to be, not what came out wrong (KI-980)', () => {
+  const words: RetryWords = { costume: 'a dark coat', features: 'a grey beard', furniture: 'the chair is drawn whole', build: 'a giant round head', thing: 'a helicopter' };
+  const BLANK = 'draw everything the person wears or holds with a plain, blank surface';
+  const ARMS = 'draw exactly two arms, each whole and ending in one simple hand';
+
+  it.each([
+    ['pose', 'drawing defect: a third hand on the hip', ARMS],
+    ['pose', 'drawing defect: 3 arms (one person has two arms)', ARMS],
+    ['pose', 'drawing defect: a wrong number of fingers on the left hand', ARMS],
+    ['pose', 'drawing defect: an extra hand floats beside the hip', ARMS],
+    ['pose', 'drawing defect: a second head', 'draw one head, whole, on one body'],
+    ['pose', 'drawing defect: two pupils in the left eye', 'draw a simple face, its eyes alike and each with exactly one pupil'],
+    ['pose', 'drawing defect: a third leg', 'draw exactly two legs, each whole and ending in one foot'],
+    ['pose', 'drawing defect: sits on air with no chair', 'the chair is drawn whole'],
+    ['pose', 'drawing defect: raises an empty fist: no stamp', 'draw the thing the pose names held in the hand, the fingers closed around it'],
+    ['pose', 'drawing defect: the drum floats beside the hip', 'draw what the person holds gripped in the hand, and what they wear touching the body'],
+    ['pose', 'drawing defect: a leg left white and unfinished', 'draw every outline clean and closed, and colour every part in'],
+    ['pose', 'drawing defect: a black mask with big pale lips', 'draw the mask in one plain colour, its eye and mouth holes plain openings'],
+    ['character', 'drawing defect: letters on the badge', BLANK],
+    ['character', 'has text in it', BLANK],
+    ['prop', 'has text in it', 'draw every surface of it plain and blank'],
+    ['set', 'has text in it', 'draw every sign, board, screen, page and label in the place as a plain blank shape'],
+    ['set', 'has people in it', 'draw the place empty: only its own architecture, furniture and things'],
+    ['character', 'drawing defect: carries two boxes', 'draw the person with both hands empty, holding and carrying nothing'],
+    ['character', 'not alone in the picture: a car behind the legs', 'draw only the person, alone on plain white, with nothing beside, behind or around them'],
+    ['character', 'not the brief: a red scarf where the brief says none', 'draw the person wearing exactly this and nothing else: a dark coat; with a grey beard'],
+    ['pose', 'not the same person as the base drawing', 'draw the very same person as in the first reference image: the same face, hair and facial hair (a grey beard), the same clothes'],
+    ['character', 'not a single figure', 'draw one person only, with one head and one body'],
+    ['character', 'not full body', 'draw the whole of it inside the picture, with white left free on every side'],
+    ['prop', 'drawing defect: red drips run down the box', 'draw everything clean and whole, exactly as described'],
+    ['prop', 'drawing defect: a smiling face on the door', 'draw it as the plain lifeless thing it is'],
+    ['prop', WRONG_THING_REASON, 'the one thing in the picture is a helicopter'],
+  ] as const)('%s, %s', (kind, reason, todo) => {
+    expect(retryTold([reason], kind, words)).toEqual({ todo: [todo], rejected: [] });
+  });
+
+  it('a fault nothing better can be said for is told in its own words, after what to draw; each thing once, six at most', () => {
+    const p = { prompt: 'a clerk', negativePrompt: 'text' };
+    const told = retryPrompt(p, ['drawing defect: a third arm', 'drawing defect: an extra hand', 'drawing defect: odd shading'], 'pose', words);
+    expect(told.prompt).toBe(`a clerk. This time: ${ARMS}. The previous attempt was rejected because: drawing defect: odd shading. Avoid that this time`);
+    expect(told.negativePrompt).toBe('text');
+    const many = retryTold(Array.from({ length: 9 }, (_, i) => `drawing defect: odd ${i}`), 'pose', words);
+    expect(many.todo.length + many.rejected.length).toBe(6);
+    expect(retryPrompt(p, [], 'pose', words)).toEqual(p);
+    // Without the words of the request (History & Economics) a retry is told exactly as it was.
+    expect(retryPrompt(p, ['drawing defect: a third arm.'], 'pose').prompt).toBe('a clerk. The previous attempt was rejected because: drawing defect: a third arm. Avoid that this time');
+    // Nothing better is known of a thing with no words, or of clothes the brief does not give.
+    expect(retryTold([WRONG_THING_REASON, 'not the brief: a red scarf'], 'prop', {})).toEqual({ todo: [], rejected: [WRONG_THING_REASON, 'not the brief: a red scarf'] });
   });
 });
