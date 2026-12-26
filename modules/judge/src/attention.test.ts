@@ -459,6 +459,10 @@ describe('KI-976: what waits inside an open episode', () => {
     // Waiting for a worker, or the Judge at work with no job: an open episode is one production, however many stories move.
     expect(at({ activity: { running: false, queued: true } }).running).toBe(1);
     expect(at({ tone: 'NOW' }).running).toBe(1);
+    // In a paused channel no worker takes what waits, so nothing runs until it is resumed; what already runs finishes.
+    const paused = 'PAUSED';
+    expect(at({ activity: { running: false, queued: true }, paused })).toMatchObject({ count: 0, running: 0 });
+    expect(at({ activity: { running: true, queued: true }, paused }).running).toBe(1);
   });
 
   it('what no card says (a paused channel’s stories) is named by its page’s sentence, so nothing says that nothing waits', () => {

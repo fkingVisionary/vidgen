@@ -39,8 +39,8 @@ export interface NextStep {
   /** TODO: the person's turn; WAIT: a job is running; DONE: nothing left to do here. */
   tone: 'TODO' | 'WAIT' | 'DONE';
   /**
-   * A line under the sentence, where the step has one: why the render step names no price (KI-911), or why the
-   * narration stopped (KI-970).
+   * A line under the sentence, where the step has one: why the render step names no price (KI-911), or why a
+   * recording stopped (KI-970).
    */
   note?: string;
 }
@@ -114,6 +114,9 @@ export function withAutopilot(p: Pick<Project, 'slug' | 'autopilot'>, step: Next
   return { text: `Waiting for you: ${stageSaid(a.stage) ?? 'the next step'}.${a.reason ? ` ${a.reason}` : ''}`, action, tone: 'TODO' };
 }
 
+/** The voice job that failed, whose Retry stands in the project's jobs (undefined: they show none to try again). */
+const failedRecording = (p: Pick<Project, 'jobs'>) => p.jobs.find((j) => j.type === 'VOICE' && j.status === 'FAILED');
+
 /** The steps a project's page can name, each with its button: a film's and a story's are made of the same ones. */
 function stepsOf(p: Project, realStages: readonly string[], render: RenderHint | null) {
   const base = `/projects/${p.slug}`;
@@ -123,6 +126,28 @@ function stepsOf(p: Project, realStages: readonly string[], render: RenderHint |
     audition: () => todo('Choose a narrator: audition voices on the Voice page.', 'Audition voices', `${base}/voice?tab=generate`),
     whole: (before = '') => todo(`${before}Narrate the whole script: an audition is not the film's final narration.`, 'Narrate the whole script', `${base}/voice?tab=generate&scope=full`),
     takes: (r: NarrationRunView, then = '') => todo(`Approve the takes of ${runName(r)}: ${r.takes.approved} of ${r.takes.total} approved${then ? `; then ${then}` : ''}.`, `Approve run ${r.number}'s takes`, `${base}/voice?run=${r.number}#${ANCHORS.takes}`),
+    /**
+     * KI-973: every take is approved and a name was corrected since. The button "Approve the narration" refuses while
+     * a part says it the old way, so the step is to record that part again (null: no part does).
+     */
+    names: (full: NarrationRunView): NextStep | null => {
+      if (!full.oldNames) return null;
+      const one = full.oldNames === 1;
+      const [parts, it] = one ? ['part still says', 'it'] : ['parts still say', 'them'];
+      const text = `${full.oldNames} ${parts} a name the old way: record ${it} again, then approve the narration.`;
+      const label = `Record ${one ? 'that part' : 'those parts'} again`;
+      return todo(text, label, `${base}/voice?run=${full.number}#${ANCHORS.names}`);
+    },
+    /**
+     * KI-970: a recording that stopped goes on from the Retry of its job, on the project's own page, which makes only
+     * the missing parts. The Voice page has none: its button buys every part again.
+     */
+    retry: (text: string): NextStep => {
+      // Why, in the job's own plain words, without what the service answered.
+      const [why] = (plainError(failedRecording(p)?.error, 400) ?? '').split(' It said: ');
+      const step = todo(text, 'Open its jobs', `${base}#${ANCHORS.jobs}`);
+      return why ? { ...step, note: why } : step;
+    },
   };
   const board = {
     planning: (): NextStep => ({ text: 'The storyboard is being planned: the Storyboard page updates when it is saved.', action: { label: 'Watch it on the Storyboard page', to: `${base}/storyboard` }, tone: 'WAIT' }),
@@ -167,16 +192,10 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
 
   if (p.status === 'FAILED') {
     if (p.failedFromStatus === 'VOICE_GENERATING' && realStages.includes('VOICE')) {
-      // KI-970: from its Retry, which makes only the missing parts. The Voice page has none: its button, where this
-      // step used to lead, buys every part of the narration again.
-      const text =
+      return voice.retry(
         'Making the narration stopped. Retry on its failed job makes only the parts that are missing; ' +
-        'a new narration pays for all of them again.';
-      const failed = p.jobs.find((j) => j.type === 'VOICE' && j.status === 'FAILED');
-      // Why, in the job's own plain words, without what the service answered.
-      const [why] = (plainError(failed?.error, 400) ?? '').split(' It said: ');
-      const step = todo(text, 'Open its jobs', `${base}#${ANCHORS.jobs}`);
-      return why ? { ...step, note: why } : step;
+          'a new narration pays for all of them again.',
+      );
     }
     // A failed plan is started again from its page.
     if (p.failedFromStatus === 'VISUAL_PLANNING' && realStages.includes('VISUAL_PLAN')) return board.plan('Planning the storyboard failed: plan it again.');
@@ -192,14 +211,14 @@ function stageStep(p: Project, realStages: readonly string[], render: RenderHint
     // Once the whole script is narrated, its takes and then the VOICE gate come first.
     if (p.status === 'VOICE_REVIEW' && full) {
       if (full.takes.approved < full.takes.total) return voice.takes(full);
-      // KI-973: the button "Approve the narration" refuses while a part says a corrected name the old way.
-      if (full.oldNames) {
-        const one = full.oldNames === 1;
-        const [parts, it] = one ? ['part still says', 'it'] : ['parts still say', 'them'];
-        const text = `${full.oldNames} ${parts} a name the old way: record ${it} again, then approve the narration.`;
-        return todo(text, `Record ${one ? 'that part' : 'those parts'} again`, `${base}/voice?run=${full.number}#${ANCHORS.names}`);
-      }
-      return todo('Every take of the whole narration is approved: approve the narration on the Voice page.', 'Approve the narration', `${base}/voice?run=${full.number}#${ANCHORS.gate}`);
+      return (
+        voice.names(full) ??
+        todo(
+          'Every take of the whole narration is approved: approve the narration on the Voice page.',
+          'Approve the narration',
+          `${base}/voice?run=${full.number}#${ANCHORS.gate}`,
+        )
+      );
     }
     const storyboardable = p.status === 'VOICE_REVIEW' && realStages.includes('VISUAL_PLAN');
     // The newest storyboard counts when it is planned on the chosen run (another run's is an earlier try).
@@ -260,9 +279,6 @@ const rendered = (p: Project, realStages: readonly string[]): NextStep | null =>
 
 // ── The parts of an episode (KI-975) ─────────────────────────────────────────
 
-/** What a failed recording leaves, and where its cheaper way on is: that job's Retry, on the project's own page. */
-const KEPT_WORDS = 'What was recorded before it failed is kept. Retry is in the jobs list on its own page.';
-
 /** A recording sent back with only some parts wrong: those can be recorded again in their run, for less. */
 const partsWords = (run: number) =>
   `Only some parts wrong? Record those again in voice run ${run}: it costs less than all of it.`;
@@ -273,11 +289,11 @@ const partsWords = (run: number) =>
  * failure itself says to press Retry; a send-back may be about all of it.
  */
 export function recordAside(
-  p: Pick<Project, 'slug' | 'status' | 'failedFromStatus' | 'narration'>,
+  p: Pick<Project, 'slug' | 'status' | 'failedFromStatus' | 'narration' | 'jobs'>,
 ): (Pick<NextStep, 'text' | 'action'> & { first: boolean }) | null {
   const base = `/projects/${p.slug}`;
   if (p.status === 'FAILED') {
-    if (p.failedFromStatus !== 'VOICE_GENERATING') return null;
+    if (p.failedFromStatus !== 'VOICE_GENERATING' || !failedRecording(p)) return null;
     const text = 'Recording it failed. What was made before is kept: Retry records only what is missing.';
     return { text, action: { label: 'Open its jobs to retry', to: `${base}#${ANCHORS.jobs}` }, first: true };
   }
@@ -380,8 +396,12 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
 
   if (p.status === 'FAILED') {
     if (p.failedFromStatus === 'VOICE_GENERATING' && real('VOICE')) {
-      const text = 'Recording the story failed. Press Retry to record only what is missing, or record all of it again.';
-      return record(text, KEPT_WORDS);
+      // As a film's (KI-970). With no failed job to try again, all of it is recorded again.
+      if (!failedRecording(p)) return record('Recording the story failed: record all of it again.');
+      return voice.retry(
+        'Recording the story stopped. Retry on its failed job makes only the parts that are missing; ' +
+          'a new recording pays for all of them again.',
+      );
     }
     if (p.failedFromStatus === 'VISUAL_PLANNING' && real('VISUAL_PLAN')) {
       return board.plan('Planning the storyboard failed: plan it again.');
@@ -403,10 +423,13 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
     }
     if (p.status === 'VOICE_REVIEW' && full) {
       if (full.takes.approved < full.takes.total) return voice.takes(full);
-      return todo(
-        'Every take of the story is approved: approve the narration on the Voice page.',
-        'Approve the narration',
-        `${base}/voice?run=${full.number}#${ANCHORS.gate}`,
+      return (
+        voice.names(full) ??
+        todo(
+          'Every take of the story is approved: approve the narration on the Voice page.',
+          'Approve the narration',
+          `${base}/voice?run=${full.number}#${ANCHORS.gate}`,
+        )
       );
     }
     if (p.status === 'SCRIPT_APPROVED' && waits) return waits;
@@ -472,7 +495,7 @@ function storyStep(p: Project, realStages: readonly string[], render: RenderHint
  * Making, where the project's view does not name the episode).
  */
 function frameStep(p: Project, realStages: readonly string[]): NextStep | null {
-  const { base, running, todo } = stepsOf(p, realStages, null);
+  const { base, running, todo, voice } = stepsOf(p, realStages, null);
   const record = (text: string, note?: string) => recordAll(p, 'Record the presenter’s lines', text, note);
   if (p.status === 'SCRIPT_REVIEW') {
     if (!realStages.includes('SCRIPT')) return null;
@@ -487,9 +510,12 @@ function frameStep(p: Project, realStages: readonly string[]): NextStep | null {
   if (!realStages.includes('VOICE')) return null;
   if (p.status === 'FAILED') {
     if (p.failedFromStatus !== 'VOICE_GENERATING') return null;
-    const text =
-      'Recording the presenter’s lines failed. Press Retry to record only what is missing, or record them all again.';
-    return record(text, KEPT_WORDS);
+    // As a film's (KI-970). With no failed job to try again, all of them are recorded again.
+    if (!failedRecording(p)) return record('Recording the presenter’s lines failed: record them all again.');
+    return voice.retry(
+      'Recording the presenter’s lines stopped. Retry on its failed job makes only the parts that are missing; ' +
+        'a new recording pays for all of them again.',
+    );
   }
   if (!VOICE_STEPS.includes(p.status)) return null;
   if (running(['VOICE'])) {
@@ -510,10 +536,13 @@ function frameStep(p: Project, realStages: readonly string[]): NextStep | null {
         `${base}/voice?run=${full.number}#${ANCHORS.takes}`,
       );
     }
-    return todo(
-      'Every line is approved: approve the presenter’s narration on the Voice page.',
-      'Approve the narration',
-      `${base}/voice?run=${full.number}#${ANCHORS.gate}`,
+    return (
+      voice.names(full) ??
+      todo(
+        'Every line is approved: approve the presenter’s narration on the Voice page.',
+        'Approve the narration',
+        `${base}/voice?run=${full.number}#${ANCHORS.gate}`,
+      )
     );
   }
   if (chosen?.stale) return record('The lines have changed since they were recorded: record them all again.');

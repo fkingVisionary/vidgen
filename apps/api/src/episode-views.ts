@@ -466,6 +466,19 @@ export const JOB_STARTED_AGAIN = Prisma.sql`(j.attempts > 1
   OR EXISTS (SELECT 1 FROM provider_calls called
               WHERE called.job_id = j.id AND called.started_at < j.started_at - interval '5 seconds'))`;
 
+/** KI-927: whether the render `r` is of a whole story's storyboard; a preview's render is not the story's. */
+const WHOLE_RENDER = Prisma.sql`EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.scope = 'FULL')`;
+/** Whether the render `r` made its video. */
+const FINISHED_RENDER = Prisma.sql`(r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)`;
+
+/**
+ * KI-976: whether the job `j` of the project `p` makes a story's first animated video: none of the whole story is
+ * finished yet. For a project's jobs; an episode's lanes go by the same two rules (loadRows), so that the Animation
+ * page and the episode's page promise the same time.
+ */
+export const JOB_FIRST_RENDER = Prisma.sql`(j.type = 'ANIMATION_RENDER' AND p.kind = 'EPISODE_STORY' AND NOT EXISTS (
+  SELECT 1 FROM animation_renders r WHERE r.project_id = p.id AND ${FINISHED_RENDER} AND ${WHOLE_RENDER}))`;
+
 // ── V4's rows ────────────────────────────────────────────────────────────────
 
 interface MemberRow {
@@ -653,14 +666,14 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     // what the page reads (its length, where its narration starts, and what soundNoteOf reads of its sound effects):
     // a report runs to every scene of the story, and the page is read every few seconds.
     db.$queryRaw<RenderRow[]>`
-      SELECT DISTINCT ON (r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL)) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id,
+      SELECT DISTINCT ON (r.project_id, ${FINISHED_RENDER}) r.project_id, r.id, r.status::text AS status, r.asset_id, r.voice_assembly_id,
              CASE WHEN jsonb_typeof(r.report) = 'object' THEN jsonb_build_object(
                'durationMs', r.report -> 'durationMs',
                'narrationOffsetMs', r.report -> 'narrationOffsetMs',
                'sfx', CASE WHEN jsonb_typeof(r.report -> 'sfx') = 'object' THEN jsonb_build_object(
                  'placed', r.report #> '{sfx,placed}', 'missing', r.report #> '{sfx,missing}', 'mixedWithout', r.report #> '{sfx,mixedWithout}') END) END AS report,
              r.created_at, r.finished_at,
-             (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL) AS finished,
+             ${FINISHED_RENDER} AS finished,
              COALESCE(r.error = ${INTERRUPTED_NOTE}, false) AS interrupted,
              (SELECT e.data FROM project_events e
                WHERE e.project_id = r.project_id AND e.type = ${EVENT.ANIMATION_RENDER_RESUMED} AND e.data ->> 'renderId' = r.id::text
@@ -669,8 +682,8 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
              EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.status = 'APPROVED') AS current_board
         FROM animation_renders r JOIN projects p ON p.id = r.project_id
        WHERE p.episode_id IN (${idList}) AND p.kind = 'EPISODE_STORY'
-         AND EXISTS (SELECT 1 FROM storyboards s WHERE s.id = r.storyboard_id AND s.scope = 'FULL')
-       ORDER BY r.project_id, (r.status = 'SUCCEEDED' AND r.asset_id IS NOT NULL), r.created_at DESC, r.id DESC`,
+         AND ${WHOLE_RENDER}
+       ORDER BY r.project_id, ${FINISHED_RENDER}, r.created_at DESC, r.id DESC`,
     // V4: the Autopilot's newest action on each member since it came to its status (an escalation open, a render passed).
     // KI-510: with whether its owner went on from its hold: "Render it again" on a failed render (render_again), or, on
     // a finished one the Judge only advised on, "I will re-plan it" (replan, KI-968).

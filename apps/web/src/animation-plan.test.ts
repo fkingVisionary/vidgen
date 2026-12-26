@@ -1,4 +1,4 @@
-import { ANIMATION_RENDER_LIST_LIMIT, INFORMATION_CHECKS, ImportTrackInput, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type JobView, type ProjectStoryboardView } from '@docengine/core';
+import { INFORMATION_CHECKS, ImportTrackInput, type AnimationEstimateView, type AnimationRenderReport, type AnimationRenderSummaryView, type AnimationRenderView, type JobView, type ProjectStoryboardView } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { EMPORIUM_TRACKS, emporiumFileName, emporiumImport } from '../../../modules/animation/src/music/emporium.ts';
 import {
@@ -41,7 +41,7 @@ import {
   EMPTY_UPLOAD,
 } from './animation-plan.ts';
 import { NO_FULL_PRICE, askedSaid, personChoices, triedWords, castReviewSaid, lastStepWords, mockText, renderProgressEvent, noFullPrice } from './animation-plan.ts';
-import { isFirstRender, linkedOutside, linkedRender, openRender, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
+import { linkedOutside, linkedRender, openRender, renderSummary, renderWithReport, withLinked } from './animation-plan.ts';
 
 const job = (status: JobView['status']) => ({ id: `job-${status}`, type: 'ANIMATION_RENDER', status }) as JobView;
 const board = (over: Partial<ProjectStoryboardView> = {}) => ({ id: 'sb-1', version: 1, status: 'IN_REVIEW', scope: 'PARTIAL', approved: null, ...over }) as ProjectStoryboardView;
@@ -589,20 +589,5 @@ describe('what the page says of the cast review (KI-963)', () => {
   it('names what was flagged and what came of it', () => {
     const flagged = [{ kind: 'character' as const, key: 'the-mayor', issue: 'two left hands', regenerated: true, fixed: true }, { kind: 'prop' as const, key: 'cart', issue: 'three wheels', regenerated: true, fixed: false }];
     expect(castReviewSaid({ ...fine, flagged, leftOut: 2 })).toBe('2 drawings flagged on the contact sheet: character the-mayor — two left hands (redrawn); prop cart — three wheels (kept). 2 more drawings were looked at by their own check only.');
-  });
-});
-
-describe('a story’s first render (KI-976: it is said to take several hours)', () => {
-  const story = { kind: 'EPISODE_STORY' as const };
-  const of = (...status: AnimationRenderSummaryView['status'][]) => status.map((s) => ({ status: s }));
-
-  it.each([
-    ['the only one, running', story, of('RUNNING'), true],
-    ['after two that failed: none is finished yet', story, of('RUNNING', 'FAILED', 'FAILED'), true],
-    ['after a finished one', story, of('RUNNING', 'SUCCEEDED'), false],
-    ['a full list may have left a finished one out', story, of(...Array.from({ length: ANIMATION_RENDER_LIST_LIMIT }, () => 'FAILED' as const)), false],
-    ['a film', { kind: 'FILM' as const }, of('RUNNING'), false],
-  ])('%s', (_name, project, renders, first) => {
-    expect(isFirstRender(project, renders)).toBe(first);
   });
 });

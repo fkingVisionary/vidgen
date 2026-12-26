@@ -52,6 +52,7 @@ import {
   FINAL_NARRATION,
   NO_CONTEXT,
   approveAllText,
+  approveStops,
   contextLabel,
   costText,
   costWords,
@@ -64,7 +65,6 @@ import {
   plansEstimate,
   noOwnVoiceLabel,
   noPhonemesText,
-  oldNamesStop,
   oldReadingsNext,
   oldReadingsText,
   productionMode,
@@ -265,15 +265,15 @@ const GREY = 'bg-stone-300 text-stone-700';
 
 /**
  * KI-975: "Approve narration" waits, grey, until every take it needs is approved, and says how many are; the gate would
- * refuse it with one finding a take. "Send back" needs none of them.
+ * refuse it with one finding a take. KI-973: so it does while a part says a name the old way, which is said first
+ * (approveStops). "Send back" needs none of them.
  */
 export function Gate({ view: v, projectId }: { view: VoiceView; projectId: string }) {
   const [notes, setNotes] = useState('');
-  const waits = v.editorial.approve.waits ?? null;
-  const whole = v.runs.find((r) => r.kind === 'FULL' && !r.stale);
   const decide = useVoiceRequest((decision: 'APPROVED' | 'REJECTED') => api.approve(projectId, { gate: 'VOICE', decision, ...(notes ? { notes } : {}) }));
   if (v.project.status !== 'VOICE_REVIEW' && v.project.status !== 'VOICE_COMPLETE') return null;
-  const stop = oldNamesStop(v);
+  const stops = approveStops(v);
+  const whole = v.runs.find((r) => r.kind === 'FULL' && !r.stale);
   return (
     <Section title="Final narration approval" id={ANCHORS.gate}>
       {v.project.status === 'VOICE_COMPLETE' ? (
@@ -286,9 +286,9 @@ export function Gate({ view: v, projectId }: { view: VoiceView; projectId: strin
           <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes (optional)" className="w-full max-w-md rounded-md border border-stone-300 px-2 py-1 text-sm" />
           <div className="flex flex-wrap gap-2">
             <button
-              disabled={decide.isPending || !!waits || !!stop}
+              disabled={decide.isPending || stops.length > 0}
               onClick={() => decide.mutate('APPROVED')}
-              className={`${button} min-h-11 ${waits || stop ? GREY : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}
+              className={`${button} min-h-11 ${stops.length ? GREY : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}
               data-approve-narration
             >
               Approve narration
@@ -301,20 +301,23 @@ export function Gate({ view: v, projectId }: { view: VoiceView; projectId: strin
               Send back
             </button>
           </div>
-          {waits && (
-            <p className="text-sm text-stone-700" data-approve-waits>
-              {waits}.{' '}
+          {stops.map(({ text, at }) => (
+            <p
+              key={at}
+              className={`text-sm ${at === 'names' ? 'text-amber-900' : 'text-stone-700'}`}
+              data-approve-waits={at}
+            >
+              {text}{' '}
               {whole && (
                 <Link
-                  to={`/projects/${v.project.slug}/voice?run=${whole.number}#${ANCHORS.takes}`}
+                  to={`/projects/${v.project.slug}/voice?run=${whole.number}#${ANCHORS[at]}`}
                   className="inline-flex min-h-11 items-center underline"
                 >
-                  Go to the takes of run {whole.number}
+                  Go to {at === 'names' ? 'that box in' : 'the takes of'} run {whole.number}
                 </Link>
               )}
             </p>
-          )}
-            {stop && <p className="text-sm text-amber-900">{stop}</p>}
+          ))}
           {decide.error && <p className="text-sm text-red-700">{decide.error.message}</p>}
         </div>
       )}

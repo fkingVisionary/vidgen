@@ -503,7 +503,7 @@ describe('reviewing a run', () => {
     const gate = (v: Parameters<typeof oldNamesStop>[0]) => {
       const editorial = { approve: { allowed: true, reason: null } };
       const view = { ...v, runs: [], project: { status: 'VOICE_REVIEW' }, editorial } as unknown as VoiceView;
-      const node = createElement(Gate, { view, projectId: 'p1' });
+      const node = createElement(MemoryRouter, null, createElement(Gate, { view, projectId: 'p1' }));
       return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, node));
     };
     const off = (html: string, label: string) => new RegExp(`<button disabled=""[^>]*>${label}</button>`).test(html);
@@ -859,6 +859,7 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     over: {
       status?: ProjectDetailView['status'];
       from?: ProjectDetailView['status'];
+      jobs?: Pick<ProjectDetailView['jobs'][number], 'type' | 'status'>[];
       view?: Partial<VoiceView>;
       plan?: VoicePlanView;
       /** The story's line on its episode (none: no episode names it). */
@@ -876,7 +877,7 @@ describe('the Voice page of a part of an episode, and a link to the whole record
       kind,
       status,
       failedFromStatus: over.from ?? null,
-      jobs: [],
+      jobs: over.jobs ?? [],
       storyboard: null,
       script: { version: 2, status: 'APPROVED' },
       research: null,
@@ -1012,7 +1013,8 @@ describe('the Voice page of a part of an episode, and a link to the whole record
   });
 
   it('after a failure the card leads with Retry, which records only what is missing', () => {
-    const failed = page('EPISODE_STORY', LINK, { status: 'FAILED', from: 'VOICE_GENERATING', plan: plan() }).html;
+    const stopped = { status: 'FAILED', from: 'VOICE_GENERATING', plan: plan() } as const;
+    const failed = page('EPISODE_STORY', LINK, { ...stopped, jobs: [{ type: 'VOICE', status: 'FAILED' }] }).html;
     expect(failed).toContain('What was made before is kept: Retry records only what is missing.');
     const jobs = failed.match(/<a [^>]*href="\/projects\/emu-war#jobs"[^>]*>Open its jobs to retry<\/a>/)![0];
     expect(jobs).toMatch(/min-h-11/);
@@ -1022,10 +1024,12 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     const all = failed.match(/<button [^>]*data-record-all="true">/)![0];
     expect(all).toMatch(/min-h-11/);
     expect(all).not.toMatch(/bg-sky-700/);
-    // With nothing recorded before, there is only the one button.
-    const first = page('EPISODE_STORY', LINK, { plan: plan() }).html;
-    expect(first).not.toContain('data-record-aside');
-    expect(first.match(/<button [^>]*data-record-all="true">/)![0]).toMatch(/bg-sky-700/);
+    // With nothing recorded before, or no failed job there to try again, there is only the one button.
+    for (const over of [{ plan: plan() }, stopped]) {
+      const only = page('EPISODE_STORY', LINK, over).html;
+      expect(only).not.toContain('data-record-aside');
+      expect(only.match(/<button [^>]*data-record-all="true">/)![0]).toMatch(/bg-sky-700/);
+    }
   });
 
   it('a "yes" sends the whole script, in the voice and settings its price was read for, confirmed', () => {
@@ -1077,8 +1081,10 @@ describe('the Voice page of a part of an episode, and a link to the whole record
   });
 
   it('"Approve narration" waits, grey, with its count; "Send back" does not', () => {
-    const gate = (waits: string | null) => {
-      const v = voiceView({ runs: [run()], editorial: { generate: may, approve: { ...may, waits } } });
+    const gate = (waits: string | null, old = 0) => {
+      const oldReadings = old ? { runId: 'run-9', run: 9, kept: null, parts: Array(old).fill({}) } : null;
+      const editorial = { generate: may, approve: { ...may, waits } };
+      const v = voiceView({ runs: [run()], oldReadings, editorial } as Partial<VoiceView>);
       const view = { ...v, project: { ...v.project, status: 'VOICE_REVIEW' } } as VoiceView;
       const drawn = createElement(MemoryRouter, null, createElement(Gate, { view, projectId: 'p2' }));
       return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, drawn));
@@ -1091,6 +1097,23 @@ describe('the Voice page of a part of an episode, and a link to the whole record
     expect(button(waiting, 'Send back')).not.toContain('disabled=""');
     const ready = gate(null);
     expect(button(ready, 'Approve narration')).not.toContain('disabled=""');
-    expect(ready).not.toContain('Listen first');
+    expect(ready).not.toContain('data-approve-waits');
+
+    // KI-973: what it waits for, each with its way there. A name said the old way comes before the listening, as the
+    // take recorded in its place is the one to hear; so only one of the two says "first".
+    const says = (html: string) =>
+      [...html.matchAll(/<p [^>]*data-approve-waits="(\w+)">([^<]*)<a [^>]*href="([^"]*)"/g)].map((m) => m.slice(1));
+    const LISTEN = 'Listen first: 3 of 26 takes are approved';
+    const OLD = '1 part still says a name the old way: record it again first, in the box at the top of the run.';
+    const names = ['names', `${OLD} `, '/projects/emu-war/voice?run=9#old-names'];
+    const takes = (text: string) => ['takes', `${text}. `, '/projects/emu-war/voice?run=9#takes'];
+    expect(says(gate(null))).toEqual([]);
+    expect(says(gate(LISTEN))).toEqual([takes(LISTEN)]);
+    expect(says(gate(null, 1))).toEqual([names]);
+    expect(says(gate(LISTEN, 1))).toEqual([names, takes('Then listen: 3 of 26 takes are approved')]);
+    for (const html of [gate(null, 1), gate(LISTEN, 1)]) {
+      expect(button(html, 'Approve narration')).toMatch(/disabled=""[^>]*bg-stone-300/);
+      expect(button(html, 'Send back')).not.toContain('disabled=""');
+    }
   });
 });

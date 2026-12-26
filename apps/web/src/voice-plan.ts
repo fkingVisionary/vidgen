@@ -576,7 +576,7 @@ export function oldReadingsNext(
 }
 
 /**
- * Why the whole narration cannot be approved yet though every take is (KI-973; null: it can, as far as names go): a
+ * Why the whole narration cannot be approved yet, approved takes or not (KI-973; null: it can, as far as names go): a
  * part still says a corrected name the old way, and the server refuses it. Sending the narration back stays open.
  */
 export function oldNamesStop(v: Pick<VoiceView, 'oldReadings'>): string | null {
@@ -584,6 +584,23 @@ export function oldNamesStop(v: Pick<VoiceView, 'oldReadings'>): string | null {
   if (!n) return null;
   const [parts, it] = n === 1 ? ['part still says', 'it'] : ['parts still say', 'them'];
   return `${n} ${parts} a name the old way: record ${it} again first, in the box at the top of the run.`;
+}
+
+/**
+ * What the grey "Approve narration" waits for, in the order to do it, each with the part of the run it is done at
+ * (KI-973, KI-975; none: it can be tapped). A name said the old way comes before the listening: the take that says it
+ * cannot be approved, and the one recorded in its place is the one to hear.
+ */
+export function approveStops(
+  v: Pick<VoiceView, 'oldReadings' | 'editorial'>,
+): { text: string; at: 'names' | 'takes' }[] {
+  const names = oldNamesStop(v);
+  const waits = v.editorial.approve.waits;
+  const takes = waits && `${names ? waits.replace(/^Listen first/, 'Then listen') : waits}.`;
+  return [
+    ...(names ? [{ text: names, at: 'names' as const }] : []),
+    ...(takes ? [{ text: takes, at: 'takes' as const }] : []),
+  ];
 }
 
 /** A name given as phonemes to a voice that takes none, beside that name or for the run (KI-973; null: none is). */

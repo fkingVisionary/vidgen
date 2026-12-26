@@ -270,6 +270,14 @@ describe('KI-976: whose turn it is inside an open episode', () => {
     expect(now.needsYou).toEqual([]);
     expect(paused.attention).not.toHaveProperty('episodes');
     expect(paused.attention).toMatchObject({ count: 0, running: 0 });
+    // A job that waits there is taken by no worker until the channel is resumed: nothing is said to be running.
+    const waiting = await db.job.create({ data: { projectId: ep.k1, type: 'VOICE', status: 'QUEUED', phaseSeq: 1 } });
+    const running = async () => (await s.get<InboxView>('/api/inbox')).attention!.running;
+    expect(await running()).toBe(0);
+    await db.channel.update({ where: { id: channelId }, data: { status: 'ACTIVE' } });
+    expect(await running()).toBe(1);
+    await db.channel.update({ where: { id: channelId }, data: { status: 'PAUSED' } });
+    await db.job.delete({ where: { id: waiting.id } });
 
     // At Gate 1 its page still lists the stories to pick, which no card asks while the channel is paused: Home names the
     // episode in that page's own sentence, so it does not say that nothing waits.
@@ -370,6 +378,19 @@ describe('KI-976: whose turn it is inside an open episode', () => {
     await db.animationRender.create({
       data: { projectId: k1, storyboardId: board.id, storyboardVersion: 1, status: 'RUNNING', maxCostUsd: 1 },
     });
+    /** A finished render of a storyboard of the story (a MOCK: no file), as it stood an hour ago. */
+    const finished = async (storyboardId: string, storyboardVersion: number) => {
+      const video = { kind: 'VIDEO_CLIP', storageKey: `test/${storyboardId}.mp4`, mimeType: 'video/mp4' } as const;
+      const asset = await db.mediaAsset.create({ data: { projectId: k1, ...video, provider: 'test', isMock: true } });
+      const at = new Date(Date.now() - 3_600_000);
+      const made = { status: 'SUCCEEDED', assetId: asset.id, maxCostUsd: 1, createdAt: at, finishedAt: at } as const;
+      await db.animationRender.create({ data: { projectId: k1, storyboardId, storyboardVersion, ...made } });
+    };
+    // Its preview has a video, which is not the story's (KI-927): the render that runs is still the story's first.
+    const preview = await db.storyboard.create({
+      data: { projectId: k1, scriptId: script.id, version: 2, scope: 'PARTIAL', status: 'APPROVED', shotCount: 2 },
+    });
+    await finished(preview.id, 2);
     // A MOCK render: it says what it draws, and works until the worker stops.
     const render: StageHandler = {
       type: 'ANIMATION_RENDER',
@@ -401,7 +422,8 @@ describe('KI-976: whose turn it is inside an open episode', () => {
       const page = await s.get<EpisodePageView>(`/api/episodes/${episodeId}`);
       const project = await loadProjectDetail(db, s.c.projects, boards, s.c.providers, s.c.autopilot, k1);
       const lane = page.progress.stories.find((x) => x.projectId === k1)!.started;
-      return { lane, again: project!.jobs.find((j) => j.id === id)!.startedAgain };
+      const { startedAgain: again, firstRender } = project!.jobs.find((j) => j.id === id)!;
+      return { lane, again, firstRender };
     };
     const first = "A story's first render takes several hours.";
 
@@ -409,12 +431,12 @@ describe('KI-976: whose turn it is inside an open episode', () => {
     stopped.start();
     try {
       await drawing(1);
-      expect(await said()).toEqual({ lane: `Started just now. ${first}`, again: undefined });
+      expect(await said()).toEqual({ lane: `Started just now. ${first}`, again: undefined, firstRender: true });
       // Four hours on.
       const earlier = Prisma.sql`interval '4 hours'`;
       await db.$executeRaw`UPDATE jobs SET started_at = started_at - ${earlier} WHERE id = ${id}::uuid`;
       await db.$executeRaw`UPDATE project_events SET created_at = created_at - ${earlier} WHERE job_id = ${id}::uuid`;
-      expect(await said()).toEqual({ lane: `Started 4 h ago. ${first}`, again: undefined });
+      expect(await said()).toEqual({ lane: `Started 4 h ago. ${first}`, again: undefined, firstRender: true });
     } finally {
       await stopped.stop();
     }
@@ -425,7 +447,10 @@ describe('KI-976: whose turn it is inside an open episode', () => {
       // The stopped worker handed the try back: it is the job's first again, but not the first time it is worked on.
       const job = await db.job.findUniqueOrThrow({ where: { id } });
       expect(job).toMatchObject({ status: 'RUNNING', attempts: 1 });
-      expect(await said()).toEqual({ lane: `Started again just now. ${first}`, again: true });
+      expect(await said()).toEqual({ lane: `Started again just now. ${first}`, again: true, firstRender: true });
+      // Once a video of the whole story is finished, neither page promises the hours of a first one.
+      await finished(board.id, 1);
+      expect(await said()).toEqual({ lane: 'Started again just now.', again: true, firstRender: undefined });
     } finally {
       await next.stop();
     }
@@ -488,7 +513,16 @@ describe('KI-976: whose turn it is inside an open episode', () => {
     const [a, b] = await Promise.all([cache.episodes(), cache.episodes()]);
     expect(a).toBe(b);
     expect(cache.episodeReads).toBe(before + 1);
-    await Promise.all([s.get('/api/inbox'), s.get('/api/inbox/count'), s.get(`/api/projects/${ep.k2}`)]);
-    expect(cache.episodeReads).toBeLessThanOrEqual(before + 4);
+    // Each reads them, and through that shared reading: one more a request, as a test keeps nothing between two.
+    const pages = ['/api/inbox', '/api/inbox/count', `/api/projects/${ep.k2}`];
+    for (const [i, url] of pages.entries()) {
+      await s.get(url);
+      expect(cache.episodeReads, url).toBe(before + 2 + i);
+    }
+    // Kept for a while, as on the server (and longer here, for a slow machine): one reading for the three.
+    Object.assign(cache, { shareMs: 60_000 });
+    cache.clear();
+    await Promise.all(pages.map((url) => s.get(url)));
+    expect(cache.episodeReads).toBe(before + 5);
   });
 });
