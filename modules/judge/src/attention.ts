@@ -116,7 +116,7 @@ export interface AttentionEpisode {
   holdReason: string | null;
   heldAt: string | null;
   /** The hold's escalation (the EPISODE_ESCALATED event at its held_at; null: none, as a weak pitch's hold, decided at Gate 1). */
-  escalation: { kind: EpisodeHoldKind; code: string; message: string; choices: EpisodeHoldChoice[] } | null;
+  escalation: { kind: EpisodeHoldKind; code: string; message: string; choices: EpisodeHoldChoice[]; numbers?: Record<string, number> } | null;
   /** Its stories' titles, by candidate key (the hold names them by title). */
   titles: Record<string, string>;
   /** The stories the owner named, as they stand (the newest EPISODE_NAMED_STORIES). */
@@ -340,6 +340,9 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
   // "Make one story first" (PILOT-SAFE-1): each stop is its own card, said as what it waits for.
   const stop = answer && e.escalation?.code === 'first-script' ? 'read' : answer && e.escalation?.code === 'first-watch' ? 'watch' : null;
   const F = ATTENTION_WORDS.firstStory;
+  // KI-1008: story 1, or the one made after it (its number is on the hold; none on a hold set before that).
+  const n = Number(e.escalation?.numbers?.story ?? 1);
+  const watched = F.watchLabel.replace('{story}', n > 1 ? F.later.replace('{n}', String(n)) : F.first);
   const hold = held
     ? ownerHold({
         kind: e.escalation?.kind ?? null,
@@ -358,7 +361,7 @@ export function episodeCard(e: AttentionEpisode): AttentionCard | null {
     production: { kind: 'EPISODE', id: e.id, slug: `episode-${e.id}`, title: e.title, href },
     episode: { id: e.id, title: e.title, href },
     channel: e.channel,
-    label: stop === 'read' ? F.readLabel : stop === 'watch' ? F.watchLabel : ATTENTION_WORDS.kinds[kind],
+    label: stop === 'read' ? F.readLabel : stop === 'watch' ? watched : ATTENTION_WORDS.kinds[kind],
     sentence: answer ? hold!.sentence : ATTENTION_WORDS.sentences.GATE_1_EPISODE,
     detail: !answer && hold ? hold.sentence : null,
     since: answer ? (e.heldAt ?? e.statusAt) : e.statusAt,
@@ -657,7 +660,7 @@ export async function loadAttention(deps: ProgressDeps, home: AttentionHome, loa
   };
 }
 
-const Escalation = z.looseObject({ kind: z.enum(EPISODE_HOLD_KINDS), code: z.string(), message: z.string(), choices: z.array(EpisodeHoldChoice) });
+const Escalation = z.looseObject({ kind: z.enum(EPISODE_HOLD_KINDS), code: z.string(), message: z.string(), choices: z.array(EpisodeHoldChoice), numbers: z.record(z.string(), z.number()).optional() });
 const NamedLines = z.array(z.looseObject({ named: z.number(), line: z.string(), status: z.string() }));
 
 /**
@@ -707,7 +710,8 @@ async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionE
          WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_ESCALATED' AND x.created_at = e.held_at
          ORDER BY x.id DESC LIMIT 1) esc ON e.hold_reason IS NOT NULL
       LEFT JOIN LATERAL (
-        SELECT jsonb_object_agg(k.candidate_key, k.title) AS titles FROM episode_candidates k WHERE k.episode_id = e.id) t ON true
+        SELECT jsonb_object_agg(k.candidate_key, coalesce(nullif(s.title, ''), k.title)) AS titles
+        FROM episode_candidates k LEFT JOIN projects s ON s.id = k.project_id WHERE k.episode_id = e.id) t ON true
       LEFT JOIN LATERAL (
         SELECT x.data FROM project_events x
          WHERE x.project_id = e.frame_project_id AND x.type = 'EPISODE_NAMED_STORIES'
@@ -728,7 +732,7 @@ async function readAttentionEpisodes(db: ProgressDeps['db']): Promise<AttentionE
       frameProjectId: r.frame_project_id,
       holdReason: r.hold_reason,
       heldAt: r.held_at?.toISOString() ?? null,
-      escalation: esc.success ? { kind: esc.data.kind, code: esc.data.code, message: esc.data.message, choices: esc.data.choices } : null,
+      escalation: esc.success ? { kind: esc.data.kind, code: esc.data.code, message: esc.data.message, choices: esc.data.choices, ...(esc.data.numbers ? { numbers: esc.data.numbers } : {}) } : null,
       titles: r.titles ?? {},
       named: named.success ? named.data.map((s) => ({ named: s.named, line: s.line, status: s.status })) : [],
       findingMore: r.status === 'PITCHED' && r.finding_more,

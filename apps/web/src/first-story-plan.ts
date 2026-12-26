@@ -5,6 +5,7 @@ import {
   type EpisodeFirstStoryView,
   type EpisodeOpenHoldView,
   type FirstStoryStage,
+  type NextStoryOption,
   type RenderAgainView,
   type WatchedScene,
 } from '@docengine/core';
@@ -24,6 +25,15 @@ export const FIRST_STORY_WORDS = {
     firstTime: 'On for a channel’s first episodes, until one is finished.',
   },
   chip: 'Making one story first',
+  /** KI-1008: from the second story on, once its owner asked for one story next instead of all the rest. */
+  chipNext: 'Making one story at a time',
+  /** KI-1008: where a story asked for next stands, by its title ("the next story" where it is not known yet). */
+  nextStage: {
+    WRITING: '{Story} is being researched and written. The stories after it wait: nothing is spent on them yet.',
+    MAKING: '{Story} is being recorded, drawn and animated. You watch it once it is finished.',
+    WATCH: '{Story} is finished and ready for you to watch.',
+  } as Partial<Record<FirstStoryStage, string>>,
+  untitledNext: 'the next story',
   stage: {
     WRITING: 'Story 1 is being researched and written. The other stories wait: nothing is spent on them yet.',
     READ: 'Story 1’s script is ready for you to read.',
@@ -68,17 +78,45 @@ export const FIRST_STORY_WORDS = {
     makeRestFirst: 'Story 1',
     /** "In all": the research and the small steps named before it are part of this figure, not on top of it. */
     makeRestMore: 'In all, the rest is expected to cost about {usd} more (an estimate).',
-    makeRestBudget: 'The episode’s budget is {cap}; {left} is left.',
+    makeRestBudget: 'The episode’s budget is {cap}, with {free}.',
     /** Where there is an estimate and the budget is enough: said against the estimate, not as a second figure to compare. */
     makeRestCovers: 'The episode’s budget is {cap}, which covers that.',
-    makeRestShort: 'The episode’s budget is {cap} and has {left} left, which is not enough: raise it first with “{change}” on this page, or the episode stops and asks you.',
-    makeRestShortTo: 'The episode’s budget is {cap} and has {left} left, which is not enough: raise it to about {need} first with “{change}” on this page, or the episode stops and asks you.',
-    makeRestShortFixed: 'The episode’s budget is {cap} and has {left} left, which is not enough: the episode stops and asks you.',
+    makeRestShort: 'The episode’s budget is {cap}, with {free}. That is not enough: raise it first with “{change}” on this page, or the episode stops and asks you.',
+    makeRestShortTo: 'The episode’s budget is {cap}, with {free}. That is not enough: raise it to about {need} first with “{change}” on this page, or the episode stops and asks you.',
+    makeRestShortFixed: 'The episode’s budget is {cap}, with {free}. That is not enough: the episode stops and asks you.',
     fix: 'Fix this',
     fixLabel: 'What should change?',
     fixPlaceholder: 'e.g. The narrator covers the map in the middle',
     fixNote: '{Story} is animated again with your words, the Judge checks it, and it comes back here for you to watch.',
     noCaptions: 'No captions for this one.',
+  },
+  /** KI-1008: the same stop where one story can be asked for next, with "Make the rest" as the second, quieter answer. */
+  next: {
+    title: 'Which story next?',
+    /** Only one story is left to ask for. */
+    only: 'The next story',
+    more: 'Show {n} more',
+    make: 'Make {story} next',
+    ask: 'Make {story} next?',
+    /** What the tap starts: the research of that one story, and nothing else. */
+    starts: 'Starts the research of {story} straight away: about {usd}.',
+    startsUnpriced: 'Starts the research of {story} straight away.',
+    alone: 'No other story starts: you watch this one finished first.',
+    last: 'It is the last story: once it is made, the episode is put together.',
+    /** Where only the owner starts a story's paid steps. */
+    steps: 'Its other steps cost more, and wait for you to start them.',
+    /** Where the studio starts them itself: the tap is for them all, up to the share its own steps are held to. */
+    runsOn: 'Its other steps cost more, and then follow by themselves, up to this story’s share of {share} in all.',
+    runsOnUnpriced: 'Its other steps cost more, and then follow by themselves.',
+    judge: 'The Judge then looks at its finished video by itself: about {usd}.',
+    /** The room for this one story: never said as if it were enough for the whole episode. */
+    room: 'The episode’s budget is {cap}, with {free}.',
+    covers: 'That is enough to set aside this story’s share, {share}.',
+    after: 'The stories after it are not counted in that.',
+    shortTo: 'This story’s share is {share}, so that is not enough: raise the budget to {need} first with “{change}” on this page, or the episode stops and asks you.',
+    shortFixed: 'This story’s share is {share}, so that is not enough: the episode stops and asks you.',
+    all: 'Make all the others now',
+    allAsk: 'Make all the others now?',
   },
   judge: {
     title: 'What the Judge thought',
@@ -107,6 +145,8 @@ export const FIRST_STORY_WORDS = {
   stop: 'Stop the episode',
   notes: {
     title: 'What you said about {story}',
+    /** KI-1008: from the second story on, the list holds what was said about each of them. */
+    titleAll: 'What you said about the stories so far',
     /** KI-972: by who is told what. A note on the finished video never reaches a writer. */
     carried:
       'The other stories are drawn with these in mind. Their writers are told what you said about the script, ' +
@@ -153,14 +193,22 @@ export function naming(words: string, title: string | null | undefined, vars: Re
   return fill(words, { ...vars, story, Story: story.charAt(0).toUpperCase() + story.slice(1) });
 }
 
-/** Where the story made first stands, in one sentence. */
-export const stageWords = (stage: FirstStoryStage, title: string | null | undefined): string => fill(FIRST_STORY_WORDS.stage[stage], { story: storyName(title) });
+/** Where the story being made stands, in one sentence. `n`: its number (KI-1008: from 2 on it is said by its title). */
+export function stageWords(stage: FirstStoryStage, title: string | null | undefined, n = 1): string {
+  const later = n > 1 ? FIRST_STORY_WORDS.nextStage[stage] : undefined;
+  if (!later) return fill(FIRST_STORY_WORDS.stage[stage], { story: storyName(title) });
+  const story = title?.trim() ? storyName(title) : FIRST_STORY_WORDS.untitledNext;
+  return fill(later, { Story: story.charAt(0).toUpperCase() + story.slice(1) });
+}
 
 /** The heading over the owner's notes: "What you said about “The Great Hanoi Rat Hunt”". */
-export const notesTitle = (title: string | null | undefined): string => fill(FIRST_STORY_WORDS.notes.title, { story: storyName(title) });
+export const notesTitle = (title: string | null | undefined, n = 1): string => (n > 1 ? FIRST_STORY_WORDS.notes.titleAll : fill(FIRST_STORY_WORDS.notes.title, { story: storyName(title) }));
 
-/** KI-911: "Making one story first" is said until the rest has started; after that the episode is made as any other. */
-export const showsChip = (stage: FirstStoryStage): boolean => stage !== 'REST';
+/**
+ * KI-911: "Making one story first" is said until the rest has started; after that the episode is made as any other.
+ * KI-1008: "Making one story at a time" from the second story on (null: nothing is said).
+ */
+export const chipWords = (stage: FirstStoryStage, n = 1): string | null => (stage === 'REST' ? null : n > 1 ? FIRST_STORY_WORDS.chipNext : FIRST_STORY_WORDS.chip);
 
 /** What "Make the rest" reads of the episode's budget (EpisodePageView.progress.budget). */
 export type RestBudget = Pick<EpisodeBudgetView, 'spentUsd' | 'capUsd' | 'committedUsd' | 'expectedUsd' | 'headroomUsd' | 'members'>;
@@ -170,6 +218,18 @@ const money = (usd: number) => dollars(Math.round(usd * 100) / 100);
 /** An estimate: whole dollars from $10 up ("about $39"), to the cent under it. */
 const roughly = (usd: number) => (usd >= 10 ? dollars(Math.round(usd)) : money(usd));
 const inCents = (usd: number) => Math.round(usd * 100);
+
+/**
+ * KI-1008: what is free in the budget and, beside it, what is set aside and for what: "$66 free: $22 is set aside for
+ * story 1". Said alone ("$66 left"), it did not add up with what is spent: the money set aside was named nowhere.
+ */
+export function freeWords(freeUsd: number, members: RestBudget['members']): string {
+  const aside = members.filter((m) => inCents(m.asideUsd ?? 0) > 0);
+  const free = `${money(freeUsd)} free`;
+  if (!aside.length) return free;
+  const parts = aside.map((m, i) => `${money(m.asideUsd!)}${i === 0 ? ' is set aside' : ''} for ${m.story !== null ? `story ${m.story}` : 'the presenter’s parts'}`);
+  return `${free}: ${listed(parts)}`;
+}
 
 /**
  * KI-909: the money "Make the rest" is about, from the budget the page already holds. `moreUsd`: what the rest is
@@ -236,7 +296,7 @@ export function makeRestNote(o: {
 }): string {
   const w = FIRST_STORY_WORDS.watch;
   const m = makeRestMoney(o.budget, o.stories);
-  const room = m.capUsd === null || m.leftUsd === null ? null : { cap: money(m.capUsd), left: money(m.leftUsd), change: BUDGET_WORDS.open, need: m.needUsd === null ? '' : dollars(m.needUsd) };
+  const room = m.capUsd === null || m.leftUsd === null ? null : { cap: money(m.capUsd), free: freeWords(m.leftUsd, o.budget!.members), change: BUDGET_WORDS.open, need: m.needUsd === null ? '' : dollars(m.needUsd) };
   const priced = o.stories >= 1 && inCents(o.startsUsd ?? 0) > 0;
   return [
     priced ? fill(w.makeRestStarts, { n: otherStories(o.stories), usd: money(o.startsUsd!) }) : fill(w.makeRestNote, { n: otherStories(o.stories) }),
@@ -248,6 +308,92 @@ export function makeRestNote(o: {
     .filter(Boolean)
     .join(' ');
 }
+
+// ── Which story next (KI-1008) ───────────────────────────────────────────────
+
+/** How many stories the list shows before "Show n more". */
+const NEXT_SHOWN = 4;
+
+/**
+ * The list of "Which story next?": the stories that can be asked for, with the one picked (the first, the one that
+ * comes next by itself, until another is picked, and again once the picked one cannot be asked for any more), and how
+ * many are folded away. The picked one is never among those. Null: no story can be asked for.
+ */
+export function nextChoice(options: readonly NextStoryOption[], picked: string | null, all = false): { picked: NextStoryOption; shown: NextStoryOption[]; folded: number } | null {
+  const chosen = options.find((o) => o.key === picked) ?? options[0];
+  if (!chosen) return null;
+  // One story alone is not folded: its row takes no more room than the button that would show it.
+  const open = all || options.length <= NEXT_SHOWN + 1 || options.indexOf(chosen) >= NEXT_SHOWN;
+  const shown = open ? [...options] : options.slice(0, NEXT_SHOWN);
+  return { picked: chosen, shown, folded: options.length - shown.length };
+}
+
+/**
+ * The room for the one story that starts: what is set aside as it starts is its share (`shareUsd`, the episode's own
+ * per story), checked against what is free. `needUsd`: where it is short, the budget that is enough for this one story,
+ * in whole dollars rounded up, as the episode's budget hold names it; never the whole episode's.
+ */
+export function makeNextMoney(budget: RestBudget | null | undefined, shareUsd: number | null | undefined): { capUsd: number | null; leftUsd: number | null; short: boolean; needUsd: number | null } {
+  const { capUsd, leftUsd } = makeRestMoney(budget);
+  if (capUsd === null || leftUsd === null || !shareUsd) return { capUsd, leftUsd, short: false, needUsd: null };
+  const short = inCents(shareUsd) > inCents(leftUsd);
+  return { capUsd, leftUsd, short, needUsd: short ? wholeEpisodeBudgetUsd(null, capUsd - leftUsd + shareUsd) : null };
+}
+
+/**
+ * What asking for one story next starts (its research), and about what then runs by itself for it: as the open hold
+ * prices it. `runsOn`: all its other steps do, for the studio starts them itself (else its owner does).
+ */
+export function makeNextPrices(hold: Pick<EpisodeOpenHoldView, 'kind' | 'choices'> | null | undefined): {
+  startsUsd: number | null;
+  laterUsd: number | null;
+  runsOn: boolean;
+} {
+  const next = hold?.kind === 'first-watch' ? hold.choices.find((c) => c.action === 'CONTINUE')?.next : undefined;
+  return { startsUsd: next?.aboutUsd ?? null, laterUsd: next?.laterUsd ?? null, runsOn: next?.runsOn ?? false };
+}
+
+/**
+ * The note under 'Make “…” next', and its question's: what the tap starts and what it does not, what waits for the owner
+ * after it, or what follows with no other tap (`runsOn`), what the story just watched cost, and the room for this one
+ * story alone, with what to do first where it is not enough. A part whose number cannot be read is left out. `last`: no
+ * story is left after it.
+ */
+export function makeNextNote(o: {
+  title: string;
+  last: boolean;
+  watched: { title: string | null | undefined; costUsd: number | null | undefined };
+  budget: RestBudget | null | undefined;
+  shareUsd: number | null | undefined;
+  canRaise?: boolean;
+  startsUsd?: number | null;
+  laterUsd?: number | null;
+  runsOn?: boolean;
+}): string {
+  const w = FIRST_STORY_WORDS.next;
+  const watch = FIRST_STORY_WORDS.watch;
+  const m = makeNextMoney(o.budget, o.shareUsd);
+  const said = (words: string, vars: Record<string, string> = {}) => naming(words, o.title, vars);
+  const room = m.capUsd === null || m.leftUsd === null ? null : { cap: money(m.capUsd), free: freeWords(m.leftUsd, o.budget!.members) };
+  const share = o.shareUsd ? { share: money(o.shareUsd), change: BUDGET_WORDS.open, need: m.needUsd === null ? '' : dollars(m.needUsd) } : null;
+  const later = inCents(o.laterUsd ?? 0) > 0 ? money(o.laterUsd!) : null;
+  return [
+    inCents(o.startsUsd ?? 0) > 0 ? said(w.starts, { usd: money(o.startsUsd!) }) : said(w.startsUnpriced),
+    !o.runsOn ? null : share === null ? w.runsOnUnpriced : fill(w.runsOn, share),
+    o.last ? w.last : w.alone,
+    later === null ? null : w.steps,
+    later === null ? null : o.last ? fill(watch.makeRestLater, { usd: later, pictures: money(PRESENTER_PICTURES_UP_TO_USD) }) : fill(w.judge, { usd: later }),
+    o.watched.costUsd === null || o.watched.costUsd === undefined ? null : fill(watch.makeRestCost, { story: o.watched.title?.trim() ? `“${o.watched.title.trim()}”` : watch.makeRestFirst, usd: money(o.watched.costUsd) }),
+    room === null ? null : fill(w.room, room),
+    room === null || share === null ? null : m.short ? fill(o.canRaise === false ? w.shortFixed : w.shortTo, share) : [fill(w.covers, share), o.last ? null : w.after].filter(Boolean).join(' '),
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** The one line under "Make all the others now", before its question says the rest (makeRestNote). */
+export const makeAllLine = (stories: number, startsUsd: number | null): string =>
+  inCents(startsUsd ?? 0) > 0 ? fill(FIRST_STORY_WORDS.watch.makeRestStarts, { n: otherStories(stories), usd: money(startsUsd!) }) : fill(FIRST_STORY_WORDS.watch.makeRestNote, { n: otherStories(stories) });
 
 /** What the owner's words must be before they are sent (null: fine). */
 export const changeProblem = (text: string): string | null => (text.trim().length < 3 ? FIRST_STORY_WORDS.tooShort : null);

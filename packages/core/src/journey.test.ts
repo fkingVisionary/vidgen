@@ -347,6 +347,13 @@ describe('an episode', () => {
     expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').text).toBe('Waiting for you: watch “The Cobra Effect”');
     expect(stop('first-watch: Story K1 is finished', null).text).toBe('Waiting for you: watch the first story');
     expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').tone).toBe('YOU');
+    // KI-1008: so does the stop of each story made on its own after it, which is "story 2" while it has no title.
+    const second = { stage: 'WATCH' as const, projectId: 'p2', restStartedAt: null, n: 2 };
+    const reason = 'first-watch: Story K3 "The Heist" is finished';
+    const watched = (title: string | null) =>
+      deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, hold: { reason, at: ago(1) }, firstStory: { ...second, title } } }).now.text;
+    expect(watched('The Heist')).toBe('Waiting for you: watch “The Heist”');
+    expect(watched(null)).toBe('Waiting for you: watch story 2');
     // L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the presenter's page (nothing to answer here).
     expect(stop("frame: The frame's script v1 for running order v1 is written and waits for the owner's approval")).toMatchObject({ tone: 'YOU', text: 'Waiting for you: the presenter’s lines', more: 'It goes on by itself once you have done it on the presenter’s page.' });
   });

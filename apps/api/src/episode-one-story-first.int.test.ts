@@ -533,7 +533,7 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     expect(await lastEscalation(ep.frameProjectId)).toMatchObject({ kind: 'config', code: 'first-refused', choices: [{ action: 'CONTINUE' }] });
     expect(await db.job.count({ where: { projectId: p1, type: 'ANIMATION_RENDER' } })).toBe(0);
     const refused = await s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
-    expect(refused.openHold).toMatchObject({ code: 'first-refused', sentence: OWNER_HOLD_WORDS.firstRefusedRender });
+    expect(refused.openHold).toMatchObject({ code: 'first-refused', sentence: OWNER_HOLD_WORDS.firstRefusedRender.replace('{story}', '“The Great Hanoi Rat Hunt”') });
     expect(refused.openHold!.choices.map((c) => c.label)).toEqual(['Keep it as it is: show me the finished story again']);
     expect(refused.progress.now.sentence).not.toMatch(/^Waiting for you: watch /);
     expect(refused.firstStory).toMatchObject({ stage: 'MAKING' });
@@ -545,5 +545,87 @@ describe('"Make one story first" end to end (PILOT-SAFE-1, SW-040), on mocks', (
     expect(again.kind).toBe('first-watch');
     expect(again.key).not.toBe(first.key);
     expect(await db.episodeCandidate.count({ where: { episodeId: ep.id, projectId: { not: null } } })).toBe(1);
+  });
+
+  it('above L0 a story asked for next goes on once its script passed, and is watched as story 2 (KI-1008)', async () => {
+    const s = await start();
+    const slug = 'say-what-one-first-next';
+    const guide = sayWhatGuide(SAY_WHAT_PROFILE);
+    const { channelId } = await createChannel(db, { slug, name: 'Say What?', niche: 'Stories (test)', guide }, 'test');
+    const data = { autonomyLevel: 'L1' as const, voiceProfileFamilyId: await narratorOf(s) };
+    await db.channel.update({ where: { id: channelId }, data });
+    const ep = await s.episodes.pitch(slug, 'owner', { stories: 3, named: NAMED });
+    const look = async () => {
+      const r = await s.director.advance(ep.id, 'test');
+      await quiet(s.c);
+      await withinCap(db, ep.id);
+      return r;
+    };
+    s.pitch.queue(pilotPitch());
+    await s.director.advance(ep.id, 'test');
+    await s.c.runner.drain();
+    await quiet(s.c);
+    await s.episodes.decide(ep.id, { decision: 'APPROVE', oneStoryFirst: true }, 'owner');
+    await quiet(s.c);
+    const voices = (projectId: string) => db.job.count({ where: { projectId, type: 'VOICE' } });
+    /** The story is researched, and its script is written and passed, as its jobs leave it. */
+    const written = async (projectId: string) => {
+      await researched(db, projectId);
+      await s.c.autopilot.advance(projectId, 'RESEARCH succeeded');
+      await quiet(s.c);
+      await look();
+      await cancelQueued(db, ep.id);
+      await scriptApproved(db, projectId);
+      await scriptCites(projectId);
+      await scriptPassed(projectId);
+    };
+    const profile = await voiceProfile(db);
+    const finished = async (projectId: string) => {
+      await cancelQueued(db, ep.id);
+      await narrated(db, projectId, 300_000, profile);
+      await renderPassed(db, projectId);
+      expect(await look()).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
+    };
+    const pageOf = () => s.call<EpisodePageView>('GET', `/api/episodes/${ep.id}`);
+    const p1 = (await storiesOf(db, ep.id)).K1!;
+    await written(p1);
+    expect(await look()).toMatchObject({ outcome: 'HELD' });
+    await s.episodes.resume(ep.id, { action: 'CONTINUE' }, 'owner');
+    await quiet(s.c);
+    await finished(p1);
+
+    // "Watch story 1": here the studio takes a story's steps by itself, and the question about one story says so.
+    const goOn = (await pageOf()).openHold!.choices.find((c) => c.action === 'CONTINUE')!;
+    expect(goOn.next).toEqual({ aboutUsd: 4.5, runsOn: true });
+    const section = await s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
+    const { stop, heldAt, next } = section;
+    expect(stop).toBe('WATCH');
+    expect(next!.map((o) => o.key).slice(0, 2)).toEqual(['K2', 'K3']);
+
+    // The third story is asked for next, before the second: it alone is started.
+    await s.call('POST', `/api/episodes/${ep.id}/resume`, { action: 'CONTINUE', candidateKey: 'K3', heldAt });
+    await quiet(s.c);
+    await look();
+    const stories = await storiesOf(db, ep.id);
+    expect(Object.keys(stories).sort()).toEqual(['K1', 'K3']);
+    const p3 = stories.K3!;
+    await written(p3);
+
+    // Its script job settles: its Autopilot looks first, and waits for the episode; then the Director lets it through
+    // and wakes it. Nothing else would: it would stand at its approved script for good, and nobody be told.
+    await s.c.autopilot.advance(p3, 'SCRIPT succeeded');
+    await quiet(s.c);
+    expect(await voices(p3)).toBe(0);
+    expect(await look()).toMatchObject({ outcome: 'ADVANCED', status: 'SCRIPTING' });
+    expect(await episodeOf(ep.id)).toMatchObject({ firstStoryProjectId: p3, holdReason: null, restStartedAt: null });
+    await expect.poll(() => voices(p3), { timeout: 5_000 }).toBe(1);
+    // Looked at again, it is voiced once.
+    await look();
+    expect(await voices(p3)).toBe(1);
+    expect((await pageOf()).firstStory).toMatchObject({ stage: 'MAKING', n: 2, projectId: p3 });
+
+    await finished(p3);
+    expect((await pageOf()).progress.now).toMatchObject({ tone: 'YOU', sentence: 'Waiting for you: watch “The Clipping Years”' });
+    expect(Object.keys(await storiesOf(db, ep.id)).sort()).toEqual(['K1', 'K3']);
   });
 });

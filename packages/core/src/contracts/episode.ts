@@ -259,12 +259,18 @@ export const EpisodeResumeInput = z
     /** KEEP_LOOKING, DROP, SWAP: the story the owner named that the choice is about (its number, 1 = the first). */
     named: NamedNumber.optional(),
     note: z.string().trim().max(RENDER_WORDS_MAX).optional(),
+    /**
+     * KI-1008: when the hold this answers was set (the view's `heldAt`), so that an old page, or a tap that lands on the
+     * next question, answers nothing (absent: not checked, as every answer was before).
+     */
+    heldAt: z.iso.datetime().optional(),
   })
   .superRefine((d, ctx) => {
     const aboutNamed = (NAMED_RESUME_ACTIONS as readonly string[]).includes(d.action);
     if (d.action === 'REPLACE' && !d.candidateKey) ctx.addIssue({ code: 'custom', message: 'REPLACE names the story it replaces (candidateKey)', path: ['candidateKey'] });
     if (d.action === 'SWAP' && !d.candidateKey) ctx.addIssue({ code: 'custom', message: 'SWAP names the spare story it puts in (candidateKey)', path: ['candidateKey'] });
-    if (d.action !== 'REPLACE' && d.action !== 'SWAP' && d.candidateKey) ctx.addIssue({ code: 'custom', message: 'only REPLACE and SWAP name a story', path: ['candidateKey'] });
+    // KI-1008: CONTINUE names a story at one hold alone, "Watch story n": the one to make next (the service holds it to that).
+    if (!(['REPLACE', 'SWAP', 'CONTINUE'] as string[]).includes(d.action) && d.candidateKey) ctx.addIssue({ code: 'custom', message: 'only REPLACE, SWAP and CONTINUE name a story', path: ['candidateKey'] });
     if (aboutNamed && d.named === undefined) ctx.addIssue({ code: 'custom', message: `${d.action} says which story you named it is about (named: its number)`, path: ['named'] });
     if (!aboutNamed && d.named !== undefined) ctx.addIssue({ code: 'custom', message: 'only KEEP_LOOKING, DROP and SWAP are about a story you named', path: ['named'] });
     if (d.action === 'CHANGE' && (d.note?.length ?? 0) < 3) ctx.addIssue({ code: 'custom', message: 'say what to change (a few words, in note)', path: ['note'] });
@@ -287,6 +293,12 @@ export const EpisodeResumedData = z.looseObject({
   /** The escalation event the choice answers (null: a hold with no escalation event). */
   escalationId: z.string().nullable(),
   by: z.string().min(1),
+  /**
+   * KI-1008: the finished story its owner watched and kept with this answer (its project; "Make one story first"), at
+   * "Watch story n". With `candidateKey` they asked for that story next, alone; without it for all the others at once.
+   * Absent: any other answer, and every one written before stories could be made one at a time.
+   */
+  keptStory: z.uuid().optional(),
 });
 export type EpisodeResumedData = z.infer<typeof EpisodeResumedData>;
 
@@ -1173,17 +1185,37 @@ export interface EpisodeView {
  * is researched and written (the others wait, nothing spent on them); READ: its script waits for the owner (the first
  * stop); MAKING: the owner passed it, and it is voiced, drawn and rendered; WATCH: it is finished and waits for the
  * owner (the second stop); REST: the owner tapped "Make the rest", and the episode goes on as any other.
+ * KI-1008: at WATCH the owner may ask for one story next instead: the stages then come again for that story (never READ:
+ * only story 1's script is read at a stop), until the last one is asked for, which is REST.
  */
 export const FIRST_STORY_STAGES = ['WRITING', 'READ', 'MAKING', 'WATCH', 'REST'] as const;
 export type FirstStoryStage = (typeof FIRST_STORY_STAGES)[number];
 
 export interface EpisodeFirstStoryState {
   stage: FirstStoryStage;
-  /** The story made first: its project, once commissioned (null: not yet). */
+  /** The story being made (the one made first, until the owner asked for another): its project, once commissioned (null: not yet). */
   projectId: string | null;
   title: string | null;
-  /** When the owner tapped "Make the rest" (null: not yet). */
+  /** When the owner tapped "Make the rest", or asked for the last story (null: not yet). */
   restStartedAt: string | null;
+  /** KI-1008: which story it is: 1 the one made first, 2 the one asked for after it, … (absent: 1). */
+  n?: number;
+}
+
+/**
+ * KI-1008: the stories of an episode made one story first that its owner has watched and kept so far, oldest first, from
+ * its answers (EPISODE_RESUMED data, oldest first): each with when, and the story they asked for next (null: all the
+ * others at once). The one reading of it, for the Director and for the pages.
+ */
+export interface KeptStory {
+  projectId: string;
+  at: Date;
+  next: string | null;
+}
+export function keptStoriesOf(answers: readonly { keptStory?: string | null; candidateKey: string | null; createdAt: Date }[]): KeptStory[] {
+  const kept = new Map<string, KeptStory>();
+  for (const a of answers) if (a.keptStory && !kept.has(a.keptStory)) kept.set(a.keptStory, { projectId: a.keptStory, at: a.createdAt, next: a.candidateKey });
+  return [...kept.values()];
 }
 
 /** Which of the two stops waits for the owner (from the hold's kind). */
@@ -1241,21 +1273,43 @@ export interface EpisodeFirstStoryView {
     soundNote?: string | null;
     missingNote?: string | null;
   } | null;
-  /** The owner's notes on the first story, oldest first. */
+  /** The owner's notes at the stops, oldest first. */
   notes: FirstStoryNoteView[];
   /** The stop's choices, labelled (empty: no stop waits). */
   choices: OwnerHoldChoice[];
-  /** How many other stories "Make the rest" starts, and what the story made first has spent. */
+  /** How many stories are still to start (what "Make the rest" starts), and what the story shown has spent. */
   rest: { stories: number; spentUsd: number };
+  /** KI-1008: which story this is: 1 the one made first, 2 the one asked for after it, … (absent: 1). */
+  n?: number;
+  /** KI-1008: when the open stop was set: an answer sends it back, so it never answers another stop (null: no stop waits). */
+  heldAt?: string | null;
+  /**
+   * KI-1008: at "Watch story n", the stories that can be made next, the one that comes next by itself first (empty: none
+   * can be asked for, and the card offers "Make the rest" alone).
+   */
+  next?: NextStoryOption[];
   mock: boolean;
+}
+
+/** KI-1008: a story the owner can ask for next: still only suggested, nothing spent on it. */
+export interface NextStoryOption {
+  key: string;
+  title: string;
+  /** Its one-line pitch. */
+  pitch: string;
 }
 
 /** POST /api/episodes/:id/first-story/terms/sample: one term, voiced in the channel's voice (priced before the call). */
 export const FirstStoryTermSampleInput = z.strictObject({ term: z.string().trim().min(1).max(120), maxCostUsd: z.number().positive().max(1).optional() });
 export type FirstStoryTermSampleInput = z.infer<typeof FirstStoryTermSampleInput>;
 
-/** How an owner's note at either stop is carried into the other stories' briefs. */
-export const ownerNoteLine = (text: string) => `The owner said, about story 1: ${text.trim()}`;
+/**
+ * How an owner's note at either stop is carried into the other stories' briefs. `story`: the number of the story it was
+ * said about (KI-1008: there is a stop after each story made one at a time; before it, every note was about story 1);
+ * null: that story is out of the episode since.
+ */
+export const ownerNoteLine = (text: string, story: number | null = 1) =>
+  `The owner said, about ${story ? `story ${story}` : 'a story that is no longer in the episode'}: ${text.trim()}`;
 
 /**
  * Which of the two stops an owner's note was given at (KI-972): story 1's script, or its finished video. What is said

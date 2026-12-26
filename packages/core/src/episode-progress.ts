@@ -1051,7 +1051,8 @@ export interface EpisodeBudgetView {
   /** Part of the spend is an estimate (a provider that reports no price). */
   includesEstimates: boolean;
   unpricedCalls: number;
-  members: { label: string; story: number | null; spentUsd: number; capUsd: number; grantsUsd: number }[];
+  /** `asideUsd`: what is set aside for the part and not spent yet (absent: nothing, or it is out or done). */
+  members: { label: string; story: number | null; spentUsd: number; capUsd: number; grantsUsd: number; asideUsd?: number }[];
   /** Why committed is not shown, in plain words (null: it is). */
   unreadable: string | null;
 }

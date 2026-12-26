@@ -1,25 +1,49 @@
-import type { EpisodeFirstStoryView, EpisodePageView } from '@docengine/core';
+import type { EpisodeFirstStoryView, EpisodePageView, NextStoryOption } from '@docengine/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type ReactNode } from 'react';
 import { plainReason } from '../../animation-plan.ts';
 import { episodesApi } from '../../api.ts';
-import { BUDGET_WORDS, SHEET_WORDS, canChangeBudget, plainRefusal } from '../../episode-plan.ts';
-import { FIRST_STORY_WORDS as W, changeProblem, changeStart, fill, firstStoryRefetchMs, makeRestMoney, makeRestNote, makeRestPrices, naming, notesTitle, playable, sampleLimit, showsChip, spokenTime, stageWords, termCostLine, verdictWords } from '../../first-story-plan.ts';
+import { BUDGET_WORDS, canChangeBudget, plainRefusal } from '../../episode-plan.ts';
+import {
+  FIRST_STORY_WORDS as W,
+  changeProblem,
+  changeStart,
+  chipWords,
+  fill,
+  firstStoryRefetchMs,
+  makeAllLine,
+  makeNextMoney,
+  makeNextNote,
+  makeNextPrices,
+  makeRestMoney,
+  makeRestNote,
+  makeRestPrices,
+  naming,
+  nextChoice,
+  notesTitle,
+  playable,
+  sampleLimit,
+  spokenTime,
+  stageWords,
+  termCostLine,
+  verdictWords,
+} from '../../first-story-plan.ts';
 import { refreshState, retryingMs } from '../../refresh-plan.ts';
 import { MockLabel } from '../progress.tsx';
 import { RefreshNote, whyOf } from '../refresh-note.tsx';
 import { ReviewNoteItem } from '../review-notes.tsx';
 import { StoryPlayer } from './EpisodeProgress.tsx';
-import { FixForm } from './sheet.tsx';
+import { AskInPlace, FixForm } from './sheet.tsx';
 
 /**
  * "Make one story first" (PILOT-SAFE-1, SW-040) on the episode's page, phone first: Gate 1's option, and once started
  * where story 1 stands, with its two stops — read its script (Looks good, Change this, Stop the episode) and watch it
  * finished (Make the rest, Fix this, Stop the episode) — and what the owner said about it, each note offered as a
- * channel rule (never made one on its own).
+ * channel rule (never made one on its own). KI-1008: once a story is watched, the owner says which one is made next; it
+ * is made alone and watched the same way, and "Make all the others now" stands under it.
  */
 
-const actionButton = 'flex min-h-12 w-full items-center justify-center rounded-lg px-4 text-base font-semibold disabled:cursor-not-allowed disabled:opacity-50';
+const actionButton = 'flex min-h-12 w-full items-center justify-center rounded-lg px-4 py-2 text-center text-base font-semibold disabled:cursor-not-allowed disabled:opacity-50';
 const primary = `${actionButton} bg-stone-900 text-white hover:bg-stone-700`;
 const secondary = `${actionButton} bg-white text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50`;
 
@@ -42,32 +66,41 @@ export function OneStoryFirstOption({ on, onChange, firstTime }: { on: boolean; 
   );
 }
 
+/** How long a refusal is still said once the question it was about has gone from the page. */
+const REFUSAL_SHOWN_MS = 60_000;
+
 /** Whether the page's open hold is one of the stops this section answers (the Needs-you stack leaves it to it). */
 export const answeredHere = (e: Pick<EpisodePageView, 'openHold'>) => e.openHold?.code === 'first-script' || e.openHold?.code === 'first-watch';
 
 /** The section, while the episode makes one story first (nothing when it does not). */
 export function FirstStoryPanel({ e, stop }: { e: EpisodePageView; stop: ReactNode }) {
   const q = useQuery({
-    queryKey: ['episode-first-story', e.id, e.hold?.at ?? null, e.firstStory?.stage ?? null],
+    queryKey: ['episode-first-story', e.id, e.hold?.at ?? null, e.firstStory?.stage ?? null, e.firstStory?.n ?? null],
     queryFn: () => episodesApi.firstStory(e.id),
     enabled: e.oneStoryFirst,
     // KI-911: once the rest has started the section is read once, so a read that fails is read again ("Trying again.").
     refetchInterval: (query) => retryingMs(firstStoryRefetchMs(query.state.data), query.state.status === 'error'),
   });
+  const answer = useAnswer(e);
   if (!e.oneStoryFirst || !e.firstStory) return null;
   const v = q.data;
   const stage = v?.stage ?? e.firstStory.stage;
   const title = v?.story?.title ?? e.firstStory.title;
+  const n = v?.n ?? e.firstStory.n ?? 1;
+  const chip = chipWords(stage, n);
+  // KI-1008: a tap that was refused because its question had gone: said here, for its card is not on the page any more.
+  const { mutation } = answer;
+  const gone = mutation.isError && (!v?.stop || !sameStop(mutation.variables, v)) && Date.now() - mutation.submittedAt < REFUSAL_SHOWN_MS;
   return (
     <section className="space-y-3" aria-label={W.option.label} data-first-story={stage} id="first-story">
       <div className="flex items-start justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-3">
         <div className="min-w-0 space-y-0.5">
-          {showsChip(stage) && (
+          {chip && (
             <p className="text-sm font-semibold text-emerald-950" data-first-story-chip>
-              {W.chip}
+              {chip}
             </p>
           )}
-          <p className="text-sm leading-snug break-words text-emerald-950">{stageWords(stage, title)}</p>
+          <p className="text-sm leading-snug break-words text-emerald-950">{stageWords(stage, title, n)}</p>
         </div>
         {v?.mock && <MockLabel />}
       </div>
@@ -78,36 +111,71 @@ export function FirstStoryPanel({ e, stop }: { e: EpisodePageView; stop: ReactNo
       ) : (
         q.isError && <p className="text-sm break-words text-red-700">{naming(W.failed, title, { why: plainRefusal(plainReason(q.error.message)) })}</p>
       )}
-      {v && v.stop === 'READ' && <ReadStop e={e} v={v} title={title} stop={stop} />}
-      {v && v.stop === 'WATCH' && <WatchStop e={e} v={v} title={title} stop={stop} />}
-      {v && v.notes.length > 0 && <Notes v={v} title={title} channelName={e.channel.name} />}
+      {gone && (
+        <p role="alert" className="text-sm break-words text-red-700" data-refused>
+          {plainRefusal(mutation.error.message)}
+        </p>
+      )}
+      {/* KI-1008: each stop starts afresh: a story marked, or a question open, at one of them is never the next one's. */}
+      {v && v.stop === 'READ' && <ReadStop key={v.heldAt} e={e} v={v} title={title} answer={answer} stop={stop} />}
+      {v && v.stop === 'WATCH' && <WatchStop key={v.heldAt} e={e} v={v} title={title} answer={answer} stop={stop} />}
+      {v && v.notes.length > 0 && <Notes v={v} title={title} n={n} channelName={e.channel.name} />}
     </section>
   );
 }
 
-/** Answers the stop: CONTINUE, or CHANGE with the owner's words. */
+/** An answer to a stop: go on (KI-1008: with `candidateKey`, that story next, alone), or change it with the owner's words. */
+type StopAnswer = { action: 'CONTINUE'; candidateKey?: string } | { action: 'CHANGE'; note: string };
+
+/** Whether an answer was given to the stop the section shows now. */
+const sameStop = (a: { heldAt?: string } | undefined, v: Pick<EpisodeFirstStoryView, 'heldAt'>) => (a?.heldAt ?? null) === (v.heldAt ?? null);
+
+/**
+ * Answers the stop, one answer at a time (a second tap sends nothing). KI-1008: the answer names the stop it was given
+ * for (`heldAt`), so a page left open never answers a later one; the page is read again when it is refused, too.
+ */
 function useAnswer(e: EpisodePageView) {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (a: { action: 'CONTINUE' } | { action: 'CHANGE'; note: string }) => episodesApi.resume(e.id, a),
+  const refresh = () => Promise.all(['episode', 'episode-first-story', 'episodes', 'inbox'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  const busy = useRef(false);
+  const mutation = useMutation({
+    mutationFn: (a: StopAnswer & { heldAt?: string }) => episodesApi.resume(e.id, a),
     onSuccess: async () => {
-      await Promise.all(['episode', 'episode-first-story', 'episodes', 'inbox'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      await refresh();
     },
+    onError: () => void refresh(),
   });
+  const send = (v: Pick<EpisodeFirstStoryView, 'heldAt'>, a: StopAnswer) => {
+    if (busy.current) return;
+    busy.current = true;
+    mutation.mutate({ ...a, ...(v.heldAt ? { heldAt: v.heldAt } : {}) }, { onSettled: () => (busy.current = false) });
+  };
+  return { mutation, send };
+}
+
+/** One way to go on from a stop: its button, what it starts, and the question it is asked with (absent: sent at once). */
+interface Going {
+  label: string;
+  /** Said by the button, and again in its question. */
+  note: string;
+  ask?: string;
+  /** KI-1008: the story asked for next (absent: everything that is left). */
+  key?: string;
 }
 
 /**
- * The three answers of a stop: go on, change it with words, stop the episode. With `ask` (KI-909: "Make the rest"
- * starts the other stories' paid work; KI-911: "Looks good" starts the first story's), going on is asked once more,
- * with its note, before the same answer is sent.
+ * The answers of a stop: go on, change it with words, stop the episode. With `ask` (KI-909: "Make the rest" starts the
+ * other stories' paid work; KI-911: "Looks good" starts the first story's), going on is asked once more, with its note,
+ * before the same answer is sent. KI-1008: `pick` is the list of stories to choose from, above the button it names, and
+ * `all` the quieter second way on (`line`: what is said under its button; its whole note is in its question).
  */
 function StopActions({
-  e,
   v,
+  answer,
   go,
-  goNote,
   goFirst,
-  ask,
+  pick,
+  all,
   change,
   changeLabel,
   changePlaceholder,
@@ -115,13 +183,13 @@ function StopActions({
   fixOf,
   stop,
 }: {
-  e: EpisodePageView;
   v: EpisodeFirstStoryView;
-  go: string;
-  goNote: string;
+  answer: ReturnType<typeof useAnswer>;
+  go: Going;
   /** PH-7: what to do before going on (raise the budget): the main button then, with going on the second one under it. */
   goFirst?: ReactNode;
-  ask?: string;
+  pick?: ReactNode;
+  all?: (Going & { line: string }) | null;
   change: string;
   changeLabel: string;
   changePlaceholder: string;
@@ -130,63 +198,65 @@ function StopActions({
   fixOf?: string | null;
   stop: ReactNode;
 }) {
-  const answer = useAnswer(e);
+  const { mutation } = answer;
   const [open, setOpen] = useState(false);
-  const [asking, setAsking] = useState(false);
+  // Which way on is being asked about. KI-1008: a story that can no longer be asked for takes its question with it: the
+  // question never turns into one about another story under the finger.
+  const [askingOf, setAskingOf] = useState<string | null>(null);
+  const idOf = (g: Going) => g.key ?? 'ALL';
+  const asking = [go, ...(all ? [all] : [])].find((g) => g.ask !== undefined && idOf(g) === askingOf) ?? null;
   // KI-968: a change that came to nothing is asked for again with the words already written, not typed again (the
   // finished story's, in its own form below).
   const [words, setWords] = useState(() => changeStart(v.choices));
-  const busy = useRef(false);
   const can = (action: 'CONTINUE' | 'CHANGE') => v.choices.some((c) => c.action === action);
-  const send = (a: Parameters<typeof answer.mutate>[0]) => {
-    if (busy.current) return;
-    busy.current = true;
-    answer.mutate(a, { onSettled: () => (busy.current = false) });
-  };
+  const send = (a: StopAnswer) => answer.send(v, a);
+  const goOn = (g: Going) => send({ action: 'CONTINUE', ...(g.key ? { candidateKey: g.key } : {}) });
+  const tap = (g: Going) => (g.ask ? setAskingOf(idOf(g)) : goOn(g));
   const problem = words.trim() ? changeProblem(words) : null;
   return (
     <div className="space-y-2.5" data-stop-actions>
-      {answer.isError && (
+      {mutation.isError && sameStop(mutation.variables, v) && (
         <p role="alert" className="text-sm break-words text-red-700">
-          {plainRefusal(answer.error.message)}
+          {plainRefusal(mutation.error.message)}
         </p>
       )}
-      {asking && ask ? (
-        <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={go} data-confirm="CONTINUE">
-          <p className="text-base font-semibold text-stone-900">{ask}</p>
-          <p className="text-sm leading-snug break-words text-stone-900 tabular-nums">{goNote}</p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={answer.isPending}
-              onClick={() => {
-                setAsking(false);
-                send({ action: 'CONTINUE' });
-              }}
-              className="min-h-11 flex-1 rounded-lg bg-stone-900 px-3 text-sm font-semibold text-white hover:bg-stone-700 disabled:opacity-50"
-              data-confirm-yes
-            >
-              {SHEET_WORDS.confirmYes}
-            </button>
-            <button type="button" onClick={() => setAsking(false)} className="min-h-11 flex-1 rounded-lg bg-white px-3 text-sm font-medium text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50">
-              {SHEET_WORDS.confirmNo}
-            </button>
-          </div>
-        </div>
+      {asking ? (
+        <AskInPlace
+          key={idOf(asking)}
+          label={asking.label}
+          action="CONTINUE"
+          ask={asking.ask}
+          words={asking.note}
+          busy={mutation.isPending}
+          onYes={() => {
+            setAskingOf(null);
+            goOn(asking);
+          }}
+          onNo={() => setAskingOf(null)}
+        />
       ) : !open ? (
         <>
+          {can('CONTINUE') && pick}
           {can('CONTINUE') && goFirst && (
             <>
-              <p className="text-sm leading-snug break-words text-stone-800 tabular-nums">{goNote}</p>
+              <p className="text-sm leading-snug break-words text-stone-800 tabular-nums">{go.note}</p>
               {goFirst}
             </>
           )}
           {can('CONTINUE') && (
-            <button type="button" className={goFirst ? secondary : primary} disabled={answer.isPending} onClick={() => (ask ? setAsking(true) : send({ action: 'CONTINUE' }))} data-stop-go>
-              {answer.isPending ? W.sending : go}
+            <button type="button" className={goFirst ? secondary : primary} disabled={mutation.isPending} onClick={() => tap(go)} data-stop-go={go.key ?? ''}>
+              {mutation.isPending ? W.sending : go.label}
             </button>
           )}
-          {!(can('CONTINUE') && goFirst) && <p className="text-sm leading-snug break-words text-stone-700 tabular-nums">{goNote}</p>}
+          {!(can('CONTINUE') && goFirst) && <p className="text-sm leading-snug break-words text-stone-700 tabular-nums">{go.note}</p>}
+          {can('CONTINUE') && all && (
+            <>
+              <button type="button" className={secondary} disabled={mutation.isPending} onClick={() => tap(all)} data-stop-all>
+                {all.label}
+              </button>
+              <p className="text-sm leading-snug break-words text-stone-700 tabular-nums">{all.line}</p>
+            </>
+          )}
           {can('CHANGE') && (
             <button type="button" className={secondary} onClick={() => setOpen(true)} data-stop-change>
               {change}
@@ -200,7 +270,7 @@ function StopActions({
           label={changeLabel}
           placeholder={changePlaceholder}
           next={changeNote}
-          busy={answer.isPending}
+          busy={mutation.isPending}
           onSend={(note) => send({ action: 'CHANGE', note })}
           onCancel={() => setOpen(false)}
         />
@@ -220,8 +290,8 @@ function StopActions({
           <p className="text-xs leading-snug text-stone-600">{changeNote}</p>
           {problem && <p className="text-sm text-red-700">{problem}</p>}
           <div className="grid grid-cols-2 gap-2">
-            <button type="submit" className={primary} disabled={answer.isPending || changeProblem(words) !== null}>
-              {answer.isPending ? W.sending : W.send}
+            <button type="submit" className={primary} disabled={mutation.isPending || changeProblem(words) !== null}>
+              {mutation.isPending ? W.sending : W.send}
             </button>
             <button type="button" className={secondary} onClick={() => setOpen(false)}>
               {W.cancel}
@@ -235,7 +305,7 @@ function StopActions({
 }
 
 /** The first stop: the script as it will be spoken, the Judge beside it, the names to hear, the answers. */
-function ReadStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; title: string | null; stop: ReactNode }) {
+function ReadStop({ e, v, title, answer, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; title: string | null; answer: ReturnType<typeof useAnswer>; stop: ReactNode }) {
   return (
     <div className="space-y-3" data-read-stop>
       <div className="space-y-1">
@@ -267,11 +337,9 @@ function ReadStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstSt
       )}
       <Terms e={e} v={v} />
       <StopActions
-        e={e}
         v={v}
-        go={W.read.looksGood}
-        goNote={naming(W.read.looksGoodNote, title)}
-        ask={naming(W.read.looksGoodAsk, title)}
+        answer={answer}
+        go={{ label: W.read.looksGood, note: naming(W.read.looksGoodNote, title), ask: naming(W.read.looksGoodAsk, title) }}
         change={W.read.change}
         changeLabel={W.read.changeLabel}
         changePlaceholder={W.read.changePlaceholder}
@@ -282,12 +350,72 @@ function ReadStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstSt
   );
 }
 
+/**
+ * KI-1008: "Which story next?": the stories that can be asked for, each with its one-line pitch, one marked. A story is
+ * marked here and asked for with the button under it, never by a tap on the list. One story alone is only named.
+ */
+function NextStories({ options, picked, disabled, onPick }: { options: readonly NextStoryOption[]; picked: string; disabled: boolean; onPick: (key: string) => void }) {
+  const [all, setAll] = useState(false);
+  const choice = nextChoice(options, picked, all);
+  if (!choice) return null;
+  const words = (o: NextStoryOption) => (
+    <span className="min-w-0 space-y-0.5">
+      <span className="block text-base leading-snug font-semibold break-words text-stone-900">“{o.title}”</span>
+      <span className="block text-sm leading-snug break-words text-stone-700">{o.pitch}</span>
+    </span>
+  );
+  if (options.length === 1) {
+    return (
+      <div className="space-y-1.5" data-next-stories={1}>
+        <h3 className="text-base font-semibold text-stone-900">{W.next.only}</h3>
+        <div className="rounded-lg border border-stone-200 bg-white px-3 py-2.5">{words(choice.picked)}</div>
+      </div>
+    );
+  }
+  return (
+    <fieldset className="min-w-0 space-y-2" disabled={disabled} data-next-stories={options.length}>
+      <legend className="mb-1.5 text-base font-semibold text-stone-900">{W.next.title}</legend>
+      {choice.shown.map((o) => {
+        const on = o.key === choice.picked.key;
+        return (
+          <label key={o.key} className={`flex min-h-12 cursor-pointer items-start gap-3 rounded-lg bg-white px-3 py-2.5 ${on ? 'ring-2 ring-stone-900' : 'ring-1 ring-stone-300'}`} data-next-story={o.key}>
+            <input type="radio" name="next-story" className="mt-0.5 size-5 shrink-0 accent-stone-900" checked={on} onChange={() => onPick(o.key)} />
+            {words(o)}
+          </label>
+        );
+      })}
+      {choice.folded > 0 && (
+        <button type="button" onClick={() => setAll(true)} className="min-h-11 w-full rounded-lg px-3 text-sm font-medium text-stone-900 underline underline-offset-2" data-next-more>
+          {fill(W.next.more, { n: choice.folded })}
+        </button>
+      )}
+    </fieldset>
+  );
+}
+
 /** The second stop: the finished story with its captions, the Judge's notes, the answers. */
-function WatchStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; title: string | null; stop: ReactNode }) {
+function WatchStop({ e, v, title, answer, stop }: { e: EpisodePageView; v: EpisodeFirstStoryView; title: string | null; answer: ReturnType<typeof useAnswer>; stop: ReactNode }) {
+  const [picked, setPicked] = useState<string | null>(null);
   // KI-909: what "Make the rest" may spend, from the budget the page holds; where its room is short, how to raise it.
   // What the one tap starts straight away, and what then runs with no tap, are priced on the episode's open hold.
   const budget = e.progress.budget;
   const canRaise = canChangeBudget(e.status);
+  const rest = makeRestPrices(e.openHold);
+  const restNote = makeRestNote({ stories: v.rest.stories, title: v.story?.title, firstCostUsd: v.rest.spentUsd, budget, canRaise, ...rest });
+  // KI-1008: one story next, where one can be asked for: the main answer, with the room for that story alone; all the
+  // others at once stand under it, unless that one story is all that is left.
+  const options = v.next ?? [];
+  const next = nextChoice(options, picked)?.picked ?? null;
+  const last = v.rest.stories <= 1;
+  const short = next ? makeNextMoney(budget, e.storyCapUsd).short : makeRestMoney(budget, v.rest.stories).short;
+  const go: Going = next
+    ? {
+        key: next.key,
+        label: naming(W.next.make, next.title),
+        ask: naming(W.next.ask, next.title),
+        note: makeNextNote({ title: next.title, last, watched: { title: v.story?.title, costUsd: v.rest.spentUsd }, budget, shareUsd: e.storyCapUsd, canRaise, ...makeNextPrices(e.openHold) }),
+      }
+    : { label: W.watch.makeRest, ask: W.watch.makeRestAsk, note: restNote };
   return (
     <div className="space-y-3" data-watch-stop>
       <div className="space-y-1">
@@ -297,18 +425,18 @@ function WatchStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstS
       {v.video && <FinishedStory video={v.video} />}
       <Judge v={v} />
       <StopActions
-        e={e}
         v={v}
-        go={W.watch.makeRest}
-        goNote={makeRestNote({ stories: v.rest.stories, title: v.story?.title, firstCostUsd: v.rest.spentUsd, budget, canRaise, ...makeRestPrices(e.openHold) })}
+        answer={answer}
+        pick={next && <NextStories options={options} picked={next.key} disabled={answer.mutation.isPending} onPick={setPicked} />}
+        go={go}
+        all={next && !last ? { label: W.next.all, ask: W.next.allAsk, note: restNote, line: makeAllLine(v.rest.stories, rest.startsUsd) } : null}
         goFirst={
-          makeRestMoney(budget, v.rest.stories).short && canRaise ? (
+          short && canRaise ? (
             <a href="#episode-budget" className={`${primary} flex items-center justify-center`} data-raise-budget>
               {BUDGET_WORDS.open}
             </a>
           ) : null
         }
-        ask={W.watch.makeRestAsk}
         change={W.watch.fix}
         changeLabel={W.watch.fixLabel}
         changePlaceholder={W.watch.fixPlaceholder}
@@ -320,7 +448,7 @@ function WatchStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstS
   );
 }
 
-/** Story 1's finished video, and what it was made without. */
+/** The story's finished video, with its captions, and what it was made without. */
 function FinishedStory({ video }: { video: NonNullable<EpisodeFirstStoryView['video']> }) {
   return (
     <div className="space-y-1" data-first-story-video>
@@ -456,10 +584,10 @@ function Terms({ e, v }: { e: EpisodePageView; v: EpisodeFirstStoryView }) {
 }
 
 /** What the owner said at the stops: carried into the other stories, and each offered as a channel rule. */
-function Notes({ v, title, channelName }: { v: EpisodeFirstStoryView; title: string | null; channelName: string }) {
+function Notes({ v, title, n, channelName }: { v: EpisodeFirstStoryView; title: string | null; n: number; channelName: string }) {
   return (
     <section className="space-y-2" data-first-story-notes>
-      <h3 className="text-base font-semibold break-words text-stone-900">{notesTitle(title)}</h3>
+      <h3 className="text-base font-semibold break-words text-stone-900">{notesTitle(title, n)}</h3>
       <p className="text-sm text-stone-600">{W.notes.carried}</p>
       <ul className="space-y-2">
         {v.notes.map((n) => (

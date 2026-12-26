@@ -38,6 +38,15 @@ describe("the stop an owner's note was given at", () => {
     expect(stopsOfNotes([{ text: 'Start with the wedding.', createdAt: at(1) }], answers)[0]!.line).toBe(ownerNoteLine('Start with the wedding.'));
   });
 
+  it('names the story it was said about, as the pages number it (KI-1008)', () => {
+    const answers = [answer('first-watch', 'His arms look stiff.', 9)];
+    const line = (story?: number | null) => stopsOfNotes([{ text: 'His arms look stiff.', createdAt: at(9), ...(story === undefined ? {} : { story }) }], answers)[0];
+    expect(line(2)).toEqual({ line: 'The owner said, about story 2: His arms look stiff.', stop: 'watch' });
+    expect(line()!.line).toBe('The owner said, about story 1: His arms look stiff.');
+    // Said about a story that left the episode since: never another one's number.
+    expect(line(null)!.line).toBe('The owner said, about a story that is no longer in the episode: His arms look stiff.');
+  });
+
   it('is not known when no answer has the words, or the answer was to something else', () => {
     expect(stops([['Slower.', 1]], [])).toEqual([null]);
     expect(stops([['Slower.', 1]], [answer('budget', 'Slower.', 1), answer('first-script', 'Slower!', 1), answer('first-script', 'Slower.', 1, 'CONTINUE'), answer(null, 'Slower.', 1), answer('first-script', null, 1)])).toEqual([null]);

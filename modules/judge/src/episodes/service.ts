@@ -308,6 +308,45 @@ const USE_NEW_VIDEO = {
 
 /** A stop of "Make one story first" (PILOT-SAFE-1): `first-script:<story>:<pass>` or `first-watch:<story>:<pass>`. */
 const FIRST_STOP_KEY = /^first-(script|watch):([0-9a-f-]{36}):/;
+
+/** KI-1008: what a page is told when the question it answers is no longer asked; and when the episode asks another one now. */
+const ANSWERED = 'That question has been answered already.';
+const ANSWERED_ALREADY = `${ANSWERED} The page now shows the next one.`;
+/** KI-1008: a story to make next is asked for after watching a finished one, and nowhere else. */
+const NOT_ASKED_NEXT = 'The episode is not asking which story to make next. Nothing was started';
+/** KI-1008: the story asked for next was started, or is out, since the page was read. */
+const NOT_WAITING = 'The story you picked is not waiting to be made any more. Nothing was started: pick another one';
+
+/**
+ * KI-1008: the owner keeps the story they watched (in resume's transaction, under its locks) and asks for `key` next, or
+ * for all the others at once (null). Refused in plain words, with nothing started, when that story is not one still
+ * suggested (an old page), or no place is left for it. `rest`: nothing is left to ask about, so the others start.
+ *
+ * The stories keep their numbers ("story 2" on the pages is a story's place by its stored rank until the running order
+ * is written): the rank values of the stories in the episode and of those still suggested are handed out again, the
+ * ones in the episode first in the order they stand, then the one asked for, then the others as they stood. The order
+ * the episode tells them in is the running order's own (running-order.ts), which does not read these ranks.
+ */
+async function keepStory(tx: Prisma.TransactionClient, episode: Pick<Episode, 'id' | 'storiesTarget'>, key: string | null): Promise<{ rest: boolean; said: string | null }> {
+  const number = (k: string) => Number(k.slice(1));
+  const all = await tx.episodeCandidate.findMany({
+    where: { episodeId: episode.id },
+    select: { id: true, candidateKey: true, title: true, rank: true, status: true, projectId: true },
+  });
+  const rows = all.sort((a, b) => a.rank - b.rank || number(a.candidateKey) - number(b.candidateKey));
+  const live = rows.filter((c) => c.projectId !== null && (c.status === 'ACCEPTED' || c.status === 'RESEARCHING'));
+  const pitched = rows.filter((c) => c.projectId === null && c.status === 'PITCHED');
+  const next = pitched.find((c) => c.candidateKey === key) ?? null;
+  const left = episode.storiesTarget - live.length;
+  if (key && !next) throw new ConflictError(NOT_WAITING);
+  if (next && left < 1) throw new ConflictError(`This episode already has all its ${episode.storiesTarget} stories. Nothing was started`);
+  const order = [...live, ...(next ? [next] : []), ...pitched.filter((c) => c !== next)];
+  const ranks = order.map((c) => c.rank).sort((a, b) => a - b);
+  for (const [i, c] of order.entries()) {
+    if (c.rank !== ranks[i]) await tx.episodeCandidate.update({ where: { id: c.id }, data: { rank: ranks[i]! } });
+  }
+  return { rest: !next || left === 1, said: next ? `Make ${next.candidateKey} "${next.title}" next` : null };
+}
 /**
  * The commissioning stage a story was at when the owner replaced it (its REPLACE ledger row): RESEARCH while its
  * research is undecided, then by where its project stands (a failed one where it failed): STORY up to its approved
@@ -783,7 +822,10 @@ export class EpisodeService {
       await tx.$queryRaw`SELECT id FROM projects WHERE id = ${found.frameProjectId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM episodes WHERE id = ${episodeId}::uuid FOR UPDATE`;
       const episode = await tx.episode.findUniqueOrThrow({ where: { id: episodeId }, include: { channelGuide: { select: { version: true } } } });
-      if (!episode.holdReason || !episode.heldAt) throw new ConflictError(`Episode ${episodeId} is not held: there is nothing to resume`);
+      // KI-1008: a page says which question it answers. The second of two taps, or a tap on a page left open or one
+      // refresh behind, answers nothing, and is told so in plain words.
+      if (!episode.holdReason || !episode.heldAt) throw new ConflictError(input.heldAt ? ANSWERED : `Episode ${episodeId} is not held: there is nothing to resume`);
+      if (input.heldAt && Date.parse(input.heldAt) !== episode.heldAt.getTime()) throw new ConflictError(ANSWERED_ALREADY);
       const escalation = await tx.projectEvent.findFirst({ where: { projectId: episode.frameProjectId, type: EPISODE_ESCALATED, createdAt: episode.heldAt }, orderBy: { id: 'desc' } });
       const held = EpisodeEscalatedData.safeParse(escalation?.data);
       // A pitch's own hold the Director set (a weak pitch, once the stories the owner named are answered) offers no
@@ -801,6 +843,9 @@ export class EpisodeService {
         const offered = held.data.choices.map((c) => [c.action, c.named ? `named ${c.named}` : null, c.candidateKey ?? null].filter(Boolean).join(' ')).join(', ') || 'none';
         throw new ConflictError(`The hold on episode ${episodeId} offers ${offered}, not ${[input.action, input.named ? `named ${input.named}` : null, input.candidateKey ?? null].filter(Boolean).join(' ')}`);
       }
+      const stop = FIRST_STOP_KEY.exec(held.data.key);
+      const keep = stop?.[1] === 'watch' && input.action === 'CONTINUE' ? stop[2]! : null;
+      if (input.action === 'CONTINUE' && input.candidateKey && !keep) throw new ConflictError(NOT_ASKED_NEXT);
       const answered = input.named ? await this.answerNamed(tx, episode, input.action, input.named, input.candidateKey ?? null, actor) : null;
       if (input.action === 'CONTINUE') {
         const open = await tx.project.findMany({ where: { archivedAt: null, OR: [{ id: episode.frameProjectId }, { episodeId, kind: 'EPISODE_STORY' }] }, select: { id: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
@@ -814,22 +859,27 @@ export class EpisodeService {
       }
       const now = new Date();
       // "Make one story first" (PILOT-SAFE-1): "Looks good" lets story 1 be made; "Make the rest" lets the others start.
-      const stop = FIRST_STOP_KEY.exec(held.data.key);
-      const firstStory = stop && input.action === 'CONTINUE' ? (stop[1] === 'script' ? { firstStoryProjectId: stop[2]! } : { restStartedAt: now }) : {};
+      // KI-1008: so does the last story asked for; any other one asked for is let start alone.
+      const next = keep ? await keepStory(tx, { ...episode, storiesTarget }, input.candidateKey ?? null) : null;
+      let firstStory: { firstStoryProjectId?: string | null; restStartedAt?: Date } = {};
+      if (stop?.[1] === 'script' && input.action === 'CONTINUE') firstStory = { firstStoryProjectId: stop[2]! };
+      if (next) firstStory = next.rest ? { restStartedAt: now } : { firstStoryProjectId: null };
+      // KI-1008: with the stories at hand as all the episode tells, none is left to ask for next.
+      if (input.action === 'PROCEED' && episode.oneStoryFirst && !episode.restStartedAt) firstStory = { restStartedAt: now };
       await tx.episode.update({ where: { id: episodeId }, data: { holdReason: null, heldAt: null, storiesTarget, ...firstStory } });
       // "Looks good": story 1's Autopilot takes it on at once (voice, storyboard, render).
       if (stop && input.action === 'CONTINUE' && stop[1] === 'script') lookAgain = [...lookAgain, stop[2]!];
-      // Their words at either stop: an episode note the other stories' briefs carry ("The owner said, about story 1: …"),
+      // Their words at a stop: an episode note the other stories' briefs carry ("The owner said, about story 1: …"),
       // which the episode's page offers to make a channel rule (never on its own).
       if (stop && input.action === 'CHANGE' && note) {
         await tx.reviewNote.create({ data: { channelId: episode.channelId, projectId: stop[2]!, targetKind: 'episode', targetRef: episodeId, text: note.slice(0, 4000), author: actor } });
       }
-      const data = EpisodeResumedData.parse({ episodeId, action: input.action, candidateKey: input.candidateKey ?? null, note, kind: held.data.kind, code: held.data.code, escalationId: escalation.id, by: actor, ...(input.named ? { named: input.named } : {}) });
+      const data = EpisodeResumedData.parse({ episodeId, action: input.action, candidateKey: input.candidateKey ?? null, note, kind: held.data.kind, code: held.data.code, escalationId: escalation.id, by: actor, ...(input.named ? { named: input.named } : {}), ...(keep ? { keptStory: keep } : {}) });
       const event = await tx.projectEvent.create({
         data: {
           projectId: episode.frameProjectId,
           type: EPISODE_RESUMED,
-          message: `${actor} cleared the hold (${held.data.kind}): ${answered ?? choice.label}${storiesTarget !== episode.storiesTarget ? ` (the episode tells ${storiesTarget} stories)` : ''}${note ? `: ${note}` : ''}`.slice(0, 2000),
+          message: `${actor} cleared the hold (${held.data.kind}): ${answered ?? next?.said ?? choice.label}${storiesTarget !== episode.storiesTarget ? ` (the episode tells ${storiesTarget} stories)` : ''}${note ? `: ${note}` : ''}`.slice(0, 2000),
           data: json(data),
         },
         select: { id: true },

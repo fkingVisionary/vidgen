@@ -1,7 +1,7 @@
 import { statusIndex } from '@docengine/core';
 import type { Applied, Decision, DirectorCtx, EpisodeSnapshot, Handler, MemberSnap } from '../director-ctx.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
-import { applyFirstStory, decideFirstStory, loadFirstStory, storiesTargetNow, type FirstStoryAction, type FirstStoryLoad } from './first-story.ts';
+import { applyFirstStory, askedNext, decideFirstStory, loadFirstStory, storiesTargetNow, type FirstStoryAction, type FirstStoryLoad } from './first-story.ts';
 
 /**
  * SCRIPTING (docs/design/ANTHOLOGY_EPISODES.md §1.3, §3.6). The episode's accepted stories go through their story and
@@ -12,7 +12,8 @@ import { applyFirstStory, decideFirstStory, loadFirstStory, storiesTargetNow, ty
  *
  * An episode made one story first (PILOT-SAFE-1, steps/first-story.ts) tells one story until the owner taps "Make the
  * rest": SCRIPTING holds it for the owner's two stops on that story, then sends the episode back to COMMISSIONING for
- * the others. The story made first is past its approved script by then (rendered): it counts as scripted.
+ * the others. The story made first is past its approved script by then (rendered): it counts as scripted. KI-1008: where
+ * the owner asks for one story next, it goes back for that one alone, and holds the episode for them again once it is made.
  */
 
 /** The project status a story waits at once its script is approved (memberHold). */
@@ -35,8 +36,14 @@ export function decideScripting(snap: EpisodeSnapshot, first: FirstStoryLoad | n
   const live = liveStories(snap);
   const target = storiesTargetNow(snap);
   if (live.length < target) {
+    const next = askedNext(snap);
     const released = snap.episode.oneStoryFirst && (snap.episode.firstCommissions ?? 0) < target;
-    return { kind: 'status', to: 'COMMISSIONING', reason: released ? `The owner watched the first story and chose to make the rest: the other ${target - live.length} stories are commissioned` : `${live.length} of the ${target} stories are in the episode: a replacement is commissioned` };
+    const reason = next
+      ? `The owner watched story ${live.length} and asked for ${next.key} "${next.title}" next: it is commissioned on its own`
+      : released
+        ? `The owner watched ${live.length > 1 ? `story ${live.length}` : 'the first story'} and chose to make the rest: the other ${target - live.length} stories are commissioned`
+        : `${live.length} of the ${target} stories are in the episode: a replacement is commissioned`;
+    return { kind: 'status', to: 'COMMISSIONING', reason };
   }
   const firstStory = decideFirstStory(snap, live, first);
   if (firstStory) return firstStory;
@@ -50,7 +57,7 @@ export async function applyScripting(ctx: DirectorCtx, snap: EpisodeSnapshot, ac
   return action.kind === 'RECONCILE' ? applyReconcile(ctx, action) : applyFirstStory(ctx, snap, action);
 }
 
-/** Story 1's script, render and asks while the option waits (null otherwise: one look reads nothing more). */
+/** The script, render and asks of the story being made while the option waits (null otherwise: one look reads nothing more). */
 export const loadScripting = (ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<FirstStoryLoad | null> => loadFirstStory(ctx, snap, liveStories(snap));
 
 export const scripting: Handler<ScriptingAction, FirstStoryLoad | null> = { load: loadScripting, decide: decideScripting, apply: applyScripting };

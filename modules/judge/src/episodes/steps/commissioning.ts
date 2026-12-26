@@ -15,7 +15,7 @@ import {
 import { acceptedCommissions, loopAllowance, nextByRank, pickReplacement } from '../replacements.ts';
 import { storyProject } from '../story-project.ts';
 import { CONTINUE, cannotStartHold, channelRefusal, ownerAnswer, resumedFor, unreadableBudgetHold } from './common.ts';
-import { firstStoryPending, firstStoryReplacement, storiesTargetNow } from './first-story.ts';
+import { askedNext, firstStoryPending, firstStoryReplacement, storiesTargetNow } from './first-story.ts';
 
 /**
  * COMMISSIONING (docs/design/ANTHOLOGY_EPISODES.md §3.2, §3.7, §6.1). The Director commissions the episode's first
@@ -149,7 +149,8 @@ const inResearch = (snap: Pick<EpisodeSnapshot, 'candidates'>) => snap.candidate
 function budgetShort(snap: EpisodeSnapshot, check: Parameters<typeof budgetHold>[0], what: string, key: string, live: number): { wait: string } | { hold: HoldSpec } {
   const researching = inResearch(snap);
   // KI-910: the stories still to start (this one counted), so the owner reads the budget that covers them all.
-  const toStart = Math.max(1, snap.episode.storiesTarget - live);
+  // KI-1008: where stories are made one at a time, that is this one alone: nothing else starts until the owner says so.
+  const toStart = Math.max(1, storiesTargetNow(snap) - live);
   // The wait says the figure too: the owner who raises the budget meanwhile starts the story without a hold.
   if (researching) return { wait: `the budget does not cover ${what} yet (${budgetNeededWords(budgetNeeded(check, toStart)).replace(/^A budget/, 'a budget')}): ${researching} ${researching === 1 ? 'story is' : 'stories are'} still in research` };
   return { hold: budgetHold(check, what, key, live, toStart) };
@@ -218,8 +219,14 @@ export function decideCommissioning(snap: EpisodeSnapshot): Decision<CommissionA
   const target = storiesTargetNow(snap);
   if (live.length < target) return decideOpenSlot(snap, live.length);
   if (researching.length) return { kind: 'wait', why: `${researching.length} ${researching.length === 1 ? 'story is' : 'stories are'} still in research` };
-  return { kind: 'status', to: 'SCRIPTING', reason: firstStoryPending(snap.episode) ? `The first story is accepted: it is made first, and the other ${snap.episode.storiesTarget - 1} wait until the owner has watched it` : `${live.length} stories are accepted: the episode tells ${target}` };
+  return { kind: 'status', to: 'SCRIPTING', reason: firstStoryPending(snap.episode) ? oneAccepted(live.length, snap.episode.storiesTarget) : `${live.length} stories are accepted: the episode tells ${target}` };
 }
+
+/** Why an episode made one story at a time goes on to that story's script (KI-1008: from the second on, the one its owner asked for). */
+const oneAccepted = (live: number, target: number) =>
+  live > 1
+    ? `Story ${live} is accepted: it is made next, and the ${target - live} after it wait until the owner has watched it`
+    : `The first story is accepted: it is made first, and the other ${target - 1} wait until the owner has watched it`;
 
 /**
  * KI-995: a story whose research fell short, at L0 (null: none, or not the owner's to decide). They chose the story, so
@@ -332,12 +339,15 @@ export function answeredByFacts(snap: EpisodeSnapshot): { escalationId: string; 
 /** Which story an open slot goes to (null: none is left to pick, or the replacements are used). */
 function pickForSlot(snap: EpisodeSnapshot) {
   const commissioned = snap.candidates.filter((c) => c.projectId !== null).length;
-  // Made one story first (PILOT-SAFE-1): its slots open in two goes (one, then the rest), each filled once by a first commission.
-  const replacement = snap.episode.oneStoryFirst ? firstStoryReplacement(snap) : commissioned >= snap.episode.storiesTarget;
+  // Made one story first (PILOT-SAFE-1): its slots open in goes (one, one more for each story asked for, then the rest),
+  // each filled once by a first commission. KI-1008: the story its owner asked for next is the one started, whatever the
+  // rank says, and it is never counted as a replacement: they asked for it.
+  const asked = askedNext(snap);
+  const replacement = asked ? false : snap.episode.oneStoryFirst ? firstStoryReplacement(snap) : commissioned >= snap.episode.storiesTarget;
   const allowance = loopAllowance(snap.resumes);
   const canReplace = snap.episode.replacementsUsed < allowance.replacements;
   const pick = !replacement ? (() => {
-    const next = nextByRank(snap.candidates);
+    const next = asked ?? nextByRank(snap.candidates);
     return next ? { kind: 'COMMISSION' as const, candidate: next, spread: null } : null;
   })() : canReplace ? pickReplacement(snap.candidates, acceptedCommissions(snap), snap.now) : null;
   return { pick, replacement, canReplace, allowance };

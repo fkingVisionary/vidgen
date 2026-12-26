@@ -335,8 +335,9 @@ export const JOURNEY_WORDS = {
     /** "Make one story first" (PILOT-SAFE-1, SW-040): its two stops. */
     HELD_FIRST_SCRIPT: 'Waiting for you: read the script of {story}',
     HELD_FIRST_WATCH: 'Waiting for you: watch {story}',
-    /** {story} while the first story has no title yet. */
+    /** {story} while the story at that stop has no title yet: the first one, or one made after it (KI-1008). */
     FIRST: 'the first story',
+    LATER: 'story {n}',
     /** L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page. */
     HELD_FRAME: 'Waiting for you: the presenter’s lines',
     NEXT: 'Getting the next step ready',
@@ -614,7 +615,7 @@ export function episodeOutSentence(p: { status: string; privacy: string; publish
 
 /** What an episode's journey reads: the merged episode contracts, and each story's own row. */
 export interface EpisodeJourneyInput {
-  /** `firstStory`: the story made first (its title is said at its two stops; the others wait for it). */
+  /** `firstStory`: the story made on its own now (its title is said at its two stops; the others wait for it). */
   episode: Pick<EpisodeView, 'status' | 'storiesTarget' | 'pilot' | 'hold' | 'candidates' | 'segments'> &
     Partial<Pick<EpisodeView, 'firstStory'>>;
   stories: readonly EpisodeJourneyStory[];
@@ -773,7 +774,9 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
     tone = 'YOU';
     const kind = holdKindOf(e.hold!.reason);
     const first = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? w.episode.HELD_FIRST_WATCH : null;
-    text = first ? fill(first, { story: e.firstStory?.title ? quoted(e.firstStory.title) : w.episode.FIRST }) : kind === 'frame' ? w.episode.HELD_FRAME : w.episode.HELD;
+    const { title, n = 1 } = e.firstStory ?? {};
+    const story = title ? quoted(title) : n > 1 ? fill(w.episode.LATER, { n }) : w.episode.FIRST;
+    text = first ? fill(first, { story }) : kind === 'frame' ? w.episode.HELD_FRAME : w.episode.HELD;
     more = kind === 'frame' ? w.more.heldFrame : w.more.held;
   } else if (LANE_STATUSES.has(e.status)) {
     const working = numbers('NOW');

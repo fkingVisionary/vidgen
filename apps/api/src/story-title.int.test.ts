@@ -1,4 +1,4 @@
-import type { ProjectDetailView, ResearchView } from '@docengine/core';
+import type { EpisodePageView, ProjectDetailView, ResearchView } from '@docengine/core';
 import { ALL_MOCK, createProviders } from '@docengine/providers';
 import type { FastifyInstance } from 'fastify';
 import { pino } from 'pino';
@@ -148,6 +148,21 @@ describe("PATCH /api/projects/:id/title: a story's title is the owner's to chang
       expect(res.json<{ message: string }>().message).toContain('Only the title of a story in an episode');
     }
     expect(await s.research(film.id)).not.toHaveProperty('titleClosed');
+  });
+});
+
+describe("a story's new title on its episode's page (KI-995)", () => {
+  it('is on its lane, and the pitch list keeps the one it was pitched with', async () => {
+    const s = await start();
+    const f = await seedEpisodeFrame(db);
+    const { projectId } = f.stories[1]!;
+    const { title } = await story(projectId);
+    await s.rename(projectId, { title: NEW });
+    const res = await s.app.inject({ url: `/api/episodes/${f.episodeId}` });
+    const page = res.json<EpisodePageView>();
+    expect(page.progress.stories.map((x) => x.title)).toContain(NEW);
+    expect(page.progress.stories.map((x) => x.title)).not.toContain(title);
+    expect(page.candidates.find((c) => c.projectId === projectId)!.title).toBe(title);
   });
 });
 

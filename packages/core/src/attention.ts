@@ -298,12 +298,15 @@ export const ATTENTION_WORDS = {
     EPISODE_UNREAD: 'What waits for you on this episode could not be read just now. Open it to see.',
   },
   /**
-   * The two stops of an episode made one story first (PILOT-SAFE-1, SW-040): an EPISODE_HOLD card says which. No number
-   * (KI-993): the story made first need not stand first in the video, and the card's sentence names it.
+   * The two stops of an episode made one story first (PILOT-SAFE-1, SW-040): an EPISODE_HOLD card says which. The
+   * first one has no number (KI-993): it need not stand first in the video, and the card's sentence names it.
    */
   firstStory: {
     readLabel: 'Waiting for you: read the first story’s script',
-    watchLabel: 'Waiting for you: watch the first story',
+    /** {story}: the first story, or its number once stories are made one at a time after it (KI-1008). */
+    watchLabel: 'Waiting for you: watch {story}',
+    first: 'the first story',
+    later: 'story {n}',
     read: 'Read the script',
     watch: 'Watch the story',
   },

@@ -3239,10 +3239,12 @@ model Episode {
   /// "Make one story first" (PILOT-SAFE-1, SW-040), chosen at Gate 1's Start: the Director commissions the first story
   /// alone, the owner reads its script and watches it finished, and only then are the others made.
   oneStoryFirst    Boolean       @default(false) @map("one_story_first")
-  /// The story the owner read and passed at the first stop ("Looks good"): until the rest start, it alone is voiced,
-  /// storyboarded and rendered before the episode narrates (memberHold). No foreign key: it only names the project.
+  /// The story made on its own now, once its script was let through ("Looks good" at the first stop): until the rest start,
+  /// it alone is voiced, storyboarded and rendered before the episode narrates (memberHold). Emptied when the owner asks
+  /// for the next one (KI-1008), so null does not mean that no story was passed. No foreign key: it only names the project.
   firstStoryProjectId String?    @map("first_story_project_id") @db.Uuid
-  /// When the owner watched story 1 and tapped "Make the rest" (null: not yet).
+  /// When no story was left to ask for next: the owner started all the others, asked for the last one, or went on with the
+  /// stories at hand (null: not yet).
   restStartedAt    DateTime?     @map("rest_started_at") @db.Timestamptz(3)
   /// Director lease: one advancer per episode across processes.
   leaseOwner       String?       @map("lease_owner")

@@ -135,17 +135,18 @@ const STOP_OF: Partial<Record<string, OwnerNoteStop>> = { 'first-script': 'scrip
 /**
  * The stop each of the owner's notes was given at (KI-972). The note itself does not say; the owner's answer to the
  * stop (EPISODE_RESUMED, written with the note) does: the answer with the note's words, the nearest in time where the
- * same words were said twice. Null: no answer has them.
+ * same words were said twice. Null: no answer has them. KI-1008: `story`, the number of the story it was said about
+ * (absent: story 1, the only one stopped at before stories could be made one at a time; null: it is out since).
  */
 export function stopsOfNotes(
-  notes: readonly { text: string; createdAt: Date }[],
+  notes: readonly { text: string; createdAt: Date; story?: number | null }[],
   answers: readonly Pick<ResumeSnap, 'action' | 'kind' | 'note' | 'createdAt'>[],
 ): CarriedOwnerNote[] {
   const atStops = answers.filter((a) => a.action === 'CHANGE' && !!STOP_OF[a.kind ?? '']);
   return notes.map((n) => {
     const apart = (a: { createdAt: Date }) => Math.abs(a.createdAt.getTime() - n.createdAt.getTime());
     const said = atStops.filter((a) => a.note?.slice(0, NOTE_KEPT) === n.text).sort((a, b) => apart(a) - apart(b));
-    return { line: ownerNoteLine(n.text), stop: STOP_OF[said[0]?.kind ?? ''] ?? null };
+    return { line: ownerNoteLine(n.text, n.story), stop: STOP_OF[said[0]?.kind ?? ''] ?? null };
   });
 }
 
@@ -162,9 +163,16 @@ async function episodeOwnerNotes(
     where: { targetKind: 'episode', targetRef: episodeId, status: { not: 'DISMISSED' } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: MAX_OWNER_NOTES,
-    select: { text: true, createdAt: true },
+    select: { text: true, createdAt: true, projectId: true },
   });
-  return stopsOfNotes(notes.reverse(), resumes);
+  const live = await tx.episodeCandidate.findMany({
+    where: { episodeId, projectId: { not: null }, status: { in: ['ACCEPTED', 'RESEARCHING'] } },
+    orderBy: [{ rank: 'asc' }, { createdAt: 'asc' }],
+    select: { projectId: true },
+  });
+  // The story's place in the episode, as its page numbers it (null: the story is out since).
+  const placeOf = (projectId: string | null) => live.findIndex((c) => c.projectId === projectId) + 1 || null;
+  return stopsOfNotes(notes.map((n) => ({ ...n, story: placeOf(n.projectId) })).reverse(), resumes);
 }
 
 /** The aim of a story commissioned beside `beside` (the live stories' projects) into an episode of `stories`. */
@@ -204,7 +212,7 @@ export async function storyProject(
   c: EpisodeCandidate,
   o: { beside: readonly string[]; stories: number; standby?: boolean },
 ): Promise<StoryProject> {
-  // Made one story first (PILOT-SAFE-1): what the owner said about story 1 at its stops goes into this story's briefs.
+  // Made one story first (PILOT-SAFE-1): what the owner said about each story watched so far goes into this one's briefs.
   const ownerNotes = snap.episode.oneStoryFirst ? await episodeOwnerNotes(tx, e.id, snap.resumes) : [];
   const aimMaxMinutes = await aimBeside(tx, snap.episode.settings, o.beside, o.stories);
   return {

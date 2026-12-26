@@ -4,6 +4,7 @@ import { useId, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { plainReason } from '../../animation-plan.ts';
 import { api, episodesApi } from '../../api.ts';
+import { armed } from '../../ask-plan.ts';
 import { SHEET_WORDS, choiceCost, dollars, pickLabel, placeYear, plainRefusal } from '../../episode-plan.ts';
 import { FIRST_STORY_WORDS, FIX_WORDS, changeProblem, fixCost, fixPlan } from '../../first-story-plan.ts';
 import { withLocal } from '../../format.ts';
@@ -250,6 +251,40 @@ export function FixForm({
   );
 }
 
+/**
+ * A question asked in the place of the button that was tapped, before a choice that spends money is sent: "Yes, go
+ * ahead" and "Not now". THUMB-3 (KI-1008): the question opens under the finger, so the second tap of a double tap landed
+ * on "Yes" and sent the choice unread: "Yes" is not taken in the question's first moment (armed), as on AskFirst's sheet.
+ * `ask`: the question itself, over the words (absent: the words ask it).
+ */
+export function AskInPlace({ label, action, ask, words, busy, onYes, onNo }: { label: string; action: string; ask?: string; words: string; busy: boolean; onYes: () => void; onNo: () => void }) {
+  const openedAt = useRef(Date.now());
+  return (
+    <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={label} data-confirm={action}>
+      {ask && <p className="text-base font-semibold break-words text-stone-900">{ask}</p>}
+      <p className="text-sm leading-snug break-words text-stone-900 tabular-nums" data-confirm-words>
+        {words}
+      </p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            if (armed(openedAt.current, Date.now())) onYes();
+          }}
+          className="min-h-11 flex-1 rounded-lg bg-stone-900 px-3 text-sm font-semibold text-white hover:bg-stone-700 disabled:opacity-50"
+          data-confirm-yes
+        >
+          {SHEET_WORDS.confirmYes}
+        </button>
+        <button type="button" onClick={onNo} className="min-h-11 flex-1 rounded-lg bg-white px-3 text-sm font-medium text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50">
+          {SHEET_WORDS.confirmNo}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** What the card asks before it sends a choice: its own question (KI-968), else what the choice may spend. */
 const confirmWords = (c: OwnerHoldChoice): string =>
   c.confirm ?? SHEET_WORDS.confirmSpend(c.label, withLocal(dollars(c.aboutUsd ?? 0), c.aboutUsd));
@@ -343,21 +378,7 @@ export function HoldCard({
         </div>
       )}
       {fixing && <FixForm projectId={projectId ?? null} start={fixing.note ?? ''} busy={busy} onSend={(words) => send(fixing, words)} onCancel={() => setFixing(null)} />}
-      {asking && (
-        <div className="space-y-2 rounded-lg bg-white px-3 py-2.5 ring-1 ring-stone-300" role="group" aria-label={asking.label} data-confirm={asking.action}>
-          <p className="text-sm break-words text-stone-900" data-confirm-words>
-            {confirmWords(asking)}
-          </p>
-          <div className="flex gap-2">
-            <button type="button" disabled={busy} onClick={() => send(asking)} className="min-h-11 flex-1 rounded-lg bg-stone-900 px-3 text-sm font-semibold text-white hover:bg-stone-700 disabled:opacity-50" data-confirm-yes>
-              {SHEET_WORDS.confirmYes}
-            </button>
-            <button type="button" onClick={() => setAsking(null)} className="min-h-11 flex-1 rounded-lg bg-white px-3 text-sm font-medium text-stone-900 ring-1 ring-stone-300 hover:bg-stone-50">
-              {SHEET_WORDS.confirmNo}
-            </button>
-          </div>
-        </div>
-      )}
+      {asking && <AskInPlace key={key(asking)} label={asking.label} action={asking.action} words={confirmWords(asking)} busy={busy} onYes={() => send(asking)} onNo={() => setAsking(null)} />}
       {answer.isError && (
         <p role="alert" className="text-sm break-words text-red-700">
           {plainRefusal(answer.error.message)}

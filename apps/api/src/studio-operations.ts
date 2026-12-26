@@ -366,7 +366,7 @@ async function productionAlerts(db: Tx, now: Date): Promise<StudioAlert[]> {
     if (e.hold === 'job-failed') {
       alerts.push({ ...ref, id: eventId, kind: 'failed', severity: 'critical', message: `A step failed for ${name}. Review the episode before retrying.` });
     } else if (e.hold || e.status === 'PITCHED' || e.status === 'AWAITING_APPROVAL') {
-      const action = e.hold === 'first-script' ? 'Review the first script' : e.hold === 'first-watch' ? 'Watch the first story' : e.hold ? 'Review the hold' : e.status === 'PITCHED' ? 'Review the pitch' : 'Review the final cut';
+      const action = e.hold === 'first-script' ? 'Review the first script' : e.hold === 'first-watch' ? 'Watch the finished story' : e.hold ? 'Review the hold' : e.status === 'PITCHED' ? 'Review the pitch' : 'Review the final cut';
       alerts.push({ ...ref, id: eventId, kind: 'approval', severity: 'info', message: `${action} for ${name}.` });
     }
   }

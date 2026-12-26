@@ -6,7 +6,7 @@ import { episodeCard, type AttentionEpisode } from '../attention.ts';
 import { memberHold } from '../autopilot.ts';
 import type { DirectorCtx, EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
-import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchBudgetKey, firstWatchKey, firstWatchRefusedKey, loadFirstStory, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
+import { applyFirstStory, askedNext, decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchBudgetKey, firstWatchKey, firstWatchRefusedKey, keptOf, loadFirstStory, ownerScriptBrief, storiesTargetNow, storyBeingMade, type FirstStoryLoad } from './steps/first-story.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**
@@ -107,6 +107,161 @@ describe('Stop 2: watch story 1', () => {
     all.candidates = all.candidates.map((c, i) => (i === 1 || i === 2 ? { ...c, status: 'ACCEPTED' as const, projectId: `proj-${i + 1}` } : c));
     all.members = [...all.members, memberSnap(2, { status: 'SCRIPT_APPROVED', activeJobs: [], lastResearchJob: null, script: { version: 1, estimatedSec: 300 } }), memberSnap(3, { status: 'SCRIPT_APPROVED', activeJobs: [], lastResearchJob: null, script: { version: 1, estimatedSec: 300 } })];
     expect(decideScripting(all, null)).toMatchObject({ kind: 'status', to: 'ORDERING' });
+  });
+});
+
+/**
+ * KI-1008, "You choose the next story": story 1 (K1) watched and kept, and one of the others asked for next. The answer
+ * is all the Director reads of it: the story kept (`keptStory`) and the one named (`candidateKey`).
+ */
+describe('one story at a time: the story its owner asked for next (KI-1008)', () => {
+  const P3 = '00000000-0000-7000-8000-0000000000a3';
+  const P2 = '00000000-0000-7000-8000-0000000000a2';
+  const kept = (projectId: string, next: string | null, iso = '2026-12-04T11:40:00.000Z'): ResumeSnap => ({ ...answer('CONTINUE', firstWatchKey(projectId, RENDER_PASS), null, iso), candidateKey: next, keptStory: projectId });
+  const render = { id: RENDER, storyboardId: 'sb', storyboardVersion: 1, judgementId: RENDER_PASS };
+  type Row = [key: string, projectId: string | null, status?: 'PITCHED' | 'RESEARCHING' | 'ACCEPTED' | 'REJECTED', member?: Partial<EpisodeSnapshot['members'][number]>];
+  /** A 4-story episode whose first four suggested stories stand as `rows` say, in their stored order (resume's ranks). */
+  function atATime(rows: Row[], o: { status?: 'SCRIPTING' | 'COMMISSIONING'; go?: string | null; rest?: boolean; resumes?: ResumeSnap[]; commissions?: number } = {}): EpisodeSnapshot {
+    const restStartedAt = o.rest ? at('2026-12-04T11:50:00.000Z') : null;
+    const base = snapshotOf({ episode: { status: o.status ?? 'SCRIPTING', storiesTarget: 4, pitchedStories: 4, oneStoryFirst: true, firstStoryProjectId: o.go ?? null, restStartedAt, firstCommissions: o.commissions ?? rows.filter((r) => r[1]).length } });
+    const number = (key: string) => Number(key.slice(1));
+    const candidates = rows.map(([key, projectId, status], i) => candidateSnap(number(key), { rank: i + 1, projectId, status: status ?? (projectId ? 'ACCEPTED' : 'PITCHED') }));
+    const members = rows.flatMap(([key, projectId, , m]) => (projectId ? [memberSnap(number(key), { projectId, status: 'STORYBOARD_APPROVED', activeJobs: [], lastResearchJob: null, script: { version: 1, estimatedSec: 300 }, ...m })] : []));
+    return { ...base, candidates, members, resumes: o.resumes ?? [] };
+  }
+  const live = (s: EpisodeSnapshot) => s.candidates.filter((c) => c.projectId && c.status !== 'REJECTED');
+
+  it('opens one place for it, and none for the others', () => {
+    const asked = atATime([['K1', P1], ['K3', null], ['K2', null], ['K4', null]], { resumes: [kept(P1, 'K3')] });
+    expect([...keptOf(asked)]).toEqual([P1]);
+    expect(askedNext(asked)?.key).toBe('K3');
+    expect(storiesTargetNow(asked)).toBe(2);
+    // Started, watched and kept in its turn: one more place each time, up to the episode's stories.
+    const second = atATime([['K1', P1], ['K3', P3], ['K4', null], ['K2', null]], { resumes: [kept(P1, 'K3'), kept(P3, 'K4', '2026-12-04T11:55:00.000Z')] });
+    expect([askedNext(second)?.key, storiesTargetNow(second)]).toEqual(['K4', 3]);
+    // Everything asked for at once: all of them, and nothing is asked for by name.
+    const rest = atATime([['K1', P1], ['K2', null], ['K3', null], ['K4', null]], { rest: true, resumes: [kept(P1, null)] });
+    expect([askedNext(rest), storiesTargetNow(rest)]).toEqual([null, 4]);
+    // An answer written before a story could be named kept nothing by name: the option reads as it did.
+    const old = atATime([['K1', P1], ['K2', null]], { resumes: [answer('CONTINUE', firstWatchKey(P1, RENDER_PASS))] });
+    expect([keptOf(old).size, askedNext(old), storiesTargetNow(old)]).toEqual([0, null, 1]);
+    // With the option off the answers are never read.
+    expect(askedNext({ ...asked, episode: { ...asked.episode, oneStoryFirst: false } })).toBeNull();
+  });
+
+  it('sends the episode back for that story alone, and starts it, whatever the rank says', () => {
+    const rows: Row[] = [['K1', P1], ['K2', null], ['K3', null], ['K4', null]];
+    const asked = { resumes: [kept(P1, 'K3')] };
+    const title = candidateSnap(3).title;
+    expect(decideScripting(atATime(rows, asked), null)).toEqual({ kind: 'status', to: 'COMMISSIONING', reason: `The owner watched story 1 and asked for K3 "${title}" next: it is commissioned on its own` });
+    // Read again from the same facts after a restart: the same story, once, as a first commission.
+    for (let i = 0; i < 2; i++) expect(decideCommissioning(atATime(rows, { ...asked, status: 'COMMISSIONING' }))).toMatchObject({ kind: 'act', action: { kind: 'COMMISSION', candidateKey: 'K3', replacement: false } });
+    // In research: nothing else starts. Accepted: on to its script, with the two after it waiting.
+    const researching: Row[] = [['K1', P1], ['K3', P3, 'RESEARCHING', { status: 'RESEARCHING', activeJobs: ['RESEARCH'] }], ['K2', null], ['K4', null]];
+    expect(decideCommissioning(atATime(researching, { ...asked, status: 'COMMISSIONING' }))).toEqual({ kind: 'wait', why: '1 story is still in research' });
+    const accepted: Row[] = [['K1', P1], ['K3', P3, 'ACCEPTED', { status: 'STORY_APPROVED' }], ['K2', null], ['K4', null]];
+    expect(decideCommissioning(atATime(accepted, { ...asked, status: 'COMMISSIONING' }))).toEqual({ kind: 'status', to: 'SCRIPTING', reason: 'Story 2 is accepted: it is made next, and the 2 after it wait until the owner has watched it' });
+  });
+
+  it('a story whose research fails is replaced once, by one story, and no second one starts beside it', () => {
+    const rows: Row[] = [['K1', P1], ['K3', P3, 'REJECTED', { status: 'FAILED', failedFromStatus: 'RESEARCHING', archived: true }], ['K2', null], ['K4', null]];
+    const failed = atATime(rows, { status: 'COMMISSIONING', resumes: [kept(P1, 'K3')] });
+    // Asked for once: a story that was started is never asked for again, so the next one is the replacement it is.
+    expect(askedNext(failed)).toBeNull();
+    expect(storiesTargetNow(failed)).toBe(2);
+    expect(firstStoryReplacement(failed)).toBe(true);
+    const d = decideCommissioning(failed);
+    expect(d).toMatchObject({ kind: 'act', action: { kind: 'COMMISSION', replacement: true } });
+    const inPlace = atATime([rows[0]!, rows[1]!, ['K2', P2, 'RESEARCHING', { status: 'RESEARCHING', activeJobs: ['RESEARCH'] }], rows[3]!], { status: 'COMMISSIONING', resumes: [kept(P1, 'K3')], commissions: 2 });
+    expect(decideCommissioning(inPlace)).toEqual({ kind: 'wait', why: '1 story is still in research' });
+  });
+
+  it('is written with no stop of its own, made once its script is approved, and watched as story 2', () => {
+    const resumes = [kept(P1, 'K3')];
+    const story = (status: EpisodeSnapshot['members'][number]['status'], o: { go?: string; script?: boolean } = {}) =>
+      atATime([['K1', P1], ['K3', P3, 'ACCEPTED', { status, ...(o.script === false ? { script: null } : {}) }], ['K2', null], ['K4', null]], { resumes, go: o.go });
+    const x = (o: Partial<FirstStoryLoad> = {}) => load({ projectId: P3, ...o });
+    expect(storyBeingMade(story('SCRIPT_REVIEW'), live(story('SCRIPT_REVIEW')))).toMatchObject({ story: { key: 'K3' }, n: 2 });
+    expect(decideScripting(story('SCRIPT_REVIEW', { script: false }), x({ script: null }))).toMatchObject({ kind: 'wait', why: expect.stringMatching(/^story 2 K3 ".*" is being written: it is made once its script is approved$/) });
+    // Never the stop to read a script, whoever approved it.
+    for (const judgementId of [PASS, null]) {
+      expect(decideScripting(story('SCRIPT_APPROVED'), x({ script: { id: SCRIPT, version: 1, judgementId } }))).toMatchObject({ kind: 'act', action: { kind: 'FIRST_PASSED', projectId: P3, candidateKey: 'K3' } });
+    }
+    expect(decideScripting(story('VOICE_COMPLETE', { go: P3 }), x())).toMatchObject({ kind: 'wait', why: expect.stringMatching(/^story 2 .* is being voiced, storyboarded and rendered/) });
+    const d = decideScripting(story('STORYBOARD_APPROVED', { go: P3 }), x({ render: { ...render, advice: { verdict: 'PASS', summary: 'It holds (test).' } } }));
+    expect(d).toMatchObject({ kind: 'hold', hold: { kind: 'first-watch', code: 'first-watch', key: firstWatchKey(P3, RENDER_PASS), numbers: { story: 2 } } });
+    const { hold } = d as Extract<typeof d, { kind: 'hold' }>;
+    expect(hold.message).toMatch(/^Story K3 ".*" is finished: watch it before the next story is made\. "Make the rest" keeps this render as story 2\./);
+    expect(ownerHold({ kind: hold.kind, code: hold.code, message: hold.message, choices: hold.choices, titles: { K3: 'The Heist' } }).sentence).toBe('Watch “The Heist”, finished. The next story starts when you say so.');
+    // "Fix this" on it: the same fix as story 1's, on this story.
+    const fix = { ...story('STORYBOARD_APPROVED', { go: P3 }), resumes: [...resumes, answer('CHANGE', firstWatchKey(P3, RENDER_PASS), 'Move the map', '2026-12-04T11:55:00.000Z')] };
+    expect(decideScripting(fix, x({ render, renderedAt: at('2026-12-04T11:50:00.000Z') }))).toMatchObject({ kind: 'act', action: { kind: 'FIRST_RENDER_AGAIN', projectId: P3, candidateKey: 'K3', words: 'Move the map' } });
+  });
+
+  it('let through, it is told so, for nothing else wakes it; never where the episode changed meanwhile', async () => {
+    const rows: Row[] = [['K1', P1], ['K3', P3, 'ACCEPTED', { status: 'SCRIPT_APPROVED' }], ['K2', null]];
+    const s = atATime(rows, { resumes: [kept(P1, 'K3')] });
+    const through = async (row: { firstStoryProjectId?: string; holdReason?: string }) => {
+      const did: string[] = [];
+      const episode = {
+        findUnique: async () => ({ frameProjectId: 'frame' }),
+        findUniqueOrThrow: async () => ({ ...s.episode, holdReason: null, ...row }),
+        update: async (q: { data: { firstStoryProjectId: string } }) => {
+          did.push(`let through ${q.data.firstStoryProjectId}`);
+        },
+      };
+      const db = {
+        $transaction: async (go: (tx: unknown) => Promise<boolean>) => {
+          const done = await go({ $queryRaw: async () => [], episode });
+          if (done) did.push('committed');
+          return done;
+        },
+      };
+      const nudgeMembers = (ids: readonly string[]) => void did.push(`woke ${ids.join()}`);
+      const ctx = { db, logger: { info: () => {} }, nudgeMembers };
+      const passed = { kind: 'FIRST_PASSED', projectId: P3, candidateKey: 'K3', scriptVersion: 1 } as const;
+      return [await applyFirstStory(ctx as unknown as DirectorCtx, s, passed), did];
+    };
+    expect(await through({})).toEqual(['did', [`let through ${P3}`, 'committed', `woke ${P3}`]]);
+    // Another story was let through, or the episode is held: nobody is woken.
+    const nothing = [{ wait: 'the episode changed meanwhile' }, []];
+    expect(await through({ firstStoryProjectId: P2 })).toEqual(nothing);
+    expect(await through({ holdReason: 'budget: short' })).toEqual(nothing);
+  });
+
+  it('with the last story asked for, the episode goes on as any other: no stop after it', () => {
+    const done = [kept(P1, 'K3'), kept(P3, 'K2', '2026-12-04T11:50:00.000Z'), kept(P2, 'K4', '2026-12-04T11:59:00.000Z')];
+    const P4 = '00000000-0000-7000-8000-0000000000a4';
+    const three: Row[] = [['K1', P1], ['K3', P3], ['K2', P2]];
+    const last = atATime([...three, ['K4', null]], { rest: true, status: 'COMMISSIONING', go: P2, resumes: done });
+    expect(decideCommissioning(last)).toMatchObject({ kind: 'act', action: { kind: 'COMMISSION', candidateKey: 'K4', replacement: false } });
+    const all = atATime([...three, ['K4', P4, 'ACCEPTED', { status: 'SCRIPT_APPROVED' }]], { rest: true, go: P2, resumes: done });
+    expect(decideScripting(all, null)).toMatchObject({ kind: 'status', to: 'ORDERING' });
+  });
+
+  it('a kept story that left the episode since is no place kept: one story is made in its place', () => {
+    const s = atATime([['K1', P1, 'REJECTED'], ['K3', P3], ['K2', null]], { resumes: [kept(P1, 'K3')] });
+    expect(keptOf(s).size).toBe(0);
+    expect(storiesTargetNow(s)).toBe(1);
+  });
+
+  it('says the story by its number on the Needs-you card', () => {
+    const card = episodeCard({
+      id: 'ep-1',
+      title: 'Experiments that went horribly wrong',
+      status: 'SCRIPTING',
+      holdReason: 'first-watch: Story K3 "The Tulip" …',
+      heldAt: at('2026-12-04T11:00:00.000Z'),
+      statusAt: at('2026-12-04T10:00:00.000Z'),
+      escalation: { kind: 'first-watch', code: 'first-watch', message: 'Story K3 "The Tulip" is finished: watch it before the next story is made', choices: [{ action: 'CONTINUE', label: 'go' }, { action: 'CHANGE', label: 'change' }], numbers: { story: 2 } },
+      titles: { K3: 'The Tulip' },
+      named: [],
+      findingMore: false,
+      channelStatus: 'ACTIVE',
+      channel: null,
+      mock: true,
+    } as unknown as AttentionEpisode)!;
+    expect(card).toMatchObject({ label: 'Waiting for you: watch story 2', sentence: 'Watch “The Tulip”, finished. The next story starts when you say so.', actions: [{ label: 'Watch the story', href: '/episodes/ep-1#first-story' }] });
   });
 });
 

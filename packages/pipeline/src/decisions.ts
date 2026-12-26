@@ -378,8 +378,10 @@ async function draftsFromEvent(client: Client, ev: EventRow): Promise<OwnerDecis
  * Gate 1 (§3.2): DENY is one GATE1_DENY with its required reason. APPROVE is one GATE1_PICK per story the episode
  * started with and one GATE1_NOT_PICKED (weak, never asked) per pitched story left; strikes are their ledger rows'.
  * The stories it started with: the owner's named and put-first stories, then the pitch's order (rank), up to the
- * story count the episode was made with (its EPISODE_CREATED event). Ranks of pitched stories change only at Gate 1
- * and for a named story's swap (before Gate 1), so the same rows give the same picks later.
+ * story count the episode was made with (its EPISODE_CREATED event). The picks are read from the ranks as they are when
+ * the records are written, which is with the decision itself. KI-1008: the ranks change again each time the owner asks
+ * for one story next, so records written only after that (the reconciler, where none of this event's are there) can
+ * name another pick. Records that are there never change.
  */
 async function gate1Drafts(client: Client, ev: EventRow): Promise<OwnerDecisionDraft[]> {
   const data = obj(ev.data);
