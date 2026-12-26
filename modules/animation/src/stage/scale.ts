@@ -63,6 +63,23 @@ export interface LargeKind {
 /** The words before "balloon" that make it one people ride in or moor over a town, never a toy (the head's own small words would call it one). */
 const BIG_BALLOON = 'hot air|montgolfier|barrage|observation|passenger';
 
+/** Makers of cars, by names that say nothing else (KI-981): no "ford" of a river, no "jaguar" and no "bell". */
+export const CAR_MAKES =
+  'nissan|datsun|toyota|honda|mazda|mitsubishi|subaru|isuzu|volvo|saab|bmw|audi|mercedes?|volkswagen|renault' +
+  '|peugeot|citroen|fiat|lancia|skoda|opel|vauxhall|bentley|porsche|ferrari|buick|chevrolet|cadillac|lada';
+/** Cars by their model alone, as story 2's Tokyo of 1968 has them (KI-981): no word of "Nissan Cedric" says "car". */
+const CAR_MODELS =
+  '(?:(?:nissan|datsun) (?:cedric|skyline|bluebird)|(?:toyota )?corolla|toyota (?:crown|corona)|prince gloria)s?' +
+  '(?: [a-z]{0,3}[0-9]+[a-z]*)?';
+/**
+ * A saloon that is a car (KI-981): one with its doors, its make or its colour said, for a saloon is also a bar. Between
+ * a colour and the word stands nothing but what says how a car is: the "White Elephant saloon" is a bar.
+ */
+const CAR_SALOON =
+  `(?:(?:two|four|five|[245]) doors?(?: \\w+){0,3}|(?:${CAR_MAKES}|ford|jaguar)(?: \\w+){0,2}` +
+  '|(?:black|white|gr[ae]y|silver|red|green|blue|yellow|orange|brown|cream|beige|navy|maroon)' +
+  '(?: (?:and|small|big|large|old|new|shiny|family|sports?|luxury|japanese|american|[0-9]\\w*))*) saloons?';
+
 const KINDS: readonly (LargeKind & { words: string; models?: string; general?: string; things?: readonly (readonly [thing: string, words: string])[]; any?: string })[] = [
   { kind: 'helicopter', size: 1.5, words: 'helicopters?|gyrocopters?|autogyros?|air ambulances?', models: 'jet ?rangers?|long ?rangers?' },
   { kind: 'aeroplane', size: 1.6, words: "aeroplanes?|airplanes?|aircraft|airliners?|biplanes?|monoplanes?|triplanes?|seaplanes?|jetliners?|(?:fighter|private|jumbo|passenger|business|cargo|military|executive) jets?|(?<!(?:carpenter'?s?|hand|block|jack|smoothing|wood|bench|flat|picture|same|inclined|vertical|horizontal|focal) )planes?" },
@@ -97,7 +114,7 @@ const KINDS: readonly (LargeKind & { words: string; models?: string; general?: s
       ['stagecoach', 'stagecoach(?:es)?'],
     ],
   },
-  { kind: 'car', size: 0.8, words: '(?<!(?:cable|dining|railway|rail|box|freight|sleeping|restaurant|buffet|goods|tank|side|bumper) )cars?|automobiles?|sedans?|hatchbacks?|coupes?|suvs?|jeeps?|taxis?|taxicabs?|limousines?|limos?|4x4s?|station wagons?', general: 'vehicles?' },
+  { kind: 'car', size: 0.8, words: '(?<!(?:cable|dining|railway|rail|box|freight|sleeping|restaurant|buffet|goods|tank|side|bumper) )cars?|automobiles?|sedans?|hatchbacks?|coupes?|suvs?|jeeps?|taxis?|taxicabs?|limousines?|limos?|4x4s?|station wagons?|' + CAR_SALOON, models: CAR_MODELS, general: 'vehicles?' },
   { kind: 'motorbike', size: 0.6, words: 'motorbikes?|motorcycles?|mopeds?|scooters?' },
   { kind: 'bicycle', size: 0.6, words: 'bicycles?|bikes?|tricycles?' },
   {
@@ -119,9 +136,13 @@ const KINDS: readonly (LargeKind & { words: string; models?: string; general?: s
   {
     kind: 'ship',
     size: 1.6,
-    words: 'ships?|ferry|ferries|yachts?|trawlers?|tugboats?|submarines?',
+    // A steamer is a ship but for the kitchen's and the laundry's.
+    words:
+      'ships?|steamships?|(?<!(?:rice|bamboo|food|vegetable|fish|egg|milk|dumpling|kitchen|electric|clothes|garment' +
+      '|fabric|carpet|hand|metal) )steamers?|ferry|ferries|yachts?|trawlers?|tugboats?|submarines?',
     things: [
       ['ship', 'ships?'],
+      ['steamer', 'steamships?|steamers?'],
       ['ferry', 'ferry|ferries'],
       ['yacht', 'yachts?'],
       ['trawler', 'trawlers?'],
