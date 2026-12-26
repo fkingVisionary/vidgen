@@ -448,7 +448,7 @@ describe('captionsVtt', () => {
     const cues = cueTexts(captionsVtt([part(text, said)], 0));
     expect(cues.slice(0, 2)).toEqual(['At 7:15 a.m. the guards left.', 'No police helicopter will follow it.']);
     // Each sentence begins a cue, none is wider than before, and a mark that WebVTT reads as a tag is escaped.
-    expect(cues[2]).toMatch(/^Rats&amp; bulbs &lt;all of it&gt;/);
+    expect(cues[2]).toMatch(/^Rats &amp; bulbs &lt;all of it&gt;/);
     for (const c of cues) expect(c.replace(/&\w+;/g, '&').length, c).toBeLessThanOrEqual(42);
   });
 });
