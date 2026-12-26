@@ -1,9 +1,12 @@
-import { RenderStageParams, type StageActor, type StageProp, type StageShape } from '@docengine/core';
+import { SAY_WHAT_CAPTION_LOOK, SAY_WHAT_NARRATOR, SAY_WHAT_NARRATOR_LIVING } from '@docengine/channel';
+import { RenderStageParams, captionBlock, type StageActor, type StageProp, type StageShape } from '@docengine/core';
 import { facingAt } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
-import { AT_THE_CUT_MS, SPOT_MOVED, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, faceTheAction, facingThings, heldAtCut, isRoom, keepBlocking, movedHere, placesOf, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehicleInPicture, vehiclesThatFit } from './places.ts';
+import { continuityFlags } from './continuity.ts';
+import { AT_THE_CUT_MS, SPOT_MOVED, VEHICLE_KINDS, alreadyHere, blockingAfter, copiesMatched, copiesNew, faceTheAction, facedInTheEnd, facingThings, heldAtCut, isRoom, keepBlocking, movedHere, placesOf, standWhereNeeded, standingAfter, standingByPlaceAfter, standingIn, vehicleInPicture, vehiclesThatFit } from './places.ts';
 import type { PlannedScene } from './plan.ts';
+import { headPlaceOf } from './pose-scale.ts';
 
 /**
  * CUT-2 (SW-052): what the hand-directed cut of story 1 did that the system did not. Render 4 parked the robbers'
@@ -505,6 +508,97 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
     expect(facing(p, { danger: new Map([['a1', 0.1]]) })).toEqual([true]);
   });
 
+  /** A man at 0.6 beside an officer at 0.35, a thing at 0.85, and the man's drawings. */
+  const beside = (poses: [number, string][], man: Partial<StageActor> = {}) => {
+    const drawn = poses.map(([atMs, pose]) => ({ atMs, sprite: `cast/characters/technician/${pose}.png` }));
+    const them = [{ ...actor('a1', 'technician', 0.6), poses: drawn, ...man }, actor('a2', 'officer', 0.35)];
+    return scene(BASE, them, [prop('p1', DOMINO, 0.85, 0.1)]);
+  };
+
+  it('someone who looks at it only later in the shot faces the group until then, and turns to it with that drawing', () => {
+    const end = beside([[0, 'base'], [3400, 'pointing-at-domino']]);
+    expect([...facingThings(end)]).toEqual([['a1', { x: 0.85, fromMs: 3400 }]]);
+    const man = (p: RenderStageParams, held: string[] = []) => faceTheAction(p, MS, new Set(held), undefined, facingThings(p)).params.actors[0]!;
+    // He stood with his back to the officer from the first frame for a gesture of the last 0.6 s.
+    expect([0, 3399, 3400, MS].map((t) => facingAt(man(end), t))).toEqual([true, true, false, false]);
+    expect(man(end).turns).toEqual([3400]);
+    expect(man(end).poses).toEqual(end.actors[0]!.poses);
+    // It is the drawing he opens in: from the first frame, as ever.
+    const opens = beside([[0, 'pointing-at-domino'], [2000, 'base']]);
+    expect([...facingThings(opens)]).toEqual([['a1', 0.85]]);
+    expect([0, MS].map((t) => facingAt(man(opens), t))).toEqual([false, false]);
+    // Alone he turns his back on nobody: from the first frame too.
+    const alone = { ...end, actors: [end.actors[0]!] };
+    expect([...facingThings(alone)]).toEqual([['a1', 0.85]]);
+    expect([0, MS].map((t) => facingAt(man(alone), t))).toEqual([false, false]);
+  });
+
+  it('such a turn waits until they stand where they will, takes the place of one to the group just before it, and is left out just before the end', () => {
+    const turns = (p: RenderStageParams, held: string[] = []) => {
+      const a = faceTheAction(p, MS, new Set(held), undefined, facingThings(p)).params.actors[0]!;
+      return { opens: facingAt(a, 0) ? 'left' : 'right', turns: a.turns ?? [] };
+    };
+    const at = (ms: number): [number, string][] => [[0, 'base'], [ms, 'pointing-at-domino']];
+    // Still facing right from the shot before: to the officer a moment in, back to the thing as he points.
+    const here: Partial<StageActor> = { enter: { atMs: 0, from: 'here' } };
+    expect(turns(beside(at(2400), here), ['a1'])).toEqual({ opens: 'right', turns: [300, 2400] });
+    // The two turns too near each other: he stays facing the thing.
+    expect(turns(beside(at(900), here), ['a1'])).toEqual({ opens: 'right', turns: [] });
+    // Walking on from the right he faces left, and points before he has arrived: he turns as he does.
+    const arrives = turns(beside(at(500), { enter: { atMs: 0, from: 'right' } }));
+    expect(arrives.opens).toBe('left');
+    expect(arrives.turns).toHaveLength(1);
+    expect(arrives.turns[0]).toBeGreaterThan(500);
+    // In the last moment of the shot, or as he sets off to walk off by the left: he stays as he was.
+    expect(turns(beside(at(3800)))).toEqual({ opens: 'left', turns: [] });
+    expect(turns(beside(at(2900), { exit: { atMs: 3000, to: 'left' } }))).toEqual({ opens: 'left', turns: [] });
+  });
+
+  it('a danger he is kept back from is faced from the first frame, whatever he looks at later', () => {
+    const p = beside([[0, 'base'], [2000, 'pointing-at-domino']]);
+    const toward = new Map([...facingThings(p), ['a1', 0.1] as const]);
+    const a = faceTheAction(p, MS, new Set(), undefined, toward).params.actors[0]!;
+    expect([0, 2000, MS].map((t) => facingAt(a, t))).toEqual([true, true, true]);
+  });
+
+  it('where everything lies in the end tells whom it did turn, who has the thing at their back, and whom to face again', () => {
+    const at = (x: number, flip: boolean, o: Partial<StageActor> = {}) =>
+      scene(BASE, [{ ...actor('a1', 'technician', 0.5, 'pointing-at-domino'), flip, ...o }, actor('a2', 'officer', 0.3)], [prop('p1', DOMINO, x, 0.1)]);
+    const did = (to: number | null, turned: boolean, danger = false) => ({
+      people: new Set(['a1', 'a2']),
+      toward: new Map(to === null ? [] : [['a1', to] as const]),
+      turned: new Set(turned ? ['a1'] : []),
+      dangers: new Map(danger ? [['a1', 0.1] as const] : []),
+    });
+    const told = (p: RenderStageParams, d: ReturnType<typeof did>) => {
+      const { right, back, astray } = facedInTheEnd(p, MS, d);
+      return { right: right.length, back: back.length, astray: astray.length };
+    };
+    // Faced left to where it was staged; it lies on his right.
+    expect(told(at(0.75, true), did(0.4, true))).toEqual({ right: 0, back: 1, astray: 1 });
+    expect([...facedInTheEnd(at(0.75, true), MS, did(0.4, true)).toward]).toEqual([['a1', 0.75]]);
+    // Where he was faced to, turned for it or facing it with the group.
+    expect(told(at(0.75, false), did(0.7, true))).toEqual({ right: 1, back: 0, astray: 0 });
+    expect(told(at(0.75, false), did(0.7, false))).toEqual({ right: 0, back: 0, astray: 0 });
+    // On neither side of him as staged, on his right now: astray only where he faces away.
+    expect(told(at(0.75, true), did(null, false))).toEqual({ right: 0, back: 1, astray: 1 });
+    expect(told(at(0.75, false), did(null, false))).toEqual({ right: 0, back: 0, astray: 0 });
+    // At his feet now: he turned from the group for nothing.
+    expect(told(at(0.55, false), did(0.75, true))).toEqual({ right: 0, back: 0, astray: 1 });
+    expect(told(at(0.55, false), did(0.75, false))).toEqual({ right: 0, back: 0, astray: 0 });
+    // Told of it already and with no time to turn: said, but facing him again would change nothing.
+    expect(told(at(0.75, true), did(0.75, false))).toEqual({ right: 0, back: 1, astray: 0 });
+    // Before he walks off the other way he faced it.
+    expect(told(at(0.75, false, { exit: { atMs: 3000, to: 'left' }, turns: [3000] }), did(0.75, true))).toEqual({ right: 1, back: 0, astray: 0 });
+    // A danger turned him: nothing is said of the thing.
+    expect(told(at(0.75, true), did(0.4, false, true))).toEqual({ right: 0, back: 0, astray: 0 });
+    // Someone added since, to walk off after the cut, is not asked about, and he is still alone.
+    const p = at(0.75, true);
+    p.actors[0]!.poses[0]!.sprite = 'cast/characters/technician/pointing.png';
+    expect(told(p, did(0.4, true))).toEqual({ right: 0, back: 0, astray: 1 });
+    expect(told(p, { ...did(0.4, true), people: new Set(['a1']) })).toEqual({ right: 0, back: 1, astray: 1 });
+  });
+
   it('someone seated since the shot before does not turn on their chair for it; one standing there turns a moment in', () => {
     const sitter = actor('a1', 'technician', 0.52, 'seated-looking-at-screen');
     const at = (flip: boolean) =>
@@ -524,8 +618,12 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
   });
 
   const NOTE = "1 person(s) face the thing they look at or point to, not the group's middle (KI-983)";
+  const AT_THEIR_BACK = '1 person(s) have their back to the thing they look at or point to (KI-983)';
+  /** "Say What?"'s captions and narrator: the captions over x 0.25 to 0.75 at the feet, he in the corner left of them. */
+  const LIVING = { ...SAY_WHAT_NARRATOR, ...SAY_WHAT_NARRATOR_LIVING };
+  const ON_SCREEN = { captions: captionBlock(SAY_WHAT_CAPTION_LOOK), narrator: { height: LIVING.height, scale: LIVING.scale, bleed: LIVING.bleed } };
   /** Shots of 4 s in one place through the scene builder. */
-  const build = (shots: RenderStageParams[], seated?: (sprite: string) => boolean) => {
+  const build = (shots: RenderStageParams[], seated?: (sprite: string) => boolean, more: Partial<Parameters<typeof buildScenes>[0]> = {}) => {
     const plain = { template: 'stage' as const, source: 'choreography' as const, notes: [], needs: [], fallback: null };
     const planned = shots.map((params, i): PlannedScene => {
       const id = `SH00${i + 1}`;
@@ -533,7 +631,13 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
     });
     const run = { has: () => true, anchorPath: null, ambient: new Map(), surfaces: new Map(), maxHold: 60_000 };
     const places = { rooms: new Map(), vehicles: new Map() };
-    return buildScenes({ planned, ...run, motion: 'cartoon', places, ...(seated ? { seated } : {}) });
+    return buildScenes({ planned, ...run, motion: 'cartoon', places, ...(seated ? { seated } : {}), ...more });
+  };
+  /** What a shot shows of a man pointing at a thing in it: where he and it end, the way he faces then, and its notes. */
+  const shown = (built: ReturnType<typeof build>, i = 0) => {
+    const p = built.final[i]!.params as RenderStageParams;
+    const man = p.actors.find((a) => a.id === 'a1')!;
+    return { x: man.x, thing: p.props[0]!.keys.at(-1)!.x, faces: facingAt(man, MS) ? 'left' : 'right', notes: built.reports[i]!.notes };
   };
 
   it('in the scene builder, with a note', () => {
@@ -547,6 +651,64 @@ describe('someone looking at a thing or pointing to it faces it (KI-983)', () =>
     const built = build([scene(BASE, [actor('a1', 'technician', 0.3, 'pointing')], [prop('p1', PHONE, 0.8, 0.1)])]);
     expect(facingAt((built.final[0]!.params as RenderStageParams).actors[0]!, MS)).toBe(false);
     expect(built.reports[0]!.notes).not.toEqual(expect.arrayContaining([NOTE]));
+  });
+
+  it('faces it where it lies in the end: on "Say What?" the captions step moves it to his other side after he was faced to it', () => {
+    const points = (x: number) => actor('a1', 'technician', x, 'pointing-at-domino');
+    const alone = shown(build([scene(BASE, [points(0.5)], [prop('p1', DOMINO, 0.4, 0.1)])], undefined, ON_SCREEN));
+    const officer = actor('a2', 'officer', 0.35);
+    const two = shown(build([scene(BASE, [points(0.6), officer], [prop('p1', DOMINO, 0.5, 0.1)])], undefined, ON_SCREEN));
+    for (const s of [alone, two]) {
+      expect(s.thing).toBeGreaterThan(s.x + 0.08);
+      expect(s.faces).toBe('right');
+      expect(s.notes).not.toContain(AT_THEIR_BACK);
+      expect(s.notes.filter((n) => n.includes('moved out from under the captions'))).toHaveLength(1);
+    }
+    // The note tells what the rule did there: alone at the middle he faced right without it, beside the officer left.
+    expect(alone.notes).not.toContain(NOTE);
+    expect(two.notes).toContain(NOTE);
+  });
+
+  it('wherever he stands and it is staged, with the captions and the narrator or without, alone or not', () => {
+    const wrong: string[] = [];
+    for (const screen of [{}, ON_SCREEN]) {
+      for (const man of [0.35, 0.45, 0.55, 0.65, 0.75]) {
+        for (const thing of [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) {
+          for (const officer of [[], [actor('a2', 'officer', man > 0.5 ? man - 0.25 : man + 0.25)]]) {
+            const them = [actor('a1', 'technician', man, 'pointing-at-domino'), ...officer];
+            const s = shown(build([scene(BASE, them, [prop('p1', DOMINO, thing, 0.1)])], undefined, screen));
+            const off = Math.abs(s.thing - s.x) > 0.08 && s.faces !== (s.thing < s.x ? 'left' : 'right');
+            if (off || s.notes.includes(AT_THEIR_BACK)) wrong.push(`${man} ${thing} ${them.length} ${s.faces}`);
+          }
+        }
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('and where the shot the thing rests ahead of has it from its first frame (KI-880)', () => {
+    // The next shot of the place opens on a thing its own captions step moves: the place's copy goes with it.
+    const man = actor('a1', 'technician', 0.5, 'pointing-at-domino');
+    const built = build([scene(BASE, [man]), scene(BASE, [man], [prop('p1', DOMINO, 0.4, 0.1)])], undefined, ON_SCREEN);
+    for (const s of [shown(built, 0), shown(built, 1)]) {
+      expect(s.thing).toBeGreaterThan(s.x + 0.08);
+      expect(s.faces).toBe('right');
+    }
+    expect(shown(built, 0).thing).toBe(shown(built, 1).thing);
+  });
+
+  it('not where turning him to it would have someone pop up from nothing: he keeps his back to it, and the note says so', () => {
+    // Drawn pointing, he reaches out to one side of his head: turned round, he takes the room the officer came on by.
+    const aspect = (sprite: string) => (sprite.includes('pointing') ? 0.62 : sprite.includes('characters') ? 0.4 : 1);
+    const poseHead = (sprite: string) => (sprite.includes('characters') ? { x: sprite.includes('pointing') ? 0.35 : 0.5, aspect: aspect(sprite) } : undefined);
+    const officer = (x: number) => actor('a2', 'officer', x);
+    const two = [officer(0.237), actor('a1', 'technician', 0.504, 'pointing-at-domino')];
+    const built = build([scene(BASE, [officer(0.55)]), scene(BASE, two, [prop('p1', DOMINO, 0.222, 0.1)])], undefined, { ...ON_SCREEN, spriteAspect: aspect, poseHead });
+    expect(continuityFlags(built.final, headPlaceOf(poseHead)).filter((f) => f.kind === 'POP')).toEqual([]);
+    const s = shown(built, 1);
+    expect(s.thing).toBeGreaterThan(s.x + 0.08);
+    expect(s.faces).toBe('left');
+    expect(s.notes).toContain(AT_THEIR_BACK);
   });
 
   it('someone seated from the first shot of a place faces whom they talk to in it, not the screen', () => {

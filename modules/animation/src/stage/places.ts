@@ -2123,15 +2123,25 @@ const groupFacing = (a: StageActor, group: readonly StageActor[]): boolean => {
 };
 
 /**
+ * What someone faces in place of the group, by its x: all through the shot, or (`fromMs`) from a pose of theirs on, the
+ * group until then.
+ */
+export type Toward = number | { x: number; fromMs: number };
+
+/** The x of it. */
+const xOf = (toward: Toward): number => (typeof toward === 'number' ? toward : toward.x);
+
+/**
  * The way faceTheAction faces someone among `all` (see it): from their first frame (`start`), and each turn round after
  * it, when and to which way (true: mirrored), none after `until`. Someone already here at the cut (`held`) starts the
  * way the shot faces them then (keepFacing's: the way they faced when the story last left the place).
  */
-function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seated: ((sprite: string) => boolean) | undefined, until: number, toward?: number): { start: boolean; turns: { atMs: number; to: boolean }[]; walksOn: boolean; turn: number | null; out: boolean | null } {
+function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seated: ((sprite: string) => boolean) | undefined, until: number, toward?: Toward): { start: boolean; turns: { atMs: number; to: boolean }[]; walksOn: boolean; turn: number | null; out: boolean | null } {
   // Someone kept back from a danger faces it (THREAT-1), and someone looking at or pointing to a thing faces that
   // (KI-983, facingThings), alone or not; everyone else faces the group.
-  const alone = all.length === 1 && toward === undefined;
-  const target = toward !== undefined ? a.x > toward : groupFacing(a, all);
+  const throughout = typeof toward === 'number' ? toward : undefined;
+  const alone = all.length === 1 && throughout === undefined;
+  const target = throughout !== undefined ? a.x > throughout : groupFacing(a, all);
   const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
   let start = target;
   let turn: number | null = null;
@@ -2151,9 +2161,19 @@ function facedBy(a: StageActor, all: readonly StageActor[], held: boolean, seate
   }
   // Walking off: facing the way they go, turning as they set off (a turn to the group just before it is left out).
   const out = a.exit?.to === 'left' ? true : a.exit?.to === 'right' ? false : null;
-  if (turn !== null && a.exit && a.exit.atMs - turn < TURN_GAP) turn = null;
+  const leaving = (t: number) => !!a.exit && a.exit.atMs - t < TURN_GAP;
+  if (turn !== null && leaving(turn)) turn = null;
   const across = held && a.walk ? [{ atMs: a.walk.atMs, to: a.x < a.walk.from }] : [];
-  const wants: { atMs: number; to: boolean }[] = [...across, ...(turn !== null ? [{ atMs: turn, to: target }] : []), ...(out !== null && a.exit ? [{ atMs: a.exit.atMs, to: out }] : [])];
+  // A thing they look at later in the shot only: they turn to it with the pose that does, once they stand where they
+  // will. A turn to the group just before that is left out.
+  let look: { atMs: number; to: boolean } | null = null;
+  if (typeof toward === 'object') {
+    const stood = walksOn ? a.enter.atMs + ARRIVE_MS : held ? (a.walk ? a.walk.atMs + a.walk.ms : TURN_FROM) : 0;
+    const t = turnTime(a, Math.max(stood, toward.fromMs), until);
+    if (t !== null && !leaving(t)) look = { atMs: t, to: a.x > toward.x };
+  }
+  if (look && turn !== null && look.atMs - turn < TURN_WINDOW) turn = null;
+  const wants: { atMs: number; to: boolean }[] = [...across, ...(turn !== null ? [{ atMs: turn, to: target }] : []), ...(look ? [look] : []), ...(out !== null && a.exit ? [{ atMs: a.exit.atMs, to: out }] : [])];
   const turns: { atMs: number; to: boolean }[] = [];
   let now = start;
   for (const w of wants) {
@@ -2196,13 +2216,17 @@ const AT_THEM = 0.08;
  * one of them, so nobody turns their back on the group for it. A thing in someone's hands, riding on a shape, in a
  * thought bubble or in the air does not stand. Nobody drawn on a seat (`seated`) has one: they turn round no more in
  * the place (facedBy), and would sit with their back to whoever talks to them in its next shots.
+ *
+ * Among others, someone who looks at it only later in the shot faces the group until then: faced to it from the first
+ * frame, a man drawn pointing in the last 0.6 s of a shot of 4 s stood with his back to the officer beside him all
+ * through it. Someone alone turns their back on nobody, and faces it all through.
  */
 export function facingThings(
   p: Pick<RenderStageParams, 'actors' | 'props' | 'shapes'>,
   about?: ReadonlySet<string>,
   seated?: (sprite: string) => boolean,
-): Map<string, number> {
-  const out = new Map<string, number>();
+): Map<string, Toward> {
+  const out = new Map<string, Toward>();
   const endOf = (x: RenderStageParams['props'][number]) => x.keys[x.keys.length - 1]!;
   const inside = (v: number) => v > 0 && v < 1;
   const standing = p.props.filter((x) => {
@@ -2221,8 +2245,60 @@ export function facingThings(
     const xs = (told.length ? told : p.actors.length === 1 ? standing : []).map((x) => endOf(x).x);
     const right = xs.filter((x) => x > a.x + AT_THEM);
     const left = xs.filter((x) => x < a.x - AT_THEM);
-    if (xs.length && right.length === xs.length) out.set(a.id, Math.min(...right));
-    else if (xs.length && left.length === xs.length) out.set(a.id, Math.max(...left));
+    if (!xs.length || Math.max(right.length, left.length) < xs.length) continue;
+    const x = right.length ? Math.min(...right) : Math.max(...left);
+    const fromMs = a.poses.find((y) => turnedTo(y.sprite))!.atMs;
+    const opens = a.poses[poseIndexAt(a.poses, a.enter.from === 'here' ? 0 : a.enter.atMs)]!.atMs;
+    out.set(a.id, p.actors.length === 1 || fromMs <= opens ? x : { x, fromMs });
+  }
+  return out;
+}
+
+/**
+ * What facingThings did in a shot: the people it was asked about, what each was faced to (absent: the group), whom that
+ * turned another way than the group's, and whom a danger turned instead.
+ */
+export interface FacedThings {
+  people: ReadonlySet<string>;
+  toward: ReadonlyMap<string, Toward>;
+  turned: ReadonlySet<string>;
+  dangers: ReadonlyMap<string, number>;
+}
+
+/**
+ * The people of a shot faced by `did` as it was finally built, held against where the things lie by then (KI-983). The
+ * captions, the narrator's corner and the place's next shot each move a thing after the people were faced: on "Say
+ * What?" one staged left of a man lay on his right in the end, and he pointed at it with his back to it. `toward`: the
+ * rule read again there; `right`: whom it turned, and who face the thing where it lies; `back`: who have it at their
+ * back; `astray`: whom reading it again would face otherwise (they have it at their back, or it lies at them or on both
+ * sides of them by now).
+ */
+export function facedInTheEnd(
+  p: Pick<RenderStageParams, 'actors' | 'props' | 'shapes'>,
+  sceneMs: number,
+  did: FacedThings,
+  about?: ReadonlySet<string>,
+  seated?: (sprite: string) => boolean,
+): { toward: Map<string, Toward>; right: string[]; back: string[]; astray: string[] } {
+  // Only those asked about then: someone added since, to walk off after the cut, makes nobody less alone.
+  const actors = p.actors.filter((a) => did.people.has(a.id));
+  const toward = facingThings({ actors, props: p.props, shapes: p.shapes }, about, seated);
+  const out = { toward, right: [] as string[], back: [] as string[], astray: [] as string[] };
+  for (const a of actors) {
+    if (did.dangers.has(a.id)) continue;
+    const [was, now] = [did.toward.get(a.id), toward.get(a.id)];
+    if (now === undefined) {
+      if (did.turned.has(a.id)) out.astray.push(a.id);
+      continue;
+    }
+    const left = a.x > xOf(now);
+    if (facingAt(a, a.exit ? a.exit.atMs - 1 : sceneMs) === left) {
+      if (did.turned.has(a.id)) out.right.push(a.id);
+      continue;
+    }
+    out.back.push(a.id);
+    // Faced to it as it lies already, they had no time to turn: reading the rule again changes nothing.
+    if (was === undefined || a.x > xOf(was) !== left) out.astray.push(a.id);
   }
   return out;
 }
@@ -2237,12 +2313,12 @@ export function facingThings(
  *   soon after);
  * - someone walking off faces the way they go, turning as they set off;
  * - anyone else faces the group from the first frame.
- * Someone alone in the shot has no one to turn to: they keep the way they walk on or stood at the cut. `toward`: the x
+ * Someone alone in the shot has no one to turn to: they keep the way they walk on or stood at the cut. `toward`: what
  * someone faces in place of the group (a danger, facingDanger; the thing they look at or point to, facingThings).
  * Each turn starts a pose (the one showing, again, where none starts there), so withHeadsKept keeps the head in its
  * place across it.
  */
-export function faceTheAction(p: RenderStageParams, sceneMs: number, held: ReadonlySet<string>, seated?: (sprite: string) => boolean, toward?: ReadonlyMap<string, number>): { params: RenderStageParams; notes: string[] } {
+export function faceTheAction(p: RenderStageParams, sceneMs: number, held: ReadonlySet<string>, seated?: (sprite: string) => boolean, toward?: ReadonlyMap<string, Toward>): { params: RenderStageParams; notes: string[] } {
   const all = p.actors;
   const until = sceneMs - TURN_GAP;
   const said = { held: 0, walkOn: 0, arrive: 0, walkOff: 0, faced: 0 };

@@ -377,7 +377,8 @@ export function shownFlags(input: ShownInput): ShownReport {
 
     // How the scene can show a thing: a prop of it, a pose drawing named for it, the set's own words.
     // A prop riding on a shape (a thought bubble's picture, a close-up's circle) is drawn only while its shape shows
-    // (KI-806; the renderer's own rule, stage-motion.ts ridesShownAt, which its package does not hand out).
+    // (KI-806). The renderer draws both for 120 ms more, shrinking away (stage-motion.ts ridesShownAt, KI-983). Those
+    // are left out here on purpose: a thing on its way out does not count as shown.
     const rides = (x: StageProp, t: number): boolean => {
       const host = x.attachTo === undefined ? undefined : p.shapes.find((sh) => sh.id === x.attachTo);
       return !host || (t >= host.atMs && (host.untilMs === undefined || t <= host.untilMs));

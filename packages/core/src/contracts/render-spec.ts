@@ -549,7 +549,7 @@ export const StageShape = z.object({
   strokeWidth: z.number().min(0).max(L.maxStrokePx).optional(),
   /** Bubble only: where its trail of small circles points. */
   tail: z.object({ x: OffFrame, y: OffFrame }).optional(),
-  /** Appears at atMs (a springy pop when after 0), gone after untilMs. */
+  /** Appears at atMs (a springy pop when after 0); after untilMs it shrinks away over 120 ms (KI-983). */
   atMs: Ms,
   untilMs: Ms.optional(),
   rotationKeys: z.array(StageRotationKey).max(L.maxKeys),
