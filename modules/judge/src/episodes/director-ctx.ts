@@ -214,6 +214,8 @@ export interface ResumeSnap {
   by?: string | null;
   /** The owner's words with it (null or absent: none): CHANGE carries what to change (PILOT-SAFE-1). */
   note?: string | null;
+  /** KI-1008: the finished story its owner kept with this answer, at "Watch story n" (its project; absent: none). */
+  keptStory?: string;
 }
 
 /** The episode's budget as the Director reads it: its committed cost, or why it cannot be read (an unreadable grant). */
@@ -246,6 +248,8 @@ export interface EpisodeSnapshot {
      * "Make one story first" (PILOT-SAFE-1, SW-040; absent: off): only the first story is made until the owner has read
      * its script and watched it finished (steps/first-story.ts). `firstStoryProjectId`: the story whose script the
      * owner passed (its Autopilot takes it on past the episode's waits); `restStartedAt`: "Make the rest".
+     * KI-1008: where the owner asks for one story next instead, `firstStoryProjectId` is empty until that story's script
+     * is approved, then that story; `restStartedAt` is set once the last one is asked for.
      */
     oneStoryFirst?: boolean;
     firstStoryProjectId?: string | null;
@@ -516,7 +520,7 @@ export async function loadSnapshot(db: Database, episodeId: string, now: Date = 
     resumes: events.flatMap((ev) => {
       if (ev.type !== EPISODE_RESUMED) return [];
       const d = EpisodeResumedData.safeParse(ev.data);
-      return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt, by: d.data.by, note: d.data.note }] : [];
+      return d.success ? [{ id: ev.id, action: d.data.action, escalationKey: (d.data.escalationId && escalationKey.get(d.data.escalationId)) ?? null, candidateKey: d.data.candidateKey, kind: d.data.kind, code: d.data.code, createdAt: ev.createdAt, by: d.data.by, note: d.data.note, ...(d.data.keptStory ? { keptStory: d.data.keptStory } : {}) }] : [];
     }),
     budget,
     names,

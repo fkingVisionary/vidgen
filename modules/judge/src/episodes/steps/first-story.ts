@@ -1,4 +1,4 @@
-import { RENDER_WORDS_MAX, aimWords, ownerFixes, statusIndex } from '@docengine/core';
+import { RENDER_WORDS_MAX, aimWords, keptStoriesOf, ownerFixes, statusIndex } from '@docengine/core';
 import { APPROVED_WHOLE_BOARD, WHOLE_BOARD } from '@docengine/database';
 import { ConflictError, EVENT } from '@docengine/pipeline';
 import { budgetCheck, stepEstimateUsd } from '../../budget.ts';
@@ -39,6 +39,13 @@ import { scriptsMissingHold } from './runtime-actions.ts';
  * approved script (its owner had it voiced on its page: FIRST_PASSED records it as "Looks good" would), and Stop 2 comes
  * on its newest finished render with the Judge's advice in its sentence: "Make the rest" keeps that render as story 1
  * (PRODUCING marks its segment from the answer, segmentMarks).
+ *
+ * KI-1008, one story at a time: at Stop 2 the owner may ask for one story next instead of all the rest (CONTINUE that
+ * names a story still suggested). The answer keeps the story watched (`keptStory`), empties first_story_project_id and
+ * opens one more slot: COMMISSIONING starts the story asked for, alone, and it is made as story 1 was, then watched at
+ * Stop 2 like it. Its script has no stop of its own: Stop 1 is story 1's alone, and the story goes on once its script is
+ * approved (by its owner on its page at L0). Asking for the last story is "Make the rest": nothing is left to choose, so
+ * the episode goes on as any other. Which stories were kept is read from the answers, never stored twice.
  */
 
 export const FIRST_SCRIPT = 'first-script';
@@ -47,16 +54,39 @@ export const FIRST_WATCH = 'first-watch';
 /** The option is on and the owner has not yet tapped "Make the rest". */
 export const firstStoryPending = (e: Pick<EpisodeSnapshot['episode'], 'oneStoryFirst' | 'restStartedAt'>): boolean => !!e.oneStoryFirst && !e.restStartedAt;
 
-/** How many stories the episode tells now: one while the option waits, else its target. */
-export const storiesTargetNow = (snap: Pick<EpisodeSnapshot, 'episode'>): number => (firstStoryPending(snap.episode) ? 1 : snap.episode.storiesTarget);
+/** What the steps read to know which stories were kept one at a time (KI-1008). */
+type OneAtATime = Pick<EpisodeSnapshot, 'episode' | 'candidates' | 'resumes'>;
+
+/** A story in one of the episode's places. */
+const inEpisode = (c: Pick<CandidateSnap, 'status' | 'projectId'>) => c.projectId !== null && (c.status === 'ACCEPTED' || c.status === 'RESEARCHING');
+
+/** KI-1008: the projects of the stories its owner has watched and kept so far that are still in the episode. */
+export function keptOf(snap: Pick<OneAtATime, 'candidates' | 'resumes'>): Set<string> {
+  const still = new Set(snap.candidates.filter(inEpisode).map((c) => c.projectId));
+  return new Set(keptStoriesOf(snap.resumes).map((k) => k.projectId).filter((id) => still.has(id)));
+}
+
+/**
+ * KI-1008: the story its owner asked for next at the newest Stop 2, until it is commissioned (null: they asked for all
+ * the others, or it was started already). A pitched story leaves the pitch only by being commissioned.
+ */
+export function askedNext(snap: OneAtATime): CandidateSnap | null {
+  const key = snap.episode.oneStoryFirst ? keptStoriesOf(snap.resumes).at(-1)?.next : null;
+  return (key && snap.candidates.find((c) => c.key === key && c.status === 'PITCHED' && c.projectId === null)) || null;
+}
+
+/** How many stories the episode tells now: while the option waits, those kept and one more; else its target. */
+export const storiesTargetNow = (snap: OneAtATime): number =>
+  firstStoryPending(snap.episode) ? Math.min(snap.episode.storiesTarget, keptOf(snap).size + 1) : snap.episode.storiesTarget;
 
 /**
  * Whether a commission fills a slot again (a replacement) under the option: the slots opened so far (one while it
- * waits, then the episode's target) are each filled once by a first commission; any other is a replacement.
+ * waits, one more for each story asked for, then the episode's target) are each filled once by a first commission; any
+ * other is a replacement.
  */
-export const firstStoryReplacement = (snap: Pick<EpisodeSnapshot, 'episode'>): boolean => (snap.episode.firstCommissions ?? 0) >= storiesTargetNow(snap);
+export const firstStoryReplacement = (snap: OneAtATime): boolean => (snap.episode.firstCommissions ?? 0) >= storiesTargetNow(snap);
 
-/** What the stops read of story 1 (null: the option does not wait, or no story is in the episode yet). */
+/** What the stops read of the story being made (null: the option does not wait, or no such story is in the episode yet). */
 export interface FirstStoryLoad {
   projectId: string;
   /** Its approved script, and the Judge's SCRIPT pass on it (judgementId null: a person approved it). */
@@ -82,16 +112,25 @@ export type FirstStoryAction =
   | { kind: 'FIRST_REVISE'; projectId: string; candidateKey: string; baseVersion: number; words: string }
   | { kind: 'FIRST_RENDER_AGAIN'; projectId: string; candidateKey: string; title: string; renderId: string; storyboardId: string; words: string; change: Pick<ResumeSnap, 'id' | 'createdAt'> };
 
-/** Story 1 while the option waits: the one story in the episode (the first by rank, should there be more). */
-function firstLive(live: readonly CandidateSnap[]): CandidateSnap | null {
-  return [...live].sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key, undefined, { numeric: true }))[0] ?? null;
+const byRank = (live: readonly CandidateSnap[]) => [...live].sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key, undefined, { numeric: true }));
+
+/**
+ * The story being made while the option waits, and its number: the one story of the episode its owner has not kept yet
+ * (the one whose script was passed, else the first by rank, should there be more; null: none is in yet). The number is
+ * its place among the episode's stories, as the pages number them before the running order.
+ */
+export function storyBeingMade(snap: OneAtATime, live: readonly CandidateSnap[]): { story: CandidateSnap; n: number } | null {
+  const kept = keptOf(snap);
+  const stories = byRank(live);
+  const open = stories.filter((c) => c.projectId !== null && !kept.has(c.projectId));
+  const story = open.find((c) => c.projectId === snap.episode.firstStoryProjectId) ?? open[0];
+  return story ? { story, n: stories.indexOf(story) + 1 } : null;
 }
 
 export async function loadFirstStory(ctx: DirectorCtx, snap: EpisodeSnapshot, live: readonly CandidateSnap[]): Promise<FirstStoryLoad | null> {
   if (!firstStoryPending(snap.episode)) return null;
-  const c = firstLive(live);
-  if (!c?.projectId) return null;
-  const projectId = c.projectId;
+  const projectId = storyBeingMade(snap, live)?.story.projectId;
+  if (!projectId) return null;
   const { db } = ctx;
   const script = await db.script.findFirst({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
   const pass = script ? await db.judgement.findFirst({ where: { projectId, gate: 'SCRIPT', artifactId: script.id, advisory: false, verdict: 'PASS' }, orderBy: { createdAt: 'desc' }, select: { id: true } }) : null;
@@ -152,16 +191,23 @@ async function ownerMovesOn(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<bo
 
 const quotedTitle = (c: Pick<CandidateSnap, 'key' | 'title'>) => `${c.key} "${c.title.length > 60 ? `${c.title.slice(0, 59)}…` : c.title}"`;
 
+/** "story 2": the story by its place among the episode's stories, for a sentence about a hold it is on. */
+function numberedOf(snap: Partial<Pick<EpisodeSnapshot, 'candidates'>>, projectId: string): string {
+  if (!snap.candidates) return 'story 1';
+  const n = byRank(snap.candidates.filter(inEpisode)).findIndex((c) => c.projectId === projectId) + 1;
+  return n ? `story ${n}` : 'the story';
+}
+
 /** Stop 1's key: story 1 and the Judge's pass on the script read (its script, when a person approved it). */
 export const firstScriptKey = (projectId: string, passId: string) => `${FIRST_SCRIPT}:${projectId}:${passId}`;
-/** Stop 2's key: story 1 and the pass on the render watched. */
+/** Stop 2's key: the story watched and the pass on its render. */
 export const firstWatchKey = (projectId: string, judgementId: string) => `${FIRST_WATCH}:${projectId}:${judgementId}`;
 const FIRST_WATCH_REFUSED = 'first-watch-refused:';
-/** The key of the hold that says story 1 could not be rendered again as the owner asked at Stop 2. */
+/** The key of the hold that says the story could not be rendered again as the owner asked at Stop 2. */
 export const firstWatchRefusedKey = (projectId: string, storyboardId: string) =>
   `${FIRST_WATCH_REFUSED}${projectId}:${storyboardId}`;
 
-/** The key of the hold that asks for what story 1's share is short of for the render of that answer (KI-984). */
+/** The key of the hold that asks for what the story's share is short of for the render of that answer (KI-984). */
 export const firstWatchBudgetKey = (projectId: string, changeId: string) => `${FIRST_WATCH_BUDGET}${projectId}:${changeId}`;
 
 /** Story 1 and the pass (or, approved by a person, the script) a Stop 1 key is about (null: another key). */
@@ -200,7 +246,7 @@ export function firstScriptAnswered(snap: Pick<EpisodeSnapshot, 'members' | 'esc
   return moved ? { escalationId: escalation.id, heldAt, why: `story 1 moved on since its script was approved (${moved})` } : null;
 }
 
-/** Story 1 and the judgement of the render a Stop 2 key is about (null: another key). */
+/** The story and the judgement of the render a Stop 2 key is about (null: another key). */
 export function firstWatchOfKey(key: string): { projectId: string; judgementId: string } | null {
   if (!key.startsWith(`${FIRST_WATCH}:`)) return null;
   const [projectId, judgementId] = key.slice(FIRST_WATCH.length + 1).split(':');
@@ -208,7 +254,7 @@ export function firstWatchOfKey(key: string): { projectId: string; judgementId: 
 }
 
 /**
- * Why story 1 is no longer the finished story Stop 2 shows, as a clause (null: it still is). L0-EP: its owner makes it
+ * Why the story is no longer the finished one Stop 2 shows, as a clause (null: it still is). L0-EP: its owner makes it
  * again on its own pages (voiced again, storyboarded or rendered again: a job runs on it, it is back before its
  * narration, a step failed, or a newer render of it was finished and advised on), and the stop waits for the new render.
  */
@@ -222,7 +268,7 @@ export function firstMovedOn(m: Pick<MemberSnap, 'status' | 'archived' | 'active
 }
 
 /**
- * Story 1 on a hold its "Fix this" came to (KI-984; null: another key): its share or the episode's budget is short of
+ * The story on a hold its "Fix this" came to (KI-984; null: another key): its share or the episode's budget is short of
  * the render (`changeId`: the answer the hold is about), or the render could not be asked for from here.
  */
 function firstFixOfKey(key: string): { projectId: string; changeId: string | null } | null {
@@ -232,7 +278,7 @@ function firstFixOfKey(key: string): { projectId: string; changeId: string | nul
 }
 
 /**
- * Why nothing is asked any more for the render of story 1's fix, as a clause (null: it still is): the owner had the
+ * Why nothing is asked any more for the render of the story's fix, as a clause (null: it still is): the owner had the
  * story rendered on its own page meanwhile. The question stayed open beside that render, asking for money for another.
  * Only a render answers it: for as long as none was asked for since, the Director would set the same question again.
  */
@@ -243,13 +289,13 @@ function firstFixAnswered(m: Pick<MemberSnap, 'archived' | 'activeJobs' | 'lastR
 }
 
 /**
- * Stop 2, when the facts answered it since (null: they have not): story 1 moved on (firstMovedOn), so the render it
+ * Stop 2, when the facts answered it since (null: they have not): the story moved on (firstMovedOn), so the render it
  * shows is not the one to watch any more. The Director clears it itself (DirectorCtx.clearAnsweredHold), and the stop
  * comes back on the new render. Never "Make the rest": only the owner's answer lets the others start. So are the holds
  * that a "Fix this" there came to (KI-984, firstFixAnswered).
  */
 export function firstWatchAnswered(
-  snap: Pick<EpisodeSnapshot, 'members' | 'escalations' | 'episode'> & Partial<Pick<EpisodeSnapshot, 'resumes'>>,
+  snap: Pick<EpisodeSnapshot, 'members' | 'escalations' | 'episode'> & Partial<Pick<EpisodeSnapshot, 'resumes' | 'candidates'>>,
 ): { escalationId: string; heldAt: Date; why: string } | null {
   const { holdReason, heldAt } = snap.episode;
   if (!holdReason || !heldAt) return null;
@@ -259,18 +305,18 @@ export function firstWatchAnswered(
     const asked = snap.resumes?.find((r) => r.id === fix.changeId)?.createdAt ?? heldAt;
     const story = snap.members.find((x) => x.projectId === fix.projectId);
     const done = story ? firstFixAnswered(story, asked) : 'it is out of the episode';
-    const why = `nothing more is asked for the fix to story 1 (${done})`;
+    const why = `nothing more is asked for the fix to ${numberedOf(snap, fix.projectId)} (${done})`;
     return done ? { escalationId: escalation.id, heldAt, why } : null;
   }
   const of = escalation ? firstWatchOfKey(escalation.key) : null;
   if (!escalation || !of) return null;
   const m = snap.members.find((x) => x.projectId === of.projectId);
   const moved = m ? firstMovedOn(m, of.judgementId) : 'it is out of the episode';
-  return moved ? { escalationId: escalation.id, heldAt, why: `story 1 moved on since it was finished (${moved}): it is watched again once its new render is finished` } : null;
+  return moved ? { escalationId: escalation.id, heldAt, why: `${numberedOf(snap, of.projectId)} moved on since it was finished (${moved}): it is watched again once its new render is finished` } : null;
 }
 
 /**
- * What came of the owner's newest "Fix this" on story 1's finished render: nothing yet (ASK for the render again), a
+ * What came of the owner's newest "Fix this" on the story's finished render: nothing yet (ASK for the render again), a
  * new render (RENDERING), or nothing at all, because that render FAILED or was not started (REFUSED: its owner went on
  * from the hold that said it cannot be, or, KI-984, kept the video as it is where the hold asked for more for it).
  *
@@ -299,26 +345,36 @@ const FIX_CAME_TO_NOTHING = {
 
 /**
  * SCRIPTING while the option waits (null: it does not): story 1 is written, read by the owner (Stop 1), made, and
- * watched (Stop 2). A CHANGE is acted on once (a revision or a render asked for since it).
+ * watched (Stop 2); then each story they ask for next (KI-1008) is written, made and watched the same way, without a
+ * Stop 1. A CHANGE is acted on once (a revision or a render asked for since it).
  */
 export function decideFirstStory(snap: EpisodeSnapshot, live: readonly CandidateSnap[], x: FirstStoryLoad | null): Decision<FirstStoryAction> | null {
   if (!firstStoryPending(snap.episode)) return null;
-  const c = firstLive(live);
+  const making = storyBeingMade(snap, live);
+  const c = making?.story;
+  const n = making?.n ?? 1;
   const m = c ? snap.members.find((p) => p.projectId === c.projectId) : undefined;
-  if (!c || !m || !x || x.projectId !== m.projectId) return { kind: 'wait', why: 'the first story is being written; the others wait until the owner has watched it' };
+  if (!c || !m || !x || x.projectId !== m.projectId) return { kind: 'wait', why: `the ${n > 1 ? 'next' : 'first'} story is being written; the others wait until the owner has watched it` };
   const story = quotedTitle(c);
+  const numbered = `story ${n} ${story}`;
   if (snap.episode.firstStoryProjectId !== m.projectId) {
+    const approved = !!x.script && !!m.script && m.status !== 'FAILED';
+    // KI-1008: a story asked for next has no stop to read its script: it goes on once its script is approved.
+    if (n > 1 && approved && statusIndex(m.status) >= statusIndex('SCRIPT_APPROVED')) {
+      return { kind: 'act', action: { kind: 'FIRST_PASSED', projectId: m.projectId, candidateKey: c.key, scriptVersion: x.script!.version }, why: `${numbered} has its script v${x.script!.version} approved: it is made now, before the others` };
+    }
     // L0-EP: its owner had it voiced on its page (past its approved script, as at L0, where they make every step): the
     // stop to read the script is passed, and recorded as "Looks good" records it.
-    if (x.script && m.script && m.status !== 'FAILED' && statusIndex(m.status) > statusIndex('SCRIPT_APPROVED')) {
-      return { kind: 'act', action: { kind: 'FIRST_PASSED', projectId: m.projectId, candidateKey: c.key, scriptVersion: x.script.version }, why: `story 1 ${story} was voiced on its own page after its script v${x.script.version} was approved: the stop to read the script is passed` };
+    if (approved && statusIndex(m.status) > statusIndex('SCRIPT_APPROVED')) {
+      return { kind: 'act', action: { kind: 'FIRST_PASSED', projectId: m.projectId, candidateKey: c.key, scriptVersion: x.script!.version }, why: `${numbered} was voiced on its own page after its script v${x.script!.version} was approved: the stop to read the script is passed` };
     }
-    if (m.status !== 'SCRIPT_APPROVED' || !m.script || !x.script) return { kind: 'wait', why: `story 1 ${story} is being written: the owner reads its script once it is approved` };
+    if (n > 1) return { kind: 'wait', why: `${numbered} is being written: it is made once its script is approved` };
+    if (m.status !== 'SCRIPT_APPROVED' || !m.script || !x.script) return { kind: 'wait', why: `${numbered} is being written: the owner reads its script once it is approved` };
     const key = firstScriptKey(m.projectId, x.script.judgementId ?? x.script.id);
     const change = resumedFor(snap, key, 'CHANGE');
     if (change) {
-      if (x.revisedAt && x.revisedAt.getTime() >= change.createdAt.getTime()) return { kind: 'wait', why: `story 1 ${story}'s script is being changed as the owner asked` };
-      return { kind: 'act', action: { kind: 'FIRST_REVISE', projectId: m.projectId, candidateKey: c.key, baseVersion: x.script.version, words: change.note ?? '' }, why: `the owner asked for a change to story 1 ${story}'s script` };
+      if (x.revisedAt && x.revisedAt.getTime() >= change.createdAt.getTime()) return { kind: 'wait', why: `${numbered}'s script is being changed as the owner asked` };
+      return { kind: 'act', action: { kind: 'FIRST_REVISE', projectId: m.projectId, candidateKey: c.key, baseVersion: x.script.version, words: change.note ?? '' }, why: `the owner asked for a change to ${numbered}'s script` };
     }
     // "Looks good" sets first_story_project_id in the same transaction as the answer: an answer without it is not one.
     return {
@@ -337,30 +393,31 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
       },
     };
   }
-  if (!x.render) return { kind: 'wait', why: `story 1 ${story} is being voiced, storyboarded and rendered: the owner watches it once its render is finished (and passed, where the Judge decides it)` };
+  if (!x.render) return { kind: 'wait', why: `${numbered} is being voiced, storyboarded and rendered: the owner watches it once its render is finished (and passed, where the Judge decides it)` };
   const key = firstWatchKey(m.projectId, x.render.judgementId);
   const change = resumedFor(snap, key, 'CHANGE');
   const fix = change ? fixOutcome(snap, { ...x, storyboardId: x.render.storyboardId }, change) : null;
   if (change && fix === 'RENDERING') {
-    return { kind: 'wait', why: `story 1 ${story} is being rendered again with the owner's fixes` };
+    return { kind: 'wait', why: `${numbered} is being rendered again with the owner's fixes` };
   }
   if (change && fix === 'ASK') {
     return {
       kind: 'act',
       action: { kind: 'FIRST_RENDER_AGAIN', projectId: m.projectId, candidateKey: c.key, title: c.title, renderId: x.render.id, storyboardId: x.render.storyboardId, words: change.note ?? '', change: { id: change.id, createdAt: change.createdAt } },
-      why: `the owner asked for a fix to story 1 ${story}`,
+      why: `the owner asked for a fix to ${numbered}`,
     };
   }
   const moved = firstMovedOn(m, x.render.judgementId);
   if (moved) {
     const until = 'the owner watches it once its new render is finished';
-    return { kind: 'wait', why: `story 1 ${story} is being made again (${moved}): ${until}` };
+    return { kind: 'wait', why: `${numbered} is being made again (${moved}): ${until}` };
   }
   // KI-968: under the same key, so the owner's next "Fix this" is a new one, and "Make the rest" keeps this render.
   const unmade = fix === 'FAILED' || fix === 'REFUSED' ? FIX_CAME_TO_NOTHING[fix] : null;
   const { advice } = x.render;
   // PHONE-5: what it was made without, as the snapshot reads it of the story's newest finished render (this one).
   const said = [m.missing, unmade].filter(Boolean).join(' ');
+  const others = n > 1 ? 'the next story is' : 'the other stories are';
   return {
     kind: 'hold',
     hold: {
@@ -368,12 +425,14 @@ export function decideFirstStory(snap: EpisodeSnapshot, live: readonly Candidate
       code: 'first-watch',
       key,
       message: advice
-        ? `Story ${story} is finished: watch it before the other stories are made. ${said ? `${said} ` : ''}"Make the rest" keeps this render as story 1. The Judge only advised on it (${advice.verdict}): ${advice.summary}`.slice(0, 1900)
-        : `Story ${story} is finished and passed the Judge: watch it before the other stories are made${said ? `. ${said}` : ''}`,
+        ? `Story ${story} is finished: watch it before ${others} made. ${said ? `${said} ` : ''}"Make the rest" keeps this render as story ${n}. The Judge only advised on it (${advice.verdict}): ${advice.summary}`.slice(0, 1900)
+        : `Story ${story} is finished and passed the Judge: watch it before ${others} made${said ? `. ${said}` : ''}`,
       choices: [
         { action: 'CONTINUE', label: 'Make the rest: start the other stories' },
         { action: 'CHANGE', label: 'Fix this: render it again as I say' },
       ],
+      // KI-1008: which story it is, for whoever names it by its number (absent on a hold set before: story 1).
+      numbers: { story: n },
     },
   };
 }
@@ -441,10 +500,10 @@ async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
       cannot,
     };
     const done = await askForRender(ctx, snap, ask, lockEpisode);
-    if (done === 'did') ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, 'the Director asked for story 1 to be rendered again as the owner said');
+    if (done === 'did') ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, 'the Director asked for the story to be rendered again as the owner said');
     return done;
   } catch (err) {
-    ctx.logger.warn({ err, episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, "story 1 cannot be rendered again as the owner asked");
+    ctx.logger.warn({ err, episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, "the story cannot be rendered again as the owner asked");
     return { hold: cannot(err instanceof Error ? err.message.replace(/\.$/, '') : String(err)) };
   }
 }
@@ -452,17 +511,19 @@ async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
 /**
  * FIRST_PASSED (L0-EP): story 1 was voiced on its own page, past its approved script: the stop to read it is passed,
  * recorded as "Looks good" records it (first_story_project_id), under the episode's lock and only while the option
- * waits with no story passed yet and nothing held.
+ * waits, nothing is held, and the story passed is still the one the decision saw (none; or a story that is out since,
+ * whose replacement was never let through). KI-1008: so does a story asked for next, once its script is approved.
  */
 async function applyPassed(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<FirstStoryAction, { kind: 'FIRST_PASSED' }>): Promise<Applied> {
   const done = await ctx.db.$transaction(async (tx) => {
     const e = await lockEpisode(tx, snap.episode.id);
-    if (!e || e.status !== 'SCRIPTING' || e.holdReason !== null || !e.oneStoryFirst || e.restStartedAt || e.firstStoryProjectId) return false;
+    if (!e || e.status !== 'SCRIPTING' || e.holdReason !== null || !e.oneStoryFirst || e.restStartedAt) return false;
+    if (e.firstStoryProjectId !== (snap.episode.firstStoryProjectId ?? null)) return false;
     await tx.episode.update({ where: { id: e.id }, data: { firstStoryProjectId: a.projectId } });
     return true;
   });
   if (!done) return { wait: 'the episode changed meanwhile' };
-  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId, scriptVersion: a.scriptVersion }, 'story 1 was voiced on its own page: the stop to read its script is passed');
+  ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId, scriptVersion: a.scriptVersion }, 'the story made on its own goes on past its approved script');
   return 'did';
 }
 

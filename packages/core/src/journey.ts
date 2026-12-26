@@ -331,7 +331,7 @@ export const JOURNEY_WORDS = {
     HELD: 'Waiting for you: it is on hold',
     /** "Make one story first" (PILOT-SAFE-1, SW-040): its two stops. */
     HELD_FIRST_SCRIPT: 'Waiting for you: read story 1’s script',
-    HELD_FIRST_WATCH: 'Waiting for you: watch story 1',
+    HELD_FIRST_WATCH: 'Waiting for you: watch story {n}',
     /** L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page. */
     HELD_FRAME: 'Waiting for you: the presenter’s lines',
     NEXT: 'Getting the next step ready',
@@ -587,7 +587,7 @@ export function episodeOutSentence(p: { status: string; privacy: string; publish
 
 /** What an episode's journey reads: the merged episode contracts, and each story's own row. */
 export interface EpisodeJourneyInput {
-  episode: Pick<EpisodeView, 'status' | 'storiesTarget' | 'pilot' | 'hold' | 'candidates' | 'segments'>;
+  episode: Pick<EpisodeView, 'status' | 'storiesTarget' | 'pilot' | 'hold' | 'candidates' | 'segments'> & Partial<Pick<EpisodeView, 'firstStory'>>;
   stories: readonly EpisodeJourneyStory[];
   /** Machine work left as the progress model estimates it; absent or null: nothing is said about time. */
   left?: ProductionProgress['timing']['left'];
@@ -723,7 +723,7 @@ export function deriveEpisodeJourney(input: EpisodeJourneyInput): Journey {
   } else if (held) {
     tone = 'YOU';
     const kind = holdKindOf(e.hold!.reason);
-    text = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? w.episode.HELD_FIRST_WATCH : kind === 'frame' ? w.episode.HELD_FRAME : w.episode.HELD;
+    text = kind === 'first-script' ? w.episode.HELD_FIRST_SCRIPT : kind === 'first-watch' ? fill(w.episode.HELD_FIRST_WATCH, { n: e.firstStory?.n ?? 1 }) : kind === 'frame' ? w.episode.HELD_FRAME : w.episode.HELD;
     more = kind === 'frame' ? w.more.heldFrame : w.more.held;
   } else if (LANE_STATUSES.has(e.status)) {
     const working = numbers('NOW');

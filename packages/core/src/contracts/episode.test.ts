@@ -27,6 +27,7 @@ import {
   SUGGEST_MORE,
   formatStoryCount,
   holdKindOf,
+  keptStoriesOf,
   MAX_OWNER_NOTES,
   ownerNoteLine,
   ownerNotesMetadata,
@@ -536,8 +537,32 @@ describe('"Make one story first" (PILOT-SAFE-1, SW-040)', () => {
     expect(holdKindOf('first-watch: Story K1 "X" is finished')).toBe('first-watch');
   });
 
+  it('a "go on" may name the story to make next, and any answer may say which question it is for (KI-1008)', () => {
+    expect(EpisodeResumeInput.parse({ action: 'CONTINUE', candidateKey: 'K3' })).toEqual({ action: 'CONTINUE', candidateKey: 'K3' });
+    expect(EpisodeResumeInput.safeParse({ action: 'CONTINUE', candidateKey: 'The second one' }).success).toBe(false);
+    for (const action of ['ACCEPT', 'PROCEED', 'RETRY'] as const) expect(EpisodeResumeInput.safeParse({ action, candidateKey: 'K3' }).success, action).toBe(false);
+    const heldAt = '2026-12-26T10:15:30.123Z';
+    expect(EpisodeResumeInput.parse({ action: 'CONTINUE', heldAt }).heldAt).toBe(heldAt);
+    expect(EpisodeResumeInput.safeParse({ action: 'CONTINUE', heldAt: 'just now' }).success).toBe(false);
+  });
+
+  it('reads the stories kept one at a time from the answers: each once, oldest first, with the one asked for next (KI-1008)', () => {
+    const at = (min: number) => new Date(Date.UTC(2026, 11, 26, 10, min));
+    const kept = keptStoriesOf([
+      { candidateKey: null, createdAt: at(1) },
+      { keptStory: 'p1', candidateKey: 'K3', createdAt: at(2) },
+      { keptStory: null, candidateKey: 'K9', createdAt: at(3) },
+      { keptStory: 'p3', candidateKey: null, createdAt: at(4) },
+      { keptStory: 'p1', candidateKey: 'K4', createdAt: at(5) },
+    ]);
+    expect(kept).toEqual([{ projectId: 'p1', at: at(2), next: 'K3' }, { projectId: 'p3', at: at(4), next: null }]);
+    expect(keptStoriesOf([])).toEqual([]);
+  });
+
   it('carries the owner’s notes into the other stories’ briefs, as said', () => {
     expect(ownerNoteLine('  Slower at the start. ')).toBe('The owner said, about story 1: Slower at the start.');
+    expect(ownerNoteLine('Slower.', 3)).toBe('The owner said, about story 3: Slower.');
+    expect(ownerNoteLine('Slower.', null)).toBe('The owner said, about a story that is no longer in the episode: Slower.');
     expect(ownerNotesOf({ ownerNotes: [ownerNoteLine('One'), '  ', 3, ownerNoteLine('Two')] })).toEqual(['The owner said, about story 1: One', 'The owner said, about story 1: Two']);
     for (const none of [null, undefined, 'x', {}, { ownerNotes: 'One' }]) expect(ownerNotesOf(none)).toEqual([]);
   });

@@ -1,4 +1,5 @@
-import { DECISION_KEYS, EPISODE_ESCALATED, EPISODE_RESUMED, EpisodeEscalatedData, EpisodeResumedData, ownerNotesWithStops, runtimeTarget } from '@docengine/core';
+import { randomUUID } from 'node:crypto';
+import { DECISION_KEYS, EPISODE_ESCALATED, EPISODE_RESUMED, EpisodeEscalatedData, EpisodeResumedData, ownerHold, ownerNotesWithStops, runtimeTarget } from '@docengine/core';
 import type { Prisma } from '@docengine/database';
 import { ProjectService } from '@docengine/pipeline';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -139,6 +140,193 @@ describe('the rest of an episode made one story first (KI-972)', () => {
     }
     const commissioned = await db.projectEvent.findMany({ where: { projectId: ep.frameProjectId, type: EPISODE_STORY_COMMISSIONED }, orderBy: { createdAt: 'asc' } });
     expect(commissioned.map((e) => (e.data as { aimMaxMinutes: number | null }).aimMaxMinutes)).toEqual([null, 6, 6, 6]);
+  });
+});
+
+describe('the story its owner asked for next, made on its own (KI-1008)', () => {
+  type Seeded = Awaited<ReturnType<typeof seedGate1Approved>>;
+  const LATE = 'That question has been answered already. The page now shows the next one.';
+
+  /** The episode held at "Watch story n" for `story`, as the pilot's row is: the escalation the older code wrote, with no number on it. */
+  async function watching(ep: Seeded, story: string): Promise<string> {
+    const heldAt = new Date();
+    const message = 'Story K1 "The Lake That Exploded" is finished and passed the Judge: watch it before the other stories are made';
+    const choices = [{ action: 'CONTINUE', label: 'Make the rest: start the other stories' }, { action: 'CHANGE', label: 'Fix this: render it again as I say' }];
+    const data = EpisodeEscalatedData.parse({ episodeId: ep.episodeId, kind: 'first-watch', code: 'first-watch', key: `first-watch:${story}:${randomUUID()}`, status: 'SCRIPTING', message, choices });
+    await db.projectEvent.create({ data: { projectId: ep.frameProjectId, type: EPISODE_ESCALATED, message, data: JSON.parse(JSON.stringify(data)) as Prisma.InputJsonValue, createdAt: heldAt } });
+    await db.episode.update({ where: { id: ep.episodeId }, data: { status: 'SCRIPTING', firstStoryProjectId: story, holdReason: `first-watch: ${message}`, heldAt } });
+    return heldAt.toISOString();
+  }
+
+  /** A story researched, accepted by the Judge and scripted at 7:54. */
+  async function written(story: string): Promise<void> {
+    await researched(db, story);
+    await scriptCommission(db, story, 'ACCEPTED');
+    await scriptApproved(db, story, { estimatedSec: 474 });
+  }
+
+  /** Story 1 (K1) alone made and finished, its owner asked to watch it. */
+  async function storyOneWatched(o: Parameters<typeof seedGate1Approved>[1] = {}) {
+    const ep = await seedGate1Approved(db, { stories: 4, ...o });
+    await db.episode.update({ where: { id: ep.episodeId }, data: { oneStoryFirst: true } });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    const k1 = await storyOf(db, ep.episodeId, 'K1');
+    await written(k1);
+    await d.advance(ep.episodeId, 'test');
+    return { ep, k1, heldAt: await watching(ep, k1) };
+  }
+
+  /** The stories started and not replaced, by key, in the order the pages number them. */
+  const started = async (episodeId: string) => (await db.episodeCandidate.findMany({ where: { episodeId, project: { archivedAt: null } }, orderBy: { rank: 'asc' } })).map((c) => c.candidateKey);
+  const order = async (episodeId: string) => Object.keys(await candidates(episodeId));
+  const rowOf = (episodeId: string) => db.episode.findUniqueOrThrow({ where: { id: episodeId } });
+  const lookThrice = async (episodeId: string, d = director()) => {
+    for (let i = 0; i < 3; i++) await d.advance(episodeId, 'test');
+  };
+
+  it('two taps start one story; a restart before it is commissioned starts that one, as story 2, and no other', async () => {
+    const { ep, k1, heldAt } = await storyOneWatched();
+    const before = await order(ep.episodeId);
+    const taps = await Promise.allSettled([1, 2].map(() => ep.episodes.resume(ep.episodeId, { action: 'CONTINUE', candidateKey: 'K3', heldAt }, 'owner')));
+    expect(taps.map((t) => t.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(taps.find((t) => t.status === 'rejected')).toMatchObject({ reason: { message: 'That question has been answered already.' } });
+    expect(await resumes(ep.frameProjectId)).toMatchObject([{ action: 'CONTINUE', kind: 'first-watch', candidateKey: 'K3', keptStory: k1 }]);
+    const said = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_RESUMED } });
+    expect(said.message).toBe('owner cleared the hold (first-watch): Make K3 "The Mouse Utopia" next');
+    expect(await rowOf(ep.episodeId)).toMatchObject({ holdReason: null, firstStoryProjectId: null, restStartedAt: null, storiesTarget: 4 });
+    // Asked for, nothing of it exists yet. It stands second; the others keep the order they had.
+    expect(await started(ep.episodeId)).toEqual(['K1']);
+    expect(await order(ep.episodeId)).toEqual(['K1', 'K3', ...before.filter((k) => k !== 'K1' && k !== 'K3')]);
+
+    // Each of these directors is a new one, as after a restart: it reads the answer from the database.
+    await lookThrice(ep.episodeId);
+    await lookThrice(ep.episodeId);
+    expect(await started(ep.episodeId)).toEqual(['K1', 'K3']);
+    expect(await rowOf(ep.episodeId)).toMatchObject({ status: 'COMMISSIONING', holdReason: null, replacementsUsed: 0, restStartedAt: null });
+    const k3 = await storyOf(db, ep.episodeId, 'K3');
+    expect(await db.job.findMany({ where: { type: 'RESEARCH', status: 'QUEUED', project: { episodeId: ep.episodeId } }, select: { projectId: true } })).toEqual([{ projectId: k3 }]);
+    // Its length is still one of the three to come (KI-972), not all the room story 1 left.
+    const event = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_STORY_COMMISSIONED, data: { path: ['candidateKey'], equals: 'K3' } } });
+    expect(event.data).toMatchObject({ replacement: false, aimMaxMinutes: 6, commitmentUsd: 16 });
+  });
+
+  it('an old page starts nothing: another question, a story that is no longer waiting, or no question about the next story', async () => {
+    const { ep, k1, heldAt } = await storyOneWatched();
+    const answer = (input: Parameters<typeof ep.episodes.resume>[1]) => ep.episodes.resume(ep.episodeId, input, 'owner');
+    const row = await rowOf(ep.episodeId);
+    const ranks = await order(ep.episodeId);
+    // The page was read before this question was asked.
+    const earlier = new Date(Date.parse(heldAt) - 60_000).toISOString();
+    for (const input of [{ action: 'CONTINUE' as const }, { action: 'CONTINUE' as const, candidateKey: 'K3' }, { action: 'CHANGE' as const, note: 'Slower.' }]) {
+      await expect(answer({ ...input, heldAt: earlier })).rejects.toThrow(LATE);
+    }
+    // Started already, or out of the pitch, or never in it.
+    await db.episodeCandidate.update({ where: { id: ep.candidates.K4! }, data: { status: 'REJECTED' } });
+    for (const candidateKey of ['K1', 'K4', 'K77']) {
+      await expect(answer({ action: 'CONTINUE', candidateKey, heldAt })).rejects.toThrow('The story you picked is not waiting to be made any more. Nothing was started: pick another one');
+    }
+    expect(await rowOf(ep.episodeId)).toEqual(row);
+    expect(await order(ep.episodeId)).toEqual(ranks);
+    expect(await resumes(ep.frameProjectId)).toEqual([]);
+    expect(await started(ep.episodeId)).toEqual(['K1']);
+
+    // A story named at a question that is not about the next one.
+    await db.episode.update({ where: { id: ep.episodeId }, data: { heldAt: null, holdReason: null } });
+    const script = await watching(ep, k1);
+    const escalation = await db.projectEvent.findFirstOrThrow({ where: { projectId: ep.frameProjectId, type: EPISODE_ESCALATED }, orderBy: [{ createdAt: 'desc' }] });
+    const data = { ...(escalation.data as Record<string, unknown>), kind: 'first-script', code: 'first-script', key: `first-script:${k1}:${randomUUID()}` };
+    await db.projectEvent.update({ where: { id: escalation.id }, data: { data: data as Prisma.InputJsonValue } });
+    await expect(answer({ action: 'CONTINUE', candidateKey: 'K3', heldAt: script })).rejects.toThrow('The episode is not asking which story to make next. Nothing was started');
+    expect(await started(ep.episodeId)).toEqual(['K1']);
+  });
+
+  it('its research fails: one story takes its place, as any replaced story is, and no second one starts beside it', async () => {
+    const { ep, heldAt } = await storyOneWatched();
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE', candidateKey: 'K3', heldAt }, 'owner');
+    await lookThrice(ep.episodeId);
+    await researchFailed(db, await storyOf(db, ep.episodeId, 'K3'), 'NonRetryableError: Discovery found no usable sources');
+    await lookThrice(ep.episodeId);
+    const now = await started(ep.episodeId);
+    expect(now).toHaveLength(2);
+    expect(now[0]).toBe('K1');
+    expect(now).not.toContain('K3');
+    expect(await rowOf(ep.episodeId)).toMatchObject({ status: 'COMMISSIONING', holdReason: null, replacementsUsed: 1, restStartedAt: null });
+    // Accepted, it goes on to its script, and the two places after it stay closed.
+    await written(await storyOf(db, ep.episodeId, now[1]!));
+    await lookThrice(ep.episodeId);
+    expect(await rowOf(ep.episodeId)).toMatchObject({ status: 'SCRIPTING', holdReason: null, firstStoryProjectId: await storyOf(db, ep.episodeId, now[1]!) });
+    expect(await started(ep.episodeId)).toEqual(now);
+  });
+
+  it('no room for it: the hold asks for the budget of that one story; once raised, it starts, and nothing else does', async () => {
+    // The presenter's $6 and story 1's $16 of $36: $14 is left, and a story's share is $16.
+    const { ep, heldAt } = await storyOneWatched({ episodeCapUsd: 36 });
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE', candidateKey: 'K3', heldAt }, 'owner');
+    await lookThrice(ep.episodeId);
+    expect(await started(ep.episodeId)).toEqual(['K1']);
+    const held = (await escalations(ep.frameProjectId)).at(-1)!;
+    expect(held).toMatchObject({ kind: 'budget', key: 'budget:commission:K3', numbers: { requestedUsd: 16, headroomUsd: 14, raiseToUsd: 38 } });
+    // What the owner reads: the budget that starts this one story first, and never that figure as the whole episode's.
+    const said = ownerHold({ kind: held.kind, code: held.code, message: held.message, choices: held.choices, titles: { K3: 'The Mouse Utopia' } }, { researchUsd: 4.5, pitchUsd: 1, lookUsd: 1, expectedTotalUsd: 177.5 });
+    expect(said.sentence).toBe('There is not enough left in this episode’s budget to start “The Mouse Utopia”. It needs to be at least $38 to start it. To finish the episode, it needs to be about $178 (an estimate of what the whole episode costs).');
+    // This is another question: a story cannot be named at it.
+    await expect(ep.episodes.resume(ep.episodeId, { action: 'CONTINUE', candidateKey: 'K2' }, 'owner')).rejects.toThrow(/not asking which story to make next/);
+
+    await ep.episodes.setCap(ep.episodeId, { capUsd: 38 }, 'owner');
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE' }, 'owner');
+    await lookThrice(ep.episodeId);
+    expect(await started(ep.episodeId)).toEqual(['K1', 'K3']);
+    expect((await rowOf(ep.episodeId)).holdReason).toBeNull();
+  });
+
+  it('the episode stopped before it is commissioned starts nothing', async () => {
+    const { ep, k1, heldAt } = await storyOneWatched();
+    await ep.episodes.resume(ep.episodeId, { action: 'CONTINUE', candidateKey: 'K3', heldAt }, 'owner');
+    await ep.episodes.cancel(ep.episodeId, 'owner');
+    await lookThrice(ep.episodeId);
+    // Story 1's project alone, archived with the episode.
+    expect(await db.project.findMany({ where: { episodeId: ep.episodeId, kind: 'EPISODE_STORY' }, select: { id: true } })).toEqual([{ id: k1 }]);
+    expect(await rowOf(ep.episodeId)).toMatchObject({ status: 'CANCELLED', restStartedAt: null });
+  });
+
+  it('"Make all the others now" starts them all, after story 1 or after a later one; so does asking for the last one', async () => {
+    // Right after story 1, as "Make the rest" always did.
+    const a = await storyOneWatched();
+    await a.ep.episodes.resume(a.ep.episodeId, { action: 'CONTINUE', heldAt: a.heldAt }, 'owner');
+    expect((await rowOf(a.ep.episodeId)).restStartedAt).toBeInstanceOf(Date);
+    await lookThrice(a.ep.episodeId);
+    expect(await started(a.ep.episodeId)).toEqual(['K1', 'K2', 'K3', 'K4']);
+
+    // After the story asked for next.
+    const b = await storyOneWatched();
+    await b.ep.episodes.resume(b.ep.episodeId, { action: 'CONTINUE', candidateKey: 'K3', heldAt: b.heldAt }, 'owner');
+    await lookThrice(b.ep.episodeId);
+    const k3 = await storyOf(db, b.ep.episodeId, 'K3');
+    await written(k3);
+    await lookThrice(b.ep.episodeId);
+    await db.reviewNote.create({ data: { channelId: b.ep.channelId, projectId: k3, targetKind: 'episode', targetRef: b.ep.episodeId, text: 'Slower at the end.', author: 'owner' } });
+    await b.ep.episodes.resume(b.ep.episodeId, { action: 'CONTINUE', heldAt: await watching(b.ep, k3) }, 'owner');
+    await lookThrice(b.ep.episodeId);
+    expect(await started(b.ep.episodeId)).toEqual(['K1', 'K3', 'K2', 'K4']);
+    expect(await rowOf(b.ep.episodeId)).toMatchObject({ replacementsUsed: 0, holdReason: null });
+    // What was said about it reaches the stories after it, under its own number.
+    const k2 = await db.project.findUniqueOrThrow({ where: { id: await storyOf(db, b.ep.episodeId, 'K2') } });
+    expect(ownerNotesWithStops(k2.metadata)).toEqual([{ line: 'The owner said, about story 2: Slower at the end.', stop: null }]);
+
+    // The last of a three-story episode: nothing is left to choose after it, so the episode goes on as any other.
+    const c = await storyOneWatched({ stories: 3 });
+    await c.ep.episodes.resume(c.ep.episodeId, { action: 'CONTINUE', candidateKey: 'K2', heldAt: c.heldAt }, 'owner');
+    await lookThrice(c.ep.episodeId);
+    const second = await storyOf(db, c.ep.episodeId, 'K2');
+    await written(second);
+    await lookThrice(c.ep.episodeId);
+    await c.ep.episodes.resume(c.ep.episodeId, { action: 'CONTINUE', candidateKey: 'K5', heldAt: await watching(c.ep, second) }, 'owner');
+    expect((await rowOf(c.ep.episodeId)).restStartedAt).toBeInstanceOf(Date);
+    await lookThrice(c.ep.episodeId);
+    expect(await started(c.ep.episodeId)).toEqual(['K1', 'K2', 'K5']);
+    const { keptStory, candidateKey } = (await resumes(c.ep.frameProjectId)).at(-1)!;
+    expect([keptStory, candidateKey]).toEqual([second, 'K5']);
   });
 });
 

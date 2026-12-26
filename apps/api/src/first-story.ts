@@ -3,7 +3,9 @@ import { getEffectiveGuide, libraryCaller, projectGuide, sampleVoice, voiceUsd }
 import {
   EPISODE_RESUMED,
   EpisodeEscalatedData,
+  EpisodeResumedData,
   holdKindOf,
+  keptStoriesOf,
   missingDrawings,
   missingSentence,
   ownerHold,
@@ -14,6 +16,7 @@ import {
   type FirstStoryStop,
   type FirstStoryTermSampleInput,
   type JudgeScore,
+  type KeptStory,
   type Rubric,
 } from '@docengine/core';
 import { APPROVED_WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
@@ -27,7 +30,8 @@ import { mediaUrl } from './media.ts';
 /**
  * "Make one story first" (PILOT-SAFE-1, SW-040) on the episode's page: the option's state (on the episode view), its
  * default at Gate 1, and the first story's section at either stop (the script as it will be spoken with the Judge's
- * scores and notes, the names to hear, the finished story with its captions, the owner's notes).
+ * scores and notes, the names to hear, the finished story with its captions, the owner's notes). KI-1008: at the second
+ * stop, the stories that can be asked for next; the section is then about the one asked for, until the last is.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -38,6 +42,10 @@ const TERM_ROLE = 'first-story-term';
 
 type FirstStoryEpisode = { oneStoryFirst: boolean; firstStoryProjectId: string | null; restStartedAt: Date | null; holdReason: string | null };
 type FirstStoryCandidate = { status: string; rank: number; candidateKey: string; title: string; projectId: string | null };
+const byRank = (a: FirstStoryCandidate, b: FirstStoryCandidate) => a.rank - b.rank;
+/** The candidates in the episode, by their stored rank: a story's place among them is its number on the pages. */
+const inEpisode = (candidates: readonly FirstStoryCandidate[]) =>
+  candidates.filter((c) => (c.status === 'ACCEPTED' || c.status === 'RESEARCHING') && c.projectId).sort(byRank);
 
 /** The stop the hold is (null: none of the two). */
 export function stopOfHold(holdReason: string | null): FirstStoryStop | null {
@@ -45,19 +53,53 @@ export function stopOfHold(holdReason: string | null): FirstStoryStop | null {
   return kind === 'first-script' ? 'READ' : kind === 'first-watch' ? 'WATCH' : null;
 }
 
-/** The story made first: the one the owner passed, else the first live story by rank. */
-function firstCandidate(e: Pick<FirstStoryEpisode, 'firstStoryProjectId'>, candidates: readonly FirstStoryCandidate[]): FirstStoryCandidate | null {
-  if (e.firstStoryProjectId) return candidates.find((c) => c.projectId === e.firstStoryProjectId) ?? null;
-  return [...candidates].filter((c) => (c.status === 'ACCEPTED' || c.status === 'RESEARCHING') && c.projectId).sort((a, b) => a.rank - b.rank)[0] ?? null;
+/** KI-1008: the kept stories that are still in the episode. */
+const keptStill = (candidates: readonly FirstStoryCandidate[], kept: readonly KeptStory[]) => {
+  const live = new Set(inEpisode(candidates).map((c) => c.projectId));
+  return kept.filter((k) => live.has(k.projectId));
+};
+
+/**
+ * The story being made, and its number: the one the owner passed, else the first story in the episode by rank that they
+ * have not kept yet (KI-1008), else the one they asked for next, before it is started (null: none).
+ */
+function storyAtHand(e: Pick<FirstStoryEpisode, 'firstStoryProjectId'>, candidates: readonly FirstStoryCandidate[], kept: readonly KeptStory[]): { story: FirstStoryCandidate | null; n: number } {
+  const live = inEpisode(candidates);
+  const done = new Set(kept.map((k) => k.projectId));
+  const next = kept.at(-1)?.next;
+  const story = e.firstStoryProjectId
+    ? candidates.find((c) => c.projectId === e.firstStoryProjectId)
+    : (live.find((c) => !done.has(c.projectId!)) ?? (next ? candidates.find((c) => c.candidateKey === next && c.projectId === null) : undefined));
+  const place = story ? live.indexOf(story) : -1;
+  return { story: story ?? null, n: place >= 0 ? place + 1 : keptStill(candidates, kept).length + 1 };
 }
 
-/** Where the first story stands (null: the option is off). */
-export function firstStoryState(e: FirstStoryEpisode, candidates: readonly FirstStoryCandidate[]): EpisodeFirstStoryState | null {
+/** Where the story being made stands (null: the option is off). `kept`: the stories kept one at a time (KI-1008). */
+export function firstStoryState(e: FirstStoryEpisode, candidates: readonly FirstStoryCandidate[], kept: readonly KeptStory[] = []): EpisodeFirstStoryState | null {
   if (!e.oneStoryFirst) return null;
-  const c = firstCandidate(e, candidates);
+  const { story: c, n } = storyAtHand(e, candidates, kept);
   const stop = stopOfHold(e.holdReason);
   const stage = e.restStartedAt ? 'REST' : stop === 'WATCH' ? 'WATCH' : stop === 'READ' ? 'READ' : e.firstStoryProjectId ? 'MAKING' : 'WRITING';
-  return { stage, projectId: c?.projectId ?? null, title: c?.title ?? null, restStartedAt: e.restStartedAt?.toISOString() ?? null };
+  return { stage, projectId: c?.projectId ?? null, title: c?.title ?? null, restStartedAt: e.restStartedAt?.toISOString() ?? null, n };
+}
+
+/** How many stories are still to start at "Watch story n": all but the one watched and those kept before it (KI-1008). */
+export const storiesToStart = (storiesTarget: number, candidates: readonly FirstStoryCandidate[], kept: readonly KeptStory[]): number =>
+  Math.max(0, storiesTarget - 1 - keptStill(candidates, kept).length);
+
+/** KI-1008: the stories its owner kept one at a time, from an episode's answers (EPISODE_RESUMED rows, oldest first). */
+export function keptFrom(answers: readonly { data: unknown; createdAt: Date }[]): KeptStory[] {
+  return keptStoriesOf(
+    answers.flatMap((a) => {
+      const d = EpisodeResumedData.safeParse(a.data);
+      return d.success ? [{ keptStory: d.data.keptStory ?? null, candidateKey: d.data.candidateKey, createdAt: a.createdAt }] : [];
+    }),
+  );
+}
+
+async function loadKept(db: Database, frameProjectId: string): Promise<KeptStory[]> {
+  const AND = [{ data: { path: ['action'], equals: 'CONTINUE' } }, { data: { path: ['code'], equals: 'first-watch' } }];
+  return keptFrom(await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_RESUMED, AND }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { data: true, createdAt: true } }));
 }
 
 /** The episode statuses that are Gate 2 or after it (a rejection is Gate 2's answer). */
@@ -268,11 +310,12 @@ export async function firstStorySpend(db: Database, projectId: string): Promise<
  * them the stop asks again, and its box starts with them (core ownerHold decides whether): up to 1,000 characters were
  * typed again, on a phone.
  */
-async function lastFixWords(db: Database, frameProjectId: string): Promise<string | null> {
+async function lastFixWords(db: Database, frameProjectId: string, since: Date | null): Promise<string | null> {
   const asked = await db.projectEvent.findFirst({
     where: {
       projectId: frameProjectId,
       type: EPISODE_RESUMED,
+      ...(since ? { createdAt: { gt: since } } : {}),
       AND: [{ data: { path: ['action'], equals: 'CHANGE' } }, { data: { path: ['code'], equals: 'first-watch' } }],
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -286,10 +329,11 @@ async function lastFixWords(db: Database, frameProjectId: string): Promise<strin
 export async function loadFirstStory(db: Database, providers: ProviderSet, id: string): Promise<EpisodeFirstStoryView> {
   const e = await episodeOf(db, id);
   if (!e.oneStoryFirst) throw new ConflictError('This episode makes all its stories at once: it was not started with "Make one story first"');
-  const candidates = await db.episodeCandidate.findMany({ where: { episodeId: e.id }, select: { status: true, rank: true, candidateKey: true, title: true, projectId: true } });
-  const state = firstStoryState(e, candidates)!;
+  const candidates = await db.episodeCandidate.findMany({ where: { episodeId: e.id }, select: { status: true, rank: true, candidateKey: true, title: true, hook: true, projectId: true } });
+  const keptStories = await loadKept(db, e.frameProjectId);
+  const state = firstStoryState(e, candidates, keptStories)!;
   const stop = stopOfHold(e.holdReason);
-  const c = firstCandidate(e, candidates);
+  const { story: c, n } = storyAtHand(e, candidates, keptStories);
   const projectId = c?.projectId ?? null;
   const notes = await db.reviewNote.findMany({ where: { targetKind: 'episode', targetRef: e.id }, orderBy: { createdAt: 'asc' } });
 
@@ -299,7 +343,8 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
     const ev = await db.projectEvent.findFirst({ where: { projectId: e.frameProjectId, type: 'EPISODE_ESCALATED', createdAt: e.heldAt }, orderBy: { id: 'desc' }, select: { data: true } });
     const held = EpisodeEscalatedData.safeParse(ev?.data);
     if (held.success && STOP_KEY.test(held.data.key)) {
-      const lastFix = stop === 'WATCH' ? await lastFixWords(db, e.frameProjectId) : null;
+      // KI-1008: said of this story alone, so after the one before it was kept.
+      const lastFix = stop === 'WATCH' ? await lastFixWords(db, e.frameProjectId, keptStories.at(-1)?.at ?? null) : null;
       const { kind, code, message } = held.data;
       const titles = c ? { [c.candidateKey]: c.title } : {};
       choices = ownerHold({ kind, code, message, choices: held.data.choices, titles, lastFix }).choices;
@@ -362,6 +407,10 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
       }
     }
   }
+  // KI-1008: what can be asked for next: the stories still suggested, in the order they would be made.
+  const stories = storiesToStart(e.storiesTarget, candidates, keptStories);
+  const open = stop === 'WATCH' && choices.length > 0 && stories > 0;
+  const next = open ? candidates.filter((x) => x.status === 'PITCHED' && !x.projectId).sort(byRank) : [];
   return {
     episodeId: e.id,
     stage: state.stage,
@@ -374,7 +423,10 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
     video,
     notes: notes.map(noteView),
     choices,
-    rest: { stories: Math.max(0, e.storiesTarget - 1), spentUsd },
+    rest: { stories, spentUsd },
+    n,
+    heldAt: stop ? (e.heldAt?.toISOString() ?? null) : null,
+    next: next.map((x) => ({ key: x.candidateKey, title: x.title, pitch: x.hook })),
     mock,
   };
 }
@@ -398,7 +450,7 @@ export async function sampleFirstStoryTerm(db: Database, providers: ProviderSet,
   const e = await episodeOf(db, id);
   if (!e.oneStoryFirst) throw new ConflictError('This episode was not started with "Make one story first"');
   const candidates = await db.episodeCandidate.findMany({ where: { episodeId: e.id }, select: { status: true, rank: true, candidateKey: true, title: true, projectId: true } });
-  const projectId = firstCandidate(e, candidates)?.projectId;
+  const projectId = storyAtHand(e, candidates, await loadKept(db, e.frameProjectId)).story?.projectId;
   if (!projectId) throw new ConflictError('The first story has no script yet');
   const project = await db.project.findUniqueOrThrow({ where: { id: projectId }, select: { masterLanguage: true } });
   const row = await db.script.findFirst({ where: { projectId, status: 'APPROVED' }, orderBy: { version: 'desc' }, select: { id: true } });

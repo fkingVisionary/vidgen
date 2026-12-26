@@ -72,6 +72,7 @@ import {
   type HoldChoiceEstimates,
   type JobType,
   type Journey,
+  type KeptStory,
   type ProjectStatus,
   type ProgressUnit,
   type RuntimeCheckFact,
@@ -112,7 +113,7 @@ import { z } from 'zod';
 // The two read models use each other's functions, only once both are loaded (nothing of either runs as it loads).
 import { publicationView } from './episode-final.ts';
 import { ownerWaitSentence, waitingData, waitingViewOf, type StoryTitles, type WaitingData } from './episode-words.ts';
-import { firstStoryState, oneStoryFirstDefault, stopOfHold } from './first-story.ts';
+import { firstStoryState, keptFrom, oneStoryFirstDefault, stopOfHold, storiesToStart } from './first-story.ts';
 import { mediaUrl } from './media.ts';
 
 /**
@@ -360,6 +361,9 @@ type EpisodeRow = Prisma.EpisodeGetPayload<{ include: typeof EPISODE_INCLUDE }>;
 type CandidateRow = Prisma.EpisodeCandidateGetPayload<object>;
 type SegmentRow = Prisma.EpisodeSegmentGetPayload<object>;
 
+/** KI-1008: how loadRows tells an answer that kept a story (EPISODE_RESUMED with its keptStory) from the newest answer. */
+const KEPT_STORY = 'KEPT_STORY';
+
 interface EventRow {
   project_id: string;
   type: string;
@@ -371,7 +375,7 @@ interface EventRow {
 export const HOLD_ESTIMATES = { researchUsd: STEP_ESTIMATES_USD.RESEARCH, pitchUsd: PITCH_ESTIMATE_USD, lookUsd: LOOK_AGAIN_ESTIMATE_USD };
 
 /** The figures an open hold's words say that only the episode's own facts give (ownerHold's estimates beyond HOLD_ESTIMATES). */
-export type HoldMoney = Pick<HoldChoiceEstimates, 'expectedTotalUsd' | 'restStories' | 'restLaterUsd'>;
+export type HoldMoney = Pick<HoldChoiceEstimates, 'expectedTotalUsd' | 'restStories' | 'restLaterUsd' | 'nextLaterUsd'>;
 
 /**
  * About what the studio runs by itself, with no tap, after "Make the rest" starts `stories` more stories, where only
@@ -403,6 +407,8 @@ interface Loaded {
   statusAt: Map<string, Date>;
   /** By frame project: when the owner last answered a hold. */
   resumedAt: Map<string, Date>;
+  /** KI-1008, by frame project: the stories its owner kept one at a time ("Make one story first"), oldest first. */
+  kept: Map<string, KeptStory[]>;
   escalation: Map<string, { at: Date; data: EpisodeEscalatedData }>;
   /** By frame project: the Director's newest wait sentence for the episode (EPISODE_DIRECTOR_WAITING, V5). */
   waiting: Map<string, WaitingData>;
@@ -601,7 +607,7 @@ export async function loadEpisodeCosts(db: Database, episodes: readonly Pick<Epi
 async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOptions = {}): Promise<Loaded> {
   const now = new Date();
   const autopilot = o.autopilotEnabled ?? true;
-  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), namesAt: new Map(), fullRuns: new Map(), channels: new Map(), autopilot, budgets: new Map(), out: new Map(), uploads: new Map() };
+  const empty: Loaded = { episodes, candidates: new Map(), segments: new Map(), stories: new Map(), spend: new Map(), frames: new Map(), named: new Map(), statusAt: new Map(), resumedAt: new Map(), kept: new Map(), escalation: new Map(), waiting: new Map(), jobs: new Map(), topUps: new Map(), mock: new Set(), now, members: new Map(), jobTypes: new Map(), renders: new Map(), frameRestarts: new Map(), actions: new Map(), names: new Map(), namesAt: new Map(), fullRuns: new Map(), channels: new Map(), autopilot, budgets: new Map(), out: new Map(), uploads: new Map() };
   if (episodes.length === 0) return empty;
   const ids = episodes.map((e) => e.id);
   const idList = Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`));
@@ -659,7 +665,11 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
       (SELECT DISTINCT ON (e.project_id) e.project_id, e.type, e.data, e.created_at
          FROM project_events e JOIN episodes ep ON ep.frame_project_id = e.project_id
         WHERE ep.id IN (${idList}) AND e.type = ${EPISODE_DIRECTOR_WAITING} AND e.data ->> 'episodeId' = ep.id::text
-        ORDER BY e.project_id, e.created_at DESC, e.id DESC)`,
+        ORDER BY e.project_id, e.created_at DESC, e.id DESC)
+      UNION ALL
+      (SELECT e.project_id, ${KEPT_STORY}::text AS type, e.data, e.created_at
+         FROM project_events e
+        WHERE e.project_id IN (${frameList}) AND e.type = ${EPISODE_RESUMED} AND e.data ->> 'keptStory' IS NOT NULL)`,
     db.$queryRaw<{ episode_id: string }[]>`
       SELECT DISTINCT p.episode_id FROM jobs j JOIN projects p ON p.id = j.project_id
        WHERE p.episode_id IN (${idList}) AND j.is_mock`,
@@ -746,6 +756,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
   const resumedAt = new Map<string, Date>();
   const escalation = new Map<string, { at: Date; data: EpisodeEscalatedData }>();
   const waiting = new Map<string, WaitingData>();
+  const answers = new Map<string, { data: unknown; createdAt: Date }[]>();
   const cards: { projectId: string; pronunciationId: string; term: string }[] = [];
   for (const ev of events) {
     if (ev.type === EPISODE_PRONUNCIATIONS_NEEDED) {
@@ -756,6 +767,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
       if (d.success) named.set(ev.project_id, { at: ev.created_at, stories: d.data.stories });
     } else if (ev.type === EPISODE_STATUS_CHANGED) statusAt.set(ev.project_id, ev.created_at);
     else if (ev.type === EPISODE_RESUMED) resumedAt.set(ev.project_id, ev.created_at);
+    else if (ev.type === KEPT_STORY) answers.set(ev.project_id, [...(answers.get(ev.project_id) ?? []), { data: ev.data, createdAt: ev.created_at }]);
     else if (ev.type === EPISODE_DIRECTOR_WAITING) {
       const w = waitingData(ev.data, ev.created_at);
       if (w) waiting.set(ev.project_id, w);
@@ -827,6 +839,7 @@ async function loadRows(db: Database, episodes: EpisodeRow[], o: EpisodeViewOpti
     named,
     statusAt,
     resumedAt,
+    kept: new Map([...answers].map(([id, rows]) => [id, keptFrom(rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()))])),
     escalation,
     waiting,
     jobs: moving,
@@ -1110,7 +1123,7 @@ function episodeView(e: EpisodeRow, l: Loaded, extra: { decisions?: Map<string, 
     hold: e.holdReason ? { reason: e.holdReason, at: e.heldAt?.toISOString() ?? null } : null,
     themeDecision: e.themeDecidedBy && e.themeDecidedAt ? { decidedBy: e.themeDecidedBy, decidedAt: e.themeDecidedAt.toISOString(), reason: e.themeReason } : null,
     oneStoryFirst: e.oneStoryFirst,
-    firstStory: firstStoryState(e, l.candidates.get(e.id) ?? []),
+    firstStory: firstStoryState(e, l.candidates.get(e.id) ?? [], l.kept.get(e.frameProjectId)),
     frameProjectId: e.frameProjectId,
     candidates: (l.candidates.get(e.id) ?? []).map((c) => candidateView(c, extra.decisions?.get(c.id) ?? [])),
     segments: (l.segments.get(e.id) ?? []).map(segmentView),
@@ -1157,10 +1170,13 @@ function moneyHoldOf(e: EpisodeRow, view: EpisodeView, l: Loaded): EpisodeOpenHo
 function holdMoneyOf(e: EpisodeRow, view: EpisodeView, l: Loaded, hold: EpisodeOpenHoldView | null): HoldMoney | null {
   if (hold?.kind === 'budget' && hold.code === 'budget') return { expectedTotalUsd: expectedOf(e, l, lanesOf(e, journeyOf(e, view, l, hold), l)) };
   if (hold?.kind === 'first-watch') {
-    const restStories = Math.max(0, e.storiesTarget - 1);
+    const restStories = storiesToStart(e.storiesTarget, l.candidates.get(e.id) ?? [], l.kept.get(e.frameProjectId) ?? []);
     const channel = l.channels.get(e.channelId) ?? null;
     const ownerStarts = !!channel && channel.status === 'ACTIVE' && (!l.autopilot || effectiveLevel(channel.autonomyLevel) === 'L0');
-    return { restStories, ...(ownerStarts ? { restLaterUsd: restLaterUsdOf(restStories) } : {}) };
+    // KI-1008: one story asked for next is looked at by the Judge once it is rendered, and is then watched; only after
+    // the last one does the episode go on to its own last steps.
+    const nextLaterUsd = !ownerStarts ? null : restStories > 1 ? STEP_ESTIMATES_USD.JUDGE : restLaterUsdOf(restStories);
+    return { restStories, nextLaterUsd, ...(ownerStarts ? { restLaterUsd: restLaterUsdOf(restStories) } : {}) };
   }
   return null;
 }
@@ -1463,7 +1479,9 @@ function lanesOf(e: EpisodeRow, journey: Journey, l: Loaded): LaneFacts[] {
     const renders = projectId ? l.renders.get(projectId) : undefined;
     // KI-968: "Make the rest" kept story 1's finished render: a newer one that had failed by then asks nothing of its
     // owner any more. The lane told them to try it again, at its price, until the running order took the kept one.
-    const keptAt = projectId !== null && projectId === e.firstStoryProjectId ? e.restStartedAt : null;
+    // KI-1008: and so does an answer that asked for one story next, for the story it kept.
+    const answered = projectId !== null && projectId === e.firstStoryProjectId ? e.restStartedAt : null;
+    const keptAt = l.kept.get(e.frameProjectId)?.find((k) => k.projectId === projectId)?.at ?? answered;
     const last = renders?.latest ?? null;
     const moot = !!keptAt && !!renders?.finished && last?.status === 'FAILED' && last.created_at < keptAt;
     const render = moot ? renders.finished : last;
@@ -1554,7 +1572,8 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
   const titles = storyTitles(e, l);
   const channel = l.channels.get(e.channelId) ?? null;
   // KI-656: the story a stop of "Make one story first" asks about (read its script, watch it), while one is open.
-  const stopped = hold && isOpen(e.status) && stopOfHold(e.holdReason) ? (firstStoryState(e, l.candidates.get(e.id) ?? [])?.projectId ?? null) : null;
+  const atStop = hold && isOpen(e.status) && stopOfHold(e.holdReason) ? firstStoryState(e, l.candidates.get(e.id) ?? [], l.kept.get(e.frameProjectId)) : null;
+  const stopped = atStop?.projectId ?? null;
   // KI-976: the member the open hold asks about: its escalation is the hold's question, already on the hold's card.
   const holdKey = e.holdReason ? l.escalation.get(e.frameProjectId)?.data.key : null;
   const asked = (projectId: string, held = false) => held || heldStoryOf(holdKey)?.projectId === projectId;
@@ -1580,6 +1599,7 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
     storiesTarget: e.storiesTarget,
     held: hold !== null && isOpen(e.status),
     stop: stopOfHold(e.holdReason),
+    stopStory: atStop?.n ?? null,
     frameHold,
     journey: journey.now,
     finding: !!activity.finding,
@@ -1678,7 +1698,7 @@ export function budgetViewOf(cost: EpisodeCost, budget: Pick<EpisodeBudget, 'com
     const n = laneOf.get(x.projectId) ?? null;
     const story = x.role === 'FRAME' || (x.archived && !ended) ? null : n;
     const label = x.role === 'FRAME' ? m.FRAME : story !== null ? m.STORY.replace('{n}', String(story)) : m.REPLACED;
-    return { label, story, spentUsd: x.spentUsd, capUsd: x.capUsd, grantsUsd: x.grantsUsd };
+    return { label, story, spentUsd: x.spentUsd, capUsd: x.capUsd, grantsUsd: x.grantsUsd, ...(x.headroomUsd > 0 ? { asideUsd: x.headroomUsd } : {}) };
   });
   members.sort((a, b) => (a.story ?? (a.label === m.FRAME ? 0 : 99)) - (b.story ?? (b.label === m.FRAME ? 0 : 99)));
   const committed = budget ? Math.max(budget.committedUsd, cost.spentUsd) : null;

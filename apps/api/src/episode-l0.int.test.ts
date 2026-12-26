@@ -785,7 +785,7 @@ describe('KI-968: a finished story is never dropped, lost or left without a butt
     await answer('CHANGE', 'Move the map to the side (test).');
     await ep.look();
     expect(await lastEscalation(ep.frame)).toMatchObject({ code: 'first-refused', key: refusedKey });
-    expect((await ep.page()).openHold!.sentence).toBe(OWNER_HOLD_WORDS.firstRefusedRender);
+    expect((await ep.page()).openHold!.sentence).toBe(OWNER_HOLD_WORDS.firstRefusedRender.replace('{story}', '“The Great Hanoi Rat Hunt”'));
 
     // They render it on its own page instead, as the hold says, and go on while it runs: nothing is asked meanwhile.
     const { phaseSeq } = await db.project.findUniqueOrThrow({ where: { id: ep.p1 } });
@@ -1103,5 +1103,129 @@ describe('KI-984: a finished story is made again as its owner says, from the epi
     expect(refused.message).toMatch(/send the episode back there.+Nothing was started/);
     expect(await jobs()).toHaveLength(count);
     expect(await notes()).toEqual([words]);
+  });
+});
+
+/**
+ * KI-1008: story 1 watched, its owner chooses which story is made next; it is made alone and watched the same way. On
+ * the pilot's own state: made one story first at L0, story 1 finished on a storyboard approved as a preview, the episode
+ * held by a question the older code wrote (its answers "Make the rest" and "Fix this", no story number on it).
+ */
+describe('KI-1008: the owner chooses the next story, one at a time', () => {
+  const LAST = { orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }] };
+
+  it('the pilot as it stands lands on the new card; the story picked is made alone and watched as story 2; the last one ends the choice', async () => {
+    const s = await start();
+    const ep = await pilotWatching(s, 'say-what-l0-next', { asPreview: true });
+    const { p1, frame, look, profile } = ep;
+    const escalation = await db.projectEvent.findFirstOrThrow({ where: { projectId: frame, type: EPISODE_ESCALATED }, ...LAST });
+    const { numbers, ...older } = escalation.data as Record<string, unknown>;
+    expect(numbers).toEqual({ story: 1 });
+    await db.projectEvent.update({ where: { id: escalation.id }, data: { data: json(older) } });
+    const row = await episodeOf(ep.id);
+    expect(row).toMatchObject({ oneStoryFirst: true, restStartedAt: null, firstStoryProjectId: p1, storiesTarget: 3, holdReason: expect.stringMatching(/^first-watch: /) });
+    // Held as it is, look after look: nothing starts, and no other question is asked.
+    expect(await look()).toMatchObject({ outcome: 'HELD', actions: 0 });
+
+    const firstStory = () => s.call<EpisodeFirstStoryView>('GET', `/api/episodes/${ep.id}/first-story`);
+    const answer = <T>(input: object, code = 200) => s.call<T>('POST', `/api/episodes/${ep.id}/resume`, input, code);
+    const pitched = await db.episodeCandidate.findMany({ where: { episodeId: ep.id, status: 'PITCHED' }, orderBy: { rank: 'asc' } });
+    let first = await firstStory();
+    const heldAt = row.heldAt!.toISOString();
+    expect(first).toMatchObject({ stage: 'WATCH', stop: 'WATCH', n: 1, heldAt, story: { projectId: p1 }, rest: { stories: 2 } });
+    expect(first.next).toEqual(pitched.map((c) => ({ key: c.candidateKey, title: c.title, pitch: c.hook })));
+    expect(first.next!.slice(0, 2).map((o) => o.title)).toEqual(['The Emperor Who Fixed Every Price', 'The Clipping Years']);
+    let page = await ep.page();
+    expect(page.openHold!.sentence).toBe('Watch “The Great Hanoi Rat Hunt”, the first story, finished. The other stories start when you say so.');
+    // Both ways on are priced: the research of them both, and of the one picked alone.
+    const [on] = page.openHold!.choices;
+    expect(on).toMatchObject({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 9, next: { aboutUsd: 4.5, laterUsd: 0.15 } });
+    // KI-1008: the money set aside is named, so what is free adds up with what is spent.
+    const { budget } = page.progress;
+    const aside = budget.members.reduce((sum, m) => sum + (m.asideUsd ?? 0), 0);
+    expect(budget.spentUsd + aside + budget.headroomUsd!).toBeCloseTo(budget.capUsd, 2);
+
+    // A page left open, or one that names a story that is not waiting: refused in plain words, with nothing started.
+    const stale = new Date(row.heldAt!.getTime() - 1000).toISOString();
+    expect(await answer({ action: 'CONTINUE', heldAt: stale }, 409)).toMatchObject({ message: 'That question has been answered already. The page now shows the next one.' });
+    expect(await answer({ action: 'CONTINUE', candidateKey: 'K1', heldAt }, 409)).toMatchObject({ message: 'The story you picked is not waiting to be made any more. Nothing was started: pick another one' });
+    expect(await episodeOf(ep.id)).toMatchObject({ holdReason: row.holdReason, restStartedAt: null });
+
+    // Not the one that comes next by itself: the third story, made next. The second tap answers nothing.
+    await answer({ action: 'CONTINUE', candidateKey: 'K3', heldAt });
+    expect(await answer({ action: 'CONTINUE', candidateKey: 'K3', heldAt }, 409)).toMatchObject({ message: 'That question has been answered already.' });
+    page = await ep.page();
+    expect(page.firstStory).toMatchObject({ stage: 'WRITING', title: 'The Clipping Years', n: 2 });
+    await look();
+    await look();
+    const byKey = await storiesOf(db, ep.id);
+    expect(Object.keys(byKey).sort()).toEqual(['K1', 'K3']);
+    const p3 = byKey.K3!;
+    expect(await episodeOf(ep.id)).toMatchObject({ status: 'COMMISSIONING', restStartedAt: null, firstStoryProjectId: null, replacementsUsed: 0 });
+    // Story 1 is kept: its lane asks nothing of its owner, and the numbers are the ones the pages say everywhere.
+    page = await ep.page();
+    expect(page.progress.stories.filter((l) => l.projectId).map((l) => [l.n, l.title])).toEqual([[1, 'The Great Hanoi Rat Hunt'], [2, 'The Clipping Years']]);
+    expect(page.progress.stories.find((l) => l.projectId === p1)!.state).toBe('DONE');
+
+    // Researched and written on its pages: no stop to read its script, and it is made once its script is approved.
+    await researched(db, p3);
+    await researchApproved(s, p3);
+    await cancelQueued(db, ep.id);
+    expect(await look()).toMatchObject({ status: 'SCRIPTING' });
+    await scriptApproved(db, p3);
+    await scriptCites(p3);
+    expect(await look()).toMatchObject({ status: 'SCRIPTING' });
+    expect(await episodeOf(ep.id)).toMatchObject({ holdReason: null, firstStoryProjectId: p3, restStartedAt: null });
+    expect((await ep.page()).firstStory).toMatchObject({ stage: 'MAKING', projectId: p3, n: 2 });
+    // The channel's own step for it is asked of its owner, as at any step at L0: it is not held back for the others.
+    expect((await ep.page()).progress.stories.find((l) => l.projectId === p3)).toMatchObject({ n: 2, state: 'YOU' });
+    await voiced(p3, profile);
+    const r3 = await renderedAndAdvised(s, p3, { verdict: 'PASS', summary: 'It holds (test).', score: 8 });
+    expect(await look()).toMatchObject({ outcome: 'HELD', status: 'SCRIPTING' });
+
+    // "Watch story 2", everywhere it is said.
+    expect(await lastEscalation(frame)).toMatchObject({ kind: 'first-watch', key: `first-watch:${p3}:${r3.judgementId}`, numbers: { story: 2 } });
+    page = await ep.page();
+    expect(page.progress.now).toMatchObject({ tone: 'YOU', sentence: 'Waiting for you: watch story 2' });
+    expect(page.openHold!.sentence).toBe('Watch “The Clipping Years”, finished. The next story starts when you say so.');
+    const card = ((await s.call<InboxView>('GET', '/api/inbox')).cards ?? []).find((c) => c.kind === 'EPISODE_HOLD' && c.subject.id === ep.id);
+    expect(card).toMatchObject({ label: 'Waiting for you: watch story 2', actions: [{ label: 'Watch story 2' }] });
+    first = await firstStory();
+    expect(first).toMatchObject({ stage: 'WATCH', stop: 'WATCH', n: 2, video: { url: `/api/media/${r3.assetId}` }, rest: { stories: 1 } });
+    expect(first.next!.map((o) => o.key)).toEqual(pitched.map((c) => c.candidateKey).filter((k) => k !== 'K3'));
+    expect(Object.keys(await storiesOf(db, ep.id)).sort()).toEqual(['K1', 'K3']);
+
+    // The last one: nothing is left to choose after it, so the episode goes on as after "Make the rest".
+    await answer({ action: 'CONTINUE', candidateKey: 'K2', heldAt: first.heldAt });
+    expect((await episodeOf(ep.id)).restStartedAt).toBeInstanceOf(Date);
+    await look();
+    const all = await storiesOf(db, ep.id);
+    expect(Object.keys(all).sort()).toEqual(['K1', 'K2', 'K3']);
+    const p2 = all.K2!;
+    expect((await ep.page()).firstStory).toMatchObject({ stage: 'REST' });
+    await researched(db, p2);
+    await researchApproved(s, p2);
+    await cancelQueued(db, ep.id);
+    await look();
+    await scriptApproved(db, p2);
+    await scriptCites(p2);
+    s.studio.judgements.EPISODE = [{ score: 9 }];
+    for (let i = 0; i < 3 && (await episodeOf(ep.id)).status !== 'NARRATING'; i++) await look();
+    expect(await episodeOf(ep.id)).toMatchObject({ status: 'NARRATING', holdReason: null });
+    await cancelQueued(db, ep.id);
+    await narrated(db, p2, 300_000, profile);
+    expect(await look()).toMatchObject({ status: 'PRODUCING' });
+    await cancelQueued(db, ep.id);
+    await look();
+    // The two stories watched are their own segments, each on the render its owner kept; the last is still to be made.
+    const segments = await db.episodeSegment.findMany({ where: { episodeId: ep.id, orderVersion: 1, role: 'STORY' } });
+    const segmentOf = (p: string) => segments.find((x) => x.storyProjectId === p);
+    expect(segmentOf(p1)).toMatchObject({ status: 'RENDERED', animationRenderId: ep.r1.renderId });
+    expect(segmentOf(p3)).toMatchObject({ status: 'RENDERED', animationRenderId: r3.renderId });
+    expect(segmentOf(p2)!.status).not.toBe('RENDERED');
+    // Two choices asked, each once; nothing was decided for the owner on any story.
+    const kept = (await db.projectEvent.findMany({ where: { projectId: frame, type: EPISODE_RESUMED }, orderBy: LAST.orderBy })).map((e) => EpisodeResumedData.parse(e.data)).filter((d) => d.kind === 'first-watch');
+    expect(kept.map((d) => [d.by, d.keptStory, d.candidateKey])).toEqual([['dashboard', p3, 'K2'], ['dashboard', p1, 'K3']]);
+    expect(await db.judgement.count({ where: { project: { episodeId: ep.id, kind: 'EPISODE_STORY' }, advisory: false } })).toBe(0);
   });
 });

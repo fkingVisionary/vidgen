@@ -551,6 +551,12 @@ describe('ownerHold: every hold in the owner words', () => {
     expect(ownerHold(input, COSTS).choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: null });
     expect(ownerHold(input, { ...COSTS, restStories: 0, restLaterUsd: 0 }).choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: null });
     expect(ownerHold(input).choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: null });
+    // KI-1008: one story next instead: its own research alone, and what then runs by itself for it, where any of it does.
+    const next = (nextLaterUsd: number | null) => ownerHold(input, { ...COSTS, restStories: 3, restLaterUsd: 3.9, nextLaterUsd }).choices[0]!.next;
+    expect(next(0.35)).toEqual({ aboutUsd: 4.5, laterUsd: 0.35 });
+    expect(next(null)).toEqual({ aboutUsd: 4.5 });
+    expect(ownerHold(input, { ...COSTS, restStories: 0, nextLaterUsd: 0.35 }).choices[0]!.next).toBeUndefined();
+    expect(ownerHold(input, { ...COSTS, restStories: 3, nextLaterUsd: 0.35 }).choices[1]!.next).toBeUndefined();
     // "Looks good" (the first stop) starts no research.
     expect(ownerHold({ ...input, kind: 'first-script', code: 'first-script', choices: [{ action: 'CONTINUE', label: 'Looks good' }] }, { ...COSTS, restStories: 3, restLaterUsd: 3.9 }).choices[0]).toEqual({ action: 'CONTINUE', label: 'Looks good', aboutUsd: null });
   });
@@ -749,13 +755,17 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
         lastFix,
       );
     const failed = watch('its new render failed');
-    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its Animation page and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.');
+    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it and go on to the next story. To go on with the same change, open its Animation page and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.');
     const unmade = watch('nothing was rendered');
-    expect(unmade.sentence).toBe('No new video of “The Cobra Effect” was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).');
+    expect(unmade.sentence).toBe('No new video of “The Cobra Effect” was made with your change. The finished video is still here: keep it and go on to the next story, or ask for the change again with “Fix this” (your words are still in its box).');
     for (const h of [failed, unmade]) {
       expect(h.choices.map((c) => c.label)).toEqual(['Make the rest', 'Fix this']);
       clean(h);
     }
+    // KI-1008: said of the story made after the first as well, whose own first sentence names no "first story".
+    const second = stop('first-watch', 'Story K1 "The Cobra Effect" is finished: watch it before the next story is made. "Make the rest" keeps this render as story 2. The Judge only advised on it (PASS): It holds (test).');
+    expect(second.sentence).toBe('Watch “The Cobra Effect”, finished. The next story starts when you say so.');
+    clean(second);
     // The box starts with the owner's words, so the same change is not typed twice; none where none were read.
     const noteOf = (h: ReturnType<typeof stop>) => h.choices.map((c) => c.note);
     for (const why of ['its new render failed', 'nothing was rendered']) expect(noteOf(watch(why, ' Move the map to the side '))).toEqual([undefined, 'Move the map to the side']);
@@ -771,7 +781,7 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
     clean(h);
     // KI-968: a finished video that could not be rendered again is not lost: going on brings it back.
     const video = stop('first-refused', "Story K1 cannot be rendered again from here: the render (about $6.00) is over what the story may spend on it ($0.00). Fix it on the story's storyboard page and render it again there, or go on: the finished story comes back to you as it is");
-    expect(video.sentence).toBe('The change you asked for to the first story could not be made from here. The finished video is still here. Keep it as it is, and you are asked about it again with your words still in the box; or make the change on the story’s own page.');
+    expect(video.sentence).toBe('The change you asked for to “The Cobra Effect” could not be made from here. The finished video is still here. Keep it as it is, and you are asked about it again with your words still in the box; or make the change on the story’s own page.');
     expect(video.choices.map((c) => c.label)).toEqual(['Keep it as it is: show me the finished story again']);
     clean(video);
   });

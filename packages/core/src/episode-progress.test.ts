@@ -561,6 +561,8 @@ describe('episodeNowOf: the now line', () => {
     // "Make one story first" (PILOT-SAFE-1): its stops say which, and that nothing else is spent meanwhile.
     expect(episodeNowOf(now({ held: true, stop: 'READ' }))).toEqual({ tone: 'YOU', sentence: 'Waiting for you: read story 1’s script', more: W.now.heldStopMore });
     expect(episodeNowOf(now({ held: true, stop: 'WATCH' })).sentence).toBe('Waiting for you: watch story 1');
+    // KI-1008: the story stopped at, by its number, once stories are made one at a time.
+    expect(episodeNowOf(now({ held: true, stop: 'WATCH', stopStory: 2 })).sentence).toBe('Waiting for you: watch story 2');
     expect(episodeNowOf(now({ held: false, stop: 'READ' })).sentence).not.toBe(W.now.heldRead);
     // L0-FRAME (KI-640): the presenter's step, done on the presenter's page (nothing to answer here).
     expect(episodeNowOf(now({ held: true, frameHold: 'SCRIPT' }))).toEqual({ tone: 'YOU', sentence: 'Waiting for you: approve the presenter’s lines', more: W.now.heldFrameMore });

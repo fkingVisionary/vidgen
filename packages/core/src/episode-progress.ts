@@ -186,9 +186,9 @@ export const EPISODE_PROGRESS_WORDS = {
     waiting: 'Waiting: {what}',
     held: 'Needs you: the episode is on hold',
     heldMore: 'Answer the question below and it goes on.',
-    /** "Make one story first" (PILOT-SAFE-1): its two stops. */
+    /** "Make one story first" (PILOT-SAFE-1): its two stops. KI-1008: the second comes after each story made one at a time. */
     heldRead: 'Waiting for you: read story 1’s script',
-    heldWatch: 'Waiting for you: watch story 1',
+    heldWatch: 'Waiting for you: watch story {n}',
     heldStopMore: 'Nothing is spent on the other stories until you answer below.',
     /** L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the frame's own page (no question here). */
     heldFrame: { SCRIPT: 'Waiting for you: approve the presenter’s lines', VOICE: 'Waiting for you: have the presenter’s lines voiced', VOICE_REVIEW: 'Waiting for you: approve the presenter’s narration' } satisfies Record<FrameHoldStep, string>,
@@ -809,6 +809,8 @@ export interface NowFacts {
   held: boolean;
   /** The hold is a stop of "Make one story first" (PILOT-SAFE-1; absent or null: another hold, or none). */
   stop?: 'READ' | 'WATCH' | null;
+  /** KI-1008: the number of the story that stop is about (absent or null: story 1). */
+  stopStory?: number | null;
   /** L0-FRAME (KI-640): the hold asks for this step of the presenter's lines, done on the frame's page (absent or null: another hold, or none). */
   frameHold?: FrameHoldStep | null;
   /** The journey's own now (deriveEpisodeJourney): said when nothing more specific is known. */
@@ -851,7 +853,7 @@ function workNowOf(f: NowFacts): EpisodeNowView {
   const youMore = f.needs.length === 0 ? null : f.needs.length === 1 ? w.alsoYou.one : fill(w.alsoYou.many, { n: f.needs.length });
   if (ENDED.has(f.status)) return { tone: 'ENDED', sentence: w.ended[f.status as keyof typeof w.ended], more: null };
   if (f.status === 'PUBLISHED') return { tone: 'DONE', sentence: w.published, more: null };
-  if (f.held && f.stop) return { tone: 'YOU', sentence: f.stop === 'READ' ? w.heldRead : w.heldWatch, more: w.heldStopMore };
+  if (f.held && f.stop) return { tone: 'YOU', sentence: f.stop === 'READ' ? w.heldRead : fill(w.heldWatch, { n: f.stopStory ?? 1 }), more: w.heldStopMore };
   if (f.held && f.frameHold) return { tone: 'YOU', sentence: w.heldFrame[f.frameHold], more: w.heldFrameMore };
   if (f.held) return { tone: 'YOU', sentence: w.held, more: w.heldMore };
   if (f.status === 'PITCHED' && !f.finding) return { tone: 'YOU', sentence: w.pick, more: null };
@@ -1047,7 +1049,8 @@ export interface EpisodeBudgetView {
   /** Part of the spend is an estimate (a provider that reports no price). */
   includesEstimates: boolean;
   unpricedCalls: number;
-  members: { label: string; story: number | null; spentUsd: number; capUsd: number; grantsUsd: number }[];
+  /** `asideUsd`: what is set aside for the part and not spent yet (absent: nothing, or it is out or done). */
+  members: { label: string; story: number | null; spentUsd: number; capUsd: number; grantsUsd: number; asideUsd?: number }[];
   /** Why committed is not shown, in plain words (null: it is). */
   unreadable: string | null;
 }

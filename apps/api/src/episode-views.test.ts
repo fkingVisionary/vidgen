@@ -291,6 +291,9 @@ describe('budgetViewOf: the cost against the cap', () => {
       ['Story 2', 2, 9.75, 18, 0],
       ['A replaced story', null, 7.1, 18, 0],
     ]);
+    // KI-1008: what is set aside and not spent yet, so the page can say why the money free is less than what is unspent;
+    // none for a story that is done, or out.
+    expect(v.members.map((m) => m.asideUsd)).toEqual([4.1, undefined, 8.25, undefined]);
   });
   it('an episode that ended (stopped, KI-367): its stories, archived with it, keep their numbers; a story it replaced is still said so', () => {
     const archived = members.map((x) => ({ ...x, archived: true, open: false, headroomUsd: 0 }));
@@ -413,6 +416,14 @@ describe('openHoldOf: the money a hold says is the money the page says', () => {
     ]);
     // Where the Autopilot runs the stories' steps too, no "by itself" figure is given: it would name a part of it.
     expect(openHoldOf(e, escalation, TITLES, [], { restStories: 3 })!.choices[0]).toEqual({ action: 'CONTINUE', label: 'Make the rest', aboutUsd: 13.5 });
+    // KI-1008: one story next instead: its own research, and the Judge's one look at its video.
+    expect(openHoldOf(e, escalation, TITLES, [], { restStories: 3, restLaterUsd: restLaterUsdOf(3), nextLaterUsd: STEP_ESTIMATES_USD.JUDGE })!.choices[0]).toEqual({
+      action: 'CONTINUE',
+      label: 'Make the rest',
+      aboutUsd: 13.5,
+      laterUsd: 3.9,
+      next: { aboutUsd: STEP_ESTIMATES_USD.RESEARCH, laterUsd: STEP_ESTIMATES_USD.JUDGE },
+    });
   });
 });
 

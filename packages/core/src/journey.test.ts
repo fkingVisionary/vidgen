@@ -342,6 +342,10 @@ describe('an episode', () => {
     expect(stop('first-script: Story K1 "The Cobra Effect"\'s script v1 passed the Judge').text).toBe('Waiting for you: read story 1’s script');
     expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').text).toBe('Waiting for you: watch story 1');
     expect(stop('first-watch: Story K1 "The Cobra Effect" is finished').tone).toBe('YOU');
+    // KI-1008: the second story watched on its own is story 2.
+    const second = { stage: 'WATCH' as const, projectId: 'p2', title: 'The Heist', restStartedAt: null, n: 2 };
+    const reason = 'first-watch: Story K3 "The Heist" is finished';
+    expect(deriveEpisodeJourney({ ...ANIMATING_STORY_2, episode: { ...ANIMATING_STORY_2.episode, hold: { reason, at: ago(1) }, firstStory: second } }).now.text).toBe('Waiting for you: watch story 2');
     // L0-FRAME (KI-640): the presenter's lines wait for the owner's step on the presenter's page (nothing to answer here).
     expect(stop("frame: The frame's script v1 for running order v1 is written and waits for the owner's approval")).toMatchObject({ tone: 'YOU', text: 'Waiting for you: the presenter’s lines', more: 'It goes on by itself once you have done it on the presenter’s page.' });
   });

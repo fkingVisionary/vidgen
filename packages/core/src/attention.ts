@@ -300,9 +300,10 @@ export const ATTENTION_WORDS = {
   /** The two stops of an episode made one story first (PILOT-SAFE-1, SW-040): an EPISODE_HOLD card says which. */
   firstStory: {
     readLabel: 'Waiting for you: read story 1’s script',
-    watchLabel: 'Waiting for you: watch story 1',
+    /** KI-1008: "{n}": 1, or the story made one at a time after it. */
+    watchLabel: 'Waiting for you: watch story {n}',
     read: 'Read the script',
-    watch: 'Watch story 1',
+    watch: 'Watch story {n}',
   },
   /** Buttons that are not the progress model's. */
   actions: {
