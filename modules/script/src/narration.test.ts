@@ -773,6 +773,8 @@ describe('what counts as a hedge and a date', () => {
     expect([...uncertaintyOf('The price is disputed.').keys()]).toEqual(['disputed']);
     expect([...uncertaintyOf('No surviving record confirms it.').keys()]).toEqual(['unverified']);
     expect([...uncertaintyOf('The legend says the trade ruined a nation.').keys()]).toEqual(['legend']);
+    // One doubt, though the rules of two verdicts accept the word: dropping it is one hedge lost, not two.
+    expect(uncertaintyOf('He allegedly refused.')).toEqual(new Map([['unverified', 1]]));
     expect([...uncertaintyOf('He refused the bulbs.').keys()]).toEqual([]);
   });
 

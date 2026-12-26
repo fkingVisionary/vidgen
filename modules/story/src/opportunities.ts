@@ -3,6 +3,7 @@ import {
   PRESENTATION_FOR_VERDICT,
   historicalConfidenceOf,
   historicalStatusOf,
+  readClaimKeys,
   shortPotential,
   type ClaimPresentation,
   type ContentFormat,
@@ -99,7 +100,7 @@ export function buildOpportunities(
     const sources = beatIds.map((b) => beats.get(b)!);
     const sequences = [...new Map(sources.map((x) => [x.sequence.number, x.sequence])).values()].sort((a, b) => a.number - b.number);
     const allowed = new Set([...sources.flatMap((x) => x.beat.claimKeys), ...sequences.flatMap((s) => [...s.claimKeys, ...s.contextClaims.map((c) => c.claimKey)])]);
-    const cited = o.claimKeys.map((k) => k.trim()).filter(Boolean);
+    const cited = readClaimKeys(o.claimKeys, evidence.claims);
     const unknown = cited.filter((k) => !evidence.has(k));
     if (unknown.length) {
       remove(`cites ${unknown.join(', ')}, which ${unknown.length === 1 ? 'is' : 'are'} not in the approved dossier`);

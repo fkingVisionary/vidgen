@@ -1,6 +1,7 @@
+import { REVIEW_LEFT_OPEN } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { EvidenceBase, quotesInOrder, type EvidenceClaim, type EvidenceInput } from './evidence.ts';
-import { fakeEvidenceInput } from './testing.ts';
+import { fakeEvidenceInput, withWords } from './testing.ts';
 
 /** A second, unrelated dossier: other claim ids, other sources, other figures. */
 function otherDossier(): EvidenceInput {
@@ -150,5 +151,64 @@ describe('the quotes a prompt shows of a claim (KI-971)', () => {
     // An episode's own script is shown the first two of these.
     expect(evidence.verifiedQuotes('C900')).toEqual(['pro 1', 'con 1', 'con 2', 'pro 2', 'ctx']);
     expect(evidence.verifiedQuotes('no such claim')).toEqual([]);
+  });
+});
+
+describe('what a dossier says of itself is no evidence (KI-995)', () => {
+  const base = new EvidenceBase(otherDossier());
+  const noted = (C001: string) => withWords(base, { notes: { C001 } });
+
+  it.each([
+    'Reviewer: One page wrongly gives 1857 as the year and £21,000 as the worth, at Fakerton.',
+    'Two books agree. Reviewer: The log has 1857, 21,000 pounds and Fakerton; the quotation has none of them.',
+    'No source says that they left Fakerton with 21,000 pounds in 1857.',
+    'A blog gives 21,000 pounds, taken in 1857 at Fakerton. No retrieved source supports that.',
+    'It is not known whether 21,000 pounds left Fakerton in 1857; the log is lost.',
+    'The date 1857, the place Fakerton and the 21,000 pounds do not appear: evidence for them is missing.',
+    'A page mistakenly gives Fakerton, 1857 and 21,000 pounds.',
+  ])('the note %j proves nothing', (note) => {
+    const evidence = noted(note);
+    expect([...evidence.figuresFor(['C001'])].filter((f) => ['1857', '21000'].includes(f))).toEqual([]);
+    expect(evidence.statedFor(['C001']).values.has(21_000)).toBe(false);
+    expect(evidence.inDossier('1857')).toBe(false);
+    expect(evidence.dossierWords().has('fakerton')).toBe(false);
+    // The writers still read every word of it.
+    expect(evidence.renderClaims(['C001'])).toContain(note);
+  });
+
+  it.each([
+    'Sources disagree: the log gives 1857 and 21,000 pounds, a letter from Fakerton gives 1858.',
+    'The evidence shows 21,000 pounds, sent from Fakerton in 1857; the story of a curse came later.',
+    'The company put the loss at 21,000 pounds in its Fakerton books of 1857, and nobody was charged.',
+    'In 1857 the court at Fakerton put it at 21,000 pounds. Reviewer: A blog wrongly gives 5,000.',
+    'In 1857 it was 21,000 pounds, says the Fakerton log. It is not recorded who wrote that.',
+    'Fakerton paid 21,000 pounds in 1857. The keeper did not say how he fell, and was wrong about the light.',
+  ])('the note %j says what the evidence gives, as before', (note) => {
+    const evidence = noted(note);
+    expect([...evidence.figuresFor(['C001'])]).toEqual(expect.arrayContaining(['1857', '21000']));
+    expect(evidence.inDossier('1857')).toBe(true);
+    expect(evidence.dossierWords().has('fakerton')).toBe(true);
+  });
+
+  it('a doubt nobody settled takes the figures and places it names out of the summary, never out of a claim', () => {
+    const open = [
+      {
+        question: 'The summary says that Joseph Moore sold it in Geneva in 1911 after December 1900. No source says so.',
+        whyUnresolved: REVIEW_LEFT_OPEN,
+        whatWouldResolveIt: '',
+        claimKeys: ['C001'],
+      },
+    ];
+    const summary = 'In December 1900 the keepers vanish; in 1911 Joseph Moore sells the lamp in Geneva.';
+    const keyFigures = [{ name: 'Joseph Moore', role: 'Relief keeper', description: '', claimKeys: ['C001'] }];
+    const evidence = withWords(base, { open, summary, content: { keyFigures } });
+    const words = evidence.dossierWords();
+    expect([evidence.inDossier('1911'), words.has('geneva')]).toEqual([false, false]);
+    // The claim's own year stays, and so does a person the research lists.
+    expect([evidence.inDossier('1900'), words.has('moore')]).toEqual([true, true]);
+    // With the doubt settled, or a question the research itself left open, the summary counts as before.
+    for (const settled of [[], [{ ...open[0]!, whyUnresolved: 'The sale book is lost' }]]) {
+      expect(withWords(base, { open: settled, summary, content: { keyFigures } }).inDossier('1911')).toBe(true);
+    }
   });
 });

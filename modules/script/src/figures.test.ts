@@ -1,7 +1,8 @@
-import { EvidenceBase } from '@docengine/story/shared';
+import { EvidenceBase, checkFigures } from '@docengine/story/shared';
 import { fakeEvidenceInput } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { allBlocks } from './draft.ts';
+import { checkSourcing } from './episode.ts';
 import { bareNumberWords, blockFigures, figuresResting } from './figures.ts';
 import { reviewPatch } from './review.ts';
 import { SCRIPT_BLOCKING, SCRIPT_WARNINGS, checkScript } from './rules.ts';
@@ -273,5 +274,60 @@ describe('a figure only a claim that is not established has (KI-997)', () => {
     const r = reviewPatch(draft, { edits: [change], removals: [], insertions: [] }, 'FACT_CHECKER', ctx);
     expect(r.changes[0]!.status).toBe('ACCEPTED');
     expect(allBlocks(r.draft)[0]!.claimKeys).toEqual(['C004']);
+  });
+});
+
+describe('one rule for a rounded sum: the search for stories, the plan, the script and the presenter', () => {
+  const claims = [
+    { key: 'C001', statement: 'The car carried 294,307,500 yen in bonuses.' },
+    { key: 'C002', statement: 'The police printed 780,000 pictures of the man.' },
+    { key: 'C003', statement: 'They questioned 110,000 men.' },
+    { key: 'C004', statement: 'The gold weighed 224 pounds.' },
+  ];
+  const beats = [{ id: '1.1', basis: 'DOCUMENTED' as const, claimKeys: claims.map((c) => c.key) }];
+  const scope = syntheticScope({ question: 'Who took it?', claims, sequences: [{ title: 'One', beats }] });
+  /** Where a line with this one cited claim is refused. */
+  const refused = (line: string, key: string) => {
+    const cited = [key];
+    const block = { text: line, infoClass: 'DOCUMENTED' as const, claimKeys: cited };
+    const places = {
+      search: checkFigures([line], cited, scope.evidence).unsupported,
+      plan: checkFigures([line], cited, scope.evidence, { strictYears: true, linkFrom: [] }).unsupported,
+      script: blockFigures(line, cited, scope).unsupported,
+      presenter: checkSourcing({ seq: 3, key: 'T1', blocks: [block] }, scope.evidence),
+    };
+    return Object.entries(places).flatMap(([place, found]) => (found.length ? [place] : []));
+  };
+
+  it.each([
+    ['He drives away with 300 million yen.', 'C001'],
+    ['He drives away with almost 300 million yen.', 'C001'],
+    ['He drives away with nearly three hundred million yen.', 'C001'],
+    ['They put up nearly 800,000 posters.', 'C002'],
+    ['They put up nearly eight hundred thousand posters.', 'C002'],
+    ['They write down more than 100,000 names.', 'C003'],
+    ['The gold weighs more than 200 pounds.', 'C004'],
+    ['The gold weighs over two hundred pounds.', 'C004'],
+  ])('passes everywhere: %s', (line, key) => {
+    expect(refused(line, key)).toEqual([]);
+  });
+
+  it.each([
+    ['He drives away with 200 million yen.', 'C001'],
+    ['He drives away with over 300 million yen.', 'C001'],
+    ['They put up 800,000 posters.', 'C002'],
+    ['They put up more than 800,000 posters.', 'C002'],
+    ['They write down nearly 100,000 names.', 'C003'],
+    ['The gold weighs more than 300 pounds.', 'C004'],
+    ['The gold weighs nearly 200 pounds.', 'C004'],
+  ])('stops everywhere: %s', (line, key) => {
+    expect(refused(line, key)).toEqual(['search', 'plan', 'script', 'presenter']);
+  });
+
+  it('links the claim whose sum a line rounds and does not cite', () => {
+    expect(blockFigures('They put up nearly 800,000 posters.', ['C003'], scope)).toEqual({
+      ...NONE,
+      links: [{ figure: '800000', claimKeys: ['C002'] }],
+    });
   });
 });

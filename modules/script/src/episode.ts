@@ -12,6 +12,7 @@ import {
   TRANSITION_MS,
   blockDurationSec,
   fmtClock,
+  readClaimKeys,
   spokenWordCount,
   openingStyleOf,
   subscribeAskOf,
@@ -36,7 +37,7 @@ import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { ProviderError, isOutputCutOff, outOfCredit, type ReasoningEffort } from '@docengine/providers';
-import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, figureEvidence, figureSupport, quoteFoundIn, quotedPassages, sentences, statedFigures, unknownProperNouns, wordTokens } from '@docengine/story/shared';
+import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, figureEvidence, isRoundingOf, quoteFoundIn, quotedPassages, roundedSide, sentences, statedFigures, unknownProperNouns, wordTokens } from '@docengine/story/shared';
 import { actionable, aiSignals, maskQuotes, summarise, type NarrationBlock } from '@docengine/writing';
 import { z } from 'zod';
 import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
@@ -745,26 +746,17 @@ export function spokenNumbers(source: string): SpokenNumber[] {
   return out.sort((a, b) => a.at - b.at);
 }
 
-/** Words that say the figure after them is rounded, and those that say to which side of it the true one lies. */
-const ROUNDED = /(?:^|[^\p{L}])(?:about|around|roughly|approximately|some|nearly|almost|close to)\s+[$£€]?$/iu;
-const NOT_BELOW = /(?:^|[^\p{L}])(?:over|more than|at least|just above)\s+[$£€]?$/iu;
-const NOT_ABOVE = /(?:^|[^\p{L}])(?:nearly|almost|just under|under|less than|close to|up to)\s+[$£€]?$/iu;
-
 /**
- * KI-999: whether a cited claim gives this figure, rounded as the stories may round theirs (figureSupport, KI-925): a
- * sum with a scale word ("nearly forty million" for 39.6 million, never for 39 thousand), and a plain number only when
- * the line says it is rounded ("about forty men" for 39). "Over" and "nearly" must be true of it. A year is no sum:
- * "two thousand coins" is not 1911 rounded up.
+ * KI-999: whether a cited claim gives this figure, rounded as the plan and the stories may round theirs (isRoundingOf):
+ * a sum with a scale word, and any other number after a word that says so ("about forty men" for 39, "nearly 800,000"
+ * for 780,000), on the side of it that the word names. A year is no sum: "two thousand coins" is not 1911 rounded up.
  */
 function roundedFrom(n: SpokenNumber, sentence: string, cited: string): boolean {
-  const figure = statedFigures(sentence).find((f) => f.said !== null && Number(f.figure) === n.value);
-  const before = sentence.slice(0, n.at);
-  if (!figure || (figure.multiplier === null && !ROUNDED.test(before))) return false;
-  const evidence = figureEvidence(cited.replace(CITED_YEARS, ' '));
-  const [over, under] = [NOT_BELOW, NOT_ABOVE].map((words) => words.test(before));
-  const trueSide = (v: number) => (!over || v >= n.value) && (!under || v <= n.value);
-  const values = [...evidence.values, ...rangeStarts(cited).map((r) => r.sum)].filter(trueSide);
-  return figureSupport(figure, { ...evidence, values: new Set(values) }) >= 2;
+  const side = roundedSide(sentence.slice(0, n.at));
+  const figure = statedFigures(sentence).find((f) => Number(f.figure) === n.value && f.side === side);
+  if (!figure) return false;
+  const truths = [...figureEvidence(cited).counts, ...rangeStarts(cited).map((r) => r.sum)];
+  return truths.some((v) => isRoundingOf(figure, v));
 }
 
 /** The years a claim's words give in digits; not a decade ("the 1620s") or part of a longer figure. */
@@ -2096,27 +2088,6 @@ function sectionsFromOutput(out: EpisodeScriptOutput, parts: readonly FramePart[
 export function readPartKey(key: string, order: readonly string[]): string {
   const known = (written: string | undefined) => order.find((k) => k.toUpperCase() === written?.toUpperCase());
   return known(key.trim().replace(/[\s-]+/g, '_')) ?? known(/\p{L}[\p{L}\p{N}_]*/u.exec(key)?.[0]) ?? key.trim();
-}
-
-/** A claim key without what may differ in writing it: "s3:c2" and "S3:C002" are one claim. */
-const plainKey = (key: string) => key.toUpperCase().replace(/(\D)0+(?=\d)/g, '$1');
-
-/**
- * Claim keys as an answer may write them: in brackets, several in one string, in small letters, without their zeros.
- * One is read only when every key in it is exactly one key of the stories; else it is left as written, and refused.
- */
-export function readClaimKeys(written: readonly string[], known: ReadonlySet<string>): string[] {
-  const read = (raw: string): string[] => {
-    const whole = raw.trim();
-    if (!whole || known.has(whole)) return whole ? [whole] : [];
-    const found = whole
-      .replace(/["'`()[\]{}]/g, ' ')
-      .split(/[\s,;]+/)
-      .filter((x) => /\d/.test(x))
-      .map((x) => (known.has(x) ? [x] : [...known].filter((k) => plainKey(k) === plainKey(x))));
-    return found.length && found.every((x) => x.length === 1) ? found.flat() : [whole];
-  };
-  return unique(written.flatMap(read));
 }
 
 /** A block reference as a reviewer may write it ("block 6.4", "[6.4]"); as written when it holds none, or two. */

@@ -41,7 +41,8 @@ describe('checkFigures', () => {
     const plain = (text: string) => checkFigures([text], ['C001'], evidence, { strictYears: true, linkFrom: [] });
     expect(plain('The ransom was thirty-nine billion kronor.')).toEqual({ unsupported: [], links: [] });
     expect(plain('The ransom was 39 thousand kronor.')).toEqual({ unsupported: [], links: [] });
-    expect(plain('The ransom was 45 million kronor.')).toEqual({ unsupported: ['45'], links: [] });
+    // A wrong sum is named whole: "45" alone tells a writer nothing (KI-996).
+    expect(plain('The ransom was 45 million kronor.')).toEqual({ unsupported: ['45 million'], links: [] });
   });
 
   it('KI-925: checks narration figures in words and with their scale against the cited evidence', () => {
@@ -98,16 +99,69 @@ describe('checkFigures', () => {
           expect(check(text, [key]), text).toEqual({ unsupported: [], links: [] });
           expect(checkFigures([text], [key], sums).unsupported, text).toEqual([]);
         }
-        for (const text of ['300 thousand yen', '300 billion yen', '300 men', '300 million yen and 300 men']) {
+        for (const text of ['300 men', '300 million yen and 300 men']) {
           expect(check(text, [key]).unsupported, text).toEqual(['300']);
         }
-        expect(check('200 million yen', [key]).unsupported).toEqual(['200']);
+        for (const text of ['300 thousand', '300 billion', '200 million']) {
+          expect(check(`${text} yen`, [key]).unsupported, text).toEqual([text]);
+        }
       });
 
       it('link the claim that says it, where the text may use it', () => {
         const links = [{ figure: '300 million', claimKeys: ['C002'] }];
         expect(check('300 million yen', ['C003'], ['C002', 'C003'])).toEqual({ unsupported: [], links });
-        expect(check('300 million yen', ['C003']).unsupported).toEqual(['300']);
+        expect(check('300 million yen', ['C003']).unsupported).toEqual(['300 million']);
+      });
+    });
+
+    describe('an honest rounding (KI-996)', () => {
+      const claims = [
+        of(1, 'The car carried 294,307,500 yen in bonuses.'),
+        of(2, 'The police printed 780,000 pictures and questioned 110,000 men.'),
+        of(3, 'A clerk counted 43 boxes.'),
+      ];
+      const sums = new EvidenceBase({ ...base, claims });
+      const check = (text: string, keys: string[], linkFrom: string[] = keys) =>
+        checkFigures([text], keys, sums, { strictYears: true, linkFrom });
+
+      it.each([
+        ['300 million yen', 'C001'],
+        ['almost 300 million yen', 'C001'],
+        ['nearly 800,000 posters', 'C002'],
+        ['more than 100,000 names', 'C002'],
+        ['about 40 boxes', 'C003'],
+      ])('%s: %s has it', (text, key) => {
+        expect(check(text, [key])).toEqual({ unsupported: [], links: [] });
+        // The search for stories reads the whole dossier the same way.
+        expect(checkFigures([text], [key], sums)).toEqual({ unsupported: [], links: [] });
+      });
+
+      it.each([
+        ['more than 300 million yen', 'C001', '300 million'],
+        ['200 million yen', 'C001', '200 million'],
+        ['300 thousand yen', 'C001', '300 thousand'],
+        ['800,000 posters', 'C002', '800000'],
+        ['more than 800,000 posters', 'C002', '800000'],
+        ['nearly 700,000 posters', 'C002', '700000'],
+        ['nearly 100,000 names', 'C002', '100000'],
+        ['about 40 men', 'C002', '40'],
+        ['nearly 40 boxes', 'C003', '40'],
+        ['nearly 800,000 posters, 800,000 in all', 'C002', '800000'],
+      ])('%s is no rounding of %s', (text, key, named) => {
+        expect(check(text, [key]).unsupported).toEqual([named]);
+        expect(checkFigures([text], [key], sums).unsupported).toEqual([named]);
+      });
+
+      it('of a sum that another claim gives links that claim, and never of a small number', () => {
+        for (const [text, figure, key] of [
+          ['300 million yen', '300 million', 'C001'],
+          ['nearly 800,000 posters', '800000', 'C002'],
+        ] as const) {
+          const links = [{ figure, claimKeys: [key] }];
+          expect(check(text, ['C003'], ['C001', 'C002', 'C003']), text).toEqual({ unsupported: [], links });
+          expect(checkFigures([text], ['C003'], sums), text).toEqual({ unsupported: [], links });
+        }
+        expect(checkFigures(['about 40 boxes'], ['C001'], sums).unsupported).toEqual(['40']);
       });
     });
 

@@ -697,6 +697,19 @@ describe('a good plan is not refused for how it is written (KI-996)', () => {
     expect(built.notes.some((n) => /^Read the cast id "Jan Testbroek" as R\d+$/.test(n))).toBe(true);
   });
 
+  it('reads a claim key by the one rule of the script and the presenter: "claim C004", and several in one string', () => {
+    const written = draft((o) => {
+      const s = seq(o, 3);
+      s.claimKeys = [s.claimKeys.join(', ')];
+      for (const b of s.beats) b.claimKeys = b.claimKeys.map((k) => `claim ${k} (ESTABLISHED)`);
+      // One field that holds one key takes no list.
+      seq(o, 7).presentation = seq(o, 7).presentation.map((p) => ({ ...p, claimKey: `Claim ${p.claimKey}` }));
+    });
+    const built = build(written);
+    expect(built.findings).toEqual([]);
+    expect(built.content).toEqual(build(draft()).content);
+  });
+
   it('a reference that fits nothing is still refused', () => {
     const built = build(draft((o) => { beat(o, 1, 2).claimKeys.push('C99', 'C001-C003'); beat(o, 1, 2).castIds.push('R77'); }));
     expect(details(built, 'UNKNOWN_CLAIM')).toHaveLength(2);

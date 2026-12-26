@@ -1,4 +1,6 @@
 import {
+  REVIEWER_SAYS,
+  REVIEW_LEFT_OPEN,
   ResearchDossierContent,
   type CitationStance,
   type ClaimImportance,
@@ -9,7 +11,18 @@ import {
   type StoryEvidenceClaim,
 } from '@docengine/core';
 import type { Database } from '@docengine/database';
-import { WordIndex, extractFigures, figureEvidence, figureSupport, fullYearRanges, normalize, type FigureEvidence, type StatedFigure } from './text.ts';
+import {
+  WordIndex,
+  extractFigures,
+  figureEvidence,
+  figureSupport,
+  fullYearRanges,
+  mergedEvidence,
+  normalize,
+  openShortForms,
+  type FigureEvidence,
+  type StatedFigure,
+} from './text.ts';
 
 export interface EvidenceCitation {
   sourceId: string;
@@ -64,6 +77,83 @@ export function quotesInOrder(claim: Pick<EvidenceClaim, 'verdict' | 'citations'
   return [...first, ...quotes.filter((x) => !first.includes(x))];
 }
 
+// ── What a dossier says of itself, which proves nothing (KI-995) ─────────────
+// A remark on a wrong figure names it: "one page wrongly gives £21,000" stood in the claim's notes, was read as what
+// the claim says, and the £21,000 passed every check of the plan, the script and the presenter. So a reviewer's words,
+// open questions and what is said not to be known are no evidence. The prompts still show all of them to the writers.
+
+const anyOf = (phrases: readonly string[]) => new RegExp(`(?<!\\p{L})(?:${phrases.join('|')})(?!\\p{L})`, 'iu');
+const RECORD =
+  'sources?|records?|evidence|proof|documents?|quot(?:es?|ations?)|pages?|accounts?|articles?|reports?';
+/** Words about the record itself: that it does not say a thing, or has it wrong. */
+const NOT_SAID = anyOf([
+  `(?:no|not one|none of the)(?: [\\p{L}'’-]+){0,3}? (?:${RECORD})`,
+  'nothing (?:else )?(?:in the \\p{L}+ )?(?:confirms|proves|shows|says|supports)',
+  "(?:do|does)(?: not|n['’]t) (?:say|mention|give|support|confirm|name|state|record|show|prove)",
+  'not (?:recorded|documented|supported|confirmed|verified|established|mentioned|stated|proven)',
+  `not in (?:the|any)(?: \\p{L}+)? (?:${RECORD}|dossier)`,
+  'unsupported|unsourced|unconfirmed|unverified|undocumented|unproven|unrecorded',
+  "(?:cannot|can(?: not|['’]t)|could not|couldn['’]t) be (?:confirmed|verified|checked|traced|established)",
+  'without (?:an? |any )?(?:sources?|evidence|citation|proof|support)',
+  "evidence(?: [\\p{L}\\p{N}'’,.-]+){0,8} (?:is|are) (?:missing|lacking)",
+  '(?:wrongly|mistakenly|incorrectly|erroneously|falsely) (?:gives?|says?|states?|dates?|puts?|names?|calls?|has|' +
+    'have|lists?|repeats?|spells?|writes?)',
+  '(?:is|are) (?:wrong|false|not true|an? (?:error|mistake|misprint))',
+]);
+/** What a claim's note says of the claim, and a summary of the story itself ("the man on the motorbike is unknown"). */
+const NOT_KNOWN = anyOf([
+  '(?:nobody|no one)(?: really)? (?:knows|can (?:say|confirm|prove|check))',
+  'not (?:known|certain|clear)',
+  '(?:is|are|was|were|remains?)(?: still)? (?:unknown|unclear|uncertain)',
+]);
+/** It speaks of the part before it ("No source says so.", "That is wrong."), not "it is not recorded who left". */
+const OF_THE_LAST = new RegExp(
+  '^(?:this|that|it|these|those)\\b(?!.*\\b(?:who|whether|how|why|what|where|when|that|if)\\b)|' +
+    '\\b(?:says?|gives?|states?|supports?|confirms?|mentions?|shows?|proves?|for|of) ' +
+    '(?:so|this|that|it|them|these|those)\\W*$',
+  'iu',
+);
+
+/** A text without each part that says what is not in the record; a part ends at a full stop or a semicolon. */
+function withoutDenied(text: string | null | undefined, denies: (part: string) => boolean): string {
+  const parts = openShortForms(text ?? '').split(/(?<=[.!?…;])\s+|\n+/);
+  const denied = parts.map(denies);
+  return parts.filter((_, i) => !denied[i] && !(denied[i + 1] && OF_THE_LAST.test(parts[i + 1]!))).join(' ');
+}
+
+/** What the summary or an answer says of the facts. */
+const saidOfTheFacts = (text: string | null | undefined) => withoutDenied(text, (part) => NOT_SAID.test(part));
+
+/** What a claim's note says of the facts: without the reviewer's reason, which stands after the researcher's words. */
+function notedOfTheFacts(notes: string | null): string {
+  const own = (notes ?? '').split(new RegExp(`(?:^|\\s)${REVIEWER_SAYS}`))[0]!;
+  return withoutDenied(own, (part) => NOT_SAID.test(part) || NOT_KNOWN.test(part));
+}
+
+/** The words of a text that may be a fact: its figures and what has a capital, each as it is compared. */
+const FACT_WORDS = /(?<![\p{L}\p{N}])[\p{Lu}\p{N}][\p{L}\p{N}]*(?:[.,-][\p{L}\p{N}]+)*/gu;
+
+/**
+ * A summary or a section without the figures and names that the fact review doubted and nobody settled: "the summary
+ * says he sold them in Geneva for 3 million; no source says so" leaves the summary as wrong as it was. What a claim or
+ * its quotations say themselves is not read through this, so a right name in the same remark loses nothing, and the
+ * people the research lists stay known.
+ */
+function withoutDoubted(c: ResearchDossierContent): (text: string) => string {
+  const plain = (w: string) => normalize(w).replace(/,/g, '');
+  const factWords = (texts: string[]) => texts.flatMap((t) => t.match(FACT_WORDS) ?? []).map(plain);
+  const people = new Set(factWords(c.keyFigures.map((f) => f.name)));
+  const open = c.openQuestions.filter((q) => q.whyUnresolved === REVIEW_LEFT_OPEN).map((q) => q.question);
+  const doubted = new Set(factWords(open).filter((w) => !people.has(w)));
+  return (text) => (doubted.size ? text.replace(FACT_WORDS, (w) => (doubted.has(plain(w)) ? ' ' : w)) : text);
+}
+
+/** The sections of a dossier that say what was found; what was asked, is open or is missing is not among them. */
+const foundIn = (c: ResearchDossierContent) => [
+  c.questions.map((q) => saidOfTheFacts(q.answerSummary)),
+  [c.timeline, c.keyFigures, c.priceEvidence, c.myths, c.interpretations, c.bubbleAssessment, c.narrativeHistory],
+];
+
 /** The figures of a piece of evidence; a range of years gives both in full, and as it was written (KI-996). */
 const evidenceFigures = (text: string): string[] => [...extractFigures(text), ...extractFigures(fullYearRanges(text))];
 
@@ -82,12 +172,14 @@ export class EvidenceBase {
   readonly sources: ReadonlyMap<string, EvidenceSource>;
   /** Short source keys for prompts (S1, S2, …), by source id. */
   readonly sourceKeys: ReadonlyMap<string, string>;
-  /** Everything the dossier says about each claim (statement, verified quotes, sections citing it). */
+  /** What the dossier says about each claim (statement, verified quotes, sections citing it), remarks left out. */
   private readonly texts = new Map<string, string>();
   private readonly figures = new Map<string, Set<string>>();
   private readonly allFigures = new Set<string>();
   /** KI-925: each claim's figures as narration says them (in words too, each with its scale word), for a script's. */
   private readonly stated = new Map<string, FigureEvidence>();
+  /** The summary and the sections as one text, for the words and figures the dossier knows. */
+  private readonly background: string;
 
   constructor(input: EvidenceInput) {
     this.dossierId = input.dossierId;
@@ -104,25 +196,28 @@ export class EvidenceBase {
       for (const k of keys) sectionText.set(k, [...(sectionText.get(k) ?? []), ...parts.filter((p): p is string => !!p)]);
     };
     const c = input.content;
+    const settled = withoutDoubted(c);
     for (const t of c.timeline) add(t.claimKeys, t.date, t.event);
     for (const f of c.keyFigures) add(f.claimKeys, f.name, f.role, f.description);
     for (const p of c.priceEvidence) add(p.claimKeys, p.item, p.price, p.currency, p.date, p.context);
     for (const m of c.myths) add(m.claimKeys, m.popularVersion, m.whatTheEvidenceShows, m.origin);
     for (const i of c.interpretations) add(i.claimKeys, i.position, i.proponents.join(', '), i.summary);
     add(c.narrativeHistory.claimKeys, c.narrativeHistory.summary, ...c.narrativeHistory.milestones.map((m) => `${m.date} ${m.work}: ${m.contribution}`));
-    for (const q of c.openQuestions) add(q.claimKeys, q.question, q.whyUnresolved);
 
     for (const claim of input.claims) {
       const quotes = claim.citations.filter((x) => x.quoteVerified && x.quote).map((x) => x.quote!);
-      const text = [claim.statement, claim.popularVersion, claim.notes, ...quotes, ...(sectionText.get(claim.key) ?? [])].filter(Boolean).join('\n');
+      const sections = (sectionText.get(claim.key) ?? []).map(settled);
+      const text = [claim.statement, claim.popularVersion, notedOfTheFacts(claim.notes), ...quotes, ...sections]
+        .filter(Boolean)
+        .join('\n');
       this.texts.set(claim.key, text);
       const figs = new Set(evidenceFigures(text));
       this.figures.set(claim.key, figs);
       for (const f of figs) this.allFigures.add(f);
       this.stated.set(claim.key, figureEvidence(text));
     }
-    const unlinked = [input.summary ?? '', JSON.stringify(input.content)].join('\n');
-    for (const f of evidenceFigures(unlinked)) this.allFigures.add(f);
+    this.background = settled([saidOfTheFacts(input.summary), JSON.stringify(foundIn(c))].join('\n'));
+    for (const f of evidenceFigures(this.background)) this.allFigures.add(f);
   }
 
   static async load(db: Database, dossierId: string): Promise<EvidenceBase> {
@@ -190,7 +285,7 @@ export class EvidenceBase {
       for (const [k, stated] of base.stated) union.stated.set(key(prefix, k), stated);
       for (const f of base.allFigures) union.allFigures.add(f);
     }
-    union.whole = [...parts.flatMap(({ base }) => [base.summary ?? '', JSON.stringify(base.content)]), ...union.texts.values()].join('\n');
+    union.whole = [...parts.map(({ base }) => base.background), ...union.texts.values()].join('\n');
     return union;
   }
 
@@ -235,9 +330,9 @@ export class EvidenceBase {
   private whole: string | null = null;
   private dossierIndex: WordIndex | null = null;
 
-  /** Everything the dossier says (claims, quotes, sections, summary), as one text. */
+  /** Everything the dossier says of the facts (claims, quotes, sections, summary), as one text. */
   dossierText(): string {
-    this.whole ??= [this.summary ?? '', JSON.stringify(this.content), ...this.texts.values()].join('\n');
+    this.whole ??= [this.background, ...this.texts.values()].join('\n');
     return this.whole;
   }
 
@@ -262,9 +357,7 @@ export class EvidenceBase {
 
   /** KI-925: what the evidence of these claims states, as one, read the way narration says figures. */
   statedFor(keys: readonly string[]): FigureEvidence {
-    const of = keys.flatMap((k) => this.stated.get(k) ?? []);
-    const all = <T>(pick: (e: FigureEvidence) => ReadonlySet<T>) => new Set(of.flatMap((e) => [...pick(e)]));
-    return { values: all((e) => e.values), plain: all((e) => e.plain), scaled: all((e) => e.scaled) };
+    return mergedEvidence(keys.flatMap((k) => this.stated.get(k) ?? []));
   }
 
   /**

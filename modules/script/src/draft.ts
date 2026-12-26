@@ -1,6 +1,7 @@
 import {
   DEFAULT_DELIVERY,
   blockDurationSec,
+  readClaimKeys,
   spokenWordCount,
   type BlockPresentation,
   type Pronunciation,
@@ -108,13 +109,13 @@ export function derive(b: DraftBlock, scope: ScriptScope): DraftBlock {
 }
 
 /**
- * KI-997: an id as a model may write it ("[C004]", "c004", "beat 1.1"), as the one the evidence or the architecture
- * has. An id that is none of theirs in any of these forms stays as it came, and is dropped and noted as before.
+ * KI-997: a beat's id as a model may write it ("[1.1]", "beat 1.1"), as the one the architecture has. An id that is
+ * none of its beats stays as it came, and is dropped and noted as before. Claim keys are readClaimKeys' to read.
  */
-function knownId(raw: string, known: (id: string) => boolean): string {
+function knownBeat(raw: string, scope: ScriptScope): string {
   const id = raw.trim();
-  const bare = id.replace(/^[\s[("']*(?:(?:beat|claim)\s+)?|[\s\])"'.,;:]+$/gi, '');
-  return [id, bare, bare.toUpperCase()].find(known) ?? id;
+  const bare = id.replace(/^[\s[("']*(?:beat\s+)?|[\s\])"'.,;:]+$/gi, '');
+  return [id, bare, bare.toUpperCase()].find((x) => scope.beats.has(x)) ?? id;
 }
 
 /**
@@ -162,11 +163,11 @@ function classFor(
  */
 export function normalizeBlock(raw: WriterBlock, scope: ScriptScope, notes: string[], at: string): DraftBlock {
   const text = clean(raw.text);
-  const claimId = (k: string) => knownId(k, (id) => scope.evidence.has(id));
-  const claimKeys = orderedKeys(raw.claimKeys.map(claimId), scope.evidence);
-  const unknownClaims = raw.claimKeys.filter((k) => !scope.evidence.has(claimId(k)));
+  const cited = readClaimKeys(raw.claimKeys, scope.evidence.claims);
+  const claimKeys = orderedKeys(cited, scope.evidence);
+  const unknownClaims = cited.filter((k) => !scope.evidence.has(k));
   if (unknownClaims.length) notes.push(`${at}: ${unknownClaims.join(', ')} not in the approved dossier; dropped`);
-  const beatIds = [...new Set(raw.beatIds.map((b) => knownId(b, (id) => scope.beats.has(id))))].filter((id) => {
+  const beatIds = [...new Set(raw.beatIds.map((b) => knownBeat(b, scope)))].filter((id) => {
     if (scope.beats.has(id)) return true;
     notes.push(`${at}: beat ${id} is not in the architecture; dropped`);
     return false;
@@ -182,7 +183,10 @@ export function normalizeBlock(raw: WriterBlock, scope: ScriptScope, notes: stri
     }
   }
   const mustShow = raw.visual.mustShow
-    .map((m) => ({ detail: clean(m.detail), claimKeys: m.claimKeys.map(claimId).filter((k) => scope.claimSet.has(k)) }))
+    .map((m) => ({
+      detail: clean(m.detail),
+      claimKeys: readClaimKeys(m.claimKeys, scope.evidence.claims).filter((k) => scope.claimSet.has(k)),
+    }))
     .filter((m) => m.detail);
   const speakerId = speakerOf(raw.speakerId, scope);
   if (speakerId !== (raw.speakerId?.trim() || null))

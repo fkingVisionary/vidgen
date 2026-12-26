@@ -4,6 +4,7 @@ import {
   historicalConfidenceOf,
   historicalStatusOf,
   historicalValue,
+  readClaimKeys,
   storyAppeal,
   storyValue,
   type CandidatePriority,
@@ -169,8 +170,7 @@ export function normalizeMined(
   const removed: RemovedCandidate[] = [];
   const notes: string[] = [];
 
-  const claims = [...evidence.claims.keys()].map((ref) => ({ ref }));
-  const asWritten = (keys: readonly string[]) => keys.map((k) => matchRef(k, claims) ?? k);
+  const asWritten = (keys: readonly string[]) => readClaimKeys(keys, evidence.claims);
   raw.forEach((written, i) => {
     // "C12" and "c012" are C012 (KI-996): the evidence is looked up by what the model meant.
     const m: MinedCandidate = {

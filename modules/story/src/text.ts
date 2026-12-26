@@ -4,6 +4,8 @@
  * decision can be explained in a normalization note and tested.
  */
 
+import { SECOND_NUMBER } from '@docengine/core';
+
 /** Lower-case, accents stripped, typographic quotes and dashes unified, whitespace collapsed. */
 export function normalize(s: string): string {
   return s
@@ -314,13 +316,74 @@ export interface StatedFigure {
   multiplier: string | null;
   /** The size of its last stated digit ("forty million": 10,000,000; "39.5 million": 100,000): what it may round to. */
   step: number;
+  /** The words before it say that it is rounded, and where the true figure lies; absent: they say nothing (KI-997). */
+  side?: RoundedSide;
 }
 
 /** What some evidence states: every figure's value, the digits that stand with no scale word, and those with one. */
 export interface FigureEvidence {
   values: ReadonlySet<number>;
+  /** The values that count or measure something: "two thousand coins" is not the year 1911 rounded up (KI-999). */
+  counts: ReadonlySet<number>;
   plain: ReadonlySet<string>;
   scaled: ReadonlySet<string>;
+}
+
+/** What several pieces of evidence state, as one. */
+export function mergedEvidence(parts: readonly FigureEvidence[]): FigureEvidence {
+  const all = <T>(pick: (e: FigureEvidence) => ReadonlySet<T>) => new Set(parts.flatMap((e) => [...pick(e)]));
+  return {
+    values: all((e) => e.values),
+    counts: all((e) => e.counts),
+    plain: all((e) => e.plain),
+    scaled: all((e) => e.scaled),
+  };
+}
+
+// ── Rounded figures (KI-996, KI-997, KI-999) ─────────────────────────────────
+// One rule for the search for stories, the plan, the script and the presenter: an honest rounding of a sum that a cited
+// claim gives is no mistake, in words or in digits. Digits alone say a figure to the last one, so in digits it is a
+// rounding only after a word that says so. That word also says on which side the true figure lies.
+
+/** Where the true figure lies: over the one that is said ("more than 200"), under it ("nearly 800,000"), or near it. */
+export type RoundedSide = 'OVER' | 'UNDER' | 'NEAR';
+
+const ROUNDING_WORDS: Record<RoundedSide, string> = {
+  OVER: 'over|more than|at least|above|upwards of|in excess of|(?:no|not) (?:less|fewer) than|not under|not below',
+  UNDER:
+    'nearly|almost|under|below|less than|fewer than|close to|up to|at most|not quite|as many as|as much as|' +
+    '(?:no|not) more than|not over|not above',
+  NEAR: 'about|around|roughly|approximately|some|circa|ca\\.?',
+};
+/** Rounding words at the end of a text, directly before the number they are about. */
+const ROUNDING = new RegExp(
+  `(?<!\\p{L})(?:${Object.entries(ROUNDING_WORDS).map(([side, words]) => `(?<${side}>${words})`).join('|')})\\s+$`,
+  'iu',
+);
+/** The currency that may stand between them and the number ("nearly £300", "over US$ 40", "about SEK 40"). */
+const CURRENCY_BEFORE = /(?:(?:\p{Lu}{2,3}\s?)?\p{Sc}\s?|(?<!\p{L})\p{Lu}{3}\s)$/u;
+
+/** Which side the words that end a text give to the number after them; undefined when they do not say it is rounded. */
+export function roundedSide(before: string): RoundedSide | undefined {
+  // The first of them decides: "no more than" is not "more than".
+  const groups = ROUNDING.exec(before.slice(-40).replace(CURRENCY_BEFORE, ''))?.groups;
+  return groups && (Object.keys(ROUNDING_WORDS) as RoundedSide[]).find((side) => groups[side] !== undefined);
+}
+
+/** The words that may follow a number that counts things: a plural, or people. */
+const COUNTED_AFTER =
+  /^\s+(?:men|women|people|children|(?!(?:was|has|its|his|this|plus|always|perhaps)\b)\p{Ll}{2,}s)(?!\p{L})/u;
+/** What stands before a year: a word or a month that dates something, or the first year of a range. */
+const DATED_BEFORE = new RegExp(
+  '(?:(?<!\\p{L})(?:in|since|until|till|by|year|early|late|spring|summer|autumn|winter|' +
+    '(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:[a-z]{3,6})?\\.?),?|\\d[-–—/])\\s*$',
+  'iu',
+);
+
+/** Is this number of a text a year ("in 1911"), and not a sum or a count ("£1200", "1,200", "1200 guilders")? */
+function writtenAsYear(raw: string, before: string, after: string): boolean {
+  if (!/^(?:1\d|20)\d\d$/.test(raw) || /\p{Sc}\s?$/u.test(before)) return false;
+  return DATED_BEFORE.test(before) || !COUNTED_AFTER.test(after);
 }
 
 interface NumberToken {
@@ -355,7 +418,10 @@ const NUMBER_TOKENS = /\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\p{L}+(?:[-
  * The figures of a text. `narration`: it is a script, where a date said in words, a count and hyperbole are not
  * figures to ask a claim for; evidence is read without those exceptions, so nothing it states is lost to them.
  */
-function readFigures(source: string, narration: boolean): { figures: StatedFigure[]; plain: Set<string> } {
+function readFigures(
+  source: string,
+  narration: boolean,
+): { figures: StatedFigure[]; plain: Set<string>; counts: Set<number> } {
   const text = source.replace(narration ? NARRATION_IDIOMS : NUMBER_IDIOMS, (m) => ' '.repeat(m.length));
   const tokens: NumberToken[] = [...text.matchAll(NUMBER_TOKENS)].map((m) => {
     const token = { at: m.index, end: m.index + m[0].length };
@@ -459,16 +525,27 @@ function readFigures(source: string, narration: boolean): { figures: StatedFigur
 
   const figures: StatedFigure[] = [];
   const plain = new Set<string>();
+  const counts = new Set<number>();
   const seen = new Set<string>();
-  const add = (f: StatedFigure) => {
-    const key = f.said ?? f.figure;
-    if (!seen.has(key)) figures.push(f);
+  const add = (f: StatedFigure, at: number) => {
+    const { digits, at: from } = tokens[at]!;
+    const words = roundedSide(text.slice(0, from));
+    // "Around 1850" is a year, said as it always was; "more than 2000" is none.
+    const side = words === 'NEAR' && f.said === null && isYear(digits!) ? undefined : words;
+    const key = `${f.said ?? f.figure} ${side ?? ''}`;
+    // Digits say a figure to the last one, unless a word before them says that they round it.
+    const step = f.said === null && Number.isInteger(Number(f.figure)) ? lastDigit(Number(f.figure)) : f.step;
+    if (!seen.has(key)) figures.push(side ? { ...f, step, side } : f);
     seen.add(key);
   };
   for (let i = 0; i < tokens.length; i++) {
     const run = runs.get(i);
     if (run) {
-      if (!skipped(i, run)) add({ figure: String(run.value), said: written(i, run.to), multiplier: run.top > 1 ? String(run.value / run.top) : null, step: lastDigit(run.value) });
+      if (!skipped(i, run)) {
+        counts.add(run.value);
+        const multiplier = run.top > 1 ? String(run.value / run.top) : null;
+        add({ figure: String(run.value), said: written(i, run.to), multiplier, step: lastDigit(run.value) }, i);
+      }
       i = run.to - 1;
       continue;
     }
@@ -485,14 +562,18 @@ function readFigures(source: string, narration: boolean): { figures: StatedFigur
     while (!/^(?:1\d|20)\d\d$/.test(raw) && near(j) && SCALE_WORDS.has(one(j) ?? '')) scale *= SCALE_WORDS.get(one(j++)!)!;
     if (scale === 1) {
       plain.add(String(n));
-      if (n >= 10) add({ figure: String(n), said: null, multiplier: null, step: 0 });
+      const { at, end } = tokens[i]!;
+      if (!writtenAsYear(raw, text.slice(Math.max(0, at - 20), at), text.slice(end, end + 40))) counts.add(n);
+      if (n >= 10) add({ figure: String(n), said: null, multiplier: null, step: 0 }, i);
       continue;
     }
     const value = Math.round(n * scale * 1000) / 1000;
-    if (value >= 10) add({ figure: String(value), said: written(i, j), multiplier: String(n), step: lastDigit(value) });
+    counts.add(value);
+    const sum = { figure: String(value), said: written(i, j), multiplier: String(n), step: lastDigit(value) };
+    if (value >= 10) add(sum, i);
     i = j - 1;
   }
-  return { figures, plain };
+  return { figures, plain, counts };
 }
 
 /**
@@ -514,17 +595,22 @@ const SUM_HYPHENS = new RegExp(`(?<=[\\p{L}\\d])[-‐](?=${SCALE})|(?<=(?<!\\p{L
 /** A text with its sums written open, so that their numbers can be read (KI-996). */
 const openSums = (text: string): string => text.replace(SUM_HYPHENS, ' ');
 
-/** A number in digits with its scale word ("300 million"). */
-const SUM_IN_DIGITS = new RegExp(`(?<![\\d.,])\\d[\\d.,]*(?:\\s+${SCALE})+`, 'giu');
+/** A number in digits, with its scale word if it has one ("300 million", "800,000"). */
+const IN_DIGITS = new RegExp(`(?<![\\d.,])\\d[\\d.,]*(?<![.,])(?:\\s+${SCALE})*`, 'giu');
 
 /**
- * A text without the sums in digits and scale words that `states` accepts (KI-996): "300 million yen" is the evidence's
- * "300,000,000 yen", and its 300 is no number of its own. Any other 300 of the text is left.
+ * A text without the figures in digits that its numbers alone do not give, where `states` accepts them (KI-996):
+ * "300 million yen" is the evidence's "300,000,000 yen", and its 300 is no number of its own; "nearly 800,000" is its
+ * 780,000. Any other 300 or 800,000 of the text is left. `states` is asked only of a sum with a scale word and of a
+ * number that words before it round.
  */
-export function withoutSums(text: string, states: (sum: StatedFigure) => boolean): string {
-  return openSums(text).replace(SUM_IN_DIGITS, (written) => {
-    const sum = statedFigures(written).find((f) => f.multiplier !== null);
-    return sum && states(sum) ? ' ' : written;
+export function withoutStated(text: string, states: (figure: StatedFigure) => boolean): string {
+  const open = openSums(text);
+  return open.replace(IN_DIGITS, (written, at: number) => {
+    // Read with the words before it, which say on which side of it the true figure lies.
+    const before = open.slice(Math.max(0, at - 40), at).replace(/[\p{N}.]/gu, ' ');
+    const figure = statedFigures(before + written).find((f) => /\d/.test(f.said ?? f.figure));
+    return figure && (figure.said !== null || figure.side) && states(figure) ? ' ' : written;
   });
 }
 
@@ -536,31 +622,44 @@ const AND_A_HALF = new RegExp(`(?<![\\p{L}\\p{N}‐-])(${[...UNIT_WORDS.keys(), 
  * narration's own exceptions (a number in "the nineteen nineties" or "a thousand times" stays a value it states).
  */
 export function figureEvidence(text: string): FigureEvidence {
-  const { figures, plain } = readFigures(openSums(text), false);
+  const { figures, plain, counts } = readFigures(openSums(text), false);
   const halves = [...text.matchAll(AND_A_HALF)].map((m) => ((UNIT_WORDS.get(m[1]!.toLowerCase()) ?? TEN_WORDS.get(m[1]!.toLowerCase()) ?? Number(m[1])) + 0.5) * SCALE_WORDS.get(m[2]!.toLowerCase())!);
   // The small numbers too: "about ten" may round a 9.
-  return { values: new Set([...figures.map((f) => Number(f.figure)), ...[...plain].map(Number), ...halves]), plain, scaled: new Set(figures.flatMap((f) => (f.multiplier === null ? [] : [f.multiplier]))) };
+  return {
+    values: new Set([...figures.map((f) => Number(f.figure)), ...[...plain].map(Number), ...halves]),
+    counts: new Set([...counts, ...halves]),
+    plain,
+    scaled: new Set(figures.flatMap((f) => (f.multiplier === null ? [] : [f.multiplier]))),
+  };
 }
 
 /**
  * KI-925: how some evidence states a figure. 3: its value, in any form ("39 million", "39,000,000", "thirty-nine
- * million"). 2: a figure in words or with a scale word is the evidence's, rounded to its last stated digit, to the
- * nearest or downwards ("forty million" for 39 or 47 million, never for 39 thousand). 1: the evidence gives the number
- * with no scale word that can be read ("39 Mio.") and with no other scale, which is all that was ever compared. 0: not.
+ * million"). 2: the evidence's, rounded to its last stated digit (isRoundingOf). 1: the evidence gives the number with
+ * no scale word that can be read ("39 Mio.") and with no other scale, which is all that was ever compared. 0: not.
  */
 export function figureSupport(f: StatedFigure, evidence: FigureEvidence): 0 | 1 | 2 | 3 {
-  const value = Number(f.figure);
-  if (evidence.values.has(value)) return 3;
-  if (f.said === null) return 0;
-  for (const v of evidence.values) if (v >= value - f.step / 2 && v < value + f.step) return 2;
+  if (evidence.values.has(Number(f.figure))) return 3;
+  if ([...evidence.counts].some((v) => isRoundingOf(f, v))) return 2;
   return f.multiplier !== null && !evidence.scaled.has(f.multiplier) && evidence.plain.has(f.multiplier) ? 1 : 0;
 }
 
-// ── References ───────────────────────────────────────────────────────────────
+/**
+ * Is this figure an honest rounding of a true one? With a scale word alone, or "about": the nearest ("forty million"
+ * for 39 or 41 million, never for 39 thousand or for 47 million). After "more than" or "nearly", on the side that it
+ * names: "more than 200" for 224 and never for 187, "nearly 800,000" for 780,000 and never for 810,000. A bare number
+ * is rounded only by such a word: "forty men" are forty.
+ */
+export function isRoundingOf({ figure, multiplier, side, step }: StatedFigure, truth: number): boolean {
+  if (multiplier === null && !side) return false;
+  const value = Number(figure);
+  if (side === 'OVER') return truth >= value && truth < value + step;
+  // Under a round hundred or million the numbers are said more exactly: 60 is not "nearly a hundred", and 88 may be.
+  const lowest = value - (value === step ? step / 4 : step / 2);
+  return truth >= lowest && (side === 'UNDER' ? truth <= value : truth < value + step / 2);
+}
 
-/** A second number after a reference ("/013", "-13", " and 13"), with no word after it as a title has ("— 14 days"). */
-const SECOND_NUMBER =
-  /^(?:\s*(?:[/,;&+‐-―-]|(?:AND|OR|TO)\b))+\s*\d{1,3}(?=\s*(?:$|,(?!\d{3})|[/;&+().‐-―-]|(?:AND|OR|TO)\b))/;
+// ── References ───────────────────────────────────────────────────────────────
 
 /**
  * The number of a reference ("C012", "c12", "M04 — The title"), as its letter and its digits; null when it is none, or
@@ -573,7 +672,8 @@ function refNumber(ref: string): string | null {
 }
 
 /**
- * KI-996: the known reference a model meant by `given`: itself, else the only one with the same letter and number
+ * KI-996: the known unit, person, question or candidate a model meant by `given` (claims are read by readClaimKeys, the
+ * same way in the script and the presenter's parts): itself, else the only one with the same letter and number
  * whatever its zeros and case ("C12", "c012" and "C012 (PROBABLE)" are C012), else the only one of that exact title or
  * name. Null when none or several fit, or when it names more than one ("C012, C014", "C012-13"): nothing is guessed.
  */
