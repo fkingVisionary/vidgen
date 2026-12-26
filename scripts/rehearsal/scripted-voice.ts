@@ -11,7 +11,7 @@ import {
   type SoundEffectResult,
   type WordTiming,
 } from '../../packages/providers/src/index.ts';
-import { RehearsalMemory } from './faults.ts';
+import { pace, RehearsalMemory } from './faults.ts';
 
 /**
  * The rehearsal's scripted voice (PILOT-DRY): the app's MOCK voice in every respect (its timings at 150 words a minute,
@@ -58,6 +58,8 @@ export class ScriptedVoice extends MockVoiceProvider {
     if (this.memory.faultStands('voice-down')) {
       throw new ProviderError(SCRIPTED_VOICE, 'the service does not answer (rehearsal)', true, { status: 503 });
     }
+    // One of about thirty parts.
+    await pace(0.1);
     const r = await super.generateNarration({ ...req, withTimestamps: true });
     const audio = speechLike(r.alignment ?? [], r.durationMs);
     return {

@@ -22,6 +22,7 @@ function phoneOn(pages: Record<string, unknown>) {
     tapAsked: (t: { tapped: string }) => (tapped.push(t.tapped), t),
     started: () => {},
     said: () => {},
+    picture: async () => {},
   };
   return { tapped, sent, pages: new ProjectPages(phone as unknown as Phone, 'story 2', 'p2') };
 }

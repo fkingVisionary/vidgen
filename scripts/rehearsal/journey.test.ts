@@ -41,6 +41,10 @@ let refusals: number;
 let capUsd: number;
 let made: boolean;
 let hold: typeof WATCH | typeof TOO_SMALL;
+/** The stories that can be asked for next (KI-1008; empty: "Make the rest" alone). */
+let next: { key: string; title: string; pitch: string }[];
+/** The story asked for alone, once it was. */
+let asked: string | null;
 
 const episode = () => ({
   id: 'e1',
@@ -48,7 +52,8 @@ const episode = () => ({
   frameProjectId: 'f',
   picks: [],
   cost: { spentUsd: 22 },
-  firstStory: { stage: made ? 'REST' : 'WATCH' },
+  firstStory: asked ? { stage: 'WRITING', n: 2 } : { stage: made ? 'REST' : 'WATCH' },
+  storyCapUsd: 22,
   openHold: made ? null : { ...hold, details: null, atGate1: false, at: HELD_AT },
   progress: {
     now: { sentence: 'Waiting for you' },
@@ -58,20 +63,22 @@ const episode = () => ({
     budget: { spentUsd: 22, capUsd, committedUsd: 22, headroomUsd: capUsd - 22, expectedUsd: 116.2, members: [] },
   },
 });
-const firstStory = {
+const firstStory = () => ({
   stop: 'WATCH',
+  heldAt: HELD_AT,
+  next,
   story: { projectId: 'p1', title: 'The Rat Hunt' },
   judge: null,
   video: { url: '/video' },
   rest: { stories: 3, spentUsd: 22 },
-};
+});
 
 function answer(path: string, body: Record<string, unknown>): unknown {
   switch (path) {
     case 'GET /api/episodes/e1':
       return episode();
     case 'GET /api/episodes/e1/first-story':
-      return firstStory;
+      return firstStory();
     case 'GET /api/rehearsal/ledger?episodeId=e1':
       return { usd: 22, unpriced: 0, projects: [], jobs: [], publications: 0 };
     case 'GET /api/rehearsal/moving':
@@ -85,9 +92,10 @@ function answer(path: string, body: Record<string, unknown>): unknown {
       return { fromUsd, toUsd: capUsd, committedUsd: 22, headroomUsd: capUsd - 22 };
     }
     case 'POST /api/episodes/e1/resume':
-      sent.push(String(body.action));
+      sent.push([body.action, body.candidateKey].filter(Boolean).join(' '));
       if (refusals-- > 0) return null;
       made = true;
+      asked = typeof body.candidateKey === 'string' ? body.candidateKey : null;
       return {};
     default:
       return null;
@@ -101,6 +109,8 @@ beforeEach(async () => {
   capUsd = 88;
   made = false;
   hold = WATCH;
+  next = [];
+  asked = null;
   server = createServer((req, res) => {
     let text = '';
     req.on('data', (d) => (text += d));
@@ -127,7 +137,7 @@ afterEach(async () => {
 
 async function run(): Promise<{ code: number | null; out: string; memory: Memory }> {
   const BASE = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const args = ['--import', 'tsx', resolve(import.meta.dirname, 'journey.ts'), 'fix-and-make-the-rest'];
+  const args = ['--import', 'tsx', resolve(import.meta.dirname, 'journey.ts'), 'fix-and-next'];
   const driver = spawn(process.execPath, args, { env: { ...process.env, BASE, REHEARSAL_DIR: dir } });
   child = driver;
   let out = '';
@@ -154,6 +164,24 @@ it('raises a budget that is too small to the sum the page names, and then makes 
   ]);
   expect(r.memory.budget).toEqual([expect.stringMatching(/^before "Make the rest": Budget raised from \$88 to \$117/)]);
   expect(r.memory.taps.at(-1)!.price).toContain('$117, which covers that');
+});
+
+it('asks for the third story alone where the page asks which one is next (KI-1008)', SLOW, async () => {
+  next = [
+    { key: 'K2', title: 'The Emperor', pitch: 'He fixed every price.' },
+    { key: 'K3', title: 'The Clipping Years', pitch: 'Everybody cut the coins.' },
+  ];
+  const r = await run();
+  expect(r, r.out).toMatchObject({ code: 0 });
+  // There is room for one story: the budget stays as it is.
+  expect(sent).toEqual(['CONTINUE K3']);
+  expect(r.memory.taps.map((t) => t.tapped)).toEqual([
+    '(opened the page)',
+    '“The Clipping Years”',
+    'Make “The Clipping Years” next',
+    'Yes, go ahead',
+  ]);
+  expect(r.memory.next).toEqual({ key: 'K3', title: 'The Clipping Years', started: [] });
 });
 
 it('answers a stop again in the next run where the answer did not get through', SLOW, async () => {

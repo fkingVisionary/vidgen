@@ -19,10 +19,25 @@ export const REHEARSAL_FAULTS = [
   'judge-drop',
   /** The model is overloaded at the next storyboard call (the job is tried again by itself). */
   'model-busy',
+  /** The first beat of a storyboard cannot be planned, however often it is asked for, until the driver says so. */
+  'board-check',
+  /** The drawing service is down until the driver takes the file away: the render waits for it. */
+  'pictures-down',
+  /** The drawing service's account is empty until the driver takes the file away: the render stops. */
+  'no-credit',
   /** The voice service is down until the driver takes the file away (the recording fails, and waits for a Retry). */
   'voice-down',
 ] as const;
 export type RehearsalFault = (typeof REHEARSAL_FAULTS)[number];
+
+/**
+ * How long a scripted answer takes (REHEARSAL_PACE_MS, 0: none). A step that is done within a second is never seen
+ * under way, and no picture of it could be taken.
+ */
+export const pace = (times = 1): Promise<void> => {
+  const ms = Number(process.env.REHEARSAL_PACE_MS ?? 0) * times;
+  return ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve();
+};
 
 /** What the owner types after watching story 1: as long as a real note is (over 500 characters, of 1,000 at most). */
 export const FIX_THIS =
