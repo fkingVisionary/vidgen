@@ -976,7 +976,9 @@ See the [private studio guide](STUDIO_WORKSPACES.md) for worker roles, accounts,
      Compare the money spent with the providers' own pages: the caps count
      only what this database knows. Compare the publications with the channel
      on YouTube: a video that went up after the backup was made stands here
-     as not sent, and would be sent again. Cancel its publication first.
+     as not sent, and would be sent again: also as soon as anything else is
+     approved for YouTube, even with the worker off. Write the video's id and
+     `PUBLISHED` on its publication, and approve nothing before that.
   5. Set `WORKER_ENABLED=true`, and watch the first job.
 
   Drawings and takes made after the backup are still in the bucket, but the
