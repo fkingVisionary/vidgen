@@ -418,7 +418,8 @@ export class ProjectPages {
       chosen: offered,
     });
     if (!fix || !offered) throw new Stuck(`${this.who}: ${said}, and the page offers no fix`);
-    await this.shows(page, offered, [{ tap: known(offered) }]);
+    // The button waits for its tick, as the plan's own does.
+    await this.shows(page, offered, [{ tap: 'I confirm' }, { look: known(offered) }]);
     mend('board-check');
     this.phone.tap({ for: this.who, page, tapped: 'I confirm a paid planning job' });
     const tap = this.phone.tap({ for: this.who, page, tapped: offered });
