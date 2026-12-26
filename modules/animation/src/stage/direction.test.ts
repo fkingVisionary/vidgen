@@ -1050,6 +1050,66 @@ describe('KI-981: the things and places the shots promise', () => {
     expect(plannedThing({ props: byLook.slice(0, 1) }, 'Nissan Cedric')).toBeUndefined();
   });
 
+  it("each of story 2's vehicles is drawn once, by its look in the plan and by any name in a shot", () => {
+    const police = 'A Yamaha Sports 350R1 painted white by the robber, with a megaphone.';
+    const subjects = [
+      CLERK,
+      vehicle('V1', "The bank's black Nissan Cedric", 'Four-door 1967 saloon with boxes in the boot.', ['black']),
+      vehicle('V2', 'The stolen Toyota Corolla', 'A small dark blue saloon left ready near a temple.', ['dark blue']),
+      vehicle('V3', 'The white police motorcycle', police, ['white']),
+      vehicle('V4', 'The Prince Skyline', 'A silver 1960s car.', ['silver']),
+    ];
+    const said: [string, string][] = [
+      ['1967 Nissan Cedric', 'V1'],
+      ["The bank's car", 'V1'],
+      ['Empty Cedric', 'V1'],
+      ["Robber's car", 'V2'],
+      ['Toyota Corolla E10', 'V2'],
+      ['Motorcycle', 'V3'],
+      ['Yamaha 350R1', 'V3'],
+      ['Silver Skyline', 'V4'],
+    ];
+    const shots = said.map(([object], i) => at(`SH00${i + 1}`, [object], [`${object} by the wall`]));
+    const byLook = [
+      bank('Black four-door saloon car', 'a black 1960s four-door saloon car with chrome bumpers'),
+      row('blue', 'Small dark blue car', 'a small dark blue 1960s saloon car', { sizeVsPerson: 0.8 }),
+      row('motorcycle', 'White police motorcycle', 'a white motorcycle', { sizeVsPerson: 0.6 }),
+      row('silver', 'Silver car', 'a silver 1960s car', { sizeVsPerson: 0.8 }),
+    ];
+    const p = plan(shots, byLook, { subjects });
+    expect(p.props.map((x) => x.name)).toEqual(byLook.map((x) => x.name));
+    // With none of them in the plan, code adds the four, each in the storyboard's own words and colours.
+    const q = plan(shots, [], { subjects });
+    expect(q.props.map((x) => `${x.name}, ${x.sizeVsPerson}`).sort()).toEqual([
+      "bank's black Nissan Cedric car, 0.8",
+      'stolen Toyota Corolla car, 0.8',
+      'the Prince Skyline car, 0.8',
+      'white police motorcycle, 0.6',
+    ]);
+    expect([...undrawn(p), ...undrawn(q), ...takenFor(p), ...takenFor(q)]).toEqual([]);
+  });
+
+  it("a getaway car that may be either of two, or somebody else's, is not drawn as one more", () => {
+    const shots = [at('SH001', ['Getaway car'], ['The getaway car'])];
+    const added = (...subjects: ReturnType<typeof vehicle>[]) => plan(shots, [], { subjects: [CLERK, ...subjects] });
+    const maybe = (p: ReturnType<typeof plan>) => p.notes.filter((n) => n.includes('may be it'));
+    const stolen = (key: string, name: string) => vehicle(key, name, 'A small car.');
+    const two = added(stolen('V1', 'The stolen Cedric'), stolen('V2', 'The stolen Corolla'));
+    expect(two.props).toEqual([]);
+    const either = '"The stolen Cedric car" or "The stolen Corolla car"';
+    expect(maybe(two)).toEqual([
+      `no prop added for "Getaway car" (SH001): the storyboard's ${either} may be it`,
+    ]);
+    const held = added(vehicle('V1', 'The black car', 'A black Nissan Cedric that a robber stopped.'));
+    expect(held.props).toEqual([]);
+    expect(maybe(held)).toHaveLength(1);
+    // The bank's, and the police's, are said to be another's: his is one more.
+    for (const [name, words] of [["The bank's car", 'A black car.'], ['The police car', 'A white car.']] as const) {
+      const p = added(vehicle('V1', name, `${words} A robber drives off in it.`));
+      expect(p.props.map((x) => x.name), name).toEqual(['Getaway car']);
+    }
+  });
+
   it('a ship is known by its own name, and the cash by no cash van', () => {
     const titanic = vehicle('V1', 'The Titanic', 'An enormous ocean ship with four funnels.', ['black']);
     const shots = [

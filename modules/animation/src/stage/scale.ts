@@ -69,7 +69,8 @@ export const CAR_MAKES =
   '|peugeot|citroen|fiat|lancia|skoda|opel|vauxhall|bentley|porsche|ferrari|buick|chevrolet|cadillac|lada';
 /** Cars by their model alone, as story 2's Tokyo of 1968 has them (KI-981): no word of "Nissan Cedric" says "car". */
 const CAR_MODELS =
-  '(?:nissan|datsun) (?:cedric|skyline|bluebird)s?|(?:toyota )?corollas?|toyota (?:crown|corona)s?|prince glorias?';
+  '(?:(?:nissan|datsun) (?:cedric|skyline|bluebird)|(?:toyota )?corolla|toyota (?:crown|corona)|prince gloria)s?' +
+  '(?: [a-z]{0,3}[0-9]+[a-z]*)?';
 /**
  * A saloon that is a car (KI-981): one with its doors, its make or its colour said, for a saloon is also a bar. Between
  * a colour and the word stands nothing but what says how a car is: the "White Elephant saloon" is a bar.

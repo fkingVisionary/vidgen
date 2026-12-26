@@ -1213,8 +1213,8 @@ const LIVERIES = [
   'prison',
   'press',
 ].map((w) => w.split(' '));
-/** One owner by many words: the "getaway car" is the robber's, where the story has one car of a robber's. */
-const THIEVES = /^(?:getaway|escape|robber|thief|thieves?|raider|burglar|bandit|gang)$/;
+/** One owner by many words: the "getaway car" is the robber's, where the story has one car of a robber's or stolen. */
+const THIEVES = /^(?:getaway|escape|robber|thief|thieves?|raider|burglar|bandit|gang|stolen)$/;
 const COLOUR =
   /^(?:black|white|gr[ae]y|silver|red|green|blue|yellow|orange|brown|pink|purple|cream|beige|navy|gold|golden)$/;
 /** How a vehicle looks, or what became of it: a body, a make. Whose it is, such a word does not say. */
@@ -1266,7 +1266,7 @@ const properIn = (text: string): string[] =>
   text.split(/[.!?]\s+/).flatMap((sentence) => {
     const words = (sentence.match(/[\p{L}\d]+(?:['\u2019]s)?/gu) ?? []).slice(1);
     const plainOnes = words.filter((w) => /^\p{Ll}{3}/u.test(w));
-    return plainOnes.length ? words.filter((w) => /^\p{Lu}/u.test(w)).flatMap(wordsIn) : [];
+    return plainOnes.length ? words.filter((w) => /^\d*\p{Lu}/u.test(w)).flatMap(wordsIn) : [];
   });
 
 /** What stands after the noun of a description's first words: "a wooden brig found adrift" is a brig. */
@@ -1285,6 +1285,8 @@ interface OwnThing {
   words: ReadonlySet<string>;
   /** The words that name it by themselves: its name's noun, and its proper names. */
   names: ReadonlySet<string>;
+  /** A thief's: its name says so, or only its description, which may be of what is done to it. */
+  thiefs: 'NAME' | 'SAID' | null;
 }
 /** What the storyboard says of the story's own things, as the shots' things and the plan's drawings are read by. */
 interface StoryOwn {
@@ -1330,24 +1332,33 @@ function storyOf(subjects: readonly SubjectInput[], fresh: boolean): StoryOwn & 
     if (!sort && (kind !== 'VEHICLE' || small)) return s;
     // Of its description, what names it, its colours, and the parts that say what it is; not what it does or carries.
     const parts = partsOf(description);
-    const said = new Set(parts.flatMap(wordsIn));
-    const proper = properIn(`${name}. ${description}`).filter((w) => said.has(w) || wordsIn(name).includes(w));
+    const [first = ''] = parts;
+    const all = new Set(parts.flatMap(wordsIn));
+    const proper = properIn(`${name}. ${description}`).filter((w) => all.has(w) || wordsIn(name).includes(w));
     const words = [
       ...wordsIn(thingHead(name).join(' ')),
       ...proper,
-      ...[...said].filter((w) => COLOUR.test(w)),
+      ...[...all].filter((w) => COLOUR.test(w)),
+      ...wordsIn(first).filter((w) => w === 'stolen'),
       ...parts
         .map((part) => (largeKindOf(part) ? part : vehicleIn(part)))
         .filter((part) => part && largeKindOf(part)?.kind === largeKindOf(sort)?.kind)
         .flatMap(wordsIn),
     ].filter((w) => !NOT_THE_THING.has(w) && !COUNTED.test(w));
     // One that no word sizes is known by the word it has: "a wooden brig" is not drawn as a toy of a brig either.
-    const itself = sort ? undefined : wordsIn(parts[0] ?? '').findLast((w) => !DONE_TO_IT.test(w));
+    const itself = sort ? undefined : wordsIn(first).findLast((w) => !DONE_TO_IT.test(w));
     const nouns = [nounOf(name), ...(itself ? [itself] : [])];
-    own.push({ key: s.key, sort, words: new Set([...words, ...nouns]), names: new Set([...nouns, ...proper]) });
-    if (!sort) return s;
+    const known = { words: new Set([...words, ...nouns]), names: new Set([...nouns, ...proper]) };
+    const his = words.some((w) => THIEVES.test(w));
+    // What a thief does to somebody else's ("The bank's car", stopped by the robber) makes it none of his.
+    const anothers = /['\u2019]s?\s/.test(name) || LIVERIES.some((l) => l.some((w) => words.includes(w)));
+    const said = !anothers && wordsIn(description).some((w) => THIEVES.test(w));
+    own.push({ key: s.key, sort, ...known, thiefs: his ? 'NAME' : said ? 'SAID' : null });
+    if (!sort || (!largeKindOf(name) && kindMentions(first).some((m) => m.several))) return s;
     const called = largeKindOf(name) && !drawnAsOf(name) ? name : calledA(name, sort);
-    const told = largeKindOf(description) ? description : `a ${[...new Set(words)].join(' ')} ${sort}`;
+    // Told apart by what is its own: every car may be a "four-door saloon", and the one said to be was taken for it.
+    const about = [...new Set(words)].filter((w) => !ANY_VEHICLE.has(w) && !BODY.test(w)).join(' ');
+    const told = isVehicle(largeKindOf(sort)?.kind) || !largeKindOf(description) ? `a ${about} ${sort}` : description;
     return { ...s, spec: { ...s.spec, name: called, description: told } };
   });
   return { things: storyThings(plain), own, subjects: plain };
@@ -1389,23 +1400,37 @@ function withSort<T extends Named>(d: T, story: StoryOwn): T {
 }
 
 /**
+ * The story's own vehicles that a "getaway car" may be: those of its kind whose name says that they are a thief's or
+ * stolen, else those whose description says something of the kind. Empty for a name that says nothing of a thief.
+ */
+function thievesOwn(d: Named, { things, own }: StoryOwn): Particular[] {
+  if (!wordsIn(thingHead(d.name).join(' ')).some((w) => THIEVES.test(w))) return [];
+  const kind = largeKindOf(d.name, d.description)?.kind;
+  const of = (how: OwnThing['thiefs']) =>
+    things.filter((t) => t.kind === kind && own.some((o) => o.key === t.key && o.thiefs === how));
+  return of('NAME').length ? of('NAME') : of('SAID');
+}
+
+/**
  * The story's own vehicle some words name (KIND-1); undefined: none of them, or not which. `sure`: by more than a word
  * they have in common: a "Toyota Crown police car" is no thief's Toyota Corolla, a "white Cedric" not the bank's black
  * one.
  */
 function storysOwn(d: Named, { things, own }: StoryOwn): { t: Particular; sure: boolean } | undefined {
   const is = drawingThing({ key: '', name: d.name, description: d.description }, things)?.key;
-  const wordsOf = (t: Particular) => own.find((x) => x.key === t.key);
-  const kind = largeKindOf(d.name, d.description)?.kind;
-  const thiefs = tellingWords(d.name).some((w) => THIEVES.test(w))
-    ? things.filter((t) => t.kind === kind && [...(wordsOf(t)?.words ?? [])].some((w) => THIEVES.test(w)))
-    : [];
-  const t = things.find((x) => x.key === is) ?? (thiefs.length === 1 ? thiefs[0] : undefined);
-  const known = t && wordsOf(t);
-  if (!known) return t && { t, sure: true };
   const texts = [d.name, ...partsOf(d.description).slice(0, 1)];
+  const telling = [...new Set(texts.flatMap(tellingWords))];
+  // "Motorcycle" and no word more is the only one the storyboard has.
+  const kind = largeKindOf(d.name, d.description)?.kind;
+  const said = texts.flatMap(wordsIn).some((w) => COLOUR.test(w) || THIEVES.test(w));
+  const bare = !said && !telling.length && isOne(d.name);
+  const only = things.filter((x) => x.kind === kind && own.some((o) => o.key === x.key));
+  const may = bare ? only : thievesOwn(d, { things, own });
+  const t = things.find((x) => x.key === is) ?? (may.length === 1 ? may[0] : undefined);
+  const known = own.find((x) => x.key === t?.key);
+  if (!t || !known) return t && { t, sure: true };
   const apart = paintedApart(texts.flatMap(wordsIn), [...known.words]);
-  return { t, sure: !apart && mayBeOwn([...new Set(texts.flatMap(tellingWords))], known) };
+  return { t, sure: !apart && mayBeOwn(telling, known) };
 }
 /**
  * The words a thing is drawn from. A vehicle is drawn once and staged as often as a shot has it: "two police
@@ -1413,8 +1438,7 @@ function storysOwn(d: Named, { things, own }: StoryOwn): { t: Particular; sure: 
  */
 function asDrawn(x: ShownThing, story: StoryOwn): Named {
   if (!isVehicle(x.kind)) return x;
-  const own = storysOwn(x, story);
-  const t = own?.sure ? own.t : undefined;
+  const t = x.names.map((n) => storysOwn(asThing(n, '', story), story)).find((own) => own?.sure)?.t;
   const name = oneOf(t ?? { name: x.name, several: !isOne(x.name) }).replace(/^the\s+/i, '').slice(0, 120);
   const said = [...(story.own.find((o) => o.key === t?.key)?.words ?? [])].filter((w) => COLOUR.test(w));
   const colours = (t?.palette?.length ? t.palette : said).slice(0, 3).join(' and ');
@@ -1491,6 +1515,10 @@ function sameVehicle(x: NamedThing, p: Named, story: StoryOwn): Same {
   const left = (name: string) => marks(name).filter((w) => !livery.some((l) => l.includes(w)));
   const [mine, theirs] = [left(x.name), left(p.name)];
   const shared = sharedWith(mine, said);
+  // A model that neither the storyboard nor the plan's words know may be any car of its kind.
+  if (x.model && !subject && !tellingWords(x.name).some((w) => said.includes(w))) {
+    return paintedApart(mine, said) || said.some((w) => MAKE.test(w)) ? null : 'DOUBT';
+  }
   const makes = [mine, said].map((words) => words.filter((w) => MAKE.test(w)));
   if (makes.every((of) => of.length) && !shared.some((w) => MAKE.test(w))) return null;
   // Two models of one maker are two cars.
@@ -1499,7 +1527,6 @@ function sameVehicle(x: NamedThing, p: Named, story: StoryOwn): Same {
   const several = !!subject && story.things.filter((t) => t.kind === kind).length > 1;
   if (shared.length) return paintedApart(mine, said) || (several && !drawn) ? 'MAYBE' : 'YES';
   if (several) return drawn?.t === subject ? 'MAYBE' : null;
-  if (x.model && !subject) return paintedApart(mine, said) ? null : 'DOUBT';
   if (!mine.length || !theirs.length) return 'YES';
   // A word the storyboard has of its own one says of no other: "Old sailing ship" may be the Mary Celeste.
   const whose = (words: string[]) => words.some((w) => !BODY.test(w) && !MAKE.test(w) && !onlyDescribes(w));
@@ -1678,6 +1705,12 @@ function thingsShown(
       if (same.length) {
         const taken = same.length === 1 && same[0]!.is === 'MAYBE';
         const where = `the plan's ${same.map((p) => p.name).join(' or ')} ${taken ? 'is taken for it' : 'may be it'}`;
+        put(had, { ...x, where }, (y) => y.where === where);
+        continue;
+      }
+      const his = storysOwn(x, story)?.sure ? [] : thievesOwn(x, story);
+      if (his.length) {
+        const where = `the storyboard's ${his.map((t) => `"${t.name}"`).join(' or ')} may be it`;
         put(had, { ...x, where }, (y) => y.where === where);
         continue;
       }
