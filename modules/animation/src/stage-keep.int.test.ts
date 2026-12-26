@@ -41,6 +41,8 @@ const CHOREOGRAPH = 'animation.choreograph';
 const DIRECT_REVIEW = 'animation.direct-review';
 const DIRECTOR_NOTE = 'have the judge turn to the car on the word that names it';
 const OWNER_NOTE = 'the judge must stand by the window';
+/** The owner's words as a render gets them: for every scene ("*"), though these name one shot. */
+const OWNER_ON_TWO = 'The owner watched this story and asked: In SH002 the judge must stand by the window';
 
 /**
  * The storyboard's planning calls, and the animation calls scripted. The choreographer stages every shot it is asked
@@ -766,12 +768,34 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     for (const [file, key] of inA) if (file !== path && inB.has(file)) expect(inB.get(file)).toBe(key);
   });
 
+  it("KI-982: the owner's words on one shot of a new story are asked of that shot alone, in every round", { timeout: 900_000 }, async () => {
+    const s = setup();
+    const story = await approvedStory(s);
+    // The first shot goes through every round: the director sends it back, and the staging check does twice.
+    s.ai.lowAll = true;
+    s.ai.nobodyAfterRead = 2;
+    const a = await rendered(s, story, s.reviewed, { fixes: { '*': [OWNER_ON_TWO] } });
+    const [one, two] = a.staged.map((x) => x.shotKey) as [string, string];
+    expect([one, two]).toEqual(['SH001', 'SH002']);
+    expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [one], [one], [one]]);
+    const [first, ...later] = a.asked.map((x) => x.user) as [string, ...string[]];
+    expect(first).toContain(`- ${two}: ${OWNER_ON_TWO}`);
+    expect(first.split(OWNER_ON_TWO).length - 1).toBe(1);
+    for (const user of later) expect(user).not.toContain('The owner watched');
+    expect(later[1]).toContain(`ALREADY ASKED OF THIS SHOT, still to be kept: ${DIRECTOR_NOTE}`);
+    // The director reads it at its own scene, and nothing is said to be asked of every scene.
+    const read = s.ai.directed[0]!.user;
+    expect(read.split('Sent back with').length - 1).toBe(1);
+    const itsScene = read.slice(read.indexOf(`## ${two} `));
+    expect(itsScene).toContain(`\nSent back with this asked of this scene: ${OWNER_ON_TWO}\n`);
+  });
+
   it('KI-982: a story that is no new one (the key guard off) is told what it always was, in every round', { timeout: 900_000 }, async () => {
     const s = setup('off');
     const story = await approvedStory(s);
     s.ai.lowAll = true;
     s.ai.nobodyAfterRead = 2;
-    const a = await rendered(s, story, s.reviewed);
+    const a = await rendered(s, story, s.reviewed, { fixes: { '*': [OWNER_ON_TWO] } });
     const [one, two] = a.staged.map((x) => x.shotKey) as [string, string];
     expect(a.saved!.promptVersion).not.toMatch(/new-story|heard/);
     expect(a.asked.map((x) => x.shots)).toEqual([[one, two], [one], [one], [one]]);
@@ -781,8 +805,11 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
       for (const words of [STRESS_RULE, CARRY_ON_RULE, POSE_REQUEST_RULE]) expect(system).not.toContain(words);
       expect(user).not.toMatch(NEW_WORDS);
     }
-    for (const { user } of a.asked.slice(1)) expect(user).toContain(OLD_HEAD);
-    expect(s.ai.directed[0]!.user).not.toMatch(/The story's |Purpose: |Mood: /);
+    for (const { user } of a.asked) expect(user).toContain(OLD_HEAD);
+    // Its first staging has a note for every scene at every shot, whatever shot it names; no later round has it.
+    for (const key of [one, two]) expect(a.asked[0]!.user).toContain(`- ${key}: ${OWNER_ON_TWO}`);
+    for (const { user } of a.asked.slice(1)) expect(user).not.toContain('The owner watched');
+    expect(s.ai.directed[0]!.user).not.toMatch(/The story's |Purpose: |Mood: |Sent back with/);
     expect(s.ai.looked[0]!.user).not.toContain('heard: "');
     // The director's read of its second shot is kept under the version it always had.
     expect((await keptOf(s, story)).shots[two]!.director!.version).toBe('direct-review-2');

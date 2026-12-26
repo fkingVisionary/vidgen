@@ -412,12 +412,13 @@ describe('STAGEKEEP-1 (KI-896), reviewed through the render job', () => {
     expect(report2.kept[0]).toContain("2 of 2 shot(s) would be taken from the story's kept staging");
 
     // 4. A Judge's notes (a shot's own, one for every scene that names a shot, one for every scene): off and report
-    // tell every shot the same notes. The render with the switch off kept nothing, so the story's file is no longer
-    // its last finished render's (F6, through real renders): the report counts nothing of it, and says why.
+    // tell each shot the same notes, and the one that names a shot to that shot alone (KI-982: every shot was told it,
+    // where only 'on' read it as that shot's). The render with the switch off kept nothing, so the story's file is no
+    // longer its last finished render's (F6, through real renders): the report counts nothing of it, and says why.
     const fixes = { [two]: ['bring the car closer'], '*': [`${one} is too empty`, 'make every scene livelier'] };
     const offNotes = await rendered(s, story, off, { fixes });
     expect(offNotes.asked[0]!.user).toContain(`- ${one}: ${one} is too empty; make every scene livelier`);
-    expect(offNotes.asked[0]!.user).toContain(`- ${two}: bring the car closer; ${one} is too empty; make every scene livelier`);
+    expect(offNotes.asked[0]!.user).toContain(`- ${two}: bring the car closer; make every scene livelier`);
     const reportNotes = await rendered(s, story, s.runner('report', { directReview: true }), { fixes });
     sameRender(reportNotes, offNotes);
     expect(reportNotes.report.stagingKept).toMatchObject({ mode: 'report', wouldKeep: 0, from: report2.id, why: [`the kept staging is from render ${report2.id}, not from the last finished render: all staged`], written: 2, saved: true });

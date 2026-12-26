@@ -137,7 +137,7 @@ import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCa
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
 import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, placesGone, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagedNow, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEarlierNotes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
-import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, dangersOf, directReviewCast, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, directReviewVersion, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
+import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, dangersOf, directReviewCast, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, directReviewVersion, namesOf, redirectStep, reviewRuns, reviewStep, seenThere, toRedirect, withRedirected, type DirectReviewShot, type DirectScore, type SeenThere } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
@@ -563,6 +563,7 @@ class RenderRun {
     const narrator = narratorOf(inputs.guide.content.profile);
     const mascot = narrator ? await this.mascot(inputs.guide.channelId) : null;
     let staged = inputs.shots.filter(choreographed);
+    this.sentNotes = sentBack(isSample(input) ? undefined : input.fixes, staged.map((s) => s.key)).byShot;
     const parts = callGroups(staged);
     // The people the choreographer may add in this render (SW-031), by its length (PILOT-FIX-6, KI-649): fixed here, so
     // a map shot later shown as its plain map does not change it.
@@ -662,7 +663,8 @@ class RenderRun {
       const out: (ChoreographyOutput | null)[] = [];
       // A render again after the Judge sent the last one back stages with its fixes (per shot, and "*" for every scene).
       const calls = parts.map((part) => {
-        const fixes = new Map(part.shots.map((s) => [s.key, this.sentBackNotes(s.key)] as const).filter(([, f]) => f.length));
+        const notes = part.shots.map((s) => [s.key, this.firstNotes(inputs, s.key)] as const);
+        const fixes = new Map(notes.filter(([, f]) => f.length));
         return { section: part.key, shots: part.shots, ...(fixes.size ? { fixes } : {}) };
       });
       // SW-044: the sections not staged yet go to the AI's batch service first, as one batch at its price; each
@@ -2616,7 +2618,7 @@ class RenderRun {
         shot,
         brief: briefOf(shot),
         scene: scenes.get(shot.key)!,
-        asked: this.sentBackNotes(shot.key),
+        asked: this.sentNotes.get(shot.key) ?? [],
       }));
     if (!items.length) {
       if (kept.size) this.director = { bar: DIRECT_REVIEW_BAR, scores: keptScores, sentBack: [], restaged: [], notes: keptNotes };
@@ -2627,7 +2629,14 @@ class RenderRun {
     // scene (KI-982).
     const newStory = this.newStory;
     const system = directReviewSystemPrompt(newStory);
-    const told = newStory ? { newStory, cast: directReviewCast(plan, answers), dangers: dangersOf(plan, answers) } : {};
+    const told = newStory
+      ? {
+          newStory,
+          cast: directReviewCast(plan, answers),
+          dangers: dangersOf(plan, answers),
+          seen: this.seenBefore(inputs, scenes, plan),
+        }
+      : {};
     const reads = reviewRuns(items).map((run, i) => {
       const content = directReviewPrompt({ title, shots: run, words: inputs.words, names, total: items.length, ...told });
       const request: ObjectGenerationRequest<DirectReviewOutput> = {
@@ -2786,26 +2795,42 @@ class RenderRun {
     };
   }
 
-  /** The notes a shot was sent back with for this render (the Judge's, the owner's): its own and those for every scene. */
-  private sentBackNotes(shotKey: string): string[] {
+  /**
+   * KI-982: the notes each staged shot was sent back with for this render (the Judge's, the owner's), as the kept
+   * staging reads them (sentBack): a note for every scene that names shots is for those shots alone. The owner's words
+   * always come as one for every scene, so "in SH002 the judge must stand by the window" was said to a new story's
+   * SH001 too: in each of its rounds, and to the director of every scene. Read once, of the shots the render stages at
+   * first: a map shown plain later on is no longer staged, and a note that names it alone would read as naming none.
+   */
+  private sentNotes: ReadonlyMap<string, readonly string[]> = new Map();
+
+  /**
+   * The notes a shot is first staged with: a new story's as every later round reads them (sentNotes); any other story's
+   * as they always were, its own and all of those for every scene, so what it is asked stays the same word for word.
+   */
+  private firstNotes(inputs: RenderInputs, shotKey: string): readonly string[] {
+    if (toldAsNew(inputs.guide.content, this.newStory)) return this.sentNotes.get(shotKey) ?? [];
     const judged = (isSample(this.input) ? undefined : this.input.fixes) ?? {};
     return [...(judged[shotKey] ?? []), ...(judged['*'] ?? [])].slice(0, 8);
   }
 
-  /** KI-982: the notes a shot was staged by before a later round: those it was sent back with, and the director's. */
-  private earlierNotes(shotKey: string): string[] {
-    const sent = this.director?.sentBack.includes(shotKey);
-    const directed = sent ? (this.director!.scores.find((s) => s.shotKey === shotKey)?.issues ?? []) : [];
-    return [...this.sentBackNotes(shotKey), ...directed];
+  /** KI-982: the notes the director sent a shot back with in this render, if he did. */
+  private directedNotes(shotKey: string): readonly string[] {
+    if (!this.director?.sentBack.includes(shotKey)) return [];
+    return this.director.scores.find((s) => s.shotKey === shotKey)?.issues ?? [];
   }
 
-  /** KI-982: a round's fixes as a new story's shots are told them, with those notes; any other story's as they are. */
+  /**
+   * KI-982: a round's fixes as a new story's shots are told them, with the notes each was staged by before it: those it
+   * was sent back with, and the director's; any other story's as they are.
+   */
   private withEarlier(
     inputs: RenderInputs,
     reasons: ReadonlyMap<string, readonly string[]>,
   ): ReadonlyMap<string, readonly string[]> {
     if (!toldAsNew(inputs.guide.content, this.newStory)) return reasons;
-    return withEarlierNotes(reasons, new Map([...reasons.keys()].map((key) => [key, this.earlierNotes(key)] as const)));
+    const earlier = (key: string) => [...(this.sentNotes.get(key) ?? []), ...this.directedNotes(key)];
+    return withEarlierNotes(reasons, new Map([...reasons.keys()].map((key) => [key, earlier(key)] as const)));
   }
 
   /** KI-982: what a new story's round that begins now shows of its shots (stagedNow); any other story's, nothing. */
@@ -3029,6 +3054,22 @@ class RenderRun {
   private keptPlaces(after?: ReadonlyMap<string, { of: string }> | null, origins?: ReadonlyMap<string, string> | null): void {
     if (after?.size) this.keptAfters.push(new Map(after));
     if (origins?.size) this.keptOrigins.push(new Map(origins));
+  }
+
+  /**
+   * KI-982: who of each scene an earlier one showed in its place (seenThere), a person by the story's own key and a
+   * place by its first picture: one without its vehicle, or as the story left it, is another picture of the same place.
+   */
+  private seenBefore(
+    inputs: RenderInputs,
+    scenes: ReadonlyMap<string, SceneOutput>,
+    plan: CastPlan,
+  ): ReadonlyMap<string, ReadonlyMap<string, SeenThere>> {
+    const keys = this.keyGuard?.keys;
+    const inOrder = inputs.shots.flatMap((s) => (scenes.has(s.key) ? [ownScene(keys, scenes.get(s.key)!)] : []));
+    const [afters, origins] = [this.keptAfters, this.keptOrigins];
+    const sets = new Set([...plan.sets.map((s) => s.key), ...origins.flatMap((o) => [...o.values()])]);
+    return seenThere(inOrder, (set) => artSetKey(set, { afters, origins, sets, shown: null }) ?? set);
   }
 
   /**

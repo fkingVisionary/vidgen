@@ -67,8 +67,13 @@ export function facesLeft(xs: readonly number[]): boolean[] {
   return xs.map((x) => x > centre + 0.01);
 }
 
-/** The actors of a scene with the staging rules applied (what changed is noted). */
-export function applyStagingRules(input: readonly RuledActor[], notes: string[]): StageActor[] {
+/**
+ * Where the staging rules stand the people of a scene, before they are faced (what changed is noted): at most
+ * MAX_ACTORS, their heights, one floor line, on and off at a side, spread out where they were crowded, all inside the
+ * frame. Shared with what the director is told of a scene (KI-982): people who are crowded are spread first and faced
+ * after, so a way to face read off the places the answer gave them was wrong for some of them.
+ */
+export function stoodByRules(input: readonly RuledActor[], notes: string[]): RuledActor[] {
   let actors = input.map((a) => ({ ...a }));
   if (actors.length > MAX_ACTORS) {
     notes.push(`${actors.length} actors: only the first ${MAX_ACTORS} are staged (a crowded frame reads as noise)`);
@@ -125,6 +130,12 @@ export function applyStagingRules(input: readonly RuledActor[], notes: string[])
     const x = round3(clamp(a.x, hw + 0.05, 1 - hw - 0.05));
     if (x !== a.x) a.x = x;
   }
+  return actors;
+}
+
+/** The actors of a scene with the staging rules applied (what changed is noted). */
+export function applyStagingRules(input: readonly RuledActor[], notes: string[]): StageActor[] {
+  const actors = stoodByRules(input, notes);
   // Faces toward the action: the group's centre (alone: the frame's centre).
   const left = facesLeft(actors.map((a) => a.x));
   for (const [i, a] of actors.entries()) {

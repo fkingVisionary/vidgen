@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { DANGER_WORDS } from './danger.ts';
-import { unseenOf } from './plan.ts';
-import { MAX_ACTORS, facesLeft } from './rules.ts';
-import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
+import { SEATED_POSE } from './places.ts';
+import { ACTOR_SAFE_X, unseenOf } from './plan.ts';
+import { FLOOR_Y, facesLeft, stoodByRules, type RuledActor } from './rules.ts';
+import type { ActorOutput, ChoreographyOutput, SceneOutput } from './schemas.ts';
 import { NEW_STORY_SUFFIX, type CastPlan, type ShotInput, type StageWord } from './types.ts';
 
 /**
@@ -121,8 +122,8 @@ const NEW_STORY_NOTES = [
     'never for a new thing or place: nobody would draw it.',
   'The stage turns people itself: each faces the middle of the group they stand in, someone alone the middle of the ' +
     'picture, and someone walking on or off the way they walk; someone by a danger, or looking at or pointing to a ' +
-    'thing, may be turned to that instead. The staging says how each will face, where that is certain. Ask for a ' +
-    'different place, not a turn.',
+    'thing, may be turned to that instead. The staging says how each will face, where that can be told beforehand. ' +
+    'Ask for a different place, not a turn.',
   'Read the scenes in order. Where three or more in a row show the same people in the same place at about the same ' +
     'size, name the one that should differ and how, with what the scene already has: a closer or wider camera, ' +
     'another of their poses, or an object used. Weigh it as you see it: only a scene you score under ' +
@@ -175,25 +176,102 @@ const TO_A_THING =
 /** A thing this near someone (a share of the frame's width) is on neither side of them (danger.ts, facingDanger). */
 const AT_THEM = 0.02;
 
+/** Where the staging rules stand the people of an answer (stoodByRules), from where it puts them. */
+const stoodOf = (actors: readonly ActorOutput[]): RuledActor[] =>
+  stoodByRules(
+    actors.map((a) => ({
+      id: a.id,
+      poses: [],
+      x: Math.min(ACTOR_SAFE_X[1], Math.max(ACTOR_SAFE_X[0], a.x)),
+      y: FLOOR_Y,
+      height: a.height,
+      ...(a.sizeGag ? { sizeGag: true } : {}),
+      enter: { atMs: 0, from: a.enter.from },
+      hops: [],
+      talk: [],
+      zIndex: 0,
+    })),
+    [],
+  );
+
+/** Someone of a scene whom an earlier one showed in the same place: where they stood, and if they may be there yet. */
+export interface SeenThere {
+  x: number;
+  still: boolean;
+}
+
 /**
- * KI-982: whether each person of a scene will face left once the stage has turned them: as facesLeft says, but someone
- * alone who walks on keeps the way they walk (places.ts, faceTheAction). Null where that is not certain here, and so
- * nothing is said: a danger, which whoever does not handle it is turned to, rests on their other side, or a thing does
- * and a pose of theirs looks at one or points to one (KI-983 turns them to it). Who handles a danger, and which thing
- * a look is at, is only known once the scene is built. A person past MAX_ACTORS is not staged, and has no entry.
+ * KI-982: the people of each scene whom an earlier one showed in its place (shot key -> their ids in the scene): the
+ * stage stands them where they stood there, whatever the new answer says (places.ts, keepBlocking), and whoever did
+ * not leave is there yet as the scene opens, facing the way they faced (keepFacing). `scenes`: the story's, in order;
+ * `placeOf`: the place a set is a picture of. A scene without a set borrows the one before it; the floors of one
+ * picture count as one place.
  */
-function facedAs(scene: SceneOutput, dangers: ReadonlySet<string>): (boolean | null)[] {
-  const from = scene.actors.length === 1 ? scene.actors[0]!.enter.from : null;
-  const actors = scene.actors.slice(0, MAX_ACTORS);
-  const usual = from === 'left' || from === 'right' ? [from === 'right'] : facesLeft(actors.map((a) => a.x));
+export function seenThere(
+  scenes: readonly SceneOutput[],
+  placeOf: (set: string) => string = (set) => set,
+): Map<string, Map<string, SeenThere>> {
+  const spots = new Map<string, Map<string, number>>();
+  const standing = new Map<string, string>();
+  const out = new Map<string, Map<string, SeenThere>>();
+  let place = '';
+  for (const { shotKey, set, actors } of scenes) {
+    place = set === null ? place : placeOf(set);
+    const here = spots.get(place) ?? new Map<string, number>();
+    const seen = new Map<string, SeenThere>();
+    for (const [i, { id, x }] of stoodOf(actors).entries()) {
+      const { character, exit } = actors[i]!;
+      const was = here.get(character);
+      if (was !== undefined) seen.set(id, { x: was, still: standing.get(character) === place });
+      else here.set(character, x);
+      if (exit) standing.delete(character);
+      else standing.set(character, place);
+    }
+    spots.set(place, here);
+    out.set(shotKey, seen);
+  }
+  return out;
+}
+
+/**
+ * KI-982: whether each person of a scene will face left once the stage has turned them: as facesLeft says of where the
+ * staging rules stand them (stoodOf: a crowded group is spread out first), but someone alone who walks on keeps the way
+ * they walk (places.ts, faceTheAction). Null, and so nothing is said, where the stage may turn them another way:
+ * - a danger, which whoever does not handle it is turned to, rests on their other side, or a thing does and a pose of
+ *   theirs looks at one or points to one (KI-983 turns them to it). Who handles a danger, and which thing a look is at,
+ *   is only known once the scene is built;
+ * - people an earlier scene showed in this place (`seen`: seenThere) are stood where they were, and there they face
+ *   another way than where the answer puts them;
+ * - they are standing there yet and are alone, or seated all through: they go on facing the way they faced.
+ * What the scene builder moves later on (for the drawings' real widths, the narrator's corner, a walk by the other
+ * side) is not known here: of 37,667 people in random stories built whole, 0.8% were still told the wrong way, where it
+ * was 24% by the answer's own places. A person past MAX_ACTORS is not staged, and has no entry.
+ */
+function facedAs(
+  scene: SceneOutput,
+  dangers: ReadonlySet<string>,
+  seen: ReadonlyMap<string, SeenThere>,
+): (boolean | null)[] {
+  const stood = stoodOf(scene.actors);
+  const alone = stood.length === 1;
+  const from = alone ? stood[0]!.enter.from : null;
+  const at = stood.map((a) => a.x);
+  const kept = stood.map((a) => seen.get(a.id)?.x ?? a.x);
+  const ways = (xs: number[]) => (from === 'left' || from === 'right' ? [from === 'right'] : facesLeft(xs));
+  const usual = ways(at);
+  const asKept = ways(kept);
   const things = scene.props.flatMap((p) => {
     const { x } = p.keys.at(-1)!;
     const danger = p.danger === true || (p.danger !== false && dangers.has(p.prop));
     return x >= 0 && x <= 1 && (danger || p.placement !== 'flies') ? [{ x, danger }] : [];
   });
-  return actors.map((a, i) => {
+  return stood.map(({ id }, i) => {
+    const a = scene.actors[i]!;
+    const seated = a.poses.length > 0 && a.poses.every((p) => SEATED_POSE.test(p.pose));
+    if (usual[i] !== asKept[i] || (seen.get(id)?.still && (alone || seated))) return null;
     const looks = !a.talk.length && a.poses.some((p) => TO_A_THING.test(p.pose));
-    const behind = (x: number) => Math.abs(x - a.x) > AT_THEM && (x < a.x) !== usual[i];
+    const behind = (thing: number) =>
+      [at[i]!, kept[i]!].some((x) => Math.abs(thing - x) > AT_THEM && (thing < x) !== usual[i]);
     return things.some((t) => (t.danger || looks) && behind(t.x)) ? null : usual[i]!;
   });
 }
@@ -201,8 +279,9 @@ function facedAs(scene: SceneOutput, dangers: ReadonlySet<string>): (boolean | n
 /**
  * One scene's staging as the director reads it: who is on stage (by name), where, from which word to which, in which
  * pose; the objects; the camera. Word references are the words said ("on 'verdict' (2.4 s)"). `newStory` (KI-982):
- * each person faces the way the stage will turn them (facedAs, with the story's `dangers`: dangersOf), not the way the
- * answer said, which it overwrites; where that is not certain, no way is said.
+ * each person faces the way the stage will turn them (facedAs, with the story's `dangers`: dangersOf, and those an
+ * earlier scene showed there, `seen`: seenThere), not the way the answer said, which it overwrites; where that is not
+ * certain, no way is said.
  */
 export function stagingText(
   scene: SceneOutput,
@@ -212,6 +291,7 @@ export function stagingText(
     names: ReadonlyMap<string, string>;
     newStory?: boolean;
     dangers?: ReadonlySet<string>;
+    seen?: ReadonlyMap<string, SeenThere>;
   },
 ): string {
   const byId = new Map(ctx.words.map((w) => [w.id, w] as const));
@@ -225,7 +305,7 @@ export function stagingText(
   const lines: string[] = [];
   lines.push(`set: ${scene.set ? name(scene.set) : `a plain colour${scene.colour ? ` (${scene.colour})` : ''}`}${scene.floor ? `, on ${scene.floor}` : ''}`);
   if (!scene.actors.length) lines.push('people: nobody');
-  const turned = ctx.newStory ? facedAs(scene, ctx.dangers ?? new Set()) : null;
+  const turned = ctx.newStory ? facedAs(scene, ctx.dangers ?? new Set(), ctx.seen ?? new Map()) : null;
   for (const [i, a] of scene.actors.entries()) {
     const left = turned ? (turned[i] ?? null) : a.flip;
     const facing = left === null ? '' : `, facing ${left ? 'left' : 'right'}`;
@@ -321,7 +401,7 @@ function castLines(cast: DirectReviewCast): string[] {
 /**
  * The director's request for one run of neighbouring scenes. `newStory` (KI-982): with what the story has (`cast`),
  * each shot's purpose and mood, what it was sent back for (a note every scene of the run has, once, before them), and
- * the way each person will face (`dangers`: dangersOf).
+ * the way each person will face (`dangers`: dangersOf; `seen`: seenThere).
  */
 export function directReviewPrompt(o: {
   title: string;
@@ -332,6 +412,7 @@ export function directReviewPrompt(o: {
   newStory?: boolean;
   cast?: DirectReviewCast;
   dangers?: ReadonlySet<string>;
+  seen?: ReadonlyMap<string, ReadonlyMap<string, SeenThere>>;
 }): string {
   const notes = (s: DirectReviewShot) => (o.newStory ? (s.asked ?? []) : []);
   const [first, ...rest] = o.shots;
@@ -347,7 +428,9 @@ export function directReviewPrompt(o: {
     if (o.newStory) out.push(...meantBy(shot), ...askedOf('this scene', notes(item).filter((n) => !every.includes(n))));
     out.push('Staging:');
     const { words, names, newStory = false, dangers } = o;
-    out.push(stagingText(scene, { shot, words, names, newStory, ...(dangers ? { dangers } : {}) }));
+    const seen = o.seen?.get(shot.key);
+    const known = { ...(dangers ? { dangers } : {}), ...(seen ? { seen } : {}) };
+    out.push(stagingText(scene, { shot, words, names, newStory, ...known }));
     out.push('');
   }
   return out.join('\n');

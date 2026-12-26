@@ -21,6 +21,7 @@ import {
   redirectStep,
   reviewRuns,
   reviewStep,
+  seenThere,
   stagingText,
   toRedirect,
   withRedirected,
@@ -356,6 +357,10 @@ describe('KI-982: what the director of a new story is told besides', () => {
         ['right'],
       ],
       ['three of them', [person('a', 0.2), person('b', 0.5), person('c', 0.8)], ['right', 'right', 'left']],
+      // Crowded: spread out first and faced after, so the middle one no longer stands right of the middle.
+      ['two of three crowded', [person('a', 0.3), person('b', 0.5), person('c', 0.55)], ['right', 'right', 'left']],
+      ['the same, further left', [person('a', 0.2), person('b', 0.5), person('c', 0.6)], ['right', 'right', 'left']],
+      ['two crowded on the right', [person('a', 0.4), person('b', 0.6), person('c', 0.65)], ['right', 'right', 'left']],
     ];
     for (const [name, actors, want] of rows) {
       const text = stagingText(scene('SH001', { actors }), { shot: shot('SH001'), words, names, newStory: true });
@@ -401,6 +406,101 @@ describe('KI-982: what the director of a new story is told besides', () => {
     ).toContain('facing left');
   });
 
+  it('no way is said for someone an earlier scene showed there whom the stage faces another way', () => {
+    const one = scene('SH001').actors[1]!;
+    const person = (character: string, x: number, o: Partial<SceneOutput['actors'][number]> = {}) => ({
+      ...one,
+      id: character,
+      character,
+      x,
+      exit: null,
+      enter: { at: 'w0', from: 'none' as const },
+      ...o,
+    });
+    const leaves = { exit: { at: 'w8', to: 'right' as const } };
+    const walksOn = { enter: { at: 'w0', from: 'left' as const } };
+    const sits = { poses: [{ at: 'w1', pose: 'seated-at-desk' }] };
+    const court = (key: string, actors: SceneOutput['actors'], set: string | null = 'courtroom') =>
+      scene(key, { set, actors, props: [] });
+    const two = [person('judge', 0.3), person('clerk', 0.7)];
+    // Each row: the scenes before, the scene read, and the way he is told each of its people will face.
+    const rows: [string, SceneOutput[], SceneOutput, (string | null)[]][] = [
+      ['alone, and new to the story', [], court('SH002', [person('judge', 0.7)]), ['left']],
+      ['alone, there yet from the scene before', [court('SH001', two)], court('SH002', [person('judge', 0.3)]), [null]],
+      ['the same, staged to walk on', [court('SH001', two)], court('SH002', [person('judge', 0.3, walksOn)]), [null]],
+      [
+        'the same, after a scene of another place without them',
+        [court('SH001', two), court('SH003', [person('usher', 0.5)], 'street')],
+        court('SH002', [person('judge', 0.3)]),
+        [null],
+      ],
+      [
+        'alone, back in a place they left',
+        [court('SH001', [person('judge', 0.7, leaves)])],
+        court('SH002', [person('judge', 0.7)]),
+        ['left'],
+      ],
+      [
+        'the same, on the other side: they are stood where they stood',
+        [court('SH001', [person('judge', 0.7, leaves)])],
+        court('SH002', [person('judge', 0.3)]),
+        [null],
+      ],
+      [
+        'alone, last seen in another place',
+        [court('SH001', two, 'street')],
+        court('SH002', [person('judge', 0.7)]),
+        ['left'],
+      ],
+      ['two, where they were', [court('SH001', two)], court('SH002', two), ['right', 'left']],
+      [
+        'two, changed over',
+        [court('SH001', two)],
+        court('SH002', [person('judge', 0.8), person('clerk', 0.2)]),
+        [null, null],
+      ],
+      [
+        'one of the two seated all through',
+        [court('SH001', two)],
+        court('SH002', [person('judge', 0.3, sits), person('clerk', 0.7)]),
+        [null, 'left'],
+      ],
+      [
+        'a scene with no place borrows the one before',
+        [court('SH001', two)],
+        court('SH002', [person('judge', 0.3)], null),
+        [null],
+      ],
+    ];
+    for (const [name, before, read, want] of rows) {
+      const seen = seenThere([...before, read]);
+      const request = { title: 'T', words, names, total: 1, newStory: true, seen };
+      const said = directReviewPrompt({ ...request, shots: [{ shot: shot('SH002'), brief: 'B', scene: read }] });
+      const people = said.split('\n').filter((l) => /^- .* of the picture tall/.test(l));
+      expect(people.map((l) => /, facing (left|right);/.exec(l)?.[1] ?? null), name).toEqual(want);
+    }
+    // Another picture of a place is that place.
+    const placeOf = (set: string) => set.replace(/-after$/, '');
+    const after = [court('SH001', two), court('SH002', [person('judge', 0.3)], 'courtroom-after')];
+    expect(seenThere(after).get('SH002')!.size).toBe(0);
+    expect([...seenThere(after, placeOf).get('SH002')!]).toEqual([['judge', { x: 0.3, still: true }]]);
+
+    // As the stage builds it: alone at 0.7 they face left; there yet from the scene before, the way they faced.
+    const lone = {
+      actors: [
+        {
+          id: 'judge',
+          x: 0.7,
+          poses: [{ atMs: 0, sprite: 'cast/characters/judge/base.png' }],
+          enter: { atMs: 0, from: 'here' },
+        },
+      ],
+      props: [],
+    } as unknown as Parameters<typeof faceTheAction>[0];
+    expect(faceTheAction(lone, 4_000, new Set()).params.actors[0]!.flip).toBe(true);
+    expect(faceTheAction(lone, 4_000, new Set(['judge'])).params.actors[0]!.flip ?? false).toBe(false);
+  });
+
   it('his brief says each new thing once, and no other story is told it; the bar is as it was', () => {
     const system = directReviewSystemPrompt(true);
     const added = [
@@ -408,7 +508,7 @@ describe('KI-982: what the director of a new story is told besides', () => {
       'You may ask for one more ordinary person',
       'never for a new thing or place',
       'Ask for a different place, not a turn.',
-      'may be turned to that instead. The staging says how each will face, where that is certain.',
+      'may be turned to that instead. The staging says how each will face, where that can be told beforehand.',
       'never mark a scene down for it, and never ask for the opposite',
       'through several beats; a reveal or a turn staged like any other shot.',
       'Read the scenes in order. Where three or more in a row show the same people in the same place',
