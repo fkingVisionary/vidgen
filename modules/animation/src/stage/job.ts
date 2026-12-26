@@ -120,7 +120,7 @@ import { inSolids, solidsCheck } from './in-solids.ts';
 import { headsCheck, headsOnLines } from './heads.ts';
 import { dangerCheck, dangersLeft } from './danger.ts';
 import { drawingsOf, movingAs } from './walking.ts';
-import { facesOf, headedRight, type Faces } from './heading.ts';
+import { facesOf, headedRight, keepHeaded, type Faces } from './heading.ts';
 import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placeRootOf, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
@@ -135,9 +135,9 @@ import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt
 import { askedAmong, askedNow, type AskedDrawing } from '../cast/asked.ts';
 import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
-import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagedNow, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEarlierNotes, withEmptyPops, type StagingProblem } from './staging.ts';
+import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, placesGone, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagedNow, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEarlierNotes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
-import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewCast, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, directReviewVersion, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
+import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, dangersOf, directReviewCast, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, directReviewVersion, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
@@ -997,16 +997,19 @@ class RenderRun {
             await writeFile(join(pub, path), got.bytes);
           } else await this.download(got.key, join(pub, path));
           // A drawing on the move heads the way the stage walks it (KI-858): one drawn heading left is mirrored. So is
-          // one whose check recorded its person facing left (KI-982): the stage turns each as if it faced right.
+          // one whose check recorded its person facing left (KI-982): the stage turns each as if it faced right. Where
+          // the report lists the render's files (he is on screen), the mirrored drawing is kept as the file it lists.
+          let shown = got.key;
           if (movingAs(path) === 'walk' || faces.has(path)) {
             const drawn = new Uint8Array(await readFile(join(pub, path)));
             const turned = await headedRight(path, drawn, faces.get(path) ?? null);
             if (turned) await writeFile(join(pub, path), turned);
+            if (turned && mascot) shown = await keepHeaded(this.storage, lib.channelId, turned);
             if (turned) this.headed.add(path);
             else this.headed.delete(path);
           }
           fetched.add(`${path}\u0000${key}`);
-          publicFiles.set(path, got.key);
+          publicFiles.set(path, shown);
         };
         // A person's or a prop's drawing is drawn with the white paper it encloses cleared (KI-725): every drawing read
         // once as the local tests leave it, then, where the render has a reader, the reader asked about what they left
@@ -1580,6 +1583,8 @@ class RenderRun {
    * after a restart, are word for word the same.
    */
   private now: ReadonlyMap<string, SceneOutput> = new Map();
+  /** KI-982: those of them whose place can no longer be used (placesGone). */
+  private placeless: ReadonlySet<string> = new Set();
   /** Whether the channel's cast is planned by its staging rules (KI-978: checkCastPlan's `staged`). */
   private stagedCast = false;
   /** What planning a round of re-staged shots noted (KI-978): counted in the report with the story's own notes. */
@@ -2605,16 +2610,24 @@ class RenderRun {
     const keptScores = [...kept].map(([shotKey, r]) => ({ shotKey, score: r.score, issues: [...r.issues], kept: true }));
     const keptUnder = keptScores.filter((s) => s.score < DIRECT_REVIEW_BAR);
     const keptNotes = keptUnder.length ? [`${keptUnder.map((s) => `${s.shotKey} (${s.score})`).join(', ')}: kept scene(s) the director scored under ${DIRECT_REVIEW_BAR} in an earlier render; not staged again`] : [];
-    const items: DirectReviewShot[] = inputs.shots.filter((s) => scenes.has(s.key) && !kept.has(s.key)).map((shot) => ({ shot, brief: briefOf(shot), scene: scenes.get(shot.key)! }));
+    const items: DirectReviewShot[] = inputs.shots
+      .filter((s) => scenes.has(s.key) && !kept.has(s.key))
+      .map((shot) => ({
+        shot,
+        brief: briefOf(shot),
+        scene: scenes.get(shot.key)!,
+        asked: this.sentBackNotes(shot.key),
+      }));
     if (!items.length) {
       if (kept.size) this.director = { bar: DIRECT_REVIEW_BAR, scores: keptScores, sentBack: [], restaged: [], notes: keptNotes };
       return answers;
     }
     const names = namesOf(plan, answers);
-    // A new story's read is told what the story has and who is never shown, and more of each scene (KI-982).
+    // A new story's read is told what the story has and who is never shown, what it was sent back for, and more of each
+    // scene (KI-982).
     const newStory = this.newStory;
     const system = directReviewSystemPrompt(newStory);
-    const told = newStory ? { newStory, cast: directReviewCast(plan, answers) } : {};
+    const told = newStory ? { newStory, cast: directReviewCast(plan, answers), dangers: dangersOf(plan, answers) } : {};
     const reads = reviewRuns(items).map((run, i) => {
       const content = directReviewPrompt({ title, shots: run, words: inputs.words, names, total: items.length, ...told });
       const request: ObjectGenerationRequest<DirectReviewOutput> = {
@@ -2693,8 +2706,9 @@ class RenderRun {
     );
     report([]);
     if (!sent.length) return answers;
-    // The scenes sent back, in runs of the choreographer's size, each with the director's notes as its fixes.
-    const fixes = new Map(sent.map((s) => [s.shotKey, s.issues] as const));
+    // The scenes sent back, in runs of the choreographer's size, each with the director's notes as its fixes; a new
+    // story's with what the story was sent back for too, which his change must not undo (KI-982).
+    const fixes = this.withEarlier(inputs, new Map(sent.map((s) => [s.shotKey, s.issues] as const)));
     const shots = inputs.shots.filter((s) => fixes.has(s.key));
     // KI-907 (review): a saved run's answer is read for every scene sent back, whichever run it now falls in.
     const round = restageRound<SceneOutput>(shots.map((s) => s.key));
@@ -2737,7 +2751,7 @@ class RenderRun {
     // A re-staging is told the people the render added before it (PILOT-FIX-6): in the cast list by key, and how many
     // more it may add. A section's first call is asked as it was (the sections are asked together, as one batch).
     const extras = (step || this.keptExtras.length) && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - genericExtrasOf(this.extras).length), limit: this.extraLimit } : null;
-    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}), ...(this.newStory ? { newStory: true, again: { why: restageWhy(step), now: this.now } } : {}) });
+    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}), ...(this.newStory ? { newStory: true, again: { why: restageWhy(step), now: this.now, placeless: this.placeless } } : {}) });
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
     const { sound, savedAs } = this.savedCall(inputs);
     // A channel whose pops are off is asked for none: its answer schema has no pops field (SW-031).
@@ -2785,6 +2799,15 @@ class RenderRun {
     return [...this.sentBackNotes(shotKey), ...directed];
   }
 
+  /** KI-982: a round's fixes as a new story's shots are told them, with those notes; any other story's as they are. */
+  private withEarlier(
+    inputs: RenderInputs,
+    reasons: ReadonlyMap<string, readonly string[]>,
+  ): ReadonlyMap<string, readonly string[]> {
+    if (!toldAsNew(inputs.guide.content, this.newStory)) return reasons;
+    return withEarlierNotes(reasons, new Map([...reasons.keys()].map((key) => [key, this.earlierNotes(key)] as const)));
+  }
+
   /** KI-982: what a new story's round that begins now shows of its shots (stagedNow); any other story's, nothing. */
   private showNow(
     inputs: RenderInputs,
@@ -2799,6 +2822,7 @@ class RenderRun {
     const keys = this.keyGuard?.keys;
     const own = new Map([...answered].map(([k, scene]) => [k, ownScene(keys, scene as SceneOutput)] as const));
     this.now = stagedNow({ shots, answered: own, sets, ...(planned ? { planned } : {}) });
+    this.placeless = placesGone(own, this.now);
   }
 
   /** How a choreographer call's answer is saved, and whether each scene's sound is saved with it (SW-030). */
@@ -4551,9 +4575,7 @@ class RenderRun {
     if (!shots.length) return null;
     const reasons = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
     // A new story's shot keeps the notes it was staged by before (KI-982).
-    const fixes = toldAsNew(inputs.guide.content, this.newStory)
-      ? withEarlierNotes(reasons, new Map(shots.map((x) => [x.key, this.earlierNotes(x.key)] as const)))
-      : reasons;
+    const fixes = this.withEarlier(inputs, reasons);
     // In runs of at most CHOREOGRAPHY_SHOTS_PER_CALL shots (one call for all of them was cut off at the output budget).
     // KI-907 (review): a saved run's answer is read for every shot of the round, whichever run it now falls in.
     const round = restageRound<SceneOutput>(shots.map((x) => x.key));

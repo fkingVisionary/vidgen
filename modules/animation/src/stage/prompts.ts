@@ -594,6 +594,13 @@ const RESTAGE_WHY: Record<RestageWhy, string> = {
   look: 'pictures of these shots were judged below the bar, for the reasons below.',
 };
 
+/** Why shots are staged again, the staging each has now, and those whose place may not be used now (KI-982). */
+export interface StagedAgain {
+  why: RestageWhy;
+  now: ReadonlyMap<string, object>;
+  placeless?: ReadonlySet<string>;
+}
+
 /**
  * KI-982, a new story: the rounds whose reasons are read on the scenes as code built them, so their figures are not
  * always the answer's own.
@@ -613,16 +620,26 @@ export function stagingShown(scene: object): string {
   return JSON.stringify(scene, (key, v: unknown) => (key === 'shotKey' || (key && empty(key, v)) ? undefined : v));
 }
 
+/** Said of a shot whose place the round may not use (staging.ts, placesGone): its staging is shown with none. */
+const PLACE_GONE = 'its set is left out of that: it cannot be used now. Choose a set of the cast list for it';
+
+/**
+ * What a shot staged again adds to its call, in characters, for a render's estimate: its reasons with the earlier
+ * notes, the staging it has and its share of the head. The five scenes of the look bench's story add about 1,200 each
+ * with a reason and an earlier note.
+ */
+export const RESTAGED_CHARS_PER_SHOT = 1_300;
+
 /**
  * KI-982 (LOOK-2), a new story: the head of a re-staging. Every round said "rendered and judged below the bar" and
  * showed only the notes, so the choreographer staged the whole shot anew from its brief: what was good about it was
  * lost with what was not, and a round could mend one rule and break two. It says truly why the shots come back, and
- * shows each the staging it has now (`now`; a shot with none is staged from its brief).
+ * shows each the staging it has now (`now`; a shot with none is staged from its brief; one whose place is gone, in
+ * `placeless`, is told to take another, but for the round whose notes say that themselves).
  */
 function restagingHead(
   fixes: readonly (readonly [string, readonly string[]])[],
-  why: RestageWhy,
-  now: ReadonlyMap<string, object>,
+  { why, now, placeless }: StagedAgain,
 ): string[] {
   const again = why === 'rule-again';
   const how = again
@@ -638,7 +655,11 @@ function restagingHead(
     ...(shown && AS_BUILT.has(why) ? [SPACING_NOTE] : []),
     ...fixes.flatMap(([k, f]) => {
       const scene = now.get(k);
-      return [`- ${k}: ${f.join('; ')}`, ...(scene ? [`  staged now: ${stagingShown(scene)}`] : [])];
+      return [
+        `- ${k}: ${f.join('; ')}`,
+        ...(scene ? [`  staged now: ${stagingShown(scene)}`] : []),
+        ...(scene && placeless?.has(k) && why !== 'not-drawn' ? [`  ${PLACE_GONE}`] : []),
+      ];
     }),
     '',
   ];
@@ -659,8 +680,8 @@ export function choreographyPrompt(a: {
   extras?: BriefExtras | null;
   /** A new story (KI-982): each shot with askedLine, and a re-staging with its own head (restagingHead). */
   newStory?: boolean;
-  /** Why a new story's shots with `fixes` are staged again, and the staging each has now (KI-982). */
-  again?: { why: RestageWhy; now: ReadonlyMap<string, object> };
+  /** What a new story's shots with `fixes` are told besides them (KI-982). */
+  again?: StagedAgain;
 }): string {
   const told = toldAsNew(a.guide, a.newStory);
   const subjects = new Map(a.subjects.map((s) => [s.key, s]));
@@ -670,7 +691,7 @@ export function choreographyPrompt(a: {
   const given = [...(a.fixes ?? new Map<string, readonly string[]>()).entries()].filter(([, f]) => f.length);
   const fixes = told ? given.filter(([k]) => here.has(k)) : given;
   return [
-    ...(fixes.length && told ? restagingHead(fixes, a.again?.why ?? 'sent-back', a.again?.now ?? new Map()) : []),
+    ...(fixes.length && told ? restagingHead(fixes, a.again ?? { why: 'sent-back', now: new Map() }) : []),
     ...(fixes.length && !told ? ['RE-STAGING: these shots were rendered and judged below the bar. Stage them again and FIX:', ...fixes.map(([k, f]) => `- ${k}: ${f.join('; ')}`), ''] : []),
     `VIDEO: ${a.title}`,
     `SECTION ${a.section}: ${a.shots.length} shot(s) to stage.`,

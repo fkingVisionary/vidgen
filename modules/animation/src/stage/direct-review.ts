@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DANGER_WORDS } from './danger.ts';
 import { unseenOf } from './plan.ts';
 import { MAX_ACTORS, facesLeft } from './rules.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
@@ -110,7 +111,8 @@ const FLAT_REVEAL = '; a reveal or a turn staged like any other shot';
  * KI-982, a new story: what the director is told besides. What the story has and who is never shown (LOOK-8): he asked
  * for things nobody would draw, and a scene told without a person who is never shown read as one with somebody missing.
  * Whom the stage turns (STAGE-M1): the re-staging cannot change it. A run of like pictures (RHYTHM-4): he alone reads
- * the scenes side by side. No score is given for it: the scenes sent back stay the weakest, at most their share.
+ * the scenes side by side. No score is given for it: the scenes sent back stay the weakest, at most their share. What
+ * the story was sent back for (askedOf): he could mark down, and have undone, just what the owner had asked for.
  */
 const NEW_STORY_NOTES = [
   "The request lists the story's people, things and places by name, and anyone the video never shows. A scene told " +
@@ -118,12 +120,15 @@ const NEW_STORY_NOTES = [
     'use what is listed. You may ask for one more ordinary person where a scene needs one (a clerk, an onlooker), but ' +
     'never for a new thing or place: nobody would draw it.',
   'The stage turns people itself: each faces the middle of the group they stand in, someone alone the middle of the ' +
-    'picture, and someone walking on or off the way they walk. The staging says how each will face. Ask for a ' +
+    'picture, and someone walking on or off the way they walk; someone by a danger, or looking at or pointing to a ' +
+    'thing, may be turned to that instead. The staging says how each will face, where that is certain. Ask for a ' +
     'different place, not a turn.',
   'Read the scenes in order. Where three or more in a row show the same people in the same place at about the same ' +
     'size, name the one that should differ and how, with what the scene already has: a closer or wider camera, ' +
     'another of their poses, or an object used. Weigh it as you see it: only a scene you score under ' +
     `${DIRECT_REVIEW_BAR} is staged again.`,
+  'Where the story was sent back with a note, the request says what was asked, of every scene or of one. That is ' +
+    'wanted: see whether the staging does it, never mark a scene down for it, and never ask for the opposite.',
 ];
 
 /** The director's system prompt; `newStory` (KI-982): with FLAT_REVEAL and NEW_STORY_NOTES. */
@@ -150,19 +155,54 @@ function wordsOf(shot: Pick<ShotInput, 'startMs' | 'endMs'>, words: readonly Sta
 }
 
 /**
- * KI-982: whether each person of a scene will face left once the stage has turned them: as facesLeft says, but someone
- * alone who walks on keeps the way they walk (places.ts, faceTheAction).
+ * KI-982: the things of the story its people keep back from (danger.ts), by key: each one a scene of the render marks
+ * as a danger, and each one named or described as one.
  */
-function facedAs(scene: SceneOutput): boolean[] {
+export function dangersOf(
+  plan: Pick<CastPlan, 'props'>,
+  answers: readonly (ChoreographyOutput | null)[] = [],
+): Set<string> {
+  const staged = answers.flatMap((o) => (o?.scenes ?? []).flatMap((s) => s.props));
+  const things = [...plan.props, ...answers.flatMap((o) => o?.newCast.props ?? [])];
+  const named = things.filter((t) => DANGER_WORDS.test([t.name, t.description].filter(Boolean).join(' ; ')));
+  return new Set([...staged.filter((p) => p.danger === true).map((p) => p.prop), ...named.map((t) => t.key)]);
+}
+
+/** A pose named for someone looking at a thing, pointing to it, reaching for it or showing it. */
+const TO_A_THING =
+  /(?:^|-)(?:look|point|star|peer|glanc|gaz|gestur|watch|reach|tap|show|present)(?:e|s|es|ing|ping)?(?:-|$)/;
+
+/** A thing this near someone (a share of the frame's width) is on neither side of them (danger.ts, facingDanger). */
+const AT_THEM = 0.02;
+
+/**
+ * KI-982: whether each person of a scene will face left once the stage has turned them: as facesLeft says, but someone
+ * alone who walks on keeps the way they walk (places.ts, faceTheAction). Null where that is not certain here, and so
+ * nothing is said: a danger, which whoever does not handle it is turned to, rests on their other side, or a thing does
+ * and a pose of theirs looks at one or points to one (KI-983 turns them to it). Who handles a danger, and which thing
+ * a look is at, is only known once the scene is built. A person past MAX_ACTORS is not staged, and has no entry.
+ */
+function facedAs(scene: SceneOutput, dangers: ReadonlySet<string>): (boolean | null)[] {
   const from = scene.actors.length === 1 ? scene.actors[0]!.enter.from : null;
-  if (from === 'left' || from === 'right') return [from === 'right'];
-  return facesLeft(scene.actors.slice(0, MAX_ACTORS).map((a) => a.x));
+  const actors = scene.actors.slice(0, MAX_ACTORS);
+  const usual = from === 'left' || from === 'right' ? [from === 'right'] : facesLeft(actors.map((a) => a.x));
+  const things = scene.props.flatMap((p) => {
+    const { x } = p.keys.at(-1)!;
+    const danger = p.danger === true || (p.danger !== false && dangers.has(p.prop));
+    return x >= 0 && x <= 1 && (danger || p.placement !== 'flies') ? [{ x, danger }] : [];
+  });
+  return actors.map((a, i) => {
+    const looks = !a.talk.length && a.poses.some((p) => TO_A_THING.test(p.pose));
+    const behind = (x: number) => Math.abs(x - a.x) > AT_THEM && (x < a.x) !== usual[i];
+    return things.some((t) => (t.danger || looks) && behind(t.x)) ? null : usual[i]!;
+  });
 }
 
 /**
  * One scene's staging as the director reads it: who is on stage (by name), where, from which word to which, in which
  * pose; the objects; the camera. Word references are the words said ("on 'verdict' (2.4 s)"). `newStory` (KI-982):
- * each person faces the way the stage will turn them (facedAs), not the way the answer said, which it overwrites.
+ * each person faces the way the stage will turn them (facedAs, with the story's `dangers`: dangersOf), not the way the
+ * answer said, which it overwrites; where that is not certain, no way is said.
  */
 export function stagingText(
   scene: SceneOutput,
@@ -171,6 +211,7 @@ export function stagingText(
     words: readonly StageWord[];
     names: ReadonlyMap<string, string>;
     newStory?: boolean;
+    dangers?: ReadonlySet<string>;
   },
 ): string {
   const byId = new Map(ctx.words.map((w) => [w.id, w] as const));
@@ -184,10 +225,11 @@ export function stagingText(
   const lines: string[] = [];
   lines.push(`set: ${scene.set ? name(scene.set) : `a plain colour${scene.colour ? ` (${scene.colour})` : ''}`}${scene.floor ? `, on ${scene.floor}` : ''}`);
   if (!scene.actors.length) lines.push('people: nobody');
-  const turned = ctx.newStory ? facedAs(scene) : null;
+  const turned = ctx.newStory ? facedAs(scene, ctx.dangers ?? new Set()) : null;
   for (const [i, a] of scene.actors.entries()) {
-    const left = turned?.[i] ?? a.flip;
-    const parts = [`${name(a.character)} (${a.id}) at x ${x(a.x)}, ${x(a.height)} of the picture tall, facing ${left ? 'left' : 'right'}`];
+    const left = turned ? (turned[i] ?? null) : a.flip;
+    const facing = left === null ? '' : `, facing ${left ? 'left' : 'right'}`;
+    const parts = [`${name(a.character)} (${a.id}) at x ${x(a.x)}, ${x(a.height)} of the picture tall${facing}`];
     parts.push(a.enter.from === 'none' ? (a.enter.at ? `there from ${on(a.enter.at)}` : 'there from the start') : `enters from the ${a.enter.from} on ${on(a.enter.at)}`);
     if (a.exit) parts.push(`leaves to the ${a.exit.to} on ${on(a.exit.at)}`);
     if (a.poses.length) parts.push(`poses: ${a.poses.map((p) => `${p.pose} on ${on(p.at)}`).join(', ')}`);
@@ -224,6 +266,8 @@ export interface DirectReviewShot {
   /** What the storyboard asks the shot to show (briefOf). */
   brief: string;
   scene: SceneOutput;
+  /** KI-982: the notes the shot was sent back with for this render (the owner's, the Judge's), a new story's. */
+  asked?: readonly string[];
 }
 
 /** KI-982: what a new story has, by name, and the people it never shows (unseenOf): the director's notes keep to it. */
@@ -236,7 +280,8 @@ export interface DirectReviewCast {
 
 /**
  * The lists of a cast plan, with the people the first staging asks for besides (`answers`: they are staged too).
- * Someone never shown is in no other list, though the plan may hold a drawing of them.
+ * Someone never shown is in no other list, though the plan may hold a drawing of them or the first staging may ask for
+ * one (by their key, for their subject, or by their name): the stage shows neither.
  */
 export function directReviewCast(
   plan: Pick<CastPlan, 'characters' | 'props' | 'sets' | 'unseen'>,
@@ -244,16 +289,23 @@ export function directReviewCast(
 ): DirectReviewCast {
   const hidden = unseenOf(plan);
   const names = (items: readonly { name: string }[]) => [...new Set(items.map((x) => x.name.trim()).filter(Boolean))];
-  const shown = plan.characters.filter(
-    (c) => !hidden.characters.has(c.key) && !hidden.subjects.has(c.subjectKey ?? ''),
-  );
+  const shown = (c: { key: string; subjectKey?: string | null }) =>
+    !hidden.characters.has(c.key) && !hidden.subjects.has(c.subjectKey ?? '');
+  const neverShown = names(plan.unseen ?? []);
+  const plain = (name: string) => name.trim().toLowerCase();
+  const never = new Set(neverShown.map(plain));
+  const added = answers.flatMap((o) => o?.newCast.characters ?? []).filter((c) => !never.has(plain(c.name)));
   return {
-    people: names([...shown, ...answers.flatMap((o) => o?.newCast.characters ?? [])]),
+    people: names([...plan.characters, ...added].filter(shown)),
     things: names(plan.props),
     places: names(plan.sets),
-    neverShown: names(plan.unseen ?? []),
+    neverShown,
   };
 }
+
+/** What the story was sent back for (KI-982), as a line of the request: said of `of`; none where nothing was. */
+const askedOf = (of: string, notes: readonly string[]): string[] =>
+  notes.length ? [`Sent back with this asked of ${of}: ${notes.join('; ')}`] : [];
 
 /** Those lists as the request's lines (an empty one leaves none). */
 function castLines(cast: DirectReviewCast): string[] {
@@ -268,7 +320,8 @@ function castLines(cast: DirectReviewCast): string[] {
 
 /**
  * The director's request for one run of neighbouring scenes. `newStory` (KI-982): with what the story has (`cast`),
- * each shot's purpose and mood, and the way each person will face.
+ * each shot's purpose and mood, what it was sent back for (a note every scene of the run has, once, before them), and
+ * the way each person will face (`dangers`: dangersOf).
  */
 export function directReviewPrompt(o: {
   title: string;
@@ -278,17 +331,23 @@ export function directReviewPrompt(o: {
   total: number;
   newStory?: boolean;
   cast?: DirectReviewCast;
+  dangers?: ReadonlySet<string>;
 }): string {
-  const told = o.newStory && o.cast ? castLines(o.cast) : [];
+  const notes = (s: DirectReviewShot) => (o.newStory ? (s.asked ?? []) : []);
+  const [first, ...rest] = o.shots;
+  const every = first && rest.length ? notes(first).filter((n) => rest.every((s) => notes(s).includes(n))) : [];
+  const told = [...(o.newStory && o.cast ? castLines(o.cast) : []), ...askedOf('every scene', every)];
   const out = [`Story: ${o.title}`, `${o.shots.length} scene(s) of the story's ${o.total}, in order.`, ...told, ''];
-  for (const { shot, brief, scene } of o.shots) {
+  for (const item of o.shots) {
+    const { shot, brief, scene } = item;
     const said = wordsOf(shot, o.words).map((w) => w.written ?? w.text).join(' ');
     out.push(`## ${shot.key} (${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s)${shot.beatTitle ? ` — ${shot.beatTitle}` : ''}`);
     out.push(`Words: "${said}"`);
     out.push(`Brief: ${brief}`);
-    if (o.newStory) out.push(...meantBy(shot));
+    if (o.newStory) out.push(...meantBy(shot), ...askedOf('this scene', notes(item).filter((n) => !every.includes(n))));
     out.push('Staging:');
-    out.push(stagingText(scene, { shot, words: o.words, names: o.names, newStory: !!o.newStory }));
+    const { words, names, newStory = false, dangers } = o;
+    out.push(stagingText(scene, { shot, words, names, newStory, ...(dangers ? { dangers } : {}) }));
     out.push('');
   }
   return out.join('\n');

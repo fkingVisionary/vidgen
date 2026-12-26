@@ -379,7 +379,8 @@ export const EARLIER_NOTES = 'ALREADY ASKED OF THIS SHOT, still to be kept';
 /**
  * KI-982 (LOOK-2), a new story: a later round's fixes with the notes each shot was staged by before it (`earlier`: the
  * ones the story was sent back with, and the director's), after the reasons it comes back for. The rule rounds told a
- * shot its broken rule alone: one the director had just had improved could lose what he asked for.
+ * shot its broken rule alone: one the director had just had improved could lose what he asked for; and his own round
+ * told it his notes alone, so it could lose what the owner had asked for.
  */
 export function withEarlierNotes(
   fixes: ReadonlyMap<string, readonly string[]>,
@@ -420,6 +421,18 @@ export function stagedNow(a: {
     out.set(key, { ...scene, set: now && a.sets.has(now) ? now : null });
   }
   return out;
+}
+
+/**
+ * KI-982: the shots stagedNow shows without the place they were answered with. Each is told so (choreographyPrompt's
+ * `again.placeless`): one told only to keep everything else would answer with no place too, and a shot that lost the
+ * place it asked for keeps the staging it had (lostItsSet), so the call would have been paid for nothing.
+ */
+export function placesGone(
+  answered: ReadonlyMap<string, Pick<SceneOutput, 'set'>>,
+  now: ReadonlyMap<string, Pick<SceneOutput, 'set'>>,
+): Set<string> {
+  return new Set([...now].filter(([key, scene]) => !scene.set && answered.get(key)?.set).map(([key]) => key));
 }
 
 /**

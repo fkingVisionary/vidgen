@@ -10,7 +10,7 @@ import { derivedCastPlan } from './direction.ts';
 import { spritesOf, withPoseBases } from './motion.ts';
 import { checkNewCast, choreographed, extraPeopleOf, planScenes } from './plan.ts';
 import { ChoreographyOutput } from './schemas.ts';
-import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, STILL_BROKEN_NOTE, againFixes, brokenMore, groundedSurfaces, peopleShare, popFreeSchema, rulesBroken, stagedNow, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEarlierNotes, withEmptyPops, type CheckedScene } from './staging.ts';
+import { MAX_TABLE_RISE, PEOPLE_MIN_SHARE, STAGING_CHECKS, STILL_BROKEN_NOTE, againFixes, brokenMore, groundedSurfaces, peopleShare, placesGone, popFreeSchema, rulesBroken, stagedNow, stagingChecks, stagingFixes, stagingProblems, surfacesFor, withEarlierNotes, withEmptyPops, type CheckedScene } from './staging.ts';
 import { restingPlace, type SetSurfaces } from './surfaces.ts';
 import type { CastIndex } from './types.ts';
 
@@ -398,6 +398,10 @@ describe('KI-982 (LOOK-2): what a later round is told and shown of a new story',
       ['SH004', 'street'],
       ['SH005', null],
     ]);
+    // A shot whose place is gone is known, to be told so; one that never had a place, or keeps it, is not one of them.
+    expect([...placesGone(answered, now)]).toEqual(['SH003']);
+    expect([...placesGone(answered, answered)]).toEqual([]);
+    expect([...placesGone(new Map(), now)]).toEqual([]);
   });
 });
 

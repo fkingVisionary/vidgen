@@ -9,6 +9,7 @@ import {
   DirectReviewOutput,
   DirectReviewSaved,
   NEW_STORY_CHARS,
+  dangersOf,
   directReviewCalls,
   directReviewCast,
   directReviewOutputTokens,
@@ -24,6 +25,7 @@ import {
   toRedirect,
   withRedirected,
 } from './direct-review.ts';
+import { facingDanger } from './danger.ts';
 import { faceTheAction } from './places.ts';
 import { applyStagingRules } from './rules.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
@@ -159,6 +161,24 @@ describe('KI-982: what the director of a new story is told besides', () => {
     expect(people).toEqual(['Judge Maria Lopez', 'the court clerk', 'a porter']);
   });
 
+  it('someone never shown whom the first staging asks for all the same is in no other list either', () => {
+    // By the key of the drawing the plan has of them, for their subject, or under their name alone.
+    const asked = {
+      scenes: [],
+      newCast: {
+        characters: [
+          { key: 'pilot', name: 'the pilot again', subjectKey: null },
+          { key: 'planner', name: 'a planner', subjectKey: 'CS09' },
+          { key: 'goran', name: 'goran bojovic ', subjectKey: null },
+          { key: 'porter', name: 'a porter', subjectKey: null },
+        ],
+      },
+    } as unknown as ChoreographyOutput;
+    const lists = directReviewCast(plan, [asked]);
+    expect(lists.people).toEqual(['Judge Maria Lopez', 'the court clerk', 'a porter']);
+    expect(lists.neverShown).toEqual(['Goran Bojovic', 'the man who planned it']);
+  });
+
   const told = {
     ...shot('SH001'),
     spec: { purpose: 'Reveal the decoys', mood: 'Quiet, sombre' },
@@ -212,6 +232,101 @@ describe('KI-982: what the director of a new story is told besides', () => {
         newStory: true,
       })
     ).toContain('Brief: B\nStaging:');
+  });
+
+  it('what the story was sent back for is said to him: once where every scene has it, else at its scene', () => {
+    const read = (key: string, asked?: string[]) => {
+      return { shot: { ...told, key }, brief: 'B', scene: scene(key), ...(asked ? { asked } : {}) };
+    };
+    const all = 'Sent back with this asked of every scene: ';
+    const one = 'Sent back with this asked of this scene: ';
+    const run = ask({
+      shots: [
+        read('SH001', ['the judge holds the gavel', 'slower']),
+        read('SH002', ['slower']),
+        read('SH003', ['slower']),
+      ],
+    });
+    expect(run).toContain(`it\n${all}slower\n\n## SH001`);
+    expect(run).toContain(`Mood: Quiet, sombre\n${one}the judge holds the gavel\nStaging:`);
+    expect(run.split('Sent back with').length - 1).toBe(2);
+    // A run of one scene, and one where a scene has none.
+    expect(ask({ shots: [read('SH001', ['slower'])] })).toContain(`${one}slower\nStaging:`);
+    const some = ask({ shots: [read('SH001', ['slower']), read('SH002')] });
+    expect(some).toContain(`${one}slower\nStaging:`);
+    expect(some).not.toContain(all);
+    // Nothing asked leaves no label; and no other story is told of it.
+    expect(ask({ shots: [read('SH001', [])] })).not.toContain('Sent back with');
+    const other = { title: 'T', shots: [read('SH001', ['slower'])], words, names, total: 1 };
+    expect(directReviewPrompt(other)).not.toContain('slower');
+  });
+
+  it('no way is said for someone the stage may turn to a danger or a thing on their other side', () => {
+    const one = scene('SH001').actors[1]!;
+    const person = (id: string, x: number, o: Partial<SceneOutput['actors'][number]> = {}) => ({
+      ...one,
+      id,
+      x,
+      exit: null,
+      enter: { at: 'w0', from: 'none' as const },
+      ...o,
+    });
+    const thing = (x: number, o: Partial<SceneOutput['props'][number]> = {}) => ({
+      ...scene('SH001').props[0]!,
+      prop: 'bomb',
+      keys: [{ at: 'w0', x, y: 0.9, rotation: 0 }],
+      ...o,
+    });
+    const looking = { poses: [{ at: 'w1', pose: 'pointing-at-screen' }] };
+    const talking = { ...looking, talk: [{ from: 'w1', to: 'w4' }] };
+    const dangers = new Set(['bomb']);
+    const rows: [string, SceneOutput['actors'], SceneOutput['props'], (string | null)[]][] = [
+      ['a watcher at 0.3 with a danger at 0.1', [person('w', 0.3)], [thing(0.1, { danger: true })], [null]],
+      ['the same, known by its name', [person('w', 0.3)], [thing(0.1)], [null]],
+      ['the same, not known of in this scene', [person('w', 0.3)], [thing(0.1, { danger: false })], ['right']],
+      ['a danger where they face anyway', [person('w', 0.3)], [thing(0.7)], ['right']],
+      ['a danger that left the picture', [person('w', 0.3)], [thing(-0.2)], ['right']],
+      ['two, one either side of it', [person('a', 0.2), person('b', 0.6)], [thing(0.4)], ['right', 'left']],
+      ['two, both to the left of it', [person('a', 0.2), person('b', 0.4)], [thing(0.8)], ['right', null]],
+      ['pointing at a thing behind them', [person('w', 0.7, looking)], [thing(0.9, { prop: 'tv' })], [null]],
+      ['speaking as they do', [person('w', 0.7, talking)], [thing(0.9, { prop: 'tv' })], ['left']],
+      ['a thing behind them, and no such pose', [person('w', 0.7)], [thing(0.9, { prop: 'tv' })], ['left']],
+    ];
+    for (const [name, actors, props, want] of rows) {
+      const ctx = { shot: shot('SH001'), words, names, newStory: true, dangers };
+      const said = stagingText(scene('SH001', { actors, props }), ctx).split('\n').filter((l) => l.startsWith('- the'));
+      expect(said.map((l) => /, facing (left|right);/.exec(l)?.[1] ?? null), name).toEqual(want);
+      // A way not said leaves no gap in the line.
+      expect(said.every((l) => /tall(?:, facing (?:left|right))?; there from 'the' \(0\.0 s\)/.test(l))).toBe(true);
+    }
+    // The first row as the stage builds it: he is turned to the danger, away from the middle.
+    const built = {
+      actors: [
+        {
+          id: 'w',
+          x: 0.3,
+          poses: [{ atMs: 0, sprite: 'cast/characters/w/base.png' }],
+          enter: { atMs: 0, from: 'here' },
+        },
+      ],
+      props: [{ sprite: 'cast/props/bomb.png', keys: [{ atMs: 0, x: 0.1, y: 0.9 }] }],
+    } as unknown as Parameters<typeof faceTheAction>[0];
+    const toward = facingDanger(built, { keys: ['bomb'], watchers: ['w'], moved: 0, wary: 0, shifted: 0 });
+    expect(faceTheAction(built, 4_000, new Set(), undefined, toward).params.actors[0]!.flip).toBe(true);
+    expect(faceTheAction(built, 4_000, new Set()).params.actors[0]!.flip ?? false).toBe(false);
+  });
+
+  it('a danger is one a scene marks, or one named or described as one, whoever asked for it', () => {
+    const props = [
+      { key: 'box', name: 'a box', description: 'a plain cardboard box' },
+      { key: 'parcel', name: 'a parcel', description: 'a parcel taken for a bomb' },
+      { key: 'gavel', name: 'a gavel' },
+    ];
+    const marked = scene('SH001', { props: [{ ...scene('SH001').props[0]!, prop: 'box', danger: true }] });
+    const stick = { key: 'stick', name: 'a stick of dynamite', description: 'red' };
+    const answers = [answer([marked], { props: [stick] }), null];
+    expect([...dangersOf({ props } as unknown as CastPlan, answers)]).toEqual(['box', 'parcel', 'stick']);
+    expect(dangersOf({ props: props.slice(2) } as unknown as CastPlan).size).toBe(0);
   });
 
   it('each person faces the way the stage turns them, whatever the answer said', () => {
@@ -293,6 +408,8 @@ describe('KI-982: what the director of a new story is told besides', () => {
       'You may ask for one more ordinary person',
       'never for a new thing or place',
       'Ask for a different place, not a turn.',
+      'may be turned to that instead. The staging says how each will face, where that is certain.',
+      'never mark a scene down for it, and never ask for the opposite',
       'through several beats; a reveal or a turn staged like any other shot.',
       'Read the scenes in order. Where three or more in a row show the same people in the same place',
     ];

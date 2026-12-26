@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { StorageProvider } from '@docengine/providers';
 import sharp from 'sharp';
 import { headDiscAtOfAlpha } from './pose-scale.ts';
 import { needOfPath } from './types.ts';
@@ -100,3 +102,21 @@ export async function headedRight(
 
 const mirrored = async (bytes: Uint8Array): Promise<Uint8Array> =>
   new Uint8Array(await sharp(bytes).flop().png().toBuffer());
+
+/**
+ * KI-982: keeps a mirrored drawing (headedRight) in the channel's library, named from its picture, and returns its key.
+ * A render's report lists each file its video was drawn from, and the cold open's clips and the still under a
+ * transition are drawn again from that list where the narrator stood over them. The list named the drawing as the
+ * library holds it, so there the person faced the other way than in the story.
+ */
+export async function keepHeaded(
+  storage: Pick<StorageProvider, 'head' | 'put'>,
+  channelId: string,
+  png: Uint8Array,
+): Promise<string> {
+  const name = createHash('sha256').update(png).digest('hex').slice(0, 32);
+  const key = `library/channels/${channelId}/headed/${name}.png`;
+  const metadata = { library: channelId, kind: 'headed-right' };
+  if (!(await storage.head(key))) await storage.put(key, png, { contentType: 'image/png', metadata });
+  return key;
+}

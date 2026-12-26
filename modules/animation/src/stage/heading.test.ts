@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { LEAD, ONE_FOOT, facesOf, headedRight, headingOfAlpha } from './heading.ts';
+import { MockStorageProvider } from '@docengine/providers';
+import { LEAD, ONE_FOOT, facesOf, headedRight, headingOfAlpha, keepHeaded } from './heading.ts';
 
 const W = 200;
 const H = 400;
@@ -129,5 +130,22 @@ describe('a drawing whose check recorded its person facing left is mirrored (KI-
       'cast/sets/street.png',
     ];
     for (const path of others) expect(await headedRight(path, drawn, 'left')).toBeNull();
+  });
+
+  it('a mirrored drawing is kept once in its channel, under a name of its own picture (MOCK storage)', async () => {
+    const storage = new MockStorageProvider();
+    const puts: string[] = [];
+    const counted = {
+      head: (key: string) => storage.head(key),
+      put: (...a: Parameters<typeof storage.put>) => (puts.push(a[0]), storage.put(...a)),
+    };
+    const turned = (await headedRight(POINTING, await figure(BOTH_FEET, 0.4), 'left'))!;
+    const key = await keepHeaded(counted, 'ch-1', turned);
+    expect(key).toMatch(/^library\/channels\/ch-1\/headed\/[0-9a-f]{32}\.png$/);
+    expect(Buffer.from(await storage.get(key)).equals(Buffer.from(turned))).toBe(true);
+    // The same picture again is the same file, stored no second time; another picture is another file.
+    expect(await keepHeaded(counted, 'ch-1', turned)).toBe(key);
+    expect(puts).toEqual([key]);
+    expect(await keepHeaded(counted, 'ch-1', await figure(BOTH_FEET, 0.4))).not.toBe(key);
   });
 });

@@ -9,6 +9,7 @@ import { seedFakeDossier } from '@docengine/story/testing';
 import { FakeStoryboardAI, acmeCatalog, cutPointsIn, fakeBeats } from '@docengine/storyboard/testing';
 import { StoryboardService, createStoryboardStage, storyboardGate } from '@docengine/storyboard';
 import { VoiceService, createVoiceStage, voiceGate } from '@docengine/voice';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { tulipInput, useTestDatabase } from '../../../test/helpers.ts';
 import { seedSayWhat } from './channel/say-what-seed.ts';
@@ -39,6 +40,7 @@ const browserExecutable = process.env.REMOTION_BROWSER_EXECUTABLE ?? (existsSync
 const CHOREOGRAPH = 'animation.choreograph';
 const DIRECT_REVIEW = 'animation.direct-review';
 const DIRECTOR_NOTE = 'have the judge turn to the car on the word that names it';
+const OWNER_NOTE = 'the judge must stand by the window';
 
 /**
  * The storyboard's planning calls, and the animation calls scripted. The choreographer stages every shot it is asked
@@ -63,6 +65,8 @@ class StageAI extends FakeStoryboardAI {
   looked: { system: string; user: string }[] = [];
   /** How many of its next answers for a shot stage nobody in it (they break the channel's people rule). */
   nobody: Record<string, number> = {};
+  /** How many of its next answers stage the story's first shot in a place the story does not have. */
+  elsewhere = 0;
   /** Set: once the director has read a staging, as many answers for his first shot stage nobody (nobody). */
   nobodyAfterRead = 0;
   /** What the cast review finds fault with, by its item's key without the story's tag ("police-car"). */
@@ -136,6 +140,10 @@ class StageAI extends FakeStoryboardAI {
       },
     };
     out.scenes = out.scenes.map((scene) => (alone.has(scene.shotKey) ? { ...scene, actors: [] } : scene));
+    if (opening && this.elsewhere > 0) {
+      this.elsewhere -= 1;
+      out.scenes = out.scenes.map((x) => (x.shotKey === this.order[0] ? { ...x, set: 'old-yard' } : x));
+    }
     if ((req.system ?? '').includes('NO WORDS ON THE PICTURE: the answer has no pops')) return answer({ ...out, scenes: out.scenes.map(({ pops: _pops, ...scene }) => scene) });
     return answer(out);
   }
@@ -690,14 +698,26 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     expect(kept.words.length).toBeGreaterThan(10);
     expect(kept.scenes.at(-1)!.endMs).toBeLessThanOrEqual(kept.durationMs);
 
-    // 3. A record that cannot be stored: the render is finished all the same (rendered() holds it to be), and says so.
+    // 3. The owner sends the first shot back, and the director marks its new staging down again. One pose is by now
+    // recorded as drawn facing left (as its check would record it); the shot is first staged in a place the story does
+    // not have. And a sound record that cannot be stored: the render is finished all the same (rendered() holds it to
+    // be), and says so.
+    const point = await db.castPose.findFirstOrThrow({
+      where: { poseKey: 'point', character: { key: own('the-judge') } },
+      select: { id: true, qa: true },
+    });
+    const recorded = { ...(point.qa as Record<string, unknown>), faces: 'left' } as Prisma.InputJsonValue;
+    await db.castPose.update({ where: { id: point.id }, data: { qa: recorded } });
     const put = s.providers.storage.put.bind(s.providers.storage);
     s.providers.storage.put = async (key, ...rest) => {
       if (key.includes('/sound/')) throw new Error('refused (test)');
       return put(key, ...rest);
     };
     s.ai.nobodyAfterRead = 0;
-    const b = await rendered(s, story, s.reviewed);
+    s.ai.lowAll = true;
+    s.ai.elsewhere = 1;
+    const b = await rendered(s, story, s.reviewed, { fixes: { [one]: [OWNER_NOTE] } });
+    s.ai.lowAll = false;
     s.providers.storage.put = put;
     expect(b.progress).toContain(
       "The record of this story's sound could not be stored; the video is not changed by it"
@@ -705,6 +725,45 @@ describe("STAGEKEEP-1 (KI-896): a story's staging is kept between its renders, t
     expect(a.progress.join()).not.toContain('could not be stored');
     expect(await stored(s, storySoundKey(story.projectId, b.id))).toBe(false);
 
+    // What the owner asked for is in every round: the first staging, the director's reading of it, and his own round,
+    // which would have been told his note alone.
+    expect(b.asked.map((x) => x.shots)).toEqual([[one], [one]]);
+    expect(b.asked[0]!.user).toContain(`- ${one}: ${OWNER_NOTE}\n  ${place}`);
+    expect(s.ai.directed).toHaveLength(2);
+    expect(s.ai.directed[0]!.user).not.toContain('Sent back with');
+    expect(s.ai.directed[1]!.user).toContain(`\nSent back with this asked of this scene: ${OWNER_NOTE}\nStaging:`);
+    expect(b.asked[1]!.user).toContain(
+      `- ${one}: ${DIRECTOR_NOTE}; ALREADY ASKED OF THIS SHOT, still to be kept: ${OWNER_NOTE}\n  staged now: `,
+    );
+    // The staging he read is shown without the place nobody has, and the choreographer is told to take another.
+    expect(/staged now: (.*)/.exec(b.asked[1]!.user)![1]).not.toContain('"set"');
+    expect(b.asked[1]!.user).toContain(']}\n  its set is left out of that: it cannot be used now. Choose a set of the');
+    for (const { user } of [...a.asked, b.asked[0]!]) expect(user).not.toContain('its set is left out');
+
+    // 4. The pose recorded facing left is mirrored for the video, and the report lists the mirrored drawing: the cold
+    // open and the still under a transition are drawn again from the files it lists.
+    const mirrored = /1 drawing\(s\) made facing or heading left, mirrored .*the-judge[^/]*\/point/;
+    expect(b.progress.join('\n')).toMatch(mirrored);
+    expect(a.progress.join('\n')).not.toContain('made facing or heading left');
+    const path = `cast/characters/${own('the-judge')}/point.png`;
+    const listed = (r: typeof a) => r.report.publicFiles!.find((f) => f.path === path)!.storageKey;
+    expect(listed(a)).not.toContain('/headed/');
+    expect(listed(b)).toContain('/headed/');
+    const pixels = async (key: string, flopped: boolean) => {
+      const drawing = sharp(await s.providers.storage.get(key)).ensureAlpha();
+      return (flopped ? drawing.flop() : drawing).raw().toBuffer();
+    };
+    const [asDrawn, wanted, inReport] = [
+      await pixels(listed(a), false),
+      await pixels(listed(a), true),
+      await pixels(listed(b), false),
+    ];
+    expect(asDrawn.equals(wanted)).toBe(false);
+    expect(inReport.equals(wanted)).toBe(true);
+    // Every other drawing both renders used is listed as the library holds it.
+    const files = (r: typeof a) => new Map(r.report.publicFiles!.map((f) => [f.path, f.storageKey] as const));
+    const [inA, inB] = [files(a), files(b)];
+    for (const [file, key] of inA) if (file !== path && inB.has(file)) expect(inB.get(file)).toBe(key);
   });
 
   it('KI-982: a story that is no new one (the key guard off) is told what it always was, in every round', { timeout: 900_000 }, async () => {

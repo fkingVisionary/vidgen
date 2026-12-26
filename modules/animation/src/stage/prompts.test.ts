@@ -10,6 +10,7 @@ import { stagingTold } from './keep-staging.ts';
 import {
   CARRY_ON_RULE,
   POSE_REQUEST_RULE,
+  RESTAGED_CHARS_PER_SHOT,
   STRESS_RULE,
   askedLine,
   choreographyPrompt,
@@ -298,6 +299,38 @@ describe('KI-982 (LOOK-2): a new story staged again', () => {
     // No notes for its shots, no head.
     expect(choreographyPrompt({ ...ASK, newStory: true, fixes: new Map([['SH999', ['x']]]) })).toMatch(/^VIDEO: /);
     expect(choreographyPrompt({ ...ASK, newStory: true, fixes: new Map() })).toMatch(/^VIDEO: /);
+  });
+
+  it('a shot whose place cannot be used is told to take another, once; the round that says why says it itself', () => {
+    const placeless = new Set(['SH001', 'SH999']);
+    const said = (why: RestageWhy, gone?: ReadonlySet<string>) => {
+      const again = { why, now: NOW, ...(gone ? { placeless: gone } : {}) };
+      return head(choreographyPrompt({ ...ASK, fixes: FIXES, newStory: true, again }));
+    };
+    const line = 'its set is left out of that: it cannot be used now. Choose a set of the cast list for it';
+    for (const why of ['director', 'rule', 'rule-again', 'look'] as const) {
+      expect(said(why, placeless)).toContain(`staged now: {"set":"market-square"}\n  ${line}`);
+      expect(times(said(why, placeless), line)).toBe(1);
+      expect(said(why)).not.toContain(line);
+    }
+    expect(said('not-drawn', placeless)).not.toContain(line);
+  });
+
+  it("what a shot staged again adds is inside the estimate's allowance, and not far under it", () => {
+    const now = new Map(FX.direction!.scenes.map((s) => [s.shotKey, s]));
+    const fixes = new Map(FX.shots.map((s) => [
+      s.key,
+      [
+        'PEOPLE: nobody is on screen for most of the shot: put a person of the story in it, doing what is told',
+        'ALREADY ASKED OF THIS SHOT, still to be kept: the baker turns to the square on "danced" and the camera ' +
+          'comes in on her; the onlookers stand on one side of the dancer, not in a row with her',
+      ],
+    ]));
+    const plain = choreographyPrompt({ ...ASK, newStory: true }).length;
+    const again = choreographyPrompt({ ...ASK, newStory: true, fixes, again: { why: 'rule', now } }).length;
+    const each = (again - plain) / FX.shots.length;
+    expect(each).toBeLessThanOrEqual(RESTAGED_CHARS_PER_SHOT);
+    expect(each).toBeGreaterThan(RESTAGED_CHARS_PER_SHOT * 0.7);
   });
 
   it('a staging is shown whole but for what says nothing; that a danger is not known of is said', () => {

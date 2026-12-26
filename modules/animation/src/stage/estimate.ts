@@ -5,7 +5,7 @@ import { imageModelOf, qaCallTokens, qaUsd } from '../cast/service.ts';
 import { artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt } from './direction.ts';
 import { LOOK_BATCH_SCENES } from './look.ts';
 import { SECOND_MEMBERS_MAX, SECOND_MEMBER_POSES, addsPeople, choreographed, extraPeopleOf, groupSubject, simpleStaging } from './plan.ts';
-import { choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import { RESTAGED_CHARS_PER_SHOT, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
 import { AMBIENCE_LOOP_SECONDS, SPOT_SECONDS, sfxOf } from '../sfx/prompt.ts';
 import { FLAIR_KINDS, FLAIR_LENGTH, flairOf } from '../sfx/flair.ts';
 import { CHOREOGRAPHY_SHOTS_PER_CALL, callGroups, type RenderInputs } from './inputs.ts';
@@ -253,13 +253,19 @@ export function estimateRender(given: Omit<RenderInputs, 'storyboard'>, provider
   const batchFactor = providers.ai.batch?.priceFactor ?? 1;
   let aiUsd: number | null = 0;
   const add = (usd: number | null) => (aiUsd = usd === null || aiUsd === null ? null : aiUsd + usd);
-  let dearestChoreography = 0;
+  // The dearest call that stages shots again: a call of as many, a new story's with what it adds (KI-982).
+  let dearestRestaging = 0;
   for (const s of calls) {
     const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, newStory }).length;
-    const listed = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length, sound), opts.model);
-    const usd = listed === null ? null : roundUsd(listed * batchFactor);
-    dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
-    add(usd);
+    const priced = (length: number): number | null => {
+      const { name, rates } = providers.ai.info;
+      const out = choreographyOutputTokens(s.shots.length, sound);
+      const listed = mock ? 0 : aiCallUsd(name, rates, length, out, opts.model);
+      return listed === null ? null : roundUsd(listed * batchFactor);
+    };
+    const again = newStory ? s.shots.length * RESTAGED_CHARS_PER_SHOT : 0;
+    dearestRestaging = Math.max(dearestRestaging, priced(chars + again) ?? 0);
+    add(priced(chars));
   }
   // The people the choreographer may add (PILOT-FIX-6), the second members of a group (GROUP-1), the poses staged but
   // not asked for (KI-978) and the places as the story left them (STATE-1) are pictures like the others: their images
@@ -278,14 +284,14 @@ export function estimateRender(given: Omit<RenderInputs, 'storyboard'>, provider
   const lookBatches = Math.ceil(inputs.shots.length / LOOK_BATCH_SCENES);
   const look = qaUsd(providers.ai.info, opts.qaModel, qaCallTokens(1 + 2 * LOOK_BATCH_SCENES, 4000));
   add(look === null ? null : look * lookBatches * 2);
-  add(dearestChoreography);
-  // The director's reads, and its re-staging priced as the dearest first-staging call (a call of as many scenes).
+  add(dearestRestaging);
+  // The director's reads, and its re-staging priced as the dearest call that stages again (a call of as many scenes).
   const director = opts.directReview && !mock ? directReviewCalls(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL, newStory) : { reads: [], sentBackCalls: 0 };
   for (const r of director.reads) {
     const listed = aiCallUsd(providers.ai.info.name, providers.ai.info.rates, r.chars, r.outputTokens, opts.model);
     add(listed === null ? null : roundUsd(listed * batchFactor));
   }
-  add(dearestChoreography * director.sentBackCalls);
+  add(dearestRestaging * director.sentBackCalls);
   const sets = needs.filter((n) => n.kind === 'set').length;
   const sprites = needs.length - sets;
   // Priced at the channel's image model when its profile names one (else the provider's default). A model without a
