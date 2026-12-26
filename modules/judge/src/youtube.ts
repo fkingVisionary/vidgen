@@ -76,8 +76,12 @@ const reasonOf = (err: unknown): string => (err instanceof Error ? err.message :
 /** No answer came (KI-990): no network, or the platform is down. An error with a kind of its own keeps it (a stop's). */
 const unreachable = (err: unknown): PublishError => (err instanceof PublishError ? err : new PublishError('TRANSIENT', `YouTube could not be reached (${reasonOf(err)})`));
 
-/** What a publication says when a stop of the server ended its upload part way through the video (KI-990). */
-export const STOPPED_WHILE_SENDING = 'The server restarted while the video was being sent, before YouTube had all of it, so YouTube holds no video. The upload starts again by itself.';
+/**
+ * What a publication says when a stop of the server ended its upload part way through the video (KI-990). Review: it
+ * ended "starts again by itself", the words by which Gate 2's page knows an interrupted fetch (UPLOAD_WAIT_WORDS), so
+ * the owner read that nothing had been sent, of a video that was part way out.
+ */
+export const STOPPED_WHILE_SENDING = 'The server restarted while the video was being sent, before YouTube had all of it, so YouTube holds no video. The upload is tried again by itself.';
 
 /**
  * How a stop of this server reaches an upload under way (KI-990). Nothing is opened once `signal` is aborted. A video

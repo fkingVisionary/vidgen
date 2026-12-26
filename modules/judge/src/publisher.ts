@@ -46,8 +46,8 @@ import { PublishError, READ_SCOPE, STATISTICS_SCOPE, UPLOAD_SCOPE, YouTubeClient
  * (FAILED with the warning to look for a copy, never sent again by itself).
  *
  * KI-990: a stop of the server is told to the upload (stop()): what had not gone out whole waits and starts again by
- * itself. A platform fault is waited out for hours, anything else for four tries, and what an earlier cut of the same
- * episode may have left on the platform is asked about before the next cut goes out.
+ * itself. A platform fault is waited out for hours, a limit for days, anything else for four tries, and what an earlier
+ * cut of the same episode may have left on the platform is asked about before the next cut goes out.
  */
 
 /** Over this an account must be allowed long uploads, or the platform removes the video within the hour. */
@@ -64,6 +64,13 @@ const MAX_ATTEMPTS = 4;
 const PLATFORM_WAITS_MS: readonly number[] = [15, 15, 15, 30, 60].map((minutes) => minutes * 60_000);
 const PLATFORM_WAIT_AFTER_MS = 2 * 3_600_000;
 const MAX_PLATFORM_ATTEMPTS = 12;
+/**
+ * KI-990 (review): how often one publication may meet a limit or the quota before it is a person's to look at: about a
+ * day of an account's upload limit, close to three of the quota. The quota is another project's too, so it may never
+ * come back in time; each try fetches the whole video again, and while the publication waits the owner can neither
+ * approve the episode again nor send it back.
+ */
+const MAX_LIMIT_ATTEMPTS = 12;
 /**
  * KI-990: how long a video on its way when the server is told to stop may go on, and how long the platform's answer to a
  * video sent whole is waited for, both from the stop. The server ends itself 25 seconds after it (apps/api/src/server.ts),
@@ -264,17 +271,19 @@ function triesUsed(of: UploadWait['of'], why: UploadWait['why'], attempt: number
 
 /**
  * KI-990: what follows a try of the video that did not get through: what its wait is for and how long it is, or null when
- * the publication fails for a person. A stop always waits, whatever came before. A limit is waited out as long as it
- * lasts. The platform's own faults get twelve tries, everything that is not the platform's gets four.
+ * the publication fails for a person. A stop always waits, whatever came before. The platform's own faults get twelve
+ * tries, everything that is not the platform's gets four. A limit uses none of either; the twelfth one met is the end
+ * (review: it had none). Nothing was sent then, so approving again starts it afresh and asks nothing about a copy.
  */
 export function nextUploadTry(err: unknown, attempt: number, waits: readonly UploadWait[]): { why: UploadWait['why']; waitMs: number } | null {
   switch (err instanceof PublishError ? err.kind : null) {
     case 'STOPPED':
       return { why: 'stopped', waitMs: 0 };
     case 'LIMIT':
-      return { why: 'limit', waitMs: LIMIT_WAIT_MS };
-    case 'QUOTA':
-      return { why: 'limit', waitMs: QUOTA_WAIT_MS };
+    case 'QUOTA': {
+      const waitMs = (err as PublishError).kind === 'LIMIT' ? LIMIT_WAIT_MS : QUOTA_WAIT_MS;
+      return triesUsed('video', 'limit', attempt, waits) >= MAX_LIMIT_ATTEMPTS ? null : { why: 'limit', waitMs };
+    }
     case 'TRANSIENT': {
       const tries = triesUsed('video', 'platform', attempt, waits);
       return tries >= MAX_PLATFORM_ATTEMPTS ? null : { why: 'platform', waitMs: PLATFORM_WAITS_MS[tries - 1] ?? PLATFORM_WAIT_AFTER_MS };
@@ -288,8 +297,8 @@ export function nextUploadTry(err: unknown, attempt: number, waits: readonly Upl
 }
 
 /**
- * KI-990: the same for a thumbnail: four tries of its own, however many its video took. A limit uses none of them, and is
- * waited for twelve times at most: the video is out, and its publication must end.
+ * KI-990: the same for a thumbnail: four tries of its own, however many its video took. A limit uses none of them, and
+ * ends it at the twelfth like its video's.
  */
 export function nextThumbnailTry(err: unknown, attempt: number, waits: readonly UploadWait[]): { why: UploadWait['why']; waitMs: number } | null {
   const { retry, waitMs } = thumbnailFailure(err);
@@ -297,7 +306,8 @@ export function nextThumbnailTry(err: unknown, attempt: number, waits: readonly 
   const kind = err instanceof PublishError ? err.kind : null;
   if (kind === 'STOPPED') return { why: 'stopped', waitMs };
   const why = kind === 'LIMIT' || kind === 'QUOTA' ? 'limit' : 'other';
-  return triesUsed('thumbnail', why, attempt, waits) >= (why === 'limit' ? MAX_PLATFORM_ATTEMPTS : MAX_ATTEMPTS) ? null : { why, waitMs };
+  const most = why === 'limit' ? MAX_LIMIT_ATTEMPTS : MAX_ATTEMPTS;
+  return triesUsed('thumbnail', why, attempt, waits) >= most ? null : { why, waitMs };
 }
 
 /** An episode's cut approved at Gate 2, with its master's storage key, and what was approved for the publication. */
@@ -968,7 +978,7 @@ export class Publisher {
     return steps.some((u) => u.attempt === p.attempts && u.step === 'fetching') && !steps.some((u) => u.step === 'sending');
   }
 
-  /** KI-990: the waits of a publication so far. One that cannot be read is left out, which gives fewer tries, never more. */
+  /** KI-990: the waits of a publication so far. One that cannot be read is left out: its try counts as an 'other'. */
   private async waitsOf(client: DbClient, p: { id: string; projectId: string }): Promise<UploadWait[]> {
     const events = await client.projectEvent.findMany({ where: { projectId: p.projectId, type: PUBLICATION_UPLOAD_WAIT, data: { path: ['wait', 'publication'], equals: p.id } }, select: { data: true } });
     return events.flatMap((e) => {

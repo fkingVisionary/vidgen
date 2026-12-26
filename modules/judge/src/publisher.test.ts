@@ -1243,13 +1243,17 @@ describe('a stop of the server neither loses nor doubles an upload (KI-990)', ()
         // The send is on record only where it had begun: a kill right after the stop then leaves no doubt either.
         expect(s.steps(), what).toEqual(s.platform.kinds().includes('session') ? ['1:fetching', '1:sending'] : ['1:fetching']);
         expect(s.row(), what).toMatchObject({ status: 'WAITING', attempts: 1, externalVideoId: null, error });
-        expect(error).toMatch(/The upload starts again by itself\.$/);
+        const partSent = error === STOPPED_WHILE_SENDING;
+        expect(error).toMatch(partSent ? /upload is tried again by itself\.$/ : /The upload starts again by itself\.$/);
         expect((s.row().notBefore as Date).getTime(), what).toBeLessThanOrEqual(Date.now());
         expect(s.platform.received, what).toEqual([]);
         expect(s.waits()).toEqual(['1:video:stopped']);
         expect(s.tables.channelConnection.rows[0]).toMatchObject({ status: 'CONNECTED', lastError: null });
         for (const path of s.paths) expect(existsSync(path)).toBe(false);
-        expect(uploadWaitWords({ error, videoOut: false, when: '' }).key).toBe('interrupted');
+        // What the owner reads is true: "before anything was sent" is not, once part of the video is out (review).
+        const read = uploadWaitWords({ error, videoOut: false, when: '' });
+        expect(`${read.sentence}. ${read.details}`, what).toMatch(/again by itself\. .*again by itself\.$/);
+        expect(/before anything was sent/.test(read.details), what).toBe(!partSent);
         // The process that was told to stop takes nothing up again, though the publication is due.
         const asked = s.platform.requests.length;
         s.platform.onRequest = s.platform.onStall = s.hooks.onFetch = s.hooks.onDownloaded = null;
@@ -1364,6 +1368,15 @@ describe('how often an upload is tried (KI-990)', () => {
       // For a person, at once: nothing is sent again by itself.
       for (const kind of ['AUTH', 'REJECTED', 'UNCONFIRMED'] as const) expect(nextUploadTry(new PublishError(kind, ''), attempt, []), kind).toBeNull();
     }
+    // A limit has an end too (review: it had none): the twelfth one met, whichever of the two each was, and however
+    // many tries of another sort came between.
+    for (const [kind, waited] of [['LIMIT', 120], ['QUOTA', 360]] as const) {
+      const met = (n: number) => {
+        const others = [1, 2, 3, 4].flatMap((i) => [wait(n + 2 * i - 1, 'platform'), wait(n + 2 * i, 'stopped')]);
+        return minutes(nextUploadTry(new PublishError(kind, ''), n + 9, [...all(n, 'limit'), ...others]));
+      };
+      expect([0, 1, 10, 11, 400].map(met), kind).toEqual([waited, waited, waited, null, null]);
+    }
   });
 
   it('gives a thumbnail its own four tries, waits out a limit twelve times at most, and leaves one a stop cut short', () => {
@@ -1444,6 +1457,29 @@ describe('how often an upload is tried (KI-990)', () => {
     await s.tick();
     expect(s.row()).toMatchObject({ status: 'PUBLISHED', attempts: 8 });
     expect(s.platform.received).toHaveLength(1);
+  });
+
+  it('ends for the owner at the twelfth answer of a limit that does not lift, with nothing sent (review)', async () => {
+    for (const kind of KINDS) {
+      const s = studio({ kind });
+      s.platform.sessionAnswers = Array.from({ length: 13 }, () => quota);
+      for (let attempt = 1; attempt <= 12; attempt++) {
+        s.dueNow();
+        await s.tick();
+        const status = attempt < 12 ? 'WAITING' : 'FAILED';
+        expect(s.row(), `${kind} ${attempt}`).toMatchObject({ status, attempts: attempt, externalVideoId: null });
+      }
+      // Its words are the limit's, with no copy to look for: approving again is all it takes.
+      expect(s.row().notBefore).toBeNull();
+      const words = UPLOAD_FAILURE_WORDS.rules.find((r) => r.key === 'limit')!.words;
+      expect(uploadFailureDetails(String(s.row().error))).toBe(`${words} ${UPLOAD_FAILURE_WORDS.kept}`);
+      expect(s.row().error).not.toContain('may already hold a copy');
+      // It is over: no look takes it up again, and the video is not fetched a thirteenth time.
+      s.dueNow();
+      await s.tick();
+      expect(s.streamed).toHaveLength(12);
+      expect(s.platform.received).toEqual([]);
+    }
   });
 
   it('a kill while the video was fetched is not the last try when the tries before it were waits for a limit', async () => {
