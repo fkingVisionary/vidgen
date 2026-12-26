@@ -129,7 +129,7 @@ import { inSolids, solidsCheck } from './in-solids.ts';
 import { headsCheck, headsOnLines } from './heads.ts';
 import { dangerCheck, dangersLeft } from './danger.ts';
 import { drawingsOf, movingAs } from './walking.ts';
-import { facesOf, headedRight, keepHeaded, type Faces } from './heading.ts';
+import { facingKnown, headedRight, keepHeaded, noteFaces, type Faces } from './heading.ts';
 import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placeRootOf, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
@@ -1001,7 +1001,6 @@ class RenderRun {
             if (--reading === 0) this.stepsMs.gaps = (this.stepsMs.gaps ?? 0) + (Date.now() - since);
           }
         };
-        const faces = await this.recordedFaces(todo.map(([path]) => path), cast);
         const place = async (path: string, key: string, got: GapsRead) => {
           if (got.bytes) {
             await mkdir(dirname(join(pub, path)), { recursive: true });
@@ -1011,9 +1010,9 @@ class RenderRun {
           // one whose check recorded its person facing left (KI-982): the stage turns each as if it faced right. Where
           // the report lists the render's files (he is on screen), the mirrored drawing is kept as the file it lists.
           let shown = got.key;
-          if (movingAs(path) === 'walk' || faces.has(path)) {
+          if (movingAs(path) === 'walk' || cast.faces.has(path)) {
             const drawn = new Uint8Array(await readFile(join(pub, path)));
-            const turned = await headedRight(path, drawn, faces.get(path) ?? null);
+            const turned = await headedRight(path, drawn, cast.faces.get(path) ?? null);
             if (turned) await writeFile(join(pub, path), turned);
             if (turned && mascot) shown = await keepHeaded(this.storage, lib.channelId, turned);
             if (turned) this.headed.add(path);
@@ -1669,6 +1668,8 @@ class RenderRun {
   private readonly headFields = new Map<string, { picture: SetPicture; field: EdgeField }>();
   /** The cast's pose sprites drawn sitting on a seat (SYS-1g: the render's cast state's). */
   private seated: ReadonlySet<string> = new Set();
+  /** Pose sprite → the way its check recorded its person facing (KI-982: the render's cast state's). */
+  private faces: ReadonlyMap<string, Faces> = new Map();
   /** With a narrator: background path → the mean luma of his corner in it (null: not measured), for his halo. */
   private readonly cornerLuma = new Map<string, number | null>();
   /**
@@ -2159,6 +2160,10 @@ class RenderRun {
     // visit (SYS-1g).
     const seats = this.seated;
     const seated = sized.places && seats.size ? (sprite: string) => seats.has(sprite) : undefined;
+    // Someone who looks at a thing is turned to it only where the way their drawing looks is known (KI-983): its check
+    // recorded it, or the story is a new one, whose drawings are asked for looking right (KI-980).
+    const { faces } = this;
+    const known = sized.places && !this.newStory ? (sprite: string) => facingKnown(sprite, faces.get(sprite)) : undefined;
     // With the channel's narrator on screen, each stage scene is also staged with his corner clear (narrator.ts).
     const narrator = narratorOf(inputs.guide.content.profile);
     const spriteAspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
@@ -2192,7 +2197,7 @@ class RenderRun {
     const sentences = sized.places ? sentencesOver(planned, inputs.words) : null;
     const closeUps = heard?.size ? { heard, look: { ring: look.style.palette.accent, fill: look.style.palette.paper }, ...(fill ? { fill } : {}), ...(sentences?.size ? { sentences } : {}) } : null;
     // One moment of the story under one light across places (KI-778): the clock times the sentences name.
-    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(poseApart ? { poseApart } : {}), ...(drawings?.size ? { drawings } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(stagingRules(inputs.guide.content.profile)?.people ? { people: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}), ...(about?.size ? { about } : {}), ...(closeUps ? { closeUps } : {}), ...(sentences?.size ? { sentences } : {}) };
+    const args: Parameters<typeof buildScenes>[0] = { planned, has, anchorPath, ambient: this.ambient, feet: this.feet, surfaces, maxHold, motion, ...sized, ...(poseScale ? { poseScale } : {}), ...(poseHead ? { poseHead } : {}), ...(poseApart ? { poseApart } : {}), ...(drawings?.size ? { drawings } : {}), ...(offModel ? { offModel } : {}), ...(poseReference ? { poseReference } : {}), ...(seated ? { seated } : {}), ...(known ? { facingKnown: known } : {}), ...(stagingRules(inputs.guide.content.profile)?.grounded ? { grounded: true } : {}), ...(stagingRules(inputs.guide.content.profile)?.people ? { people: true } : {}), ...(spriteAspect ? { spriteAspect } : {}), ...(narrator ? { narrator: { height: narrator.height, scale: narrator.scale, bleed: narrator.bleed, aspect: cfg.width / cfg.height } } : {}), ...(captions ? { captions } : {}), ...(flight ? { flight } : {}), ...(heads ? { heads } : {}), ...(about?.size ? { about } : {}), ...(closeUps ? { closeUps } : {}), ...(sentences?.size ? { sentences } : {}) };
     const built = buildScenes(args);
     const { stills, reports, fallbacks } = built;
     // What a build lost of the flights it was asked for (KI-802), by the presenter rooms it was built with: the scenes
@@ -3563,35 +3568,6 @@ class RenderRun {
   }
 
   /**
-   * KI-982: the way each of these poses was recorded facing by its drawing's check (facesOf), by path; a pose whose
-   * record does not say, and any other picture, is not in it.
-   */
-  private async recordedFaces(
-    paths: readonly string[],
-    cast: Pick<CastState, 'characters'>,
-  ): Promise<Map<string, Faces>> {
-    const asked = new Map<string, string>();
-    for (const path of paths) {
-      const need = needOfPath(path);
-      if (need?.kind !== 'pose') continue;
-      const [character, pose] = need.key.split('/') as [string, string];
-      const id = cast.characters.get(character);
-      if (id) asked.set(`${id}/${pose}`, path);
-    }
-    if (!asked.size) return new Map();
-    const ids = [...new Set([...asked.keys()].map((k) => k.split('/')[0]!))];
-    const rows = await this.ctx.db.castPose.findMany({
-      where: { characterId: { in: ids } },
-      select: { characterId: true, poseKey: true, qa: true },
-    });
-    return new Map(rows.flatMap((row) => {
-      const path = asked.get(`${row.characterId}/${row.poseKey}`);
-      const faces = facesOf(row.qa);
-      return path && faces ? [[path, faces] as const] : [];
-    }));
-  }
-
-  /**
    * KI-982 (SOUND-1): keeps what a story's sound was planned from beside its render (StorySoundStaging), so that a
    * finished story can later be given other sounds without its pictures being made again. Only written here. A write
    * that fails is said and logged: the render is as finished without it.
@@ -3741,8 +3717,9 @@ class RenderRun {
    */
   private async ensureCast(lib: CastLibrary, scenes: readonly PlannedScene[], known?: CastState, only?: Pick<ReadonlySet<string>, 'has'>): Promise<CastState> {
     const { ctx } = this;
-    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set(), unanswered: new Set() };
+    const state: CastState = known ?? { created: [], missing: [], qa: [], files: new Map(), available: new Set(), specs: new Map(), characters: new Map(), rejectedSets: new Map(), mockPictures: new Set(), aspects: new Map(), shots: new Map(), rechecked: new Set(), seated: new Set(), faces: new Map(), unanswered: new Set() };
     this.seated = state.seated;
+    this.faces = state.faces;
     // KEYGUARD-1 (KI-895), the last stop: a picture is looked up, drawn, re-checked and repainted under the story's own
     // key and no other. Every place that makes a key makes it the story's own, so nothing is moved here; a key that got
     // here another way is filed under the story's own (never under the key as asked, which may be another story's
@@ -4017,6 +3994,7 @@ class RenderRun {
           // Drawn sitting on a seat (its words say so): the stage keeps its person seated in it through a visit (SYS-1g).
           if (sitsOnASeat(item.description)) state.seated.add(path);
           else state.seated.delete(path);
+          noteFaces(state.faces, path, item.qa);
         }
       } else {
         const found = approved(await ctx.db.castProp.findUnique({ where: { channelId_key: { channelId: lib.channelId, key: need.key } } }));
@@ -4501,8 +4479,10 @@ class RenderRun {
       } else {
         const c = await db.castCharacter.findUnique({ where });
         const x = c ? await db.castPose.findUnique({ where: { characterId_poseKey: { characterId: c.id, poseKey: n.key.split('/')[1]! } } }) : null;
-        if (x?.status === 'APPROVED') cast.files.set(path, await keyOf(x.spriteAssetId));
-        else cast.files.delete(path);
+        if (x?.status === 'APPROVED') {
+          cast.files.set(path, await keyOf(x.spriteAssetId));
+          noteFaces(cast.faces, path, x.qa);
+        } else cast.files.delete(path);
       }
     }
     cast.available = new Set(cast.files.keys());
@@ -5264,6 +5244,11 @@ interface CastState {
   recheck?: NonNullable<AnimationRenderReport['castRecheck']>;
   /** Public-dir paths of the poses drawn sitting on a seat (sitsOnASeat of their words, SYS-1g). */
   seated: Set<string>;
+  /**
+   * Public-dir path of a pose → the way its drawing's check recorded its person facing (KI-982, facesOf); a pose whose
+   * record does not say is not in it.
+   */
+  faces: Map<string, Faces>;
   /** The people ("kind:key") this render checked again already: never checked twice in one render. */
   rechecked: Set<string>;
   /** KI-969: public-dir paths of the items whose check was asked for and gave no usable answer. */

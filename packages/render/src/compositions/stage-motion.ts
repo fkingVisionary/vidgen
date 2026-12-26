@@ -530,6 +530,12 @@ export const closingAt = (x: Pick<StageShape, 'atMs' | 'untilMs'>, ms: number): 
 };
 
 /**
+ * Where something at `v` is drawn while it shrinks away toward `to` (each across, or each down), `closing` of its size
+ * left (closingAt): what rides on a shape goes to the shape's middle with it, and a close-up's line into its circle.
+ */
+export const shrunkToward = (v: number, to: number, closing: number): number => to + (v - to) * closing;
+
+/**
  * Whether a prop riding on a shape is drawn at a time: only while its shape shows (a picture in a thought bubble opens
  * and ends with it, KI-806), its shrinking away included; one riding on nothing, always.
  */
@@ -625,6 +631,9 @@ export const longestStillMs = (p: RenderStageParams, sceneMs: number, motion: St
   for (const pop of p.pops) spans.push([pop.atMs, pop.atMs + m.actionMs]);
   for (const s of p.shapes) {
     if (s.atMs > 0) spans.push([s.atMs, s.atMs + m.actionMs]);
+    // A close-up that closes early is seen to: its line is drawn into its circle as both shrink away. What else goes
+    // before the shot ends (a thought bubble) has never been counted; counting it would move finished stories' cameras.
+    if (s.shrinksTo && s.untilMs !== undefined) spans.push([s.untilMs, s.untilMs + SHRINK_OUT_MS]);
     s.rotationKeys.forEach((k, i) => {
       const prev = s.rotationKeys[i - 1];
       if (prev && prev.rotation !== k.rotation) spans.push([k.ease === 'snap' ? Math.max(prev.atMs, k.atMs - m.snapMs) : prev.atMs, k.atMs]);

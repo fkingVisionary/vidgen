@@ -10,7 +10,7 @@ import { sentenceEndMarks, type CaptionLook, type RenderCaptionStyle, type Rende
  * Every style breaks at every sentence end and at every scene cut, so a cue
  * never carries a word of one sentence or one scene into the next (SW-031:
  * "so In the end the dancers…" read across both), and a cue's hold never runs
- * on over the cut after it. What ends a sentence is the shared test
+ * on over the cut after it (in a look, below, only over a blink). What ends a sentence is the shared test
  * (sentenceEndMarks): the full stop of "Dr.", of an initial or of a list number
  * does not, and such a word stays with the word after it (KI-916), unless the
  * voice stops there for long: twice the style's pause and a second at least
@@ -19,7 +19,8 @@ import { sentenceEndMarks, type CaptionLook, type RenderCaptionStyle, type Rende
  *
  * Captions drawn in a channel's caption look (`look`) keep those breaks, and choose the others over the whole stretch
  * between two of them (KI-988, bestCuts): filled word by word, a caption was cut wherever it was full, and the last
- * word of a sentence often stood alone for half a second. Without a look every cue is cut as it always was.
+ * word of a sentence often stood alone for half a second. A blank between two of them too short to be a pause is
+ * filled by the first, over a scene cut too (BLINK_FRAMES). Without a look every cue is cut and held as it always was.
  */
 export interface CaptionCue {
   words: RenderCaptionWord[];
@@ -243,11 +244,12 @@ export const buildCaptionCues = (
     // The hold stops at the next cut (never before the last word is heard out).
     const hold = Math.min(last.endMs + rules.holdMs, nextCut === undefined ? Infinity : Math.max(last.endMs, nextCut));
     if (nextStart === undefined) return hold;
-    // KI-988: a blank too short to be read as a pause is a blink, so in a look the cue stays until the next one. Not
-    // over a scene cut: the hold still ends there.
+    // KI-988: a blank too short to be read as a pause is a blink, so in a look the cue stays until the next one, over
+    // a scene cut too: the captions of an episode, burned with no cuts, do the same. The words that stay are the ones
+    // just heard; the next scene's come at their own time (a cue still breaks at the cut). Over a longer blank the
+    // hold ends at the cut as ever.
     const blink = (nextStart - hold) * BLINK_FPS < (BLINK_FRAMES + 1) * 1000;
-    const cutFirst = nextCut !== undefined && nextCut < nextStart;
-    return o.look && blink && !cutFirst ? nextStart : Math.min(hold, nextStart);
+    return o.look && blink ? nextStart : Math.min(hold, nextStart);
   };
   const asCues = (groups: RenderCaptionWord[][]): CaptionCue[] =>
     groups.map((g, i) => {

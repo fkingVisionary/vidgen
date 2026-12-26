@@ -1,7 +1,17 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { MockStorageProvider } from '@docengine/providers';
-import { LEAD, ONE_FOOT, facesOf, headedRight, headingOfAlpha, keepHeaded } from './heading.ts';
+import {
+  LEAD,
+  ONE_FOOT,
+  facesOf,
+  facingKnown,
+  headedRight,
+  headingOfAlpha,
+  keepHeaded,
+  noteFaces,
+  type Faces,
+} from './heading.ts';
 
 const W = 200;
 const H = 400;
@@ -98,6 +108,29 @@ describe('a drawing whose check recorded its person facing left is mirrored (KI-
     for (const faces of ['left', 'right', 'viewer']) expect(facesOf({ status: 'APPROVED', faces })).toBe(faces);
     const others = [null, undefined, 'left', [], {}, { status: 'APPROVED' }, { faces: null }, { faces: 'up' }];
     for (const qa of [...others, { faces: ['left'] }]) expect(facesOf(qa)).toBeNull();
+  });
+
+  it('keeps the way of the drawing a path shows now: one drawn again with no record is no longer known (KI-982)', () => {
+    const faces = new Map<string, Faces>();
+    noteFaces(faces, POINTING, { status: 'APPROVED', faces: 'left' });
+    expect([...faces]).toEqual([[POINTING, 'left']]);
+    noteFaces(faces, POINTING, { status: 'APPROVED', faces: 'viewer' });
+    expect([...faces]).toEqual([[POINTING, 'viewer']]);
+    noteFaces(faces, POINTING, { status: 'APPROVED' });
+    expect([...faces]).toEqual([]);
+  });
+
+  it('the stage knows which way a pose looks where its record says, once it is mirrored to look right (KI-982)', async () => {
+    const drawn = await figure(BOTH_FEET, 0.4);
+    for (const faces of ['left', 'right', 'viewer'] as const) {
+      expect(facingKnown(POINTING, faces)).toBe(true);
+      expect((await headedRight(POINTING, drawn, faces)) !== null).toBe(faces === 'left');
+    }
+    for (const none of [null, undefined]) expect(facingKnown(POINTING, none)).toBe(false);
+    // Going backwards it is left as it is drawn, so looking left it stays.
+    const back = 'cast/characters/jogger/walking-backwards-pointing-at-sacks.png';
+    expect(await headedRight(back, drawn, 'left')).toBeNull();
+    expect([facingKnown(back, 'left'), facingKnown(back, 'right')]).toEqual([false, true]);
   });
 
   it('mirrors a pose recorded facing left; any other record, or none, leaves it as it was', async () => {

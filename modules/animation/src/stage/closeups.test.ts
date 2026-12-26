@@ -1,5 +1,5 @@
 import { RenderStageParams, narratorZone, type StageActor, type StageProp, type StagePropKey } from '@docengine/core';
-import { cameraAt, propAt } from '@docengine/render';
+import { SHRINK_OUT_MS, cameraAt, closingAt, longestStillMs, propAt, shrunkToward } from '@docengine/render';
 import { describe, expect, it } from 'vitest';
 import { buildScenes } from './build.ts';
 import { figureAt } from './captions.ts';
@@ -199,23 +199,85 @@ describe('a close-up (KI-846)', () => {
     expect(circle.y + circle.h / 2).toBeLessThanOrEqual(band.y0);
   });
 
-  it('closed early, its drawing shrinking away first, where the camera later takes it into the captions; to the end where it does not', () => {
+  /** A thing the camera takes down into the captions from 2 s on: its close-up has room only for a while. */
+  const sinking = (motion: CloseUpOptions['motion'] = 'cartoon', heardAt = 300) => {
     const band = { x0: 0, x1: 1, y0: 0.72, y1: 0.95 };
     const camera = { keys: [{ atMs: 0, zoom: 1, x: 0, y: 0, ease: 'smooth' as const }, { atMs: 2000, zoom: 1, x: 0, y: 0, ease: 'smooth' as const }, { atMs: 3900, zoom: 2, x: 0, y: 0, ease: 'smooth' as const }] };
     const p0 = scene([], [prop('p1', BOMB, 0.5, { height: 0.025, keys: [key(0, 0.5, { y: 0.62 })] })], { camera });
-    const { moved, notes } = closeUps([shot('SH001', p0)], options({ SH001: said(['box', 300]) }, { band }));
-    const p = moved.get(0)!;
+    const heard = { SH001: said(['box', heardAt]) };
+    const { moved, notes } = closeUps([shot('SH001', p0)], options(heard, { band, motion }));
+    const open = closeUps([shot('SH001', p0)], options(heard, { motion })).moved.get(0)!;
+    return { band, p: moved.get(0)!, note: notes.get(0)![0]!, open };
+  };
+  /** When a close-up's shapes are all gone. */
+  const goneBy = (p: RenderStageParams) => p.shapes.find((s) => s.fill)!.untilMs! + SHRINK_OUT_MS;
+
+  it('closed early, all gone by the last moment it has room, where the camera later takes it into the captions; to the end where it does not', () => {
+    const { band, p, note, open } = sinking();
     const circle = p.shapes.find((s) => s.fill)!;
-    const until = circle.untilMs!;
+    const until = goneBy(p);
+    // Seen whole for its second; the ring, the line and the circle end together.
     expect(until).toBeGreaterThanOrEqual(circle.atMs + CLOSE_SEEN_MS);
-    expect(p.shapes.map((s) => s.untilMs)).toEqual([until, until, until]);
-    for (let ms = circle.atMs; ms <= until; ms += 100) {
-      for (const s of p.shapes.filter((x) => x.kind === 'ellipse')) expect(meets(seen(p, ms, shapeBox(s)), band)).toBe(false);
+    expect(p.shapes.map((s) => s.untilMs)).toEqual([circle.untilMs, circle.untilMs, circle.untilMs]);
+    // Clear of the captions as long as any of it is drawn, its shrinking away included, and not 100 ms on.
+    const under = (ms: number) => p.shapes.some((s) => s.kind === 'ellipse' && meets(seen(p, ms, shapeBox(s)), band));
+    for (let ms = circle.atMs; ms <= until; ms += 100) expect(under(ms), `${ms} ms`).toBe(false);
+    expect(under(until + 100)).toBe(true);
+    expect(note).toContain(`to ${until} ms (no room after)`);
+    expect(open.shapes.every((s) => s.untilMs === undefined && s.shrinksTo === undefined)).toBe(true);
+    // The drawing inside is the same one that lasts to the shot's end: it goes only as its circle does.
+    expect(p.props.at(-1)!.keys).toHaveLength(open.props.at(-1)!.keys.length);
+  });
+
+  it('closing, no frame shows an empty circle or a line that hangs on nothing (KI-983)', () => {
+    // Story 1's hangar (SH003): the two boxes were gone while their white circle, a third of the picture wide, stood
+    // empty for four frames, and a loose dash floated between it and the ring for three.
+    for (const motion of ['cartoon', 'calm'] as const) {
+      // Named at a frame, and between two.
+      for (const heardAt of [300, 317, 409]) {
+        const { p } = sinking(motion, heardAt);
+        const [ring, line, circle] = p.shapes as [(typeof p.shapes)[number], (typeof p.shapes)[number], (typeof p.shapes)[number]];
+        const inside = p.props.at(-1)!;
+        const until = goneBy(p);
+        const turn = (line.rotationKeys[0]!.rotation * Math.PI) / 180;
+        const drawn: number[] = [];
+        for (let f = Math.floor(((until - 300) * 30) / 1000); f <= Math.ceil(((until + 200) * 30) / 1000); f++) {
+          const ms = (f * 1000) / 30;
+          const left = closingAt(circle, ms);
+          drawn.push(left);
+          // All of it goes at one pace, and none of it is there from the checked moment on.
+          expect([ring, line].map((s) => closingAt(s, ms))).toEqual([left, left]);
+          if (ms >= until) expect(left).toBe(0);
+          // The drawing fills its circle as it did, whatever the circle's size (stage.tsx draws it at both).
+          expect(propAt(inside, ms, motion)!.scale).toBe(1);
+          expect([inside.keys.at(-1)!.x, inside.keys.at(-1)!.y]).toEqual([circle.x, circle.y]);
+          // The line's end is on the circle's edge, in shares of the frame's height.
+          const half = (left * line.w * FRAME_ASPECT) / 2;
+          const x = shrunkToward(line.x, line.shrinksTo!.x, left) * FRAME_ASPECT + half * Math.cos(turn);
+          const y = shrunkToward(line.y, line.shrinksTo!.y, left) + half * Math.sin(turn);
+          const off = Math.hypot(x - circle.x * FRAME_ASPECT, y - circle.y) - (left * circle.h) / 2;
+          expect(Math.abs(off), `${motion}, ${heardAt} ms, frame ${f}`).toBeLessThan(0.001);
+        }
+        // Whole, then three or four frames smaller each time, then nothing.
+        const going = drawn.filter((x) => x > 0 && x < 1);
+        expect(going.length).toBeGreaterThanOrEqual(3);
+        expect(going.length).toBeLessThanOrEqual(4);
+        expect(drawn).toEqual([...drawn].sort((a, b) => b - a));
+        expect([drawn[0], drawn.at(-1)]).toEqual([1, 0]);
+      }
     }
-    expect(p.props.at(-1)!.keys.slice(-2).map((k) => [k.atMs, k.scale ?? 1])).toEqual([[until - 200, 1], [until, 0]]);
-    expect(notes.get(0)![0]).toContain(`to ${until} ms (no room after)`);
-    const open = closeUps([shot('SH001', p0)], options({ SH001: said(['box', 300]) })).moved.get(0)!;
-    expect(open.shapes.every((s) => s.untilMs === undefined)).toBe(true);
+  });
+
+  it('its closing is something the shot is seen to do, as it was: the camera is not moved for want of it', () => {
+    const { p } = sinking();
+    const still = { ...p, camera: { keys: [p.camera.keys[0]!] } };
+    // Nothing else acts here once the circle is open: still to when it closes, and again from then to the shot's end.
+    const long = 9000;
+    expect(longestStillMs(still, long)).toBe(long - goneBy(p));
+    // A thought bubble that ends has never been counted, and is not now.
+    const bubble = { id: 's1', kind: 'bubble' as const, x: 0.5, y: 0.3, w: 0.3, h: 0.3, atMs: 0, rotationKeys: [], zIndex: 5 };
+    const thinks = (o: object) => longestStillMs(scene([], [], { shapes: [{ ...bubble, ...o }] }), long);
+    expect(thinks({ untilMs: 3000 })).toBe(thinks({}));
   });
 
   it("clear of the shot's own shapes (a callout already drawn)", () => {
@@ -253,7 +315,7 @@ describe('a close-up (KI-846)', () => {
     const p = closeUps([shot('SH001', p0)], options({ SH001: said(['box', 300]) }, { band })).moved.get(0)!;
     const circle = p.shapes.find((x) => x.fill && x.id !== 'c1')!;
     expect(circle.x).toBeGreaterThan(0.5);
-    expect(circle.untilMs).toBeGreaterThanOrEqual(2800);
+    expect(goneBy(p)).toBeGreaterThanOrEqual(2800);
   });
 
   it('its line clear of the other things too, not only the circle', () => {
