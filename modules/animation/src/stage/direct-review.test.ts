@@ -346,16 +346,6 @@ describe('KI-982: what the director of a new story is told besides', () => {
       ['one alone at 0.4', [person('clerk', 0.4, { flip: true })], ['right']],
       ['one alone in the middle', [person('clerk', 0.5, { flip: true })], ['right']],
       ['one alone at 0.7', [person('clerk', 0.7)], ['left']],
-      [
-        'one alone who walks on from the right to 0.4',
-        [person('clerk', 0.4, { enter: { at: 'w2', from: 'right' } })],
-        ['left'],
-      ],
-      [
-        'one alone who walks on from the left to 0.7',
-        [person('clerk', 0.7, { enter: { at: 'w2', from: 'left' } })],
-        ['right'],
-      ],
       ['three of them', [person('a', 0.2), person('b', 0.5), person('c', 0.8)], ['right', 'right', 'left']],
       // Crowded: spread out first and faced after, so the middle one no longer stands right of the middle.
       ['two of three crowded', [person('a', 0.3), person('b', 0.5), person('c', 0.55)], ['right', 'right', 'left']],
@@ -406,7 +396,7 @@ describe('KI-982: what the director of a new story is told besides', () => {
     ).toContain('facing left');
   });
 
-  it('no way is said for someone an earlier scene showed there whom the stage faces another way', () => {
+  it('no way is said for someone the stage may face another way: there before, or alone and walking on', () => {
     const one = scene('SH001').actors[1]!;
     const person = (character: string, x: number, o: Partial<SceneOutput['actors'][number]> = {}) => ({
       ...one,
@@ -418,7 +408,7 @@ describe('KI-982: what the director of a new story is told besides', () => {
       ...o,
     });
     const leaves = { exit: { at: 'w8', to: 'right' as const } };
-    const walksOn = { enter: { at: 'w0', from: 'left' as const } };
+    const walksOn = { enter: { at: 'w2', from: 'left' as const } };
     const sits = { poses: [{ at: 'w1', pose: 'seated-at-desk' }] };
     const court = (key: string, actors: SceneOutput['actors'], set: string | null = 'courtroom') =>
       scene(key, { set, actors, props: [] });
@@ -426,6 +416,14 @@ describe('KI-982: what the director of a new story is told besides', () => {
     // Each row: the scenes before, the scene read, and the way he is told each of its people will face.
     const rows: [string, SceneOutput[], SceneOutput, (string | null)[]][] = [
       ['alone, and new to the story', [], court('SH002', [person('judge', 0.7)]), ['left']],
+      // The build may bring them on by the other side, or have them there from the cut.
+      ['alone, walking on', [], court('SH002', [person('judge', 0.7, walksOn)]), [null]],
+      [
+        'two, one of them walking on',
+        [],
+        court('SH002', [person('judge', 0.7, walksOn), person('clerk', 0.3)]),
+        ['left', 'right'],
+      ],
       ['alone, there yet from the scene before', [court('SH001', two)], court('SH002', [person('judge', 0.3)]), [null]],
       ['the same, staged to walk on', [court('SH001', two)], court('SH002', [person('judge', 0.3, walksOn)]), [null]],
       [
@@ -435,14 +433,20 @@ describe('KI-982: what the director of a new story is told besides', () => {
         [null],
       ],
       [
-        'alone, back in a place they left',
+        'alone, sent off by the scene just before: they stay, for this one opens on them (KI-795)',
         [court('SH001', [person('judge', 0.7, leaves)])],
+        court('SH002', [person('judge', 0.7)]),
+        [null],
+      ],
+      [
+        'alone, back in a place they left',
+        [court('SH001', [person('judge', 0.7, leaves)]), court('SH003', [], 'street')],
         court('SH002', [person('judge', 0.7)]),
         ['left'],
       ],
       [
         'the same, on the other side: they are stood where they stood',
-        [court('SH001', [person('judge', 0.7, leaves)])],
+        [court('SH001', [person('judge', 0.7, leaves)]), court('SH003', [], 'street')],
         court('SH002', [person('judge', 0.3)]),
         [null],
       ],

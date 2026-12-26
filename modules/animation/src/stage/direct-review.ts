@@ -203,9 +203,10 @@ export interface SeenThere {
 /**
  * KI-982: the people of each scene whom an earlier one showed in its place (shot key -> their ids in the scene): the
  * stage stands them where they stood there, whatever the new answer says (places.ts, keepBlocking), and whoever did
- * not leave is there yet as the scene opens, facing the way they faced (keepFacing). `scenes`: the story's, in order;
- * `placeOf`: the place a set is a picture of. A scene without a set borrows the one before it; the floors of one
- * picture count as one place.
+ * not leave is there yet as the scene opens, facing the way they faced (keepFacing). So may someone be whom the scene
+ * just before sends off: they stay where this one opens on them (KI-795). `scenes`: the story's, in order; `placeOf`:
+ * the place a set is a picture of. A scene without a set borrows the one before it; the floors of one picture count as
+ * one place.
  */
 export function seenThere(
   scenes: readonly SceneOutput[],
@@ -215,18 +216,23 @@ export function seenThere(
   const standing = new Map<string, string>();
   const out = new Map<string, Map<string, SeenThere>>();
   let place = '';
+  let justBefore = new Set<string>();
   for (const { shotKey, set, actors } of scenes) {
-    place = set === null ? place : placeOf(set);
+    const now = set === null ? place : placeOf(set);
+    if (now !== place) justBefore = new Set();
+    place = now;
     const here = spots.get(place) ?? new Map<string, number>();
     const seen = new Map<string, SeenThere>();
     for (const [i, { id, x }] of stoodOf(actors).entries()) {
       const { character, exit } = actors[i]!;
       const was = here.get(character);
-      if (was !== undefined) seen.set(id, { x: was, still: standing.get(character) === place });
+      const still = standing.get(character) === place || justBefore.has(character);
+      if (was !== undefined) seen.set(id, { x: was, still });
       else here.set(character, x);
       if (exit) standing.delete(character);
       else standing.set(character, place);
     }
+    justBefore = new Set(actors.map((a) => a.character));
     spots.set(place, here);
     out.set(shotKey, seen);
   }
@@ -235,17 +241,20 @@ export function seenThere(
 
 /**
  * KI-982: whether each person of a scene will face left once the stage has turned them: as facesLeft says of where the
- * staging rules stand them (stoodOf: a crowded group is spread out first), but someone alone who walks on keeps the way
- * they walk (places.ts, faceTheAction). Null, and so nothing is said, where the stage may turn them another way:
+ * staging rules stand them (stoodOf: a crowded group is spread out first). Null, and so nothing is said, where the
+ * stage may turn them another way:
  * - a danger, which whoever does not handle it is turned to, rests on their other side, or a thing does and a pose of
  *   theirs looks at one or points to one (KI-983 turns them to it). Who handles a danger, and which thing a look is at,
  *   is only known once the scene is built;
  * - people an earlier scene showed in this place (`seen`: seenThere) are stood where they were, and there they face
  *   another way than where the answer puts them;
- * - they are standing there yet and are alone, or seated all through: they go on facing the way they faced.
- * What the scene builder moves later on (for the drawings' real widths, the narrator's corner, a walk by the other
- * side) is not known here: of 37,667 people in random stories built whole, 0.8% were still told the wrong way, where it
- * was 24% by the answer's own places. A person past MAX_ACTORS is not staged, and has no entry.
+ * - they are standing there yet and are alone, or seated all through: they go on facing the way they faced;
+ * - they are alone and walk on: they keep the way they walk, but the build may bring them on by the other side (with a
+ *   narrator in his corner), or have them there from the cut, and then they face the middle.
+ * The room made later on for someone new beside people who stand where they stood, and for the narrator in his corner,
+ * is not known here, and turns a few in a group: of 37,632 people in random stories put through buildScenes, 0.5% were
+ * told the wrong way, where it was 23% by the answer's own places. A person past MAX_ACTORS is not staged, and has no
+ * entry.
  */
 function facedAs(
   scene: SceneOutput,
@@ -254,12 +263,10 @@ function facedAs(
 ): (boolean | null)[] {
   const stood = stoodOf(scene.actors);
   const alone = stood.length === 1;
-  const from = alone ? stood[0]!.enter.from : null;
   const at = stood.map((a) => a.x);
   const kept = stood.map((a) => seen.get(a.id)?.x ?? a.x);
-  const ways = (xs: number[]) => (from === 'left' || from === 'right' ? [from === 'right'] : facesLeft(xs));
-  const usual = ways(at);
-  const asKept = ways(kept);
+  const usual = facesLeft(at);
+  const asKept = facesLeft(kept);
   const things = scene.props.flatMap((p) => {
     const { x } = p.keys.at(-1)!;
     const danger = p.danger === true || (p.danger !== false && dangers.has(p.prop));
@@ -268,7 +275,8 @@ function facedAs(
   return stood.map(({ id }, i) => {
     const a = scene.actors[i]!;
     const seated = a.poses.length > 0 && a.poses.every((p) => SEATED_POSE.test(p.pose));
-    if (usual[i] !== asKept[i] || (seen.get(id)?.still && (alone || seated))) return null;
+    const walksOn = a.enter.from === 'left' || a.enter.from === 'right';
+    if (usual[i] !== asKept[i] || (alone && walksOn) || (seen.get(id)?.still && (alone || seated))) return null;
     const looks = !a.talk.length && a.poses.some((p) => TO_A_THING.test(p.pose));
     const behind = (thing: number) =>
       [at[i]!, kept[i]!].some((x) => Math.abs(thing - x) > AT_THEM && (thing < x) !== usual[i]);
