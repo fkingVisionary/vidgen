@@ -122,7 +122,10 @@ describe('a person the QA finds in the style anchor’s clothes gets one attempt
     const seeds = new Set(t.requests.map((r) => r.seed));
     expect(next.requests.filter((r) => seeds.has(r.seed))).toEqual([]);
     // As how the person is to be, in the words of the request, never the clothes that were wrong (KI-980).
-    expect(next.requests[0]!.prompt).toContain(`This time: draw the person wearing exactly this and nothing else: ${JUDGE.costume}; with ${JUDGE.features}`);
+    const who = `${JUDGE.description}; wearing exactly this and nothing else: ${JUDGE.costume}`;
+    expect(next.requests[0]!.prompt).toContain(
+      `This time: draw the person described: ${who}; with ${JUDGE.features}`,
+    );
     expect(next.requests[0]!.prompt).not.toMatch(/rejected because|light blue/);
 
     // Failed again: they stay out, however often the story is rendered.

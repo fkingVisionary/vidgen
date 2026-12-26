@@ -8,6 +8,7 @@ import { CARTOON_ANCHOR_FILES } from '../channel/anchor-files.ts';
 import { seedSayWhat } from '../channel/say-what-seed.ts';
 import { seedAnimationLibrary } from '../channel/seed.ts';
 import { styleSwatch } from './anchors.ts';
+import { askRedraw, askedOf, triedOf } from './asked.ts';
 import { NEAR_VIEW, SAME_PLACE_AGAIN, TURNED_RIGHT } from './prompts.ts';
 import { WRONG_THING_REASON } from './qa.ts';
 import { CastLibrary, CastRejectedError } from './service.ts';
@@ -23,18 +24,22 @@ const db = useTestDatabase();
 const VOICE = { model: 'test-voice-model', outputFormat: 'mp3_44100_128' };
 const CHAPEL = { key: 'chapel', name: 'Chapel', description: 'a small stone chapel with a vaulted ceiling and a carved wooden altar' };
 
+/** A scripted verdict: as it is, an error to throw, or read off what the check is told. */
+type Verdict = Record<string, unknown> | ProviderError | ((user: string) => Record<string, unknown>);
+
 /** Answers the asset QA from a queue of verdicts (the last repeats; an error is thrown), recording what it was asked. */
 class ScriptedVision implements AIProvider {
   readonly info: AIProvider['info'] = { kind: 'AI', name: 'fake-vision', mock: false, rates: [{ provider: 'fake-vision', unit: 'INPUT_TOKENS', usdPerUnit: 1e-6 }, { provider: 'fake-vision', unit: 'OUTPUT_TOKENS', usdPerUnit: 5e-6 }] };
   seen: { system: string; user: string; labels: string[]; bytes: number[] }[] = [];
-  constructor(public verdicts: (Record<string, unknown> | ProviderError)[]) {}
+  constructor(public verdicts: Verdict[]) {}
   async generateText(): Promise<never> {
     throw new ProviderError('fake-vision', 'not used', false);
   }
   async generateObject<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     const images = req.messages[0]?.images ?? [];
     this.seen.push({ system: req.system ?? '', user: String(req.messages[0]?.content ?? ''), labels: images.map((i) => i.label ?? ''), bytes: images.map((i) => (i.data as Uint8Array).byteLength) });
-    const v = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
+    const script = this.verdicts.length > 1 ? this.verdicts.shift()! : this.verdicts[0]!;
+    const v = typeof script === 'function' ? script(String(req.messages[0]?.content ?? '')) : script;
     if (v instanceof ProviderError) throw v;
     const pass = { singleFigure: true, fullBody: true, plainWhiteBackground: true, matchesStyleAnchor: true, periodAppropriate: true, noText: true, keyoutClean: true, matchesProportions: null, drawingDefects: [], parts: null, offBrief: [], otherThings: [], objectDefects: [], issues: [] };
     return { object: req.schema.parse({ ...pass, ...v }), meta: { provider: 'fake-vision', model: 'fake', mock: false, usage: [{ unit: 'INPUT_TOKENS', quantity: 5000 }, { unit: 'OUTPUT_TOKENS', quantity: 200 }] } };
@@ -183,7 +188,7 @@ describe("Say What?: a new story's drawings are asked for in better words, and n
    * Say What?'s library with a priced image provider. `painted`: its MOCK pictures passed off as painted ones (a run that
    * paints for real keeps no MOCK placeholder, and checks only its own pictures again).
    */
-  const library = async (verdicts: (Record<string, unknown> | ProviderError)[], painted = false) => {
+  const library = async (verdicts: Verdict[], painted = false) => {
     const ai = new ScriptedVision(verdicts);
     const { set, requests } = providers(ai);
     Object.assign(set.image, { info: { ...set.image.info, name: 'priced-image', mock: false }, estimateCostUsd: () => ({ usd: 0.01, source: 'the test price' }) });
@@ -274,6 +279,102 @@ describe("Say What?: a new story's drawings are asked for in better words, and n
     ai.verdicts = [OTHER];
     expect(await cast.ensureProp(last)).toMatchObject({ created: false, item: { status: 'APPROVED' }, qa: { wrongThing: true, attempts: [{ passed: false }, { passed: true, reasons: [] }] } });
     expect(requests).toHaveLength(all);
+  });
+
+  // The owner's request was paid for (two pictures, two checks) and thrown away, and the next one again.
+  const TOLD_SO = '%s: its owner asks for another thing: the check is told so, and the drawing gives way to it';
+  it.each([`crowbar-${TAG}`, 'crowbar'])(TOLD_SO, async (key) => {
+    const { ai, requests, cast } = await library([FINE]);
+    const crowbar = { key, name: 'The crowbar', description: 'a long black steel crowbar' };
+    const first = await cast.ensureProp(crowbar);
+    expect(first.item.status).toBe('APPROVED');
+    const note = 'it should be a sledgehammer, not a crowbar';
+    const ask = () => askRedraw(db, SAY_WHAT_CHANNEL.slug, { kind: 'prop', id: first.item.id, note }, 'the owner');
+    const again = () => cast.ensureProp(crowbar, { force: true, notes: [] });
+
+    // The painter draws the sledgehammer; a check that goes by what it is told takes it for the thing asked for.
+    await ask();
+    ai.verdicts = [(user) => ({ ...FINE, rightThing: user.includes('sledgehammer') })];
+    const made = await again();
+    expect(made.created).toBe(true);
+    expect(made.item).toMatchObject({ id: first.item.id, status: 'APPROVED', seed: requests[1]!.seed });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.prompt).toBe(`${requests[0]!.prompt}. Fix: ${note}`);
+    expect(ai.seen[1]!.user).toContain(`Its owner had it drawn again and said: "${note}".`);
+    expect(ai.seen[0]!.user).not.toContain('Its owner');
+    expect(made.item.qa).not.toHaveProperty('wrongThing');
+    expect(askedOf(made.item.qa)).toBeNull();
+    expect(triedOf(made.item.qa)).toMatchObject({ note, drawn: true });
+
+    // One that will not have it: drawn once more, never told to be the crowbar, and the last one kept, marked.
+    await ask();
+    ai.verdicts = [OTHER];
+    const kept = await again();
+    expect(requests).toHaveLength(4);
+    expect(requests[2]!.prompt).toBe(requests[1]!.prompt);
+    expect(requests[3]!.prompt).toBe(
+      `${requests[2]!.prompt}. This time: draw the one thing described, changed as the fix says`,
+    );
+    expect(kept).toMatchObject({ created: true, qa: { wrongThing: true } });
+    expect(kept.item).toMatchObject({ status: 'APPROVED', seed: requests[3]!.seed });
+    expect(triedOf(kept.item.qa)).toMatchObject({ note, drawn: true });
+  });
+
+  it('once its owner has had it, a redraw nobody asked for that comes out as another thing leaves it', async () => {
+    const { ai, requests, cast } = await library([FINE]);
+    const car = { key: `police-car-${TAG}`, name: 'Police car', description: 'a white police car' };
+    const { item } = await cast.ensureProp(car);
+    await askRedraw(db, SAY_WHAT_CHANNEL.slug, { kind: 'prop', id: item.id, note: 'it has three wheels' }, 'the owner');
+    const drawn = await cast.ensureProp(car, { force: true });
+    expect(drawn.created).toBe(true);
+    ai.verdicts = [OTHER];
+    const review = await cast.ensureProp(car, { force: true, notes: ['the wrong blue'] });
+    expect(requests).toHaveLength(4);
+    expect(review).toMatchObject({ created: false, item: { seed: drawn.item.seed } });
+    expect(review.item.qa).not.toHaveProperty('wrongThing');
+
+    // Not had yet (its picture failed for something else): the next one that is only called another thing is kept.
+    await askRedraw(db, SAY_WHAT_CHANNEL.slug, { kind: 'prop', id: item.id, note: 'make it a van' }, 'the owner');
+    ai.verdicts = [{ ...FINE, noText: false }];
+    expect((await cast.ensureProp(car, { force: true })).created).toBe(false);
+    const stayed = await db.castProp.findUniqueOrThrow({ where: { id: item.id } });
+    expect(askedOf(stayed.qa)).toBeNull();
+    expect(triedOf(stayed.qa)).toMatchObject({ note: 'make it a van', drawn: false });
+    ai.verdicts = [OTHER];
+    const van = await cast.ensureProp(car, { force: true, notes: ['the wrong blue'] });
+    expect(van).toMatchObject({ created: true, qa: { wrongThing: true } });
+    expect(triedOf(van.item.qa)).toMatchObject({ note: 'make it a van', drawn: true });
+  });
+
+  it('one kept though it may be another thing gives way to the next: its owner’s, the review’s, a defect’s', async () => {
+    const { ai, requests, cast } = await library([OTHER]);
+    const caltrop = { key: `caltrop-${TAG}`, name: 'The caltrop', description: 'a small steel star of four spikes' };
+    let now = await cast.ensureProp(caltrop);
+    expect(now.item.qa).toMatchObject({ wrongThing: true });
+    const redrawn = async (opts?: { force: true; notes: string[] }) => {
+      const [painted, before] = [requests.length, now.item.seed];
+      now = await cast.ensureProp(caltrop, opts);
+      // Two pictures as in any round, and the last of them is the drawing now.
+      expect(requests).toHaveLength(painted + 2);
+      expect(now).toMatchObject({ created: true, qa: { wrongThing: true } });
+      expect(now.item).toMatchObject({ status: 'APPROVED', seed: requests.at(-1)!.seed });
+      expect(now.item.seed).not.toBe(before);
+    };
+    for (const note of ['the spikes are bent', 'the spikes are still bent']) {
+      await askRedraw(db, SAY_WHAT_CHANNEL.slug, { kind: 'prop', id: now.item.id, note }, 'the owner');
+      await redrawn({ force: true, notes: [] });
+      expect(triedOf(now.item.qa)).toMatchObject({ note, drawn: true });
+    }
+    await redrawn({ force: true, notes: ['a spike is missing'] });
+    expect(await cast.markDefect({ kind: 'prop', key: caltrop.key }, ['a fifth spike'])).toBe(true);
+    await redrawn();
+    expect(now.item.qa).not.toHaveProperty('lookDefects');
+    // One the check takes for the thing has no mark any more, and stands like any other.
+    ai.verdicts = [FINE];
+    now = await cast.ensureProp(caltrop, { force: true, notes: ['a spike is missing'] });
+    expect(now.item.qa).not.toHaveProperty('wrongThing');
+    ai.verdicts = [OTHER];
+    expect((await cast.ensureProp(caltrop, { force: true, notes: ['a spike is missing'] })).created).toBe(false);
   });
 
   it('an animal is painted and checked with its own face and legs; an older story’s prop is asked for in its own words', async () => {

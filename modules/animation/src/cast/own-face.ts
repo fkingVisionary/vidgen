@@ -30,17 +30,22 @@ const ANIMALS = anyOf(
   'whales? dolphins? porpoises? sharks? walrus(?:es)? octopus(?:es)? squids? fish goldfish crabs? lobsters?',
   'spiders? scorpions? bees? wasps? ants? butterfly butterflies moths? snails? worms? dinosaurs? dragons? unicorns?',
 );
-/** Things made in the likeness of a person or an animal, and what is worn as a face. */
-const LIKENESSES = anyOf(
+/** Things made in the likeness of a person or an animal, and what is worn as a face or as a whole animal. */
+const LIKENESSES = `${anyOf(
   'statues? statuettes? busts? figurines? waxworks? effigy effigies dolls? puppets? marionettes? mannequins? manikins?',
-  '(?:shop|display|tailors?|dressmakers?|crash_test|ventriloquists?)_(?:dummy|dummies) scarecrows? gargoyles? teddy',
-  'teddies masks? suits?_of_armou?r',
-);
-/** Phrases whose last word is an animal's and which are none: a clothes horse, a computer mouse, a hot dog, a meal. */
+  'dummy dummies scarecrows? gargoyles? teddy teddies masks? suits?_of_armou?r snowman snowmen gnomes? robots?',
+  '(?:wax|action|toy|carved|plastic|clay|wooden|stone|bronze)_figures? skeletons? skulls?',
+)}|(?:${ANIMALS}|mascot) (?:costume|suit)s?`;
+/**
+ * Phrases whose last word is an animal's or a likeness's and which are none: a clothes horse, a computer mouse, a hot
+ * dog, a meal, a baby's dummy, and a robot that is a machine at work and has no face.
+ */
 const NOT_ONE = new RegExp(
   `(?:^| )(?:${anyOf(
     '(?:clothes|saw|pommel|vaulting)_horses? (?:computer|wireless|optical|usb|bluetooth|pc)_(?:mouse|mice)',
     '(?:hot|corn)_dogs? (?:roast(?:ed)?|fried|grilled|cooked|boiled|baked|smoked|tinned|canned|frozen)_.+',
+    'bab(?:y|ys|ies)_(?:dummy|dummies)',
+    '(?:bomb|disposal|industrial|factory|welding|warehouse|delivery|cleaning|vacuum|mowing)_robots?',
   )})$`,
 );
 /** Makes called after an animal: the name says nothing of a face, and the description decides. */
@@ -58,7 +63,7 @@ const FACELESS = new RegExp(
     'gems? diamonds? books? notebooks? box(?:es)? cases? crates? bags? sacks? bottles? cans? tins? jars? packets?',
     'cages? traps? kennels? beds? sheds? saddles? leads? leash(?:es)? collars? harness(?:es)? machines? devices?',
     'tools? safes? locks? keys? guns? pistols? revolvers? rifles? knife knives watch(?:es)? clocks? engines?',
-    'crafts? rockets? missiles? buildings? houses? pubs?',
+    'crafts? rockets? missiles? buildings? houses? pubs? vacuums? cleaners? mowers?',
   )})$`,
 );
 /** A copy of whatever it is a copy of: "The bear", "a stuffed toy with a ribbon". Alone it says nothing of a face. */
@@ -81,7 +86,8 @@ const SOME_OF = /^(?:an? |the )?(?:pair|team|herd|flock|pack|string|couple|swarm
 const NOUN_ENDS = new RegExp(
   `\\b(?:${anyOf(
     'with without of on in at from for by near under beside behind inside outside across along against into onto over',
-    'around round showing depicting',
+    // "Round" is most often a look: "a round grey vacuum cleaner".
+    'around round_(?:an?|the|its|his|her|their) showing depicting',
     'through and or that which who while whose as to like wearing holding carrying called named',
     '[a-z]+ing_(?:an?|the|its|his|her|their)',
   )})\\b`,
@@ -152,6 +158,19 @@ export function nounPhrase(text: string): string {
   while (words.length > 1 && SAID_AFTER.test(words.at(-1)!)) words.pop();
   return words.join(' ');
 }
+
+/** What a thing is made of, and words that name no kind of thing. */
+const STUFF = anyOf(
+  'steel iron metal metallic aluminium aluminum chrome brass copper wood wooden leather canvas plastic rubber glass',
+  'fabric cloth paint painted striped things? objects? items? ones? shapes? body bodies',
+);
+const NO_KIND = new RegExp(`^(?:${LOOKS}|${STUFF})$`);
+/**
+ * Whether a description says how a thing looks and never what it is ("white with a red stripe", "black, thick"): the
+ * phrase it opens with ends in a look, or in what the thing is made of.
+ */
+export const looksAlone = (description: string): boolean =>
+  NO_KIND.test(nounPhrase(description).split(' ').at(-1)!);
 
 /** What a text says of a thing's face: one of its own, none, or nothing either way (null: "Rex", "brown and white"). */
 function faceIn(text: string): OwnFace | 'none' | 'copy' | null {

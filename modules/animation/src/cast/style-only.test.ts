@@ -465,6 +465,16 @@ describe('a new story’s thing is asked for by what it is, and with the face it
     ['The number plate', 'a white metal strip', 'a white metal strip'],
     ['The "Wanted" sheet', 'a sheet with a drawn face', 'a sheet with a drawn face'],
     ['The evidence', 'a crowbar in a clear bag', 'a crowbar in a clear bag'],
+    ['The proof', 'white, folded twice', 'white, folded twice'],
+    ['The notes', 'white, torn at one edge', 'white, torn at one edge'],
+    ['A bundle of letters', 'tied with a red ribbon', 'tied with a red ribbon'],
+    // Not a vest that is proof against bullets, nor notes that are money, nor what opens a letter.
+    ['Bullet-proof vest', 'black, thick', 'bullet proof vest: black, thick'],
+    ['Bullet proof vest', 'black, thick', 'bullet proof vest: black, thick'],
+    ['A wad of notes', 'green, held by a rubber band', 'wad of notes: green, held by a rubber band'],
+    ['A bundle of 500-krona notes', 'a thick brick in plastic', 'bundle of krona notes: a thick brick in plastic'],
+    ['Bank notes', 'a thick bundle', 'bank notes: a thick bundle'],
+    ['The letter opener', 'silver, sharp', 'letter opener: silver, sharp'],
     // A measure or a holder says nothing alone: what it is of does.
     ['A pair of handcuffs', 'steel, with a short chain', 'pair of handcuffs: steel, with a short chain'],
     ['A pair of handcuffs', 'steel handcuffs with a short chain', 'steel handcuffs with a short chain'],
@@ -477,7 +487,15 @@ describe('a new story’s thing is asked for by what it is, and with the face it
     ['The bag of the thief', 'black canvas', 'bag: black canvas'],
     // A make, a ship or a painting is only called so, and the description says what it is.
     ['Bell 206', 'a helicopter in police colours', 'a helicopter in police colours'],
-    ['Bell 206', 'white with a blue stripe', 'white with a blue stripe'],
+    // A make no plain word is known of keeps its whole name where the description says looks alone: more than nothing.
+    ['Bell 206', 'white with a blue stripe', 'Bell 206: white with a blue stripe'],
+    ['Boeing 727', 'white with red stripe', 'Boeing 727: white with red stripe'],
+    ['The stolen Boeing 727', 'a large white one', 'stolen Boeing 727: a large white one'],
+    ['Cessna 172', 'a small white aeroplane with a red stripe', 'a small white aeroplane with a red stripe'],
+    ['The AK-47', 'black steel, with a wooden stock', 'AK-47: black steel, with a wooden stock'],
+    ['The AK-47', 'an old rifle with a wooden stock', 'an old rifle with a wooden stock'],
+    ['MP5', 'black and short', 'MP5: black and short'],
+    ['118', 'a grey metal door', 'a grey metal door'],
     ['Black Hawk', 'a dark green military helicopter', 'a dark green military helicopter'],
     ['The Sea Wolf', 'a small fishing boat', 'a small fishing boat'],
     ['Golden Eagle', 'a heavy gold coin', 'a heavy gold coin'],
@@ -510,7 +528,10 @@ describe('a new story’s thing is asked for by what it is, and with the face it
     ['The ransom letter', 'a folded sheet of cream paper', 'a folded sheet of cream paper'],
     // Neither says what it is: the retry is told the check's own words.
     ['The evidence', 'heavy, wrapped in plastic', null],
-    ['Bell 206', 'white with a blue stripe', null],
+    // ... or only a make's whole name does.
+    ['Bell 206', 'white with a blue stripe', 'the Bell 206'],
+    ['The Boeing 727', 'a large white one', 'the Boeing 727'],
+    ['Cessna 172', 'a small white aeroplane with a red stripe', 'a small white aeroplane'],
   ])('%s, %s: the retry of a wrong thing is told "%s"', (name, description, thing) => {
     expect(plainThing(name, description)).toBe(thing);
     const { todo, rejected } = retryTold([WRONG_THING_REASON], 'prop', { thing: plainThing(name, description) });
@@ -535,13 +556,20 @@ describe('a new story’s thing is asked for by what it is, and with the face it
     expect(bag).toContain('The object: duffel bag: dark green canvas. Just the object, it is not a character: no face');
     const dog = propPrompt(style, 'a large dark guard dog', { newStory: true, ownFace: 'animal' });
     expect(dog.prompt).toContain('a single animal drawn as a simple 2D cartoon prop');
-    expect(dog.prompt).toContain('The animal: a large dark guard dog. Just the animal itself, whole, with the face and the legs such an animal has. No people, no text');
+    expect(dog.prompt).toContain('The animal: a large dark guard dog. Just the animal itself, whole, with the face and the body such an animal has. No people, no text');
     expect(`${dog.prompt} ${dog.negativePrompt}`).not.toMatch(/not a character|no face|no legs|anthropomorphic/);
     const statue = propPrompt(style, 'a marble statue', { newStory: true, ownFace: 'likeness' });
     expect(statue.prompt).toContain('a single inanimate object drawn as');
     expect(`${statue.prompt} ${statue.negativePrompt}`).not.toMatch(/not a character|no face|no hands|anthropomorphic/);
 
+    // A shark is asked for with no word of legs, and its check is not told that legs are expected of every animal.
+    expect(ownFaceOf('The shark', 'grey, with a white belly')).toBe('animal');
+    const shark = propPrompt(style, 'shark: grey, with a white belly', { newStory: true, ownFace: 'animal' });
+    expect(`${shark.prompt} ${shark.negativePrompt}`).not.toMatch(/\blegs?\b/);
+
     const ask = { kind: 'prop' as const, description: 'a large dark guard dog', period: null, anchored: true };
+    const limbs = 'the limbs its kind has (a dog has four legs, a fish or a snake has none)';
+    expect(qaPrompt({ ...ask, ownFace: 'animal' })).toContain(limbs);
     expect(qaPrompt({ ...ask, ownFace: 'animal' })).toContain('they are expected and never a fault');
     expect(qaPrompt(ask)).not.toContain('never a fault');
     expect(qaPrompt({ ...ask, ownFace: null })).toBe(qaPrompt(ask));
@@ -574,6 +602,17 @@ describe('what QA 1.13 also answers (KI-980)', () => {
     }
   });
 
+  it('the check of a thing its owner asked for again is told their words, for that question alone', () => {
+    const ask = { kind: 'prop' as const, description: 'a long black steel crowbar', period: null, anchored: true };
+    const told = qaPrompt({ ...ask, note: 'it should be a sledgehammer,\nnot a crowbar ' });
+    expect(told).toContain(
+      'ITEM: a prop — a long black steel crowbar\n' +
+        'Its owner had it drawn again and said: "it should be a sledgehammer, not a crowbar".',
+    );
+    expect(told).toContain('it is the thing asked for (rightThing); it changes no other check.');
+    expect(told.replace(/\nIts owner.*/, '')).toBe(qaPrompt(ask));
+  });
+
   it('a prop fails only for plainly another kind of thing; not said is no fault, and no other kind is asked', () => {
     expect(visionPassed({ ...clean, rightThing: false }, 'prop')).toBe(false);
     expect(visionReasons({ ...clean, rightThing: false }, 'prop')).toEqual([WRONG_THING_REASON]);
@@ -589,6 +628,7 @@ describe('what QA 1.13 also answers (KI-980)', () => {
 
 describe('a retry is told how the picture is to be, not what came out wrong (KI-980)', () => {
   const words: RetryWords = { costume: 'a dark coat', features: 'a grey beard', furniture: 'the chair is drawn whole', build: 'a giant round head', thing: 'a helicopter' };
+  const CLOTHES = 'wearing exactly this and nothing else: a dark coat';
   const BLANK = 'draw everything the person wears or holds with a plain, blank surface';
   const ARMS = 'draw exactly two arms, each whole and ending in one simple hand';
 
@@ -626,6 +666,44 @@ describe('a retry is told how the picture is to be, not what came out wrong (KI-
     ['prop', WRONG_THING_REASON, 'the one thing in the picture is a helicopter'],
   ] as const)('%s, %s', (kind, reason, todo) => {
     expect(retryTold([reason], kind, words)).toEqual({ todo: [todo], rejected: [] });
+  });
+
+  // The clothes alone were told for a man drawn where the brief says a woman, and the fault itself went unsaid.
+  it.each([
+    ['a stern woman in her fifties', 'a man where the brief says a woman'],
+    ['a stern woman in her fifties', 'a thick moustache on a figure dressed as a woman'],
+    ['a judge in her fifties', 'a bearded man where the brief says a woman'],
+    ['a boy of ten', 'an old man where the brief says a child'],
+    ['a stern woman in her fifties', 'a red scarf where the brief says none'],
+    // What else the reason says is told as clothes: "old" is said of the coat, and "German" of nobody's sex.
+    ['a bank clerk', 'an old brown coat where the brief says a dark one'],
+    ['a bank clerk', 'a German uniform'],
+  ])('%s: "%s" is told who the person is, and what they wear', (person, fault) => {
+    for (const kind of ['character', 'pose'] as const) {
+      expect(retryTold([`not the brief: ${fault}`], kind, { ...words, features: 'short hair', person })).toEqual({
+        todo: [`draw the person described: ${person}; ${CLOTHES}; with short hair`],
+        rejected: [],
+      });
+    }
+  });
+
+  it.each<[person: string | null, fault: string, told?: string]>([
+    [null, 'a man where the clothes are a woman’s'],
+    ['a bank clerk', 'a man where the clothes are a woman’s'],
+    ['a bank clerk', 'a moustache on a figure dressed as a woman'],
+    ['a man in a hurry', 'a child where the brief says a man in his forties', 'a man'],
+    ['a clerk', 'an elderly woman where the clothes are a girl’s'],
+    ['a tall man', 'an elderly man'],
+  ])('%s says nothing of it: "%s" stays in its own words', (person, fault, told) => {
+    const off = [`not the brief: ${fault}`];
+    const { todo, rejected } = retryTold(off, 'pose', { ...words, features: 'short hair', person });
+    if (told) expect(todo[0]).toContain(told);
+    else expect({ todo, rejected }).toEqual({ todo: [], rejected: off });
+  });
+
+  it('a thing its owner asked for again is never told to be what it was called before', () => {
+    const { todo } = retryTold([WRONG_THING_REASON], 'prop', { thing: 'the crowbar', asked: true });
+    expect(todo).toEqual(['draw the one thing described, changed as the fix says']);
   });
 
   it('a fault nothing better can be said for is told in its own words, after what to draw; each thing once, six at most', () => {

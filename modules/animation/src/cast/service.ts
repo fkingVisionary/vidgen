@@ -49,8 +49,8 @@ import {
   type PromptStyle,
 } from './prompts.ts';
 import { objectOnly, placesIt } from './object-only.ts';
-import { largeKindIn, nounPhrase, ownFaceOf, type OwnFace } from './own-face.ts';
-import { askedOf, ownersNote, redrawSettled, requestCarried } from './asked.ts';
+import { largeKindIn, looksAlone, nounPhrase, ownFaceOf, type OwnFace } from './own-face.ts';
+import { askedOf, ownersNote, redrawSettled, requestCarried, triedOf } from './asked.ts';
 import { samePlaceChecks } from './same-place.ts';
 import {
   DEFECT_PREFIX,
@@ -540,6 +540,20 @@ const recordedOf = (kind: QaKind, vision: QaVerdict | null): Record<string, unkn
 const wrongThings = (kind: QaKind, attempts: readonly CastQaAttempt[]): number =>
   kind === 'prop' ? attempts.filter((x) => onlyWrongThing(x.vision)).length : 0;
 
+/** Whether a prop's record says the picture kept may be another thing than the one asked for (recordedOf). */
+export const keptAsOther = (qa: unknown): boolean => (qa as { wrongThing?: unknown } | null)?.wrongThing === true;
+
+/**
+ * Whether an approved prop gives its place to a new picture whose only fault is that the check calls it another thing
+ * (onlyWrongThing). Most stand. One whose owner asked for it again and has not had it yet does not: they may want
+ * another thing than its words say ("it should be a sledgehammer, not a crowbar"). Nor does one that was itself kept
+ * though the check called it so: every new picture of it was paid for and thrown away, whoever asked for it.
+ */
+const givesWay = (qa: unknown): boolean => {
+  const tried = triedOf(qa);
+  return !!askedOf(qa) || (!!tried && !tried.drawn && !tried.refused) || keptAsOther(qa);
+};
+
 /** Whom a drawing is for, by its key: a story whose keys carry its tag is a new one (KI-980). */
 const drawnFor = (key: string, view?: 'WIDE'): DrawnFor => ({
   newStory: tagOf(key) !== null,
@@ -778,7 +792,8 @@ export class CastLibrary {
       const sprite = kind === 'set' ? null : (await keyoutWhite(original)).png;
       const anchor = kind === 'set' ? setAnchor(anchors) : kind === 'prop' ? anchors.set : spriteAnchor(anchors);
       const identity = o.identity ? { identity: await o.identity() } : {};
-      const v = await this.vision({ kind, description: o.description, ownFace: o.ownFace, anchor, ...identity }, original, sprite);
+      const told = { description: o.description, ownFace: o.ownFace, note: ownersNote(row.qa) };
+      const v = await this.vision({ kind, ...told, anchor, ...identity }, original, sprite);
       if (v === 'unchecked') return { had: { item: row, created: false } };
       if (v instanceof ProviderError) return { had: { item: row, created: false, noAnswer: v } };
       vision = v;
@@ -1144,7 +1159,9 @@ export class CastLibrary {
           description: words,
           ownFace,
           notes,
-          words: styleOnly ? { thing: plainThing(spec.name, described), ownFace: !!ownFace } : undefined,
+          words: styleOnly
+            ? { thing: plainThing(spec.name, described), ownFace: !!ownFace, asked: !!ownersNote(existing?.qa) }
+            : undefined,
           model: imageModelOf(guide),
           ...roundOf(paint),
         }),
@@ -1838,7 +1855,8 @@ export class CastLibrary {
       if (a.kind === 'set' && a.samePlace && !reasons.length && !this.deps.providers.image.info.mock) reasons.push(...(await samePlaceChecks(await cropToFrame(painted.result.bytes), a.samePlace)).problems);
       let vision: QaVerdict | null = null;
       if (!reasons.length) {
-        const v = await this.vision({ ...a, ledger }, painted.result.bytes, key?.png ?? null);
+        const judge = { ...a, note: ownersNote(a.over?.qa), ledger };
+        const v = await this.vision(judge, painted.result.bytes, key?.png ?? null);
         if (v instanceof ProviderError) {
           // Nobody found anything wrong with it: kept with its check owed (checkOwed), never rejected for it.
           noAnswer = v;
@@ -1875,8 +1893,8 @@ export class CastLibrary {
     }
     // A prop with nothing wrong but that it is another thing (KI-980) was drawn again once, and nothing better came: it
     // is kept, marked, for a shot without its thing is worse. Its attempt goes last: the last one is the picture kept.
-    // Never over an approved drawing, which stands.
-    if (other && !attempts.at(-1)!.passed && a.over?.status !== 'APPROVED') {
+    // An approved drawing stands, but for the two givesWay names.
+    if (other && !attempts.at(-1)!.passed && (a.over?.status !== 'APPROVED' || givesWay(a.over.qa))) {
       const [kept] = attempts.splice(other.at, 1);
       attempts.push({ ...kept!, passed: true, reasons: [] });
       last = other.picture;
@@ -1906,9 +1924,11 @@ export class CastLibrary {
 
   /**
    * The vision check of one attempt: 'unchecked' when none can be made (a MOCK AI, over the ceiling, a call refused for
-   * good), a ProviderError when it was asked for and gave no usable answer (checkAnswer, KI-969).
+   * good), a ProviderError when it was asked for and gave no usable answer (checkAnswer, KI-969). `note`: what the owner
+   * of the drawing it is painted over says of it. The check of a prop is told it, where it asks for the right thing
+   * (KI-980).
    */
-  private async vision(a: { kind: QaKind; description: string; ownFace?: OwnFace | null | undefined; anchor: LoadedAnchor | null; identity?: Uint8Array; ledger?: Record<string, unknown> }, original: Uint8Array, sprite: Uint8Array | null): Promise<QaVerdict | 'unchecked' | ProviderError> {
+  private async vision(a: { kind: QaKind; description: string; ownFace?: OwnFace | null | undefined; note?: string | null; anchor: LoadedAnchor | null; identity?: Uint8Array; ledger?: Record<string, unknown> }, original: Uint8Array, sprite: Uint8Array | null): Promise<QaVerdict | 'unchecked' | ProviderError> {
     const { providers } = this.deps;
     if (providers.ai.info.mock) return 'unchecked';
     const guide = await this.guide();
@@ -1917,7 +1937,8 @@ export class CastLibrary {
     const figure = !!sprite && checksFigures(guide.content, a.kind);
     const closeUp = figure ? await faceCloseUp(sprite) : null;
     const body = figure ? await bodyCloseUp(sprite) : null;
-    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor, ownFace: a.ownFace ?? null, ...(closeUp ? { closeUp: true } : {}), ...(body ? { bodyCloseUp: true } : {}) });
+    const note = a.kind === 'prop' && anchorIsStyleOnly(visualPolicy(guide.content.profile)) ? a.note : null;
+    const content = qaPrompt({ kind: a.kind, description: a.description, period: this.deps.period ?? null, anchored: !!a.anchor, ownFace: a.ownFace ?? null, ...(note ? { note } : {}), ...(closeUp ? { closeUp: true } : {}), ...(body ? { bodyCloseUp: true } : {}) });
     const images = [
       ...(a.anchor ? [{ mimeType: 'image/png' as const, data: await forVision(a.anchor.bytes), label: 'STYLE ANCHOR' }] : []),
       ...(a.identity ? [{ mimeType: 'image/png' as const, data: await forVision(a.identity), label: 'BASE DRAWING' }] : []),
@@ -2017,9 +2038,16 @@ const briefWords =
     return styleOnly && o.newStory ? withoutLightPhrases(own) : own;
   };
 
-/** What a person's retry says again (KI-980): the clothes, the features, the build and the seat, as in its prompt. */
+/**
+ * What a person's retry says again (KI-980), as in its prompt: who they are (a real person only as the generic figure
+ * they are drawn as), the clothes, the features, the build and the seat.
+ */
 function personWords(
-  c: { costume?: string | null; features?: string | null },
+  c: Pick<CastCharacter, 'basis' | 'description'> & {
+    genericFigure?: string | null | undefined;
+    costume?: string | null;
+    features?: string | null;
+  },
   o: DrawnFor,
   style: PromptStyle,
   pose?: string,
@@ -2029,12 +2057,25 @@ function personWords(
     return own ? (o.newStory ? withoutLightPhrases(own) : withoutLighting(own)) : null;
   };
   const furniture = pose === undefined ? null : furnitureOf(personOnly(pose));
-  return { costume: words(c.costume), features: words(c.features), furniture, build: buildOf(style) };
+  const person = words(c.basis === 'REAL_LABELLED' ? c.genericFigure : c.description);
+  return { person, costume: words(c.costume), features: words(c.features), furniture, build: buildOf(style) };
 }
 
-/** Names that would be written on the picture, or that say nothing of the thing: the description is asked for alone. */
-const NO_NAME =
-  /\b(?:text|writ(?:ing|ten)|words?|letters?|lettering|inscri\w*|label\w*|numbers?|digits?|notes?|signs?|notices?|messages?|headlines?|newspapers?|posters?|banners?|certificates?|evidence|exhibits?|clues?|proof)\b/i;
+/**
+ * Names that would be written on the picture, or that say nothing of the thing: the description is asked for alone. No
+ * such name: a letter opener, a bullet-proof vest, and notes that are money ("a wad of notes", "the bank notes").
+ */
+const NO_NAME = new RegExp(
+  `\\b(?:${[
+    'text|writ(?:ing|ten)|words?|lettering|inscri\\w*|label\\w*|numbers?|digits?|signs?|notices?|messages?',
+    'headlines?|newspapers?|posters?|banners?|certificates?|evidence|exhibits?|clues?',
+    'letters?(?![\\s-]+(?:opener|box|rack|knife|bomb))',
+    '(?<!-|\\b(?:bullet|fire|water|sound|shock|theft)\\s)proof',
+    '(?<!\\b(?:bank|money|cash|dollar|pound|euro|krona|kronor|franc|counterfeit)[\\s-]' +
+      '|\\b(?:wad|bundle|roll|brick)s?\\s+of\\s+(?:[\\w-]+\\s+){0,2})notes?',
+  ].join('|')})\\b`,
+  'i',
+);
 
 /** Whether a description names a thing by this noun, one of it or several. */
 const namesNoun = (noun: string, description: string): boolean => {
@@ -2067,20 +2108,25 @@ const ownWord = (noun: string, name: string): boolean =>
 
 /**
  * What a thing's name calls it: its own noun and what is said of it, never where it is, whose it is or a number. Null
- * where the name says nothing that can be drawn: words that would be written on it, a person, or a make whose number
- * is its other half ("Bell 206" is a helicopter, and "bell" is none). `noun`: the word that says what it is.
+ * where the name says nothing that can be drawn: words that would be written on it, or a person. `noun`: the word that
+ * says what it is. `model`: a make whose number is its other half ("Bell 206" is a helicopter, and "bell" is none), in
+ * its whole name; no word of it says what it is, so it is said only where the description does not either.
  */
-function calledThing(name: string): { words: string; noun: string } | null {
+function calledThing(name: string): { words: string; noun: string; model?: true } | null {
   if (/["“”]/.test(name) || NO_NAME.test(name)) return null;
   const own = objectOnly(name).replace(/^.*['’]s?\s+/, '');
   const head = castHead(own).filter((w) => !/\d/.test(w));
   const noun = head.at(-1);
-  if (!noun || A_PERSON.test(noun)) return null;
+  const whole = own.replace(/^(?:an?|the)\s+/i, '');
+  // Nothing but letters and numbers in one: "MP5", "an M16".
+  if (!noun) return /[a-z]-?\d/i.test(whole) ? { words: whole, noun: whole.toLowerCase(), model: true } : null;
+  if (A_PERSON.test(noun)) return null;
   const of = MEASURES.test(noun) ? /\bof\s+(?!(?:the|an?|his|her|their)\b)(.+)$/i.exec(own)?.[1] : undefined;
   const what = of ? castHead(of).filter((w) => !/\d/.test(w)) : [];
   if (what.length) return { words: `${head.join(' ')} of ${what.join(' ')}`, noun: what.at(-1)! };
-  const model = new RegExp(`\\b${noun.replace(/[^a-z0-9]/g, '.')}[\\s-]+(?:\\d{3,}|[a-z]+-?\\d|\\d+[a-z])`, 'i');
-  if (model.test(own) && !NUMBERED.test(noun) && !ownWord(noun, name)) return null;
+  const said = noun.replace(/[^a-z0-9]/g, '.');
+  const model = new RegExp(`\\b${said}(?:-\\d|[\\s-]+(?:\\d{3,}|[a-z]+-?\\d|\\d+[a-z]))`, 'i');
+  if (model.test(own) && !NUMBERED.test(noun) && !ownWord(noun, name)) return { words: whole, noun, model: true };
   return { words: head.join(' '), noun };
 }
 
@@ -2102,14 +2148,17 @@ function saysItself(name: string, noun: string, description: string): boolean {
  * What a new story's thing is drawn from and checked against (KI-980): its description, led by what it is where the
  * description does not say so. A description that said only what a thing looks like ("a large canvas holdall", "white,
  * with a blue stripe") was painted as something else, and its check, told the same words, could not see it. For a make
- * or a model the plain word leads ("a helicopter", drawnAsOf), and for a measure what it is of ("pair of handcuffs").
+ * or a model the plain word leads ("a helicopter", drawnAsOf), and for a measure what it is of ("pair of handcuffs"). A
+ * make no plain word is known of leads by its whole name where the description says looks alone: it says more than
+ * nothing ("Boeing 727: white with a red stripe").
  */
 export function propBrief(name: string, description: string): string {
   const as = drawnAsOf(name, description);
   if (as) return namesNoun(as, description) ? description : `${withArticle(as)}: ${description}`;
   const called = calledThing(name);
   if (!called || namesNoun(called.noun, description)) return description;
-  return saysItself(name, called.noun, description) ? description : `${called.words}: ${description}`;
+  const says = called.model ? !looksAlone(description) : saysItself(name, called.noun, description);
+  return says ? description : `${called.words}: ${description}`;
 }
 
 /** The phrase a description opens with, from its article to where what it has or where it is begins. */
@@ -2122,15 +2171,17 @@ const OPENING = new RegExp(
 /**
  * What a prop is, in a few words with its own noun in them, for the one retry that corrects a wrong thing (KI-980):
  * the plain word of a make, what its name calls it, else what its description opens with ("a folded sheet of cream
- * paper"). Null where neither names it: the first words of a description are often looks alone, and "the one thing in
- * the picture is heavy" ("heavy, old steel safe with a dial") corrected nothing.
+ * paper"), else the whole name of a make ("the Boeing 727"). Null where none names it: the first words of a description
+ * are often looks alone, and "the one thing in the picture is heavy" ("heavy, old steel safe with a dial") corrected
+ * nothing.
  */
 export function plainThing(name: string, description: string): string | null {
   const as = drawnAsOf(name, description);
   if (as) return withArticle(as);
   const called = calledThing(name);
-  if (called && !saysItself(name, called.noun, description)) return `the ${called.words}`;
-  return OPENING.exec(description.trim())?.[0].replace(/[\s,]+$/, '') ?? null;
+  if (called && !called.model && !saysItself(name, called.noun, description)) return `the ${called.words}`;
+  const opening = OPENING.exec(description.trim())?.[0].replace(/[\s,]+$/, '');
+  return opening && !looksAlone(opening) ? opening : called?.model ? `the ${called.words}` : (opening ?? null);
 }
 
 /**

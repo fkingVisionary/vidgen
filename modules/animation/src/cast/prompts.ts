@@ -695,7 +695,8 @@ const LIVING = {
   animal: {
     a: 'a single animal',
     the: 'The animal',
-    just: 'Just the animal itself, whole, with the face and the legs such an animal has',
+    // No word of legs: a shark or a snake asked for "with the legs such an animal has" is given some.
+    just: 'Just the animal itself, whole, with the face and the body such an animal has',
   },
   likeness: {
     a: 'a single inanimate object',

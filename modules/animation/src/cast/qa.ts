@@ -328,13 +328,24 @@ Judge each check for the ITEM'S KIND: a SET is a full background scene (scenery,
 
 /** What the check of a thing with a face or legs of its own is told of them (ownFaceOf, KI-980). */
 const ITS_OWN_FACE: Record<OwnFace, string> = {
-  animal: 'an animal, with the face, the mouth and the legs such an animal has',
+  // A shark, told of "the legs such an animal has", could come with legs and not fail for them.
+  animal:
+    'an animal, with the face, the mouth and the limbs its kind has (a dog has four legs, a fish or a snake has none)',
   likeness: 'a thing made with a face or a figure of its own',
 };
 
-export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean; bodyCloseUp?: boolean; ownFace?: OwnFace | null }): string {
+/**
+ * What the check of a prop drawn again is told of its owner's note (KI-980): the painter is told it, and the check, told
+ * only what the thing was first called, took the sledgehammer its owner asked for to be a wrong crowbar.
+ */
+const askedByOwner = (note: string): string =>
+  `Its owner had it drawn again and said: "${note.trim().replace(/\s+/g, ' ')}". Where that asks for another kind of ` +
+  'thing than the ITEM names, it is the thing asked for (rightThing); it changes no other check.';
+
+export function qaPrompt(a: { kind: QaKind; description: string; period: string | null; anchored: boolean; closeUp?: boolean; bodyCloseUp?: boolean; ownFace?: OwnFace | null; note?: string }): string {
   return [
     `ITEM: a ${a.kind} — ${a.description}`,
+    ...(a.note ? [askedByOwner(a.note)] : []),
     ...(a.ownFace ? [`This prop is ${ITS_OWN_FACE[a.ownFace]}: they are expected and never a fault (singleFigure is true for exactly one of it).`] : []),
     ...(a.kind === 'pose' ? ['The BASE DRAWING image is this character as already approved: the pose must be the same person.'] : []),
     `PERIOD: ${a.period ?? 'as the description says'}`,
@@ -537,6 +548,8 @@ export function toldReasons(reasons: readonly string[], kind: QaKind = 'characte
  * Given only where the anchors are style only; without it a retry is told as ever (retryPrompt).
  */
 export interface RetryWords {
+  /** Who the person is ("a stern woman in her fifties"). */
+  person?: string | null;
   costume?: string | null;
   features?: string | null;
   /** The seat or the desk a pose needs (furnitureOf). */
@@ -545,6 +558,8 @@ export interface RetryWords {
   build?: string | null;
   /** What a prop is, by its own noun ("a helicopter"); none where nothing names it (plainThing). */
   thing?: string | null;
+  /** Its owner asked for the thing again: their note is in the request, as its fix. */
+  asked?: boolean;
   /** The thing has a face or legs of its own (own-face.ts). */
   ownFace?: boolean;
 }
@@ -572,6 +587,34 @@ const NAMES_CARICATURE = /\b(?:blackface|caricature\w*|racist|lips?|rings? (?:a?
 const NAMES_MASK = /\b(?:masks?|balaclavas?)\b/i;
 const NAMES_OUTLINE = /\b(?:outlines?|unfinished|uncolou?red|melt\w*|smudg\w*|left white|(?:broken|open) lines?)\b/i;
 const NAMES_FACE = /\b(?:faces?|eyes?|mouths?|smil\w*|character)\b/i;
+/** Words for a man or a woman; a German or a human is neither. */
+const MAN_OR_WOMAN =
+  '(?!(?:hu|ger|ro)m[ae]n)[a-z]*m[ae]n|females?|males?|girls?|boys?|lad(?:y|ies)|beard\\w*|mou?stach\\w*|stubble';
+const CHILDREN = 'child(?:ren)?|kids?|teen\\w*|bab(?:y|ies)|girls?|boys?';
+const AGED = 'elderly|aged|adults?|(?:old|young)(?:er)?|(?:twen|thir|for|fif|six|seven|eigh|nine)ties';
+/**
+ * What can be wrong with who a person is, whatever they wear: a man for a woman, a child for a man, an old man for a
+ * young one. Beside each, the words of a request that say how it is right ("a judge in her fifties").
+ */
+const WHO_THEY_ARE: readonly { fault: RegExp; said: RegExp }[] = [
+  {
+    fault: new RegExp(`\\b(?:${MAN_OR_WOMAN})\\b`, 'i'),
+    said: new RegExp(
+      `\\b(?:${MAN_OR_WOMAN}|he|him|his|she|hers?|clean-shaven|(?:grand)?(?:mother|father|son|daughter)|wife|husband` +
+        '|widow(?:er)?|sister|brother|nun|monk|queen|king|waitress|actress|hostess|stewardess)\\b',
+      'i',
+    ),
+  },
+  {
+    fault: new RegExp(`\\b(?:${CHILDREN})\\b`, 'i'),
+    said: new RegExp(`\\b(?:${CHILDREN}|${AGED}|${MAN_OR_WOMAN})\\b`, 'i'),
+  },
+  {
+    // An old man, and never an old coat.
+    fault: /\b(?:elderly|ages?|aged|adults?|(?:old|young)(?:er)?\s+(?:wo)?m[ae]n|years old)\b/i,
+    said: new RegExp(`\\b(?:${CHILDREN}|${AGED})\\b`, 'i'),
+  },
+];
 
 /** A part of a figure, and how it is right (partTold). */
 const PARTS: readonly [RegExp, string][] = [
@@ -636,14 +679,26 @@ function instruction(r: string, kind: QaKind, w: RetryWords): string | null {
   if (kind === 'set' && PAPER_WORDS.test(r)) {
     return 'draw a full scene, its ground, walls and sky right out to every edge and corner of the picture';
   }
-  if (r === WRONG_THING_REASON) return w.thing ? `the one thing in the picture is ${w.thing}` : null;
+  if (r === WRONG_THING_REASON) {
+    // Never the thing by the name it had, which took back what its owner asked for ("a sledgehammer, not a crowbar").
+    if (w.asked) return 'draw the one thing described, changed as the fix says';
+    return w.thing ? `the one thing in the picture is ${w.thing}` : null;
+  }
   if (r === PROPORTIONS_REASON) {
     return w.build
       ? `build the figure so: ${w.build}`
       : "build the figure as the style reference's is: the same size of head, arms and legs as thin";
   }
   if (r.startsWith(OFF_BRIEF_PREFIX)) {
-    const as = [w.costume && `wearing exactly this and nothing else: ${w.costume}`, w.features && `with ${w.features}`];
+    // "A man where the brief says a woman" is no fault of the clothes: who they are is said too. Where the request says
+    // nothing of it, the reason's own words are all there is.
+    const who = [w.person, w.features].filter(Boolean).join(', ');
+    if (WHO_THEY_ARE.some(({ fault, said }) => fault.test(r) && !said.test(who))) return null;
+    const as = [
+      w.person && `described: ${w.person}`,
+      w.costume && `wearing exactly this and nothing else: ${w.costume}`,
+      w.features && `with ${w.features}`,
+    ];
     const said = as.filter(Boolean).join('; ');
     return said ? `draw the person ${said}` : null;
   }

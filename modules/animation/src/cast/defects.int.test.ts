@@ -127,7 +127,10 @@ describe('a drawing defect is caught by the asset QA and cleaned by the repaint'
     expect(made.qa!.attempts[0]!.reasons).toEqual([`not the brief: ${SKIRT}`, `not the brief: ${MOUSTACHE}`]);
     expect(made.qa!.attempts[0]!.vision).toMatchObject({ offBrief: [SKIRT, MOUSTACHE] });
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.prompt).toBe(`${requests[0]!.prompt}. This time: draw the person wearing exactly this and nothing else: ${listener.costume}; with ${listener.features}`);
+    const who = `${listener.description}; wearing exactly this and nothing else: ${listener.costume}`;
+    expect(requests[1]!.prompt).toBe(
+      `${requests[0]!.prompt}. This time: draw the person described: ${who}; with ${listener.features}`,
+    );
     // The QA was asked for it, with the brief's clothes in the item it judges.
     for (const call of ai.seen) {
       expect(call.system).toContain("- offBrief (CHARACTERS AND POSES ONLY, else []): where the figure plainly is not the person the ITEM describes");
