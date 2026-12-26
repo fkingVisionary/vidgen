@@ -11,6 +11,7 @@ import { MockLabel } from '../progress.tsx';
 import { RefreshNote, whyOf } from '../refresh-note.tsx';
 import { ReviewNoteItem } from '../review-notes.tsx';
 import { useVttUrl } from './EpisodeProgress.tsx';
+import { FixForm } from './sheet.tsx';
 
 /**
  * "Make one story first" (PILOT-SAFE-1, SW-040) on the episode's page, phone first: Gate 1's option, and once started
@@ -112,6 +113,7 @@ function StopActions({
   changeLabel,
   changePlaceholder,
   changeNote,
+  fixOf,
   stop,
 }: {
   e: EpisodePageView;
@@ -125,12 +127,15 @@ function StopActions({
   changeLabel: string;
   changePlaceholder: string;
   changeNote: string;
+  /** KI-984: the change makes the video of this story again: its box says which scenes it is about and what it costs. */
+  fixOf?: string | null;
   stop: ReactNode;
 }) {
   const answer = useAnswer(e);
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
-  // KI-968: a change that came to nothing is asked for again with the words already written, not typed again.
+  // KI-968: a change that came to nothing is asked for again with the words already written, not typed again (the
+  // finished story's, in its own form below).
   const [words, setWords] = useState(() => changeStart(v.choices));
   const busy = useRef(false);
   const can = (action: 'CONTINUE' | 'CHANGE') => v.choices.some((c) => c.action === action);
@@ -189,6 +194,17 @@ function StopActions({
             </button>
           )}
         </>
+      ) : fixOf !== undefined ? (
+        <FixForm
+          projectId={fixOf}
+          start={changeStart(v.choices)}
+          label={changeLabel}
+          placeholder={changePlaceholder}
+          next={changeNote}
+          busy={answer.isPending}
+          onSend={(note) => send({ action: 'CHANGE', note })}
+          onCancel={() => setOpen(false)}
+        />
       ) : (
         <form
           className="space-y-2 rounded-lg border border-stone-200 bg-white p-3"
@@ -298,6 +314,7 @@ function WatchStop({ e, v, title, stop }: { e: EpisodePageView; v: EpisodeFirstS
         changeLabel={W.watch.fixLabel}
         changePlaceholder={W.watch.fixPlaceholder}
         changeNote={naming(W.watch.fixNote, title)}
+        fixOf={v.story?.projectId ?? null}
         stop={stop}
       />
     </div>
@@ -320,6 +337,11 @@ function FinishedStory({ video }: { video: NonNullable<EpisodeFirstStoryView['vi
       {video.soundNote && (
         <p className="text-xs text-amber-800" data-sound-note>
           {video.soundNote}
+        </p>
+      )}
+      {video.missingNote && (
+        <p className="text-sm break-words text-amber-800" data-missing-note>
+          {video.missingNote}
         </p>
       )}
     </div>

@@ -22,12 +22,12 @@ describe("story 1's video at Stop 2", () => {
   });
 
   it('plays the render with the captions laid over it until the preview is stored', async () => {
-    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-render', seconds: 181, captions: { timelineUrl: '/api/voice/assemblies/V1/timeline', narrationOffsetMs: 1200 }, mock: false, soundNote: null });
+    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-render', seconds: 181, captions: { timelineUrl: '/api/voice/assemblies/V1/timeline', narrationOffsetMs: 1200 }, mock: false, soundNote: null, missingNote: null });
   });
 
   it('plays the stored preview with the episode captions burned in, and lays none over it', async () => {
     preview.found = { assetId: 'A-preview', isMock: true };
-    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-preview', seconds: 181, captions: null, mock: true, soundNote: null });
+    expect(await firstStoryPlayback(db, 'P1')).toEqual({ renderId: 'R1', assetId: 'A-preview', seconds: 181, captions: null, mock: true, soundNote: null, missingNote: null });
   });
 
   it('keeps the overlay when the preview cannot be looked up (a guide with no caption look)', async () => {
@@ -43,5 +43,15 @@ describe("story 1's video at Stop 2", () => {
     expect(await firstStoryPlayback(quiet, 'P1')).toMatchObject({ assetId: 'A-render', soundNote: note });
     preview.found = { assetId: 'A-preview', isMock: false };
     expect(await firstStoryPlayback(quiet, 'P1')).toMatchObject({ assetId: 'A-preview', soundNote: note });
+  });
+
+  it('says under the video which drawings it was made without, on the render and on its preview (KI-984)', async () => {
+    const reason = 'failed the asset QA after its regenerations';
+    const report = { ...render.report, missingCast: [{ kind: 'prop', key: 'white-van', reason }, { kind: 'set', key: 'police-station', reason }], checks: [{ name: 'cast-qa', ok: false, detail: '' }] };
+    const some = { animationRender: { findFirst: vi.fn(async () => ({ ...render, report })) } } as unknown as Database;
+    const missingNote = '2 drawings could not be made, so the video is without them: white van and police station.';
+    expect(await firstStoryPlayback(some, 'P1')).toMatchObject({ assetId: 'A-render', missingNote });
+    preview.found = { assetId: 'A-preview', isMock: false };
+    expect(await firstStoryPlayback(some, 'P1')).toMatchObject({ assetId: 'A-preview', missingNote });
   });
 });

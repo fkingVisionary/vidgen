@@ -2,11 +2,14 @@ import { wholeEpisodeBudgetUsd } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import {
   FIRST_STORY_WORDS as W,
+  FIX_WORDS,
   cents,
   changeProblem,
   changeStart,
   fill,
   firstStoryRefetchMs,
+  fixCost,
+  fixPlan,
   makeRestMoney,
   makeRestNote,
   makeRestPrices,
@@ -276,5 +279,60 @@ describe('the story made first, called by its title (KI-911)', () => {
     expect(naming(W.read.looksGoodAsk, null)).toBe('Make the first story now?');
     expect(W.read.looksGoodNote).toContain('That can spend money.');
     expect(W.read.looksGoodNote + W.read.looksGoodAsk).not.toMatch(/\$|\d/);
+  });
+});
+
+describe('"Fix this" on a finished video says its price first (KI-984)', () => {
+  const view = (over: Partial<Parameters<typeof fixCost>[0] & object> = {}) => ({ aboutUsd: 6, limitUsd: 25, shortUsd: 0, blocked: null, ...over });
+
+  it('about how much, at most how much, that it takes hours; and asks once', () => {
+    const c = fixCost(view());
+    expect(c.line).toMatch(/^This makes the video again: about \$6\b.*, at most \$25\b.*, and it takes some hours\.$/);
+    expect(c.ask).toBe(`${c.line} Send it now?`);
+    expect(c.off).toBe(false);
+    expect(fixCost(view({ limitUsd: null })).line).not.toMatch(/at most|\{/);
+  });
+
+  it('a price that cannot be read is said to be a paid step, and is still asked', () => {
+    for (const none of [null, view({ aboutUsd: null })]) {
+      const c = fixCost(none);
+      expect(c.line).toMatch(/^This is a paid step\b/);
+      expect(c.line).not.toMatch(/\$|\{/);
+      expect(c.ask).toBe(`${c.line} Send it now?`);
+      expect(c.off).toBe(false);
+    }
+  });
+
+  it('more than the story has left is said, with what follows; a video that cannot be made again now cannot be sent', () => {
+    expect(fixCost(view({ shortUsd: 6 })).line).toMatch(/That is \$6\b.* more than this story has left: you are asked to allow it next, and nothing starts before you do\.$/);
+    expect(fixCost(view({ blocked: 'A render of this story is already running.' }))).toEqual({ line: 'The video cannot be made again now. A render of this story is already running.', ask: '', off: true });
+  });
+});
+
+describe('which scenes a "Fix this" is about, said under its box (KI-984, PAGES-4)', () => {
+  const scenes = [
+    { n: '1', key: 'SH001', startMs: 0, endMs: 60_000 },
+    { n: '2', key: 'SH002', startMs: 60_000, endMs: 180_000 },
+    { n: '3', key: 'SH003', startMs: 180_000, endMs: 200_000 },
+  ];
+
+  it('nothing before anything is written, and where the video’s scenes cannot be read', () => {
+    expect(fixPlan('  ', scenes)).toBeNull();
+    expect(fixPlan('At 1:10 the van is wrong', [])).toBeNull();
+    expect(fixPlan('At 1:10 the van is wrong', undefined)).toBeNull();
+  });
+
+  it('the scene of a time or a number; every scene where none is named; and a time the video does not have', () => {
+    expect(fixPlan('At 1:10 the van is wrong', scenes)).toBe('Your note is about scene 2 (1:00 to 3:00). The whole video is made again, so other scenes can change a little too.');
+    expect(fixPlan('At 1:10 the van is wrong, and in scene 3 too', scenes)).toMatch(/about scene 2 \(1:00 to 3:00\) and scene 3 \(3:00 to 3:20\)\./);
+    expect(fixPlan('The colours are too dark', scenes)).toBe(FIX_WORDS.every);
+    expect(fixPlan('At 9:10 the van is wrong', scenes)).toMatch(/^This video has no 9:10\. Every scene is looked at again/);
+  });
+
+  it('names four scenes, and counts the rest', () => {
+    const many = Array.from({ length: 9 }, (_, i) => ({ n: String(i + 1), key: `SH00${i + 1}`, startMs: i * 10_000, endMs: (i + 1) * 10_000 }));
+    const said = fixPlan('scene 1, scene 2, scene 3, scene 4, scene 5, scene 6 are too dark', many)!;
+    expect(said).toMatch(/scene 4 \(0:30 to 0:40\) and 2 more\./);
+    expect(said).not.toMatch(/scene 5/);
   });
 });

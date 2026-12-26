@@ -1001,11 +1001,14 @@ export function openHoldOf(
   const raw = escalation?.data.choices ?? [];
   const hold = ownerHold({ kind, code, message: escalation?.data.message ?? holdSentenceOf(e.holdReason), choices: raw, titles, named: Object.fromEntries(named.map((s) => [s.named, s.line])) }, { ...HOLD_ESTIMATES, ...money });
   // KI-910: a hold about one story's render ("member-escalated:<the story's project>:<event>") links to its Animation page.
-  const member = code === 'render-escalated' || code === 'render-failed' ? /^member-escalated:([0-9a-f-]{36}):/.exec(escalation?.data.key ?? '')?.[1] : undefined;
+  // KI-984: and so do the holds that a "Fix this" on it can come to.
+  const about = heldStoryOf(escalation?.data.key);
+  const member = code === 'render-escalated' || code === 'render-failed' || about?.again ? about?.projectId : undefined;
   return {
     kind,
     code,
     storyHref: member ? `/projects/${member}/animation` : null,
+    storyProjectId: member ?? null,
     sentence: hold.sentence,
     details: hold.details,
     message: escalation?.data.message ?? null,
@@ -1179,6 +1182,18 @@ export function escalationOf(a: Pick<ActionRow, 'data' | 'message' | 'created_at
 
 /** The key prefix of the Director's hold for a member's escalation (modules/judge steps/common.ts MEMBER_ESCALATED). */
 const MEMBER_ESCALATED_KEY = 'member-escalated:';
+
+/**
+ * The story (or the frame) a hold of the Director's asks about, by the hold's key: a member's escalation, or (KI-984,
+ * `again`) one that a render again its owner asked for came to: it cannot start, it needs more than the story's share,
+ * or its new video was not made and the earlier one is offered (modules/judge steps/common.ts: STORY_RENDER,
+ * STORY_RENDER_BUDGET, FIRST_WATCH_BUDGET, STORY_EARLIER).
+ */
+const HELD_STORY = /^(member-escalated|story-render|story-render-budget|first-watch-budget|story-earlier):([0-9a-f-]{36}):/;
+export function heldStoryOf(key: string | null | undefined): { projectId: string; again: boolean } | null {
+  const m = HELD_STORY.exec(key ?? '');
+  return m ? { projectId: m[2]!, again: m[1] !== 'member-escalated' } : null;
+}
 
 /**
  * A member's escalation for a step that stopped with an error, as it stands for the owner (KI-511): not theirs any more
@@ -1514,8 +1529,8 @@ function progressCore(e: EpisodeRow, l: Loaded, hold: EpisodeOpenHoldView | null
   // KI-656: the story a stop of "Make one story first" asks about (read its script, watch it), while one is open.
   const stopped = hold && isOpen(e.status) && stopOfHold(e.holdReason) ? (firstStoryState(e, l.candidates.get(e.id) ?? [])?.projectId ?? null) : null;
   // KI-976: the member the open hold asks about: its escalation is the hold's question, already on the hold's card.
-  const holdKey = e.holdReason ? (l.escalation.get(e.frameProjectId)?.data.key ?? '') : '';
-  const asked = (projectId: string, held = false) => held || holdKey.startsWith(`${MEMBER_ESCALATED_KEY}${projectId}:`);
+  const holdKey = e.holdReason ? l.escalation.get(e.frameProjectId)?.data.key : null;
+  const asked = (projectId: string, held = false) => held || heldStoryOf(holdKey)?.projectId === projectId;
   const askedStory = lanes.find((x) => x.projectId !== null && asked(x.projectId, x.held))?.projectId ?? null;
   const holdAbout = frameHold || asked(e.frameProjectId) ? e.frameProjectId : (stopped ?? askedStory);
   const namesSince = (projectId: string) => l.namesAt.get(projectId) ?? null;

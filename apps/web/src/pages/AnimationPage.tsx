@@ -118,12 +118,12 @@ export function AnimationPage() {
       </div>
       <ChannelLine project={p} channel={channel} />
       {active && <RenderProgress project={p} render={active} />}
-      <RenderForm key={chosen?.id ?? 'none'} project={p} choices={choices} chosen={chosen} onChoose={(sid) => go({ storyboard: sid })} onStarted={(rid) => go({ render: rid })} />
+      <RenderForm key={chosen?.id ?? 'none'} project={p} choices={choices} chosen={chosen} watching={selected?.status === 'SUCCEEDED' ? selected.id : null} onChoose={(sid) => go({ storyboard: sid })} onStarted={(rid) => go({ render: rid })} />
       <RendersList renders={list} selected={selected?.id ?? null} onSelect={(rid) => go({ render: rid })} />
       {/* Where the next step's button lands ("Watch the animated video", "Open the Animation page" after a failure). */}
       {selected && (
         <div id={ANCHORS.open} className="scroll-mt-4 rounded-lg">
-          <RenderDetail key={selected.id} render={renderWithReport(selected, reportOf.data?.report ?? null)} channel={channel} reportRead={reportRead} />
+          <RenderDetail key={selected.id} render={renderWithReport(selected, reportOf.data?.report ?? null)} channel={channel} reportRead={reportRead} busy={running} />
         </div>
       )}
     </div>

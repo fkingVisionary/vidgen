@@ -2,7 +2,6 @@ import {
   ScriptStyleKeySchema,
   SetChannelEraInput,
   AddGuideRuleInput,
-  AnimationRenderRequest,
   CastRedrawInput,
   CreateChannelInput,
   GUIDE_RULE_AREAS,
@@ -10,10 +9,14 @@ import {
   HIDDEN_ARCHIVED_HEADER,
   HIDDEN_INTERNAL_HEADER,
   ImportTrackInput,
+  RenderAgainRequest,
   SetChannelProfileInput,
   StoryLookChoice,
+  aimWords,
+  ownerFixes,
   type AnimationEstimateView,
   type AnimationRenderSummaryView,
+  type RenderAgainView,
 } from '@docengine/core';
 import {
   DownloadRefusedError,
@@ -45,8 +48,8 @@ import {
   triedOf,
 } from '@docengine/animation';
 import { adoptLatestGuide, isBrandRegistryAsset, projectGuideStatus } from '@docengine/channel';
-import { projectCaps, withRenderCap, type ProjectCaps } from '@docengine/judge';
-import { APPROVED_WHOLE_BOARD, type MusicTrack, type ReviewNote } from '@docengine/database';
+import { projectCaps, scenesOf, withRenderCap, type ProjectCaps } from '@docengine/judge';
+import { APPROVED_WHOLE_BOARD, type MusicTrack, type Prisma, type ReviewNote } from '@docengine/database';
 import { ConflictError, DomainError, NotFoundError } from '@docengine/pipeline';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -59,6 +62,7 @@ const ProjectParams = z.object({ id: z.string().trim().min(1).max(100) });
 const IdParams = z.object({ id: z.uuid() });
 const ChannelParams = z.object({ ref: z.string().trim().min(1).max(100) });
 const EstimateQuery = z.object({ storyboardId: z.uuid().optional(), v: z.coerce.number().int().min(1).optional() });
+const AgainQuery = z.object({ render: z.uuid().optional() });
 const LookBody = z.object({ look: StoryLookChoice.nullable() }).strict();
 const NoteBody = z.object({ text: z.string().trim().min(1).max(4000) }).strict();
 const RuleBody = z.object({ area: z.enum(GUIDE_RULE_AREAS), text: z.string().trim().min(1).max(1000).optional(), id: GuideRuleId.optional() }).strict();
@@ -200,10 +204,51 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
     return { projectId: project.id, look: chosen };
   });
 
-  /** Render an approved version (confirmed, with the most it may spend): 202 with the render and its job. */
+  /**
+   * The finished render the owner's words are about: the one named, else the newest of the approved storyboard (the one
+   * an episode asks about), else the newest (null: none is finished).
+   */
+  const watchedRender = async (projectId: string, id: string | undefined): Promise<{ id: string; storyboardId: string } | null> => {
+    const newest = (more: Prisma.AnimationRenderWhereInput) =>
+      c.db.animationRender.findFirst({
+        where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, ...more },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true, storyboardId: true },
+      });
+    if (!id) return (await newest({ storyboard: APPROVED_WHOLE_BOARD })) ?? newest({});
+    const named = await newest({ id });
+    if (!named) throw new NotFoundError('Finished render', id);
+    return named;
+  };
+
+  /**
+   * KI-984: what a "Fix this" says before it is sent: the finished video with its scenes (`?render=`: another than the
+   * newest), what the render again costs and may spend where an episode's budget pays for it, and what the episode does
+   * with a new video. It reads only.
+   */
+  app.get('/api/projects/:id/animation/again', async (req): Promise<RenderAgainView> => {
+    const project = await requireProject(req.params);
+    const { render } = AgainQuery.parse(req.query ?? {});
+    const watched = await watchedRender(project.id, render);
+    const fixes = { animation: c.animation, renderCeilingUsd: c.env.ANIMATION_MAX_COST_USD };
+    const room = (await c.episodes?.renderAgainRoom(project.id, fixes)) ?? { aboutUsd: null, limitUsd: null, shortUsd: 0, blocked: null };
+    return {
+      projectId: project.id,
+      watched: watched ? { renderId: watched.id, storyboardId: watched.storyboardId, scenes: await scenesOf(c.db, watched.id) } : null,
+      ...room,
+      episode: (await c.episodes?.videoInEpisode(project.id)) ?? null,
+    };
+  });
+
+  /**
+   * Render an approved version (confirmed, with the most it may spend): 202 with the render and its job. KI-984: with
+   * the owner's words on a finished video, they are its fixes (each time and scene they name with its key), and a note
+   * on that video; and where the episode has a video of the story, it can be told to use the new one instead. All of
+   * it goes with the render's job in one transaction, or none of it does.
+   */
   app.post('/api/projects/:id/animation/renders', async (req, reply) => {
     const project = await requireProject(req.params);
-    const input = AnimationRenderRequest.parse(req.body ?? {});
+    const { words, watchedRenderId, useInEpisode, ...input } = RenderAgainRequest.parse(req.body ?? {});
     const caps = await capsOf(project.id);
     if (caps.animation === 'channel' && input.maxCostUsd > caps.animationUsd) {
       // KI-937: as the owner reads it, in the words of the render's own refusals (RENDER_COST_REFUSALS): no
@@ -212,8 +257,22 @@ export async function animationRoutes(app: FastifyInstance, c: AppContainer): Pr
       throw new ConflictError(`The limit set for this render (${money(input.maxCostUsd)}) is more than the most one render may cost on this channel (${money(caps.animationUsd)}): set it to ${money(caps.animationUsd)} or less`);
     }
     const actor = actorOf(req);
-    const r = await c.animation.render(project.id, input, actor);
-    req.log.info({ actor, projectId: project.id, renderId: r.render.id, storyboardId: input.storyboardId, version: input.version, estimateUsd: r.render.estimateUsd, maxCostUsd: input.maxCostUsd }, 'animated render requested');
+    const watched = words ? await watchedRender(project.id, watchedRenderId) : null;
+    if (words && !watched) throw new ConflictError('There is no finished video here for the note to be about yet. Ask for the render without a note');
+    // A time and a scene are told with their key only to a render of the same storyboard: another version's are others.
+    const scenes = watched?.storyboardId === input.storyboardId ? await scenesOf(c.db, watched.id) : [];
+    const { episodes } = c;
+    if (useInEpisode && !episodes) throw new ConflictError('Episodes are switched off here, so no episode takes the new video. Nothing was started');
+    const { channelId } = project;
+    const r = await c.animation.render(project.id, input, actor, {
+      ...(words && watched ? { fixes: ownerFixes(aimWords(words, scenes).words) } : {}),
+      ...(useInEpisode && episodes ? { before: (tx) => episodes.useNewVideo(tx, project.id, actor) } : {}),
+      ...(words && watched && channelId
+        ? { after: async (tx) => void (await addReviewNote(tx, channelId, { target: { kind: 'render', ref: watched.id }, text: words, projectId: project.id }, actor)) }
+        : {}),
+    });
+    const how = { fixes: !!words, useInEpisode: !!useInEpisode };
+    req.log.info({ actor, projectId: project.id, renderId: r.render.id, storyboardId: input.storyboardId, version: input.version, estimateUsd: r.render.estimateUsd, maxCostUsd: input.maxCostUsd, ...how }, 'animated render requested');
     return reply.code(202).send({ render: r.render, job: toJobView(r.job) });
   });
 

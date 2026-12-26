@@ -40,7 +40,7 @@ describe('alreadyMade', () => {
 
 describe('offerAgain: a finished render stays its owner\'s to keep', () => {
   const now = new Date('2026-12-04T12:00:00.000Z');
-  const answer = (action: 'ACCEPT' | 'CONTINUE', minutes: number, by: string | null = 'admin') => ({ action, by, createdAt: new Date(now.getTime() - minutes * 60_000) });
+  const answer = (action: 'ACCEPT' | 'CONTINUE' | 'CHANGE', minutes: number, by: string | null = 'admin') => ({ action, by, createdAt: new Date(now.getTime() - minutes * 60_000) });
   const at = { now, running: false, atRender: true };
   const STALL_MIN = STALL_MIN_MS / 60_000;
 
@@ -52,6 +52,9 @@ describe('offerAgain: a finished render stays its owner\'s to keep', () => {
     ['the same, and nothing came of it', answer('CONTINUE', STALL_MIN), at, true],
     ['the same, answered before the actor was recorded', answer('CONTINUE', 60, null), at, true],
     ['the owner kept it', answer('ACCEPT', 60), at, false],
+    ['a fix was asked for (KI-984), and its render is on its way, however long it takes', answer('CHANGE', 600), at, false],
+    ['the fix came to nothing, a moment after it was asked for', answer('CHANGE', 1), { ...at, unmade: true }, true],
+    ['the same, while the failed render is tried again', answer('CHANGE', 1), { ...at, unmade: true, running: true }, false],
     ['a newer render (or a new plan) runs', answer('CONTINUE', 60), { ...at, running: true }, false],
     ['the same with no answer', null, { ...at, running: true }, false],
     ['its storyboard is planned or reviewed again', answer('CONTINUE', 60), { ...at, atRender: false }, false],

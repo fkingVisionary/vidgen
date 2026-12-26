@@ -342,8 +342,8 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(said(storyRetryOf('VISUAL_PLANNING')!)).toEqual(['/projects/p1/storyboard#plan', 'Open the storyboard', 'try planning its storyboard again']);
     expect(said(storyRetryOf('STORY_MINING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try finding its story again']);
     expect(said(storyRetryOf('STORY_ARCHITECTING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try shaping its story again']);
-    // KI-968: a failed animation from the story's jobs, whose Retry keeps what is paid; the render form starts over.
-    expect(said({ kind: 'RETRY', job: 'ANIMATION_RENDER' })).toEqual(['/projects/p1#jobs', 'Open its jobs', 'try its animation again']);
+    // KI-984: a failed animation at the failed render, whose Retry keeps what is paid; the render form starts over.
+    expect(said({ kind: 'RETRY', job: 'ANIMATION_RENDER' })).toEqual(['/projects/p1/animation#open-render', 'Open the animation', 'try its animation again']);
     for (const s of [null, 'FAILED', 'RESEARCHING', 'SCRIPT_REVIEW', 'VOICE_COMPLETE', 'STORYBOARD_APPROVED'] as const) expect(storyRetryOf(s), String(s)).toBeNull();
     // Said plainly: no status name, code or key.
     for (const from of ['STORY_MINING', 'STORY_ARCHITECTING', 'SCRIPT_DRAFT', 'VOICE_GENERATING', 'VISUAL_PLANNING'] as const) expect(failed(from).doing, from).toMatch(/^Failed: try [a-z][a-z ]+ again$/);

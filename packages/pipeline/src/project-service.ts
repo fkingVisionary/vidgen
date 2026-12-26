@@ -485,6 +485,9 @@ export class ProjectService {
         // A side job runs again only where it may run; it never moves the project.
         const resolution = resolveEnqueue(project.status, old.type, transitionContext(project));
         if (!resolution.ok) throw new ConflictError(resolution.reason);
+        // KI-984: a failed render's Retry stands beside the form for a new one: whichever is asked for second waits, as
+        // the form itself does, wherever the project was when the other began.
+        if (old.type === 'ANIMATION_RENDER') await this.requireNoRender(tx, project.id);
         return this.insertJob(tx, project, old.type, old.languageVersionId, old.input as Prisma.InputJsonValue, actor, old.id, old.checkpoint);
       }
       const phase = jobPhase(old.type);
@@ -1035,21 +1038,25 @@ export class ProjectService {
    * approved version is what allows it, checked by `prepare` — and it never
    * moves the project. One render runs at a time per project. `prepare`
    * checks the request and returns the job's input; `onQueued` writes what
-   * names the job (the render row), in the same transaction.
+   * names the job (the render row), in the same transaction. `before` (KI-984)
+   * is what goes with the render or not at all, done first in that transaction:
+   * an episode's part is given up for the new video under the episode's lock,
+   * which is taken before a story's own.
    */
   async animationRenderJob(
     projectId: string,
     actor: Actor,
     reason: string,
     prepare: (tx: Tx, project: Project) => Promise<{ input: Record<string, unknown>; data?: Record<string, unknown>; onQueued?: (tx: Tx, job: Job) => Promise<void> }>,
+    before?: (tx: Tx) => Promise<void>,
   ): Promise<Job> {
     const job = await this.db.$transaction(async (tx) => {
+      await before?.(tx);
       const project = await this.lockToChange(tx, projectId);
       refuseOnFrame(project, 'ANIMATION_RENDER');
       const resolution = resolveEnqueue(project.status, 'ANIMATION_RENDER', transitionContext(project));
       if (!resolution.ok) throw new ConflictError(resolution.reason);
-      const active = await tx.job.findFirst({ where: { projectId, type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true, status: true } });
-      if (active) throw new ConflictError(`An animated render is already ${active.status.toLowerCase()} (job ${active.id}): wait for it to finish`);
+      await this.requireNoRender(tx, projectId);
       const prepared = await prepare(tx, project);
       await refuseStoryPreviewRender(tx, project, prepared.input);
       const languageVersionId = await this.resolveLanguageVersionId(tx, project);
@@ -1084,6 +1091,12 @@ export class ProjectService {
       orderBy: { createdAt: 'asc' },
       select: { id: true, type: true, status: true },
     });
+  }
+
+  /** One render runs at a time in a project (read under its lock). */
+  private async requireNoRender(tx: Tx, projectId: string): Promise<void> {
+    const active = await tx.job.findFirst({ where: { projectId, type: 'ANIMATION_RENDER', status: { in: ['QUEUED', 'RUNNING'] } }, select: { id: true, status: true } });
+    if (active) throw new ConflictError(`An animated render is already ${active.status.toLowerCase()} (job ${active.id}): wait for it to finish`);
   }
 
   private async requireNoStoryboardJob(tx: Tx, projectId: string): Promise<void> {

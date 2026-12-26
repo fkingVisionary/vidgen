@@ -1,4 +1,4 @@
-import { HISTORY_ECONOMICS_CHANNEL, type ProjectDetailView } from '@docengine/core';
+import { AnimationRenderJobInput, HISTORY_ECONOMICS_CHANNEL, type ProjectDetailView, type RenderAgainView } from '@docengine/core';
 import { CastLibrary, seedAnimationLibrary } from '@docengine/animation';
 import { ALL_MOCK, createProviders, encodeWav } from '@docengine/providers';
 import { FakeScriptAI } from '@docengine/script/testing';
@@ -20,6 +20,8 @@ import { parseEnv } from '../env.ts';
  * the Emporium's tracks for the upload's pick list (an upload of one is the
  * import's track, stored once), and an import whose downloads the site
  * refuses (a scripted fetch: nothing reaches the network) says so and stops.
+ * KI-984: a render again with the owner's words (a MOCK estimate; its job is
+ * written and never run).
  */
 
 const db = useTestDatabase();
@@ -82,6 +84,67 @@ describe('animation routes', () => {
       expect((await db.project.findUniqueOrThrow({ where: { id: p.id } })).channelId).not.toBeNull();
       const out = await app.inject({ method: 'PUT', url: `/api/projects/${p.id}/channel`, payload: { channel: null } });
       expect(out.json().channel).toBeNull();
+    } finally {
+      await app.close();
+      await c.close();
+    }
+  });
+
+  it('renders again with what the owner wrote about a finished video, and keeps it as a note on that video (KI-984)', async () => {
+    const { c, app } = await start(true);
+    try {
+      await seedAnimationLibrary(db);
+      const p = (await app.inject({ method: 'POST', url: '/api/projects', payload: tulipInput })).json<ProjectDetailView>();
+      expect((await app.inject({ method: 'PUT', url: `/api/projects/${p.slug}/channel`, payload: { channel: HISTORY_ECONOMICS_CHANNEL.slug } })).statusCode).toBe(200);
+      const script = await db.script.create({ data: { projectId: p.id, version: 1, status: 'APPROVED' } });
+      const board = (version: number, status: 'APPROVED' | 'SUPERSEDED') => db.storyboard.create({ data: { projectId: p.id, scriptId: script.id, version, status } });
+      const [old, now] = [await board(1, 'SUPERSEDED'), await board(2, 'APPROVED')];
+      await db.project.update({ where: { id: p.id }, data: { status: 'STORYBOARD_APPROVED' } });
+      vi.spyOn(c.animation, 'estimate').mockImplementation(async (_ref, storyboardId, version) => ({ storyboardId, version: version ?? 2, blocked: null, totalUsd: 0.6 }) as never);
+      const again = async (render = '') => app.inject({ method: 'GET', url: `/api/projects/${p.id}/animation/again${render ? `?render=${render}` : ''}` });
+      const ask = (payload: object) => app.inject({ method: 'POST', url: `/api/projects/${p.id}/animation/renders`, payload: { storyboardId: now.id, version: 2, confirm: true, maxCostUsd: 1, ...payload } });
+      const jobs = () => db.job.findMany({ where: { projectId: p.id, type: 'ANIMATION_RENDER' }, orderBy: { createdAt: 'asc' } });
+      const fixesOf = async () => AnimationRenderJobInput.parse((await jobs()).at(-1)!.input).fixes?.['*']?.join(' ');
+      const words = 'At 0:20 the van is too small.';
+
+      // With no finished video there is nothing for the words to be about: refused, and nothing is started.
+      expect((await again()).json<RenderAgainView>()).toEqual({ projectId: p.id, watched: null, aboutUsd: null, limitUsd: null, shortUsd: 0, blocked: null, episode: null });
+      const none = await ask({ words });
+      expect([none.statusCode, none.json().message]).toEqual([409, 'There is no finished video here for the note to be about yet. Ask for the render without a note']);
+      expect(await jobs()).toHaveLength(0);
+
+      const finished = async (storyboardId: string, version: number, key: string) => {
+        const asset = await db.mediaAsset.create({ data: { projectId: p.id, kind: 'VIDEO_CLIP', storageKey: `test/${key}.mp4`, mimeType: 'video/mp4', isMock: true } });
+        const report = { scenes: { list: [{ shotKey: key, startMs: 0, endMs: 60_000 }] } };
+        return db.animationRender.create({ data: { projectId: p.id, storyboardId, storyboardVersion: version, status: 'SUCCEEDED', assetId: asset.id, maxCostUsd: 1, report } });
+      };
+      const video = await finished(now.id, 2, 'SH007');
+      const older = await finished(old.id, 1, 'SH003');
+      // The newest video of the approved storyboard, unless another is named.
+      expect((await again()).json<RenderAgainView>().watched).toEqual({ renderId: video.id, storyboardId: now.id, scenes: [{ n: '7', key: 'SH007', startMs: 0, endMs: 60_000 }] });
+      expect((await again(older.id)).json<RenderAgainView>().watched).toMatchObject({ renderId: older.id, storyboardId: old.id });
+      expect((await again('01900000-0000-7000-8000-000000000000')).statusCode).toBe(404);
+
+      expect((await ask({ words, watchedRenderId: video.id })).statusCode).toBe(202);
+      expect(await fixesOf()).toContain('At 0:20 (SH007) the van is too small.');
+      expect(await db.reviewNote.findMany({ where: { projectId: p.id } })).toMatchObject([{ targetKind: 'render', targetRef: video.id, text: words }]);
+      // Refused because one runs: no second note is left behind.
+      expect((await ask({ words, watchedRenderId: video.id })).statusCode).toBe(409);
+      expect(await db.reviewNote.count({ where: { projectId: p.id } })).toBe(1);
+
+      // Of a video of another storyboard version the scene is not named: that key is another scene in this one.
+      await db.job.updateMany({ where: { projectId: p.id }, data: { status: 'FAILED' } });
+      expect((await ask({ words, watchedRenderId: older.id })).statusCode).toBe(202);
+      expect(await fixesOf()).toContain(words);
+      expect(await fixesOf()).not.toContain('SH');
+      // Without words it is as before; and a film's video is in no episode.
+      await db.job.updateMany({ where: { projectId: p.id }, data: { status: 'FAILED' } });
+      expect((await ask({})).statusCode).toBe(202);
+      expect(await fixesOf()).toBeUndefined();
+      await db.job.updateMany({ where: { projectId: p.id }, data: { status: 'FAILED' } });
+      const use = await ask({ useInEpisode: true });
+      expect([use.statusCode, use.json().message]).toEqual([409, expect.stringMatching(/Nothing was started/)]);
+      expect(await jobs()).toHaveLength(3);
     } finally {
       await app.close();
       await c.close();
