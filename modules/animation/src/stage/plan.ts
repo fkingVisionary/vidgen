@@ -1,4 +1,4 @@
-import { DEFAULT_PROP_SIZE, FIXTURE, notAThing } from './direction.ts';
+import { DEFAULT_PROP_SIZE, FIXTURE, notAThing, thingNamed } from './direction.ts';
 import { createHash } from 'node:crypto';
 import {
   CAST_POSE_DESCRIPTIONS,
@@ -42,7 +42,7 @@ import { MAX_LARGE_PROP_HEIGHT, onTheFloor, realSizeOf } from './scale.ts';
 import { plainWords, type WordsOf } from './plain-words.ts';
 import type { ChoreographyOutput, NewCharacterOutput, SceneOutput } from './schemas.ts';
 import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type PlanContext, type ShotInput, type StageWord, type StoryKeys, type SubjectInput } from './types.ts';
-import { REDIRECTED_NOTE, bareKey, numberedKey, ownAnswer, ownKey, ownNeed, ownNewCast, ownPerson, ownScene, ownSprites } from './story-keys.ts';
+import { REDIRECTED_NOTE, bareKey, isNewStory, numberedKey, ownAnswer, ownKey, ownNeed, ownNewCast, ownPerson, ownScene, ownSprites } from './story-keys.ts';
 
 /**
  * Scene planning (pure): every storyboard shot becomes one scene of the
@@ -909,8 +909,11 @@ function insertName(name: string, sceneMs: number): StagePop {
 export function objectPropOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'periodCostume'> = DEFAULT_VISUAL_POLICY, keys?: StoryKeys | null, staged = false): Extract<CastNeed, { kind: 'prop' }> | null {
   if (staged && plan) {
     for (const o of shot.spec.objects) {
-      const named = o.name.trim().toLowerCase();
-      const p = plan.props.find((x) => x.key === ownKey(keys, castKeyOf(o.name)) || x.name.toLowerCase() === named);
+      // A new story's thing is filed without where it lies (KI-981): "the old ledger, open on a desk" is "old ledger".
+      const names = [o.name.trim(), ...(isNewStory(keys) ? [thingNamed(o.name)] : [])].filter(Boolean);
+      const called = (x: { key: string; name: string }) =>
+        names.some((n) => x.key === ownKey(keys, castKeyOf(n)) || x.name.toLowerCase() === n.toLowerCase());
+      const p = plan.props.find(called);
       if (p) return { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } };
     }
     return null;

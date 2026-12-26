@@ -23,6 +23,7 @@ import {
   periodAs,
   planTold,
   storyLook,
+  thingNamed,
 } from './direction.ts';
 import { ART_DIRECTION_MAX_TOKENS, ART_DIRECTION_MAX_TOKENS_CAP, ArtDirectionOutput, artDirectionMaxTokens, artDirectionPrompt, artDirectionSystemPrompt, checkCastPlan, contactSheet, derivedCastPlan, leftOutNote, periodOf, reviewTiles, REVIEW_TILES } from './direction.ts';
 import { DEFAULT_LOOK_THRESHOLD, batches, lookImages, sampleTimes, scoreOf } from './look.ts';
@@ -547,6 +548,15 @@ describe('KI-981: the things and places the shots promise', () => {
     ['The view from the roof', 'ABSTRACT'],
     ['Blue light', 'ABSTRACT'],
     ['Sourced engraving of the market', 'ABSTRACT'],
+    // What is missing from a place is a part of it too, and a thing's name does not end at its first "and" or comma.
+    ['Hole in the roof', 'PLACE'],
+    ['Roof hole', 'PLACE'],
+    ['A gap in the fence', 'PLACE'],
+    ['Skylight', 'PLACE'],
+    ['Hole punch', null],
+    ['Glass and steel door', 'PLACE'],
+    ['Big, broken window', 'PLACE'],
+    ['Black and white photograph', null],
   ])('%s, by its noun: %s', (name, not) => expect(notAThing(name)).toBe(not));
 
   it('a channel without staging rules reads every word of the key and the name, as it did', () => {
@@ -616,13 +626,13 @@ describe('KI-981: the things and places the shots promise', () => {
     ];
     const p = plan(shots);
     expect(p.props).toEqual([
-      row(`sledgehammer-${TAG}`, 'Sledgehammer', 'a single Sledgehammer'),
+      row(`sledgehammer-${TAG}`, 'Sledgehammer', 'a single Sledgehammer', { sizeVsPerson: 0.45 }),
       row(`bundle-of-zip-ties-${TAG}`, 'Bundle of zip ties', 'Bundle of zip ties'),
       row(`two-gold-bars-${TAG}`, 'Two gold bars', 'Two gold bars'),
     ]);
     expect(p.notes).toContain(
-      `prop "sledgehammer-${TAG}" added: the storyboard has "Sledgehammer" in SH002, SH003, ` +
-        'and the plan had no drawing of it',
+      `prop "sledgehammer-${TAG}" added, 0.45 of a person's height: the storyboard has "Sledgehammer" in ` +
+        'SH002, SH003, and the plan had no drawing of it',
     );
     // The crowbar is on the list and nowhere promised; story 1's plan is given nothing.
     expect(plan(shots, [], { cast: { ...empty, keys: { tag: TAG, guarded: false } } }).props).toEqual([]);
@@ -672,8 +682,11 @@ describe('KI-981: the things and places the shots promise', () => {
     expect(p.props).toEqual([
       row(`report-${TAG}`, 'Report', 'a single Report'),
       { ...lib, reuse: true, sizeVsPerson: 0.5, large: true },
-      row(`painting-${TAG}`, 'painting', FRAMED_PICTURE),
+      row(`painting-${TAG}`, 'painting', FRAMED_PICTURE, { sizeVsPerson: 0.45 }),
     ]);
+    const lines = p.notes.filter((n) => n.includes("of a person's height"));
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toMatch(/^prop "bank-safe-s0a1b2c" added, 0\.5 of a person's height, on the floor behind the peo/);
   });
 
   it('a shot with nobody in it shows its thing without where it lies', () => {
@@ -685,11 +698,106 @@ describe('KI-981: the things and places the shots promise', () => {
     ];
     const drawn = [
       row(`gps-unit-${TAG}`, 'GPS unit', 'a single GPS unit'),
-      row(`sacks-of-cash-${TAG}`, 'Sacks of cash', 'Sacks of cash'),
+      row(`sacks-of-cash-${TAG}`, 'Sacks of cash', 'Sacks of cash', { sizeVsPerson: 0.45 }),
     ];
     expect(plan(shots).props).toEqual(drawn);
+    expect(plan(shots).notes).toContain(
+      `prop "gps-unit-${TAG}" added, 0.2 of a person's height: SH001 shows "GPS unit", ` +
+        'and the plan had no drawing of it',
+    );
     // Story 1's words, kept: its drawings are filed under them.
     expect(plan(shots, [], { cast: empty }).props[0]!.key).toBe('gps-unit-on-the-seat-its-screen-lit');
+  });
+
+  it.each([
+    // A word that joins or places ends a name only after a thing: each of these was "a single Black", "… Tall", ….
+    ['Black and white photograph on the wall', 'Black and white photograph'],
+    ['Blue and white police tape', 'Blue and white police tape'],
+    ['Police blue and white tape', 'Police blue and white tape'],
+    ['Tall standing lamp', 'Tall standing lamp'],
+    ['Red hanging lantern', 'Red hanging lantern'],
+    ['Old worn boots', 'Old worn boots'],
+    ['Old, worn boots on the step', 'Old worn boots'],
+    ['Built in safe behind a picture', 'Built in safe'],
+    ['Hand held radio', 'Hand held radio'],
+    ['Walk through metal detector', 'Walk through metal detector'],
+    ['Lost and found box', 'Lost and found box'],
+    ['Two parked police helicopters', 'Two parked police helicopters'],
+    // … and after one it does, as it did.
+    ['The old ledger, open on the desk', 'old ledger'],
+    ['GPS unit on the seat, its screen lit', 'GPS unit'],
+    ['Crowbar and torch', 'Crowbar'],
+    ['Two plastic boxes carried by the figure', 'Two plastic boxes'],
+    ['Scoreboard standing on the floor', 'Scoreboard'],
+    ['Drawn magazine held open', 'Drawn magazine'],
+    ['Ladder still in the hole', 'Ladder'],
+    ['Old and grey in the van', 'Old and grey'],
+  ])('%s is drawn as: %s', (object, name) => expect(thingNamed(object)).toBe(name));
+
+  it('a name that says no thing, and a sliding door of glass, are never drawn', () => {
+    const names = ['Glass sliding door', 'Big sliding door', 'White with a blue band', 'Black and white'];
+    expect(plan([at('SH001', names, names)]).props).toEqual([]);
+    expect(plan(names.map((n, i) => at(`SH00${i}`, [n], [], {}, { subjects: [] }))).props).toEqual([]);
+  });
+
+  it.each([
+    // [the object, what the shot must show, its place], and whether it is drawn.
+    ['Stolen painting', 'The stolen painting under his arm', 'a gallery with paintings on the walls', true],
+    ['Painting', 'He carries the bag and the painting', 'a gallery with paintings on the walls', true],
+    ['Painting', "The painting in the thief's hands", 'a gallery with paintings on the walls', true],
+    ['Painting', 'The painting on the wall', 'a gallery with paintings on the walls', false],
+    ['Metal cash box', 'The metal cash box', 'a steel room with rows of safe deposit boxes along the walls', true],
+    ['Black duffel bag', 'The duffel bag', 'a baggage hall with bags on a belt', true],
+    ['Jewellery case', 'The jewellery case', 'a shop with a long glass display case', true],
+    ['Tickets', 'The tickets', 'a ticket office with a clock', true],
+    ['Laptop', 'The clerk holds the laptop up', 'an office with a laptop on the desk', true],
+    ['Laptop', 'The laptop', 'an office with a laptop on the desk', false],
+    ['Steel safe', 'The open safe', 'a back room with a safe in the wall', false],
+    ['Crates', 'The crates', 'a yard with crates stacked high', false],
+    ['Filing cabinet', 'He holds the phone beside the filing cabinet', 'an office with a filing cabinet', false],
+    ['Glass pyramid', 'The glass pyramid and the stolen bag', 'a flat roof with a glass pyramid', false],
+    ['Red scarf', 'The red scarf', 'a plain yard', false],
+    ['Red scarf', 'The scarf held out of the window', 'a plain yard', true],
+  ])('%s, "%s", in %s: drawn %s', (object, shows, description, drawn) => {
+    const p = plan([at('SH001', [object], [shows], { environment: { subjectKey: null, description } })]);
+    expect(p.props.map((x) => x.name)).toEqual(drawn ? [object] : []);
+    // What is left to its place or its people is said, with the thing and where it is.
+    const said = p.notes.filter((n) => n.startsWith(`no prop added for "${object}" (SH001): its `));
+    expect(said).toHaveLength(drawn ? 0 : 1);
+    if (!drawn && object !== 'Red scarf') expect(said[0]).toContain(`its place "${p.sets[0]!.key}" has one`);
+  });
+
+  it('a thing one shot leaves to its place and another needs is drawn, and not said to be left', () => {
+    const office = { environment: { subjectKey: null, description: 'an office with a laptop on the desk' } };
+    const p = plan([at('SH001', ['Laptop'], ['The laptop'], office), at('SH002', ['Laptop'], ['The laptop'])]);
+    expect(p.props.map((x) => x.name)).toEqual(['Laptop']);
+    expect(p.notes.some((n) => n.startsWith('no prop added'))).toBe(false);
+  });
+
+  it('a thing code adds is about its real size, and the note says which', () => {
+    const sizes = [
+      ['Sledgehammer', 0.45],
+      ['Chainsaw', 0.45],
+      ['Black duffel bag', 0.45],
+      ['Jet-fuel tank', 0.6],
+      ['Oil drum', 0.5],
+      ['Pig', 0.45],
+      ['Tall standing lamp', 0.6],
+      ['Blue and white police van', 1.1],
+      ['Toy rifle', 0.2],
+      ['Ledger', 0.2],
+    ] as const;
+    const shots = sizes.map(([name], i) => at(`SH00${i}`, [name], [`The ${name}`]));
+    const p = plan(shots);
+    expect(Object.fromEntries(p.props.map((x) => [x.name, x.sizeVsPerson]))).toEqual(Object.fromEntries(sizes));
+    for (const [name, size] of sizes) {
+      const said = p.notes.filter((n) => n.includes(`the storyboard has "${name}"`));
+      expect(said, name).toEqual([expect.stringContaining(` added, ${size} of a person's height`)]);
+    }
+    // Shown by itself too; story 1's are as they were.
+    const alone = [at('SH001', ['Sledgehammer'], [], {}, { subjects: [] })];
+    expect(plan(alone).props[0]).toMatchObject({ sizeVsPerson: 0.45 });
+    expect(plan(alone, [], { cast: empty }).props[0]).toMatchObject({ sizeVsPerson: 0.2 });
   });
 
   it('sixteen are drawn, and the ones there is no room for are named once, for whoever watches', () => {
@@ -728,7 +836,29 @@ describe('KI-981: the things and places the shots promise', () => {
     expect(p.props[0]).toMatchObject({ sizeVsPerson: 0.6 });
     expect(p.props[0]).not.toHaveProperty('large');
     // A channel without staging rules has no painting at all, as before.
-    expect(plan([at('SH001', [], [])], [row('art', 'Painting')], { staged: false, people: false }).props).toEqual([]);
+    const never = plan([at('SH001', [], [])], [row('art', 'Painting')], { staged: false, people: false });
+    expect(never.props).toEqual([]);
+    expect(never.notes.join()).toContain('(a scan, page, painting, reflection or light)');
+    // Here one is a thing, and what is refused is not said to be one.
+    const glow = plan([at('SH001', [], [])], [row('glow', 'Orange glow')]);
+    expect(glow.notes.join()).toContain('(a scan, page, reflection or light)');
+  });
+
+  it.each([
+    // No word said of the picture's people or its dust lets a face through; a cloth is no painting.
+    ['Stolen painting', 'a framed oil painting of a woman, covered in dust', true],
+    ['Portrait of a duchess', 'an oil portrait of a lady, its back of brown board', true],
+    ['Painting', 'an oil painting of a man in an empty room', true],
+    ['Framed picture', 'a framed picture of a duchess', true],
+    ['Stolen canvas', 'a framed canvas of a woman', true],
+    ['Canvas', 'a green canvas tarpaulin', false],
+    ['Folded canvas', 'a folded canvas sheet', false],
+    ['Rolled painting', 'a rolled-up canvas tied with string', false],
+    ['Painting', 'a painting covered with a grey blanket', false],
+    ['Painting', 'an empty gilt frame', false],
+  ])('%s, %s: a framed landscape %s', (name, description, framed) => {
+    const p = plan([at('SH001', [], [])], [row('art', name, description)]);
+    expect(p.props[0]!.description).toBe(framed ? FRAMED_PICTURE : description);
   });
 
   it('a place is asked for wide where a vehicle stands or flies, and where it is a map; an office is not', () => {

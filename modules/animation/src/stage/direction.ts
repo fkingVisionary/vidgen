@@ -4,13 +4,14 @@ import { z } from 'zod';
 import { DEFAULT_VISUAL_POLICY, PRESENTER_NEVER_PAINTED, cartoonWithoutGuide, cutOutExamples, dramaticLight, flatLook, isPresenter, lookWords, presenterDescribed, stagesCharts, stagesMaps, stagingRules, visualPolicy, withArticle, type VisualPolicy } from '../visual-policy.ts';
 import { LETTERING_WORDS, MAP_SET_DESCRIPTION, castKeyOf, characterProblem, chartMarkOf, choreographed, coherentGroups, isChartSet, isMapPicture, isMapSet, placesOf, PLAIN_NOTE, planCharactersOf, plainCharacter, plainNote, plainPerson, plainThing, playersOf, presenterSubject, setNeedOf, stagedChart, stagedMap, subjectsPlayed, unseenOf, wordsOver } from './plan.ts';
 import { isFictional } from '@docengine/storyboard';
-import { NOT_THE_THING, singular, wordsOf } from './closeups.ts';
+import { NOT_THE_THING, singular, tokensOf, wordsOf } from './closeups.ts';
 import { kindDrawingsFor } from './kinds.ts';
 import { kindMentions, largeKindsNamed } from './place-words.ts';
 import { VEHICLE_KINDS, isRoom, vehicleKindOf } from './places.ts';
 import { plainWords } from './plain-words.ts';
 import { drawnAs, splitGroup } from './rules.ts';
-import { endsIn, inTheHand, largeKindOf, realSizeOf, thingHead } from './scale.ts';
+import { HEAD_END, beforeEnd, endsIn, inTheHand, largeKindOf, likelySizeOf, onlyDescribes } from './scale.ts';
+import { realSizeOf, thingHead } from './scale.ts';
 import { bareKey, isNewStory, numberedKey, ownKey, ownNeed, ownPerson } from './story-keys.ts';
 import type { CastIndex, CastPlan, CastPlanCharacter, ShotInput, StageWord, SubjectInput, UnseenPerson } from './types.ts';
 
@@ -454,6 +455,8 @@ const NO_OBJECT = endsIn(
   'scan page passage archive reflection glow glare gleam shadow view scene silhouette ray',
   'sunlight moonlight daylight candlelight firelight',
 );
+/** What is missing from a place is a part of it too: a break-in's hole in the roof was painted as a thing. */
+const MISSING = endsIn('hole gap opening skylight');
 /** A light that only shines is no thing; one that is a fitting is ("a street light" has a lamp and a post). */
 const LIGHT = endsIn('light');
 const LIGHT_FITTING = endsIn(
@@ -481,17 +484,35 @@ export function notAThing(
   // "Sourced" is the storyboard's word for a picture out of an archive, whatever it shows.
   if (NO_OBJECT.test(head) || words.includes('sourced')) return 'ABSTRACT';
   if (LIGHT.test(head) && !LIGHT_FITTING.test(head)) return 'ABSTRACT';
-  return FIXTURE.test(words.at(-1) ?? '') ? 'PLACE' : null;
+  return FIXTURE.test(words.at(-1) ?? '') || MISSING.test(head) ? 'PLACE' : null;
 }
 
 /** What a painting of the story is drawn from (KI-981): its own words would paint the people in it, or a likeness. */
 export const FRAMED_PICTURE = 'a flat picture frame with a simple coloured landscape inside, no people in it';
-const PAINTED = endsIn('painting portrait engraving etching watercolou?r canvas masterpiece');
+const PAINTED = endsIn('painting portrait engraving etching watercolou?r masterpiece framed_picture');
+/** A canvas is a painting only where that is said with it: "a folded canvas sheet" is a cloth. */
+const CANVAS = endsIn('canvas');
+const ART = /\b(?:paint(?:ings?|ed)|pictures?|frames?|framed|art|artworks?|portraits?)\b/i;
 /** A painting nobody sees: the story carries it off wrapped, or leaves its frame empty. */
-const NOT_SEEN = /\b(?:wrapped|parcel|package|rolled|covered|crated?|sack|bag|empty|blanket|back of)\b/i;
-/** Whether a thing is a painting that is seen: by the noun of its name, or of its description's first words. */
-const isPainting = (name: string, description: string): boolean =>
-  [name, description].some((x) => PAINTED.test(thingHead(x).join(' '))) && !NOT_SEEN.test(`${name} ${description}`);
+const NOT_SEEN = new RegExp(
+  '\\b(?:wrapped|parcel|package|rolled|crated?|empty|sack|bag|face down|from (?:behind|the back)' +
+    '|(?:covered|hidden|under) (?:\\w+ ){1,4}(?:blankets?|cloths?|sheets?|tarps?|tarpaulins?|covers?))\\b',
+  'i',
+);
+/** What is said of the painting itself, before what it shows: a woman in an empty street is no empty frame. */
+const ofItself = (text: string): string => text.split(/[,.;:(]|\b(?:of|showing|depicting)\b/i)[0]!;
+/**
+ * Whether a thing is a painting that is seen: by the noun of its name, or of its description's first words. The words
+ * it is drawn from decide whether it is seen, where they call it a painting: "covered in dust" hides no portrait.
+ */
+function isPainting(name: string, description: string): boolean {
+  const painted = (text: string) => {
+    const head = thingHead(text).join(' ');
+    return PAINTED.test(head) || (CANVAS.test(head) && ART.test(`${name} ${description}`));
+  };
+  if (painted(description)) return !NOT_SEEN.test(ofItself(description));
+  return painted(name) && ![name, description].some((x) => NOT_SEEN.test(ofItself(x)));
+}
 
 /** A set that is not a place (a document, a painting): the shot stays in the place before it. */
 export const ABSTRACT_SET = /\b(sourced|scan|scans|page|pages|painting|portrait|engraving|print|document|archive|record)\b/i;
@@ -733,7 +754,11 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       }
       return { ...p, sizeVsPerson: real.size, ...(real.large ? { large: true } : {}) };
     }
-    if (!(stated >= BIG_FROM)) return p;
+    if (!(stated >= BIG_FROM)) {
+      const other = Number.isFinite(stated) && p.sizeVsPerson !== stated;
+      if (other) notes.push(`prop "${p.key}": ${p.sizeVsPerson} of a person's height (not ${stated})`);
+      return p;
+    }
     const hand = inTheHand(lib?.name ?? p.name, `${lib?.description ?? ''} ${p.description}`);
     if (hand) {
       const size = hand === 'SMALL' ? DEFAULT_PROP_SIZE : propSize(stated);
@@ -745,6 +770,16 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     notes.push(`prop "${p.key}": ${size} of a person's height, as the plan says${cut}${ON_THE_FLOOR}`);
     return { ...p, sizeVsPerson: size, large: true };
   };
+  // A thing code adds is about its real size too (KI-981): nobody has said one, and every one of them was a fifth of a
+  // person tall, the sledgehammer too. Where the library has a drawing of it, by what it calls that.
+  const sizeAdded = (key: string, name: string, description: string): number => {
+    if (!fresh || !scaled) return DEFAULT_PROP_SIZE;
+    const row = ctx.cast.props.find((x) => x.key === key);
+    const real = realSizeOf(row?.name, row?.description, name, description)?.size;
+    return real ?? likelySizeOf(row?.name ?? name) ?? DEFAULT_PROP_SIZE;
+  };
+  const addedAs = (p: CastPlan['props'][number]) =>
+    `prop "${p.key}" added, ${p.sizeVsPerson} of a person's height${p.large ? ON_THE_FLOOR : ''}`;
   const TEXTY = /\b(text|writing|written|words?|letters?|lettering|inscri\w*|label\w*|sign (?:saying|reading)|numbers?|digits?)\b/i;
   // With staging rules only the writing goes out of a thing's words (KI-978), and an approved one is as it was drawn.
   const texty = (p: { description: string }) => !rules && TEXTY.test(p.description);
@@ -758,8 +793,10 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     .filter((p) => {
       // A reused thing is judged by what the library calls it: the art director may name it anew (KI-981).
       const not = notAThing((rules && approvedProp(p)?.name) || p.name, { staged: rules, key: p.key });
+      const such = `a scan, page, ${rules ? '' : 'painting, '}reflection or light`;
+      const nothing = `not a physical object the stage can show (${such})`;
       if (texty(p)) notes.push(`prop "${p.key}" refused: its description would put text into the picture`);
-      else if (not === 'ABSTRACT') notes.push(`prop "${p.key}" refused: not a physical object the stage can show (a scan, page, painting, reflection or light)`);
+      else if (not === 'ABSTRACT') notes.push(`prop "${p.key}" refused: ${nothing}`);
       else if (not === 'PLACE') notes.push(`prop "${p.key}" refused: part of a place (a window, door, wall, building), which belongs in the set, never a loose prop`);
       return !texty(p) && !not;
     })
@@ -897,7 +934,10 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
     const single = `${one}${name.slice(0, 200)}${v.periodCostume ? ', a period object' : ''}`;
     const description = framed(key, name, single);
     const reuse = ctx.cast.props.some((x) => x.key === key);
-    props.push(sized({ key, name: name.slice(0, 120), description, reuse, sizeVsPerson: DEFAULT_PROP_SIZE }));
+    const sizeVsPerson = sizeAdded(key, name, description);
+    const made = sized({ key, name: name.slice(0, 120), description, reuse, sizeVsPerson });
+    if (fresh) notes.push(`${addedAs(made)}: ${shot.key} shows "${made.name}", and the plan had no drawing of it`);
+    props.push(made);
   }
   // The story's own things of a kind the plan draws another of, and a staged shot's storyboard names, are drawn too
   // (KIND-1, KI-838): story 1's plan drew the robbers' helicopter only, and its police helicopters were played by it.
@@ -908,11 +948,13 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
   if (fresh) {
     // The things the shots promise (KI-981, LOOK-1), the most used first, while there is room beside the kin above.
     const left: PromisedThing[] = [];
-    for (const x of promisedThings({ props, sets, characters }, ctx)) {
+    const { missing, there } = promisedThings({ props, sets, characters }, ctx);
+    for (const x of there) notes.push(`no prop added for "${x.name}" (${x.shots.join(', ')}): ${x.where}`);
+    for (const x of missing) {
       const first = own(castKeyOf(x.name));
-      const size = DEFAULT_PROP_SIZE;
       const { name, description: words } = x;
-      const asIf = [...props, { key: first, name, description: words, reuse: false, sizeVsPerson: size }];
+      const like = { name, description: words, reuse: false, sizeVsPerson: DEFAULT_PROP_SIZE };
+      const asIf = [...props, { key: first, ...like }];
       if (asIf.length + kin(asIf, []).length > CAST_PLAN_LIMITS.props) {
         left.push(x);
         continue;
@@ -921,9 +963,11 @@ export function checkCastPlan(out: ArtDirectionOutput, ctx: { shots: readonly Sh
       for (let n = 2; props.some((p) => p.key === key); n++) key = nth(first, n);
       const row = ctx.cast.props.find((y) => y.key === key);
       const where = `${x.shots.slice(0, 4).join(', ')}${x.shots.length > 4 ? ' and more' : ''}`;
-      notes.push(`prop "${key}" added: the storyboard has "${name}" in ${where}, and the plan had no drawing of it`);
       const description = row?.description ?? framed(key, name, words);
-      props.push(sized({ key, name: row?.name ?? name, description, reuse: !!row, sizeVsPerson: size }));
+      const sizeVsPerson = sizeAdded(key, name, words);
+      const made = sized({ key, name: row?.name ?? name, description, reuse: !!row, sizeVsPerson });
+      notes.push(`${addedAs(made)}: the storyboard has "${name}" in ${where}, and the plan had no drawing of it`);
+      props.push(made);
     }
     const names = left.slice(0, 8).map((x) => x.name).join(', ');
     if (left.length) notes.push(`${LEFT_THINGS}${names}${left.length > 8 ? ` and ${left.length - 8} more` : ''}`);
@@ -955,12 +999,24 @@ interface PromisedThing {
 /** Opens the plan's one note of the things there was no room for: whoever watches the render is told it (planTold). */
 const LEFT_THINGS = `the shots name more things than the ${CAST_PLAN_LIMITS.props} that are drawn, left out: `;
 
-/** Where an object's name goes on to say where it is or how it is left ("Sledgehammer on the seat, its head wet"). */
+/** Where or how: what follows a word that says how a thing is left. */
+const LEFT_HOW =
+  '(?=\\s*(?:$|[^\\sa-z])|\\s+(?:on|in|at|by|near|under|beside|behind|inside|outside|across|along|against|into|onto' +
+  '|over|through|from|for|to|with|without|as|like|between|among|above|below|beneath|mid|next|around|round|up|down' +
+  '|out|off|away|back|still|half|high|low|open|shut|closed|upright|aloft|overhead|there|nearby|alone|together|loose' +
+  '|loosely|sideways|flat|broken|empty|ready|and|while|held|hanging|standing|lying|an?|the|his|her|their|its|two' +
+  '|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty)\\b)';
+/**
+ * Where an object's name goes on to say where it is or how it is left ("Sledgehammer on the seat, its head wet"). A
+ * word that says how it is left does so only before a where or a how: before the thing's own noun it belongs to its
+ * name ("tall standing lamp", "glass sliding door"), which was cut to "tall" and "glass" there.
+ */
 const PLACED = new RegExp(
   '[,;:([]|\\s[-\u2013\u2014]\\s|\\s(?:on|in|at|by|near|under|beside|behind|inside|outside|across|along|against|into' +
-    '|onto|over|through|from|for|that|which|where|while|whose|and|held|carried|carrying|worn|lying|resting|parked' +
-    '|standing|leaning|hanging|sliding|lowered|raised|seen|showing|marking|warning of)\\b',
-  'i',
+    '|onto|over|through|from|for|that|which|where|while|whose|and|carrying|seen|showing|marking|warning of)\\b' +
+    '|\\s(?:held|carried|worn|lying|resting|parked|standing|leaning|hanging|sliding|lowered|raised|frozen|still)\\b' +
+    LEFT_HOW,
+  'gi',
 );
 /** What is written on it, in words plainWords leaves of a name ("a report with an 'Illustration' label"). */
 const LABELLED = /\swith\b[^,;]*\b(?:labels?|tags?|captions?|stickers?|logos?)\b.*$/i;
@@ -988,8 +1044,11 @@ const FURNITURE = endsIn('table desk chair bench shelf shelve counter');
 const WORD_CARD = endsIn('(?:place|name|date|time|title|caption|year|number|info|text|label|board)_card');
 
 /** An object of the storyboard's list as a thing to draw: without its writing, and without where or how it is left. */
-const thingNamed = (object: string): string =>
-  plainWords(object).text.replace(LABELLED, '').split(PLACED)[0]!.replace(/^(?:an?|the)\s+/i, '').trim().slice(0, 120);
+export function thingNamed(object: string): string {
+  const said = plainWords(object).text.replace(LABELLED, '').trim().replace(/^(?:an?|the)\s+/i, '');
+  // A sign that is still in it stands between words that describe the thing: "old, worn boots".
+  return beforeEnd(said, PLACED).replace(/\s*[,()]+\s*/g, ' ').trim().slice(0, 120);
+}
 
 /** Whether a name is of one thing: not "two gold bars", "sacks of cash" or "zip ties". */
 function isOne(name: string): boolean {
@@ -1003,16 +1062,23 @@ function mayBeAdded(name: string): boolean {
   const noun = words.at(-1) ?? '';
   const head = words.join(' ');
   if (noun.length < 3 || NOT_ADDED.test(head) || WORD_CARD.test(head) || groupWords(noun).length) return false;
+  // "White with a blue band" names no thing at all.
+  if (onlyDescribes(head)) return false;
   return !notAThing(name);
 }
 
 /** The large kinds a text names by the word for the thing itself ("police helicopters", never "a helicopter pad"). */
 const kindsIn = (text: string): string[] => kindMentions(text).flatMap((m) => (m.head ? [m.kind] : []));
 
-/** Whether some words name a thing: by its noun, as a part of a longer word too ("sledgehammer"), or its large kind. */
-function namesThing(x: Pick<PromisedThing, 'noun' | 'kind'>, text: string): boolean {
+/** Whether a word is a thing's noun, as a part of a longer word too ("sledgehammer"). */
+function isNoun(word: string, noun: string): boolean {
   const joined = (a: string, b: string) => b.length >= 5 && a.length >= b.length + 3 && a.endsWith(b);
-  if (wordsOf(text).some((w) => w === x.noun || joined(w, x.noun) || joined(x.noun, w))) return true;
+  return word === noun || joined(word, noun) || joined(noun, word);
+}
+
+/** Whether some words name a thing: by its noun, or its large kind. */
+function namesThing(x: Pick<PromisedThing, 'noun' | 'kind'>, text: string): boolean {
+  if (wordsOf(text).some((w) => isNoun(w, x.noun))) return true;
   return !!x.kind && kindsIn(text).includes(x.kind);
 }
 
@@ -1040,11 +1106,64 @@ function isDrawnBy(x: PromisedThing, p: { name: string; description: string }): 
 }
 
 /**
+ * Whether a place, or what somebody wears, has a thing in its words already: one of its noun that is not told apart
+ * from it. Any "box" in the vault's words hid the cash box the story is about. "Safe deposit boxes" are no "metal cash
+ * box", and several with no words of their own ("bags on a belt") are not the "black duffel bag"; one is ("a safe").
+ */
+function isThere(x: Pick<PromisedThing, 'name' | 'noun' | 'kind'>, text: string): boolean {
+  const mine = marksOfThing(x.name, x.noun);
+  const phrases = text.toLowerCase().split(/[^\w\s'\u2019-]/).flatMap((c) => c.split(HEAD_END));
+  const named = phrases.flatMap((phrase) => {
+    const words = tokensOf(phrase);
+    const at = words.findIndex((w) => isNoun(w.word, x.noun));
+    // "A box office" has no box; "boxes stacked high" are boxes.
+    if (at < 0 || (words[at + 1] && !/(?:ing|ed)$/.test(words[at + 1]!.said))) return [];
+    const marks = marksOfThing(words.slice(0, at + 1).map((w) => w.said).join(' '), x.noun);
+    return [{ marks, several: words[at]!.said !== words[at]!.word }];
+  });
+  if (!named.length) return !!x.kind && kindsIn(text).includes(x.kind);
+  return named.some(({ marks, several }) => {
+    if (!mine.length) return true;
+    return marks.length ? marks.some((w) => mine.includes(w)) : !several;
+  });
+}
+
+/** What somebody does to a thing that then moves; the thing is named after it ("carries the painting"). */
+const TAKES = new RegExp(
+  '\\b(?:steal|hold|carry|grab|lift|pick|take|swing|drag|throw|push|pull)(?:e?s|ing|ed)?\\b' +
+    '|\\b(?:stole|held|carries|carried|taking|took|grabb(?:ed|ing)|dragg(?:ed|ing)|threw|swung)\\b',
+  'i',
+);
+/** Said of the thing itself: that it is held, carried or stolen ("the stolen painting", "a bag over his shoulder"). */
+const IN_HAND = new RegExp(
+  '\\b(?:stolen|held|carried|taken|(?:under|in|over|on) (?:(?:the )?\\w+[\u2019\']s|his|her|their|one|both|an) ' +
+    '(?:arms?|hands?|shoulders?|back|grip|lap))\\b',
+  'i',
+);
+/** Where a must-show goes on to another thing: "he holds the phone beside the filing cabinet" holds no cabinet. */
+const ELSEWHERE = new RegExp(
+  '[.;]|,(?!\\s*(?:held|carried|stolen|tucked)\\b)|\\b(?:beside|behind|near|next to|in front of|above|below|while|as' +
+    '|from|out of|into|onto|against|(?:in|on|at|over|under|with) (?:an?|the)\\b(?! \\w+[\u2019\']s\\b))\\b',
+  'i',
+);
+
+/**
+ * Whether some words have a thing in somebody's hands or stolen: then it is a thing of the story, whatever its place
+ * has. Never for a word said of another thing ("a glass pyramid and the stolen helicopter").
+ */
+const isHandled = (x: Pick<PromisedThing, 'noun' | 'kind'>, words: string): boolean =>
+  words.split(ELSEWHERE).some((part) => {
+    const takes = TAKES.exec(part);
+    if (takes && namesThing(x, part.slice(takes.index))) return true;
+    return part.split(/\band\b/i).some((of) => namesThing(x, of) && IN_HAND.test(of));
+  });
+
+/**
  * The things the staged shots promise and the plan does not draw (KI-981, LOOK-1), the one in the most shots first: an
  * object of the storyboard's own list which the same shot's must-show, its stressed words or its narration (`words`)
  * names. The choreographer stages only what is in the plan, so a shot that must show the crowbar was staged without
  * one, and the picture's check found it missing after the shot was paid for. Not one that the shot's place has in its
- * picture, or that its people wear.
+ * picture, or that its people wear, unless the shot has it held, carried or stolen: `there` names those, for the notes.
  */
 function promisedThings(
   plan: Pick<CastPlan, 'props' | 'sets' | 'characters'>,
@@ -1054,12 +1173,13 @@ function promisedThings(
     visual?: VisualPolicy;
     words?: readonly StageWord[];
   },
-): PromisedThing[] {
+): { missing: PromisedThing[]; there: (PromisedThing & { where: string })[] } {
   const period = (ctx.visual ?? DEFAULT_VISUAL_POLICY).periodCostume ? ', a period object' : '';
   // Who and where the story is about, by their nouns: "the courier" and "the vault" are no props of its shots.
   const cast = ctx.subjects.filter((s) => !['VEHICLE', 'OBJECT', 'PRODUCT', 'DOCUMENT'].includes(s.spec.kind));
   const others = new Set(cast.map((s) => singular(castHead(s.spec.name).at(-1) ?? '')));
   const out: PromisedThing[] = [];
+  const had: (PromisedThing & { where: string })[] = [];
   for (const shot of ctx.shots.filter(choreographed)) {
     const heard = wordsOver(ctx.words ?? [], shot).map((w) => w.text).join(' ');
     const must = shot.spec.mustShow.map((m) => m.detail);
@@ -1067,20 +1187,32 @@ function promisedThings(
     const place = plan.sets.find((s) => s.shots.includes(shot.key));
     const here = new Set(shot.subjects.map((s) => s.subjectKey));
     const people = plan.characters.filter((c) => subjectsPlayed(c).some((k) => here.has(k)));
-    const there = [place?.name, place?.description, ...people.map((c) => c.costume)].join('. ');
+    const worn = people.map((c) => c.costume).join('. ');
     for (const object of shot.spec.objects) {
       const name = thingNamed(object.name);
       const noun = singular(thingHead(name).at(-1) ?? '');
       if (!name || !mayBeAdded(name) || FURNITURE.test(noun) || others.has(noun)) continue;
       const description = `${isOne(name) ? 'a single ' : ''}${name}${period}`;
       const x: PromisedThing = { name, description, noun, kind: largeKindOf(name)?.kind ?? null, shots: [shot.key] };
-      if (!namesThing(x, said) || namesThing(x, there) || plan.props.some((p) => isDrawnBy(x, p))) continue;
+      if (!namesThing(x, said) || plan.props.some((p) => isDrawnBy(x, p))) continue;
+      const handled = [object.name, ...must].some((words) => isHandled(x, words));
+      const inPlace = place && isThere(x, `${place.name}. ${place.description}`);
+      if (!handled && (inPlace || isThere(x, worn))) {
+        const where = inPlace ? `its place "${place.key}" has one in its words` : 'its people wear one';
+        const same = had.find((y) => y.name.toLowerCase() === name.toLowerCase() && y.where === where);
+        if (!same) had.push({ ...x, where });
+        else if (!same.shots.includes(shot.key)) same.shots.push(shot.key);
+        continue;
+      }
       const same = out.find((y) => isDrawnBy(x, y));
       if (!same) out.push(x);
       else if (!same.shots.includes(shot.key)) same.shots.push(shot.key);
     }
   }
-  return out.sort((a, b) => b.shots.length - a.shots.length);
+  return {
+    missing: out.sort((a, b) => b.shots.length - a.shots.length),
+    there: had.filter((x) => !out.some((y) => isDrawnBy(x, y))),
+  };
 }
 
 /**

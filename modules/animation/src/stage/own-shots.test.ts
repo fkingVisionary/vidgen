@@ -357,6 +357,31 @@ describe('KI-793: the cast plan says whom each character plays', () => {
     expect(objectPropOf(post, { ...plan, props: [] }, v, null, true)).toBeNull();
   });
 
+  it("KI-981: a shot with nobody in it shows the thing drawn for it, filed without where it lies", () => {
+    const TAG = 's0a1b2c';
+    const clerk = subject('P1', { name: 'The clerk', kind: 'CHARACTER', castKind: 'REAL_ROLE', basis: 'DOCUMENTED' });
+    const things = [
+      ['The old ledger', `old-ledger-${TAG}`, 'the-old-ledger'],
+      ['GPS unit on the seat, its screen lit', `gps-unit-${TAG}`, 'gps-unit-on-the-seat-its-screen-lit'],
+    ] as const;
+    for (const [name, key, before] of things) {
+      const objects = [{ name, basis: 'INVENTED' as const, claimKeys: [] }];
+      const alone = shot('SH1', [], { spec: spec({ objects }) });
+      for (const subjects of [[], [clerk]]) {
+        const shots = subjects.length ? [alone, shot('SH2', ['P1'])] : [alone];
+        const shown = (cast: CastIndex) => {
+          const made = checkCastPlan(answer({ characters: [], sets: [] }), { ...ctx, cast, subjects, shots });
+          const r = simpleStaging(alone, { subjects, words: [], cast, plan: made, guide: sayWhat });
+          return [r.params.props.map((p) => p.sprite), r.needs.filter((n) => n.kind === 'prop').map((n) => n.key)];
+        };
+        const keys = { tag: TAG, guarded: true };
+        expect(shown({ ...empty, keys }), name).toEqual([[spritePath.prop(key)], [key]]);
+        // Story 1's things are filed under their whole names, and found by them.
+        expect(shown(empty), name).toEqual([[spritePath.prop(before)], [before]]);
+      }
+    }
+  });
+
   it('the art director must answer it, and is told the rule where code keeps characters to their shots', () => {
     const { alsoPlays: _, ...bare } = answer().characters[0]!;
     expect(ArtDirectionOutput.safeParse({ ...answer(), characters: [bare] }).success).toBe(false);

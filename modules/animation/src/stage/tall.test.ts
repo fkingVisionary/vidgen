@@ -7,7 +7,8 @@ import { buildScenes } from './build.ts';
 import { DEFAULT_PROP_SIZE, checkCastPlan, type ArtDirectionOutput } from './direction.ts';
 import { MAX_PROP_HEIGHT, PERSON_HEIGHT, plannedPropHeight, type PlannedScene } from './plan.ts';
 import { holdsStanding } from './prop-cuts.ts';
-import { MAX_LARGE_PROP_HEIGHT, inTheHand, largeKindOf, largeSprites, realSizeOf, sizeOnlyOf } from './scale.ts';
+import { MAX_LARGE_PROP_HEIGHT, inTheHand, largeKindOf, largeSprites, likelySizeOf } from './scale.ts';
+import { realSizeOf, sizeOnlyOf, thingHead } from './scale.ts';
 import { spritePath, type CastIndex } from './types.ts';
 
 /**
@@ -168,6 +169,53 @@ describe('KI-981: things that are no large kind have a size of their own too', (
     expect(sizeOnlyOf('Old Bess', 'a grey horse with a white nose')).toMatchObject({ kind: 'horse' });
   });
 
+  it.each([
+    ['Marble statue', 'a white marble statue of a general with a sword in his hand', 1.1],
+    ['Statue', 'a stone statue of a woman, a torch in one hand', 1.1],
+    ['Statue', 'a bronze statue of Atlas, the globe held in both hands', 1.1],
+    ['Horse', 'a brown horse, a bucket carried on its back', 1],
+    ['Horse', 'a grey horse held by its reins', 1],
+    ['Grizzly bear', 'a brown bear with a fish in its hands', 1],
+  ])('%s, "%s", is as tall as it is: what it holds is not what somebody holds it by', (name, description, size) => {
+    expect(sizeOnlyOf(name, description)).toMatchObject({ size, large: true });
+    const p = swPlan(ad([{ key: 'thing', name, description, reuse: false, sizeVsPerson: size }]));
+    expect(p.props.find((x) => x.key === 'thing')).toMatchObject({ sizeVsPerson: size, large: true });
+    expect(p.notes.join()).not.toContain('is a thing people hold');
+  });
+
+  it('one that is said to be held or carried whole is, and a robot is no thing of the hand for its flag', () => {
+    const whole = ['a steel safe held in both hands', 'a grey safe, carried by two men', 'a pocket-sized safe'];
+    for (const description of whole) expect(sizeOnlyOf('Safe', description), description).toBeNull();
+    expect(inTheHand('Statue', 'a hand-held gilt statue')).toBe('HELD');
+    expect(inTheHand('Statue', 'a statue of a miner with a hand-held lamp')).toBeNull();
+    expect(inTheHand('Robot', 'a tin robot with a flag in its hand')).toBeNull();
+    expect(inTheHand('Suit of armour', 'a steel suit of armour, a sword in its hand')).toBeNull();
+  });
+
+  it('a name does not end at the "and" or the comma between two words that describe one thing', () => {
+    expect(largeKindOf('Blue and white police van')).toMatchObject({ kind: 'van' });
+    expect(largeKindOf('Search and rescue helicopter')).toMatchObject({ kind: 'helicopter' });
+    expect(sizeOnlyOf('Big, grey safe')).toMatchObject({ kind: 'safe' });
+    expect(sizeOnlyOf('Built in safe')).toMatchObject({ kind: 'safe' });
+    // Where a new thing starts, it ends: neither the van nor the horse is what the words are about.
+    for (const text of ['Old and grey by the van', 'A torch and a van', 'White on the horse']) {
+      expect(realSizeOf(text), text).toBeNull();
+    }
+    expect(thingHead('Black and white photograph of a horse')).toEqual(['black', 'and', 'white', 'photograph']);
+    expect(thingHead('A full bottle of milk').at(-1)).toBe('bottle');
+    expect(thingHead('Full bottle of milk').at(-1)).toBe('bottle');
+    expect(thingHead('Suitcase full of cash')).toEqual(['suitcase']);
+  });
+
+  it('what code adds has a likely size by its noun, and none where nothing is known of it', () => {
+    const sizes = [['Crowbar', 0.45], ['Stolen painting', 0.45], ['Lantern', 0.25], ['Fuel tank', 0.6]] as const;
+    for (const [name, size] of sizes) expect(likelySizeOf(name), name).toBe(size);
+    expect(likelySizeOf('A pile of crates')).toBe(0.5);
+    for (const name of ['Toy rifle', 'Miniature fuel tank', 'Picture of a rifle', 'Cup', 'GPS unit']) {
+      expect(likelySizeOf(name), name).toBeNull();
+    }
+  });
+
   it('what people hold is known by its noun, and by words that say it', () => {
     const small = ['Paper cup', 'Gold rings', 'A police torch', 'Watches'];
     const held = ['Umbrella', 'Sledgehammer', 'Rolled carpet', 'Rope ladder'];
@@ -209,6 +257,7 @@ describe('KI-981: things that are no large kind have a size of their own too', (
       'prop "trophy" is a thing people hold: 0.6 of a person\'s height (not 1.2)',
       'prop "robot": 1.2 of a person\'s height, as the plan says, on the floor behind the people',
       'prop "rocket": 1.6 of a person\'s height, as the plan says (not 4), on the floor behind the people',
+      'prop "chest": 0.6 of a person\'s height (not 0.65)',
     ]);
     // Drawn as tall as a person, where the hand-held cap made it about half of one.
     expect(plannedPropHeight('horse', p)).toBeCloseTo(PERSON_HEIGHT, 3);
