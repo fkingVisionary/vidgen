@@ -9,6 +9,7 @@ import {
   castAs,
   devicePops,
   drawnAs,
+  facesLeft,
   isGroupEntry,
   overlapOf,
   singularOf,
@@ -43,6 +44,25 @@ describe('staging rules', () => {
     const sorted = [...out].sort((p, q) => p.x - q.x);
     expect(sorted[0]!.flip).toBeUndefined();
     expect(sorted.at(-1)!.flip).toBe(true);
+  });
+
+  it('people face the middle of their group, someone alone the middle of the frame: one rule (KI-982)', () => {
+    const rows: [number[], boolean[]][] = [
+      [[], []],
+      [[0.4], [false]],
+      [[0.5], [false]],
+      [[0.51], [false]],
+      [[0.52], [true]],
+      [[0.5, 0.8], [false, true]],
+      [[0.8, 0.5], [true, false]],
+      [[0.2, 0.5, 0.8], [false, false, true]],
+    ];
+    for (const [xs, left] of rows) {
+      expect(facesLeft(xs), JSON.stringify(xs)).toEqual(left);
+      // The staging turns them the same way, whatever they were given.
+      const apart = xs.map((x, i) => actor(`p${i}`, x, 0.4, { flip: !left[i] }));
+      expect(applyStagingRules(apart, []).map((a) => !!a.flip), JSON.stringify(xs)).toEqual(left);
+    }
   });
 
   it('brings a person on and off at the nearer side, never through the top or the bottom (CUT-4)', () => {

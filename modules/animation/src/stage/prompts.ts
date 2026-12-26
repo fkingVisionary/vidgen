@@ -110,6 +110,44 @@ export const OWN_SHOTS_RULE =
 export const NEVER_SHOWN_STAGING =
   'No character plays them, not masked, not from behind, and no one stands where viewers would take them for that person (in their seat, in the dock, at the controls): stage what they did and where (the empty dock, the helicopter in the sky, the car left behind) and the people around them.';
 
+/**
+ * KI-982: whether a call is worded for a new story: where the channel has staging rules (the words below are about
+ * them), and the story files its drawings under its own tag. Story 1, a sample and every other channel are told what
+ * they were told, byte for byte. NEW_STORY_SUFFIX (types.ts) stands for these words in what a render saves and keeps.
+ */
+export const toldAsNew = (guide: Pick<ChannelStyleGuideContent, 'profile'>, newStory: boolean | undefined): boolean =>
+  !!newStory && stagingRules(guide.profile) !== null;
+
+/**
+ * KI-982, a new story: which poses need asking for. The core poses were listed as if every person had them, and story
+ * 1's fourth render lost 35 staged poses. Code now adds a pose staged without being asked for (KI-978), but one that
+ * is not a core pose has no words to be drawn from unless the answer gives them.
+ */
+export const POSE_REQUEST_RULE =
+  '- POSES: a new person has only neutral. The core poses need no request. Any other pose you stage must be in the ' +
+  'cast list for that person or asked for in newCast.poses with what the body and face do.';
+
+/**
+ * KI-982, a new story: nothing told the choreographer that what is in a hand stays there. By the names of the poses, in
+ * up to 17 of the 79 times that someone stayed on stage across a cut in one place in story 1's fourth render, what they
+ * held changed at it. The seats rule (SEATS) keeps someone seated through a place already; this one agrees with it.
+ */
+export const CARRY_ON_RULE =
+  '- WHAT THEY HOLD STAYS WITH THEM: a person who carries on from one shot to the next in the same place keeps what ' +
+  'they hold (the same pose, or another with the same thing in their hands) and stays seated if they sat, unless the ' +
+  'shot says otherwise: it shows them take it, set it down or hand it over.';
+
+/**
+ * KI-982, a new story: what to do with what askedLine says of a shot. Never a new pose for a reveal: each is a paid
+ * picture, and about two shots in five of story 1 were a reveal, a turn or a big beat.
+ */
+export const STRESS_RULE =
+  '- WHAT THE SHOT ASKS OF THE CAMERA: a shot may say the camera move the storyboard asks for, the words the voice ' +
+  'stresses and how it is said. Make the move with camera beats (zoom and look offset), and put a move, a pose or a ' +
+  "look on a stressed word. Where the shot's purpose is a reveal or a turn, the closest framing of the shot lands on " +
+  'the stressed word, and someone already on stage reacts with a pose they already have. Keep the camera calmer in ' +
+  'the other shots.';
+
 /** Whom a character of the cast list plays (KI-793): its subject, then the others it also plays. */
 function playsNote(c: Pick<CastPlanCharacter, 'subjectKey' | 'alsoPlays'>): string {
   const also = (c.alsoPlays ?? []).filter((k) => k !== c.subjectKey);
@@ -234,11 +272,12 @@ function sceneParts(v: VisualPolicy, s: StagingRules | null = null): string {
 }
 
 /** The choreographer's system prompt: the channel (identity.descriptor), its look and its visual policy from the guide version's profile, the stage's rules and the channel's own, and (a channel with sound effects only) the sound of each scene. */
-export function choreographySystemPrompt(guide: ChannelStyleGuideContent): string {
+export function choreographySystemPrompt(guide: ChannelStyleGuideContent, newStory = false): string {
   const rules = guide.rules.map((r) => `- [${r.area}] ${r.text}`).join('\n');
   const v = visualPolicy(guide.profile);
   const s = stagingRules(guide.profile);
-  if (s) return stagedSystemPrompt(guide, v, s, rules);
+  // `newStory` (KI-982): with a new story's own rules, where the channel has staging rules (toldAsNew).
+  if (s) return stagedSystemPrompt(guide, v, s, rules, newStory);
   return `You are the choreographer of ${withArticle(v.descriptor)}: you stage storyboard shots as ${flatLook(v) ? 'comic' : 'illustrated'} scenes in which the characters ACT ON THE NARRATION.
 
 THE LOOK
@@ -322,7 +361,7 @@ export const CHART_STAGING_RULE =
  * the picture where pops are off (the answer has no pops field) and props on the floor or a table where the channel
  * grounds them. A channel without staging rules never reaches here: its prompt is choreographySystemPrompt's own.
  */
-function stagedSystemPrompt(guide: ChannelStyleGuideContent, v: VisualPolicy, s: StagingRules, rules: string): string {
+function stagedSystemPrompt(guide: ChannelStyleGuideContent, v: VisualPolicy, s: StagingRules, rules: string, newStory: boolean): string {
   const mode = onScreenTextOf(guide);
   // Where the channel's look burns captions over the picture, where they are (KI-739; the render records CAPTIONS_STAGING_SUFFIX).
   const band = captionsBandOf(guide);
@@ -360,11 +399,14 @@ ${FLOOR_STAGING_RULE}` : ''}${stagesMaps(guide) ? `
 ${MAP_STAGING_RULE}` : ''}${stagesCharts(guide) ? `
 ${CHART_STAGING_RULE}` : ''}
 - Every time is a WORD ID from the brief ("w12": when that word is heard). Never write seconds or milliseconds. Use only word ids listed for that shot.
-- Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move${s.pops ? ', a pop' : ''} or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").
+- Something must move at least every ${(guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s: a pose change, ${flatLook(v) ? 'a hop, ' : ''}a prop move${s.pops ? ', a pop' : ''} or a camera beat. Put the action on the words that carry it (the price on the price, the crash on "collapsed").${newStory ? `
+${STRESS_RULE}
+${CARRY_ON_RULE}` : ''}
 - Sides for entrances and exits: ${STAGE_SIDES.join(', ')}.
 
 THE CAST
-- The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing${anchorIsStyleOnly(v) ? EMPTY_HANDED_BASE : ''}; core poses: ${CAST_POSE_KEYS.join(', ')}.
+- The art director has cast this video: use ONLY the characters, props and sets of the CAST FOR THIS VIDEO list (by key). The pose "neutral" is every character's base drawing${anchorIsStyleOnly(v) ? EMPTY_HANDED_BASE : ''}; core poses: ${CAST_POSE_KEYS.join(', ')}.${newStory ? `
+${POSE_REQUEST_RULE}` : ''}
 ${KNOWN_CAST_RULE}
 ${ONE_DRAWING_RULE}
 ${OWN_SHOTS_RULE}
@@ -460,11 +502,59 @@ function subjectLine(s: SubjectInput, detail: ShotInput['subjects'][number]['det
   return `  - ${s.key} ${s.spec.name} (${s.spec.kind.toLowerCase()}, ${kind}; ${detail.role.toLowerCase()}; likeness ${detail.likeness}): does "${detail.action}"${interactions.length ? `; ${interactions.join(', ')}` : ''}${s.spec.rules.length ? `; rules: ${s.spec.rules.join('; ')}` : ''}${unseen ? ` — NEVER SHOWN: ${NEVER_SHOWN_STAGING}` : ''}`;
 }
 
+/** A camera note that asks for what the stage cannot show: another picture cut in, or two side by side. */
+const CUT_IN_NOTE =
+  /\b(?:cut[- ]?aways?|cut(?:s|ting)? away|(?:inter|cross)-?cut\w*|split[- ]?screens?|picture[- ]in[- ]picture)\b/i;
+
+/** A text as its bare words, for finding a stressed phrase among the words heard. */
+const bareWords = (text: string): string[] =>
+  text
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/[^\p{L}\p{N}]/gu, ''))
+    .filter(Boolean);
+
+/** The script's stressed words and phrases heard over the shot (its spine blocks may run on past it), once each. */
+export function stressedOver(shot: Pick<ShotInput, 'emphasis'>, heard: readonly Pick<StageWord, 'text'>[]): string[] {
+  const said = heard.flatMap((w) => bareWords(w.text));
+  const isHeard = (text: string) => {
+    const words = bareWords(text);
+    return words.length > 0 && said.some((_, i) => words.every((w, k) => said[i + k] === w));
+  };
+  return [...new Set((shot.emphasis ?? []).map((e) => e.text.trim()).filter(isHeard))];
+}
+
+/**
+ * KI-982, a new story: what the storyboard asks of the camera and how the voice says the shot, in one line. The
+ * choreographer never saw either, so a reveal was framed like any other shot. An empty part is left out, and the line
+ * with them all: a still camera and a neutral voice ask for nothing, and a note that asks for another picture (a
+ * cutaway, a split screen) asks for what the stage cannot show.
+ */
+export function askedLine(
+  shot: Pick<ShotInput, 'spec' | 'emphasis' | 'emotion'>,
+  heard: readonly Pick<StageWord, 'text'>[],
+): string | null {
+  // Read as they may be missing: a storyboard of an older shape has a shot without them.
+  const { motion = null, intensity = null, note = '' } = shot.spec.movement ?? {};
+  const moves = motion && motion !== 'STATIC';
+  const move = moves ? `${motion.toLowerCase().replace(/_/g, ' ')}${intensity === 'HIGH' ? ', high' : ''}` : '';
+  const how = CUT_IN_NOTE.test(note) ? '' : note.trim().replace(/[.;]+$/, '').replace(/;/g, ',');
+  const camera = [move, how].filter(Boolean).join(': ');
+  const stressed = stressedOver(shot, heard).map((t) => `"${t}"`).join(', ');
+  const said = shot.emotion && shot.emotion !== 'NEUTRAL' ? shot.emotion.toLowerCase() : '';
+  const parts = [
+    camera && `camera asked: ${camera}`,
+    stressed && `stressed: ${stressed}`,
+    said && `said: ${said}`,
+  ].filter(Boolean);
+  return parts.length ? `  ${parts.join('; ')}` : null;
+}
+
 /**
  * One shot as the brief describes it, with the words heard over it and their ids. A subject the video never shows
- * (KI-728, `unseen`) is marked as such.
+ * (KI-728, `unseen`) is marked as such. `newStory` (KI-982, as toldAsNew decides it): with askedLine.
  */
-export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects: ReadonlyMap<string, SubjectInput>, people = false, unseen: ReadonlySet<string> = new Set()): string {
+export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects: ReadonlyMap<string, SubjectInput>, people = false, unseen: ReadonlySet<string> = new Set(), newStory = false): string {
   const spec = shot.spec;
   const heard = wordsOver(words, shot);
   const cast = shot.subjects.map((x) => (subjects.get(x.subjectKey) ? subjectLine(subjects.get(x.subjectKey)!, x.detail, unseen.has(x.subjectKey)) : null)).filter((x): x is string => x !== null);
@@ -484,10 +574,74 @@ export function shotBrief(shot: ShotInput, words: readonly StageWord[], subjects
     spec.mustShow.length ? `  must show: ${spec.mustShow.map((m) => m.detail).join('; ')}` : null,
     spec.mustAvoid.length ? `  must avoid: ${spec.mustAvoid.map((m) => m.text).join('; ')}` : null,
     spec.overlays.length ? `  overlays: ${spec.overlays.map((o) => `${o.kind} "${o.text}"`).join('; ')}` : null,
+    newStory ? askedLine(shot, heard) : null,
     `  words heard (id text): ${heard.length ? heard.map((w) => `${w.id} ${w.text}`).join(' ') : '(none: a silence; use no word cues, keep it to a camera move)'}`,
   ]
     .filter((x): x is string => x !== null)
     .join('\n');
+}
+
+/** Why shots are staged again (KI-982): what the choreographer is told of it, as it is. */
+export type RestageWhy = 'sent-back' | 'director' | 'rule' | 'rule-again' | 'not-drawn' | 'look';
+
+const RESTAGE_WHY: Record<RestageWhy, string> = {
+  'sent-back': 'these shots of the last video were sent back with the notes below.',
+  director:
+    'the director read these shots as staged, before anything was drawn, and sends them back with the notes below.',
+  rule: 'as staged, and before anything is rendered, these shots break a rule of the stage, as the notes below say.',
+  'rule-again': 'this staging broke the rule, do not repeat it. The notes below say which rule, and what to do.',
+  'not-drawn': 'a place or a thing these shots were staged with could not be drawn, as the notes below say.',
+  look: 'pictures of these shots were judged below the bar, for the reasons below.',
+};
+
+/**
+ * KI-982, a new story: the rounds whose reasons are read on the scenes as code built them, so their figures are not
+ * always the answer's own.
+ */
+const AS_BUILT: ReadonlySet<RestageWhy> = new Set(['rule', 'rule-again', 'look']);
+const SPACING_NOTE =
+  'Code moves people a little for spacing, so the figures in a note are of the scene as built and may differ from ' +
+  'the staging shown.';
+
+/**
+ * A scene's answer as the next round is shown it: its own keys, word ids and figures, without the parts that say
+ * nothing (null, an empty list, "no"). A danger of "no" is said: it means the people there do not know of it.
+ */
+export function stagingShown(scene: object): string {
+  const empty = (key: string, v: unknown) =>
+    v === null || v === undefined || (v === false && key !== 'danger') || (Array.isArray(v) && !v.length);
+  return JSON.stringify(scene, (key, v: unknown) => (key === 'shotKey' || (key && empty(key, v)) ? undefined : v));
+}
+
+/**
+ * KI-982 (LOOK-2), a new story: the head of a re-staging. Every round said "rendered and judged below the bar" and
+ * showed only the notes, so the choreographer staged the whole shot anew from its brief: what was good about it was
+ * lost with what was not, and a round could mend one rule and break two. It says truly why the shots come back, and
+ * shows each the staging it has now (`now`; a shot with none is staged from its brief).
+ */
+function restagingHead(
+  fixes: readonly (readonly [string, readonly string[]])[],
+  why: RestageWhy,
+  now: ReadonlyMap<string, object>,
+): string[] {
+  const again = why === 'rule-again';
+  const how = again
+    ? 'Stage the shot another way, and answer with the whole scene.'
+    : 'Change only what the notes need and keep everything else as it is; answer with the whole scene all the same. ' +
+      'A person or a pose it already uses needs no new request, unless a note says otherwise.';
+  const shown = fixes.some(([k]) => now.has(k));
+  return [
+    `RE-STAGING: ${RESTAGE_WHY[why]}`,
+    shown
+      ? `Under a shot's notes is the staging it has now, without its empty parts. ${how}`
+      : 'Stage them so that each note is met.',
+    ...(shown && AS_BUILT.has(why) ? [SPACING_NOTE] : []),
+    ...fixes.flatMap(([k, f]) => {
+      const scene = now.get(k);
+      return [`- ${k}: ${f.join('; ')}`, ...(scene ? [`  staged now: ${stagingShown(scene)}`] : [])];
+    }),
+    '',
+  ];
 }
 
 export function choreographyPrompt(a: {
@@ -503,17 +657,27 @@ export function choreographyPrompt(a: {
   fixes?: ReadonlyMap<string, readonly string[]>;
   /** A re-staging where the choreographer may add people: the people the render added before it (PILOT-FIX-6). */
   extras?: BriefExtras | null;
+  /** A new story (KI-982): each shot with askedLine, and a re-staging with its own head (restagingHead). */
+  newStory?: boolean;
+  /** Why a new story's shots with `fixes` are staged again, and the staging each has now (KI-982). */
+  again?: { why: RestageWhy; now: ReadonlyMap<string, object> };
 }): string {
+  const told = toldAsNew(a.guide, a.newStory);
   const subjects = new Map(a.subjects.map((s) => [s.key, s]));
-  const fixes = [...(a.fixes ?? new Map<string, readonly string[]>()).entries()].filter(([, f]) => f.length);
+  // A round's fixes come whole with each of its calls. A new story's call is told its own shots' alone (KI-982): it
+  // stages no other, and each now comes with a staging to read.
+  const here = new Set(a.shots.map((s) => s.key));
+  const given = [...(a.fixes ?? new Map<string, readonly string[]>()).entries()].filter(([, f]) => f.length);
+  const fixes = told ? given.filter(([k]) => here.has(k)) : given;
   return [
-    ...(fixes.length ? ['RE-STAGING: these shots were rendered and judged below the bar. Stage them again and FIX:', ...fixes.map(([k, f]) => `- ${k}: ${f.join('; ')}`), ''] : []),
+    ...(fixes.length && told ? restagingHead(fixes, a.again?.why ?? 'sent-back', a.again?.now ?? new Map()) : []),
+    ...(fixes.length && !told ? ['RE-STAGING: these shots were rendered and judged below the bar. Stage them again and FIX:', ...fixes.map(([k, f]) => `- ${k}: ${f.join('; ')}`), ''] : []),
     `VIDEO: ${a.title}`,
     `SECTION ${a.section}: ${a.shots.length} shot(s) to stage.`,
     `PACING: no shot longer than ${(a.guide.pacing.maxShotMs / 1000).toFixed(0)} s; about ${a.guide.pacing.cutsPerSentence} camera beat(s) per sentence${a.guide.pacing.jokesPerMinute !== null ? `; about ${a.guide.pacing.jokesPerMinute} comic beats a minute` : ''}; nothing still for more than ${(a.guide.pacing.maxStaticHoldMs / 1000).toFixed(1)} s.`,
     '',
     a.plan ? planBrief(a.plan, a.cast, a.extras ?? null) : `${castBrief(a.cast)}\n(no cast plan: new characters may be requested, one person each with a costume and features)`,
     '',
-    ...a.shots.map((s) => shotBrief(s, a.words, subjects, stagingRules(a.guide.profile)?.people ?? false, unseenOf(a.plan).subjects)),
+    ...a.shots.map((s) => shotBrief(s, a.words, subjects, stagingRules(a.guide.profile)?.people ?? false, unseenOf(a.plan).subjects, told)),
   ].join('\n');
 }

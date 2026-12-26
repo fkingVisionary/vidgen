@@ -13,7 +13,7 @@ import { cartoonWithoutGuide, stagingRules, visualPolicy } from '../visual-polic
 import { kindDrawingsAtMost } from './kinds.ts';
 import { directReviewCalls } from './direct-review.ts';
 import { afterSetsHeard } from './state.ts';
-import { decideStoryKeys, ownCast } from './story-keys.ts';
+import { decideStoryKeys, isNewStory, ownCast } from './story-keys.ts';
 import type { CastNeed } from './types.ts';
 
 /**
@@ -246,14 +246,16 @@ export function estimateRender(given: Omit<RenderInputs, 'storyboard'>, provider
   // STAGEKEEP-1 (KI-896, F11): the estimate is not changed here: it prices a call for every section, though a render
   // that takes kept scenes ('on') asks fewer. A kept story's estimate would count only the shots not taken.
   const calls = callGroups(staged);
-  const system = choreographySystemPrompt(inputs.guide.content).length;
+  // A new story's calls are worded with more (KI-982), and priced as they are worded.
+  const newStory = isNewStory(inputs.cast.keys);
+  const system = choreographySystemPrompt(inputs.guide.content, newStory).length;
   const mock = providers.ai.info.mock;
   const batchFactor = providers.ai.batch?.priceFactor ?? 1;
   let aiUsd: number | null = 0;
   const add = (usd: number | null) => (aiUsd = usd === null || aiUsd === null ? null : aiUsd + usd);
   let dearestChoreography = 0;
   for (const s of calls) {
-    const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content }).length;
+    const chars = system + choreographyPrompt({ title, section: s.key, shots: s.shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, newStory }).length;
     const listed = mock ? 0 : aiCallUsd(providers.ai.info.name, providers.ai.info.rates, chars, choreographyOutputTokens(s.shots.length, sound), opts.model);
     const usd = listed === null ? null : roundUsd(listed * batchFactor);
     dearestChoreography = Math.max(dearestChoreography, usd ?? 0);
@@ -278,7 +280,7 @@ export function estimateRender(given: Omit<RenderInputs, 'storyboard'>, provider
   add(look === null ? null : look * lookBatches * 2);
   add(dearestChoreography);
   // The director's reads, and its re-staging priced as the dearest first-staging call (a call of as many scenes).
-  const director = opts.directReview && !mock ? directReviewCalls(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : { reads: [], sentBackCalls: 0 };
+  const director = opts.directReview && !mock ? directReviewCalls(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL, newStory) : { reads: [], sentBackCalls: 0 };
   for (const r of director.reads) {
     const listed = aiCallUsd(providers.ai.info.name, providers.ai.info.rates, r.chars, r.outputTokens, opts.model);
     add(listed === null ? null : roundUsd(listed * batchFactor));

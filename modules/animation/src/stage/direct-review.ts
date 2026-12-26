@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { unseenOf } from './plan.ts';
+import { MAX_ACTORS, facesLeft } from './rules.ts';
 import type { ChoreographyOutput, SceneOutput } from './schemas.ts';
-import type { CastPlan, ShotInput, StageWord } from './types.ts';
+import { NEW_STORY_SUFFIX, type CastPlan, type ShotInput, type StageWord } from './types.ts';
 
 /**
  * DIRECT-REVIEW (SW-133, KI-874): a director reads each scene's staging, as the choreographer answered it, before
@@ -11,6 +13,12 @@ import type { CastPlan, ShotInput, StageWord } from './types.ts';
  * KI-881): a scene whose words point at something not on stage scores as confusing, and its notes name the object.
  */
 export const DIRECT_REVIEW_PROMPT_VERSION = 'direct-review-2';
+/**
+ * KI-982: the version of the director's words a render asks with: a new story's he is told more. A read kept with a
+ * scene is held against it (keptReads), so one made with other words is made again.
+ */
+export const directReviewVersion = (newStory = false): string =>
+  newStory ? `${DIRECT_REVIEW_PROMPT_VERSION}+${NEW_STORY_SUFFIX}` : DIRECT_REVIEW_PROMPT_VERSION;
 export const DIRECT_REVIEW_TASK = 'animation.direct-review';
 /** A scene the director scores under this (of 10) is sent back to the choreographer once. */
 export const DIRECT_REVIEW_BAR = 7;
@@ -36,17 +44,24 @@ export const directReviewOutputTokens = (shots: number): number => Math.min(DIRE
  * render staged them: 953 characters a scene on average.
  */
 export const DIRECT_REVIEW_CHARS_PER_SCENE = 1_000;
+/**
+ * KI-982: what a new story's read takes besides, for the estimate: each scene's purpose and mood, and once a read the
+ * names of what the story has. An allowance for some 45 names and a sentence of purpose, not a measurement.
+ */
+export const NEW_STORY_CHARS = { perScene: 150, perRead: 1_200 } as const;
 
 /**
  * The director's calls for a render of `staged` choreographed shots, as the estimate prices them: its reads (runs of
  * 15, each with its prompt's length in characters and its answer's ceiling in tokens), and the most runs of `perCall`
- * scenes it may send back to the choreographer.
+ * scenes it may send back to the choreographer. `newStory` (KI-982): with what a new story's reads are told besides.
  */
-export function directReviewCalls(staged: number, perCall: number, systemChars = directReviewSystemPrompt().length): { reads: { chars: number; outputTokens: number }[]; sentBackCalls: number } {
+export function directReviewCalls(staged: number, perCall: number, newStory = false): { reads: { chars: number; outputTokens: number }[]; sentBackCalls: number } {
   if (!staged) return { reads: [], sentBackCalls: 0 };
+  const each = DIRECT_REVIEW_CHARS_PER_SCENE + (newStory ? NEW_STORY_CHARS.perScene : 0);
+  const once = directReviewSystemPrompt(newStory).length + (newStory ? NEW_STORY_CHARS.perRead : 0);
   const reads = Array.from({ length: Math.ceil(staged / DIRECT_REVIEW_SHOTS_PER_CALL) }, (_, i) => {
     const n = Math.min(DIRECT_REVIEW_SHOTS_PER_CALL, staged - i * DIRECT_REVIEW_SHOTS_PER_CALL);
-    return { chars: systemChars + n * DIRECT_REVIEW_CHARS_PER_SCENE, outputTokens: directReviewOutputTokens(n) };
+    return { chars: once + n * each, outputTokens: directReviewOutputTokens(n) };
   });
   return { reads, sentBackCalls: Math.ceil(Math.max(1, Math.floor(staged * DIRECT_REVIEW_MAX_SHARE)) / perCall) };
 }
@@ -88,18 +103,43 @@ export type DirectScore = DirectReviewOutput['scenes'][number];
 /** One read as the render saves it: the scores, or why it was not made. */
 export const DirectReviewSaved = z.object({ scores: z.array(DirectReviewOutput.shape.scenes.element), note: z.string().nullable() });
 
-export function directReviewSystemPrompt(): string {
+/** KI-982, a new story: the band of a scene that is only a scene, with the big moment staged like any other. */
+const FLAT_REVEAL = '; a reveal or a turn staged like any other shot';
+
+/**
+ * KI-982, a new story: what the director is told besides. What the story has and who is never shown (LOOK-8): he asked
+ * for things nobody would draw, and a scene told without a person who is never shown read as one with somebody missing.
+ * Whom the stage turns (STAGE-M1): the re-staging cannot change it. A run of like pictures (RHYTHM-4): he alone reads
+ * the scenes side by side. No score is given for it: the scenes sent back stay the weakest, at most their share.
+ */
+const NEW_STORY_NOTES = [
+  "The request lists the story's people, things and places by name, and anyone the video never shows. A scene told " +
+    'without someone who is never shown is right: never mark it down for that, and never ask for them. Your notes ' +
+    'use what is listed. You may ask for one more ordinary person where a scene needs one (a clerk, an onlooker), but ' +
+    'never for a new thing or place: nobody would draw it.',
+  'The stage turns people itself: each faces the middle of the group they stand in, someone alone the middle of the ' +
+    'picture, and someone walking on or off the way they walk. The staging says how each will face. Ask for a ' +
+    'different place, not a turn.',
+  'Read the scenes in order. Where three or more in a row show the same people in the same place at about the same ' +
+    'size, name the one that should differ and how, with what the scene already has: a closer or wider camera, ' +
+    'another of their poses, or an object used. Weigh it as you see it: only a scene you score under ' +
+    `${DIRECT_REVIEW_BAR} is staged again.`,
+];
+
+/** The director's system prompt; `newStory` (KI-982): with FLAT_REVEAL and NEW_STORY_NOTES. */
+export function directReviewSystemPrompt(newStory = false): string {
   return [
     'You are the director of an animated explainer. The pictures are flat cut-out cartoon drawings: people and objects on a painted set. A scene moves only by what its staging says: people enter and leave from a side on a word, stand at a place across the picture (x from 0 at the left to 1 at the right), change to another drawing of themselves (a pose) on a word, talk (their mouth moves) over words, hop on a word; objects are placed and moved by keyframes; the camera holds, punches in or pans on a word. A narrator speaks over every scene; the people of the story do not speak aloud.',
     'You read the choreographer\'s staging of each scene before anything is drawn for it, beside the words spoken over it and what the storyboard asks it to show, and you send back the scenes that would not tell their words well. Fixing one now costs a few cents; once it is drawn, much more.',
     'Score each scene from 1 to 10:',
     '- 9-10: excellent. What the words say is acted out as they say it; every person on stage has a reason to be there and does something that fits the moment; the eye knows where to look; the camera serves the beat.',
     '- 7-8: good. Clear and fitting, with at most a small missed chance.',
-    '- 5-6: generic. The right people are there but they stand about; the scene would fit almost any line; the key moment of the words has no action, reaction or camera beat on it; one pose held through several beats.',
+    '- 5-6: generic. The right people are there but they stand about; the scene would fit almost any line; the key moment of the words has no action, reaction or camera beat on it; one pose held through several beats' + (newStory ? FLAT_REVEAL : '') + '.',
     '- 3-4: confusing or wrong. It shows something else than the words, people face away from whom they deal with, the person the words are about is missing or lost in a crowd, what the words point at is not on stage ("look at that billion" with no money in the picture), an action lands long before or after its words.',
     '- 1-2: broken. Nothing the words need is shown.',
     'Judge the staging only: never the drawings themselves, colours, the narration\'s wording, captions or the narrator (he is added in a corner later). A short scene (under about 2 seconds) needs only one clear picture. A scene that carries on an action from the scene before it may keep that framing.',
     'For each scene under 7, give up to three notes, each one concrete change the choreographer can make with what the story has: who, what they do or where they go, and on which word ("on \'verdict\' the judge changes to a pose striking the gavel and the camera punches in on him"; "the two guards stand either side of the dock facing it, not in a row with the lawyer"). Prefer the people, poses, objects and place the scene already uses; ask for a new pose only where the moment needs one. Where the words point at something ("look at", "this", "that", "here", an amount), name the object of the story that shows it on that word: money as the money itself (stacked notes, sacks of cash), never a written figure. Never ask for words on screen. For a scene of 7 or more, give no notes.',
+    ...(newStory ? NEW_STORY_NOTES : []),
     'Answer every scene you are given, by its key, once.',
   ].join('\n');
 }
@@ -110,10 +150,29 @@ function wordsOf(shot: Pick<ShotInput, 'startMs' | 'endMs'>, words: readonly Sta
 }
 
 /**
- * One scene's staging as the director reads it: who is on stage (by name), where, from which word to which, in which
- * pose; the objects; the camera. Word references are the words said ("on 'verdict' (2.4 s)").
+ * KI-982: whether each person of a scene will face left once the stage has turned them: as facesLeft says, but someone
+ * alone who walks on keeps the way they walk (places.ts, faceTheAction).
  */
-export function stagingText(scene: SceneOutput, ctx: { shot: Pick<ShotInput, 'startMs' | 'endMs'>; words: readonly StageWord[]; names: ReadonlyMap<string, string> }): string {
+function facedAs(scene: SceneOutput): boolean[] {
+  const from = scene.actors.length === 1 ? scene.actors[0]!.enter.from : null;
+  if (from === 'left' || from === 'right') return [from === 'right'];
+  return facesLeft(scene.actors.slice(0, MAX_ACTORS).map((a) => a.x));
+}
+
+/**
+ * One scene's staging as the director reads it: who is on stage (by name), where, from which word to which, in which
+ * pose; the objects; the camera. Word references are the words said ("on 'verdict' (2.4 s)"). `newStory` (KI-982):
+ * each person faces the way the stage will turn them (facedAs), not the way the answer said, which it overwrites.
+ */
+export function stagingText(
+  scene: SceneOutput,
+  ctx: {
+    shot: Pick<ShotInput, 'startMs' | 'endMs'>;
+    words: readonly StageWord[];
+    names: ReadonlyMap<string, string>;
+    newStory?: boolean;
+  },
+): string {
   const byId = new Map(ctx.words.map((w) => [w.id, w] as const));
   const on = (id: string | null | undefined): string => {
     if (!id) return 'the start';
@@ -125,8 +184,10 @@ export function stagingText(scene: SceneOutput, ctx: { shot: Pick<ShotInput, 'st
   const lines: string[] = [];
   lines.push(`set: ${scene.set ? name(scene.set) : `a plain colour${scene.colour ? ` (${scene.colour})` : ''}`}${scene.floor ? `, on ${scene.floor}` : ''}`);
   if (!scene.actors.length) lines.push('people: nobody');
-  for (const a of scene.actors) {
-    const parts = [`${name(a.character)} (${a.id}) at x ${x(a.x)}, ${x(a.height)} of the picture tall, facing ${a.flip ? 'left' : 'right'}`];
+  const turned = ctx.newStory ? facedAs(scene) : null;
+  for (const [i, a] of scene.actors.entries()) {
+    const left = turned?.[i] ?? a.flip;
+    const parts = [`${name(a.character)} (${a.id}) at x ${x(a.x)}, ${x(a.height)} of the picture tall, facing ${left ? 'left' : 'right'}`];
     parts.push(a.enter.from === 'none' ? (a.enter.at ? `there from ${on(a.enter.at)}` : 'there from the start') : `enters from the ${a.enter.from} on ${on(a.enter.at)}`);
     if (a.exit) parts.push(`leaves to the ${a.exit.to} on ${on(a.exit.at)}`);
     if (a.poses.length) parts.push(`poses: ${a.poses.map((p) => `${p.pose} on ${on(p.at)}`).join(', ')}`);
@@ -165,19 +226,80 @@ export interface DirectReviewShot {
   scene: SceneOutput;
 }
 
-/** The director's request for one run of neighbouring scenes. */
-export function directReviewPrompt(o: { title: string; shots: readonly DirectReviewShot[]; words: readonly StageWord[]; names: ReadonlyMap<string, string>; total: number }): string {
-  const out = [`Story: ${o.title}`, `${o.shots.length} scene(s) of the story's ${o.total}, in order.`, ''];
+/** KI-982: what a new story has, by name, and the people it never shows (unseenOf): the director's notes keep to it. */
+export interface DirectReviewCast {
+  people: string[];
+  things: string[];
+  places: string[];
+  neverShown: string[];
+}
+
+/**
+ * The lists of a cast plan, with the people the first staging asks for besides (`answers`: they are staged too).
+ * Someone never shown is in no other list, though the plan may hold a drawing of them.
+ */
+export function directReviewCast(
+  plan: Pick<CastPlan, 'characters' | 'props' | 'sets' | 'unseen'>,
+  answers: readonly (ChoreographyOutput | null)[] = [],
+): DirectReviewCast {
+  const hidden = unseenOf(plan);
+  const names = (items: readonly { name: string }[]) => [...new Set(items.map((x) => x.name.trim()).filter(Boolean))];
+  const shown = plan.characters.filter(
+    (c) => !hidden.characters.has(c.key) && !hidden.subjects.has(c.subjectKey ?? ''),
+  );
+  return {
+    people: names([...shown, ...answers.flatMap((o) => o?.newCast.characters ?? [])]),
+    things: names(plan.props),
+    places: names(plan.sets),
+    neverShown: names(plan.unseen ?? []),
+  };
+}
+
+/** Those lists as the request's lines (an empty one leaves none). */
+function castLines(cast: DirectReviewCast): string[] {
+  const line = (label: string, names: readonly string[]) => (names.length ? [`${label}: ${names.join('; ')}`] : []);
+  return [
+    ...line("The story's people", cast.people),
+    ...line("The story's things", cast.things),
+    ...line("The story's places", cast.places),
+    ...line('Never shown in this video', cast.neverShown),
+  ];
+}
+
+/**
+ * The director's request for one run of neighbouring scenes. `newStory` (KI-982): with what the story has (`cast`),
+ * each shot's purpose and mood, and the way each person will face.
+ */
+export function directReviewPrompt(o: {
+  title: string;
+  shots: readonly DirectReviewShot[];
+  words: readonly StageWord[];
+  names: ReadonlyMap<string, string>;
+  total: number;
+  newStory?: boolean;
+  cast?: DirectReviewCast;
+}): string {
+  const told = o.newStory && o.cast ? castLines(o.cast) : [];
+  const out = [`Story: ${o.title}`, `${o.shots.length} scene(s) of the story's ${o.total}, in order.`, ...told, ''];
   for (const { shot, brief, scene } of o.shots) {
     const said = wordsOf(shot, o.words).map((w) => w.written ?? w.text).join(' ');
     out.push(`## ${shot.key} (${((shot.endMs - shot.startMs) / 1000).toFixed(1)} s)${shot.beatTitle ? ` — ${shot.beatTitle}` : ''}`);
     out.push(`Words: "${said}"`);
     out.push(`Brief: ${brief}`);
+    if (o.newStory) out.push(...meantBy(shot));
     out.push('Staging:');
-    out.push(stagingText(scene, { shot, words: o.words, names: o.names }));
+    out.push(stagingText(scene, { shot, words: o.words, names: o.names, newStory: !!o.newStory }));
     out.push('');
   }
   return out.join('\n');
+}
+
+/** What the storyboard means a shot to do, and its mood, on one line (an empty part is left out, or the whole line). */
+function meantBy(shot: ShotInput): string[] {
+  const purpose = shot.spec?.purpose?.trim();
+  const mood = shot.spec?.mood?.trim();
+  const parts = [purpose && `Purpose: ${purpose}`, mood && `Mood: ${mood}`].filter(Boolean);
+  return parts.length ? [parts.join(' | ')] : [];
 }
 
 /** Runs of at most `size` neighbouring scenes, in order. */

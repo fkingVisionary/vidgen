@@ -47,7 +47,7 @@ import { eligibleTracks } from '../music/library.ts';
 import { tracksHeardBefore } from './render-history.ts';
 import { INFORMATION_CHECKS, effectCues, flairReport, sfxChecks, type SfxReport } from '../sfx/checks.ts';
 import { flairOf, mixEffectsOf, spotsOverSpeech } from '../sfx/flair.ts';
-import { soundStaging, type SoundStaging } from '../sfx/preview.ts';
+import { saveStorySound, soundStaging, storySoundStaging, type SoundStaging } from '../sfx/preview.ts';
 import { SOUND_EFFECT_OPERATION, ensureSounds } from '../sfx/library.ts';
 import { planSounds } from '../sfx/plan.ts';
 import { ChoreographyWithSoundOutput, ERA_RENDER_PROMPT_SUFFIX, SFX_PROMPT_VERSION, SceneWithSoundOutput, choreographySchema, sfxOf, type SceneSoundOutput } from '../sfx/prompt.ts';
@@ -77,7 +77,7 @@ import {
   type ReviewProp,
   type SheetItem,
 } from './direction.ts';
-import { DEFAULT_LOOK_THRESHOLD, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, askBatches, batches, castDefectNote, castDefectsOf, gradedLight, lookImages, lookJudgeSchema, lookPrompt, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type BatchAsked, type DefectOutcome, type LookCastDefect, type LookJudgeAnswer, type LookScene } from './look.ts';
+import { DEFAULT_LOOK_THRESHOLD, HEARD_LOOK_SUFFIX, LOOK_PROMPT_VERSION, LOOK_TASK, NARRATOR_MARK_SUFFIX, SPOKEN_LOOK_SUFFIX, askBatches, batches, castDefectNote, castDefectsOf, gradedLight, heardAndShown, lookImages, lookJudgeSchema, lookPrompt, lookPromptVersion, lookSystemPrompt, lookThresholdOf, sceneCast, scoreOf, type BatchAsked, type DefectOutcome, type LookCastDefect, type LookJudgeAnswer, type LookScene } from './look.ts';
 import {
   FEW_ASKS,
   PictureFaults,
@@ -120,7 +120,7 @@ import { inSolids, solidsCheck } from './in-solids.ts';
 import { headsCheck, headsOnLines } from './heads.ts';
 import { dangerCheck, dangersLeft } from './danger.ts';
 import { drawingsOf, movingAs } from './walking.ts';
-import { headedRight } from './heading.ts';
+import { facesOf, headedRight, type Faces } from './heading.ts';
 import { AFTER_SETS_MAX, afterDepthOf, inAfterSets, outOfAfterSets, placeRootOf, placesAfter, stateCheck, withAfterPictures, type PlacesAfter } from './state.ts';
 import { SEATED_POSE, type PlacesOf } from './places.ts';
 import { inClearedSets, placesWith, setsCleared, setsStaged, setsUndrawn, setsUnpainted, stillPainted } from './set-vehicles.ts';
@@ -131,18 +131,18 @@ import { SHOWN_RESTAGE_MAX, shownCheck, shownFixes, shownFlags, type ShownInput,
 import { drawnFill } from './drawn-fill.ts';
 import { thingsAbout } from './framed.ts';
 import { KIND_LEFT_OUT_NOTE, KIND_STAND_IN_NOTE, kindsCheck, storyThings } from './kinds.ts';
-import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt } from './prompts.ts';
+import { CHOREOGRAPHY_PROMPT_VERSION, STAGING_PROMPT_VERSION, choreographyPrompt, choreographySystemPrompt, toldAsNew, type RestageWhy } from './prompts.ts';
 import { askedAmong, askedNow, type AskedDrawing } from '../cast/asked.ts';
 import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
-import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
+import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagedNow, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEarlierNotes, withEmptyPops, type StagingProblem } from './staging.ts';
 import { ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
-import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
+import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewCast, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, directReviewVersion, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
 import { deleteChunks, storageChunkStore, sweepChunks } from './chunk-store.ts';
-import { castKeysCheck, decideStoryKeys, heldDrawings, isNewStory, ownAnswer, ownCast, ownKey, ownNeed, ownPath, ownPlan, ownsKey, redirectedIn, taggedRows } from './story-keys.ts';
-import { needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput, type StoryKeys } from './types.ts';
+import { castKeysCheck, decideStoryKeys, heldDrawings, isNewStory, ownAnswer, ownCast, ownKey, ownNeed, ownPath, ownPlan, ownScene, ownsKey, redirectedIn, taggedRows } from './story-keys.ts';
+import { NEW_STORY_SUFFIX, needOfPath, spritePath, type CastIndex, type CastNeed, type CastPlan, type CastPlanCharacter, type ShotInput, type StoryKeys } from './types.ts';
 import { SampleJobInput, isSampleInput } from '../sample/contract.ts';
 import { labelSample, sampleSource } from '../sample/render.ts';
 import { runSoundPreview } from '../sample/sound-preview-run.ts';
@@ -608,14 +608,19 @@ class RenderRun {
     // the order whatever the switch says, so a take an earlier attempt saved is carried on; a step never asked changes
     // nothing that is saved, and the version below is as it was.
     const keeps = !isSample(input) && !ctx.providers.ai.info.mock && !ctx.providers.image.info.mock;
-    // The prompt versions that reach the choreographer, under the conditions of the version below (never the art
-    // director's, the look judge's or the director's review's): part of what a kept scene was staged with.
-    const toldVersions = [CHOREOGRAPHY_PROMPT_VERSION, ...(sfx ? [SFX_PROMPT_VERSION] : []), ...(staging ? [STAGING_PROMPT_VERSION] : []), ...(era ? [ERA_RENDER_PROMPT_SUFFIX] : []), ...(coherentGroups(visualPolicy(inputs.guide.content.profile)) ? [MEMBERS_PROMPT_SUFFIX] : []), ...(scaled ? [SCALE_PROMPT_SUFFIX] : []), ...(maps ? [STAGED_MAPS_SUFFIX] : []), ...(charts ? [STAGED_CHARTS_SUFFIX] : []), ...(captioned ? [CAPTIONS_STAGING_SUFFIX] : [])];
     // Whose drawings this render's are, and whether the story is a new one, decided before anything it could tell is
     // asked or saved (KI-978): from what does not change while the story renders, so a Retry decides the same.
     const stored = await this.storyKeys(inputs, keeps);
+    // A new story is told more (KI-982): its saved progress and its kept staging are under those words. Every other
+    // render's version is what it was.
+    const newStory = this.newStory ? [NEW_STORY_SUFFIX] : [];
+    // Its look judge is told what is heard and what must be shown: never part of what its choreographer is told.
+    const heard = toldAsNew(inputs.guide.content, this.newStory) ? [HEARD_LOOK_SUFFIX] : [];
+    // The prompt versions that reach the choreographer, under the conditions of the version below (never the art
+    // director's, the look judge's or the director's review's): part of what a kept scene was staged with.
+    const toldVersions = [CHOREOGRAPHY_PROMPT_VERSION, ...(sfx ? [SFX_PROMPT_VERSION] : []), ...(staging ? [STAGING_PROMPT_VERSION] : []), ...(era ? [ERA_RENDER_PROMPT_SUFFIX] : []), ...(coherentGroups(visualPolicy(inputs.guide.content.profile)) ? [MEMBERS_PROMPT_SUFFIX] : []), ...(scaled ? [SCALE_PROMPT_SUFFIX] : []), ...(maps ? [STAGED_MAPS_SUFFIX] : []), ...(charts ? [STAGED_CHARTS_SUFFIX] : []), ...(captioned ? [CAPTIONS_STAGING_SUFFIX] : []), ...newStory];
     const stepOrder = ['direct', ...(keeps ? ['take'] : []), ...parts.map((p) => `choreograph.${p.key}`), ...(reviewed ? directReviewSteps(staged.length, CHOREOGRAPHY_SHOTS_PER_CALL) : []), ...(keeps ? runSteps('kept', staged.length) : []), 'review', ...(maps ? ['maps'] : []), ...runSteps('ownset', inputs.shots.length), ...prechecks, ...prechecks2, 'look.1', 'redraw.1', ...runSteps('restage', inputs.shots.length), 'look.2', 'redraw.2', 'render', 'mix'];
-    this.steps = new StepCheckpoint(ctx, stepOrder, `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}`);
+    this.steps = new StepCheckpoint(ctx, stepOrder, `${CHOREOGRAPHY_PROMPT_VERSION}+${ART_DIRECTION_PROMPT_VERSION}+${LOOK_PROMPT_VERSION}${sfx ? `+${SFX_PROMPT_VERSION}` : ''}${staging ? `+${STAGING_PROMPT_VERSION}` : ''}${era ? `+${ERA_RENDER_PROMPT_SUFFIX}` : ''}${spoken ? `+${SPOKEN_LOOK_SUFFIX}` : ''}${coherentGroups(visualPolicy(inputs.guide.content.profile)) ? `+${MEMBERS_PROMPT_SUFFIX}` : ''}${picked.modern ? `+${MODERN_ANCHORS_SUFFIX}` : ''}${scaled ? `+${SCALE_PROMPT_SUFFIX}` : ''}${maps ? `+${STAGED_MAPS_SUFFIX}` : ''}${charts ? `+${STAGED_CHARTS_SUFFIX}` : ''}${narrator ? `+${NARRATOR_MARK_SUFFIX}` : ''}${captioned ? `+${CAPTIONS_STAGING_SUFFIX}` : ''}${reviewed ? `+${DIRECT_REVIEW_PROMPT_VERSION}` : ''}${[...newStory, ...heard].map((x) => `+${x}`).join('')}`);
     if (!(await this.steps.load())) await ctx.progress('Saved progress from another version of the animation engine was ignored; starting again');
     this.faults = new PictureFaults(this.wait, this.steps.left(UNMADE, Unmade) ?? {}, ctx.job.attempts);
     this.wait.carry(this.steps.left(UNSURE, z.number().nonnegative()) ?? 0);
@@ -656,9 +661,8 @@ class RenderRun {
     let answers = await this.timed('choreograph', async () => {
       const out: (ChoreographyOutput | null)[] = [];
       // A render again after the Judge sent the last one back stages with its fixes (per shot, and "*" for every scene).
-      const judged = (isSample(this.input) ? undefined : this.input.fixes) ?? {};
       const calls = parts.map((part) => {
-        const fixes = new Map(part.shots.map((s) => [s.key, [...(judged[s.key] ?? []), ...(judged['*'] ?? [])].slice(0, 8)] as const).filter(([, f]) => f.length));
+        const fixes = new Map(part.shots.map((s) => [s.key, this.sentBackNotes(s.key)] as const).filter(([, f]) => f.length));
         return { section: part.key, shots: part.shots, ...(fixes.size ? { fixes } : {}) };
       });
       // SW-044: the sections not staged yet go to the AI's batch service first, as one batch at its price; each
@@ -666,6 +670,10 @@ class RenderRun {
       // STAGEKEEP-1 (KI-896): with the staging kept, only the shots it has no settled answer for are asked ('on'); in
       // every other mode these are the calls as they were.
       const asked = this.keptCalls(calls, staged);
+      // A shot of a new story sent back with a note is shown the scene the last render kept of it, where that is held
+      // ('on' alone holds any); with none it is staged from its brief and the note (KI-982).
+      const held = Object.entries(this.kept?.reserve ?? {}).map(([k, x]) => [k, x.scene as object] as const);
+      this.showNow(inputs, held.map(([k]) => k), briefPlan, new Map(held));
       const batched = await this.stageInBatch(asked, inputs, title, briefPlan);
       for (const call of asked) out.push(await this.choreograph(call.section, call.shots, inputs, title, briefPlan, call.fixes, undefined, batched));
       // DIRECT-REVIEW (SW-133): the director reads the first staging; the scenes it sends back are staged again once.
@@ -982,14 +990,17 @@ class RenderRun {
             if (--reading === 0) this.stepsMs.gaps = (this.stepsMs.gaps ?? 0) + (Date.now() - since);
           }
         };
+        const faces = await this.recordedFaces(todo.map(([path]) => path), cast);
         const place = async (path: string, key: string, got: GapsRead) => {
           if (got.bytes) {
             await mkdir(dirname(join(pub, path)), { recursive: true });
             await writeFile(join(pub, path), got.bytes);
           } else await this.download(got.key, join(pub, path));
-          // A drawing on the move heads the way the stage walks it (KI-858): one drawn heading left is mirrored.
-          if (movingAs(path) === 'walk') {
-            const turned = await headedRight(path, new Uint8Array(await readFile(join(pub, path))));
+          // A drawing on the move heads the way the stage walks it (KI-858): one drawn heading left is mirrored. So is
+          // one whose check recorded its person facing left (KI-982): the stage turns each as if it faced right.
+          if (movingAs(path) === 'walk' || faces.has(path)) {
+            const drawn = new Uint8Array(await readFile(join(pub, path)));
+            const turned = await headedRight(path, drawn, faces.get(path) ?? null);
             if (turned) await writeFile(join(pub, path), turned);
             if (turned) this.headed.add(path);
             else this.headed.delete(path);
@@ -1072,7 +1083,7 @@ class RenderRun {
         const named = (path: string) => /([^/]+\/[^/]+)\.png$/.exec(path)?.[1] ?? path;
         const off = this.poseOff.size ? `; ${this.poseOff.size} drawing(s) off their person's model (a head far too large or too small for the body), shown only where no other drawing of the person in the shot can stand in: ${[...this.poseOff].map(([path, by]) => `${named(path)} (${by}×)`).join(', ')}` : '';
         const rebased = this.poseReference.size ? `; ${this.poseReference.size} person(s) sized against one of their own drawings, their base drawing built unlike most of them: ${[...this.poseReference.values()].map(named).join(', ')}` : '';
-        const headed = this.headed.size ? `; ${this.headed.size} drawing(s) on the move drawn heading left, mirrored to head the way the stage walks them: ${[...this.headed].map(named).join(', ')}` : '';
+        const headed = this.headed.size ? `; ${this.headed.size} drawing(s) made facing or heading left, mirrored to face right as the stage takes them: ${[...this.headed].map(named).join(', ')}` : '';
         if (!this.poseScale.size && !kept && !off && !rebased && !headed && !again) return;
         const first = again ? `Poses, measured again (${again} drawing(s) new or drawn again)` : 'Poses';
         await ctx.progress(`${first}: ${this.poseScale.size} pose(s) drawn at their own size, so each person keeps one head size; ${kept} change(s) of pose moved sideways, so the head stays in place${off}${rebased}${headed}`, { step: 'poses', scaled: this.poseScale.size, kept, offModel: this.poseOff.size, rebased: this.poseReference.size, headed: this.headed.size, ...(again ? { again } : {}) });
@@ -1416,6 +1427,13 @@ class RenderRun {
       // KI-896: what counts against a shot's staging is what the render itself counts (stagingFaults): a map shot's
       // people rule and a presented scene's are not faults of the staging.
       const stagingKept = await this.keepStaging({ inputs, staged, final: spec.scenes, reports, left: stagingFaults(stagingLeft, { maps: built.maps, presented: new Set(built.narrated?.modes?.presented ?? []) }), look: look.scenes });
+      // KI-982: what the story's sound was planned from is kept beside its render.
+      if (soundIn) {
+        const { scenes, words } = soundIn;
+        const { offsetMs, cueScenes } = assembled;
+        const heard = { durationMs: spec.durationMs, offsetMs, scenes, words, answers: this.sounds, cueScenes };
+        await this.keepSound(heard, source, mock);
+      }
       // KI-978: what became of the cast's words and of the poses the scenes stage, counted, so none is lost unsaid.
       const stagedNotes = [...plan.notes, ...this.restagedNotes];
       const poses = this.stagedCast ? posesTold(stagedNotes, built.planned) : null;
@@ -1553,9 +1571,15 @@ class RenderRun {
   private keyGuard: { keys: StoryKeys; held: number; others: number; redirected: Set<string> } | null = null;
   /**
    * Whether this story files its drawings under its own tag (KI-978): never a sample, a story from before the tags
-   * (story 1), nor any story while the switch is off. The prompts are given it; none of them prints it yet.
+   * (story 1), nor any story while the switch is off. The prompts are given it, and tell a new story more (KI-982).
    */
   private newStory = false;
+  /**
+   * KI-982: the staging each shot of the round at hand has as the round begins (showNow), shown to the choreographer
+   * with its notes. Fixed for the round: a call asked in the round's batch and the same one asked alone, or again
+   * after a restart, are word for word the same.
+   */
+  private now: ReadonlyMap<string, SceneOutput> = new Map();
   /** Whether the channel's cast is planned by its staging rules (KI-978: checkCastPlan's `staged`). */
   private stagedCast = false;
   /** What planning a round of re-staged shots noted (KI-978): counted in the report with the story's own notes. */
@@ -1610,7 +1634,7 @@ class RenderRun {
   private poseHead = new Map<string, PoseHead>();
   /** Pose sprite drawn off its person's model → how many times too large its head is for its body (KI-796). */
   private poseOff = new Map<string, number>();
-  /** Drawings on the move drawn heading left, mirrored as they are fetched to head right as the stage walks them (KI-858). */
+  /** Drawings made heading left on the move (KI-858) or recorded facing left (KI-982), mirrored as they are fetched. */
   private headed = new Set<string>();
   /** A person's base drawing → the drawing of theirs they are sized against instead, where most are built unlike the base (KI-796). */
   private poseReference = new Map<string, string>();
@@ -1658,7 +1682,7 @@ class RenderRun {
     if (inputs.storyboard.row.status !== 'APPROVED') throw new NonRetryableError(`Storyboard v${input.version} is ${inputs.storyboard.row.status}, not approved: only an approved version is rendered`);
     const assemblyId = inputs.storyboard.row.voiceAssemblyId;
     if (!assemblyId) throw new NonRetryableError(`Storyboard v${input.version}'s narration no longer exists`);
-    return { inputs, what: `storyboard v${input.version}`, narration: () => orStopped(cfg.narrationAudio(assemblyId), ctx.signal), metadata: { storyboardId: input.storyboardId, storyboardVersion: input.version } };
+    return { inputs, what: `storyboard v${input.version}`, narration: () => orStopped(cfg.narrationAudio(assemblyId), ctx.signal), metadata: { storyboardId: input.storyboardId, storyboardVersion: input.version }, voiceAssemblyId: assemblyId };
   }
 
   /** The narrator's approved vector set from the channel's brand registry (as the episode's frame render reads it), as public-dir downloads. */
@@ -2587,9 +2611,12 @@ class RenderRun {
       return answers;
     }
     const names = namesOf(plan, answers);
-    const system = directReviewSystemPrompt();
+    // A new story's read is told what the story has and who is never shown, and more of each scene (KI-982).
+    const newStory = this.newStory;
+    const system = directReviewSystemPrompt(newStory);
+    const told = newStory ? { newStory, cast: directReviewCast(plan, answers) } : {};
     const reads = reviewRuns(items).map((run, i) => {
-      const content = directReviewPrompt({ title, shots: run, words: inputs.words, names, total: items.length });
+      const content = directReviewPrompt({ title, shots: run, words: inputs.words, names, total: items.length, ...told });
       const request: ObjectGenerationRequest<DirectReviewOutput> = {
         task: DIRECT_REVIEW_TASK,
         schema: DirectReviewOutput,
@@ -2609,7 +2636,7 @@ class RenderRun {
         content,
         request,
         estimate: aiCallUsd(info.name, info.rates, system.length + content.length, directReviewOutputTokens(run.length), cfg.model ?? cfg.priceModel),
-        ledger: { task: DIRECT_REVIEW_TASK, shots: run.map((r) => r.shot.key), promptVersion: DIRECT_REVIEW_PROMPT_VERSION },
+        ledger: { task: DIRECT_REVIEW_TASK, shots: run.map((r) => r.shot.key), promptVersion: directReviewVersion(newStory) },
       };
     });
     const summarize = (x: ObjectGenerationResult<DirectReviewOutput>) => ({ scenes: x.object.scenes.length, under: x.object.scenes.filter((y) => y.score < DIRECT_REVIEW_BAR).map((y) => y.shotKey) });
@@ -2679,6 +2706,7 @@ class RenderRun {
     // A scene the re-staging does not answer keeps the staging it had, with its pops and its sound (as KI-870).
     const priorAnswered = new Map(this.answered);
     const priorSounds = new Map(this.sounds);
+    this.showNow(inputs, [...fixes.keys()], plan, priorAnswered);
     // The round's runs (redirectStep names them as runStep('redirect', i) does), saved, asked or left unasked.
     const redirected = (await this.roundAnswers('redirect', runs, round, inputs, title, plan)).filter((o): o is ChoreographyOutput => !!o);
     const merged = withRedirected(answers, redirected, new Set(fixes.keys()));
@@ -2705,11 +2733,11 @@ class RenderRun {
    */
   private choreographyCall(section: string, shots: RenderInputs['shots'], inputs: RenderInputs, title: string, plan: CastPlan, fixes?: ReadonlyMap<string, readonly string[]>, step?: string) {
     const { ctx, cfg } = this;
-    const system = choreographySystemPrompt(inputs.guide.content);
+    const system = choreographySystemPrompt(inputs.guide.content, this.newStory);
     // A re-staging is told the people the render added before it (PILOT-FIX-6): in the cast list by key, and how many
     // more it may add. A section's first call is asked as it was (the sections are asked together, as one batch).
     const extras = (step || this.keptExtras.length) && addsPeople(inputs.guide.content) ? { added: this.extras, left: Math.max(0, this.extraLimit - genericExtrasOf(this.extras).length), limit: this.extraLimit } : null;
-    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}) });
+    const content = choreographyPrompt({ title, section, shots, words: inputs.words, subjects: inputs.subjects, cast: inputs.cast, guide: inputs.guide.content, plan, ...(fixes ? { fixes } : {}), ...(extras ? { extras } : {}), ...(this.newStory ? { newStory: true, again: { why: restageWhy(step), now: this.now } } : {}) });
     // A channel with sound effects asks for each scene's sound too (SW-030); every other channel's call is what it was.
     const { sound, savedAs } = this.savedCall(inputs);
     // A channel whose pops are off is asked for none: its answer schema has no pops field (SW-031).
@@ -2742,6 +2770,35 @@ class RenderRun {
       }),
       ledger: (attempt: number) => ({ task: 'animation.choreograph', section, shots: shots.map((x) => x.key), promptVersion: CHOREOGRAPHY_PROMPT_VERSION, restage: !!step, attempt }),
     };
+  }
+
+  /** The notes a shot was sent back with for this render (the Judge's, the owner's): its own and those for every scene. */
+  private sentBackNotes(shotKey: string): string[] {
+    const judged = (isSample(this.input) ? undefined : this.input.fixes) ?? {};
+    return [...(judged[shotKey] ?? []), ...(judged['*'] ?? [])].slice(0, 8);
+  }
+
+  /** KI-982: the notes a shot was staged by before a later round: those it was sent back with, and the director's. */
+  private earlierNotes(shotKey: string): string[] {
+    const sent = this.director?.sentBack.includes(shotKey);
+    const directed = sent ? (this.director!.scores.find((s) => s.shotKey === shotKey)?.issues ?? []) : [];
+    return [...this.sentBackNotes(shotKey), ...directed];
+  }
+
+  /** KI-982: what a new story's round that begins now shows of its shots (stagedNow); any other story's, nothing. */
+  private showNow(
+    inputs: RenderInputs,
+    shots: readonly string[],
+    plan: CastPlan,
+    answered: ReadonlyMap<string, object>,
+    planned?: readonly PlannedScene[],
+  ): void {
+    if (!toldAsNew(inputs.guide.content, this.newStory)) return;
+    const sets = new Set(plan.sets.map((x) => x.key));
+    // Whole answered scenes, whatever the staging checks read of them.
+    const keys = this.keyGuard?.keys;
+    const own = new Map([...answered].map(([k, scene]) => [k, ownScene(keys, scene as SceneOutput)] as const));
+    this.now = stagedNow({ shots, answered: own, sets, ...(planned ? { planned } : {}) });
   }
 
   /** How a choreographer call's answer is saved, and whether each scene's sound is saved with it (SW-030). */
@@ -2978,7 +3035,7 @@ class RenderRun {
     try {
       // Decision 3: what every call is told apart from its shots, and what it is told of each shot, by their content
       // (stagingTold: one function, so what its tests hold against the prompt is what this render keys by).
-      const { basis, ids, sound, popsOff } = stagingTold({ guide: a.inputs.guide.content, title: a.title, plan: a.directed, shots: a.staged, words: a.inputs.words, subjects: a.inputs.subjects, versions: a.versions, provider: ctx.providers.ai.info.name, model: cfg.model ?? cfg.priceModel ?? '', effort: cfg.effort, maxTokens: cfg.maxTokens });
+      const { basis, ids, sound, popsOff } = stagingTold({ guide: a.inputs.guide.content, title: a.title, plan: a.directed, shots: a.staged, words: a.inputs.words, subjects: a.inputs.subjects, versions: a.versions, provider: ctx.providers.ai.info.name, model: cfg.model ?? cfg.priceModel ?? '', effort: cfg.effort, maxTokens: cfg.maxTokens, newStory: this.newStory });
       this.keptWrite = { directed: a.directed, basis, ids, fileExtras: [] };
       const later = a.order.slice(a.order.indexOf('take') + 1);
       if (!saved && later.some((s) => this.steps.has(s))) {
@@ -3170,7 +3227,7 @@ class RenderRun {
         const records = [...Object.entries(take.taken), ...[...this.keptBack].flatMap((k) => (take.reserve[k] ? [[k, take.reserve[k]] as const] : []))];
         for (const [key, record] of records) {
           const read = record.director;
-          if (read?.version !== DIRECT_REVIEW_PROMPT_VERSION) continue;
+          if (read?.version !== directReviewVersion(this.newStory)) continue;
           if (this.cfg.directKeptRedo && read.score < DIRECT_REVIEW_BAR) continue;
           out.set(key, read);
         }
@@ -3260,7 +3317,7 @@ class RenderRun {
       const reads = new Map((this.director?.scores ?? []).filter((s) => !(s as { kept?: boolean }).kept).map((s) => [s.shotKey, s] as const));
       for (const [key, s] of settledOf(answers, staged.map((x) => x.key))) {
         const read = reads.get(key);
-        const mine: KeptDirectorRead | null = read ? { version: DIRECT_REVIEW_PROMPT_VERSION, score: read.score, issues: [...read.issues], sentBack: sentBackNow.has(key) } : null;
+        const mine: KeptDirectorRead | null = read ? { version: directReviewVersion(this.newStory), score: read.score, issues: [...read.issues], sentBack: sentBackNow.has(key) } : null;
         const record = take.mode === 'on' ? (take.taken[key] ?? (this.keptBack.has(key) ? take.reserve[key] : undefined)) : undefined;
         // Whose the answer is and the read it is kept with (settledFirst). KI-896: a scene the director sent back and
         // the choreographer staged again is kept with no read; it was kept with the read of the scene it replaced.
@@ -3429,6 +3486,63 @@ class RenderRun {
     const band = captionsBandOf(inputs.guide.content);
     const aspect = aspects ? (path: string) => aspects.get(path) ?? null : undefined;
     return stagingProblems({ rules, scenes: built.final, shots: inputs.shots, answered: this.answered, caught: built.caught, surfaces: this.stagedSurfaces(rules), ...(this.largeProps.size ? { large: { sprites: this.largeProps, maxHeight: MAX_LARGE_PROP_HEIGHT } } : {}), unknown: unknownCastOf(built.planned), cast, band, ...(aspect ? { aspect } : {}), flights: built.flights?.tallies });
+  }
+
+  /**
+   * KI-982: the way each of these poses was recorded facing by its drawing's check (facesOf), by path; a pose whose
+   * record does not say, and any other picture, is not in it.
+   */
+  private async recordedFaces(
+    paths: readonly string[],
+    cast: Pick<CastState, 'characters'>,
+  ): Promise<Map<string, Faces>> {
+    const asked = new Map<string, string>();
+    for (const path of paths) {
+      const need = needOfPath(path);
+      if (need?.kind !== 'pose') continue;
+      const [character, pose] = need.key.split('/') as [string, string];
+      const id = cast.characters.get(character);
+      if (id) asked.set(`${id}/${pose}`, path);
+    }
+    if (!asked.size) return new Map();
+    const ids = [...new Set([...asked.keys()].map((k) => k.split('/')[0]!))];
+    const rows = await this.ctx.db.castPose.findMany({
+      where: { characterId: { in: ids } },
+      select: { characterId: true, poseKey: true, qa: true },
+    });
+    return new Map(rows.flatMap((row) => {
+      const path = asked.get(`${row.characterId}/${row.poseKey}`);
+      const faces = facesOf(row.qa);
+      return path && faces ? [[path, faces] as const] : [];
+    }));
+  }
+
+  /**
+   * KI-982 (SOUND-1): keeps what a story's sound was planned from beside its render (StorySoundStaging), so that a
+   * finished story can later be given other sounds without its pictures being made again. Only written here. A write
+   * that fails is said and logged: the render is as finished without it.
+   */
+  private async keepSound(
+    planned: Omit<Parameters<typeof soundStaging>[0], 'narrationAssetId'>,
+    source: RenderSource,
+    mock: boolean,
+  ): Promise<void> {
+    const { ctx, input } = this;
+    if (isSample(input) || !source.voiceAssemblyId) return;
+    const { renderId, storyboardId, version } = input;
+    const { voiceAssemblyId } = source;
+    const of = { projectId: ctx.project.id, renderId, storyboardId, storyboardVersion: version, voiceAssemblyId };
+    try {
+      const kept = storySoundStaging({ ...planned, ...of, mock, savedAt: new Date().toISOString() });
+      const key = await saveStorySound(this.storage, kept);
+      ctx.logger.info({ renderId, key }, "what the story's sound was planned from is kept beside the render");
+    } catch (err) {
+      ctx.signal.throwIfAborted();
+      const why = err instanceof Error ? err.message : String(err);
+      ctx.logger.warn({ renderId, err: why }, "what the story's sound was planned from could not be kept");
+      const note = "The record of this story's sound could not be stored; the video is not changed by it";
+      await ctx.progress(note, { step: 'store' });
+    }
   }
 
   /**
@@ -4330,11 +4444,12 @@ class RenderRun {
     const saved = await this.steps.step(step, Saved, async () => {
       if (ctx.providers.ai.info.mock) return { scores: [], notes: [], defects: [], ran: false };
       const shots = new Map(inputs.shots.map((x) => [x.key, x]));
-      const scenes: LookScene[] = asking.map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, brief: briefOf(x.shotKey ? shots.get(x.shotKey) : undefined), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined), cast: sceneCast(inputs.guide.content, x) }));
+      const scenes: LookScene[] = asking.map((x) => ({ id: x.id, shotKey: x.shotKey ?? null, startMs: x.startMs, endMs: x.endMs, ...this.judgedOn(x.shotKey ? shots.get(x.shotKey) : undefined, inputs), light: gradedLight(x, x.shotKey ? shots.get(x.shotKey) : undefined), cast: sceneCast(inputs.guide.content, x) }));
       if (!scenes.length) return { scores: [], notes: [], defects: [], ran: false };
       const frames = await stillFrames(built.assembled.spec, scenes, join(dir, `frames-${step}`), { publicDir: pub, ...(cfg.browserExecutable ? { browserExecutable: cfg.browserExecutable } : {}), signal: ctx.signal });
       const anchor = this.anchors.character ? await forVision(this.anchors.character.bytes) : null;
-      const system = lookSystemPrompt(inputs.guide.content, !!anchor);
+      const system = lookSystemPrompt(inputs.guide.content, !!anchor, this.newStory);
+      const promptVersion = lookPromptVersion(inputs.guide.content, this.newStory);
       const scores: LookSceneScore[] = [];
       const notes: string[] = [];
       const defects: LookCastDefect[] = [];
@@ -4377,7 +4492,7 @@ class RenderRun {
                 ...(cfg.qaModel ? { model: cfg.qaModel } : {}),
                 signal: ctx.signal,
               }),
-            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion: LOOK_PROMPT_VERSION, ...(before ? { attempt: 2 } : {}) }, summarize: (x) => x.object },
+            { request: { task: LOOK_TASK, scenes: batch.map((b) => b.id), images: images.length, promptVersion, ...(before ? { attempt: 2 } : {}) }, summarize: (x) => x.object },
           );
         try {
           return { answer: (await this.wait.outlast(call, this.visionAsk(images.length, chars, 'judge'))).object };
@@ -4424,11 +4539,21 @@ class RenderRun {
     return { scores: saved.scores as LookSceneScore[], notes: saved.notes, defects: saved.defects as LookCastDefect[], asked };
   }
 
+  /** What the look judge is told a scene should show: its brief; a new story's, with what must be shown apart (KI-982). */
+  private judgedOn(shot: ShotInput | undefined, inputs: RenderInputs): Pick<LookScene, 'brief' | 'must' | 'heard'> {
+    const apart = heardAndShown(inputs.guide.content, shot, inputs.words, this.newStory);
+    return { brief: briefOf(shot, !apart.must), ...apart };
+  }
+
   /** One re-staging round for the scenes under the bar: a choreography call with their issues as fixes, their cast, the spec again. */
   private async restage(failing: readonly (Pick<LookSceneScore, 'shotKey' | 'issues'> & { score?: number })[], inputs: RenderInputs, title: string, plan: CastPlan, lib: CastLibrary, cast: CastState, built: Built, maxHold: number, step: 'restage' | 'precheck' | 'precheck2' | 'ownset' = 'restage', worse?: (next: Built) => ReadonlySet<string>): Promise<{ built: Built; shots: string[] } | null> {
     const shots = inputs.shots.filter((x) => failing.some((f) => f.shotKey === x.key));
     if (!shots.length) return null;
-    const fixes = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
+    const reasons = new Map(failing.map((f) => [f.shotKey!, f.issues.length ? [...f.issues] : [`scored ${f.score ?? '?'}/10: stage it more clearly`]]));
+    // A new story's shot keeps the notes it was staged by before (KI-982).
+    const fixes = toldAsNew(inputs.guide.content, this.newStory)
+      ? withEarlierNotes(reasons, new Map(shots.map((x) => [x.key, this.earlierNotes(x.key)] as const)))
+      : reasons;
     // In runs of at most CHOREOGRAPHY_SHOTS_PER_CALL shots (one call for all of them was cut off at the output budget).
     // KI-907 (review): a saved run's answer is read for every shot of the round, whichever run it now falls in.
     const round = restageRound<SceneOutput>(shots.map((x) => x.key));
@@ -4441,6 +4566,7 @@ class RenderRun {
     // staging checks) and its sound with it (KI-870), not the answer it was not staged by.
     const priorAnswered = new Map(this.answered);
     const priorSounds = new Map(this.sounds);
+    this.showNow(inputs, shots.map((x) => x.key), plan, priorAnswered, built.planned);
     const restore = (kept: readonly string[]) => {
       for (const sh of shots) {
         if (kept.includes(sh.key)) continue;
@@ -4791,6 +4917,20 @@ export type RestageRoundName = 'redirect' | 'kept' | 'ownset' | 'precheck' | 'pr
  */
 export const STEPS_AFTER_STAGING = ['redirect', 'kept', 'review', 'maps', 'ownset', 'precheck', 'precheck2', 'look.1', 'redraw.1', 'restage', 'look.2', 'redraw.2', 'render', 'mix'] as const;
 
+/** KI-982: why each round's shots are staged again, as the choreographer of a new story is told it. */
+const ROUND_WHY: Record<RestageRoundName, RestageWhy> = {
+  redirect: 'director',
+  // A kept scene's shots are staged afresh, with no notes: it is never said.
+  kept: 'sent-back',
+  ownset: 'not-drawn',
+  precheck: 'rule',
+  precheck2: 'rule-again',
+  restage: 'look',
+};
+/** By the step a call is saved under (runStep); a section's first staging is of shots a video was sent back with. */
+export const restageWhy = (step?: string): RestageWhy =>
+  ROUND_WHY[step?.split('.')[0] as RestageRoundName] ?? 'sent-back';
+
 const RESTAGE_ROUNDS: ReadonlySet<string> = new Set<RestageRoundName>(['redirect', 'kept', 'ownset', 'precheck', 'precheck2', 'restage']);
 
 /**
@@ -5104,11 +5244,11 @@ function noteAspect(aspects: Map<string, number>, path: string, asset: { width: 
  * A shot's brief for the look judge: what it shows and must show (a staged map: that it is played in its painted map
  * set, PILOT-FIX-5a; a staged chart or timeline: that its people act it out in a place of the story, PILOT-FIX-6).
  */
-export function briefOf(shot: ShotInput | undefined): string {
+export function briefOf(shot: ShotInput | undefined, withMustShows = true): string {
   if (!shot) return 'the title card';
   return [
     shot.spec.description,
-    shot.spec.mustShow.length ? `must show: ${shot.spec.mustShow.map((m) => m.detail).join('; ')}` : null,
+    withMustShows && shot.spec.mustShow.length ? `must show: ${shot.spec.mustShow.map((m) => m.detail).join('; ')}` : null,
     shot.spec.uncertaintyDevice !== 'NONE' ? `device: ${shot.spec.uncertaintyDevice}` : null,
     stagedMap(shot) ? 'a map shot: staged in a painted cartoon map set with no words on it, the places told by the narration and shown by the people' : null,
     stagedChart(shot) ? `a ${chartMarkOf(shot).toLowerCase()} shot: staged as a scene in a place of the story, its people acting out what it shows, with no chart and no words on it (the narration says the figures and the dates)` : null,

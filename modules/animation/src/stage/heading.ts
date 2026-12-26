@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { headDiscAtOfAlpha } from './pose-scale.ts';
+import { needOfPath } from './types.ts';
 import { movingAs } from './walking.ts';
 
 // ── A drawing on the move heads the way it goes (KI-858) ─────────────────────────────────────────────────────────
@@ -13,6 +14,11 @@ import { movingAs } from './walking.ts';
 // runner's planted foot is under and ahead of them, the other kicked up behind); one with both feet on the ground, or
 // its one foot under its head, is drawn facing the viewer, stepping either way, and is left as it is. One drawn walking
 // backwards faces away from the way it goes, which the stage cannot tell: it is left as it is too.
+//
+// KI-982: a drawing that points, looks or hands something over is drawn either way too, and the stage turns it as if it
+// faced right: of story 1's 107 scenes, 14 used one that faces left (in its fourth render), pointing or looking away
+// from what it was about. No measure of its outline says which way it faces, but the check of the drawing may have
+// recorded it (`faces`): one recorded facing left is mirrored as well. A drawing with no such record is left as it was.
 
 /** A word of a pose's key that names going backwards: its figure faces away from the way it goes. */
 const BACKWARDS = /^(?:backward|backwards|reverse|reversing)$/;
@@ -59,16 +65,38 @@ export function headingOfAlpha(alpha: Uint8Array, width: number, height: number)
   return Math.abs(lead) < LEAD ? null : lead < 0 ? 'left' : 'right';
 }
 
+/** The way a drawing's check recorded the person facing. */
+export type Faces = 'left' | 'right' | 'viewer';
+
+/**
+ * KI-982: the way a pose's check record (its row's `qa`) says the person is drawn facing; null where it does not say: a
+ * record made before the check was asked, or anything else in the field.
+ */
+export function facesOf(qa: unknown): Faces | null {
+  const faces = qa !== null && typeof qa === 'object' ? (qa as { faces?: unknown }).faces : undefined;
+  return faces === 'left' || faces === 'right' || faces === 'viewer' ? faces : null;
+}
+
 /**
  * A drawing as the stage draws it (KI-858): a person's drawing on the move (movingAs 'walk') drawn heading left,
  * mirrored to head right; null for any other (one heading right or neither way, one not on the move or going
- * backwards, a freeze mid-step, a prop or a set), drawn as it is.
+ * backwards, a freeze mid-step, a prop or a set), drawn as it is. `faces` (KI-982, facesOf): a pose recorded facing
+ * left is mirrored too; one on the move is, where its outline does not say which way it heads.
  */
-export async function headedRight(path: string, bytes: Uint8Array): Promise<Uint8Array | null> {
-  if (movingAs(path) !== 'walk' || (/([^/]+)\.png$/.exec(path)?.[1] ?? '').split('-').some((w) => BACKWARDS.test(w))) return null;
+export async function headedRight(
+  path: string,
+  bytes: Uint8Array,
+  faces: Faces | null = null,
+): Promise<Uint8Array | null> {
+  if ((/([^/]+)\.png$/.exec(path)?.[1] ?? '').split('-').some((w) => BACKWARDS.test(w))) return null;
+  const recorded = faces === 'left' && needOfPath(path)?.kind === 'pose';
+  if (movingAs(path) !== 'walk') return recorded ? mirrored(bytes) : null;
   const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const alpha = new Uint8Array(info.width * info.height);
   for (let i = 0; i < alpha.length; i++) alpha[i] = data[i * info.channels + info.channels - 1]!;
-  if (headingOfAlpha(alpha, info.width, info.height) !== 'left') return null;
-  return new Uint8Array(await sharp(bytes).flop().png().toBuffer());
+  const heading = headingOfAlpha(alpha, info.width, info.height);
+  return heading === 'left' || (heading === null && recorded) ? mirrored(bytes) : null;
 }
+
+const mirrored = async (bytes: Uint8Array): Promise<Uint8Array> =>
+  new Uint8Array(await sharp(bytes).flop().png().toBuffer());

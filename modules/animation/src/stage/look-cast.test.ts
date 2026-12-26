@@ -5,7 +5,7 @@ import { SAY_WHAT_BENCH_DIRECTION, SAY_WHAT_FIXTURE } from '../bench/fixtures.ts
 import { visualPolicy } from '../visual-policy.ts';
 import { buildScenes } from './build.ts';
 import { derivedCastPlan } from './direction.ts';
-import { CAST_DEFECTS_RULE, LookJudgeOutput, castDefectNote, castDefectsOf, castOnScreen, judgesCast, lookJudgeSchema, lookPrompt, lookSystemPrompt, sceneCast, scoreOf, type LookScene } from './look.ts';
+import { CAST_DEFECTS_RULE, HEARD_LOOK_RULE, LOOK_PROMPT_VERSION, LookJudgeOutput, castDefectNote, castDefectsOf, castOnScreen, heardAndShown, judgesCast, lookPromptVersion, lookJudgeSchema, lookPrompt, lookSystemPrompt, sceneCast, scoreOf, type LookScene } from './look.ts';
 import { spritesOf } from './motion.ts';
 import { planScenes } from './plan.ts';
 import { assembleSpec } from './spec.ts';
@@ -212,5 +212,55 @@ describe('a defect the judge names is mapped to a cast item on screen', () => {
     const vague = castDefectsOf(both, { id: 'SH022', ...scored, castDefects: [{ item: 'the-judge or the-clerk', defect: 'a melted hand' }] });
     expect(vague.defects).toEqual([]);
     expect(vague.notes).toHaveLength(1);
+  });
+});
+
+describe("KI-982 (LOOK-4): a new story's judge is told what is heard and what must be shown", () => {
+  const shot = f.shots[0]!;
+  const must = (...details: string[]) => ({
+    ...shot,
+    spec: {
+      ...shot.spec,
+      mustShow: details.map((detail) => ({ detail, claimKeys: [], origin: 'STORYBOARD' as const })),
+    },
+  });
+  const line = (o: Partial<LookScene>) => lookPrompt(
+    [{ id: 'SH001', shotKey: 'SH001', startMs: 0, endMs: 1000, brief: 'the brief', ...o }]
+  ).split('\n')[1]!;
+
+  it('its must-shows and the words heard over it; nothing for any other story, channel or a scene of no shot', () => {
+    const told = heardAndShown(sayWhat, must('the bell', ' ', 'the red shoes'), f.words, true);
+    expect(told.must).toEqual(['the bell', 'the red shoes']);
+    expect(told.heard!.split(' ').length).toBeGreaterThan(3);
+    expect(heardAndShown(sayWhat, must('the bell'), f.words, false)).toEqual({});
+    expect(heardAndShown(history, must('the bell'), f.words, true)).toEqual({});
+    expect(heardAndShown(sayWhat, undefined, f.words, true)).toEqual({});
+    expect(heardAndShown(sayWhat, { ...must(), startMs: 900_000, endMs: 901_000 }, f.words, true)).toEqual({});
+  });
+
+  it('said before the description, each cut to its most: a long description no longer hides what must be shown', () => {
+    expect(line({ must: ['the bell'], heard: 'Nobody bought' })).toBe(
+      '- SH001 (shot SH001): must show: the bell | heard: "Nobody bought" | the brief'
+    );
+    expect(line({ must: ['m'.repeat(200)], heard: 'h'.repeat(400), brief: 'd'.repeat(600) })).toBe(
+      `- SH001 (shot SH001): must show: ${'m'.repeat(160)} | heard: "${'h'.repeat(300)}" | ${'d'.repeat(400)}`
+    );
+    // A part that is not given leaves no label: the line is what it was.
+    expect(line({})).toBe('- SH001 (shot SH001): the brief');
+    expect(line({ must: [], heard: '' })).toBe('- SH001 (shot SH001): the brief');
+    expect(line({ heard: 'Nobody bought' })).toBe('- SH001 (shot SH001): heard: "Nobody bought" | the brief');
+  });
+
+  it('the rubric says once how to weigh them; every other judge is asked what it was', () => {
+    const [was, now] = [lookSystemPrompt(sayWhat, true), lookSystemPrompt(sayWhat, true, true)];
+    expect(now.split(HEARD_LOOK_RULE).length - 1).toBe(1);
+    expect(now.replace(` ${HEARD_LOOK_RULE}`, '')).toBe(was);
+    expect(lookSystemPrompt(sayWhat, true, false)).toBe(was);
+    expect(lookSystemPrompt(history, true, true)).toBe(lookSystemPrompt(history, true));
+    // Its calls are filed under their own version, so its scores are not taken for those of story 1's renders.
+    expect(lookPromptVersion(sayWhat, true)).toBe(`${LOOK_PROMPT_VERSION}+heard-1`);
+    for (const [guide, isNew] of [[sayWhat, false], [history, true], [history, false]] as const) {
+      expect(lookPromptVersion(guide, isNew)).toBe(LOOK_PROMPT_VERSION);
+    }
   });
 });

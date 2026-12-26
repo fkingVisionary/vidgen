@@ -56,6 +56,17 @@ export function overlapOf(a: Pick<StageActor, 'x' | 'height'>, b: Pick<StageActo
 
 export type RuledActor = StageActor & { sizeGag?: boolean };
 
+/**
+ * The way the stage faces people standing at these x (true: mirrored, facing left): toward the middle of the group;
+ * someone alone, toward the frame's. One rule for the staging and for what the director is told of it (KI-982): he was
+ * told the choreographer's own `flip`, which is overwritten here, and could send a scene back for a facing nobody
+ * would see.
+ */
+export function facesLeft(xs: readonly number[]): boolean[] {
+  const centre = xs.length > 1 ? xs.reduce((n, x) => n + x, 0) / xs.length : 0.5;
+  return xs.map((x) => x > centre + 0.01);
+}
+
 /** The actors of a scene with the staging rules applied (what changed is noted). */
 export function applyStagingRules(input: readonly RuledActor[], notes: string[]): StageActor[] {
   let actors = input.map((a) => ({ ...a }));
@@ -115,10 +126,9 @@ export function applyStagingRules(input: readonly RuledActor[], notes: string[])
     if (x !== a.x) a.x = x;
   }
   // Faces toward the action: the group's centre (alone: the frame's centre).
-  const centre = actors.length > 1 ? actors.reduce((n, a) => n + a.x, 0) / actors.length : 0.5;
-  for (const a of actors) {
-    const flip = a.x > centre + 0.01;
-    if (flip) a.flip = true;
+  const left = facesLeft(actors.map((a) => a.x));
+  for (const [i, a] of actors.entries()) {
+    if (left[i]) a.flip = true;
     else delete a.flip;
   }
   return actors.map(({ sizeGag: _gag, ...a }) => a);

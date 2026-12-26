@@ -63,6 +63,8 @@ export interface RenderSource {
   narration: () => Promise<{ bytes: Uint8Array; mimeType: string; mock: boolean }>;
   /** The finished MP4's metadata (beside the render's id and the music's attributions). */
   metadata: Record<string, unknown>;
+  /** The voice assembly a story's inputs are timed on (KI-982: its kept sound names it); absent for a sample. */
+  voiceAssemblyId?: string;
 }
 
 /** The delivery emotion of the spine block heard over a time (the narration clock): the block under it, else the nearest one before it; null with no block. */
