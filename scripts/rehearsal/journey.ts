@@ -7,7 +7,12 @@
  *
  * On the way one story's outline, one script and the presenter's lines each fail their check once, the model is
  * overloaded once, the voice service is down while stories 2 to 4 are recorded, and the Judge asks to drop a story that
- * is already made. Each is answered by what the page offers for it.
+ * is already made. Each is answered by what the page offers for it. Where a page says that the budget is too small, the
+ * budget is raised first, to the sum the page names.
+ *
+ * Not played: a channel that makes the steps itself (any level above Manual), the topic ideas, the "Why?" asked after a
+ * decision, a server that is started again on purpose, and the approval of the finished video. The rehearsal of
+ * PILOT-DRY-2 (2026-12-06) was the last to play those.
  *
  *   BASE=http://127.0.0.1:3471 REHEARSAL_DIR=… pnpm exec tsx scripts/rehearsal/journey.ts all|report|<part>
  *
@@ -19,6 +24,7 @@
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type {
+  EpisodeCapChange,
   EpisodeFinalView,
   EpisodeFirstStoryView,
   EpisodeNeedView,
@@ -27,14 +33,25 @@ import type {
   InboxView,
   OwnerHoldChoice,
 } from '../../packages/core/src/index.ts';
-import { choiceCost, SHEET_WORDS } from '../../apps/web/src/episode-plan.ts';
+import {
+  BUDGET_WORDS,
+  budgetChangedWords,
+  budgetHoldHint,
+  budgetInput,
+  canChangeBudget,
+  choiceCost,
+  dollars,
+  SHEET_WORDS,
+} from '../../apps/web/src/episode-plan.ts';
 import {
   changeProblem,
   FIRST_STORY_WORDS,
+  makeRestMoney,
   makeRestNote,
   makeRestPrices,
   naming,
 } from '../../apps/web/src/first-story-plan.ts';
+import { isWanted, PART_NAMES, USAGE, type PartName } from './begin.ts';
 import { FIX_READ, FIX_THIS, REHEARSAL_FAULTS, RehearsalMemory, type RehearsalFault } from './faults.ts';
 import { ProjectPages, type FaultAt } from './owner-steps.ts';
 import {
@@ -44,12 +61,13 @@ import {
   OPENED,
   Phone,
   Refused,
+  sameHold,
   sleep,
   Stuck,
   type MoneyAt,
-  type Tap,
   type TapFor,
 } from './phone.ts';
+import { prices } from './prices.ts';
 
 const CHANNEL = 'say-what';
 const TOPIC = 'Money that stopped working';
@@ -81,7 +99,7 @@ const cents = (usd: number) => Math.round(usd * 100);
 // ── The parts ────────────────────────────────────────────────────────────────
 
 interface Part {
-  name: string;
+  name: PartName;
   /** The most it may take. Other work runs beside a rehearsal, so it is generous: what stands still is found sooner. */
   minutes: number;
   /** What is set to go wrong during it. */
@@ -92,22 +110,22 @@ interface Part {
 const madeStories = (e: EpisodePageView) => e.progress.stories.filter((s) => s.state === 'DONE').length;
 const beyond = (e: EpisodePageView, ...statuses: string[]) => !['PITCHING', 'PITCHED', ...statuses].includes(e.status);
 
-const PARTS: readonly Part[] = [
-  { name: 'start', minutes: 30, done: (e) => beyond(e) },
-  { name: 'story-1', minutes: 150, done: (e) => e.openHold?.kind === 'first-watch' },
+const PLAYED: Record<PartName, Omit<Part, 'name'>> = {
+  start: { minutes: 30, done: (e) => beyond(e) },
+  'story-1': { minutes: 150, done: (e) => e.openHold?.kind === 'first-watch' },
   // The change is asked for in it: it ends when "Make the rest" is tapped.
-  { name: 'fix-and-make-the-rest', minutes: 150, done: (e) => e.firstStory?.stage === 'REST' },
+  'fix-and-make-the-rest': { minutes: 150, done: (e) => e.firstStory?.stage === 'REST' },
   // The running order is made as the last script is approved, so what the Judge says of it is set before that.
-  { name: 'scripts', minutes: 120, faults: ['judge-drop'], done: (e) => beyond(e, 'COMMISSIONING', 'SCRIPTING') },
-  {
-    name: 'running-order',
+  scripts: { minutes: 120, faults: ['judge-drop'], done: (e) => beyond(e, 'COMMISSIONING', 'SCRIPTING') },
+  'running-order': {
     minutes: 60,
     faults: ['presenter-check'],
     done: (e) => beyond(e, 'COMMISSIONING', 'SCRIPTING', 'ORDERING'),
   },
-  { name: 'stories-2-to-4', minutes: 230, done: (e) => madeStories(e) === STORIES },
-  { name: 'presenter-and-assembly', minutes: 230, done: (e) => e.status === 'AWAITING_APPROVAL' && !e.openHold },
-];
+  'stories-2-to-4': { minutes: 230, done: (e) => madeStories(e) === STORIES },
+  'presenter-and-assembly': { minutes: 230, done: (e) => e.status === 'AWAITING_APPROVAL' && !e.openHold },
+};
+const PARTS: readonly Part[] = PART_NAMES.map((name) => ({ name, ...PLAYED[name] }));
 
 /**
  * What is set to go wrong as a story comes to a step, by the number it was picked with. The stories are made side by
@@ -255,8 +273,10 @@ const TAKEN = [
 
 async function answer(e: EpisodePageView, hold: NonNullable<EpisodePageView['openHold']>): Promise<boolean> {
   const code = hold.code ?? hold.kind ?? 'hold';
-  // The page may be read once more before the answer has cleared the hold: the same hold, not another.
-  if (m.stops.some((s) => s.code === code && s.since === hold.at)) return false;
+  // The page may be read once more before the answer has cleared the hold: the same hold, not another. One whose answer
+  // did not get through is answered again by the next run: it was passed over for ever, and the run ended with
+  // "Nothing has moved" in place of the reason.
+  if (m.stops.some((s) => s.answered && sameHold(s, { code, since: hold.at }))) return false;
   const watch = hold.kind === 'first-watch';
   const before = phone.stopsOfThisRun().filter((s) => s.since !== undefined);
   const again = before.filter((s) => s.code === code && s.said === hold.sentence).length;
@@ -269,7 +289,7 @@ async function answer(e: EpisodePageView, hold: NonNullable<EpisodePageView['ope
     watch && m.fixAsked === 0
       ? hold.choices.find((c) => c.action === 'CHANGE')
       : TAKEN.map((a) => hold.choices.find((c) => c.action === a)).find(Boolean);
-  phone.stop({
+  const stop = phone.stop({
     for: who,
     code,
     said: hold.sentence,
@@ -282,11 +302,21 @@ async function answer(e: EpisodePageView, hold: NonNullable<EpisodePageView['ope
   for (const c of hold.choices) {
     phone.said(`hold ${code}: ${c.action}`, `${c.label}${costOf(c)}${c.confirm ? ` / ${c.confirm}` : ''}`);
   }
-  if (hold.kind === 'first-watch' || hold.kind === 'first-script') return firstStory(e, taken);
+  if (hold.kind === 'first-watch' || hold.kind === 'first-script') await firstStory(e, taken);
+  else await goOn(e, hold.sentence, who, taken);
+  phone.answered(stop);
+  return true;
+}
 
+/** One of a hold's own choices, on the episode's page: tapped, asked about where the page asks, and sent. */
+async function goOn(e: EpisodePageView, said: string, who: TapFor, taken: OwnerHoldChoice): Promise<void> {
+  // "Raise the budget below, then tap “Go on”": the page's own order.
+  if (budgetHoldHint(e) && taken.action === 'CONTINUE') await raiseBudget(e, budgetNamed(said), taken.label);
   const page = `/episodes/${e.id}`;
   const asks = choiceCost(taken.aboutUsd) || taken.confirm;
-  const tap = { for: who, page, tapped: taken.label, ...(costOf(taken) ? { price: costOf(taken).trim() } : {}) };
+  const price = costOf(taken).trim();
+  const usd = dollarsIn(price);
+  const tap = { for: who, page, tapped: taken.label, ...(price ? { price } : {}), ...(usd ? { usd } : {}) };
   if (asks) phone.tapAsked({ ...tap, asked: taken.confirm ?? `${taken.label}?${costOf(taken)}` });
   else phone.tap(tap);
   await phone.send('POST', `/api/episodes/${e.id}/resume`, {
@@ -294,7 +324,34 @@ async function answer(e: EpisodePageView, hold: NonNullable<EpisodePageView['ope
     ...(taken.named === undefined ? {} : { named: taken.named }),
     ...(taken.candidateKey === undefined ? {} : { candidateKey: taken.candidateKey }),
   });
-  return true;
+}
+
+/** The budget a hold asks for: the largest sum its sentence names (the whole episode's, where it says that too). */
+function budgetNamed(sentence: string): number {
+  const named = [...sentence.matchAll(/\$([\d,]+(?:\.\d+)?)/g)].map((x) => Number(x[1]!.replaceAll(',', '')));
+  if (!named.length) throw new Stuck(`The page asks for a bigger budget and does not say how big: ${sentence}`);
+  return Math.max(...named);
+}
+
+/**
+ * "Change budget", in the card of the episode's cost: opened, the sum the page named typed, saved. It pays for nothing
+ * and answers no hold. Nothing is done where the budget is that big already (a run that was ended in between).
+ */
+async function raiseBudget(e: EpisodePageView, toUsd: number, before: string): Promise<void> {
+  const from = e.progress.budget.capUsd;
+  if (from >= toUsd) return;
+  const page = `/episodes/${e.id}`;
+  const typed = budgetInput(String(toUsd), from);
+  if (typed.capUsd === null) {
+    throw new Stuck(`"${BUDGET_WORDS.open}" does not take ${dollars(toUsd)}: ${typed.problem}`);
+  }
+  phone.tap({ for: 'episode', page, tapped: BUDGET_WORDS.open });
+  phone.tap({ for: 'episode', page, tapped: `${BUDGET_WORDS.save} (${BUDGET_WORDS.label}: ${toUsd})` });
+  const changed = await phone.send<EpisodeCapChange>('POST', `/api/episodes/${e.id}/cap`, { capUsd: typed.capUsd });
+  const words = budgetChangedWords(changed);
+  phone.said('episode: budget', words);
+  m.budget.push(`before "${before}": ${words}`);
+  phone.save();
 }
 
 const costOf = (c: OwnerHoldChoice): string => {
@@ -303,7 +360,7 @@ const costOf = (c: OwnerHoldChoice): string => {
 };
 
 /** The two stops of "Make one story first", in the section that holds them: read, watched, changed, gone on with. */
-async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<boolean> {
+async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<void> {
   const W = FIRST_STORY_WORDS;
   const page = `/episodes/${e.id}`;
   const v = await phone.get<EpisodeFirstStoryView>(`/api/episodes/${e.id}/first-story`);
@@ -321,7 +378,9 @@ async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<b
   if (taken.action === 'CHANGE') {
     const problem = changeProblem(FIX_THIS);
     if (problem) throw new Stuck(`"${W.watch.fix}" does not take the note: ${problem}`);
-    if (!costOf(taken)) {
+    const price = costOf(taken).trim();
+    const usd = dollarsIn(price);
+    if (!usd) {
       phone.find({
         where: `episode page: "${W.watch.fix}", before "${W.send}"`,
         said: naming(W.watch.fixNote, v.story?.title),
@@ -329,24 +388,22 @@ async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<b
       });
     }
     phone.tap({ for: 'story 1', page, tapped: W.watch.fix });
-    phone.tap({ for: 'story 1', page, tapped: `${W.send} (${FIX_THIS.length} characters)` });
+    phone.tap({
+      for: 'story 1',
+      page,
+      tapped: `${W.send} (${FIX_THIS.length} characters)`,
+      ...(usd ? { price, usd } : { unpriced: true }),
+    });
     await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CHANGE', note: FIX_THIS });
     m.fixAsked += 1;
     phone.save();
-    return true;
+    return;
   }
-  const budget = e.progress.budget;
-  const note =
-    v.stop === 'WATCH'
-      ? makeRestNote({
-          stories: v.rest.stories,
-          title: v.story?.title,
-          firstCostUsd: v.rest.spentUsd,
-          budget,
-          canRaise: true,
-          ...makeRestPrices(e.openHold),
-        })
-      : naming(W.read.looksGoodNote, v.story?.title);
+  if (v.stop === 'WATCH') {
+    m.fixRead = new RehearsalMemory().count(FIX_READ);
+    e = await enoughForTheRest(e, v);
+  }
+  const note = v.stop === 'WATCH' ? restNote(e, v) : naming(W.read.looksGoodNote, v.story?.title);
   phone.said('story 1: before going on', note);
   const usd = dollarsIn(note);
   const words =
@@ -358,10 +415,39 @@ async function firstStory(e: EpisodePageView, taken: OwnerHoldChoice): Promise<b
     page,
     ...words,
     price: note,
-    ...(usd ? { usd } : {}),
+    ...(usd ? { usd } : { unpriced: true }),
   });
   await phone.send('POST', `/api/episodes/${e.id}/resume`, { action: 'CONTINUE' });
-  return true;
+}
+
+/** What stands under "Make the rest". */
+const restNote = (e: EpisodePageView, v: EpisodeFirstStoryView): string =>
+  makeRestNote({
+    stories: v.rest.stories,
+    title: v.story?.title,
+    firstCostUsd: v.rest.spentUsd,
+    budget: e.progress.budget,
+    canRaise: canChangeBudget(e.status),
+    ...makeRestPrices(e.openHold),
+  });
+
+/**
+ * Where the budget is too small for the other stories the stop puts "Change budget" first, and "Make the rest" under it
+ * (FirstStory.tsx): taken in that order, to the sum the note names. The page read again after it must say it is enough.
+ */
+async function enoughForTheRest(e: EpisodePageView, v: EpisodeFirstStoryView): Promise<EpisodePageView> {
+  const short = (at: EpisodePageView) => makeRestMoney(at.progress.budget, v.rest.stories);
+  const { needUsd } = short(e);
+  if (needUsd === null || !canChangeBudget(e.status)) return e;
+  phone.said('story 1: the budget is too small', restNote(e, v));
+  phone.tap({ for: 'episode', page: `/episodes/${e.id}#episode-budget`, tapped: BUDGET_WORDS.open });
+  await raiseBudget(e, needUsd, FIRST_STORY_WORDS.watch.makeRest);
+  const now = await episodeOf(e.id);
+  if (short(now).short) {
+    const says = restNote(now, v);
+    throw new Stuck(`The budget was raised to ${dollars(needUsd)}, as the page said, and now it says: ${says}`);
+  }
+  return now;
 }
 
 /** A video plays: the phone's player asks for its first bytes. */
@@ -510,30 +596,17 @@ async function pitch(): Promise<string> {
 const sumOf = (ns: readonly number[]) => ns.reduce((a, b) => a + b, 0);
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-/** Each priced tap with the job it started, against what the ledger holds of that job. */
-function prices(taps: readonly Tap[], ledger: Ledger): { line: string; over: boolean }[] {
-  return taps.flatMap((t) => {
-    const job = t.jobId && ledger.jobs.find((j) => j.id === t.jobId);
-    if (!job || !t.usd) return [];
-    const said = t.usd.from === t.usd.to ? usd(t.usd.to) : `${usd(t.usd.from)} to ${usd(t.usd.to)}`;
-    return [
-      {
-        line: `${t.for}: ${t.price ?? t.asked} → said ${said}, the ledger has ${usd(job.usd)} (${job.type})`,
-        over: cents(job.usd) > cents(t.usd.to),
-      },
-    ];
-  });
-}
-
 async function report(id: string): Promise<boolean> {
   const e = await episodeOf(id);
   const final = await phone.get<EpisodeFinalView>(`/api/episodes/${id}/final`);
   const ledger = await ledgerOf(id);
   const last = m.money.at(-1);
-  const priced = prices(m.taps, ledger);
+  const { compared, left } = prices(m.taps, ledger.jobs);
   const people: TapFor[] = ['episode', 'story 1', 'story 2', 'story 3', 'story 4', 'presenter'];
   const holds = m.stops.filter((s) => s.since !== undefined);
-  const twice = holds.filter((s, i) => holds.some((x, k) => k < i && x.code === s.code && x.said === s.said));
+  const twice = holds.filter((s, i) =>
+    holds.some((x, k) => k < i && x.answered && x.code === s.code && x.said === s.said),
+  );
   const finished = e.cuts.filter((c) => c.videoUrl);
   if (final.cut?.videoUrl) await playable(final.cut.videoUrl, 'the finished video');
   const checks: [string, boolean][] = [
@@ -554,9 +627,9 @@ async function report(id: string): Promise<boolean> {
         cents(last.shownUsd) === cents(last.ledgerUsd) &&
         last.stories.every((s) => cents(s.shownUsd ?? 0) === cents(s.ledgerUsd)),
     ],
-    ['no step cost more than its page said', priced.every((p) => !p.over)],
+    ['no step cost more than the price or the limit its page named', compared.every((p) => !p.over)],
     ['every priced call has a price in the ledger', ledger.unpriced === 0],
-    ['the whole of "Fix this" reached the people who draw', new RehearsalMemory().count(FIX_READ) > 0],
+    ['the whole of "Fix this" was read by those who staged story 1 again', m.fixRead > 0],
     ['everything that was to go wrong did', REHEARSAL_FAULTS.every((f) => m.armed.includes(f) && !down(f))],
     ['nothing was sent to a publisher', ledger.publications === 0 && final.publication === null],
   ];
@@ -586,7 +659,14 @@ async function report(id: string): Promise<boolean> {
     ]),
     '',
     'PRICES SAID BEFORE A TAP, AND WHAT IT CAME TO (the stand-ins’ prices are made up: only the sums can be compared)',
-    ...priced.map((p) => `  ${p.over ? 'OVER ' : ''}${p.line}`),
+    ...compared.map((p) => `  ${p.over ? 'OVER ' : ''}${p.line}`),
+    `  more than the estimate beside a limit: ${compared.filter((p) => p.overEstimate).length} of ${compared.length}`,
+    '',
+    'TAPS THAT SPEND MONEY AND ARE NOT IN THAT LIST (what they came to is in the sums below)',
+    ...(left.length ? left.map((l) => `  ${l}`) : ['  none']),
+    '',
+    'THE BUDGET',
+    ...(m.budget.length ? m.budget.map((b) => `  ${b}`) : ['  never changed']),
     '',
     'SPENT, AS THE PAGE SAYS AND AS THE LEDGER HOLDS',
     ...m.money.map(
@@ -607,9 +687,8 @@ async function report(id: string): Promise<boolean> {
 
 async function main(): Promise<void> {
   const [want = ''] = process.argv.slice(2);
-  const names = PARTS.map((p) => p.name);
-  const upTo = want === 'all' ? names.length - 1 : names.indexOf(want);
-  if (upTo < 0 && want !== 'report') throw new Error(`usage: journey.ts all | report | ${names.join(' | ')}`);
+  if (!isWanted(want)) throw new Error(USAGE);
+  const upTo = want === 'all' ? PARTS.length - 1 : PARTS.findIndex((p) => p.name === want);
   if (upTo >= 0) {
     m.episodeId ??= await pitch();
     phone.save();

@@ -9,7 +9,7 @@ import { FakeStudioAI } from '../../modules/judge/src/testing.ts';
 import { fakeShot } from '../../modules/storyboard/src/testing.ts';
 import type { AIProvider, ObjectGenerationRequest, ObjectGenerationResult } from '../../packages/providers/src/index.ts';
 import type { WriterOutput } from '../../modules/script/src/schemas.ts';
-import { FIX_READ, FIX_THIS, RehearsalMemory } from './faults.ts';
+import { FIX_READ, holdsWholeFix, RehearsalMemory } from './faults.ts';
 
 /**
  * The pilot rehearsal's scripted model (PILOT-DRY). The app's MOCK AI never invents structured content (it answers only
@@ -283,7 +283,9 @@ export class ScriptedAI extends FakeStudioAI {
   private async answerOf<T>(req: ObjectGenerationRequest<T>): Promise<ObjectGenerationResult<T>> {
     this.asked.push(req.task);
     const user = req.messages.map((m) => m.content).join('\n');
-    if (user.includes(FIX_THIS.slice(-60))) this.memory.next(FIX_READ);
+    // Only the call that stages the scenes: the storyboards of stories 2 to 4 carry the same note, and counting them
+    // said that story 1's new video had read it whether or not it had (KI-985).
+    if (req.task === 'animation.choreograph' && holdsWholeFix(user)) this.memory.next(FIX_READ);
     const answer = (object: unknown, out = 1_500): ObjectGenerationResult<T> => ({
       object: req.schema.parse(object),
       meta: meta(user, out, req.model),

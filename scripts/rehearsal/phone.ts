@@ -32,8 +32,15 @@ export interface Tap {
   asked?: string;
   /** The job it started, for the price to be held against what the ledger says of that job. */
   jobId?: string;
-  /** The price shown, in US$ from and to (absent: the page gives no figure). */
-  usd?: { from: number; to: number };
+  /** The failed job it tries again ("Retry"). */
+  retryOf?: string;
+  /**
+   * The price shown, in US$ from and to (absent: the page gives no figure). `limit`: `to` is the most it may cost, and
+   * `from` the estimate beside it (0: none).
+   */
+  usd?: { from: number; to: number; limit?: true };
+  /** It starts work that can cost money, and the page names no figure. */
+  unpriced?: true;
 }
 
 /** One stop: what the page said, what it offered, and what was chosen. */
@@ -48,6 +55,8 @@ export interface Stop {
   chosen: string | null;
   /** When the hold began, as the page says (absent: it is not a hold of the episode's). */
   since?: string | null;
+  /** The server took the answer. Absent on a hold: none was sent, or it did not get through. */
+  answered?: true;
 }
 
 /** A thing that went another way than an owner needs it to. */
@@ -69,6 +78,8 @@ export interface Memory {
   episodeId: string | null;
   doneParts: string[];
   fixAsked: number;
+  /** How many stagings had read the whole of "Fix this" when story 1 came back, before any other story was staged. */
+  fixRead: number;
   /** Each story's number when it was picked, by its project: the running order gives them others. */
   stories: Record<string, number>;
   armed: RehearsalFault[];
@@ -77,18 +88,22 @@ export interface Memory {
   finds: Find[];
   /** What was spent when each part ended, as the page said it and as the ledger holds it. */
   money: MoneyAt[];
+  /** Each time the budget was changed, and what the page then said. */
+  budget: string[];
 }
 
 const EMPTY: Memory = {
   episodeId: null,
   doneParts: [],
   fixAsked: 0,
+  fixRead: 0,
   stories: {},
   armed: [],
   taps: [],
   stops: [],
   finds: [],
   money: [],
+  budget: [],
 };
 
 export class Phone {
@@ -162,6 +177,7 @@ export class Phone {
   /** The job a tap started, once the server has answered. A job that no price was named for is a find. */
   started(tap: Tap, jobId: string): void {
     tap.jobId = jobId;
+    if (!tap.usd) tap.unpriced = true;
     this.save();
     if (tap.usd) return;
     this.find({
@@ -176,16 +192,29 @@ export class Phone {
     return this.memory.stops.filter((s) => s.at >= this.began);
   }
 
-  /** A stop on the way. The same one again, after what the page offered was done, is where an owner is stuck. */
-  stop(s: Omit<Stop, 'at' | 'part'>): void {
+  /**
+   * A stop on the way. The same one again, after what the page offered was done, is where an owner is stuck. A hold
+   * whose answer did not get through in an earlier run is one stop, met now, and not a second one.
+   */
+  stop(s: Omit<Stop, 'at' | 'part' | 'answered'>): Stop {
     const key = (x: Pick<Stop, 'for' | 'code' | 'said' | 'details'>) =>
       JSON.stringify([x.for, x.code, x.said, x.details]);
     const before = s.since === undefined && this.stopsOfThisRun().some((x) => key(x) === key(s));
-    this.memory.stops.push({ at: new Date().toISOString(), part: this.part, ...s });
+    const open = s.since === undefined ? -1 : this.memory.stops.findIndex((x) => !x.answered && sameHold(x, s));
+    const stop: Stop = { at: new Date().toISOString(), part: this.part, ...s };
+    if (open >= 0) this.memory.stops.splice(open, 1);
+    this.memory.stops.push(stop);
     this.log('stop', { ...s });
     this.save();
     this.readable(`${s.for}: the stop "${s.code}"`, [s.said, s.details, ...s.offered].filter(Boolean).join(' '));
     if (before) throw new Stuck(`${s.for}: the same stop came back after "${s.chosen}": ${s.details ?? s.said}`);
+    return stop;
+  }
+
+  /** The server took the answer to a hold: only now is it one a later run leaves alone. */
+  answered(stop: Stop): void {
+    stop.answered = true;
+    this.save();
   }
 
   private readonly shown = new Map<string, string>();
@@ -220,6 +249,10 @@ export class Phone {
     this.save();
   }
 }
+
+/** The same hold of the episode's: the same kind of stop, begun at the same moment. */
+export const sameHold = (a: Pick<Stop, 'code' | 'since'>, b: Pick<Stop, 'code' | 'since'>): boolean =>
+  a.code === b.code && a.since === b.since;
 
 /** The service that was down answers again. */
 export const mend = (fault: RehearsalFault): void => rmSync(faultFile(DIR, fault), { force: true });

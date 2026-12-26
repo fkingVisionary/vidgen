@@ -3,6 +3,6 @@
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
-  "include": ["journey.ts", "owner-steps.ts"],
+  "include": ["journey.ts", "owner-steps.ts", "owner-steps.test.ts"],
   "exclude": []
 }

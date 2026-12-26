@@ -5,5 +5,5 @@
     "types": ["node"]
   },
   "include": ["."],
-  "exclude": ["journey.ts", "owner-steps.ts"]
+  "exclude": ["journey.ts", "owner-steps.ts", "owner-steps.test.ts"]
 }

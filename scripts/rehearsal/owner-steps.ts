@@ -1,7 +1,9 @@
 /**
  * The steps an owner takes on a story's own pages, and on the presenter's (KI-985): one step at a time, the one the
- * project stands at, in the words of the button that takes it. What each page offers is read from the function the page
- * reads it from, so where a page would show no button, there is none here either.
+ * project stands at, in the words of the button that takes it. What each page offers is read from the function or the
+ * reading the page takes it from, so where a page would show a grey button, or none, there is none here either. Three
+ * buttons a page shows by the project's status alone, and so does this: "Approve research", "Run Story Mining" and
+ * "Approve Story Architecture".
  */
 import {
   PRONUNCIATION_METHOD_LABELS,
@@ -10,6 +12,7 @@ import {
   stepAsk,
   stepPrice,
   type AnimationEstimateView,
+  type EditorialAction,
   type EpisodeSummaryView,
   type HealthView,
   type InboxView,
@@ -81,9 +84,9 @@ export class ProjectPages {
     return TAPPED;
   }
 
-  /** A button that asks first, and the job it starts. */
+  /** A button that asks first, and the job it starts (`retryOf`: the failed one it tries again). */
   private async ask(
-    t: { page: string; tapped: string; asked: string; price?: string },
+    t: { page: string; tapped: string; asked: string; price?: string; retryOf?: string },
     send: () => Promise<JobView>,
   ): Promise<void> {
     const usd = dollarsIn(t.price ?? t.asked);
@@ -106,8 +109,7 @@ export class ProjectPages {
       case 'STORY_REVIEW':
         return this.approve(p, 'story', 'Approve Story Architecture', 'STORY');
       case 'STORY_APPROVED':
-        this.meet('SCRIPT');
-        return this.priced(p, 'script', 'Generate Script Draft', 'SCRIPT', () => this.post('/script'));
+        return this.writeScript(p);
       case 'SCRIPT_REVIEW':
         return this.script(p);
       case 'SCRIPT_APPROVED':
@@ -150,6 +152,18 @@ export class ProjectPages {
     this.meet('STORY_ARCHITECTURE');
     const label = 'Generate Story Architecture';
     return this.priced(p, 'story', label, 'STORY_ARCHITECTURE', () => this.post('/story/architecture'));
+  }
+
+  /** A button the page greys or leaves out, giving its reason, is where an owner is stuck. */
+  private on(label: string, action: EditorialAction): void {
+    if (!action.allowed) throw new Stuck(`${this.who}: "${label}" is off: ${action.reason}`);
+  }
+
+  private async writeScript(p: ProjectDetailView): Promise<Step> {
+    const label = 'Generate Script Draft';
+    this.on(label, (await this.read<ScriptView>('/script')).editorial.generate);
+    this.meet('SCRIPT');
+    return this.priced(p, 'script', label, 'SCRIPT', () => this.post('/script'));
   }
 
   /** The script's gate: the approval, or the one button for what stops it. */
@@ -306,14 +320,16 @@ export class ProjectPages {
   /** The storyboard's planning: the tick with its ceiling, then the button. */
   private async plan(p: ProjectDetailView): Promise<Step> {
     const page = `/projects/${p.slug}/storyboard`;
+    const label = 'Plan the storyboard';
+    this.on(label, (await this.read<StoryboardView>('/storyboard')).editorial.generate);
     const inputs = await this.read<StoryboardInputsView>('/storyboard/inputs');
     const narration = planDefaults(p, inputs);
     if (!narration) throw new Stuck(`${this.who}: no narration is offered to plan the storyboard on`);
     this.meet('VISUAL_PLAN');
     const price = `at most $${inputs.planningCeilingUsd.toFixed(2)}`;
     this.phone.tap({ for: this.who, page, tapped: 'I confirm a paid planning job', price });
-    const usd = { from: 0, to: inputs.planningCeilingUsd };
-    const tap = this.phone.tap({ for: this.who, page, tapped: 'Plan the storyboard', price, usd });
+    const usd = { from: 0, to: inputs.planningCeilingUsd, limit: true as const };
+    const tap = this.phone.tap({ for: this.who, page, tapped: label, price, usd });
     const body = { narration, selectionRevision: inputs.profile.revision, confirm: true };
     this.phone.started(tap, (await this.post<{ job: JobView }>('/storyboard/generate', body)).job.id);
     return TAPPED;
@@ -327,7 +343,9 @@ export class ProjectPages {
     const expectedVersion = view.versions[0]!.version;
     const needs = approvalNeeds(v);
     if (!needs.length) {
-      this.phone.tap({ for: this.who, page, tapped: `Approve v${v.version}` });
+      const label = `Approve v${v.version}`;
+      this.on(label, view.editorial.decide);
+      this.phone.tap({ for: this.who, page, tapped: label });
       await this.phone.send('POST', `/api/storyboards/${v.id}/decision`, { decision: 'APPROVED', expectedVersion });
       return TAPPED;
     }
@@ -362,7 +380,7 @@ export class ProjectPages {
     if (e.blocked) throw new Stuck(`${this.who}: the video cannot be made: ${e.blocked}`);
     this.phone.said(`${this.who}: render form`, estimateText(e));
     this.phone.tap({ for: this.who, page, tapped: confirmText(e) });
-    const usd = { from: e.totalUsd ?? 0, to: e.ceilingUsd };
+    const usd = { from: e.totalUsd ?? 0, to: e.ceilingUsd, limit: true as const };
     const tap = this.phone.tap({ for: this.who, page, tapped: renderLabel(e), price: estimateText(e), usd });
     this.phone.started(tap, (await this.post<{ job: JobView }>('/animation/renders', renderRequest(e))).job.id);
     return TAPPED;
@@ -430,6 +448,7 @@ export class ProjectPages {
         page: `/projects/${p.slug}#jobs`,
         tapped: 'Retry',
         asked: ask.question,
+        retryOf: job.id,
         ...(ask.price ? { price: ask.price } : {}),
       },
       () => this.phone.send<JobView>('POST', `/api/jobs/${job.id}/retry`),

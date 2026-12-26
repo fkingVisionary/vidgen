@@ -25,6 +25,10 @@
  *   video id answered in place) as the publishing client, and Say What? connected to a stand-in account, so that Gate 2's
  *   Approve is taken, recorded (LEARN-0) and uploaded to nowhere (PILOT-DRY-2). No credential: the client id is a
  *   placeholder and the stand-in refresh token is sealed with the development key.
+ * REHEARSAL_WORKER=0: the pages alone, without the worker, as they are served for a moment after a deployment.
+ *
+ * journey.ts plays with REHEARSAL_AI and REHEARSAL_VOICE scripted, the platform unset and the worker on (run.sh sets
+ * them so). Nothing plays the other ways by itself any more (KI-985): they are for a rehearsal by hand.
  *
  * Production's flags: EPISODES_ENABLED, AUTOPILOT_ENABLED on, EPISODES_AUTOPITCH off, QA_MODEL set, the raised
  * ceilings (STUDIO_MAX_VIDEO_COST_USD 16, ANIMATION_MAX_COST_USD 25), the director's read of the staging on, the small
@@ -32,19 +36,17 @@
  * No credential is read: the env is built from DATABASE_URL alone (taken from .env) and these flags.
  *
  * Only a rehearsal database is ever opened (KI-985): one whose name does not contain "rehearsal" is refused before
- * anything connects to it, on every start, not only where REHEARSAL_RESET=1 empties it. `check` says that alone, for a
- * script that has the database's tables to make first.
+ * anything connects to it, on every start, not only where REHEARSAL_RESET=1 empties it. begin.ts says that alone, for
+ * a script that has the database's tables to make first.
  *
- *   REHEARSAL_DIR=/tmp/rehearsal PORT=3471 pnpm exec tsx scripts/rehearsal/server.ts [check]
+ *   REHEARSAL_DIR=/tmp/rehearsal PORT=3471 pnpm exec tsx scripts/rehearsal/server.ts
  *
  * Two readings of its own, beside the app's (KI-985): GET /api/rehearsal/ledger, what the ledger holds for each project
  * and job of an episode and whether anything was sent to a publisher; and GET /api/rehearsal/moving, when anything last
  * happened, for the driver to tell a long step from one that has stopped.
  */
-import { readFileSync, existsSync } from 'node:fs';
-import { mkdir, readdir, stat } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { parseEnv as parseEnvFile } from 'node:util';
 import { seedAnimationLibrary, seedSayWhat } from '../../modules/animation/src/index.ts';
 import { TOPIC_IDEAS_MOCK_FIXTURES, YouTubeClient, tokenKey } from '../../modules/judge/src/index.ts';
 import type { Database } from '../../packages/database/src/index.ts';
@@ -56,38 +58,12 @@ import { createContainer, runsEpisodeSweep } from '../../apps/api/src/container.
 import { seedDemoProject } from '../../apps/api/src/demo.ts';
 import { parseEnv, type Env } from '../../apps/api/src/env.ts';
 import { createLogger } from '../../apps/api/src/logger.ts';
+import { databaseUrl, rehearsalDatabaseName } from './begin.ts';
 import { DiskStorage } from './disk-storage.ts';
 import { forgetRehearsal } from './faults.ts';
+import { lastWritten } from './moving.ts';
 
 const ROOT = resolve(import.meta.dirname, '../..');
-
-/**
- * DATABASE_URL from the environment, else from the worktree's .env (no other value of it is used). It is read by the
- * same parser as the migrations' config reads it by (packages/database/prisma.config.ts): the database whose name is
- * checked is the one they change.
- */
-function databaseUrl(): string {
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-  const file = resolve(ROOT, '.env');
-  if (!existsSync(file)) throw new Error('DATABASE_URL is not set and there is no .env');
-  const url = parseEnvFile(readFileSync(file, 'utf8')).DATABASE_URL;
-  if (!url) throw new Error('.env has no DATABASE_URL');
-  return url;
-}
-
-/**
- * KI-985: the name of the database a rehearsal may open. It is emptied, seeded and written to for hours, so its name
- * must say that it is one. Only the name is said when it is refused: the address holds a password.
- */
-export function rehearsalDatabaseName(url: string): string {
-  // An address that cannot be read is not repeated either: the error of new URL() holds all of it.
-  if (!URL.canParse(url)) throw new Error('DATABASE_URL is not an address with a database in it');
-  const name = decodeURIComponent(new URL(url).pathname.replace(/^\//, ''));
-  if (!name.includes('rehearsal')) {
-    throw new Error(`Refusing to open the database "${name}": a rehearsal runs on one with "rehearsal" in its name`);
-  }
-  return name;
-}
 
 export const REHEARSAL_FLAGS = {
   NODE_ENV: 'development',
@@ -129,18 +105,8 @@ const usdOf = (c: { actualCostUsd: unknown; estimatedCostUsd: unknown }): number
   Number(c.actualCostUsd ?? c.estimatedCostUsd ?? 0);
 const sum = (ns: readonly number[]): number => Math.round(ns.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
 
-/**
- * When a file of the assembly's or the final check's last changed. Putting the video together says nothing to the
- * database for as long as it takes (half an hour on a busy machine), while the file it writes grows.
- */
-async function lastWritten(dir: string | undefined): Promise<Date | null> {
-  const names = dir ? await readdir(dir, { recursive: true }).catch(() => []) : [];
-  const times = await Promise.all(names.map((n) => stat(resolve(dir!, n)).then((s) => s.mtimeMs, () => 0)));
-  return times.length ? new Date(Math.max(...times)) : null;
-}
-
 /** The rehearsal's own readings, straight from the tables, so that the pages are not held against themselves. */
-function rehearsalRoutes(app: Awaited<ReturnType<typeof buildApp>>, db: Database): void {
+function rehearsalRoutes(app: Awaited<ReturnType<typeof buildApp>>, db: Database, workDir: string): void {
   app.get('/api/rehearsal/ledger', async (req) => {
     const episodeId = String((req.query as { episodeId?: unknown }).episodeId ?? '');
     const episode = await db.episode.findUniqueOrThrow({ where: { id: episodeId }, select: { frameProjectId: true } });
@@ -178,7 +144,7 @@ function rehearsalRoutes(app: Awaited<ReturnType<typeof buildApp>>, db: Database
   });
   app.get('/api/rehearsal/moving', async () => {
     const [file, event, call, job, running] = await Promise.all([
-      lastWritten(process.env.EPISODE_WORK_DIR),
+      lastWritten(workDir),
       db.projectEvent.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true, message: true } }),
       db.providerCall.findFirst({ orderBy: { startedAt: 'desc' }, select: { startedAt: true, completedAt: true } }),
       db.job.findFirst({ orderBy: { updatedAt: 'desc' }, select: { updatedAt: true, type: true, status: true } }),
@@ -203,15 +169,18 @@ async function scriptedStandIns(mocks: ProviderSet, env: Env) {
 
 async function main(): Promise<void> {
   const database = databaseUrl();
-  const databaseName = rehearsalDatabaseName(database);
-  if (process.argv[2] === 'check') {
-    console.log(`The rehearsal database is "${databaseName}"`);
-    return;
-  }
+  rehearsalDatabaseName(database);
   const dir = process.env.REHEARSAL_DIR;
   if (!dir) throw new Error('REHEARSAL_DIR is not set (where the MOCK storage and the run files are kept)');
   await mkdir(dir, { recursive: true });
-  if (process.env.REHEARSAL_RESET === '1') forgetRehearsal(dir);
+  // KI-985: where the assembly works, named here so that the product and the driver's look at it (moving.ts) mean the
+  // same place. Left unset, the driver saw no file grow and took a working assembly for one that had stopped.
+  const ownWorkDir = resolve(dir, 'episodes');
+  const workDir = (process.env.EPISODE_WORK_DIR ??= ownWorkDir);
+  if (process.env.REHEARSAL_RESET === '1') {
+    forgetRehearsal(dir);
+    await rm(ownWorkDir, { recursive: true, force: true });
+  }
   const mode = (process.env.REHEARSAL_AI ?? 'mock') as 'mock' | 'scripted';
   const env = parseEnv({
     ...REHEARSAL_FLAGS,
@@ -268,7 +237,7 @@ async function main(): Promise<void> {
   }
 
   const app = await buildApp(c);
-  rehearsalRoutes(app, c.db);
+  rehearsalRoutes(app, c.db, workDir);
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;

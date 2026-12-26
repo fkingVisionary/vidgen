@@ -4,20 +4,22 @@
 #
 #   REHEARSAL_DIR=<a directory to keep> scripts/rehearsal/run.sh [all|report|<part>]
 #
-# A first run empties the rehearsal database. A later one with the same directory goes on where the last one stopped;
-# REHEARSAL_RESET=1 begins again. The database is the one of DATABASE_URL (or .env), and it is refused before anything
-# touches it unless its name contains "rehearsal".
+# A later run with the same directory goes on where the last one stopped; REHEARSAL_RESET=1 throws that away, empties
+# the rehearsal database and begins again. Before anything is touched begin.ts refuses a word that is no part, a report
+# of a directory that keeps no rehearsal, a new directory while the database holds an episode, and a database (the one
+# of DATABASE_URL, or of .env) without "rehearsal" in its name.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 : "${REHEARSAL_DIR:?set it to the directory the run is kept in}"
 export REHEARSAL_DIR PORT="${PORT:-3471}" REHEARSAL_AI=scripted REHEARSAL_VOICE=scripted
 export BASE="http://127.0.0.1:$PORT"
 unset REHEARSAL_PLATFORM # no publishing client at all: the last approval is looked at, never given
-mkdir -p "$REHEARSAL_DIR"
-[ -f "$REHEARSAL_DIR/journey.json" ] || REHEARSAL_RESET=1
 export REHEARSAL_RESET="${REHEARSAL_RESET:-}"
+WANT="${1:-all}"
 
-node --import tsx scripts/rehearsal/server.ts check || exit 1
+node --import tsx scripts/rehearsal/begin.ts "$WANT" || exit 1
+mkdir -p "$REHEARSAL_DIR"
+[ -f "$REHEARSAL_DIR/journey.json" ] || REHEARSAL_RESET=1 # nothing is lost: the database holds no episode
 if curl -s -o /dev/null "$BASE"; then
   echo "Something answers on port $PORT already: end it, or set PORT to another one"
   exit 1
@@ -33,4 +35,4 @@ for _ in $(seq 1 150); do
   kill -0 $SERVER 2>/dev/null || { echo "The server did not start:"; tail -20 "$REHEARSAL_DIR/server.log"; exit 1; }
   sleep 2
 done
-node --import tsx scripts/rehearsal/journey.ts "${1:-all}"
+node --import tsx scripts/rehearsal/journey.ts "$WANT"

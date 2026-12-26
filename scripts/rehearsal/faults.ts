@@ -24,10 +24,7 @@ export const REHEARSAL_FAULTS = [
 ] as const;
 export type RehearsalFault = (typeof REHEARSAL_FAULTS)[number];
 
-/**
- * What the owner types after watching story 1: as long as a real note is (over 500 characters; the box takes 1,000).
- * The scripted model looks for its last words in what it is asked: a note cut short on its way would not hold them.
- */
+/** What the owner types after watching story 1: as long as a real note is (over 500 characters, of 1,000 at most). */
 export const FIX_THIS =
   'I watched it twice on my phone. The opening is good, but in the second scene the presenter stands in front of ' +
   'the map, so the names of the towns cannot be read: please move him to the side or show the map alone for a ' +
@@ -35,8 +32,16 @@ export const FIX_THIS =
   'scene the people stand very still for a long time, let them do something while the prices are read out. The music ' +
   'is a little loud under the quote near the end. And the last picture stays on the screen too long after the final ' +
   'sentence, so cut it shorter. Everything else is right, please leave it as it is.';
-/** What the memory calls a call that held the whole of FIX_THIS. */
-export const FIX_READ = 'calls that read the whole of "Fix this"';
+/** What the memory calls a staging whose prompt held the whole of FIX_THIS. */
+export const FIX_READ = 'stagings that read the whole of "Fix this"';
+
+/**
+ * Whether a prompt holds all of FIX_THIS. Each sentence is looked for by itself: a long note reaches the choreographer
+ * as several lines with a few words before each (fixLines, KI-968). One cut short, or without its beginning or its
+ * middle, does not count (KI-985).
+ */
+export const holdsWholeFix = (prompt: string): boolean =>
+  FIX_THIS.split(/(?<=\.) /).every((sentence) => prompt.includes(sentence));
 
 export const faultFile = (dir: string, name: RehearsalFault): string => resolve(dir, `fault-${name}`);
 const memoryFile = (dir: string): string => resolve(dir, 'scripted-state.json');
