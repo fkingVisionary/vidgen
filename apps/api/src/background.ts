@@ -101,7 +101,8 @@ function schedule(c: AppContainer, now: number, signal: AbortSignal): Task[] {
 
 /** Starts a standalone or embedded worker and returns its shutdown hook. */
 export function startBackground(c: AppContainer, mode: 'server' | 'worker'): () => Promise<void> {
-  if (mode === 'server' && !c.env.WORKER_ENABLED) return async () => {};
+  // KI-990: a web-only process runs no schedule, and still uploads what the owner has just approved through it.
+  if (mode === 'server' && !c.env.WORKER_ENABLED) return async () => c.publisher.stop();
   const preview = c.env.WORKER_LANE === 'preview';
   if (preview && mode !== 'worker') throw new Error('A preview worker must run standalone.');
   c.runner.start();
@@ -168,6 +169,10 @@ export function startBackground(c: AppContainer, mode: 'server' | 'worker'): () 
 
   return () => {
     if (stopping) return stopping;
+    // KI-990: the uploader first. It has the least time (an upload needs up to 22 of the 25 seconds a shutdown is given),
+    // and one that is not told goes on until the process is killed, with nobody knowing what YouTube then holds. A
+    // preview worker uploads nothing.
+    if (!preview) c.publisher.stop();
     clearInterval(timer);
     shutdown.abort();
     // Abort the job before waiting on HTTP or uploads. A successor can

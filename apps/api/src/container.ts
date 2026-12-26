@@ -431,14 +431,15 @@ export function createContainer(
     realStages,
     connectivity,
     async close() {
-      // The job runner first, without waiting on the rest (KI-23): a running job is aborted at once and handed back to
+      // KI-990: the uploader is told before anything is waited for: a video on its way needs the time to end known.
+      publisher.stop();
+      // Then the job runner, without waiting on the rest (KI-23): a running job is aborted at once and handed back to
       // the queue (no attempt used) well inside the time a shutdown is given, so the next worker resumes it.
       const runnerStopped = runner.stop();
       ideasScheduler.stop();
       await decisionReconciler.stop();
       director?.stop();
       autopilot.stop();
-      publisher.stop();
       await publisher.settled();
       await runnerStopped;
       await ideas.settled();

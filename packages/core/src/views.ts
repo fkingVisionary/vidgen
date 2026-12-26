@@ -543,6 +543,8 @@ export interface HealthView {
   voiceDetail: string | null;
   /** Anthology episodes are switched on (EPISODES_ENABLED): the New video sheet offers them. */
   episodes?: boolean;
+  /** Videos on their way to the publishing platform now: wait for 0 before a restart (KI-990). Null: it could not be told. */
+  uploading?: number | null;
 }
 
 /**

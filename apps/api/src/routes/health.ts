@@ -10,6 +10,18 @@ const withTimeout = <T>(p: Promise<T>, ms: number) =>
   Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms).unref())]);
 
 /**
+ * KI-990: how many videos are on their way to YouTube now (publications UPLOADING), so that whoever deploys can wait the
+ * few minutes one takes instead of restarting the server under it. Null: it could not be told. It never fails the check.
+ */
+async function uploadsUnderWay(c: AppContainer): Promise<number | null> {
+  try {
+    return await withTimeout(c.db.publication.count({ where: { status: 'UPLOADING' } }), 3_000);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Public (no auth): used by Railway's deploy health check, which is told only whether the app is ready. The full
  * report is for the signed-in owner (KI-920). Reveals no secrets either way.
  */
@@ -37,6 +49,7 @@ export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promi
       return reply.code(database === 'ok' ? 200 : 503).send({ status: database === 'ok' ? 'ok' : 'degraded' });
     }
     const providers = describeProviders(c.providers);
+    const uploading = database === 'ok' ? await uploadsUnderWay(c) : null;
     const body: HealthView = {
       status: database === 'ok' ? 'ok' : 'degraded',
       version: APP_VERSION,
@@ -48,6 +61,7 @@ export async function healthRoutes(app: FastifyInstance, c: AppContainer): Promi
       providers,
       realStages: c.realStages,
       episodes: c.env.EPISODES_ENABLED,
+      uploading,
       ...connectivity,
     };
     return reply.code(database === 'ok' ? 200 : 503).send(body);

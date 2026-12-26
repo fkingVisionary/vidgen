@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PublishError, UPLOAD_TEXT_REFUSED, YT_DESCRIPTION_LIMIT_BYTES, YT_DESCRIPTION_MAX_BYTES, YT_TAGS_MAX, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, uploadTextProblem, ytCutBytes, ytLine, ytTags, ytText, ytTitle } from './youtube.ts';
+import { PublishError, STOPPED_WHILE_SENDING, UPLOAD_TEXT_REFUSED, YT_DESCRIPTION_LIMIT_BYTES, YT_DESCRIPTION_MAX_BYTES, YT_TAGS_MAX, YouTubeClient, classify, readState, seal, signState, tokenKey, unseal, uploadTextProblem, ytCutBytes, ytLine, ytTags, ytText, ytTitle } from './youtube.ts';
 
 const key = randomBytes(32);
 
@@ -60,6 +60,49 @@ describe('the publishing account', () => {
     expect(classify(403, '{"error":{"errors":[{"reason":"quotaExceeded"}]}}').kind).toBe('QUOTA');
     expect(classify(503, 'busy').kind).toBe('TRANSIENT');
     expect(classify(400, 'invalid title').kind).toBe('REJECTED');
+  });
+
+  it('tells a missing permission, an unverified account, a short limit and a day’s quota apart (KI-990)', () => {
+    const google = (reason: string, message: string) => JSON.stringify({ error: { code: 403, message, errors: [{ message, domain: 'youtube', reason }] } });
+    const cases: [number, string, PublishError['kind']][] = [
+      // The sign-in was never given the permission: the owner connects again.
+      [403, google('insufficientPermissions', 'Request had insufficient authentication scopes.'), 'AUTH'],
+      [403, '{"error":{"status":"PERMISSION_DENIED","details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}', 'AUTH'],
+      [401, 'unauthorized', 'AUTH'],
+      // A refusal of what was sent, or of an account not verified by phone: connecting again changes nothing.
+      [403, google('forbidden', "The authenticated user doesn't have permissions to upload and set custom video thumbnails."), 'REJECTED'],
+      [403, google('forbidden', 'The request metadata is not allowed.'), 'REJECTED'],
+      [403, google('youtubeSignupRequired', 'Sign up first.'), 'REJECTED'],
+      // The words of a missing permission under another status say nothing about the sign-in.
+      [400, google('invalidDescription', 'insufficientPermissions'), 'REJECTED'],
+      // The day's quota, and the limits YouTube lifts only after hours.
+      [403, google('quotaExceeded', 'The request cannot be completed because you have exceeded your quota.'), 'QUOTA'],
+      [403, google('dailyLimitExceeded', 'Daily Limit Exceeded'), 'QUOTA'],
+      [403, google('rateLimitExceeded', "Quota exceeded for quota metric 'Queries' and limit 'Queries per day'"), 'QUOTA'],
+      [429, google('rateLimitExceeded', "Quota exceeded for limit 'defaultPerDayPerProject'"), 'QUOTA'],
+      [400, google('uploadRateLimitExceeded', 'The channel has uploaded too many thumbnails recently.'), 'QUOTA'],
+      [400, google('uploadLimitExceeded', 'The user has exceeded the number of videos they may upload.'), 'LIMIT'],
+      // Too many requests at once: over in a minute, so it is waited out like a platform that is busy, not for six hours.
+      [403, google('rateLimitExceeded', "Quota exceeded for limit 'Queries per minute per user'"), 'TRANSIENT'],
+      [403, google('userRateLimitExceeded', 'User Rate Limit Exceeded'), 'TRANSIENT'],
+      [429, 'too many requests', 'TRANSIENT'],
+      [500, 'backend error', 'TRANSIENT'],
+    ];
+    for (const [status, body, kind] of cases) expect(classify(status, body).kind, `${status} ${body}`).toBe(kind);
+    // What the owner's page reads the sign-in's failure by, with what to do.
+    expect(classify(403, google('insufficientPermissions', 'no')).message).toMatch(/reconnect the channel and tick every box Google shows$/);
+  });
+
+  it('calls no answer at all the platform out of reach, never a fault of this server (KI-990)', async () => {
+    const offline = (async () => {
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch;
+    const yt = new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: offline });
+    const unreachable = { name: 'PublishError', kind: 'TRANSIENT', message: 'YouTube could not be reached (fetch failed)' };
+    await expect(yt.accessToken('rt')).rejects.toMatchObject(unreachable);
+    await expect(yt.myChannel('at')).rejects.toMatchObject(unreachable);
+    await expect(yt.setThumbnail('at', 'vid', new Uint8Array([1]))).rejects.toMatchObject(unreachable);
+    await expect(yt.upload('at', { bytes: new Uint8Array([1]), title: 'T', description: 'd', tags: [], privacy: 'private', publishAt: null })).rejects.toMatchObject(unreachable);
   });
 
   it('asks for offline access with a forced consent, and uploads in a resumable session', async () => {
@@ -469,10 +512,131 @@ describe('the upload body', () => {
     });
     await new Promise<void>((r) => cutting.listen(0, '127.0.0.1', r));
     try {
-      expect(await kindOf(`http://127.0.0.1:${(cutting.address() as AddressInfo).port}/session`, large)).toMatch(/^not a PublishError/);
+      expect(await kindOf(`http://127.0.0.1:${(cutting.address() as AddressInfo).port}/session`, large)).toMatch(/^TRANSIENT: YouTube could not be reached \(/);
     } finally {
       await new Promise<void>((r) => cutting.close(() => r()));
     }
+  });
+
+  it('says a fault of the disk as it is, not as the platform’s (KI-990)', async () => {
+    const server = await sessionServer();
+    try {
+      const err = await clientTo(server.url).yt.upload('at', { ...details, file: { path: join(tmpdir(), 'no-such-video.mp4'), size: 10 } }).catch((e: unknown) => e);
+      expect(err).not.toBeInstanceOf(PublishError);
+      expect(err).toMatchObject({ code: 'ENOENT' });
+      expect(server.received).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('takes a success whose words were lost as sent, however much of the video had been read; a refusal like that as not sent (KI-990)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yt-answer-'));
+    try {
+      const path = join(dir, 'video.mp4');
+      await writeFile(path, randomBytes(400_000));
+      /** An answer to the PUT that comes before the video is read, and whose body then breaks off. */
+      const answering = (status: number) => (async (_url: unknown, init?: RequestInit) =>
+        init?.method === 'PUT'
+          ? new Response(new ReadableStream({ start: (c) => c.error(new Error('the connection dropped (test)')) }), { status })
+          : new Response('', { status: 200, headers: { location: 'https://upload.example/session' } })) as typeof fetch;
+      const sent = (status: number) => new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: answering(status) }).upload('at', { ...details, file: { path, size: 400_000 } });
+      await expect(sent(200)).rejects.toMatchObject({ kind: 'UNCONFIRMED', message: "the whole video was sent, and the platform's answer was lost (the connection dropped (test))" });
+      await expect(sent(503)).rejects.toMatchObject({ kind: 'TRANSIENT', message: 'YouTube could not be reached (the connection dropped (test))' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe('a stop of the server while a video is sent (KI-990)', () => {
+    /** A platform that stops reading after the first piece ('stalls'), or reads the whole video and answers when told. */
+    async function platform(mode: 'stalls' | 'reads') {
+      const seen = { requests: 0, whole: 0, answer: () => undefined as void };
+      const server = createServer((req, res) => {
+        seen.requests++;
+        seen.answer = () => void res.end(JSON.stringify({ id: 'vid-late' }));
+        if (mode === 'stalls') req.once('data', () => void req.pause());
+        else req.resume();
+        req.on('end', () => void seen.whole++);
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+      const close = async () => {
+        server.closeAllConnections();
+        await new Promise<void>((r) => server.close(() => r()));
+      };
+      return { seen, close, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/session` };
+    }
+    const stopping = (o: { sendMs: number; answerMs: number }) => {
+      const halt = new AbortController();
+      return { stop: { signal: halt.signal, ...o }, halt: () => halt.abort(new PublishError('STOPPED', 'nothing was sent (test)')) };
+    };
+
+    it('cuts off a video that is not all read by the end of its grace: STOPPED, and the platform never had the whole of it', async () => {
+      const server = await platform('stalls');
+      try {
+        const master = await file(48 * 1024 * 1024);
+        const s = stopping({ sendMs: 40, answerMs: 60_000 });
+        const upload = clientTo(server.url).yt.upload('at', { ...details, file: master }, s.stop).catch((e: unknown) => e);
+        await expect.poll(() => server.seen.requests).toBe(1);
+        s.halt();
+        expect(await upload).toMatchObject({ kind: 'STOPPED', message: STOPPED_WHILE_SENDING });
+        expect(server.seen).toMatchObject({ requests: 1, whole: 0 });
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('waits for the answer to a video sent whole, and takes the video when it comes', async () => {
+      const server = await platform('reads');
+      try {
+        const master = await file(256 * 1024);
+        const s = stopping({ sendMs: 10, answerMs: 60_000 });
+        const upload = clientTo(server.url).yt.upload('at', { ...details, file: master }, s.stop);
+        await expect.poll(() => server.seen.whole).toBe(1);
+        s.halt();
+        // Well past the grace of a video still on its way: nothing cuts this one off.
+        await new Promise((r) => setTimeout(r, 80));
+        server.seen.answer();
+        expect(await upload).toBe('vid-late');
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('ends in doubt, never as STOPPED, when a video sent whole gets no answer in time', async () => {
+      const server = await platform('reads');
+      try {
+        const master = await file(256 * 1024);
+        const s = stopping({ sendMs: 10, answerMs: 60 });
+        const upload = clientTo(server.url).yt.upload('at', { ...details, file: master }, s.stop).catch((e: unknown) => e);
+        await expect.poll(() => server.seen.whole).toBe(1);
+        s.halt();
+        expect(await upload).toMatchObject({ kind: 'UNCONFIRMED', message: "the whole video was sent, and the platform's answer was lost (the server restarted before the answer came)" });
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('opens no session once the server is stopping, and begins no video in one it was opening', async () => {
+      const server = await sessionServer();
+      try {
+        const master = await file(64 * 1024);
+        const before = stopping({ sendMs: 10, answerMs: 20 });
+        before.halt();
+        const { yt, calls } = clientTo(server.url);
+        await expect(yt.upload('at', { ...details, file: master }, before.stop)).rejects.toMatchObject({ kind: 'STOPPED', message: 'nothing was sent (test)' });
+        expect(calls).toEqual([]);
+        // The stop comes while the platform opens the session.
+        const during = stopping({ sendMs: 10, answerMs: 20 });
+        const urls: string[] = [];
+        const opening = (async (url: string) => (urls.push(url), during.halt(), new Response('', { status: 200, headers: { location: server.url } }))) as unknown as typeof fetch;
+        await expect(new YouTubeClient({ clientId: 'cid', clientSecret: 'sec', fetch: opening }).upload('at', { ...details, file: master }, during.stop)).rejects.toMatchObject({ kind: 'STOPPED' });
+        expect(urls).toHaveLength(1);
+        expect(server.received).toEqual([]);
+      } finally {
+        await server.close();
+      }
+    });
   });
 
   it('never tries a bytes upload again once its PUT was made and no answer named a video: it ends as a file’s does (review)', async () => {

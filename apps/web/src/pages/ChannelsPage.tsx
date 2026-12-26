@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { api, lifecycleApi } from '../api.ts';
 import { plainReason } from '../animation-plan.ts';
 import { newChannelGuideTemplate } from '../channel-template.ts';
+import { connectAgain, connectErrorWords } from '../connect-error.ts';
 import { ERA_CHOICES, ERA_WORDS, withStoryEras } from '../era-plan.ts';
 import type { EraMix } from '@docengine/core';
 import { ArchivedToggle, ChannelActions, ChannelStatePill } from '../components/lifecycle.tsx';
 import { useStudioSession } from '../studio-account.tsx';
 import { channelHandle, studioStarter } from '../studio-starter.ts';
-import { input as textField, primary } from '../components/ui.ts';
+import { input as textField, primary, secondary } from '../components/ui.ts';
 import { CHANNEL_STATE_LINE } from '../lifecycle-plan.ts';
 
 /**
@@ -24,6 +25,8 @@ export function ChannelsPage() {
   const channels = useQuery({ queryKey: ['channels', 'lifecycle', showArchived], queryFn: () => lifecycleApi.channels(showArchived), placeholderData: (previous) => previous });
   // The channels in use first, by name as the server lists them; the archived ones, when shown, after them.
   const list = [...(channels.data?.items ?? [])].sort((a, b) => Number(a.status === 'ARCHIVED') - Number(b.status === 'ARCHIVED'));
+  const [params] = useSearchParams();
+  const failed = connectErrorWords(params.get('connectError'));
   const archived = showArchived ? list.filter((c) => c.status === 'ARCHIVED').length : (channels.data?.hiddenArchived ?? 0);
   return (
     <div className="space-y-4">
@@ -31,6 +34,20 @@ export function ChannelsPage() {
         <h1 className="text-2xl font-semibold">Channels</h1>
         <p className="mt-1 text-xs text-stone-500">A channel has its own style guide (look, music, pacing and the rules its review notes became), a cast library and a music profile. Every video of the channel is made with them.</p>
       </div>
+      {failed && (
+        <div role="alert" className="space-y-2 rounded-md bg-red-50 p-3 text-sm text-red-800 ring-1 ring-red-200" data-connect-error>
+          <p className="break-words">{failed.words}</p>
+          {failed.again && list.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {connectAgain(list).map((c) => (
+                <a key={c.href} href={c.href} className={`${secondary} inline-flex max-w-full items-center break-words`}>
+                  {c.label}
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {workspace.kind === 'customer' ? <CustomerChannelForm first={channels.isSuccess && !list.length && !archived} /> : <NewChannelForm />}
       {channels.isPending && <p className="text-sm text-stone-500">Loading…</p>}
       {channels.isError && <p className="text-sm text-red-700">Could not load the channels: {channels.error.message}</p>}
