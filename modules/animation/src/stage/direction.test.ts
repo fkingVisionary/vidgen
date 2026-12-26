@@ -702,7 +702,7 @@ describe('KI-981: the things and places the shots promise', () => {
     ];
     expect(plan(shots).props).toEqual(drawn);
     expect(plan(shots).notes).toContain(
-      `prop "gps-unit-${TAG}" added, 0.2 of a person's height: SH001 shows "GPS unit", ` +
+      `prop "gps-unit-${TAG}" added, 0.2 of a person's height: the storyboard has "GPS unit" in SH001, SH003, ` +
         'and the plan had no drawing of it',
     );
     // Story 1's words, kept: its drawings are filed under them.
@@ -752,6 +752,7 @@ describe('KI-981: the things and places the shots promise', () => {
     ['Tickets', 'The tickets', 'a ticket office with a clock', true],
     ['Laptop', 'The clerk holds the laptop up', 'an office with a laptop on the desk', true],
     ['Laptop', 'The laptop', 'an office with a laptop on the desk', false],
+    ['GPS', 'The GPS', 'an office with a GPS unit on the desk', false],
     ['Steel safe', 'The open safe', 'a back room with a safe in the wall', false],
     ['Crates', 'The crates', 'a yard with crates stacked high', false],
     ['Filing cabinet', 'He holds the phone beside the filing cabinet', 'an office with a filing cabinet', false],
@@ -806,10 +807,145 @@ describe('KI-981: the things and places the shots promise', () => {
     const p = plan(shots, Array.from({ length: 15 }, (_, i) => row(`thing-${i}`, `Thing ${i}`)));
     expect(p.props).toHaveLength(16);
     expect(bare(p).at(-1)).toBe('crowbar');
-    expect(planTold(p.notes)).toEqual([
-      'the shots name more things than the 16 that are drawn, left out: trumpet, lantern',
-    ]);
+    expect(planTold(p.notes)).toEqual(["the shots name more things than a plan's 16, left out: trumpet, lantern"]);
     expect(planTold(plan(shots).notes)).toEqual([]);
+  });
+
+  const given = (n: number) => Array.from({ length: n }, (_, i) => row(`thing-${i}`, `Thing ${i}`));
+  const nobody = { subjects: [] };
+
+  it('the things of shots with nobody in them count with the promised ones: sixteen in all, most used first', () => {
+    const names = ['Kettle', 'Trumpet', 'Lantern', 'Ledger', 'Globe', 'Compass', 'Teapot'];
+    const alone = names.map((n, i) => at(`SH01${i}`, [n], [], {}, nobody));
+    const crown = [1, 2, 3].map((i) => at(`SH02${i}`, ['Golden crown'], ['The golden crown on its cushion']));
+    const p = plan([...alone, ...crown], given(10));
+    // Each of the seven was drawn before the crown had its turn: seventeen things, and no crown.
+    expect(p.props).toHaveLength(16);
+    expect(bare(p).slice(10)).toEqual(['golden-crown', 'kettle', 'trumpet', 'lantern', 'ledger', 'globe']);
+    expect(planTold(p.notes)).toEqual(["the shots name more things than a plan's 16, left out: Compass, Teapot"]);
+    // Of two of one shot each, the promised one; one that both show counts twice.
+    const last = [...alone, at('SH031', ['Medal'], ['The medal on the step'])];
+    expect(bare(plan(last, given(15))).at(-1)).toBe('medal');
+    expect(bare(plan([...last, at('SH032', ['Globe'], ['The globe'])], given(15))).at(-1)).toBe('globe');
+    // A shot with nobody in it that has no drawing of its thing is one the note names too.
+    expect(plan(last, given(16)).props).toHaveLength(16);
+  });
+
+  it('every thing left out is named with its shots in a note of its own, and the line of the render is short', () => {
+    const names = ['anvil', 'bell', 'candle', 'drum', 'flute', 'globe', 'harp', 'kettle', 'ledger', 'medal', 'trophy'];
+    const shots = names.flatMap((n, i) => [at(`SH1${i}`, [n], [`The ${n}`]), at(`SH2${i}`, [n], [`The ${n}`])]);
+    const { notes } = plan(shots, given(16));
+    expect(planTold(notes)).toHaveLength(1);
+    expect(planTold(notes)[0]).toMatch(/: anvil, bell, candle, drum, flute, globe, harp, kettle and 3 more$/);
+    const all = notes.filter((n) => n.startsWith('every thing left out for want of room, with its shots: '));
+    expect(all).toHaveLength(1);
+    names.forEach((n, i) => expect(all[0]).toContain(`"${n}" (SH1${i}, SH2${i})`));
+  });
+
+  it.each([
+    // [what the shot must show, the plan's vehicle, its words, whether another is drawn, whether a note says it is not]
+    ['Police car', 'Getaway car', 'a small blue hatchback', true, false],
+    ['Police van', 'White getaway van', 'a white van', true, false],
+    ['Stolen van', 'Police van', 'a police van', true, false],
+    ['Ambulance', 'White getaway van', 'a white van', true, false],
+    ['Taxi', 'Getaway car', 'a red car', true, false],
+    ['White van', 'Getaway van', 'a dark blue van', true, false],
+    ['Danish police car', 'Swedish police car', 'a police car', true, false],
+    ['Patrol car', 'Police car', 'a police car', false, false],
+    ['Helicopter with rotors turning', 'Police helicopter', 'a police helicopter', false, false],
+    ['White van', 'Getaway van', 'a white van', false, false],
+    // Named by its look, as the art director is told to: it is taken for the story's, and the note says so.
+    ['Getaway car', 'Dark blue estate car', 'a dark blue estate car', false, true],
+    ['Getaway vehicle', 'White transit van', 'a white van', false, true],
+    ["The robbers' helicopter", 'The abandoned Bell 206 JetRanger', 'a red helicopter', false, true],
+  ])('%s beside the plan\'s %s (%s): drawn too %s', (object, name, description, drawn, told) => {
+    for (const people of [{}, nobody]) {
+      const p = plan([at('SH001', [object], [`${object} by the gate`], {}, people)], [row('its', name, description)]);
+      expect(p.props).toHaveLength(drawn ? 2 : 1);
+      const said = p.notes.filter((n) => n.endsWith(`(SH001): the plan's "${name}" is taken for it`));
+      expect(said).toHaveLength(told ? 1 : 0);
+    }
+  });
+
+  it.each([
+    ['Violin', 'Violin case', true],
+    ['Violin case', 'Violin', true],
+    ['Safe', 'Safe key', true],
+    ['Microphone', 'Phone', true],
+    ['Violin', 'The case of the violin', true],
+    ['Suitcase', 'Glass display case', true],
+    ['Sledgehammer', 'Toy hammer', true],
+    ['Vending machine', 'Cash machine', true],
+    ['Sledgehammer', 'Hammer', false],
+    ['Telephone', 'Phone', false],
+    ['GPS', 'GPS unit', false],
+    ['GPS unit', 'GPS device', false],
+    ['TV', 'Radio', true],
+    ['TV', 'Old television', false],
+    ['Cash', 'Sacks of cash', false],
+    ['Gold coins', 'Bag of silver coins', true],
+    ['Ladder', 'Rope ladder', false],
+    ['Street lamp', 'Lamp post', false],
+  ])('%s beside the plan\'s %s: drawn too %s', (object, name, drawn) => {
+    const p = plan([at('SH001', [object], [`The ${object} on the table`])], [row('its', name)]);
+    expect(p.props.map((x) => x.name)).toEqual([name, ...(drawn ? [object] : [])]);
+  });
+
+  it('a violin and its case are two things of the shots too, and each note says what its own shots call it', () => {
+    const shots = [
+      at('SH001', ['Violin case'], ['The violin case']),
+      at('SH002', ['Violin'], ['He plays the violin']),
+      at('SH003', ['Old violin'], ['The violin']),
+    ];
+    const p = plan(shots);
+    expect(bare(p)).toEqual(['violin', 'violin-case']);
+    expect(p.notes.join('\n')).toContain('the storyboard has "Violin" and "Old violin" in SH002, SH003, and');
+    expect(p.notes.join('\n')).toContain('the storyboard has "Violin case" in SH001, and');
+  });
+
+  const REAL = ['Alarm panel', 'Washing line', 'Rolling pin', 'Bed sheet', 'Price tag', 'Metal barrier'];
+
+  it('a thing whose noun may be a graphic is drawn where the word before it says it is a thing', () => {
+    for (const name of [...REAL, 'Sheriff star', 'Paper map', 'Card reader', 'Toy soldier', 'Piggy bank']) {
+      const p = plan([at('SH001', [name], [`The ${name} on the wall`])]);
+      expect(p.props.map((x) => x.name), name).toEqual([name]);
+      expect(p.notes.join(), name).not.toContain('not drawn by code');
+    }
+    // With nobody in the shot, by its noun alone, as it was; what is said to be a graphic is none there either.
+    const alone = (name: string, rest: Partial<ShotInput> = {}) =>
+      plan([at('SH001', [name], [], {}, { ...nobody, ...rest })]);
+    for (const name of [...REAL, 'Sheriff star', 'Map of the museum']) {
+      expect(alone(name).props.map((x) => x.name), name).toEqual([name]);
+    }
+    for (const name of ['Map pin at the port', 'Dotted route line', 'Two guards', 'Exit sign']) {
+      expect(alone(name).props, name).toEqual([]);
+      expect(alone(name).notes.join(), name).toMatch(/not drawn by code \(.*\): ".*" \(SH001\)$/);
+    }
+    // A staged map is its place's picture.
+    expect(alone('Map of the coast', { treatment: 'MAP_ANIMATION', maps: false }).props).toEqual([]);
+  });
+
+  it('what a shot must show and code never draws is named once, with its shots; not what its place has', () => {
+    const office = { environment: { subjectKey: null, description: 'an office with a big window' } };
+    const shots = [
+      at('SH001', ['Exit sign', 'Map of the museum'], ['The exit sign and the map']),
+      at('SH002', ['Exit sign', 'Window', 'Map pin'], ['The exit sign over the window'], office),
+    ];
+    const said = plan(shots).notes.filter((n) => n.startsWith('not drawn by code'));
+    expect(said).toEqual([
+      'not drawn by code (writing, a graphic, a person, furniture or a part of its place): ' +
+        '"Exit sign" (SH001, SH002), "Map of the museum" (SH001)',
+    ]);
+    // The art director may have drawn it.
+    expect(plan(shots, [row('sign', 'Exit sign'), row('map', 'Map')]).notes.join()).not.toContain('not drawn by code');
+  });
+
+  it('a stolen canvas code adds is a framed picture somebody can carry', () => {
+    const p = plan([at('SH001', ['Stolen canvas', 'Rolled canvas'], ['The stolen canvas and the rolled canvas'])]);
+    expect(p.props).toEqual([
+      row(`stolen-canvas-${TAG}`, 'Stolen canvas', FRAMED_PICTURE, { sizeVsPerson: 0.45 }),
+      row(`rolled-canvas-${TAG}`, 'Rolled canvas', 'a single Rolled canvas', { sizeVsPerson: 0.45 }),
+    ]);
   });
 
   it('a painting is a framed picture without a face; one of the library, and one nobody sees, keep their words', () => {

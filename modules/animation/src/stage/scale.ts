@@ -448,6 +448,10 @@ const HELD_THING = endsIn(
   'umbrella broom mop gun rifle shotgun musket spear sword stick cane staff oar paddle rake shovel spade axe pitchfork',
   'scythe rod flag banner placard guitar violin cello crutch ski racket bat crowbar sledgehammer chainsaw bag sack',
   'suitcase briefcase backpack parcel package hose painting portrait picture frame coat carpet rug',
+  // What a museum's thief carries off is one of these too, and so is what the police come in with: a "stolen canvas"
+  // the plan made 0.8 tall was a large object, on the floor behind the people, where nobody may take it.
+  'canvas masterpiece engraving etching watercolou?r tapestry cheque shield battering_ram holdall rucksack stretcher',
+  'surfboard snowboard skateboard pickaxe bolt_cutter blanket mattress trombone tuba saxophone',
   // What hangs, flies or lies flat: a large object stands on the floor behind the people.
   'rope rope_ladder cable chain wire hook net parachute kite drone balloon bird curtain poster map lantern chandelier',
   'wall_clock',
@@ -488,13 +492,13 @@ export function realSizeOf(...texts: (string | null | undefined)[]): ThingSize |
 
 /** Sizes of things in neither list, for likelySizeOf: what is smaller than the rest of HELD_THING, … */
 const LIKELY: readonly (readonly [size: number, words: RegExp])[] = [
-  [0.15, endsIn('bird hook')],
+  [0.15, endsIn('bird hook cheque')],
   [0.25, endsIn('briefcase parcel package lantern drone wire wall_clock (?:evidence|paper|plastic|hand|money)_bag')],
   [0.3, endsIn('rope cable chain net map balloon')],
   // … and what stands on the floor.
   [0.6, endsIn('(?:fuel|gas|oil|petrol|water)_tank gas_(?:cylinder|bottle) (?:floor|standing)_lamp')],
-  [0.5, endsIn('drum generator (?:dust|rubbish|litter)_bin dustbin balance_scale water_cannon')],
-  [0.45, endsIn('pig goat trunk engine motor tyre tire')],
+  [0.5, endsIn('drum generator (?:dust|rubbish|litter)_bin dustbin balance_scale water_cannon barrier')],
+  [0.45, endsIn('pig goat trunk engine motor tyre tire (?:bed|dust)_sheet (?:washing|clothes)_line')],
   [0.45, HELD_THING],
 ];
 

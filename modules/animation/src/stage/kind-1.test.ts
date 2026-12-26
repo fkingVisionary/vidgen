@@ -430,4 +430,27 @@ describe("KI-981: a promised thing is added beside the story's own things of a k
     expect(full.props.at(-1)!.key).toBe(`police-ec135-helicopter-${keys.tag}`);
     expect(full.notes.some((n) => n.endsWith('left out: Crowbar'))).toBe(true);
   });
+
+  it("where the plan draws neither, the shots bring both, each once and in the story's words and colours", () => {
+    const two = [named('Two parked police helicopters')];
+    const pad = { ...base, spec: { ...base.spec, objects: two, mustShow: [must('The two helicopters on the pad')] } };
+    const roof = SHOT('SH102', 4000, 'The stolen JetRanger idles on the roof.');
+    const stolen = { ...roof.spec, objects: [named('Stolen JetRanger')], mustShow: [must('The JetRanger')] };
+    const p = checkCastPlan(
+      { period: 'p', characters: [], props: [], sets: [], unseen: [], notes: [] },
+      {
+        shots: [pad, { ...pad, key: 'SH103' }, { ...roof, spec: stolen }],
+        subjects: SUBJECTS,
+        cast,
+        visual: visualPolicy(sayWhat.profile),
+        people: true,
+      },
+    );
+    const colours = SUBJECTS.find((s) => s.key === 'CS04')!.spec.visualIdentity?.palette?.slice(0, 3) ?? [];
+    expect(p.props).toHaveLength(2);
+    expect(p.props[0]).toMatchObject({ key: `police-ec135-helicopter-${keys.tag}`, large: true });
+    const drawnFrom = ['a single police EC135 helicopter', ...(colours.length ? [colours.join(' and ')] : [])];
+    expect(p.props[0]!.description).toBe(drawnFrom.join(', '));
+    expect(p.props[1]!.name).toMatch(/JetRanger/);
+  });
 });

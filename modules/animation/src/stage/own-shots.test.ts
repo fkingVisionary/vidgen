@@ -382,6 +382,24 @@ describe('KI-793: the cast plan says whom each character plays', () => {
     }
   });
 
+  it('KI-981: a shot with nobody in it shows the plan\'s drawing of its thing under another name, and no other', () => {
+    const cast: CastIndex = { ...empty, keys: { tag: 's0a1b2c', guarded: true } };
+    const drawn = (object: string, name: string, description: string) => {
+      const objects = [{ name: object, basis: 'INVENTED' as const, claimKeys: [] }];
+      const alone = shot('SH1', [], { spec: spec({ objects }) });
+      const props = [{ key: 'its', name, description, reuse: false, sizeVsPerson: 0.2 }];
+      const plans = { ...ctx, cast, subjects: [], shots: [alone] };
+      const made = checkCastPlan(answer({ characters: [], sets: [], props }), plans);
+      const r = simpleStaging(alone, { subjects: [], words: [], cast, plan: made, guide: sayWhat });
+      return r.params.props.map((p) => p.sprite);
+    };
+    const its = [spritePath.prop('its-s0a1b2c')];
+    expect(drawn('The cash box on the step', 'Metal cash box', 'a grey tin')).toEqual(its);
+    expect(drawn('Getaway car', 'Dark blue estate car', 'a blue car')).toEqual(its);
+    // The plan's getaway van was taken for the police's, and the shot was an empty place.
+    expect(drawn('Police van', 'White getaway van', 'a white van')).toEqual([spritePath.prop('police-van-s0a1b2c')]);
+  });
+
   it('the art director must answer it, and is told the rule where code keeps characters to their shots', () => {
     const { alsoPlays: _, ...bare } = answer().characters[0]!;
     expect(ArtDirectionOutput.safeParse({ ...answer(), characters: [bare] }).success).toBe(false);

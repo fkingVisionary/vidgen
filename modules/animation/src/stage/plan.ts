@@ -1,4 +1,4 @@
-import { DEFAULT_PROP_SIZE, FIXTURE, notAThing, thingNamed } from './direction.ts';
+import { DEFAULT_PROP_SIZE, FIXTURE, notAThing, plannedThing, thingNamed } from './direction.ts';
 import { createHash } from 'node:crypto';
 import {
   CAST_POSE_DESCRIPTIONS,
@@ -908,15 +908,23 @@ function insertName(name: string, sceneMs: number): StagePop {
  */
 export function objectPropOf(shot: ShotInput, plan?: CastPlan | null, visual: Pick<VisualPolicy, 'periodCostume'> = DEFAULT_VISUAL_POLICY, keys?: StoryKeys | null, staged = false): Extract<CastNeed, { kind: 'prop' }> | null {
   if (staged && plan) {
+    const needed = (p: CastPlan['props'][number]): Extract<CastNeed, { kind: 'prop' }> => ({
+      kind: 'prop',
+      key: p.key,
+      spec: { key: p.key, name: p.name, description: p.description },
+    });
     for (const o of shot.spec.objects) {
       // A new story's thing is filed without where it lies (KI-981): "the old ledger, open on a desk" is "old ledger".
       const names = [o.name.trim(), ...(isNewStory(keys) ? [thingNamed(o.name)] : [])].filter(Boolean);
       const called = (x: { key: string; name: string }) =>
         names.some((n) => x.key === ownKey(keys, castKeyOf(n)) || x.name.toLowerCase() === n.toLowerCase());
       const p = plan.props.find(called);
-      if (p) return { kind: 'prop', key: p.key, spec: { key: p.key, name: p.name, description: p.description } };
+      if (p) return needed(p);
     }
-    return null;
+    // Where the plan draws one of them under another name, code adds no second drawing of it (KI-981): that one is
+    // shown, or the shot of "the cash box" would be an empty place beside the plan's "metal cash box".
+    const other = isNewStory(keys) ? shot.spec.objects.map((o) => plannedThing(plan, o.name)).find((p) => p) : null;
+    return other ? needed(other) : null;
   }
   const name = shot.spec.objects.map((o) => o.name.trim()).find((n) => n && !TEXT_WORDS.test(n));
   if (!name) return null;

@@ -225,6 +225,19 @@ describe('KI-981: things that are no large kind have a size of their own too', (
     for (const name of ['Rocket', 'Robot', 'A tall pile of coins']) expect(inTheHand(name), name).toBeNull();
   });
 
+  it('what a thief or the police carry is held whatever size the plan gives it, and never stands on the floor', () => {
+    const carried = ['Stolen canvas', 'Rolled canvas', 'Lost masterpiece', 'Old tapestry', 'Riot shield'];
+    for (const name of [...carried, 'Battering ram', 'Black holdall', 'Folded stretcher', 'Surfboard']) {
+      const p = swPlan(ad([{ key: 'thing', name, description: name.toLowerCase(), reuse: false, sizeVsPerson: 0.8 }]));
+      const made = p.props.find((x) => x.key === 'thing')!;
+      expect(made, name).toMatchObject({ sizeVsPerson: 0.6 });
+      expect(made, name).not.toHaveProperty('large');
+    }
+    expect(inTheHand('Giant cheque')).toBe('HELD');
+    expect(likelySizeOf('Cheque')).toBe(0.15);
+    expect(likelySizeOf('Metal barrier')).toBe(0.5);
+  });
+
   const props = [
     { key: 'horse', name: 'Horse', description: 'a brown horse', reuse: false, sizeVsPerson: 0.4 },
     { key: 'crate', name: 'Crate', description: 'a wooden crate', reuse: false, sizeVsPerson: 0.3 },
