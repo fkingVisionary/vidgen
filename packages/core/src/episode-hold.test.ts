@@ -374,6 +374,16 @@ describe('ownerHold: every hold in the owner words', () => {
       details: null,
       choices: [{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: null }],
     });
+    // KI-984: a story made again as its owner asked: what for, and the finished video to keep instead.
+    const goOn = { action: 'CONTINUE' as const, label: "Go on: the episode's cap is raised" };
+    const asked = "The episode cannot afford to grant story K1 \"The Van\" $6.00 for its render again as its owner asked: it has $87.60 committed of its $88.00 cap. Raise the episode's cap, then go on";
+    const again = hold({ kind: 'budget', code: 'budget', message: asked, choices: [goOn, { action: 'ACCEPT', label: "Keep K1's render as it is" }] });
+    expect(again.sentence).toMatch(/^There is not enough left in this episode’s budget to make .+ again with your change\. It needs to be at least \$94\. Or keep the finished video as it is\.$/);
+    expect(again.choices.map((c) => c.action)).toEqual(['CONTINUE', 'ACCEPT']);
+    expect(again.choices[1]!.label).toMatch(/^Keep .+ as it is$/);
+    const first = hold({ kind: 'budget', code: 'budget', message: asked, choices: [goOn, { action: 'ACCEPT', label: 'Keep it as it is: show me the finished story again' }] });
+    expect(first.choices[1]!.label).toBe(OWNER_HOLD_WORDS.choice.keepAndShow);
+    expect(hold({ kind: 'budget', code: 'budget', message: asked, choices: [goOn] }).sentence).not.toContain('keep');
     const fix = hold({ kind: 'budget', code: 'budget', message: "Cut v2 needs K5's pictures rendered again, which commits about $16.55: the episode has $80.00 committed of its $88.00 cap, so nothing is started. Raise the episode's cap, then go on", choices: [{ action: 'CONTINUE', label: 'Try the fix again: the episode can afford it now' }] });
     expect(fix.sentence).toBe('There is not enough left in this episode’s budget to fix the video. It needs to be at least $97.');
     expect(fix.choices).toEqual([{ action: 'CONTINUE', label: 'Go on: I have raised its budget', aboutUsd: null }]);
@@ -739,7 +749,7 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
         lastFix,
       );
     const failed = watch('its new render failed');
-    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.');
+    expect(failed.sentence).toBe('Making “The Cobra Effect” again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its Animation page and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.');
     const unmade = watch('nothing was rendered');
     expect(unmade.sentence).toBe('No new video of “The Cobra Effect” was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).');
     for (const h of [failed, unmade]) {
@@ -761,8 +771,8 @@ describe('ownerHold: the stops of "Make one story first" (PILOT-SAFE-1)', () => 
     clean(h);
     // KI-968: a finished video that could not be rendered again is not lost: going on brings it back.
     const video = stop('first-refused', "Story K1 cannot be rendered again from here: the render (about $6.00) is over what the story may spend on it ($0.00). Fix it on the story's storyboard page and render it again there, or go on: the finished story comes back to you as it is");
-    expect(video.sentence).toBe('The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you can ask for the same change again there (your words are kept).');
-    expect(video.choices.map((c) => c.label)).toEqual(['Go on: show me the finished story again']);
+    expect(video.sentence).toBe('The change you asked for to the first story could not be made from here. The finished video is still here. Keep it as it is, and you are asked about it again with your words still in the box; or make the change on the story’s own page.');
+    expect(video.choices.map((c) => c.label)).toEqual(['Keep it as it is: show me the finished story again']);
     clean(video);
   });
 });
@@ -799,5 +809,114 @@ describe('ownerHold: the presenter’s lines held for the owner at L0 (L0-FRAME,
     expect(frameHoldHref('SCRIPT', 'f1')).toBe('/projects/f1/script');
     expect(frameHoldHref('VOICE', 'f1')).toBe('/projects/f1/voice?tab=generate&scope=full');
     expect(frameHoldHref('VOICE_REVIEW', 'f1')).toBe('/projects/f1/voice#narration-gate');
+  });
+});
+
+describe('ownerHold: a finished story and what to fix on it, in the owner’s own words (KI-984)', () => {
+  const MISSING = '19 drawings could not be made, so the video is without them: white van, police station, safe and 16 more.';
+  const KEEP = { action: 'ACCEPT' as const, label: "Keep K3's render as it is" };
+  const three = (note?: string) => [KEEP, { action: 'CHANGE' as const, label: 'Fix this: render K3 again as I say', ...(note ? { note } : {}) }, { action: 'CONTINUE' as const, label: 'I will re-plan K3 on its storyboard page' }];
+  const advised = (missing: string, verdict = 'REJECT') =>
+    hold({ kind: 'config', code: 'render-escalated', message: `Story K3 "The Cobra Effect" is rendered: keep it as the story in the episode, say what to fix, or re-plan it on its storyboard page and render it again. ${missing}The Judge only advised on it (${verdict}): Two props float.`, choices: three() });
+
+  it('three choices, each saying what it does; the drawings the video is without only where some are missing', () => {
+    const full = advised('');
+    expect(full.sentence).toBe('“The Cobra Effect” is rendered, and the Judge found problems with it (its notes are on the story’s Animation page). Watch it, then keep it as the story in the episode, say what to fix and have it made again, or re-plan it on its storyboard page.');
+    expect(full.choices.map((c) => [c.action, c.label, c.aboutUsd])).toEqual([
+      ['ACCEPT', 'Keep “The Cobra Effect” as it is', null],
+      ['CHANGE', 'Fix this', null],
+      ['CONTINUE', 'I will re-plan it on its storyboard page', null],
+    ]);
+    const without = advised(`${MISSING} `);
+    expect(without.sentence).toBe(`“The Cobra Effect” is rendered, and the Judge found problems with it (its notes are on the story’s Animation page). ${MISSING} Watch it, then keep it as the story in the episode, say what to fix and have it made again, or re-plan it on its storyboard page.`);
+    expect(without.choices).toEqual(full.choices);
+    for (const h of [full, without]) clean(h);
+  });
+
+  it('the Autopilot’s own escalation of a render says the faults, the drawings and the same three choices', () => {
+    const h = hold({
+      kind: 'config',
+      code: 'render-escalated',
+      message: `Story K3 "The Cobra Effect" waits for you at the finished render: its Autopilot escalated it (rounds-exhausted). ${MISSING} Judge would send it back again`,
+      choices: three(),
+    });
+    expect(h.sentence).toContain(MISSING);
+    expect(h.sentence).toMatch(/say what to fix and have it made again/);
+    expect(h.choices.map((c) => c.label)).toEqual(['Keep “The Cobra Effect” as it is', 'Fix this', 'I will re-plan it on its storyboard page']);
+    clean(h);
+  });
+
+  it('a render again that failed: the finished video is offered again, with the words still in the box', () => {
+    const h = hold({
+      kind: 'config',
+      code: 'render-escalated',
+      message: 'Story K3 "The Cobra Effect" has its finished render, and nobody kept it yet. The fix asked for on it was not made (its new render failed), so this render is still the one to keep.',
+      choices: three('Move the map to the side.'),
+    });
+    expect(h.sentence).toMatch(/^Making “The Cobra Effect” again with your change did not finish\. The finished video is still here to keep\./);
+    expect(h.choices.map((c) => [c.action, c.note])).toEqual([['ACCEPT', undefined], ['CHANGE', 'Move the map to the side.'], ['CONTINUE', undefined]]);
+    clean(h);
+  });
+
+  it('a render again over the story’s share asks for the render’s price, never for what books it', () => {
+    const over = (about: string, left: string, rise: string) =>
+      hold({
+        kind: 'budget',
+        code: 'budget',
+        message: `Story K3 "The Cobra Effect"'s render again for its fix (about $${about}) is over what the story has left ($${left})`,
+        choices: [{ action: 'CONTINUE', label: `Grant the story $${rise} and render it again` }, KEEP],
+      });
+    const part = over('6.00', '1.50', '4.50');
+    expect(part.sentence).toMatch(/costs about \$6, which is \$4\.50 more than is left of that story’s share of the budget\./);
+    expect(part.choices).toEqual([
+      { action: 'CONTINUE', label: 'Go on: allow $4.50 more for this step', aboutUsd: 6 },
+      { action: 'ACCEPT', label: 'Keep “The Cobra Effect” as it is', aboutUsd: null },
+    ]);
+    // Far over its share (US$79 of US$16): short by 69 in the books, and what is asked for is the render.
+    const gone = over('6.00', '0.00', '6.00');
+    expect(gone.sentence).toMatch(/costs about \$6, and that story’s share of the budget is used up\. “Go on” allows \$6 more/);
+    expect(gone.choices[0]).toEqual({ action: 'CONTINUE', label: 'Go on: allow $6 more for this step', aboutUsd: 6 });
+    for (const h of [part, gone]) clean(h);
+  });
+
+  it('a render again that cannot be asked for now: why, a way to try again, and the finished video to keep', () => {
+    const blocked = (keep: boolean) =>
+      hold({ kind: 'config', code: 'render-blocked', message: 'Story K3 "The Cobra Effect" cannot be rendered again for its fix: The storyboard was changed since it was approved', choices: [{ action: 'CONTINUE', label: 'Go on: it can render now' }, ...(keep ? [KEEP] : [])] });
+    expect(blocked(true).sentence).toBe('“The Cobra Effect” could not be rendered again for its fix: the storyboard was changed since it was approved. Try again once that is put right, or keep the finished video as it is.');
+    expect(blocked(true).choices.map((c) => c.label)).toEqual(['Try that step again', 'Keep “The Cobra Effect” as it is']);
+    // A story sent back from the finished episode has no video to go back to.
+    expect(blocked(false).sentence).toMatch(/Try again once that is put right\.$/);
+    expect(blocked(false).choices.map((c) => c.action)).toEqual(['CONTINUE']);
+    const unpriced = hold({ kind: 'budget', code: 'budget', message: "Story K3 \"The Cobra Effect\"'s render again for its fix cannot be priced, so it is not started: a grant changes nothing until its storyboard can be priced", choices: [{ action: 'CONTINUE', label: 'Go on: it can be priced now' }, KEEP] });
+    expect(unpriced.sentence).toMatch(/cannot be priced just now, so it is not started\./);
+    expect(unpriced.choices.map((c) => c.aboutUsd)).toEqual([null, null]);
+    for (const h of [blocked(true), blocked(false), unpriced]) clean(h);
+  });
+
+  it('a new video meant for the episode that was not made: the earlier one is one tap away', () => {
+    const h = hold({
+      kind: 'config',
+      code: 'earlier-video',
+      message: 'The new video of story K3 "The Cobra Effect" meant for the episode was not made: its render did not finish. The episode can go on with the earlier video of it',
+      choices: [{ action: 'ACCEPT', label: "Go on with K3's earlier video" }],
+    });
+    expect(h.sentence).toMatch(/^The new video of “The Cobra Effect” was not made: its render did not finish\. The episode can go on with the earlier video\./);
+    expect(h.choices).toEqual([{ action: 'ACCEPT', label: 'Go on with the earlier video', aboutUsd: null }]);
+    clean(h);
+  });
+
+  it('the first story’s: what it is without beside "Watch it", and a budget hold that brings it back as it is', () => {
+    const first = { K3: 'The Cobra Effect' };
+    const watch = (missing: string) => ownerHold({ kind: 'first-watch', code: 'first-watch', message: `Story K3 "The Cobra Effect" is finished and passed the Judge: watch it before the other stories are made.${missing}`, choices: [{ action: 'CONTINUE', label: 'Make the rest' }, { action: 'CHANGE', label: 'Fix this' }], titles: first }, COSTS);
+    expect(watch('').sentence).toBe('Watch “The Cobra Effect”, the first story, finished. The other stories start when you say so.');
+    expect(watch(` ${MISSING}`).sentence).toBe(`Watch “The Cobra Effect”, the first story, finished. The other stories start when you say so. ${MISSING}`);
+    const money = hold({
+      kind: 'budget',
+      code: 'budget',
+      message: 'Story K3 "The Cobra Effect"\'s render again for its fix (about $6.00) is over what the story has left ($0.00)',
+      choices: [{ action: 'CONTINUE', label: 'Grant the story $6.00 and render it again' }, { action: 'ACCEPT', label: 'Keep it as it is: show me the finished story again' }],
+    });
+    expect(money.choices.map((c) => [c.label, c.aboutUsd])).toEqual([['Go on: allow $6 more for this step', 6], ['Keep it as it is: show me the finished story again', null]]);
+    clean(money);
   });
 });

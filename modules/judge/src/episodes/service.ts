@@ -37,23 +37,27 @@ import {
   type EpisodeHoldKind,
   type EpisodeResumeAction,
   type EpisodeStatus,
+  type EpisodeUseView,
   type MinuteRange,
   type ProjectStatus,
+  type RenderAgainView,
 } from '@docengine/core';
 import { channelConfigById, type ChannelConfig } from '@docengine/channel';
-import type { Database, Episode, Prisma } from '@docengine/database';
+import { APPROVED_WHOLE_BOARD, type Database, type Episode, type Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError, captureFact, decisionRefOf, primaryDecision, silentLogger, type Logger, type ProjectService } from '@docengine/pipeline';
-import { VIDEO_CAP_NAMES, capsFor, type CapSource } from '../budget.ts';
+import { VIDEO_CAP_NAMES, capsFor, renderMaxCostUsd, type CapSource } from '../budget.ts';
 import { sameTitle, spokenTitleConflict, spokenTitleOf } from '../packaging.ts';
 import type { Publisher } from '../publisher.ts';
-import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, EpisodeBudgetUnreadableError, commitmentUsd, episodeBudget, grantCommitment, reopenStory, type EpisodeBudget } from './budget.ts';
-import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedData, NEW_CUT_FRAME_USD } from './fix-routes.ts';
+import type { AnimationService } from '@docengine/animation';
+import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, EpisodeBudgetUnreadableError, canCommit, commitmentUsd, episodeBudget, grantCommitment, reopenStory, type EpisodeBudget } from './budget.ts';
+import { lockEpisode } from './director-ctx.ts';
+import { FIX_ROUTE_ESTIMATES_USD, FIX_TAIL_USD, GATE2_REJECTED, Gate2RejectedData, NEW_CUT_FRAME_USD, renderRoom } from './fix-routes.ts';
 import { loadGuardSnapshot, themeGuard, themeWhy } from './guard.ts';
 import { EPISODE_NAMED_STORIES, pinnedKeys, rankPitched, readNamed, shortLine, unanswered, writeNamed, type NamedStory } from './named.ts';
 import { recordEpisodeStatus } from './status-events.ts';
 import { EPISODE_MORE_ASKED, EpisodeMoreAskedData, EpisodeSuggestMoreInput, MAX_CANDIDATE_NUMBER, SUGGEST_MORE, holdSentenceOf, type EpisodeSuggestedMore } from '@docengine/core';
 import { askCounted, askOpen, readOwnerAsks } from './steps/pitching.ts';
-import { EPISODE_RENDER_ACCEPTED, escalationOfKey, overshareGrantUsd, overshareOf } from './steps/common.ts';
+import { EPISODE_RENDER_ACCEPTED, FIRST_WATCH_BUDGET, NEW_VIDEO_MEANT, STORY_EARLIER, escalationOfKey, overshareGrantUsd, overshareOf } from './steps/common.ts';
 import { madeNow } from './steps/made.ts';
 
 /**
@@ -292,6 +296,16 @@ export interface ThemeDecision {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+/** Why a new video of a story the episode already has one of cannot be used in it now (videoInEpisode), as its owner reads it. */
+const USE_NEW_VIDEO = {
+  finished: 'The episode is finished with the earlier video of this story. To use a new one, send the episode back there and say what to change in this story.',
+  assembling: 'The episode is being put together with the earlier video of this story. Once it is finished, send it back there and say what to change in this story.',
+  approved: 'The episode is approved with the earlier video of this story, so it stays in it.',
+  over: 'The episode is over, so it takes no new video.',
+  early: 'The order of the episode’s stories is being worked out. Ask for this again once its stories are being made.',
+  budget: 'The episode’s budget has no room to take this story out and in again. Raise it on the episode’s page first.',
+} as const;
+
 /** A stop of "Make one story first" (PILOT-SAFE-1): `first-script:<story>:<pass>` or `first-watch:<story>:<pass>`. */
 const FIRST_STOP_KEY = /^first-(script|watch):([0-9a-f-]{36}):/;
 /**
@@ -860,6 +874,12 @@ export class EpisodeService {
         const replaceable = held.data.choices.some((c) => c.action === 'REPLACE');
         lookAgain = [await this.grantFromHold(tx, episode, held.data.key, actor, note, replaceable)];
       }
+      // KI-984: "Fix this" on a story's finished render: their words are kept as a note on that render, as a note
+      // written on its Animation page is, where they can become a rule of the channel.
+      if (!stop && input.action === 'CHANGE' && note) {
+        const of = await this.heldRender(tx, held.data.key);
+        await tx.reviewNote.create({ data: { channelId: episode.channelId, projectId: of.projectId, targetKind: 'render', targetRef: of.renderId, text: note.slice(0, 4000), author: actor } });
+      }
       // The learning loop's record, once the answer's own writes are in (LEARNING_LOOP.md §3.2).
       const captured = await captureFact(tx, { event: event.id }, { live: true, logger: this.logger });
       return { episodeId, action: input.action, kind: holdKindOf(episode.holdReason) ?? held.data.kind, code: held.data.code, status: reopened?.status ?? episode.status, storiesTarget, replaced, ...(reopened ? { reopened: reopened.projectId } : {}), named: input.named ?? null, resumedBy: actor, eventId: event.id, ownerDecision: primaryDecision(captured) } satisfies EpisodeResumption;
@@ -958,23 +978,107 @@ export class EpisodeService {
    * the segment from (segmentMarks), as it does from the Autopilot's own pass.
    */
   private async acceptRender(tx: Prisma.TransactionClient, episode: Episode, key: string, actor: string, note: string | null): Promise<void> {
-    const of = escalationOfKey(key);
-    if (!of) throw new ConflictError("ACCEPT keeps a story's render as it is: this hold is about something else");
-    const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { data: true } });
-    const judgementId = (ev?.data as { judgementId?: unknown } | null | undefined)?.judgementId;
-    const judgement = typeof judgementId === 'string' ? await tx.judgement.findFirst({ where: { id: judgementId, projectId: of.projectId, gate: 'ANIMATION' }, select: { id: true, artifactId: true, advisory: true, verdict: true } }) : null;
-    if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: watch it on its Animation page, and render it again there if you need to');
-    const render = await tx.animationRender.findFirst({ where: { id: judgement.artifactId, projectId: of.projectId }, select: { id: true, status: true, assetId: true, project: { select: { title: true } } } });
-    if (!render || render.status !== 'SUCCEEDED' || !render.assetId) throw new ConflictError(`The render this hold is about ${render ? `is ${render.status.toLowerCase()}${render.assetId ? '' : ', without its video'}` : 'cannot be found'}: only a finished render is kept as it is`);
+    // KI-984: "Keep it as it is" where story 1's fix needed more money: the stop to watch it comes back with it
+    // (first-story.ts fixOutcome), and only "Make the rest" there keeps it.
+    if (key.startsWith(FIRST_WATCH_BUDGET)) return;
+    const { projectId, renderId, judgementId, title, advisory, verdict } = await this.heldRender(tx, key);
     await tx.projectEvent.create({
       data: {
         projectId: episode.frameProjectId,
         type: EPISODE_RENDER_ACCEPTED,
         // KI-641: a render the Judge only advised on (L0-EP) is said as such, with its verdict.
-        message: `${actor} kept the render of "${render.project.title}" as it is (${judgement.advisory ? `the Judge only advised on it: ${judgement.verdict}` : 'the Judge would not pass it'}): it is the story's segment${note ? `: ${note}` : ''}`.slice(0, 2000),
-        data: { episodeId: episode.id, projectId: of.projectId, renderId: render.id, judgementId: judgement.id, by: actor },
+        message: `${actor} kept the render of "${title}" as it is (${advisory ? `the Judge only advised on it: ${verdict}` : verdict === 'PASS' ? 'the Judge passed it' : 'the Judge would not pass it'}): it is the story's segment${note ? `: ${note}` : ''}`.slice(0, 2000),
+        data: { episodeId: episode.id, projectId, renderId, judgementId, by: actor },
       },
     });
+  }
+
+  /**
+   * The finished render a hold is about, with the judgement it is kept from (KI-984: read alike for keeping it and for
+   * a fix to it): from the Autopilot's event its key names, or, where a story's earlier video is offered back, the
+   * render its part of the running order had, with the Judge's newest look at it. A 409 says what is wrong with it.
+   */
+  private async heldRender(tx: Prisma.TransactionClient, key: string) {
+    const earlier = key.startsWith(STORY_EARLIER) ? key.slice(STORY_EARLIER.length).split(':')[0]! : null;
+    if (earlier) {
+      const p = await tx.project.findUnique({ where: { id: earlier }, select: { episode: { select: { id: true, orderVersion: true } } } });
+      const segment = p?.episode ? await tx.episodeSegment.findFirst({ where: { episodeId: p.episode.id, orderVersion: p.episode.orderVersion, role: 'STORY', storyProjectId: earlier }, select: { animationRenderId: true } }) : null;
+      const last = segment?.animationRenderId ? await tx.judgement.findFirst({ where: { projectId: earlier, gate: 'ANIMATION', artifactId: segment.animationRenderId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true } }) : null;
+      return this.judgedRender(tx, earlier, last?.id ?? null);
+    }
+    const of = escalationOfKey(key);
+    if (!of) throw new ConflictError("This answer is about a story's finished render, and this hold is about something else");
+    const ev = await tx.projectEvent.findFirst({ where: { id: of.eventId, projectId: of.projectId, type: 'AUTOPILOT_ACTION' }, select: { data: true } });
+    const judgementId = (ev?.data as { judgementId?: unknown } | null | undefined)?.judgementId;
+    return this.judgedRender(tx, of.projectId, typeof judgementId === 'string' ? judgementId : null);
+  }
+
+  private async judgedRender(tx: Prisma.TransactionClient, projectId: string, judgementId: string | null) {
+    const judgement = judgementId ? await tx.judgement.findFirst({ where: { id: judgementId, projectId, gate: 'ANIMATION' }, select: { id: true, artifactId: true, advisory: true, verdict: true } }) : null;
+    if (!judgement) throw new ConflictError('The render this hold is about cannot be found from its escalation: watch it on its Animation page, and render it again there if you need to');
+    const render = await tx.animationRender.findFirst({ where: { id: judgement.artifactId, projectId }, select: { id: true, status: true, assetId: true, project: { select: { title: true } } } });
+    if (!render || render.status !== 'SUCCEEDED' || !render.assetId) throw new ConflictError(`The render this hold is about ${render ? `is ${render.status.toLowerCase()}${render.assetId ? '' : ', without its video'}` : 'cannot be found'}: only a finished render is kept as it is`);
+    return { projectId, renderId: render.id, judgementId: judgement.id, title: render.project.title, advisory: judgement.advisory, verdict: judgement.verdict };
+  }
+
+  /**
+   * What the episode does with a new video of one of its stories (DIRECTOR-4; null: it has no video of it yet, so it
+   * takes the new one once its owner keeps it; or the project is no story of an episode). An episode takes a story's
+   * video once: from then on a new one is made, paid for, and not used, and nothing said so. Its owner can have it used
+   * instead while the episode is still being produced; later, the finished episode is sent back.
+   */
+  async videoInEpisode(projectId: string, db: Database | Prisma.TransactionClient = this.deps.db): Promise<EpisodeUseView | null> {
+    const p = await db.project.findUnique({ where: { id: projectId }, select: { kind: true, episode: { select: { id: true, status: true, orderVersion: true } } } });
+    if (p?.kind !== 'EPISODE_STORY' || !p.episode) return null;
+    const { id: episodeId, status, orderVersion } = p.episode;
+    const has = await db.episodeSegment.count({ where: { episodeId, orderVersion, role: 'STORY', storyProjectId: projectId, status: 'RENDERED' } });
+    if (!has) return null;
+    const cannot = (why: string, href: string | null = null): EpisodeUseView => ({ episodeId, canUse: false, why, href });
+    if (status === 'AWAITING_APPROVAL') return cannot(USE_NEW_VIDEO.finished, `/episodes/${episodeId}`);
+    if (status === 'ASSEMBLING' || status === 'QA') return cannot(USE_NEW_VIDEO.assembling, `/episodes/${episodeId}`);
+    if (status === 'APPROVED' || status === 'PUBLISHED') return cannot(USE_NEW_VIDEO.approved);
+    if (EPISODE_NOT_STOPPABLE.includes(status)) return cannot(USE_NEW_VIDEO.over);
+    if (status !== 'PRODUCING') return cannot(USE_NEW_VIDEO.early, `/episodes/${episodeId}`);
+    const room = await canCommit(db, episodeId, commitmentUsd(grantCommitment(await episodeBudget(db, episodeId), projectId, 0)));
+    return room.ok ? { episodeId, canUse: true, why: null, href: null } : cannot(USE_NEW_VIDEO.budget, `/episodes/${episodeId}`);
+  }
+
+  /**
+   * "Use the new one in the episode" (DIRECTOR-4), in the transaction that asks for the render, before it locks the
+   * story: under the episode's lock the story's part leaves RENDERED (reopenStory, granting nothing), so PRODUCING takes
+   * the first render made from now on. If that render is not made, the earlier video is offered back (producing.ts
+   * earlierVideo). Only ever on the owner's tap; a 409 says why it cannot be, and nothing is started then.
+   */
+  async useNewVideo(tx: Prisma.TransactionClient, projectId: string, actor: string): Promise<void> {
+    const p = await tx.project.findUnique({ where: { id: projectId }, select: { episodeId: true } });
+    if (p?.episodeId) await lockEpisode(tx, p.episodeId);
+    const use = await this.videoInEpisode(projectId, tx);
+    if (!use) throw new ConflictError('The episode has no earlier video of this story to replace. Reload the page, then ask for the render again. Nothing was started');
+    if (!use.canUse) throw new ConflictError(`${use.why} Nothing was started`);
+    await reopenStory(tx, { episodeId: use.episodeId, projectId, grantUsd: 0, reason: NEW_VIDEO_MEANT, by: actor });
+  }
+
+  /**
+   * What the render "Fix this" asks for on the episode's page may spend, read as the Director reads it when it asks for
+   * it (askForRender), so its owner sees the price and the limit before they send their words (DIRECTOR-3). `shortUsd`:
+   * what they are asked to allow first, because the story's share does not cover it. Where the episode's budget has no
+   * room for that either, their yes to it could start nothing: they are told before they send anything, and the episode
+   * is not put on hold for it. Null: no storyboard to render.
+   */
+  async renderAgainRoom(projectId: string, fixes: { animation: Pick<AnimationService, 'estimate'>; renderCeilingUsd: number }): Promise<Pick<RenderAgainView, 'aboutUsd' | 'limitUsd' | 'shortUsd' | 'blocked'> | null> {
+    const { db, videoCeilingUsd } = this.deps;
+    const project = await db.project.findUnique({ where: { id: projectId }, select: { episodeId: true } });
+    const storyboard = await db.storyboard.findFirst({ where: { projectId, ...APPROVED_WHOLE_BOARD }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
+    if (!project?.episodeId || !storyboard) return null;
+    const room = await renderRoom(db, { deps: { fixes, videoCeilingUsd }, episodeId: project.episodeId }, projectId, storyboard);
+    const over = room.totalUsd !== null && room.totalUsd > room.ceilingUsd;
+    const tooDear = over ? `The render is over the most one render may cost ($${room.ceilingUsd.toFixed(2)})` : null;
+    const needs = room.episodeNeedsUsd === null ? null : Math.ceil(Math.round(room.episodeNeedsUsd * 100) / 100);
+    const first = `It has to be at least $${needs} first: change it with “Change budget” on the episode’s page`;
+    const noRoom = needs === null ? null : `The episode’s budget has no room for it. ${first}`;
+    const blocked = room.blocked ?? tooDear ?? noRoom;
+    const limitUsd = room.totalUsd === null || over ? null : renderMaxCostUsd(Math.min(room.ceilingUsd, room.remainingUsd + room.riseUsd), room.totalUsd);
+    return { aboutUsd: room.totalUsd, limitUsd, shortUsd: room.riseUsd, blocked };
   }
 
   /**

@@ -5,9 +5,9 @@ import { JUDGE_ADVISED, type AutopilotEscalationSnap, type EpisodeSnapshot, type
 import { reconcileMember } from './ledger.ts';
 import type { ProductionView } from './production-facts.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
-import { MEMBER_ESCALATED, memberEscalationAnswered } from './steps/common.ts';
-import { decideFirstStory, firstMovedOn, firstScriptAnswered, firstScriptKey, firstWatchAnswered, firstWatchKey, type FirstStoryLoad } from './steps/first-story.ts';
-import { advisedRenderHold, decideProducing, type AdvisedRender, type ProducingExtra } from './steps/producing.ts';
+import { FIX_UNMADE, MEMBER_ESCALATED, STORY_EARLIER, STORY_RENDER, STORY_RENDER_BUDGET, escalationOfKey, memberEscalationAnswered, storyFix } from './steps/common.ts';
+import { decideFirstStory, firstMovedOn, firstScriptAnswered, firstScriptKey, firstWatchAnswered, firstWatchBudgetKey, firstWatchKey, firstWatchRefusedKey, type FirstStoryLoad } from './steps/first-story.ts';
+import { advisedRenderHold, decideProducing, earlierVideoHold, type AdvisedRender, type ProducingExtra, type StoryRenderAgain } from './steps/producing.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**
@@ -133,6 +133,24 @@ describe('SCRIPTING at L0: story 1 made on its own pages', () => {
     expect(firstMovedOn({ status: 'STORYBOARD_APPROVED', archived: false, activeJobs: [], advised: null }, ADVICE)).toBeNull();
   });
 
+  // KI-984: its "Fix this" came to a question about money, or could not be started; it was rendered on its own page.
+  it.each([
+    ['its share is short', firstWatchBudgetKey(P1, 'change-1')],
+    ['the episode’s budget is short', `${firstWatchBudgetKey(P1, 'change-1')}:episode`],
+    ['it could not be rendered from here', firstWatchRefusedKey(P1, 'sb')],
+  ])('clears the hold a fix to story 1 came to once a render of it was asked for since, and never before: %s', (_, key) => {
+    const heldAt = at('2026-12-07T12:20:00.000Z');
+    const change: ResumeSnap = { id: 'change-1', action: 'CHANGE', escalationKey: firstWatchKey(P1, ADVICE), candidateKey: null, kind: 'first-watch', code: 'first-watch', createdAt: at('2026-12-07T12:10:00.000Z') };
+    const read = (member: Partial<MemberSnap>) => firstWatchAnswered(oneFirst({ go: true, status: 'STORYBOARD_APPROVED', resumes: [change], member, held: { key, at: heldAt } }));
+    const old = { at: at('2026-12-07T11:00:00.000Z'), failed: false };
+    // It stands with nothing new, and while another step runs: the Director would only set it again.
+    for (const m of [{}, { lastRender: old }, { lastRender: old, activeJobs: ['STORYBOARD_PREVIEW' as const] }]) expect(read(m)).toBeNull();
+    const why = expect.stringMatching(/^nothing more is asked for the fix to story 1 \(/);
+    expect(read({ lastRender: old, activeJobs: ['ANIMATION_RENDER'] })).toEqual({ escalationId: 'esc-1', heldAt, why });
+    for (const failed of [false, true]) expect(read({ lastRender: { at: at('2026-12-07T12:21:00.000Z'), failed } })).toMatchObject({ why });
+    expect(read({ archived: true })).toMatchObject({ why });
+  });
+
   it('counts a story voiced before the episode narrates as scripted', () => {
     const released = oneFirst({ go: true, status: 'STORYBOARD_APPROVED' });
     const all = { ...released, episode: { ...released.episode, restStartedAt: at('2026-12-07T13:00:00.000Z'), firstCommissions: 3 } };
@@ -168,21 +186,21 @@ describe('PRODUCING at L0: a render the Judge only advised on waits for its owne
     return { snap, x };
   }
 
-  it('holds the episode for the owner to keep the render (ACCEPT) or re-plan it, keyed as an escalation', () => {
+  it('holds the episode for the owner to keep the render (ACCEPT), say what to fix or re-plan it, keyed as an escalation', () => {
     const { snap, x } = producing();
     const d = decideProducing(snap, x);
     expect(d).toEqual({ kind: 'hold', hold: advisedRenderHold(owed) });
     const hold = advisedRenderHold(owed);
     expect(hold).toMatchObject({ kind: 'config', code: 'render-escalated', key: `${MEMBER_ESCALATED}${P1}:${EVENT_ID}` });
-    expect(hold.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CONTINUE']);
+    expect(hold.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CHANGE', 'CONTINUE']);
     // Without it, the episode waits for the stories' renders, as before.
     expect(decideProducing(snap, { ...x, advised: [] })).toMatchObject({ kind: 'wait', why: expect.stringMatching(/0 of 1 stories are rendered/) });
   });
 
-  it('says it to the owner plainly: rendered, what the Judge thought, keep it or re-plan it', () => {
+  it('says it to the owner plainly: rendered, what the Judge thought, and the three things they can do with it', () => {
     const hold = advisedRenderHold(owed);
     const said = ownerHold({ kind: hold.kind, code: hold.code, message: hold.message, choices: hold.choices as never, titles: { K1: 'The Robbers (test)' } });
-    expect(said.sentence).toMatch(/is rendered, and the Judge found problems with it .+ keep it as the story in the episode, or re-plan it/);
+    expect(said.sentence).toMatch(/is rendered, and the Judge found problems with it .+ keep it as the story in the episode, say what to fix and have it made again, or re-plan it/);
     const passed = advisedRenderHold({ ...owed, verdict: 'PASS' });
     expect(ownerHold({ kind: passed.kind, code: passed.code, message: passed.message, choices: passed.choices as never, titles: {} }).sentence).toMatch(/the Judge would pass it/);
     // KI-910: a look the story's budget refused is recorded as the Judge's own ESCALATE; nobody looked, and it says so.
@@ -190,7 +208,7 @@ describe('PRODUCING at L0: a render the Judge only advised on waits for its owne
     const unseen = ownerHold({ kind: refused.kind, code: refused.code, message: refused.message, choices: refused.choices as never, titles: { K1: 'The Robbers (test)' } }).sentence;
     expect(unseen).toMatch(/is rendered, and the Judge did not look at it, because the story’s budget did not cover the look\. Watch it, then keep it/);
     expect(unseen).not.toMatch(/found problems/);
-    expect(said.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CONTINUE']);
+    expect(said.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CHANGE', 'CONTINUE']);
   });
 
   it('keeps the hold standing while the advice stands, and clears it once the story moved on', () => {
@@ -210,5 +228,86 @@ describe('PRODUCING at L0: a render the Judge only advised on waits for its owne
     expect([memberEscalationAnswered(later), memberEscalationAnswered(later)]).toEqual([null, null]);
     expect(memberEscalationAnswered(held({ advised: null, keepable: 'ev-newer' }))).toMatchObject({ escalationId: 'esc-2' });
     expect(memberEscalationAnswered(held({ activeJobs: ['ANIMATION_RENDER'] }))).toMatchObject({ escalationId: 'esc-2' });
+  });
+
+  // ── "Fix this" on a finished story (KI-984) ─────────────────────────────────
+
+  const asked = at('2026-12-07T13:00:00.000Z');
+  const FIX_KEY = `${MEMBER_ESCALATED}${P1}:${EVENT_ID}`;
+  const answer = (action: ResumeSnap['action'], key: string, o: Partial<ResumeSnap> = {}): ResumeSnap => ({ id: 'change-1', action, escalationKey: key, candidateKey: null, kind: 'config', code: 'render-escalated', createdAt: asked, by: 'admin', note: 'Move the map', ...o });
+  const again: StoryRenderAgain = { projectId: P1, candidateKey: 'K1', title: 'The Robbers (test)', renderId: RENDER, eventId: EVENT_ID, words: 'Move the map', change: { id: 'change-1', createdAt: asked } };
+
+  it.each<[string, { resumes: ResumeSnap[]; last?: { at: Date; failed: boolean } | null; keepable?: string | null }, string | null]>([
+    ['nothing was asked', { resumes: [] }, null],
+    ['asked, and nothing was rendered since', { resumes: [answer('CHANGE', FIX_KEY)], last: { at: at('2026-12-07T12:00:00.000Z'), failed: false } }, 'ASK'],
+    ['asked, and a render was asked for since', { resumes: [answer('CHANGE', FIX_KEY)], last: { at: at('2026-12-07T13:01:00.000Z'), failed: false } }, 'RENDERING'],
+    ['asked, and that render failed', { resumes: [answer('CHANGE', FIX_KEY)], last: { at: at('2026-12-07T13:01:00.000Z'), failed: true } }, 'FAILED'],
+    ['the render was kept instead, on the same hold', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', FIX_KEY, { id: 'keep', createdAt: at('2026-12-07T13:05:00.000Z') })] }, null],
+    ['kept where the fix needed more money', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-1`, { id: 'keep' })] }, null],
+    ['kept where it could not be rendered', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER}${P1}:${EVENT_ID}:change-1`, { id: 'keep' })] }, null],
+    ['kept where the episode’s own budget had no room for it', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-1:episode`, { id: 'keep' })] }, null],
+    ['the price of an earlier fix, kept as it was, says nothing about this one', { resumes: [answer('CHANGE', FIX_KEY), answer('ACCEPT', `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-0`, { id: 'keep' })] }, 'ASK'],
+    ['its finished render is another one now', { resumes: [answer('CHANGE', FIX_KEY)], keepable: 'ev-newer' }, null],
+  ])('what came of a fix: %s', (_, o, state) => {
+    const m = { projectId: P1, keepable: o.keepable === undefined ? EVENT_ID : o.keepable, lastRender: o.last ?? null };
+    expect(storyFix({ resumes: o.resumes }, m)?.state ?? null).toBe(state);
+  });
+
+  it('renders the story again with the owner’s words, before it asks about any other, and in the episode’s render turn', () => {
+    const { snap, x } = producing();
+    expect(decideProducing(snap, { ...x, advised: [], again: [again] })).toMatchObject({ kind: 'act', action: { kind: 'RENDER_AGAIN', projectId: P1, words: 'Move the map', change: { id: 'change-1' } } });
+    // Another story renders: this one waits its turn, and nothing is asked meanwhile.
+    const busy = { ...snap, members: [...snap.members, memberSnap(2, { status: 'STORYBOARD_APPROVED', activeJobs: ['ANIMATION_RENDER'], lastResearchJob: null })] };
+    expect(decideProducing(busy, { ...x, advised: [], again: [again] })).toMatchObject({ kind: 'wait' });
+  });
+
+  it('offers the finished render again once the new one failed, with the owner’s words, under the key it is kept from', () => {
+    const { snap, x } = producing();
+    const hold = advisedRenderHold({ ...owed, unmade: { words: 'Move the map' } });
+    expect(decideProducing(snap, { ...x, advised: [{ ...owed, unmade: { words: 'Move the map' } }] })).toEqual({ kind: 'hold', hold });
+    expect(hold.key).toBe(FIX_KEY);
+    expect(hold.message).toContain(FIX_UNMADE);
+    expect(hold.choices.map((c) => [c.action, c.note])).toEqual([['ACCEPT', undefined], ['CHANGE', 'Move the map'], ['CONTINUE', undefined]]);
+    // PHONE-5: what a render was made without is in its question, where some of it is missing.
+    const missing = '2 drawings could not be made, so the video is without them: safe and van.';
+    expect(advisedRenderHold({ ...owed, missing }).message).toContain(` ${missing} The Judge only advised on it`);
+    expect(advisedRenderHold(owed).message).not.toContain('could not be made');
+  });
+
+  it('offers the earlier video back when the new one meant for the episode was not made, until the story moves on', () => {
+    const { snap, x } = producing();
+    const earlier = { projectId: P1, candidateKey: 'K1', title: 'The Robbers (test)', reopenedId: 'ev-reopened' };
+    const d = decideProducing(snap, { ...x, advised: [], earlier: [earlier] });
+    expect(d).toEqual({ kind: 'hold', hold: earlierVideoHold(earlier) });
+    const { key, choices } = earlierVideoHold(earlier);
+    expect(key).toBe(`${STORY_EARLIER}${P1}:ev-reopened`);
+    expect(choices.map((c) => c.action)).toEqual(['ACCEPT']);
+    const heldAt = at('2026-12-07T14:00:00.000Z');
+    const held = (m: Partial<MemberSnap>) => ({
+      ...snap,
+      episode: { ...snap.episode, holdReason: 'config: earlier', heldAt },
+      members: snap.members.map((y) => ({ ...y, ...m })),
+      escalations: [{ id: 'esc-3', key, kind: 'config' as const, code: 'earlier-video', createdAt: heldAt }],
+    });
+    expect(memberEscalationAnswered(held({}))).toBeNull();
+    // Its Retry was tapped, or its part has a video again.
+    expect(memberEscalationAnswered(held({ activeJobs: ['ANIMATION_RENDER'] }))).toMatchObject({ escalationId: 'esc-3' });
+    expect(memberEscalationAnswered(held({ segmentStatus: 'RENDERED' }))).toMatchObject({ escalationId: 'esc-3' });
+  });
+
+  it('a hold about a fix stands on the same finished render as the hold it was asked on', () => {
+    const of = { projectId: P1, eventId: EVENT_ID };
+    for (const key of [FIX_KEY, `${STORY_RENDER}${P1}:${EVENT_ID}:change-1`, `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-1`]) expect(escalationOfKey(key)).toEqual(of);
+    expect(escalationOfKey(`${STORY_EARLIER}${P1}:${EVENT_ID}`)).toBeNull();
+    const { snap } = producing();
+    const heldAt = at('2026-12-07T14:00:00.000Z');
+    const held = (m: Partial<MemberSnap>) => ({
+      ...snap,
+      episode: { ...snap.episode, holdReason: 'budget: more', heldAt },
+      members: snap.members.map((y) => ({ ...y, ...m })),
+      escalations: [{ id: 'esc-4', key: `${STORY_RENDER_BUDGET}${P1}:${EVENT_ID}:change-1`, kind: 'budget' as const, code: 'budget', createdAt: heldAt }],
+    });
+    expect(memberEscalationAnswered(held({ keepable: EVENT_ID }))).toBeNull();
+    expect(memberEscalationAnswered(held({ activeJobs: ['ANIMATION_RENDER'] }))).toMatchObject({ escalationId: 'esc-4' });
   });
 });

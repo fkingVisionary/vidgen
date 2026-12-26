@@ -268,6 +268,17 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(storyLaneOf({ ...replan, held: true })).toMatchObject({ state: 'YOU', doing: W.held });
     expect(storyLaneOf({ ...replan, owner: false })).toMatchObject({ state: 'JUDGE' });
     expect(storyLaneOf({ ...base, render: { ...replan.render, passed: true } })).toMatchObject({ state: 'WAIT', doing: W.wait.PASSED });
+    // KI-984: sent back with their words, it waits for its new render, whoever moves the stories on: the Judge is not
+    // watching it, and nothing is theirs to do. An earlier fix that failed is not theirs to try again beside it.
+    const again = { ...base, render: { status: 'SUCCEEDED' as const, passed: false, again: true } };
+    const waits = { at: 'RENDER', state: 'WAIT', doing: 'Waits its turn to be animated again with your change' };
+    for (const f of [again, { ...again, owner: false }, { ...again, otherRendering: true }, { ...again, render: { ...again.render, status: 'FAILED' as const } }]) {
+      expect(storyLaneOf(f)).toMatchObject(waits);
+      expect(storyLaneOf(f).you).toBeUndefined();
+    }
+    expect(storyLaneOf({ ...again, held: true })).toMatchObject({ state: 'YOU', doing: W.held });
+    expect(storyLaneOf({ ...again, running: ['ANIMATION_RENDER'] })).toMatchObject({ state: 'WORKING' });
+    expect(storyLaneOf({ ...again, segment: { status: 'RENDERED' } })).toMatchObject({ state: 'DONE' });
     // KI-658: a failed render is theirs to start again.
     expect(storyLaneOf({ ...base, render: { status: 'FAILED', passed: false } })).toMatchObject({ state: 'FAILED', doing: 'Failed: try its animation again', you: { kind: 'RETRY', job: 'ANIMATION_RENDER' } });
     expect(storyLaneOf({ ...base, segment: { status: 'RENDERED' } })).toMatchObject({ at: null, state: 'DONE' });
@@ -342,8 +353,8 @@ describe('storyLaneOf at L0 (KI-656): a step nobody but the owner takes says it 
     expect(said(storyRetryOf('VISUAL_PLANNING')!)).toEqual(['/projects/p1/storyboard#plan', 'Open the storyboard', 'try planning its storyboard again']);
     expect(said(storyRetryOf('STORY_MINING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try finding its story again']);
     expect(said(storyRetryOf('STORY_ARCHITECTING')!)).toEqual(['/projects/p1/story', 'Open the story', 'try shaping its story again']);
-    // KI-968: a failed animation from the story's jobs, whose Retry keeps what is paid; the render form starts over.
-    expect(said({ kind: 'RETRY', job: 'ANIMATION_RENDER' })).toEqual(['/projects/p1#jobs', 'Open its jobs', 'try its animation again']);
+    // KI-984: a failed animation at the failed render, whose Retry keeps what is paid; the render form starts over.
+    expect(said({ kind: 'RETRY', job: 'ANIMATION_RENDER' })).toEqual(['/projects/p1/animation#open-render', 'Open the animation', 'try its animation again']);
     for (const s of [null, 'FAILED', 'RESEARCHING', 'SCRIPT_REVIEW', 'VOICE_COMPLETE', 'STORYBOARD_APPROVED'] as const) expect(storyRetryOf(s), String(s)).toBeNull();
     // Said plainly: no status name, code or key.
     for (const from of ['STORY_MINING', 'STORY_ARCHITECTING', 'SCRIPT_DRAFT', 'VOICE_GENERATING', 'VISUAL_PLANNING'] as const) expect(failed(from).doing, from).toMatch(/^Failed: try [a-z][a-z ]+ again$/);

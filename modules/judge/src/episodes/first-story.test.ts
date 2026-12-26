@@ -1,4 +1,4 @@
-import { AnimationRenderJobInput, OWNER_HOLD_WORDS, ownerHold } from '@docengine/core';
+import { AnimationRenderJobInput, OWNER_HOLD_WORDS, ownerFixes, ownerHold } from '@docengine/core';
 import { WHOLE_BOARD } from '@docengine/database';
 import { describe, expect, it } from 'vitest';
 import { candidateSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
@@ -6,7 +6,7 @@ import { episodeCard, type AttentionEpisode } from '../attention.ts';
 import { memberHold } from '../autopilot.ts';
 import type { DirectorCtx, EpisodeSnapshot, ResumeSnap } from './director-ctx.ts';
 import { decideCommissioning } from './steps/commissioning.ts';
-import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchKey, firstWatchRefusedKey, loadFirstStory, ownerFixes, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
+import { decideFirstStory, firstScriptKey, firstStoryPending, firstStoryReplacement, firstWatchBudgetKey, firstWatchKey, firstWatchRefusedKey, loadFirstStory, ownerScriptBrief, storiesTargetNow, type FirstStoryLoad } from './steps/first-story.ts';
 import { decideScripting } from './steps/scripting.ts';
 
 /**
@@ -209,6 +209,16 @@ describe('"Fix this" that comes to nothing (KI-968)', () => {
     const later = answer('CHANGE', key, 'Now it can', '2026-12-04T11:55:00.000Z');
     const once = decideScripting(story([asked, refused, later]), x);
     expect(once).toMatchObject({ kind: 'act', action: { words: 'Now it can' } });
+  });
+
+  it.each(['', ':episode'])('offers it again once the owner kept it where its fix needed more money (key%s, KI-984)', (suffix) => {
+    const kept = answer('ACCEPT', `${firstWatchBudgetKey(P1, asked.id)}${suffix}`, null, '2026-12-04T11:42:00.000Z');
+    const x = load({ render, renderedAt: at('2026-12-04T11:00:00.000Z') });
+    const hold = holdOf(decideScripting(story([asked, kept]), x));
+    expect(said(hold)).toBe(OWNER_HOLD_WORDS.firstWatchUnmade.replace('{story}', '“The Heist”'));
+    // Kept over the price of another change says nothing about this one.
+    const other = { ...kept, escalationKey: `${firstWatchBudgetKey(P1, 'another')}${suffix}` };
+    expect(decideScripting(story([asked, other]), x)).toMatchObject({ kind: 'act', action: { kind: 'FIRST_RENDER_AGAIN' } });
   });
 
   it('reads the newest render of the whole story, and whose it is once it ended without a video', async () => {

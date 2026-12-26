@@ -1,4 +1,4 @@
-import { JUDGE_GATE_LABELS, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction, type EpisodeStatus } from '@docengine/core';
+import { JUDGE_GATE_LABELS, RENDER_WORDS_MAX, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction, type EpisodeStatus } from '@docengine/core';
 import { createHash } from 'node:crypto';
 import type { AutopilotEscalationSnap, EpisodeSnapshot, HoldSpec, MemberSnap, PendingNameSnap, ResumeSnap } from '../director-ctx.ts';
 import { alreadyMade, atItsRender } from './made.ts';
@@ -59,14 +59,16 @@ export function ownerAnswer(snap: Pick<EpisodeSnapshot, 'resumes'>, key: string,
  *   - an answer of the Director's (it cleared the hold because the story moved on) hides nothing after that;
  *   - the owner's "I will re-plan it" hides it for STALL_MIN_MS after the tap: time to start on the storyboard's page,
  *     and no longer than the episode may wait with nothing running before it is said to be stalled;
+ *   - their "Fix this" (KI-984) hides it while the render they asked for is asked for and made, and no longer than that
+ *     render lasts: once it came to nothing (`unmade`) the finished one is theirs to keep again;
  *   - a render the owner kept is never asked about again.
  */
 export function offerAgain(
   answer: Pick<ResumeSnap, 'action' | 'by' | 'createdAt'> | null,
-  f: { now: Date; running: boolean; atRender: boolean },
+  f: { now: Date; running: boolean; atRender: boolean; unmade?: boolean },
 ): boolean {
   if (f.running || !f.atRender) return false;
-  if (!answer || answer.by === DIRECTOR_RESUMER) return true;
+  if (!answer || answer.by === DIRECTOR_RESUMER || (answer.action === 'CHANGE' && f.unmade)) return true;
   return answer.action === 'CONTINUE' && f.now.getTime() - answer.createdAt.getTime() >= STALL_MIN_MS;
 }
 
@@ -125,12 +127,85 @@ export const MEMBER_ESCALATED = 'member-escalated:';
  */
 export const EPISODE_RENDER_ACCEPTED = 'EPISODE_RENDER_ACCEPTED';
 
-/** The project and the Autopilot's escalation event a member-escalated (or render-escalated) hold is about, by its key (null: another hold). */
+/**
+ * KI-984: the keys of the two holds a story's render again may end in, asked for with "Fix this" on its finished render:
+ * it cannot be rendered now, or it needs more than the story's share has left. Each names the story, the event its
+ * finished render is kept from (as MEMBER_ESCALATED does, so "Keep it as it is" keeps that render), and the owner's
+ * answer it is about, so that a yes to the price of one change never pays for the next.
+ */
+export const STORY_RENDER = 'story-render:';
+export const STORY_RENDER_BUDGET = 'story-render-budget:';
+
+/**
+ * KI-984: the hold that asks for what story 1's share is short of for the render its owner asked for at Stop 2, keyed by
+ * that answer (first-story.ts firstWatchBudgetKey).
+ */
+export const FIRST_WATCH_BUDGET = 'first-watch-budget:';
+
+/**
+ * The key of the hold that follows a yes to more money (`budgetKey`) the episode's own budget has no room for
+ * (fix-routes.ts grantFor). On a render its owner asked for again it offers "Keep it as it is" as the first one does.
+ */
+export const episodeShortKey = (budgetKey: string): string => `${budgetKey}:episode`;
+
+/**
+ * KI-984: the reason EPISODE_STORY_REOPENED carries when a story's owner asked for its new video to be the one in the
+ * episode (EpisodeService.useNewVideo), by which PRODUCING tells it from a story reopened for a fix: when that video is
+ * not made, the earlier one is offered back.
+ */
+export const NEW_VIDEO_MEANT = 'its owner asked for the new video of it to be the one in the episode';
+
+/** The key of that offer: `story-earlier:<projectId>:<the EPISODE_STORY_REOPENED event>`. */
+export const STORY_EARLIER = 'story-earlier:';
+
+/** The project and the Autopilot's event a hold about a story's render or its escalation is keyed by (null: another hold). */
 export function escalationOfKey(key: string): { projectId: string; eventId: string } | null {
-  if (!key.startsWith(MEMBER_ESCALATED)) return null;
-  const [projectId, eventId] = key.slice(MEMBER_ESCALATED.length).split(':');
+  const prefix = [MEMBER_ESCALATED, STORY_RENDER, STORY_RENDER_BUDGET].find((p) => key.startsWith(p));
+  if (!prefix) return null;
+  const [projectId, eventId] = key.slice(prefix.length).split(':');
   return projectId && eventId ? { projectId, eventId } : null;
 }
+
+/** What came of the owner's "Fix this" on a story's finished render, and that answer. */
+export interface StoryFix {
+  change: ResumeSnap;
+  /** Nothing is asked for yet; the render it asked for is made (or is being decided); or it ended without a video. */
+  state: 'ASK' | 'RENDERING' | 'FAILED';
+}
+
+/**
+ * The owner's "Fix this" that stands on a story's finished render (KI-984; null: none). Theirs only, and only while it is
+ * their newest answer about that render: a later "Keep it", there or on a hold about the price of the fix, ends it. One
+ * answer asks for one render: a render of the story asked for after it, whoever asked, is what came of it.
+ */
+export function storyFix(snap: Pick<EpisodeSnapshot, 'resumes'>, m: Pick<MemberSnap, 'projectId' | 'keepable' | 'lastRender'>): StoryFix | null {
+  if (!m.keepable) return null;
+  const of = `${m.projectId}:${m.keepable}`;
+  const change = ownerAnswer(snap, `${MEMBER_ESCALATED}${of}`);
+  if (change?.action !== 'CHANGE') return null;
+  const budgetKey = `${STORY_RENDER_BUDGET}${of}:${change.id}`;
+  const asked = [`${STORY_RENDER}${of}:${change.id}`, budgetKey, episodeShortKey(budgetKey)];
+  if (asked.some((key) => ownerAnswer(snap, key, 'ACCEPT'))) return null;
+  const last = m.lastRender;
+  if (!last || last.at.getTime() <= change.createdAt.getTime()) return { change, state: 'ASK' };
+  return { change, state: last.failed ? 'FAILED' : 'RENDERING' };
+}
+
+/** What the hold on a finished render says of a fix that came to nothing (core episode-hold.ts reads it). */
+export const FIX_UNMADE = 'The fix asked for on it was not made (its new render failed), so this render is still the one to keep.';
+
+/** "Fix this" on the hold of a story's finished render, its box holding the words of a fix that came to nothing. */
+export const fixThis = (who: string, words?: string | null): EpisodeHoldChoice => {
+  const note = words?.slice(0, RENDER_WORDS_MAX).trim();
+  return { action: 'CHANGE', label: `Fix this: render ${who} again as I say`, ...(note ? { note } : {}) };
+};
+
+/**
+ * Whether "Fix this" is offered on a story's finished render (KI-984): its render again is asked for by PRODUCING alone,
+ * for a story of the order in force that the episode has not taken yet. Story 1 has its own at the stop to watch it.
+ */
+const canFix = (snap: { episode: Pick<EpisodeSnapshot['episode'], 'status'> }, m: Pick<MemberSnap, 'segmentStatus'>): boolean =>
+  snap.episode.status === 'PRODUCING' && m.segmentStatus !== null && m.segmentStatus !== 'RENDERED' && m.segmentStatus !== 'SUPERSEDED';
 
 /** Where a story can still be replaced from its hold (the Director commissions the replacement from there). */
 const REPLACEABLE_IN: readonly EpisodeStatus[] = ['COMMISSIONING', 'SCRIPTING', 'ORDERING'];
@@ -237,6 +312,15 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'member
   for (const m of snap.members) {
     const x = surfaced(m);
     if (!x) continue;
+    // KI-984: the render the owner asked for with "Fix this" failed, above L0, where the story's Autopilot escalates
+    // that failure: the finished render is theirs to decide again, and that is asked in place of the failed one.
+    const finished = `${MEMBER_ESCALATED}${m.projectId}:${m.keepable}`;
+    if (x.code === 'render-failed' && m.keepable && canFix(snap, m) && ownerAnswer(snap, finished, 'CHANGE')) {
+      const fix = storyFix(snap, m);
+      const facts = { now: snap.now, running: false, atRender: atItsRender(m.status), unmade: fix?.state === 'FAILED' };
+      if (offerAgain(resumedFor(snap, finished), facts)) return unmadeHold(m, fix?.change.note);
+      continue;
+    }
     const key = `${MEMBER_ESCALATED}${m.projectId}:${x.eventId}`;
     const answer = resumedFor(snap, key);
     // KI-968: a render the owner has not kept is asked about again while it is the story's newest finished one, and so
@@ -254,7 +338,8 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'member
     if (isRenderHeld(x)) {
       // KI-360: the Judge would not pass the story's render (a staging rule still broken after it was rendered again,
       // or its send-backs used up): the owner keeps it as it is (ACCEPT, the story's segment) or re-plans the shot on
-      // its storyboard page (the story moves on, and the hold is answered by the facts).
+      // its storyboard page (the story moves on, and the hold is answered by the facts). KI-984: or says what to fix,
+      // and it is rendered again with those words (steps/producing.ts).
       const who = m.candidateKey ?? 'the story';
       return {
         kind: 'config',
@@ -262,9 +347,10 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'member
         key,
         // KI-910: the Autopilot's line whole (a pre-check's list of what the render left runs to 1,800 characters):
         // cut at 1,200 the owner's sentence lost the faults it names.
-        message: `Story ${label} waits for you at ${JUDGE_GATE_LABELS.ANIMATION}: its Autopilot escalated it (${x.code}). ${x.message}`.slice(0, 2200),
+        message: `Story ${label} waits for you at ${JUDGE_GATE_LABELS.ANIMATION}: its Autopilot escalated it (${x.code}). ${m.missing ? `${m.missing} ` : ''}${x.message}`.slice(0, 2200),
         choices: [
           { action: 'ACCEPT', label: `Accept ${who}'s render as it is` },
+          ...(canFix(snap, m) ? [fixThis(who)] : []),
           { action: 'CONTINUE', label: replanLabel(who) },
         ],
       };
@@ -329,6 +415,25 @@ export function memberEscalationHold(snap: Pick<EpisodeSnapshot, 'now' | 'member
   return null;
 }
 
+/**
+ * KI-984: a story's finished render, offered to its owner again once the render they asked for with "Fix this" came to
+ * nothing: keep it, ask for the change again, or re-plan it. Under the key the finished render is kept from.
+ */
+export function unmadeHold(m: Pick<MemberSnap, 'projectId' | 'candidateKey' | 'title' | 'keepable'>, words?: string | null): HoldSpec {
+  const who = m.candidateKey ?? 'the story';
+  return {
+    kind: 'config',
+    code: 'render-escalated',
+    key: `${MEMBER_ESCALATED}${m.projectId}:${m.keepable}`,
+    message: `Story ${m.candidateKey ? `${m.candidateKey} ` : ''}"${m.title}" has its finished render, and nobody kept it yet. ${FIX_UNMADE}`,
+    choices: [
+      { action: 'ACCEPT', label: `Keep ${who}'s render as it is` },
+      fixThis(who, words),
+      { action: 'CONTINUE', label: replanLabel(who) },
+    ],
+  };
+}
+
 /** What rendering a failed story again costs, as its Autopilot said it ("Rendering it again costs about $0.56."); null: not said. */
 export function renderAgainUsd(message: string): number | null {
   const m = /Rendering it again costs about \$(\d+(?:\.\d+)?)\./.exec(message);
@@ -358,8 +463,16 @@ export function memberEscalationAnswered(snap: Pick<EpisodeSnapshot, 'members' |
   const { holdReason, heldAt } = snap.episode;
   if (!holdReason || !heldAt) return null;
   const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
-  if (!escalation?.key.startsWith(MEMBER_ESCALATED)) return null;
-  const [projectId, eventId] = escalation.key.slice(MEMBER_ESCALATED.length).split(':');
+  if (escalation?.key.startsWith(STORY_EARLIER)) {
+    // KI-984: the earlier video offered back stands until a render of the story runs, or the story is in the episode.
+    const m = snap.members.find((x) => escalation.key.startsWith(`${STORY_EARLIER}${x.projectId}:`));
+    if (m && !m.archived && !m.activeJobs.length && m.segmentStatus !== 'RENDERED') return null;
+    return { escalationId: escalation.id, heldAt, why: 'the story whose earlier video was offered back moved on' };
+  }
+  // KI-984: the holds about a story's render again stand on the same facts as the hold on its finished render.
+  const of = escalation ? escalationOfKey(escalation.key) : null;
+  if (!escalation || !of) return null;
+  const { projectId, eventId } = of;
   if (projectId === snap.episode.frameProjectId) {
     const f = snap.frame;
     if (!f.archived && f.escalated?.eventId === eventId && !f.activeJobs.length) return null;

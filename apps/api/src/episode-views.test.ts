@@ -10,6 +10,7 @@ import {
   expectedBeforeStartUsd,
   expectedTotalUsdOf,
   heldOver,
+  heldStoryOf,
   listedStep,
   needsYouOf,
   openHoldOf,
@@ -52,6 +53,10 @@ describe('standingEscalation: a failed step is not the owner’s once it is bein
     expect(standingEscalation(failed, { ...none, jobsActive: true })).toBeNull();
     expect(standingEscalation(failed, { ...none, renderAgain: true })).toBeNull();
     expect(standingEscalation({ ...failed, kind: 'job-failed' }, { ...none, jobsActive: true })).toBeNull();
+  });
+  it('is not the owner’s once they sent the finished render back with their words, whatever it was about (KI-984)', () => {
+    for (const kind of ['render-failed', 'other', 'budget'] as const) expect(standingEscalation({ ...failed, kind }, { ...none, fixAsked: true }), kind).toBeNull();
+    expect(standingEscalation(failed, { ...none, fixAsked: false })).toBe(failed);
   });
   it('leaves every other escalation as it is: a budget or a send-back used up is the owner’s whatever runs', () => {
     const budget = { kind: 'budget' as const, message: 'over its cap', at };
@@ -196,6 +201,13 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
     expect(needsYouOf({ status: 'CANCELLED', hold: null, finding: false, members: [member({ step: { kind: 'APPROVE', gate: 'SCRIPT' } })] })).toEqual([]);
   });
 
+  it('KI-984: a hold that a "Fix this" came to is about that story, as the hold on its finished render is', () => {
+    const id = '01900000-0000-7000-8000-00000000000a';
+    expect(heldStoryOf(`member-escalated:${id}:ev`)).toEqual({ projectId: id, again: false });
+    for (const key of [`story-render:${id}:ev:ch`, `story-render-budget:${id}:ev:ch`, `first-watch-budget:${id}:ch`, `story-earlier:${id}:ev`]) expect(heldStoryOf(key), key).toEqual({ projectId: id, again: true });
+    for (const key of [null, undefined, '', `fix-render-budget:cut:${id}`, `story-rewound:${id}:3`, `first-watch-refused:${id}:board`, 'member-escalated:K1:ev']) expect(heldStoryOf(key), String(key)).toBeNull();
+  });
+
   it('KI-658: a story whose step failed is listed to try it again, the step named and never its error', () => {
     const needs = needsYouOf({
       status: 'NARRATING',
@@ -205,8 +217,8 @@ describe('KI-656: at L0 a story waiting for its owner’s step is said so, and N
     });
     expect(needs).toEqual([
       { kind: 'STEP', title: '“The Rat Bounty”: try its narration again', detail: `Recording the narration of “The Rat Bounty” stopped with an error. ${W.you.retryVoice}`, story: 1, href: '/projects/p1#jobs', action: 'Open its jobs', since: null, projectId: 'p1', card: 'JOB_FAILED' },
-      // KI-968: the way that keeps what is paid: its Retry among the story's jobs, never the form that starts over.
-      { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: `Rendering “Stone Money” stopped with an error. ${W.you.retryRender}`, story: 2, href: '/projects/p2#jobs', action: 'Open its jobs', since: null, projectId: 'p2', card: 'RENDER_FAILED' },
+      // KI-984: the way that keeps what is paid: the Retry on the failed render, never the form that starts over.
+      { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: `Rendering “Stone Money” stopped with an error. ${W.you.retryRender}`, story: 2, href: '/projects/p2/animation#open-render', action: 'Open the animation', since: null, projectId: 'p2', card: 'RENDER_FAILED' },
     ]);
     for (const n of needs) expect(`${n.title} ${n.detail} ${n.action}`).not.toMatch(/\b[A-Z]{2,}_[A-Z]+\b|\bK\d\b/);
     // Read from its lane at L0, as the episode's page lists it; above L0 its Autopilot escalates it instead.

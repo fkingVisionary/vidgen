@@ -1,13 +1,27 @@
-import { EPISODE_ESCALATED, EPISODE_STATUS_CHANGED, EpisodeEscalatedData, EpisodeStatusChangedData, FRAME_STALENESS_CHECKED, ownerHold, type EpisodeStatus } from '@docengine/core';
+import { AnimationService } from '@docengine/animation';
+import {
+  AnimationRenderJobInput,
+  EPISODE_ESCALATED,
+  EPISODE_STATUS_CHANGED,
+  EPISODE_STORY_REOPENED,
+  EpisodeEscalatedData,
+  EpisodeStatusChangedData,
+  FRAME_STALENESS_CHECKED,
+  OWNER_WATCHED,
+  ownerHold,
+  type EpisodeStatus,
+} from '@docengine/core';
 import { ConflictError, ProjectService } from '@docengine/pipeline';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { Prisma } from '@docengine/database';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { researched, scriptApproved, scriptCommission, seedGate1Approved, storyOf, type CandidateSpec, type Gate1Episode } from '../../../../test/fixtures/episode-director.ts';
 import { cancelQueued, frameNarrated, frameRenderSettled, frameScriptWritten, narrated, renderPassed, rendered, scriptedEpisode, voiceProfile, withinCap } from '../../../../test/fixtures/episode-production.ts';
 import { useTestDatabase } from '../../../../test/helpers.ts';
 import { Autopilot } from '../autopilot.ts';
 import { Judge } from '../judge.ts';
 import { FakeStudioAI } from '../testing.ts';
-import { EPISODE_BUDGET_GRANTED, reopenStory } from './budget.ts';
+import { EPISODE_BUDGET_GRANTED, EpisodeBudgetGrantData, episodeBudget, reopenStory } from './budget.ts';
+import { seedCall } from './cost-fixtures.ts';
 import { EpisodeDirector } from './director.ts';
 import { EPISODE_RUNTIME_CHECKED, EPISODE_SEGMENT_RENDERED } from './production-facts.ts';
 import { DIRECTOR_STUCK_AFTER, EPISODE_RENDER_ACCEPTED } from './steps/common.ts';
@@ -1064,7 +1078,7 @@ describe("a story's render the Judge would not pass (KI-360)", () => {
 
     expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
     const [held] = (await events(ep.frameProjectId, EPISODE_ESCALATED)).map((e) => EpisodeEscalatedData.parse(e.data));
-    expect(held).toMatchObject({ kind: 'config', code: 'render-escalated', key: `member-escalated:${story}:${r.eventId}`, status: 'PRODUCING', choices: [{ action: 'ACCEPT' }, { action: 'CONTINUE' }] });
+    expect(held).toMatchObject({ kind: 'config', code: 'render-escalated', key: `member-escalated:${story}:${r.eventId}`, status: 'PRODUCING', choices: [{ action: 'ACCEPT' }, { action: 'CHANGE' }, { action: 'CONTINUE' }] });
     expect(held!.message).toContain(`waits for you at the finished render: its Autopilot escalated it (judge-escalated). Judge escalated the animated render of storyboard v1 (render 2) to you: ${JUDGE}`);
     expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'PLANNED' });
 
@@ -1105,6 +1119,326 @@ describe("a story's render the Judge would not pass (KI-360)", () => {
     const again = await renderPassed(db, story, { durationMs: 301_000 });
     await advance(d, ep.episodeId);
     expect((await segmentsOf(ep.episodeId, 1, 'STORY'))[0]).toMatchObject({ status: 'RENDERED', animationRenderId: again.renderId });
+  });
+});
+
+/**
+ * KI-984: a finished story its owner wants changed. Its hold offered "keep it" and "re-plan it" only: the words went
+ * nowhere, or into a new storyboard. The render request here is the real one (its job, its row, the reading of its own
+ * input), with a MOCK estimate: nothing is drawn or paid.
+ */
+describe('"Fix this" on a finished story (KI-984)', () => {
+  const FIX = 'At 0:20 the map covers the narrator. Move it to the side and hold it a little longer before the van leaves. ';
+  const NOTE = FIX.repeat(12).slice(0, 1200).trimEnd().padEnd(1200, '.');
+
+  async function finished(money: { totalUsd: number | null; blocked?: string | null } = { totalUsd: 1.5 }, caps: { storyCapUsd?: number; episodeCapUsd?: number } = {}) {
+    const ai = new FakeStudioAI();
+    const projects = new ProjectService({ db });
+    const animation = new AnimationService({ db, projects, ceilingUsd: 10, realStage: true } as never);
+    vi.spyOn(animation, 'estimate').mockImplementation(async (_ref, storyboardId, version) => ({ storyboardId, version: version ?? 1, blocked: null, ...money }) as never);
+    const judge = new Judge({ db, providers: { ai }, voice: { qaOf: unused }, storyboards: { view: unused } } as never);
+    const d = new EpisodeDirector({ db, projects, judge, scripts: spyScripts(projects).scripts, fixes: { projects, animation, renderCeilingUsd: 10 }, videoCeilingUsd: 20 });
+    directors.push(d);
+    const ep = await seedGate1Approved(db, { stories: 3, candidates: PILOT, ...caps });
+    await producing(d, ep, await voiceProfile(db));
+    const story = (await segmentsOf(ep.episodeId, 1, 'STORY'))[0]!.storyProjectId!;
+    const first = await rendered(db, story);
+    // What its render says of its scenes and of what it was made without, as the render job stores it.
+    const report = {
+      durationMs: 300_000,
+      narrationOffsetMs: 400,
+      scenes: { list: [{ shotKey: 'SH001', startMs: 0, endMs: 15_000 }, { shotKey: 'SH002', startMs: 15_000, endMs: 300_000 }] },
+      missingCast: [{ kind: 'prop', key: 'white-van', reason: 'failed the asset QA after its regenerations' }],
+      checks: [{ name: 'cast-qa', ok: false, detail: '' }],
+    };
+    await db.animationRender.update({ where: { id: first.renderId }, data: { report } });
+    await advised(story, first.renderId);
+    const row = () => db.episodeSegment.findFirstOrThrow({ where: { episodeId: ep.episodeId, orderVersion: 1, storyProjectId: story } });
+    const renders = () => db.animationRender.findMany({ where: { projectId: story }, orderBy: { createdAt: 'asc' } });
+    const jobs = () => db.job.findMany({ where: { projectId: story, type: 'ANIMATION_RENDER' }, orderBy: { createdAt: 'asc' } });
+    const held = async () => EpisodeEscalatedData.parse((await events(ep.frameProjectId, EPISODE_ESCALATED)).at(-1)!.data);
+    const grants = async () => (await events(ep.frameProjectId, EPISODE_BUDGET_GRANTED)).map((e) => EpisodeBudgetGrantData.parse(e.data)).filter((g) => g.projectId === story);
+    const resume = (input: Parameters<typeof ep.episodes.resume>[1]) => ep.episodes.resume(ep.episodeId, input, 'owner');
+    return { ai, d, ep, story, first, animation, money, row, renders, jobs, held, grants, resume };
+  }
+
+  /** The Judge's advice on a render at L0, and the Autopilot's line about it, as the Autopilot leaves them. */
+  async function advised(story: string, renderId: string): Promise<string> {
+    const summary = 'Two props float in the bank scenes (test).';
+    const judged = { projectId: story, gate: 'ANIMATION' as const, artifactKind: 'animation_render', artifactId: renderId, artifactVersion: 1, summary, score: 5, rubricVersion: 'animation-test', rubric: {} };
+    const j = await db.judgement.create({ data: { ...judged, verdict: 'SEND_BACK', autonomyLevel: 'L0', advisory: true } });
+    const data = { action: 'ADVISED', gate: 'ANIMATION', judgementId: j.id, status: 'STORYBOARD_APPROVED', level: 'L0', verdict: 'SEND_BACK' };
+    const ev = await db.projectEvent.create({ data: { projectId: story, type: 'AUTOPILOT_ACTION', message: `Judge on the render: SEND_BACK. ${summary}`, data } });
+    return ev.id;
+  }
+
+  /** The story's newest render ended: as its job leaves both rows. */
+  async function ended(story: string, status: 'SUCCEEDED' | 'FAILED') {
+    const r = await db.animationRender.findFirstOrThrow({ where: { projectId: story }, orderBy: { createdAt: 'desc' } });
+    await db.job.update({ where: { id: r.jobId! }, data: { status, completedAt: new Date(), ...(status === 'FAILED' ? { error: 'the render stopped (test)' } : {}) } });
+    const asset = status === 'SUCCEEDED' ? await db.mediaAsset.create({ data: { projectId: story, kind: 'VIDEO_CLIP', storageKey: `test/${story}/${r.id}.mp4`, mimeType: 'video/mp4', durationMs: 301_000, provider: 'animation-render', isMock: true } }) : null;
+    await db.animationRender.update({ where: { id: r.id }, data: asset ? { status, assetId: asset.id, checksPassed: true, report: { durationMs: 301_000, narrationOffsetMs: 400 } } : { status, error: 'the render stopped (test)' } });
+    return r.id;
+  }
+
+  it('a note of 1,200 characters gives one render whose job can read it, and is kept as a note; when that render fails, the finished video is offered again with the words', async () => {
+    const s = await finished();
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD', status: 'PRODUCING' });
+    const hold = await s.held();
+    expect(hold).toMatchObject({ code: 'render-escalated', key: expect.stringMatching(new RegExp(`^member-escalated:${s.story}:`)) });
+    expect(hold.choices.map((c) => c.action)).toEqual(['ACCEPT', 'CHANGE', 'CONTINUE']);
+    // PHONE-5: the drawing it was made without is in the question.
+    expect(hold.message).toContain('1 drawing could not be made, so the video is without it: white van.');
+    // Words are needed, and nothing starts without them.
+    await expect(s.resume({ action: 'CHANGE' } as never)).rejects.toThrow();
+
+    await s.resume({ action: 'CHANGE', note: NOTE });
+    expect(await s.jobs()).toHaveLength(0);
+    // A second tap finds the hold answered.
+    await expect(s.resume({ action: 'CHANGE', note: NOTE })).rejects.toThrow(ConflictError);
+    expect(await db.reviewNote.findMany({ where: { projectId: s.story } })).toMatchObject([{ targetKind: 'render', targetRef: s.first.renderId, text: NOTE, author: 'owner', status: 'OPEN' }]);
+    await advance(s.d, s.ep.episodeId);
+    const [job, ...more] = await s.jobs();
+    expect(more).toEqual([]);
+    const input = AnimationRenderJobInput.parse(job!.input);
+    expect(Object.keys(input.fixes!)).toEqual(['*']);
+    const told = input.fixes!['*']!.map((l) => l.slice(OWNER_WATCHED.length)).join(' ');
+    // Every word of theirs, and the scene their time is in with its key beside it (PAGES-4).
+    expect(told).toMatch(/^At 0:20 \(SH002\) the map covers the narrator\./);
+    expect(told.replace(/ \(SH002\)|\(about SH002\) /g, '')).toBe(NOTE);
+    // Looked at again and again: one answer, one render; and no hold while it is made.
+    for (let i = 0; i < 3; i++) await advance(s.d, s.ep.episodeId);
+    expect(await s.renders()).toHaveLength(2);
+    expect((await episodeRow(s.ep.episodeId)).holdReason).toBeNull();
+    expect(await s.grants()).toEqual([]);
+
+    // It fails: the finished video is theirs to keep again, under the same key, their words still in the box.
+    await ended(s.story, 'FAILED');
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    const back = await s.held();
+    expect(back).toMatchObject({ code: 'render-escalated', key: hold.key });
+    expect(back.choices.find((c) => c.action === 'CHANGE')?.note).toBe(NOTE);
+    expect(back.message).toContain('its new render failed');
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    expect(await s.renders()).toHaveLength(2);
+  });
+
+  it('the new video is asked about in its turn, and the one before it is not lost to a second "Fix this"', async () => {
+    const s = await finished();
+    await advance(s.d, s.ep.episodeId);
+    await s.resume({ action: 'CHANGE', note: 'Move the map to the side.' });
+    await advance(s.d, s.ep.episodeId);
+    const second = await ended(s.story, 'SUCCEEDED');
+    await advised(s.story, second);
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect((await s.held()).choices.find((c) => c.action === 'CHANGE')?.note).toBeUndefined();
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: second });
+  });
+
+  it('far over its share: one priced question that names the render and not the book-keeping; one yes, one grant, one render', async () => {
+    const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 200 });
+    await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 79 });
+    const before = (await episodeBudget(db, s.ep.episodeId)).committedUsd;
+    await advance(s.d, s.ep.episodeId);
+    await s.resume({ action: 'CHANGE', note: 'Move the map to the side.' });
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    const hold = await s.held();
+    const change = (await events(s.ep.frameProjectId, 'EPISODE_RESUMED')).at(-1)!;
+    expect(hold).toMatchObject({ kind: 'budget', key: expect.stringMatching(new RegExp(`^story-render-budget:${s.story}:.+:${change.id}$`)), numbers: { estimateUsd: 6, remainingUsd: 0, grantUsd: 6 } });
+    expect(hold.choices.map((c) => [c.action, c.label])).toEqual([
+      ['CONTINUE', 'Grant the story $6.00 and render it again'],
+      ['ACCEPT', expect.stringMatching(/^Keep K\d's render as it is$/)],
+    ]);
+    // Nothing is granted or started by looking.
+    await advance(s.d, s.ep.episodeId);
+    expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
+
+    await s.resume({ action: 'CONTINUE' });
+    await advance(s.d, s.ep.episodeId);
+    const grants = await s.grants();
+    expect(grants).toHaveLength(1);
+    // The books: its share (16) has to pass what is spent (79) by the render (6); the episode commits 6 more.
+    expect(grants[0]!.usd).toBeCloseTo(69, 6);
+    expect((await episodeBudget(db, s.ep.episodeId)).committedUsd - before).toBeCloseTo(6, 6);
+    expect(await s.jobs()).toHaveLength(1);
+    expect(AnimationRenderJobInput.parse((await s.jobs())[0]!.input).maxCostUsd).toBeLessThanOrEqual(6.01);
+    for (let i = 0; i < 2; i++) await advance(s.d, s.ep.episodeId);
+    expect([(await s.grants()).length, (await s.jobs()).length]).toEqual([1, 1]);
+  });
+
+  it('a yes to one price is not a yes to a higher one, nor to the next change; "Keep it" there keeps the finished video and spends nothing', async () => {
+    const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 200 });
+    await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 20 });
+    await advance(s.d, s.ep.episodeId);
+    await s.resume({ action: 'CHANGE', note: 'Move the map to the side.' });
+    await advance(s.d, s.ep.episodeId);
+    expect((await s.held()).numbers).toMatchObject({ grantUsd: 6 });
+    // The price rose between the question and the look that acts on the answer: asked again, at the new price.
+    await s.resume({ action: 'CONTINUE' });
+    s.money.totalUsd = 9;
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect((await s.held()).numbers).toMatchObject({ grantUsd: 9 });
+    expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
+
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
+  });
+
+  it('over what the episode has left, no budget rises by itself: it is said once, nothing starts, and the finished video can be kept', async () => {
+    const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 90 });
+    await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 50 });
+    await advance(s.d, s.ep.episodeId);
+    await s.resume({ action: 'CHANGE', note: 'Move the map to the side.' });
+    await advance(s.d, s.ep.episodeId);
+    const { committedUsd, episodeCapUsd } = await episodeBudget(db, s.ep.episodeId);
+    expect(committedUsd + 6).toBeGreaterThan(episodeCapUsd);
+    await s.resume({ action: 'CONTINUE' });
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    const hold = await s.held();
+    expect(hold).toMatchObject({ kind: 'budget', key: expect.stringMatching(/:episode$/), message: expect.stringContaining('$6.00') });
+    expect(hold.choices.map((c) => c.action)).toEqual(['CONTINUE', 'ACCEPT']);
+    // Going on with nothing raised finds no more room: asked again, and still nothing is granted.
+    await s.resume({ action: 'CONTINUE' });
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
+    // Kept as it is: the finished video joins the episode, with no money and no render (it was the larger budget or none).
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    expect([await s.grants(), await s.jobs()]).toEqual([[], []]);
+  });
+
+  it('is told before anything is sent where the episode has no room for the render, and what its budget has to be', async () => {
+    const s = await finished({ totalUsd: 6 }, { storyCapUsd: 16, episodeCapUsd: 90 });
+    const room = () => s.ep.episodes.renderAgainRoom(s.story, { animation: s.animation, renderCeilingUsd: 10 });
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 0, blocked: null });
+    await seedCall(db, { projectId: s.story, task: 'animation.render', actualUsd: 50 });
+    const { committedUsd } = await episodeBudget(db, s.ep.episodeId);
+    const needs = Math.ceil(Math.round((committedUsd + 6) * 100) / 100);
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 6, blocked: expect.stringContaining(`It has to be at least $${needs} first`) });
+    // With that budget it can be sent, and asks for the render's price alone.
+    await db.episode.update({ where: { id: s.ep.episodeId }, data: { episodeCapUsd: needs } });
+    expect(await room()).toMatchObject({ aboutUsd: 6, shortUsd: 6, blocked: null });
+  });
+
+  it('a render that cannot be asked for now is said once, with the finished video to keep; "try again" asks for it once it can be', async () => {
+    const s = await finished({ totalUsd: 1.5, blocked: 'The storyboard was changed since it was approved' });
+    await advance(s.d, s.ep.episodeId);
+    await s.resume({ action: 'CHANGE', note: 'Move the map to the side.' });
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect(await s.held()).toMatchObject({ kind: 'config', code: 'render-blocked', choices: [{ action: 'CONTINUE' }, { action: 'ACCEPT' }] });
+    const asked = (await events(s.ep.frameProjectId, EPISODE_ESCALATED)).length;
+    await advance(s.d, s.ep.episodeId);
+    expect(await events(s.ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(asked);
+    s.money.blocked = null;
+    await s.resume({ action: 'CONTINUE' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.jobs()).toHaveLength(1);
+  });
+
+  // ── DIRECTOR-4: the episode already has a video of the story ────────────────
+
+  /** The story's first video kept and in the episode, and a render again asked for on its Animation page. */
+  async function inEpisode() {
+    const s = await finished();
+    await advance(s.d, s.ep.episodeId);
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    const { episodes } = s.ep;
+    const again = (use: boolean) =>
+      s.animation.render(s.story, { storyboardId: s.first.storyboardId, version: 1, confirm: true, maxCostUsd: 3 }, 'owner', use ? { before: (tx) => episodes.useNewVideo(tx, s.story, 'owner') } : {});
+    return { ...s, episodes, again };
+  }
+  const reopened = (frame: string) => events(frame, EPISODE_STORY_REOPENED);
+
+  it('without the choice the episode keeps the video it has; with it, the new one is taken', async () => {
+    const s = await inEpisode();
+    expect(await s.episodes.videoInEpisode(s.story)).toEqual({ episodeId: s.ep.episodeId, canUse: true, why: null, href: null });
+    await s.again(false);
+    const kept = await ended(s.story, 'SUCCEEDED');
+    await advised(s.story, kept);
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    expect(await reopened(s.ep.frameProjectId)).toHaveLength(0);
+
+    await s.again(true);
+    expect(await s.row()).toMatchObject({ status: 'PLANNED', animationRenderId: s.first.renderId });
+    expect(await reopened(s.ep.frameProjectId)).toHaveLength(1);
+    expect(await s.grants()).toEqual([]);
+    // While it is made nothing is asked, and the video before it is not taken for the new one.
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'PLANNED' });
+    expect((await episodeRow(s.ep.episodeId)).holdReason).toBeNull();
+    const newest = await ended(s.story, 'SUCCEEDED');
+    await advised(s.story, newest);
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: newest });
+  });
+
+  it('a new video meant for the episode that fails: the earlier one is offered back, and one tap puts it in again', async () => {
+    const s = await inEpisode();
+    await s.again(true);
+    await ended(s.story, 'FAILED');
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect(await s.held()).toMatchObject({ code: 'earlier-video', key: expect.stringMatching(new RegExp(`^story-earlier:${s.story}:`)), choices: [{ action: 'ACCEPT' }] });
+    await s.resume({ action: 'ACCEPT' });
+    await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    expect((await episodeRow(s.ep.episodeId)).holdReason).toBeNull();
+    expect(await s.jobs()).toHaveLength(1);
+  });
+
+  it.each(['another video was made in between and not used', 'its storyboard was planned again since'])('the earlier video is taken back also when %s: asked once, and in the episode again', async (how) => {
+    const s = await inEpisode();
+    let board = { id: s.first.storyboardId, version: 1 };
+    if (how.startsWith('another')) {
+      await s.again(false);
+      await advised(s.story, await ended(s.story, 'SUCCEEDED'));
+    } else {
+      const { scriptId } = await db.storyboard.findUniqueOrThrow({ where: { id: board.id }, select: { scriptId: true } });
+      await db.storyboard.update({ where: { id: board.id }, data: { status: 'SUPERSEDED' } });
+      board = await db.storyboard.create({ data: { projectId: s.story, scriptId, version: 2, status: 'APPROVED', decidedAt: new Date() }, select: { id: true, version: true } });
+    }
+    const before = (tx: Prisma.TransactionClient) => s.episodes.useNewVideo(tx, s.story, 'owner');
+    await s.animation.render(s.story, { storyboardId: board.id, version: board.version, confirm: true, maxCostUsd: 3 }, 'owner', { before });
+    await ended(s.story, 'FAILED');
+    expect(await advance(s.d, s.ep.episodeId)).toMatchObject({ outcome: 'HELD' });
+    expect(await s.held()).toMatchObject({ code: 'earlier-video' });
+    const asked = (await events(s.ep.frameProjectId, EPISODE_ESCALATED)).length;
+    await s.resume({ action: 'ACCEPT' });
+    for (let i = 0; i < 3; i++) await advance(s.d, s.ep.episodeId);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED', animationRenderId: s.first.renderId });
+    expect((await episodeRow(s.ep.episodeId)).holdReason).toBeNull();
+    expect(await events(s.ep.frameProjectId, EPISODE_ESCALATED)).toHaveLength(asked);
+  });
+
+  it('past production it is refused with where to go, and nothing is started or reopened', async () => {
+    const s = await inEpisode();
+    for (const status of ['ASSEMBLING', 'QA', 'AWAITING_APPROVAL', 'APPROVED'] as const) {
+      await db.episode.update({ where: { id: s.ep.episodeId }, data: { status } });
+      const use = await s.episodes.videoInEpisode(s.story);
+      expect(use).toMatchObject({ canUse: false, why: expect.any(String) });
+      if (status === 'AWAITING_APPROVAL') expect(use!.href).toBe(`/episodes/${s.ep.episodeId}`);
+      await expect(s.again(true)).rejects.toThrow(/Nothing was started$/);
+    }
+    expect(await s.row()).toMatchObject({ status: 'RENDERED' });
+    expect(await s.jobs()).toHaveLength(0);
+    expect(await reopened(s.ep.frameProjectId)).toHaveLength(0);
+    // A render refused for another reason gives nothing up either: the two go together, or not at all.
+    await db.episode.update({ where: { id: s.ep.episodeId }, data: { status: 'PRODUCING' } });
+    await db.storyboard.update({ where: { id: s.first.storyboardId }, data: { status: 'SUPERSEDED' } });
+    await expect(s.again(true)).rejects.toThrow(/only an approved version is rendered/);
+    expect(await s.row()).toMatchObject({ status: 'RENDERED' });
+    expect(await reopened(s.ep.frameProjectId)).toHaveLength(0);
   });
 });
 
@@ -1237,7 +1571,7 @@ describe("a story whose render failed, at the first story's stop (KI-510 with PI
     const story = s1!.storyProjectId!;
     const p0 = await db.project.findUniqueOrThrow({ where: { id: story } });
     await db.channel.update({ where: { id: p0.channelId! }, data: { autonomyLevel: 'L1' } });
-    // Stop 2's "Fix this": the Director rendered story 1 again with the owner's words (first-story.ts renderAgainNow), and
+    // Stop 2's "Fix this": the Director rendered story 1 again with the owner's words (first-story.ts applyRenderAgain), and
     // that render failed in its job.
     const r = await rendered(db, story);
     const fixes = { '*': ['The owner watched this story and asked: move the map to the side (test)'] };

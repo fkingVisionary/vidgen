@@ -4,6 +4,8 @@ import {
   EPISODE_RESUMED,
   EpisodeEscalatedData,
   holdKindOf,
+  missingDrawings,
+  missingSentence,
   ownerHold,
   soundNoteOf,
   type EpisodeFirstStoryState,
@@ -151,6 +153,8 @@ export interface FirstStoryPlayback {
   mock: boolean;
   /** KI-935: what to say under it when the render went without sound effects it planned (soundNoteOf). */
   soundNote: string | null;
+  /** KI-984 (PHONE-5): the drawings it was made without, in a sentence (null: none, or its report does not say). */
+  missingNote: string | null;
 }
 
 /**
@@ -174,7 +178,9 @@ export async function firstStoryPlayback(db: Database, projectId: string): Promi
   // The captioned preview when one is stored (never made here: the page must not wait on a burn).
   const preview = await findStoryCaptionPreview(db, { renderId: render.id }).catch(() => null);
   const soundNote = soundNoteOf(render.report);
-  if (preview) return { renderId: render.id, assetId: preview.assetId, seconds: ms !== null ? Math.round(ms / 1000) : null, captions: null, mock: preview.isMock, soundNote };
+  const missing = missingDrawings(render.report);
+  const missingNote = missing ? missingSentence(missing) : null;
+  if (preview) return { renderId: render.id, assetId: preview.assetId, seconds: ms !== null ? Math.round(ms / 1000) : null, captions: null, mock: preview.isMock, soundNote, missingNote };
   return {
     renderId: render.id,
     assetId: render.assetId,
@@ -182,6 +188,7 @@ export async function firstStoryPlayback(db: Database, projectId: string): Promi
     captions: render.voiceAssemblyId ? { timelineUrl: `/api/voice/assemblies/${render.voiceAssemblyId}/timeline`, narrationOffsetMs: typeof report.narrationOffsetMs === 'number' ? report.narrationOffsetMs : 0 } : null,
     mock: render.asset?.isMock ?? false,
     soundNote,
+    missingNote,
   };
 }
 
@@ -344,7 +351,7 @@ export async function loadFirstStory(db: Database, providers: ProviderSet, id: s
     if (state.stage === 'WATCH' || state.stage === 'REST' || state.stage === 'MAKING') {
       const play = await firstStoryPlayback(db, projectId);
       if (play) {
-        video = { url: mediaUrl(play.assetId), seconds: play.seconds, captions: play.captions, mock: play.mock, soundNote: play.soundNote };
+        video = { url: mediaUrl(play.assetId), seconds: play.seconds, captions: play.captions, mock: play.mock, soundNote: play.soundNote, missingNote: play.missingNote };
         if (video.mock) mock = true;
         if (stop === 'WATCH' && play.captions) void startCaptionPreview(db, providers, { projectId, renderId: play.renderId });
         if (stop === 'WATCH') {

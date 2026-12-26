@@ -394,7 +394,7 @@ describe('KI-976: what waits inside an open episode', () => {
   const href = `/episodes/${ID}`;
   const quiet = { running: false, queued: false };
   const step: EpisodeNeedView = { kind: 'STEP', title: '“The Edict”: approve its script', detail: null, story: 2, href: '/projects/p2/script', action: 'Open the script', since: ago(40), projectId: 'p2', card: 'STAGE_GATE' };
-  const failed: EpisodeNeedView = { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: 'Rendering “Stone Money” stopped with an error.', story: 3, href: '/projects/p3#jobs', action: 'Open its jobs', since: ago(5), projectId: 'p3', card: 'RENDER_FAILED' };
+  const failed: EpisodeNeedView = { kind: 'STEP', title: '“Stone Money”: try its animation again', detail: 'Rendering “Stone Money” stopped with an error.', story: 3, href: '/projects/p3/animation#open-render', action: 'Open the animation', since: ago(5), projectId: 'p3', card: 'RENDER_FAILED' };
   const names: EpisodeNeedView = { kind: 'NAMES', title: 'Check how 1 name is said in “The Edict”', detail: 'Wipperzeit', story: 2, href: '/projects/p2/voice?tab=pronunciation', action: 'Check the names', since: null, projectId: 'p2', card: 'EPISODE_PRONUNCIATION' };
   const hold: EpisodeNeedView = { kind: 'HOLD', title: 'The episode is on hold', detail: 'Keep it or replace it.', story: null, href: null, action: 'Answer', since: ago(9) };
 

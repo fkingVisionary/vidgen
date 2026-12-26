@@ -311,9 +311,9 @@ describe('the next step under the autopilot (a channel at L1)', () => {
 });
 
 describe('the parts of a page that the episode links a story\'s step to', () => {
-  it('are this app\'s own anchors: the Retry of a failed animation or narration stands in the project\'s jobs (KI-968, KI-970)', () => {
+  it('are this app\'s own anchors: a failed animation\'s Retry stands on that render, a narration\'s among the jobs (KI-970, KI-984)', () => {
     const part = (href: string) => href.split('#')[1];
-    expect(part(storyStepHref({ kind: 'RETRY', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.jobs);
+    expect(part(storyStepHref({ kind: 'RETRY', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.open);
     expect(part(storyStepHref({ kind: 'RETRY', job: 'VOICE' }, 'p1'))).toBe(ANCHORS.jobs);
     expect(part(storyStepHref({ kind: 'START', job: 'ANIMATION_RENDER' }, 'p1'))).toBe(ANCHORS.render);
   });

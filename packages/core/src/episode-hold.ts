@@ -1,4 +1,5 @@
 import { holdKindOf, holdSentenceOf, type EpisodeHoldChoice, type EpisodeHoldKind, type EpisodeResumeAction } from './contracts/episode.ts';
+import { missingSaidIn } from './contracts/render-words.ts';
 import type { JobType } from './enums.ts';
 
 /**
@@ -117,7 +118,13 @@ export const OWNER_HOLD_WORDS = {
   /** A step the episode's budget has no room for (a change to the finished video; more allowed for one step). */
   budgetShortFor: 'There is not enough left in this episode’s budget to {what}.',
   budgetRaiseTo: 'It needs to be at least ${one}.',
-  budgetFor: { fix: 'fix the video', allow: 'allow {usd} more for one step' },
+  budgetFor: {
+    fix: 'fix the video',
+    allow: 'allow {usd} more for one step',
+    again: 'make {story} again with your change',
+  },
+  /** KI-984: said after them where the finished video can be kept instead of making it again. */
+  budgetOrKeep: 'Or keep the finished video as it is.',
   /**
    * A step that needs more than is left of its own part of the budget (the presenter's parts, or one story's share).
    * Raising the episode's budget does not answer it: "Go on" allows the amount its choice names, for that step alone.
@@ -128,6 +135,13 @@ export const OWNER_HOLD_WORDS = {
   /** KI-937: a step priced by a ceiling, with less than that left of its part of the budget (not used up). */
   stepShortUpTo: '{Step} may cost up to {cost}, which is {grant} more than is left of {pot}.',
   stepShort: '{Step} needs more than is left of {pot}.',
+  /**
+   * KI-984: a story that has spent more than its share. What it is short by is then more than the step costs (US$69
+   * for a render of US$6), which is book-keeping: what the owner is asked for is the step.
+   */
+  stepShortGone: '{Step} costs about {cost}, and {pot} is used up.',
+  /** KI-984: a render again that cannot be priced: no larger budget changes that. */
+  renderUnpriced: '{Step} cannot be priced just now, so it is not started.',
   stepAllow: '“Go on” allows {grant} more for this one step, out of the episode’s budget, and starts it.',
   /** `frameShared`: a step that is not the presenter's own, paid from the same money (the final check, the packaging). */
   pots: { frame: 'the money set aside for the presenter’s parts', frameShared: 'the money set aside for the presenter’s parts, which pays for this step too', story: 'that story’s share of the budget' },
@@ -268,6 +282,23 @@ export const OWNER_HOLD_WORDS = {
   renderMore: 'and more (the whole list is under Details)',
   /** L0-EP: a story's render the Judge only advised on (the channel at L0): its owner keeps it, or re-plans it. */
   renderAdvised: '{Story} is rendered, and {judge}. Watch it, then keep it as the story in the episode, or re-plan it on its storyboard page and render it again.',
+  /**
+   * KI-984: the same two where the owner can also say what to fix (CHANGE): what stands of the render, what it was made
+   * without (PHONE-5; nothing where nothing is missing), and the three things they can do with it.
+   */
+  renderAdvisedLead: '{Story} is rendered, and {judge}.',
+  renderHeldLead: '{Story} has faults its render could not fix while it was made: {what}.',
+  renderHeldShortLead: '{Story} has faults its render could not fix while it was made.',
+  renderAsk: 'Watch it, then keep it as the story in the episode, say what to fix and have it made again, or re-plan it on its storyboard page.',
+  /** KI-984: the same finished render again, once a render asked for with the owner's words came to nothing. */
+  renderFixFailed: 'Making {story} again with your change did not finish. The finished video is still here to keep. To go on with the same change, open its Animation page and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.',
+  /** KI-984: a render again that could not be started, and why, where that can be said in plain words. */
+  renderBlocked: '{Story} could not be rendered again for its fix.',
+  renderBlockedWhy: '{Story} could not be rendered again for its fix: {why}.',
+  renderBlockedAsk: 'Try again once that is put right.',
+  renderBlockedKeep: 'Try again once that is put right, or keep the finished video as it is.',
+  /** DIRECTOR-4: the new video meant for the episode came to nothing: the one the episode had is offered back. */
+  renderEarlierBack: 'The new video of {story} was not made: its render did not finish. The episode can go on with the earlier video. Or open its Animation page and tap “Retry” on the failed render, and the episode waits for the new one.',
   /** KI-968: asked once before "I will re-plan it": what the owner has to do for it, and what comes back if they do not. */
   replanConfirm: 'Will you change this story on its storyboard page now? The finished video waits while you do. If you change nothing there, you are asked about it again in a few minutes.',
   judgeLikedIt: 'the Judge would pass it',
@@ -306,10 +337,10 @@ export const OWNER_HOLD_WORDS = {
   firstScript: 'Read the script of {story}, the first story, before anything is recorded. Nothing has been spent on the other stories yet.',
   firstWatch: 'Watch {story}, the first story, finished. The other stories start when you say so.',
   /** KI-968: the second stop again, on the same finished video, once a fix asked for there came to nothing. */
-  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its jobs and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.',
+  firstWatchFailed: 'Making {story} again with your change did not finish. The finished video is still here: keep it with “Make the rest”. To go on with the same change, open its Animation page and tap “Retry” on the failed render: that goes on from what is already paid for, unless the studio was updated since (then its planning is paid again). “Fix this” starts a new render, and pays for its planning again.',
   firstWatchUnmade: 'No new video of {story} was made with your change. The finished video is still here: keep it with “Make the rest”, or ask for the change again with “Fix this” (your words are still in its box).',
   /** The same refusal for a finished video: going on brings that video back to be kept. */
-  firstRefusedRender: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page, or go on: the finished video is still here, and you can ask for the same change again there (your words are kept).',
+  firstRefusedRender: 'The change you asked for to the first story could not be made from here. The finished video is still here. Keep it as it is, and you are asked about it again with your words still in the box; or make the change on the story’s own page.',
   firstRefused: 'The change you asked for to the first story could not be made from here. Make it on the story’s own page; the first story comes back to you once the Judge passes it.',
   /**
    * L0-FRAME (KI-640): at L0 nobody but the owner moves the presenter’s lines on. Each sentence says the step and where
@@ -356,6 +387,9 @@ export const OWNER_HOLD_WORDS = {
     swap: 'Use {story} instead of {line}',
     goOn: 'Go on',
     acceptRender: 'Keep {story} as it is',
+    /** KI-984: "Keep it as it is" on story 1's render again: it brings the finished story back, and starts nothing. */
+    keepAndShow: 'Keep it as it is: show me the finished story again',
+    earlierVideo: 'Go on with the earlier video',
     /** KI-968: "Go on: I re-planned …" read as a plain Go on, and was tapped with nothing re-planned. */
     replanned: 'I will re-plan it on its storyboard page',
     namesDecided: 'Go on: the names are decided',
@@ -367,7 +401,6 @@ export const OWNER_HOLD_WORDS = {
     makeTheRest: 'Make the rest',
     fixThis: 'Fix this',
     changedThere: 'Go on: I made the change on the story’s page',
-    showFinished: 'Go on: show me the finished story again',
     /** KI-937 */
     writeAgain: 'Write them again',
     askJudgeAgain: 'Ask the Judge again',
@@ -634,6 +667,9 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         return choice(c, fill(C.drop, { line: lineOf(c.named) }), null);
       case 'SWAP':
         return choice(c, fill(C.swap, { story: nameOf(c, input.titles, null), line: lineOf(c.named) }), null);
+      case 'ACCEPT':
+        // KI-984: beside a render again: the finished video is kept in the episode, or (story 1) shown again.
+        return choice(c, /^Keep it as it is: show me\b/.test(c.label) ? C.keepAndShow : fill(C.acceptRender, { story: story ?? 'the finished video' }), null);
       default:
         return choice(c, C.goOn, null);
     }
@@ -656,8 +692,10 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         const pot = grant[1] === 'story' ? W.pots.story : rule?.r.shared ? W.pots.frameShared : W.pots.frame;
         // What the step costs is said only where the message is known to say it of this step.
         const cost = rule && (rule.r.exact || rule.r.upTo || rule.r.priced) ? costSaid(raw) : null;
-        const vars = { Step: step, pot, grant: money(usd), cost: cost === null ? '' : money(cost) };
-        const short = cost === null ? W.stepShort : rule?.r.upTo ? (rule.r.left ? W.stepShortUpTo : W.stepShortUsedUp) : rule?.r.exact ? W.stepShortBy : W.stepShortCost;
+        // KI-984: a share spent past its end is short by more than the step costs: only the step is asked for.
+        const gone = !!rule?.r.exact && cost !== null && usd >= cost;
+        const vars = { Step: step, pot, grant: money(gone ? cost : usd), cost: cost === null ? '' : money(cost) };
+        const short = cost === null ? W.stepShort : gone ? W.stepShortGone : rule?.r.upTo ? (rule.r.left ? W.stepShortUpTo : W.stepShortUsedUp) : rule?.r.exact ? W.stepShortBy : W.stepShortCost;
         sentence = `${fill(short, vars)} ${fill(W.stepAllow, vars)}`;
         choices = input.choices.map((c) => (c.action === 'CONTINUE' && GRANT_LABEL.test(c.label) ? choice(c, fill(C.allowMore, vars), cost ?? usd) : generic(c)));
         break;
@@ -670,7 +708,13 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const fix = afford ? null : /^Cut v\d+ needs .+, which commits about \$(\d+(?:\.\d+)?): /.exec(raw);
       if (afford || fix) {
         const more = Number((afford ?? fix)![1]);
-        sentence = `${fill(W.budgetShortFor, { what: fix ? W.budgetFor.fix : fill(W.budgetFor.allow, { usd: money(more) }) })}${raiseTo(more)}`;
+        // KI-984: a story made again as its owner asked (they allowed its price already): it is said what for, and that
+        // the finished video can be kept instead, where that is offered.
+        const again = !!afford && / for its render again as its owner asked: /.test(raw);
+        const step = again ? W.budgetFor.again : W.budgetFor.allow;
+        const what = fix ? W.budgetFor.fix : fill(step, { story: story ?? 'the story', usd: money(more) });
+        const orKeep = input.choices.some((c) => c.action === 'ACCEPT') ? ` ${W.budgetOrKeep}` : '';
+        sentence = `${fill(W.budgetShortFor, { what })}${raiseTo(more)}${orKeep}`;
         choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.raiseCap, null) : generic(c)));
         break;
       }
@@ -681,7 +725,9 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       if (!what) {
         const render = /'s render again for its fix \(about \$(\d+(?:\.\d+)?)\) is over the most one render may cost \(\$(\d+(?:\.\d+)?),/.exec(raw);
         const check = render ? null : /^QA could not make the vision review of cut v\d+ in full: .*the review's own ceiling \(\$(\d+(?:\.\d+)?) a QA run\)/s.exec(raw);
-        if (render) sentence = fill(W.renderOverLimit, { Step: upper(fill(W.steps.renderForFix, { story: story ?? W.steps.aStory })), cost: money(Number(render[1])), limit: money(Number(render[2])) });
+        const unpriced = /'s render again for its fix cannot be priced\b/.test(raw);
+        if (unpriced) sentence = fill(W.renderUnpriced, { Step: upper(fill(W.steps.renderForFix, { story: story ?? W.steps.aStory })) });
+        else if (render) sentence = fill(W.renderOverLimit, { Step: upper(fill(W.steps.renderForFix, { story: story ?? W.steps.aStory })), cost: money(Number(render[1])), limit: money(Number(render[2])) });
         else sentence = check ? fill(W.checkOverLimit, { limit: money(Number(check[1])) }) : W.budgetOther;
         // KI-937: "Go on" here runs the check again, at what its label says that may cost.
         if (check) choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.checkAgain, priceSaid(c.label)) : generic(c)));
@@ -835,12 +881,40 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       const advised = /The Judge only advised on it \(([A-Z_]+)\)/.exec(raw)?.[1];
       // KI-910: its "advice" is the budget's refusal of the look ("The Judge's call (about $0.25) would take …").
       const unseen = /The Judge only advised on it \([A-Z_]+\): The Judge's call \(about /.test(raw);
-      sentence = advised
-        ? fill(W.renderAdvised, { Story: upper(s), judge: unseen ? W.judgeDidNotLook : advised === 'PASS' ? W.judgeLikedIt : W.judgeFoundProblems })
-        : what
-          ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) })
-          : fill(W.renderHeldShort, { Story: upper(s) });
-      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, fill(C.acceptRender, { story: s }), null) : c.action === 'CONTINUE' ? { ...choice(c, C.replanned, null), confirm: W.replanConfirm } : generic(c)));
+      const judge = unseen ? W.judgeDidNotLook : advised === 'PASS' ? W.judgeLikedIt : W.judgeFoundProblems;
+      if (input.choices.some((c) => c.action === 'CHANGE')) {
+        // KI-984: the owner can say what to fix. PHONE-5: what the video was made without, in the Director's own words.
+        const lead = advised ? W.renderAdvisedLead : what ? W.renderHeldLead : W.renderHeldShortLead;
+        const said = fill(lead, { Story: upper(s), judge, what: what ? lowerFirst(what) : '' });
+        const failed = /\bThe fix asked for on it was not made \(its new render failed\)/.test(raw);
+        sentence = failed ? fill(W.renderFixFailed, { story: story ?? 'a story' }) : [said, missingSaidIn(raw), W.renderAsk].filter(Boolean).join(' ');
+      } else {
+        sentence = advised
+          ? fill(W.renderAdvised, { Story: upper(s), judge })
+          : what
+            ? fill(W.renderHeld, { Story: upper(s), what: lowerFirst(what) })
+            : fill(W.renderHeldShort, { Story: upper(s) });
+      }
+      choices = input.choices.map((c) => {
+        if (c.action === 'CHANGE') return { ...choice(c, C.fixThis, null), ...(c.note ? { note: c.note } : {}) };
+        return c.action === 'CONTINUE' ? { ...choice(c, C.replanned, null), confirm: W.replanConfirm } : generic(c);
+      });
+      break;
+    }
+    case 'render-blocked': {
+      // KI-984: "Story K2 "…" cannot be rendered again for its fix: <why>" (episodes/fix-routes.ts askForRender).
+      const why = plainDetails(/\bcannot be rendered again for its fix: (.+)$/s.exec(raw)?.[1] ?? '', input.titles)?.replace(/\.$/, '');
+      const ask = input.choices.some((c) => c.action === 'ACCEPT') ? W.renderBlockedKeep : W.renderBlockedAsk;
+      sentence = `${fill(why ? W.renderBlockedWhy : W.renderBlocked, { Story: upper(story ?? 'a story'), why: why ? lowerFirst(why) : '' })} ${ask}`;
+      choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, C.tryAgain, null) : generic(c)));
+      details = null;
+      break;
+    }
+    case 'earlier-video': {
+      // DIRECTOR-4: "The new video of story K2 "…" meant for the episode was not made …" (steps/producing.ts).
+      sentence = fill(W.renderEarlierBack, { story: story ?? 'a story' });
+      choices = input.choices.map((c) => (c.action === 'ACCEPT' ? choice(c, C.earlierVideo, null) : generic(c)));
+      details = null;
       break;
     }
     case 'story-over-share': {
@@ -890,7 +964,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       // KI-968: "… The fix asked for on it was not made (its new render failed), so …" (steps/first-story.ts).
       const unmade = script ? null : /\bThe fix asked for on it was not made \((its new render failed)?/.exec(raw);
       const watch = !unmade ? W.firstWatch : unmade[1] ? W.firstWatchFailed : W.firstWatchUnmade;
-      sentence = fill(script ? W.firstScript : watch, { story: s });
+      sentence = [fill(script ? W.firstScript : watch, { story: s }), script ? null : missingSaidIn(raw)].filter(Boolean).join(' ');
       // "Make the rest" starts the research of every other story straight away (their sum), and the studio then runs a
       // few steps by itself (`laterUsd`): both from the caller's estimates, neither said where it passed none.
       const rest = !script && research !== null && estimates?.restStories ? Math.round(research * estimates.restStories * 100) / 100 : null;
@@ -909,7 +983,7 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
       // A script that could not be changed, or (KI-968) a finished video that could not be rendered again.
       const render = /\bcannot be rendered again from here\b/.test(raw);
       sentence = render ? W.firstRefusedRender : W.firstRefused;
-      const go = render ? C.showFinished : C.changedThere;
+      const go = render ? C.keepAndShow : C.changedThere;
       choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, go, null) : generic(c)));
       break;
     }

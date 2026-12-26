@@ -304,8 +304,8 @@ describe('GET /api/productions', () => {
     const queued = await db.job.findMany({ where: { projectId: p.id, status: 'QUEUED' } });
     expect(queued).toHaveLength(1);
     expect(queued[0]!.id).not.toBe(failed.id);
-    // The render's row has not moved: it still says FAILED and names the failed job.
-    expect(await db.animationRender.findUniqueOrThrow({ where: { id: renderId } })).toMatchObject({ status: 'FAILED', jobId: failed.id });
+    // The render's row waits with it (KI-984): it still said FAILED, and named the failed job, until a worker took it.
+    expect(await db.animationRender.findUniqueOrThrow({ where: { id: renderId } })).toMatchObject({ status: 'QUEUED', jobId: queued[0]!.id });
 
     const card = await s.progress(p.id);
     expect(card.waitingOn).toMatchObject({ who: 'QUEUE', code: 'QUEUED_NEXT', reason: 'Next in the queue', action: { key: 'WATCH' } });

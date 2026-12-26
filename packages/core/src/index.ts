@@ -24,6 +24,7 @@ export * from './contracts/narrator.ts';
 export * from './contracts/caption-look.ts';
 export * from './contracts/owner-decision.ts';
 export * from './contracts/render-spec.ts';
+export * from './contracts/render-words.ts';
 export * from './contracts/research.ts';
 export * from './contracts/script.ts';
 export * from './contracts/story.ts';

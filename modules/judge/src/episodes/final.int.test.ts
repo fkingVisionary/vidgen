@@ -251,6 +251,33 @@ describe('FINAL', () => {
     expect(t.renders).toHaveLength(0);
   });
 
+  it('KI-984: a story far over its share, sent back: the owner is asked for its render, the grant books what is overspent too, and one render is asked for', async () => {
+    const s = studio();
+    const f = await renderedEpisode(db);
+    await db.episode.update({ where: { id: f.episodeId }, data: { episodeCapUsd: 200 } });
+    const s1 = f.stories[0]!;
+    await approvedStoryboard(db, s1);
+    const member = async () => (await episodeBudget(db, f.episodeId)).members.find((m) => m.projectId === s1.projectId)!;
+    // As story 1 was: about five times its share is spent on it.
+    await seedCall(db, { projectId: s1.projectId, task: 'animation.render', actualUsd: (await member()).capUsd * 5 });
+    const { r: judged, cut } = await throughQa(s, f);
+    expect(judged).toMatchObject({ status: 'AWAITING_APPROVAL' });
+    await s.service.decideFinal(f.episodeId, { decision: 'REJECT', cutId: cut.id, reason: 'The second shot is blurred: render it sharper.', target: ['S1'], kind: 'visual' }, 'owner');
+    expect(await look(s, f.episodeId)).toMatchObject({ outcome: 'HELD' });
+    const key = `fix-render-budget:${cut.id}:${s1.projectId}`;
+    expect((await escalations(f.frameProjectId)).at(-1)).toMatchObject({ kind: 'budget', key, choices: [{ action: 'CONTINUE', label: 'Grant the story $1.50 and render it again' }], numbers: { estimateUsd: 1.5, grantUsd: 1.5 } });
+    const before = { committed: (await episodeBudget(db, f.episodeId)).committedUsd, over: (await member()).spentUsd - (await member()).capUsd };
+    expect(before.over).toBeGreaterThan(20);
+    await s.service.resume(f.episodeId, { action: 'CONTINUE' }, 'owner');
+    expect(await look(s, f.episodeId)).toMatchObject({ status: 'PRODUCING' });
+    expect(s.renders).toHaveLength(1);
+    const mine = (await grants(f.frameProjectId)).filter((g) => (g as { holdKey?: string }).holdKey === key);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.usd).toBeCloseTo(before.over + 1.5, 2);
+    expect((await episodeBudget(db, f.episodeId)).committedUsd - before.committed).toBeCloseTo(1.5, 2);
+    await costsAddUp(f);
+  });
+
   it(`a story sent back that production never takes up is held by the one stall watch: ${STALL_LOOKS} looks over ${STALL_MIN_MS / 60_000} min or more with nothing in progress (review SHOULD-FIX 8)`, async () => {
     let now = Date.now();
     const s = studio({ clock: () => new Date(now) });

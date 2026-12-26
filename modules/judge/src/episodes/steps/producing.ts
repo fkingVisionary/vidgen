@@ -1,19 +1,35 @@
-import { EpisodeScriptMeta, FRAME_STALENESS_CHECKED, PRESENTER_SET_KEYS, TransitionError, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
+import { EPISODE_STORY_REOPENED, EpisodeScriptMeta, FRAME_STALENESS_CHECKED, PRESENTER_SET_KEYS, TransitionError, aimWords, ownerFixes, type AutonomyLevel, type JobStatus, type ProjectStatus, type RuntimeCheck } from '@docengine/core';
 import { APPROVED_WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
 import { ConflictError, EVENT, NotFoundError } from '@docengine/pipeline';
 import { budgetCheck, spentUsd, stepEstimateUsd } from '../../budget.ts';
 import { EpisodeBudgetUnreadableError, frameCapUsd } from '../budget.ts';
 import { catalogueEntry, loadCatalogueFacts, staleCatalogue, upsertCatalogue, type CatalogueEntry } from '../catalogue.ts';
-import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec } from '../director-ctx.ts';
+import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type Decision, type DirectorCtx, type EpisodeSnapshot, type HoldSpec, type ResumeSnap } from '../director-ctx.ts';
 import { EPISODE_SEGMENT_RENDERED, loadProductionView, orderTells, recordedCheck, reopenings, standbyOf, type ProductionView } from '../production-facts.ts';
 import { alreadyAccepted, frameCheck, runtimeCheckKey, storySec } from '../runtime.ts';
-import { centsUp, grantFor } from '../fix-routes.ts';
+import { askForRender, centsUp, grantFor } from '../fix-routes.ts';
 import { applyFix, grantAnswer, loadProducingFix, producingFixDecision, type FinishState, type FixAction } from './assembling.ts';
 import { applyReconcile, decideReconcile, liveStories, type ReconcileAction } from './commissioning.ts';
-import { EPISODE_RENDER_ACCEPTED, MEMBER_ESCALATED, cannotStartHold, offerAgain, renderAgainAsked, replanLabel, resumedFor, unreadableBudgetHold } from './common.ts';
+import {
+  EPISODE_RENDER_ACCEPTED,
+  MEMBER_ESCALATED,
+  NEW_VIDEO_MEANT,
+  STORY_EARLIER,
+  STORY_RENDER,
+  STORY_RENDER_BUDGET,
+  cannotStartHold,
+  fixThis,
+  offerAgain,
+  renderAgainAsked,
+  replanLabel,
+  resumedFor,
+  storyFix,
+  unmadeHold,
+  unreadableBudgetHold,
+} from './common.ts';
 import { firstWatchOfKey } from './first-story.ts';
 import { frameOwnerHold, type FrameNarration } from './frame-l0.ts';
-import { atItsRender, renderAdvice } from './made.ts';
+import { atItsRender, renderAdvice, renderFacts, scenesOf } from './made.ts';
 import { applyReleaseStandby, orderedStories, standbyOut, type ReleaseStandbyStep } from './ordering.ts';
 import { applyRuntime, scriptsMissingHold, type RuntimeActionStep } from './runtime-actions.ts';
 import { watched } from './waiting.ts';
@@ -92,6 +108,31 @@ export interface AdvisedRender {
   judgementId: string;
   verdict: string;
   summary: string;
+  /** PHONE-5: the drawings it was made without, in a sentence (absent or null: none, or its report does not say). */
+  missing?: string | null;
+  /** KI-984: the owner's words of a fix whose render came to nothing, so this one is theirs to keep again. */
+  unmade?: { words: string };
+}
+
+/** A story whose finished render its owner wants made again with their words (KI-984, common.ts storyFix). */
+export interface StoryRenderAgain {
+  projectId: string;
+  candidateKey: string;
+  title: string;
+  /** The finished render their words are about, and the event it is kept from (the hold's key names it). */
+  renderId: string;
+  eventId: string;
+  words: string;
+  change: Pick<ResumeSnap, 'id' | 'createdAt'>;
+}
+
+/** A story taken out of the episode for a new video its owner asked for, which was not made (DIRECTOR-4). */
+export interface EarlierVideo {
+  projectId: string;
+  candidateKey: string;
+  title: string;
+  /** The EPISODE_STORY_REOPENED event of their tap. */
+  reopenedId: string;
 }
 
 /** A story whose approved script moved on since the frame's script was written for it (§7.3). */
@@ -171,6 +212,9 @@ export interface ProducingExtra {
   marks: SegmentMark[];
   /** L0-EP: the stories' finished renders the Judge only advised on and nobody kept yet (absent: none read). */
   advised?: AdvisedRender[];
+  /** KI-984: the stories to render again as their owner asked, and those whose new video was not made (absent: none). */
+  again?: StoryRenderAgain[];
+  earlier?: EarlierVideo[];
   /** Catalogue rows to write (a marked story's, or a RENDERED one's whose row is missing or names another render). */
   catalogue: CatalogueEntry[];
   frame: FrameFacts;
@@ -187,6 +231,7 @@ export type ProducingAction =
   | ({ kind: 'FRAME_RETRY'; jobId: string; step: 'script' | 'narration' } & FrameGrant)
   | ({ kind: 'FRAME_STALENESS'; fact: StaleFact; frameScriptId: string; baseVersion: number } & FrameGrant)
   | ({ kind: 'FRAME_RENDER'; orderVersion: number } & FrameGrant)
+  | ({ kind: 'RENDER_AGAIN' } & StoryRenderAgain)
   | { kind: 'FIX'; fix: FixAction };
 
 /**
@@ -494,11 +539,20 @@ export function decideProducing(snap: EpisodeSnapshot, x: ProducingExtra): Decis
     return { kind: 'act', action: { kind: 'SEGMENTS', orderVersion: v, marks: x.marks, catalogue: x.catalogue }, why };
   }
 
+  // KI-984: the owner said what to fix on a finished story: it is rendered again with their words, once no story of the
+  // episode renders (its turn; the presenter's parts go on meanwhile).
+  const asked = x.again?.[0];
+  if (asked && !snap.members.some((m) => !m.archived && m.activeJobs.includes('ANIMATION_RENDER'))) {
+    return { kind: 'act', action: { kind: 'RENDER_AGAIN', ...asked }, why: `the owner asked for a fix to story ${asked.candidateKey} "${asked.title}"` };
+  }
+
   const frame = decideFrame(snap, x);
   if (frame && frame.kind !== 'wait') return frame;
-  // L0-EP: a story's finished render the Judge only advised on waits for its owner to keep it, or to re-plan it.
+  // L0-EP: a story's finished render the Judge only advised on waits for its owner to keep it, or to have it made again.
   const owed = x.advised?.[0];
   if (owed) return { kind: 'hold', hold: advisedRenderHold(owed) };
+  const back = x.earlier?.[0];
+  if (back) return { kind: 'hold', hold: earlierVideoHold(back) };
   const storySegments = view.segments.filter((s) => s.role === 'STORY');
   const unrendered = storySegments.filter((s) => s.status !== 'RENDERED');
   if (unrendered.length || frame) {
@@ -617,14 +671,27 @@ function watchedJudgements(snap: Pick<EpisodeSnapshot, 'resumes'>): string[] {
   });
 }
 
+/** What storyRenderFacts reads of a finished render. */
+const STORY_RENDER_SELECT = { id: true, projectId: true, assetId: true, voiceAssemblyId: true, report: true, createdAt: true, asset: { select: { durationMs: true } } } as const;
+
+interface StoryRenderFacts {
+  marks: SegmentMark[];
+  advised: AdvisedRender[];
+  unadvised: string[];
+  again: StoryRenderAgain[];
+  earlier: EarlierVideo[];
+}
+
 /**
  * segmentMarks, with the renders the Judge only advised on that nobody kept yet (L0-EP, AdvisedRender): the newest
  * render of each open story, of its current narration and after its reopening, with nothing running on the story.
  * A render is the story's segment once the Judge passed it and its Autopilot gave it the episode, or once the owner
  * kept it: from a render hold (ACCEPT, EPISODE_RENDER_ACCEPTED), or as story 1 by "Make the rest" at Stop 2.
+ * KI-984: and the finished renders their owner asked to have made again (`again`), and the stories whose new video,
+ * meant for the episode, was not made (`earlier`).
  */
-async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<ProductionView, 'segments' | 'stories'>): Promise<{ marks: SegmentMark[]; advised: AdvisedRender[]; unadvised: string[] }> {
-  const none = { marks: [], advised: [], unadvised: [] };
+async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<ProductionView, 'segments' | 'stories'>): Promise<StoryRenderFacts> {
+  const none = { marks: [], advised: [], unadvised: [], again: [], earlier: [] };
   const open = view.segments.filter((s) => s.role === 'STORY' && s.storyProjectId && s.status !== 'RENDERED' && s.status !== 'SUPERSEDED');
   if (!open.length) return none;
   const ids = open.map((s) => s.storyProjectId!);
@@ -632,18 +699,34 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
     // KI-927: of the whole story's storyboard, as its Autopilot renders it: a render of an approved preview is not it.
     where: { projectId: { in: ids }, status: 'SUCCEEDED', assetId: { not: null }, storyboard: APPROVED_WHOLE_BOARD },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    select: { id: true, projectId: true, assetId: true, voiceAssemblyId: true, report: true, createdAt: true, asset: { select: { durationMs: true } } },
+    select: STORY_RENDER_SELECT,
   });
   const newest = new Map<string, (typeof renders)[number]>();
   for (const r of renders) if (!newest.has(r.projectId)) newest.set(r.projectId, r);
-  if (!newest.size) return none;
+  // KI-984: and the render a part of the order had before it was reopened: not always the newest finished one (another
+  // was made since and not used), nor always of a storyboard that is still the approved one.
+  const hadIds = open.flatMap((s) => (s.animationRenderId ? [s.animationRenderId] : []));
+  const had = new Map((hadIds.length ? await db.animationRender.findMany({ where: { id: { in: hadIds }, status: 'SUCCEEDED', assetId: { not: null } }, select: STORY_RENDER_SELECT }) : []).map((r) => [r.projectId, r]));
+  if (!newest.size && !had.size) return none;
   // A render the Judge would not pass that the owner kept as it is (ACCEPT, KI-360) stands as a pass: its judgement;
   // so does one the Judge only advised on (L0-EP) that the owner kept, from its render hold or as story 1 at Stop 2.
-  const kept = await db.projectEvent.findMany({ where: { projectId: snap.episode.frameProjectId, type: EPISODE_RENDER_ACCEPTED }, select: { data: true } });
+  const kept = await db.projectEvent.findMany({ where: { projectId: snap.episode.frameProjectId, type: EPISODE_RENDER_ACCEPTED }, select: { data: true, createdAt: true } });
   const accepted = kept.map((k) => (k.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string');
   const owned = [...new Set([...accepted, ...watchedJudgements(snap)])];
+  // Rule (a): a story reopened for a fix is rendered again before its segment is marked; its earlier render does not count.
+  // KI-984: the render asked for in the reopening's own transaction carries its time, and counts; and so does an
+  // earlier render its owner kept since the reopening (the new one was not made).
+  const reopened = await reopenings(db, snap.episode.frameProjectId);
+  const current = new Map<string, (typeof renders)[number]>();
+  for (const id of ids) {
+    const at = reopened.get(id);
+    const last = newest.get(id);
+    const keptSince = (r: { id: string } | undefined) => !!r && kept.some((k) => k.createdAt >= at! && (k.data as { renderId?: unknown } | null)?.renderId === r.id);
+    const r = !at || (last && last.createdAt >= at) ? last : [last, had.get(id)].find(keptSince);
+    if (r) current.set(id, r);
+  }
   const judgements = await db.judgement.findMany({
-    where: { projectId: { in: ids }, gate: 'ANIMATION', artifactId: { in: [...newest.values()].map((r) => r.id) }, OR: [{ advisory: false, verdict: 'PASS' }, ...(owned.length ? [{ id: { in: owned } }] : [])] },
+    where: { projectId: { in: ids }, gate: 'ANIMATION', artifactId: { in: [...current.values()].map((r) => r.id) }, OR: [{ advisory: false, verdict: 'PASS' }, ...(owned.length ? [{ id: { in: owned } }] : [])] },
     select: { id: true, artifactId: true, verdict: true, advisory: true },
   });
   const passes = judgements.length
@@ -653,23 +736,25 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
       })
     : [];
   const passed = new Set([...passes.map((p) => (p.data as { judgementId?: unknown } | null)?.judgementId).filter((id): id is string => typeof id === 'string'), ...owned]);
-  const reopened = await reopenings(db, snap.episode.frameProjectId);
   const out: SegmentMark[] = [];
   const advised: AdvisedRender[] = [];
+  const again: StoryRenderAgain[] = [];
+  const earlier: EarlierVideo[] = [];
   // KI-910: the stories whose finished render nobody advised on (its look was missed, or the line about it was never
   // written): their Autopilot is nudged (loadProducing), which asks the Judge within its tries or writes the line.
   const unadvised: string[] = [];
   for (const s of open) {
-    const r = newest.get(s.storyProjectId!);
-    if (!r) continue;
     // The render's input is the story's current approved narration: one made from an earlier narration (the story was
     // narrated again since, or has no approved narration now) waits for the render of this one.
     const key = snap.candidates.find((c) => c.id === s.candidateId)?.key;
     const voice = key ? view.stories.get(key)?.voice : undefined;
-    if (!voice || r.voiceAssemblyId !== voice.id) continue;
-    // Rule (a): a story reopened for a fix is rendered again before its segment is marked; its earlier render does not count.
+    const r = current.get(s.storyProjectId!);
     const at = reopened.get(s.storyProjectId!);
-    if (at && r.createdAt.getTime() <= at.getTime()) continue;
+    if (!r && at && voice && had.get(s.storyProjectId!)?.voiceAssemblyId === voice.id) {
+      const back = await earlierVideo(db, snap, s.storyProjectId!, at);
+      if (back) earlier.push(back);
+    }
+    if (!r || !voice || r.voiceAssemblyId !== voice.id) continue;
     const j = judgements.find((x) => x.artifactId === r.id && passed.has(x.id));
     if (!j) {
       // L0-EP: the Judge only advised on it, and nobody kept it yet: its owner decides it (decideProducing's render
@@ -677,6 +762,11 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
       // while something comes of it (KI-968, offerAgain): a second render that failed leaves this one to keep.
       const m = snap.members.find((x) => x.projectId === s.storyProjectId);
       if (!m || m.archived || m.activeJobs.length) continue;
+      const fix = storyFix(snap, m);
+      if (fix?.state === 'ASK' && atItsRender(m.status)) {
+        again.push({ projectId: m.projectId, candidateKey: key ?? '?', title: m.title, renderId: r.id, eventId: m.keepable!, words: fix.change.note ?? '', change: { id: fix.change.id, createdAt: fix.change.createdAt } });
+        continue;
+      }
       const advice = await renderAdvice({ db }, s.storyProjectId!, r.id);
       if (!advice) {
         // Not a render the Judge decided at its gate (sent back or escalated above L0): that one is its Autopilot's.
@@ -688,8 +778,21 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
       // next look and set again for ever.
       if (m.keepable !== advice.eventId) continue;
       const answer = resumedFor(snap, `${MEMBER_ESCALATED}${s.storyProjectId!}:${advice.eventId}`);
-      if (!offerAgain(answer, { now: snap.now, running: false, atRender: atItsRender(m.status) })) continue;
-      advised.push({ projectId: s.storyProjectId!, candidateKey: key ?? '?', title: m.title, segmentKey: s.segmentKey, renderId: r.id, eventId: advice.eventId, judgementId: advice.judgementId, verdict: advice.verdict, summary: advice.summary });
+      const unmade = fix?.state === 'FAILED';
+      if (!offerAgain(answer, { now: snap.now, running: false, atRender: atItsRender(m.status), unmade })) continue;
+      advised.push({
+        projectId: s.storyProjectId!,
+        candidateKey: key ?? '?',
+        title: m.title,
+        segmentKey: s.segmentKey,
+        renderId: r.id,
+        eventId: advice.eventId,
+        judgementId: advice.judgementId,
+        verdict: advice.verdict,
+        summary: advice.summary,
+        missing: m.missing ?? null,
+        ...(unmade ? { unmade: { words: fix!.change.note ?? '' } } : {}),
+      });
       continue;
     }
     const report = (r.report ?? {}) as { durationMs?: unknown; narrationOffsetMs?: unknown };
@@ -709,24 +812,56 @@ async function storyRenderFacts(db: Database, snap: EpisodeSnapshot, view: Pick<
       ...(owned.includes(j.id) && (j.advisory || j.verdict !== 'PASS') ? { kept: true as const, ...(j.advisory ? { advised: j.verdict } : {}) } : {}),
     });
   }
-  return { marks: out, advised, unadvised };
+  return { marks: out, advised, unadvised, again, earlier };
+}
+
+/**
+ * The story its owner took out of the episode for a new video (NEW_VIDEO_MEANT), when that video was not made: its
+ * newest render ended without one and nothing runs on it (null: another reopening, or the new render is still on).
+ */
+async function earlierVideo(db: Database, snap: EpisodeSnapshot, projectId: string, at: Date): Promise<EarlierVideo | null> {
+  const m = snap.members.find((x) => x.projectId === projectId);
+  if (!m || m.archived || m.activeJobs.length) return null;
+  const where = { projectId: snap.episode.frameProjectId, type: EPISODE_STORY_REOPENED, createdAt: at, data: { path: ['projectId'], equals: projectId } };
+  const tap = await db.projectEvent.findFirst({ where, select: { id: true, data: true } });
+  if (!tap || (tap.data as { reason?: unknown } | null)?.reason !== NEW_VIDEO_MEANT) return null;
+  const { last } = await renderFacts(db, projectId);
+  return last?.failed && last.at >= at ? { projectId, candidateKey: m.candidateKey ?? '?', title: m.title, reopenedId: tap.id } : null;
+}
+
+/**
+ * The earlier video of a story offered back (DIRECTOR-4), once the new one its owner meant for the episode was not made.
+ * ACCEPT keeps the render the story's part had (EpisodeService.acceptRender); a render of the story tried again on its
+ * own page takes the question away (memberEscalationAnswered).
+ */
+export function earlierVideoHold(e: EarlierVideo): HoldSpec {
+  return {
+    kind: 'config',
+    code: 'earlier-video',
+    key: `${STORY_EARLIER}${e.projectId}:${e.reopenedId}`,
+    message: `The new video of story ${e.candidateKey} "${e.title}" meant for the episode was not made: its render did not finish. The episode can go on with the earlier video of it`,
+    choices: [{ action: 'ACCEPT', label: `Go on with ${e.candidateKey}'s earlier video` }],
+  };
 }
 
 /**
  * The render hold of a story the Judge only advised on (L0-EP): its owner keeps the render as the story in the episode
  * (ACCEPT: EpisodeService.acceptRender reads the advice from the key as it reads an escalation, and PRODUCING marks the
- * segment from it), or re-plans it on its storyboard page and renders it again (CONTINUE; the new render's advice
- * asks again, and this one comes back if nothing comes of it: offerAgain). Kind config, code render-escalated, as the
+ * segment from it), says what to fix and has it rendered again (CHANGE, KI-984: RENDER_AGAIN), or re-plans it on its
+ * storyboard page and renders it again there (CONTINUE). The new render's advice asks again, and this one comes back if
+ * nothing comes of it (offerAgain). Kind config, code render-escalated, as the
  * Autopilot's own render escalation (KI-360).
  */
 export function advisedRenderHold(a: AdvisedRender): HoldSpec {
+  if (a.unmade) return unmadeHold({ projectId: a.projectId, candidateKey: a.candidateKey, title: a.title, keepable: a.eventId }, a.unmade.words);
   return {
     kind: 'config',
     code: 'render-escalated',
     key: `${MEMBER_ESCALATED}${a.projectId}:${a.eventId}`,
-    message: `Story ${a.candidateKey} "${a.title}" is rendered: keep it as the story in the episode, or re-plan it on its storyboard page and render it again. The Judge only advised on it (${a.verdict}): ${a.summary}`.slice(0, 2200),
+    message: `Story ${a.candidateKey} "${a.title}" is rendered: keep it as the story in the episode, say what to fix, or re-plan it on its storyboard page and render it again. ${a.missing ? `${a.missing} ` : ''}The Judge only advised on it (${a.verdict}): ${a.summary}`.slice(0, 2200),
     choices: [
       { action: 'ACCEPT', label: `Keep ${a.candidateKey}'s render as it is` },
+      fixThis(a.candidateKey),
       { action: 'CONTINUE', label: replanLabel(a.candidateKey) },
     ],
   };
@@ -876,7 +1011,7 @@ async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<P
   const view = await loadProductionView(db, snap);
   const turn = renderTurnWaiting(snap, view);
   if (turn.length) ctx.nudgeMembers(turn, "the episode's render turn is free");
-  const { marks, advised, unadvised } = await storyRenderFacts(db, snap, view);
+  const { marks, advised, unadvised, again, earlier } = await storyRenderFacts(db, snap, view);
   if (unadvised.length) ctx.nudgeMembers(unadvised, 'a finished render the Judge has not advised on');
   // Catalogue rows: a story marked now, or rendered (carried over, or marked before a crash) with its row missing or behind.
   const rendered = view.segments.filter((s) => s.role === 'STORY' && s.status === 'RENDERED' && s.storyProjectId && s.animationRenderId).map((s) => ({ projectId: s.storyProjectId!, renderId: s.animationRenderId! }));
@@ -888,7 +1023,7 @@ async function loadProducing(ctx: DirectorCtx, snap: EpisodeSnapshot): Promise<P
     if ('entry' in built) catalogue.push(built.entry);
     else ctx.logger.warn({ episodeId: snap.episode.id, projectId: w.projectId, missing: built.missing }, 'a rendered story cannot be catalogued: it lacks approved versions');
   }
-  return { view, marks, advised, catalogue, frame: await loadFrameFacts(db, snap, view), fix: await loadProducingFix(db, snap) };
+  return { view, marks, advised, again, earlier, catalogue, frame: await loadFrameFacts(db, snap, view), fix: await loadProducingFix(db, snap) };
 }
 
 // ── Applying ─────────────────────────────────────────────────────────────────
@@ -1034,6 +1169,30 @@ async function applyFrameRender(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extr
   return 'did';
 }
 
+/**
+ * RENDER_AGAIN (KI-984): the story's render again with its owner's words as fixes for every scene (each time and scene
+ * they name with its key beside it, PAGES-4), as a cut's fix asks for one (askForRender: the episode's render turn, the
+ * story's share, more of it only for a priced yes). Where it cannot be asked for, the owner is told once and may keep
+ * the finished render instead; it is never tried on every look.
+ */
+async function applyRenderAgain(ctx: DirectorCtx, snap: EpisodeSnapshot, a: Extract<ProducingAction, { kind: 'RENDER_AGAIN' }>): Promise<Applied> {
+  if (!ctx.deps.fixes) return { hold: scriptsMissingHold(`render ${a.candidateKey} again as the owner asked`) };
+  const story = `Story ${a.candidateKey} "${a.title}"`;
+  const of = `${a.projectId}:${a.eventId}:${a.change.id}`;
+  const keep = { action: 'ACCEPT' as const, label: `Keep ${a.candidateKey}'s render as it is` };
+  const key = `${STORY_RENDER}${of}`;
+  const ask = { projectId: a.projectId, story, fixes: ownerFixes(aimWords(a.words, await scenesOf(ctx.db, a.renderId)).words), what: 'its render again as its owner asked', key, budgetKey: `${STORY_RENDER_BUDGET}${of}`, askedAt: a.change.createdAt, keep };
+  try {
+    const done = await askForRender(ctx, snap, ask, lockEpisode);
+    if (done === 'did') ctx.logger.info({ episodeId: snap.episode.id, candidateKey: a.candidateKey, projectId: a.projectId }, 'the Director asked for a story to be rendered again as the owner said');
+    return done;
+  } catch (err) {
+    if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+    const why = err.message.replace(/\.$/, '');
+    return { hold: { kind: 'config', code: 'render-blocked', key, message: `${story} cannot be rendered again for its fix: ${why}`, choices: [{ action: 'CONTINUE', label: 'Go on: it can render now' }, keep] } };
+  }
+}
+
 export async function applyProducing(ctx: DirectorCtx, snap: EpisodeSnapshot, action: ProducingAction, x: ProducingExtra): Promise<Applied> {
   switch (action.kind) {
     case 'RECONCILE':
@@ -1052,6 +1211,8 @@ export async function applyProducing(ctx: DirectorCtx, snap: EpisodeSnapshot, ac
       return applyStaleness(ctx, snap, action);
     case 'FRAME_RENDER':
       return applyFrameRender(ctx, snap, action);
+    case 'RENDER_AGAIN':
+      return applyRenderAgain(ctx, snap, action);
     case 'FIX':
       return x.fix ? applyFix(ctx, snap, x.fix, action.fix) : { wait: "the cut's fix was not read" };
   }

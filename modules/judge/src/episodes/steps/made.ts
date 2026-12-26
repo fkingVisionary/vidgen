@@ -1,4 +1,4 @@
-import { statusIndex, type ProjectStatus } from '@docengine/core';
+import { missingDrawings, missingSentence, statusIndex, watchedScenes, type ProjectStatus, type WatchedScene } from '@docengine/core';
 import { APPROVED_WHOLE_BOARD, WHOLE_BOARD, type Database, type Prisma } from '@docengine/database';
 import { EVENT } from '@docengine/pipeline';
 import type { AutopilotEscalationSnap, CandidateSnap, EpisodeSnapshot } from '../director-ctx.ts';
@@ -96,11 +96,12 @@ export interface RenderAdvice {
 /**
  * The Judge's advice on a finished render that nobody decided (L0-EP): the newest AUTOPILOT_ACTION ADVISED at the
  * ANIMATION gate on the project whose judgement is about this render (null: none). Recorded only where the Judge does
- * not decide (the channel at L0, or the autopilot off), so the render is its owner's to keep.
+ * not decide (the channel at L0, or the autopilot off), so the render is its owner's to keep. `action` ESCALATED reads
+ * the Autopilot's own escalation of the render instead (keepableEvent).
  */
-export async function renderAdvice(ctx: { db: Database }, projectId: string, renderId: string): Promise<RenderAdvice | null> {
+export async function renderAdvice(ctx: { db: Database }, projectId: string, renderId: string, action: 'ADVISED' | 'ESCALATED' = 'ADVISED'): Promise<RenderAdvice | null> {
   const advised = await ctx.db.projectEvent.findMany({
-    where: { projectId, type: EVENT.AUTOPILOT_ACTION, AND: [says('action', 'ADVISED'), says('gate', 'ANIMATION')] },
+    where: { projectId, type: EVENT.AUTOPILOT_ACTION, AND: [says('action', action), says('gate', 'ANIMATION')] },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { id: true, data: true },
     take: 20,
@@ -119,7 +120,8 @@ export async function renderAdvice(ctx: { db: Database }, projectId: string, ren
 
 /**
  * The Autopilot's event the owner can keep a story's newest finished render from (null: none), which their hold is
- * keyed by: its escalation of that render when one stands, else the Judge's advice on it. None once the Judge passed
+ * keyed by: its escalation of that render when one stands, else the Judge's advice on it, else (KI-984) its escalation
+ * of that render when what stands is that a later render failed. None once the Judge passed
  * the render and its Autopilot gave it to the episode, nor for a render nobody looked at.
  *
  * It is the one reading of it: the snapshot carries it (MemberSnap.keepable), a hold is set only on it and cleared only
@@ -129,7 +131,7 @@ export async function renderAdvice(ctx: { db: Database }, projectId: string, ren
 export async function keepableEvent(
   db: Database,
   projectId: string,
-  escalated: Pick<AutopilotEscalationSnap, 'eventId' | 'gate' | 'judgementId'> | null,
+  escalated: Pick<AutopilotEscalationSnap, 'eventId' | 'code' | 'gate' | 'judgementId'> | null,
 ): Promise<string | null> {
   const render = await db.animationRender.findFirst({
     where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: APPROVED_WHOLE_BOARD },
@@ -149,5 +151,47 @@ export async function keepableEvent(
     .map((e) => (e.data as { judgementId?: unknown } | null)?.judgementId)
     .filter((id): id is string => typeof id === 'string');
   if (passed.length && (await about(passed))) return null;
-  return (await renderAdvice({ db }, projectId, render.id))?.eventId ?? null;
+  const advice = await renderAdvice({ db }, projectId, render.id);
+  if (advice || escalated?.code !== 'render-failed') return advice?.eventId ?? null;
+  return (await renderAdvice({ db }, projectId, render.id, 'ESCALATED'))?.eventId ?? null;
+}
+
+/** Whether a render ended without a video: it failed, or the job making it failed or was cancelled before it began. */
+export const endedWithout = (r: { status: string; job: { status: string } | null }): boolean =>
+  r.status === 'FAILED' || (r.status !== 'SUCCEEDED' && (r.job?.status === 'FAILED' || r.job?.status === 'CANCELLED'));
+
+/**
+ * KI-984: what a hold on a story's finished render needs beside the render itself: when the story was last asked to be
+ * rendered and whether that came to nothing, and the drawings the finished one was made without, as the owner reads
+ * them (PHONE-5; null: none). Its two lists are picked out of the report by the database: the report is a film's.
+ */
+export async function renderFacts(db: Database, projectId: string): Promise<{ last: { at: Date; failed: boolean } | null; missing: string | null }> {
+  const last = await db.animationRender.findFirst({
+    // KI-927: of the whole story's storyboard: a preview's render is not the one the owner asked for.
+    where: { projectId, storyboard: WHOLE_BOARD },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { createdAt: true, status: true, job: { select: { status: true } } },
+  });
+  const done = await db.animationRender.findFirst({
+    where: { projectId, status: 'SUCCEEDED', assetId: { not: null }, storyboard: APPROVED_WHOLE_BOARD },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { id: true },
+  });
+  return { last: last && { at: last.createdAt, failed: endedWithout(last) }, missing: done ? await missingOf(db, done.id) : null };
+}
+
+/** The scenes of a finished render, by which its owner's "at 3:12" is told to the render again (KI-984, PAGES-4). */
+export async function scenesOf(db: Database, renderId: string): Promise<WatchedScene[]> {
+  const [row] = await db.$queryRaw<{ list: unknown }[]>`
+    SELECT report->'scenes'->'list' AS list FROM animation_renders WHERE id = ${renderId}::uuid`;
+  return watchedScenes(row?.list);
+}
+
+/** The drawings a finished render was made without, in a sentence (null: none, or its report does not say). */
+async function missingOf(db: Database, renderId: string): Promise<string | null> {
+  const [row] = await db.$queryRaw<{ missingCast: unknown; checks: unknown; castPlan: unknown }[]>`
+    SELECT report->'missingCast' AS "missingCast", report->'checks' AS checks, jsonb_build_object('characters', report->'castPlan'->'characters') AS "castPlan"
+      FROM animation_renders WHERE id = ${renderId}::uuid`;
+  const missing = missingDrawings(row);
+  return missing && missingSentence(missing);
 }
