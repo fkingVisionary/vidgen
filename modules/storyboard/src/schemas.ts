@@ -169,12 +169,15 @@ export type RepairOutput = z.infer<typeof RepairOutput>;
 /**
  * KI-998: the lists inside a beat, a shot or a subject that may be cut to their maximum, where a ninth remark cost the
  * whole answer. Never beats, shots or subjects, nor the people of a shot or a beat, nor the figures of a chart: a cut
- * there takes a picture, a person or a figure away. Such an answer is asked for again (askStep). No key of these
+ * there takes a picture, a person or a figure away. Nor what the checks read a picture's honesty from: the details and
+ * objects with what each rests on, the claims, what must be shown or avoided, who does what to whom. The thirteenth may
+ * be the one invented or disputed thing in it, and without it the shot would pass as documented while its description
+ * still asks for that thing. Nor a subject's rules, after which code adds its own ("no generated likeness") up to the
+ * same maximum. Such an answer is asked for again (askStep). An overlay left out is not drawn either. No key of these
  * answers is optional: one written wrong is still missed, and only a key nobody asked for is left out.
  */
 const INNER_LISTS = [
-  'archBeatIds', 'claimKeys', 'claims', 'continuityNotes', 'designDetails', 'informationCommunicated', 'interactions',
-  'mustAvoid', 'mustShow', 'notes', 'objects', 'overlays', 'rules', 'specifics', 'visualIdentity.palette',
-  'visualIdentity.props',
+  'archBeatIds', 'beats.claimKeys', 'continuityNotes', 'informationCommunicated', 'notes', 'overlays',
+  'visualIdentity.palette', 'visualIdentity.props',
 ];
 for (const answer of [BeatsOutput, ShotsOutput, RepairOutput]) mayMend(answer, { cut: INNER_LISTS, loose: true });

@@ -31,7 +31,7 @@ import {
 } from '@docengine/core';
 import type { AnimationRender, Prisma } from '@docengine/database';
 import { EVENT, NonRetryableError, askInBatch, isRetryable, partSaved, type StageContext, type StageHandler } from '@docengine/pipeline';
-import { ProviderError, buildAssetKey, mayMend, stopsTheJob, storageUntil, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort, type SoundEffectResult, type StorageProvider } from '@docengine/providers';
+import { ProviderError, buildAssetKey, stopsTheJob, storageUntil, type ObjectGenerationRequest, type ObjectGenerationResult, type ReasoningEffort, type SoundEffectResult, type StorageProvider } from '@docengine/providers';
 import { releaseVision, type DepthReader, type GapColour, type GapQuestion, type GapVerdict } from '@docengine/providers/vision';
 import { CHUNK_TARGET_MS, meterFrames, mixAudio, muxVideo, probeVideo, renderVideoInChunks, type ChunkedPlanEvent, type LoudnessEnvelope, type MixAudioResult, type MixEffects, type MusicCue as MixCue, type RenderVideoOptions, type RenderVideoResult } from '@docengine/render';
 import { StepCheckpoint } from '@docengine/story/shared';
@@ -136,7 +136,7 @@ import { askedAmong, askedNow, type AskedDrawing } from '../cast/asked.ts';
 import { KEEP_VERSION, asReused, drawingStands, itemsShown, keptFits, loadKeptCast, saveKeptCast, stagedKeys, stagedSubjects, storyCastBrief, storyCastOfPlan, storyCastOfRender, withStoryCast, type KeptCast, type StoryCast } from './keep.ts';
 import { KEEP_STAGING_DEFAULT, KEPT_OLDER, KEPT_SHORT, KEPT_UNREADABLE, KeptTake, STAGE_KEEP_VERSION, artSetKey, emptyTake, flaggedWhy, keptBackOf, keptFirstOf, keptLine, keptOutput, keptSafe, keptWriteStop, lostKept, namedRenderOf, netFailureThrown, readKeptStaging, readKeptStagingOfRender, reasonCounts, saveKeptStaging, sentBack, settledByRound, settledFirst, settledOf, shortOf, keptShownOf, stagingTold, staleWhy, takeKept, takeOfNothing, usesOf, type KeepStagingMode, type KeptDirectorRead, type KeptShot, type KeptStaging, type StagingBasis } from './keep-staging.ts';
 import { againFixes, brokenMore, castHelpOf, mapsKeptNote, mendable, popFreeSchema, rulesBroken, stagingChecks, stagingFaults, stagingFixes, stagingProblems, surfacesFor, unknownCastOf, withCastFixes, withEmptyPops, type StagingProblem } from './staging.ts';
-import { CHOREOGRAPHY_MENDING, ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
+import { ChoreographyOutput, SceneOutput, type NewPoseOutput } from './schemas.ts';
 import { DIRECT_REVIEW_BAR, DIRECT_REVIEW_MAX_TOKENS, DIRECT_REVIEW_PROMPT_VERSION, DIRECT_REVIEW_TASK, DirectReviewOutput, DirectReviewSaved, directReviewOutputTokens, directReviewPrompt, directReviewSteps, directReviewSystemPrompt, namesOf, redirectStep, reviewRuns, reviewStep, toRedirect, withRedirected, type DirectReviewShot, type DirectScore } from './direct-review.ts';
 import { CAPTIONS_STAGING_SUFFIX } from './captions.ts';
 import { NARRATION_FILE, assembleSpec, captionsBandOf, renderLookOf, renderVariantOf, type AssembledSpec, type SpecScene } from './spec.ts';
@@ -2715,7 +2715,6 @@ class RenderRun {
     // A channel whose pops are off is asked for none: its answer schema has no pops field (SW-031).
     const popFree = popFreeSchema(inputs.guide.content);
     const schema = (popFree ?? choreographySchema(inputs.guide.content)) as typeof ChoreographyOutput;
-    mayMend(schema, CHOREOGRAPHY_MENDING);
     // KI-907: a re-staging run is saved under its round and run number alone, and a job carried on after a restart may
     // ask its round for other shots. The answer an earlier attempt saved stands all the same, whatever shots it is of:
     // it was paid for, and asking again would drop every step saved after it (the look reviews, the redraws, the

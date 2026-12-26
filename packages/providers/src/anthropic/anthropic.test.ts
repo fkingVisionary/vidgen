@@ -332,9 +332,9 @@ describe('AnthropicAIProvider', () => {
     const text = '{"claims":[{"text":"V\\u0000e4stberga \\ud83d","kind":"FACT"}],"note":"n"}';
     const r = await mending(text, Claims);
     expect(r.object).toEqual({ claims: [{ text: 'V\u00e4stberga \ufffd', kind: 'FACT' }], note: 'n' });
-    expect(r.meta.costNote).toMatch(/; 2 character\(s\) the database cannot store put right$/);
+    expect(r.meta.costNote).toMatch(/; 2 character\(s\) the database cannot store put right \(claims\.0\.text: read as \u00e4 in "V\u00e4stberga", claims\.0\.text: in "stberga \ufffd"\)$/);
     const plain = (text: string) => new AnthropicAIProvider({ model: 'claude-opus-5-5', client: fakeClient(message({ text })).client }).generateText({ task: 't', messages: [] });
-    expect(await plain('V\u0000e4st')).toMatchObject({ text: 'V\u00e4st', meta: { costNote: expect.stringMatching(/; 1 character\(s\) the database/) } });
+    expect(await plain('V\u0000e4st')).toMatchObject({ text: 'V\u00e4st', meta: { costNote: expect.stringMatching(/; 1 character\(s\) the database cannot store put right \(read as \u00e4 in "V\u00e4st"\)$/) } });
     expect((await plain('V\u00e4st')).meta.costNote).not.toMatch(/character/);
   });
 

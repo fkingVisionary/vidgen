@@ -121,21 +121,26 @@ describe('text that is not JSON', () => {
 });
 
 describe('characters the database refuses', () => {
-  it.each<[name: string, text: string, stored: string, count: number]>([
-    ['a letter written as a zero character and its two digits', 'V\u0000e4stberga', 'V\u00e4stberga', 1],
-    ['the same in capitals, twice', 'caf\u0000E9 \u0000C9tienne', 'caf\u00e9 \u00c9tienne', 2],
-    ['a zero character alone', 'the\u0000 depot', 'the depot', 1],
-    ['a zero character before other digits', 'the \u00001968 case', 'the 1968 case', 1],
-    ['half a character', 'the depot \ud83d', 'the depot \ufffd', 1],
-    ['both', '\udc00 V\u0000e4st', '\ufffd V\u00e4st', 2],
-    ['whole characters, line breaks and tabs left alone', 'a \u{1f400}\n\t\u00e4', 'a \u{1f400}\n\t\u00e4', 0],
-  ])('%s', (_name, text, stored, count) => {
-    expect(storableText(text)).toEqual({ text: stored, count });
+  it.each<[name: string, text: string, stored: string, places: string[]]>([
+    ['a letter written as a zero character and its two digits', 'V\u0000e4stberga', 'V\u00e4stberga', ['read as \u00e4 in "V\u00e4stberga"']],
+    ['the same in capitals, twice', 'caf\u0000E9 \u0000C9tienne', 'caf\u00e9 \u00c9tienne', ['read as \u00e9 in "caf\u00e9 \u00c9tienn"', 'read as \u00c9 in "caf\u00e9 \u00c9tienne"']],
+    ['a zero character alone', 'the\u0000 depot', 'the depot', ['in "the depot"']],
+    ['a zero character before other digits', 'the \u00001968 case', 'the 1968 case', ['in "the 1968 cas"']],
+    ['half a character', 'the depot \ud83d', 'the depot \ufffd', ['in "e depot \ufffd"']],
+    ['both', '\udc00 V\u0000e4st', '\ufffd V\u00e4st', ['read as \u00e4 in "\ufffd V\u00e4st"', 'in "\ufffd V\u00e4st"']],
+    // The one reading that can be wrong: told apart by nothing but the words around it, so the note shows them.
+    ['a zero character for a space, before two letters that read as digits', 'by the\u0000depot\nat ten', 'by the\u00depot\nat ten', ['read as \u00de in "by the\u00depot\\nat "']],
+    ['whole characters, line breaks and tabs left alone', 'a \u{1f400}\n\t\u00e4', 'a \u{1f400}\n\t\u00e4', []],
+  ])('%s', (_name, text, stored, places) => {
+    expect(storableText(text)).toEqual({ text: stored, places });
   });
 
-  it('cleans every text and key of an answer, and gives an answer without them back as it is', () => {
+  it('cleans every text and key of an answer, says where, and gives an answer without them back as it is', () => {
     const answer = { note: 'V\u0000e4st', list: ['a', { 'k\u0000': 'x\ud83d' }], n: 1, none: null, yes: true };
-    expect(storable(answer)).toEqual({ json: { note: 'V\u00e4st', list: ['a', { k: 'x\ufffd' }], n: 1, none: null, yes: true }, count: 3 });
+    expect(storable(answer)).toEqual({
+      json: { note: 'V\u00e4st', list: ['a', { k: 'x\ufffd' }], n: 1, none: null, yes: true },
+      places: ['note: read as \u00e4 in "V\u00e4st"', 'list.1.a key: in "k"', 'list.1.k: in "x\ufffd"'],
+    });
     const good = { note: 'V\u00e4st', list: [1] };
     expect(storable(good).json).toBe(good);
   });
@@ -183,6 +188,7 @@ describe('what the schema refuses', () => {
     ['an empty word where there may be none', { shot: '' }, { shot: null }, '1 empty text(s) read as none (shot)'],
     ['a rounding error at the top', { share: 1.004 }, { share: 1 }, '1 number(s) set to the limit they passed by a rounding error (share: 1.004 to 1)'],
     ['a rounding error at the bottom', { share: -0.0001 }, { share: 0 }, '1 number(s) set to the limit they passed by a rounding error (share: -0.0001 to 0)'],
+    ['a key that may be left out, in capitals', { Floor: 'the vault' }, { floor: 'the vault' }, '1 key(s) matched to their name (Floor as floor)'],
   ])('mends %s for every caller', (_name, slip, mended, note) => {
     const { result, notes } = mend(slip);
     expect(result).toMatchObject({ success: true, data: { ...good, ...mended } });
@@ -218,6 +224,9 @@ describe('what the schema refuses', () => {
     ['words for a number', { x: 'about 3' }],
     ['a number with a comma, which may be 1.2 or 1,200', { x: '1,200' }],
     ['a text for a list', { notes: 'a' }],
+    ['a key with the name in it of one that may be left out: that one would be missed by nobody', { isFloor: 'the vault' }],
+    ['the same with more after it', { floor_name: 'the vault' }],
+    ['a key given twice, in two ways', { floor: 'the vault', FLOOR: 'the hall' }],
   ])('still refuses %s, whatever is allowed', (_name, slip) => {
     expect(mend(slip, ALL).result.success).toBe(false);
   });
@@ -226,6 +235,14 @@ describe('what the schema refuses', () => {
     const Two = z.object({ w: z.enum(['RE_ACT', 'REACT', 'ACT']) });
     expect(mendAnswer(Two, { w: 're act' }).parsed.success).toBe(false);
     expect(mendAnswer(Two, { w: 'act' }).parsed).toEqual({ success: true, data: { w: 'ACT' } });
+  });
+
+  it('reads a key written another way as the schema\'s own, whatever holds it; a key of another object is not made to fit', () => {
+    const { castId: _castId, ...rest } = good;
+    const { parsed: result, notes } = mendAnswer(Answer, { ...rest, cast_id: 'M2', claims: [{ Key: 'C1', facts: [] }] });
+    expect(result.data).toEqual({ ...rest, castId: 'M2', claims: [{ key: 'C1', facts: [] }] });
+    expect(notes).toEqual(['2 key(s) matched to their name (claims.0.Key as key, cast_id as castId)']);
+    expect(mendAnswer(Answer, { ...good, claims: [{ key: 'C1', facts: [], Title: 'One' }] }).parsed.success).toBe(false);
   });
 
   it('a list still has to reach its minimum once its empty items are gone', () => {

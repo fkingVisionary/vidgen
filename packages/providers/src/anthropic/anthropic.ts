@@ -14,7 +14,7 @@ import type {
   TextGenerationRequest,
   TextGenerationResult,
 } from '../ai.ts';
-import { jsonFault, mendAnswer, repairJson, storable, storableText, type SlipAt } from '../mend.ts';
+import { jsonFault, mendAnswer, repairJson, repairNote, storable, storableText, type SlipAt } from '../mend.ts';
 import { guardGeneration, orderManaged, OrderSpendError, refuseBatch, type OrderSpendRequest } from '../order-guard.ts';
 import { ProviderError, answerAgain, type CallMeta, type ProviderInfo } from '../types.ts';
 
@@ -146,9 +146,9 @@ export class AnthropicAIProvider implements AIProvider {
     const request = { ...req, model: req.model ?? this.opts.model };
     return guardGeneration(this, () => this.quote(request), async () => {
       const msg = await this.run(request, undefined);
-      const { text, count } = storableText(textOf(msg));
+      const { text, places } = storableText(textOf(msg));
       const meta = this.meta(msg);
-      if (count) meta.costNote = `${meta.costNote}; ${charactersNote(count)}`;
+      if (places.length) meta.costNote = `${meta.costNote}; ${charactersNote(places)}`;
       return { text, stopReason: 'end' as const, meta };
     });
   }
@@ -461,7 +461,7 @@ function structuredObject<T>(req: AIBatchExpectation<T>, msg: Anthropic.Beta.Mes
     notes.push(`JSON repaired at ${slips.length} place(s): ${slipWords(slips)}, first fault ${fault}`);
   }
   const clean = storable(json);
-  if (clean.count) notes.push(charactersNote(clean.count));
+  if (clean.places.length) notes.push(charactersNote(clean.places));
   const { parsed, notes: mended } = mendAnswer(req.schema, clean.json);
   if (!parsed.success) {
     const issues = parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
@@ -497,7 +497,8 @@ const slipWords = (slips: readonly SlipAt[]): string =>
     .map(([n, words]) => `${n} ${words}`)
     .join(', ');
 
-const charactersNote = (count: number): string => `${count} character(s) the database cannot store put right`;
+const charactersNote = (places: readonly string[]): string =>
+  repairNote('character(s) the database cannot store put right', places);
 
 /**
  * A chat message as the Messages API takes it: plain text, or (with images) image blocks, each after its label, then

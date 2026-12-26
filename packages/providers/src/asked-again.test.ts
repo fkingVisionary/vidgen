@@ -8,7 +8,7 @@ import { ProviderError, answerAgain, askedAgain } from './types.ts';
 describe('a question asked again', () => {
   const mismatch = (n = 1) => new ProviderError('acme', `t: output did not match S (claims.${n}: Required)`, true);
   /** Asks answered in turn, an error thrown; what each was told, and what ran before the second. */
-  const run = async (answers: (string | Error)[], before = async (_: string) => {}) => {
+  const run = async (answers: (string | Error)[], before = async (_: string) => {}, known: string | null = null) => {
     const told: (string | null)[] = [];
     const checked: string[] = [];
     const result = await askedAgain(
@@ -22,6 +22,7 @@ describe('a question asked again', () => {
         checked.push(message);
         await before(message);
       },
+      known,
     ).catch((err: unknown) => err);
     return { result, told, checked };
   };
@@ -41,6 +42,15 @@ describe('a question asked again', () => {
     const { result, told } = await run([mismatch(1), second, 'too late']);
     expect(result).toBe(second);
     expect(told).toHaveLength(2);
+  });
+
+  it('is told at once what an earlier try had wrong, and is then asked once only', async () => {
+    const { message } = mismatch();
+    expect(await run(['yes'], undefined, message)).toEqual({ result: 'yes', told: [answerAgain(message)], checked: [] });
+    const second = mismatch(2);
+    const { result, told } = await run([second, 'too late'], undefined, message);
+    expect(result).toBe(second);
+    expect(told).toEqual([answerAgain(message)]);
   });
 
   it('does not ask again where the check before it refuses', async () => {

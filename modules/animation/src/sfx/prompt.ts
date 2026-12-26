@@ -1,6 +1,7 @@
 import type { ChannelProfile, ChannelSfx, ChannelStyleGuideContent } from '@docengine/core';
+import { mayMend } from '@docengine/providers';
 import { z } from 'zod';
-import { ChoreographyOutput, NewCharacterOutput, NewItemOutput, NewPoseOutput, SceneOutput } from '../stage/schemas.ts';
+import { CHOREOGRAPHY_MENDING, ChoreographyOutput, NewCharacterOutput, NewItemOutput, NewPoseOutput, SceneOutput } from '../stage/schemas.ts';
 
 /**
  * The choreographer plans a scene's sound with its action (SW-030,
@@ -79,6 +80,7 @@ export const ChoreographyWithSoundOutput = z
   })
   .strict();
 export type ChoreographyWithSoundOutput = z.infer<typeof ChoreographyWithSoundOutput>;
+mayMend(ChoreographyWithSoundOutput, CHOREOGRAPHY_MENDING);
 
 /** The answer schema a guide's choreographer is asked for: the one it always had, or with each scene's sound. */
 export function choreographySchema(guide: Pick<ChannelStyleGuideContent, 'profile'>): typeof ChoreographyOutput | typeof ChoreographyWithSoundOutput {

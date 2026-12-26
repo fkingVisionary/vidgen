@@ -105,6 +105,10 @@ function job(ai: FakeStoryboardAI, checkpoint: unknown = null) {
         },
       },
       $queryRaw: async () => [{ spent: String(state.spentUsd) }],
+      // What a try leaves for the next one that is no work done (StepCheckpoint.leave).
+      $executeRaw: async (_sql: TemplateStringsArray, checkpoint: string) => {
+        state.checkpoint = JSON.parse(checkpoint);
+      },
     },
   } as unknown as StageContext;
   return { ctx, state, progress };
@@ -142,7 +146,7 @@ async function attempt(ai: FakeStoryboardAI, facts: StoryboardFacts, o: { checkp
     (draft) => ({ draft, error: null }),
     (error: unknown) => ({ draft: null, error: error as Error }),
   );
-  return { ...result, asking, notes, progress: j.progress, checkpoint: () => j.state.checkpoint as { steps: Record<string, unknown> }, spentUsd: () => j.state.spentUsd };
+  return { ...result, asking, notes, progress: j.progress, checkpoint: () => j.state.checkpoint as { steps: Record<string, unknown>; left?: Record<string, unknown> }, spentUsd: () => j.state.spentUsd };
 }
 
 /** The film of these tests: three sections, the first of several blocks. */
@@ -426,12 +430,41 @@ describe('a planning answer that does not match what was asked for (KI-998)', ()
     expect(Object.keys(run.checkpoint().steps)).toEqual(['beats']);
   });
 
-  it('stays inside the job\'s ceiling: no second ask where it is reached', async () => {
+  it('tells the job\'s next try what was wrong, with its first call and its only one: a slip that stays costs four calls, not six', async () => {
+    const facts = film();
+    const whole = await attempt(new LimitedAI(), facts);
+    const ai = new SlippingAI();
+    ai.slips = { shots: 4 };
+    const calls: number[] = [];
+    let saved: unknown;
+    let run!: Awaited<ReturnType<typeof attempt>>;
+    for (let n = 1; n <= 3; n++) {
+      run = await attempt(ai, facts, { checkpoint: saved });
+      expect(run.error).toMatchObject({ retryable: true, message: expect.stringMatching(/output did not match S/) });
+      calls.push(ai.asksOf('shots').length);
+      saved = structuredClone(run.checkpoint());
+    }
+    expect(calls).toEqual([2, 3, 4]);
+    expect(ai.asksOf('shots')).toEqual([null, ...Array.from({ length: 3 }, () => expect.stringContaining('shots.3.shotType'))]);
+    expect(run.progress).toContainEqual(expect.stringMatching(/^Planning the shots of section 1 .*: the answer of the last attempt did not have the form asked for; asked again, told what was wrong \(a model call\)$/));
+    // A Retry of the job carries it on too. Answered, nothing of it is left, and the other sections are told nothing.
+    const later = new SlippingAI();
+    const retry = await attempt(later, facts, { checkpoint: saved });
+    expect(retry.draft).toEqual(whole.draft);
+    const others = sequencesOf(facts).length - 1;
+    expect(later.asksOf('shots')).toEqual([expect.stringContaining('shots.3.shotType'), ...Array.from({ length: others }, () => null)]);
+    expect(retry.checkpoint().left).toEqual({ 'mismatch.shots.1': null });
+  });
+
+  it('stays inside the job\'s ceiling: no second ask where it is reached, and a Retry with more to spend is told', async () => {
     const ai = new SlippingAI();
     ai.slips = { beats: 1 };
     const run = await attempt(ai, film(), { maxUsd: CALL_USD / 2 });
     expect(run.error).toBeInstanceOf(CostCeilingError);
     expect(ai.asksOf('beats')).toHaveLength(1);
+    const retry = await attempt(ai, film(), { checkpoint: run.checkpoint() });
+    expect(retry.error).toBeNull();
+    expect(ai.asksOf('beats')).toEqual([null, expect.stringContaining('shots.3.shotType')]);
   });
 
   it('leaves a service that does not answer to the job\'s own retry', async () => {

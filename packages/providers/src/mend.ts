@@ -1,5 +1,5 @@
 import { wellFormed } from '@docengine/core';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 /**
  * KI-998: a small slip in a long paid answer is mended, not paid for twice.
@@ -21,12 +21,14 @@ export interface Mending {
   /**
    * The lists that may be cut to their maximum, each by the end of its path ("notes", "scenes.issues"). Only a list
    * of remarks or details, whose first items stand without the last one: never a list that carries the answer itself
-   * (a story's shots, the people never shown), where a cut would lose part of it without a word.
+   * (a story's shots, the people never shown), where a cut would lose part of it without a word, nor one a check reads
+   * for what it must find (an invented detail, a risk), where the last item may be the one that stops the work.
    */
   cut?: readonly string[];
   /**
-   * Keys nobody asked for are left out, and a number written as text ("0.42") is read as that number. Not where the
-   * schema has an optional key whose loss matters: written a little wrong, that key would be left out too.
+   * Keys nobody asked for are left out, and a number written as text ("0.42") is read as that number. A key that has in
+   * it the name of one the schema may go without ("isDanger" for danger) is not left out: nothing would say that it is
+   * missing, so the answer is asked for again.
    */
   loose?: boolean;
 }
@@ -161,13 +163,15 @@ function readText(
 /** How much of an answer a note or an error shows, around the place it speaks of. */
 const SHOWN = 30;
 
+/** Part of an answer, safe to store and to log: no half a character, and control characters as JSON writes them. */
+const shown = (text: string): string =>
+  wellFormed(text).replace(/[\u0000-\u001f]/g, (c) => JSON.stringify(c).slice(1, -1));
+
 /** Where a text stops being JSON, with some 60 characters around it: "at character 1204 of 9000, near …". */
 export function jsonFault(text: string, err: unknown): string {
   const at = faultAt(text, err);
-  const near = text.slice(Math.max(0, at - SHOWN), at + SHOWN);
-  // Safe to store and to log: half a character, and control characters as JSON writes them.
-  const shown = wellFormed(near).replace(/[\u0000-\u001f]/g, (c) => JSON.stringify(c).slice(1, -1));
-  return `at character ${Math.min(at + 1, text.length)} of ${text.length}, near: ${shown || 'nothing'}`;
+  const near = shown(text.slice(Math.max(0, at - SHOWN), at + SHOWN));
+  return `at character ${Math.min(at + 1, text.length)} of ${text.length}, near: ${near || 'nothing'}`;
 }
 
 function faultAt(text: string, err: unknown): number {
@@ -193,41 +197,60 @@ function faultAt(text: string, err: unknown): number {
 
 // ── Characters the database refuses ─────────────────────────────────────────
 
+/** How much of a text the note on one of its characters shows, on either side of it. */
+const BESIDE = 8;
+
 /**
  * A text without the two things a JSON column refuses (KI-971): a zero character and half a character on its own. One
  * such character in an answer of the batch service stopped a render at every try, since each read the same answer
  * again. A zero character before two digits is a letter written wrong ("V\u0000e4stberga" for "V\u00e4stberga"): it
- * becomes that letter, where leaving it out would have the narrator say "Ve4stberga".
+ * becomes that letter, where leaving it out would have the narrator say "Ve4stberga". Where the zero character stood
+ * for a space ("the\u0000depot") that reading is wrong, and nothing in the text tells the two apart: so each place
+ * names the letter and shows the words around it, for a person to see.
  */
-export function storableText(text: string): { text: string; count: number } {
-  let count = 0;
-  const lettered = text.replace(/\u0000([c-f][0-9a-f])?/gi, (_, code?: string) => {
-    count++;
-    return code ? String.fromCharCode(parseInt(code, 16)) : '';
+export function storableText(text: string): { text: string; places: string[] } {
+  const at: { index: number; letter: string }[] = [];
+  let shift = 0;
+  const lettered = text.replace(/\u0000([c-f][0-9a-f])?/gi, (found, code: string | undefined, index: number) => {
+    const letter = code ? String.fromCharCode(parseInt(code, 16)) : '';
+    at.push({ index: index + shift, letter });
+    shift += letter.length - found.length;
+    return letter;
   });
   const whole = wellFormed(lettered);
-  if (whole !== lettered) for (let i = 0; i < whole.length; i++) if (whole[i] !== lettered[i]) count++;
-  return { text: whole, count };
+  if (whole !== lettered) {
+    for (let i = 0; i < whole.length; i++) if (whole[i] !== lettered[i]) at.push({ index: i, letter: '' });
+  }
+  const places = at.map(({ index, letter }) => {
+    const words = shown(whole.slice(Math.max(0, index - BESIDE), index + BESIDE));
+    return `${letter && `read as ${letter} `}in "${words}"`;
+  });
+  return { text: whole, places };
 }
 
 /** storableText on every text and key of an answer; the answer itself where there is nothing to do. */
-export function storable(json: unknown): { json: unknown; count: number } {
-  let count = 0;
-  const clean = (text: string): string => {
+export function storable(json: unknown): { json: unknown; places: string[] } {
+  const places: string[] = [];
+  const clean = (text: string, path: Path): string => {
     const r = storableText(text);
-    count += r.count;
+    if (r.places.length) places.push(...r.places.map((place) => `${placeOf(path)}: ${place}`));
     return r.text;
   };
-  const walk = (v: unknown): unknown => {
-    if (typeof v === 'string') return clean(v);
-    if (Array.isArray(v)) return v.map(walk);
+  const walk = (v: unknown, path: Path): unknown => {
+    if (typeof v === 'string') return clean(v, path);
+    if (Array.isArray(v)) return v.map((x, i) => walk(x, [...path, i]));
     if (v !== null && typeof v === 'object') {
-      return Object.fromEntries(Object.entries(v).map(([k, x]) => [clean(k), walk(x)]));
+      return Object.fromEntries(
+        Object.entries(v).map(([k, x]) => {
+          const key = clean(k, [...path, 'a key']);
+          return [key, walk(x, [...path, key])];
+        }),
+      );
     }
     return v;
   };
-  const cleaned = walk(json);
-  return { json: count ? cleaned : json, count };
+  const cleaned = walk(json, []);
+  return { json: places.length ? cleaned : json, places };
 }
 
 // ── What the schema refuses ─────────────────────────────────────────────────
@@ -366,15 +389,73 @@ export function cutLists(json: unknown, issues: readonly Issue[], _: z.ZodType, 
   }));
 }
 
-/** Keys nobody asked for, left out (Mending.loose). */
-export function dropUnknownKeys(json: unknown, issues: readonly Issue[], _: z.ZodType, { loose }: Mending): Repaired {
-  const extra = loose ? issues.flatMap((i) => (i.code === 'unrecognized_keys' ? [i] : [])) : [];
-  if (!extra.length) return { json, places: [] };
+/** The names of a schema's own keys at any depth, and those of the keys an answer may leave out. */
+function ownKeys(schema: z.ZodType): { all: Set<string>; optional: Set<string> } {
+  const all = new Set<string>();
+  const optional = new Set<string>();
+  const walk = (node: unknown): void => {
+    if (node === null || typeof node !== 'object') return;
+    const { type, properties, required = [] } = node as z.core.JSONSchema.ObjectSchema;
+    for (const key of type === 'object' && properties ? Object.keys(properties) : []) {
+      all.add(key);
+      if (!required.includes(key)) optional.add(key);
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' }));
+  return { all, optional };
+}
+
+/** Changes a copy of an answer at each key its schema does not know; `change` says what it did there, or null. */
+function atUnknownKeys(
+  json: unknown,
+  issues: readonly Issue[],
+  change: (held: Record<string, unknown>, key: string) => string | null,
+): Repaired {
   const copy: unknown = structuredClone(json);
-  for (const { path, keys } of extra) {
-    for (const key of keys) delete (valueAt(copy, path) as Record<string, unknown>)[key];
+  const places: string[] = [];
+  for (const i of issues) {
+    if (i.code !== 'unrecognized_keys') continue;
+    const held = valueAt(copy, i.path) as Record<string, unknown>;
+    for (const key of i.keys) {
+      const done = Object.hasOwn(held, key) ? change(held, key) : null;
+      if (done !== null) places.push(placeOf([...i.path, key]) + done);
+    }
   }
-  return { json: copy, places: extra.flatMap(({ path, keys }) => keys.map((key) => placeOf([...path, key]))) };
+  return places.length ? { json: copy, places } : { json, places };
+}
+
+/**
+ * A key the schema does not know, read as the one of its keys that is the same but for capitals, spaces, hyphens and
+ * underscores ("Danger" is danger), as a word of a list is (matchListWords). Not where the answer gives that key too:
+ * which of the two is meant is not for this code to say.
+ */
+export function matchKeys(json: unknown, issues: readonly Issue[], schema: z.ZodType): Repaired {
+  if (!issues.some((i) => i.code === 'unrecognized_keys')) return { json, places: [] };
+  const own = [...ownKeys(schema).all];
+  return atUnknownKeys(json, issues, (held, key) => {
+    const same = own.filter((k) => bareWord(k) === bareWord(key));
+    if (same.length !== 1 || Object.hasOwn(held, same[0]!)) return null;
+    held[same[0]!] = held[key];
+    delete held[key];
+    return ` as ${same[0]}`;
+  });
+}
+
+/** Keys nobody asked for, left out (Mending.loose), but for one that may be a key the schema can go without. */
+export function dropUnknownKeys(
+  json: unknown,
+  issues: readonly Issue[],
+  schema: z.ZodType,
+  { loose }: Mending,
+): Repaired {
+  if (!loose || !issues.some((i) => i.code === 'unrecognized_keys')) return { json, places: [] };
+  const optional = [...ownKeys(schema).optional].map(bareWord);
+  return atUnknownKeys(json, issues, (held, key) => {
+    if (optional.some((name) => bareWord(key).includes(name))) return null;
+    delete held[key];
+    return '';
+  });
 }
 
 /** A number written as text ("0.42"), read as that number (Mending.loose). */
@@ -396,6 +477,7 @@ const REPAIRS: readonly (readonly [words: string, repair: Repair])[] = [
   ['number(s) set to the limit they passed by a rounding error', nudgeNumbers],
   ['number(s) written as text read as numbers', numbersFromText],
   ['empty text(s) read as none', blankToNull],
+  ['key(s) matched to their name', matchKeys],
   ['key(s) nobody asked for left out', dropUnknownKeys],
   ['list(s) with empty items', dropBlankItems],
   ['list(s) cut to their maximum', cutLists],
@@ -406,6 +488,12 @@ const ROUNDS = 3;
 
 /** How many places a note names; it counts them all. */
 const PLACES_SHOWN = 3;
+
+/** One kind of repair for the cost note: how many, what was done, and the first few places. */
+export function repairNote(words: string, places: readonly string[]): string {
+  const more = places.length > PLACES_SHOWN ? `, and ${places.length - PLACES_SHOWN} more` : '';
+  return `${places.length} ${words} (${places.slice(0, PLACES_SHOWN).join(', ')}${more})`;
+}
 
 /**
  * An answer as its schema takes it, mended where it was refused, and a note for each kind of repair. Refused all the
@@ -432,9 +520,5 @@ export function mendAnswer<T>(
     parsed = schema.safeParse(json);
   }
   if (!parsed.success) return { parsed, notes: [] };
-  const notes = [...done].map(([words, places]) => {
-    const more = places.length > PLACES_SHOWN ? `, and ${places.length - PLACES_SHOWN} more` : '';
-    return `${places.length} ${words} (${places.slice(0, PLACES_SHOWN).join(', ')}${more})`;
-  });
-  return { parsed, notes };
+  return { parsed, notes: [...done].map(([words, places]) => repairNote(words, places)) };
 }

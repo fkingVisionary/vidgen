@@ -57,6 +57,37 @@ describe('a slip in a planning answer', () => {
     expect(shots(slip).parsed.success).toBe(false);
   });
 
+  // What the checks read: cut away, the last item would hide what they look for, and the description still asks for it.
+  const claim = { claimKey: 'C001', role: 'DEPICTS' };
+  const keys = (n: number) => Array.from({ length: n }, (_, i) => `C${100 + i}`);
+  const watch = { detail: 'a gold watch on his wrist', kind: 'OTHER', basis: 'INVENTED', claimKeys: [] };
+  const known = { ...watch, detail: 'a grey coat', basis: 'CLAIM', claimKeys: ['C001'] };
+  it.each<[name: string, field: string, item: unknown, last: unknown, most: number]>([
+    ['a thirteenth detail, the one invented', 'specifics', known, watch, 12],
+    ['a thirteenth object, the one invented', 'objects', { name: 'a coat', basis: 'CLAIM', claimKeys: ['C001'] }, { name: 'a gold watch', basis: 'INVENTED', claimKeys: [] }, 12],
+    ['a thirteenth claim, the one in dispute', 'claims', claim, { ...claim, claimKey: 'C002' }, 12],
+    ['a thirteenth thing to show, on a claim in dispute', 'mustShow', { detail: 'the van', claimKeys: [] }, { detail: 'the gun', claimKeys: ['C002'] }, 12],
+    ['a thirteenth thing to avoid', 'mustAvoid', 'a flag', 'his face', 12],
+  ])('is never cut from what the honesty checks read: %s', (_name, field, item, last, most) => {
+    const list = [...Array(most - 1).fill(item), last];
+    expect((shots({ [field]: list }).parsed.data as ShotsOutput).shots[1]).toMatchObject({ [field]: list });
+    for (const schema of [ShotsOutput, RepairOutput]) expect(shots({ [field]: [item, ...list] }, schema).parsed.success).toBe(false);
+  });
+
+  it('nor from what a detail rests on, whom a person touches, or what a subject is', () => {
+    expect(shots({ specifics: [{ ...known, claimKeys: keys(12) }] }).parsed.success).toBe(true);
+    expect(shots({ specifics: [{ ...known, claimKeys: keys(13) }] }).parsed.success).toBe(false);
+    const near = (n: number) => shots({ subjects: [{ ...person, interactions: Array(n).fill({ withSubjectKey: 'CS02', kind: 'NEAR' }) }] });
+    expect([near(8).parsed.success, near(9).parsed.success]).toEqual([true, false]);
+    const place = { key: 'CS01', kind: 'LOCATION', castId: null, anonymous: false, name: 'The depot', description: 'A depot.', era: null, location: null, approximateAge: null, clothing: null, physicalDescription: null, visualIdentity: { palette: [], silhouette: null, props: [] }, designDetails: [] as unknown[], rules: [] as string[], claimKeys: [] };
+    const subject = (o: Partial<typeof place>) => beats({}, { subjects: [{ ...place, ...o }] }).parsed.success;
+    const design = ({ kind: _kind, ...detail }: typeof watch) => detail;
+    const documented = Array(12).fill(design(known as never));
+    expect([subject({ designDetails: documented }), subject({ designDetails: [...documented, design(watch)] })]).toEqual([true, false]);
+    // Code adds its own rules after these, up to the same maximum ("no generated likeness").
+    expect([subject({ rules: Array(8).fill('A') }), subject({ rules: Array(9).fill('A') })]).toEqual([true, false]);
+  });
+
   it('never costs a picture: a shot or a beat too many is refused', () => {
     const many = (n: number) => Array.from({ length: n }, () => good[1]!);
     expect(mendAnswer(RepairOutput, { beats: [{ beatKey: 'VB01', shots: many(12) }] }).parsed.success).toBe(true);

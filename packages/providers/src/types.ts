@@ -140,11 +140,16 @@ export const answerAgain = (message: string): string =>
  * what was wrong with it (`correction`, to add to the question): asked again blind, the job's next try paid for the
  * same question and could get the same slip. `before` runs ahead of the second call: the job's cost ceiling and its
  * line in the log belong there. Any other failure, and that of the second answer, is the caller's as it was.
+ *
+ * `known`: what an earlier try of the job was told was wrong with the answer to this question. The call then says so at
+ * once and is the only one: a slip that never goes away is paid for twice in a job's first try, and once in each later.
  */
 export async function askedAgain<T>(
   ask: (correction: string | null) => Promise<T>,
   before: (message: string) => Promise<unknown>,
+  known: string | null = null,
 ): Promise<T> {
+  if (known !== null) return ask(answerAgain(known));
   try {
     return await ask(null);
   } catch (err) {
