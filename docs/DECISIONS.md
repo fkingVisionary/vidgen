@@ -7120,3 +7120,25 @@ Date: 2026-12-25. Status: LIVE at `17869c0` since 2026-12-25 22:33 UTC (KI-973).
 -  **Considered and not done.** A model's check of every reading (a new paid step). Stopping approval on every guess
   (too many stops). Recording again by itself when a name is saved (it spends without a yes).
 -  **Its money.** None by itself; a part recorded again costs a cent or two, and the page says so before the tap.
+
+## SW-214: A story's preview counts as its storyboard when it was planned on the whole recording (KI-992)
+
+Date: 2026-12-26. Status: in code, not yet deployed (KI-992). Reversible: the code; no migration.
+
+-  **The rule.** An episode's story is made when a render exists of its whole storyboard. Whole is one the project's
+  own planning step made, or one planned as a preview on a complete recording of the whole script, as the pilot's
+  story 1 was. A preview of some lines, or of a recording with parts missing, never counts. An approved storyboard of
+  the planning step always wins, however new the preview.
+-  **Only for an episode's stories.** A film's storyboard is approved at its own gate, and its previews stay previews.
+-  **One place.** The rule is written once, in `packages/database/src/whole-board.ts`, for queries and for SQL, and
+  every lookup uses it. KI-927 had put the same condition by hand in a dozen files, and none of them asked how story 1
+  was stored.
+-  **Where such a story stands.** It is read as standing at its approved storyboard, though its project still says
+  VOICE_COMPLETE, while that storyboard is of its current approved recording. Once it is recorded again, it is to be
+  planned again.
+-  **Considered and not done.** Correcting story 1's two rows in the production database: one careful change, but it
+  needs the owner's yes and a backup first, and any later story made that way would meet the same fault. Asking the
+  owner to plan story 1 again: a second storyboard and a second render of a finished story, about US$25.
+-  **Tests use the real shape.** The fixture `rendered` makes a story either way (`asPreview`), and the test of the
+  way through the pilot runs with both.
+-  **Its money.** None.

@@ -6130,15 +6130,24 @@ finds no one holding a large thing; `propsFolded` and `openingsFolded`
   on the report, `unjudgedScenes` and `lookCheck` in `stage/job.ts`,
   `lookUnjudged` from `renderFactsOf`).
 - A finished render is a render of the whole script (KI-927): every lookup
-  of "the story's finished render" asks for `storyboard: { scope: 'FULL'
-  }`: the Director's steps (`steps/producing.ts`, `first-story.ts`,
-  `waiting.ts`), `autopilot.ts`, `finishedRender` in `artifacts.ts` (a
-  preview only where the project has no other render; a render named by id
-  as named), `packaging.ts`, `publisher.ts`,
+  of "the story's finished render" asks for a whole storyboard (`scope:
+  'FULL'`; for an episode's story the rule in the next point): the
+  Director's steps (`steps/producing.ts`, `first-story.ts`, `waiting.ts`),
+  `autopilot.ts`, `finishedRender` in `artifacts.ts` (a preview only where
+  the project has no other render; a render named by id as named),
+  `packaging.ts`, `publisher.ts`,
   `modules/episode-media/src/story-preview.ts`,
   `apps/api/src/first-story.ts`, `episode-views.ts`, and the default
   render estimate (`routes/animation.ts`: 409 while only a preview is
   approved).
+- A story's whole storyboard is FULL, or a preview planned on a complete
+  recording of its whole script while no FULL one is approved (KI-992,
+  SW-214): `WHOLE_BOARD` and `wholeBoardSql` in
+  `packages/database/src/whole-board.ts`, the only place the rule is
+  written. `atTheirBoard` there reads a story whose storyboard was
+  approved that way as STORYBOARD_APPROVED, though its project is stored
+  at VOICE_COMPLETE: in the Director's snapshot, on the episode's pages
+  and in the Autopilot.
 - The render job after its audit (KI-904 to KI-907, KI-939,
   `stage/job.ts`): `isSchemaMismatch` knows an answer that is not JSON;
   `askArtDirector` asks at most twice before a cast plan is derived, and
