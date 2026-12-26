@@ -11,8 +11,9 @@ import { EPISODE_STORY_COMMISSIONED } from './steps/commissioning.ts';
 /**
  * COMMISSIONING on a real database (docs/design/ANTHOLOGY_EPISODES.md §3.2, §3.7, §6.1): the first stories by their
  * stored rank under canCommit, the commission's facts reconciled into the ledger and the candidates (once), the
- * replacements by the spread rule, a research quality failure rejected and replaced without asking the owner, the one
- * repitch and the hold after it, a failed repitch pitched again, a budget that does not cover the next story, and a
+ * replacements by the spread rule, a research quality failure rejected and replaced without asking the owner (at L0
+ * the owner is asked: KI-995), the one repitch and the hold after it, a failed repitch pitched again, a budget that
+ * does not cover the next story, and a
  * commission the Judge did not decide (held for the owner; replaced, or accepted once a person approves the research).
  * The Autopilot's and the research's facts are scripted (test/fixtures/episode-director.ts); nothing is paid.
  */
@@ -39,6 +40,9 @@ const ledger = (episodeId: string) => db.commissioningDecision.findMany({ where:
 const archived = async (projectId: string) => (await db.project.findUniqueOrThrow({ where: { id: projectId } })).archivedAt !== null;
 const escalations = async (frameProjectId: string) => (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_ESCALATED }, orderBy: { createdAt: 'asc' } })).map((e) => EpisodeEscalatedData.parse(e.data));
 const resumes = async (frameProjectId: string) => (await db.projectEvent.findMany({ where: { projectId: frameProjectId, type: EPISODE_RESUMED }, orderBy: { createdAt: 'asc' } })).map((e) => EpisodeResumedData.parse(e.data));
+/** Above L0 the studio replaces a story whose research fell short by itself; at L0 (a new channel's level) it asks. */
+const atL1 = (ep: { channelId: string }) =>
+  db.channel.update({ where: { id: ep.channelId }, data: { autonomyLevel: 'L1' } });
 const holdOf = async (episodeId: string) => (await db.episode.findUniqueOrThrow({ where: { id: episodeId } })).holdReason;
 
 describe('commissioning the first stories', () => {
@@ -292,6 +296,7 @@ describe('replacements', () => {
       ['COST_CEILING', 'NonRetryableError: Research stopped: estimated spend $4.57 exceeds the per-run ceiling of $4'],
     ];
     const ep = await seedGate1Approved(db, { stories: 3 });
+    await atL1(ep);
     const d = director();
     await d.advance(ep.episodeId, 'test');
     const jobIds: string[] = [];
@@ -315,6 +320,7 @@ describe('replacements', () => {
 
   it('repitches once when no pitched story is left, then holds the episode (research, rounds-exhausted)', async () => {
     const ep = await seedGate1Approved(db, { stories: 3, candidates: SPREAD.slice(0, 4) });
+    await atL1(ep);
     const d = director();
     await d.advance(ep.episodeId, 'test');
     // K1 out: K4 replaces it (the last pitched story).
@@ -350,6 +356,7 @@ describe('replacements', () => {
 
   it("holds a failed repitch (pitch, job-failed) with 'Pitch again', which pitches again without a rounds-exhausted hold first", async () => {
     const ep = await seedGate1Approved(db, { stories: 3, candidates: SPREAD.slice(0, 4) });
+    await atL1(ep);
     const d = director();
     await d.advance(ep.episodeId, 'test');
     await researchFailed(db, await storyOf(db, ep.episodeId, 'K1'), 'NonRetryableError: Discovery found no usable sources');
@@ -374,6 +381,93 @@ describe('replacements', () => {
     expect((await db.episode.findUniqueOrThrow({ where: { id: ep.episodeId } })).repitchesUsed).toBe(2);
     // No rounds-exhausted hold came first: the owner was asked once.
     expect((await escalations(ep.frameProjectId)).map((e) => e.code)).toEqual(['job-failed']);
+  });
+});
+
+describe('at L0 the owner decides what comes of a research that fell short (KI-995)', () => {
+  const SHORT =
+    'NonRetryableError: Research quality gate failed: Minimum source count (4 distinct sources cited; need ≥ 5). ' +
+    'Dossier v1 saved as DRAFT for inspection.';
+  const PAGES = { version: 1, promptVersion: 'research-v1', plan: [{ id: 'Q1' }], retrieved: [{ key: 'S1' }] };
+  const saved = { ...PAGES, synthesis: { claims: [] }, review: { issues: [] } };
+  const newestJob = (projectId: string) =>
+    db.job.findFirstOrThrow({ where: { projectId, type: 'RESEARCH' }, orderBy: { createdAt: 'desc' } });
+
+  /** Three stories in research, and K2's just fell short with its answers saved: the episode as its owner finds it. */
+  async function fallsShort() {
+    const ep = await seedGate1Approved(db, { stories: 3 });
+    const d = director();
+    await d.advance(ep.episodeId, 'test');
+    const k2 = await storyOf(db, ep.episodeId, 'K2');
+    const fail = async () => {
+      const id = await researchFailed(db, k2, SHORT);
+      await db.job.update({ where: { id }, data: { checkpoint: saved } });
+      expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ outcome: 'HELD', status: 'COMMISSIONING' });
+      return id;
+    };
+    const go = (action: 'CONTINUE' | 'REPLACE') =>
+      ep.episodes.resume(ep.episodeId, { action, ...(action === 'REPLACE' ? { candidateKey: 'K2' } : {}) }, 'owner');
+    return { ep, d, k2, fail, go };
+  }
+
+  it('asks before anything is thrown away: no row, no other story, nothing archived, and one question', async () => {
+    const { ep, d, k2, fail } = await fallsShort();
+    const job = await fail();
+    expect(await candidates(ep.episodeId)).toMatchObject({ K2: 'RESEARCHING', K4: 'PITCHED' });
+    expect(await ledger(ep.episodeId)).toEqual([]);
+    expect(await archived(k2)).toBe(false);
+    await d.advance(ep.episodeId, 'test');
+    const asked = await escalations(ep.frameProjectId);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ kind: 'research', code: 'job-failed', key: `research-short:again:${k2}:${job}` });
+    expect(asked[0]!.choices.map((c) => c.action)).toEqual(['CONTINUE', 'REPLACE']);
+    expect(await db.job.count({ where: { projectId: k2, type: 'RESEARCH' } })).toBe(1);
+  });
+
+  it('goes on from the same pages, then from the start, each a new job without the answers it failed for', async () => {
+    const { ep, d, k2, fail, go } = await fallsShort();
+    await fail();
+    await go('CONTINUE');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ waiting: '3 stories are still in research' });
+    const again = await newestJob(k2);
+    const short = ['it rests on 4 sources, and it needs 5'];
+    expect(again).toMatchObject({ status: 'QUEUED', checkpoint: { ...PAGES, short } });
+    expect(again.checkpoint).not.toHaveProperty('synthesis');
+    expect(again.checkpoint).not.toHaveProperty('review');
+    expect((await db.project.findUniqueOrThrow({ where: { id: k2 } })).status).toBe('RESEARCHING');
+
+    const second = await fail();
+    expect((await escalations(ep.frameProjectId)).at(-1)).toMatchObject({ key: `research-short:more:${k2}:${second}` });
+    await go('CONTINUE');
+    await d.advance(ep.episodeId, 'test');
+    expect(await newestJob(k2)).toMatchObject({ status: 'QUEUED', checkpoint: null });
+    // Pressed once, done once: another look queues nothing more.
+    await d.advance(ep.episodeId, 'test');
+    expect(await db.job.count({ where: { projectId: k2, type: 'RESEARCH' } })).toBe(3);
+    expect(await candidates(ep.episodeId)).toMatchObject({ K2: 'RESEARCHING', K4: 'PITCHED' });
+  });
+
+  it('replace: the story goes with its row, and the one the choice named is researched in its place', async () => {
+    const { ep, d, k2, fail, go } = await fallsShort();
+    await fail();
+    const label = (await escalations(ep.frameProjectId))[0]!.choices[1]!.label;
+    expect(label).toBe('Tell K4 "The Gate to Hell" instead of K2 (about $4.50)');
+    await go('REPLACE');
+    await d.advance(ep.episodeId, 'test');
+    expect(await candidates(ep.episodeId)).toMatchObject({ K2: 'REJECTED', K4: 'RESEARCHING' });
+    expect(await archived(k2)).toBe(true);
+    const rows = await ledger(ep.episodeId);
+    expect(rows.map((r) => [r.stage, r.outcome, r.decidedBy])).toEqual([['RESEARCH', 'REJECTED', 'owner']]);
+  });
+
+  it('clears the question itself once the owner started the research again on the story’s own page', async () => {
+    const { ep, d, k2, fail } = await fallsShort();
+    const job = await fail();
+    await ep.projects.retryJob(job, 'owner');
+    expect(await d.advance(ep.episodeId, 'test')).toMatchObject({ waiting: '3 stories are still in research' });
+    expect(await holdOf(ep.episodeId)).toBeNull();
+    expect((await resumes(ep.frameProjectId)).at(-1)).toMatchObject({ action: 'CONTINUE', by: 'director' });
+    expect(await db.job.count({ where: { projectId: k2, type: 'RESEARCH' } })).toBe(2);
   });
 });
 

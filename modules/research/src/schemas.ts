@@ -115,9 +115,18 @@ export const ReviewOutput = z.object({
     z.object({
       severity: z.enum(['CRITICAL', 'MAJOR', 'MINOR']),
       description: z.string(),
-      claimKeys: z.array(z.string()),
+      claimKeys: z.array(z.string()).describe('the keys of every claim the issue is about'),
       fix: z.object({
         action: z.enum(['NONE', 'SET_VERDICT', 'SET_CONFIDENCE', 'SET_NEEDS_VERIFICATION', 'REMOVE_CLAIM']),
+        // KI-995: null by default, so a review saved before this list was asked for still reads (applyReview).
+        appliesTo: z
+          .array(z.string())
+          .nullable()
+          .describe(
+            'the keys of the claims this fix changes, and only those; ' +
+              'the other claims of a contradiction stand in claimKeys alone',
+          )
+          .default(null),
         verdict: z.enum(CLAIM_VERDICTS).nullable(),
         confidence: z.enum(CONFIDENCE_LEVELS).nullable(),
         rationale: z.string(),

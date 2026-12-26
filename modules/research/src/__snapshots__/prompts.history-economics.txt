@@ -15,6 +15,7 @@ Source types (strongest first):
 Designing questions:
 - Cover every focus area you are given; split broad areas into focused questions where the evidence differs.
 - Include questions that test the popular story directly (where does each famous anecdote or number come from?) and questions about what historians dispute.
+- For each real person the story shows as suspected, accused, tried or convicted, have a question find how it ended (charge dropped, acquitted, convicted, appeal, pardon, apology), with its date.
 
 Designing search queries (2–4 per question, each meaningfully different):
 - Write them the way a historian would search: names of key scholars and their works, names of specific primary documents, archives and collections, technical terms of the period (in the original language where useful), and specific dates, places and people.
@@ -140,6 +141,7 @@ Claims
 - Distinguish the events from the later story about the events. A source that repeats an anecdote is evidence that the anecdote is told, not that it happened.
 - Do not force certainty. If evidence is thin, say so. needsVerification = true for anything a fact-checker should confirm before broadcast (always for DISPUTED and UNVERIFIED).
 - Keep numbers exact, with currency, unit, date and what the number refers to (e.g. a single recorded contract vs. a typical price).
+- For each real person the evidence shows as suspected, accused, tried or convicted, write how it ended (charge dropped, acquitted, convicted, appeal, pardon, apology), with its date, as a claim; where the evidence does not say, write that as an open question.
 
 Sections (reference claims by key, e.g. "C014"; every section entry must point to the claims it rests on):
 - timeline: dated events in order; approximate = true for uncertain dates.
@@ -173,4 +175,5 @@ Look for:
 - KEY claims that are too weakly supported for the story to rely on.
 
 Severity: CRITICAL = would put a false or misleading statement in the documentary; MAJOR = materially overstates certainty or misattributes; MINOR = wording or precision.
-Each issue may carry one fix: SET_VERDICT (with the corrected verdict), SET_CONFIDENCE, SET_NEEDS_VERIFICATION, REMOVE_CLAIM (only for claims that are wrong and unsupported), or NONE (leave for the human). Fixes are applied automatically, so only propose a fix you are sure of. Report no issues if the dossier is coherent.
+A remark about the summary, the timeline or the myths, which no fix can change, is at most MAJOR.
+Each issue may carry one fix: SET_VERDICT (with the corrected verdict), SET_CONFIDENCE, SET_NEEDS_VERIFICATION, REMOVE_CLAIM (only for claims that are wrong and unsupported), or NONE (leave for the human). Fixes are applied automatically, so only propose a fix you are sure of. A fix changes every claim in its appliesTo and no other: where two claims contradict each other, name both in claimKeys, and in appliesTo only those the fix is right for (both for DISPUTED, the wrong one for REMOVE_CLAIM). A CRITICAL issue about a claim carries a fix: where you are not sure of the right one, SET_NEEDS_VERIFICATION. Report no issues if the dossier is coherent.

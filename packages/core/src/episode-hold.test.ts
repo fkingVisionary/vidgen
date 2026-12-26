@@ -26,6 +26,48 @@ describe('ownerHold: every hold in the owner words', () => {
     clean(h);
   });
 
+  it('KI-995: a research that fell short: what is missing, what to try at what price, which story is next', () => {
+    const fell = 'The research of K5 "The Great Hanoi Rat Hunt" fell short: it rests on 4 sources, and it needs 5';
+    const again = 'Write its facts up again from the pages already read (about $0.75)';
+    const of = (message: string, go: string, instead: string) =>
+      hold({
+        kind: 'research',
+        code: 'job-failed',
+        message,
+        choices: [
+          { action: 'CONTINUE', label: go },
+          { action: 'REPLACE', label: instead, candidateKey: 'K5' },
+        ],
+      });
+    const h = of(fell, again, 'Tell K7 "Prohibition in Chicago" instead of K5 (about $4.50)');
+    const instead = 'Tell “Prohibition in Chicago” instead of “The Great Hanoi Rat Hunt”';
+    expect(h).toEqual({
+      sentence: 'The research of “The Great Hanoi Rat Hunt” fell short: it rests on 4 sources, and it needs 5.',
+      details: null,
+      choices: [
+        { action: 'CONTINUE', label: 'Write its facts up again from the pages already read', aboutUsd: 0.75 },
+        { action: 'REPLACE', candidateKey: 'K5', label: instead, aboutUsd: 4.5 },
+      ],
+    });
+    clean(h);
+    // A story taken back from reserve is researched already: no price. None left to tell: the words of any other hold.
+    const fromReserve = 'Tell K7 "Prohibition in Chicago" instead of K5';
+    expect(of(fell, again, fromReserve).choices[1]).toMatchObject({ aboutUsd: null });
+    expect(of(fell, 'Look for more on it (about $4.50)', 'Replace K5').choices).toEqual([
+      { action: 'CONTINUE', label: 'Look for more on it', aboutUsd: 4.5 },
+      {
+        action: 'REPLACE',
+        candidateKey: 'K5',
+        label: 'Replace “The Great Hanoi Rat Hunt” with another story',
+        aboutUsd: 4.5,
+      },
+    ]);
+    // A reason that still carries a code is not shown: the sentence by its kind stands in.
+    const coded = of('The research of K5 "The Great Hanoi Rat Hunt" fell short: QUALITY_GATE', again, 'Replace K5');
+    expect(coded.sentence).toBe("A story's research needs you. It is about “The Great Hanoi Rat Hunt”.");
+    clean(coded);
+  });
+
   it("KI-924: the research service's own refusal is never said as tried again, and a used-up plan or credit is said as that", () => {
     const of = (error: string) =>
       hold({

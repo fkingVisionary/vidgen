@@ -1,12 +1,18 @@
 import { DECISION_KEYS, EPISODE_STATUSES, holdKindOf, holdReasonOf, holdSentenceOf, type EpisodeStatus } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { candidateSnap, commissionSnap, memberSnap, snapshotOf } from '../../../../test/fixtures/episode-director.ts';
-import type { EpisodeSnapshot, MemberSnap, ResumeSnap } from './director-ctx.ts';
+import {
+  DIRECTOR_ACTOR,
+  type EpisodeSnapshot,
+  type HoldSpec,
+  type MemberSnap,
+  type ResumeSnap,
+} from './director-ctx.ts';
 import { commissionRow, pendingGuardRows, reconcileMember } from './ledger.ts';
 import { NAMED_NOT_FOUND, mapNamed, missingSentence, namedMatches, pinnedKeys, shortLine, unanswered, type NamedState, type NamedStory } from './named.ts';
 import { REACTIVATE_DAYS, loopAllowance, nextByRank, pickReplacement } from './replacements.ts';
 import { replacedAtStage } from './service.ts';
-import { answeredByFacts, decideCommissioning, liveStories } from './steps/commissioning.ts';
+import { answeredByFacts, decideCommissioning, liveStories, savedFor } from './steps/commissioning.ts';
 import { escalationKind, escalationOfKey, isRenderHeld, memberEscalationAnswered, memberEscalationHold, namesAnswered, namesHold, overshareGrantUsd, overshareOf, renderAgainAsked, renderAgainUsd, rewoundStoryHold, stuckHold } from './steps/common.ts';
 import { renderTurnWaiting } from './steps/producing.ts';
 import { CLOSED_STATUSES, HANDLERS } from './steps/index.ts';
@@ -224,6 +230,122 @@ describe('COMMISSIONING', () => {
     after.candidates[2] = { ...after.candidates[2]!, status: 'REJECTED' };
     after.members[2] = { ...s.members[2]!, archived: true };
     expect(decideCommissioning(after)).toMatchObject({ kind: 'act', action: { kind: 'COMMISSION', replacement: true } });
+  });
+
+  describe('KI-995: at L0 the owner is asked about a research that fell short', () => {
+    const GATE = (failed: string) =>
+      `NonRetryableError: Research quality gate failed: ${failed}. Dossier v1 saved as DRAFT for inspection.`;
+    const SOURCES = GATE('Minimum source count (4 distinct sources cited; need ≥ 5)');
+    const L0 = { name: 'Say What?', status: 'ACTIVE', autonomyLevel: 'L0' };
+    const short = (error: string, o: { channel?: typeof L0; job?: string; resumes?: ResumeSnap[] } = {}) => {
+      const s = commissioned(5);
+      s.episode.channel = o.channel ?? L0;
+      s.resumes = o.resumes ?? [];
+      s.members[2] = memberSnap(3, {
+        status: 'FAILED',
+        failedFromStatus: 'RESEARCHING',
+        activeJobs: [],
+        lastResearchJob: { id: o.job ?? 'job-3', status: 'FAILED', error, completedAt: at('2026-12-04T11:00:00.000Z') },
+      });
+      return s;
+    };
+    const key = (way: string, job = 'job-3') => `research-short:${way}:proj-3:${job}`;
+    const held = (s: EpisodeSnapshot) => (decideCommissioning(s) as { hold: HoldSpec }).hold;
+
+    it('writes nothing about the story and holds the episode with what is missing and two answers', () => {
+      const s = short(SOURCES);
+      expect(reconcileMember(s, s.members[2]!)).toBeNull();
+      // K6 repeats K1's subject, era and region: K7 is the one the Director would commission.
+      const [k3, k7] = [s.candidates[2]!.title, s.candidates[6]!.title];
+      expect(held(s)).toEqual({
+        kind: 'research',
+        code: 'job-failed',
+        key: key('again'),
+        message: `The research of K3 "${k3}" fell short: it rests on 4 sources, and it needs 5`,
+        choices: [
+          { action: 'CONTINUE', label: 'Write its facts up again from the pages already read (about $0.75)' },
+          { action: 'REPLACE', label: `Tell K7 "${k7}" instead of K3 (about $4.50)`, candidateKey: 'K3' },
+        ],
+      });
+      // No story left to tell instead: the choice names none.
+      s.candidates = s.candidates.map((c) => (c.status === 'PITCHED' ? { ...c, status: 'REJECTED' as const } : c));
+      expect(held(s).choices[1]).toEqual({ action: 'REPLACE', label: 'Replace K3', candidateKey: 'K3' });
+    });
+
+    it('goes on the way the owner chose for this very job, and asks with the other way when that falls short', () => {
+      const chose = (way: string, job?: string) => resume('CONTINUE', key(way, job));
+      const again = { kind: 'RESEARCH_AGAIN', projectId: 'proj-3', way: 'again' };
+      const missing = ['it rests on 4 sources, and it needs 5'];
+      const first = short(SOURCES, { resumes: [chose('again')] });
+      expect(decideCommissioning(first)).toMatchObject({ action: { ...again, jobId: 'job-3', short: missing } });
+      const second = short(SOURCES, { job: 'job-4', resumes: [chose('again')] });
+      expect(held(second)).toMatchObject({ key: key('more', 'job-4') });
+      expect(held(second).message).toContain('still falls short:');
+      expect(held(second).choices[0]!.label).toBe('Look for more on it (about $4.50)');
+      const looked = short(SOURCES, { job: 'job-4', resumes: [chose('again'), chose('more', 'job-4')] });
+      expect(decideCommissioning(looked)).toMatchObject({ action: { ...again, way: 'more', jobId: 'job-4' } });
+      const third = short(SOURCES, { job: 'job-5', resumes: [chose('again'), chose('more', 'job-4')] });
+      expect(held(third).key).toBe(key('again', 'job-5'));
+      // Another story's answers say nothing of this one, nor does a hold the Director cleared itself.
+      const before = [resume('CONTINUE', 'research-short:again:proj-1:job-1')];
+      const other = short(SOURCES, { job: 'job-4', resumes: before });
+      expect(held(other).key).toBe(key('again', 'job-4'));
+      const cleared = short(SOURCES, { resumes: [{ ...chose('again'), by: DIRECTOR_ACTOR }] });
+      expect(held(cleared).key).toBe(key('again'));
+    });
+
+    it.each([
+      ['Research plan too thin (2 usable questions)', 'more', 'too few questions could be written for it'],
+      ['Discovery found no usable sources', 'more', 'no usable source was found'],
+      [
+        'Only 2 source documents could be retrieved; not enough to research from',
+        'more',
+        'only 2 of its sources could',
+      ],
+      [
+        'No verifiable evidence was extracted from the retrieved sources',
+        'more',
+        'none of its sources gave a quotation',
+      ],
+      [
+        'Research stopped: estimated spend $4.57 exceeds the per-run ceiling of $4',
+        'on',
+        'it reached the most one research may cost ($4)',
+      ],
+    ])('%s: offers "%s" first', (error, way, words) => {
+      const hold = held(short(`NonRetryableError: ${error}`));
+      expect(hold.key).toBe(key(way));
+      expect(hold.message).toContain(`fell short: ${words}`);
+      expect(hold.choices[0]!.label).toMatch(/\(about \$4\.50\)$/);
+    });
+
+    it('above L0 the story is taken out and replaced as before', () => {
+      const s = short(SOURCES, { channel: { ...L0, autonomyLevel: 'L1' } });
+      const taken = { candidate: { to: 'REJECTED' }, archive: true };
+      expect(reconcileMember(s, s.members[2]!)).toMatchObject(taken);
+      const why = 'K3: research failed (QUALITY_GATE)';
+      expect(decideCommissioning(s)).toMatchObject({ action: { kind: 'RECONCILE' }, why });
+    });
+
+    it('keeps of the saved answers what each way needs', () => {
+      const saved = { version: 1, plan: ['p'], retrieved: ['r'], synthesis: { claims: [] }, review: { issues: [] } };
+      const pages = { version: 1, plan: ['p'], retrieved: ['r'] };
+      expect(savedFor('again', saved, ['too few'])).toEqual({ ...pages, short: ['too few'] });
+      expect(savedFor('on', { plan: ['p'] }, ['too few'])).toEqual({ plan: ['p'] });
+      expect(savedFor('more', saved, ['too few'])).toBeNull();
+      expect(savedFor('again', null, ['too few'])).toBeNull();
+    });
+
+    it('clears its own hold once the research was started again on the story’s page', () => {
+      const s = short(SOURCES);
+      const heldAt = at('2026-12-04T11:30:00.000Z');
+      s.episode = { ...s.episode, holdReason: 'research: …', heldAt };
+      s.escalations = [{ id: 'esc-1', key: key('again'), createdAt: heldAt } as EpisodeSnapshot['escalations'][number]];
+      expect(answeredByFacts(s)).toBeNull();
+      s.members[2]!.lastResearchJob = { id: 'job-9', status: 'QUEUED', error: null, completedAt: null };
+      const why = 'the research of K3 was started again on its project';
+      expect(answeredByFacts(s)).toEqual({ escalationId: 'esc-1', heldAt, why });
+    });
   });
 
   it("holds a research job that failed for another reason (an outage) for the owner, and retries it on their 'go on'", () => {

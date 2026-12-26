@@ -11,11 +11,17 @@ import {
 import type { Database } from '@docengine/database';
 import { sumUsd } from '@docengine/core';
 import { z } from 'zod';
+import { storyTitleClosed, storyTitleNotes } from './story-title.ts';
 
 const StoryRisks = z.array(IdeaRisk);
 
-/** Read model for the research dossier viewer. */
-export async function loadResearchView(db: Database, projectId: string, version?: number): Promise<ResearchView | null> {
+/** Read model for the research dossier viewer. `keepsStaging`: ANIMATION_KEEP_STAGING is on (storyTitleNotes). */
+export async function loadResearchView(
+  db: Database,
+  projectId: string,
+  version?: number,
+  o: { keepsStaging?: boolean } = {},
+): Promise<ResearchView | null> {
   const dossiers = await db.researchDossier.findMany({
     where: { projectId },
     orderBy: { version: 'desc' },
@@ -33,12 +39,14 @@ export async function loadResearchView(db: Database, projectId: string, version?
   if (version !== undefined && !chosen) return null;
   if (!chosen) return { versions, dossier: null };
 
-  const [claims, sources, cost, story] = await Promise.all([
+  const [claims, sources, cost, story, titleClosed, titleNotes] = await Promise.all([
     db.researchClaim.findMany({ where: { dossierId: chosen.id }, orderBy: { sortOrder: 'asc' }, include: { citations: true } }),
     db.source.findMany({ where: { projectId }, orderBy: { createdAt: 'asc' } }),
     jobCost(db, chosen.jobId),
     // KI-971: the pitch's own warnings about the story, shown above the approve buttons; until now no page showed them.
     db.episodeCandidate.findUnique({ where: { projectId }, select: { risks: true } }),
+    storyTitleClosed(db, projectId),
+    storyTitleNotes(db, projectId, { keepsStaging: o.keepsStaging ?? false }),
   ]);
   const risks = StoryRisks.safeParse(story?.risks);
 
@@ -74,7 +82,8 @@ export async function loadResearchView(db: Database, projectId: string, version?
     })),
     cost,
   };
-  return { versions, dossier, ...(story ? { storyRisks: risks.success ? risks.data : [] } : {}) };
+  const title = { titleClosed, titleNotes: titleClosed === null ? titleNotes : [] };
+  return { versions, dossier, ...(story ? { storyRisks: risks.success ? risks.data : [], ...title } : {}) };
 }
 
 type ClaimRow = Awaited<ReturnType<Database['researchClaim']['findMany']>>[number] & {

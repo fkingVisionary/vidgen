@@ -1,9 +1,12 @@
 import { HIGH_TIER_SOURCE_TYPES, HISTORY_ECONOMICS_PROFILE, cutText, eraScopeWords, type ChannelProfile, type EraPolicy, type ResearchLens } from '@docengine/core';
-import { fenced } from './text.ts';
+import { fenced, writtenWithoutSpaces } from './text.ts';
 
 /**
  * Bump when prompts or output schemas change: cached per-source analyses from older versions are re-read. KI-971 did
  * not: the reader's prompt is what it was, and the others gained words only where a person wrote a note on research.
+ * KI-995 did not either: a new version has every page of a story read and paid for again, and what changed is a
+ * sentence in the plan, the synthesis and the review, a line for the reader of a page written without spaces, and one
+ * for the writer of a write-up made again.
  */
 export const PROMPT_VERSION = 'research-v1';
 
@@ -95,6 +98,20 @@ const LENS_WORDS = {
   },
 } as const satisfies Record<ResearchLens, Record<string, string>>;
 
+/**
+ * KI-995: how it ended for a person the story shows as a suspect or as guilty is asked for from the start. Nothing did,
+ * so a story could leave a real person "convicted" whom a later court had cleared, with no sign that nobody had asked.
+ */
+const HOW_IT_ENDED = {
+  plan:
+    'For each real person the story shows as suspected, accused, tried or convicted, have a question find how it ' +
+    'ended (charge dropped, acquitted, convicted, appeal, pardon, apology), with its date.',
+  synthesis:
+    'For each real person the evidence shows as suspected, accused, tried or convicted, write how it ended (charge ' +
+    'dropped, acquitted, convicted, appeal, pardon, apology), with its date, as a claim; where the evidence does ' +
+    'not say, write that as an open question.',
+} as const;
+
 /** "2–4" search queries per question (a lighter run asks for fewer). */
 const queriesPerQuestion = (max: number) => (max > 2 ? `2–${max}` : `${max}`);
 
@@ -109,6 +126,7 @@ ${sourceTypesGuide(f)}
 Designing questions:
 - Cover every focus area you are given; split broad areas into focused questions where the evidence differs.
 - Include questions that test the popular story directly (where does each famous anecdote or number come from?) and questions about ${w.dispute}.
+- ${HOW_IT_ENDED.plan}
 
 Designing search queries (${queriesPerQuestion(maxQueriesPerQuestion)} per question, each meaningfully different):
 - ${w.searcher}
@@ -220,12 +238,19 @@ Focus areas:
 ${focusAreas.map((f) => `${f.id}: ${f.text}`).join('\n')}`;
 }
 
+/**
+ * KI-995: a sentence of Japanese or Chinese is often too short to be checked against its page (verifyQuote). Said only
+ * with such a page: the request for any other page is what it was.
+ */
+const SHORT_SENTENCES =
+  'Note: this document is in a language written without spaces: let each quote run to at least two whole sentences.';
+
 export function readUserPrompt(p: { key: string; url: string; title: string; domain: string; hint: string; note?: string | null; text: string; truncated: boolean }): string {
   return `Source ${p.key}
 URL: ${p.url}
 Title (from search): ${oneLine(p.title, 300)}
 Domain: ${p.domain} (domain-based type hint: ${p.hint})
-${p.note ? `Note: ${p.note}\n` : ''}${p.truncated ? 'Note: this is a long document; only its most topic-relevant passages are included, separated by […].\n' : ''}
+${p.note ? `Note: ${p.note}\n` : ''}${p.truncated ? 'Note: this is a long document; only its most topic-relevant passages are included, separated by […].\n' : ''}${writtenWithoutSpaces(p.text) ? `${SHORT_SENTENCES}\n` : ''}
 <document>
 ${fenced(p.text)}
 </document>`;
@@ -281,6 +306,7 @@ Claims
 - Distinguish the events from the later story about the events. A source that repeats an anecdote is evidence that the anecdote is told, not that it happened.
 - Do not force certainty. If evidence is thin, say so. needsVerification = true for anything a fact-checker should confirm before broadcast (always for DISPUTED and UNVERIFIED).
 - Keep numbers exact, with currency, unit, date and what the number refers to (${w.figure}).
+- ${HOW_IT_ENDED.synthesis}
 
 Sections (reference claims by key, e.g. "C014"; every section entry must point to the claims it rests on):
 - timeline: dated events in order; approximate = true for uncertain dates.
@@ -289,13 +315,26 @@ Sections (reference claims by key, e.g. "C014"; every section entry must point t
 - summary: 3–6 paragraphs a producer can read in two minutes: what happened, what is myth, what is disputed, why it matters.`;
 }
 
-export function synthesisUserPrompt(p: { title: string; topic: string; questions: string; sources: string; evidence: string; asked?: readonly string[] }): string {
+/**
+ * KI-995: why the write-up before this one was refused, as one line of the request, or '' for a first one (its request
+ * stays byte for byte what it was). The same pages are written up again, so the writer is told what to do better, and
+ * that a claim still needs its evidence.
+ */
+export function shortBlock(short: readonly string[]): string {
+  if (!short.length) return '';
+  const better =
+    'Put that right in this one, from the evidence below alone: cite more of it and answer more of the questions ' +
+    'where it carries that, and never claim what it does not.';
+  return `\nAn earlier write-up of this evidence fell short: ${short.join('; ')}. ${better}\n`;
+}
+
+export function synthesisUserPrompt(p: { title: string; topic: string; questions: string; sources: string; evidence: string; asked?: readonly string[]; short?: readonly string[] }): string {
   return `Documentary: ${p.title}
 Topic: ${p.topic}
 
 Research questions:
 ${p.questions}
-${reviewerBlock(p.asked ?? [])}
+${reviewerBlock(p.asked ?? [])}${shortBlock(p.short ?? [])}
 Sources (key | type | reliability | author/publisher | date | title | domain):
 ${p.sources}
 
@@ -316,5 +355,6 @@ Look for:
 - KEY claims that are too weakly supported for the story to rely on.
 
 Severity: CRITICAL = would put a false or misleading statement in the documentary; MAJOR = materially overstates certainty or misattributes; MINOR = wording or precision.
-Each issue may carry one fix: SET_VERDICT (with the corrected verdict), SET_CONFIDENCE, SET_NEEDS_VERIFICATION, REMOVE_CLAIM (only for claims that are wrong and unsupported), or NONE (leave for the human). Fixes are applied automatically, so only propose a fix you are sure of. Report no issues if the dossier is coherent.`;
+A remark about the summary, the timeline or the myths, which no fix can change, is at most MAJOR.
+Each issue may carry one fix: SET_VERDICT (with the corrected verdict), SET_CONFIDENCE, SET_NEEDS_VERIFICATION, REMOVE_CLAIM (only for claims that are wrong and unsupported), or NONE (leave for the human). Fixes are applied automatically, so only propose a fix you are sure of. A fix changes every claim in its appliesTo and no other: where two claims contradict each other, name both in claimKeys, and in appliesTo only those the fix is right for (both for DISPUTED, the wrong one for REMOVE_CLAIM). A CRITICAL issue about a claim carries a fix: where you are not sure of the right one, SET_NEEDS_VERIFICATION. Report no issues if the dossier is coherent.`;
 }

@@ -1,13 +1,20 @@
 import { PILOT_MIN_STORIES, type EpisodeHoldChoice, type EpisodePitchJobInput, type EpisodeStatus } from '@docengine/core';
-import type { Job, Prisma } from '@docengine/database';
+import { Prisma, type Job } from '@docengine/database';
 import { ConflictError } from '@docengine/pipeline';
-import { spentUsd } from '../../budget.ts';
+import { shortfallWords } from '@docengine/research';
+import { RESEARCH_ESTIMATE_USD, spentUsd } from '../../budget.ts';
 import { canCommit, commitmentUsd, grantsFor, type CommitCheck } from '../budget.ts';
 import { DIRECTOR_ACTOR, lockEpisode, startRefusal, type Applied, type CandidateSnap, type Decision, type DirectorCtx, type EpisodeSnapshot, type Handler, type HoldSpec, type MemberSnap } from '../director-ctx.ts';
-import { applyReconciles, pendingReconciles, researchFailureOf, type MemberReconcile } from '../ledger.ts';
+import {
+  applyReconciles,
+  ownerDecidesShortfall,
+  pendingReconciles,
+  researchFailureOf,
+  type MemberReconcile,
+} from '../ledger.ts';
 import { acceptedCommissions, loopAllowance, nextByRank, pickReplacement } from '../replacements.ts';
 import { storyProject } from '../story-project.ts';
-import { CONTINUE, cannotStartHold, channelRefusal, resumedFor, unreadableBudgetHold } from './common.ts';
+import { CONTINUE, cannotStartHold, channelRefusal, ownerAnswer, resumedFor, unreadableBudgetHold } from './common.ts';
 import { firstStoryPending, firstStoryReplacement, storiesTargetNow } from './first-story.ts';
 
 /**
@@ -20,10 +27,12 @@ import { firstStoryPending, firstStoryReplacement, storiesTargetNow } from './fi
  * episode is SCRIPTING.
  *
  * One decision per look, in this order: reconcile the facts; a research job that failed for another reason than its
- * evidence (retried after the owner's "go on", else held); a commission the Judge did not decide (held for the owner,
- * who decides the story on its project or replaces it; a person's approval of its research there accepts it and
- * clears the hold: answeredByFacts); research that should be running and is not (ensured); an open slot (commission,
- * re-activate or repitch, else the owner); all filled (wait for research in flight, then SCRIPTING).
+ * evidence (retried after the owner's "go on", else held); at L0 a research that fell short, which the owner decides
+ * (KI-995: researched another way or replaced; above L0 the reconcile took the story out); a commission the Judge did
+ * not decide (held for the owner, who decides the story on its project or replaces it; a person's approval of its
+ * research there accepts it and clears the hold: answeredByFacts); research that should be running and is not
+ * (ensured); an open slot (commission, re-activate or repitch, else the owner); all filled (wait for research in
+ * flight, then SCRIPTING).
  */
 
 /** The ProjectEvent on the frame project when the Director commissions a story or re-activates a reserve. */
@@ -35,11 +44,36 @@ export const REPITCH_WANT = 4;
 /** The key of the hold a commission the Judge did not decide sets: `commission-escalated:<judgementId>`. */
 export const COMMISSION_ESCALATED = 'commission-escalated:';
 
+/** The key of the hold a story's research that fell short sets at L0: `research-short:<way>:<projectId>:<jobId>`. */
+export const RESEARCH_SHORT = 'research-short:';
+
+/**
+ * KI-995: how a research that fell short goes on when its owner says so. Never the same job again: its saved answers
+ * would fall short the same way.
+ *   - again: the facts are written up and reviewed anew from the pages already read (the plan, the search and the pages
+ *     are kept);
+ *   - more: researched anew, from the plan on. A page read before is not read, or paid for, again;
+ *   - on: a run that reached the most one research may cost goes on from where it stopped (no answer of it fell short).
+ */
+export type ResearchWay = 'again' | 'more' | 'on';
+
+/** What writing the facts up again may cost: the writing and its review (docs/design/COSTS.md: 0.44 and 0.28 USD). */
+export const RESEARCH_AGAIN_ESTIMATE_USD = 0.75;
+
+const WAYS: Readonly<Record<ResearchWay, { label: string; usd: number }>> = {
+  again: { label: 'Write its facts up again from the pages already read', usd: RESEARCH_AGAIN_ESTIMATE_USD },
+  more: { label: 'Look for more on it', usd: RESEARCH_ESTIMATE_USD },
+  on: { label: 'Go on with its research from where it stopped', usd: RESEARCH_ESTIMATE_USD },
+};
+const WAY_NAMES = ['again', 'more', 'on'] as const satisfies readonly ResearchWay[];
+const about = (usd: number) => `(about $${usd.toFixed(2)})`;
+
 export type ReconcileAction = { kind: 'RECONCILE'; reconciles: MemberReconcile[] };
 
 export type CommissionAction =
   | ReconcileAction
   | { kind: 'RETRY_RESEARCH'; projectId: string; jobId: string }
+  | { kind: 'RESEARCH_AGAIN'; projectId: string; jobId: string; way: ResearchWay; short: string[] }
   | { kind: 'ENSURE_RESEARCH'; projectId: string }
   | { kind: 'COMMISSION'; candidateId: string; candidateKey: string; replacement: boolean; spread: boolean | null }
   | { kind: 'REACTIVATE'; candidateId: string; candidateKey: string; projectId: string }
@@ -165,6 +199,11 @@ export function decideCommissioning(snap: EpisodeSnapshot): Decision<CommissionA
   }
 
   for (const c of researching) {
+    const short = shortResearch(snap, c, memberOf(c));
+    if (short) return short;
+  }
+
+  for (const c of researching) {
     const hold = undecidedHold(c, memberOf(c), snap);
     if (hold) return { kind: 'hold', hold };
   }
@@ -181,6 +220,66 @@ export function decideCommissioning(snap: EpisodeSnapshot): Decision<CommissionA
   if (researching.length) return { kind: 'wait', why: `${researching.length} ${researching.length === 1 ? 'story is' : 'stories are'} still in research` };
   return { kind: 'status', to: 'SCRIPTING', reason: firstStoryPending(snap.episode) ? `The first story is accepted: it is made first, and the other ${snap.episode.storiesTarget - 1} wait until the owner has watched it` : `${live.length} stories are accepted: the episode tells ${target}` };
 }
+
+/**
+ * KI-995: a story whose research fell short, at L0 (null: none, or not the owner's to decide). They chose the story, so
+ * they are asked before anything replaces it: try its research another way, the cheaper one first, or tell another
+ * story. Each try that falls short asks again, with the other way.
+ */
+function shortResearch(
+  snap: EpisodeSnapshot,
+  c: CandidateSnap,
+  m: MemberSnap | null,
+): Decision<CommissionAction> | null {
+  const failure = m && !m.archived && ownerDecidesShortfall(snap) ? researchFailureOf(m) : null;
+  if (!m || !failure) return null;
+  const { projectId } = m;
+  const { jobId, kind } = failure;
+  const words = shortfallWords(failure.message);
+  // This job's own answer, when it has one, names the way: never the way after it.
+  const chosen = WAY_NAMES.find((way) => ownerAnswer(snap, shortKey(way, projectId, jobId), 'CONTINUE'));
+  if (chosen) {
+    const why = `${c.key}'s research fell short, and its owner chose: ${WAYS[chosen].label}`;
+    return { kind: 'act', action: { kind: 'RESEARCH_AGAIN', projectId, jobId, way: chosen, short: words }, why };
+  }
+  const tried = snap.resumes
+    .filter((r) => r.action === 'CONTINUE' && r.by !== DIRECTOR_ACTOR)
+    .flatMap((r) => wayOf(r.escalationKey, projectId) ?? []);
+  const cheaper = kind === 'QUALITY_GATE' && tried.at(-1) !== 'again';
+  const way: ResearchWay = kind === 'COST_CEILING' ? 'on' : cheaper ? 'again' : 'more';
+  const fell = tried.length ? 'still falls short' : 'fell short';
+  return {
+    kind: 'hold',
+    hold: {
+      kind: 'research',
+      code: 'job-failed',
+      key: shortKey(way, projectId, jobId),
+      message: `The research of ${c.key} "${c.title}" ${fell}: ${words.join('; ')}`,
+      choices: [
+        { action: 'CONTINUE', label: `${WAYS[way].label} ${about(WAYS[way].usd)}` },
+        { action: 'REPLACE', label: insteadOf(snap, c), candidateKey: c.key },
+      ],
+    },
+  };
+}
+
+/** What replacing a story does: which one is told instead, and what researching that one may cost. */
+function insteadOf(snap: EpisodeSnapshot, c: CandidateSnap): string {
+  const without = snap.candidates.map((x) => (x.id === c.id ? { ...x, status: 'REJECTED' as const } : x));
+  const { pick } = pickForSlot({ ...snap, candidates: without });
+  if (!pick) return `Replace ${c.key}`;
+  // A story taken back from reserve is researched already.
+  const price = pick.kind === 'COMMISSION' ? ` ${about(RESEARCH_ESTIMATE_USD)}` : '';
+  return `Tell ${pick.candidate.key} "${pick.candidate.title}" instead of ${c.key}${price}`;
+}
+
+const shortKey = (way: ResearchWay, projectId: string, jobId: string) =>
+  `${RESEARCH_SHORT}${way}:${projectId}:${jobId}`;
+/** The way a hold of this story's research offered (null: not such a hold, or another story's). */
+const wayOf = (key: string | null, projectId: string): ResearchWay | null => {
+  const [, way, project] = key?.startsWith(RESEARCH_SHORT) ? key.split(':') : [];
+  return project === projectId ? (WAY_NAMES.find((w) => w === way) ?? null) : null;
+};
 
 /**
  * A story waiting at its research gate because the Judge did not decide its commission (the Autopilot escalated it):
@@ -207,13 +306,21 @@ function undecidedHold(c: CandidateSnap, m: MemberSnap | null, snap: EpisodeSnap
 
 /**
  * The hold the episode is under, when the facts have answered it since (null: they have not): a commission the Judge
- * did not decide whose research a person has approved on the story's project. The Director clears such a hold itself
- * (DirectorCtx.clearAnsweredHold) and the reconcile then accepts the story, decided by that person.
+ * did not decide whose research a person has approved on the story's project; or a research that fell short which a
+ * person has started again there (KI-995). The Director clears such a hold itself (DirectorCtx.clearAnsweredHold), and
+ * the reconcile then accepts the approved story, decided by that person.
  */
 export function answeredByFacts(snap: EpisodeSnapshot): { escalationId: string; heldAt: Date; why: string } | null {
   const { holdReason, heldAt } = snap.episode;
   if (!holdReason || !heldAt) return null;
   const escalation = snap.escalations.filter((e) => e.createdAt.getTime() === heldAt.getTime()).at(-1);
+  if (escalation?.key.startsWith(RESEARCH_SHORT)) {
+    const [, , projectId, jobId] = escalation.key.split(':');
+    const story = snap.members.find((x) => x.projectId === projectId);
+    if (!story?.lastResearchJob || story.lastResearchJob.id === jobId) return null;
+    const why = `the research of ${story.candidateKey ?? story.title} was started again on its project`;
+    return { escalationId: escalation.id, heldAt, why };
+  }
   if (!escalation?.key.startsWith(COMMISSION_ESCALATED)) return null;
   const judgementId = escalation.key.slice(COMMISSION_ESCALATED.length);
   const m = snap.members.find((x) => x.undecidedCommission?.judgementId === judgementId);
@@ -222,8 +329,8 @@ export function answeredByFacts(snap: EpisodeSnapshot): { escalationId: string; 
   return { escalationId: escalation.id, heldAt, why: `${by} approved the research of ${m.candidateKey ?? m.title} on its project: the story is in` };
 }
 
-/** An open slot: the next first story, a replacement, a reserve, a repitch, or the owner. */
-function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<CommissionAction> {
+/** Which story an open slot goes to (null: none is left to pick, or the replacements are used). */
+function pickForSlot(snap: EpisodeSnapshot) {
   const commissioned = snap.candidates.filter((c) => c.projectId !== null).length;
   // Made one story first (PILOT-SAFE-1): its slots open in two goes (one, then the rest), each filled once by a first commission.
   const replacement = snap.episode.oneStoryFirst ? firstStoryReplacement(snap) : commissioned >= snap.episode.storiesTarget;
@@ -233,7 +340,12 @@ function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<Commissio
     const next = nextByRank(snap.candidates);
     return next ? { kind: 'COMMISSION' as const, candidate: next, spread: null } : null;
   })() : canReplace ? pickReplacement(snap.candidates, acceptedCommissions(snap), snap.now) : null;
+  return { pick, replacement, canReplace, allowance };
+}
 
+/** An open slot: the next first story, a replacement, a reserve, a repitch, or the owner. */
+function decideOpenSlot(snap: EpisodeSnapshot, live: number): Decision<CommissionAction> {
+  const { pick, replacement, canReplace, allowance } = pickForSlot(snap);
   if (pick) {
     if ('unreadable' in snap.budget) return { kind: 'hold', hold: unreadableBudgetHold(snap.budget.unreadable) };
     const refused = channelRefusal(snap);
@@ -384,6 +496,45 @@ async function applyRetryResearch(ctx: DirectorCtx, a: Extract<CommissionAction,
   return 'did';
 }
 
+/**
+ * KI-995: the owner's other way to research a story that fell short: a new job, as "Retry" makes it, whose saved
+ * answers are cut back, in the same transaction, to what the way keeps.
+ */
+async function applyResearchAgain(
+  ctx: DirectorCtx,
+  a: Extract<CommissionAction, { kind: 'RESEARCH_AGAIN' }>,
+): Promise<Applied> {
+  const refused = await startRefusal(ctx.db, a.projectId);
+  if (refused) return { hold: cannotStartHold(refused, "the story's research") };
+  let job: Job;
+  try {
+    job = await ctx.db.$transaction(async (tx) => {
+      const made = await ctx.projects.retryJob(a.jobId, DIRECTOR_ACTOR, tx);
+      const kept = savedFor(a.way, made.checkpoint, a.short);
+      const checkpoint = kept === null ? Prisma.DbNull : json(kept);
+      return tx.job.update({ where: { id: made.id }, data: { checkpoint } });
+    });
+  } catch (err) {
+    if (err instanceof ConflictError) return { wait: `the research cannot be started again: ${err.message}` };
+    throw err;
+  }
+  await ctx.projects.jobQueued(job);
+  const { episodeId } = ctx;
+  const said = 'the Director researches a story again as its owner chose';
+  ctx.logger.info({ episodeId, projectId: a.projectId, jobId: job.id, way: a.way }, said);
+  return 'did';
+}
+
+/**
+ * What a way keeps of a failed research's saved answers (null: nothing). Written up again, they carry why the last
+ * write-up fell short (`short`), which its writer is told.
+ */
+export function savedFor(way: ResearchWay, checkpoint: unknown, short: string[]): Record<string, unknown> | null {
+  if (way === 'more' || !checkpoint || typeof checkpoint !== 'object') return null;
+  const { synthesis, review, ...pages } = checkpoint as Record<string, unknown>;
+  return way === 'again' ? { ...pages, short } : { ...pages, synthesis, review };
+}
+
 async function applyEnsureResearch(ctx: DirectorCtx, a: Extract<CommissionAction, { kind: 'ENSURE_RESEARCH' }>): Promise<Applied> {
   const ensured = await ctx.ensureJob({ projectId: a.projectId, type: 'RESEARCH', input: {} });
   if ('refused' in ensured) return { hold: cannotStartHold(ensured.refused, "the story's research") };
@@ -396,6 +547,8 @@ export async function applyCommissioning(ctx: DirectorCtx, snap: EpisodeSnapshot
       return applyReconcile(ctx, action);
     case 'RETRY_RESEARCH':
       return applyRetryResearch(ctx, action);
+    case 'RESEARCH_AGAIN':
+      return applyResearchAgain(ctx, action);
     case 'ENSURE_RESEARCH':
       return applyEnsureResearch(ctx, action);
     case 'COMMISSION':

@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { RECENT_RECORD_DOMAINS, sourceTypeHint } from './domains.ts';
-import { cleanJson, cleanText, normalizeForMatch, relevantExcerpt, textSimilarity, topicKeywords, verifyQuote } from './text.ts';
+import {
+  cleanJson,
+  cleanText,
+  normalizeForMatch,
+  relevantExcerpt,
+  textSimilarity,
+  topicKeywords,
+  verifyQuote,
+  writtenWithoutSpaces,
+} from './text.ts';
 import { isValidSourceUrl, matchesDomain, normalizeUrl } from './urls.ts';
 
 describe('normalizeUrl', () => {
@@ -92,6 +101,41 @@ Most trades involved far cheaper bulbs, sold by weight in the taverns of Haarlem
     expect(verifyQuote(doc, 'a Viceroy bulb sold for 5,000 guilders in a contract')).toMatchObject({ verified: false });
     expect(verifyQuote(doc, 'Most trades were for cheap bulbs sold by weight')).toMatchObject({ verified: false });
     expect(verifyQuote(doc, 'Viceroy bulb')).toMatchObject({ verified: false, reason: 'quote too short to verify' });
+  });
+});
+
+describe('verifyQuote in Japanese, Chinese and Korean (KI-995)', () => {
+  // Two real sentences of a Japanese page: "There was dynamite! Run!" and "White smoke rose from under the car."
+  const doc = normalizeForMatch(
+    '男は「ダイナマイトがあった！ 早く逃げろ！」と叫んだ。車体の下から白煙が上がった。昭和43年12月10日、東京都府中市での出来事である。',
+  );
+  const korean = normalizeForMatch('경찰은 그날 아침 은행 앞에서 현금 수송차를 발견했다고 밝혔다.');
+
+  it.each([
+    [doc, 'ダイナマイトがあった！ 早く逃げろ！'],
+    [doc, '車体の下から白煙が上がった。'],
+    [korean, '은행 앞에서 현금 수송차를 발견했다고'],
+  ])('a whole sentence stands, though it is few characters', (page, quote) => {
+    expect(verifyQuote(page, quote)).toEqual({ verified: true, method: 'exact' });
+  });
+
+  it.each([
+    ['a place name', '東京都府中市', 'quote too short to verify'],
+    ['a date', '昭和43年12月10日', 'quote too short to verify'],
+    ['a sentence nobody said', '男はそのまま現金輸送車で逃げたという。', undefined],
+    ['a real sentence with one word changed', '車体の下から黒煙が上がった。', undefined],
+  ])('%s is still refused', (_, quote, reason) => {
+    expect(verifyQuote(doc, quote)).toMatchObject({ verified: false, ...(reason ? { reason } : {}) });
+  });
+
+  it('a passage in letters is measured as it was, and only a page written without spaces is called one', () => {
+    const english = normalizeForMatch('The van stood empty in a car park near the station for three days.');
+    expect(verifyQuote(english, 'stood empty in a car')).toMatchObject({ verified: true });
+    expect(verifyQuote(english, 'stood empty in a ca')).toMatchObject({ verified: false });
+    expect(writtenWithoutSpaces(doc)).toBe(true);
+    expect(writtenWithoutSpaces('Der Raub von 1968 (三億円事件) blieb ungelöst.')).toBe(false);
+    expect(writtenWithoutSpaces(korean)).toBe(false);
+    expect(writtenWithoutSpaces('')).toBe(false);
   });
 });
 

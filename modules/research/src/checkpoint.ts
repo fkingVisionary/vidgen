@@ -64,6 +64,8 @@ export interface ResearchCheckpoint {
   candidates?: SavedCandidate[];
   selection?: { id: string; hint: SourceType }[];
   retrieved?: SavedRetrieved[];
+  /** KI-995: why the write-up before this one fell short, for the writer of the next (gone once that one is saved). */
+  short?: string[];
   /** Raw model outputs; re-validated with their schemas before reuse. */
   synthesis?: unknown;
   review?: unknown;

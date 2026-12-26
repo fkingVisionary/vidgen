@@ -263,6 +263,10 @@ export interface ResearchView {
   dossier: DossierView | null;
   /** KI-971: what the pitch warned of when an episode's story was chosen. Absent for a film, and without a dossier. */
   storyRisks?: IdeaRisk[];
+  /** KI-995: why an episode's story cannot have another title now, in plain words; null: it can. Absent for a film. */
+  titleClosed?: string | null;
+  /** KI-995: what another title would not change, or change besides, in plain words. Absent for a film. */
+  titleNotes?: string[];
 }
 
 // ---------------------------------------------------------------------------

@@ -69,6 +69,8 @@ export const EVENT = {
   ANIMATION_RENDER_RESUMED: 'ANIMATION_RENDER_RESUMED',
   /** NS-2: the owner chose the look of a story (of today or of the past), or left it to the story again. */
   STORY_LOOK_CHOSEN: 'STORY_LOOK_CHOSEN',
+  /** KI-995: the owner changed the title an episode's story is shown under (data: from, to, by). */
+  STORY_TITLE_CHANGED: 'STORY_TITLE_CHANGED',
   /** An episode's frame render carried on after a restart from the parts an earlier attempt made: where it resumed (data: episodeId, orderVersion, part, parts, kept). */
   EPISODE_FRAME_RESUMED: 'EPISODE_FRAME_RESUMED',
   /** Reserved: a visual profile version made from the project's storyboard work (nothing makes one yet; the library's own changes belong to no project and are not logged here). */

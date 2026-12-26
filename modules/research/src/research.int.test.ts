@@ -183,7 +183,8 @@ describe('research stage (fake providers, real database)', () => {
     expect(report.normalizations.join('\n')).toMatch(/C012: ESTABLISHED → PROBABLE/);
     expect(report.normalizations.join('\n')).toMatch(/C013: MYTH → UNVERIFIED/);
     expect(report.normalizations.join('\n')).toMatch(/unknown evidence ID "S77.E1"/);
-    expect(report.coherenceIssues[0]!.resolution).toMatch(/^Applied: flagged for verification/);
+    // KI-995: a critical remark that only marked its claim is a question to the person who decides (no channel here).
+    expect(report.coherenceIssues[0]!.resolution).toMatch(/^For you to decide; marked to be checked: C007/);
 
     const byKey = new Map(dossier.claims.map((c) => [c.claimKey, c]));
     expect(dossier.claims).toHaveLength(14);

@@ -12,12 +12,12 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import { api } from '../api.ts';
+import { api, request } from '../api.ts';
 import { allPractice } from '../ask-plan.ts';
 import { SourceTypeBadge, VerdictBadge } from '../components/badges.tsx';
 import { ProjectNav, hasStoryPage } from '../components/ProjectNav.tsx';
 import { ClaimCard, ClaimRefs, QualityReportView, Section } from '../components/evidence.tsx';
-import { RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
+import { LeftToYou, RejectResearch, StoryWarnings } from '../components/research-gate.tsx';
 import { formatDate, formatUsd, withLocal } from '../format.ts';
 import { decidedVersion, decisionRefused, rejectResearchAsk } from '../research-plan.ts';
 
@@ -86,6 +86,8 @@ export function ResearchPage() {
           {d.cost.includesEstimates ? ' (estimated)' : ''} over {d.cost.calls} provider calls
         </p>
       </div>
+
+      {research.data.titleClosed === null && <StoryTitle project={p} notes={research.data.titleNotes ?? []} />}
 
       {p.status === 'RESEARCH_REVIEW' && d.status === 'IN_REVIEW' && (
         <ApprovalPanel
@@ -173,6 +175,82 @@ function VerdictSummary({ dossier: d }: { dossier: DossierView }) {
   );
 }
 
+const PLAIN_BUTTON =
+  'rounded-md bg-white px-3 py-1.5 font-medium text-stone-700 ring-1 ring-stone-300 ' +
+  'hover:bg-stone-50 disabled:opacity-40';
+const MAIN_BUTTON =
+  'rounded-md bg-stone-900 px-3 py-1.5 font-medium text-white hover:bg-stone-700 disabled:opacity-40';
+
+/** The longest title the server takes: a chapter's name is cut there. */
+const TITLE_MAX = 100;
+
+/**
+ * KI-995: a story's title comes from its pitch, before any research, and is shown in the video. Here, beside the facts,
+ * it can be changed for as long as nothing that shows it is made. `notes`: what a new title does not reach, said before
+ * it is changed and after.
+ */
+function StoryTitle({ project: p, notes }: { project: ProjectDetailView; notes: readonly string[] }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const save = useMutation({
+    mutationFn: (title: string) => request('PATCH', `/api/projects/${encodeURIComponent(p.id)}/title`, { title }),
+    onSuccess: () => setDraft(null),
+    onSettled: () => {
+      void queryClient.invalidateQueries();
+    },
+  });
+  const title = (draft ?? '').trim();
+  return (
+    <section className="rounded-lg border border-stone-200 bg-white p-4 text-sm" data-story-title>
+      <p className="text-stone-600">This title appears on screen and as a chapter in the video:</p>
+      {draft === null ? (
+        <>
+          <p className="mt-1 text-base font-semibold break-words">{p.title}</p>
+          <p className="mt-1 text-stone-600">
+            A story is named before it is researched. Change this title if the facts do not bear it out.
+          </p>
+          <button onClick={() => setDraft(p.title)} className={`mt-2 ${PLAIN_BUTTON}`}>
+            Change the title
+          </button>
+        </>
+      ) : (
+        <>
+          <textarea
+            aria-label="The story's title"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={2}
+            className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2 py-1.5 text-base"
+          />
+          {title.length > TITLE_MAX && (
+            <p className="text-red-700">
+              At most {TITLE_MAX} characters: this has {title.length}.
+            </p>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              disabled={save.isPending || !title || title.length > TITLE_MAX}
+              onClick={() => save.mutate(title)}
+              className={MAIN_BUTTON}
+            >
+              Save the title
+            </button>
+            <button disabled={save.isPending} onClick={() => setDraft(null)} className={PLAIN_BUTTON}>
+              Keep it as it is
+            </button>
+          </div>
+        </>
+      )}
+      {notes.map((note) => (
+        <p key={note} className="mt-2 text-amber-900" data-title-note>
+          {note}
+        </p>
+      ))}
+      {save.isError && <p className="mt-2 text-red-700">{save.error.message}</p>}
+    </section>
+  );
+}
+
 function ApprovalPanel({ projectId, dossier: d, risks }: {
   projectId: string;
   /** The version the page shows: what is decided on, and what its research cost, for the price of doing it again. */
@@ -207,6 +285,7 @@ function ApprovalPanel({ projectId, dossier: d, risks }: {
       <p className="text-sm text-violet-800">
         Automated checks are not an approval. Review the claims (especially disputed, unverified and myth claims) and the sources before approving.
       </p>
+      <LeftToYou dossier={d} />
       <StoryWarnings risks={risks} />
       <textarea
         value={notes}

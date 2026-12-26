@@ -29,20 +29,39 @@ export type QuoteCheck = { verified: true; method: 'exact' | 'segments' } | { ve
 
 const MIN_QUOTE = 20;
 const MIN_SEGMENT = 15;
+/** KI-995: characters of Chinese, Japanese or Korean that say as much as MIN_QUOTE letters: more than a place name. */
+const MIN_QUOTE_CJK = 12;
+
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g;
+
+/**
+ * KI-995: how much a passage says, in letters. One character of Chinese, Japanese or Korean is a syllable or a word, so
+ * whole sentences that people really said ("White smoke rose from under the car", 14 characters) were thrown away as
+ * too short to check.
+ */
+function lettersIn(s: string): number {
+  const cjk = s.match(CJK)?.length ?? 0;
+  return s.length - cjk + (cjk * MIN_QUOTE) / MIN_QUOTE_CJK;
+}
+
+/** Whether a document is in a language written without spaces (Japanese, Chinese): its sentences are few characters. */
+export function writtenWithoutSpaces(text: string): boolean {
+  return (text.match(/[\u3040-\u30ff\u3400-\u9fff]/g)?.length ?? 0) > text.length / 4;
+}
 
 /**
  * Is `quote` really in the document? Accepts an exact (normalised) match, or
  * — for quotes elided with "..." / "…" — every segment of at least 15
- * characters appearing in order. Anything shorter than 20 characters is
- * rejected as too weak to verify.
+ * letters appearing in order. Anything shorter than 20 letters is rejected
+ * as too weak to verify (lettersIn: 12 characters of Japanese are as many).
  */
 export function verifyQuote(normalizedDocument: string, quote: string): QuoteCheck {
   const q = normalizeForMatch(quote);
-  if (q.length < MIN_QUOTE) return { verified: false, reason: 'quote too short to verify' };
+  if (lettersIn(q) < MIN_QUOTE) return { verified: false, reason: 'quote too short to verify' };
   if (normalizedDocument.includes(q)) return { verified: true, method: 'exact' };
 
   const segments = q.split(/\.\.\.|…/).map((s) => s.trim().replace(/^["']|["']$/g, '').trim()).filter((s) => s.length > 0);
-  if (segments.length > 1 && segments.every((s) => s.length >= MIN_SEGMENT)) {
+  if (segments.length > 1 && segments.every((s) => lettersIn(s) >= MIN_SEGMENT)) {
     let from = 0;
     for (const seg of segments) {
       const at = normalizedDocument.indexOf(seg, from);

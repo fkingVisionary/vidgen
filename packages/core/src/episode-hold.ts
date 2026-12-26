@@ -764,6 +764,17 @@ export function ownerHold(input: OwnerHoldInput, estimates?: HoldChoiceEstimates
         choices = input.choices.map((c) =>
           c.action === 'CONTINUE' ? choice(c, C.pitchAgain, pitch) : c.action === 'REPITCH' ? choice(c, repitch ? C.repitchAgain : C.pitchAgain, pitch) : generic(c),
         );
+      } else if (kind === 'research') {
+        // KI-995: a story's research that fell short, at L0. The Director writes it, and each choice with its price, in
+        // the owner's words already (steps/commissioning.ts): only the stories' keys give way to their titles here.
+        const said = (text: string) => plainDetails(text, input.titles);
+        const line = said(raw);
+        if (line) sentence = `${line}.`;
+        details = null;
+        choices = input.choices.map((c) => {
+          const label = /^Replace\b/.test(c.label) ? null : said(c.label.replace(/ \(about \$[\d.]+\)$/, ''));
+          return label ? choice(c, label, priceSaid(c.label)) : generic(c);
+        });
       } else if (story && /^The research of /.test(raw)) {
         sentence = fill(/its plan limit or credit is used up/.test(raw) ? W.researchNoCredit : /The research provider refused the request/.test(raw) ? W.researchRefused : W.researchFailed, { story });
         choices = input.choices.map((c) => (c.action === 'CONTINUE' ? choice(c, fill(C.retryResearch, { story }), research) : generic(c)));

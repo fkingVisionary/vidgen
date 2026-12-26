@@ -1,7 +1,17 @@
 import type { ClaimVerdict, ResearchDossierContent, SourceType } from '@docengine/core';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RESEARCH_CONFIG } from './config.ts';
-import { buildDraft, normalizeDraft, type DossierDraft, type DraftCitation, type DraftClaim, type DraftSource, type EvidenceRecord } from './draft.ts';
+import {
+  buildDraft,
+  idsIn,
+  normalizeDraft,
+  restsOnMyths,
+  type DossierDraft,
+  type DraftCitation,
+  type DraftClaim,
+  type DraftSource,
+  type EvidenceRecord,
+} from './draft.ts';
 import { computeQualityReport } from './quality.ts';
 import type { SynthesisOutput } from './schemas.ts';
 
@@ -77,6 +87,77 @@ describe('buildDraft', () => {
   });
 });
 
+describe('ids as an answer writes them (KI-995)', () => {
+  it.each([
+    ['as asked for', 'evidence', 'S1.E1', ['S1.E1']],
+    ['as the prompt prints it', 'evidence', '[S1.E1]', ['S1.E1']],
+    ['lower case', 'evidence', 's1.e1', ['S1.E1']],
+    ['leading zeros', 'evidence', 'S1.E03', ['S1.E3']],
+    ['two in one string', 'evidence', 'S1.E1, S2.E4', ['S1.E1', 'S2.E4']],
+    ['the same twice', 'evidence', '[S1.E1] S1.E1', ['S1.E1']],
+    ['one known and one not', 'evidence', 'S1.E1 S9.E9', ['S1.E1', 'S9.E9']],
+    ['one that does not exist', 'evidence', '[S9.E9]', ['S9.E9']],
+    ['no id at all', 'evidence', 'the log', ['the log']],
+    ['a question with its theme', 'question', 'Q1 [chronology]', ['Q1']],
+    ['a question in lower case', 'question', 'q1', ['Q1']],
+    ['a question that does not exist', 'question', 'Q9', ['Q9']],
+    ['a claim in brackets', 'claim', '[C012]', ['C012']],
+    ['a claim without its zeros', 'claim', 'C12', ['C012']],
+    // Two claims have the number 7: which one is meant is not guessed, and the one written exactly is itself.
+    ['a number two claims have', 'claim', 'c007', ['c007']],
+    ['one of the two, written out', 'claim', '[C07]', ['C07']],
+  ] as const)('%s', (_name, shape, written, read) => {
+    const known = { evidence: ['S1.E1', 'S1.E3', 'S2.E4'], question: ['Q1', 'Q2'], claim: ['C012', 'C07', 'C7'] };
+    expect(idsIn(shape, known[shape])(written)).toEqual(read);
+  });
+
+  it('keep their citations, their question and their sections; one that names nothing is dropped and reported', () => {
+    const record = (id: string, sourceId: string): EvidenceRecord => ({
+      id,
+      sourceId,
+      focusAreas: ['F1'],
+      statement: 's',
+      quote: 'quote one is long enough',
+      locator: null,
+      kind: 'FACT',
+      attribution: 'author',
+      verified: true,
+    });
+    const evidence = new Map([record('S1.E1', 'src1'), record('S2.E4', 'src2')].map((e) => [e.id, e]));
+    const synthesis = {
+      summary: 'x',
+      questionAnswers: [{ questionId: 'Q1 [chronology]', answerSummary: 'In 1637', confidence: 'HIGH' }],
+      claims: [
+        {
+          key: 'C001',
+          statement: 's',
+          claimType: 'DATE',
+          questionId: 'Q1 [chronology]',
+          importance: 'KEY',
+          verdict: 'ESTABLISHED',
+          confidence: 'HIGH',
+          popularVersion: null,
+          notes: '',
+          needsVerification: false,
+          supportingEvidence: ['[S1.E1], [S2.E4]', '[S9.E9]'],
+          contradictingEvidence: [],
+          contextEvidence: [],
+        },
+      ],
+      ...(({ questions: _q, ...rest }) => rest)(emptyContent()),
+      timeline: [{ date: '1637', event: 'Collapse', approximate: false, claimKeys: ['[c1]'] }],
+    } as SynthesisOutput;
+    const plan = [{ id: 'Q1', category: 'chronology', question: 'When?', rationale: 'r', queries: ['q'] }];
+    const { draft, notes } = buildDraft(synthesis, evidence, plan);
+    expect(draft.claims[0]!.citations.map((c) => c.evidenceId)).toEqual(['S1.E1', 'S2.E4']);
+    expect(notes).toEqual(['C001: dropped citation to unknown evidence ID "S9.E9"']);
+    expect(draft.claims[0]!.category).toBe('Q1');
+    expect(draft.content.questions[0]).toMatchObject({ answerSummary: 'In 1637' });
+    expect(normalizeDraft(draft, makeSources())).toEqual([]);
+    expect(draft.content.timeline[0]!.claimKeys).toEqual(['C001']);
+  });
+});
+
 describe('normalizeDraft — no verdict claims more than its citations allow', () => {
   const run = (claims: DraftClaim[], content = emptyContent()) => {
     const draft: DossierDraft = { summary: '', claims, content };
@@ -135,6 +216,105 @@ describe('normalizeDraft — no verdict claims more than its citations allow', (
     expect(notes.join('\n')).toMatch(/renamed/);
   });
 
+  // KI-995: each of these had a finished research thrown away: the gate wants the reason in the claim's notes.
+  it.each<[string, DraftClaim, ClaimVerdict, string]>([
+    [
+      'a rule made it disputed: a primary source is against it',
+      claim('C001', 'ESTABLISHED', [cite('src2'), cite('src1', 'CONTRADICTS')], { notes: '' }),
+      'DISPUTED',
+      'Sources disagree: a primary source (site1.org) contradicts this; see its quotes.',
+    ],
+    [
+      'the strongest source against it is the one named',
+      claim('C001', 'DISPUTED', [cite('src2'), cite('src7', 'CONTRADICTS'), cite('src4', 'CONTRADICTS')], {
+        notes: '',
+      }),
+      'DISPUTED',
+      'Sources disagree: an archive or museum (site4.org) contradicts this; see its quotes.',
+    ],
+    [
+      'only evidence against it is left',
+      claim('C001', 'ESTABLISHED', [cite('src7', 'CONTRADICTS')], { notes: '' }),
+      'DISPUTED',
+      'Only evidence against this was found: a web page (site7.org) contradicts it; see its quotes.',
+    ],
+    [
+      'probable, with a strong source against it',
+      claim('C001', 'PROBABLE', [cite('src7'), cite('src5', 'CONTRADICTS')], { notes: '' }),
+      'PROBABLE',
+      'Sources disagree: a reputable source (site5.org) contradicts this; see its quotes.',
+    ],
+    [
+      'called disputed without a word or a source against it',
+      claim('C001', 'DISPUTED', [cite('src2')], { notes: '' }),
+      'DISPUTED',
+      'Marked as disputed; no reason was written down.',
+    ],
+    [
+      'a reason that is there is kept',
+      claim('C001', 'ESTABLISHED', [cite('src2'), cite('src1', 'CONTRADICTS')], { notes: 'The log says otherwise.' }),
+      'DISPUTED',
+      'The log says otherwise.',
+    ],
+    // Not a dispute: nothing is written into its notes.
+    [
+      'probable, with only a web page against it',
+      claim('C001', 'PROBABLE', [cite('src2'), cite('src7', 'CONTRADICTS')], { notes: '' }),
+      'PROBABLE',
+      '',
+    ],
+    [
+      'established, with nothing against it',
+      claim('C001', 'ESTABLISHED', [cite('src2')], { notes: '' }),
+      'ESTABLISHED',
+      '',
+    ],
+  ])('writes down why a claim is disputed: %s', (_name, given, verdict, notes) => {
+    const wrote = given.notes !== notes;
+    const { draft, c, notes: reported } = run([given]);
+    expect(c('C001')).toMatchObject({ verdict, notes });
+    const r = report(draft);
+    expect([status(r, 'disputes_flagged'), status(r, 'disputed_explained')]).toEqual(['PASS', 'PASS']);
+    // Said once, and nothing more to do the second time (the rules run again after the review).
+    const written = reported.filter((n) => n === 'C001: the reason it is disputed written into its notes');
+    expect(written).toHaveLength(wrote ? 1 : 0);
+    expect(normalizeDraft(draft, makeSources())).toEqual([]);
+    expect(c('C001')).toMatchObject({ verdict, notes });
+  });
+
+  it('drops an event that rests only on a myth, and keeps the myth and events with a fact behind them (KI-995)', () => {
+    const content = { ...emptyContent(), timeline: [
+      { date: '1637', event: 'Everyone ruined', approximate: false, claimKeys: ['C002'] },
+      { date: '1637', event: 'The auction fails', approximate: false, claimKeys: ['C001', 'C002'] },
+    ], myths: [
+      { popularVersion: 'All were ruined', whatTheEvidenceShows: 'Few were', origin: 'a print', claimKeys: ['C002'] },
+    ] };
+    const claims = [claim('C001', 'PROBABLE', [cite('src2')]), claim('C002', 'MYTH', [cite('src2', 'CONTRADICTS')])];
+    const { draft, notes } = run(claims, content);
+    expect(draft.content.timeline.map((t) => t.event)).toEqual(['The auction fails']);
+    expect(draft.content.myths).toHaveLength(1);
+    expect(notes).toEqual(['timeline: removed an entry that rests only on a myth (it stays under myths)']);
+    expect(normalizeDraft(draft, makeSources())).toEqual([]);
+  });
+
+  it('keeps such an event until the review is in: it goes with a myth, and stays with a claim that is none (KI-995)', () => {
+    const after = (verdict: ClaimVerdict) => {
+      const timeline = [{ date: '1637', event: 'Everyone ruined', approximate: false, claimKeys: ['C002'] }];
+      const both = [cite('src2'), cite('src7', 'CONTRADICTS')];
+      const claims = [claim('C002', 'MYTH', both, { popularVersion: 'All were ruined' })];
+      const draft: DossierDraft = { summary: 'summary', claims, content: { ...emptyContent(), timeline } };
+      expect(normalizeDraft(draft, makeSources(), { beforeReview: true })).toEqual([]);
+      expect(draft.content.timeline).toHaveLength(1);
+      expect(draft.content.timeline.filter(restsOnMyths(draft))).toHaveLength(1);
+      draft.claims[0]!.verdict = verdict; // what the review made of it
+      normalizeDraft(draft, makeSources());
+      return draft.content.timeline.map((t) => t.event);
+    };
+    expect(after('MYTH')).toEqual([]);
+    expect(after('PROBABLE')).toEqual(['Everyone ruined']);
+    expect(after('DISPUTED')).toEqual(['Everyone ruined']);
+  });
+
   it('is idempotent', () => {
     const { draft } = run([claim('C001', 'ESTABLISHED', [cite('src7')]), claim('C002', 'MYTH', [cite('src2', 'CONTRADICTS')])]);
     expect(normalizeDraft(draft, makeSources())).toEqual([]);
@@ -189,6 +369,25 @@ describe('computeQualityReport', () => {
     expect(status(r, 'disputed_explained')).toBe('FAIL');
   });
 
+  // KI-995: the most careful verdict is a flag too. A claim that says more than its sources allow still fails.
+  it.each<[string, ClaimVerdict, Partial<DraftClaim>, 'PASS' | 'FAIL']>([
+    ['unverified and marked to be checked', 'UNVERIFIED', { needsVerification: true }, 'PASS'],
+    ['disputed', 'DISPUTED', { needsVerification: true }, 'PASS'],
+    ['probable, with the reason in its notes', 'PROBABLE', {}, 'PASS'],
+    ['a myth', 'MYTH', { popularVersion: 'As told' }, 'PASS'],
+    ['unverified, and nobody is told to check it', 'UNVERIFIED', { needsVerification: false }, 'FAIL'],
+    ['probable, without a word on it', 'PROBABLE', { notes: '' }, 'FAIL'],
+    ['established', 'ESTABLISHED', {}, 'FAIL'],
+    ['established, however marked', 'ESTABLISHED', { needsVerification: true }, 'FAIL'],
+  ])('a claim with a strong source for it and one against it: %s', (_name, verdict, over, expected) => {
+    const draft = goodDraft();
+    draft.claims.push(claim('C030', verdict, [cite('src2'), cite('src4', 'CONTRADICTS')], over));
+    const r = report(draft);
+    expect(status(r, 'disputes_flagged')).toBe(expected);
+    if (verdict === 'UNVERIFIED' && expected === 'PASS')
+      expect(r.checks.find((c) => c.id === 'disputes_flagged')!.detail).toContain('all flagged (1 as UNVERIFIED)');
+  });
+
   it('fails invalid or unretrieved URLs and duplicates cited as separate sources', () => {
     const sources = makeSources();
     sources.set('src1', { ...sources.get('src1')!, url: 'https://mock.invalid/x' });
@@ -207,6 +406,25 @@ describe('computeQualityReport', () => {
     expect(status(fixed, 'internally_coherent')).toBe('PASS');
     const major = report(draft, makeSources(), { coherenceIssues: [{ severity: 'MAJOR', description: 'x', claimKeys: [], resolution: 'Left for human review' }] });
     expect(status(major, 'internally_coherent')).toBe('WARN');
+  });
+
+  it('puts a critical remark to the person who decides, and to nobody else (KI-995)', () => {
+    const open = {
+      severity: 'CRITICAL' as const,
+      description: 'The summary says eight days',
+      claimKeys: [],
+      resolution: 'For you to decide',
+    };
+    const asked = report(goodDraft(), makeSources(), { coherenceIssues: [open], personReviews: true });
+    expect(asked.checks.find((c) => c.id === 'internally_coherent')).toMatchObject({ status: 'WARN', metric: 1 });
+    expect(asked.passed).toBe(true);
+    // Where the Judge decides (L1 and above) nobody would read it: the research still fails.
+    for (const personReviews of [false, undefined])
+      expect(report(goodDraft(), makeSources(), { coherenceIssues: [open], personReviews }).passed).toBe(false);
+    // A person's eye settles a remark, never a dossier that does not hold together.
+    const dangling = goodDraft();
+    dangling.content.timeline.push({ date: '1637', event: 'orphan', approximate: false, claimKeys: ['C404'] });
+    expect(status(report(dangling, makeSources(), { personReviews: true }), 'internally_coherent')).toBe('FAIL');
   });
 
   it('fails when timeline events rest only on myths, and on too few claims', () => {
