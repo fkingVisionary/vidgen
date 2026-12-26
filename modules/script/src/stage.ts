@@ -858,7 +858,7 @@ class ScriptRun {
   private fictionDevices: FictionDevicePolicy = 'allowed';
   /** SW-039: 'spoken' where the channel draws no honesty labels, so the words are the only marking (its prompts say so). */
   private honestyLabels: HonestyLabels = 'tag';
-  /** Set for a story of an anthology episode: its length in minutes (the paragraph its writing prompts get). */
+  /** Set for a story of an anthology episode: its length in minutes (what its writing and fact-check prompts add). */
   private episodeStory: { min: number; max: number } | null = null;
   /** What the owner said about another story, and how the episode's others are told (told.ts): prompt lines, or none. */
   private ownerSaid: string[] = [];
@@ -874,7 +874,7 @@ class ScriptRun {
           task,
           schema,
           schemaName,
-          system: withHonestyLabels(withFictionPolicy(withEpisodeStory(withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'), step === 'factCheck' || step === 'perform' ? null : this.episodeStory), this.fictionDevices), this.honestyLabels),
+          system: withHonestyLabels(withFictionPolicy(withEpisodeStory(withScriptStyle(system, this.style, step === 'perform' ? 'performance' : 'script'), step === 'perform' ? null : this.episodeStory, step === 'factCheck' ? 'factChecker' : 'writer'), this.fictionDevices), this.honestyLabels),
           messages: [{ role: 'user', content }],
           effort: cfg.effort[step],
           maxTokens: cfg.maxTokens[step],

@@ -36,7 +36,7 @@ import { resolveChannelConfig } from '@docengine/channel';
 import type { Database, Prisma, Tx } from '@docengine/database';
 import { NonRetryableError, type StageContext } from '@docengine/pipeline';
 import { ProviderError, isOutputCutOff, outOfCredit, type ReasoningEffort } from '@docengine/providers';
-import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, quoteFoundIn, quotedPassages, sentences, unknownProperNouns, wordTokens } from '@docengine/story/shared';
+import { CostCeiling, EvidenceBase, INTERACTION_VERBS, MENTAL_VERBS, StepCheckpoint, configScriptStyle, figureEvidence, figureSupport, quoteFoundIn, quotedPassages, sentences, statedFigures, unknownProperNouns, wordTokens } from '@docengine/story/shared';
 import { actionable, aiSignals, maskQuotes, summarise, type NarrationBlock } from '@docengine/writing';
 import { z } from 'zod';
 import { carryFactIssues, factIssuesOf, openCritical } from './carry.ts';
@@ -46,7 +46,7 @@ import { BANNED_BRIDGES, EPISODE_PROMPT_VERSION, episodeFactCheckSystemPrompt, e
 import { withFictionPolicy, withHonestyLabels } from './prompts.ts';
 import { issueResolution, proposals, reviewSummary, type ProposedChange, type ReviewOutcome } from './review.ts';
 import { WORDING, inventedInteriorities } from './rules.ts';
-import { FactCheckOutput } from './schemas.ts';
+import { EpisodeFactCheckOutput } from './schemas.ts';
 import { loadById, saveVersion, toDraft } from './store.ts';
 
 /**
@@ -79,8 +79,8 @@ export const EpisodeScriptBlock = z.object({
   claimKeys: z.array(z.string()),
   delivery: ScriptDelivery,
   presenter: FramePresenter,
-  /** What the viewer sees besides the presenter ("" for the presenter alone). */
-  visualIntent: z.string(),
+  /** What the viewer sees besides the presenter. No longer asked for (KI-999: nothing drew it); kept where given. */
+  visualIntent: z.string().optional(),
 });
 export type EpisodeScriptBlock = z.infer<typeof EpisodeScriptBlock>;
 
@@ -140,7 +140,7 @@ export interface FrameCheckSection {
   blocks: readonly FrameCheckBlock[];
 }
 
-export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED', 'TITLE', 'INTRO_SPOILER', 'SUBSCRIBE', 'HOUSE_VOICE', 'ECHO'] as const;
+export const FRAME_CHECK_KINDS = ['PARTS', 'WORDS', 'CLAIM_KEY', 'SPOILER', 'FRAMING_FIGURE', 'UNSOURCED', 'UNCITED', 'CLASS', 'WORDING', 'QUOTE', 'INTERIORITY', 'UNCHECKED', 'TITLE', 'INTRO_SPOILER', 'SUBSCRIBE', 'HOUSE_VOICE', 'ECHO', 'HOST_LINES'] as const;
 export type FrameCheckKind = (typeof FRAME_CHECK_KINDS)[number];
 
 /** What a check found: a PROBLEM blocks approval (the writer gets one repair); a WARNING is reported. */
@@ -174,8 +174,11 @@ export interface FrameEvidence {
 
 /** What a frame script is checked against. */
 export interface FrameRules {
-  /** The running order's parts in playback order, with their budgets and the stories that play after each. */
-  parts: readonly { seq: number; key: string; words: WordBudget; ahead: readonly string[] }[];
+  /**
+   * The running order's parts in playback order, with their budgets and the stories that play after each. `aim`: the
+   * number of words the writer is asked for (KI-999); absent (a version saved before it was kept): the budget's target.
+   */
+  parts: readonly { seq: number; key: string; words: WordBudget; aim?: number; ahead: readonly string[] }[];
   /** The claims the frame may cite (prefixed): those the stories' approved scripts cite. */
   resolvable: ReadonlySet<string>;
   /** The stories' payoff claims (prefixed): never in a part that plays before their story. */
@@ -201,6 +204,8 @@ export interface FrameRules {
   opening?: { title: string; specifics: readonly StorySpecifics[] };
   /** The part that asks the viewer to subscribe, once (SW-055). Absent: the episode asks nothing, and nothing is checked. */
   subscribeAsk?: { key: string };
+  /** The channel's tagline, said in the introduction and the sign-off (KI-999). Absent: nothing is checked. */
+  tagline?: string;
   /**
    * The claims each story's first two blocks cite (prefixed; KI-979): a story that ends on its opening fact has them in
    * its payoff as well, and the transition directly before it, which leads into those very lines, may cite them.
@@ -239,14 +244,17 @@ const finding = (kind: FrameCheckKind, severity: FrameFinding['severity'], s: Fr
 /** Spoken words of a part (a figure counts as it is read aloud). */
 export const sectionWordCount = (s: FrameCheckSection) => s.blocks.reduce((n, b) => n + spokenWordCount(b.text), 0);
 
-/** The part's words against its budget: inside, no finding; missed by up to 15% of the bound, a warning; by more, a problem. */
-export function checkWordBudget(s: FrameCheckSection, words: WordBudget): FrameFinding | null {
+/**
+ * The part's words against its budget: inside, no finding; missed by up to 15% of the bound, a warning; by more, a
+ * problem. `aim`: the length the writer was asked for, so that the repair is not sent after a shorter one (KI-999).
+ */
+export function checkWordBudget(s: FrameCheckSection, words: WordBudget, aim = words.target): FrameFinding | null {
   const n = sectionWordCount(s);
   if (n >= words.min && n <= words.max) return null;
   const over = n > words.max;
   const miss = over ? (n - words.max) / Math.max(1, words.max) : (words.min - n) / Math.max(1, words.min);
   const severity = miss > WORD_BUDGET_TOLERANCE ? 'PROBLEM' : 'WARNING';
-  return finding('WORDS', severity, s, null, `${where(s)}: ${n} words for a budget of ${words.min}–${words.max} (${pct(miss)} ${over ? 'over the maximum' : 'under the minimum'}): ${over ? 'cut' : 'bring'} it to about ${words.target} words`);
+  return finding('WORDS', severity, s, null, `${where(s)}: ${n} words for a budget of ${words.min}–${words.max} (${pct(miss)} ${over ? 'over the maximum' : 'under the minimum'}): ${over ? 'cut' : 'bring'} it to about ${aim} words`);
 }
 
 /** Every claim key a block cites resolves to a claim its story's approved script cites. */
@@ -305,42 +313,99 @@ export function checkFramingFigures(s: FrameCheckSection, ownWords: readonly str
  * sentence is in the evidence of a claim its block cites — a name at the start of a sentence too, when it is one (see
  * firstWordName). The presenter's own words and the story count need none. A FRAMING block's numbers and dates are
  * FRAMING_FIGURE findings, not repeated here.
+ *
+ * KI-999: a sum may be rounded as the stories round theirs ("nearly forty million" for 39.6 million), and "ninety-eight
+ * years apart" is sourced by two cited years exactly that far apart ("twelve years later" by them too, with a WARNING:
+ * two years do not say which event came first). A year or a span of years said in words that no cited claim gives is a
+ * WARNING: the fact checker reads it beside the claims, and the words alone cost no repair.
  */
 export function checkSourcing(s: FrameCheckSection, evidence: FrameEvidence, ownWords: readonly string[] = [], storyCount?: number): FrameFinding[] {
   const own = ownTextOf(ownWords, storyCount);
-  const names = openingNames(evidence);
-  const lowerCase = evidenceWords(evidence).lower;
-  const dossier = evidence.dossierWords();
   return s.blocks.flatMap((b, i) => {
     const ref = refOf(s, b, i);
     const cited = evidence.textFor(b.claimKeys);
-    const numbers = new Set(spokenNumbers(cited).map((n) => n.value));
-    const dates = new Set(calendarDates(cited).flatMap((d) => d.keys));
+    const figures = citedFigures(cited);
     const known = new Set([...own.tokens, ...wordTokens(cited)]);
     const out: FrameFinding[] = [];
     for (const sentence of sentences(b.text)) {
       const where_ = `("${clip(sentence, 90)}")`;
       if (b.infoClass !== 'FRAMING') {
-        const said = calendarDates(sentence);
-        const loose = unique([
-          ...said.filter((d) => !d.keys.every((k) => dates.has(k))).map((d) => d.text),
-          ...spokenNumbers(withoutDates(sentence, said))
-            .filter((n) => !numbers.has(n.value) && !own.numbers.has(n.value))
-            .map((n) => n.text),
-        ]);
-        if (loose.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: ${quoted(loose)} ${loose.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, loose.length));
+        const loose = looseFigures(sentence, figures, own.numbers);
+        const report = (severity: FrameFinding['severity'], xs: readonly string[], what: string) => {
+          if (!xs.length) return;
+          const detail = `${where(s)}, block ${ref}: ${quoted(xs)} ${what} ${where_}`;
+          out.push(finding('UNSOURCED', severity, s, ref, detail, xs.length));
+        };
+        const inNone = (xs: readonly string[]) => `${xs.length > 1 ? 'are' : 'is'} in no claim the block cites`;
+        report('PROBLEM', loose.figures, inNone(loose.figures));
+        report('WARNING', loose.years, inNone(loose.years));
+        // Two years are that far apart; whether they are the years of these events, and in this order, is to be read.
+        const order =
+          'years lie between two years its claims give: check in the claims what happened, and what came first';
+        report('WARNING', loose.order, order);
       }
-      // A sentence's first word is firstWordName's to read (the shared check would read it as a name before any
-      // present-tense person verb, "Money talks." included); the words inside the sentence are the shared check's.
-      const words = rawWords(sentence);
-      const afterColon = plainAfterColon(sentence, names, lowerCase);
-      const inside = unknownProperNouns(sentence, known).filter((w) => (w !== words[0] || words.indexOf(w, 1) > 0) && !afterColon.has(w));
-      const first = firstWordName(sentence, known, names, dossier);
-      const unknown = unique([...(first ? [first] : []), ...inside]);
+      const unknown = unknownNames(sentence, known, evidence);
       if (unknown.length) out.push(finding('UNSOURCED', 'PROBLEM', s, ref, `${where(s)}, block ${ref}: the name${unknown.length > 1 ? 's' : ''} ${quoted(unknown)} ${unknown.length > 1 ? 'are' : 'is'} in no claim the block cites ${where_}`, unknown.length));
     }
     return out;
   });
+}
+
+/** What the claims a block cites give in figures: their text, its numbers and dates, the years between its years. */
+interface CitedFigures {
+  text: string;
+  numbers: ReadonlySet<number>;
+  dates: ReadonlySet<string>;
+  gaps: ReadonlySet<number>;
+}
+
+const citedFigures = (text: string): CitedFigures => ({
+  text,
+  numbers: new Set([...spokenNumbers(text).map((n) => n.value), ...rangeStarts(text).map((r) => r.sum)]),
+  dates: new Set(calendarDates(text).flatMap((d) => d.keys)),
+  gaps: yearsApart(text),
+});
+
+/**
+ * What a sentence says in figures that its cited claims do not give. `years`: a year or a span of years in words, which
+ * is reported and not refused (in digits it is refused, as any other figure is). `order`: a span two cited years give,
+ * said so that one event comes after the other.
+ */
+interface LooseFigures {
+  figures: string[];
+  years: string[];
+  order: string[];
+}
+
+function looseFigures(sentence: string, cited: CitedFigures, own: ReadonlySet<number>): LooseFigures {
+  const said = calendarDates(sentence);
+  const undated = withoutDates(sentence, said);
+  const sums = new Map(rangeStarts(undated).map((r) => [r.at, r.sum]));
+  const figures = said.filter((d) => !d.keys.every((k) => cited.dates.has(k))).map((d) => d.text);
+  const years: string[] = [];
+  const order: string[] = [];
+  for (const n of spokenNumbers(undated)) {
+    const values = [n.value, sums.get(n.at) ?? n.value];
+    if (values.some((v) => cited.numbers.has(v)) || own.has(n.value) || roundedFrom(n, undated, cited.text)) continue;
+    const gap = yearGap(n, undated);
+    if (gap && cited.gaps.has(n.value)) {
+      if (gap === 'ORDER') order.push(n.text);
+    } else if (!/\d/.test(n.text) && (gap || n.year)) years.push(n.text);
+    else figures.push(n.text);
+  }
+  return { figures: unique(figures), years: unique(years), order: unique(order) };
+}
+
+/** The proper names of a sentence that none of these known words hold. */
+function unknownNames(sentence: string, known: ReadonlySet<string>, evidence: FrameEvidence): string[] {
+  const names = openingNames(evidence);
+  // A sentence's first word is firstWordName's to read (the shared check would read it as a name before any
+  // present-tense person verb, "Money talks." included); the words inside the sentence are the shared check's.
+  const words = rawWords(sentence);
+  const afterColon = plainAfterColon(sentence, names, evidenceWords(evidence).lower);
+  const inside = unknownProperNouns(sentence, known).filter((w) => (w !== words[0] || words.indexOf(w, 1) > 0) && !afterColon.has(w));
+  const first = firstWordName(sentence, known, names, evidence.dossierWords());
+  return unique([...(first ? [first] : []), ...inside]);
 }
 
 // ── The opening: a title flash, then an intro that spoils nothing (SW-033) ───
@@ -499,24 +564,138 @@ const isNumberWord = (w: string) => w in UNITS || w in TENS || w === 'hundred' |
 /** Figures in digits: "5,500" and "5.500" are 5500 (as the shared extractFigures reads them), "1630s" is 1630. */
 const DIGITS = /\d{1,3}(?:[,.]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g;
 
-/** A number a text says, as written, where, and as a value. */
+/** One group of three behind a point: "5.325" is 5,325 on its own and a decimal in "5.325 million". */
+const DECIMAL = /^\d{1,3}\.\d{3}$/;
+/** A year written in digits: never multiplied by the word after it ("in 1998 million-dollar deals"). */
+const YEAR_DIGITS = /^(?:1\d|20)\d\d$/;
+const anyOf = (words: readonly string[]) => `(?:${words.join('|')})`;
+const ONE_TO_NINE = anyOf(Object.keys(UNITS).slice(1, 10));
+const TENS_WORDS = anyOf(Object.keys(TENS));
+const BIG_SCALE = anyOf(Object.keys(SCALES));
+const ANY_SCALE = anyOf(['hundred', ...Object.keys(SCALES)]);
+
+const SCALE_AFTER =
+  `(?:[^\\S\\n]+${ANY_SCALE}(?![\\p{L}\\p{N}]|[-‐]\\p{L})|[-‐]${ANY_SCALE}(?![\\p{L}\\p{N}]))+`;
+
+/**
+ * The scale words straight after a figure in digits, with "and a half" before them: "39 million", "40-million-dollar".
+ */
+const DIGIT_SCALE = new RegExp(
+  `^([^\\S\\n]+and\\s+a\\s+half(?=\\s))?(${SCALE_AFTER})`,
+  'iu',
+);
+const scaleOf = (words: string) =>
+  [...words.toLowerCase().matchAll(/\p{L}+/gu)].reduce((n, [w]) => n * (w === 'hundred' ? 100 : (SCALES[w] ?? 1)), 1);
+
+const COUNT_WORDS = `(?:${TENS_WORDS}[-‐]${ONE_TO_NINE}|${TENS_WORDS}|${anyOf(Object.keys(UNITS).slice(1))})`;
+/** "half a million", "one and a half billion", "a million and a half": a sum with a half of its scale. */
+const HALVES = new RegExp(
+  `(?<![\\p{L}\\p{N}‐-])(?:half\\s+an?\\s+(${BIG_SCALE})|(${COUNT_WORDS})\\s+and\\s+a\\s+half\\s+(${BIG_SCALE})` +
+    `|(an?|${COUNT_WORDS})\\s+(${BIG_SCALE})\\s+and\\s+a\\s+half)(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+/**
+ * A year said in words: "nineteen oh two", "nineteen eighty-three", "twenty eleven". Only a century from thirteen up,
+ * for "ten twenty" and "eleven thirty" are times of day; never before a hyphen ("nineteen ten-pound notes").
+ */
+const YEAR_WORDS = new RegExp(
+  `(?<![\\p{L}\\p{N}‐-])(${anyOf([...Object.keys(UNITS).slice(13), 'twenty'])})\\s+` +
+    `(?:oh?[\\s-](${ONE_TO_NINE})|(${anyOf(Object.keys(UNITS).slice(10))})` +
+    `|(${TENS_WORDS})(?:[\\s-](${ONE_TO_NINE}))?)` +
+    '(?![\\p{L}\\p{N}‐-])',
+  'giu',
+);
+const HUNDREDS = `(?:an?|${ONE_TO_NINE})\\s+hundred(?:\\s+and\\s+${COUNT_WORDS})?`;
+const RANGE_FIGURE = `(?:\\d+(?:[.,]\\d+)*|${HUNDREDS}|${COUNT_WORDS})`;
+/** "20 to 30 million", "between a hundred and five hundred million": two figures and one scale word for both. */
+const RANGE = new RegExp(
+  `(?<![\\p{L}\\p{N}.,‐-])(between\\s+)?([$£€]?)(${RANGE_FIGURE})(?:\\s*[-‐–—]\\s*|\\s+(to|or|and)\\s+)` +
+    `[$£€]?(${RANGE_FIGURE})(${SCALE_AFTER})`,
+  'giu',
+);
+
+/** The first figure of a range that says its scale word once: as written, where, and the sum it stands for. */
+interface RangeStart {
+  text: string;
+  at: number;
+  sum: number;
+}
+
+/**
+ * KI-999: the sums that ranges begin with. "The loss was between 100 and 500 million" gives a hundred million as well
+ * as five hundred, so the true "at least a hundred million euros" is no unsourced figure. Only where the first figure
+ * is the smaller one: "from 900 to 2 million" says nine hundred.
+ */
+function rangeStarts(text: string): RangeStart[] {
+  // A lone "one" is no number to spokenNumbers; here it is one million, or one hundred.
+  const valueOf = (figure: string) => spokenNumbers(figure)[0]?.value ?? 1;
+  return [...text.matchAll(RANGE)].flatMap((m) => {
+    const [between = '', currency = '', first = '', joint, second = '', scale = ''] = m.slice(1);
+    if (joint?.toLowerCase() === 'and' && !between) return [];
+    const [low, high] = [valueOf(first), valueOf(second)];
+    // "two to three hundred thousand" begins at two hundred thousand, "a hundred to five hundred million" at a hundred.
+    const from = (/hundred/i.test(second) ? [low * 100, low] : [low]).find((v) => v < high);
+    if (from === undefined) return [];
+    const sum = Math.round(from * scaleOf(scale) * 1000) / 1000;
+    return [{ text: first, at: m.index + between.length + currency.length, sum }];
+  });
+}
+
+/** The value of "forty", "forty-one" or "seven" ("a": one). */
+const countOf = (words: string) =>
+  words
+    .toLowerCase()
+    .split(/[-‐]/)
+    .reduce((n, w) => n + (UNITS[w] ?? TENS[w] ?? 1), 0);
+
+/** A number a text says, as written, where, and as a value. `year`: a year said in words ("nineteen eighty-three"). */
 export interface SpokenNumber {
   text: string;
   at: number;
   value: number;
+  year?: true;
 }
 
 /**
  * Every number a text says: in digits, of any size ("7", "5,500"), and spelled out ("nineteen", "forty-one", "a
  * hundred and twenty", "ninety thousand"). A lone "one" ("one of the strangest", "no one") is a word, not a number;
  * ordinals ("first") and fractions ("half") are not numbers here.
+ *
+ * KI-999: digits and the scale word after them are one number, as they are when both are words: "39 million" read as 39
+ * and a million refused the true "thirty-nine million" and let "39 billion" through beside any claim of a billion. So
+ * are a sum with a half in it ("one and a half billion") and a year said in words.
  */
-export function spokenNumbers(text: string): SpokenNumber[] {
+export function spokenNumbers(source: string): SpokenNumber[] {
   const out: SpokenNumber[] = [];
-  for (const m of text.matchAll(DIGITS)) {
+  let text = source;
+  /** Takes a number found whole, so that no part of it is read again. */
+  const take = (at: number, said: string, value: number, year?: true) => {
+    out.push({ text: said, at, value: Math.round(value * 1000) / 1000, ...(year ? { year } : {}) });
+    text = `${text.slice(0, at)}${' '.repeat(said.length)}${text.slice(at + said.length)}`;
+  };
+  // The first figure of a range in words, on its own: "between a hundred and five hundred million" is not one number.
+  for (const r of rangeStarts(source)) {
+    if (!/\d/.test(r.text) && r.text.toLowerCase() !== 'one') take(r.at, r.text, spokenNumbers(r.text)[0]!.value);
+  }
+  for (const m of source.matchAll(DIGITS)) {
     const raw = m[0];
-    const value = Number(/^\d{1,3}(?:[,.]\d{3})+$/.test(raw) ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
-    if (Number.isFinite(value)) out.push({ text: raw, at: m.index, value });
+    const scaled = YEAR_DIGITS.test(raw) ? null : DIGIT_SCALE.exec(source.slice(m.index + raw.length));
+    // Before a scale word a point is a decimal point ("$5.325 million"), never the mark of the thousands.
+    const grouped = /^\d{1,3}(?:[,.]\d{3})+$/.test(raw) && !(scaled && DECIMAL.test(raw));
+    const value = Number(grouped ? raw.replace(/[,.]/g, '') : raw.replace(/,/g, ''));
+    if (!Number.isFinite(value)) continue;
+    if (scaled) take(m.index, raw + scaled[0], (value + (scaled[1] ? 0.5 : 0)) * scaleOf(scaled[2]!));
+    else take(m.index, raw, value);
+  }
+  for (const m of text.matchAll(HALVES)) {
+    const [half, count, countScale, whole, wholeScale] = m.slice(1).map((x) => x?.toLowerCase());
+    if (half) take(m.index, m[0], SCALES[half]! / 2);
+    else take(m.index, m[0], (countOf(count ?? whole!) + 0.5) * SCALES[(countScale ?? wholeScale)!]!);
+  }
+  for (const m of text.matchAll(YEAR_WORDS)) {
+    const [century, oh, teen, ten, unit] = m.slice(1);
+    const rest = [oh, teen, ten, unit].reduce((n, words) => n + (words ? countOf(words) : 0), 0);
+    take(m.index, m[0], countOf(century!) * 100 + rest, true);
   }
   type Token = { at: number; end: number; parts: string[] };
   const tokens: Token[] = [...text.matchAll(/\p{L}+(?:[-‐]\p{L}+)*/gu)].map((m) => ({ at: m.index, end: m.index + m[0].length, parts: m[0].toLowerCase().split(/[-‐]/) }));
@@ -562,6 +741,61 @@ export function spokenNumbers(text: string): SpokenNumber[] {
     i = Math.max(j, from + 1);
   }
   return out.sort((a, b) => a.at - b.at);
+}
+
+/** Words that say the figure after them is rounded, and those that say to which side of it the true one lies. */
+const ROUNDED = /(?:^|[^\p{L}])(?:about|around|roughly|approximately|some|nearly|almost|close to)\s+[$£€]?$/iu;
+const NOT_BELOW = /(?:^|[^\p{L}])(?:over|more than|at least|just above)\s+[$£€]?$/iu;
+const NOT_ABOVE = /(?:^|[^\p{L}])(?:nearly|almost|just under|under|less than|close to|up to)\s+[$£€]?$/iu;
+
+/**
+ * KI-999: whether a cited claim gives this figure, rounded as the stories may round theirs (figureSupport, KI-925): a
+ * sum with a scale word ("nearly forty million" for 39.6 million, never for 39 thousand), and a plain number only when
+ * the line says it is rounded ("about forty men" for 39). "Over" and "nearly" must be true of it. A year is no sum:
+ * "two thousand coins" is not 1911 rounded up.
+ */
+function roundedFrom(n: SpokenNumber, sentence: string, cited: string): boolean {
+  const figure = statedFigures(sentence).find((f) => f.said !== null && Number(f.figure) === n.value);
+  const before = sentence.slice(0, n.at);
+  if (!figure || (figure.multiplier === null && !ROUNDED.test(before))) return false;
+  const evidence = figureEvidence(cited.replace(CITED_YEARS, ' '));
+  const [over, under] = [NOT_BELOW, NOT_ABOVE].map((words) => words.test(before));
+  const trueSide = (v: number) => (!over || v >= n.value) && (!under || v <= n.value);
+  const values = [...evidence.values, ...rangeStarts(cited).map((r) => r.sum)].filter(trueSide);
+  return figureSupport(figure, { ...evidence, values: new Set(values) }) >= 2;
+}
+
+/** The years a claim's words give in digits; not a decade ("the 1620s") or part of a longer figure. */
+const CITED_YEARS = /(?<![\d.,])(?:1\d|20)\d\d(?!\d|[.,]\d|s(?!\p{L}))/gu;
+
+/** Every number of years between two years the cited claims give (KI-999). */
+function yearsApart(cited: string): Set<number> {
+  const inDigits = [...cited.matchAll(CITED_YEARS)].map((m) => Number(m[0]));
+  const inWords = spokenNumbers(cited).filter((n) => n.year);
+  const years = unique([...inDigits, ...inWords.map((n) => n.value)]);
+  return new Set(years.flatMap((a) => years.map((b) => Math.abs(a - b))).filter((gap) => gap > 0));
+}
+
+/** What a sentence in prison is told with. */
+const SERVED = /\b(?:prison|jail|jailed|behind bars|sentenced?|sentences|served?|serving|got|given|spent)\b/iu;
+
+/**
+ * How a number is said as the years between two events (KI-999). APART: "ninety-eight years apart", "seventy-two years
+ * lie between them", "separated by ten years", which hold whichever came first. ORDER: "twelve years later", "twelve
+ * years after the theft", which also say what came first; the two years alone do not say that, so the line is reported.
+ * Null: anything else, "twelve years before" and "ago" among them, which stay refused unless a claim says them, and a
+ * sentence that people share out ("eleven years in prison between them"), which lies between no two events.
+ */
+function yearGap(n: SpokenNumber, sentence: string): 'APART' | 'ORDER' | null {
+  const after = /^[\s-]years?(?![\p{L}])(.*)$/isu.exec(sentence.slice(n.at + n.text.length))?.[1];
+  if (after === undefined) return null;
+  if (/^\s+(?:later|after(?:wards?)?)(?!\p{L})/iu.test(after)) return 'ORDER';
+  if (/\bbetween them\b/iu.test(sentence) && SERVED.test(sentence)) return null;
+  const apart = /^(?:\s+(?!before|earlier|ago)[\p{L}'’]+){0,2}\s+(?:apart|between|separat(?:e|es|ed|ing))(?!\p{L})/iu;
+  if (apart.test(after)) return 'APART';
+  if (/^\s+(?:before|earlier|ago)(?!\p{L})/iu.test(after)) return null;
+  const before = /(?:separated by|between them(?:\s+(?:is|are|lie|lies))?)[\s,:]+$/iu;
+  return before.test(sentence.slice(0, n.at)) ? 'APART' : null;
 }
 
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -625,6 +859,7 @@ const NUMBER_IDIOMS = new RegExp(
     'ten out of ten',
     'a hundred(?: and ten)? per ?cent',
     'a (?:hundred|thousand) years (?:later|on)',
+    'a hundred years apart',
     'in a million years',
     '(?:two|three) of a kind',
     '(?:in|of) two minds',
@@ -859,9 +1094,7 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
       const mythOutside = verdict === 'MYTH' && b.infoClass !== 'UNCERTAIN';
       if (mythOutside || !rule.pattern.test(b.text)) out.push(finding('WORDING', 'PROBLEM', s, ref, `${at}: ${k} ${rule.what}${mythOutside ? ` (and a myth is told in an UNCERTAIN block, not ${b.infoClass})` : ''}`));
     }
-    const verified = b.claimKeys.flatMap((k) => evidence.verifiedQuotes(k));
-    for (const q of quotedPassages(b.text)) {
-      if (verified.some((v) => quoteFoundIn(q, v)) || ownWords.some((w) => quoteFoundIn(q, w))) continue;
+    for (const q of looseQuotes(b.text, b.claimKeys, evidence, ownWords)) {
       out.push(finding('QUOTE', 'PROBLEM', s, ref, `${at}: "${clip(q, 90)}" is in quotation marks but is not a verified quotation of the claims the block cites: quote the record word for word, attributed, or say it without quotation marks`));
     }
     for (const invented of inventedInteriorities(b.text, subjectsOf(b.text, names).filter((w) => !host.has(w)))) {
@@ -869,6 +1102,17 @@ export function checkWording(s: FrameCheckSection, evidence: FrameEvidence, ownW
     }
     return out;
   });
+}
+
+/** What a text puts in quotation marks that is neither a verified quotation of these claims nor the presenter's. */
+function looseQuotes(
+  text: string,
+  keys: readonly string[],
+  evidence: FrameEvidence,
+  ownWords: readonly string[],
+): string[] {
+  const allowed = [...keys.flatMap((k) => evidence.verifiedQuotes(k)), ...ownWords];
+  return quotedPassages(text).filter((q) => !allowed.some((x) => quoteFoundIn(q, x)));
 }
 
 /** The people (and places) a block names, as the interiority rule reads its subjects: capitalised words inside a sentence, and a known name opening one. */
@@ -882,6 +1126,72 @@ function subjectsOf(text: string, names: ReadonlySet<string>): string[] {
       }),
     ),
   );
+}
+
+// ── Hello, the tagline and goodbye (KI-999) ──────────────────────────────────
+
+const GREETING = /(?<!\p{L})(?:hello|hi|hey|welcome|greetings|good (?:morning|afternoon|evening|day))(?!\p{L})/iu;
+const GOODBYE = /(?<!\p{L})(?:good ?bye|good ?night|farewell|see you|until next time)(?!\p{L})/iu;
+/** The words an aside inside the tagline may have: "That, believe it or not, actually happened." */
+const TAGLINE_ASIDE = 5;
+/** What sets an aside off from the words around it, or ends a sentence. */
+const SET_OFF = /[,;:.!?…()—–]|\s-\s/u;
+
+/**
+ * Whether a part says the tagline: its words in order and side by side, over one sentence or more ("That. Actually
+ * happened."). Other words stand between two of them only as an aside, set off on both sides: a tagline of everyday
+ * words is otherwise found in the opposite ("stories that nobody thinks actually happened").
+ */
+function saysTagline(text: string, tagline: string): boolean {
+  const wordsOf = (x: string) =>
+    [...x.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({
+      word: wordTokens(m[0]).join(''),
+      at: m.index,
+      end: m.index + m[0].length,
+    }));
+  const said = wordsOf(text);
+  const asked = wordsOf(tagline).map((w) => w.word);
+  /** Nothing between word i and word j but an aside. */
+  const joined = (i: number, j: number) =>
+    j === i + 1 || [i, j - 1].every((k) => SET_OFF.test(text.slice(said[k]!.end, said[k + 1]!.at)));
+  const from = (i: number, next: number): boolean =>
+    next === asked.length ||
+    said
+      .slice(i + 1, i + TAGLINE_ASIDE + 2)
+      .some((w, k) => w.word === asked[next] && joined(i, i + 1 + k) && from(i + 1 + k, next + 1));
+  return said.some((w, i) => w.word === asked[0] && from(i, 1));
+}
+
+/**
+ * The words of its own the channel asks its presenter to say (KI-999): the tagline in the introduction and in the
+ * conclusion, which the prompt asks for in both, is a problem when it is missing, so the one repair can put it back.
+ * No hello in the introduction, and a goodbye before the conclusion's last two blocks, are warnings: a greeting has
+ * more forms than any list. Until now nothing noticed any of the three before the presenter had been recorded.
+ */
+export function checkHostLines(sections: readonly FrameCheckSection[], tagline: string): FrameFinding[] {
+  const spoken = (s: FrameCheckSection) => s.blocks.map((b) => b.text).join(' ');
+  if (!wordTokens(tagline).length) return [];
+  return sections.flatMap((s) => {
+    if (!s.blocks.length || (s.key !== 'INTRO' && s.key !== 'CONCLUSION')) return [];
+    const out: FrameFinding[] = [];
+    const intro = s.key === 'INTRO';
+    if (!saysTagline(spoken(s), tagline)) {
+      const missing = `it does not say the channel's tagline ("${tagline}")`;
+      const put = intro ? 'say it after the hello' : 'say it in the sign-off';
+      out.push(finding('HOST_LINES', 'PROBLEM', s, null, `${where(s)}: ${missing}: ${put}, word for word`));
+    }
+    if (intro && !GREETING.test(spoken(s))) {
+      out.push(finding('HOST_LINES', 'WARNING', s, null, `${where(s)}: the presenter does not say hello`));
+    }
+    const goodbye = (b: FrameCheckBlock) => b.infoClass === 'FRAMING' && GOODBYE.test(b.text);
+    const early = intro ? -1 : s.blocks.slice(0, -2).findIndex(goodbye);
+    if (early >= 0) {
+      const ref = refOf(s, s.blocks[early]!, early);
+      const detail = `${where(s)}, block ${ref}: says goodbye before the last thought: keep the goodbye for the end`;
+      out.push(finding('HOST_LINES', 'WARNING', s, ref, detail));
+    }
+    return out;
+  });
 }
 
 // ── The ask to subscribe (SW-055) ────────────────────────────────────────────
@@ -1143,7 +1453,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     if (!s) continue;
     // A title flash runs as long as its title: no word budget, the title exactly.
     const flash = rules.opening && part.key === 'COLD_OPEN';
-    const words = flash ? null : checkWordBudget(s, part.words);
+    const words = flash ? null : checkWordBudget(s, part.words, part.aim);
     if (words) out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead, bridges.has(part.key) ? rules.openers : undefined), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...checkCitations(s, rules.evidence));
     if (rules.evidence) out.push(...checkSourcing(s, rules.evidence, rules.ownWords, rules.storyCount), ...checkWording(s, rules.evidence, rules.ownWords, rules.presenter));
@@ -1152,6 +1462,7 @@ export function validateFrame(sections: readonly FrameCheckSection[], rules: Fra
     if (around) out.push(...checkEcho(s, around, rules.ownWords));
   }
   if (rules.subscribeAsk) out.push(...checkSubscribeAsk(sections, rules.subscribeAsk.key));
+  if (rules.tagline) out.push(...checkHostLines(sections, rules.tagline));
   // The house voice (KI-898), over the parts together: never a title flash, which code writes from the title.
   const spoken = rules.parts.filter((p) => !(rules.opening && p.key === 'COLD_OPEN')).flatMap((p) => sections.find((x) => x.seq === p.seq) ?? []);
   out.push(...checkHouseVoice(spoken, { ownWords: rules.ownWords, bridges }));
@@ -1169,7 +1480,13 @@ function openingChecks(s: FrameCheckSection, key: string, rules: Pick<FrameRules
 /** The claim sets a version's `content.episode` records, prefixed as the frame's blocks cite them. */
 export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
   return {
-    parts: meta.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
+    parts: meta.parts.map((p) => ({
+      seq: p.seq,
+      key: p.key,
+      words: p.words,
+      ...(p.aim === undefined ? {} : { aim: p.aim }),
+      ahead: p.ahead,
+    })),
     resolvable: new Set(meta.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
     payoff: new Set(meta.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
     openers: new Set(meta.stories.flatMap((s) => (s.openers ?? []).map((k) => `${s.key}:${k}`))),
@@ -1177,6 +1494,7 @@ export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
     storyCount: meta.stories.length,
     ...(meta.opening ? { opening: { title: meta.opening.title, specifics: meta.opening.specifics } } : {}),
     ...(meta.subscribeAsk ? { subscribeAsk: { key: meta.subscribeAsk.key } } : {}),
+    ...(meta.tagline ? { tagline: meta.tagline } : {}),
   };
 }
 
@@ -1184,8 +1502,9 @@ export function rulesFromMeta(meta: EpisodeScriptMeta): FrameRules {
  * The SCRIPT gate's code pre-checks for a frame script (§7.4), run on a saved version: a word budget missed by more
  * than 15%, an unresolved claim key, a payoff before its story, a FRAMING block with a figure, and a part no fact
  * check has covered (fail closed: the version's `unchecked`); for an episode that opens on its title (SW-033), a cold
- * open that is not the title exactly and an INTRO that names a story's people, places, dates or figures. Each is a problem with the section it concerns, so a
- * send-back names the section to rewrite; none needs a model call.
+ * open that is not the title exactly and an INTRO that names a story's people, places, dates or figures; for a version
+ * that keeps its channel's tagline (KI-999), an introduction or a conclusion without it. Each is a problem with the
+ * section it concerns, so a send-back names the section to rewrite; none needs a model call.
  */
 export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly FrameCheckSection[]): FrameFinding[] {
   const rules = rulesFromMeta(meta);
@@ -1193,11 +1512,12 @@ export function framePrechecks(meta: EpisodeScriptMeta, sections: readonly Frame
   const out: FrameFinding[] = [];
   for (const part of rules.parts) {
     const s = sections.find((x) => x.seq === part.seq) ?? { seq: part.seq, key: part.key, blocks: [] };
-    const words = rules.opening && part.key === 'COLD_OPEN' ? null : checkWordBudget(s, part.words);
+    const words = rules.opening && part.key === 'COLD_OPEN' ? null : checkWordBudget(s, part.words, part.aim);
     if (words?.severity === 'PROBLEM') out.push(words);
     out.push(...checkClaimKeys(s, rules.resolvable), ...checkSpoilers(s, rules.payoff, part.ahead, bridges.has(part.key) ? rules.openers : undefined), ...checkFramingFigures(s, rules.ownWords, rules.storyCount), ...openingChecks(s, part.key, rules));
   }
   if (rules.subscribeAsk) out.push(...checkSubscribeAsk(sections, rules.subscribeAsk.key).filter((f) => f.severity === 'PROBLEM'));
+  if (rules.tagline) out.push(...checkHostLines(sections, rules.tagline).filter((f) => f.severity === 'PROBLEM'));
   for (const seq of meta.unchecked ?? []) {
     const s = { seq, key: meta.parts.find((p) => p.seq === seq)?.key ?? '?', blocks: [] };
     out.push(finding('UNCHECKED', 'PROBLEM', s, null, `${where(s)}: no fact check that answered has covered it: ${AWAITS_FACT_CHECK}`));
@@ -1342,7 +1662,7 @@ export interface EpisodeFrameContext {
 
 /** What a frame run checks its draft against, from its context (the parts of it the rules read). */
 export interface FrameRulesContext {
-  parts: readonly Pick<FramePart, 'seq' | 'key' | 'words' | 'ahead'>[];
+  parts: readonly (Pick<FramePart, 'seq' | 'key' | 'words' | 'ahead'> & Partial<Pick<FramePart, 'aim'>>)[];
   /** The stories in playback order; `hook` and `ending` (absent: not looked at) are what the parts around them echo. */
   stories: readonly (Pick<FrameStory, 'key' | 'title' | 'cited' | 'payoff'> & Partial<Pick<FrameStory, 'hook' | 'ending'>>)[];
   union: FrameEvidence;
@@ -1364,7 +1684,10 @@ export function frameRulesOf(c: FrameRulesContext): FrameRules & { ownWords: str
   const presenter = unique([c.channel.presenter?.name, ...(c.channel.presenter?.aliases ?? [])].map((x) => clean(x)).filter(Boolean));
   const ownWords = unique([c.channel.name, c.channel.tagline, ...presenter, c.episode.theme, c.episode.logline, ...c.stories.map((s) => s.title)].map((x) => clean(x)).filter(Boolean));
   return {
-    parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
+    parts: c.parts.map((p) => {
+      const aim = p.aim === undefined ? {} : { aim: p.aim };
+      return { seq: p.seq, key: p.key, words: p.words, ...aim, ahead: p.ahead };
+    }),
     resolvable: new Set(c.stories.flatMap((s) => s.cited.map((k) => `${s.key}:${k}`))),
     payoff: new Set(c.stories.flatMap((s) => s.payoff.map((k) => `${s.key}:${k}`))),
     openers: new Set(c.stories.flatMap((s) => openersOf(s).map((k) => `${s.key}:${k}`))),
@@ -1375,6 +1698,7 @@ export function frameRulesOf(c: FrameRulesContext): FrameRules & { ownWords: str
     storyCount: c.stories.length,
     ...(c.flash ? { opening: { title: c.flash.title, specifics: c.flash.specifics } } : {}),
     ...(c.subscribeAsk ? { subscribeAsk: { key: c.subscribeAsk.key } } : {}),
+    ...(clean(c.channel.tagline) ? { tagline: clean(c.channel.tagline) } : {}),
   };
 }
 
@@ -1574,7 +1898,8 @@ function renderClaims(union: EvidenceBase, keys: readonly string[]): string {
     .flatMap((k) => {
       const c = union.claim(k);
       if (!c) return [];
-      const lines = [`${k} [${c.verdict} · ${c.confidence}] ${c.statement}`];
+      // An interpretation is marked (KI-999): its verdict says how sure it is, not that it is somebody's view.
+      const lines = [`${k} [${c.verdict} · ${c.confidence}${c.claimType === 'INTERPRETATION' ? ' · INTERPRETATION' : ''}] ${c.statement}`];
       if (c.popularVersion) lines.push(`   popular version: ${c.popularVersion}`);
       if (c.notes) lines.push(`   notes: ${c.notes}`);
       const quotes = union.verifiedQuotes(k).slice(0, 2).map((q) => `"${clip(clean(q), 240)}"`);
@@ -1752,6 +2077,210 @@ function sectionsFromOutput(out: EpisodeScriptOutput, parts: readonly FramePart[
   return parts.filter((p) => write.has(p.seq)).map((p) => frameSection(p, out.parts.find((x) => x.key.trim() === p.key)?.blocks ?? []));
 }
 
+// ── Slips of form that code mends (KI-999) ───────────────────────────────────
+// A part keyed "Intro", a claim key in brackets or a name whose claim stands one line further on each started the paid
+// repair of every part, and in the fact check left a right correction unread. Code reads them where there is one way
+// to read them, and says so in the version's report; anything else goes to the repair, as before.
+
+/** A part's key as the answer may write it ("Intro", "Cold open", "T1 (S1 → S2)"); as written when it is none. */
+export function readPartKey(key: string, order: readonly string[]): string {
+  const known = (written: string | undefined) => order.find((k) => k.toUpperCase() === written?.toUpperCase());
+  return known(key.trim().replace(/[\s-]+/g, '_')) ?? known(/\p{L}[\p{L}\p{N}_]*/u.exec(key)?.[0]) ?? key.trim();
+}
+
+/** A claim key without what may differ in writing it: "s3:c2" and "S3:C002" are one claim. */
+const plainKey = (key: string) => key.toUpperCase().replace(/(\D)0+(?=\d)/g, '$1');
+
+/**
+ * Claim keys as an answer may write them: in brackets, several in one string, in small letters, without their zeros.
+ * One is read only when every key in it is exactly one key of the stories; else it is left as written, and refused.
+ */
+export function readClaimKeys(written: readonly string[], known: ReadonlySet<string>): string[] {
+  const read = (raw: string): string[] => {
+    const whole = raw.trim();
+    if (!whole || known.has(whole)) return whole ? [whole] : [];
+    const found = whole
+      .replace(/["'`()[\]{}]/g, ' ')
+      .split(/[\s,;]+/)
+      .filter((x) => /\d/.test(x))
+      .map((x) => (known.has(x) ? [x] : [...known].filter((k) => plainKey(k) === plainKey(x))));
+    return found.length && found.every((x) => x.length === 1) ? found.flat() : [whole];
+  };
+  return unique(written.flatMap(read));
+}
+
+/** A block reference as a reviewer may write it ("block 6.4", "[6.4]"); as written when it holds none, or two. */
+export function readBlockRef(ref: string): string {
+  const found = unique([...ref.matchAll(/\d+\.\d+/g)].map((m) => m[0]));
+  return found.length === 1 ? found[0]! : ref.trim();
+}
+
+/** A fact check whose references are read as the blocks they name. */
+export function withBlockRefs(fact: EpisodeFactCheckOutput): EpisodeFactCheckOutput {
+  const at = <T extends { ref: string }>(x: T): T => ({ ...x, ref: readBlockRef(x.ref) });
+  const issues = fact.issues.map((i) => (i.ref === null ? i : { ...i, ref: readBlockRef(i.ref) }));
+  return { ...fact, issues, edits: fact.edits.map(at), removals: fact.removals.map(at) };
+}
+
+/** Lower-case words inside one name: "Vincent van Gogh", "the Queen of Norway". */
+const NAME_JOINT = anyOf(['of(?: the)?', ...'van von de der den del della la le du di da al bin'.split(' ')]);
+/** A name as a text writes it: capitalised words side by side. */
+const NAME_RUN = new RegExp(
+  `(?<![\\p{L}\\p{N}'’-])\\p{Lu}[\\p{L}\\p{N}'’-]*` +
+    `(?:[^\\S\\n]+(?:${NAME_JOINT}[^\\S\\n]+){0,2}\\p{Lu}[\\p{L}\\p{N}'’-]*)*`,
+  'gu',
+);
+/** The capitalised words of each name in a text ("Stockholm's Lars Holm" is two names). */
+const nameRuns = (text: string): string[][] =>
+  [...text.matchAll(NAME_RUN)]
+    .flatMap((m) => m[0].split(/(?<=['’]s|s['’])\s+/u))
+    .map((run) => rawWords(run).filter((w) => /^\p{Lu}/u.test(w)));
+
+/** Words a line opens on that are no part of the name after them ("In Stockholm", "For Holm"), beside PLAIN_OPENERS. */
+const BEFORE_A_NAME = new Set(
+  'a i in on at by to of up as if so he we it my no is do an or for into onto near towards half almost like'.split(' '),
+);
+
+/** Whether a capitalised word is part of the name it stands in: not a month, a pronoun or an opening "When". */
+function inName(word: string, next: string | undefined, opens: boolean, names: ReadonlySet<string>): boolean {
+  const lower = wordTokens(word)[0] ?? '';
+  if (!lower || BEFORE_A_NAME.has(lower)) return false;
+  // "Hope Holm": a common word that is a person's name too is hers.
+  if (opens && !NAMES_TOO.has(lower) && namesNobody(word, next, names)) return false;
+  return lower.length < 3 || unknownProperNouns(`and ${word}`, { has: () => false }).length > 0;
+}
+
+/**
+ * The claims to cite for the names a block says and its own claims do not hold: a neighbour's claim in the story the
+ * block already cites. Only when no other story holds the name, the claim's verdict fits the block as it is worded,
+ * and it is no payoff still to come. The fact checker then reads the block beside it, as beside any claim it cites.
+ *
+ * The claim is there for the name and excuses nothing else: it is not added when a figure, a date, a year or a
+ * quotation of the block would be sourced by it too (the claim that names Stockholm gives forty-one guards, not the
+ * forty-one paintings of the line), nor when it holds only a part of the name ("Lars Holm" by a claim on Anna Holm).
+ */
+function claimsForNames(
+  b: Pick<EpisodeScriptBlock, 'text' | 'infoClass'>,
+  keys: readonly string[],
+  ahead: readonly string[],
+  rules: FrameRules,
+): { name: string; key: string }[] {
+  const { evidence } = rules;
+  if (!evidence || b.infoClass === 'FRAMING' || !keys.length) return [];
+  const own = ownTextOf(rules.ownWords ?? [], rules.storyCount);
+  const said = sentences(b.text);
+  const tokensOf = (ws: readonly string[]) => ws.flatMap((w) => wordTokens(w));
+  const capitals = (key: string) => new Set(nameRuns(evidence.textFor([key])).flatMap(tokensOf));
+  const fits = (key: string) => {
+    const verdict = evidence.claim(key)?.verdict;
+    if (!verdict || (rules.payoff.has(key) && ahead.includes(storyOfKey(key)))) return false;
+    if (verdict === 'ESTABLISHED') return true;
+    return b.infoClass === 'UNCERTAIN' && WORDING[verdict]?.pattern.test(b.text) === true;
+  };
+  // What the block says that these claims do not give, its names apart.
+  const lacks = (cites: readonly string[]) => {
+    const figures = citedFigures(evidence.textFor(cites));
+    const quotes = looseQuotes(b.text, cites, evidence, rules.ownWords ?? []);
+    return JSON.stringify([said.map((x) => looseFigures(x, figures, own.numbers)), quotes]);
+  };
+  const known = new Set([...own.tokens, ...wordTokens(evidence.textFor(keys))]);
+  const names = unique(said.flatMap((x) => unknownNames(x, known, evidence)));
+  const inNames = openingNames(evidence);
+  /** Each whole name of the block a word stands in. */
+  const wholes = new Map(
+    names.map((name) => {
+      const runs = said.flatMap((x) => {
+        const first = rawWords(x)[0];
+        return nameRuns(x).flatMap((run, r) => {
+          const parts = run.filter((w, i) => inName(w, run[i + 1], r === 0 && i === 0 && w === first, inNames));
+          return run.includes(name) ? [tokensOf(parts)] : [];
+        });
+      });
+      return [name, runs] as const;
+    }),
+  );
+  /** Whether a claim gives a name whole: its words in one name of the claim, or plain words of it ("the captain"). */
+  const gives = (key: string, name: string): boolean => {
+    const text = evidence.textFor([key]);
+    const plain = new Set(tokensOf(rawWords(text).filter((w) => /^\p{Ll}/u.test(w))));
+    const runs = nameRuns(text).map((run) => new Set(tokensOf(run)));
+    const holds = (whole: readonly string[]) =>
+      runs.some((run) => whole.some((w) => run.has(w)) && whole.every((w) => run.has(w) || plain.has(w)));
+    const said = wholes.get(name)!.filter((whole) => whole.length > 0);
+    return (said.length ? said : [wordTokens(name)]).every(holds);
+  };
+  const out: { name: string; key: string }[] = [];
+  const given = (name: string) => out.some((x) => gives(x.key, name));
+  for (const name of names) {
+    if (given(name)) continue;
+    const holding = [...rules.resolvable].filter((key) => wordTokens(name).every((w) => capitals(key).has(w))).sort();
+    const [story, ...others] = unique(holding.map(storyOfKey));
+    if (others.length || !keys.some((k) => storyOfKey(k) === story)) continue;
+    const cites = [...keys, ...out.map((x) => x.key)];
+    const key = holding.find((k) => {
+      const words = new Set(wordTokens(evidence.textFor([k])));
+      const excused = names.filter((n) => words.has(wordTokens(n)[0]!) && !given(n));
+      return fits(k) && excused.every((n) => gives(k, n)) && lacks([...cites, k]) === lacks(cites);
+    });
+    if (key) out.push({ name, key });
+  }
+  return out;
+}
+
+/** What code read or added in an answer, and in which part. */
+interface Mend {
+  part: string;
+  what: string;
+  /** A claim code added to a block for a name in its words. */
+  added?: { key: string; name: string };
+}
+
+const citedToo = (at: string, x: { key: string; name: string }) => `${at}: ${x.key} is cited too, for the name "${x.name}"`;
+
+/**
+ * The mends of the version each part is kept in. A repair is shown the draft as code mended it: where it copied a claim
+ * that code had added, nobody else says so, so that one mend of the writer's draft is told of the block that has it now.
+ */
+export function mendsKept(writer: readonly Mend[], repair: readonly Mend[], parts: readonly { key: string; seq: number; repaired: boolean; blocks: readonly { claimKeys: readonly string[] }[] }[]): string[] {
+  return parts.flatMap((p) => {
+    const own = (from: readonly Mend[]) => from.filter((m) => m.part === p.key);
+    if (!p.repaired) return own(writer).map((m) => m.what);
+    const copied = own(writer).flatMap(({ added }) => {
+      if (!added || own(repair).some((m) => m.added?.key === added.key)) return [];
+      const n = p.blocks.findIndex((b) => b.claimKeys.includes(added.key));
+      return n < 0 ? [] : [citedToo(`Block ${p.seq}.${n + 1}`, added)];
+    });
+    return [...copied, ...own(repair).map((m) => m.what)];
+  });
+}
+
+/** A writer's (or the repair's) answer with its slips of form mended, and each mend told (KI-999). */
+export function mendFrameOutput(
+  out: EpisodeScriptOutput,
+  rules: FrameRules,
+): { out: EpisodeScriptOutput; mends: Mend[] } {
+  const mends: Mend[] = [];
+  const parts = out.parts.map((p) => {
+    const key = readPartKey(p.key, rules.parts.map((x) => x.key));
+    const part = rules.parts.find((x) => x.key === key);
+    const mended = (what: string) => mends.push({ part: key, what });
+    if (key !== p.key.trim()) mended(`The part "${p.key.trim()}" is read as ${key}`);
+    // An introduction that names no story cites no claim: none is added there.
+    const cites = part && !(rules.opening && key === 'INTRO') ? part : null;
+    const blocks = p.blocks.filter((b) => clean(b.text)).map((b, i) => {
+      const at = `Block ${part?.seq ?? key}.${i + 1}`;
+      const written = unique(b.claimKeys.map((k) => k.trim()).filter(Boolean));
+      const keys = readClaimKeys(written, rules.resolvable);
+      if (!sameKeys(keys, written)) mended(`${at}: ${quoted(written)} is read as ${keys.join(', ')}`);
+      const added = cites ? claimsForNames(b, keys, cites.ahead, rules) : [];
+      for (const { key: claim, name } of added) mends.push({ part: key, what: citedToo(at, { key: claim, name }), added: { key: claim, name } });
+      return { ...b, claimKeys: unique([...keys, ...added.map((x) => x.key)]) };
+    });
+    return { ...p, key, blocks };
+  });
+  return { out: { ...out, parts }, mends };
+}
+
 const asCheck = (sections: readonly DraftSection[]): FrameCheckSection[] => sections.map((s) => ({ seq: s.sequence, key: s.key, blocks: s.blocks }));
 
 // ── Saved frame versions ─────────────────────────────────────────────────────
@@ -1815,12 +2344,17 @@ interface PatchOutcome {
   draft: ScriptDraft;
   changes: ScriptReviewChange[];
   keyMap: Map<string, string | null>;
+  /** The claim keys of its kept changes that code had to read (KI-999). */
+  mends: string[];
 }
 
 type Uid = string;
 
-/** Judge each change of the fact checker's patch on its own (kept when it adds no problem the checks find), then all kept changes together. */
-export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allowed: ReadonlySet<number>, problems: (d: ScriptDraft) => FrameFinding[]): PatchOutcome {
+/**
+ * Judge each change of the fact checker's patch on its own (kept when it adds no problem the checks find), then all
+ * kept changes together. `known`: the stories' claim keys, to read a key written a little differently (readClaimKeys).
+ */
+export function applyFramePatch(draft: ScriptDraft, patch: EpisodeFactCheckOutput, allowed: ReadonlySet<number>, problems: (d: ScriptDraft) => FrameFinding[], known: ReadonlySet<string> = new Set()): PatchOutcome {
   const uids = new WeakMap<DraftBlock, Uid>();
   const shown = new Map<string, Uid>();
   for (const s of draft.sections) {
@@ -1864,6 +2398,7 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
   });
   const changes: ScriptReviewChange[] = [];
   const kept = new Map<string, Uid | null>();
+  let mends: string[] = [];
   let work = draft;
   let current = judge(work);
   const start = current;
@@ -1871,7 +2406,7 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
   for (const c of proposals(patch, 'FACT_CHECKER')) {
     const section = parseRef(c.ref)?.sequence ?? null;
     const record = { id: c.id, reviewer: 'FACT_CHECKER' as const, type: c.type, section, ref: c.ref, savedRef: null, reason: c.reason };
-    const tried = tryChange(work, c, shown, allowed, uids);
+    const tried = tryChange(work, c, shown, allowed, uids, known);
     if ('skip' in tried) {
       changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'SKIPPED', rulesImpacted: [], rejectionReason: tried.skip });
       continue;
@@ -1886,6 +2421,7 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
     const resolved = added(after, current).map((f) => `resolves ${f.kind}`);
     changes.push({ ...record, originalText: tried.original, proposedText: tried.proposed, status: 'ACCEPTED', rulesImpacted: [...new Set(resolved)], rejectionReason: null });
     kept.set(c.id, tried.uid);
+    if (tried.mend) mends.push(`Fact check, block ${c.ref}: ${tried.mend}`);
     work = next;
     current = after;
   }
@@ -1895,16 +2431,17 @@ export function applyFramePatch(draft: ScriptDraft, patch: FactCheckOutput, allo
   if (broken.length && changes.some((c) => c.status === 'ACCEPTED')) {
     for (const c of changes) if (c.status === 'ACCEPTED') Object.assign(c, { status: 'REJECTED', rulesImpacted: [...new Set(broken.map((f) => f.kind))], rejectionReason: `Final validation: the kept changes together add a problem — ${broken[0]!.detail}` });
     work = draft;
+    mends = [];
     kept.clear();
   }
   const finalKey = new Map(work.sections.flatMap((s) => s.blocks.map((b) => [uids.get(b)!, b.key] as const)));
   for (const c of changes) if (c.status === 'ACCEPTED') c.savedRef = kept.get(c.id) ? (finalKey.get(kept.get(c.id)!) ?? null) : null;
-  return { draft: work, changes, keyMap: new Map([...shown].map(([ref, uid]) => [ref, finalKey.get(uid) ?? null])) };
+  return { draft: work, changes, keyMap: new Map([...shown].map(([ref, uid]) => [ref, finalKey.get(uid) ?? null])), mends };
 }
 
-type Tried = { draft: ScriptDraft; original: string | null; proposed: string | null; uid: Uid | null } | { skip: string; original: string | null; proposed: string | null };
+type Tried = { draft: ScriptDraft; original: string | null; proposed: string | null; uid: Uid | null; mend?: string } | { skip: string; original: string | null; proposed: string | null };
 
-function tryChange(work: ScriptDraft, c: ProposedChange, shown: ReadonlyMap<string, Uid>, allowed: ReadonlySet<number>, uids: WeakMap<DraftBlock, Uid>): Tried {
+function tryChange(work: ScriptDraft, c: ProposedChange, shown: ReadonlyMap<string, Uid>, allowed: ReadonlySet<number>, uids: WeakMap<DraftBlock, Uid>, known: ReadonlySet<string>): Tried {
   if (c.type === 'INSERT') return { skip: 'A frame block is fixed where it stands: the fact check adds no block', original: null, proposed: clean(c.block?.text) || null };
   const uid = shown.get(c.ref);
   const proposed = c.type === 'EDIT' ? clean(c.edit?.text) || null : null;
@@ -1924,14 +2461,19 @@ function tryChange(work: ScriptDraft, c: ProposedChange, shown: ReadonlyMap<stri
   if (e.infoClass !== null && !(FRAME_BLOCK_CLASSES as readonly string[]).includes(e.infoClass)) return { skip: `${e.infoClass} is not a frame block's class (${FRAME_BLOCK_CLASSES.join(', ')})`, original: b.text, proposed };
   const text = clean(e.text) || b.text;
   const infoClass = (e.infoClass ?? b.infoClass) as FrameBlockClass;
-  const claimKeys = e.claimKeys ? [...new Set(e.claimKeys.map((k) => k.trim()).filter(Boolean))] : b.claimKeys;
+  const written = e.claimKeys && unique(e.claimKeys.map((k) => k.trim()).filter(Boolean));
+  // A framing line cites nothing, so an edit that makes one and names no claims has none (KI-999): the block's old
+  // claims stayed on it, and the change was refused for them.
+  const claimKeys = written ? readClaimKeys(written, known) : infoClass === 'FRAMING' ? [] : b.claimKeys;
+  const mended = written && !sameKeys(claimKeys, written);
+  const mend = mended ? `${quoted(written)} is read as ${claimKeys.join(', ')}` : undefined;
   if (text === b.text && infoClass === b.infoClass && sameKeys(claimKeys, b.claimKeys)) return { skip: 'It changes nothing', original: b.text, proposed: text };
   const delivery = { ...b.delivery, emphasis: b.delivery.emphasis.filter((x) => text.includes(x.text)) };
   const next: DraftBlock = { ...b, text, generatedText: text, infoClass, claimKeys, delivery, wordCount: spokenWordCount(text), estimatedDurationSec: blockDurationSec(text, delivery) };
   uids.set(next, uid);
   const blocks = [...section.blocks];
   blocks[i] = next;
-  return { draft: withBlocks(blocks), original: b.text, proposed: text, uid };
+  return { draft: withBlocks(blocks), original: b.text, proposed: text, uid, ...(mend ? { mend } : {}) };
 }
 
 // ── The job ──────────────────────────────────────────────────────────────────
@@ -2011,7 +2553,7 @@ function reviewCorrected(draft: ScriptDraft, base: ScriptDraft, write: ReadonlyS
 }
 
 const Unavailable = z.object({ unavailable: z.string() });
-const FactStep = z.union([FactCheckOutput, Unavailable]);
+const FactStep = z.union([EpisodeFactCheckOutput, Unavailable]);
 const RepairStep = z.union([EpisodeScriptOutput, Unavailable, z.object({ skipped: z.literal(true) })]);
 
 /** A draft and the problems the checks find in the parts a run writes (each with its part; a whole-script problem has none). */
@@ -2143,6 +2685,8 @@ class FrameRun {
 
     let draft: ScriptDraft;
     let repaired: number[] = [];
+    let repairMends: Mend[] = [];
+    const mends: string[] = [];
     const notes: string[] = [];
     if (mode === 'FACT_CHECK' || modelWrite.size === 0) {
       // 1–2. No writer and no repair: the version as it stands (a fact check alone), or only the title flash to write.
@@ -2152,7 +2696,9 @@ class FrameRun {
     } else {
       // 1. The writer (never the title flash: code writes it).
       await this.ceiling.check();
-      const written = await this.steps.step('write', EpisodeScriptOutput, () => this.writing('write', episodeWriterSystemPrompt(opening), this.writerPrompt(modelWrite, base, brief)));
+      const answer = await this.steps.step('write', EpisodeScriptOutput, () => this.writing('write', episodeWriterSystemPrompt(opening), this.writerPrompt(modelWrite, base, brief)));
+      // Slips of form are read before the checks (KI-999): none of them is worth the paid repair.
+      const { out: written, mends: mended } = mendFrameOutput(answer, rules);
       draft = assemble([...sectionsFromOutput(written, c.parts, modelWrite), ...flashSection]);
       const order = c.parts.map((p) => p.key);
       const asked = c.parts.filter((p) => modelWrite.has(p.seq));
@@ -2173,13 +2719,16 @@ class FrameRun {
           notes.push(`Repair unavailable: ${repair.unavailable} (the writer's draft is kept, with its ${problems.length} problem(s))`);
           await ctx.progress(`The repair could not run (${clip(repair.unavailable, 140)}): the writer's draft is kept, and the gate reports its problems`);
         } else if ('parts' in repair) {
-          const next = assemble([...sectionsFromOutput(repair, c.parts, modelWrite), ...flashSection]);
-          const nextProblems = [...checkParts(repair.parts.map((p) => p.key.trim()), asked, order), ...inWritten(findings(next))];
+          const again = mendFrameOutput(repair, rules);
+          const next = assemble([...sectionsFromOutput(again.out, c.parts, modelWrite), ...flashSection]);
+          const nextParts = checkParts(again.out.parts.map((p) => p.key), asked, order);
+          const nextProblems = [...nextParts, ...inWritten(findings(next))];
           const whole = (d: ScriptDraft) => [...checkParts(d.sections.filter((x) => modelWrite.has(x.sequence) && x.blocks.length).map((x) => x.key), asked, order), ...inWritten(findings(d))];
           const kept = keepRepair({ draft, problems }, { draft: next, problems: nextProblems }, modelWrite, whole);
           const lost = next.sections.filter((x) => modelWrite.has(x.sequence) && !x.blocks.length && before.sections.some((y) => y.sequence === x.sequence && y.blocks.length)).map((x) => x.sequence);
           draft = kept.draft;
           repaired = kept.parts.sort((x, y) => x - y);
+          repairMends = again.mends;
           await ctx.progress(
             repaired.length
               ? `The repair is kept for section${repaired.length > 1 ? 's' : ''} ${repaired.join(', ')}: ${kept.problems.length} problem(s) left of ${problems.length}${lost.length ? ` (it dropped or emptied section${lost.length > 1 ? 's' : ''} ${lost.join(', ')}: the writer's kept)` : ''}`
@@ -2188,6 +2737,10 @@ class FrameRun {
           );
         }
       } else await this.steps.skip('repair');
+      // What was mended in the version each part is kept in: the repair's, or the writer's.
+      const theirs = c.parts.filter((p) => modelWrite.has(p.seq));
+      const blocksOf = (seq: number) => draft.sections.find((s) => s.sequence === seq)?.blocks ?? [];
+      mends.push(...mendsKept(mended, repairMends, theirs.map((p) => ({ key: p.key, seq: p.seq, repaired: repaired.includes(p.seq), blocks: blocksOf(p.seq) }))));
     }
 
     // 3. The fact checker, on the parts this run covers, against the union of the stories' evidence.
@@ -2203,15 +2756,18 @@ class FrameRun {
     if ('unavailable' in fact) notes.push(`Fact check unavailable: ${fact.unavailable}${unchecked.length ? ` (section${unchecked.length > 1 ? 's' : ''} ${unchecked.join(', ')} unchecked)` : ''}`);
     else {
       // The fact checker may correct the parts it covers, never the title flash (the title, read aloud as it is).
-      const outcome = applyFramePatch(draft, fact, new Set([...covered].filter((n) => n !== flashPart?.seq)), findings);
+      const read = withBlockRefs(fact);
+      const allowed = new Set([...covered].filter((n) => n !== flashPart?.seq));
+      const outcome = applyFramePatch(draft, read, allowed, findings, rules.resolvable);
       draft = outcome.draft;
       reviewChanges = outcome.changes;
       keyMap = outcome.keyMap;
+      mends.push(...outcome.mends);
       const resolutionOf = { draft, changes: outcome.changes, keyMap: outcome.keyMap, notes: [] } satisfies ReviewOutcome;
       const checkedText = new Map(allBlocks(draft).map((b) => [b.key, b.text]));
       factCheck = {
         verdict: fact.verdict,
-        issues: fact.issues.map((i) => {
+        issues: read.issues.map((i) => {
           const r = issueResolution(i.ref, resolutionOf);
           const text = r.ref ? checkedText.get(r.ref) : undefined;
           return { ref: r.ref, severity: i.severity, kind: i.kind, note: i.note, resolution: r.resolution, ...(text !== undefined && r.resolution.startsWith('open') ? { checkedText: text } : {}) } satisfies ScriptIssue;
@@ -2235,19 +2791,20 @@ class FrameRun {
     // 4. The quality report and the version.
     const final = findings(draft);
     const missing = checkParts(draft.sections.filter((s) => s.blocks.length).map((s) => s.key), c.parts);
-    const report = frameReport([...missing, ...final], { factCheck, carried, unavailable: 'unavailable' in fact ? fact.unavailable : null, unchecked, stories: c.stories, subscribeAsk: Boolean(c.subscribeAsk), titleFlash: Boolean(c.flash) });
+    const report = frameReport([...missing, ...final], { factCheck, carried, unavailable: 'unavailable' in fact ? fact.unavailable : null, unchecked, stories: c.stories, subscribeAsk: Boolean(c.subscribeAsk), titleFlash: Boolean(c.flash), tagline: Boolean(rules.tagline), mends });
     const blocks = allBlocks(draft);
     const words = blocks.reduce((n, b) => n + b.wordCount, 0);
     const durationSec = round1(blocks.reduce((n, b) => n + b.estimatedDurationSec, 0));
     const record: EpisodeScriptMeta = {
       episodeId: c.episode.id,
       orderVersion: c.episode.orderVersion,
-      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, ahead: p.ahead })),
+      parts: c.parts.map((p) => ({ seq: p.seq, key: p.key, words: p.words, aim: p.aim, ahead: p.ahead })),
       stories: c.stories.map((s) => ({ key: s.key, projectId: s.projectId, scriptId: s.scriptId, scriptVersion: s.scriptVersion, voiceAssemblyId: s.voiceAssemblyId, cited: s.cited, payoff: s.payoff, openers: openersOf(s) })),
       ownWords,
       unchecked,
       ...(c.flash ? { opening: { style: 'TITLE_FLASH' as const, title: c.flash.title, specifics: c.flash.specifics } } : {}),
       ...(c.subscribeAsk ? { subscribeAsk: { key: c.subscribeAsk.key } } : {}),
+      ...(rules.tagline ? { tagline: rules.tagline } : {}),
     };
     // What the gate and the later stages read the version by: validated before it is saved.
     const parsedMeta = EpisodeScriptMeta.safeParse(record);
@@ -2358,12 +2915,29 @@ class FrameRun {
     const c = this.context;
     const keys = [...new Set(allBlocks(draft).flatMap((b) => b.claimKeys))].filter((k) => c.union.has(k));
     const only = write.size === c.parts.length ? null : write;
+    // KI-999: without the stories the checker cut the thoughts that carry one into the next, could not see an ending
+    // told too early, and without the lengths its own cuts were refused.
+    const lengths = c.parts.map((p) => {
+      const title = c.flash && p.role === 'COLD_OPEN';
+      return `- ${p.seq}. ${p.key}: ${title ? 'the title, left as it is' : `${p.words.min} to ${p.words.max} words`}`;
+    });
+    const stories = c.stories.flatMap((s) => {
+      const heard = c.parts.filter((p) => !p.ahead.includes(s.key)).map((p) => p.key);
+      const when = `already heard in ${heard.join(', ')}; still to come before that`;
+      return ['', `## ${s.key} — ${s.title} (${when})`, ...s.narration.map((b) => renderStoryBlock(s.key, b))];
+    });
     return [
       `Episode: ${c.episode.theme || c.episode.logline} — running order v${c.episode.orderVersion} (${c.order.join(' · ')})`,
       `Stories: ${c.stories.map((s) => `${s.key} ${s.title}`).join('; ')}`,
       '',
       `# The frame script${only ? ` — check only section${only.size > 1 ? 's' : ''} ${[...only].join(', ')}; the others are shown for context` : ''}`,
       renderFrameDraft(draft.sections),
+      '',
+      '# The length of each part, in spoken words (a change that leaves a part outside it is refused: replace what you cut, do not only cut)',
+      ...lengths,
+      '',
+      '# The stories in playback order, as they are approved and narrated (shown to check the frame against: only the frame may be changed)',
+      ...stories,
       '',
       `# Evidence: the ${keys.length} claims the frame cites, with their verdicts`,
       renderClaims(c.union, keys) || '(none)',
@@ -2390,7 +2964,7 @@ class FrameRun {
   private async call<T>(step: EpisodeScriptStep, system: string, content: string, effort: ReasoningEffort = this.cfg.effort[step]): Promise<T> {
     const { ctx, cfg } = this;
     const task = EPISODE_SCRIPT_TASKS[step];
-    const schema = (step === 'factCheck' ? FactCheckOutput : EpisodeScriptOutput) as unknown as z.ZodType<T>;
+    const schema = (step === 'factCheck' ? EpisodeFactCheckOutput : EpisodeScriptOutput) as unknown as z.ZodType<T>;
     const r = await ctx.callProvider(
       'ai',
       'generateObject',
@@ -2438,7 +3012,7 @@ class FrameRun {
 }
 
 function summarize(x: unknown): Record<string, unknown> {
-  const o = x as Partial<EpisodeScriptOutput & FactCheckOutput>;
+  const o = x as Partial<EpisodeScriptOutput & EpisodeFactCheckOutput>;
   if (Array.isArray(o.parts)) return { parts: o.parts.length, blocks: o.parts.reduce((n, p) => n + p.blocks.length, 0) };
   return { issues: o.issues?.length ?? 0, edits: o.edits?.length ?? 0, removals: o.removals?.length ?? 0 };
 }
@@ -2478,11 +3052,18 @@ const OPENING_CHECK: FrameCheck = { id: 'episode.opening', label: 'The title sai
 /** The check of a frame written with the episode's one ask to subscribe (SW-055); a frame without it is not shown one. */
 const SUBSCRIBE_CHECK: FrameCheck = { id: 'episode.subscribe', label: 'One ask to subscribe, straight after the first story', kinds: ['SUBSCRIBE'] };
 
+/** The check of a frame whose channel has a tagline (KI-999); a channel without one is not shown it. */
+const HOST_CHECK: FrameCheck = {
+  id: 'episode.host-lines',
+  label: 'Hello, the tagline and goodbye',
+  kinds: ['HOST_LINES'],
+};
+
 /**
  * Every check of the report that holds findings of the coded checks, the conditional ones included. The rest of its
  * rows are not findings: the fact check's (episode.fact-check, episode.fact-checked) and episode.narration.
  */
-export const FRAME_CHECKS: readonly FrameCheck[] = [...CHECKS, OPENING_CHECK, SUBSCRIBE_CHECK];
+export const FRAME_CHECKS: readonly FrameCheck[] = [...CHECKS, OPENING_CHECK, SUBSCRIBE_CHECK, HOST_CHECK];
 
 /** The sections a check's rewrite needs (KI-979), once each and in order; none when one of them is not known. */
 const sectionsOfCheck = (at: readonly (number | null)[]): { sections?: number[] } =>
@@ -2491,18 +3072,24 @@ const sectionsOfCheck = (at: readonly (number | null)[]): { sections?: number[] 
 /**
  * The frame's quality report: one check per kind of finding, the fact check's open critical issues, and the measured
  * inputs. `subscribeAsk`: the frame was written with the episode's one ask to subscribe (SW-055), which is checked too;
- * `titleFlash`: it opens on its title (SW-033), checked too. A finding is never dropped: one of a conditional check
- * shows that check whatever the caller said.
+ * `titleFlash`: it opens on its title (SW-033), checked too; `tagline`: its channel has one (KI-999), checked too. A
+ * finding is never dropped: one of a conditional check shows that check whatever the caller said. `mends`: what code
+ * put right in the paid answers (KI-999), listed with the report.
  *
  * A check that is not PASS names the `sections` its result rests on (its problems', else its warnings'; KI-979), so
  * "rewrite what failed" can send those parts alone. It names none when a finding is about the whole script.
  */
 export function frameReport(
   findings: readonly FrameFinding[],
-  extra: { factCheck: ScriptContent['factCheck']; carried: readonly ScriptIssue[]; unavailable: string | null; unchecked?: readonly number[]; stories: readonly Pick<FrameStory, 'key' | 'measured'>[]; subscribeAsk?: boolean; titleFlash?: boolean },
+  extra: { factCheck: ScriptContent['factCheck']; carried: readonly ScriptIssue[]; unavailable: string | null; unchecked?: readonly number[]; stories: readonly Pick<FrameStory, 'key' | 'measured'>[]; subscribeAsk?: boolean; titleFlash?: boolean; tagline?: boolean; mends?: readonly string[] },
 ): QualityReport {
   const holds = (c: FrameCheck) => findings.some((f) => c.kinds.includes(f.kind));
-  const shown = FRAME_CHECKS.filter((c) => (c === OPENING_CHECK ? extra.titleFlash || holds(c) : c === SUBSCRIBE_CHECK ? extra.subscribeAsk || holds(c) : true));
+  const asked = new Map<FrameCheck, boolean | undefined>([
+    [OPENING_CHECK, extra.titleFlash],
+    [SUBSCRIBE_CHECK, extra.subscribeAsk],
+    [HOST_CHECK, extra.tagline],
+  ]);
+  const shown = FRAME_CHECKS.filter((c) => !asked.has(c) || asked.get(c) || holds(c));
   const checks: QualityCheck[] = shown.map((c) => {
     const fs = findings.filter((f) => c.kinds.includes(f.kind));
     const problems = fs.filter((f) => f.severity === 'PROBLEM');
@@ -2515,7 +3102,7 @@ export function frameReport(
     id: 'episode.fact-check',
     label: 'Fact check',
     status: open.length ? 'FAIL' : 'PASS',
-    detail: open.length ? open.map((i) => `${i.ref}: ${i.note} (${i.resolution})`).join('; ') : (extra.factCheck?.verdict ?? 'No open fact issue'),
+    detail: open.length ? open.map((i) => `${i.ref}: ${i.kind === 'SPOILER' ? 'gives a story away before it plays: ' : ''}${i.note} (${i.resolution})`).join('; ') : (extra.factCheck?.verdict ?? 'No open fact issue'),
     metric: open.length,
     threshold: 0,
     ...sectionsOfCheck(open.map((i) => (i.ref === null ? null : (parseRef(i.ref)?.sequence ?? null)))),
@@ -2540,7 +3127,7 @@ export function frameReport(
     passed: checks.every((c) => c.status !== 'FAIL'),
     generatedAt: new Date().toISOString(),
     checks,
-    normalizations: [],
+    normalizations: [...(extra.mends ?? [])],
     coherenceIssues: [],
     measurements: [],
   };

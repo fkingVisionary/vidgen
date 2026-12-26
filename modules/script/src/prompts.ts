@@ -374,16 +374,46 @@ export function episodeStoryRules(minutesEach: { min: number; max: number }): st
   return `THIS SCRIPT IS ONE STORY OF AN ANTHOLOGY EPISODE — ${long}, and complete in itself. It will be shown again in other episodes and on its own, so it must stand without anything around it.
 - It opens on its own hook: the architecture's cold open is the first block, nothing comes before it, and the hook has landed within the first 20 seconds.
 - It has a whole shape inside that length: a beginning, development, escalation and a payoff — the moment that makes the viewer say "wait, what?" and its resolution — and the payoff comes in the last 20% of the runtime.
-- It never refers to the episode, to other stories, to a presenter or host, or to the channel. Never write "welcome back", "next story", "next up", "in this episode", "the previous story", "subscribe" or "like and …": the episode's presenter says what joins the stories, the story never does.`;
+- It never refers to the episode, to other stories, to a presenter or host, or to the channel. Never write "welcome back", "next story", "next up", "in this episode", "the previous story", "subscribe" or "like and …": the episode's presenter says what joins the stories, the story never does.
+
+${TOLD_NOT_FOOTNOTED}`;
 }
+
+/** A claim that is somebody's conclusion (ROWS3-4): the same words to a story's writers, its fact checker and the presenter's. */
+export const SOMEBODYS_VIEW = `- A claim marked INTERPRETATION is what somebody concluded, not what happened. Say whose view it is in the same block, in plain words (the police believed, the court found, her biographers think), and never state it as the event itself, however sure its verdict is.`;
+
+/**
+ * KI-999: how a story says where it comes from. Every hedge in quotes after a verdict's arrow passes that verdict's own
+ * rule (rules.ts WORDING, held by a test): a writer who uses the words offered here is never refused for them.
+ */
+const TOLD_NOT_FOOTNOTED = `HOW THE STORY SAYS WHERE IT COMES FROM — it is told, never footnoted. "According to" before sentence after sentence is a footnote read aloud.
+- Say it once, as part of the story: early, but never in the first two sentences, and by who that person is or what they did, as far as the evidence says it ("a reporter who spent months with the gang", "the one guard who wrote it down"). A name alone tells a listener nothing.
+- After that, tell it. Where a claim's verdict asks for a doubt, one plain word carries it, in the sentence that says the claim:
+  PROBABLE → ("probably", "it seems", "the records suggest", "reportedly");
+  UNVERIFIED → ("reportedly", "nobody can confirm it", "there's no way to check").
+  "Probably" belongs to PROBABLE claims only. Vary the words: none of them more than five times in the story. Never drop a doubt to lose a name: the plain word stays.
+- Name a source again only where two accounts disagree, or where a real person is accused of something: an accusation always keeps the source it comes from. At most four sentences of the whole story name a source, and otherwise never two within three sentences.
+- Never name a source in the block that lands the answer or in the last sentence. If the answer needs one, the block before it says who found it out.
+- The last sentence of the story is a short one, and it says what happened.
+${SOMEBODYS_VIEW}
+- What a person said in another language is told as reported speech, close to the source and without quotation marks (she writes that the river has already frozen): a translation is nobody's exact words.`;
+
+/**
+ * What a story's fact checker is told of all this: the writers' paragraph does not reach it, and a checker that does
+ * not know the rule would put the name of the source back into every sentence.
+ */
+export const STORY_FACT_CHECK = `THIS SCRIPT IS ONE STORY OF AN ANTHOLOGY EPISODE, told and not footnoted: it says once who it comes from, and after that one plain word carries the doubt.
+- A hedge that fits its claim's verdict is enough: do not add the name of a source, or "according to", to a sentence that has one. Put a source back only where two accounts disagree or a real person is accused of something and the block does not say who accuses them.
+${SOMEBODYS_VIEW}`;
 
 /**
  * What a story's script adds to PROMPT_VERSION: its prompts carry the story paragraph and what it is told of the
  * episode's other stories (told.ts). Bump it whenever either changes (story-2, KI-972: the owner's words on another
  * story under their own heading, how the other stories open and close, and the length the episode has left; story-3,
- * KI-974: what a block must show is a thing or a person, never a label, see SPOKEN_MARKING).
+ * KI-974: what a block must show is a thing or a person, never a label, see SPOKEN_MARKING; story-4, KI-999: the story
+ * says once where it comes from and is then told, the words of doubt by verdict, and whose view an interpretation is).
  */
-export const EPISODE_STORY_PROMPT_SUFFIX = '+story-3';
+export const EPISODE_STORY_PROMPT_SUFFIX = '+story-4';
 
 /**
  * The prompt version a script records, and its saved progress is kept under: PROMPT_VERSION for every script but an
@@ -394,9 +424,13 @@ export function scriptPromptVersion(episodeStory: boolean): string {
   return episodeStory ? `${PROMPT_VERSION}${EPISODE_STORY_PROMPT_SUFFIX}` : PROMPT_VERSION;
 }
 
-/** A story of an anthology episode gets its paragraph (`story`: its length in minutes); every other script's prompt is returned as it is. */
-export function withEpisodeStory(system: string, story: { min: number; max: number } | null): string {
-  return story ? `${system}\n\n${episodeStoryRules(story)}` : system;
+/**
+ * A story of an anthology episode gets its paragraph (`story`: its length in minutes), and its fact checker the few
+ * lines that concern the facts; every other script's prompt is returned as it is.
+ */
+export function withEpisodeStory(system: string, story: { min: number; max: number } | null, reader: 'writer' | 'factChecker' = 'writer'): string {
+  if (!story) return system;
+  return `${system}\n\n${reader === 'factChecker' ? STORY_FACT_CHECK : episodeStoryRules(story)}`;
 }
 
 export function withFictionPolicy(system: string, policy: 'allowed' | 'forbidden'): string {
@@ -412,10 +446,18 @@ export function withFictionPolicy(system: string, policy: 'allowed' | 'forbidden
  *
  * KI-974: the same channel draws no words on its scenes, so the last line asks for things and people as what a block
  * must show: a label or a written figure asked for here is one its storyboard may not draw.
+ *
+ * KI-999: the words offered are by verdict, and each passes that verdict's own rule (a test holds them to it): the
+ * script was refused for "later tales said…", "nobody knows" and other words this paragraph itself had asked for.
  */
 export const SPOKEN_MARKING = `THE CHANNEL MARKS HONESTY IN WORDS — no label is drawn on screen: no "A later tale", no "Reconstruction", no "Imagined" tag. The narration is the only marking, so the words must carry it.
-- A legend, a later tale, a rumour or a claim the records do not support is said to be one in the same sentence that tells it: "later tales said…", "legend has it…", "the story goes…", "nobody can prove…", "the records don't say so".
-- Anything uncertain carries its hedge in the sentence that says it ("probably", "reportedly", "the accounts differ", "nobody knows").
+- A legend, a later tale, a rumour or a claim the records do not support is said to be one in the same sentence that tells it, in the words its verdict takes:
+  MYTH → the version people tell ("legend has it", "the story goes", "the famous version");
+  UNVERIFIED → what nobody can check ("reportedly", "supposedly", "nobody can confirm it", "there's no way to check").
+- Anything else uncertain carries its hedge in the sentence that says it:
+  PROBABLE → ("probably", "it seems", "reportedly");
+  DISPUTED → ("the accounts differ", "historians disagree", "it's not clear").
+  "Probably" is for PROBABLE claims only: said of anything else, it promises more than the evidence does.
 - An imagined scene or a composite figure, where the channel allows one, is introduced as imagined in the words over it ("picture this", "imagine", "let's say").
 - Never drop a hedge to tighten a line: a tale told without its hedge would be shown as fact.
 - What a block must show is things and people: never labels, cards, stamps, scoreboards, split screens or written figures.`;

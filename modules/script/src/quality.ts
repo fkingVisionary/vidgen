@@ -28,7 +28,7 @@ const GROUPS: { id: string; label: string; kinds: ScriptFindingKind[] }[] = [
   { id: 'fact_check', label: "The fact checker's critical issues are fixed", kinds: ['OPEN_CRITICAL_FACT_ISSUE', 'FACT_RECHECK_REQUIRED'] },
   { id: 'story_shape', label: 'A story, not a lecture', kinds: ['CONSECUTIVE_FACTS', 'EXPOSITION_HEAVY', 'LOW_HUMAN_PRESENCE', 'QUESTION_POSED_LATE', 'BEAT_FROM_OTHER_SEQUENCE'] },
   { id: 'redundancy', label: 'Said once (deliberate echoes aside)', kinds: ['RETOLD_CONTENT', 'RECAP_SECTION', 'CLAIM_RETOLD', 'REFRAIN_LOST'] },
-  { id: 'exposition', label: 'Every fact earns its place', kinds: ['PASSENGER_FACT', 'SOURCE_CHATTER', 'NAME_LOAD'] },
+  { id: 'exposition', label: 'Every fact earns its place', kinds: ['PASSENGER_FACT', 'SOURCE_CHATTER', 'ATTRIBUTION_LOAD', 'SOURCE_UNINTRODUCED', 'NAME_LOAD'] },
   { id: 'meta_narration', label: 'The story, not the film about it', kinds: ['META_NARRATION', 'EPISODE_REFERENCE'] },
   { id: 'introductions', label: 'People and devices introduced once, plainly', kinds: ['DEVICE_RELABELLED', 'DEVICE_LABEL_STACKED', 'DEVICE_UNINTRODUCED', 'PERSON_UNINTRODUCED'] },
   { id: 'reconstruction_budget', label: 'Reconstruction and fiction within budget', kinds: ['RECONSTRUCTION_BUDGET'] },

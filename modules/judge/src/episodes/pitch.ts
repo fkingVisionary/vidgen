@@ -82,13 +82,14 @@ import { recordEpisodeStatus } from './status-events.ts';
  */
 
 export const EPISODE_PITCH_TASK = 'episode.pitch';
-export const EPISODE_PITCH_PROMPT_VERSION = 'episode-pitch-1.3-2026-12-04';
+/** 1.4 (KI-999): a story's title, shown before the story plays, never says how it comes out. */
+export const EPISODE_PITCH_PROMPT_VERSION = 'episode-pitch-1.4-2026-12-26';
 /**
  * The prompt version of an episode whose commissioning snapshot has an era policy (ERA-1, SW-036): its system prompt
  * is era-neutral (modern and historic examples side by side). An episode snapshotted without one keeps
  * EPISODE_PITCH_PROMPT_VERSION, so its saved pitch progress is read as before and nothing of it restarts.
  */
-export const EPISODE_PITCH_ERA_PROMPT_VERSION = 'episode-pitch-1.3-era-2026-12-06';
+export const EPISODE_PITCH_ERA_PROMPT_VERSION = 'episode-pitch-1.4-era-2026-12-26';
 /** The prompt version an episode's pitch runs under, from its commissioning snapshot. */
 export const pitchPromptVersion = (commissioning: (Pick<CommissioningProfile, 'criteria'> & { era?: EraPolicy | undefined }) | null | undefined): string => (commissioning?.era ? EPISODE_PITCH_ERA_PROMPT_VERSION : EPISODE_PITCH_PROMPT_VERSION);
 const PITCH_MAX_TOKENS = 16_000;
@@ -292,7 +293,7 @@ Flag risks: ${IDEA_RISKS.join(', ')} (REAL_PEOPLE: real people who are portrayed
     hard.length ? `\n\nHARD FAILURES (a story any of these applies to is rejected once it is researched: do not pitch it)\n${hard.map((h, i) => `${i + 1}. ${h}`).join('\n')}` : ''
   }
 
-For each story: a title as a viewer would see it (curious and specific, never a lie or a promise it cannot keep), the subjectKey, the hook (the first seconds), the premise (what the story tells), the angle (what makes it this channel's and this theme's), evidence notes (what records exist and where they are thin; never invent a source), subject, era, region, tone, scores (one per criterion, by its key), risks and newEvidence.`;
+For each story: a title as a viewer would see it (curious and specific, never a lie or a promise it cannot keep; it sets up the puzzle and never says how it comes out, for it stands on screen before the story plays), the subjectKey, the hook (the first seconds), the premise (what the story tells), the angle (what makes it this channel's and this theme's), evidence notes (what records exist and where they are thin; never invent a source), subject, era, region, tone, scores (one per criterion, by its key), risks and newEvidence.`;
 }
 
 /** What the pitch writer is told about the channel's history and the episode. */

@@ -113,6 +113,8 @@ export const SCRIPT_FINDING_KINDS = [
   'REFRAIN_LOST', // a refrain or callback of the version refined, gone
   'PASSENGER_FACT', // a fact along for the ride
   'SOURCE_CHATTER', // authorities named once, only to be cited
+  'ATTRIBUTION_LOAD', // a story that names its sources, or says one word of doubt, too often or too early (KI-999)
+  'SOURCE_UNINTRODUCED', // a source named before the viewer is told who that is (KI-999)
   'NAME_LOAD', // several new names in one block
   'SECTION_OVER_BUDGET', // over the maximum: a section far over its planned share
   'ENDING_DRAG', // an ending much longer than a typical section and its plan

@@ -1,7 +1,9 @@
 import { styleBibleText } from '@docengine/writing';
 import { describe, expect, it } from 'vitest';
-import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, episodeStoryRules, SPOKEN_MARKING, scriptPromptVersion, withEpisodeStory, withFictionPolicy, withHonestyLabels, writerSystemPrompt } from './prompts.ts';
-import { EPISODE_REFERENCE_PATTERN } from './rules.ts';
+import { NARRATION_CHECKLIST, NO_FICTION_DEVICES, REFINEMENT_CHECKLIST, factCheckSystemPrompt, narrationSystemPrompt, performanceSystemPrompt, plannerSystemPrompt, refineSystemPrompt, rewriteSystemPrompt, scriptEditorSystemPrompt, episodeStoryRules, SOMEBODYS_VIEW, SPOKEN_MARKING, STORY_FACT_CHECK, scriptPromptVersion, withEpisodeStory, withFictionPolicy, withHonestyLabels, writerSystemPrompt } from './prompts.ts';
+import { HEDGE_MAX, SOURCES_MAX } from './craft.ts';
+import { episodeWriterSystemPrompt } from './episode-prompts.ts';
+import { EPISODE_REFERENCE_PATTERN, WORDING } from './rules.ts';
 
 /**
  * Production prompts are generic: they shape every documentary, so no fact,
@@ -194,7 +196,7 @@ describe("an anthology story's paragraph in the script prompts", () => {
   });
 
   it('a story\'s prompts have their own version, raised with their words; a film\'s is what it was (KI-974)', () => {
-    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-3');
+    expect(scriptPromptVersion(true)).toBe('script-2.0-2026-10-05.2+story-4');
     expect(scriptPromptVersion(false)).toBe('script-2.0-2026-10-05.2');
   });
 
@@ -210,9 +212,54 @@ describe("an anthology story's paragraph in the script prompts", () => {
     }
   });
 
+  it('KI-999: tells the story and does not footnote it, with the limits the check counts by', () => {
+    const rules = episodeStoryRules({ min: 4, max: 6 });
+    expect([SOURCES_MAX, HEDGE_MAX]).toEqual([4, 5]);
+    expect(rules).toContain('At most four sentences of the whole story name a source');
+    expect(rules).toContain('none of them more than five times in the story');
+    // The honesty stays: a doubt is never dropped to lose a name, and an accusation keeps its source.
+    expect(rules).toContain('Never drop a doubt to lose a name');
+    expect(rules).toContain('an accusation always keeps the source it comes from');
+    // What was said in another language has no exact words in this one (REALTHREE-6).
+    expect(rules).toMatch(/What a person said in another language is told as reported speech, close to the source and without quotation marks/);
+    expect(rules).toContain(SOMEBODYS_VIEW);
+  });
+
+  it("KI-999: a story's fact checker is told of it in its own few lines, not in the writers' paragraph", () => {
+    const f = withEpisodeStory(prompts.factCheck, { min: 4, max: 6 }, 'factChecker');
+    expect(f).toBe(`${prompts.factCheck}\n\n${STORY_FACT_CHECK}`);
+    expect(f).not.toContain('It opens on its own hook');
+    expect(f).toContain('do not add the name of a source');
+    expect(f).toContain(SOMEBODYS_VIEW);
+    expect(STORY_FACT_CHECK).not.toMatch(TOPIC);
+    expect(withEpisodeStory(prompts.factCheck, null, 'factChecker')).toBe(prompts.factCheck);
+  });
+
   it('comes before the fiction policy, which still has the last word', () => {
     const w = withFictionPolicy(withEpisodeStory(prompts.writer, { min: 4, max: 6 }), 'forbidden');
     expect(w.endsWith(`\n\n${NO_FICTION_DEVICES}`)).toBe(true);
     expect(w.indexOf('ONE STORY OF AN ANTHOLOGY EPISODE')).toBeGreaterThan(prompts.writer.length - 1);
+  });
+});
+
+describe('the words of doubt the prompts offer (KI-999)', () => {
+  /** The phrases a prompt offers for a verdict: those in quotes on the line, or in the brackets, that name it. */
+  const offered = (prompt: string, verdict: keyof typeof WORDING): string[] =>
+    [...prompt.matchAll(new RegExp(`${verdict}(?: →| hedged| contested| unconfirmed| told)[^(\n]*\\(([^)]*)\\)`, 'g'))].flatMap((m) => [...m[1]!.matchAll(/"([^"]+)"/g)].map((q) => q[1]!));
+  const sources = { story: episodeStoryRules({ min: 4, max: 6 }), spoken: SPOKEN_MARKING, classes: prompts.writer, presenter: episodeWriterSystemPrompt() };
+
+  it("each passes its verdict's own rule: a writer who uses the words offered is not refused for them", () => {
+    const table = Object.entries(sources).flatMap(([name, prompt]) => (['PROBABLE', 'DISPUTED', 'UNVERIFIED', 'MYTH'] as const).flatMap((v) => offered(prompt, v).map((phrase) => ({ name, v, phrase }))));
+    // Every prompt offers some, for every verdict it speaks of.
+    expect(Object.keys(sources).map((name) => new Set(table.filter((x) => x.name === name).map((x) => x.v)).size)).toEqual([2, 4, 4, 4]);
+    expect(table.filter((x) => !WORDING[x.v]!.pattern.test(`This happened, ${x.phrase}, in the spring.`)).map((x) => `${x.name}: ${x.v} "${x.phrase}"`)).toEqual([]);
+  });
+
+  it('"probably" is offered for PROBABLE claims alone, and "according to" never comes first', () => {
+    for (const prompt of Object.values(sources)) {
+      for (const v of ['DISPUTED', 'UNVERIFIED', 'MYTH'] as const) expect(offered(prompt, v).join(' ')).not.toMatch(/probabl|likely/i);
+      expect(offered(prompt, 'PROBABLE')[0]).toBe('probably');
+    }
+    expect(sources.story + sources.spoken).not.toMatch(/\("according to/i);
   });
 });

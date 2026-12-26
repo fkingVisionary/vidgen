@@ -151,6 +151,25 @@ export const FactCheckOutput = z.object({
 });
 export type FactCheckOutput = z.infer<typeof FactCheckOutput>;
 
+/** What the presenter's fact checker may also find (KI-999): a story given away before it plays. A story's cannot. */
+export const EPISODE_FACT_ISSUE_KINDS = [...FACT_ISSUE_KINDS, 'SPOILER'] as const;
+
+/**
+ * The fact check of an episode's connective script (KI-999): its prompt orders the kind SPOILER, which the stories'
+ * list does not hold, so the checker that found a spoiler and obeyed had its whole paid answer refused, three times.
+ */
+export const EpisodeFactCheckOutput = FactCheckOutput.extend({
+  issues: z.array(
+    z.object({
+      ref: z.string().nullable(),
+      severity: Severity,
+      kind: z.enum(EPISODE_FACT_ISSUE_KINDS),
+      note: z.string(),
+    }),
+  ),
+});
+export type EpisodeFactCheckOutput = z.infer<typeof EpisodeFactCheckOutput>;
+
 export type ScriptPatch = Pick<ScriptEditorOutput, 'edits' | 'removals' | 'insertions'>;
 
 const PauseOut = z.object({ length: z.enum(PAUSE_LENGTHS), reason: z.enum(PAUSE_REASONS).nullable() });

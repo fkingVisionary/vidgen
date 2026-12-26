@@ -39,7 +39,7 @@ HARD FAILURES (a story any of these applies to is rejected once it is researched
 5. It duplicates existing work without a meaningful new angle
 6. Rights or policy issues cannot be resolved
 
-For each story: a title as a viewer would see it (curious and specific, never a lie or a promise it cannot keep), the subjectKey, the hook (the first seconds), the premise (what the story tells), the angle (what makes it this channel's and this theme's), evidence notes (what records exist and where they are thin; never invent a source), subject, era, region, tone, scores (one per criterion, by its key), risks and newEvidence.
+For each story: a title as a viewer would see it (curious and specific, never a lie or a promise it cannot keep; it sets up the puzzle and never says how it comes out, for it stands on screen before the story plays), the subjectKey, the hook (the first seconds), the premise (what the story tells), the angle (what makes it this channel's and this theme's), evidence notes (what records exist and where they are thin; never invent a source), subject, era, region, tone, scores (one per criterion, by its key), risks and newEvidence.
 
 === initial ===
 CHANNEL: Say What? — True stories too strange to be made up

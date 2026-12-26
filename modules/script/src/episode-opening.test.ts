@@ -5,13 +5,16 @@ import { fakeEvidenceInput } from '@docengine/story/testing';
 import { describe, expect, it } from 'vitest';
 import { EPISODE_SCRIPT_RUBRIC, EPISODE_SCRIPT_TITLE_FLASH_RUBRIC, episodeScriptRubric } from './episode-rubric.ts';
 import { FRAME_STYLE_OVERRIDE, TITLE_FLASH_STYLE_OVERRIDE, episodeFactCheckSystemPrompt, episodeRepairSystemPrompt, episodeWriterSystemPrompt, frameStyleOverride } from './episode-prompts.ts';
+import { FACT_ISSUE_KINDS, EpisodeFactCheckOutput, FactCheckOutput } from './schemas.ts';
 import {
+  askAim,
   checkIntroSpoilers,
   checkTitleFlash,
   episodeTitleOf,
   framePrechecks,
   frameReport,
   frameRulesOf,
+  lowEnd,
   renderFrameContext,
   storySpecifics,
   titleFlashBlock,
@@ -252,11 +255,13 @@ describe("a title-flash episode's checks (validateFrame, framePrechecks)", () =>
 describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
   // The prompts' hashes at 93a0940, before SW-033: a format without the style gets exactly these. The writer's, the
   // repair's and the override's were taken again at KI-979 (episode-script-1.3), which changed what a transition ends
-  // on, the conclusion's last surprise and the one payoff claim a transition may cite, for both kinds of opening.
+  // on, the conclusion's last surprise and the one payoff claim a transition may cite, for both kinds of opening. The
+  // writer's, the repair's and the fact checker's were taken again at KI-999 (episode-script-1.4): the picture nobody
+  // draws is no longer asked for, an interpretation is somebody's, and the fact checker is told of the stories it sees.
   const BEFORE = {
-    writer: '7744e1244d9ea2489bf0f4f362d9078fab2102e73daa9fe1bf737b5a30c0ee90',
-    repair: '1e4b995d26e40cb28660e82ba7b06bc608240222e2ae5e70d25f5627755ea2b6',
-    fact: '52d5cd557880048e961575100ba2755a134933fa0aea522c143604db59875c8f',
+    writer: '999c2b86d908739fb43ad26f3507fa4f368a10c82c53e5a4298ccd167d46effd',
+    repair: '810fdfa089bc89776e559cd28b1980295b159b05edd6359f4924cf15ed8425ed',
+    fact: 'fcec474f9eb24e866605160b832699a9bd271bde17acff8bedc612e636b47c79',
     override: '6db86d6415a3dc95be200807676c05f14739717d6c375efd02560cdf96fa7398',
     context: '1c39edc07506589b47c14942b5caf507fd31289187c691fa18bf48e37b8d76fb',
     contextOnly: '998fe41abc7f90c182666a80f39af6c03c5d85d2c8fccd025a09acaf3262b523',
@@ -323,6 +328,51 @@ describe("the prompts: a teaser's byte for byte, a title flash's own", () => {
     expect(sha(FRAME_STYLE_OVERRIDE)).toBe(BEFORE.override);
     expect(sha(renderFrameContext(context()))).toBe(BEFORE.context);
     expect(sha(renderFrameContext(context(), new Set([3])))).toBe(BEFORE.contextOnly);
+  });
+
+  it("KI-999: every kind the fact checker is told to report is one its answer may hold; a story's checker has no SPOILER", () => {
+    const issue = (kind: string) => ({ verdict: 'test', issues: [{ ref: '2.1', severity: 'CRITICAL', kind, note: 'test' }], edits: [], removals: [], insertions: [] });
+    for (const style of ['TEASER', 'TITLE_FLASH'] as const) {
+      const named = [...episodeFactCheckSystemPrompt(style).matchAll(/\bkind ([A-Z_]+)/g)].map((m) => m[1]!);
+      expect(named, style).toContain('SPOILER');
+      for (const kind of named) expect(EpisodeFactCheckOutput.safeParse(issue(kind)).success, `${style}: ${kind}`).toBe(true);
+    }
+    expect(FactCheckOutput.safeParse(issue('SPOILER')).success).toBe(false);
+    // An answer saved before the kind was there still reads.
+    for (const kind of FACT_ISSUE_KINDS) expect(EpisodeFactCheckOutput.safeParse(issue(kind)).success).toBe(true);
+  });
+
+  it('KI-999: the fact checker keeps the thought that carries one story into the next, and gives it its claim', () => {
+    for (const style of ['TEASER', 'TITLE_FLASH'] as const) {
+      const fact = episodeFactCheckSystemPrompt(style);
+      expect(fact).toContain("states a fact found in a story ALREADY PLAYED by then is not cut: keep its words, and give it that story block's class (DOCUMENTED or UNCERTAIN) and claims");
+      expect(fact).toContain('Never do so in the INTRO, and never with a claim of a story still to come.');
+      expect(fact).toContain('only the frame may be changed');
+      // The one ending a link may tell early is the one the next story opens on (checkSpoilers' own exception).
+      expect(fact).toContain("What a story's own first two lines say is no spoiler in the transition straight into it.");
+      expect(fact).toContain('An edit that makes a block FRAMING cites no claims.');
+      const writer = episodeWriterSystemPrompt(style);
+      // An interpretation is somebody's, to the writer and to the checker (ROWS3-4).
+      for (const prompt of [fact, writer]) expect(prompt).toContain('A claim marked INTERPRETATION is what somebody concluded, not what happened');
+      // No picture is asked for that nothing draws, and a story's title is no exception in the intro (PLAYHOST-8).
+      expect(writer).not.toMatch(/visualIntent|title card|a caption/);
+      expect(writer).toContain("the stories' titles (not in the INTRO)");
+    }
+  });
+
+  it("KI-999: the length a finding names is the length the writer was asked for, in a normal episode and a tight one", () => {
+    const c = context();
+    const asked = (tight: boolean): EpisodeFrameContext => ({ ...c, tight, parts: c.parts.map((p) => ({ ...p, aim: tight ? lowEnd(p.words) : p.key === 'T1' ? askAim(p.words, p.words.target) : p.words.target })) });
+    for (const run of [asked(false), asked(true)]) {
+      const rules = frameRulesOf(run);
+      const prompt = renderFrameContext(run);
+      for (const p of run.parts) {
+        const inPrompt = new RegExp(`${p.seq}\\. ${p.key} — [^\\n]*aim for about (\\d+)`).exec(prompt)?.[1];
+        const long: FrameCheckSection = { seq: p.seq, key: p.key, blocks: [{ text: `${'word '.repeat(p.words.max * 2)}.`, infoClass: 'FRAMING', claimKeys: [] }] };
+        const told = validateFrame([long], rules).find((f) => f.kind === 'WORDS')!.detail;
+        expect(/about (\d+) words$/.exec(told)?.[1], p.key).toBe(inPrompt);
+      }
+    }
   });
 
   it('KI-979: a transition ends on what the next line answers, and only the link into a story may cite what it opens on', () => {

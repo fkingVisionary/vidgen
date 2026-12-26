@@ -46,6 +46,10 @@ describe('figures as narration says them (KI-925)', () => {
 
   it('reads digits together with their scale word', () => {
     expect(statedFigures('39 million kronor')).toEqual([{ figure: '39000000', said: '39 million', multiplier: '39', step: 1_000_000 }]);
+    // KI-999: a point before a scale word is a decimal point; a comma, or no scale word, marks the thousands.
+    expect(value('$5.325 million')).toEqual(['5325000']);
+    expect(value('2,000 million')).toEqual(['2000000000']);
+    expect(value('5.325 people')).toEqual(['5325']);
     expect(value('39 thousand, 1.5 million and $3 billion')).toEqual(['39000', '1500000', '3000000000']);
     // A year before a scale word stays a year.
     expect(value('in 1998 million-dollar deals were rare')).toEqual(['1998']);
