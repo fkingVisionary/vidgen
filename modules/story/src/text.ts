@@ -482,15 +482,18 @@ export const MENTAL_VERBS = new Set('thinks believes wonders fears hopes feels r
  * Does a sentence have one of `subjects` immediately followed by one of
  * `verbs`, with one of `objects` after it in the same sentence? Tokens are
  * normalized words (a person's identifying token, or "you"/"your" for the
- * viewer). With no objects, the subject and verb alone are enough.
+ * viewer). When `objects` is left out, the subject and verb alone are enough.
+ * A list that is given but empty is another matter: there is nobody to act on,
+ * so the answer is no. A story with no invented person cannot have one meet a
+ * real person (KI-994: "Agar tells the court everything" was refused as that).
  */
-export function subjectVerbObject(text: string, subjects: readonly string[], verbs: ReadonlySet<string>, objects: readonly string[] = []): boolean {
-  if (subjects.length === 0) return false;
+export function subjectVerbObject(text: string, subjects: readonly string[], verbs: ReadonlySet<string>, objects?: readonly string[]): boolean {
+  if (subjects.length === 0 || objects?.length === 0) return false;
   for (const s of sentences(text)) {
     const words = wordTokens(s);
     for (let i = 0; i < words.length - 1; i++) {
       if (!subjects.includes(words[i]!) || !verbs.has(words[i + 1]!)) continue;
-      if (objects.length === 0) return true;
+      if (!objects) return true;
       // The object belongs to the same clause: "pays Bol while you watch" is not an interaction with "you".
       for (const w of words.slice(i + 2)) {
         if (CLAUSE_BREAKS.has(w)) break;

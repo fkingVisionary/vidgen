@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type DraftBlock, type ScriptDraft } from './draft.ts';
 import { computeScriptReport } from './quality.ts';
 import { DISPUTED_PATTERN, EPISODE_REFERENCE_PATTERN, MYTH_PATTERN, SCRIPT_BLOCKING, UNVERIFIED_PATTERN, checkScript, episodeReference, type ScriptFindingKind } from './rules.ts';
-import type { ScriptScope } from './scope.ts';
+import { castTokens, type ScriptScope } from './scope.ts';
 import { fixtureBlock, fixtureDraft, fixtureScope } from './testing.ts';
 import { allBlocks } from './draft.ts';
 import { narrationBlocks } from './editorial.ts';
@@ -326,6 +326,34 @@ describe("the channel's fiction policy (narrative.fictionDevices)", () => {
     expect(deviceIn(composite, forbidden)).toContain('FICTION_IN_DOCUMENTED');
     const spoken = withBlock(1, 3, { text: '"I will take two."', infoClass: 'FICTION', beatIds: ['1.3'], speakerId: 'pov', speechKind: 'INVENTED' });
     expect(found(spoken, forbidden).map((f) => f.kind)).toContain('FICTION_INVENTED_LINE');
+  });
+
+  it('forbidden: with nobody invented in the cast, real people, roles and groups may ask, tell, take and pay in the present tense (KI-994)', () => {
+    const cast = new Map([...forbidden.cast].filter(([, c]) => !c.fictional));
+    const person = [...cast.values()].find((c) => !c.fictional)!;
+    const named = (id: string, name: string, kind: 'REAL_ROLE' | 'REAL_GROUP') => cast.set(id, { member: { ...person.member, id, name, kind }, fictional: false, tokens: castTokens({ ...person.member, id, name, kind }) });
+    named('R8', 'The policeman', 'REAL_ROLE');
+    named('R9', 'The guards', 'REAL_GROUP');
+    const you = [...forbidden.cast].filter(([, c]) => c.member.kind === 'POV_PROXY');
+    expect(you).toHaveLength(1);
+    const met = (text: string, sc: ScriptScope, raw: Partial<Parameters<typeof fixtureBlock>[1]> = {}) =>
+      found(withBlock(1, 2, { text, infoClass: 'DOCUMENTED', beatIds: ['1.2'], claimKeys: ['C001'], ...raw }), sc).filter((f) => f.kind === 'FICTION_REAL_INTERACTION');
+    const lines: [text: string, raw?: Partial<Parameters<typeof fixtureBlock>[1]>][] = [
+      ['The policeman takes the car.'],
+      ['The guards give him the keys.'],
+      ['The guards hand over the car, and the policeman tells them to run.'],
+      ['Testbroek tells the court everything.'],
+      ['Testbroek asks for the money, and nobody pays.'],
+      ['How did Testbroek sell the bulbs?', { infoClass: 'FRAMING', claimKeys: [] }],
+      ['Did Testbroek pay?', { infoClass: 'UNCERTAIN' }],
+    ];
+    for (const [text, raw] of lines) {
+      expect(met(text, { ...forbidden, cast }, raw), text).toEqual([]);
+      // The "You" a plan may still cast is the person watching, not a character (KI-972): it changes nothing.
+      expect(met(text, { ...forbidden, cast: new Map([...cast, ...you]) }, raw), text).toEqual([]);
+    }
+    // An invented companion in the cast is still never met by a real person.
+    expect(met('The policeman tells Pieter to run.', { ...forbidden, cast: new Map([...cast, ...forbidden.cast]) })).toHaveLength(1);
   });
 
   it('forbidden: a device given a line, or an invented line in quotation marks, blocks approval', () => {

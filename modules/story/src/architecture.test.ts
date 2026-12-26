@@ -224,6 +224,32 @@ describe('Story Engine 2.0 architecture: fiction stays labelled and out of the r
     expect(statusOf(report(interact), 'fiction_boundary')).toBe('FAIL');
   });
 
+  it('lets real people ask, tell, take, pay and sign when nobody in the plan is invented (KI-994)', () => {
+    const lines = [
+      'Testbroek tells the court everything (test).',
+      'Testbroek asks Proefman for the money (test).',
+      'Testbroek takes the bulbs to the auction (test).',
+      'Testbroek signs over the bulbs for his orphans (test).',
+      'Proefman says there is no money (test).',
+      'The florists offer ten guilders (test).',
+    ];
+    /** The clean plan without its "You": the cast of a channel that invents nobody. */
+    const nobodyInvented = (text: string) =>
+      draft((o) => {
+        o.cast = o.cast.filter((m) => m.id !== 'pov');
+        for (const s of o.sequences) for (const b of s.beats) b.castIds = b.castIds.filter((id) => id !== 'pov');
+        beat(o, 3, 2).description = text;
+      });
+    for (const text of lines) {
+      const built = build(nobodyInvented(text));
+      expect(details(built, 'FICTION_REAL_INTERACTION'), text).toEqual([]);
+      expect(statusOf(report(built), 'fiction_boundary'), text).toBe('PASS');
+    }
+    // With an invented person in the cast the rule still catches the two of them together.
+    const together = build(draft((o) => (beat(o, 3, 2).description = 'Testbroek offers Graanhout ten guilders (test).'), { composite: COMPOSITE }));
+    expect(details(together, 'FICTION_REAL_INTERACTION')).toHaveLength(1);
+  });
+
   it('warns when a real person seems to be given an inner life no source records', () => {
     const built = build(draft((o) => (beat(o, 3, 2).description = 'Testbroek fears what the auction will bring (test).')));
     expect(kinds(built)).toEqual(['POSSIBLE_REAL_INTERIORITY']);
